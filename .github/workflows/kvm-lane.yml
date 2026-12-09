@@ -25,7 +25,14 @@ on:
       images:
         description: >-
           Scenarios that boot the Linux images, for Intel jobs, separated by spaces (empty for the
-          lane's list; none to build no images). A name with :release boots hv's release build
+          lane's list; none for none, which builds no images unless svm-images names some). A name
+          with :release boots hv's release build
+        type: string
+        default: ""
+      svm-images:
+        description: >-
+          Scenarios that boot the Linux images, for AMD jobs, separated by spaces (empty for the
+          lane's list; none for none)
         type: string
         default: ""
   # An hour after linux-artifacts' nightly run (04:37 UTC).
@@ -61,18 +68,21 @@ env:
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent child-restart svm-root-smoke svm-child-smoke
+  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux
   # child-linux, child-linux-smp, and child-linux-concurrent boot minimal Linux children, and wait
   # longer under KVM (kvm-timeout-secs). child-azurelinux, whose UEFI firmware the hosted runners'
   # nesting slows past its watchdog (docs/ci.md), stays out: a dispatch can name it.
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent child-restart' }}
+  # The AMD jobs' image list, empty until the Linux root under SVM, svm-root-azurelinux, boots under
+  # KVM's nesting (#2144): a dispatch can name it.
+  SVM_IMAGES: ${{ inputs.svm-images || 'none' }}
 
 jobs:
-  # The Linux images for the Intel jobs' image-based scenarios, built once for the run on any
+  # The Linux images for the jobs' image-based scenarios, built once for the run on any
   # runner, from the latest successful nightly linux-artifacts run's RPMs and minimal child, so that
-  # no job builds a kernel. The disks go out compressed, and the Intel jobs boot them as snapshots.
+  # no job builds a kernel. The disks go out compressed, and the jobs boot them as snapshots.
   images:
-    if: inputs.images != 'none'
+    if: inputs.images != 'none' || (inputs.svm-images != '' && inputs.svm-images != 'none')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -189,8 +199,8 @@ jobs:
     # timeout leaves room for setup and firmware retries.
     timeout-minutes: 270
     steps:
-      # The runner's CPU decides the job's lists, of which `none` runs none. An Intel job keeps the
-      # image list unless the run asked for no images, which skips the images job, so that it
+      # The runner's CPU decides the job's lists, of which `none` runs none. A job keeps its
+      # vendor's image list unless the run built no images, which skips the images job, so that it
       # reports the image-based scenarios as not run where building or downloading the images
       # failed. A job without scenarios sets up nothing.
       - name: The runner's CPU
@@ -200,16 +210,13 @@ jobs:
         run: |
           vendor=$(grep -m1 '^vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs)
           model=$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs)
-          images=
           case $vendor in
-            GenuineIntel)
-              list=$VMX
-              if [[ $IMAGES_JOB != skipped ]]; then images=$IMAGES; fi
-              ;;
-            AuthenticAMD) list=$SVM ;;
-            *) list= ;;
+            GenuineIntel) list=$VMX images=$IMAGES ;;
+            AuthenticAMD) list=$SVM images=$SVM_IMAGES ;;
+            *) list='' images='' ;;
           esac
           if [[ $list == none ]]; then list=; fi
+          if [[ $images == none || $IMAGES_JOB == skipped ]]; then images=; fi
           run=false
           if [[ -n $list || -n $images ]]; then run=true; fi
           {

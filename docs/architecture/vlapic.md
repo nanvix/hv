@@ -57,13 +57,20 @@ flowchart LR
   - physical or logical destination, and the destination APIC ID;
   - the vector.
 
-  hv resolves the destination among the partition's VPs as it resolves an IPI, in the same verified code. Each VP
-  that receives the interrupt takes it into its vLAPIC, with the TMR bit set for a level-triggered one. The call's
-  output names the halted VPs, and those that wait for a SIPI, that the interrupt gave an event, so that `hvdrv`
-  wakes their threads ([below](#halts-and-wakes)). A destination that names no VP drops the interrupt, and hv counts
-  it. Any other type, or a vector below 16 for a fixed or lowest-priority interrupt, fails the call with
-  `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the partition's own VMM can make the call:
-  `hvdrv` makes it only for a partition that the caller created, as for every call.
+  hv resolves the destination among the partition's VPs as an IPI's destination names a local APIC, but against
+  each VP's vLAPIC in that vLAPIC's own mode, where a guest's IPI is matched in its sender's mode, and never against
+  a globally disabled one, which takes no interrupt messages. A LINT pulse goes instead to each VP whose APIC ID is
+  the destination, whatever its vLAPIC's mode, since the pins work without the APIC: the pin's LVT entry delivers
+  it, or, at a globally disabled vLAPIC, the pin is the VP's INTR input (LINT0) or NMI input (LINT1). Each VP that
+  receives a fixed or lowest-priority interrupt takes it into its vLAPIC, with the TMR bit set for a
+  level-triggered one. The call's output names the halted VPs that took the interrupt, a pulse's INIT included, so
+  that `hvdrv` wakes their threads ([below](#halts-and-wakes)) and each one's next dispatch takes what it got. It
+  never names a VP that already waits for a SIPI, unlike an IPI's wake set: nothing that this call delivers starts
+  such a VP, so waking it would only cost a dispatch that returns **halted** again. A destination that names no VP
+  drops the interrupt, and hv counts it. Any other type, or a vector below 16 for a fixed or lowest-priority
+  interrupt, fails the call with `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the
+  partition's own VMM can make the call: `hvdrv` makes it only for a partition that the caller created, as for
+  every call.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
@@ -74,8 +81,11 @@ flowchart LR
   PIC. hv injects that vector only while the vLAPIC accepts the PIC's interrupts, which the guest can change in
   between: otherwise the vector stays in the run page, untaken, as KVM leaves it in the PIC. Linux masks LINT0 on its
   APs, and on its BSP once the IOAPIC takes over.
-- **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, and
-  an ExtINT entry leaves the delivery to the window.
+- **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, a fixed
+  LINT1 entry always edge-triggered ([below](#choices-where-the-sdm-leaves-room)), an INIT entry latches an INIT as an
+  IPI's does, and an ExtINT entry leaves the delivery to the window; an SMI entry, since children have no SMM, and a
+  reserved delivery mode deliver nothing. At a globally disabled vLAPIC, LINT1 is the VP's NMI input, and LINT0 its
+  INTR input, which leaves the delivery to the window too.
 
 **EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
 broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming
@@ -319,16 +329,16 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
 
 - **Receipt.** A fixed or lowest-priority IPI is edge-triggered at the receiver regardless of the ICR's trigger bit:
   accepting a legal vector sets its IRR bit and clears its TMR bit. A globally disabled vLAPIC ignores fixed and NMI IPIs; the VMM's
-  own NMI still pends. A globally enabled vLAPIC records a receive-illegal-vector error for a fixed vector below 16,
+  `AssertInterrupt` NMI still pends. A globally enabled vLAPIC records a receive-illegal-vector error for a fixed vector below 16,
   even when software-disabled. A fixed IPI with vector 2 is therefore not an NMI.
 - **Sender errors.** An ICR write records a send-illegal-vector error on the sender for a fixed or
   lowest-priority send of vector 0 to 15. Any error interrupt it raises belongs to the sender. Both are part
   of the ICR write under the sender's lock, once even if there are no receivers or several. Only delivery
   to the receivers happens after that lock is released.
-- **Locks.** Each VP's vLAPIC has its own lock. An ICR write takes the sender's vLAPIC and resolves the IPI's
-  receivers among the partition's VPs, in verified code. It then takes each receiver's vLAPIC in turn, and never
-  holds two locks at once. So delivery stays within the partition (T5), and an IPI's work is bounded by the
-  partition's 256 VPs.
+- **Locks.** After the ICR write releases the sender's lock, the send path samples each of the partition's slots
+  under its own lock. The samples are not a simultaneous partition snapshot. The verified resolver selects among
+  the sampled VPs on the APIC bus. Delivery rechecks the receiver's enable and reads its activity under the same
+  lock that pends the event. No two locks are held at once; no other partition's slots are read or written (T5).
 - **Ordering.** The sender sets the receiver's IRR, under the receiver's vLAPIC lock, and reads where the receiver
   runs only once it released the lock. The receiver's dispatch names its CPU in the VP's slot before it plans from the
   IRR, and its entry checks the CPU's gate after the plan. So either the receiver's plan has the vector, or the sender
@@ -392,7 +402,8 @@ under WHPX, and QEMU's TCG.
   partition, its stage.
 - **T5:**
   - hv-spec's IPI step pends events only at VPs of the sender's partition, and the destination-based call only at
-    VPs of the calling VMM's partition. The timer's, the LINT pins', and the error's interrupts are the VP's own.
+    VPs of the calling VMM's partition. The timer's and the error's interrupts are the VP's own, the error interrupt
+    that a VMM's pulse raises included, and a LINT pin's interrupt is the VMM's, which pulses the pin.
   - The DispatchVp glue's trusted row says that a stage A VP's events come only from its VMM, and a stage B VP's from
     its VMM, its partition's VPs and its own vLAPIC. The decision of what to inject stays in the verified vLAPIC.
 - **T6:** a child's view gains its VPs' APIC state and activity. hv's choices in its steps depend only on that view
@@ -455,11 +466,13 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | The registers that a change of IA32_APIC_BASE to or from the disabled state doesn't preserve | The values that INIT leaves, with both IDs kept | The SDM keeps only the IDs; one fixed answer, so a VMM's `ApicBase` write has one result |
 | The registers that the change from xAPIC to x2APIC mode doesn't preserve: the LDR, the xAPIC ID, and ICR bits 63:32 | Their power-up values; the others keep theirs | One fixed answer, so a VMM's `ApicBase` write has one result |
 | A reserved xAPIC offset, or a read of the EOI register | Writes ignored, reads 0, no error recorded | The SDM makes the error model-specific; recording none is the simplest |
-| Lowest-priority IPIs | Sent, to the lowest-index addressed VP that's software-enabled, or else the lowest-index addressed one | Deterministic, and cheap: it reads no other VP's priority |
+| Lowest-priority IPIs, and the VMM's lowest-priority interrupts | Sent, to the lowest-index addressed VP that's software-enabled, or else the lowest-index addressed one | Deterministic, and cheap: it reads no other VP's priority |
 | A logical destination of FFH | Every VP, even one whose logical ID is 0 | A broadcast, as KVM treats it |
 | DFR models other than flat and cluster | No VP addressed | The SDM defines none; KVM addresses none |
+| A VMM's destination wider than the field of a VP's mode (8 bits in xAPIC mode, 32 in x2APIC mode) | That VP isn't addressed | No truncation: a destination's low bits never name a VP that the whole destination doesn't |
 | ICR combinations that the SDM marks invalid, and lowest-priority broadcasts | Delivered as if valid, a lowest-priority one to one VP | Still within the partition, so the child only affects itself |
 | Reserved delivery modes, of IPIs and of LVT entries | Dropped | The SDM doesn't say what they do |
+| A LINT entry in SMI mode, when the VMM pulses the pin | Dropped | Children have no SMM |
 | Registers left undefined across mode switches | Their power-up values | Predictable for the child |
 | A timer expiry through a masked LVT entry | Disarms the timer | The SDM doesn't say; KVM disarms too |
 | The reserved timer mode | IA32_TSC_DEADLINE reads 0 and ignores writes | As in the one-shot and periodic modes |
@@ -503,8 +516,9 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- The IPIs' path ([IPIs and kicks](#ipis-and-kicks)): until it lands, hv completes a stage B VP's ICR write without
-  sending its IPI, so stage B stays off until then (`vlapic-hv`).
+- The directory can deliver fixed and NMI IPIs and identify the VPs to wake and CPUs to kick. DispatchVp does not
+  yet call it after an ICR write, publish its wake set, or wire its kick to the physical CPU. Stage B stays off
+  ([IPIs and kicks](#ipis-and-kicks), `vlapic-hv`).
 - The xAPIC page, which waits for the MOV decoder's encoding model and the owner's approval of it (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,

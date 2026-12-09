@@ -16,8 +16,8 @@ shape it:
 - **Parallel to the DispatchVp chain** (owner, 2026-12-04). M8 runs on the AMD development host, whose WHPX gives
   QEMU guests nested SVM. It changes no interface that the chain uses: whatever SVM needs beyond the interface stays
   inside `hv-svm`, and the few cross-line items wait for the chain ([below](#open-points)).
-- **Mitigations first** (2026-12-04). No guest but hv's own test guests runs under SVM, neither the root nor a
-  child, until hv's speculation mitigations for AMD land ([the gate](#open-points)).
+- **Mitigations first** (2026-12-04). No guest but hv's own test guests ran under SVM, neither the root nor a child,
+  until hv's speculation mitigations for AMD landed, with [the gate](#open-points)'s proofs (#2044).
 - **Zen 2 and later** (orchestrator, 2026-12-05, provisional). A CPU below Zen 2, of AMD's families before 17h, of
   Zen 1 (family 17h, models 00h–2Fh and 50h–5Fh, Zen+ included), or of Hygon's family 18h, which Zen 1 underlies,
   would need LS_CFG for SSBD, which the root's MSR policy denies. On one, hv runs no children, as for its other
@@ -182,19 +182,25 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
      it opens in; then the same guest under NPT, with a nested fault on an unmapped page and a remap with the deferred
      flush. Like the probe's guests, it runs only code that hv's test build supplies, so it doesn't wait for the
      mitigations ([open points](#open-points));
-  3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT, on four CPUs. It
-     runs before the mitigations gate, through the `svm-root` switch, which builds only with test-root, so that the
-     root is hv's own test guest alone (orchestrator, 2026-12-06);
+  3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT, on four CPUs,
+     through the `svm-root` switch with test-root, so that the root is hv's own test guest. It ran before the
+     mitigations gate, while the switch built only with test-root (orchestrator, 2026-12-06);
   4. children: `svm-child-smoke`, a child's VP over `hv-svm`, runs in CI under TCG, since its test child switches no
      XSAVE state. It runs the child on the bootstrap processor, and then, through the `svm-root` switch, the root
      smoke test's guest as the root on the state that the child's runs gave back. TCG loses a #DB that hv reflects
      into a delivery that hits a data breakpoint, so the child skips its #DB delivery loop there: that stage runs
      only where a processor's own SVM runs the child, under WHPX, under KVM on the KVM lane's AMD runners, and on
-     hardware. The child scenarios that run children through DispatchVp gain SVM variants too
-     ([the order](#order-and-owners)), but they run under WHPX on the AMD development host, with their results
-     recorded: TCG lacks XSAVEC and XSAVES, without which hv runs no child through DispatchVp, since it switches a
-     child's XSAVE state in the compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator,
-     2026-12-05, provisionally).
+     hardware. The scenarios that run children through DispatchVp have SVM variants too, through the `svm-root`
+     switch alone: `svm-root-payloads`, the root test payloads, whose world case runs a child's VP, with AMD's
+     expectations where hv's AMD MSR table or SVM's exits differ, `svm-child-payload`, and `svm-child-linux`. The
+     world case also moves its VP between two CPUs, has it fetch from a page without the execute right, which reaches
+     its VMM, and has it write its own SYSCALL MSRs, which read back, SFMASK and, under SVM, STAR's bits 31:0
+     included. They run under WHPX on the AMD development host, with their results recorded: TCG lacks XSAVEC and
+     XSAVES, without which hv runs no child through DispatchVp, since it switches a child's XSAVE state in the
+     compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator, 2026-12-05, provisionally).
+     The KVM lane's AMD jobs don't run them by default: there, the Linux root of `svm-child-payload` and
+     `svm-child-linux` waits for its timer (#2144), and `svm-root-payloads`, which boots no Linux, passes when a
+     dispatch names it, but isn't in their default list yet (#2152).
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
   WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows
@@ -217,6 +223,17 @@ hook exits through QEMU's debug-exit port with success and the log lines that it
   0 goes again, up to 64 rounds, and the test reports the losses as WHPX's limit; any other fault fails at once, and
   elsewhere one round decides. TCG's MSR takes no write, so CI doesn't run the check. It runs where the processor
   lists the MSR, as a bare-metal AMD run will (#2073).
+- **The root's TPR writes under WHPX** (#2129): WHPX's nested SVM never completes the root's own WRMSR to its
+  x2APIC's TPR (808h), which Linux makes as each CPU starts: the vCPU stays on the instruction, and no exit reaches
+  hv, not even for an NMI. KVM's nested SVM completes it (lane run 48117529803, on all five of its AMD jobs, of three
+  EPYC models), and a bare-metal AMD run is to show that the processor does (#2073). So under another hypervisor but
+  KVM, the test with which the root's PAUSE exits, AMD's MSR table has hv make the root's TPR writes for it on the
+  same CPU, as it makes its forwarded MSRs' (the policy's `forward_tpr`), while the root's other x2APIC accesses stay
+  native, except the ICR's writes, which hv emulates. That costs an exit at each CPU's start: a WHPX run of
+  `svm-root-azurelinux` forwarded seven, the bootstrap processor's and each AP's twice, once at boot and once more
+  after the AP's offline and online round. svm-root-smoke's checks write the TPR, through hv under TCG in CI and under
+  WHPX, and natively on the KVM lane. They don't read it back: under WHPX the root's native TPR reads return a TPR of
+  WHPX's own, which hv's writes don't reach. Linux reads its TPR only to write it, so v0 leaves the reads native.
 
 ## Order and owners
 
@@ -246,24 +263,27 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      instruction fetch (hypercall-dispatch), the NMI window's arming and reports (vtd-iommu), and the switch of
      IA32_SPEC_CTRL and IA32_DEBUGCTL around VMRUN (vp-regs), with the read-back of the clear of BTF that a guest's
      #DB makes; and the ASIDs' allocator (#1382) and its proof against item 4 (root-vmx).
-3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root): the scenario runs before the mitigations
-   gate, through the test-only `svm-root` switch, and the root that boots Linux runs under SVM after it:
-   - the `svm-root` switch (smp-bringup), which runs the root under SVM before the gate, and builds only with
-     test-root, so that svm-root-smoke runs hv's own test guest alone. The IOMMUs' vendor pick takes AMD-Vi for an
-     IVRS without a DMAR ([boot](boot.md#amd-vi-first)), whose isolation hv-iommu proves (A8), so amdvi-boot runs
-     the same guest as the root over QEMU's AMD IOMMU;
+3. **`svm-root-smoke`** (hv-early, on the first PR that enters the root): the scenario ran before the mitigations
+   gate, while the `svm-root` switch built only with test-root, and the root that boots Linux runs under SVM after it:
+   - the `svm-root` switch (smp-bringup), which runs the root under SVM, and built only with test-root until the gate
+     landed (#2044), so that svm-root-smoke ran hv's own test guest alone before it. The IOMMUs' vendor pick takes
+     AMD-Vi for an IVRS without a DMAR ([boot](boot.md#amd-vi-first)), whose isolation hv-iommu proves (A8), so
+     amdvi-boot runs the same guest as the root over QEMU's AMD IOMMU;
    - the root's identity NPT (#1523, root-vmx), the ports' walk over the format (#1556) and the generic root port
      (paging-ept), and hv's shootdown flush through each CPU's ASIDs, the NMI's purge included, since INVEPT faults
      on AMD (paging-ept, with root-vmx on the pool): each CPU's flush request (#1828), with the SVM clauses of "hv's
      caches through a hold" and T4's NPT instance (#1855), which let hv take deposits under SVM, since a deposit
      changes the root's NPT;
    - the root's fetch port (hypercall-dispatch): hv-svm's instruction fetch reads the root's RAM where the NPT maps it
-     write-back, each word in one `shootdown::withheld` over a walk of the NPT that takes no lock (#1698, root-vmx;
-     #1686 and #1701, paging-ept), and nothing outside RAM, where the root runs no code;
+     with any type but write-combining, each word in one `shootdown::withheld` over a walk of the NPT that takes no
+     lock (#1698, root-vmx; #1686 and #1701, paging-ept), and nothing outside RAM, where the root runs no code. The
+     types include uncacheable, which every leaf has while the root's MTRRs are off, as Linux has them on each CPU
+     while it programs them (#2128; [nested paging](svm-events-and-paging.md#nested-paging));
    - the root's SVM policies (root-vmx unless named): IA32_SPEC_CTRL's denial (#1504, vp-regs), the AMD MSR table and
      its reads (#1511, #1513), T3's description (#1518, acpi-root-view), the x2APIC locked as on VMX (approved
      provisionally by the orchestrator, 2026-12-05), since Linux turns off an unlocked x2APIC
-     without interrupt remapping, CR4's ownership of CET where it's hidden, with T3 stating it under SVM
+     without interrupt remapping, the root's TPR writes, which hv makes for it under another hypervisor but KVM
+     (#2129; [above](#scenarios-and-ci)), CR4's ownership of CET where it's hidden, with T3 stating it under SVM
      (acpi-root-view, with abstract-spec's statement), and VMXE clear in the root's CR4, with NE still forced (a v0
      deviation under SVM);
    - the IOMMUs' PCI functions hidden from the root, where IVRS lists IOMMUs ([boot](boot.md#amd-vi-first)), beside
@@ -275,12 +295,12 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
      extends (smp-bringup), with SVM's instance (`backend::Svm`): the root's VMCBs and permission maps (`root::svm`),
      and SVM's partition table, which holds the root alone until item 4. The `svm-root` switch picks it on AMD's
-     processors, and builds only with test-root until the gate lands;
+     processors;
    - the root kernel's loader under either backend (#2039): hv sets the root kernel up wherever it built the root's
      identity tables, its NPT included, and the bootstrap processor's root vCPU starts the kernel through the
      backend's control block, with the CR4 bits that the backend fixes, none under SVM
-     ([boot](boot.md#booting-the-root-kernel)). A test-root build runs hv's own guest as the root instead, so a root
-     kernel runs under SVM only once the gate lifts the switch's test-only restriction;
+     ([boot](boot.md#booting-the-root-kernel)). A test-root build runs hv's own guest as the root instead, and since
+     the gate lifted the switch's test-only restriction, a build with the switch alone runs the root kernel under SVM;
    - VMMCALL, by the same vendor test that picks SVM: the ABI's clarification (#1641, hypercall-dispatch), `hvdrv`'s
      (#1644, hvdrv-module), the root test payloads' (#1649, hvdrv-module), and `svm-smoke`'s vendor byte (root-vmx);
    - Stats' exit counters under SVM: each exit at the VMX basic reason of its kind, and the exits without one at index
@@ -353,7 +373,8 @@ registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #
     registers that hv doesn't program; and the partition table's IOMMU port is generic over the vendor, so that
     T4's device side covers AMD-Vi ([verification](verification.md#the-iommu-port-over-the-vendors), A8c).
   - hv's boot picks AMD-Vi for an IVRS without a DMAR, and the root runs over it, with the IOMMUs' functions hidden
-    from it (A8d). The amdvi-boot scenario runs hv's root test guest over QEMU's AMD IOMMU under TCG, in CI.
+    from it (A8d). The amdvi-boot scenario runs hv's root test guest over QEMU's AMD IOMMU under TCG, in CI, where
+    the guest checks that it can't reach the IOMMU's function.
   - The root's MSIs: with interrupt remapping off, hv, like Linux, relies on the IOMMU taking writes to
     FEE0_0000h to FEEF_FFFFh as interrupts, which QEMU's does. The specification leaves that to the implementation,
     and `amdvi` models both readings, under each of which the root's DMA stays isolated: it's the root's
@@ -376,11 +397,6 @@ each names its owners here:
   emulated legacy FERR handling (IRQ13 and IGNNE#, §15.30.2). Under VMX, VMX operation fixes NE, so a child always
   runs with it set and takes x87 errors as #MF (vector 16). Forcing NE under SVM too, as VMX does, with hv's CR0
   shadow showing the child its own bit, is the alternative after v0.
-- **A VP that moves between CPUs under SVM, vp-calls (the WHPX-only SVM scenarios):** DispatchVp runs a VP on
-  whichever CPU the VMM calls it from, so a child's VMCB moves between CPUs and takes an ASID on each, but no SVM
-  scenario moves one yet. The child smoke test dispatches its VPs on the bootstrap processor alone under SVM, since
-  the CPUs share hv's mitigations only once the APs are online. The first scenarios that run children through
-  DispatchVp under SVM, which need a real root under SVM, are to dispatch one VP on two CPUs.
 - **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches credits CR2, DR0 to
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
@@ -455,8 +471,8 @@ each names its owners here:
 
   hwspec checks the list against the APM, abstract-spec states it, and acpi-root-view describes the root's AMD
   policy and proves that it keeps the list, before the root runs under SVM.
-- **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts:** no guest but
-  hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
+- **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts (landed, #2044):** no
+  guest but hv's own test guests ran under SVM until they landed, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
     IBRS in its AMD modes otherwise, also where AIBRSE doesn't read back set, as an outer hypervisor may drop it, or
     another measure that the mitigations' own design justifies;
@@ -503,14 +519,14 @@ each names its owners here:
   measures CPU by CPU ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)).
   hv-vp's verified choice reads AMD's enumeration (CPUID 8000_0008h's EBX: IBPB, IBRS, STIBP, SSBD, and PSFD, and
   8000_0021h's EAX and ECX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS wherever every CPU can hold
-  it. Nothing loads that value on AMD until the backend's glue does, which is safe only while no guest of that kind
-  runs. The mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches
-  an LFENCE before hv's first return. TCG can't test them, and WHPX's nested CPU lists none of their features (#1972)
-  and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So bare-metal runs check the
-  measures, and WHPX's runs check only the trampoline's sequences that svm-guest turns on and hv's warnings for
-  what's missing. What the measures rely on from the hardware is hwspec's [model 11](#hardware-models), one PR per
-  measure: IBRS, Automatic IBRS, IBPB with the return address predictor, branch type confusion, SRSO, TSA's VERW, and
-  LFENCE.
+  it. The SVM glue hands each CPU's mitigations, that value among them, to hv-svm's trampoline before the CPU's first
+  guest entry (`mitigation::apply_svm`). The mitigations run before STGI, so no NMI can arrive first, and every path
+  out of a conditional one reaches an LFENCE before hv's first return. TCG can't test them, and WHPX's nested CPU lists
+  none of their features (#1972) and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So
+  bare-metal runs check the measures, and WHPX's runs check only the trampoline's sequences that svm-guest turns on and
+  hv's warnings for what's missing. What the measures rely on from the hardware is hwspec's
+  [model 11](#hardware-models), one PR per measure: IBRS, Automatic IBRS, IBPB with the return address predictor,
+  branch type confusion, SRSO, TSA's VERW, and LFENCE.
   That no indirect branch runs between #VMEXIT and the trampoline's SPEC_CTRL write is the trampoline's own
   property, not the hardware's, and `hv_intrinsics::svm::svm_enter`'s TRUSTED row states it. On the CPUs that
   branch type confusion affects, Zen 2 among them, a child's training may still redirect the trampoline's steps
@@ -518,6 +534,29 @@ each names its owners here:
   such redirect's speculation by the early redirect, a bound that no model states, so the gate names those steps as
   a residual and logs it on each such CPU (vp-regs). On a Zen 2 on bare metal, where hv sets DE_CFG2's suppression
   of predictions on non-branches, the residual narrows to the trampoline's direct branches.
+  On a CPU with ERAPS that SRSO affects and that runs children, where hv takes IBPB after a child's exits against SRSO,
+  since the CPU lacks BpSpecReduce or the control doesn't read back set, a child's training may make the CPU push a
+  return address at the IBPB's own write. Model 11 credits neither that IBPB's clear of the return address predictor
+  nor the fill with dropping it, so the gate names that step as SRSO's residual and logs it on each such CPU too
+  (`Enumerated::srso_window`, vp-regs). The residual stays within a partition: the push is in host mode, which ERAPS
+  keeps from the next guest's returns (`lemma_change_srso`).
+
+  The gate's proofs are hv-vp's, against model 11 (`mitigation::proofs`; #1878, #1879, #1890, and #1910), over a
+  guest's run on a CPU with the mitigations that hv picks there, and hv's steps after it:
+  - no guest's branch training steers hv's indirect branches after the trampoline (`lemma_branch_target`);
+  - a child's training mistargets none of hv's steps after the trampoline's IBPB (`lemma_btc`), and makes none of hv's
+    returns return where the child's CALLs pushed (`lemma_return`) or where its training made the CPU push
+    (`lemma_srso`);
+  - the VERW right before a child's VMRUN keeps TSA's data from the child (`lemma_tsa`);
+  - the trampoline's LFENCE keeps hv's steps from running ahead of its mitigations (`lemma_lfence`);
+  - DispatchVp's IBPB carries the claims on indirect branches and branch type confusion across a partition change,
+    from any guest's run to the next guest's (`lemma_change_steer`, `lemma_change_btc`). After a child's run, it
+    carries those on returns and SRSO too, with the trampoline's fill, or, where the CPU has ERAPS, with IBPB_RET's
+    clear and ERAPS's split of host and guest mode (`lemma_change_return`, `lemma_change_srso`). After the root's run,
+    which has no fill, only IBPB_RET drops the root's pushes, since children trust the root;
+  - each claim's premise about what the CPU has holds unless hv names the gap and warns (`lemma_gaps`).
+
+  With them, the `svm-root` switch builds without test-root (#2044).
 - **ERAPS without IBPB_RET, vp-regs, with hwspec:** no such CPU is known: AMD's IBPB clears the return address
   predictor from Zen 4 on, which enumerates IBPB_RET, and ERAPS came with Zen 5. If one turns up, outside a nested host
   that hides the bit, the gate closes `Gaps::ibpb_ret` in two parts. Between partitions, VMRUN's CLEAR_RAP on the first
@@ -537,6 +576,19 @@ Within the backend:
   can't. If AMD doesn't keep a child's uncached or write-combining alias of the VMM's write-back mapping coherent,
   the backend can give a child a write-back guest PAT and keep the PAT that the child writes in a shadow, which has
   ignore-PAT's effect. The APM's rules for aliased memory types decide whether it's needed.
+- **The root's fetch across the caches:** the root's fetch port reads the root's RAM through hv's write-back direct
+  map under every leaf type but write-combining, uncacheable included, the type of every leaf while the root's MTRRs
+  are off ([nested paging](svm-events-and-paging.md#nested-paging)). Where it reads bytes older than the root's last
+  write, hv completes an older instruction, whose effects stay within the root's own state, as when the root
+  rewrites an instruction between its exit and the fetch. v0 accepts the two cases where it may:
+  - under an uncacheable leaf, a page that the root itself maps write-combining stays write-combining, which doesn't
+    probe the caches;
+  - while the root runs with CR0.CD set, or hv does, since hv's run loop takes the root's CR0.CD into the CPU's after
+    the root's CR0 accesses that exit to it, the APM leaves the behavior of the L2 and L3 caches model-dependent
+    (§7.6.2), whatever made an access CD. Linux has CR0.CD set throughout its MTRRs' programming, from before it
+    turns them off until after it turns them back on, and an AP has it from INIT until its start-up code clears it.
+    The write-back-only port read in those windows too, except while the MTRRs were off, when it refused the fetch
+    and hv reset.
 - **The manual TLB check:** WHPX's nested SVM puts a hypervisor between hv and the CPU's TLB, so only a bare-metal
   AMD run checks it fully.
 - **Performance:** the decoder's fetch at every completed exit, and the intercepted CR accesses for owned bits, are

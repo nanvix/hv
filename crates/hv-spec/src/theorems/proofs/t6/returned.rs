@@ -83,6 +83,12 @@ proof fn lemma_call_returns_alike(s1: State, s2: State, p: PartitionId, call: Ca
                 }
             }
         },
+        Call::AssertVirtualInterrupt { .. } => {
+            if s1.partitions.contains_key(p) {
+                lemma_agree_part(s1, s2, p, p);
+                assert(s1.partitions[p].vps =~= s2.partitions[p].vps);
+            }
+        },
         Call::CreatePartition { .. } => {
             assert(s1.partitions.len() == s2.partitions.len());
         },

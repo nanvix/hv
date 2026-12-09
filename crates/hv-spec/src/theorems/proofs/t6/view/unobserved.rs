@@ -239,6 +239,12 @@ pub proof fn lemma_unobserved_effect(
         },
         Call::SetVpCpuid { vp, .. } => lemma_keeps_view_vp(s, p, vp, t.vp(vp)),
         Call::AssertInterrupt { vp, .. } => lemma_keeps_view_vp(s, p, vp, t.vp(vp)),
+        Call::AssertVirtualInterrupt { partition, .. } => lemma_keeps_view_other(
+            s,
+            t,
+            p,
+            partition,
+        ),
         _ => {},
     }
 }

@@ -237,6 +237,7 @@ fn policy() -> Policy {
         msr: env,
         msr_config: msr::Config {
             spec_ctrl: true,
+            forward_tpr: false,
             vendor: msr::Vendor::Intel,
         },
         io,
@@ -361,6 +362,7 @@ fn the_roots_ia32_spec_ctrl_raises_gp_where_hv_doesnt_switch_it() {
     let unswitched = Policy {
         msr_config: msr::Config {
             spec_ctrl: false,
+            forward_tpr: false,
             vendor: msr::Vendor::Intel,
         },
         ..policy()

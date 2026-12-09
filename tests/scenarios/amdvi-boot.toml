@@ -5,15 +5,24 @@
 # IOMMU gives an IVRS and no DMAR, so hv picks AMD-Vi. hv checks the IOMMU's PCI function through
 # the configuration ports and its ECAM page, takes its read-only capability block, which stays
 # unlocked, under hv.toml's unsafe_unlocked_platform, and brings the IOMMU up with the root identity
-# domain. Through the `svm-root` switch, which builds only with test-root until the mitigations gate
-# lands, hv's root test guest then runs as the root under SVM, on two CPUs, as in svm-root-smoke:
+# domain. Through the `svm-root` switch, with test-root, hv's root test guest then runs as the root
+# under SVM, on two CPUs, as in svm-root-smoke:
 # over the root's NPT, which maps the frame of all ones, read-only, at the IOMMU function's ECAM
-# page, and over the partition table on AMD-Vi's root domain. It ends the run with 0x20, or with
-# 0x21 if a check failed. About a minute under TCG on a desktop.
+# page, and over the partition table on AMD-Vi's root domain. QEMU puts the IOMMU's function at
+# 00:02.0, DeviceID 0x0010, the first free slot, since xtask adds the IOMMU before the other PCI
+# devices, and the IVRS says so. OVMF programs q35's ECAM base at 0xe0000000 (edk2's
+# PcdPciExpressBaseAddress), so the function's ECAM page is 0xe0010000. Once svm-root-smoke's
+# checks pass, the guest checks that it can't reach the function, which hv's port policy hides: no
+# function on bus 0 has an IOMMU's class through the configuration ports or ECAM, and the function
+# reads all ones through both, before and after the guest writes it through the ports. The guest
+# says so on COM2, then writes the function's command register through its ECAM page, at
+# 0xe0010004, which hv's report gives in decimal: the write faults, a root failure, and hv's fatal
+# path ends the run with 0x11. A failed check ends it with 0x21 instead. About a minute under TCG
+# on a desktop.
 timeout-secs = 300
 svm = true
 iommu = "amd"
-debug-exit = 0x20
+debug-exit = 0x11
 smp = 2
 hv-features = ["test-root", "svm-root"]
 
@@ -36,5 +45,13 @@ com1 = [
     "hv: SVM enabled on 2 of 2 CPUs",
     "hv: partition table: ",
     "hv: root-smoke: the program at ",
+    "hv: root-smoke: the root checks that it can't reach PCI function 0x0010, whose ECAM page is at 0xe0010000",
     "hv: starting the root",
+    "hv: error: fatal error; hv stops",
+    "hv: error: root vCPU 0: exit NestedFault { gpa: 3758161924, access: Rights { read: false, write: true, execute: false }, linear: None }: resetting",
+]
+com2 = [
+    "root-smoke: no function on bus 0 has an IOMMU's class, through the ports or ECAM",
+    "root-smoke: each hidden function reads all ones through the ports and ECAM, before and after the root writes it through the ports",
+    "root-smoke: the root writes a hidden function's ECAM page",
 ]

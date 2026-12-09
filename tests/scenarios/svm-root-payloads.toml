@@ -1,0 +1,57 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# vmx-root-payloads under SVM (docs/architecture/svm-backend.md, "Scenarios and CI", stage 4): the
+# root test payloads (tests/payloads) run as hv's root partition under SVM, through the `svm-root`
+# switch alone, hv's production build there, with hv's expectations on AMD's processors, and make
+# their hypercalls with VMMCALL. hv loads the payloads' flat image as the root kernel and starts it
+# in the root's NPT and VMCB. Beyond vmx-root-payloads' markers, the world case's last checks must
+# pass: through DispatchVp, the root runs a child's VP over hv-svm, and gets its own state back; a
+# fetch from a page without the execute right reaches the VMM; the VP's own SYSCALL MSRs read back,
+# SFMASK's and a STAR with bits 31:0 set among them; and the VP runs on two CPUs in turn.
+#
+# It runs under WHPX on an AMD host: TCG has neither XSAVEC nor XSAVES, without which hv runs no
+# children, so the partition table would hold the root alone.
+timeout-secs = 300
+debug-exit = 0x20
+svm = true
+smp = 4
+hv-features = ["svm-root"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv.toml"
+
+[esp.kvm-files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv-kvm.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = [
+    "hv: root NPT: ",
+    "hv: root kernel at ",
+    "hv: SVM enabled on 4 of 4 CPUs",
+    "hv: partition table: 16 partition identifiers, the root's included",
+    "hv: starting the root",
+]
+com2 = [
+    "payloads: booted through the Linux boot protocol",
+    "env hv",
+    "PASS: cpuid: hv's limits leaf reports hv.toml's partition cap, the root's included",
+    "PASS: smp: cpu 1 runs the cases",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 3 runs the cases",
+    "PASS: partitions: WithdrawMemory returns every page, then fails with NO_RESOURCES",
+    "PASS: supported: 8000_0002h, the brand string, isn't offered",
+    "PASS: memory: the root reaches a withdrawn page again",
+    "PASS: dispatch: WithdrawMemory empties the pool again",
+    "PASS: translate: WithdrawMemory gives the root its pages back",
+    "PASS: world: GetVpRegisters reads the VP's last CR0, and IA32_EFER.LMA stays clear",
+    "PASS: world: a VP's fetch from a page that it may read and write, but not execute, exits to the VMM with GPA_INTERCEPT",
+    "PASS: world: GetVpRegisters reads back the SYSCALL MSRs and KERNEL_GS_BASE that the VP wrote, SFMASK included",
+    "PASS: world: a VP that sets STAR's bits 31:0 itself runs again",
+    "PASS: world: one VP runs on two CPUs in turn, each run going on where the last one stopped",
+    "PASS: world: WithdrawMemory gives the root its pages back",
+    "payloads: passed",
+]

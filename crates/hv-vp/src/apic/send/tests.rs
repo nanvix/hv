@@ -4,8 +4,8 @@
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
-use super::{Pend, pend};
-use crate::apic::{Local, LocalCell, LocalPred};
+use super::{Pend, Sender, decode, pend};
+use crate::apic::{Activity, Local, LocalCell, LocalPred};
 
 /// A slot's lock that holds `local`.
 fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
@@ -27,14 +27,26 @@ fn x2apic() -> Local {
 }
 
 /// Delivers `p` to the APIC side in `lock`.
-fn send(lock: &RwLock<LocalCell, LocalPred>, p: Pend) {
+fn send(lock: &RwLock<LocalCell, LocalPred>, p: Pend) -> Option<Activity> {
     pend(
         lock,
         Tracked::assume_new(),
         Ghost::assume_new(),
-        Ghost::assume_new(),
+        Sender::Vmm,
         p,
-    );
+    )
+    .0
+}
+
+fn ipi(lock: &RwLock<LocalCell, LocalPred>, icr: u64, x2apic: bool) -> Option<Activity> {
+    pend(
+        lock,
+        Tracked::assume_new(),
+        Ghost::assume_new(),
+        Sender::Ipi(Ghost::assume_new()),
+        decode(icr, x2apic).expect("a fixed or NMI ICR"),
+    )
+    .0
 }
 
 /// A fixed interrupt with `vector`, level-triggered if `level`.
@@ -78,6 +90,60 @@ fn a_globally_disabled_vlapic_drops_a_fixed_interrupt_but_not_an_nmi() {
 }
 
 #[test]
+fn an_ipi_rechecks_the_bus_and_reports_activity_under_the_receivers_lock() {
+    let mut l = x2apic();
+    l.activity = Activity::Halted;
+    let lock = lock(Some(l));
+    assert_eq!(ipi(&lock, 0x441, true), Some(Activity::Halted));
+    {
+        let (mut cell, handle) = lock.acquire_write();
+        let l = cell.local.as_mut().unwrap();
+        assert!(l.nmi);
+        l.nmi = false;
+        l.activity = Activity::WaitForSipi;
+        assert!(l.vlapic.set_apic_base(0xfee0_0100, 39));
+        handle.release_write(cell);
+    }
+    assert_eq!(ipi(&lock, 0x441, true), None);
+    assert_eq!(ipi(&lock, 0x41, true), None);
+    read(&lock, |l| assert!(!l.nmi));
+    assert_eq!(send(&lock, Pend::Nmi), Some(Activity::WaitForSipi));
+    read(&lock, |l| assert!(l.nmi));
+}
+
+#[test]
+fn lowest_priority_is_edge_triggered_and_fixed_vector_two_is_not_an_nmi() {
+    let mut l = x2apic();
+    l.activity = Activity::WaitForSipi;
+    let lock = lock(Some(l));
+    send(&lock, fixed(0x41, true));
+    assert_eq!(ipi(&lock, 0x8141, false), Some(Activity::WaitForSipi));
+    read(&lock, |l| {
+        assert_eq!(l.vlapic.rdmsr(0x822), Some(2));
+        assert_eq!(l.vlapic.rdmsr(0x81a), Some(0));
+    });
+    {
+        let (mut cell, handle) = lock.acquire_write();
+        assert!(
+            cell.local
+                .as_mut()
+                .unwrap()
+                .vlapic
+                .wrmsr(0x80f, 0xff)
+                .is_some()
+        );
+        handle.release_write(cell);
+    }
+    assert_eq!(ipi(&lock, 0x41, true), None, "software-disabled");
+    assert_eq!(ipi(&lock, 2, true), Some(Activity::WaitForSipi));
+    read(&lock, |l| assert!(!l.nmi));
+    assert_eq!(decode(0x141, true), None, "no x2APIC lowest priority");
+    for mode in [2, 3, 5, 6, 7] {
+        assert_eq!(decode(mode << 8, false), None);
+    }
+}
+
+#[test]
 fn an_illegal_vector_raises_the_error_interrupt() {
     let mut l = x2apic();
     assert!(l.vlapic.wrmsr(0x837, 0xfe).is_some());
@@ -107,7 +173,7 @@ fn a_software_disabled_vlapic_drops_a_fixed_interrupt_even_for_a_pending_vector(
 #[test]
 fn a_slot_without_an_apic_side_takes_nothing() {
     let lock = lock(None);
-    send(&lock, Pend::Nmi);
+    assert_eq!(ipi(&lock, 0x400, true), None);
     let handle = lock.acquire_read();
     assert!(handle.borrow().local.is_none());
     handle.release_read();

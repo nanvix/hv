@@ -13,11 +13,15 @@
 //! the root's registers, is the whole continuation state: hv keeps nothing between executions.
 use vstd::prelude::*;
 
+use hv_hwspec::lapic::local::Pin;
+
 use crate::prim::*;
 use crate::state::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod fast_path;
+#[cfg(verus_keep_ghost)]
+pub mod interrupt;
 #[cfg(verus_keep_ghost)]
 pub mod memory;
 #[cfg(verus_keep_ghost)]
@@ -75,6 +79,17 @@ pub enum Call {
     TranslateGva { vp: VpRef, gva: nat, flags: nat, dirty: Regs, memory: Map<nat, nat> },
     /// Vector 2 denotes the VMM's NMI. The per-VP wire call asserts fixed interrupts as edges.
     AssertInterrupt { vp: VpRef, vector: nat, level: bool },
+    /// Asserts the VMM's interrupt `kind` at APIC destination `destination`, logical if `logical`,
+    /// in stage B partition `partition`: level-triggered if `level`, with `vector` for a fixed or
+    /// lowest-priority interrupt (`interrupt`).
+    AssertVirtualInterrupt {
+        partition: PartitionId,
+        kind: InterruptKind,
+        level: bool,
+        logical: bool,
+        destination: u64,
+        vector: nat,
+    },
     /// Reads hv's log ring from `position` on.
     LogRead { position: nat },
     /// Reads hv's counters for `scope`.
@@ -90,6 +105,18 @@ pub enum StatsScope {
     Exits,
     /// The census of the frames that hv's frame table covers.
     Frames,
+}
+
+/// The type of an interrupt that a VMM asserts at an APIC destination in a stage B partition
+/// (TLFS `HV_INTERRUPT_TYPE`, `interrupt`).
+pub enum InterruptKind {
+    Fixed,
+    /// One of the VPs that the destination names takes it (`interrupt::lowest`).
+    LowestPriority,
+    Nmi,
+    /// A pulse of local interrupt pin `pin`, which the pin's LVT entry delivers, or, at a globally
+    /// disabled vLAPIC, the VP's INTR input (LINT0) or NMI input (LINT1).
+    Lint { pin: Pin },
 }
 
 /// One rep of a rep call: an element of the call's list, with the inputs that its header gives
@@ -136,6 +163,10 @@ pub enum Output {
     Halt { decision: crate::exit::Halt },
     /// Model-only result of a stage B fixed assertion. The wire call has no output page.
     Interrupt { receipt: Receipt },
+    /// What each receiver of AssertVirtualInterrupt takes, by VP index: the vector of the VMM's
+    /// event and its receipt (`interrupt::takes`). It's model-only, but for the wake set that it
+    /// gives, which the output page carries (`interrupt::woken`).
+    Interrupts { took: Map<VpIndex, (nat, Receipt)> },
 }
 
 /// How a call completes.
@@ -383,6 +414,11 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& s.has_vp(vp)
             &&& (vector == 2 || 16 <= vector <= 255)
         },
+        Call::AssertVirtualInterrupt { partition, kind, logical, vector, .. } => {
+            &&& s.is_child(partition)
+            &&& s.partitions[partition].apic
+            &&& interrupt::input_valid(kind, logical, vector)
+        },
         Call::LogRead { position: _ } => true,
         Call::Stats { scope } => match scope {
             StatsScope::Hv => true,
@@ -426,6 +462,10 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
         Call::SetVpState { vp, regs, activity } => vp::set_state(s, vp, regs, activity, out->value),
         Call::SetVpCpuid { vp, entries } => vp::set_cpuid(s, vp, entries),
         Call::AssertInterrupt { vp, vector, .. } => vp::assert_interrupt(s, vp, vector, out),
+        Call::AssertVirtualInterrupt { partition, .. } => s.with_partition(
+            partition,
+            interrupt::delivered(s.partitions[partition], partition, out->took),
+        ),
         _ => s,
     }
 }
@@ -437,7 +477,8 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
 /// GetVpState reads the hypercall page's registers from the VP's partition (`vp::read_regs`).
 /// DispatchVp of a stage B VP that is halted or waits for a SIPI reports what hv does with it,
 /// once it took the VMM's inputs and applied the VP's latches (`vp::apply_latches`,
-/// `exit::halt_decision`).
+/// `exit::halt_decision`). AssertVirtualInterrupt reports what each VP that receives its interrupt
+/// takes (`interrupt::results`).
 pub open spec fn output(s: State, call: Call, out: Output) -> bool {
     match call {
         Call::DispatchVp { vp, dirty, event, window, .. } => {
@@ -458,6 +499,17 @@ pub open spec fn output(s: State, call: Call, out: Output) -> bool {
             )
         } else {
             out is None
+        },
+        Call::AssertVirtualInterrupt { partition, kind, level, logical, destination, vector } => {
+            out matches Output::Interrupts { took } && interrupt::results(
+                s.partitions[partition],
+                kind,
+                vector,
+                level,
+                logical,
+                destination,
+                took,
+            )
         },
         Call::CreatePartition { .. } => out is Partition && partition::unused(s, out->id),
         Call::GetProperty { partition, prop } => {

@@ -18,17 +18,26 @@
 //! in 64-bit mode with interrupts off, as Linux leaves a CPU that it took offline. Once all have,
 //! the bootstrap processor's vCPU sets a variable-range MTRR that the root doesn't use, UC over RAM
 //! that it doesn't touch, reads it back, and clears it, while the APs' vCPUs run, and it writes
-//! IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as Linux's CPU hotplug does, with
+//! IA32_MTRR_DEF_TYPE's own value. It then turns the MTRRs off and on again, as Linux's
+//! `cache_cpu_init()` does around their programming, and reads IA32_MTRR_DEF_TYPE back while
+//! they're off, when every page of the root's NPT or EPT is uncacheable: under SVM, hv completes
+//! that RDMSR, and the WRMSR that turns them on, with the bytes that it fetches through those
+//! pages. Then it brings each AP back as Linux's CPU hotplug does, with
 //! INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart
 //! page, the page below the program's. Each AP's vCPU restarts there in real mode, checks that INIT
 //! reset its registers, CR2 and the debug registers among them, and counts itself in again. On
 //! AMD's and Hygon's processors, the bootstrap processor's vCPU then runs T3's checks under SVM, in
 //! 32-bit protected mode with an IDT that counts #UD and #GP: IA32_EFER reads SVME clear and takes
 //! its own value back; IA32_XAPIC_DISABLE_STATUS shows the x2APIC locked, and IA32_APIC_BASE
-//! refuses a write that would leave x2APIC mode; TSC_RATIO raises #GP; SYSCFG's and HWCR's writes
-//! are dropped; and the SVM instructions, VMMCALL aside, raise #UD. Once all have, the bootstrap
-//! processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if a check
-//! failed.
+//! refuses a write that would leave x2APIC mode; the TPR takes writes, which hv makes for the root
+//! under another hypervisor but KVM, without #GP; TSC_RATIO raises #GP; SYSCFG's and HWCR's
+//! writes are dropped; and the SVM instructions, VMMCALL aside, raise #UD. Once all have, the
+//! bootstrap processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if
+//! a check failed. Where hv hides PCI functions from the root, the AMD IOMMUs', it checks first that
+//! it can't reach them, and then ends the run with a write that hv takes as a root failure
+//! (`hiding`).
+
+mod hiding;
 
 use core::arch::global_asm;
 use core::ptr;
@@ -42,6 +51,7 @@ use hv_partition::root::mtrr::{CAP_VCNT, DEF_TYPE, MAX_VARIABLE, MTRRCAP, PHYSBA
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 
+use super::Hiding;
 use crate::backend::RootBackend;
 use crate::log::{error, info};
 use crate::percpu::{self, Role};
@@ -82,7 +92,8 @@ const HYGON_GENUINE: [u32; 3] = [0x6f67_7948, 0x6e65_476e, 0x656e_6975];
 /// Where T3's checks under SVM keep their data, above the program's: an IDT for vectors 0 to 13,
 /// with gates for #UD and #GP only; its IDTR; the far pointer to the checks' code; the counts of
 /// the #UDs and #GPs that the checks took (doublewords); and the checks' code itself, which hv
-/// copies there. Their stack grows down from the page's end, past `CHECKS_STACK` bytes of room.
+/// copies there, and the hiding checks' after it, whose data lies between (`hiding`). Their stack
+/// grows down from the page's end, past `CHECKS_STACK` bytes of room.
 const IDT: u64 = 0x800;
 const IDTR: u64 = 0x880;
 const FAR_CHECKS: u64 = 0x888;
@@ -90,6 +101,12 @@ const UDS: u64 = 0x890;
 const GPS: u64 = 0x894;
 const CHECKS_CODE: u64 = 0x900;
 const CHECKS_STACK: u64 = 0x100;
+
+/// QEMU's isa-debug-exit port, and the values with which the program ends the run there: 0x20 when
+/// it passes, and 0x21 when a check fails.
+const EXIT_PORT: u16 = 0xf4;
+const PASS: u8 = 0x20;
+const FAIL: u8 = 0x21;
 
 /// The IDT's gates, vectors 0 to 13; #UD's and #GP's; and the second doubleword's type and access
 /// bits of a present 32-bit interrupt gate at DPL 0 (SDM Vol. 3A §6.11).
@@ -263,6 +280,20 @@ global_asm!(
     "mov ecx, {def_type}",
     "rdmsr",
     "wrmsr",
+    // Then it turns the MTRRs off as Linux's mtrr_disable() does, which leaves every page of the
+    // root's tables uncacheable, reads IA32_MTRR_DEF_TYPE back, and turns them on again with the
+    // value that it read first.
+    "mov esi, eax",
+    "mov edi, edx",
+    "and eax, {mtrrs_off}",
+    "mov ebx, eax",
+    "wrmsr",
+    "rdmsr",
+    "cmp eax, ebx",
+    "jne 4f",
+    "mov eax, esi",
+    "mov edx, edi",
+    "wrmsr",
     // Then it brings each AP back as Linux's CPU hotplug does, at the restart page: INIT, INIT
     // de-assert, SIPI, and SIPI to the AP's x2APIC ID, in EDX.
     "mov ecx, {icr}",
@@ -429,6 +460,18 @@ global_asm!(
     "rdmsr",
     "test eax, 1",
     "jz 4f",
+    // The TPR takes a write of Linux's value, and then of its own, without #GP: hv makes the root's
+    // TPR writes for it on AMD's processors under another hypervisor but KVM, and the root makes
+    // them natively elsewhere. The check doesn't read the TPR back: under WHPX the root reads a
+    // TPR that hv's writes don't reach.
+    "mov ecx, {tpr}",
+    "rdmsr",
+    "mov esi, eax",
+    "mov eax, {tpr_class}",
+    "xor edx, edx",
+    "wrmsr",
+    "mov eax, esi",
+    "wrmsr",
     // No access so far faulted, IA32_APIC_BASE's read included, and each that follows raises
     // exactly one #GP: the counts are checked after each, so that an unexpected fault can't stand
     // in for a missing one.
@@ -470,6 +513,12 @@ global_asm!(
     ".byte 0x0f, 0x01, 0xfe",
     "cmp dword ptr [edi + {uds}], 8",
     "jne 4f",
+    // Where hv hides PCI functions, the hiding checks come next, and they end the run.
+    "mov eax, dword ptr [edi + {hiding}]",
+    "test eax, eax",
+    "jz 3f",
+    "jmp eax",
+    "3:",
     "mov al, {pass}",
     "out {exit}, al",
     "2:",
@@ -528,6 +577,7 @@ global_asm!(
     far_checks = const FAR_CHECKS,
     uds = const UDS,
     gps = const GPS,
+    hiding = const hiding::ENTRY,
     page_bytes = const PAGE_SIZE,
     efer = const 0xc000_0080u32,
     // IA32_EFER's SVME (bit 12).
@@ -580,9 +630,16 @@ global_asm!(
     mtrr_base = const MTRR_BASE,
     mtrr_mask = const MTRR_MASK,
     def_type = const DEF_TYPE,
+    // IA32_MTRR_DEF_TYPE's bits but E (bit 11), FE (bit 10), and the default type (bits 7:0),
+    // which Linux's mtrr_disable() clears to turn the MTRRs off.
+    mtrrs_off = const !0xcffu32,
     // PM1 control's bits but SLP_EN (bit 13).
     awake = const !(1u16 << 13),
     x2apic_id = const 0x802,
+    // The x2APIC's TPR, and the task priority that the checks give it, Linux's: every vector but 0
+    // to 31.
+    tpr = const 0x808,
+    tpr_class = const 0x10,
     icr = const 0x830,
     // Linux's INIT, INIT de-assert, and STARTUP, to all but the sender (ICR bits 19:18).
     init = const 0xc_c500,
@@ -592,9 +649,9 @@ global_asm!(
     init_one = const 0xc500,
     deassert_one = const 0x8500,
     startup_one = const 0x600,
-    exit = const 0xf4,
-    pass = const 0x20,
-    fail = const 0x21,
+    exit = const EXIT_PORT,
+    pass = const PASS,
+    fail = const FAIL,
 );
 
 unsafe extern "C" {
@@ -624,8 +681,10 @@ static RETYPED: AtomicU64 = AtomicU64::new(0);
 
 /// Picks the program's page in hv's frame `table` at boot: the highest root frame that a SIPI can
 /// name, above the real-mode interrupt vectors, whose frames below, the restart page and the page
-/// tables, are root RAM too. Also picks the RAM that the program's MTRR retypes.
-pub fn reserve(table: &FrameTable) {
+/// tables, are root RAM too. Also picks the RAM that the program's MTRR retypes, and keeps segment
+/// 0's ECAM frame for bus 0 from what hv hides from the root, `hiding`, for the hiding checks.
+pub fn reserve(table: &FrameTable, hiding: Hiding) {
+    hiding::keep(hiding.ecam);
     let frames = table.frames().min(SIPI_FRAMES);
     let first = TABLES + 2;
     match (first..frames)
@@ -667,10 +726,10 @@ fn mtrr_pair() -> Option<(u32, u64, u64)> {
 }
 
 /// Writes the program into its page, with the APs' GDTR, far pointers, and page tables, the port
-/// of PM1a's control register, the processor's vendor, the MTRR that it sets, and the number of
-/// root APs to wait for, and the restart code into the restart page. Then starts the bootstrap
-/// processor's vCPU, whose control block under backend `K` is `block`, in the program's page, in
-/// real mode.
+/// of PM1a's control register, the processor's vendor, the MTRR that it sets, the number of root
+/// APs to wait for, and the hiding checks for the PCI functions that the root's port policy hides,
+/// and the restart code into the restart page. Then starts the bootstrap processor's vCPU, whose
+/// control block under backend `K` is `block`, in the program's page, in real mode.
 pub fn start<K: RootBackend>(block: &mut K::Block) {
     let frame = PAGE.load(Ordering::Relaxed);
     let base = frame * PAGE_SIZE;
@@ -694,9 +753,9 @@ pub fn start<K: RootBackend>(block: &mut K::Block) {
         .filter(|cpu| cpu.index != 0 && cpu.role == Role::Root)
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
         .count();
-    let pm1 = super::shared::<K>()
-        .and_then(|record| record.facts.io.pm1a)
-        .map_or(0, |pm1| pm1.port);
+    let io = super::shared::<K>().map(|record| record.facts.io);
+    let pm1 = io.and_then(|io| io.pm1a).map_or(0, |pm1| pm1.port);
+    let hidden = io.map_or(&[][..], |io| io.hidden);
     let mtrr = mtrr_pair();
     let id = cpu::cpuid(0, 0);
     let vendor = [id.ebx, id.edx, id.ecx];
@@ -770,6 +829,15 @@ pub fn start<K: RootBackend>(block: &mut K::Block) {
         Some((msr, value, _)) => info!("root-smoke: MTRR {msr:#x} retypes {value:#x}"),
         None => info!("root-smoke: no MTRR to set"),
     }
+    // SAFETY: as above, and the hiding checks follow T3's.
+    unsafe {
+        hiding::place(
+            memory::virt(base),
+            base,
+            CHECKS_CODE + checks_len as u64,
+            hidden,
+        )
+    };
 }
 
 /// The 32-bit interrupt gate to `offset`, below 4 GiB, in the GDT's 32-bit code segment.

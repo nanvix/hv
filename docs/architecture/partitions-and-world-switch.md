@@ -297,8 +297,8 @@ that the BTC paper predates, such as 1Ah, counts as affected unless it enumerate
 which the paper doesn't clear and which run no children on bare metal, and an IBPB drops the predicted types of branches
 only where CPUID, the SRSO paper's list of models, or family 19h's SBPB says so, SRSO counts on every family without
 SRSO_NO, since the SRSO paper names none, and TSA counts on every family from 19h on unless its CPUID bits say
-otherwise. On those CPUs, hv chooses these as well (planned: the SVM backend will apply them, and until then no guest
-but hv's own test guests runs under SVM, as the [SVM backend's gate](svm-backend.md#open-points) says):
+otherwise. On those CPUs, hv chooses these as well, and the SVM backend applies them ([the SVM backend's
+gate](svm-backend.md#open-points)):
 
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|

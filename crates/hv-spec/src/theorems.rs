@@ -210,6 +210,7 @@ pub open spec fn names(call: Call, p: PartitionId) -> bool {
         Call::SetVpCpuid { vp, .. } => vp.partition == p,
         Call::TranslateGva { vp, .. } => vp.partition == p,
         Call::AssertInterrupt { vp, .. } => vp.partition == p,
+        Call::AssertVirtualInterrupt { partition, .. } => partition == p,
         Call::Stats { scope } => match scope {
             StatsScope::Hv => false,
             StatsScope::Partition { partition } => partition == p,

@@ -277,6 +277,19 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   the effective type as on EPT. The kernel doesn't widen types by itself at run time, but an administrator can,
   through /proc/mtrr, and under NPT such a change doesn't reach past firmware's types; KVM on NPT ignores its guests'
   MTRRs altogether.
+- **The root's fetch while its MTRRs are off:** Linux turns its MTRRs off on each CPU while it programs them, which
+  makes every leaf of the root's NPT uncacheable, and the MSR accesses that it makes meanwhile exit, so the backend
+  fetches their bytes then. The root's fetch port reads the root's RAM through hv's write-back direct map under every
+  leaf type but write-combining, and hv's read sees what the root's accesses leave. Through an uncacheable leaf, over
+  memory that firmware's MTRRs make cacheable, the root's accesses are CD (APM Tables 15-19 and 15-20), which writes
+  back any copy newer than memory and invalidates it in every cache before it reaches memory (§7.4); over memory that
+  firmware makes uncacheable, hv's read takes that type too. hv's direct map holds the root's RAM write-back anyway,
+  so the fetch adds no alias, and §15.25.9 expects a VMM's types and a guest's to differ. hv's read writes nothing,
+  so it changes no line's bytes, and once the root turns its MTRRs back on, its accesses find what they would have
+  without it. Under a write-combining leaf, the root's write-back accesses would be WC, which doesn't probe the
+  caches, so the port refuses those leaves. Two residuals remain ([open points](svm-backend.md#open-points)): the
+  root's own write-combining mapping under an uncacheable leaf, and CR0.CD set, under which the APM leaves the L2
+  and L3 caches' behavior to the model (§7.6.2), as Linux has it throughout its MTRRs' programming.
 - **Firmware's TOP_MEM2 override:** AMD's firmware can make the memory from 4 GiB up to TOP_MEM2 write-back by
   default, in place of the MTRRs' default type, which the variable MTRRs still override (SYSCFG's MtrrTom2En and
   Tom2ForceMemTypeWB; Linux allows for it in `amd_special_default_mtrr`). hv-hwspec's SVM-only `svm::mtrr` adds the
@@ -432,7 +445,7 @@ Steps, paging-ept's unless named:
    refusal (#1869).
 
 Steps 1, 2 and 2b need no SVM hardware model, so they landed first. Step 3 is on main (#1855), and so is step 4's
-code (#1828). Its rows, and the lift of the root NPT's deposit refusal (#1869), come with the root's SVM path.
+code (#1828). Its rows, and the lift of the root NPT's deposit refusal (#1869), are on main too (#1918).
 
 Related: [the SVM backend](svm-backend.md), [capabilities, control blocks, and exits](svm-control-blocks.md),
 [virtualization interface](virtualization-interface.md), [memory](memory.md), [verification](verification.md).
