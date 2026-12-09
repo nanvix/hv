@@ -106,8 +106,9 @@ pub const VP_FRAMES: u64 = 4;
 /// triple fault shut down parks shut, and its entry keeps the slot's token for the parked record
 /// (`shut`), which the next hold redeems. Its view may be `stale` if a dispatch, not the port,
 /// parked the record: the port hasn't seen the run that shut the VP down. A stage B VP's entry
-/// also keeps its view's IA32_TSC_DEADLINE while the port owns its record (`deadline`): its APIC
-/// side's, as the port last read or wrote it, which its record doesn't hold.
+/// also keeps its view's IA32_TSC_DEADLINE while the port owns its record (`deadline`), which its
+/// record doesn't hold: its APIC side's, as the last hold read it, or what `set` since wrote to
+/// the view, which doesn't reach the side.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
@@ -1447,7 +1448,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         };
         if e.shut {
             // The VP is parked shut: its token redeems the record that was parked, which no
-            // dispatch ran since. A view that the port parked agrees with it, and stays.
+            // dispatch ran since. A view that the port parked agrees with it, and stays, events
+            // included: IPIs may still pend at a stage B VP's side, which the call that revives
+            // the VP reads.
             let Entry {
                 slot: s,
                 frames: owned,
@@ -1510,6 +1513,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             proof {
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                proofs::lemma_from_child(vp2.events, p as nat);
             }
             return Ok(());
         }
@@ -1542,6 +1546,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proof {
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                    proofs::lemma_from_child(vp2.events, p as nat);
                 }
                 Ok(())
             },
@@ -1674,7 +1679,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let features = self.features(p, i);
         let rec = self.record(p, i);
         if n == name::TSC_DEADLINE.0 && rec.apic {
-            // A stage B VP's deadline is its APIC side's, which the entry keeps as the view has it.
+            // A stage B VP's deadline isn't its record's: the entry keeps it as the view has it.
             return match &self.entries[key(p, i)] {
                 Some(e) => e.deadline as u128,
                 None => unreached(),

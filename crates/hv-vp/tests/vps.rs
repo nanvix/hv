@@ -414,6 +414,16 @@ fn on_side(directory: &VpDirectory, i: u64, f: impl FnOnce(&mut Local)) {
     handle.release_write(cell);
 }
 
+/// Arms the timer of VP `i` of `P`'s vLAPIC in TSC-deadline mode, at `deadline`, as its guest's
+/// writes would.
+fn arm(directory: &VpDirectory, i: u64, deadline: u64) {
+    on_side(directory, i, |l| {
+        assert_eq!(l.vlapic.xapic_write(0xf, 0x1ff), Some(Effect::None));
+        assert_eq!(l.vlapic.xapic_write(0x32, 0x4_0040), Some(Effect::None));
+        l.vlapic.set_tsc_deadline(deadline);
+    });
+}
+
 #[test]
 fn a_hold_reads_a_stage_b_vps_deadline_from_its_apic_side() {
     let (mut port, directory, mut frames) = port(1..=8);
@@ -425,12 +435,7 @@ fn a_hold_reads_a_stage_b_vps_deadline_from_its_apic_side() {
     // A new VP's view has no deadline yet: IA32_TSC_DEADLINE reads its reset value.
     assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 0);
     port.finalize(P);
-    // The VP's vLAPIC arms its timer in TSC-deadline mode, as its guest's writes would.
-    on_side(directory, 0, |l| {
-        assert_eq!(l.vlapic.xapic_write(0xf, 0x1ff), Some(Effect::None));
-        assert_eq!(l.vlapic.xapic_write(0x32, 0x4_0040), Some(Effect::None));
-        l.vlapic.set_tsc_deadline(1000);
-    });
+    arm(directory, 0, 1000);
     assert_eq!(port.hold(P, 0, ME), Ok(()));
     assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 1000);
     port.release();
@@ -438,9 +443,34 @@ fn a_hold_reads_a_stage_b_vps_deadline_from_its_apic_side() {
     on_side(directory, 0, |l| l.vlapic.set_tsc_deadline(2000));
     assert_eq!(port.hold(P, 0, ME), Ok(()));
     assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 2000);
+    // `set` writes the view's deadline, which `get` reads back.
+    port.set(P, 0, name::TSC_DEADLINE.0, 3000);
+    assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 3000);
     port.release();
     // A stage A VP holds the register at zero, in its record.
     assert_eq!(port.hold(P, 1, ME), Ok(()));
     assert_eq!(port.get(P, 1, name::TSC_DEADLINE.0), 0);
+    port.release();
+}
+
+#[test]
+fn a_shut_down_stage_b_vp_shows_the_deadline_that_its_last_run_left() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 0);
+    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+    // The run arms the timer, then a triple fault shuts the VP down, and hv's glue parks it shut.
+    arm(directory, 0, 1000);
+    claim.get_mut().block.set_activity(Activity::Shutdown);
+    port.park_shut(P, 0, claim);
+    // The first hold reads the side, as the run left it.
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 1000);
+    port.release();
+    // The release parks the VP shut again, and the next hold keeps its view.
+    assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 1000);
     port.release();
 }

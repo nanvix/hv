@@ -14,7 +14,7 @@ use hv_spec::hypercall::{Call, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::proofs::lemma_vp_update;
-use hv_spec::state::{Activity, Event, IrqSource, Partition, RunState, State, Vp};
+use hv_spec::state::{Activity, Event, Partition, RunState, State, Vp};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
@@ -24,6 +24,7 @@ use super::spec::{
 };
 use super::*;
 use crate::ports::spec::{pool_of, retabled};
+use crate::ports::vps::from_child;
 
 verus! {
 
@@ -806,7 +807,8 @@ pub(super) proof fn lemma_unrefreshed(s: State, v: VpRef)
 
 /// A table whose VP directory refreshed VP `v` from its record, once the lock holder held it,
 /// refines `pre` with the VP refreshed, which meets the invariant: only the VP's registers,
-/// activity, and pending events changed, and the VMM is the source of the events.
+/// activity, and pending events changed, and the events come from the sources that hv-spec permits
+/// at the VP (`from_child`).
 pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -834,10 +836,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
             let vp = a[v.index];
             &&& a == b.insert(v.index, vp)
             &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[v.index] })
-            &&& forall|e: Event| #[trigger]
-                vp.events.contains(e) ==> e.source is Vmm || (e.source matches IrqSource::Vp {
-                    from,
-                } && from.partition == v.partition)
+            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> from_child(e, v.partition)
         }),
     ensures
         ({
@@ -857,7 +856,9 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
     assert forall|e: Event| #[trigger] vp.events.contains(e) implies pre.permitted_source(
         v,
         e.source,
-    ) by {}
+    ) by {
+        reveal(from_child);
+    }
     lemma_vp_update(pre, v, vp);
     assert(lin.vp(v) == vp);
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
@@ -930,10 +931,7 @@ pub(super) proof fn lemma_held<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
             let vp = a[v.index];
             &&& a == b.insert(v.index, vp)
             &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[v.index] })
-            &&& forall|e: Event| #[trigger]
-                vp.events.contains(e) ==> e.source is Vmm || (e.source matches IrqSource::Vp {
-                    from,
-                } && from.partition == v.partition)
+            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> from_child(e, v.partition)
         }),
     ensures
         refreshed(pre, pre.with_vp(v, mid.vps.vps(v.partition)[v.index]), v),
@@ -946,7 +944,9 @@ pub(super) proof fn lemma_held<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     assert forall|e: Event| #[trigger] vp.events.contains(e) implies pre.permitted_source(
         v,
         e.source,
-    ) by {}
+    ) by {
+        reveal(from_child);
+    }
     lemma_vp_update(pre, v, vp);
     assert(pre.with_vp(v, vp).vp(v) == vp);
 }

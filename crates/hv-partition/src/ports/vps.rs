@@ -95,6 +95,14 @@ pub struct CpuidEntry {
     pub result: [u32; 4],
 }
 
+/// Event `e`, pending at a VP of child `p`, comes from a source that hv-spec permits there
+/// (`State::permitted_source`) and that the VP's view holds: the VMM, or one of `p`'s VPs. It's
+/// opaque, so that the calls that only pass it on don't unfold it.
+#[verifier::opaque]
+pub open spec fn from_child(e: Event, p: nat) -> bool {
+    e.source is Vmm || (e.source matches IrqSource::Vp { from } && from.partition == p)
+}
+
 /// The VP directory.
 pub trait Vps: Sized {
     /// The phase of the child in slot `p`, as a dispatch reads it, or `None` if the slot holds no
@@ -460,16 +468,18 @@ pub trait Vps: Sized {
 
     /// Holds VP `i` of child `p`, which is finalized, for the lock holder, unless a dispatch runs
     /// it: no dispatch runs the VP until `release`. A dispatch that only checks the VP holds it
-    /// briefly, and the hold waits for it. The VP's view is then exact: its registers, activity,
-    /// and pending events are refreshed from its record, and for a stage B VP from its APIC side,
-    /// and its pending events come from the VMM or from its child's VPs, the sources that hv-spec
-    /// permits at a child's VP. If the VP runs, nothing changes, and the CPU that runs it isn't
-    /// `me`, the caller's, since a dispatch parks its VP before it returns. A VP of a child in
-    /// setup needs no hold. A VP whose view is shut down doesn't run: no dispatch takes it until a
-    /// call revives it under the lock, so its hold keeps its view and can only add pending events.
-    /// One that a triple fault shut down while the view still shows it otherwise may still be kept
-    /// by its dispatch until hv's glue parks it (`park_shut`), so the hold may still find it
-    /// running, but not once it's parked shut.
+    /// briefly, and the hold waits for it. The VP's view is then exact, but for a shut-down VP's
+    /// pending events (below): its registers, activity, and pending events are refreshed from its
+    /// record, and for a stage B VP from its APIC side, and its pending events come from the
+    /// sources that hv-spec permits at a child's VP (`from_child`). If the VP runs, nothing
+    /// changes, and the CPU that runs it isn't `me`, the caller's, since a dispatch parks its VP
+    /// before it returns. A VP of a child in setup needs no hold. A VP whose view is shut down
+    /// doesn't run: no dispatch takes it until a call revives it under the lock, so its hold keeps
+    /// its view and can only add pending events. It needn't add those that IPIs pended at a stage B
+    /// VP's APIC side meanwhile: the call that revives the VP takes them, with the side that it
+    /// writes. One that a triple fault shut down while the view still shows it otherwise may still
+    /// be kept by its dispatch until hv's glue parks it (`park_shut`), so the hold may still find
+    /// it running, but not once it's parked shut.
     fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
@@ -504,8 +514,7 @@ pub trait Vps: Sized {
                         ..before[i as nat]
                     })
                     &&& forall|e: Event| #[trigger]
-                        vp.events.contains(e) ==> e.source is Vmm || (
-                        e.source matches IrqSource::Vp { from } && from.partition == p as nat)
+                        vp.events.contains(e) ==> from_child(e, p as nat)
                     &&& before[i as nat].activity is Shutdown ==> {
                         &&& vp == (Vp { events: vp.events, ..before[i as nat] })
                         &&& before[i as nat].events.subset_of(vp.events)

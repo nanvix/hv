@@ -670,10 +670,11 @@ pub closed spec fn refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record
 }
 
 /// View `vp` of a stage B VP whose record is `rec` and whose APIC side is `side`, refreshed from
-/// both, as hv-vp's model of the VP has them (`Record::view_b`) but for the PIC's event, which the
-/// VP's run page holds: the record's registers, with the vLAPIC's in place of the APIC's names and
-/// its x2APIC ID as `InitialApicId` (`abi::apic::written_regs`); the side's activity, but for a
-/// shutdown, which the record holds; and the side's pending events.
+/// both, as hv-vp's model of the VP has them (`Record::view_b`), but for the PIC's event, which the
+/// VP's run page holds, and a shutdown, which only the record holds: the record's registers, with
+/// the vLAPIC's in place of the APIC's names and its x2APIC ID as `InitialApicId`
+/// (`abi::apic::written_regs`); the side's activity, or Shutdown if the record's is; and the
+/// side's pending events.
 pub closed spec fn refreshed_b<B: ControlBlock>(
     vp: Vp,
     features: u64,
