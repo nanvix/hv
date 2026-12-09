@@ -667,23 +667,28 @@ fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
     port.finalize(P);
     let slot = directory.slot(P.into(), 0);
-    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
-    claim.get_mut().block.set_activity(Activity::Shutdown);
-    port.park_shut(P, 0, claim);
-    // A write of other registers leaves the VP shut down.
-    assert_eq!(port.hold(P, 0, ME), Ok(()));
-    assert!(port.set_apic(P, 0, &[(name::CR8.0, 1)]).0);
-    port.release();
-    assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
-    // The internal activity state's write revives it: a dispatch can take it again.
-    assert_eq!(port.hold(P, 0, ME), Ok(()));
-    assert!(
-        port.set_apic(P, 0, &[(name::INTERNAL_ACTIVITY_STATE.0, 0)])
-            .0
-    );
-    assert_eq!(port.get_apic(P, 0).activity, 0);
-    port.release();
-    let claim = slot.hold(CPU).expect("an idle VP");
-    assert_eq!(claim.get().block.activity(), Activity::Active);
-    slot.park(claim);
+    let activity = name::INTERNAL_ACTIVITY_STATE.0;
+    for (value, side) in [
+        (0, hv_vp::apic::Activity::Active),
+        (2, hv_vp::apic::Activity::Halted),
+    ] {
+        let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+        claim.get_mut().block.set_activity(Activity::Shutdown);
+        port.park_shut(P, 0, claim);
+        // A write of other registers leaves the VP shut down.
+        assert_eq!(port.hold(P, 0, ME), Ok(()));
+        assert!(port.set_apic(P, 0, &[(name::CR8.0, 1)]).0);
+        port.release();
+        assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
+        // The internal activity state's write revives it, whatever activity it writes: a dispatch
+        // can take it again, and the side holds the activity, which a halt keeps there.
+        assert_eq!(port.hold(P, 0, ME), Ok(()));
+        assert!(port.set_apic(P, 0, &[(activity, value)]).0);
+        assert_eq!(port.get_apic(P, 0).activity, value as u64);
+        port.release();
+        let claim = slot.hold(CPU).expect("an idle VP");
+        assert_eq!(claim.get().block.activity(), Activity::Active);
+        slot.park(claim);
+        on_side(directory, 0, |l| assert_eq!(l.activity, side));
+    }
 }
