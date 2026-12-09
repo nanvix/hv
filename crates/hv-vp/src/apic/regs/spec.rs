@@ -14,7 +14,7 @@ use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
 use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
 use hv_spec::abi::U64_RANGE;
-use hv_spec::abi::apic::{base_change, nmi_pending, stored, value_of};
+use hv_spec::abi::apic::{base_change, nmi_pending, stored, value_of, written_regs};
 use hv_spec::abi::reg;
 use hv_spec::exit::{is_init, is_sipi};
 use hv_spec::prim::{RegId, Regs};
@@ -235,6 +235,16 @@ pub open spec fn holds_side(regs: Regs, l: LocalView) -> bool {
         == l.apic.x2apic_id as int
     &&& regs.contains_key(reg(name::TSC_DEADLINE)) && regs[reg(name::TSC_DEADLINE)]
         == l.deadline as int
+}
+
+/// Registers `regs` with APIC side `l`'s in place of the APIC's names, as a stage B VP's model
+/// has them (`Record::view_b`): the vLAPIC's stored registers, IA32_APIC_BASE, and
+/// IA32_TSC_DEADLINE (hv-spec's `abi::apic::written_regs`), and the x2APIC ID as `InitialApicId`.
+pub open spec fn side_regs(regs: Regs, l: LocalView) -> Regs {
+    written_regs(regs, l.apic, l.base, l.deadline).insert(
+        reg(name::INITIAL_APIC_ID),
+        l.apic.x2apic_id as int,
+    )
 }
 
 } // verus!
