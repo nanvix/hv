@@ -46,6 +46,10 @@ pub struct Directory {
     /// The VPs that a triple fault shut down, which `park_shut` parked: inactive too, and a
     /// stage B one's internal activity state reads 0, as hv-spec derives it (`get_apic`).
     pub shut: BTreeSet<(u16, u32)>,
+    /// The task priority that a stage B VP's APIC side holds, 0 unless set, whose class its CR8
+    /// reads (`get_apic`), as hv-spec derives CR8 from the TPR: a write of CR8 to the record
+    /// (`set`) doesn't reach it.
+    pub tpr: BTreeMap<(u16, u32), u64>,
     /// The vectors of the events that the VMM asserted for the VPs, 2 for an NMI.
     pub events: BTreeMap<(u16, u32), BTreeSet<u32>>,
     /// The VP that the lock holder holds.
@@ -245,6 +249,7 @@ impl Vps for Directory {
         self.regs.remove(&(p, i));
         self.halted.remove(&(p, i));
         self.shut.remove(&(p, i));
+        self.tpr.remove(&(p, i));
         self.events.remove(&(p, i));
         self.cpuid.remove(&(p, i));
         self.states.remove(&(p, i));
@@ -349,8 +354,8 @@ impl Vps for Directory {
     }
 
     /// The double keeps no APIC side: a stage B VP's registers read as its map holds them, with
-    /// IA32_TSC_DEADLINE as written, CR8 as the record's, a shut-down VP's internal activity state
-    /// as 0, and another VP that isn't active as halted.
+    /// IA32_TSC_DEADLINE as written, CR8 as its TPR's class (`tpr`), a shut-down VP's internal
+    /// activity state as 0, and another VP that isn't active as halted.
     fn get_apic(&mut self, p: u16, i: u32) -> ApicRegs {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
@@ -362,7 +367,7 @@ impl Vps for Directory {
             apic_base: reg(name::APIC_BASE),
             initial_apic_id: reg(name::INITIAL_APIC_ID),
             tsc_deadline: reg(name::TSC_DEADLINE),
-            cr8: reg(name::CR8),
+            cr8: self.tpr.get(&(p, i)).copied().unwrap_or(0) >> 4,
             activity: if halted { 2 } else { 0 },
         }
     }

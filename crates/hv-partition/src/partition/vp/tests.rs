@@ -989,3 +989,19 @@ fn the_vp_double_reads_a_halted_stage_b_vps_activity_state_as_2_and_a_shut_ones_
     assert_eq!(t.vps.get_apic(1, 0).activity, 0);
     t.vps.release();
 }
+
+#[test]
+fn the_vp_double_reads_a_stage_b_vps_cr8_as_its_tprs_class_not_the_records() {
+    use hv_abi_verus::register::register_name::{APIC_BASE, CR8};
+    let mut t = vp();
+    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
+    t.vps
+        .regs
+        .insert((1, 0), [(APIC_BASE.0, 0xfee0_0900)].into());
+    // In setup, `set` writes the record's CR8, which doesn't reach the APIC side's TPR.
+    t.vps.set(1, 0, CR8.0, 3);
+    assert_eq!(t.vps.get_apic(1, 0).cr8, 0);
+    // A TPR at class 5, as the side's write of CR8 leaves it, reads 5.
+    t.vps.tpr.insert((1, 0), 0x50);
+    assert_eq!(t.vps.get_apic(1, 0).cr8, 5);
+}
