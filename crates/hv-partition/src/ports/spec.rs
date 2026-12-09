@@ -1,6 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::register::register_name as name;
+use hv_spec::abi::decode::vp::apic_entry;
 use hv_spec::prim::*;
 use hv_spec::state::*;
 use vstd::prelude::*;
@@ -127,6 +129,48 @@ pub open spec fn retabled(
     &&& forall|f: Frame| #[trigger]
         to.contains(f) && !from.contains(f) ==> before.contains_key(f) && before[f] == (
         FrameState::HvPool { user: None })
+}
+
+/// Register `n` is one that a stage B VP's APIC side holds, rather than its record (docs/abi.md,
+/// "Stage B"): IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, CR8, or the internal activity
+/// state.
+pub open spec fn apic_held(n: nat) -> bool {
+    ||| n == name::APIC_BASE.0
+    ||| n == name::INITIAL_APIC_ID.0
+    ||| n == name::TSC_DEADLINE.0
+    ||| n == name::CR8.0
+    ||| n == name::INTERNAL_ACTIVITY_STATE.0
+}
+
+/// The first `k` of SetVpRegisters' `entries`, by name and value, applied to stage B VP `v` as
+/// hv-spec's fold applies them (`abi::decode::vp::folded`), each against the VP that the earlier
+/// ones left (`abi::decode::vp::apic_entry`), but only those that name a register that the APIC
+/// side holds (`apic_held`): what they write, and the VP's activity after them, or `None` once one
+/// fails. The others are the record's registers, which no entry of these reads.
+pub open spec fn apic_fold(v: Vp, entries: Seq<(u32, u128)>, k: nat) -> Option<(Regs, Activity)>
+    decreases k,
+{
+    if k == 0 {
+        Some((Map::empty(), v.activity))
+    } else {
+        match apic_fold(v, entries, (k - 1) as nat) {
+            Some((w, activity)) => {
+                let (n, value) = entries[k - 1];
+                if apic_held(n as nat) {
+                    apic_entry(
+                        Vp { regs: v.regs.union_prefer_right(w), ..v },
+                        w,
+                        activity,
+                        n as nat,
+                        value as int,
+                    )
+                } else {
+                    Some((w, activity))
+                }
+            },
+            None => None,
+        }
+    }
 }
 
 } // verus!
