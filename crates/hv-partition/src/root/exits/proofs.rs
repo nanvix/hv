@@ -72,6 +72,7 @@ pub proof fn lemma_cr4_write_faults(f: Cr4Features, s: CrState, value: u64, hide
     lemma_bit_if(f.lass, 0x800_0000);
     lemma_bit_if(f.lam, 0x1000_0000);
     lemma_supported(
+        cr4_supported(f),
         cr4_bit_if(f.umip, 0x800),
         cr4_bit_if(f.la57, 0x1000),
         cr4_bit_if(f.vmx, 0x2000),
@@ -130,9 +131,11 @@ proof fn lemma_subset(value: u64, view: u64, cpu: u64)
 }
 
 /// With VMX, SMX, user interrupts, and FRED unsupported, and CET too where hv owns its bit, the CR4
-/// bits that hv owns, `owned`, are reserved.
+/// bits that hv owns, `owned`, are reserved. Naming the supported mask keeps the feature union
+/// out of the disjointness fact that the caller uses.
 #[verifier::bit_vector]
 proof fn lemma_supported(
+    supported: u64,
     umip: u64,
     la57: u64,
     vmxe: u64,
@@ -153,6 +156,8 @@ proof fn lemma_supported(
     owned: u64,
 )
     requires
+        supported == 0x7ffu64 | (umip | la57 | vmxe | smxe | fsgsbase | pcide | osxsave | kl | smep
+            | smap) | pke | cet | pks | uintr | lass | lam_sup | fred,
         umip & !0x800u64 == 0,
         la57 & !0x1000u64 == 0,
         vmxe == 0,
@@ -172,8 +177,7 @@ proof fn lemma_supported(
         fred == 0,
         owned == 0x1_0200_6000u64 || (owned == 0x1_0280_6000u64 && cet == 0),
     ensures
-        (0x7ffu64 | (umip | la57 | vmxe | smxe | fsgsbase | pcide | osxsave | kl | smep | smap)
-            | pke | cet | pks | uintr | lass | lam_sup | fred) & owned == 0,
+        supported & owned == 0,
 {
 }
 
