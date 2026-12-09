@@ -1078,3 +1078,27 @@ fn the_vp_double_reads_and_writes_a_held_stage_b_vps_apic_state() {
     assert_eq!(t.vps.get(1, 0, TSC_DEADLINE.0), 0);
     t.vps.release();
 }
+
+#[test]
+fn the_vp_double_reads_and_restores_a_stage_b_vps_apic_state_in_its_mode() {
+    use hv_abi_verus::register::register_name::{APIC_BASE, INITIAL_APIC_ID};
+    let mut t = vp();
+    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
+    t.vps.regs.insert(
+        (1, 0),
+        [(APIC_BASE.0, 0xfee0_0900), (INITIAL_APIC_ID.0, 0x13)].into(),
+    );
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    assert_eq!(t.vps.hold(1, 0, 0), Ok(()));
+    // In xAPIC mode, the ID is in bits 31:24, and the DFR reads its bits 27:0 set.
+    let s = t.vps.get_apic_state(1, 0);
+    assert_eq!((s[0], s[2], s[3]), (0x13 << 24, 0, 0xffff_ffff));
+    // In x2APIC mode, the ID reads whole, the LDR as the ID derives it (cluster 1, bit 3), and the
+    // DFR as 0; a restore of that state is taken.
+    assert!(t.vps.set_apic(1, 0, &[(APIC_BASE.0, 0xfee0_0d00)]).0);
+    let s = t.vps.get_apic_state(1, 0);
+    assert_eq!((s[0], s[2], s[3]), (0x13, (1 << 16) | (1 << 3), 0));
+    assert!(t.vps.set_apic_state(1, 0, &s).0);
+    assert_eq!(t.vps.get_apic_state(1, 0), s);
+    t.vps.release();
+}

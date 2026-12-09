@@ -444,20 +444,29 @@ impl Vps for Directory {
     }
 
     /// The double keeps no APIC side: a held stage B VP's `APIC` state is the one that
-    /// SetVpState last set, or else its power-up one, as xAPIC mode reads it: its `InitialApicId`
-    /// in bits 31:24, the vLAPIC's version, the DFR's and the LVT's power-up values, and an SVR of
-    /// FFh. Its IRR words are its events', with bit 2 for a pending NMI.
+    /// SetVpState last set, or else its power-up one: the vLAPIC's version, the DFR's and the LVT's
+    /// power-up values, and an SVR of FFh. Either way, the ID, the LDR and the DFR read as the mode
+    /// that IA32_APIC_BASE selects reads them: in x2APIC mode, `InitialApicId`, the logical ID that
+    /// it derives, and 0; in xAPIC mode, `InitialApicId` in bits 31:24, the LDR as set, and the DFR
+    /// with bits 27:0 set. Its IRR words are its events', with bit 2 for a pending NMI.
     fn get_apic_state(&mut self, p: u16, i: u32) -> [u32; APIC_STATE_DWORDS] {
         assert!(self.exists(p, i) && self.held == Some((p, i)));
         let regs = self.regs.get(&(p, i)).expect("a stage B VP's registers");
-        assert!(regs.contains_key(&name::APIC_BASE.0), "a stage B VP");
+        let base = *regs.get(&name::APIC_BASE.0).expect("a stage B VP");
         let id = regs.get(&name::INITIAL_APIC_ID.0).copied().unwrap_or(0) as u32;
         let mut s = self.apic_states.get(&(p, i)).copied().unwrap_or_else(|| {
             let mut s = [0; APIC_STATE_DWORDS];
-            (s[0], s[1], s[3], s[4]) = (id << 24, 0x0005_0014, 0xffff_ffff, 0xff);
+            (s[1], s[3], s[4]) = (0x0005_0014, 0xffff_ffff, 0xff);
             s[32..38].fill(0x1_0000);
             s
         });
+        // IA32_APIC_BASE's EN and EXTD select x2APIC mode.
+        if base & 0xc00 == 0xc00 {
+            let logical = (((id & 0xf_fff0) >> 4) << 16) | (1 << (id & 0xf));
+            (s[0], s[2], s[3]) = (id, logical, 0);
+        } else {
+            (s[0], s[3]) = (id << 24, s[3] | 0x0fff_ffff);
+        }
         s[21..29].fill(0);
         for &v in self.events.get(&(p, i)).into_iter().flatten() {
             if v == 2 || (16..256).contains(&v) {
