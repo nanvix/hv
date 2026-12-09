@@ -87,15 +87,19 @@ fn a_state_that_the_vlapic_takes_drops_the_latches() {
 
 #[test]
 fn a_disabled_vlapic_takes_only_the_state_that_it_reports() {
-    let mut l = Local::power_up(0);
+    let mut l = latched(0);
     assert!(l.vlapic.set_apic_base(0xfee0_0100, 39));
-    let mut s = l.state();
-    // The pending NMI is the one thing that the state may change.
-    s[21] = 4;
-    assert!(l.set_state(&s));
-    assert!(l.nmi);
+    let reported = l.state();
+    // Any other state changes nothing, the latches included.
+    let mut s = reported;
     s[4] = 0x1ff;
     assert!(!l.set_state(&s));
+    assert_eq!((l.nmi, l.init, l.sipi), (false, true, Some(0x9a)));
+    // The pending NMI is the one thing that the state may change.
+    let mut s = reported;
+    s[21] = 4;
+    assert!(l.set_state(&s));
+    assert_eq!((l.nmi, l.init, l.sipi), (true, false, None));
 }
 
 #[test]
