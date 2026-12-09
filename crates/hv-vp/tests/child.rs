@@ -11,6 +11,7 @@ use std::alloc::{Layout, alloc};
 use std::cell::OnceCell;
 
 use hv_abi_verus::vp::WakeSet;
+use hv_shootdown::partition::Kick;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
@@ -20,9 +21,8 @@ use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
-use hv_vp::apic::history::LocalHistory;
-use hv_vp::apic::{Activity as Side, Local, LocalCell, LocalPred, store};
-use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, take_event};
+use hv_vp::apic::{Activity as Side, Local, store};
+use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows, delivery_ok, take_event};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
@@ -34,7 +34,6 @@ use hv_vp::root::complete;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
-use vstd::rwlock::RwLock;
 
 use mock::{Block, Cpu, IF, Run};
 
@@ -161,7 +160,7 @@ struct Hv<'a> {
     refuses: bool,
     /// The page's MSR writes that reached the partition table, by MSR and value.
     page_writes: Vec<(u32, u64)>,
-    /// A directory of its own, whose VP 0's slot holds the VP's APIC side (`Host::local`).
+    /// A directory of its own, whose VP 0's slot holds the VP's APIC side.
     own: OnceCell<Directory<Record<Block>, Heap>>,
     /// The VP's APIC side leaves its slot at each exit, which no dispatch finds.
     drops: bool,
@@ -176,7 +175,16 @@ struct Hv<'a> {
     deadlines: Vec<u64>,
 }
 
+impl Kick for Hv<'_> {
+    fn kick(&self, _: usize) {
+        panic!("no remote runner in the child fixture");
+    }
+}
+
 impl Host<Block> for Hv<'_> {
+    type Memory = Heap;
+    type Kicks = Self;
+
     fn inputs(&mut self, _: &Record<Block>) -> Option<Inputs> {
         if self.bad_inputs {
             return None;
@@ -255,16 +263,14 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn local(
-        &self,
-    ) -> (
-        &RwLock<LocalCell, LocalPred>,
-        Tracked<&LocalHistory::Instance>,
-    ) {
-        self.own
-            .get_or_init(|| Directory::new(1, 1, RULES))
-            .slot(0, 0)
-            .local()
+    fn apic_bus(&self) -> ApicBus<'_, Record<Block>, Heap, Self> {
+        ApicBus {
+            directory: self.own.get_or_init(|| Directory::new(1, 1, RULES)),
+            partition: 0,
+            vp: 0,
+            cpu: 0,
+            kicks: self,
+        }
     }
 
     fn refresh(&mut self) -> bool {
@@ -290,7 +296,7 @@ impl Host<Block> for Hv<'_> {
     fn exited(&mut self, info: &ExitInfo) {
         self.reasons.push(info.reason);
         if self.drops {
-            let (lock, history) = self.local();
+            let (lock, history) = self.apic_bus().local();
             store(lock, history, None);
         }
     }
@@ -573,13 +579,13 @@ fn x2apic(vectors: &[u8]) -> Local {
 /// Makes `rec` a stage B VP's whose slot, `hv`'s, holds `local`, or no APIC side.
 fn stage_b(rec: &mut Record<Block>, hv: &Hv, local: Option<Local>) {
     rec.apic = true;
-    let (lock, history) = hv.local();
+    let (lock, history) = hv.apic_bus().local();
     store(lock, history, local);
 }
 
 /// What `f` reads of the APIC side in `hv`'s slot.
 fn read<R>(hv: &Hv, f: impl FnOnce(&Local) -> R) -> R {
-    let handle = hv.local().0.acquire_read();
+    let handle = hv.apic_bus().local().0.acquire_read();
     let r = f(handle.borrow().local.as_ref().expect("an APIC side"));
     handle.release_read();
     r
@@ -1939,7 +1945,7 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
             injection: Some(event),
             ..Hv::default()
         };
-        let (lock, history) = hv.local();
+        let (lock, history) = hv.apic_bus().local();
         store(lock, history, Some(local));
         cpu.script([Run::exit(IO, 1)]);
         assert_eq!(
@@ -1996,7 +2002,7 @@ fn a_dispatch_reports_its_vps_timer_deadline_in_the_run_page() {
             armed,
             ..Hv::default()
         };
-        let (lock, history) = hv.local();
+        let (lock, history) = hv.apic_bus().local();
         store(lock, history, Some(timed(&[], 1000)));
         let stop = if armed == 0 {
             Stop::Interrupted
@@ -2080,7 +2086,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
             windows,
             ..Hv::default()
         };
-        let (lock, history) = hv.local();
+        let (lock, history) = hv.apic_bus().local();
         store(lock, history, Some(local));
         let wakes = !injected.is_empty();
         if wakes {
@@ -2110,7 +2116,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         };
         let mut local = timed(&[], 1000);
         local.activity = Side::Halted;
-        let (lock, history) = hv.local();
+        let (lock, history) = hv.apic_bus().local();
         store(lock, history, Some(local));
         if stop != Stop::Halted {
             cpu.script([Run::exit(IO, 1)]);
@@ -2136,7 +2142,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         let mut hv = Hv::default();
         let mut local = x2apic(&[]);
         local.activity = activity;
-        let (lock, history) = hv.local();
+        let (lock, history) = hv.apic_bus().local();
         store(lock, history, Some(local));
         let wakes = stop != Stop::Halted;
         if wakes {

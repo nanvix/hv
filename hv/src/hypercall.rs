@@ -36,6 +36,7 @@ use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::{self, read_tsc};
 use hv_mm::frames::{Census, Frames};
 use hv_partition::partition::Partitions;
+use hv_shootdown::partition::Kick;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
 use hv_spec::hypercall::Output;
 use hv_spec::state::State;
@@ -53,7 +54,7 @@ use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::ports::space::Space;
 use crate::root::{Hiding, RootSpace};
 use crate::shootdown::{self, Generations};
-use crate::{log, memory, percpu, root, smp, stats, stop, tsc, world};
+use crate::{log, memory, percpu, smp, stats, stop, tsc, world};
 
 /// How long one execution of a rep call may run before it continues, in microseconds: about
 /// 50 µs after the exit (docs/PLAN.md §4.8).
@@ -481,10 +482,9 @@ impl<T: Table> Components<T> {
             }
             guard.unlock();
             while rearm != 0 {
-                let target = &percpu::cpus()[rearm.trailing_zeros() as usize];
+                let cpu = rearm.trailing_zeros() as usize;
                 rearm &= rearm - 1;
-                root::recall(target);
-                smp::kick(target);
+                smp::VpKicks.kick(cpu);
             }
         }
     }

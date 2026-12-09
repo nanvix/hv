@@ -9,20 +9,29 @@ use vstd::prelude::*;
 use hv_abi_verus::policy::hypercall_msr::ENABLE;
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
+use hv_shootdown::partition::Kick;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::exit::CrOp;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 
-use super::Handled;
+use super::{ApicBus, Handled};
 use crate::apic::access::{Access, Outcome};
+use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
 use crate::root::spec::{completed, cr_state, long_mode, with_edx_eax};
 use crate::vps::xsave::spec::xcr0_ok;
 
 verus! {
+
+impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
+    pub open spec fn wf(&self) -> bool {
+        self.directory.wf() && self.partition < self.directory.len() && self.cpu
+            < self.directory.cpus()
+    }
+}
 
 /// The value that a MOV to a control register from general register `gpr` writes in guest `g`:
 /// the register's low 32 bits outside 64-bit mode.

@@ -356,8 +356,9 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
   finds the receiver's CPU and kicks it, and the gate or the NMI exit ends the run, as KVM orders a vCPU's mode
   against its kicks. A halted VP decides to halt under its own vLAPIC lock, so a sender either finds the vector taken
   or the VP halted. A sender never waits for a kicked CPU, so kicks add no wait to the vLAPIC locks or to hv's lock.
-- **A receiver that runs on another CPU** gets a kick: hv marks that CPU, as the shootdown's kicks do, and sends it an
-  NMI. The entry gate holds back an entry that the kick beats. The run ends **interrupted**, so `hvdrv` dispatches the
+- **A receiver that runs on another CPU** gets a kick: hv closes that CPU's entry gate before marking it and sending
+  or coalescing an NMI. This is the same operation as a timer rearm; it does not depend on shootdown membership.
+  The entry gate holds back an entry that the kick beats. The run ends **interrupted**, so `hvdrv` dispatches the
   VP again at once, and hv injects the vector. The receiver's CPU serves the mark in its NMI handler, as for the
   shootdown's kicks. A kick that finds the CPU back in the root is still hv's: its mark explains the NMI, which never
   reaches the root. One that finds the CPU running another VP only ends that VP's run **interrupted**. NMIs don't

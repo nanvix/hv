@@ -165,7 +165,7 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
 /// the root's TSC now (`apic::timer::reported`), and 0 for a stage A VP's.
 fn run_page_deadline<B: ControlBlock, H: Host<B>>(host: &H, apic: bool) -> u64 {
     if apic {
-        let (lock, _) = host.local();
+        let (lock, _) = host.apic_bus().local();
         reported(armed_deadline(lock), host.tsc(), host.tsc_offset())
     } else {
         0

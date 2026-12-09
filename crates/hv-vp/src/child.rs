@@ -37,6 +37,7 @@ use hv_abi_verus::policy::hypercall_msr::ENABLE;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
 use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::cr::CrState;
+use hv_shootdown::partition::Kick;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
@@ -69,6 +70,7 @@ use crate::directory::events::Entry;
 use crate::directory::events::protocol::Words;
 #[cfg(verus_keep_ghost)]
 use crate::directory::events::spec::{after, quiet, shows, standing};
+use crate::directory::{Directory, Records};
 use crate::dispatch::{CHILD_VP_TAG, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
@@ -293,12 +295,42 @@ pub enum Handled {
     Vmm,
 }
 
+/// The APIC bus of one dispatch: the directory that holds the sender, its location, and the
+/// notification for a receiver observed running on a different CPU.
+pub struct ApicBus<'a, R, M: Records<R>, K: Kick> {
+    pub directory: &'a Directory<R, M>,
+    pub partition: u64,
+    pub vp: u8,
+    pub cpu: u64,
+    pub kicks: &'a K,
+}
+
+impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
+    /// The sender's APIC side and its history, from the same directory used to resolve its ICR.
+    pub fn local(&self) -> (r: (
+        &'a RwLock<LocalCell, LocalPred>,
+        Tracked<&'a LocalHistory::Instance>,
+    ))
+        requires
+            self.wf(),
+        ensures
+            r.0.pred().inst == r.1@.id(),
+            r.1@.id() == self.directory.history_id(self.partition as nat, self.vp as nat),
+    {
+        self.directory.slot(self.partition, self.vp as u64).local()
+    }
+}
+
 /// What a child's run needs from hv besides the processor: the VMM's inputs for the dispatch, the
 /// state that hv switches in software, the VP's asserted events and the windows that its VMM
 /// asked for, the CPU's translations of its partition, hv's cross-CPU requests, the handlers of
 /// the exits that hv handles itself, which follow the partition's and the VP's policies, and where
 /// hv's exit statistics and watchdog learn of each entry and exit.
 pub trait Host<B: ControlBlock> {
+    type Memory: Records<Record<B>>;
+
+    type Kicks: Kick;
+
     /// Reads the VMM's inputs for this dispatch of the VP of record `rec`, which the dispatch
     /// holds, from the VP's run page, once each: the register-page fields that the VMM changed, and
     /// the event that it asks hv to inject (`Inputs::event`). None if an input is invalid.
@@ -380,14 +412,10 @@ pub trait Host<B: ControlBlock> {
     /// dispatch takes as AssertInterrupt would, or one that hv took and didn't deliver.
     fn assert(&mut self, e: Injection);
 
-    /// The lock of the VP's APIC side, which holds a stage B VP's (`apic::Local`) and none
-    /// otherwise, with the history whose clock it holds: those of the slot of the VP that the
-    /// dispatch holds (`directory::slot::Slot::local`), whose predicate names that VP
-    /// (`apic::LocalPred::vp`). A stage B VP's accesses to its vLAPIC are served under it, by
-    /// `apic`'s rules.
-    fn local(&self) -> (r: (&RwLock<LocalCell, LocalPred>, Tracked<&LocalHistory::Instance>))
+    /// The bus of the VP that this dispatch holds, on the CPU that runs the dispatch.
+    fn apic_bus(&self) -> (r: ApicBus<'_, Record<B>, Self::Memory, Self::Kicks>)
         ensures
-            r.0.pred().inst == r.1@.id(),
+            r.wf(),
     ;
 
     /// Before an entry, makes the CPU's cached translations of the VP's partition current, as the
@@ -592,7 +620,7 @@ fn give_back<B: ControlBlock, H: Host<B>>(
     if !apic {
         host.assert(e);
     } else if !is_pic(Some(e), carried) {
-        let (lock, instance) = host.local();
+        let (lock, instance) = host.apic_bus().local();
         let ghost vector = match e {
             Injection::Interrupt { vector } => vector as nat,
             _ => 2,
@@ -997,7 +1025,7 @@ fn vlapic_access<B: ControlBlock, H: Host<B>>(
     } else {
         rec.limits.physical as u64
     };
-    let (lock, instance) = host.local();
+    let (lock, instance) = host.apic_bus().local();
     let (o, _) = apply(lock, instance, Ghost(lock.pred().vp), access, operand, width);
     let ghost before = rec.block;
     match o {
@@ -1170,6 +1198,48 @@ impl<B: ControlBlock> Planning<B> {
     }
 }
 
+/// Plans from a stage A VP's asserted events and takes a fresh injection. The run loop needs the
+/// witnessed plan, not the snapshot and event-history proof that establish it.
+fn plan_a<B: ControlBlock, H: Host<B>>(
+    host: &mut H,
+    rec: &Record<B>,
+    state: Interruptibility,
+    debug: bool,
+) -> (r: (Plan, Windows, Ghost<Planned<B>>))
+    requires
+        rec.block.guest().activity is Active || rec.block.guest().activity is Halted,
+        state == rec.block.guest().interruptibility(),
+        debug == debug_pending_spec(
+            rec.block.guest().reg(Reg::PendingDebug),
+            rec.block.guest().reg(Reg::Dr7),
+        ),
+    ensures
+        r.2@.ok(),
+        r.2@.rec == *rec,
+        r.2@.inject == r.0.inject,
+{
+    let (events, Tracked(seen)) = host.events();
+    let mine = plan(rec.redo, events.nmi, events.interrupt, state, debug);
+    let ghost planned = Planned {
+        words: seen.1.value(),
+        quiet: quiet(seen.0, seen.2),
+        nmi: events.nmi,
+        interrupt: events.interrupt,
+        state,
+        debug,
+        rec: *rec,
+        redo: rec.redo,
+        inject: mine.inject,
+    };
+    proof {
+        lemma_record_agrees(*rec, seen.1.value().events);
+    }
+    if let (None, Some(e)) = (rec.redo, mine.inject) {
+        host.take(e);
+    }
+    (mine, host.windows(), Ghost(planned))
+}
+
 /// Plans the next entry of the stage B VP of record `rec`, with blocking `state`, a debug exception
 /// first if `debug`, and the PIC's vector of its run page that `pic` keeps, from its APIC side, and
 /// takes what the plan injects fresh, in one hold of the VP's lock (`apic::plan::plan_take`), at
@@ -1205,7 +1275,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
             &&& planned@.plan == p
         },
 {
-    let (lock, instance) = host.local();
+    let (lock, instance) = host.apic_bus().local();
     let ghost vp = lock.pred().vp;
     let left = pic.left;
     let tsc = host.tsc();
@@ -1278,7 +1348,7 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     requires
         pic matches Some(v) ==> 16 <= v,
 {
-    let (lock, instance) = host.local();
+    let (lock, instance) = host.apic_bus().local();
     let ghost vp = lock.pred().vp;
     let window = host.windows().interrupt;
     let w = Waiting {
@@ -1669,6 +1739,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     hide(ready);
     hide(settled);
     hide(plans);
+    hide(Planned::ok);
+    hide(PlannedB::ok);
     let ghost placement = rec.block.placement();
     let ghost intercepts = rec.block.guest().intercepts;
     let ghost caps = cpu.caps();
@@ -1734,30 +1806,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 },
             }
         } else {
-            let (events, Tracked(seen)) = host.events();
-            let mine = plan(rec.redo, events.nmi, events.interrupt, state, debug);
-            // What the run plans this entry from, for the proofs (T5, `Host::planned`): the
-            // snapshot, the blocking, the pending debug exception, and the record as they stand at
-            // the plan.
-            let ghost planned = Planned {
-                words: seen.1.value(),
-                quiet: quiet(seen.0, seen.2),
-                nmi: events.nmi,
-                interrupt: events.interrupt,
-                state,
-                debug,
-                rec: *rec,
-                redo: rec.redo,
-                inject: mine.inject,
-            };
-            proof {
-                lemma_record_agrees(*rec, seen.1.value().events);
-                assert(planned.ok());
-            }
-            if let (None, Some(e)) = (rec.redo, mine.inject) {
-                host.take(e);
-            }
-            (mine, host.windows(), Ghost(Planning::A(planned)))
+            let (p, w, Ghost(a)) = plan_a(host, rec, state, debug);
+            (p, w, Ghost(Planning::A(a)))
         };
         let held = if mine.inject.is_none() {
             rec.redo
