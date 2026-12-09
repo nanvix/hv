@@ -22,7 +22,7 @@ use hv_spec::abi::decode::{le_u64, le_u128};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::xsave_state;
 #[cfg(verus_only)]
-use hv_spec::abi::xsave;
+use hv_spec::abi::{reg, xsave};
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{idle_child_vp, page_registers};
 
@@ -203,6 +203,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let slot = i as u16;
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+            // Dormant until S13c-9 (#2159).
+            self.lemma_child_stage_a(pre@, p as nat);
         }
         if !self.vps.exists(slot, index) {
             return (
@@ -459,7 +461,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     index as nat,
                     after,
                 ));
+                super::proofs::lemma_unmarked(vp, regs);
                 super::proofs::lemma_vp_changed(before, *self, pre@, v, after);
+                // Dormant until S13c-9 (#2159).
+                before.lemma_child_stage_a(pre@, p as nat);
                 proofs::lemma_set_state(pre@, v, vp, regs);
                 super::proofs::lemma_set_call(lin, v, regs, vp.activity, Output::None);
             } else if held {
@@ -505,6 +510,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& enough && decodes && values_ok
                         &&& !regs.contains_key(TSC as nat)
                         &&& regs.dom().disjoint(page_registers())
+                        &&& !regs.contains_key(reg(name::APIC_BASE))
+                        &&& !regs.contains_key(reg(name::INITIAL_APIC_ID))
                         &&& only_vps(old(self).vps, final(self).vps, slot as nat)
                         &&& final(self).vps.vps(slot as nat) == old(self).vps.vps(
                             slot as nat,
