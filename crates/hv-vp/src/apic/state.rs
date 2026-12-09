@@ -1,0 +1,160 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A stage B VP's `APIC` state, as GetVpState and SetVpState read and write it (docs/abi.md, "The
+//! `APIC` state type"): TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords, each of the vLAPIC's
+//! registers as its mode reads them, with IRR bit 2 for the VP's pending NMI (hv-vlapic's
+//! `Vlapic::state` and `Vlapic::set_state`). GetVpState reads the vLAPIC and the pending NMI in one
+//! hold of the VP's lock, its one linearization point.
+//!
+//! SetVpState takes a state that the vLAPIC can hold in its mode, or, while IA32_APIC_BASE's EN is
+//! clear, the state that the VP reports then, with IRR bit 2 either way, and changes nothing
+//! otherwise. In one write hold, which writes the side's history once, the vLAPIC loads the state,
+//! IRR bit 2 assigns the pending NMI, so that a state without it drops the one pending, and the
+//! IRR's vectors pend as the VMM's events, as hv-spec's `abi::apic::set_irr` takes the IRR's words.
+//! The write also drops the VP's latched INIT and SIPI, as hv-spec's `hypercall::vp::set_state`
+//! drops them for the `APIC` state (`hypercall::vp::unlatched`).
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+use vstd::prelude::*;
+use vstd::rwlock::RwLock;
+
+#[cfg(verus_only)]
+use hv_hwspec::msr::apic_mode;
+use hv_vlapic::registers::state::STATE_DWORDS;
+
+use super::history::LocalHistory;
+use super::send::Entries;
+use super::{Local, LocalCell, LocalPred};
+#[cfg(verus_only)]
+use super::{tied, view_of};
+
+#[cfg(verus_keep_ghost)]
+use spec::{reported, set as set_spec, state_events};
+
+verus! {
+
+impl Local {
+    /// The side's `APIC` state, as GetVpState reads it (`spec::reported`): the vLAPIC's registers,
+    /// with IRR bit 2 for the pending NMI.
+    pub fn state(&self) -> (s: [u32; STATE_DWORDS])
+        requires
+            tied(*self),
+        ensures
+            reported(view_of(Some(*self))->Some_0, s@),
+    {
+        self.vlapic.state(self.nmi)
+    }
+
+    /// Takes `APIC` state `s`, as SetVpState sets it (`spec::set`): it returns whether the side
+    /// takes it, and changes nothing if it doesn't. A state that it takes also assigns the pending
+    /// NMI, from IRR bit 2, and drops the latched INIT and SIPI.
+    pub fn set_state(&mut self, s: &[u32; STATE_DWORDS]) -> (ok: bool)
+        requires
+            tied(*old(self)),
+        ensures
+            tied(*final(self)),
+            ok == set_spec(view_of(Some(*old(self)))->Some_0, s@) is Some,
+            !ok ==> view_of(Some(*final(self))) == view_of(Some(*old(self))),
+            !ok ==> *final(self) == (Local { vlapic: final(self).vlapic, ..*old(self) }),
+            ok ==> view_of(Some(*final(self))) == set_spec(view_of(Some(*old(self)))->Some_0, s@),
+            ok ==> !final(self).init && final(self).sipi is None,
+    {
+        let ghost from = self.vlapic@;
+        if self.vlapic.set_state(s).is_none() {
+            return false;
+        }
+        let nmi = s[21] & 4 != 0;
+        proof {
+            if apic_mode(from.0) is XApic || apic_mode(from.0) is X2Apic {
+                proofs::lemma_loaded_irr(from.1, apic_mode(from.0) is X2Apic, s@);
+            }
+            proofs::lemma_state_events(self.events@, self.vlapic@.1, nmi);
+        }
+        self.nmi = nmi;
+        self.events = Ghost(state_events(self.events@, self.vlapic@.1, nmi));
+        self.init = false;
+        self.sipi = None;
+        true
+    }
+}
+
+/// Reads the `APIC` state of the stage B VP's APIC side that `lock` holds, with history
+/// `instance`, in one read hold (`Local::state`): `None` for a slot that holds no APIC side. It
+/// returns the history's entry for the side that it read.
+// Only ghost code reads `instance`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory::Instance>) -> (r:
+    (Option<[u32; STATE_DWORDS]>, Tracked<LocalHistory::history>))
+    requires
+        lock.pred().inst == instance@.id(),
+    ensures
+        r.1@.instance_id() == instance@.id(),
+        r.0 is None <==> r.1@.value() is None,
+        r.0 matches Some(s) ==> reported(r.1@.value()->Some_0, s@),
+{
+    let handle = lock.acquire_read();
+    let cell = handle.borrow();
+    let tracked found = instance.borrow().observe(cell.clock.borrow());
+    if let Some(l) = &cell.local {
+        let s = l.state();
+        handle.release_read();
+        return (Some(s), Tracked(found));
+    }
+    handle.release_read();
+    (None, Tracked(found))
+}
+
+/// Writes `APIC` state `s` to the stage B VP's APIC side that `lock` holds, with history
+/// `instance`, in one write hold, as `Local::set_state` takes it. It returns `None` for a slot that
+/// holds no APIC side, which it leaves as it is, and otherwise whether the side took the state,
+/// with the history's entries for the side that the hold found and for the one that it left: one
+/// write if the side took it, and none if it didn't. The history's view holds the latched INIT and
+/// SIPI only as events, so the clear of the side's `init` and `sipi` fields shows in
+/// `Local::set_state`'s ensures, and not in these, until the side latches them among its events.
+// Only ghost code reads `instance`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub fn write(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    s: &[u32; STATE_DWORDS],
+) -> (r: (Option<bool>, Tracked<Entries>))
+    requires
+        lock.pred().inst == instance@.id(),
+    ensures
+        r.1@.0.instance_id() == instance@.id(),
+        r.1@.1.instance_id() == instance@.id(),
+        r.0 is None <==> r.1@.0.value() is None,
+        r.0 == Some(true) ==> r.1@.1.key() == r.1@.0.key() + 1,
+        r.0 != Some(true) ==> r.1@.1 == r.1@.0,
+        r.1@.0.value() matches Some(found) ==> {
+            &&& r.0 == Some(set_spec(found, s@) is Some)
+            &&& r.0 == Some(true) ==> r.1@.1.value() == set_spec(found, s@)
+        },
+{
+    let (cell, handle) = lock.acquire_write();
+    let LocalCell { local: side, clock: Tracked(mut clock) } = cell;
+    let tracked found = instance.borrow().observe(&clock);
+    let mut l = match side {
+        Some(l) => l,
+        None => {
+            handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
+            return (None, Tracked((found, found)));
+        },
+    };
+    if !l.set_state(s) {
+        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+        return (Some(false), Tracked((found, found)));
+    }
+    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+    handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+    (Some(true), Tracked((found, after)))
+}
+
+} // verus!
