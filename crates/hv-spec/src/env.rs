@@ -12,7 +12,7 @@ use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::{receive_fixed, software_enabled};
 
 use crate::abi::apic::{apic_of, base, deadline, enabled, vlapic_names, written_regs};
-use crate::exit::{NMI_VECTOR, init_event, is_signal, sipi_event, written_events};
+use crate::exit::{NMI_VECTOR, init_event, is_signal, is_sipi, sipi_event, written_events};
 use crate::invariant::{inv, inv_tlbs};
 use crate::prim::*;
 use crate::state::*;
@@ -351,13 +351,14 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
 /// partition if `apic`: it keeps its run state, its activity, and its window request, and only the
 /// IPIs of its partition's running VPs reach it. In a stage A partition, they only add pending
 /// events, so it keeps its registers too. In a stage B one, they reach its vLAPIC, whose
-/// registers (`abi::apic::vlapic_names`) they may change, and they may change its pending events,
-/// not just add to them: an INIT that latches drops a latched SIPI (`latch`). Its other registers
-/// stay.
+/// registers (`abi::apic::vlapic_names`) they may change, while its other registers stay. They
+/// add pending events there too, since a receipt sets IRR bits and clears none, and one event
+/// may go: an INIT that latches drops a latched SIPI, which it would have overtaken (`latch`).
 pub open spec fn shut_run(apic: bool, x: Vp, y: Vp) -> bool {
     if apic {
         &&& y == Vp { regs: y.regs, events: y.events, ..x }
         &&& y.regs.remove_keys(vlapic_names()) == x.regs.remove_keys(vlapic_names())
+        &&& forall|e: Event| #[trigger] x.events.contains(e) && !is_sipi(e) ==> y.events.contains(e)
     } else {
         &&& y == Vp { events: y.events, ..x }
         &&& x.events.subset_of(y.events)

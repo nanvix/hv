@@ -191,8 +191,8 @@ stateDiagram-v2
   the token. A dispatch refuses a `Shut` VP, and only the call that keeps its token holds it again, for the state
   that it parked, as when the VMM writes its activity state to make it active again. So while a call holds the
   lock, a shut-down VP's state changes only by that call, apart from the events that `AssertInterrupt` adds and, in
-  a stage B partition, what the IPIs of the partition's running VPs write to its APIC side: its vLAPIC's registers
-  and its pending events.
+  a stage B partition, what the IPIs of the partition's running VPs do at its APIC side: they write its vLAPIC's
+  registers and add pending events, and an INIT that latches drops a latched SIPI.
 - `AssertInterrupt` needs no owner, so it works whatever the VP's state ([ABI](../abi.md#calls)): a VP's pending
   events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
   injects it at a later entry, once the VP can take it. Before each entry, the CPU that runs the VP reads the
