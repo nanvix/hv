@@ -173,6 +173,15 @@ impl<B> Record<B> {
     {
         self.side.take()
     }
+
+    /// Puts APIC side `side` in the record, as the port's calls that change a stage B VP's side in
+    /// setup do once they took it (`take_side`).
+    pub fn set_side(&mut self, side: Option<Local>)
+        ensures
+            *final(self) == (Record { side, ..*old(self) }),
+    {
+        self.side = side;
+    }
 }
 
 } // verus!

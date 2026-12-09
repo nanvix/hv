@@ -5,6 +5,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
+use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::TSC;
 use hv_spec::abi::apic::{apic_names, written_regs};
 use hv_spec::abi::decode::vp::known_register;
@@ -709,7 +710,7 @@ pub proof fn lemma_agrees<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>
 }
 
 /// A refreshed view agrees with its record, and differs from the view only in its registers and
-/// activity.
+/// activity. It marks no stage B VP (`ports::spec::stage_b`): a record holds no IA32_APIC_BASE.
 pub proof fn lemma_refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>)
     ensures
         agrees(refreshed(vp, features, rec), features, rec),
@@ -718,19 +719,23 @@ pub proof fn lemma_refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record
             activity: refreshed(vp, features, rec).activity,
             ..vp
         }),
+        !stage_b(refreshed(vp, features, rec)),
 {
+    broadcast use vstd::set_lib::range_set_properties;
+
     let regs = held(rec, features);
     assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies value(rec, n)
         == reg_value(regs, n) by {
         assert(names().contains(n));
     }
     assert(names().contains(XSAVE_REST));
+    assert(!names().contains(reg(name::APIC_BASE)));
 }
 
 /// A stage B VP's view refreshed from its record and its APIC side, whose activity is never a
 /// shutdown, agrees with the record, and differs from the view only in its registers, its
 /// activity, and its pending events, which are the side's. Its activity is a shutdown exactly when
-/// the record's is.
+/// the record's is. It marks a stage B VP (`ports::spec::stage_b`).
 pub proof fn lemma_refreshed_b<B: ControlBlock>(
     vp: Vp,
     features: u64,
@@ -752,6 +757,7 @@ pub proof fn lemma_refreshed_b<B: ControlBlock>(
             <==> rec.block.guest().activity@ is Shutdown,
         reg_value(refreshed_b(vp, features, rec, side).regs, name::TSC_DEADLINE.0 as nat)
             == side.deadline as int,
+        stage_b(refreshed_b(vp, features, rec, side)),
 {
     broadcast use vstd::set_lib::range_set_properties;
 

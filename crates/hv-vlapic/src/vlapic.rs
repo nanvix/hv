@@ -367,6 +367,18 @@ impl Vlapic {
         }
     }
 
+    /// Disarms the timer whatever its mode: IA32_TSC_DEADLINE becomes 0, as the VMM's write of 0
+    /// to the register in the VP's setup leaves it (hv-vp's `Vps::set`), where no guest write is
+    /// involved.
+    pub fn disarm(&mut self)
+        ensures
+            final(self)@.0 == old(self)@.0,
+            final(self)@.1 == old(self)@.1,
+            final(self)@.2 == 0,
+    {
+        self.deadline = 0;
+    }
+
     /// The deadline, if the timer is armed in TSC-deadline mode: when hv's timer path must next
     /// call `expire`.
     pub fn armed_deadline(&self) -> (r: Option<u64>)

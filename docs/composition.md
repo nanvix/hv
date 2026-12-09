@@ -122,8 +122,10 @@ that stays unproven; see each path's "Nothing checks".
   exit or `halted` (`halt_stop`).
   FinalizePartition's write of the APIC side that the VP's record held in setup starts a VP's history, and
   DeleteVp's write of none ends it, inside those calls' transitions, under the partition table's lock. In setup, only
-  the partition calls reach the record's side, inside their own transitions, so the first write changes nothing that
-  the model sees. The lock's invariant ties the vLAPIC's IRR and pending NMI to the side's pending events, from which
+  the partition calls reach the record's side, inside their own transitions, and the port keeps the VP's registers
+  and activity as the side holds them (hv-vp's `vps::spec::side_view`), so the first write changes nothing of them
+  that the model sees; the VP's pending events join that tie once the VMM's interrupts reach the record's side
+  (#2049). The lock's invariant ties the vLAPIC's IRR and pending NMI to the side's pending events, from which
   the model derives both, with the PIC's vector apart, in the run page, and keeps those events from sources that
   hv-spec permits at a child's VP: its VMM, or a VP of its partition. Before each entry, the dispatch's hold (hv-vp's
   `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if it's due, then its take of what the entry injects

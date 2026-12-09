@@ -119,7 +119,7 @@ proof fn lemma_apic_names(id: RegId)
 }
 
 /// A word of clear flags is clear.
-proof fn lemma_word_clear(s: Seq<bool>, n: nat, k: nat)
+pub(super) proof fn lemma_word_clear(s: Seq<bool>, n: nat, k: nat)
     requires
         n < 8,
         k <= 32,

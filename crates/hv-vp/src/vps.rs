@@ -30,7 +30,7 @@ use hv_mm::frames::Frames;
 use hv_mm::table::PARTITIONS;
 use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
-use hv_partition::ports::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled};
+use hv_partition::ports::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled, stage_b};
 use hv_partition::ports::vps::{CpuidEntry, Running, Vps};
 use hv_partition::ports::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
@@ -73,7 +73,7 @@ use regs::spec::{
     new_vp, refreshed, refreshed_b,
 };
 #[cfg(verus_only)]
-use spec::{distinct, frame_set, side_wf, unclaimed, with_frames};
+use spec::{distinct, frame_set, side_view, side_wf, unclaimed, with_frames};
 #[cfg(verus_only)]
 use xsave::spec::{features_ok, lemma_limits_features};
 
@@ -826,7 +826,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         let _ = crate::apic::store(lock, history, Some(l));
                     }
                     proof {
-                        proofs::lemma_side_moved::<B, M>(rec, M::caps());
+                        proofs::lemma_side_moved::<B, M>(rec, None, M::caps());
                     }
                     e.slot.park(c);
                 }
@@ -1334,6 +1334,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         reveal(side_wf);
                         reveal(crate::apic::sourced);
                     }
+                    assert(side_view(vp.regs, vp.activity, rec.side)) by {
+                        if let Some(l) = rec.side {
+                            proofs::lemma_view_created(i, l);
+                        } else {
+                            reveal(side_view);
+                        }
+                    }
+                    assert(stage_b(vp) == apic);
                     assert forall|m: int| 0 <= m < 4 implies !before.owners_of(q).contains_key(
                         #[trigger] t[m] as nat,
                     ) by {
@@ -1829,11 +1837,44 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     regs::proofs::lemma_valid_fits(vp.cpuid, n as nat, value as int);
                 }
                 *deadline = value as u64;
+                // In setup, a stage B VP's record holds its APIC side, whose deadline its view
+                // holds: 0, the only value that `set` takes for it.
+                let ghost mid = c.record();
+                let side = match c.get_mut().take_side() {
+                    Some(mut l) => {
+                        l.vlapic.disarm();
+                        Some(l)
+                    },
+                    None => None,
+                };
+                let ghost after = side;
+                c.get_mut().set_side(side);
+                proof {
+                    proofs::lemma_side_moved::<B, M>(mid, after, M::caps());
+                    proofs::lemma_side_agrees(mid, after);
+                    if before.phases@[p as int] == directory::Phase::Setup {
+                        if let Some(l) = mid.side {
+                            let m = after->Some_0;
+                            proofs::lemma_side_wf_kept(l, m, mid.apic, p as nat);
+                            proofs::lemma_view_disarmed(vp.regs, vp.activity, l, m);
+                        } else {
+                            proofs::lemma_view_none(vp2.regs, vp2.activity);
+                        }
+                    }
+                }
             }
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
         proof {
             Self::lemma_held_frame(before, *self);
+            // `n` names none of the APIC side's registers but IA32_TSC_DEADLINE, so neither
+            // IA32_APIC_BASE, which marks a stage B VP.
+            crate::apic::regs::setup::lemma_names();
+            assert(crate::apic::regs::spec::side_name(abi::reg(name::APIC_BASE)));
+            if n != name::TSC_DEADLINE.0 && before.phases@[p as int] == directory::Phase::Setup {
+                let c = before.entry(p as nat, i as nat).claim->Some_0;
+                proofs::lemma_view_kept(vp.regs, vp2.regs, vp.activity, c.record().side);
+            }
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
         }
@@ -1852,6 +1893,30 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let k = key(p, i);
         if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
             regs::activate::<B, M>(c.get_mut(), limits.features, Ghost(vp));
+            // In setup, a stage B VP's record holds its APIC side, whose activity is the VP's.
+            let ghost mid = c.record();
+            let side = match c.get_mut().take_side() {
+                Some(mut l) => {
+                    l.activity = crate::apic::Activity::Active;
+                    Some(l)
+                },
+                None => None,
+            };
+            let ghost after = side;
+            c.get_mut().set_side(side);
+            proof {
+                proofs::lemma_side_moved::<B, M>(mid, after, M::caps());
+                proofs::lemma_side_agrees(mid, after);
+                if before.phases@[p as int] == directory::Phase::Setup {
+                    if let Some(l) = mid.side {
+                        let m = after->Some_0;
+                        proofs::lemma_side_wf_kept(l, m, mid.apic, p as nat);
+                        proofs::lemma_view_activated(vp.regs, vp.activity, l, m);
+                    } else {
+                        proofs::lemma_view_none(vp2.regs, vp2.activity);
+                    }
+                }
+            }
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
         proof {
@@ -1973,9 +2038,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 );
                 proof {
                     Self::lemma_held_frame(before, *self);
-                    assert(!cpuid_reset_regs(vp.cpuid, cpuid).contains(name::TSC_DEADLINE.0 as nat))
-                        by {
-                        reveal(cpuid_reset_regs);
+                    crate::apic::regs::setup::lemma_reset_names(vp.cpuid, cpuid);
+                    assert(crate::apic::regs::spec::side_name(abi::reg(name::TSC_DEADLINE))
+                        && crate::apic::regs::spec::side_name(abi::reg(name::APIC_BASE)));
+                    assert(!cpuid_reset_regs(vp.cpuid, cpuid).contains(name::TSC_DEADLINE.0 as nat)
+                        && !cpuid_reset_regs(vp.cpuid, cpuid).contains(abi::reg(name::APIC_BASE)));
+                    if before.phases@[p as int] == directory::Phase::Setup {
+                        let c = before.entry(p as nat, i as nat).claim->Some_0;
+                        proofs::lemma_view_kept(vp.regs, vp2.regs, vp.activity, c.record().side);
                     }
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
@@ -2074,6 +2144,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
         proof {
             Self::lemma_held_frame(before, *self);
+            // The XSAVE state names the XMM registers and the rest of the area, none of the APIC
+            // side's names, IA32_APIC_BASE among them, which marks a stage B VP.
+            crate::apic::regs::setup::lemma_xsave_names(vp, state@);
+            assert(crate::apic::regs::spec::side_name(abi::reg(name::APIC_BASE)));
+            if before.phases@[p as int] == directory::Phase::Setup {
+                let c = before.entry(p as nat, i as nat).claim->Some_0;
+                proofs::lemma_view_kept(vp.regs, vp2.regs, vp.activity, c.record().side);
+            }
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
         }

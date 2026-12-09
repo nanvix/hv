@@ -9,12 +9,15 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
-use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::access::{Apic, LVT_MASK};
 use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
 use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
 use hv_spec::abi::U64_RANGE;
-use hv_spec::abi::apic::{base_change, nmi_pending, stored, value_of, written_regs};
+use hv_spec::abi::apic::{
+    APIC_DFR, APIC_LVT_TIMER, APIC_SVR, base_change, nmi_pending, stored, value_of, value_or,
+    written_regs,
+};
 use hv_spec::abi::reg;
 use hv_spec::exit::{is_init, is_sipi};
 use hv_spec::prim::{RegId, Regs};
@@ -245,6 +248,47 @@ pub open spec fn side_regs(regs: Regs, l: LocalView) -> Regs {
         reg(name::INITIAL_APIC_ID),
         l.apic.x2apic_id as int,
     )
+}
+
+/// Name `id` is one through which a stage B VP's registers hold its APIC side (`reads_side`): a
+/// stored APIC register (hv-spec's `abi::apic::stored`), IA32_APIC_BASE, `InitialApicId`, or
+/// IA32_TSC_DEADLINE.
+pub open spec fn side_name(id: RegId) -> bool {
+    ||| stored(id)
+    ||| id == reg(name::APIC_BASE)
+    ||| id == reg(name::INITIAL_APIC_ID)
+    ||| id == reg(name::TSC_DEADLINE)
+}
+
+/// The value that hv-spec's model reads for stored APIC register `id` of a VP whose registers
+/// don't hold it (`abi::apic::apic_of`): its power-up value, which `abi::apic::svr`, `dfr`, and
+/// `lvt_entry` give the SVR, the DFR, and the LVT, and 0 for the others.
+pub open spec fn absent_value(id: RegId) -> int {
+    if id == APIC_SVR {
+        0xff
+    } else if id == APIC_DFR {
+        0xf000_0000
+    } else if APIC_LVT_TIMER <= id < APIC_LVT_TIMER + 6 {
+        LVT_MASK as int
+    } else {
+        0
+    }
+}
+
+/// Registers `regs` hold APIC side `l`'s as hv-spec's model reads them: each stored register as
+/// `l`'s vLAPIC holds it, where `regs` holds it, and at the value that the model reads otherwise
+/// (`absent_value`), which is the vLAPIC's; IA32_APIC_BASE and `InitialApicId`, which `regs`
+/// holds, as `l`'s; and IA32_TSC_DEADLINE as `l`'s deadline, which is 0 where `regs` doesn't hold
+/// it. A stage B VP in setup, whose registers hold only CreateVp's and those that its calls wrote,
+/// holds its side so (`vps::spec::side_view`); one whose view the port refreshed holds all of them
+/// (`holds_side`).
+pub open spec fn reads_side(regs: Regs, l: LocalView) -> bool {
+    &&& forall|id: RegId| #[trigger]
+        stored(id) ==> value_or(regs, id, absent_value(id)) == value_of(l.apic, false, id)
+    &&& regs.contains_key(reg(name::APIC_BASE)) && regs[reg(name::APIC_BASE)] == l.base as int
+    &&& regs.contains_key(reg(name::INITIAL_APIC_ID)) && regs[reg(name::INITIAL_APIC_ID)]
+        == l.apic.x2apic_id as int
+    &&& value_or(regs, reg(name::TSC_DEADLINE), 0) == l.deadline as int
 }
 
 } // verus!
