@@ -166,7 +166,12 @@ impl Partition {
             }
             match outcome {
                 Some((Status::SUCCESS, rdx)) => match DispatchOutcome(rdx) {
-                    DispatchOutcome::EXIT => return Ok(Status::SUCCESS),
+                    DispatchOutcome::EXIT => {
+                        if self.stage_b && vp.shutdown_exit() {
+                            self.wake(&vp.wake_set());
+                        }
+                        return Ok(Status::SUCCESS);
+                    }
                     // The VP sleeps until a wake, its timer's among them, and the loop's checks
                     // then end the run for a signal or `immediate_exit`.
                     DispatchOutcome::HALTED => vp.halt.sleep(|| vp.immediate_exit()),

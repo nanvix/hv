@@ -167,8 +167,9 @@ hotplug thread off a CPU that runs a child. In a stage B partition, hv keeps the
 with nothing to take returns `halted` ([hv's ABI](abi.md#stage-b-hvs-apic-for-children)). hvdrv then puts the thread to
 sleep, interruptibly, until a wake or a signal, and goes around the loop, whose checks end the run for a signal or
 `immediate_exit`. As with KVM's `immediate_exit`, setting it doesn't wake a sleeping thread, so a VMM's kick signals the
-thread too ([the run loop](abi.md#the-run-loop)). A wake comes from another VP's `interrupted` dispatch, for the VPs in
-its run page's wake set, before anything ends that run; from a successful `ASSERT_INTERRUPT`, for the VP that it names;
+thread too ([the run loop](abi.md#the-run-loop)). A wake comes from another VP's `interrupted` dispatch or a shutdown
+exit that superseded it, for the VPs in its run page's wake set, before redispatch or return to the VMM;
+from a successful `ASSERT_INTERRUPT`, for the VP that it names;
 from a successful `SET_VP_REGISTERS` that sets a VP's TSC, which moves every deadline of the partition, for all its VPs;
 and from the VP's timer. hvdrv reads the run page's deadline as each dispatch returns, and arms a per-VP hrtimer there,
 on the CPU that dispatches the VP: it moves the timer to that CPU before each dispatch, and arms it again there once the
