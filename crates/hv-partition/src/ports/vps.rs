@@ -155,6 +155,15 @@ impl ApicRegs {
             self.activity
         }
     }
+
+    /// Whether register `n` is one that the APIC side holds (`spec::apic_held`).
+    pub fn holds(n: u32) -> (r: bool)
+        ensures
+            r == apic_held(n as nat),
+    {
+        n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 || n == name::TSC_DEADLINE.0 || n
+            == name::CR8.0 || n == name::INTERNAL_ACTIVITY_STATE.0
+    }
 }
 
 /// Event `e`, pending at a VP of child `p`, comes from a source that hv-spec permits there

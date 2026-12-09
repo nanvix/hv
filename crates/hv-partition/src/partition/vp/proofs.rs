@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::register::register_name as name;
+use hv_spec::abi::apic::{derived, vlapic_names};
 use hv_spec::abi::{reg, register_value_valid, value_valid};
 use hv_spec::env::{runs_settle, shut_run, vps_run};
 use hv_spec::exit::page_mapped;
@@ -20,12 +21,13 @@ use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
+use super::page::dirty_name;
 use super::spec::{
     hold_failed, last, lists, names_of, only_vps, refreshed, reg_value, regs_of, set_registers,
     state_out, written,
 };
 use super::*;
-use crate::ports::spec::{pool_of, retabled, stage_b};
+use crate::ports::spec::{apic_held, apic_read, pool_of, retabled, stage_b};
 use crate::ports::vps::from_child;
 
 verus! {
@@ -79,9 +81,11 @@ pub(super) proof fn lemma_set_call(s: State, v: VpRef, regs: Regs, activity: Act
 }
 
 /// What GetVpState's output in `s`, `state_out(s, v, ids, dirty, tsc)`, holds for a name `n` of
-/// `ids` that's v0's or one of the hypercall page's, for a VP of a stage A partition: the TSC as
-/// `tsc`, the page's registers as the partition's page, and any other register as the VP's, with
-/// the register page's dirty fields over them.
+/// `ids` that's v0's, one of the hypercall page's, or, for a stage B VP, IA32_APIC_BASE or
+/// `InitialApicId`: the TSC as `tsc`, the page's registers as the partition's page, a register
+/// that a stage B VP's APIC side holds as hv-spec derives it (`ports::spec::apic_read`), and any
+/// other register as the VP's, with the register page's dirty fields over them. Those fields hold
+/// neither IA32_APIC_BASE nor `InitialApicId`, and a stage B VP's reads derive its others.
 pub(super) proof fn lemma_name_read<V: Vps>(
     s: State,
     v: VpRef,
@@ -93,8 +97,11 @@ pub(super) proof fn lemma_name_read<V: Vps>(
     requires
         tsc_register() == TSC as nat,
         ids.contains(n),
-        V::known(n) || page_registers().contains(n),
-        !s.partitions[v.partition].apic,
+        V::known(n) || page_registers().contains(n) || n == name::APIC_BASE.0 || n
+            == name::INITIAL_APIC_ID.0,
+        s.partitions[v.partition].apic ==> stage_b(s.vp(v)),
+        !dirty.contains_key(reg(name::APIC_BASE)),
+        !dirty.contains_key(reg(name::INITIAL_APIC_ID)),
     ensures
         ({
             let page = s.partitions[v.partition].hypercall_page;
@@ -104,13 +111,19 @@ pub(super) proof fn lemma_name_read<V: Vps>(
                 page.msr as int
             } else if n == GUEST_OS_ID as nat {
                 page.guest_os_id as int
+            } else if s.partitions[v.partition].apic && apic_held(n) {
+                apic_read(s.vp(v), n)
             } else {
                 reg_value::<V>(s.vp(v).regs.union_prefer_right(dirty), n)
             }
         }),
 {
     V::lemma_known_pages();
-    let own = s.vp(v).regs.union_prefer_right(dirty);
+    let own = if s.partitions[v.partition].apic {
+        s.vp(v).regs.union_prefer_right(dirty).union_prefer_right(derived(s.vp(v)))
+    } else {
+        s.vp(v).regs.union_prefer_right(dirty)
+    };
     let page = page_regs(s.partitions[v.partition]);
     if !ids.disjoint(page_registers()) {
         assert(!page.contains_key(n) ==> own.union_prefer_right(page).contains_key(n)
@@ -253,7 +266,8 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
 /// `pre`, only the VP's registers, activity, and pending events changed, which other CPUs'
 /// dispatches may do while the call runs on CPU `me`. A VP of a child in setup doesn't run, so
 /// its call doesn't refresh it, and a VP that a triple fault shut down doesn't run either, so its
-/// refresh only adds pending events.
+/// refresh only adds pending events, or, once a stage B VP's read of its APIC side refreshed it,
+/// changes only what IPIs may change there (`shut_run`).
 pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
     requires
         inv(pre),
@@ -263,8 +277,11 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
         pre.vp(v).run is Idle,
         pre.partitions[v.partition].phase is Setup ==> lin.vp(v) == pre.vp(v),
         pre.vp(v).activity is Shutdown ==> {
-            &&& lin.vp(v) == (Vp { events: lin.vp(v).events, ..pre.vp(v) })
-            &&& pre.vp(v).events.subset_of(lin.vp(v).events)
+            ||| {
+                &&& lin.vp(v) == (Vp { events: lin.vp(v).events, ..pre.vp(v) })
+                &&& pre.vp(v).events.subset_of(lin.vp(v).events)
+            }
+            ||| shut_run(pre.partitions[v.partition].apic, pre.vp(v), lin.vp(v))
         },
     ensures
         runs_settle(pre, lin, me),
@@ -299,6 +316,23 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
     if pre.cpus.contains_key(me) && pre.cpus[me].mode is Child {
         assert(pre.vp(pre.running(me)).run == (RunState::Running { cpu: me }));
     }
+}
+
+/// A stage B VP that a triple fault shut down, `x` in the view, changes only as `vps_run` lets
+/// other CPUs' runs change it (`shut_run`) once its hold, which found it as `m`, and a read of its
+/// APIC side, which refreshed it to `y`, took it: the hold kept its view but for its pending
+/// events, and the read changed only its vLAPIC's registers and its pending events.
+pub(super) proof fn lemma_shut_read(x: Vp, m: Vp, y: Vp)
+    requires
+        x.activity is Shutdown ==> m == (Vp { events: m.events, ..x }),
+        y == (Vp { regs: y.regs, activity: y.activity, events: y.events, ..m }),
+        (y.activity is Shutdown) == (m.activity is Shutdown),
+        m.activity is Shutdown ==> y.regs.remove_keys(vlapic_names()) == m.regs.remove_keys(
+            vlapic_names(),
+        ),
+    ensures
+        x.activity is Shutdown ==> shut_run(true, x, y),
+{
 }
 
 /// A call that found VP `v` of a finalized child running on CPU `c`, which isn't `me`, the
@@ -671,6 +705,25 @@ pub(super) proof fn lemma_regs_of_absent(pairs: Seq<(u32, u128)>, n: RegId)
         lemma_regs_of_absent(rest, n);
         assert(pairs.last() == pairs[pairs.len() - 1]);
     }
+}
+
+/// The register page's dirty fields, the first `n` of `fields`, give neither IA32_APIC_BASE nor
+/// `InitialApicId`, which no field of the page holds.
+pub(super) proof fn lemma_dirty_unmarked(fields: Seq<(u32, u128)>, n: int)
+    requires
+        0 <= n <= fields.len(),
+        forall|k: int| 0 <= k < n ==> dirty_name(#[trigger] fields[k].0 as nat),
+    ensures
+        !regs_of(fields.take(n)).contains_key(reg(name::APIC_BASE)),
+        !regs_of(fields.take(n)).contains_key(reg(name::INITIAL_APIC_ID)),
+{
+    let pairs = fields.take(n);
+    assert forall|j: int| #![trigger pairs[j]] 0 <= j < pairs.len() implies pairs[j].0 as nat
+        != reg(name::APIC_BASE) && pairs[j].0 as nat != reg(name::INITIAL_APIC_ID) by {
+        assert(dirty_name(fields[j].0 as nat));
+    }
+    lemma_regs_of_absent(pairs, reg(name::APIC_BASE));
+    lemma_regs_of_absent(pairs, reg(name::INITIAL_APIC_ID));
 }
 
 /// The registers that SetVpRegisters writes to VP `v` in `s` (`set_registers`), from the input's

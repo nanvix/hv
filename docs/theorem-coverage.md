@@ -644,6 +644,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     once INIT and SIPI latch there (#2046), in those same writes, under the side's lock (#2048): the internal activity
     state's (`Vps::set_apic`) and, for a held VP, the `APIC` state's (`Vps::set_apic_state`). hv-partition's stage B
     calls are to refine them (#2159), and the `APIC` state's setup path comes with S14 (#2049).
+  - hv-partition's table keeps each child's stage, dormant until S15 (#2050) turns stage B on. FinalizePartition
+    refuses a stage B child whose VPs share an APIC ID, and GetVpRegisters reads the registers that a stage B VP's APIC
+    side holds from there (`Vps::get_apic`): IA32_APIC_BASE and `InitialApicId`, and IA32_TSC_DEADLINE, CR8, and the
+    internal activity state as hv-spec derives them (#2159).
   - In a stage B partition, the model's AssertVirtualInterrupt (#2045): its receivers are exact, as hv-hwspec's IPI
     destinations and receivers allow, with the vLAPIC's choices where they leave room, each VP matched in its own
     mode, a lowest-priority interrupt to the lowest-index named VP that's software-enabled, or else the lowest-index

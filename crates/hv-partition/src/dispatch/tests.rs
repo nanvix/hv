@@ -554,6 +554,27 @@ fn get_vp_registers_names_the_hypercall_pages_registers_only_while_hv_keeps_the_
     assert_eq!(out[16..32], 0x1001u128.to_le_bytes());
 }
 
+#[test]
+fn get_vp_registers_names_ia32_apic_base_and_initial_apic_id_only_for_a_stage_b_child() {
+    let (base, id) = (register_name::APIC_BASE.0, register_name::INITIAL_APIC_ID.0);
+    let page = get_registers(1, 0, 2, &[id, base]);
+    let mut out = [0xff; PAGE_SIZE];
+    let mut t = child_with_vp(false);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::UNKNOWN_REGISTER_NAME, 0));
+    // A stage B child's VP 0 starts with the BSP's IA32_APIC_BASE and ID 0, which its APIC side
+    // holds.
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    t.stage_b(1);
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 32));
+    assert_eq!(out[..16], 0u128.to_le_bytes());
+    assert_eq!(out[16..32], 0xfee0_0900u128.to_le_bytes());
+}
+
 /// SET_VP_REGISTERS' input for VP `index` of child `p`: the count `count`, and `assocs`, each a
 /// name, a value, and the reserved field at offset 8 of its `RegisterAssoc`.
 fn set_registers(p: u64, index: u32, count: u32, assocs: &[(u32, u128, u32)]) -> Page {
