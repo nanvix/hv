@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_spec::abi::{register_value_valid, value_valid};
-use hv_spec::env::{runs_settle, vps_run};
+use hv_spec::env::{runs_settle, shut_run, vps_run};
 use hv_spec::exit::page_mapped;
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::proofs::lemma_dispatch;
@@ -286,10 +286,8 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
         }
         assert forall|i: VpIndex|
             #![trigger b.vps[i]]
-            b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown implies {
-            &&& b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] }
-            &&& a.vps[i].events.subset_of(b.vps[i].events)
-        } by {
+            b.vps.contains_key(i) && a.vps[i].run is Idle
+                && a.vps[i].activity is Shutdown implies shut_run(a.apic, a.vps[i], b.vps[i]) by {
             if p != v.partition || i != v.index {
                 assert(b.vps[i] == a.vps[i]);
             }
@@ -353,10 +351,8 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
         } by {}
         assert forall|i: VpIndex|
             #![trigger b.vps[i]]
-            b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown implies {
-            &&& b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] }
-            &&& a.vps[i].events.subset_of(b.vps[i].events)
-        } by {
+            b.vps.contains_key(i) && a.vps[i].run is Idle
+                && a.vps[i].activity is Shutdown implies shut_run(a.apic, a.vps[i], b.vps[i]) by {
             if p != v.partition || i != v.index {
                 assert(b.vps[i] == a.vps[i]);
             }
