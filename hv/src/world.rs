@@ -25,6 +25,7 @@ use core::marker::PhantomData;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
+use hv_abi::boot::PAGE_SIZE;
 use hv_abi::tlfs;
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_hypercall::page::Page;
@@ -60,12 +61,19 @@ pub type Vps<K> = Directory<Record<<K as Backend>::Block>, Frames<K>>;
 /// for the records of VPs that run with backend `K`.
 pub struct Frames<K>(PhantomData<fn() -> K>);
 
+// A VP's record fits the pool frame that hv-vp takes for it (`Records::take`), under either
+// backend.
+const _: () = assert!(size_of::<Record<<Vmx as Backend>::Block>>() as u64 <= PAGE_SIZE);
+const _: () = assert!(size_of::<Record<<Svm as Backend>::Block>>() as u64 <= PAGE_SIZE);
+
 impl<K: Backend> Records<Record<K::Block>> for Frames<K> {
     fn exec_page<T>(frame: u64) -> *mut T {
         memory::virt(frame).cast()
     }
 
     unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
+        // Each type that hv-vp takes a frame for fits the frame.
+        const { assert!(size_of::<T>() as u64 <= PAGE_SIZE) };
         Tracked::assume_new()
     }
 }
