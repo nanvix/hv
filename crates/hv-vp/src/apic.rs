@@ -39,7 +39,8 @@
 //! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
 //! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
 //! so every write changes the vLAPIC and the events together, and a dispatch that plans from the
-//! vLAPIC plans from the model's events.
+//! vLAPIC plans from the model's events. Those sources are ones that hv-spec permits at a child's
+//! VP (`sourced`): the VMM, and the VPs of its partition, the VP itself among them.
 
 use vstd::prelude::*;
 use vstd::rwlock::{RwLock, RwLockPredicate};
@@ -62,6 +63,8 @@ use hv_hwspec::lapic::mode::power_up;
 use hv_spec::abi::apic::{irr, nmi_pending};
 use hv_spec::prim::VpRef;
 use hv_spec::state::Event;
+#[cfg(verus_only)]
+use hv_spec::state::IrqSource;
 #[cfg(verus_only)]
 use hv_vlapic::regs::VERSION;
 use hv_vlapic::vlapic::Vlapic;
@@ -172,6 +175,30 @@ pub open spec fn view_of(local: Option<Local>) -> Option<LocalView> {
     }
 }
 
+/// Event `e` comes from a source that hv-spec permits at a VP of partition `p`, a child's
+/// (`State::permitted_source`): the VMM, or one of `p`'s VPs.
+pub open spec fn from_child(e: Event, p: nat) -> bool {
+    e.source is Vmm || (e.source matches IrqSource::Vp { from } && from.partition == p)
+}
+
+/// Every event of `events` comes from a source that hv-spec permits at a VP of partition `p`
+/// (`from_child`). It's closed, so that the lock's invariant brings no quantifier into the proofs
+/// of its holds, which keep it through `lemma_sourced`.
+pub closed spec fn sourced(events: Set<Event>, p: nat) -> bool {
+    forall|e: Event| #[trigger] events.contains(e) ==> from_child(e, p)
+}
+
+/// Events `after` that each come from `before`, or from a source that hv-spec permits at a VP of
+/// partition `p`, are sourced there if `before`'s are.
+pub proof fn lemma_sourced(before: Set<Event>, after: Set<Event>, p: nat)
+    requires
+        sourced(before, p),
+        forall|e: Event| #[trigger] after.contains(e) ==> before.contains(e) || from_child(e, p),
+    ensures
+        sourced(after, p),
+{
+}
+
 /// What the lock in a VP's slot holds: the VP's APIC side, or none, and the token of its history's
 /// clock (`history::LocalHistory`), whose now is that APIC side.
 pub struct LocalCell {
@@ -181,8 +208,9 @@ pub struct LocalCell {
 
 /// The predicate of the lock that holds a VP's APIC side (`directory::slot::Slot::local`): the
 /// clock is of the history instance `inst`, its APIC side now is the lock's, and the lock's APIC
-/// side, if any, is tied (`tied`). `vp` is the VP whose slot holds the lock, from which its APIC
-/// side's own new vectors, a SELF IPI's, the timer's, and the error interrupt's, pend.
+/// side, if any, is tied (`tied`), with events from sources that hv-spec permits at `vp`
+/// (`sourced`). `vp` is the VP whose slot holds the lock, from which its APIC side's own new
+/// vectors, a SELF IPI's, the timer's, and the error interrupt's, pend.
 pub ghost struct LocalPred {
     pub inst: InstanceId,
     pub vp: VpRef,
@@ -192,12 +220,13 @@ impl RwLockPredicate<LocalCell> for LocalPred {
     open spec fn inv(self, c: LocalCell) -> bool {
         &&& c.clock@.instance_id() == self.inst
         &&& c.clock@.value().now == view_of(c.local)
-        &&& c.local matches Some(l) ==> tied(l)
+        &&& c.local matches Some(l) ==> tied(l) && sourced(l.events@, self.vp.partition)
     }
 }
 
 /// Puts `local` in the lock of a VP's slot, whose history is `instance`'s, as one write of the
-/// history, which the returned entry records: CreateVp's APIC side, or DeleteVp's none.
+/// history, which the returned entry records: CreateVp's APIC side, with no pending event, or
+/// DeleteVp's none.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn store(
@@ -207,7 +236,7 @@ pub fn store(
 ) -> (entry: Tracked<LocalHistory::history>)
     requires
         lock.pred().inst == instance@.id(),
-        local matches Some(l) ==> tied(l),
+        local matches Some(l) ==> tied(l) && l.events@ == Set::<Event>::empty(),
     ensures
         entry@.instance_id() == instance@.id(),
         entry@.value() == view_of(local),

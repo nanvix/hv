@@ -131,4 +131,27 @@ pub proof fn lemma_unlatched(events: Set<Event>)
     assert(unlatched(events) =~= events);
 }
 
+/// The events that SetVpRegisters' first `k` entries leave the side with (`written`) are some of
+/// its events, and the VMM's NMI, which a reset keeps (`reset_events`).
+pub proof fn lemma_written_events(l: LocalView, width: u64, entries: Seq<(u32, u128)>, k: nat)
+    ensures
+        written(l, width, entries, k) matches Some(m) ==> forall|e: Event| #[trigger]
+            m.events.contains(e) ==> l.events.contains(e) || e == (Event {
+                source: IrqSource::Vmm,
+                vector: 2,
+            }),
+    decreases k,
+{
+    if k > 0 {
+        lemma_written_events(l, width, entries, (k - 1) as nat);
+        if let Some(m) = written(l, width, entries, (k - 1) as nat) {
+            let nmi = Event { source: IrqSource::Vmm, vector: 2 };
+            assert forall|e: Event| #[trigger]
+                reset_events(m.events).contains(e) implies m.events.contains(e) || e == nmi by {}
+            assert forall|e: Event| #[trigger]
+                unlatched(m.events).contains(e) implies m.events.contains(e) by {}
+        }
+    }
+}
+
 } // verus!

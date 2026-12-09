@@ -148,6 +148,7 @@ pub fn plan_take(
         l.events = Ghost(written_events(l.events@, l.vlapic@.1, vp));
         let ghost after_expiry = view_of(Some(l))->Some_0;
         proof {
+            super::proofs::lemma_written_sourced(found.events, l.vlapic@.1, vp);
             proofs::lemma_expiry_tied(found, vp, tsc->Some_0, after_expiry);
             before = instance.borrow().write(Some(after_expiry), &mut clock);
         }
@@ -170,6 +171,11 @@ pub fn plan_take(
                 l.nmi = false;
                 l.events = Ghost(untaken(l.events@, Event { source: IrqSource::Vmm, vector: 2 }));
                 proof {
+                    super::proofs::lemma_untaken_sourced(
+                        read.events,
+                        Event { source: IrqSource::Vmm, vector: 2 },
+                        vp.partition,
+                    );
                     proofs::lemma_nmi_taken(read);
                 }
             },
@@ -186,6 +192,11 @@ pub fn plan_take(
                 } else {
                     proof {
                         proofs::lemma_vector_taken(read, vector);
+                        super::proofs::lemma_untaken_sourced(
+                            read.events,
+                            Event { source: IrqSource::Vmm, vector: vector as nat },
+                            vp.partition,
+                        );
                     }
                     l.vlapic.dispatch(vector);
                     l.events = Ghost(

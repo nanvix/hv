@@ -249,6 +249,7 @@ pub fn apply(
         let ghost result = result_of(o, l.vlapic@.0, l.vlapic@.1, l.vlapic@.2);
         l.events = Ghost(apic_events(l.events@, result, vp));
         proof {
+            super::proofs::lemma_apic_events_sourced(before.events, result, vp);
             proofs::lemma_written_tied(
                 before,
                 view_of(Some(l))->Some_0,
