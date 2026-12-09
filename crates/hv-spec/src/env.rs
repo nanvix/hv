@@ -11,8 +11,8 @@ use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::{receive_fixed, software_enabled};
 
-use crate::abi::apic::{apic_of, base, deadline, enabled, written_regs};
-use crate::exit::{NMI_VECTOR, init_event, is_signal, sipi_event, written_events};
+use crate::abi::apic::{apic_of, base, deadline, enabled, vlapic_names, written_regs};
+use crate::exit::{NMI_VECTOR, init_event, is_signal, is_sipi, sipi_event, written_events};
 use crate::invariant::{inv, inv_tlbs};
 use crate::prim::*;
 use crate::state::*;
@@ -320,9 +320,9 @@ pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
 /// device interrupt reaches them either.) Likewise, an idle VP that a triple fault shut down can't
 /// be dispatched, and only the model's `Call::SetVpState` that sets its activity, as
 /// SET_VP_REGISTERS writing the internal activity state decodes, revives it, under the lock
-/// (SET_VP_STATE keeps the activity). Until then it keeps its run state, registers, and activity,
-/// and can only gain pending events, as IPIs from its partition's running VPs. hv's VP directory
-/// keeps such a VP in a status of its own, which DispatchVp refuses without touching the VP.
+/// (SET_VP_STATE keeps the activity). Until then, only IPIs from its partition's running VPs reach
+/// it (`shut_run`). hv's VP directory keeps such a VP in a status of its own, which DispatchVp
+/// refuses without touching the VP.
 pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
     &&& b == Partition { vps: b.vps, hypercall_page: b.hypercall_page, ..a }
     &&& !crate::exit::keeps_page(a) ==> b.hypercall_page == a.hypercall_page
@@ -340,10 +340,29 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
     &&& a.phase is Setup ==> b.vps == a.vps
     &&& forall|i: VpIndex|
         #![trigger b.vps[i]]
-        b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown ==> {
-            &&& b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] }
-            &&& a.vps[i].events.subset_of(b.vps[i].events)
-        }
+        b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown ==> shut_run(
+            a.apic,
+            a.vps[i],
+            b.vps[i],
+        )
+}
+
+/// Idle VP `x`, which a triple fault shut down, is `y` once the other CPUs have run, in a stage B
+/// partition if `apic`: it keeps its run state, its activity, and its window request, and only the
+/// IPIs of its partition's running VPs reach it. In a stage A partition, they only add pending
+/// events, so it keeps its registers too. In a stage B one, they reach its vLAPIC, whose
+/// registers (`abi::apic::vlapic_names`) they may change, while its other registers stay. They
+/// add pending events there too, since a receipt sets IRR bits and clears none, and one event
+/// may go: an INIT that latches drops a latched SIPI, which it would have overtaken (`latch`).
+pub open spec fn shut_run(apic: bool, x: Vp, y: Vp) -> bool {
+    if apic {
+        &&& y == Vp { regs: y.regs, events: y.events, ..x }
+        &&& y.regs.remove_keys(vlapic_names()) == x.regs.remove_keys(vlapic_names())
+        &&& forall|e: Event| #[trigger] x.events.contains(e) && !is_sipi(e) ==> y.events.contains(e)
+    } else {
+        &&& y == Vp { events: y.events, ..x }
+        &&& x.events.subset_of(y.events)
+    }
 }
 
 } // verus!

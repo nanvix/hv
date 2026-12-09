@@ -572,10 +572,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     a VP's register page and XSAVE state under its hold (#707, #787 to #790); `VpCalls` for the partition table
     (#793); the register page rewritten after every call that changes a VP's state (#1085); and the Stats counters'
     adapter (#686). The shut-down VPs' clause: hv-partition's port contract for them (#1028), with the model's clause
-    (#883, spec-model). TranslateGva's result in the model: hv-hwspec's linear translation in the VP's paging mode,
-    through the words that the child can read; a present PDPTE with a reserved bit, which MOV to CR3 refuses, fails
-    it; and hv-partition's TranslateGva and the dispatcher proving their output against it, through the VP's register
-    page (#707), where a reserved dirty bit fails the call (#1111, vp-regs).
+    (#883, spec-model), whose stage B form lets IPIs change a shut-down VP's vLAPIC registers and add pending events,
+    or drop a latched SIPI as an INIT latches, and keeps its other registers (#2159). TranslateGva's result in the
+    model: hv-hwspec's linear translation in the VP's paging mode, through the words that the child can read; a
+    present PDPTE with a reserved bit, which MOV to CR3 refuses, fails it; and hv-partition's TranslateGva and the
+    dispatcher proving their output against it, through the VP's register page (#707), where a reserved dirty bit
+    fails the call (#1111, vp-regs).
   - The enlightenments' fast paths (M7 step 2, designed in #1117; docs/abi.md, "Enlightenment fast paths"): hv-abi's
     fast-path leaf, the fast paths' calls and MSRs, the hypercall MSR's layout, and SetHypercallPolicy (#1136), the
     hypercall page's registers (#1138), and the remote flushes' inputs, failures (#1154), and TLFS encoding (#1184),

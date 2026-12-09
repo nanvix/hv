@@ -594,15 +594,78 @@ proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
             ..a.vps[i]
         });
     }
-    // A shut-down idle VP stays so through both stretches, and only gains events.
+    // A shut-down idle VP stays so through both stretches, in which only IPIs reach it.
     assert forall|i: VpIndex|
         #![trigger c.vps[i]]
-        c.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown implies {
-        &&& c.vps[i] == Vp { events: c.vps[i].events, ..a.vps[i] }
-        &&& a.vps[i].events.subset_of(c.vps[i].events)
-    } by {
+        c.vps.contains_key(i) && a.vps[i].run is Idle
+            && a.vps[i].activity is Shutdown implies shut_run(a.apic, a.vps[i], c.vps[i]) by {
         assert(b.vps.contains_key(i));
-        assert(b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] });
+        assert(shut_run(a.apic, a.vps[i], b.vps[i]));
+        assert(shut_run(b.apic, b.vps[i], c.vps[i]));
+    }
+}
+
+/// An IPI changes the VP that it reaches only as `vps_run` lets other CPUs' runs change an idle VP
+/// that a triple fault shut down (`shut_run`): in a stage A partition, it pends an event, and in a
+/// stage B one, its receipt writes only the vLAPIC's registers (`abi::apic::written_regs`), and
+/// keeps every pending event but a latched SIPI that an INIT's latch drops. A fixed receipt keeps
+/// the IRR's bits (`lemma_fixed_irr`), so the events that they hold stay (`exit::written_events`).
+pub proof fn lemma_ipi_shut_run(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    target: VpRef,
+    kind: IpiKind,
+    receipt: Receipt,
+)
+    requires
+        ipi(pre, post, cpu, target, kind, receipt),
+    ensures
+        shut_run(pre.partitions[target.partition].apic, pre.vp(target), post.vp(target)),
+{
+    let x = pre.vp(target);
+    let y = post.vp(target);
+    if let Receipt::Fixed { apic } = receipt {
+        // The receipt writes the APIC's names but the IRR's, IA32_APIC_BASE and IA32_TSC_DEADLINE.
+        let w = crate::abi::apic::regs_of(apic, false).remove_keys(
+            Set::<nat>::range(crate::abi::apic::APIC_IRR0, crate::abi::apic::APIC_IRR0 + 8),
+        );
+        assert forall|n: nat| #[trigger] w.contains_key(n) implies vlapic_names().contains(n) by {}
+        assert(y.regs.remove_keys(vlapic_names()) =~= x.regs.remove_keys(vlapic_names()));
+        if let IpiKind::Fixed { vector } = kind {
+            lemma_fixed_irr(x, vector, false, apic);
+            assert forall|f: Event| #[trigger]
+                x.events.contains(f) && !is_sipi(f) implies y.events.contains(f) by {
+                if !(f.source is Pic) && 16 <= f.vector < 256 {
+                    assert(crate::abi::apic::vlapic_events(x.events).contains(f));
+                    assert(apic_of(x).ints.irr[f.vector as int]);
+                }
+            }
+        }
+    }
+}
+
+/// A fixed receipt at VP `x` keeps each bit of its IRR: the receipt (hv-hwspec's `receive_fixed`)
+/// and the error interrupt that it may raise (`error_allows`) set IRR bits and clear none.
+proof fn lemma_fixed_irr(x: Vp, vector: u8, level: bool, apic: Apic)
+    requires
+        fixed_receipt(x, vector, level, Receipt::Fixed { apic }),
+    ensures
+        forall|v: int| 0 <= v < 256 && #[trigger] apic_of(x).ints.irr[v] ==> apic.ints.irr[v],
+{
+    reveal(fixed_receipt);
+    let a = apic_of(x);
+    if software_enabled(a.ints) {
+        let mid = choose|mid: Apic|
+            #![trigger error_allows(a.ints.errors, mid, apic)]
+            {
+                &&& receive_fixed(a.ints, mid.ints, vector, level)
+                &&& mid == (Apic { ints: mid.ints, ..a })
+                &&& error_allows(a.ints.errors, mid, apic)
+            };
+        assert forall|v: int| 0 <= v < 256 && #[trigger] a.ints.irr[v] implies apic.ints.irr[v] by {
+            assert(mid.ints.irr[v]);
+        }
     }
 }
 
