@@ -6,30 +6,40 @@
 //! has the side's vLAPIC as its APIC (`lemma_apic_of`, hv-spec's `abi::apic::apic_of`), so the
 //! state that the side reports (`spec::reported`) is the one that hv-spec's GetVpState writes
 //! (`lemma_state_of`, `abi::apic::state::state_of`): hv-spec's dwords (`state::words`) are a state
-//! that hv-vlapic's registers report (`lemma_words`), which report only one.
+//! that hv-vlapic's registers report (`lemma_words`), which report only one. SetVpState's state
+//! does to the side what hv-spec's SetVpState does to the VP (`lemma_state_set`): the side takes it
+//! exactly when hv-spec does (`state::state_valid`), and the VP that hv-spec's write of its
+//! registers leaves (`state::state_regs`, hv-partition's `apic_written`) holds the side that it
+//! leaves, with its events.
 
 use vstd::prelude::*;
 
 use hv_hwspec::apic::logical_id;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK, vector_word};
 use hv_hwspec::lapic::mode::apic_wf;
+use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
 use hv_hwspec::msr::apic_mode;
+use hv_partition::ports::spec::apic_written;
 use hv_spec::abi::apic::proofs::lemma_word;
-use hv_spec::abi::apic::state::{state_of, words};
+use hv_spec::abi::apic::state::{state_of, state_regs, state_valid as spec_valid, words};
 use hv_spec::abi::apic::{
-    APIC_DFR, APIC_ERRORS, APIC_ESR, APIC_ICR, APIC_ISR0, APIC_LDR, APIC_LVT_TIMER, APIC_SVR,
-    APIC_TMR0, APIC_TPR, VERSION, apic_of, bit, irr, nmi_pending, stored, word, x2apic,
+    APIC_BLOB, APIC_DFR, APIC_ERRORS, APIC_ESR, APIC_ICR, APIC_IRR0, APIC_ISR0, APIC_LDR,
+    APIC_LVT_TIMER, APIC_SVR, APIC_TMR0, APIC_TPR, VERSION, apic_names, apic_of, base, bit,
+    enabled, flag, irr, irr_word, kept, nmi_pending, set_irr, stored, value_of, word,
+    written_vector, x2apic,
 };
-use hv_spec::prim::RegId;
-use hv_spec::state::Vp;
+use hv_spec::abi::reg;
+use hv_spec::prim::{RegId, Regs};
+use hv_spec::state::{Event, IrqSource, Vp};
 use hv_vlapic::registers::proofs::{lemma_logical_id, lemma_reads};
-use hv_vlapic::registers::state::proofs::lemma_state_unique;
-use hv_vlapic::registers::state::spec::state_allows;
+use hv_vlapic::registers::state::proofs::{lemma_state_unique, lemma_word_unique};
+use hv_vlapic::registers::state::spec::{loaded, state_allows, vector_set};
 
-use super::spec::reported;
+use super::spec::{nmi_of, reported, set, state_events};
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
-use crate::apic::regs::spec::{holds_side, reads_side};
+use crate::apic::regs::fold::lemma_side_regs;
+use crate::apic::regs::spec::{holds_side, reads_side, side_regs, unlatched};
 
 verus! {
 
@@ -53,6 +63,20 @@ pub proof fn lemma_holds_reads(regs: hv_spec::prim::Regs, l: LocalView)
 {
 }
 
+/// Bit `j` of 32-bit word `x`, as hv-spec's model reads it (`abi::apic::bit`), is the bit that
+/// hv-hwspec reads of the word widened to 64 bits.
+proof fn lemma_bit_wide(x: u32, j: u64)
+    requires
+        j < 32,
+    ensures
+        hv_hwspec::bits::bit(x as u64, j) == bit(x, j as nat),
+{
+    assert(((x as u64) & (1u64 << j) != 0) == (x & (1u32 << (j as u32)) != 0)) by (bit_vector)
+        requires
+            j < 32,
+    ;
+}
+
 /// Word `k` of flags `s`, as hv-spec's model writes it (`abi::apic::word`), is the word that
 /// hv-hwspec's register reads allow (`vector_word`).
 proof fn lemma_vector_word(s: Seq<bool>, k: u8)
@@ -67,10 +91,7 @@ proof fn lemma_vector_word(s: Seq<bool>, k: u8)
     assert forall|j: u64| j < 32 implies #[trigger] hv_hwspec::bits::bit(w as u64, j) == s[32 * k
         + j] by {
         assert(bit(w, j as nat) == s[(32 * k + j) as int]);
-        assert(((w as u64) & (1u64 << j) != 0) == (w & (1u32 << (j as u32)) != 0)) by (bit_vector)
-            requires
-                j < 32,
-        ;
+        lemma_bit_wide(w, j);
     }
 }
 
@@ -173,6 +194,237 @@ pub proof fn lemma_state_of(v: Vp, l: LocalView, s: Seq<u32>)
     let (x2, nmi) = (apic_mode(l.base) is X2Apic, nmi_pending(l.events));
     lemma_words(l.apic, x2, nmi);
     lemma_state_unique(l.apic, x2, nmi, s, state_of(v));
+}
+
+/// The flags that hv-vlapic loads from the eight words of `APIC` state `s` from `at` on
+/// (`vector_set`) give word `k` back, as hv-spec's model writes it (`abi::apic::word`).
+proof fn lemma_vector_set_word(s: Seq<u32>, at: int, k: u8)
+    requires
+        k < 8,
+        0 <= at,
+        at + 8 <= s.len(),
+    ensures
+        word(vector_set(s, at), k as nat, 32) == s[at + k],
+{
+    let (flags, x) = (vector_set(s, at), s[at + k]);
+    lemma_vector_word(flags, k);
+    assert((x as u64) >> 32u64 == 0) by (bit_vector);
+    assert forall|j: u64| j < 32 implies #[trigger] hv_hwspec::bits::bit(x as u64, j) == flags[32
+        * k + j] by {
+        assert((32 * k + j) / 32 == k && (32 * k + j) % 32 == j);
+    }
+    lemma_word_unique(flags, k, word(flags, k as nat, 32) as u64, x as u64);
+}
+
+/// The ICR that hv-vlapic loads from an `APIC` state's words 30 and 31 (`loaded`) is the value
+/// that hv-spec's `state_regs` writes for it.
+proof fn lemma_icr(high: u32, low: u32)
+    ensures
+        (((high as u64) << 32u64) | low as u64) as int == high as int * 0x1_0000_0000 + low as int,
+{
+    let (h, l) = (high as u64, low as u64);
+    assert(((h << 32u64) | l) == add(mul(h, 0x1_0000_0000), l)) by (bit_vector)
+        requires
+            h < 0x1_0000_0000,
+            l < 0x1_0000_0000,
+    ;
+    assert(add(mul(h, 0x1_0000_0000), l) == h * 0x1_0000_0000 + l);
+}
+
+/// A VP `v` whose APIC is side `l`'s vLAPIC, in `l`'s mode, takes `APIC` state `s` in hv-spec's
+/// SetVpState (`abi::apic::state::state_valid`) exactly when the side does (`spec::set`): with the
+/// APIC enabled, hv-spec's checks are hv-vlapic's clause for clause, and with it disabled, both
+/// take only the state that the VP reports, with IRR bit 2 either way.
+proof fn lemma_valid(v: Vp, l: LocalView, s: Seq<u32>)
+    requires
+        apic_of(v) == l.apic,
+        base(v.regs) == l.base,
+    ensures
+        (set(l, s) is Some) == spec_valid(v, s),
+{
+    if !enabled(v.regs) {
+        let nmi = nmi_of(s);
+        let x = s[21];
+        assert((x & (1u32 << 2u32) != 0) == (x & 4u32 != 0)) by (bit_vector);
+        assert(bit(s[21], 2) == nmi);
+        lemma_words(l.apic, false, nmi);
+        if state_allows(l.apic, false, nmi, s) {
+            lemma_state_unique(l.apic, false, nmi, s, words(l.apic, false, nmi));
+        }
+    }
+}
+
+/// The registers that hv-spec's SetVpState leaves once it writes `APIC` state `s`'s registers
+/// (`abi::apic::state::state_regs`, as `abi::apic::kept` keeps them) over a VP's `side_regs(regs,
+/// l)`, when the side takes `s`, are `side_regs` of the side that it leaves.
+proof fn lemma_state_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>)
+    requires
+        v.regs == side_regs(regs, l),
+        apic_of(v) == l.apic,
+        base(v.regs) == l.base,
+        set(l, s) is Some,
+    ensures
+        v.regs.union_prefer_right(kept(state_regs(v, s))) == side_regs(regs, set(l, s)->Some_0),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let m = set(l, s)->Some_0;
+    let w = kept(state_regs(v, s));
+    let (got, want) = (v.regs.union_prefer_right(w), side_regs(regs, m));
+    lemma_side_regs(regs, l);
+    lemma_side_regs(regs, m);
+    assert(stored(APIC_TPR) && stored(APIC_LDR) && stored(APIC_DFR));
+    assert forall|id: RegId| #[trigger] w.contains_key(id) implies v.regs.contains_key(id) by {
+        assert(stored(id) || id == reg(hv_abi_verus::register::register_name::TSC_DEADLINE));
+        assert(stored(id) ==> apic_names().contains(id));
+    }
+    assert forall|id: RegId| #[trigger] got.contains_key(id) == want.contains_key(id) by {
+        assert(stored(id) ==> apic_names().contains(id));
+        assert(apic_names().contains(id) ==> stored(id) || irr_word(id));
+    }
+    if enabled(v.regs) {
+        let x2 = x2apic(v.regs);
+        assert(m.apic == loaded(l.apic, x2, s));
+        assert forall|id: RegId| #[trigger] got.contains_key(id) implies got[id] == want[id] by {
+            assert(apic_names().contains(id) ==> stored(id) || irr_word(id));
+            if w.contains_key(id) && stored(id) {
+                if APIC_ISR0 <= id < APIC_ISR0 + 8 {
+                    lemma_vector_set_word(s, 5, (id - APIC_ISR0) as u8);
+                } else if APIC_TMR0 <= id < APIC_TMR0 + 8 {
+                    lemma_vector_set_word(s, 13, (id - APIC_TMR0) as u8);
+                } else if id == APIC_ICR {
+                    lemma_icr(s[30], s[31]);
+                } else if APIC_LVT_TIMER <= id < APIC_LVT_TIMER + 6 {
+                    assert(m.apic.lvt[(id - APIC_LVT_TIMER + 1) as int] == s[32 + id
+                        - APIC_LVT_TIMER]);
+                }
+            }
+        }
+    } else {
+        assert(w =~= Map::empty());
+        assert(deadline_after(l.apic, l.apic, l.deadline) == l.deadline);
+    }
+    assert(got =~= want);
+}
+
+/// The pending events that hv-spec's SetVpState leaves once it writes `APIC` state `s`'s registers
+/// (`abi::apic::set_irr`, after `hypercall::vp::unlatched`) are the side's once it takes `s`
+/// (`spec::state_events`), for a VP whose events are side `l`'s, tied to its vLAPIC, with no PIC's
+/// event: the state's IRR words replace the events of their vectors with the VMM's, and IRR bit 2
+/// is the pending NMI, in both.
+proof fn lemma_state_irr(v: Vp, l: LocalView, s: Seq<u32>)
+    requires
+        v.events == l.events,
+        apic_of(v) == l.apic,
+        base(v.regs) == l.base,
+        tied_view(l),
+        set(l, s) is Some,
+    ensures
+        set_irr(hv_spec::hypercall::vp::unlatched(v.events, state_regs(v, s)), state_regs(v, s))
+            == set(l, s)->Some_0.events,
+{
+    broadcast use vstd::set::Set::lemma_map_by_contains;
+    broadcast use vstd::set_lib::range_set_properties;
+
+    reveal(hv_spec::hypercall::vp::unlatched);
+    let (m, w) = (set(l, s)->Some_0, state_regs(v, s));
+    lemma_valid(v, l, s);
+    assert(w.contains_key(APIC_BLOB));
+    assert(hv_spec::hypercall::vp::unlatched(v.events, w) == unlatched(l.events));
+    // Every IRR word is written, so the vectors that the words hold are the written ones.
+    assert forall|u: nat| #[trigger] written_vector(w, u) == (u == 2 || 16 <= u < 256) by {
+        if u < 256 {
+            assert(irr_word(APIC_IRR0 + u / 32));
+        }
+    }
+    // The IRR that the side leaves is the state's, from vector 16 on, and IRR bit 2 its NMI.
+    assert forall|u: nat| 16 <= u < 256 implies #[trigger] m.apic.ints.irr[u as int] == flag(
+        w,
+        APIC_IRR0,
+        u,
+    ) by {
+        let k = u / 32;
+        let x = s[(21 + k) as int];
+        assert(irr_word(APIC_IRR0 + k));
+        assert(w.contains_key(APIC_IRR0 + k) && w[APIC_IRR0 + k] == x as int);
+        assert(flag(w, APIC_IRR0, u) == bit(x, u % 32));
+        if enabled(v.regs) {
+            assert(m.apic.ints.irr[u as int] == vector_set(s, 21)[u as int]);
+            assert(vector_set(s, 21)[u as int] == hv_hwspec::bits::bit(x as u64, (u % 32) as u64));
+            lemma_bit_wide(x, (u % 32) as u64);
+            assert(bit(x, ((u % 32) as u64) as nat) == bit(x, u % 32));
+        } else {
+            let a = l.apic;
+            assert(m.apic == a);
+            lemma_word(a.ints.irr, k, 32);
+            assert(32 * k + u % 32 == u);
+            assert(bit(word(a.ints.irr, k, 32), u % 32) == a.ints.irr[u as int]);
+            if k == 0 {
+                // The first word's bit 2, the NMI's, isn't a vector's from 16 on.
+                let (y, j) = (word(a.ints.irr, 0, 32), u as u32);
+                assert(x == y | 4u32 || x == y | 0u32);
+                assert(((y | 4u32) & (1u32 << j) != 0) == (y & (1u32 << j) != 0) && y | 0u32 == y)
+                    by (bit_vector)
+                    requires
+                        16 <= j < 32,
+                ;
+            } else {
+                assert(x == word(a.ints.irr, k, 32));
+            }
+        }
+    }
+    assert(flag(w, APIC_IRR0, 2) == nmi_of(s)) by {
+        let x = s[21];
+        assert(irr_word(APIC_IRR0));
+        assert((x & (1u32 << 2u32) != 0) == (x & 4u32 != 0)) by (bit_vector);
+    }
+    let after = set_irr(hv_spec::hypercall::vp::unlatched(v.events, w), w);
+    assert forall|e: Event| #[trigger] after.contains(e) == m.events.contains(e) by {
+        let u = e.vector;
+        assert(written_vector(w, u) == (u == 2 || 16 <= u < 256));
+        if u < 256 {
+            assert(Set::<nat>::range(0, 256).contains(u));
+        }
+        if 16 <= u < 256 {
+            assert(Set::<nat>::range(16, 256).contains(u));
+            assert(m.apic.ints.irr[u as int] == flag(w, APIC_IRR0, u));
+        }
+        if l.events.contains(e) {
+            assert(!(e.source is Pic));
+        }
+    }
+    assert(after =~= m.events);
+}
+
+/// SetVpState's `APIC` state `s` on a stage B VP `v` whose registers are `regs` with APIC side `l`'s
+/// in place of the APIC's names (`regs::spec::side_regs`), and whose pending events are `l`'s, tied
+/// to its vLAPIC (`tied_view`): the side takes `s` exactly when hv-spec's SetVpState does
+/// (`abi::apic::state::state_valid`), and then leaves the VP as hv-spec's SetVpState of the state's
+/// registers does (`abi::apic::state::state_regs`, hv-partition's `apic_written`): `regs` with the
+/// new side's in place of the APIC's names, the new side's events, and its own activity.
+pub proof fn lemma_state_set(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>)
+    requires
+        v.regs == side_regs(regs, l),
+        v.events == l.events,
+        tied_view(l),
+        vlapic_wf(l.apic),
+    ensures
+        (set(l, s) is Some) == spec_valid(v, s),
+        set(l, s) matches Some(m) ==> apic_written(v, state_regs(v, s), v.activity) == (Vp {
+            regs: side_regs(regs, m),
+            events: m.events,
+            ..v
+        }),
+{
+    lemma_side_regs(regs, l);
+    lemma_holds_reads(v.regs, l);
+    lemma_apic_of(v, l);
+    assert(base(v.regs) == l.base);
+    lemma_valid(v, l, s);
+    if set(l, s) is Some {
+        lemma_state_regs(v, regs, l, s);
+        lemma_state_irr(v, l, s);
+    }
 }
 
 } // verus!

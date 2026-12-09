@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_vlapic::registers::Effect;
+use hv_vlapic::registers::state::STATE_DWORDS;
 use hv_vlapic::regs::VERSION;
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
@@ -133,19 +134,21 @@ fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
 fn a_hold_reads_and_writes_the_state() {
     let lock = lock(Some(latched(2)));
     let read_from = || read(&lock, Tracked::assume_new()).0.expect("an APIC side");
-    let mut s = read_from();
-    assert_eq!(s[0], 2 << 24);
+    let write_to =
+        |s: &[u32; STATE_DWORDS]| write(&lock, Tracked::assume_new(), s).0.map(|(ok, _)| ok);
+    let (mut s, deadline) = read_from();
+    assert_eq!((s[0], deadline), (2 << 24, 0));
     s[1] = 0;
-    assert_eq!(write(&lock, Tracked::assume_new(), &s).0, Some(false));
+    assert_eq!(write_to(&s), Some(false));
     s[1] = VERSION;
     s[4] = 0x1ff;
-    assert_eq!(write(&lock, Tracked::assume_new(), &s).0, Some(true));
-    assert_eq!(read_from(), s);
+    assert_eq!(write_to(&s), Some(true));
+    assert_eq!(read_from().0, s);
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
     assert_eq!((l.init, l.sipi), (false, None));
     handle.release_read();
     let empty = self::lock(None);
     assert!(read(&empty, Tracked::assume_new()).0.is_none());
-    assert_eq!(write(&empty, Tracked::assume_new(), &s).0, None);
+    assert!(write(&empty, Tracked::assume_new(), &s).0.is_none());
 }
