@@ -2,20 +2,24 @@
 // Licensed under the MIT License.
 
 //! Proofs about the registers that a stage B VP's APIC side holds: GetVpRegisters reads them of
-//! the VP's model as `spec::read` says.
+//! the VP's model as `spec::read` says; SetVpRegisters' entries that the side refuses refuse every
+//! longer list; and a change of IA32_APIC_BASE to or from the disabled state leaves the side's
+//! events tied to its cleared IRR.
 
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::timer::timer_mode;
-use hv_spec::abi::apic::{APIC_LVT_TIMER, APIC_TPR, apic_names};
+use hv_spec::abi::apic::{
+    APIC_LVT_TIMER, APIC_TPR, apic_names, irr, nmi_pending, pending, vlapic_events,
+};
 use hv_spec::hypercall::vp::read_regs;
 use hv_spec::prim::{RegId, Regs, VpRef};
-use hv_spec::state::State;
+use hv_spec::state::{Event, IrqSource, State};
 use hv_virt::block::ControlBlock;
 use hv_vlapic::registers::proofs::lemma_timer_mode;
 
-use super::spec::{held, read};
+use super::spec::{held, read, reset_events, written};
 use crate::apic::history::LocalView;
 use crate::record::Record;
 
@@ -59,6 +63,61 @@ pub proof fn lemma_read<B: ControlBlock>(
     assert(((timer >> 17u32) & 3u32) as u64 == (timer as u64 >> 17u64) & 3u64) by (bit_vector);
     assert(timer_mode(l.apic) == (timer as u64 >> 17u64) & 3u64);
     assert(n != name::HYPERCALL.0 && n != name::GUEST_OS_ID.0);
+}
+
+/// Once SetVpRegisters' first `k` entries are refused, so are its first `j`, from `k` on.
+pub proof fn lemma_refused(l: LocalView, width: u64, entries: Seq<(u32, u128)>, k: nat, j: nat)
+    requires
+        k <= j,
+        written(l, width, entries, k) is None,
+    ensures
+        written(l, width, entries, j) is None,
+    decreases j - k,
+{
+    if j > k {
+        lemma_refused(l, width, entries, k, (j - 1) as nat);
+    }
+}
+
+/// Once the side takes SetVpRegisters' first `j` entries, it takes its first `k`, up to `j`.
+pub proof fn lemma_taken(l: LocalView, width: u64, entries: Seq<(u32, u128)>, k: nat, j: nat)
+    requires
+        k <= j,
+        written(l, width, entries, j) is Some,
+    ensures
+        written(l, width, entries, k) is Some,
+{
+    if written(l, width, entries, k) is None {
+        lemma_refused(l, width, entries, k, j);
+    }
+}
+
+/// The events that a change of IA32_APIC_BASE to or from the disabled state leaves
+/// (`reset_events`) hold no vector of the IRR, and the NMI that they held, if any, as the VMM's.
+pub proof fn lemma_reset_events(events: Set<Event>)
+    ensures
+        irr(reset_events(events)) == Seq::new(256, |_v: int| false),
+        nmi_pending(reset_events(events)) == nmi_pending(events),
+        forall|e: Event| #[trigger]
+            reset_events(events).contains(e) ==> events.contains(e) || e == (Event {
+                source: IrqSource::Vmm,
+                vector: 2,
+            }),
+{
+    let after = reset_events(events);
+    assert forall|v: int| 0 <= v < 256 implies !#[trigger] irr(after)[v] by {
+        if 16 <= v && pending(vlapic_events(after), v as nat) {
+            let e = choose|e: Event| #[trigger] vlapic_events(after).contains(e) && e.vector == v;
+            assert(after.contains(e));
+        }
+    }
+    assert(irr(after) =~= Seq::new(256, |_v: int| false));
+    if !nmi_pending(events) && nmi_pending(after) {
+        let e = choose|e: Event| #[trigger] after.contains(e) && e.vector == 2;
+    }
+    if nmi_pending(events) {
+        assert(after.contains(Event { source: IrqSource::Vmm, vector: 2 }));
+    }
 }
 
 } // verus!

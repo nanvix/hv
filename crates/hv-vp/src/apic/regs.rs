@@ -1,12 +1,20 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The registers that a stage B VP's APIC side holds, as the VP register calls read them
-//! (docs/abi.md, "Stage B"): IA32_APIC_BASE and `InitialApicId`, which hv-spec's VP stores, and
-//! CR8, IA32_TSC_DEADLINE, and the internal activity state, which hv-spec's `abi::apic::derived`
-//! derives (`proofs::lemma_read`). The internal activity state is the side's activity, the one that
-//! hv's halt decision reads and writes (`halt`), so a stage B VP's activity has one home.
-//! GetVpRegisters reads all five in one hold, its one linearization point.
+//! The registers that a stage B VP's APIC side holds, as the VP register calls read and write
+//! them (docs/abi.md, "Stage B"): IA32_APIC_BASE and `InitialApicId`, which hv-spec's VP stores,
+//! and CR8, IA32_TSC_DEADLINE, and the internal activity state, which hv-spec's
+//! `abi::apic::derived` derives (`proofs::lemma_read`). The internal activity state is the side's
+//! activity, the one that hv's halt decision reads and writes (`halt`), so a stage B VP's activity
+//! has one home. GetVpRegisters reads all five in one hold, its one linearization point.
+//!
+//! SetVpRegisters' entries apply to the side in their order, each to the side as the earlier ones
+//! left it, all or none, as hv-spec's `decode::vp::folded` takes them: hv checks every entry
+//! before it writes any, in one write hold, which writes the side's history once. A write of the
+//! internal activity state, even of the activity that the VP has, also drops the VP's latched
+//! INIT and SIPI in that write, as hv-spec's `hypercall::vp::set_state` drops them
+//! (`hypercall::vp::unlatched`): a VP that the VMM leaves waiting for a SIPI then waits for a new
+//! one. A write of none keeps them.
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -19,14 +27,16 @@ use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 use hv_abi_verus::register::register_name as name;
+use hv_vlapic::vlapic::Vlapic;
 
 use super::history::LocalHistory;
-#[cfg(verus_only)]
-use super::view_of;
+use super::send::Entries;
 use super::{Activity, Local, LocalCell, LocalPred};
+#[cfg(verus_only)]
+use super::{tied, view_of};
 
 #[cfg(verus_keep_ghost)]
-use spec::{held, read as read_value};
+use spec::{clears, held, read as read_value, reset_events, resets, written};
 
 verus! {
 
@@ -91,6 +101,145 @@ impl Local {
             },
         }
     }
+
+    /// Takes SetVpRegisters' `entries`, by name and value, in their order, each to the side as the
+    /// earlier ones left it, on a VP whose physical addresses have `width` bits (`spec::written`):
+    /// the entries for the registers that the side doesn't hold are the VP's record's, which the
+    /// side leaves as they are. All or none: it returns whether the side takes every entry, and
+    /// changes nothing if it doesn't. A write of the internal activity state drops the latched
+    /// INIT and SIPI, whatever its value.
+    pub fn set_registers(&mut self, entries: &[(u32, u128)], width: u64) -> (ok: bool)
+        requires
+            tied(*old(self)),
+            width < 64,
+        ensures
+            tied(*final(self)),
+            ok == written(
+                view_of(Some(*old(self)))->Some_0,
+                width,
+                entries@,
+                entries@.len(),
+            ) is Some,
+            !ok ==> *final(self) == *old(self),
+            ok ==> view_of(Some(*final(self))) == written(
+                view_of(Some(*old(self)))->Some_0,
+                width,
+                entries@,
+                entries@.len(),
+            ),
+            ok ==> final(self).init == (old(self).init && !clears(entries@)),
+            ok ==> final(self).sipi == if clears(entries@) {
+                None
+            } else {
+                old(self).sipi
+            },
+    {
+        let ghost start = view_of(Some(*self))->Some_0;
+        // Every entry's value, against the IA32_APIC_BASE that the earlier ones leave, before any
+        // write: whether the side takes an entry depends on nothing else of it.
+        let mut base = self.vlapic.apic_base();
+        let mut k: usize = 0;
+        while k < entries.len()
+            invariant
+                k <= entries@.len(),
+                width < 64,
+                *self == *old(self),
+                tied(*self),
+                start == view_of(Some(*self))->Some_0,
+                written(start, width, entries@, k as nat) is Some,
+                base == written(start, width, entries@, k as nat)->Some_0.base,
+            decreases entries@.len() - k,
+        {
+            let (n, value) = entries[k];
+            let ok = if n == name::APIC_BASE.0 {
+                value <= u64::MAX as u128 && !Vlapic::base_write_faults(base, value as u64, width)
+            } else if n == name::INITIAL_APIC_ID.0 {
+                value < 0xffff_ffff
+            } else if n == name::INTERNAL_ACTIVITY_STATE.0 {
+                value <= 2
+            } else if n == name::TSC_DEADLINE.0 {
+                value <= u64::MAX as u128
+            } else if n == name::CR8.0 {
+                value < 0x10
+            } else {
+                true
+            };
+            if !ok {
+                proof {
+                    proofs::lemma_refused(start, width, entries@, (k + 1) as nat, entries@.len());
+                }
+                return false;
+            }
+            if n == name::APIC_BASE.0 {
+                base = value as u64;
+            }
+            k += 1;
+        }
+        let ghost before = *self;
+        let mut clear = false;
+        let mut k: usize = 0;
+        while k < entries.len()
+            invariant
+                k <= entries@.len(),
+                width < 64,
+                written(start, width, entries@, entries@.len()) is Some,
+                view_of(Some(*self)) == written(start, width, entries@, k as nat),
+                tied(*self),
+                self.init == before.init,
+                self.sipi == before.sipi,
+                clear == exists|j: int|
+                    0 <= j < k && #[trigger] entries@[j].0 == name::INTERNAL_ACTIVITY_STATE.0,
+            decreases entries@.len() - k,
+        {
+            proof {
+                proofs::lemma_taken(start, width, entries@, (k + 1) as nat, entries@.len());
+            }
+            let (n, value) = entries[k];
+            if n == name::APIC_BASE.0 {
+                let ghost (events, from) = (self.events@, self.vlapic@.0);
+                let _taken = self.vlapic.set_apic_base(value as u64, width);
+                self.events = Ghost(
+                    if resets(from, value as u64) {
+                        reset_events(events)
+                    } else {
+                        events
+                    },
+                );
+                proof {
+                    assert(_taken);
+                    proofs::lemma_reset_events(events);
+                }
+            } else if n == name::INITIAL_APIC_ID.0 {
+                self.vlapic.set_id(value as u32);
+            } else if n == name::INTERNAL_ACTIVITY_STATE.0 {
+                self.activity = if value == 0 {
+                    Activity::Active
+                } else if value == 1 {
+                    Activity::WaitForSipi
+                } else {
+                    Activity::Halted
+                };
+                clear = true;
+            } else if n == name::TSC_DEADLINE.0 {
+                self.vlapic.set_tsc_deadline(value as u64);
+            } else if n == name::CR8.0 {
+                let cr8 = value as u64;
+                proof {
+                    assert(cr8 >> 4u64 == 0) by (bit_vector)
+                        requires
+                            cr8 < 0x10,
+                    ;
+                }
+                self.vlapic.set_cr8(cr8);
+            }
+            k += 1;
+        }
+        if clear {
+            self.init = false;
+            self.sipi = None;
+        }
+        true
+    }
 }
 
 /// Reads the registers that a stage B VP's APIC side holds, which `lock` holds, with history
@@ -118,6 +267,58 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
     }
     handle.release_read();
     (None, Tracked(found))
+}
+
+/// Writes SetVpRegisters' `entries` to the registers that a stage B VP's APIC side holds, which
+/// `lock` holds, with history `instance`, in one write hold, as `Local::set_registers` takes them,
+/// on a VP whose physical addresses have `width` bits. It returns `None` for a slot that holds no
+/// APIC side, which it leaves as it is, and otherwise whether the side took every entry, with the
+/// history's entries for the side that the hold found and for the one that it left: one write if
+/// the side took them, and none if it didn't.
+// Only ghost code reads `instance`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub fn write(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    entries: &[(u32, u128)],
+    width: u64,
+) -> (r: (Option<bool>, Tracked<Entries>))
+    requires
+        lock.pred().inst == instance@.id(),
+        width < 64,
+    ensures
+        r.1@.0.instance_id() == instance@.id(),
+        r.1@.1.instance_id() == instance@.id(),
+        r.0 is None <==> r.1@.0.value() is None,
+        r.0 == Some(true) ==> r.1@.1.key() == r.1@.0.key() + 1,
+        r.0 != Some(true) ==> r.1@.1 == r.1@.0,
+        r.1@.0.value() matches Some(found) ==> {
+            &&& r.0 == Some(written(found, width, entries@, entries@.len()) is Some)
+            &&& r.0 == Some(true) ==> r.1@.1.value() == written(
+                found,
+                width,
+                entries@,
+                entries@.len(),
+            )
+        },
+{
+    let (cell, handle) = lock.acquire_write();
+    let LocalCell { local: side, clock: Tracked(mut clock) } = cell;
+    let tracked found = instance.borrow().observe(&clock);
+    let mut l = match side {
+        Some(l) => l,
+        None => {
+            handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
+            return (None, Tracked((found, found)));
+        },
+    };
+    if !l.set_registers(entries, width) {
+        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+        return (Some(false), Tracked((found, found)));
+    }
+    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+    handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+    (Some(true), Tracked((found, after)))
 }
 
 } // verus!

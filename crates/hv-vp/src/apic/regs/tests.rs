@@ -6,7 +6,7 @@ use hv_vlapic::registers::Effect;
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
-use super::{Values, holds, read};
+use super::{Values, holds, read, write};
 use crate::apic::{Activity, Local, LocalCell, LocalPred};
 
 const APIC_BASE: u32 = name::APIC_BASE.0;
@@ -72,6 +72,105 @@ fn ia32_tsc_deadline_reads_the_deadline_only_in_tsc_deadline_mode() {
     assert_eq!(l.values().get(TSC_DEADLINE), 0);
 }
 
+/// VP `index`'s APIC side at power-up, with an INIT and a SIPI latched.
+fn latched(index: u32) -> Local {
+    let mut l = Local::power_up(index);
+    l.init = true;
+    l.sipi = Some(0x9a);
+    l
+}
+
+#[test]
+fn a_write_of_the_internal_activity_state_drops_the_latches() {
+    // Active is the activity that the VP has already: the write still drops them.
+    for (value, activity) in [
+        (0, Activity::Active),
+        (1, Activity::WaitForSipi),
+        (2, Activity::Halted),
+    ] {
+        let mut l = latched(1);
+        assert!(l.set_registers(&[(ACTIVITY, value)], 39));
+        assert_eq!((l.activity, l.init, l.sipi), (activity, false, None));
+    }
+}
+
+#[test]
+fn writes_of_the_other_registers_keep_the_latches() {
+    let mut l = latched(1);
+    let entries = [
+        (APIC_BASE, 0xfee0_0c00),
+        (INITIAL_APIC_ID, 7),
+        (CR8, 5),
+        (name::RAX.0, 1),
+    ];
+    assert!(l.set_registers(&entries, 39));
+    assert_eq!((l.init, l.sipi), (true, Some(0x9a)));
+    let values = Values {
+        apic_base: 0xfee0_0c00,
+        initial_apic_id: 7,
+        tsc_deadline: 0,
+        cr8: 5,
+        activity: 0,
+    };
+    assert_eq!(l.values(), values);
+}
+
+#[test]
+fn a_refused_entry_writes_none() {
+    let mut l = latched(1);
+    // CR8 takes bits 3:0 only, after entries that the side takes.
+    assert!(!l.set_registers(&[(ACTIVITY, 2), (CR8, 3), (CR8, 0x10)], 39));
+    assert_eq!((l.init, l.sipi), (true, Some(0x9a)));
+    assert_eq!(l.values(), Local::power_up(1).values());
+    // The activity states are 0 to 2, and FFFF_FFFFh is the x2APIC broadcast, never an ID.
+    assert!(!l.set_registers(&[(ACTIVITY, 4)], 39));
+    assert!(!l.set_registers(&[(INITIAL_APIC_ID, 0xffff_ffff)], 39));
+    assert!(!l.set_registers(&[(TSC_DEADLINE, 1 << 64)], 39));
+    assert_eq!(l.values(), Local::power_up(1).values());
+}
+
+#[test]
+fn entries_apply_in_their_order() {
+    // From xAPIC mode, x2APIC mode and then the disabled state is a path that the SDM allows; the
+    // disabled state and then x2APIC mode isn't.
+    let mut l = Local::power_up(0);
+    let (disabled, x2apic) = (0xfee0_0100, 0xfee0_0d00);
+    assert!(!l.set_registers(&[(APIC_BASE, disabled), (APIC_BASE, x2apic)], 39));
+    assert_eq!(l.values().apic_base, 0xfee0_0900);
+    assert!(l.set_registers(&[(APIC_BASE, x2apic), (APIC_BASE, disabled)], 39));
+    assert_eq!(l.values().apic_base, disabled as u64);
+}
+
+#[test]
+fn a_deadline_arms_the_timer_only_in_tsc_deadline_mode() {
+    let mut l = Local::power_up(0);
+    // One-shot mode ignores it.
+    assert!(l.set_registers(&[(TSC_DEADLINE, 1000)], 39));
+    assert_eq!(l.vlapic.armed_deadline(), None);
+    // TSC-deadline mode (LVT timer bits 18:17 = 10b) keeps it.
+    assert_eq!(l.vlapic.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    assert_eq!(l.vlapic.xapic_write(0x32, 0x4_0040), Some(Effect::None));
+    assert!(l.set_registers(&[(TSC_DEADLINE, 1000)], 39));
+    assert_eq!(l.vlapic.armed_deadline(), Some(1000));
+    // Disabling the APIC resets the LVT, which disarms the timer, and a deadline after it is
+    // ignored.
+    assert!(l.set_registers(&[(APIC_BASE, 0xfee0_0100), (TSC_DEADLINE, 2000)], 39));
+    assert_eq!(l.vlapic.armed_deadline(), None);
+}
+
+#[test]
+fn disabling_the_apic_clears_the_irr_and_keeps_the_pending_nmi() {
+    let mut l = Local::power_up(0);
+    assert_eq!(l.vlapic.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    l.vlapic.assert_fixed(0x40, false);
+    l.nmi = true;
+    assert!(l.set_registers(&[(APIC_BASE, 0xfee0_0100)], 39));
+    let state = l.vlapic.state(l.nmi);
+    // IRR bit 2 holds the NMI, and no other IRR bit is set.
+    assert_eq!(state[21], 4);
+    assert!(state[22..29].iter().all(|&w| w == 0));
+}
+
 /// A slot's lock that holds `local`.
 fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
     RwLock::new(
@@ -92,4 +191,23 @@ fn a_hold_reads_the_sides_registers() {
         .expect("an APIC side");
     assert_eq!((values.initial_apic_id, values.activity), (2, 2));
     assert!(read(&lock(None), Tracked::assume_new()).0.is_none());
+}
+
+#[test]
+fn a_hold_writes_every_entry_or_none() {
+    let lock = lock(Some(latched(2)));
+    let write_to = |entries: &[(u32, u128)]| write(&lock, Tracked::assume_new(), entries, 39).0;
+    let read_from = || read(&lock, Tracked::assume_new()).0.expect("an APIC side");
+    assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 3)]), Some(false));
+    assert_eq!((read_from().cr8, read_from().activity), (0, 0));
+    assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 2)]), Some(true));
+    assert_eq!((read_from().cr8, read_from().activity), (4, 2));
+    let handle = lock.acquire_read();
+    let l = handle.borrow().local.as_ref().expect("an APIC side");
+    assert_eq!((l.init, l.sipi), (false, None));
+    handle.release_read();
+    assert_eq!(
+        write(&self::lock(None), Tracked::assume_new(), &[(CR8, 1)], 39).0,
+        None
+    );
 }

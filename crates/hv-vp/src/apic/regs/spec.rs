@@ -3,14 +3,19 @@
 
 //! The registers that a stage B VP's APIC side holds, in hv-spec's terms: what GetVpRegisters
 //! reads of them, as hv-spec's `hypercall::vp::read_regs` reads them of the VP's model
-//! (`proofs::lemma_read`).
+//! (`proofs::lemma_read`), and what SetVpRegisters' entries do to them (hv-spec's
+//! `decode::vp::apic_entry`).
 
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
-use hv_hwspec::lapic::cr8_from_tpr;
-use hv_hwspec::lapic::timer::timer_mode;
-use hv_spec::state::Activity;
+use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
+use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
+use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
+use hv_spec::abi::U64_RANGE;
+use hv_spec::abi::apic::{base_change, nmi_pending};
+use hv_spec::state::{Activity, Event, IrqSource};
 
 use super::Values;
 use crate::apic::history::LocalView;
@@ -75,6 +80,129 @@ impl Values {
             self.activity as int
         }
     }
+}
+
+/// A write of IA32_APIC_BASE from `from` to `to` changes the mode to or from the disabled state,
+/// which leaves the registers that INIT leaves (hv-spec's `abi::apic::base_change`).
+pub open spec fn resets(from: u64, to: u64) -> bool {
+    apic_mode(from) != apic_mode(to) && !(apic_mode(from) is XApic && apic_mode(to) is X2Apic)
+}
+
+/// Pending events `events` once a change of IA32_APIC_BASE to or from the disabled state clears
+/// the IRR: the events of the vectors that the IRR's words hold, the NMI's and 16 to 255, give
+/// way to the pending NMI, which the processor keeps, as the VMM's, as hv-spec's
+/// `abi::apic::set_irr` takes the words that `abi::apic::base_effect` writes.
+pub open spec fn reset_events(events: Set<Event>) -> Set<Event> {
+    let rest = events.filter(|e: Event| !(e.vector == 2 || 16 <= e.vector < 256));
+    if nmi_pending(events) {
+        rest.insert(Event { source: IrqSource::Vmm, vector: 2 })
+    } else {
+        rest
+    }
+}
+
+/// What SetVpRegisters' entry of `value` for register `n` does to APIC side `l`, on a VP whose
+/// physical addresses have `width` bits, as hv-spec's `decode::vp::apic_entry` says: the side
+/// after it, or `None` if the side refuses the value. An entry for a register that the side
+/// doesn't hold leaves it as it is.
+/// - IA32_APIC_BASE takes a value that the guest's WRMSR takes, and changes the vLAPIC as that
+///   WRMSR does (`abi::apic::base_change`), with the events and the deadline that it leaves.
+/// - `InitialApicId` takes a 32-bit ID but FFFF_FFFFh, the x2APIC broadcast: the x2APIC ID, and
+///   its bits 7:0 the xAPIC ID.
+/// - The internal activity state takes 0 (active), 1 (waiting for a SIPI), or 2 (halted).
+/// - IA32_TSC_DEADLINE takes a 64-bit deadline, which only TSC-deadline mode keeps.
+/// - CR8 sets the TPR's class, with the sub-class clear.
+pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<LocalView> {
+    if n == name::APIC_BASE.0 {
+        if value < U64_RANGE && !apic_base_write_faults(true, false, width, l.base, value as u64) {
+            let apic = base_change(l.apic, l.base, value as u64);
+            Some(
+                LocalView {
+                    apic,
+                    base: value as u64,
+                    deadline: deadline_after(l.apic, apic, l.deadline),
+                    events: if resets(l.base, value as u64) {
+                        reset_events(l.events)
+                    } else {
+                        l.events
+                    },
+                    ..l
+                },
+            )
+        } else {
+            None
+        }
+    } else if n == name::INITIAL_APIC_ID.0 {
+        if value < 0xffff_ffff {
+            Some(
+                LocalView {
+                    apic: Apic { x2apic_id: value as u32, xapic_id: value as u8, ..l.apic },
+                    ..l
+                },
+            )
+        } else {
+            None
+        }
+    } else if n == name::INTERNAL_ACTIVITY_STATE.0 {
+        if value == 0 {
+            Some(LocalView { activity: Activity::Active, ..l })
+        } else if value == 1 {
+            Some(LocalView { activity: Activity::WaitForSipi, ..l })
+        } else if value == 2 {
+            Some(LocalView { activity: Activity::Halted, ..l })
+        } else {
+            None
+        }
+    } else if n == name::TSC_DEADLINE.0 {
+        if value >= U64_RANGE {
+            None
+        } else if timer_mode(l.apic) == 2 {
+            Some(LocalView { deadline: value as u64, ..l })
+        } else {
+            Some(l)
+        }
+    } else if n == name::CR8.0 {
+        if value < 0x10 {
+            Some(
+                LocalView {
+                    apic: Apic {
+                        ints: Lapic { tpr: tpr_from_cr8(value as u64), ..l.apic.ints },
+                        ..l.apic
+                    },
+                    ..l
+                },
+            )
+        } else {
+            None
+        }
+    } else {
+        Some(l)
+    }
+}
+
+/// The first `k` of SetVpRegisters' `entries`, by name and value, applied to APIC side `l` in
+/// their order, each to the side that the earlier ones left (`entry`), or `None` once one is
+/// refused.
+pub open spec fn written(l: LocalView, width: u64, entries: Seq<(u32, u128)>, k: nat) -> Option<
+    LocalView,
+>
+    decreases k,
+{
+    if k == 0 {
+        Some(l)
+    } else {
+        match written(l, width, entries, (k - 1) as nat) {
+            Some(m) => entry(m, width, entries[k - 1].0 as nat, entries[k - 1].1 as int),
+            None => None,
+        }
+    }
+}
+
+/// SetVpRegisters' `entries` write the internal activity state, so they drop the VP's latched
+/// INIT and SIPI (hv-spec's `hypercall::vp::clears_latches`).
+pub open spec fn clears(entries: Seq<(u32, u128)>) -> bool {
+    exists|k: int|
+        0 <= k < entries.len() && #[trigger] entries[k].0 == name::INTERNAL_ACTIVITY_STATE.0
 }
 
 } // verus!
