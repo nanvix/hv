@@ -199,12 +199,16 @@ pub unsafe fn rewrite<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(rec: &
 }
 
 /// A page that shows the registers of record `rec` shows those of a view `regs` that the record
-/// holds: the page's registers are v0's, and none is the TSC.
+/// holds: the page's registers are v0's, and none is the TSC or IA32_TSC_DEADLINE, which a stage B
+/// VP's record doesn't hold.
 pub proof fn lemma_shows_view<B: ControlBlock>(p: Seq<u8>, rec: Record<B>, regs: Regs)
     requires
         shows(p, values(rec)),
         forall|n: nat| #[trigger]
-            known_register(n) && n != TSC ==> value(rec, n) == reg_value(regs, n),
+            known_register(n) && n != TSC && !(rec.apic && n == name::TSC_DEADLINE.0) ==> value(
+                rec,
+                n,
+            ) == reg_value(regs, n),
     ensures
         shows(p, reads(regs)),
 {

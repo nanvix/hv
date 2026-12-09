@@ -33,7 +33,7 @@ use hv_spec::prim::Regs;
 #[cfg(verus_only)]
 use hv_spec::prim::{RegId, VpRef};
 #[cfg(verus_only)]
-use hv_spec::state::{Event, Vp};
+use hv_spec::state::{Event, IrqSource, Vp};
 #[cfg(verus_only)]
 use page::dirty_name;
 use page::{DIRTY_MAX, dirty_fields};
@@ -827,7 +827,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             &&& mid.vps.held() == Some(v)
             &&& a == b.insert(index, vp)
             &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[index] })
-            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+            &&& forall|e: Event| #[trigger]
+                vp.events.contains(e) ==> e.source is Vmm || (e.source matches IrqSource::Vp {
+                    from,
+                } && from.partition == p)
             &&& b[index].activity is Shutdown ==> {
                 &&& vp == (Vp { events: vp.events, ..b[index] })
                 &&& b[index].events.subset_of(vp.events)

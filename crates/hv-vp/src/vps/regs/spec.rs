@@ -6,10 +6,11 @@ use vstd::prelude::*;
 use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::vps::TSC;
+use hv_spec::abi::apic::{apic_names, written_regs};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u64, le_u128};
-use hv_spec::abi::reg_value;
 use hv_spec::abi::xsave::{XSAVE_REST, mxcsr_byte, mxcsr_init, rest};
+use hv_spec::abi::{reg, reg_value};
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
@@ -20,6 +21,7 @@ use hv_virt::guest::{Reg, Segment};
 
 use super::super::xsave::spec::mxcsr_loaded;
 use super::Loc;
+use crate::apic::history::LocalView;
 use crate::exits::OWNED_CR4;
 use crate::record::Record;
 use crate::record::spec::determined;
@@ -560,6 +562,7 @@ pub open spec fn fits(l: Loc, value: int) -> bool {
 /// checkable (`inputs::lemma_kept_idle`).
 pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     let (g, h) = (old.block.guest(), new.block.guest());
+    &&& new.apic == old.apic
     &&& new.block.placement() == old.block.placement()
     &&& h.activity == g.activity
     &&& h.intercepts == g.intercepts
@@ -636,19 +639,28 @@ pub open spec fn held<B: ControlBlock>(rec: Record<B>, features: u64) -> Regs {
 
 /// Record `rec`, whose XSAVE area holds components `features`, holds registers `regs`: each
 /// register of v0's but the TSC, and the rest of the XSAVE state, reads from it as `regs` has it,
-/// or as its reset value if `regs` doesn't hold it.
+/// or as its reset value if `regs` doesn't hold it. A stage B VP's IA32_TSC_DEADLINE is its APIC
+/// side's, which its record doesn't hold (`refreshed_b`).
 pub open spec fn holds<B: ControlBlock>(rec: Record<B>, features: u64, regs: Regs) -> bool {
     &&& forall|n: nat| #[trigger]
-        known_register(n) && n != TSC ==> value(rec, n) == reg_value(regs, n)
+        known_register(n) && n != TSC && !(rec.apic && n == name::TSC_DEADLINE.0) ==> value(rec, n)
+            == reg_value(regs, n)
     &&& rest(features, area(rec)) == reg_value(regs, XSAVE_REST)
 }
 
 /// VP `vp`'s registers and activity are those of record `rec`, whose XSAVE area holds components
 /// `features`: each register of v0 but the TSC reads from the record as the view has it (its
-/// value, or its reset value if the view doesn't hold it), and the record's activity is the
-/// view's.
+/// value, or its reset value if the view doesn't hold it), but a stage B VP's IA32_TSC_DEADLINE
+/// (`holds`). A stage A VP's activity is its record's. A stage B VP's is its APIC side's, which hv
+/// keeps rather than its control block (`apic::Activity`), but for a shutdown, which only its
+/// record holds.
 pub closed spec fn agrees<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>) -> bool {
-    holds(rec, features, vp.regs) && rec.block.guest().activity@ == vp.activity
+    &&& holds(rec, features, vp.regs)
+    &&& if rec.apic {
+        (rec.block.guest().activity@ is Shutdown) == (vp.activity is Shutdown)
+    } else {
+        rec.block.guest().activity@ == vp.activity
+    }
 }
 
 /// View `vp` of a VP whose record is `rec`, refreshed from the record: its registers and activity
@@ -657,11 +669,40 @@ pub closed spec fn refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record
     Vp { regs: held(rec, features), activity: rec.block.guest().activity@, ..vp }
 }
 
+/// View `vp` of a stage B VP whose record is `rec` and whose APIC side is `side`, refreshed from
+/// both, as hv-vp's model of the VP has them (`Record::view_b`) but for the PIC's event, which the
+/// VP's run page holds: the record's registers, with the vLAPIC's in place of the APIC's names and
+/// its x2APIC ID as `InitialApicId` (`abi::apic::written_regs`); the side's activity, but for a
+/// shutdown, which the record holds; and the side's pending events.
+pub closed spec fn refreshed_b<B: ControlBlock>(
+    vp: Vp,
+    features: u64,
+    rec: Record<B>,
+    side: LocalView,
+) -> Vp {
+    Vp {
+        regs: written_regs(held(rec, features), side.apic, side.base, side.deadline).insert(
+            reg(name::INITIAL_APIC_ID),
+            side.apic.x2apic_id as int,
+        ),
+        activity: if rec.block.guest().activity@ is Shutdown {
+            Activity::Shutdown
+        } else {
+            side.activity
+        },
+        events: side.events,
+        ..vp
+    }
+}
+
 /// What `agrees` says.
 pub proof fn lemma_agrees<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>)
     ensures
-        agrees(vp, features, rec) == (holds(rec, features, vp.regs) && rec.block.guest().activity@
-            == vp.activity),
+        agrees(vp, features, rec) == (holds(rec, features, vp.regs) && if rec.apic {
+            (rec.block.guest().activity@ is Shutdown) == (vp.activity is Shutdown)
+        } else {
+            rec.block.guest().activity@ == vp.activity
+        }),
 {
 }
 
@@ -682,6 +723,45 @@ pub proof fn lemma_refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record
         assert(names().contains(n));
     }
     assert(names().contains(XSAVE_REST));
+}
+
+/// A stage B VP's view refreshed from its record and its APIC side, whose activity is never a
+/// shutdown, agrees with the record, and differs from the view only in its registers, its
+/// activity, and its pending events, which are the side's. Its activity is a shutdown exactly when
+/// the record's is.
+pub proof fn lemma_refreshed_b<B: ControlBlock>(
+    vp: Vp,
+    features: u64,
+    rec: Record<B>,
+    side: LocalView,
+)
+    requires
+        rec.apic,
+        !(side.activity is Shutdown),
+    ensures
+        agrees(refreshed_b(vp, features, rec, side), features, rec),
+        refreshed_b(vp, features, rec, side) == (Vp {
+            regs: refreshed_b(vp, features, rec, side).regs,
+            activity: refreshed_b(vp, features, rec, side).activity,
+            events: side.events,
+            ..vp
+        }),
+        refreshed_b(vp, features, rec, side).activity is Shutdown
+            <==> rec.block.guest().activity@ is Shutdown,
+        reg_value(refreshed_b(vp, features, rec, side).regs, name::TSC_DEADLINE.0 as nat)
+            == side.deadline as int,
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let regs = refreshed_b(vp, features, rec, side).regs;
+    assert forall|n: nat| #[trigger]
+        known_register(n) && n != TSC && n != name::TSC_DEADLINE.0 implies value(rec, n)
+        == reg_value(regs, n) by {
+        assert(names().contains(n));
+        assert(!apic_names().contains(n));
+    }
+    assert(names().contains(XSAVE_REST));
+    assert(!apic_names().contains(XSAVE_REST));
 }
 
 /// A new VP's view agrees with a record whenever `reset_vp`'s does: the APIC's base and ID that a

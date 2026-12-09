@@ -176,8 +176,13 @@ pub(super) proof fn lemma_vp_regs<B: ControlBlock>(
         }),
 {
     let r = vp.regs.union_prefer_right(regs_of(dirty));
-    assert forall|n: nat| known_register(n) && n != TSC implies #[trigger] reg_value(r, n)
-        == spec::field(rec, dirty, n) by {}
+    assert forall|n: nat|
+        known_register(n) && n != TSC && !(rec.apic && n
+            == name::TSC_DEADLINE.0) implies #[trigger] reg_value(r, n) == spec::field(
+        rec,
+        dirty,
+        n,
+    ) by {}
     assert(known_register(name::CR0.0 as nat) && known_register(name::CR3.0 as nat));
     assert(known_register(name::CR4.0 as nat) && known_register(name::EFER.0 as nat));
     assert(known_register(name::SS.0 as nat) && known_register(name::RFLAGS.0 as nat));

@@ -628,9 +628,11 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         final(rec).limits == old(rec).limits,
+        final(rec).apic == old(rec).apic,
         ({
             let regs = xsave_regs(vp, state@)->Some_0;
-            agrees(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }, features, *final(rec))
+            &&& agrees(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }, features, *final(rec))
+            &&& !regs.contains_key(name::TSC_DEADLINE.0 as nat)
         }),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
         xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
@@ -672,8 +674,11 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         let after = area(*rec);
         assert(after == written);
         lemma_le_u64_frame(after, state@, 512);
-        assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies value(*rec, n)
-            == reg_value(vp2.regs, n) by {
+        assert forall|n: nat| #[trigger]
+            known_register(n) && n != TSC && !(rec.apic && n == name::TSC_DEADLINE.0) implies value(
+            *rec,
+            n,
+        ) == reg_value(vp2.regs, n) by {
             lemma_loc(n);
             match loc(n) {
                 Loc::Xmm(x) => {
@@ -693,6 +698,8 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
             proofs::lemma_rest_kept(e, after, state@);
         }
         lemma_agrees(vp2, features, *rec);
+        lemma_loc(name::TSC_DEADLINE.0 as nat);
+        assert(!regs.contains_key(name::TSC_DEADLINE.0 as nat));
         if table_ok(vp.cpuid, before) {
             lemma_table_kept(vp.cpuid, before, *rec);
         }
@@ -855,6 +862,7 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         final(rec).limits == old(rec).limits,
+        final(rec).apic == old(rec).apic,
         match r {
             Some(l) => {
                 let cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));
@@ -977,15 +985,17 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         let vp2 = Vp { cpuid, regs, ..vp };
         if changed {
             proofs::lemma_area_end_grows(limits.features, 2, 576);
-            assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies value(*rec, n)
-                == reg_value(regs, n) by {
+            assert forall|n: nat| #[trigger]
+                known_register(n) && n != TSC && !(rec.apic && n
+                    == name::TSC_DEADLINE.0) implies value(*rec, n) == reg_value(regs, n) by {
                 lemma_loc(n);
                 assert(value(before, n) == reg_value(vp.regs, n));
             }
         } else {
             assert(regs =~= vp.regs);
-            assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies value(*rec, n)
-                == reg_value(regs, n) by {
+            assert forall|n: nat| #[trigger]
+                known_register(n) && n != TSC && !(rec.apic && n
+                    == name::TSC_DEADLINE.0) implies value(*rec, n) == reg_value(regs, n) by {
                 assert(value(before, n) == reg_value(vp.regs, n));
             }
         }

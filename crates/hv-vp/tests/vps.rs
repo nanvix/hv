@@ -25,6 +25,8 @@ use hv_partition::ports::{HostRam, NoMemory, Vps};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::guest::{Activity, Reg};
+use hv_vlapic::registers::Effect;
+use hv_vp::apic::Local;
 use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Phase, Records};
 use hv_vp::exits::MsrRules;
@@ -401,4 +403,44 @@ fn a_partitions_vp_slots_and_port_entries_fit_its_boot_budget() {
         "{per_partition} bytes for each partition's VPs, and {REST} for the rest, exceed \
          {PARTITION_BYTES}"
     );
+}
+
+/// Runs `f` on the APIC side that VP `i` of `P`'s slot holds, under the slot's lock, as a sender
+/// or a dispatch on another CPU would.
+fn on_side(directory: &VpDirectory, i: u64, f: impl FnOnce(&mut Local)) {
+    let (lock, _) = directory.slot(P.into(), i).local();
+    let (mut cell, handle) = lock.acquire_write();
+    f(cell.local.as_mut().expect("an APIC side"));
+    handle.release_write(cell);
+}
+
+#[test]
+fn a_hold_reads_a_stage_b_vps_deadline_from_its_apic_side() {
+    let (mut port, directory, mut frames) = port(1..=8);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], false),
+        Ok(())
+    );
+    // A new VP's view has no deadline yet: IA32_TSC_DEADLINE reads its reset value.
+    assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 0);
+    port.finalize(P);
+    // The VP's vLAPIC arms its timer in TSC-deadline mode, as its guest's writes would.
+    on_side(directory, 0, |l| {
+        assert_eq!(l.vlapic.xapic_write(0xf, 0x1ff), Some(Effect::None));
+        assert_eq!(l.vlapic.xapic_write(0x32, 0x4_0040), Some(Effect::None));
+        l.vlapic.set_tsc_deadline(1000);
+    });
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 1000);
+    port.release();
+    // Each hold reads the side again.
+    on_side(directory, 0, |l| l.vlapic.set_tsc_deadline(2000));
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 2000);
+    port.release();
+    // A stage A VP holds the register at zero, in its record.
+    assert_eq!(port.hold(P, 1, ME), Ok(()));
+    assert_eq!(port.get(P, 1, name::TSC_DEADLINE.0), 0);
+    port.release();
 }

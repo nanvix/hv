@@ -14,7 +14,7 @@ use hv_spec::hypercall::{Call, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::proofs::lemma_vp_update;
-use hv_spec::state::{Activity, Event, Partition, RunState, State, Vp};
+use hv_spec::state::{Activity, Event, IrqSource, Partition, RunState, State, Vp};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
@@ -834,7 +834,10 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
             let vp = a[v.index];
             &&& a == b.insert(v.index, vp)
             &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[v.index] })
-            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+            &&& forall|e: Event| #[trigger]
+                vp.events.contains(e) ==> e.source is Vmm || (e.source matches IrqSource::Vp {
+                    from,
+                } && from.partition == v.partition)
         }),
     ensures
         ({
@@ -927,7 +930,10 @@ pub(super) proof fn lemma_held<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
             let vp = a[v.index];
             &&& a == b.insert(v.index, vp)
             &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[v.index] })
-            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+            &&& forall|e: Event| #[trigger]
+                vp.events.contains(e) ==> e.source is Vmm || (e.source matches IrqSource::Vp {
+                    from,
+                } && from.partition == v.partition)
         }),
     ensures
         refreshed(pre, pre.with_vp(v, mid.vps.vps(v.partition)[v.index]), v),
