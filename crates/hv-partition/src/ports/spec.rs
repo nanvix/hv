@@ -1,9 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-#[cfg(verus_only)]
 use hv_abi_verus::register::register_name as name;
-#[cfg(verus_only)]
 use hv_spec::abi::decode::vp::apic_entry;
 use hv_spec::prim::*;
 use hv_spec::state::*;
