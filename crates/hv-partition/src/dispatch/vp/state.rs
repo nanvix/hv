@@ -133,6 +133,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         if kind == state_type::APIC.0 {
             proof {
+                // Dormant until S13c-12 (#2159).
                 self.lemma_stage_a(pre@);
                 hv_spec::state::proofs::lemma_stage_a(pre@);
             }
@@ -351,6 +352,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             lemma_runs_settle_refl(pre@, me as nat);
             vp_proofs::lemma_zero_page(page@);
             reveal(tsc_register);
+            // Dormant until S13c-9 (#2159).
             self.lemma_stage_a(pre@);
         }
         let (count, first) = match self.state_pages(pre, input) {

@@ -9,6 +9,8 @@ use hv_mm::table::Owner;
 
 use super::*;
 #[cfg(verus_only)]
+use crate::ports::spec::stage_b;
+#[cfg(verus_only)]
 use crate::ports::vps::from_child;
 use crate::ports::vps::{
     GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP, Running, TSC,
@@ -79,7 +81,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// the table reads here, under the lock, for the VP's dispatches, which don't take it. hv-abi
     /// fixes the most VPs a child can have, which hv-spec's ABI module relates to `MAX_VPS`, and the
     /// decoding refuses a run page whose two frames are one. The new VP's register page shows its
-    /// reset state, with no field dirty: the page is valid from CreateVp on.
+    /// reset state, with no field dirty: the page is valid from CreateVp on. A stage B child's VP
+    /// starts with its APIC in its power-up state, with the base and ID that hv-spec's CreateVp
+    /// gives it.
     pub fn create_vp(&mut self, p: u64, index: u32, run_page: [u64; 2], pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -178,7 +182,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert((table * 4096) % 4096 == 0) by (nonlinear_arith);
         }
         let ghost before = *self;
-        match self.vps.create(&mut self.frames, i as u16, index, nested_root, run_page, false) {
+        let apic = self.child_at(i).apic;
+        match self.vps.create(&mut self.frames, i as u16, index, nested_root, run_page, apic) {
             Ok(()) => {
                 self.vps.rewrite_page(i as u16, index);
                 proof {
@@ -402,6 +407,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let slot = i as u16;
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+            // Dormant until S13c-5 (#2159).
+            self.lemma_child_stage_a(pre@, p as nat);
         }
         if !self.vps.exists(slot, index) {
             return (Err(Error::Invalid(Reason::VpIndex)), pre, pre, Ghost(Map::empty()));
@@ -829,6 +836,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             &&& mid.vps.held() == Some(v)
             &&& a == b.insert(index, vp)
             &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[index] })
+            &&& stage_b(vp) == stage_b(b[index])
             &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> from_child(e, p)
             &&& b[index].activity is Shutdown ==> {
                 &&& vp == (Vp { events: vp.events, ..b[index] })
@@ -1044,7 +1052,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let ghost post = model::set_state(lin, v, call->regs, call->activity, out.1->value);
         proof {
+            // Dormant until S13c-7 (#2159).
+            before.lemma_child_stage_a(pre, p as nat);
             proofs::lemma_set_call(lin, v, call->regs, call->activity, out.1);
+            proofs::lemma_written_unmarked::<V>(lin, v, pairs@, changed@);
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
                 index as nat,
@@ -1117,6 +1128,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost before = *self;
         self.vps.assert(slot, index, vector);
         proof {
+            // Dormant until S14 (#2049): a stage B child's event goes to its VP's APIC side.
+            before.lemma_child_stage_a(pre@, p as nat);
             assert(pre@.vp(v) == before.vps.vps(p as nat)[index as nat]);
             proofs::lemma_vp_changed(before, *self, pre@, v, self.vps.vps(p as nat)[index as nat]);
         }

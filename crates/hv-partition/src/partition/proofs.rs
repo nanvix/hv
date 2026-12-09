@@ -14,7 +14,7 @@ use vstd::prelude::*;
 
 use super::spec::*;
 use super::*;
-use crate::ports::spec::{pool_of, retabled};
+use crate::ports::spec::{pool_of, retabled, stage_b};
 
 verus! {
 
@@ -66,6 +66,10 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     assert(counted(t.children@)) by {
         reveal(counted);
     }
+    // Dormant until S15 (#2050): the boot platform runs no stage B partition.
+    assert(dormant(s.platform)) by {
+        reveal(dormant);
+    }
     assert forall|p: PartitionId| #[trigger] pool_of(t.frames@, p) == t.metadata(p) by {
         assert(pool_of(t.frames@, p) =~= Set::empty());
     }
@@ -73,7 +77,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     assert forall|p: PartitionId, i: nat|
         #![trigger t.vps.vps(p)[i]]
         t.vps.vps(p).contains_key(i) implies t.vps.vps(p)[i].run is Idle && i
-        < crate::ports::vps::MAX_VPS by {
+        < crate::ports::vps::MAX_VPS && stage_b(t.vps.vps(p)[i]) == t.child(p).apic by {
         assert(t.vps.vps(p).dom().is_empty());
     }
     assert forall|p: PartitionId| p != ROOT implies (#[trigger] s.partitions.contains_key(p)
@@ -308,6 +312,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.live(id),
         after.child(id).phase == Phase::Setup,
         after.child(id).tsc_offset is None,
+        !after.child(id).apic,
         after.child(id).space.wf(),
         after.child(id).space.view().is_empty(),
         after.child(id).space.large().is_empty(),
@@ -387,6 +392,8 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.child(p).phase == Phase::Finalized,
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
+        after.child(p).apic == before.child(p).apic,
+        !before.child(p).apic,
         after.caches_safe(),
         rephased(before.vps, after.vps, p, Some(hv_spec::state::Phase::Finalized)),
         after.vps.tsc_offset(p) == before.vps.tsc_offset(p),
@@ -449,6 +456,7 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.child(p).phase == before.child(p).phase,
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == Some(value as u64),
+        after.child(p).apic == before.child(p).apic,
         after.vps.wf(),
         after.vps.cpus() == before.vps.cpus(),
         after.vps.enterable() == before.vps.enterable(),

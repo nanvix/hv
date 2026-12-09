@@ -1,6 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::register::register_name as name;
+use hv_spec::abi::reg;
 use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, set_cpuid};
 use hv_spec::hypercall::{Call, valid};
 use hv_spec::invariant::inv;
@@ -12,7 +14,7 @@ use super::super::super::proofs::lemma_retabled_hides;
 use super::super::super::spec::*;
 use super::super::spec::cpuid_reason;
 use super::*;
-use crate::ports::spec::{cpuid_of, pool_of, retabled};
+use crate::ports::spec::{cpuid_of, pool_of, retabled, stage_b};
 use crate::ports::vps::CpuidEntry;
 
 verus! {
@@ -214,11 +216,22 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
     ).is_empty() by {
         assert(!before.live(q));
     }
+    // A CPUID table's change resets only XSAVE state and XFEM, neither of which marks a stage B
+    // VP (`ports::spec::stage_b`).
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && stage_b(
+        after.vps.vps(q)[i],
+    ) == after.child(q).apic by {
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
+        } else {
+            let vp = before.vps.vps(p)[v.index];
+            let reset = cpuid_reset_regs(vp.cpuid, vp.cpuid.union_prefer_right(table));
+            reveal(cpuid_reset_regs);
+            assert(!reset.contains(reg(name::APIC_BASE)) && !reset.contains(
+                reg(name::INITIAL_APIC_ID),
+            ));
         }
     }
     assert forall|q: PartitionId|

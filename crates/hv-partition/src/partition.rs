@@ -157,6 +157,9 @@ pub struct Child<A> {
     /// counts, which nothing else reads.
     mapped: u64,
     tables: u64,
+    /// Whether it's a stage B partition, with hv's APIC for its VPs (docs/abi.md, "Stage B"),
+    /// which CreatePartition sets for good. None is until S15 (#2050) turns stage B on.
+    apic: bool,
 }
 
 /// The root's memory: its EPT and its identity device domain, which hide the frames in the pool,
@@ -741,7 +744,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.cpus.create(id as u16);
         self.vps.open(id as u16);
         self.children[id] = Some(
-            Child { phase: Phase::Setup, space, tsc_offset: None, mapped: 0, tables: 1 },
+            Child {
+                phase: Phase::Setup,
+                space,
+                tsc_offset: None,
+                mapped: 0,
+                tables: 1,
+                apic: false,
+            },
         );
         // The new generation's coverage starts at the address space's current memory.
         self.history = Ghost(
@@ -954,6 +964,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.children@[i as int],
             );
             proofs::lemma_caches_kept(before, *self);
+            // Dormant until S13c-4 (#2159): a stage B child's VPs need distinct APIC IDs.
+            before.lemma_child_stage_a(pre@, p as nat);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
             o1::call::lemma_kept_root(before, *self);
         }

@@ -1,10 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::decode::vp::{known_register, xmm, xsave_ids, xsave_regs, xsave_size};
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::encode::xsave_state;
-use hv_spec::abi::{reg_value, xsave};
+use hv_spec::abi::{reg, reg_value, xsave};
 use hv_spec::hypercall::vp::{own_regs, page_registers, set_state, tsc_register};
 use hv_spec::prim::{RegId, Regs, VpRef};
 use hv_spec::state::{CpuidKey, State, Vp};
@@ -170,8 +171,8 @@ pub(super) proof fn lemma_xsave_lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Se
 }
 
 /// The registers that a call takes from a register page whose dirty fields are `dirty`, which
-/// name registers that v0 knows, have 32-bit names, none of them the TSC or one of the hypercall
-/// page's registers.
+/// name registers that v0 knows, have 32-bit names, none of them the TSC, one of the hypercall
+/// page's registers, IA32_APIC_BASE, or `InitialApicId`.
 pub(super) proof fn lemma_taken_names<V: Vps>(dirty: Seq<(u32, u128)>, vp: Vp)
     requires
         forall|k: int|
@@ -180,11 +181,17 @@ pub(super) proof fn lemma_taken_names<V: Vps>(dirty: Seq<(u32, u128)>, vp: Vp)
     ensures
         forall|n: RegId| #[trigger]
             taken::<V>(regs_of(dirty), vp).contains_key(n) ==> n < 0x1_0000_0000 && n != TSC as nat
-                && !page_registers().contains(n),
+                && !page_registers().contains(n) && n != reg(name::APIC_BASE) && n != reg(
+                name::INITIAL_APIC_ID,
+            ),
 {
     V::lemma_known_pages();
+    V::lemma_known_only();
+    assert(!known_register(reg(name::APIC_BASE)) && !known_register(reg(name::INITIAL_APIC_ID)));
     assert forall|n: RegId| #[trigger] taken::<V>(regs_of(dirty), vp).contains_key(n) implies n
-        < 0x1_0000_0000 && n != TSC as nat && !page_registers().contains(n) by {
+        < 0x1_0000_0000 && n != TSC as nat && !page_registers().contains(n) && n != reg(
+        name::APIC_BASE,
+    ) && n != reg(name::INITIAL_APIC_ID) by {
         if n != INTERRUPT_STATE as nat {
             let k = super::super::proofs::lemma_regs_of_present(dirty, n);
             assert(dirty[k].0 != TSC && V::known(dirty[k].0 as nat));
