@@ -26,6 +26,10 @@ use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
+use hv_spec::abi::apic::state::{
+    state_of as apic_state_of, state_regs as apic_state_regs, state_valid as apic_state_valid,
+};
+#[cfg(verus_only)]
 use hv_spec::abi::decode::vp::{known_register, xsave_regs, xsave_size};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::xsave_state;
@@ -82,6 +86,10 @@ pub const HYPERCALL: u32 = 0x0009_0001;
 /// The guest OS ID's register name (hv-abi's `RegisterName::GUEST_OS_ID`), the hypercall page's
 /// other register.
 pub const GUEST_OS_ID: u32 = 0x0009_0002;
+
+/// The dwords of a stage B VP's `APIC` state (hv-abi's `InterruptControllerState`, hv-spec's
+/// `abi::apic::state::DWORDS`), which `Vps::get_apic_state` and `Vps::set_apic_state` take.
+pub const APIC_STATE_DWORDS: usize = 44;
 
 /// A call found the VP that it needs idle running, on CPU `cpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -794,6 +802,124 @@ pub trait Vps: Sized {
                     if r.0 {
                         let (w, act) = apic_fold(found, entries@, n)->Some_0;
                         apic_written(found, w, act)
+                    } else {
+                        found
+                    },
+                )
+            }),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+    ;
+
+    /// GetVpState's `APIC` state of stage B VP `i` of child `p`, which the lock holder holds
+    /// (hv-spec's `abi::apic::state::state_of`), read in one hold of the side's lock: the view
+    /// takes its APIC's registers, its activity and its pending events from the side as the hold
+    /// found it, as `get_apic` refreshes them, and the state is that view's. The record's registers
+    /// keep their values, and a shut-down VP stays shut down. A VP of a child in setup has no such
+    /// call until S14 (#2049) ties its pending events to its record's side.
+    fn get_apic_state(&mut self, p: u16, i: u32) -> (r: [u32; APIC_STATE_DWORDS])
+        requires
+            old(self).wf(),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).held() == Some(VpRef { partition: p as nat, index: i as nat }),
+            stage_b(old(self).vps(p as nat)[i as nat]),
+        ensures
+            final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
+            final(self).wf(),
+            ({
+                let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
+                let vp = after[i as nat];
+                &&& after == before.insert(i as nat, vp)
+                &&& vp == (Vp {
+                    regs: vp.regs,
+                    activity: vp.activity,
+                    events: vp.events,
+                    ..before[i as nat]
+                })
+                &&& stage_b(vp)
+                &&& (vp.activity is Shutdown) == (before[i as nat].activity is Shutdown)
+                &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> from_child(e, p as nat)
+                &&& forall|n: nat|
+                    #![trigger Self::known(n)]
+                    Self::known(n) && n != TSC && !apic_held(n) ==> (if vp.regs.contains_key(n) {
+                        vp.regs[n]
+                    } else {
+                        Self::reset_value(n)
+                    }) == (if before[i as nat].regs.contains_key(n) {
+                        before[i as nat].regs[n]
+                    } else {
+                        Self::reset_value(n)
+                    })
+                &&& r@ == apic_state_of(vp)
+            }),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+    ;
+
+    /// SetVpState's `APIC` state `s` on stage B VP `i` of child `p`, which the lock holder holds, in
+    /// one hold of the side's lock, on the view as `get_apic` would refresh it from the side that
+    /// the hold found, which it returns with whether the VP took the state (hv-spec's
+    /// `abi::apic::state::state_valid`). If it took it, the VP is as hv-spec's SetVpState of the
+    /// state's registers leaves it (`abi::apic::state::state_regs`, `spec::apic_written`): the
+    /// IRR's vectors pend as the VMM's, IRR bit 2 is the pending NMI, and the latched INIT and SIPI
+    /// are dropped. A VP of a child in setup has no such call until S14 (#2049), as
+    /// `get_apic_state`.
+    fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS]) -> (r: (
+        bool,
+        Ghost<Vp>,
+    ))
+        requires
+            old(self).wf(),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).held() == Some(VpRef { partition: p as nat, index: i as nat }),
+            stage_b(old(self).vps(p as nat)[i as nat]),
+        ensures
+            final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
+            final(self).wf(),
+            ({
+                let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
+                let (v, found) = (before[i as nat], r.1@);
+                &&& found == (Vp {
+                    regs: found.regs,
+                    activity: found.activity,
+                    events: found.events,
+                    ..v
+                })
+                &&& stage_b(found)
+                &&& (found.activity is Shutdown) == (v.activity is Shutdown)
+                &&& forall|e: Event| #[trigger] found.events.contains(e) ==> from_child(e, p as nat)
+                &&& forall|n: nat|
+                    #![trigger Self::known(n)]
+                    Self::known(n) && n != TSC && !apic_held(n) ==> (if found.regs.contains_key(n) {
+                        found.regs[n]
+                    } else {
+                        Self::reset_value(n)
+                    }) == (if v.regs.contains_key(n) {
+                        v.regs[n]
+                    } else {
+                        Self::reset_value(n)
+                    })
+                &&& r.0 == apic_state_valid(found, s@)
+                &&& after == before.insert(
+                    i as nat,
+                    if r.0 {
+                        apic_written(found, apic_state_regs(found, s@), found.activity)
                     } else {
                         found
                     },

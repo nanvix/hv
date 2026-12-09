@@ -1038,3 +1038,33 @@ fn the_vp_double_writes_a_stage_b_vps_apic_registers_all_or_none() {
         assert_eq!(t.vps.get_apic(1, 0).activity, activity as u64);
     }
 }
+
+#[test]
+fn the_vp_double_reads_and_writes_a_held_stage_b_vps_apic_state() {
+    use hv_abi_verus::register::register_name::{APIC_BASE, INITIAL_APIC_ID};
+    let mut t = vp();
+    // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
+    t.vps.regs.insert(
+        (1, 0),
+        [(APIC_BASE.0, 0xfee0_0900), (INITIAL_APIC_ID.0, 3)].into(),
+    );
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // The VMM asserted an NMI and vector 30h.
+    t.vps.events.insert((1, 0), [2, 0x30].into());
+    assert_eq!(t.vps.hold(1, 0, 0), Ok(()));
+    let mut s = t.vps.get_apic_state(1, 0);
+    assert_eq!(
+        (s[0], s[1], s[21], s[22]),
+        (3 << 24, 0x0005_0014, 4, 1 << 16)
+    );
+    // A state with another ID is refused; one with the VP's is taken, and its IRR, vector 40h,
+    // replaces the VP's events.
+    s[0] = 4 << 24;
+    assert!(!t.vps.set_apic_state(1, 0, &s).0);
+    (s[0], s[21], s[22], s[23]) = (3 << 24, 0, 0, 1);
+    assert!(t.vps.set_apic_state(1, 0, &s).0);
+    let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
+    assert_eq!(pending, [0x40]);
+    assert_eq!(t.vps.get_apic_state(1, 0), s);
+    t.vps.release();
+}

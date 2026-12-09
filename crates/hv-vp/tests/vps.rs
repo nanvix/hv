@@ -26,6 +26,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::guest::{Activity, Reg};
 use hv_vlapic::registers::Effect;
+use hv_vlapic::regs::VERSION;
 use hv_vp::apic::Local;
 use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Phase, Records};
@@ -691,4 +692,51 @@ fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
         slot.park(claim);
         on_side(directory, 0, |l| assert_eq!(l.activity, side));
     }
+}
+
+#[test]
+fn a_held_stage_b_vp_reads_and_writes_its_apic_state() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    port.finalize(P);
+    // An INIT and a SIPI are latched at the side.
+    on_side(directory, 1, |l| (l.init, l.sipi) = (true, Some(0x9a)));
+    assert_eq!(port.hold(P, 1, ME), Ok(()));
+    // VP 1's power-up state, in xAPIC mode: its ID in bits 31:24, the version, an SVR of FFh.
+    let mut s = port.get_apic_state(P, 1);
+    assert_eq!((s[0], s[1], s[4]), (1 << 24, VERSION, 0xff));
+    // A state with another version is refused, and keeps the latches.
+    s[1] = 0;
+    assert!(!port.set_apic_state(P, 1, &s).0);
+    on_side(directory, 1, |l| {
+        assert_eq!((l.init, l.sipi), (true, Some(0x9a)))
+    });
+    // One that software-enables the APIC, with vector 30h and an NMI pending, is taken: the
+    // side reports it back, and drops the latches.
+    (s[1], s[4], s[21], s[22]) = (VERSION, 0x1ff, 4, 1 << 16);
+    assert!(port.set_apic_state(P, 1, &s).0);
+    assert_eq!(port.get_apic_state(P, 1), s);
+    port.release();
+    on_side(directory, 1, |l| {
+        assert_eq!((l.init, l.sipi, l.nmi), (false, None, true))
+    });
+}
+
+#[test]
+fn an_apic_state_that_changes_the_timers_mode_disarms_its_deadline() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    port.finalize(P);
+    arm(directory, 0, 1000);
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    let mut s = port.get_apic_state(P, 0);
+    assert_eq!(port.get_apic(P, 0).tsc_deadline, 1000);
+    // The same vector in one-shot mode disarms the timer, and the cached deadline follows.
+    s[32] = 0x40;
+    assert!(port.set_apic_state(P, 0, &s).0);
+    assert_eq!(port.get(P, 0, name::TSC_DEADLINE.0), 0);
+    port.release();
+    on_side(directory, 0, |l| {
+        assert_eq!(l.vlapic.armed_deadline(), None)
+    });
 }

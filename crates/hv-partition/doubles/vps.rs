@@ -54,6 +54,9 @@ pub struct Directory {
     /// reads (`get_apic`), as hv-spec derives CR8 from the TPR: a write of CR8 to the record
     /// (`set`) doesn't reach it.
     pub tpr: BTreeMap<(u16, u32), u64>,
+    /// The `APIC` states that SetVpState last set of the stage B VPs, whose IRR words the VPs'
+    /// events give instead (`get_apic_state`).
+    pub apic_states: BTreeMap<(u16, u32), [u32; APIC_STATE_DWORDS]>,
     /// The vectors of the events that the VMM asserted for the VPs, 2 for an NMI.
     pub events: BTreeMap<(u16, u32), BTreeSet<u32>>,
     /// The VP that the lock holder holds.
@@ -255,6 +258,7 @@ impl Vps for Directory {
         self.shut.remove(&(p, i));
         self.sipi.remove(&(p, i));
         self.tpr.remove(&(p, i));
+        self.apic_states.remove(&(p, i));
         self.events.remove(&(p, i));
         self.cpuid.remove(&(p, i));
         self.states.remove(&(p, i));
@@ -437,6 +441,52 @@ impl Vps for Directory {
             }
         }
         (ok, Ghost::assume_new())
+    }
+
+    /// The double keeps no APIC side: a held stage B VP's `APIC` state is the one that
+    /// SetVpState last set, or else its power-up one, as xAPIC mode reads it: its `InitialApicId`
+    /// in bits 31:24, the vLAPIC's version, the DFR's and the LVT's power-up values, and an SVR of
+    /// FFh. Its IRR words are its events', with bit 2 for a pending NMI.
+    fn get_apic_state(&mut self, p: u16, i: u32) -> [u32; APIC_STATE_DWORDS] {
+        assert!(self.exists(p, i) && self.held == Some((p, i)));
+        let regs = self.regs.get(&(p, i)).expect("a stage B VP's registers");
+        assert!(regs.contains_key(&name::APIC_BASE.0), "a stage B VP");
+        let id = regs.get(&name::INITIAL_APIC_ID.0).copied().unwrap_or(0) as u32;
+        let mut s = self.apic_states.get(&(p, i)).copied().unwrap_or_else(|| {
+            let mut s = [0; APIC_STATE_DWORDS];
+            (s[0], s[1], s[3], s[4]) = (id << 24, 0x0005_0014, 0xffff_ffff, 0xff);
+            s[32..38].fill(0x1_0000);
+            s
+        });
+        s[21..29].fill(0);
+        for &v in self.events.get(&(p, i)).into_iter().flatten() {
+            if v == 2 || (16..256).contains(&v) {
+                s[21 + v as usize / 32] |= 1 << (v % 32);
+            }
+        }
+        s
+    }
+
+    /// The double keeps no APIC side: it takes a state whose ID and version are the ones that the
+    /// VP reports (`get_apic_state`), as the side checks first, but none of the side's other
+    /// checks. The state's IRR vectors then replace the VP's events, IRR bit 2 for an NMI.
+    fn set_apic_state(
+        &mut self,
+        p: u16,
+        i: u32,
+        s: &[u32; APIC_STATE_DWORDS],
+    ) -> (bool, Ghost<Vp>) {
+        let reported = self.get_apic_state(p, i);
+        if s[..2] != reported[..2] {
+            return (false, Ghost::assume_new());
+        }
+        let events = (0..256u32)
+            .filter(|&v| v == 2 || v >= 16)
+            .filter(|&v| s[21 + v as usize / 32] & (1 << (v % 32)) != 0)
+            .collect();
+        self.events.insert((p, i), events);
+        self.apic_states.insert((p, i), *s);
+        (true, Ghost::assume_new())
     }
 
     fn state_size(&self, p: u16, i: u32) -> u64 {
