@@ -13,6 +13,7 @@ use hv_partition::ports::vps::CpuidEntry;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 
+use crate::apic::Local;
 use crate::vps::policy::{Limits, RESET_LIMITS};
 
 #[cfg(verus_keep_ghost)]
@@ -80,9 +81,17 @@ pub struct Record<B> {
     /// What the VP's CPUID table lets its registers hold, which DispatchVp checks the register
     /// page's dirty fields against, as SetVpRegisters does (`vps::policy::check`).
     pub limits: Limits,
-    /// The VP's partition is a stage B one, whose APICs hv keeps: the VP's slot holds its APIC
-    /// side (`crate::apic`). It never changes.
+    /// The VP's partition is a stage B one, whose APICs hv keeps: the VP's APIC side is in the
+    /// record in setup (`side`), then in its slot (`crate::apic`). It never changes.
     pub apic: bool,
+    /// A stage B VP's APIC side while its partition is in setup, which the port owns with the
+    /// record through its claim, so that only the port's calls reach it (`vps`), and the slot holds
+    /// none. FinalizePartition moves it into the VP's slot before it parks the record, where the
+    /// VP's dispatches, its partition's IPIs, and its VMM's interrupts reach it (`crate::apic`). So
+    /// a VMM's interrupt for the VP belongs in this side before FinalizePartition, under the port's
+    /// claim, and in the slot's after it (`directory::slot::Slot::deliver`). `None` for a stage A
+    /// VP, and once the side moved.
+    pub side: Option<Local>,
 }
 
 impl<B> Record<B> {
@@ -90,7 +99,8 @@ impl<B> Record<B> {
     /// area and the CPUID table at physical addresses `xsave` and `cpuid`, which `xsave_perm` and
     /// `cpuid_perm` reach, in a stage B partition if `apic`. The VP has no delivery to redo and no
     /// pending event, a task priority of 0, no CPU that ran it, the reset values of XCR0, the
-    /// switched MSRs, and the MTRRs, and an empty CPUID table, with its limits.
+    /// switched MSRs, and the MTRRs, an empty CPUID table, with its limits, and no APIC side in the
+    /// record.
     pub fn new(
         block: B,
         run_page: [u64; 2],
@@ -118,6 +128,7 @@ impl<B> Record<B> {
             r.cpuid_perm == cpuid_perm,
             r.limits == RESET_LIMITS,
             r.apic == apic,
+            r.side is None,
     {
         proof {
             broadcast use vstd::array::axiom_spec_array_fill_for_copy_type;
@@ -141,6 +152,7 @@ impl<B> Record<B> {
             cpuid_perm,
             limits: RESET_LIMITS,
             apic,
+            side: None,
         }
     }
 
@@ -150,6 +162,16 @@ impl<B> Record<B> {
             *final(self) == (Record { limits, ..*old(self) }),
     {
         self.limits = limits;
+    }
+
+    /// Takes the VP's APIC side out of the record, as FinalizePartition does to move it into the
+    /// VP's slot.
+    pub fn take_side(&mut self) -> (side: Option<Local>)
+        ensures
+            side == old(self).side,
+            *final(self) == (Record { side: None, ..*old(self) }),
+    {
+        self.side.take()
     }
 }
 

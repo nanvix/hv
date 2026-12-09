@@ -12,7 +12,7 @@ use super::policy::spec::limits_ok;
 use super::regs::spec::agrees;
 use super::xsave::spec::table_ok;
 use super::*;
-use crate::apic::from_child;
+use crate::apic::{from_child, sourced, tied};
 use crate::directory::protocol::Status;
 use crate::directory::slot::MAX_CPUS;
 use crate::directory::spec::key;
@@ -51,6 +51,18 @@ pub open spec fn with_frames(m: Map<Frame, FrameState>, f: [u64; 4], s: FrameSta
     FrameState,
 > {
     m.insert(f[0] as nat, s).insert(f[1] as nat, s).insert(f[2] as nat, s).insert(f[3] as nat, s)
+}
+
+/// The APIC side `side` that the record of a VP of partition `p`, which is in setup, holds: one
+/// exactly if the VP is a stage B one (`apic`, `Record::side`), with its vLAPIC tied to its pending
+/// events (`apic::tied`), which come from sources that hv-spec permits at the VP
+/// (`apic::sourced`), as the lock of the VP's slot holds the side that FinalizePartition moves
+/// there. It's opaque, so that the port's invariant brings no quantifier of `tied` into the proofs
+/// that keep it, as long as the record keeps its side and its stage.
+#[verifier::opaque]
+pub open spec fn side_wf(side: Option<Local>, apic: bool, p: nat) -> bool {
+    &&& (side is Some) == apic
+    &&& side matches Some(l) ==> tied(l) && sourced(l.events@, p)
 }
 
 /// Entry `o` without its claim.
@@ -119,11 +131,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// VP's, its run page and frames are the view's, and it holds a claim on its record while
     /// the port owns the record, which can then be parked, agrees with the view, and has the
     /// entry's limits. A stage B VP's entry then also holds its view's IA32_TSC_DEADLINE, which
-    /// its record doesn't (`regs::spec::holds`). While the VP is parked shut, the entry holds the
-    /// slot's token for the parked record, which agrees with the view unless the view is stale. A
-    /// VP of a child in setup isn't shut down, and a finalized child's VP that the view shows shut
-    /// down, and that the lock holder doesn't hold, is parked shut by the port, so its view isn't
-    /// stale. The view's pending events come from sources that hv-spec permits at a child's VP.
+    /// its record doesn't (`regs::spec::holds`), and in setup, its record holds its APIC side
+    /// (`side_wf`). While the VP is parked shut, the entry holds the slot's token for the parked
+    /// record, which agrees with the view unless the view is stale. A VP of a child in setup isn't
+    /// shut down, and a finalized child's VP that the view shows shut down, and that the lock
+    /// holder doesn't hold, is parked shut by the port, so its view isn't stale. The view's
+    /// pending events come from sources that hv-spec permits at a child's VP.
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -144,6 +157,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             &&& agrees(vp, e.limits.features, c.record())
             &&& c.record().limits == e.limits
             &&& phase == directory::Phase::Setup ==> table_ok(vp.cpuid, c.record())
+            &&& phase == directory::Phase::Setup ==> side_wf(c.record().side, c.record().apic, p)
             &&& c.record().apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int
         })

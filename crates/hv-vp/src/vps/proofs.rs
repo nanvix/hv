@@ -9,6 +9,7 @@ use hv_spec::hypercall::fast_path::page_msrs;
 use hv_spec::hypercall::partition::default_msrs;
 use hv_spec::prim::Frame;
 use hv_spec::state::CpuidKey;
+use hv_virt::caps::Caps;
 
 use super::policy::Limits;
 use super::regs::spec::{agrees, lemma_agrees, value};
@@ -123,6 +124,14 @@ pub proof fn lemma_limits_kept<B: ControlBlock>(rec: Record<B>, limits: Limits)
         lemma_table_ok(cpuid, rec);
         lemma_table_ok(cpuid, new);
     }
+}
+
+/// `Record::parkable` doesn't read a record's APIC side, which FinalizePartition moves out of the
+/// record into the VP's slot.
+pub proof fn lemma_side_moved<B: ControlBlock, M: Records<Record<B>>>(rec: Record<B>, caps: Caps)
+    ensures
+        (Record { side: None, ..rec }).parkable::<M>(caps) == rec.parkable::<M>(caps),
+{
 }
 
 /// Events from sources that hv-spec permits at a VP of partition `p` (`apic::from_child`) come

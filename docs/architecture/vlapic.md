@@ -235,10 +235,18 @@ entry, hv checks the timer's deadline against the guest's TSC, and expires the t
 
 hv expires the timer, plans the entry, and takes what the plan injects in one hold of the VP's vLAPIC lock, so no
 sender's vector slips in between the plan and the take, and it releases the lock before the entry. The VP's vLAPIC
-is always there for its dispatch: CreateVp puts it in before the VP can first be dispatched, and DeleteVp takes it
-out only once the VP is gone. Were it missing, the run would end **interrupted** with nothing changed, as it would
-for a VP that isn't active: hv plans a halted VP's entry only once it decided that the VP wakes
+is always there for its dispatch: FinalizePartition puts it in before the VP can first be dispatched, and DeleteVp
+takes it out only once the VP is gone. Were it missing, the run would end **interrupted** with nothing changed, as it
+would for a VP that isn't active: hv plans a halted VP's entry only once it decided that the VP wakes
 ([below](#halts-and-wakes)).
+
+**Where the vLAPIC lives.** A stage B VP's vLAPIC, its activity, its pending NMI, and its latched INIT and SIPI are in
+one place at a time. CreateVp puts them in the VP's record, which hv's partition calls own during the partition's
+setup, so only those calls reach them. FinalizePartition moves them under the VP's vLAPIC lock in its slot, before
+it parks the record, where the VP's dispatches, its partition's IPIs, and its VMM's interrupts reach them; DeleteVp
+takes them out. So the VMM's interrupt for a stage B VP pends in the record before FinalizePartition, under the
+partition table's lock, and under the VP's vLAPIC lock after it (`Slot::deliver`). No VP runs during setup, so no IPI
+needs the lock then.
 
 ### Halts and wakes
 
@@ -433,12 +441,14 @@ under WHPX, and QEMU's TCG.
 | A VP's pending events, as the model has them, are its vLAPIC's IRR and its pending NMI, with the PIC's vector apart, in the run page | The VP's lock holds both, and every write under it changes them together, as the lock's invariant states | T7 |
 | A VP's pending events come from sources that hv-spec permits at a child's VP: its VMM, or a VP of its partition | Every write under the VP's lock pends only an IPI from a VP of its partition, the VP's own new vectors, or the VMM's events: its interrupts, and what hv pends again as the VMM's (a delivery that it takes back, and an NMI or IRR that a register or state write leaves) | T5 |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
+| A stage B VP's vLAPIC is in one place: its record during setup, then its slot's lock | The VP port owns the record through its claim in setup, and keeps the vLAPIC there as the lock's invariant needs it (hv-vp's `vps::spec::side_wf`); FinalizePartition moves it into the lock before it parks the record | T7 |
 
 The first two are T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition,
 and a VMM's interrupt only at a VP of the partition that it drives. The third makes the child see an architectural
 APIC, within the room that the SDM leaves; the next sections say how. The fourth lets an entry's plan, which reads
 the vLAPIC, choose among the model's pending events. The fifth completes T5's half: whatever pends at a VP, hv-spec
-permits its source there.
+permits its source there. The last keeps one copy of the APIC state that the model's VP has, from CreateVp to
+DeleteVp ([where the vLAPIC lives](#running-a-stage-b-vp)).
 
 ## Verified, modelled, and trusted
 

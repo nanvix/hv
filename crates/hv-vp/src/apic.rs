@@ -2,11 +2,15 @@
 // Licensed under the MIT License.
 
 //! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its pending NMI, its
-//! latched INIT and SIPI, and its activity. It lives in the VP's slot of the directory, behind the
-//! slot's lock (`directory::slot::Slot::local`), so that every CPU that delivers to the VP reaches
-//! it: the VP's own dispatches, the IPIs of its partition's other VPs, and its VMM's interrupts. The
-//! lock holds none for an empty slot or a stage A VP: CreateVp puts a stage B VP's there, and
-//! DeleteVp takes it away, so that a sender that comes later finds no VP. The directory never frees
+//! latched INIT and SIPI, and its activity. CreateVp puts it in the VP's record, which only the
+//! port's calls reach in setup, through the record's claim (`record::Record::side`), and
+//! FinalizePartition moves it into the VP's slot of the directory, behind the slot's lock
+//! (`directory::slot::Slot::local`), before it parks the record, so that every CPU that delivers
+//! to the VP reaches it: the VP's own dispatches, the IPIs of its partition's other VPs, and its
+//! VMM's interrupts. So a VMM's interrupt for a stage B VP belongs in the record's side before
+//! FinalizePartition, under the port's claim, and in the lock's after it (`Slot::deliver`). The lock
+//! holds none for an empty slot, a stage A VP, or a VP whose partition is in setup, and DeleteVp
+//! takes the side away, so that a sender that comes later finds no VP. The directory never frees
 //! a slot, so the lock outlives every sender that reaches it.
 //!
 //! The lock's rules, which DispatchVp and the kicks rely on:
@@ -28,11 +32,13 @@
 //!
 //! Each write under the lock is one step of the VP's history (`history::LocalHistory`), whose
 //! clock the lock's value holds, so that the APIC side at each step stays known. A stage B VP's
-//! APIC side starts at CreateVp's write of its power-up state and ends at DeleteVp's write of none,
-//! both under the partition table's lock, and the model's CreateVp and DeleteVp take effect there
-//! for a stage B VP. A sender before the first finds no VP and drops its IPI, and one between
-//! DeleteVp's discard of the record and the second writes the APIC side before the VP goes. A
-//! dispatch always finds the side: CreateVp writes it before the VP's first park, and DeleteVp
+//! history starts at FinalizePartition's write of the APIC side that setup left in the VP's record,
+//! which changes nothing that the model sees, and ends at DeleteVp's write of none, both under the
+//! partition table's lock; in setup, the port's calls change the record's side inside their own
+//! transitions. A sender before the first write finds no VP: none of the partition's VPs runs yet
+//! to send an IPI, and the VMM's interrupts belong in the record's side. One between DeleteVp's
+//! discard of the record and its write of none writes the APIC side before the VP goes. A dispatch
+//! always finds the side: FinalizePartition writes it before the VP's first park, and DeleteVp
 //! writes none only once it discarded the VP, which it held idle. The proofs don't see that, so a
 //! dispatch that finds none ends its run as hv's own return (`plan::plan_take`).
 //!
@@ -238,8 +244,8 @@ impl RwLockPredicate<LocalCell> for LocalPred {
 }
 
 /// Puts `local` in the lock of a VP's slot, whose history is `instance`'s, as one write of the
-/// history, which the returned entry records: CreateVp's APIC side, with no pending event, or
-/// DeleteVp's none.
+/// history, which the returned entry records: FinalizePartition's APIC side, which the VP's record
+/// held in setup, or DeleteVp's none.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn store(
@@ -249,7 +255,7 @@ pub fn store(
 ) -> (entry: Tracked<LocalHistory::history>)
     requires
         lock.pred().inst == instance@.id(),
-        local matches Some(l) ==> tied(l) && l.events@ == Set::<Event>::empty(),
+        local matches Some(l) ==> tied(l) && sourced(l.events@, lock.pred().vp.partition),
     ensures
         entry@.instance_id() == instance@.id(),
         entry@.value() == view_of(local),
@@ -258,9 +264,6 @@ pub fn store(
     let LocalCell { local: _, clock: Tracked(mut clock) } = cell;
     let ghost v = view_of(local);
     let tracked entry = instance.borrow().write(v, &mut clock);
-    proof {
-        reveal(sourced);
-    }
     handle.release_write(LocalCell { local, clock: Tracked(clock) });
     Tracked(entry)
 }

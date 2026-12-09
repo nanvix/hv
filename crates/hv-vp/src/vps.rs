@@ -73,7 +73,7 @@ use regs::spec::{
     new_vp, refreshed, refreshed_b,
 };
 #[cfg(verus_only)]
-use spec::{distinct, frame_set, unclaimed, with_frames};
+use spec::{distinct, frame_set, side_wf, unclaimed, with_frames};
 #[cfg(verus_only)]
 use xsave::spec::{features_ok, lemma_limits_features};
 
@@ -102,13 +102,15 @@ pub const VP_FRAMES: u64 = 4;
 
 /// A VP that exists: its slot in the directory, the pool frames of its records, by page number
 /// (`VP_FRAMES`' order), its run page, the limits that its CPUID table sets, and the claim on its
-/// record while the port owns it: in setup, and while the lock holder holds the VP. A VP that a
-/// triple fault shut down parks shut, and its entry keeps the slot's token for the parked record
-/// (`shut`), which the next hold redeems. Its view may be `stale` if a dispatch, not the port,
-/// parked the record: the port hasn't seen the run that shut the VP down. A stage B VP's entry
-/// also keeps its view's IA32_TSC_DEADLINE while the port owns its record (`deadline`), which its
-/// record doesn't hold: its APIC side's, as CreateVp made it or as the last hold that read the side
-/// found it, or what `set` wrote to the view since, which doesn't reach the side.
+/// record while the port owns it: in setup, when a stage B VP's record also holds its APIC side,
+/// which FinalizePartition moves into the VP's slot (`Record::side`), and while the lock holder
+/// holds the VP. A VP that a triple fault shut down parks shut, and its entry keeps the slot's
+/// token for the parked record (`shut`), which the next hold redeems. Its view may be `stale` if
+/// a dispatch, not the port, parked the record: the port hasn't seen the run that shut the VP
+/// down. A stage B VP's entry also keeps its view's IA32_TSC_DEADLINE while the port owns its
+/// record (`deadline`), which its record doesn't hold: its APIC side's, as CreateVp made it or as
+/// the last hold that read the side found it, or what `set` wrote to the view since, which
+/// doesn't reach the side.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
@@ -182,9 +184,9 @@ fn key(p: u16, i: u32) -> (k: usize)
 
 /// The APIC side of stage B VP `i` of partition `p`, whose slot is `s`, read in one read hold:
 /// IA32_TSC_DEADLINE as its vLAPIC keeps it, and the side, whose activity is never a shutdown and
-/// whose pending events come from sources that hv-spec permits at the VP. CreateVp writes a stage
-/// B VP's side before the port first holds the VP, and DeleteVp writes none only once the VP is
-/// gone, so a slot that holds none contradicts the port.
+/// whose pending events come from sources that hv-spec permits at the VP. FinalizePartition writes
+/// a stage B VP's side before the port first holds the VP, and DeleteVp writes none only once the
+/// VP is gone, so a slot that holds none contradicts the port.
 fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
@@ -804,7 +806,28 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let k = key(p, i);
             let taken = self.entries[k].take();
             if let Some(mut e) = taken {
-                if let Some(c) = e.claim.take() {
+                if let Some(mut c) = e.claim.take() {
+                    let ghost rec = c.record();
+                    // The VP's APIC side moves from its record into its slot before the VP can
+                    // first be dispatched.
+                    if let Some(l) = c.get_mut().take_side() {
+                        let (lock, history) = e.slot.local();
+                        proof {
+                            proofs::lemma_key(
+                                lock.pred().vp.partition,
+                                lock.pred().vp.index,
+                                q,
+                                i as nat,
+                            );
+                            assert(crate::apic::tied(l) && crate::apic::sourced(l.events@, q)) by {
+                                reveal(side_wf);
+                            }
+                        }
+                        let _ = crate::apic::store(lock, history, Some(l));
+                    }
+                    proof {
+                        proofs::lemma_side_moved::<B, M>(rec, M::caps());
+                    }
                     e.slot.park(c);
                 }
                 self.entries.set(k, Some(e));
@@ -1237,6 +1260,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let xsave_perm = unsafe { M::take::<XsaveArea>(xsave_at) };
         // SAFETY: as above.
         let cpuid_perm = unsafe { M::take::<CpuidTable>(cpuid_at) };
+        let side = if apic {
+            Some(Local::power_up(i))
+        } else {
+            None
+        };
         // SAFETY: as above, for the control block's region.
         let record = unsafe {
             regs::build::<B, M>(
@@ -1247,7 +1275,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 xsave_perm,
                 cpuid_at,
                 cpuid_perm,
-                apic,
+                side,
             )
         };
         let ghost rec = record;
@@ -1259,10 +1287,6 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let slot = self.directory.slot(p as u64, i as u64);
         match slot.create(record_at, Tracked(perm)) {
             Ok(claim) => {
-                if apic {
-                    let (lock, history) = slot.local();
-                    let _ = crate::apic::store(lock, history, Some(Local::power_up(i)));
-                }
                 let k = key(p, i);
                 proof {
                     proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
@@ -1306,6 +1330,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     let (q, j) = (p as nat, i as nat);
                     lemma_limits_reset();
                     lemma_agrees_new_vp(run_page, apic, j, xsave::RESET_FEATURES, rec);
+                    assert(side_wf(rec.side, rec.apic, q)) by {
+                        reveal(side_wf);
+                        reveal(crate::apic::sourced);
+                    }
                     assert forall|m: int| 0 <= m < 4 implies !before.owners_of(q).contains_key(
                         #[trigger] t[m] as nat,
                     ) by {

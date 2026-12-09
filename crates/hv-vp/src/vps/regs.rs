@@ -45,6 +45,7 @@ use super::xsave::spec::{
     mxcsr_loaded, table_ok, xcr0_ok, xstate_ok,
 };
 use super::xsave::{RESET_FEATURES, reset_area};
+use crate::apic::Local;
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
@@ -810,7 +811,7 @@ pub fn reset<B: ControlBlock>(b: &mut B)
 /// `region`, from `child_block`, in the reset state, which DispatchVp can check (`idle`); its run
 /// page `run_page`; and its XSAVE area and CPUID table at physical addresses `xsave` and `cpuid`,
 /// which `xsave_perm` and `cpuid_perm` reach: the area in its reset state for x87 and SSE, and
-/// the table empty; in a stage B partition if `apic`.
+/// the table empty; in a stage B partition if it holds an APIC side, `side`.
 ///
 /// # Safety
 ///
@@ -824,7 +825,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     xsave_perm: Tracked<PointsTo<XsaveArea>>,
     cpuid: u64,
     cpuid_perm: Tracked<PointsTo<CpuidTable>>,
-    apic: bool,
+    side: Option<Local>,
 ) -> (r: Record<B>)
     requires
         nested_root % 4096 == 0,
@@ -843,7 +844,8 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         agrees(reset_vp(run_page), RESET_FEATURES, r),
         table_ok(Map::empty(), r),
         real_mode(r.block.guest(), B::spec_fixed()),
-        r.apic == apic,
+        r.apic == (side is Some),
+        r.side == side,
 {
     let Tracked(mut xsave_perm) = xsave_perm;
     ptr_mut_write(
@@ -865,7 +867,8 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     // CreateVp resets IA32_DEBUGCTL too, which INIT keeps (hv-virt's `real_mode`): a child's runs
     // start with it clear, as DispatchVp's check needs (`record::spec::determined`).
     block.set_reg(Reg::DebugCtl, 0);
-    let r = Record::new(
+    let apic = side.is_some();
+    let mut r = Record::new(
         block,
         run_page,
         xsave,
@@ -874,6 +877,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         Tracked(cpuid_perm),
         apic,
     );
+    r.side = side;
     proof {
         proofs::lemma_built_ready(made, r.block, M::caps());
         lemma_reset_record(r);
@@ -941,6 +945,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).areas::<M>(),
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
+        final(rec).side == old(rec).side,
         agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
         xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
@@ -987,6 +992,7 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).areas::<M>(),
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
+        final(rec).side == old(rec).side,
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
         xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
