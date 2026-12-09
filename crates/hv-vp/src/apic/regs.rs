@@ -2,12 +2,14 @@
 // Licensed under the MIT License.
 
 //! The registers that a stage B VP's APIC side holds, as the VP register calls read them
-//! (docs/abi.md, "Stage B"): IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, CR8, and the
-//! internal activity state, each as hv-spec's `abi::apic::derived` gives it. The internal activity
-//! state is the side's activity, the one that hv's halt decision reads and writes (`halt`), so a
-//! stage B VP's activity has one home. GetVpRegisters reads all five in one hold, its one
-//! linearization point.
+//! (docs/abi.md, "Stage B"): IA32_APIC_BASE and `InitialApicId`, which hv-spec's VP stores, and
+//! CR8, IA32_TSC_DEADLINE, and the internal activity state, which hv-spec's `abi::apic::derived`
+//! derives (`proofs::lemma_read`). The internal activity state is the side's activity, the one that
+//! hv's halt decision reads and writes (`halt`), so a stage B VP's activity has one home.
+//! GetVpRegisters reads all five in one hold, its one linearization point.
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]

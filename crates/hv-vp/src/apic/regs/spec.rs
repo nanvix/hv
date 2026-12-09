@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! The registers that a stage B VP's APIC side holds, in hv-spec's terms: what GetVpRegisters
-//! reads of them (hv-spec's `abi::apic::derived`).
+//! reads of them, as hv-spec's `hypercall::vp::read_regs` reads them of the VP's model
+//! (`proofs::lemma_read`).
 
 use vstd::prelude::*;
 

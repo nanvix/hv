@@ -85,6 +85,10 @@ fn tsc_deadline_timer() {
     assert!(v.expire(10));
     assert_eq!(v.xapic_read(0x22), Some(1));
     assert_eq!(v.armed_deadline(), None);
+    // The reserved mode (bits 18:17 = 11b) ignores a write, as one-shot mode does, and reads 0.
+    assert_eq!(v.xapic_write(0x32, 0x6_0040), Some(Effect::None));
+    v.set_tsc_deadline(1000);
+    assert_eq!((v.tsc_deadline(), v.armed_deadline()), (0, None));
 }
 
 #[test]
