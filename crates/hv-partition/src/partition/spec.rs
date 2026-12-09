@@ -717,6 +717,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             !self.child(p).apic,
             !s.partitions[p].apic,
     {
+        // Dormant until S14 (#2049), with AssertInterrupt, its last caller to go.
         reveal(dormant);
         hv_spec::state::proofs::lemma_stage_a(s);
         assert(s.partitions.contains_key(p));
