@@ -38,6 +38,8 @@ use hv_paging::table::spec::agrees;
 #[cfg(verus_only)]
 use hv_shootdown::protocol::ShootdownProtocol;
 #[cfg(verus_only)]
+use hv_spec::abi::apic::ids_unique;
+#[cfg(verus_only)]
 use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_property};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Output, output, valid};
@@ -914,7 +916,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(()), Ghost(set_property(pre@, p as nat, prop as nat, value as int)))
     }
 
-    /// FinalizePartition: child `p`'s setup ends.
+    /// FinalizePartition: child `p`'s setup ends. A stage B child's VPs must have distinct APIC IDs
+    /// (docs/abi.md, "Stage B"): the call fails with INVALID_PARAMETER if two share one.
     pub fn finalize_partition(&mut self, p: u64, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -937,6 +940,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
                         Error::Invalid(Reason::State) => pre@.is_child(p as nat)
                             && pre@.partitions[p as nat].phase is Finalized,
+                        Error::Invalid(Reason::Parameter) => in_setup(pre@, p as nat)
+                            && !ids_unique(pre@.partitions[p as nat]),
                         _ => false,
                     }
                 },
@@ -949,6 +954,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         match self.child_at(i).phase {
             Phase::Setup => {},
             Phase::Finalized => return (Err(Error::Invalid(Reason::State)), pre),
+        }
+        proof {
+            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+            o1::call::lemma_kept_refl(*self);
+        }
+        // A stage B child's VPs need distinct APIC IDs.
+        if self.child_at(i).apic && !self.apic_ids_unique(i, pre) {
+            return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
@@ -964,10 +977,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.children@[i as int],
             );
             proofs::lemma_caches_kept(before, *self);
-            // Dormant until S13c-4 (#2159): a stage B child's VPs need distinct APIC IDs.
-            before.lemma_child_stage_a(pre@, p as nat);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
             o1::call::lemma_kept_root(before, *self);
+            o1::call::lemma_kept_trans(*self, before, *old(self));
         }
         (Ok(()), Ghost(finalize(pre@, p as nat)))
     }

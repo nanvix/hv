@@ -1110,3 +1110,23 @@ fn the_vp_double_reads_and_restores_a_stage_b_vps_apic_state_in_its_mode() {
     assert_eq!(t.vps.get_apic_state(1, 0), s);
     t.vps.release();
 }
+
+#[test]
+fn finalize_refuses_a_stage_b_child_whose_vps_share_an_apic_id() {
+    use hv_abi_verus::register::register_name::INITIAL_APIC_ID;
+    let mut t = child(6);
+    // Child 1 is a stage B one, as only CreatePartition's FLAG_APIC makes one once S15 turns it on.
+    t.children[1].as_mut().unwrap().apic = true;
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(create_vp(&mut t, 1, 1, [0x32, 0x33]), Ok(()));
+    // CreateVp gave the VPs their indices as their IDs; VP 1 then takes VP 0's.
+    assert!(t.vps.set_apic(1, 1, &[(INITIAL_APIC_ID.0, 0)]).0);
+    assert_eq!(
+        t.finalize_partition(1, Ghost::assume_new()).0,
+        Err(Error::Invalid(Reason::Parameter))
+    );
+    assert_eq!(t.vps.phases[&1], Phase::Setup);
+    // Another ID makes them distinct.
+    assert!(t.vps.set_apic(1, 1, &[(INITIAL_APIC_ID.0, 7)]).0);
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+}
