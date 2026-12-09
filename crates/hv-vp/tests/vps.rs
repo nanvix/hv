@@ -276,25 +276,34 @@ fn apic_base(directory: &VpDirectory, i: u64) -> Option<u64> {
 }
 
 #[test]
-fn a_stage_b_vps_slot_holds_its_apic_side_from_create_to_delete() {
-    let (mut port, directory, mut frames) = port(1..=8);
-    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
-    assert_eq!(
-        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], true),
-        Ok(())
-    );
+fn a_stage_b_vps_slot_holds_its_apic_side_from_finalize_to_delete() {
+    let (mut port, directory, mut frames) = port(1..=16);
+    for (i, page, apic) in [
+        (0, 0x80, true),
+        (1, 0x82, true),
+        (2, 0x84, false),
+        (3, 0x86, true),
+    ] {
+        assert_eq!(
+            port.create(&mut frames, P, i, EPT, [page, page + 1], apic),
+            Ok(())
+        );
+    }
+    // In setup, a stage B VP's record holds its APIC side, which only the port's calls reach, and
+    // goes with it.
+    assert_eq!(apic_base(directory, 0), None);
+    assert_eq!(apic_base(directory, 1), None);
+    assert_eq!(port.delete(&mut frames, P, 3, ME), Ok(()));
+    port.finalize(P);
     // At power-up, in xAPIC mode, with VP 0 the bootstrap processor.
     assert_eq!(apic_base(directory, 0), Some(0xfee0_0900));
     assert_eq!(apic_base(directory, 1), Some(0xfee0_0800));
+    // A stage A VP's slot holds none, nor does an empty one.
+    assert_eq!(apic_base(directory, 2), None);
+    assert_eq!(apic_base(directory, 3), None);
     assert_eq!(port.delete(&mut frames, P, 1, ME), Ok(()));
     assert_eq!(apic_base(directory, 1), None);
     assert_eq!(apic_base(directory, 0), Some(0xfee0_0900));
-    // A stage A VP's slot holds none.
-    assert_eq!(
-        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], false),
-        Ok(())
-    );
-    assert_eq!(apic_base(directory, 1), None);
 }
 
 #[test]

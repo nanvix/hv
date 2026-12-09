@@ -629,6 +629,7 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).areas::<M>(),
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
+        final(rec).side == old(rec).side,
         ({
             let regs = xsave_regs(vp, state@)->Some_0;
             &&& agrees(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }, features, *final(rec))
@@ -863,6 +864,7 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).areas::<M>(),
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
+        final(rec).side == old(rec).side,
         match r {
             Some(l) => {
                 let cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));

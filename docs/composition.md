@@ -120,13 +120,15 @@ that stays unproven; see each path's "Nothing checks".
   instruction: the expiry first if it's due, then the HLT's write, its halt and decision, which leaves the VP active
   if it wakes, so that the run's next plan injects what woke it; otherwise the run ends with the decision's window
   exit or `halted` (`halt_stop`).
-  CreateVp's write of the power-up state starts a VP's history and DeleteVp's write of none
-  ends it, inside those calls' transitions, under the partition table's lock. The lock's invariant ties the vLAPIC's
-  IRR and pending NMI to the side's pending events, from which the model derives both, with the PIC's vector apart, in
-  the run page, and keeps those events from sources that hv-spec permits at a child's VP: its VMM, or a VP of its
-  partition. Before each entry, the dispatch's hold (hv-vp's `apic::plan::plan_take`) writes the timer's expiry
-  (`Expire`) if it's due, then its take of what the entry injects (`Inject`), an unchanged write when it injects
-  nothing fresh. The step linearizes at that write even when it injects the PIC's vector, which the run page keeps:
+  FinalizePartition's write of the APIC side that the VP's record held in setup starts a VP's history, and
+  DeleteVp's write of none ends it, inside those calls' transitions, under the partition table's lock. In setup, only
+  the partition calls reach the record's side, inside their own transitions, so the first write changes nothing that
+  the model sees. The lock's invariant ties the vLAPIC's IRR and pending NMI to the side's pending events, from which
+  the model derives both, with the PIC's vector apart, in the run page, and keeps those events from sources that
+  hv-spec permits at a child's VP: its VMM, or a VP of its partition. Before each entry, the dispatch's hold (hv-vp's
+  `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if it's due, then its take of what the entry injects
+  (`Inject`), an unchanged write when it injects nothing fresh. The step linearizes at that write even when it
+  injects the PIC's vector, which the run page keeps:
   the model counts that vector as taken from the hold on, since a sender's NMI after the hold would outrank it. A hold
   that finds no APIC side, or a VP that isn't active, which a run never plans for (a halted VP's plan waits for hv's
   decision that it wakes), writes the side back unchanged, a stutter, and the run ends as hv's own return (`Yield`),

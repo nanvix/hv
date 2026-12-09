@@ -265,7 +265,7 @@ fn a_new_vp_reads_its_reset_state() {
             Tracked::assume_new(),
             cpuid,
             Tracked::assume_new(),
-            false,
+            None,
         )
     };
     let cases: [(u32, u128); 20] = [
