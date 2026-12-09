@@ -1041,7 +1041,7 @@ fn the_vp_double_writes_a_stage_b_vps_apic_registers_all_or_none() {
 
 #[test]
 fn the_vp_double_reads_and_writes_a_held_stage_b_vps_apic_state() {
-    use hv_abi_verus::register::register_name::{APIC_BASE, INITIAL_APIC_ID};
+    use hv_abi_verus::register::register_name::{APIC_BASE, INITIAL_APIC_ID, TSC_DEADLINE};
     let mut t = vp();
     // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
     t.vps.regs.insert(
@@ -1066,5 +1066,15 @@ fn the_vp_double_reads_and_writes_a_held_stage_b_vps_apic_state() {
     let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
     assert_eq!(pending, [0x40]);
     assert_eq!(t.vps.get_apic_state(1, 0), s);
+    // A state in TSC-deadline mode, then a deadline, then a state in one-shot mode: the change of
+    // the timer's mode disarms the timer, and IA32_TSC_DEADLINE reads 0.
+    s[32] = 0x4_0040;
+    assert!(t.vps.set_apic_state(1, 0, &s).0);
+    assert!(t.vps.set_apic(1, 0, &[(TSC_DEADLINE.0, 1000)]).0);
+    assert_eq!(t.vps.get_apic(1, 0).tsc_deadline, 1000);
+    s[32] = 0x40;
+    assert!(t.vps.set_apic_state(1, 0, &s).0);
+    assert_eq!(t.vps.get_apic(1, 0).tsc_deadline, 0);
+    assert_eq!(t.vps.get(1, 0, TSC_DEADLINE.0), 0);
     t.vps.release();
 }

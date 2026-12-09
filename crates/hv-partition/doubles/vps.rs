@@ -469,7 +469,9 @@ impl Vps for Directory {
 
     /// The double keeps no APIC side: it takes a state whose ID and version are the ones that the
     /// VP reports (`get_apic_state`), as the side checks first, but none of the side's other
-    /// checks. The state's IRR vectors then replace the VP's events, IRR bit 2 for an NMI.
+    /// checks. The state's IRR vectors then replace the VP's events, IRR bit 2 for an NMI, and a
+    /// state whose LVT timer entry changes the timer's mode, bits 18:17, disarms the timer, so that
+    /// IA32_TSC_DEADLINE reads 0, as the side's does.
     fn set_apic_state(
         &mut self,
         p: u16,
@@ -479,6 +481,13 @@ impl Vps for Directory {
         let reported = self.get_apic_state(p, i);
         if s[..2] != reported[..2] {
             return (false, Ghost::assume_new());
+        }
+        let mode = |timer: u32| (timer >> 17) & 3;
+        if mode(s[32]) != mode(reported[32]) {
+            self.regs
+                .entry((p, i))
+                .or_default()
+                .insert(name::TSC_DEADLINE.0, 0);
         }
         let events = (0..256u32)
             .filter(|&v| v == 2 || v >= 16)
