@@ -200,7 +200,11 @@ fn a_hold_reads_the_sides_registers() {
 #[test]
 fn a_hold_writes_every_entry_or_none() {
     let lock = lock(Some(latched(2)));
-    let write_to = |entries: &[(u32, u128)]| write(&lock, Tracked::assume_new(), entries, 39).0;
+    let write_to = |entries: &[(u32, u128)]| {
+        write(&lock, Tracked::assume_new(), entries, 39)
+            .0
+            .map(|(ok, _)| ok)
+    };
     let read_from = || {
         read(&lock, Tracked::assume_new())
             .0
