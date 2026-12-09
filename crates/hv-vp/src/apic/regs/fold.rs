@@ -3,28 +3,33 @@
 
 //! SetVpRegisters' entries on a stage B VP's APIC side, in hv-spec's terms: what the side's writes
 //! (`spec::entry`) keep between the side and hv-spec's stage B fold of the same entries on the VP
-//! (`folds`, over hv-spec's `decode::vp::apic_entry`), one entry at a time. An entry for
-//! IA32_APIC_BASE takes the same values in both, and changes the APIC alike (`lemma_base`).
+//! (`folds`, over hv-spec's `decode::vp::apic_entry`), one entry at a time: an entry for
+//! IA32_APIC_BASE (`lemma_base`), `InitialApicId`, the internal activity state, IA32_TSC_DEADLINE,
+//! or CR8. Over all of them, the side takes the entries exactly when the fold does
+//! (hv-partition's `apic_fold`, `lemma_folds`).
 
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::mode::init;
 use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
+use hv_hwspec::lapic::tpr_from_cr8;
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
+use hv_partition::ports::spec::{apic_fold, apic_held};
 use hv_spec::abi::apic::{
-    APIC_BLOB, APIC_ICR, APIC_IRR0, APIC_LDR, APIC_LVT_TIMER, apic_names, apic_of, base,
-    base_effect, folded_name, irr_word, mode, nmi_pending, regs_of, stored, to_x2apic, value_of,
-    word,
+    APIC_BLOB, APIC_ICR, APIC_IRR0, APIC_LDR, APIC_LVT_TIMER, APIC_TPR, apic_names, apic_of, base,
+    base_effect, deadline_mode, folded_name, irr_word, lvt_entry, mode, nmi_pending, regs_of,
+    stored, to_x2apic, value_of, word,
 };
 use hv_spec::abi::decode::vp::apic_entry;
 use hv_spec::abi::{U64_RANGE, reg};
 use hv_spec::exit::maxphyaddr;
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, Vp};
+use hv_vlapic::registers::proofs::lemma_timer_mode;
 
-use super::proofs::lemma_reset_events;
-use super::spec::{entry, holds_side, reset_events};
+use super::proofs::{lemma_reset_events, lemma_unlatched};
+use super::spec::{entry, holds_side, reset_events, unlatched, written};
 use crate::apic::history::LocalView;
 
 verus! {
@@ -424,6 +429,244 @@ pub proof fn lemma_base(
             lemma_base_x2(v, l, w, act, m, to);
         } else {
             lemma_base_reset(v, l, w, act, m, to);
+        }
+    }
+}
+
+/// An entry of `value` for `InitialApicId` keeps `folds`: both take the same IDs.
+proof fn lemma_id(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView, value: int)
+    requires
+        folds(v, l, w, act, m),
+        0 <= value < 0xffff_ffff,
+    ensures
+        folds(
+            v,
+            l,
+            w.insert(reg(name::INITIAL_APIC_ID), value),
+            act,
+            LocalView {
+                apic: hv_hwspec::lapic::access::Apic {
+                    x2apic_id: value as u32,
+                    xapic_id: value as u8,
+                    ..m.apic
+                },
+                ..m
+            },
+        ),
+{
+    let iai = reg(name::INITIAL_APIC_ID);
+    let m2 = LocalView {
+        apic: hv_hwspec::lapic::access::Apic {
+            x2apic_id: value as u32,
+            xapic_id: value as u8,
+            ..m.apic
+        },
+        ..m
+    };
+    let (regs, regs2) = (
+        v.regs.union_prefer_right(w),
+        v.regs.union_prefer_right(w.insert(iai, value)),
+    );
+    assert forall|id: RegId| #[trigger] stored(id) implies regs2.contains_key(id) && regs2[id]
+        == value_of(m2.apic, false, id) by {
+        assert(regs.contains_key(id) && regs[id] == value_of(m.apic, false, id));
+    }
+    assert(holds_side(regs2, m2));
+    lemma_keeps(v, l, w, act, m, iai, value, act, m2);
+}
+
+/// An entry of `value` for the internal activity state keeps `folds`: both take the activity, and
+/// the side's events hold no latch to drop (`spec::unlatched`).
+proof fn lemma_activity(
+    v: Vp,
+    l: LocalView,
+    w: Regs,
+    act: Activity,
+    m: LocalView,
+    value: int,
+    activity: Activity,
+)
+    requires
+        folds(v, l, w, act, m),
+        forall|e: Event| #[trigger] l.events.contains(e) ==> e.vector < 256,
+    ensures
+        folds(
+            v,
+            l,
+            w.insert(reg(name::INTERNAL_ACTIVITY_STATE), value),
+            activity,
+            LocalView { activity, events: unlatched(m.events), ..m },
+        ),
+{
+    let ias = reg(name::INTERNAL_ACTIVITY_STATE);
+    assert forall|e: Event| #[trigger] m.events.contains(e) implies e.vector < 256 by {
+        if w.contains_key(APIC_IRR0) {
+            assert(reset_events(l.events).contains(e));
+        }
+    }
+    lemma_unlatched(m.events);
+    let m2 = LocalView { activity, events: unlatched(m.events), ..m };
+    let (regs, regs2) = (
+        v.regs.union_prefer_right(w),
+        v.regs.union_prefer_right(w.insert(ias, value)),
+    );
+    assert forall|id: RegId| #[trigger] stored(id) implies regs2.contains_key(id) && regs2[id]
+        == value_of(m2.apic, false, id) by {
+        assert(regs.contains_key(id) && regs[id] == value_of(m.apic, false, id));
+    }
+    assert(holds_side(regs2, m2));
+    lemma_keeps(v, l, w, act, m, ias, value, activity, m2);
+}
+
+/// An entry of `value` for IA32_TSC_DEADLINE keeps `folds`: both take it in TSC-deadline mode
+/// only, which the LVT's timer entry, the same in both, selects.
+proof fn lemma_deadline(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView, value: u64)
+    requires
+        folds(v, l, w, act, m),
+    ensures
+        deadline_mode(v.regs.union_prefer_right(w)) == (timer_mode(m.apic) == 2),
+        folds(
+            v,
+            l,
+            w.insert(reg(name::TSC_DEADLINE), value as int),
+            act,
+            LocalView { deadline: value, ..m },
+        ),
+{
+    let tsd = reg(name::TSC_DEADLINE);
+    let regs = v.regs.union_prefer_right(w);
+    let timer = m.apic.lvt[1];
+    assert(stored(APIC_LVT_TIMER));
+    assert(lvt_entry(regs, 1) == timer);
+    lemma_timer_mode(timer);
+    assert(((timer >> 17u32) & 3u32) as u64 == (timer as u64 >> 17u64) & 3u64) by (bit_vector);
+    let m2 = LocalView { deadline: value, ..m };
+    let regs2 = v.regs.union_prefer_right(w.insert(tsd, value as int));
+    assert forall|id: RegId| #[trigger] stored(id) implies regs2.contains_key(id) && regs2[id]
+        == value_of(m2.apic, false, id) by {
+        assert(regs.contains_key(id) && regs[id] == value_of(m.apic, false, id));
+    }
+    assert(holds_side(regs2, m2));
+    lemma_keeps(v, l, w, act, m, tsd, value as int, act, m2);
+}
+
+/// An entry of `value` for CR8 keeps `folds`: both set the TPR to the class, with the sub-class
+/// clear.
+proof fn lemma_cr8(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView, value: u64)
+    requires
+        folds(v, l, w, act, m),
+        value < 0x10,
+    ensures
+        folds(
+            v,
+            l,
+            w.insert(APIC_TPR, value * 16),
+            act,
+            LocalView {
+                apic: hv_hwspec::lapic::access::Apic {
+                    ints: hv_hwspec::lapic::Lapic { tpr: tpr_from_cr8(value), ..m.apic.ints },
+                    ..m.apic
+                },
+                ..m
+            },
+        ),
+{
+    assert(((value & 0xf) << 4u64) as u8 == (value * 16) as u8) by (bit_vector)
+        requires
+            value < 0x10,
+    ;
+    assert(tpr_from_cr8(value) as int == value * 16);
+    assert(stored(APIC_TPR));
+    let m2 = LocalView {
+        apic: hv_hwspec::lapic::access::Apic {
+            ints: hv_hwspec::lapic::Lapic { tpr: tpr_from_cr8(value), ..m.apic.ints },
+            ..m.apic
+        },
+        ..m
+    };
+    let (regs, regs2) = (
+        v.regs.union_prefer_right(w),
+        v.regs.union_prefer_right(w.insert(APIC_TPR, value * 16)),
+    );
+    assert forall|id: RegId| #[trigger] stored(id) implies regs2.contains_key(id) && regs2[id]
+        == value_of(m2.apic, false, id) by {
+        if id != APIC_TPR {
+            assert(regs.contains_key(id) && regs[id] == value_of(m.apic, false, id));
+        }
+    }
+    assert(holds_side(regs2, m2));
+    lemma_keeps(v, l, w, act, m, APIC_TPR, value * 16, act, m2);
+}
+
+/// SetVpRegisters' first `k` entries keep `folds` between APIC side `l` and VP `v`, whose
+/// registers hold `l`'s, whose events are `l`'s, below 256, and whose physical addresses have
+/// `width` bits, the guest's (hv-spec's `exit::maxphyaddr`): the side takes them exactly when
+/// hv-spec's fold does (`ports::spec::apic_fold`), and the fold writes the internal activity state
+/// exactly when one of them names it.
+pub proof fn lemma_folds(v: Vp, l: LocalView, width: u64, entries: Seq<(u32, u128)>, k: nat)
+    requires
+        k <= entries.len(),
+        holds_side(v.regs, l),
+        v.events == l.events,
+        forall|e: Event| #[trigger] l.events.contains(e) ==> e.vector < 256,
+        width as nat == maxphyaddr(v),
+    ensures
+        (written(l, width, entries, k) is Some) == (apic_fold(v, entries, k) is Some),
+        written(l, width, entries, k) matches Some(m) ==> {
+            let (w, act) = apic_fold(v, entries, k)->Some_0;
+            &&& folds(v, l, w, act, m)
+            &&& w.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) == exists|j: int|
+                0 <= j < k && #[trigger] entries[j].0 == name::INTERNAL_ACTIVITY_STATE.0
+        },
+    decreases k,
+{
+    if k == 0 {
+        assert(v.regs.union_prefer_right(Map::<RegId, int>::empty()) =~= v.regs);
+    } else {
+        let j = (k - 1) as nat;
+        lemma_folds(v, l, width, entries, j);
+        if let Some(m) = written(l, width, entries, j) {
+            let (w, act) = apic_fold(v, entries, j)->Some_0;
+            let (n, value) = entries[j as int];
+            let cur = Vp { regs: v.regs.union_prefer_right(w), ..v };
+            if n == name::APIC_BASE.0 {
+                lemma_base(v, l, w, act, m, width, value as int);
+            } else if n == name::INITIAL_APIC_ID.0 {
+                if 0 <= value < 0xffff_ffff {
+                    lemma_id(v, l, w, act, m, value as int);
+                }
+            } else if n == name::INTERNAL_ACTIVITY_STATE.0 {
+                if value <= 2 {
+                    let activity = if value == 0 {
+                        Activity::Active
+                    } else if value == 1 {
+                        Activity::WaitForSipi
+                    } else {
+                        Activity::Halted
+                    };
+                    lemma_activity(v, l, w, act, m, value as int, activity);
+                }
+            } else if n == name::TSC_DEADLINE.0 {
+                if (value as int) < U64_RANGE {
+                    lemma_deadline(v, l, w, act, m, value as u64);
+                    assert(apic_held(n as nat));
+                }
+            } else if n == name::CR8.0 {
+                if value < 0x10 {
+                    lemma_cr8(v, l, w, act, m, value as u64);
+                }
+            } else {
+                assert(!apic_held(n as nat));
+            }
+            if written(l, width, entries, k) is Some {
+                let (w2, _) = apic_fold(v, entries, k)->Some_0;
+                assert(w2.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) == exists|i: int|
+                    0 <= i < k && #[trigger] entries[i].0 == name::INTERNAL_ACTIVITY_STATE.0) by {
+                    if n == name::INTERNAL_ACTIVITY_STATE.0 {
+                        assert(entries[j as int].0 == name::INTERNAL_ACTIVITY_STATE.0);
+                    }
+                }
+            }
         }
     }
 }
