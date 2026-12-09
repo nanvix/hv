@@ -129,6 +129,8 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     phases: Vec<directory::Phase>,
     offsets: Vec<u64>,
     pages: Vec<(u64, u64)>,
+    /// Scratch for a changed TSC offset's target mask, reserved once, under the table lock.
+    rearm_words: Vec<u64>,
     /// Each partition slot's flag of whether hv keeps its hypercall page: whether its MSR policy
     /// holds the page's MSRs.
     keeps: Vec<bool>,
@@ -473,6 +475,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             phases,
             offsets,
             pages,
+            rearm_words: Vec::with_capacity(directory.rearm_word_count()),
             keeps,
             entries,
             tops,
@@ -1732,9 +1735,21 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     fn set_tsc_offset(&mut self, p: u16, offset: u64) {
+        if self.offsets[p as usize] == offset {
+            return;
+        }
         let ghost before = *self;
-        self.offsets.set(p as usize, offset);
         self.directory.set_tsc_offset(p as u64, offset);
+        if matches!(self.phases[p as usize], directory::Phase::Finalized) {
+            let top = self.tops[p as usize];
+            let _scan = self.directory.rearm_targets(p as u64, top, &mut self.rearm_words);
+            let ghost cpus;
+            proof {
+                cpus = self.directory.rearm_cpus(p as u64, top, _scan@);
+            }
+            M::defer_tsc_rearms(self.rearm_words.as_slice(), Ghost(cpus));
+        }
+        self.offsets.set(p as usize, offset);
         proof {
             Self::lemma_unchanged(before, *self);
         }

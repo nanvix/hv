@@ -53,7 +53,7 @@ use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::ports::space::Space;
 use crate::root::{Hiding, RootSpace};
 use crate::shootdown::{self, Generations};
-use crate::{log, memory, stats, stop, tsc, world};
+use crate::{log, memory, percpu, root, smp, stats, stop, tsc, world};
 
 /// How long one execution of a rep call may run before it continues, in microseconds: about
 /// 50 µs after the exit (docs/PLAN.md §4.8).
@@ -72,6 +72,25 @@ const HYPERVISOR: u32 = 1 << 31;
 /// The TSC ticks that one execution of a rep call may run for, which `start` sets once, before the
 /// root runs. A deadline of 0 ticks would still let each execution complete a rep.
 static REP_TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// Directory CPUs to kick at the end of the current table hold. Only the table lock holder adds
+/// bits and takes the mask, so one call cannot take another's kicks.
+static TSC_REARMS: AtomicU64 = AtomicU64::new(0);
+const _: () = assert!(MAX_CPUS <= u64::BITS as usize);
+
+/// Records the VP port's target mask under the table lock. All of hv's CPUs fit in one word.
+pub(crate) fn defer_tsc_rearms(words: &[u64]) {
+    let &[mask] = words else {
+        stop::fatal(|| error!("world: a timer rearm mask does not fit hv's CPUs"));
+    };
+    if mask == 0 {
+        return;
+    }
+    if (u64::BITS - mask.leading_zeros()) as usize > percpu::cpus().len() {
+        stop::fatal(|| error!("world: a timer rearm names an unlisted CPU"));
+    }
+    TSC_REARMS.fetch_or(mask, Ordering::Relaxed);
+}
 
 /// The most DMA faults that hv logs after one LogRead or Stats call: a device that keeps faulting
 /// refills the IOMMUs' fault records as hv clears them, so the call's work stays bounded, and the
@@ -453,10 +472,20 @@ impl<T: Table> Components<T> {
         }
     }
 
-    /// Ends the VMCALL: lets the table go, if the dispatcher reached it.
+    /// Ends the VMCALL: drains the rearm mask under the table lock and kicks after unlocking.
     fn release(self) {
         if let Some(guard) = self.guard.into_inner() {
+            let mut rearm = TSC_REARMS.load(Ordering::Relaxed);
+            if rearm != 0 {
+                TSC_REARMS.store(0, Ordering::Relaxed);
+            }
             guard.unlock();
+            while rearm != 0 {
+                let target = &percpu::cpus()[rearm.trailing_zeros() as usize];
+                rearm &= rearm - 1;
+                root::recall(target);
+                smp::kick(target);
+            }
         }
     }
 

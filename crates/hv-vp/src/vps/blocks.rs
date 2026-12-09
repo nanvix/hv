@@ -23,6 +23,9 @@ use hv_virt::event::Plan;
 use hv_virt::guest::CHILD_CR4;
 use hv_virt::guest::{CHILD_CR0, Owned, Reg};
 
+use crate::directory::rearm::RearmCpus;
+#[cfg(verus_only)]
+use crate::directory::rearm::spec::marked;
 use crate::dispatch::CHILD_VP_TAG;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 
@@ -120,6 +123,13 @@ pub trait Blocks<B: ControlBlock> {
 
     /// The host's TSC, now.
     fn tsc() -> u64;
+
+    /// Adds the mask to the kicks deferred until the table unlocks. Bit `b` of word `w` names
+    /// directory CPU `64*w + b`. The offset is published and no APIC lock is held.
+    fn defer_tsc_rearms(words: &[u64], observed: RearmCpus)
+        requires
+            forall|c: nat| #[trigger] marked(words@, c) <==> observed@.contains(c),
+    ;
 
     /// Host RAM as hv's direct map shows it.
     type Ram: HostRam;

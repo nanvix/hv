@@ -33,7 +33,7 @@ use hv_spec::state::IrqSource;
 use hv_virt::event::spec::highest;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(super) mod proofs;
 pub mod protocol;
 #[cfg(verus_keep_ghost)]
 pub mod spec;

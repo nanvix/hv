@@ -314,9 +314,14 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
   such as a restore's, and as soon as a running VP moves its deadline. hv checks before each entry, against the
   deadline that the plan's hold leaves, once it expired a due timer; what the hold took then waits in the record as
   the delivery to redo. A later deadline needs no return: the timer fires early and finds nothing due.
-- **A new TSC offset** moves every deadline of the partition in the root's TSC, so hv has each of its VPs re-armed:
-  it kicks those that run, and a guest's TSC write puts the halted ones in its dispatch's wake set. After a root call
-  that sets a VP's TSC, `hvdrv` wakes the partition's halted VPs.
+- **A new TSC offset** moves every deadline of the partition in the root's TSC. A guest write to `IA32_TSC` exits
+  to the VMM; it does not produce a dispatch wake set. If the VMM's `SetVpRegisters(TSC)` changes the offset, hv
+  publishes it first. For each slot in that partition, hv reads the run-owner word and, if it names a CPU, reads
+  the APIC side under its lock. Verus proves the mask passed to the host names exactly the CPUs so observed with
+  a stage B APIC side. This is not a simultaneous snapshot: a VP can park after the word is read. A VP that
+  starts running after its slot was scanned reads the new offset before entry. After releasing the partition
+  table's lock, hv closes each named CPU's entry gate and kicks it. `hvdrv` covers halts: after any successful
+  TSC register write, it wakes the partition's sleepers.
 - **No timer of hv's own.** hv never touches the root's LAPIC timer, which the root's kernel keeps in whatever mode
   the processor offers. This is KVM's path where it has no preemption timer.
 - **Later, the VMX preemption timer.** Where the CPU has it, hv may arm it at the deadline to spare those returns.

@@ -39,6 +39,7 @@ use vstd::raw_ptr::PointsTo;
 pub mod events;
 pub mod ipi;
 pub mod protocol;
+pub mod rearm;
 pub mod slot;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -176,6 +177,11 @@ impl<R, M: Records<R>> Directory<R, M> {
         self.slots[(p * MAX_VPS as nat + i) as int].apic_id()
     }
 
+    /// The run-owner protocol whose word a scan of VP `i` of partition `p` reads.
+    pub closed spec fn run_id(&self, p: nat, i: nat) -> vstd::tokens::InstanceId {
+        self.slots[(p * MAX_VPS as nat + i) as int].instance_id()
+    }
+
     /// The CPUs that may run VPs: those below it.
     pub fn cpu_count(&self) -> (c: u64)
         ensures
@@ -242,6 +248,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             s.key() == key(p as nat, i as nat),
             s.cpus() == self.cpus(),
             s.apic_id() == self.history_id(p as nat, i as nat),
+            s.instance_id() == self.run_id(p as nat, i as nat),
     {
         proof {
             assert(p * MAX_VPS + i < self.entries.len() * MAX_VPS) by (nonlinear_arith)
