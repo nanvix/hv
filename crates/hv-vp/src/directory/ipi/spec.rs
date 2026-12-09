@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::ipi::{addresses, receivers};
 use hv_hwspec::msr::apic_mode;
@@ -14,6 +15,18 @@ use crate::apic::send::spec::{decoded, observed, pends};
 use crate::apic::send::{Entries, Pend, Sender};
 
 verus! {
+
+/// Bit `i % 8` of byte `i / 8` names VP `i` in the run page.
+pub open spec fn bits(wake: WakeSet) -> Seq<bool> {
+    Seq::new(256, |i: int| (wake.0@[i / 8] >> ((i % 8) as u64)) & 1 == 1)
+}
+
+pub open spec fn reported(wake: Option<WakeSet>) -> Seq<bool> {
+    match wake {
+        Some(w) => bits(w),
+        None => Seq::new(256, |_i: int| false),
+    }
+}
 
 pub open spec fn on_bus(e: LocalHistory::history) -> bool {
     e.value() matches Some(v) && (apic_mode(v.base) is XApic || apic_mode(v.base) is X2Apic)

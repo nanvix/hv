@@ -367,6 +367,8 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
   run then needs to know that the NMI was only hv's, its kicks' and the shootdown's, so that it can plan and enter
   again, under the bound of 64 exits that hv handles in a row.
 - **A halted receiver,** or one that waits for a SIPI, joins the sender's wake set ([above](#halts-and-wakes)).
+  The directory returns the run-page bitmap only if at least one such VP accepted delivery. Bit `i % 8` of byte
+  `i / 8` names VP `i` of the sender's partition; a kick names a physical CPU instead.
 - **A receiver between runs** takes the vector at its next entry.
 
 ### INIT and SIPI

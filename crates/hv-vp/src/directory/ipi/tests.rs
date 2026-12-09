@@ -39,7 +39,9 @@ fn broadcast_wakes_only_receipts_in_this_partition_and_kicks_only_remote_runners
     for (p, i, a, enabled) in [
         (1, 0, Activity::Active, true),
         (1, 1, Activity::Halted, false),
+        (1, 56, Activity::Halted, true),
         (1, 63, Activity::Halted, true),
+        (1, 64, Activity::Halted, true),
         (1, 255, Activity::WaitForSipi, true),
         (2, 63, Activity::Halted, true),
     ] {
@@ -52,9 +54,11 @@ fn broadcast_wakes_only_receipts_in_this_partition_and_kicks_only_remote_runners
     let kicks = Kicks(Cell::new(0));
     let (wake, _) = d.send_ipi(1, 0, 0, (2 << 18) | 0x400, true, &kicks);
     assert_eq!(kicks.0.get(), 1 << 1);
-    for i in 0..=u8::MAX {
-        assert_eq!(wake.contains(i), i == 63 || i == 255);
-    }
+    let mut expected = [0; 32];
+    expected[7] = 0x81;
+    expected[8] = 0x01;
+    expected[31] = 0x80;
+    assert_eq!(wake.unwrap().0, expected);
     for (p, i, expected) in [
         (1, 0, true),
         (1, 1, false),
@@ -92,7 +96,7 @@ fn a_receiver_that_leaves_the_bus_after_selection_is_not_woken() {
     let remote = d.slot(1, 1);
     let r = remote.run(remote.hold(1).ok().unwrap(), 1);
     let (wake, _) = d.send_ipi(1, 0, 0, (3 << 18) | 0x400, true, &DisableNext(&d));
-    assert_eq!(wake.highest(), None);
+    assert!(wake.is_none());
     let hold = d.slot(1, 2).local().0.acquire_read();
     let l = hold.borrow().local.as_ref().unwrap();
     assert!(!l.vlapic.on_bus() && !l.nmi);
