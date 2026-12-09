@@ -36,7 +36,7 @@ use super::{Activity, Local, LocalCell, LocalPred};
 use super::{tied, view_of};
 
 #[cfg(verus_keep_ghost)]
-use spec::{clears, held, read as read_value, reset_events, resets, written};
+use spec::{clears, held, read as read_value, reset_events, resets, unlatched, written};
 
 verus! {
 
@@ -107,7 +107,8 @@ impl Local {
     /// the entries for the registers that the side doesn't hold are the VP's record's, which the
     /// side leaves as they are. All or none: it returns whether the side takes every entry, and
     /// changes nothing if it doesn't. A write of the internal activity state drops the latched
-    /// INIT and SIPI, whatever its value.
+    /// INIT and SIPI, whatever its value: the side's fields, and the events that would stand for
+    /// them (`spec::unlatched`).
     pub fn set_registers(&mut self, entries: &[(u32, u128)], width: u64) -> (ok: bool)
         requires
             tied(*old(self)),
@@ -212,6 +213,10 @@ impl Local {
             } else if n == name::INITIAL_APIC_ID.0 {
                 self.vlapic.set_id(value as u32);
             } else if n == name::INTERNAL_ACTIVITY_STATE.0 {
+                proof {
+                    proofs::lemma_unlatched(self.events@);
+                }
+                self.events = Ghost(unlatched(self.events@));
                 self.activity = if value == 0 {
                     Activity::Active
                 } else if value == 1 {
@@ -275,6 +280,19 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
 /// APIC side, which it leaves as it is, and otherwise whether the side took every entry, with the
 /// history's entries for the side that the hold found and for the one that it left: one write if
 /// the side took them, and none if it didn't.
+///
+/// The side checks only its own registers, so its caller keeps the call all or none, and
+/// hv-spec's (`decode::vp::registers_call`):
+/// - it checks the entries for the VP's record (hv-spec's `abi::value_valid`) before this write,
+///   which takes the side's entries as soon as they all pass, and writes the record only once the
+///   side took them;
+/// - it refuses a call that names `InitialApicId` outside setup, as hv-spec's decoding does;
+/// - `width` is the VP's physical-address width, from its CPUID table (hv-spec's
+///   `abi::registers::physical_width`), not the host's.
+///
+/// The history's view holds the latched INIT and SIPI only as events (`spec::unlatched`), so the
+/// clear of the side's `init` and `sipi` fields shows in `Local::set_registers`' ensures, and not
+/// in these, until the side latches them among its events.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(

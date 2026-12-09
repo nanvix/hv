@@ -100,6 +100,7 @@ fn writes_of_the_other_registers_keep_the_latches() {
     let entries = [
         (APIC_BASE, 0xfee0_0c00),
         (INITIAL_APIC_ID, 7),
+        (TSC_DEADLINE, 0x1234),
         (CR8, 5),
         (name::RAX.0, 1),
     ];

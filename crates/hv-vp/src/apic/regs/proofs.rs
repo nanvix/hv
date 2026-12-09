@@ -19,7 +19,7 @@ use hv_spec::state::{Event, IrqSource, State};
 use hv_virt::block::ControlBlock;
 use hv_vlapic::registers::proofs::lemma_timer_mode;
 
-use super::spec::{held, read, reset_events, written};
+use super::spec::{held, read, reset_events, unlatched, written};
 use crate::apic::history::LocalView;
 use crate::record::Record;
 
@@ -118,6 +118,17 @@ pub proof fn lemma_reset_events(events: Set<Event>)
     if nmi_pending(events) {
         assert(after.contains(Event { source: IrqSource::Vmm, vector: 2 }));
     }
+}
+
+/// Events whose vectors are below 256, as a tied side's are (`apic::tied`), hold no latched INIT
+/// or SIPI, so a write of the internal activity state leaves them as they are (`unlatched`).
+pub proof fn lemma_unlatched(events: Set<Event>)
+    requires
+        forall|e: Event| #[trigger] events.contains(e) ==> e.vector < 256,
+    ensures
+        unlatched(events) == events,
+{
+    assert(unlatched(events) =~= events);
 }
 
 } // verus!

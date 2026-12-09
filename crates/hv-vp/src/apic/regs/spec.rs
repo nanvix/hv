@@ -15,6 +15,7 @@ use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
 use hv_spec::abi::U64_RANGE;
 use hv_spec::abi::apic::{base_change, nmi_pending};
+use hv_spec::exit::{is_init, is_sipi};
 use hv_spec::state::{Activity, Event, IrqSource};
 
 use super::Values;
@@ -101,6 +102,14 @@ pub open spec fn reset_events(events: Set<Event>) -> Set<Event> {
     }
 }
 
+/// Pending events `events` without the latched INIT and SIPI (hv-spec's `exit::is_init` and
+/// `exit::is_sipi`), as a write of the internal activity state leaves them (hv-spec's
+/// `hypercall::vp::unlatched`). A tied side's events hold no latch (`apic::tied`), so this drops
+/// nothing until the side latches INIT and SIPI among its events.
+pub open spec fn unlatched(events: Set<Event>) -> Set<Event> {
+    events.filter(|e: Event| !(is_init(e) || is_sipi(e)))
+}
+
 /// What SetVpRegisters' entry of `value` for register `n` does to APIC side `l`, on a VP whose
 /// physical addresses have `width` bits, as hv-spec's `decode::vp::apic_entry` says: the side
 /// after it, or `None` if the side refuses the value. An entry for a register that the side
@@ -109,12 +118,19 @@ pub open spec fn reset_events(events: Set<Event>) -> Set<Event> {
 ///   WRMSR does (`abi::apic::base_change`), with the events and the deadline that it leaves.
 /// - `InitialApicId` takes a 32-bit ID but FFFF_FFFFh, the x2APIC broadcast: the x2APIC ID, and
 ///   its bits 7:0 the xAPIC ID.
-/// - The internal activity state takes 0 (active), 1 (waiting for a SIPI), or 2 (halted).
+/// - The internal activity state takes 0 (active), 1 (waiting for a SIPI), or 2 (halted), and
+///   drops the latched INIT and SIPI (`unlatched`), whatever the activity was.
 /// - IA32_TSC_DEADLINE takes a 64-bit deadline, which only TSC-deadline mode keeps.
 /// - CR8 sets the TPR's class, with the sub-class clear.
 pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<LocalView> {
     if n == name::APIC_BASE.0 {
-        if value < U64_RANGE && !apic_base_write_faults(true, false, width, l.base, value as u64) {
+        if 0 <= value < U64_RANGE && !apic_base_write_faults(
+            true,
+            false,
+            width,
+            l.base,
+            value as u64,
+        ) {
             let apic = base_change(l.apic, l.base, value as u64);
             Some(
                 LocalView {
@@ -133,7 +149,7 @@ pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<L
             None
         }
     } else if n == name::INITIAL_APIC_ID.0 {
-        if value < 0xffff_ffff {
+        if 0 <= value < 0xffff_ffff {
             Some(
                 LocalView {
                     apic: Apic { x2apic_id: value as u32, xapic_id: value as u8, ..l.apic },
@@ -144,17 +160,18 @@ pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<L
             None
         }
     } else if n == name::INTERNAL_ACTIVITY_STATE.0 {
+        let events = unlatched(l.events);
         if value == 0 {
-            Some(LocalView { activity: Activity::Active, ..l })
+            Some(LocalView { activity: Activity::Active, events, ..l })
         } else if value == 1 {
-            Some(LocalView { activity: Activity::WaitForSipi, ..l })
+            Some(LocalView { activity: Activity::WaitForSipi, events, ..l })
         } else if value == 2 {
-            Some(LocalView { activity: Activity::Halted, ..l })
+            Some(LocalView { activity: Activity::Halted, events, ..l })
         } else {
             None
         }
     } else if n == name::TSC_DEADLINE.0 {
-        if value >= U64_RANGE {
+        if !(0 <= value < U64_RANGE) {
             None
         } else if timer_mode(l.apic) == 2 {
             Some(LocalView { deadline: value as u64, ..l })
@@ -162,7 +179,7 @@ pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<L
             Some(l)
         }
     } else if n == name::CR8.0 {
-        if value < 0x10 {
+        if 0 <= value < 0x10 {
             Some(
                 LocalView {
                     apic: Apic {
