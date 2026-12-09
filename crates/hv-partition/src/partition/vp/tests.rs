@@ -968,7 +968,7 @@ fn a_shut_vp_that_the_glue_parks_no_longer_runs() {
 }
 
 #[test]
-fn the_vp_double_reads_a_halted_stage_b_vp_as_halted_and_a_shut_one_as_active() {
+fn the_vp_double_reads_a_halted_stage_b_vps_activity_state_as_2_and_a_shut_ones_as_0() {
     use hv_abi_verus::register::register_name::APIC_BASE;
     let mut t = vp();
     // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
