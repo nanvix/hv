@@ -46,6 +46,19 @@ fn reserved_bits_relocation_and_init() {
 }
 
 #[test]
+fn the_initial_apic_id_sets_both_ids() {
+    let mut v = Vlapic::power_up(1, false);
+    v.set_id(0x1234);
+    assert_eq!(v.id(), 0x1234);
+    // xAPIC mode reads the xAPIC ID, the x2APIC ID's bits 7:0.
+    assert_eq!(v.xapic_read(0x2), Some(0x34 << 24));
+    // x2APIC mode reads the x2APIC ID, and derives the logical ID from it.
+    assert!(v.set_apic_base(0xfee0_0c00, 39));
+    assert_eq!(v.rdmsr(0x802), Some(0x1234));
+    assert_eq!(v.rdmsr(0x80d), Some(0x0123_0010));
+}
+
+#[test]
 fn tsc_deadline_timer() {
     let mut v = Vlapic::power_up(0, true);
     assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
@@ -72,6 +85,10 @@ fn tsc_deadline_timer() {
     assert!(v.expire(10));
     assert_eq!(v.xapic_read(0x22), Some(1));
     assert_eq!(v.armed_deadline(), None);
+    // The reserved mode (bits 18:17 = 11b) ignores a write, as one-shot mode does, and reads 0.
+    assert_eq!(v.xapic_write(0x32, 0x6_0040), Some(Effect::None));
+    v.set_tsc_deadline(1000);
+    assert_eq!((v.tsc_deadline(), v.armed_deadline()), (0, None));
 }
 
 #[test]

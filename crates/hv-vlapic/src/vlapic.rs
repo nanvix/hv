@@ -144,6 +144,26 @@ impl Vlapic {
         &self.regs
     }
 
+    /// The x2APIC ID, which `InitialApicId` reads (docs/abi.md, "Stage B").
+    pub fn id(&self) -> (r: u32)
+        ensures
+            r == self@.1.x2apic_id,
+    {
+        self.regs.id()
+    }
+
+    /// Sets the APIC ID to `id`, as a write of `InitialApicId` does (docs/abi.md, "Stage B"): the
+    /// x2APIC ID becomes `id`, and the xAPIC ID, which software can't write, its bits 7:0, as at
+    /// power-up.
+    pub fn set_id(&mut self, id: u32)
+        ensures
+            final(self)@.0 == old(self)@.0,
+            final(self)@.1 == (Apic { x2apic_id: id, xapic_id: id as u8, ..old(self)@.1 }),
+            final(self)@.2 == old(self)@.2,
+    {
+        self.regs.set_id(id);
+    }
+
     /// The registers hold a flag per vector in each vector register, and seven LVT entries
     /// (hv-hwspec's `apic_wf`).
     pub proof fn lemma_wf(&self)
@@ -218,6 +238,29 @@ impl Vlapic {
         r
     }
 
+    /// Whether a WRMSR of `value` to IA32_APIC_BASE raises #GP while it holds `from`, on a VP whose
+    /// physical addresses have `maxphyaddr` bits (`set_apic_base`): so a caller that writes several
+    /// values in turn can check them all before it writes any.
+    pub fn base_write_faults(from: u64, value: u64, maxphyaddr: u64) -> (r: bool)
+        requires
+            maxphyaddr < 64,
+        ensures
+            r == apic_base_write_faults(true, false, maxphyaddr, from, value),
+    {
+        proof {
+            lemma_apic_mode(from);
+            lemma_apic_mode(value);
+            lemma_reserved(value, maxphyaddr);
+        }
+        let (from_en, from_x2) = (from & EN != 0, from & EXTD != 0);
+        let (to_en, to_x2) = (value & EN != 0, value & EXTD != 0);
+        let reserved = value & (0x2ff | u64::MAX << maxphyaddr) != 0;
+        let invalid = !to_en && to_x2;
+        let leaves_x2apic = from_en && from_x2 && to_en && !to_x2;
+        let skips_xapic = !from_en && !from_x2 && to_x2;
+        reserved || invalid || leaves_x2apic || skips_xapic
+    }
+
     /// WRMSR of `value` to IA32_APIC_BASE, on a VP whose physical addresses have `maxphyaddr` bits:
     /// `false` if it raises #GP, and then nothing changes. The vLAPIC has an x2APIC, which isn't
     /// locked. A change of mode changes the registers as the SDM says, and the registers that it
@@ -244,21 +287,16 @@ impl Vlapic {
             },
             ok ==> final(self)@.2 == deadline_after(old(self)@.1, final(self)@.1, old(self)@.2),
     {
+        if Self::base_write_faults(self.base, value, maxphyaddr) {
+            return false;
+        }
         proof {
             lemma_apic_mode(self.base);
             lemma_apic_mode(value);
-            lemma_reserved(value, maxphyaddr);
             lemma_registers_wf(self.regs);
         }
         let (from_en, from_x2) = (self.base & EN != 0, self.base & EXTD != 0);
         let (to_en, to_x2) = (value & EN != 0, value & EXTD != 0);
-        let reserved = value & (0x2ff | u64::MAX << maxphyaddr) != 0;
-        let invalid = !to_en && to_x2;
-        let leaves_x2apic = from_en && from_x2 && to_en && !to_x2;
-        let skips_xapic = !from_en && !from_x2 && to_x2;
-        if reserved || invalid || leaves_x2apic || skips_xapic {
-            return false;
-        }
         let before = self.regs.timer_mode();
         if from_en != to_en || from_x2 != to_x2 {
             if from_en && !from_x2 && to_x2 {
@@ -289,6 +327,11 @@ impl Vlapic {
     pub fn tsc_deadline(&self) -> (r: u64)
         ensures
             deadline_read_allows(self@.1, self@.2, r),
+            r == if timer_mode(self@.1) == 2 {
+                self@.2
+            } else {
+                0
+            },
     {
         if self.regs.timer_mode() == 2 {
             self.deadline
@@ -304,6 +347,11 @@ impl Vlapic {
             final(self)@.0 == old(self)@.0,
             final(self)@.1 == old(self)@.1,
             deadline_write_allows(old(self)@.1, old(self)@.2, value, final(self)@.2),
+            final(self)@.2 == if timer_mode(old(self)@.1) == 2 {
+                value
+            } else {
+                old(self)@.2
+            },
     {
         if self.regs.timer_mode() == 2 {
             self.deadline = value;

@@ -336,6 +336,24 @@ impl Registers {
         self.fixed.cr8()
     }
 
+    /// The x2APIC ID.
+    pub fn id(&self) -> (r: u32)
+        ensures
+            r == self@.x2apic_id,
+    {
+        self.x2apic_id
+    }
+
+    /// Sets the APIC ID to `id`: the x2APIC ID becomes `id`, and the xAPIC ID its bits 7:0, as at
+    /// power-up.
+    pub fn set_id(&mut self, id: u32)
+        ensures
+            final(self)@ == (Apic { x2apic_id: id, xapic_id: id as u8, ..old(self)@ }),
+    {
+        self.x2apic_id = id;
+        self.xapic_id = id as u8;
+    }
+
     /// A MOV to CR8 of `value`, whose reserved bits 63:4 the caller checked: the TPR's class
     /// becomes `value`, and its sub-class 0.
     pub fn set_cr8(&mut self, value: u64)
