@@ -23,7 +23,8 @@ use hv_virt::guest::{Reg, Segment};
 use super::super::xsave::spec::mxcsr_loaded;
 use super::Loc;
 use crate::apic::history::LocalView;
-use crate::apic::regs::spec::side_regs;
+use crate::apic::regs::setup::lemma_names;
+use crate::apic::regs::spec::{side_name, side_regs};
 use crate::exits::OWNED_CR4;
 use crate::record::Record;
 use crate::record::spec::determined;
@@ -813,6 +814,51 @@ pub proof fn lemma_agrees_events<B: ControlBlock>(
     ensures
         agrees(Vp { events, ..vp }, features, rec) == agrees(vp, features, rec),
 {
+}
+
+/// A stage B VP's view agrees with its record whatever activity, but a shutdown, it has: its APIC
+/// side holds that activity, and the record only whether the VP shut down.
+pub proof fn lemma_agrees_activity<B: ControlBlock>(
+    vp: Vp,
+    activity: Activity,
+    features: u64,
+    rec: Record<B>,
+)
+    requires
+        rec.apic,
+        !(vp.activity is Shutdown),
+        !(activity is Shutdown),
+    ensures
+        agrees(Vp { activity, ..vp }, features, rec) == agrees(vp, features, rec),
+{
+}
+
+/// A stage B VP's view `after` agrees with its record as view `vp` does when it reads every
+/// register that the record holds as `vp` does, which it does if it differs from `vp` only in
+/// registers that the APIC side holds (`apic::regs::spec::side_name`), and it shuts down when
+/// `vp` does.
+pub proof fn lemma_agrees_names<B: ControlBlock>(vp: Vp, after: Vp, features: u64, rec: Record<B>)
+    requires
+        agrees(vp, features, rec),
+        rec.apic,
+        (after.activity is Shutdown) == (vp.activity is Shutdown),
+        forall|id: RegId|
+            #![trigger after.regs.contains_key(id)]
+            #![trigger vp.regs.contains_key(id)]
+            !side_name(id) ==> after.regs.contains_key(id) == vp.regs.contains_key(id) && (
+            vp.regs.contains_key(id) ==> after.regs[id] == vp.regs[id]),
+    ensures
+        agrees(after, features, rec),
+{
+    lemma_names();
+    assert forall|n: nat| #[trigger]
+        known_register(n) && n != TSC && !(rec.apic && n == name::TSC_DEADLINE.0) implies value(
+        rec,
+        n,
+    ) == reg_value(after.regs, n) by {
+        assert(!side_name(n));
+    }
+    assert(!side_name(XSAVE_REST));
 }
 
 } // verus!

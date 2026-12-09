@@ -38,6 +38,8 @@ use super::send::Entries;
 use super::{Activity, Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{sourced, tied, view_of};
+#[cfg(verus_only)]
+use hv_spec::state::Event;
 
 #[cfg(verus_keep_ghost)]
 use spec::{clears, held, read as read_value, reset_events, resets, unlatched, written};
@@ -51,6 +53,27 @@ pub fn holds(n: u32) -> (r: bool)
 {
     n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 || n == name::TSC_DEADLINE.0 || n
         == name::CR8.0 || n == name::INTERNAL_ACTIVITY_STATE.0
+}
+
+/// Whether SetVpRegisters' `entries` write the internal activity state (`spec::clears`).
+pub fn writes_activity(entries: &[(u32, u128)]) -> (r: bool)
+    ensures
+        r == clears(entries@),
+{
+    let mut k: usize = 0;
+    while k < entries.len()
+        invariant
+            k <= entries@.len(),
+            forall|j: int|
+                0 <= j < k ==> #[trigger] entries@[j].0 != name::INTERNAL_ACTIVITY_STATE.0,
+        decreases entries@.len() - k,
+    {
+        if entries[k].0 == name::INTERNAL_ACTIVITY_STATE.0 {
+            return true;
+        }
+        k += 1;
+    }
+    false
 }
 
 /// The registers that a stage B VP's APIC side holds, as GetVpRegisters reads them
@@ -298,9 +321,11 @@ pub fn deadline(
 /// Writes SetVpRegisters' `entries` to the registers that a stage B VP's APIC side holds, which
 /// `lock` holds, with history `instance`, in one write hold, as `Local::set_registers` takes them,
 /// on a VP whose physical addresses have `width` bits. It returns `None` for a slot that holds no
-/// APIC side, which it leaves as it is, and otherwise whether the side took every entry, with the
-/// history's entries for the side that the hold found and for the one that it left: one write if
-/// the side took them, and none if it didn't.
+/// APIC side, which it leaves as it is, and otherwise whether the side took every entry, with
+/// IA32_TSC_DEADLINE as the vLAPIC keeps it after the hold, and the history's entries for the side
+/// that the hold found, whose activity is never a shutdown and whose events are tied and come
+/// from sources that hv-spec permits at the VP, and for the one that it left: one write if the
+/// side took them, and none if it didn't.
 ///
 /// The side checks only its own registers, so its caller keeps the call all or none, and
 /// hv-spec's (`decode::vp::registers_call`):
@@ -321,7 +346,7 @@ pub fn write(
     instance: Tracked<&LocalHistory::Instance>,
     entries: &[(u32, u128)],
     width: u64,
-) -> (r: (Option<bool>, Tracked<Entries>))
+) -> (r: (Option<(bool, u64)>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
         width < 64,
@@ -329,16 +354,17 @@ pub fn write(
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),
         r.0 is None <==> r.1@.0.value() is None,
-        r.0 == Some(true) ==> r.1@.1.key() == r.1@.0.key() + 1,
-        r.0 != Some(true) ==> r.1@.1 == r.1@.0,
+        r.0 matches Some((true, _)) ==> r.1@.1.key() == r.1@.0.key() + 1,
+        !(r.0 matches Some((true, _))) ==> r.1@.1 == r.1@.0,
+        r.0 matches Some((_, d)) ==> d == r.1@.1.value()->Some_0.deadline,
+        r.1@.1.value() matches Some(after) ==> !(after.activity is Shutdown),
         r.1@.0.value() matches Some(found) ==> {
-            &&& r.0 == Some(written(found, width, entries@, entries@.len()) is Some)
-            &&& r.0 == Some(true) ==> r.1@.1.value() == written(
-                found,
-                width,
-                entries@,
-                entries@.len(),
-            )
+            &&& r.0->Some_0.0 == (written(found, width, entries@, entries@.len()) is Some)
+            &&& r.0->Some_0.0 ==> r.1@.1.value() == written(found, width, entries@, entries@.len())
+            &&& !(found.activity is Shutdown)
+            &&& sourced(found.events, lock.pred().vp.partition)
+            &&& forall|e: Event| #[trigger]
+                found.events.contains(e) ==> !(e.source is Pic) && e.vector < 256
         },
 {
     let (cell, handle) = lock.acquire_write();
@@ -353,15 +379,17 @@ pub fn write(
     };
     let ghost start = view_of(Some(l))->Some_0;
     if !l.set_registers(entries, width) {
+        let d = l.vlapic.deadline();
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (Some(false), Tracked((found, found)));
+        return (Some((false, d)), Tracked((found, found)));
     }
     proof {
         proofs::lemma_entries_sourced(start, width, entries@, lock.pred().vp.partition);
     }
+    let d = l.vlapic.deadline();
     let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-    (Some(true), Tracked((found, after)))
+    (Some((true, d)), Tracked((found, after)))
 }
 
 } // verus!
