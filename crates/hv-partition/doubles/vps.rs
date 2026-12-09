@@ -22,6 +22,7 @@ use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
 use hv_partition::ports::vps::*;
 use hv_partition::ports::{AddressSpace, NoMemory};
+use hv_spec::state::Vp;
 use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
@@ -46,6 +47,9 @@ pub struct Directory {
     /// The VPs that a triple fault shut down, which `park_shut` parked: inactive too, and a
     /// stage B one's internal activity state reads 0, as hv-spec derives it (`get_apic`).
     pub shut: BTreeSet<(u16, u32)>,
+    /// The VPs that wait for a SIPI, as an internal activity state of 1 leaves them (`set_apic`):
+    /// inactive too, and their internal activity state reads 1 (`get_apic`).
+    pub sipi: BTreeSet<(u16, u32)>,
     /// The task priority that a stage B VP's APIC side holds, 0 unless set, whose class its CR8
     /// reads (`get_apic`), as hv-spec derives CR8 from the TPR: a write of CR8 to the record
     /// (`set`) doesn't reach it.
@@ -249,6 +253,7 @@ impl Vps for Directory {
         self.regs.remove(&(p, i));
         self.halted.remove(&(p, i));
         self.shut.remove(&(p, i));
+        self.sipi.remove(&(p, i));
         self.tpr.remove(&(p, i));
         self.events.remove(&(p, i));
         self.cpuid.remove(&(p, i));
@@ -355,21 +360,83 @@ impl Vps for Directory {
 
     /// The double keeps no APIC side: a stage B VP's registers read as its map holds them, with
     /// IA32_TSC_DEADLINE as written, CR8 as its TPR's class (`tpr`), a shut-down VP's internal
-    /// activity state as 0, and another VP that isn't active as halted.
+    /// activity state as 0, one that waits for a SIPI's as 1, and another VP that isn't active as
+    /// halted.
     fn get_apic(&mut self, p: u16, i: u32) -> ApicRegs {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         let regs = self.regs.get(&(p, i)).expect("a stage B VP's registers");
         assert!(regs.contains_key(&name::APIC_BASE.0), "a stage B VP");
         let reg = |n: RegisterName| regs.get(&n.0).copied().unwrap_or(0) as u64;
-        let halted = self.halted.contains(&(p, i)) && !self.shut.contains(&(p, i));
+        let activity = if !self.halted.contains(&(p, i)) || self.shut.contains(&(p, i)) {
+            0
+        } else if self.sipi.contains(&(p, i)) {
+            1
+        } else {
+            2
+        };
         ApicRegs {
             apic_base: reg(name::APIC_BASE),
             initial_apic_id: reg(name::INITIAL_APIC_ID),
             tsc_deadline: reg(name::TSC_DEADLINE),
             cr8: self.tpr.get(&(p, i)).copied().unwrap_or(0) >> 4,
-            activity: if halted { 2 } else { 0 },
+            activity,
         }
+    }
+
+    /// The double keeps no APIC side: it takes the entries for the side's registers all or none,
+    /// as the VP's registers, refusing an internal activity state above 2, a CR8 above 15, an
+    /// `InitialApicId` of FFFF_FFFFh or more, and an IA32_TSC_DEADLINE or IA32_APIC_BASE wider
+    /// than 64 bits, but none of IA32_APIC_BASE's WRMSR checks, which are the side's. CR8 sets the
+    /// TPR's class (`tpr`), with the sub-class clear. An internal activity state of 0 makes the VP
+    /// active, 1 makes it wait for a SIPI (`sipi`), and 2 halts it.
+    fn set_apic(&mut self, p: u16, i: u32, entries: &[(u32, u128)]) -> (bool, Ghost<Vp>) {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        assert!(
+            self.regs
+                .get(&(p, i))
+                .is_some_and(|regs| regs.contains_key(&name::APIC_BASE.0)),
+            "a stage B VP"
+        );
+        let ok = entries.iter().all(|&(n, value)| {
+            if n == name::INTERNAL_ACTIVITY_STATE.0 {
+                value <= 2
+            } else if n == name::CR8.0 {
+                value < 16
+            } else if n == name::INITIAL_APIC_ID.0 {
+                value < 0xffff_ffff
+            } else if n == name::TSC_DEADLINE.0 || n == name::APIC_BASE.0 {
+                value >> 64 == 0
+            } else {
+                true
+            }
+        });
+        if ok {
+            for &(n, value) in entries {
+                if n == name::INTERNAL_ACTIVITY_STATE.0 {
+                    self.shut.remove(&(p, i));
+                    if value == 0 {
+                        self.halted.remove(&(p, i));
+                    } else {
+                        self.halted.insert((p, i));
+                    }
+                    if value == 1 {
+                        self.sipi.insert((p, i));
+                    } else {
+                        self.sipi.remove(&(p, i));
+                    }
+                } else if n == name::CR8.0 {
+                    self.tpr.insert((p, i), (value as u64) << 4);
+                } else if [name::APIC_BASE, name::INITIAL_APIC_ID, name::TSC_DEADLINE]
+                    .iter()
+                    .any(|held| held.0 == n)
+                {
+                    self.regs.entry((p, i)).or_default().insert(n, value);
+                }
+            }
+        }
+        (ok, Ghost::assume_new())
     }
 
     fn state_size(&self, p: u16, i: u32) -> u64 {
@@ -515,6 +582,7 @@ impl Vps for Directory {
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         self.halted.remove(&(p, i));
         self.shut.remove(&(p, i));
+        self.sipi.remove(&(p, i));
     }
 
     fn set_state(&mut self, p: u16, i: u32, state: &Page) {

@@ -31,7 +31,8 @@ use hv_mm::table::PARTITIONS;
 use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
 use hv_partition::ports::spec::{
-    apic_held, apic_read, cpuid_of, keeps_page_of, msr_set, pool_of, retabled, stage_b,
+    apic_fold, apic_held, apic_read, apic_written, cpuid_of, keeps_page_of, msr_set, pool_of,
+    retabled, stage_b,
 };
 use hv_partition::ports::vps::{ApicRegs, CpuidEntry, Running, Vps};
 use hv_partition::ports::{AddressSpace, NoMemory};
@@ -57,7 +58,7 @@ use hv_virt::processor::Processor;
 use crate::apic::Local;
 use crate::apic::history::LocalView;
 #[cfg(verus_only)]
-use crate::apic::regs::spec::{held as side_held, read as side_read};
+use crate::apic::regs::spec::{held as side_held, read as side_read, written as side_written};
 #[cfg(verus_only)]
 use crate::apic::{from_child, view_of};
 #[cfg(verus_only)]
@@ -253,6 +254,64 @@ fn side_values<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 's
                 crate::apic::lemma_sourced_events(l.events, p);
             }
             (values, d, Ghost(l))
+        },
+        None => {
+            stop();
+            unreached()
+        },
+    }
+}
+
+/// Writes SetVpRegisters' `entries` to the registers that stage B VP `i` of partition `p`'s APIC
+/// side holds, whose slot is `s`, in one write hold, on a VP whose physical addresses have `width`
+/// bits (`apic::regs::write`): whether the side took them, IA32_TSC_DEADLINE as the vLAPIC keeps
+/// it after the hold, the side as the hold found it, and the side that the hold left, which is
+/// the found one's once the entries apply to it (`apic::regs::spec::written`), or the found one if
+/// they don't. Both sides' activities are never a shutdown, and their pending events come from
+/// sources that hv-spec permits at the VP; the found one's events are tied. As in `side`, a slot
+/// that holds no side contradicts the port.
+fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
+    s: &'static Slot<Record<B>, M>,
+    Ghost(p): Ghost<nat>,
+    Ghost(i): Ghost<nat>,
+    entries: &[(u32, u128)],
+    width: u64,
+) -> (r: (bool, u64, Ghost<LocalView>, Ghost<LocalView>))
+    requires
+        s.key() == slot_key(p, i),
+        i < MAX_VPS,
+        width < 64,
+    ensures
+        r.0 == (side_written(r.2@, width, entries@, entries@.len()) is Some),
+        r.3@ == if r.0 {
+            side_written(r.2@, width, entries@, entries@.len())->Some_0
+        } else {
+            r.2@
+        },
+        r.1 == r.3@.deadline,
+        !(r.2@.activity is Shutdown),
+        !(r.3@.activity is Shutdown),
+        forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> from_child(ev, p),
+        forall|ev: Event| #[trigger] r.3@.events.contains(ev) ==> from_child(ev, p),
+        forall|ev: Event| #[trigger]
+            r.2@.events.contains(ev) ==> !(ev.source is Pic) && ev.vector < 256,
+{
+    let (lock, history) = s.local();
+    let (wrote, Tracked(seen)) = crate::apic::regs::write(lock, history, entries, width);
+    proof {
+        proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
+    }
+    match wrote {
+        Some((ok, d)) => {
+            let ghost (l, m) = (seen.0.value()->Some_0, seen.1.value()->Some_0);
+            proof {
+                crate::apic::lemma_sourced_events(l.events, p);
+                if ok {
+                    crate::apic::regs::proofs::lemma_entries_sourced(l, width, entries@, p);
+                }
+                crate::apic::lemma_sourced_events(m.events, p);
+            }
+            (ok, d, Ghost(l), Ghost(m))
         },
         None => {
             stop();
@@ -1852,6 +1911,154 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             proofs::lemma_from_child(vp2.events, p as nat);
         }
         values
+    }
+
+    fn set_apic(&mut self, p: u16, i: u32, entries: &[(u32, u128)]) -> (r: (bool, Ghost<Vp>)) {
+        let ghost before = *self;
+        let ghost vp = self.vps_of(p as nat)[i as nat];
+        let ghost n = entries@.len();
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+        }
+        let ghost features = self.entry(p as nat, i as nat).limits.features;
+        let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
+        // The VP's physical-address width, from its CPUID table, capped at 63, as hv-spec's
+        // `exit::maxphyaddr` has it.
+        let physical = self.limits(p, i).physical;
+        let width: u64 = if physical > 63 {
+            63
+        } else {
+            physical as u64
+        };
+        proof {
+            policy::spec::lemma_limits_ok(vp.cpuid, self.entry(p as nat, i as nat).limits);
+        }
+        let k = key(p, i);
+        if matches!(self.phases[p as usize], directory::Phase::Setup) {
+            // In setup, the VP's record holds its APIC side, which only the port's calls reach:
+            // the write takes effect at the call, on the view, which holds the side.
+            proof {
+                reveal(side_wf);
+            }
+            let (ok, Ghost(start), Ghost(end)) = match &mut self.entries[k] {
+                Some(Entry { claim: Some(c), deadline, .. }) => {
+                    let ghost mid = c.record();
+                    let mut l = match c.get_mut().take_side() {
+                        Some(l) => l,
+                        None => unreached(),
+                    };
+                    let ghost start = view_of(Some(l))->Some_0;
+                    let ok = l.set_registers(entries, width);
+                    *deadline = l.vlapic.deadline();
+                    let ghost end = view_of(Some(l))->Some_0;
+                    let ghost side = l;
+                    proof {
+                        reveal(side_wf);
+                        if ok {
+                            crate::apic::regs::proofs::lemma_entries_sourced(
+                                start,
+                                width,
+                                entries@,
+                                p as nat,
+                            );
+                        }
+                        assert(side_wf(Some(side), true, p as nat));
+                    }
+                    c.get_mut().set_side(Some(l));
+                    proof {
+                        proofs::lemma_side_moved::<B, M>(mid, Some(side), M::caps());
+                        proofs::lemma_side_agrees(mid, Some(side));
+                    }
+                    (ok, Ghost(start), Ghost(end))
+                },
+                _ => unreached(),
+            };
+            let ghost vp2 = if ok {
+                let (w, act) = apic_fold(vp, entries@, n)->Some_0;
+                apic_written(vp, w, act)
+            } else {
+                vp
+            };
+            self.vps = Ghost(
+                self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)),
+            );
+            proof {
+                reveal(side_view);
+                reveal(side_wf);
+                crate::apic::regs::setup::lemma_setup_fold(vp, start, width, entries@);
+                if ok {
+                    let w = apic_fold(vp, entries@, n)->Some_0.0;
+                    crate::apic::regs::setup::lemma_set_irr_from(vp.events, w);
+                    regs::spec::lemma_agrees_names(vp, vp2, features, rec);
+                }
+                Self::lemma_held_frame(before, *self);
+                assert(self.entry_wf(p as nat, i as nat));
+                Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                proofs::lemma_from_child(vp.events, p as nat);
+            }
+            return (ok, Ghost(vp));
+        }
+        // Once the partition is finalized, the write takes effect in one write hold of the side's
+        // lock, on the view refreshed from the side as the hold found it, since IPIs may have
+        // changed it since the view last read it. A write of the internal activity state revives
+        // a shut-down VP, whose record holds its shutdown.
+
+        let shut = matches!(self.record(p, i).block.activity(), hv_virt::guest::Activity::Shutdown);
+        let revive = shut && crate::apic::regs::writes_activity(entries);
+        let (ok, d, Ghost(found), Ghost(after)) = match &self.entries[k] {
+            Some(e) => side_write(e.slot, Ghost(p as nat), Ghost(i as nat), entries, width),
+            None => unreached(),
+        };
+        let ghost found_view = refreshed_b(vp, features, rec, found);
+        proof {
+            lemma_refreshed_b(vp, features, rec, found);
+            lemma_refreshed_b(vp, features, rec, after);
+            crate::apic::regs::fold::lemma_fold(
+                found_view,
+                regs::spec::held(rec, features),
+                found,
+                width,
+                entries@,
+            );
+        }
+        let ghost vp2 = if ok {
+            let (w, act) = apic_fold(found_view, entries@, n)->Some_0;
+            apic_written(found_view, w, act)
+        } else {
+            found_view
+        };
+        if let Some(Entry { claim: Some(c), limits, deadline, .. }) = &mut self.entries[k] {
+            *deadline = d;
+            if ok && revive {
+                regs::activate::<B, M>(
+                    c.get_mut(),
+                    limits.features,
+                    Ghost(refreshed_b(vp, features, rec, after)),
+                );
+                proof {
+                    let x = refreshed_b(vp, features, rec, after);
+                    regs::spec::lemma_agrees_activity(
+                        Vp { activity: hv_spec::state::Activity::Active, ..x },
+                        vp2.activity,
+                        features,
+                        c.record(),
+                    );
+                }
+            }
+        }
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
+        proof {
+            lemma_agrees(vp, features, rec);
+            lemma_agrees(found_view, features, rec);
+            Self::lemma_held_frame(before, *self);
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            proofs::lemma_from_child(found_view.events, p as nat);
+        }
+        (ok, Ghost(found_view))
     }
 
     fn tsc(&self) -> u64 {

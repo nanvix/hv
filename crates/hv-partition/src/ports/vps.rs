@@ -39,12 +39,13 @@ use hv_spec::hypercall::translate;
 use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, page_registers, pkru_saved};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, RegId, Regs, VpRef};
+use hv_spec::state::Vp;
 #[cfg(verus_only)]
-use hv_spec::state::{Activity, CpuidKey, Event, HypercallPage, IrqSource, Phase, RunState, Vp};
+use hv_spec::state::{Activity, CpuidKey, Event, HypercallPage, IrqSource, Phase, RunState};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use super::spec::{apic_held, apic_read, stage_b};
+use super::spec::{apic_fold, apic_held, apic_read, apic_written, stage_b};
 #[cfg(verus_only)]
 use super::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled, root_page};
 use super::{AddressSpace, NoMemory};
@@ -728,6 +729,75 @@ pub trait Vps: Sized {
                         Self::reset_value(n)
                     })
                 &&& forall|n: nat| #[trigger] apic_held(n) ==> r.value(n) == apic_read(vp, n)
+            }),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+    ;
+
+    /// SetVpRegisters' `entries`, by name and value, on stage B VP `i` of child `p`, which is
+    /// still: those that name a register that the VP's APIC side holds (`spec::apic_held`), in
+    /// their order, each against the VP as the earlier ones left it, all or none, as hv-spec's
+    /// stage B fold takes them (`spec::apic_fold`); the others are the record's, which `set`
+    /// writes. It returns whether the side took them, and the VP's view as the write found it. In
+    /// setup, the VP's record holds the side, which only these calls reach, so the write takes
+    /// effect at the call, on the view as it is. Once the child is finalized, it takes effect in
+    /// one hold of the side's lock, on the view as `get_apic` would refresh it from the side that
+    /// the hold found. If the side took them, the VP is then as hv-spec's SetVpState of the fold's
+    /// writes leaves it (`spec::apic_written`): a write of the internal activity state also
+    /// revives a shut-down VP, and drops its latched INIT and SIPI.
+    fn set_apic(&mut self, p: u16, i: u32, entries: &[(u32, u128)]) -> (r: (bool, Ghost<Vp>))
+        requires
+            old(self).wf(),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            stage_b(old(self).vps(p as nat)[i as nat]),
+        ensures
+            final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
+            final(self).wf(),
+            ({
+                let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
+                let (v, found, n) = (before[i as nat], r.1@, entries@.len());
+                &&& old(self).phase(p as nat) == Some(Phase::Setup) ==> found == v
+                &&& found == (Vp {
+                    regs: found.regs,
+                    activity: found.activity,
+                    events: found.events,
+                    ..v
+                })
+                &&& stage_b(found)
+                &&& (found.activity is Shutdown) == (v.activity is Shutdown)
+                &&& forall|e: Event| #[trigger] found.events.contains(e) ==> from_child(e, p as nat)
+                &&& forall|n: nat|
+                    #![trigger Self::known(n)]
+                    Self::known(n) && n != TSC && !apic_held(n) ==> (if found.regs.contains_key(n) {
+                        found.regs[n]
+                    } else {
+                        Self::reset_value(n)
+                    }) == (if v.regs.contains_key(n) {
+                        v.regs[n]
+                    } else {
+                        Self::reset_value(n)
+                    })
+                &&& r.0 == (apic_fold(found, entries@, n) is Some)
+                &&& after == before.insert(
+                    i as nat,
+                    if r.0 {
+                        let (w, act) = apic_fold(found, entries@, n)->Some_0;
+                        apic_written(found, w, act)
+                    } else {
+                        found
+                    },
+                )
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
