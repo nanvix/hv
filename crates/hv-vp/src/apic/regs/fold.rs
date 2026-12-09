@@ -1,12 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! SetVpRegisters' entries on a stage B VP's APIC side, in hv-spec's terms: what the side's writes
-//! (`spec::entry`) keep between the side and hv-spec's stage B fold of the same entries on the VP
-//! (`folds`, over hv-spec's `decode::vp::apic_entry`), one entry at a time: an entry for
-//! IA32_APIC_BASE (`lemma_base`), `InitialApicId`, the internal activity state, IA32_TSC_DEADLINE,
-//! or CR8. Over all of them, the side takes the entries exactly when the fold does
-//! (hv-partition's `apic_fold`, `lemma_folds`).
+//! SetVpRegisters' entries on a stage B VP's APIC side, in hv-spec's terms (`lemma_fold`): the
+//! side takes them exactly when hv-spec's stage B fold does (hv-partition's `apic_fold`, over
+//! hv-spec's `decode::vp::apic_entry`), and then holds what hv-spec's SetVpState leaves of the VP
+//! (hv-partition's `apic_written`): its registers, with the vLAPIC's in place of the APIC's names
+//! (`spec::side_regs`), its pending events, and its activity. GetVpRegisters reads the side's
+//! registers as hv-partition's `apic_read` says (`lemma_read_side`). The VP port's operations on
+//! the side show their effect on the VP's view through them.
 
 use vstd::prelude::*;
 
@@ -15,21 +16,24 @@ use hv_hwspec::lapic::mode::init;
 use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
 use hv_hwspec::lapic::tpr_from_cr8;
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
-use hv_partition::ports::spec::{apic_fold, apic_held};
+use hv_partition::ports::spec::{apic_fold, apic_held, apic_read, apic_written};
 use hv_spec::abi::apic::{
     APIC_BLOB, APIC_ICR, APIC_IRR0, APIC_LDR, APIC_LVT_TIMER, APIC_TPR, apic_names, apic_of, base,
-    base_effect, deadline_mode, folded_name, irr_word, lvt_entry, mode, nmi_pending, regs_of,
-    stored, to_x2apic, value_of, word,
+    base_effect, deadline_mode, flag, folded_name, irr_word, kept, lvt_entry, mode, nmi_pending,
+    regs_of, set_irr, stored, to_x2apic, value_of, word, written_vector,
 };
 use hv_spec::abi::decode::vp::apic_entry;
 use hv_spec::abi::{U64_RANGE, reg};
 use hv_spec::exit::maxphyaddr;
 use hv_spec::prim::{RegId, Regs};
-use hv_spec::state::{Activity, Event, Vp};
+use hv_spec::state::{Activity, Event, IrqSource, Vp};
 use hv_vlapic::registers::proofs::lemma_timer_mode;
 
 use super::proofs::{lemma_reset_events, lemma_unlatched};
-use super::spec::{entry, holds_side, reset_events, unlatched, written};
+use super::spec::{
+    activity_state, clears, entry, held, holds_side, read, reset_events, side_regs, unlatched,
+    written,
+};
 use crate::apic::history::LocalView;
 
 verus! {
@@ -137,6 +141,23 @@ proof fn lemma_reset_twice(events: Set<Event>)
     let once = reset_events(events);
     lemma_reset_events(events);
     assert(reset_events(once) =~= once);
+}
+
+/// The registers that `side_regs` gives hold the side's (`holds_side`).
+pub proof fn lemma_side_regs(regs: Regs, l: LocalView)
+    ensures
+        holds_side(side_regs(regs, l), l),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let r = side_regs(regs, l);
+    assert forall|id: RegId| #[trigger] stored(id) implies r.contains_key(id) && r[id] == value_of(
+        l.apic,
+        false,
+        id,
+    ) by {
+        lemma_apic_names(id);
+    }
 }
 
 /// An entry for IA32_APIC_BASE that changes no mode keeps `folds`.
@@ -669,6 +690,157 @@ pub proof fn lemma_folds(v: Vp, l: LocalView, width: u64, entries: Seq<(u32, u12
             }
         }
     }
+}
+
+/// The events that SetVpState leaves of events `events`, which hold no PIC's event and no latch,
+/// once a fold whose IRR words are `w`'s wrote them (`abi::apic::set_irr`, after
+/// `hypercall::vp::unlatched`): `events` if `w` holds none of the IRR's words, and the events that
+/// a reset leaves (`spec::reset_events`) if it holds all eight, clear but for the pending NMI.
+proof fn lemma_set_irr(events: Set<Event>, w: Regs)
+    requires
+        forall|e: Event| #[trigger] events.contains(e) ==> !(e.source is Pic) && e.vector < 256,
+        w.contains_key(APIC_IRR0) ==> irr_reset(w, nmi_pending(events)),
+        !w.contains_key(APIC_IRR0) ==> forall|id: RegId| #[trigger]
+            w.contains_key(id) ==> !irr_word(id),
+    ensures
+        set_irr(hv_spec::hypercall::vp::unlatched(events, w), w) == if w.contains_key(APIC_IRR0) {
+            reset_events(events)
+        } else {
+            events
+        },
+{
+    broadcast use vstd::set::Set::lemma_map_by_contains;
+
+    reveal(hv_spec::hypercall::vp::unlatched);
+    lemma_unlatched(events);
+    assert(hv_spec::hypercall::vp::unlatched(events, w) == events) by {
+        assert(events.filter(|e: Event| !(hv_spec::exit::is_init(e) || hv_spec::exit::is_sipi(e)))
+            =~= events);
+    }
+    let after = set_irr(events, w);
+    if w.contains_key(APIC_IRR0) {
+        assert forall|v: nat| v < 256 implies #[trigger] written_vector(w, v) == (v == 2 || 16
+            <= v) by {
+            assert(irr_word(APIC_IRR0 + v / 32));
+        }
+        assert forall|v: nat| v < 256 && written_vector(w, v) implies #[trigger] flag(
+            w,
+            APIC_IRR0,
+            v,
+        ) == (v == 2 && nmi_pending(events)) by {
+            let k = (v % 32) as u32;
+            assert(irr_word(APIC_IRR0 + v / 32));
+            assert(w[APIC_IRR0 + v / 32] == if v / 32 == 0 && nmi_pending(events) {
+                4int
+            } else {
+                0int
+            });
+            assert((4u32 & (1u32 << k) != 0) == (k == 2)) by (bit_vector)
+                requires
+                    k < 32,
+            ;
+            assert(0u32 & (1u32 << k) == 0) by (bit_vector);
+        }
+        assert(after =~= reset_events(events));
+    } else {
+        assert forall|v: nat| #[trigger] written_vector(w, v) implies false by {
+            assert(irr_word(APIC_IRR0 + v / 32));
+        }
+        assert(after =~= events);
+    }
+}
+
+/// The registers that SetVpState leaves once it writes `w` over a VP's registers `side_regs(regs,
+/// l)` (`abi::apic::kept`), when `w`, over them, holds side `m`'s (`folds`), are `side_regs(regs,
+/// m)`.
+proof fn lemma_kept(regs: Regs, l: LocalView, w: Regs, m: LocalView)
+    requires
+        holds_side(side_regs(regs, l).union_prefer_right(w), m),
+        forall|id: RegId| #[trigger] w.contains_key(id) ==> folded_name(id) && id != APIC_BLOB,
+    ensures
+        side_regs(regs, l).union_prefer_right(kept(w)) == side_regs(regs, m),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let (before, after) = (side_regs(regs, l), side_regs(regs, m));
+    let got = before.union_prefer_right(kept(w));
+    lemma_side_regs(regs, l);
+    lemma_side_regs(regs, m);
+    assert forall|id: RegId| #[trigger] got.contains_key(id) == after.contains_key(id) by {
+        lemma_apic_names(id);
+    }
+    assert forall|id: RegId| #[trigger] got.contains_key(id) implies got[id] == after[id] by {
+        lemma_apic_names(id);
+    }
+    assert(got =~= after);
+}
+
+/// SetVpRegisters' `entries` do to APIC side `l` what hv-spec's stage B fold and SetVpState do to
+/// a VP `v` whose registers are `regs` with `l`'s in place of the APIC's names (`side_regs`),
+/// whose pending events are `l`'s, with no PIC event and no latch, and whose physical addresses
+/// have `width` bits, the guest's (hv-spec's `exit::maxphyaddr`): the side takes them exactly when
+/// the fold does (`ports::spec::apic_fold`), and then leaves the VP as hv-spec's SetVpState does
+/// (`ports::spec::apic_written`): `regs` with the new side's in place of the APIC's names, its
+/// events, and the activity that the fold leaves, which is the new side's if the entries write the
+/// internal activity state (`spec::clears`), and `v`'s otherwise, while the side keeps its own.
+pub proof fn lemma_fold(v: Vp, regs: Regs, l: LocalView, width: u64, entries: Seq<(u32, u128)>)
+    requires
+        v.regs == side_regs(regs, l),
+        v.events == l.events,
+        forall|e: Event| #[trigger] l.events.contains(e) ==> !(e.source is Pic) && e.vector < 256,
+        width as nat == maxphyaddr(v),
+    ensures
+        ({
+            let n = entries.len();
+            &&& (written(l, width, entries, n) is Some) == (apic_fold(v, entries, n) is Some)
+            &&& written(l, width, entries, n) matches Some(m) ==> {
+                let (w, act) = apic_fold(v, entries, n)->Some_0;
+                &&& apic_written(v, w, act) == (Vp {
+                    regs: side_regs(regs, m),
+                    events: m.events,
+                    activity: act,
+                    ..v
+                })
+                &&& if clears(entries) {
+                    act == m.activity
+                } else {
+                    act == v.activity && m.activity == l.activity
+                }
+            }
+        }),
+{
+    let n = entries.len();
+    lemma_side_regs(regs, l);
+    lemma_folds(v, l, width, entries, n);
+    if let Some(m) = written(l, width, entries, n) {
+        let (w, act) = apic_fold(v, entries, n)->Some_0;
+        lemma_kept(regs, l, w, m);
+        lemma_set_irr(l.events, w);
+    }
+}
+
+/// GetVpRegisters reads register `n`, one that the APIC side holds, of a VP whose registers are
+/// `regs` with APIC side `l`'s in place of the APIC's names (`spec::side_regs`), as hv-partition's
+/// `apic_read` says: as the side reads it (`spec::read`), but the internal activity state, which
+/// the VP's activity gives (`spec::activity_state`).
+pub proof fn lemma_read_side(v: Vp, regs: Regs, l: LocalView, n: nat)
+    requires
+        v.regs == side_regs(regs, l),
+        held(n),
+    ensures
+        apic_read(v, n) == if n == name::INTERNAL_ACTIVITY_STATE.0 {
+            activity_state(v.activity)
+        } else {
+            read(l, n)
+        },
+{
+    lemma_side_regs(regs, l);
+    assert(stored(APIC_TPR) && stored(APIC_LVT_TIMER));
+    let (tpr, timer) = (l.apic.ints.tpr, l.apic.lvt[1]);
+    assert(tpr >> 4u8 == tpr / 16u8) by (bit_vector);
+    lemma_timer_mode(timer);
+    assert(((timer >> 17u32) & 3u32) as u64 == (timer as u64 >> 17u64) & 3u64) by (bit_vector);
+    assert(lvt_entry(v.regs, 1) == timer);
 }
 
 } // verus!

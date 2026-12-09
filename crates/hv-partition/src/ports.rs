@@ -28,6 +28,8 @@ use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
 use hv_virt::nested::spec::perms;
 use vstd::prelude::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod fold;
 pub mod ram;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
