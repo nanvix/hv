@@ -1009,16 +1009,25 @@ fn the_vp_double_reads_a_stage_b_vps_cr8_as_its_tprs_class_not_the_records() {
 #[test]
 fn the_vp_double_writes_a_stage_b_vps_apic_registers_all_or_none() {
     use hv_abi_verus::register::register_name::{
-        APIC_BASE, CR8, INITIAL_APIC_ID, INTERNAL_ACTIVITY_STATE as ACTIVITY,
+        APIC_BASE, CR8, INITIAL_APIC_ID, INTERNAL_ACTIVITY_STATE as ACTIVITY, TSC_DEADLINE,
     };
     let mut t = vp();
     // VP 0 is a stage B one in the double once its registers hold IA32_APIC_BASE.
     t.vps
         .regs
         .insert((1, 0), [(APIC_BASE.0, 0xfee0_0900)].into());
-    // A CR8 above 15 refuses every entry.
-    assert!(!t.vps.set_apic(1, 0, &[(ACTIVITY.0, 1), (CR8.0, 0x10)]).0);
-    assert_eq!(t.vps.get_apic(1, 0).activity, 0);
+    // A CR8 above 15, or an IA32_TSC_DEADLINE or IA32_APIC_BASE wider than 64 bits, refuses every
+    // entry.
+    let before = t.vps.get_apic(1, 0);
+    for refused in [
+        (CR8.0, 0x10),
+        (TSC_DEADLINE.0, 1 << 64),
+        (APIC_BASE.0, 1 << 64),
+    ] {
+        assert!(!t.vps.set_apic(1, 0, &[(ACTIVITY.0, 1), refused]).0);
+    }
+    assert_eq!(t.vps.get_apic(1, 0), before);
+    assert_eq!(before.activity, 0);
     // Each internal activity state reads back as written, and CR8 as the TPR's class.
     let entries = [(ACTIVITY.0, 1), (CR8.0, 5), (INITIAL_APIC_ID.0, 7)];
     assert!(t.vps.set_apic(1, 0, &entries).0);

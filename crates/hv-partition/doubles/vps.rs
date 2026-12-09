@@ -385,10 +385,11 @@ impl Vps for Directory {
     }
 
     /// The double keeps no APIC side: it takes the entries for the side's registers all or none,
-    /// as the VP's registers, refusing an internal activity state above 2, a CR8 above 15, and an
-    /// `InitialApicId` of FFFF_FFFFh, but none of IA32_APIC_BASE's values, whose checks are the
-    /// side's. CR8 sets the TPR's class (`tpr`), with the sub-class clear. An internal activity
-    /// state of 0 makes the VP active, 1 makes it wait for a SIPI (`sipi`), and 2 halts it.
+    /// as the VP's registers, refusing an internal activity state above 2, a CR8 above 15, an
+    /// `InitialApicId` of FFFF_FFFFh or more, and an IA32_TSC_DEADLINE or IA32_APIC_BASE wider
+    /// than 64 bits, but none of IA32_APIC_BASE's WRMSR checks, which are the side's. CR8 sets the
+    /// TPR's class (`tpr`), with the sub-class clear. An internal activity state of 0 makes the VP
+    /// active, 1 makes it wait for a SIPI (`sipi`), and 2 halts it.
     fn set_apic(&mut self, p: u16, i: u32, entries: &[(u32, u128)]) -> (bool, Ghost<Vp>) {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
@@ -405,6 +406,8 @@ impl Vps for Directory {
                 value < 16
             } else if n == name::INITIAL_APIC_ID.0 {
                 value < 0xffff_ffff
+            } else if n == name::TSC_DEADLINE.0 || n == name::APIC_BASE.0 {
+                value >> 64 == 0
             } else {
                 true
             }
