@@ -54,37 +54,9 @@ pub fn holds(n: u32) -> (r: bool)
 }
 
 /// The registers that a stage B VP's APIC side holds, as GetVpRegisters reads them
-/// (`Local::values`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Values {
-    pub apic_base: u64,
-    pub initial_apic_id: u64,
-    pub tsc_deadline: u64,
-    pub cr8: u64,
-    pub activity: u64,
-}
-
-impl Values {
-    /// Register `n`, one that the APIC side holds.
-    pub fn get(&self, n: u32) -> (r: u64)
-        requires
-            held(n as nat),
-        ensures
-            r as int == self.value(n as nat),
-    {
-        if n == name::APIC_BASE.0 {
-            self.apic_base
-        } else if n == name::INITIAL_APIC_ID.0 {
-            self.initial_apic_id
-        } else if n == name::TSC_DEADLINE.0 {
-            self.tsc_deadline
-        } else if n == name::CR8.0 {
-            self.cr8
-        } else {
-            self.activity
-        }
-    }
-}
+/// (`Local::values`): the VP port's (`hv_partition::ports::vps::ApicRegs`), through which
+/// hv-partition reads them.
+pub use hv_partition::ports::vps::ApicRegs as Values;
 
 impl Local {
     /// The registers that the side holds, as GetVpRegisters reads them (`spec::read`).
@@ -252,27 +224,38 @@ impl Local {
 }
 
 /// Reads the registers that a stage B VP's APIC side holds, which `lock` holds, with history
-/// `instance`, in one read hold (`Local::values`): `None` for a slot that holds no APIC side. It
-/// returns the history's entry for the side that it read.
+/// `instance`, in one read hold (`Local::values`), and IA32_TSC_DEADLINE as the vLAPIC keeps it,
+/// whatever the timer's mode: `None` for a slot that holds no APIC side. It returns the history's
+/// entry for the side that it read, whose activity is an APIC side's, never a shutdown, and whose
+/// events come from sources that hv-spec permits at the VP (`apic::sourced`). The VP port's
+/// GetVpRegisters refreshes the VP's view from that side.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory::Instance>) -> (r:
-    (Option<Values>, Tracked<LocalHistory::history>))
+    (Option<(Values, u64)>, Tracked<LocalHistory::history>))
     requires
         lock.pred().inst == instance@.id(),
     ensures
         r.1@.instance_id() == instance@.id(),
         r.0 is None <==> r.1@.value() is None,
-        r.0 matches Some(v) ==> forall|n: nat| #[trigger]
-            held(n) ==> v.value(n) == read_value(r.1@.value()->Some_0, n),
+        r.0 matches Some((v, d)) ==> {
+            &&& d == r.1@.value()->Some_0.deadline
+            &&& forall|n: nat| #[trigger]
+                held(n) ==> v.value(n) == read_value(r.1@.value()->Some_0, n)
+        },
+        r.1@.value() matches Some(l) ==> {
+            &&& !(l.activity is Shutdown)
+            &&& sourced(l.events, lock.pred().vp.partition)
+        },
 {
     let handle = lock.acquire_read();
     let cell = handle.borrow();
     let tracked found = instance.borrow().observe(cell.clock.borrow());
     if let Some(l) = &cell.local {
         let values = l.values();
+        let d = l.vlapic.deadline();
         handle.release_read();
-        return (Some(values), Tracked(found));
+        return (Some((values, d)), Tracked(found));
     }
     handle.release_read();
     (None, Tracked(found))

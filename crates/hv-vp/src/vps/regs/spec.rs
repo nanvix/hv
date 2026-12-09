@@ -23,6 +23,7 @@ use hv_virt::guest::{Reg, Segment};
 use super::super::xsave::spec::mxcsr_loaded;
 use super::Loc;
 use crate::apic::history::LocalView;
+use crate::apic::regs::spec::side_regs;
 use crate::exits::OWNED_CR4;
 use crate::record::Record;
 use crate::record::spec::determined;
@@ -757,6 +758,13 @@ pub proof fn lemma_refreshed_b<B: ControlBlock>(
             <==> rec.block.guest().activity@ is Shutdown,
         reg_value(refreshed_b(vp, features, rec, side).regs, name::TSC_DEADLINE.0 as nat)
             == side.deadline as int,
+        refreshed_b(vp, features, rec, side).regs == side_regs(held(rec, features), side),
+        refreshed_b(vp, features, rec, side).activity
+            == if rec.block.guest().activity@ is Shutdown {
+            Activity::Shutdown
+        } else {
+            side.activity
+        },
         stage_b(refreshed_b(vp, features, rec, side)),
 {
     broadcast use vstd::set_lib::range_set_properties;

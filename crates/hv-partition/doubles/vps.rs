@@ -343,6 +343,23 @@ impl Vps for Directory {
         }
     }
 
+    /// The double keeps no APIC side: a stage B VP's registers read as its map holds them, with
+    /// IA32_TSC_DEADLINE as written, CR8 as the record's, and a VP that isn't active as halted.
+    fn get_apic(&mut self, p: u16, i: u32) -> ApicRegs {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        let regs = self.regs.get(&(p, i)).expect("a stage B VP's registers");
+        assert!(regs.contains_key(&name::APIC_BASE.0), "a stage B VP");
+        let reg = |n: RegisterName| regs.get(&n.0).copied().unwrap_or(0) as u64;
+        ApicRegs {
+            apic_base: reg(name::APIC_BASE),
+            initial_apic_id: reg(name::INITIAL_APIC_ID),
+            tsc_deadline: reg(name::TSC_DEADLINE),
+            cr8: reg(name::CR8),
+            activity: if self.halted.contains(&(p, i)) { 2 } else { 0 },
+        }
+    }
+
     fn state_size(&self, p: u16, i: u32) -> u64 {
         assert!(self.exists(p, i));
         STATE_SIZE as u64

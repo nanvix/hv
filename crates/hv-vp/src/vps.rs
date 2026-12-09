@@ -30,8 +30,10 @@ use hv_mm::frames::Frames;
 use hv_mm::table::PARTITIONS;
 use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
-use hv_partition::ports::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled, stage_b};
-use hv_partition::ports::vps::{CpuidEntry, Running, Vps};
+use hv_partition::ports::spec::{
+    apic_held, apic_read, cpuid_of, keeps_page_of, msr_set, pool_of, retabled, stage_b,
+};
+use hv_partition::ports::vps::{ApicRegs, CpuidEntry, Running, Vps};
 use hv_partition::ports::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
 use hv_spec::abi;
@@ -53,9 +55,11 @@ use hv_virt::block::ControlBlock;
 use hv_virt::processor::Processor;
 
 use crate::apic::Local;
-#[cfg(verus_only)]
-use crate::apic::from_child;
 use crate::apic::history::LocalView;
+#[cfg(verus_only)]
+use crate::apic::regs::spec::{held as side_held, read as side_read};
+#[cfg(verus_only)]
+use crate::apic::{from_child, view_of};
 #[cfg(verus_only)]
 use crate::directory::slot::MAX_CPUS;
 use crate::directory::slot::{Claim, Observed, ShutRecord, Slot};
@@ -212,6 +216,43 @@ fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
                 crate::apic::lemma_sourced_events(l.events, p);
             }
             (d, Ghost(l))
+        },
+        None => {
+            stop();
+            unreached()
+        },
+    }
+}
+
+/// The registers that stage B VP `i` of partition `p`'s APIC side holds, whose slot is `s`, as
+/// GetVpRegisters reads them, read in one read hold, with IA32_TSC_DEADLINE as the vLAPIC keeps
+/// it, and the side, as `side` gives it. As there, a slot that holds no side contradicts the port.
+fn side_values<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
+    s: &'static Slot<Record<B>, M>,
+    Ghost(p): Ghost<nat>,
+    Ghost(i): Ghost<nat>,
+) -> (r: (ApicRegs, u64, Ghost<LocalView>))
+    requires
+        s.key() == slot_key(p, i),
+        i < MAX_VPS,
+    ensures
+        r.1 == r.2@.deadline,
+        forall|n: nat| #[trigger] side_held(n) ==> r.0.value(n) == side_read(r.2@, n),
+        !(r.2@.activity is Shutdown),
+        forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> from_child(ev, p),
+{
+    let (lock, history) = s.local();
+    let (read, Tracked(found)) = crate::apic::regs::read(lock, history);
+    proof {
+        proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
+    }
+    match read {
+        Some((values, d)) => {
+            let ghost l = found.value()->Some_0;
+            proof {
+                crate::apic::lemma_sourced_events(l.events, p);
+            }
+            (values, d, Ghost(l))
         },
         None => {
             stop();
@@ -1725,6 +1766,92 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             };
         }
         regs::get::<B, M>(rec, features, n, Ghost(self.vps_of(p as nat)[i as nat]))
+    }
+
+    fn get_apic(&mut self, p: u16, i: u32) -> (r: ApicRegs) {
+        let ghost before = *self;
+        let ghost vp = self.vps_of(p as nat)[i as nat];
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+        }
+        if matches!(self.phases[p as usize], directory::Phase::Setup) {
+            // In setup, the VP's record holds its APIC side, which only the port's calls reach:
+            // the read takes effect at the call, and the view, which holds the side, stays.
+            proof {
+                reveal(side_wf);
+            }
+            let values = match &self.record(p, i).side {
+                Some(l) => l.values(),
+                None => unreached(),
+            };
+            proof {
+                let l = self.entry(p as nat, i as nat).claim->Some_0.record().side->Some_0;
+                reveal(side_view);
+                assert forall|n: nat| #[trigger] apic_held(n) implies values.value(n) == apic_read(
+                    vp,
+                    n,
+                ) by {
+                    assert(side_held(n));
+                    crate::apic::regs::setup::lemma_reads_read(vp, view_of(Some(l))->Some_0, n);
+                }
+                Self::lemma_same_view(before, p as nat, i as nat);
+                proofs::lemma_from_child(vp.events, p as nat);
+            }
+            return values;
+        }
+        let ghost features = self.entry(p as nat, i as nat).limits.features;
+        let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
+        // GetVpRegisters reads a shut-down VP's internal activity state as 0, as hv-spec derives it
+        // from the activity, which only the record holds.
+        let shut = matches!(self.record(p, i).block.activity(), hv_virt::guest::Activity::Shutdown);
+        let k = key(p, i);
+        let (mut values, d, Ghost(l)) = match &self.entries[k] {
+            Some(e) => side_values(e.slot, Ghost(p as nat), Ghost(i as nat)),
+            None => unreached(),
+        };
+        let ghost read = values;
+        if shut {
+            values.activity = 0;
+        }
+        if let Some(e) = &mut self.entries[k] {
+            e.deadline = d;
+        }
+        let ghost vp2 = refreshed_b(vp, features, rec, l);
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
+        proof {
+            lemma_refreshed_b(vp, features, rec, l);
+            lemma_agrees(vp, features, rec);
+            lemma_agrees(vp2, features, rec);
+            assert(shut == (vp2.activity is Shutdown));
+            assert forall|n: nat| #[trigger] apic_held(n) implies values.value(n) == apic_read(
+                vp2,
+                n,
+            ) by {
+                assert(side_held(n));
+                assert(read.value(n) == side_read(l, n));
+                crate::apic::regs::fold::lemma_read_side(
+                    vp2,
+                    regs::spec::held(rec, features),
+                    l,
+                    n,
+                );
+                if n == name::INTERNAL_ACTIVITY_STATE.0 {
+                    if !shut {
+                        assert(vp2.activity == l.activity);
+                    }
+                } else {
+                    assert(values.value(n) == read.value(n));
+                }
+            }
+            Self::lemma_held_frame(before, *self);
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            proofs::lemma_from_child(vp2.events, p as nat);
+        }
+        values
     }
 
     fn tsc(&self) -> u64 {

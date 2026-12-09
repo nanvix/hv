@@ -187,10 +187,13 @@ fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
 fn a_hold_reads_the_sides_registers() {
     let mut l = Local::power_up(2);
     l.activity = Activity::Halted;
-    let values = read(&lock(Some(l)), Tracked::assume_new())
+    let (values, deadline) = read(&lock(Some(l)), Tracked::assume_new())
         .0
         .expect("an APIC side");
-    assert_eq!((values.initial_apic_id, values.activity), (2, 2));
+    assert_eq!(
+        (values.initial_apic_id, values.activity, deadline),
+        (2, 2, 0)
+    );
     assert!(read(&lock(None), Tracked::assume_new()).0.is_none());
 }
 
@@ -198,7 +201,12 @@ fn a_hold_reads_the_sides_registers() {
 fn a_hold_writes_every_entry_or_none() {
     let lock = lock(Some(latched(2)));
     let write_to = |entries: &[(u32, u128)]| write(&lock, Tracked::assume_new(), entries, 39).0;
-    let read_from = || read(&lock, Tracked::assume_new()).0.expect("an APIC side");
+    let read_from = || {
+        read(&lock, Tracked::assume_new())
+            .0
+            .expect("an APIC side")
+            .0
+    };
     assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 3)]), Some(false));
     assert_eq!((read_from().cr8, read_from().activity), (0, 0));
     assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 2)]), Some(true));
