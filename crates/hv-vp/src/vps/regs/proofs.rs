@@ -611,8 +611,9 @@ pub proof fn lemma_set<B: ControlBlock>(
         holds(new, features, regs.insert(n, x)),
 {
     let after = regs.insert(n, x);
-    assert forall|m: nat| known_register(m) && m != TSC implies #[trigger] value(new, m)
-        == reg_value(after, m) by {
+    assert forall|m: nat|
+        known_register(m) && m != TSC && !(new.apic && m
+            == name::TSC_DEADLINE.0) implies #[trigger] value(new, m) == reg_value(after, m) by {
         assert(value(new, m) == value(mid, m));
         if m != n {
             lemma_loc(m);
@@ -646,8 +647,8 @@ pub proof fn lemma_activated<B: ControlBlock>(
         holds(new, features, regs),
 {
     assert forall|n: nat|
-        hv_spec::abi::decode::vp::known_register(n) && n
-            != hv_partition::ports::vps::TSC implies #[trigger] value(new, n)
+        hv_spec::abi::decode::vp::known_register(n) && n != hv_partition::ports::vps::TSC && !(
+        new.apic && n == name::TSC_DEADLINE.0) implies #[trigger] value(new, n)
         == hv_spec::abi::reg_value(regs, n) by {
         assert(value(new, n) == value(old, n));
     }

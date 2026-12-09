@@ -340,6 +340,15 @@ impl Vlapic {
         }
     }
 
+    /// IA32_TSC_DEADLINE as the vLAPIC keeps it, whatever the timer's mode: what RDMSR reads in
+    /// TSC-deadline mode (`tsc_deadline`).
+    pub fn deadline(&self) -> (r: u64)
+        ensures
+            r == self@.2,
+    {
+        self.deadline
+    }
+
     /// WRMSR of `value` to IA32_TSC_DEADLINE: in TSC-deadline mode, a nonzero value arms the timer
     /// and 0 disarms it; the other modes ignore the write.
     pub fn set_tsc_deadline(&mut self, value: u64)

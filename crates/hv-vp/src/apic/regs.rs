@@ -35,7 +35,7 @@ use super::history::LocalHistory;
 use super::send::Entries;
 use super::{Activity, Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
-use super::{tied, view_of};
+use super::{sourced, tied, view_of};
 
 #[cfg(verus_keep_ghost)]
 use spec::{clears, held, read as read_value, reset_events, resets, unlatched, written};
@@ -271,6 +271,40 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
         let values = l.values();
         handle.release_read();
         return (Some(values), Tracked(found));
+    }
+    handle.release_read();
+    (None, Tracked(found))
+}
+
+/// Reads IA32_TSC_DEADLINE of the stage B VP's APIC side that `lock` holds, with history
+/// `instance`, as the vLAPIC keeps it, whatever the timer's mode, in one read hold: `None` for a
+/// slot that holds no APIC side. It returns the history's entry for the side that it read, whose
+/// activity is an APIC side's, never a shutdown, and whose events come from sources that hv-spec
+/// permits at the VP (`apic::sourced`). The VP port refreshes a held VP's view from that side.
+// Only ghost code reads `instance`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub fn deadline(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+) -> (r: (Option<u64>, Tracked<LocalHistory::history>))
+    requires
+        lock.pred().inst == instance@.id(),
+    ensures
+        r.1@.instance_id() == instance@.id(),
+        r.0 is None <==> r.1@.value() is None,
+        r.0 matches Some(d) ==> d == r.1@.value()->Some_0.deadline,
+        r.1@.value() matches Some(v) ==> {
+            &&& !(v.activity is Shutdown)
+            &&& sourced(v.events, lock.pred().vp.partition)
+        },
+{
+    let handle = lock.acquire_read();
+    let cell = handle.borrow();
+    let tracked found = instance.borrow().observe(cell.clock.borrow());
+    if let Some(l) = &cell.local {
+        let d = l.vlapic.deadline();
+        handle.release_read();
+        return (Some(d), Tracked(found));
     }
     handle.release_read();
     (None, Tracked(found))

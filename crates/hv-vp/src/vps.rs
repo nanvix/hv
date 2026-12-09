@@ -23,6 +23,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_write};
 
 use hv_abi_verus::diag::VpStats;
+use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
@@ -53,6 +54,9 @@ use hv_virt::processor::Processor;
 
 use crate::apic::Local;
 #[cfg(verus_only)]
+use crate::apic::from_child;
+use crate::apic::history::LocalView;
+#[cfg(verus_only)]
 use crate::directory::slot::MAX_CPUS;
 use crate::directory::slot::{Claim, Observed, ShutRecord, Slot};
 #[cfg(verus_only)]
@@ -65,7 +69,8 @@ use crate::record::{CpuidTable, Record, XsaveArea};
 use policy::spec::{lemma_limits_reset, limits_ok};
 #[cfg(verus_only)]
 use regs::spec::{
-    lemma_agrees, lemma_agrees_events, lemma_agrees_new_vp, lemma_refreshed, new_vp, refreshed,
+    lemma_agrees, lemma_agrees_events, lemma_agrees_new_vp, lemma_refreshed, lemma_refreshed_b,
+    new_vp, refreshed, refreshed_b,
 };
 #[cfg(verus_only)]
 use spec::{distinct, frame_set, unclaimed, with_frames};
@@ -100,7 +105,10 @@ pub const VP_FRAMES: u64 = 4;
 /// record while the port owns it: in setup, and while the lock holder holds the VP. A VP that a
 /// triple fault shut down parks shut, and its entry keeps the slot's token for the parked record
 /// (`shut`), which the next hold redeems. Its view may be `stale` if a dispatch, not the port,
-/// parked the record: the port hasn't seen the run that shut the VP down.
+/// parked the record: the port hasn't seen the run that shut the VP down. A stage B VP's entry
+/// also keeps its view's IA32_TSC_DEADLINE while the port owns its record (`deadline`), which its
+/// record doesn't hold: its APIC side's, as CreateVp made it or as the last hold that read the side
+/// found it, or what `set` wrote to the view since, which doesn't reach the side.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
@@ -110,6 +118,7 @@ struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     shut: bool,
     stale: bool,
     token: Tracked<Option<ShutRecord<Record<B>, M>>>,
+    deadline: u64,
 }
 
 /// The port.
@@ -167,6 +176,44 @@ fn key(p: u16, i: u32) -> (k: usize)
         k == slot_key(p as nat, i as nat),
 {
     p as usize * MAX_VPS as usize + i as usize
+}
+
+/// The APIC side of stage B VP `i` of partition `p`, whose slot is `s`, read in one read hold:
+/// IA32_TSC_DEADLINE as its vLAPIC keeps it, and the side, whose activity is never a shutdown and
+/// whose pending events come from sources that hv-spec permits at the VP. CreateVp writes a stage
+/// B VP's side before the port first holds the VP, and DeleteVp writes none only once the VP is
+/// gone, so a slot that holds none contradicts the port.
+fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
+    s: &'static Slot<Record<B>, M>,
+    Ghost(p): Ghost<nat>,
+    Ghost(i): Ghost<nat>,
+) -> (r: (u64, Ghost<LocalView>))
+    requires
+        s.key() == slot_key(p, i),
+        i < MAX_VPS,
+    ensures
+        r.0 == r.1@.deadline,
+        !(r.1@.activity is Shutdown),
+        forall|ev: Event| #[trigger] r.1@.events.contains(ev) ==> from_child(ev, p),
+{
+    let (lock, history) = s.local();
+    let (deadline, Tracked(found)) = crate::apic::regs::deadline(lock, history);
+    proof {
+        proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
+    }
+    match deadline {
+        Some(d) => {
+            let ghost l = found.value()->Some_0;
+            proof {
+                crate::apic::lemma_sourced_events(l.events, p);
+            }
+            (d, Ghost(l))
+        },
+        None => {
+            stop();
+            unreached()
+        },
+    }
 }
 
 /// Gives frame `f`, which partition `p`'s pool holds, back to the free pool.
@@ -1229,6 +1276,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             shut: false,
                             stale: false,
                             token: Tracked(None),
+                            deadline: 0,
                         },
                     ),
                 );
@@ -1309,6 +1357,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             shut: sh,
             stale: st,
             token: tok,
+            deadline: dl,
         } = e;
         let claim = match cl {
             Some(c) => c,
@@ -1332,6 +1381,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                                     shut: sh,
                                     stale: st,
                                     token: tok,
+                                    deadline: dl,
                                 },
                             ),
                         );
@@ -1398,7 +1448,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         };
         if e.shut {
             // The VP is parked shut: its token redeems the record that was parked, which no
-            // dispatch ran since. A view that the port parked agrees with it, and stays.
+            // dispatch ran since. A view that the port parked agrees with it, and stays, events
+            // included: IPIs may still pend at a stage B VP's side, which the call that revives
+            // the VP reads.
             let Entry {
                 slot: s,
                 frames: owned,
@@ -1406,8 +1458,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 limits: lim,
                 claim: _,
                 shut: _,
-                stale: _stale,
+                stale: stale_view,
                 token: tok,
+                deadline: mut dl,
             } = e;
             let Tracked(opt) = tok;
             let tracked t = opt.tracked_unwrap();
@@ -1419,13 +1472,23 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 stop();
             }
             let ghost vp = before.vps_of(p as nat)[i as nat];
-            let ghost vp2 = if _stale {
-                refreshed(vp, lim.features, c.record())
-            } else {
-                vp
-            };
-            proof {
-                lemma_refreshed(vp, lim.features, c.record());
+            let ghost mut vp2 = vp;
+            // A stale view hasn't seen the run that shut the VP down: the record and the APIC
+            // side give it.
+            if stale_view {
+                if c.get().apic {
+                    let (d, Ghost(l)) = side(s, Ghost(p as nat), Ghost(i as nat));
+                    dl = d;
+                    proof {
+                        vp2 = refreshed_b(vp, lim.features, c.record(), l);
+                        lemma_refreshed_b(vp, lim.features, c.record(), l);
+                    }
+                } else {
+                    proof {
+                        vp2 = refreshed(vp, lim.features, c.record());
+                        lemma_refreshed(vp, lim.features, c.record());
+                    }
+                }
             }
             self.entries.set(
                 k,
@@ -1439,6 +1502,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         shut: false,
                         stale: false,
                         token: Tracked(None),
+                        deadline: dl,
                     },
                 ),
             );
@@ -1449,6 +1513,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             proof {
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                proofs::lemma_from_child(vp2.events, p as nat);
             }
             return Ok(());
         }
@@ -1459,9 +1524,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     stop();
                 }
                 let ghost vp = before.vps_of(p as nat)[i as nat];
-                let ghost vp2 = refreshed(vp, e.limits.features, c.record());
-                proof {
-                    lemma_refreshed(vp, e.limits.features, c.record());
+                let ghost mut vp2 = refreshed(vp, e.limits.features, c.record());
+                if c.get().apic {
+                    let (d, Ghost(l)) = side(e.slot, Ghost(p as nat), Ghost(i as nat));
+                    e.deadline = d;
+                    proof {
+                        vp2 = refreshed_b(vp, e.limits.features, c.record(), l);
+                        lemma_refreshed_b(vp, e.limits.features, c.record(), l);
+                    }
+                } else {
+                    proof {
+                        lemma_refreshed(vp, e.limits.features, c.record());
+                    }
                 }
                 e.claim = Some(c);
                 self.entries.set(k, Some(e));
@@ -1472,6 +1546,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proof {
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                    proofs::lemma_from_child(vp2.events, p as nat);
                 }
                 Ok(())
             },
@@ -1599,9 +1674,17 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(self.part_wf(p as nat));
             assert(self.present(p as nat, i as nat));
             assert(self.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
         }
         let features = self.features(p, i);
         let rec = self.record(p, i);
+        if n == name::TSC_DEADLINE.0 && rec.apic {
+            // A stage B VP's deadline isn't its record's: the entry keeps it as the view has it.
+            return match &self.entries[key(p, i)] {
+                Some(e) => e.deadline as u128,
+                None => unreached(),
+            };
+        }
         regs::get::<B, M>(rec, features, n, Ghost(self.vps_of(p as nat)[i as nat]))
     }
 
@@ -1696,8 +1779,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             lemma_limits_features(vp.cpuid, before.entry(p as nat, i as nat).limits);
         }
         let k = key(p, i);
-        if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+        if let Some(Entry { claim: Some(c), limits, deadline, .. }) = &mut self.entries[k] {
             regs::set::<B, M>(c.get_mut(), limits.features, n, value, Ghost(vp));
+            if n == name::TSC_DEADLINE.0 {
+                proof {
+                    regs::proofs::lemma_valid_fits(vp.cpuid, n as nat, value as int);
+                }
+                *deadline = value as u64;
+            }
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
         proof {
@@ -1841,6 +1930,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 );
                 proof {
                     Self::lemma_held_frame(before, *self);
+                    assert(!cpuid_reset_regs(vp.cpuid, cpuid).contains(name::TSC_DEADLINE.0 as nat))
+                        by {
+                        reveal(cpuid_reset_regs);
+                    }
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
                     let m = before.owners_of(p as nat).dom();
