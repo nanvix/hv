@@ -638,8 +638,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - In a stage B partition, the model's SetVpState drops a VP's latched INIT and SIPI when it writes the VP's internal
     activity state, even to its current activity, or its `APIC` state, and keeps them through every other write,
     `ApicBase`'s included (`hypercall::vp::unlatched`, `lemma_set_state_latches`, #2042). hv-partition refines the
-    call for stage A partitions only, where nothing latches; hv's stage B register calls (#2048) are to clear the
-    latches that a VP's APIC side keeps once INIT and SIPI latch there (#2046).
+    call for stage A partitions only, where nothing latches. hv's VP port drops the latches that a VP's APIC side keeps,
+    once INIT and SIPI latch there (#2046), in those same writes, under the side's lock (#2048): the internal activity
+    state's (`Vps::set_apic`) and, for a held VP, the `APIC` state's (`Vps::set_apic_state`). hv-partition's stage B
+    calls are to refine them (#2159), and the `APIC` state's setup path comes with S14 (#2049).
   - In a stage B partition, the model's AssertVirtualInterrupt (#2045): its receivers are exact, as hv-hwspec's IPI
     destinations and receivers allow, with the vLAPIC's choices where they leave room, each VP matched in its own
     mode, a lowest-priority interrupt to the lowest-index named VP that's software-enabled, or else the lowest-index
