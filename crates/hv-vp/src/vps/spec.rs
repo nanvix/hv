@@ -3,6 +3,8 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::register::register_name as name;
+use hv_spec::abi::reg_value;
 use hv_spec::prim::Frame;
 use hv_spec::state::{Event, FrameState};
 
@@ -10,6 +12,7 @@ use super::policy::spec::limits_ok;
 use super::regs::spec::agrees;
 use super::xsave::spec::table_ok;
 use super::*;
+use crate::apic::from_child;
 use crate::directory::protocol::Status;
 use crate::directory::slot::MAX_CPUS;
 use crate::directory::spec::key;
@@ -115,10 +118,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// The entry of VP `i` of partition `p`, which exists, agrees with its view: its slot is the
     /// VP's, its run page and frames are the view's, and it holds a claim on its record while
     /// the port owns the record, which can then be parked, agrees with the view, and has the
-    /// entry's limits. While the VP is parked shut, the entry holds the slot's token for the parked
-    /// record, which agrees with the view unless the view is stale. A VP of a child in setup isn't
-    /// shut down, and a finalized child's VP that the view shows shut down, and that the lock
-    /// holder doesn't hold, is parked shut by the port, so its view isn't stale.
+    /// entry's limits. A stage B VP's entry then also holds its view's IA32_TSC_DEADLINE, which
+    /// its record doesn't (`regs::spec::holds`). While the VP is parked shut, the entry holds the
+    /// slot's token for the parked record, which agrees with the view unless the view is stale. A
+    /// VP of a child in setup isn't shut down, and a finalized child's VP that the view shows shut
+    /// down, and that the lock holder doesn't hold, is parked shut by the port, so its view isn't
+    /// stale. The view's pending events come from sources that hv-spec permits at a child's VP.
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -139,6 +144,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             &&& agrees(vp, e.limits.features, c.record())
             &&& c.record().limits == e.limits
             &&& phase == directory::Phase::Setup ==> table_ok(vp.cpuid, c.record())
+            &&& c.record().apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
+                == e.deadline as int
         })
         &&& limits_ok(vp.cpuid, e.limits)
         &&& distinct(e.frames)
@@ -146,13 +153,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& self.owns_frame(p, e.frames[1], i)
         &&& self.owns_frame(p, e.frames[2], i)
         &&& self.owns_frame(p, e.frames[3], i)
-        &&& forall|ev: Event| #[trigger] vp.events.contains(ev) ==> ev.source is Vmm
+        &&& forall|ev: Event| #[trigger] vp.events.contains(ev) ==> from_child(ev, p)
         &&& e.shut == (e.token@ is Some)
         &&& e.shut ==> phase == directory::Phase::Finalized && !self.holds_vp(p, i)
         &&& (e.token@ matches Some(t) ==> {
             &&& e.slot.redeems(t)
             &&& M::parked(t.value().1)
             &&& !e.stale ==> agrees(vp, e.limits.features, t.value().1)
+            &&& !e.stale && t.value().1.apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
+                == e.deadline as int
         })
         &&& phase == directory::Phase::Setup ==> !(vp.activity is Shutdown)
         &&& phase == directory::Phase::Finalized && !self.holds_vp(p, i) && vp.activity is Shutdown

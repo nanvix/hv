@@ -125,6 +125,18 @@ pub proof fn lemma_limits_kept<B: ControlBlock>(rec: Record<B>, limits: Limits)
     }
 }
 
+/// Events from sources that hv-spec permits at a VP of partition `p` (`apic::from_child`) come
+/// from the sources that hv-partition's port names (`ports::vps::from_child`), the same ones.
+pub proof fn lemma_from_child(events: Set<Event>, p: nat)
+    requires
+        forall|e: Event| #[trigger] events.contains(e) ==> crate::apic::from_child(e, p),
+    ensures
+        forall|e: Event| #[trigger]
+            events.contains(e) ==> hv_partition::ports::vps::from_child(e, p),
+{
+    reveal(hv_partition::ports::vps::from_child);
+}
+
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
     /// The frames of partition `p`'s VPs below index `i + 1` are those below `i` and, if VP `i`
     /// exists, its four frames, which no VP below `i` has.

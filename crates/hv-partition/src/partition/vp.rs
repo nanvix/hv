@@ -8,6 +8,8 @@
 use hv_mm::table::Owner;
 
 use super::*;
+#[cfg(verus_only)]
+use crate::ports::vps::from_child;
 use crate::ports::vps::{
     GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP, Running, TSC,
 };
@@ -827,7 +829,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             &&& mid.vps.held() == Some(v)
             &&& a == b.insert(index, vp)
             &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[index] })
-            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> from_child(e, p)
             &&& b[index].activity is Shutdown ==> {
                 &&& vp == (Vp { events: vp.events, ..b[index] })
                 &&& b[index].events.subset_of(vp.events)

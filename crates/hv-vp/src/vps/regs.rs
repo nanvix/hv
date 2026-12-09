@@ -891,7 +891,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 
 /// The value of register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec`
 /// and whose XSAVE components are `features`: its value in the view, or its reset value if the
-/// view doesn't hold it.
+/// view doesn't hold it. A stage B VP's IA32_TSC_DEADLINE is its APIC side's, not its record's.
 pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &Record<B>,
     features: u64,
@@ -903,6 +903,7 @@ pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         rec.areas::<M>(),
         known_register(n as nat),
         n != TSC,
+        !(rec.apic && n == name::TSC_DEADLINE.0),
     ensures
         value as int == if vp.regs.contains_key(n as nat) {
             vp.regs[n as nat]
@@ -939,6 +940,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         final(rec).limits == old(rec).limits,
+        final(rec).apic == old(rec).apic,
         agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
         xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
@@ -984,6 +986,7 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         final(rec).limits == old(rec).limits,
+        final(rec).apic == old(rec).apic,
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
         xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
