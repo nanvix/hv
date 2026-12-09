@@ -145,10 +145,12 @@ pub open spec fn apic_held(n: nat) -> bool {
     ||| n == name::INTERNAL_ACTIVITY_STATE.0
 }
 
-/// VP `vp` is a stage B one: its registers hold IA32_APIC_BASE, which CreateVp gives a stage B
-/// VP (hv-spec's `abi::apic::defaults`) and no stage A VP holds.
+/// VP `vp` is a stage B one: its registers hold IA32_APIC_BASE and `InitialApicId`, which CreateVp
+/// gives a stage B VP (hv-spec's `abi::apic::defaults`) and no stage A VP holds. Its reads of them
+/// are then its own (`apic_read`), rather than reset values.
 pub open spec fn stage_b(vp: Vp) -> bool {
-    vp.regs.contains_key(reg(name::APIC_BASE))
+    &&& vp.regs.contains_key(reg(name::APIC_BASE))
+    &&& vp.regs.contains_key(reg(name::INITIAL_APIC_ID))
 }
 
 /// Register `n` of stage B VP `vp`, one that its APIC side holds (`apic_held`), as GetVpRegisters
