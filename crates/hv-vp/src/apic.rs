@@ -182,9 +182,10 @@ pub open spec fn from_child(e: Event, p: nat) -> bool {
 }
 
 /// Every event of `events` comes from a source that hv-spec permits at a VP of partition `p`
-/// (`from_child`). It's closed, so that the lock's invariant brings no quantifier into the proofs
+/// (`from_child`). It's opaque, so that the lock's invariant brings no quantifier into the proofs
 /// of its holds, which keep it through `lemma_sourced`.
-pub closed spec fn sourced(events: Set<Event>, p: nat) -> bool {
+#[verifier::opaque]
+pub open spec fn sourced(events: Set<Event>, p: nat) -> bool {
     forall|e: Event| #[trigger] events.contains(e) ==> from_child(e, p)
 }
 
@@ -197,6 +198,18 @@ pub proof fn lemma_sourced(before: Set<Event>, after: Set<Event>, p: nat)
     ensures
         sourced(after, p),
 {
+    reveal(sourced);
+}
+
+/// What `sourced` says of each event: it comes from a source that hv-spec permits at a VP of
+/// partition `p`.
+pub proof fn lemma_sourced_events(events: Set<Event>, p: nat)
+    requires
+        sourced(events, p),
+    ensures
+        forall|e: Event| #[trigger] events.contains(e) ==> from_child(e, p),
+{
+    reveal(sourced);
 }
 
 /// What the lock in a VP's slot holds: the VP's APIC side, or none, and the token of its history's
@@ -245,6 +258,9 @@ pub fn store(
     let LocalCell { local: _, clock: Tracked(mut clock) } = cell;
     let ghost v = view_of(local);
     let tracked entry = instance.borrow().write(v, &mut clock);
+    proof {
+        reveal(sourced);
+    }
     handle.release_write(LocalCell { local, clock: Tracked(clock) });
     Tracked(entry)
 }

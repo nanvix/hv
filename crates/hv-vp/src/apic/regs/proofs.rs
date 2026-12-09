@@ -21,6 +21,7 @@ use hv_vlapic::registers::proofs::lemma_timer_mode;
 
 use super::spec::{held, read, reset_events, unlatched, written};
 use crate::apic::history::LocalView;
+use crate::apic::{from_child, lemma_sourced, sourced};
 use crate::record::Record;
 
 verus! {
@@ -152,6 +153,22 @@ pub proof fn lemma_written_events(l: LocalView, width: u64, entries: Seq<(u32, u
                 unlatched(m.events).contains(e) implies m.events.contains(e) by {}
         }
     }
+}
+
+/// The side that SetVpRegisters' `entries` leave, when it takes them all, keeps its events from
+/// sources that hv-spec permits at a VP of partition `p` (`apic::sourced`) if `l`'s are.
+pub proof fn lemma_entries_sourced(l: LocalView, width: u64, entries: Seq<(u32, u128)>, p: nat)
+    requires
+        sourced(l.events, p),
+        written(l, width, entries, entries.len()) is Some,
+    ensures
+        sourced(written(l, width, entries, entries.len())->Some_0.events, p),
+{
+    let m = written(l, width, entries, entries.len())->Some_0;
+    lemma_written_events(l, width, entries, entries.len());
+    assert forall|e: Event| #[trigger] m.events.contains(e) implies l.events.contains(e)
+        || from_child(e, p) by {}
+    lemma_sourced(l.events, m.events, p);
 }
 
 } // verus!

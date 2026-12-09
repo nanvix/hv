@@ -426,6 +426,7 @@ under WHPX, and QEMU's TCG.
 | A VMM's interrupt reaches only VPs of its own partition | hv resolves its destination among that partition's VPs, with the IPIs' resolution | T5 |
 | Each access, IPI, EOI, INIT, mode switch, timer expiry, and local interrupt takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
 | A VP's pending events, as the model has them, are its vLAPIC's IRR and its pending NMI, with the PIC's vector apart, in the run page | The VP's lock holds both, and every write under it changes them together, as the lock's invariant states | T7 |
+| A VP's pending events come from sources that hv-spec permits at a child's VP: its VMM, or a VP of its partition | Every write under the VP's lock pends only an IPI from a VP of its partition, the VP's own new vectors, or its VMM's interrupt, as the lock's invariant states | T5 |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
 
 The first two are T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition,

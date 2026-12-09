@@ -123,7 +123,8 @@ that stays unproven; see each path's "Nothing checks".
   CreateVp's write of the power-up state starts a VP's history and DeleteVp's write of none
   ends it, inside those calls' transitions, under the partition table's lock. The lock's invariant ties the vLAPIC's
   IRR and pending NMI to the side's pending events, from which the model derives both, with the PIC's vector apart, in
-  the run page. Before each entry, the dispatch's hold (hv-vp's `apic::plan::plan_take`) writes the timer's expiry
+  the run page, and keeps those events from sources that hv-spec permits at a child's VP: its VMM, or a VP of its
+  partition. Before each entry, the dispatch's hold (hv-vp's `apic::plan::plan_take`) writes the timer's expiry
   (`Expire`) if it's due, then its take of what the entry injects (`Inject`), an unchanged write when it injects
   nothing fresh. The step linearizes at that write even when it injects the PIC's vector, which the run page keeps:
   the model counts that vector as taken from the hold on, since a sender's NMI after the hold would outrank it. A hold

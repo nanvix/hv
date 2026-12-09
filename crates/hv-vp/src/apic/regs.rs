@@ -27,15 +27,13 @@ use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 use hv_abi_verus::register::register_name as name;
-#[cfg(verus_only)]
-use hv_spec::state::Event;
 use hv_vlapic::vlapic::Vlapic;
 
 use super::history::LocalHistory;
 use super::send::Entries;
 use super::{Activity, Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
-use super::{from_child, tied, view_of};
+use super::{tied, view_of};
 
 #[cfg(verus_keep_ghost)]
 use spec::{clears, held, read as read_value, reset_events, resets, unlatched, written};
@@ -338,14 +336,7 @@ pub fn write(
         return (Some(false), Tracked((found, found)));
     }
     proof {
-        let m = view_of(Some(l))->Some_0;
-        proofs::lemma_written_events(start, width, entries@, entries@.len());
-        assert(written(start, width, entries@, entries@.len()) == Some(m));
-        assert forall|e: Event| #[trigger] l.events@.contains(e) implies start.events.contains(e)
-            || from_child(e, lock.pred().vp.partition) by {
-            assert(m.events.contains(e));
-        }
-        super::lemma_sourced(start.events, l.events@, lock.pred().vp.partition);
+        proofs::lemma_entries_sourced(start, width, entries@, lock.pred().vp.partition);
     }
     let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
