@@ -426,13 +426,14 @@ under WHPX, and QEMU's TCG.
 | A VMM's interrupt reaches only VPs of its own partition | hv resolves its destination among that partition's VPs, with the IPIs' resolution | T5 |
 | Each access, IPI, EOI, INIT, mode switch, timer expiry, and local interrupt takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
 | A VP's pending events, as the model has them, are its vLAPIC's IRR and its pending NMI, with the PIC's vector apart, in the run page | The VP's lock holds both, and every write under it changes them together, as the lock's invariant states | T7 |
-| A VP's pending events come from sources that hv-spec permits at a child's VP: its VMM, or a VP of its partition | Every write under the VP's lock pends only an IPI from a VP of its partition, the VP's own new vectors, or its VMM's interrupt, as the lock's invariant states | T5 |
+| A VP's pending events come from sources that hv-spec permits at a child's VP: its VMM, or a VP of its partition | Every write under the VP's lock pends only an IPI from a VP of its partition, the VP's own new vectors, or the VMM's events: its interrupts, and what hv pends again as the VMM's (a delivery that it takes back, and an NMI or IRR that a register or state write leaves) | T5 |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
 
 The first two are T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition,
 and a VMM's interrupt only at a VP of the partition that it drives. The third makes the child see an architectural
 APIC, within the room that the SDM leaves; the next sections say how. The fourth lets an entry's plan, which reads
-the vLAPIC, choose among the model's pending events.
+the vLAPIC, choose among the model's pending events. The fifth completes T5's half: whatever pends at a VP, hv-spec
+permits its source there.
 
 ## Verified, modelled, and trusted
 
