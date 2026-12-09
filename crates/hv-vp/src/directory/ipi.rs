@@ -3,6 +3,7 @@
 
 //! Resolving an ICR within its sender's partition and notifying its fixed and NMI receivers.
 
+use hv_abi_verus::vp::WakeSet;
 use hv_shootdown::partition::Kick;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
@@ -18,6 +19,8 @@ use crate::apic::history::LocalHistory;
 use crate::apic::send::Entries;
 use crate::apic::send::{Sender, decode};
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -97,9 +100,9 @@ impl<R, M: Records<R>> Directory<R, M> {
         (targets, Ghost(Scan { slots, addressed: _addressed@, targets: targets@ }))
     }
 
-    /// Send the completed ICR's fixed interrupt or NMI. Return the receiver indices to wake:
-    /// only VPs that received it while halted or waiting for a SIPI. Ask `kicks` to interrupt
-    /// other running CPUs after releasing the receiver lock, never while holding two VP locks.
+    /// Send the completed ICR's fixed interrupt or NMI. Return a run-page bitmap only for VPs
+    /// in this partition that received it while halted or waiting for a SIPI, or `None` if there
+    /// are no such VPs. Ask `kicks` to interrupt remote runners after releasing the receiver lock.
     pub fn send_ipi<K: Kick>(
         &self,
         p: u64,
@@ -108,18 +111,23 @@ impl<R, M: Records<R>> Directory<R, M> {
         icr: u64,
         x2apic: bool,
         kicks: &K,
-    ) -> (r: (VectorSet, Ghost<Trace>))
+    ) -> (r: (Option<WakeSet>, Ghost<Trace>))
         requires
             self.wf(),
             p < self.len(),
             cpu < self.cpus(),
         ensures
-            self.sent(p, s, icr, x2apic, r.0@, r.1@),
+            self.sent(p, s, icr, x2apic, reported(r.0), r.1@),
+            r.0 is Some <==> reported(r.0).contains(true),
     {
-        let mut wake = VectorSet::empty();
+        let mut wake = WakeSet([0;32]);
+        let mut any = false;
+        proof {
+            proofs::lemma_empty(wake);
+        }
         let ghost mut receipts: Map<int, Entries> = Map::empty();
         let Some(pend) = decode(icr, x2apic) else {
-            return (wake, Ghost(Trace { scan: None, receipts }));
+            return (None, Ghost(Trace { scan: None, receipts }));
         };
         let (targets, _scan) = self.ipi_targets(p, s, icr, x2apic);
         let from = Sender::Ipi(Ghost(VpRef { partition: p as nat, index: s as nat }));
@@ -133,7 +141,8 @@ impl<R, M: Records<R>> Directory<R, M> {
                 crate::apic::send::spec::decoded(icr, x2apic) == Some(pend),
                 from == Sender::Ipi(Ghost(VpRef { partition: p as nat, index: s as nat })),
                 i <= MAX_VPS,
-                self.deliveries(p, from, pend, targets@, receipts, i as int, wake@),
+                self.deliveries(p, from, pend, targets@, receipts, i as int, bits(wake)),
+                any == bits(wake).contains(true),
             decreases MAX_VPS - i,
         {
             if targets.contains(i as u8) {
@@ -144,7 +153,13 @@ impl<R, M: Records<R>> Directory<R, M> {
                 }
                 if let Some(d) = d {
                     if !matches!(d.activity, Activity::Active) {
-                        wake.insert(i as u8);
+                        let ghost before = wake;
+                        let k = (i / 8) as usize;
+                        wake.0[k] |= 1u8 << (i % 8);
+                        proof {
+                            proofs::lemma_insert(before, wake, i);
+                        }
+                        any = true;
                     }
                     match d.runner {
                         Some(other) if other != cpu => kicks.kick(other as usize),
@@ -154,7 +169,15 @@ impl<R, M: Records<R>> Directory<R, M> {
             }
             i += 1;
         }
-        (wake, Ghost(Trace { scan: Some(_scan@), receipts }))
+        let result = if any {
+            Some(wake)
+        } else {
+            None
+        };
+        proof {
+            proofs::lemma_report(wake, result);
+        }
+        (result, Ghost(Trace { scan: Some(_scan@), receipts }))
     }
 }
 
