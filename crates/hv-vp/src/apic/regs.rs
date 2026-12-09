@@ -330,9 +330,13 @@ pub fn write(
             return (None, Tracked((found, found)));
         },
     };
+    let ghost start = view_of(Some(l))->Some_0;
     if !l.set_registers(entries, width) {
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
         return (Some(false), Tracked((found, found)));
+    }
+    proof {
+        proofs::lemma_entries_sourced(start, width, entries@, lock.pred().vp.partition);
     }
     let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });

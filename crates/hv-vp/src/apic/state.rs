@@ -36,7 +36,7 @@ use super::{Local, LocalCell, LocalPred};
 use super::{tied, view_of};
 
 #[cfg(verus_keep_ghost)]
-use spec::{reported, set as set_spec, state_events};
+use spec::{nmi_of, reported, set as set_spec, state_events};
 
 verus! {
 
@@ -148,9 +148,14 @@ pub fn write(
             return (None, Tracked((found, found)));
         },
     };
+    let ghost start = view_of(Some(l))->Some_0;
     if !l.set_state(s) {
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
         return (Some(false), Tracked((found, found)));
+    }
+    proof {
+        proofs::lemma_state_sources(start.events, l.vlapic@.1, nmi_of(s@));
+        super::lemma_sourced(start.events, l.events@, lock.pred().vp.partition);
     }
     let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });

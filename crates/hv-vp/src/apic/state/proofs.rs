@@ -86,4 +86,14 @@ pub proof fn lemma_state_events(events: Set<Event>, a: Apic, nmi: bool)
     }
 }
 
+/// The events that an `APIC` state leaves (`state_events`) are some of `events`, and the VMM's.
+pub proof fn lemma_state_sources(events: Set<Event>, a: Apic, nmi: bool)
+    ensures
+        forall|e: Event| #[trigger]
+            state_events(events, a, nmi).contains(e) ==> events.contains(e) || e.source is Vmm,
+{
+    broadcast use vstd::set::Set::lemma_map_by_contains;
+
+}
+
 } // verus!

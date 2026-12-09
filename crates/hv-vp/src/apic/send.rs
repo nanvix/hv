@@ -137,6 +137,14 @@ pub fn pend(
                 ),
             );
             proof {
+                super::proofs::lemma_arrival_sourced(
+                    before.events,
+                    source,
+                    vector,
+                    takes_fixed(before),
+                    l.vlapic@.1,
+                    vp,
+                );
                 proofs::lemma_fixed_tied(
                     before,
                     view_of(Some(l))->Some_0,
@@ -152,6 +160,11 @@ pub fn pend(
             l.nmi = true;
             l.events = Ghost(l.events@.insert(Event { source, vector: 2 }));
             proof {
+                super::proofs::lemma_inserted_sourced(
+                    before.events,
+                    Event { source, vector: 2 },
+                    vp.partition,
+                );
                 proofs::lemma_nmi_tied(before, source);
             }
         },

@@ -169,6 +169,7 @@ pub fn hold(
         l.events = Ghost(written_events(l.events@, l.vlapic@.1, vp));
         let ghost expired = view_of(Some(l))->Some_0;
         proof {
+            super::proofs::lemma_written_sourced(found.events, l.vlapic@.1, vp);
             super::plan::proofs::lemma_expiry_tied(found, vp, tsc, expired);
             before = instance.borrow().write(Some(expired), &mut clock);
         }
@@ -181,6 +182,11 @@ pub fn hold(
         l.nmi = true;
         l.events = Ghost(l.events@.insert(Event { source: IrqSource::Vmm, vector: 2 }));
         proof {
+            super::proofs::lemma_inserted_sourced(
+                read.events,
+                Event { source: IrqSource::Vmm, vector: 2 },
+                vp.partition,
+            );
             super::send::proofs::lemma_nmi_tied(read, IrqSource::Vmm);
         }
     }

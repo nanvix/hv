@@ -16,7 +16,7 @@ use super::history::LocalHistory;
 use super::send::Entries;
 use super::{LocalCell, LocalPred};
 #[cfg(verus_only)]
-use super::{tied, view_of};
+use super::{from_child, tied, view_of};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -35,9 +35,9 @@ verus! {
 /// (`spec::untakes`), as hv-spec's `exit::untake` has it: `e` pends again, an NMI's as the VP's
 /// pending NMI, and an interrupt's dispatch is undone (hv-vlapic's `undispatch`): its vector leaves
 /// the ISR, and the IRR holds it again unless it's below 16, which no IRR flag stands for. An
-/// external interrupt's vector 2 is the NMI's, as hv-spec numbers events. A slot that holds no APIC
-/// side keeps none, and the write is a stutter. It returns the entries that the hold found and
-/// wrote.
+/// external interrupt's vector 2 is the NMI's, as hv-spec numbers events. `e` comes from a source
+/// that hv-spec permits at the VP (`super::from_child`). A slot that holds no APIC side keeps none,
+/// and the write is a stutter. It returns the entries that the hold found and wrote.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn untake(
@@ -49,6 +49,7 @@ pub fn untake(
     requires
         lock.pred().inst == instance@.id(),
         takes_back(i, e),
+        from_child(e, lock.pred().vp.partition),
     ensures
         r@.0.instance_id() == instance@.id(),
         r@.1.instance_id() == instance@.id(),
@@ -74,6 +75,7 @@ pub fn untake(
     }
     l.events = Ghost(l.events@.insert(e));
     proof {
+        super::proofs::lemma_inserted_sourced(before.events, e, lock.pred().vp.partition);
         proofs::lemma_untake_tied(before, e);
     }
     let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
