@@ -8,7 +8,7 @@
 mod mock;
 
 use std::alloc::{Layout, alloc};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 
 use hv_abi_verus::vp::WakeSet;
 use hv_shootdown::partition::Kick;
@@ -162,6 +162,9 @@ struct Hv<'a> {
     page_writes: Vec<(u32, u64)>,
     /// A directory of its own, whose VP 0's slot holds the VP's APIC side.
     own: OnceCell<Directory<Record<Block>, Heap>>,
+    /// Use the dispatch's directory for a multi-VP run.
+    bus: Option<&'a Directory<Record<Block>, Heap>>,
+    kicked: Cell<Option<usize>>,
     /// The VP's APIC side leaves its slot at each exit, which no dispatch finds.
     drops: bool,
     /// The event that the run page asks hv to inject.
@@ -173,11 +176,16 @@ struct Hv<'a> {
     armed: u64,
     /// The deadline that each dispatch left in the run page.
     deadlines: Vec<u64>,
+    wakes: Vec<WakeSet>,
 }
 
 impl Kick for Hv<'_> {
-    fn kick(&self, _: usize) {
-        panic!("no remote runner in the child fixture");
+    fn kick(&self, cpu: usize) {
+        assert!(
+            self.bus.is_some(),
+            "no remote runner in the single-VP fixture"
+        );
+        assert!(self.kicked.replace(Some(cpu)).is_none());
     }
 }
 
@@ -219,9 +227,10 @@ impl Host<Block> for Hv<'_> {
         self.refused += 1;
     }
 
-    fn ended(&mut self, _: Stop, pic: Option<u8>, deadline: u64, _: WakeSet) {
+    fn ended(&mut self, _: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet) {
         self.pics.push(pic);
         self.deadlines.push(deadline);
+        self.wakes.push(wake);
         if let Some(slot) = self.slot {
             let seen = slot.hold(7).map(|claim| slot.park(claim)).err();
             self.ended.push(seen);
@@ -265,7 +274,9 @@ impl Host<Block> for Hv<'_> {
 
     fn apic_bus(&self) -> ApicBus<'_, Record<Block>, Heap, Self> {
         ApicBus {
-            directory: self.own.get_or_init(|| Directory::new(1, 1, RULES)),
+            directory: self
+                .bus
+                .unwrap_or_else(|| self.own.get_or_init(|| Directory::new(1, 1, RULES))),
             partition: 0,
             vp: 0,
             cpu: 0,
@@ -362,8 +373,9 @@ fn exit(exit: Exit, insn_len: u8) -> Stop {
 
 /// `child::run` of a VP whose run page holds no PIC vector, which it leaves so.
 fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool) {
-    let (stop, handled, entered, pic) = hv_vp::child::run(cpu, rec, hv, None);
+    let (stop, handled, entered, pic, wake) = hv_vp::child::run(cpu, rec, hv, None);
     assert_eq!(pic, None);
+    assert_eq!(wake, None);
     (stop, handled, entered)
 }
 
@@ -666,7 +678,7 @@ fn run_b(
     hv: &mut Hv,
     pic: Option<u8>,
 ) -> (Stop, Option<u8>) {
-    let (stop, _, _, left) = hv_vp::child::run(cpu, rec, hv, pic);
+    let (stop, _, _, left, _) = hv_vp::child::run(cpu, rec, hv, pic);
     (stop, left)
 }
 
@@ -1741,6 +1753,91 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
     assert_eq!(binding.last, None);
     let refusals = [&dir, &shut, &invalid].map(|d| d.slot(0, 0).stats().dispatches);
     assert_eq!(refusals, [0; 3], "a refused dispatch doesn't count");
+}
+
+#[test]
+fn a_completed_icr_wakes_its_receivers_even_if_the_sender_shuts_down() {
+    for (activity, garbles, nmi) in [
+        (Side::Active, false, false),
+        (Side::Halted, false, false),
+        (Side::WaitForSipi, true, true),
+    ] {
+        let dir = idle(|rec| rec.apic = true);
+        add(&dir, 9, |rec| rec.apic = true);
+        let (lock, history) = dir.slot(0, 0).local();
+        store(lock, history, Some(x2apic(&[])));
+        let receiver = dir.slot(0, 9);
+        let (lock, history) = receiver.local();
+        let mut local = Local::power_up(9);
+        assert!(
+            local
+                .vlapic
+                .set_apic_base(local.vlapic.apic_base() | 0x400, 39)
+        );
+        assert!(local.vlapic.wrmsr(0x80f, 0x1ff).is_some());
+        local.activity = activity;
+        store(lock, history, Some(local));
+        let active = activity == Side::Active;
+        let remote = active.then(|| receiver.run(receiver.hold(1).unwrap(), 1));
+        let mut hv = Hv {
+            garbles,
+            bus: Some(&dir),
+            ..Hv::default()
+        };
+        let mut cpu = Cpu::new(0, caps());
+        let mut binding = Binding { cpu: 0, last: None };
+        let icr = (9u64 << 32) | if nmi { 0x400 } else { 0x51 };
+        cpu.script([
+            with_edx_eax(icr, msr_exit(0x830, true), 2),
+            Run::exit(IO, 1),
+        ]);
+        let stop = if garbles {
+            Stop::Shutdown
+        } else if active {
+            exit(IO, 1)
+        } else {
+            Stop::Interrupted
+        };
+        assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
+        let hold = lock.acquire_read();
+        let l = hold.borrow().local.as_ref().unwrap();
+        assert_eq!(l.nmi, nmi);
+        assert_eq!(l.vlapic.pending(), (!nmi).then_some(0x51));
+        hold.release_read();
+        assert_eq!(hv.entries, if active { 2 } else { 1 });
+        assert_eq!(hv.kicked.get(), active.then_some(1));
+        let mut expected = WakeSet::default();
+        if !active {
+            expected.0[1] = 1 << 1; // VP 9, not CPU 1.
+        }
+        assert_eq!(hv.wakes, [expected]);
+        if garbles {
+            assert_eq!(
+                go_with(&mut cpu, &mut binding, &dir, &mut hv),
+                Err(Refusal::Shutdown)
+            );
+            assert_eq!(hv.wakes, [expected], "a refused dispatch publishes nothing");
+        }
+        if let Some(claim) = remote {
+            receiver.park(claim);
+        }
+    }
+}
+
+#[test]
+fn a_stage_a_icr_still_goes_to_the_vmm_without_waking_anyone() {
+    let dir = idle(|_| {});
+    let mut hv = Hv::default();
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let write = msr_exit(0x830, true);
+    cpu.script([with_edx_eax((3 << 18) | 0x51, write, 2)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(write, 2))
+    );
+    assert!(hv.own.get().is_none(), "stage A never opened an APIC bus");
+    assert_eq!(hv.wakes, [WakeSet::default()]);
 }
 
 #[test]

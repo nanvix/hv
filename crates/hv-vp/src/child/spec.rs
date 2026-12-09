@@ -7,6 +7,7 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::hypercall_msr::ENABLE;
+use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
 use hv_shootdown::partition::Kick;
@@ -15,10 +16,13 @@ use hv_virt::caps::Caps;
 use hv_virt::exit::CrOp;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
+use hv_vlapic::registers::Effect;
 
 use super::{ApicBus, Handled};
 use crate::apic::access::{Access, Outcome};
 use crate::directory::Records;
+use crate::directory::ipi::Trace;
+use crate::directory::ipi::spec::reported;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
 use crate::root::spec::{completed, cr_state, long_mode, with_edx_eax};
@@ -30,6 +34,28 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
     pub open spec fn wf(&self) -> bool {
         self.directory.wf() && self.partition < self.directory.len() && self.cpu
             < self.directory.cpus()
+    }
+
+    /// Only a completed ICR sends. Its bitmap describes the receipts in this sender's directory,
+    /// not a second read of the targets' activity after the delivery.
+    #[verifier::opaque]
+    pub open spec fn routed(
+        &self,
+        o: Outcome,
+        wake: Option<WakeSet>,
+        trace: Option<Trace>,
+    ) -> bool {
+        match o {
+            Outcome::Written(Effect::Ipi(icr)) => trace matches Some(t) && self.directory.sent(
+                self.partition,
+                self.vp,
+                icr,
+                true,
+                reported(wake),
+                t,
+            ),
+            _ => wake is None && trace is None,
+        }
     }
 }
 

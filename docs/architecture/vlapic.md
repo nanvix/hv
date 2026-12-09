@@ -338,6 +338,10 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
 
 ### IPIs and kicks
 
+After a completed x2APIC ICR write, DispatchVp delivers its fixed, lowest-priority or NMI interrupt through
+the sender's directory. It returns immediately only when there are sleeping receivers to wake. A final shutdown
+does not discard their wake set; delivery to active receivers alone leaves the sender running.
+
 - **Receipt.** A fixed or lowest-priority IPI is edge-triggered at the receiver regardless of the ICR's trigger bit:
   accepting a legal vector sets its IRR bit and clears its TMR bit. A globally disabled vLAPIC ignores fixed and NMI IPIs; the VMM's
   `AssertInterrupt` NMI still pends. A globally enabled vLAPIC records a receive-illegal-vector error for a fixed vector below 16,
@@ -534,9 +538,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- The directory can deliver fixed and NMI IPIs and identify the VPs to wake and CPUs to kick. DispatchVp does not
-  yet call it after an ICR write, publish its wake set, or wire its kick to the physical CPU. Stage B stays off
-  ([IPIs and kicks](#ipis-and-kicks), `vlapic-hv`).
+- INIT/SIPI latching and application remain #2046. Stage B remains disabled until #2050.
 - The xAPIC page, which waits for the MOV decoder's encoding model and the owner's approval of it (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
