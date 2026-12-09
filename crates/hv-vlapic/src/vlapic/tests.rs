@@ -92,6 +92,18 @@ fn tsc_deadline_timer() {
 }
 
 #[test]
+fn disarming_clears_the_deadline_and_keeps_the_registers() {
+    let mut v = Vlapic::power_up(0, true);
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    assert_eq!(v.xapic_write(0x32, 0x4_0040), Some(Effect::None));
+    v.set_tsc_deadline(1000);
+    v.disarm();
+    assert_eq!((v.deadline(), v.armed_deadline()), (0, None));
+    assert_eq!(v.xapic_read(0x32), Some(0x4_0040));
+    assert_eq!(v.apic_base(), 0xfee0_0900);
+}
+
+#[test]
 fn local_interrupts() {
     let mut v = Vlapic::power_up(0, true);
     assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));

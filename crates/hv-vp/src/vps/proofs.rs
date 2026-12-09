@@ -4,18 +4,25 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::{HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL};
+use hv_hwspec::lapic::mode::power_up;
 use hv_partition::ports::spec::keeps_page_of;
+use hv_spec::abi::apic::defaults;
+use hv_spec::abi::reg;
 use hv_spec::hypercall::fast_path::page_msrs;
 use hv_spec::hypercall::partition::default_msrs;
-use hv_spec::prim::Frame;
+use hv_spec::prim::{Frame, RegId};
 use hv_spec::state::CpuidKey;
 use hv_virt::caps::Caps;
+use hv_vlapic::regs::VERSION;
 
 use super::policy::Limits;
 use super::regs::spec::{agrees, lemma_agrees, value};
-use super::spec::{below, distinct, frame_set, has_frame};
+use super::spec::{below, distinct, frame_set, has_frame, side_view, side_wf};
 use super::xsave::spec::{lemma_table_ok, table_ok};
 use super::*;
+use crate::apic::regs::setup;
+use crate::apic::regs::spec::side_name;
+use crate::apic::view_of;
 use crate::directory::spec::key;
 
 verus! {
@@ -126,12 +133,136 @@ pub proof fn lemma_limits_kept<B: ControlBlock>(rec: Record<B>, limits: Limits)
     }
 }
 
-/// `Record::parkable` doesn't read a record's APIC side, which FinalizePartition moves out of the
-/// record into the VP's slot.
-pub proof fn lemma_side_moved<B: ControlBlock, M: Records<Record<B>>>(rec: Record<B>, caps: Caps)
+/// `Record::parkable` doesn't read a record's APIC side, which the port keeps there in setup and
+/// FinalizePartition moves out of the record into the VP's slot.
+pub proof fn lemma_side_moved<B: ControlBlock, M: Records<Record<B>>>(
+    rec: Record<B>,
+    side: Option<Local>,
+    caps: Caps,
+)
     ensures
-        (Record { side: None, ..rec }).parkable::<M>(caps) == rec.parkable::<M>(caps),
+        (Record { side, ..rec }).parkable::<M>(caps) == rec.parkable::<M>(caps),
 {
+}
+
+/// `agrees` and `table_ok` don't read a record's APIC side either.
+pub proof fn lemma_side_agrees<B: ControlBlock>(rec: Record<B>, side: Option<Local>)
+    ensures
+        forall|vp: Vp, features: u64| #[trigger]
+            agrees(vp, features, Record { side, ..rec }) == agrees(vp, features, rec),
+        forall|cpuid: Map<CpuidKey, (nat, nat, nat, nat)>| #[trigger]
+            table_ok(cpuid, Record { side, ..rec }) == table_ok(cpuid, rec),
+{
+    let new = Record { side, ..rec };
+    assert forall|n: nat| #[trigger] value(new, n) == value(rec, n) by {}
+    assert forall|vp: Vp, features: u64| #[trigger]
+        agrees(vp, features, new) == agrees(vp, features, rec) by {
+        lemma_agrees(vp, features, rec);
+        lemma_agrees(vp, features, new);
+    }
+    assert forall|cpuid: Map<CpuidKey, (nat, nat, nat, nat)>| #[trigger]
+        table_ok(cpuid, new) == table_ok(cpuid, rec) by {
+        lemma_table_ok(cpuid, rec);
+        lemma_table_ok(cpuid, new);
+    }
+}
+
+/// An APIC side `m` with side `l`'s vLAPIC registers, NMI, and events is tied as `l` is, with
+/// its events sourced as `l`'s are (`spec::side_wf`).
+pub proof fn lemma_side_wf_kept(l: Local, m: Local, apic: bool, p: nat)
+    requires
+        side_wf(Some(l), apic, p),
+        m.vlapic@.1 == l.vlapic@.1,
+        m.nmi == l.nmi,
+        m.events@ == l.events@,
+    ensures
+        side_wf(Some(m), apic, p),
+{
+    reveal(side_wf);
+}
+
+/// A new stage B VP's view, VP `index`'s, holds its APIC side at power-up (`spec::side_view`):
+/// CreateVp's registers (hv-spec's `abi::apic::defaults`), and active.
+pub proof fn lemma_view_created(index: u32, l: Local)
+    requires
+        l.vlapic@.0 == 0xfee0_0800 | if index == 0 {
+            0x100u64
+        } else {
+            0
+        },
+        l.vlapic@.1 == power_up(index, VERSION),
+        l.vlapic@.2 == 0,
+        l.activity is Active,
+    ensures
+        side_view(defaults(index as nat), hv_spec::state::Activity::Active, Some(l)),
+{
+    reveal(side_view);
+    setup::lemma_power_up(index, view_of(Some(l))->Some_0);
+}
+
+/// A view holds no APIC side that its record doesn't hold (`spec::side_view`).
+pub proof fn lemma_view_none(regs: Regs, activity: hv_spec::state::Activity)
+    ensures
+        side_view(regs, activity, None),
+{
+    reveal(side_view);
+}
+
+/// A stage B VP's view in setup keeps holding its record's APIC side (`spec::side_view`) through
+/// a change of its registers that keeps the side's names (`apic::regs::spec::side_name`).
+pub proof fn lemma_view_kept(
+    regs: Regs,
+    kept: Regs,
+    activity: hv_spec::state::Activity,
+    side: Option<Local>,
+)
+    requires
+        side_view(regs, activity, side),
+        forall|id: RegId| #[trigger]
+            side_name(id) ==> kept.contains_key(id) == regs.contains_key(id) && (regs.contains_key(
+                id,
+            ) ==> kept[id] == regs[id]),
+    ensures
+        side_view(kept, activity, side),
+{
+    reveal(side_view);
+    if let Some(l) = side {
+        setup::lemma_reads_kept(regs, kept, view_of(Some(l))->Some_0);
+    }
+}
+
+/// A stage B VP's view in setup keeps holding its record's APIC side `l` through a write of 0 to
+/// IA32_TSC_DEADLINE, once the side's timer is disarmed too (`Vps::set`).
+pub proof fn lemma_view_disarmed(regs: Regs, activity: hv_spec::state::Activity, l: Local, m: Local)
+    requires
+        side_view(regs, activity, Some(l)),
+        m.vlapic@.0 == l.vlapic@.0,
+        m.vlapic@.1 == l.vlapic@.1,
+        m.vlapic@.2 == 0,
+        m.activity == l.activity,
+    ensures
+        side_view(regs.insert(reg(name::TSC_DEADLINE), 0), activity, Some(m)),
+{
+    reveal(side_view);
+    setup::lemma_reads_disarmed(regs, view_of(Some(l))->Some_0);
+}
+
+/// A stage B VP's view in setup keeps holding its record's APIC side `l` once both are active
+/// (`Vps::activate`).
+pub proof fn lemma_view_activated(
+    regs: Regs,
+    activity: hv_spec::state::Activity,
+    l: Local,
+    m: Local,
+)
+    requires
+        side_view(regs, activity, Some(l)),
+        m.vlapic@ == l.vlapic@,
+        m.activity is Active,
+    ensures
+        side_view(regs, hv_spec::state::Activity::Active, Some(m)),
+{
+    reveal(side_view);
 }
 
 /// Events from sources that hv-spec permits at a VP of partition `p` (`apic::from_child`) come
