@@ -64,7 +64,7 @@ thread_local! {
     /// The bytes that this thread allocated, which hv's heap, which never frees, would hand out.
     static ALLOCATED: Cell<usize> = const { Cell::new(0) };
     /// The CPUs for which the port requested a timer rearm during this call.
-    static REARMS: Cell<u64> = const { Cell::new(0) };
+    static REARMS: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
 }
 
 /// The system's allocator, which counts the bytes that it hands out on each thread.
@@ -142,8 +142,13 @@ impl Blocks<Block> for Host {
         0
     }
 
-    fn defer_tsc_rearm(cpu: u64) {
-        REARMS.set(REARMS.get() | (1 << cpu));
+    fn defer_tsc_rearms(words: &[u64], _: hv_vp::directory::rearm::RearmCpus) {
+        let mut pending = REARMS.get();
+        assert!(words.len() <= pending.len());
+        for (dst, src) in pending.iter_mut().zip(words) {
+            *dst |= src;
+        }
+        REARMS.set(pending);
     }
 
     type Ram = NoRam;
@@ -168,6 +173,13 @@ type VpDirectory = Directory<Record<Block>, Host>;
 /// The port, with child `P` in setup, over a directory, and hv-mm's pool over this thread's
 /// physical memory, into which the root deposited `deposits`, in order.
 fn port(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirectory, Frames) {
+    port_on(CPUS, deposits)
+}
+
+fn port_on(
+    cpus: u64,
+    deposits: impl IntoIterator<Item = u64>,
+) -> (Port, &'static VpDirectory, Frames) {
     let layout = Layout::from_size_align((FRAMES * 4096) as usize, 4096).unwrap();
     // SAFETY: the layout has a nonzero size.
     let base = unsafe { alloc_zeroed(layout) };
@@ -186,7 +198,7 @@ fn port(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirectory,
         assert_eq!(frames.deposit(frame), Ok(()));
     }
     let directory: &'static VpDirectory =
-        Box::leak(Box::new(Directory::new(IDS.into(), CPUS, RULES)));
+        Box::leak(Box::new(Directory::new(IDS.into(), cpus, RULES)));
     let mut port = Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new());
     port.open(P);
     (port, directory, frames)
@@ -286,7 +298,7 @@ fn a_stage_b_vps_slot_holds_its_apic_side_from_create_to_delete() {
 #[test]
 fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
     let other = 2;
-    let (mut port, directory, mut frames) = port(1..=20);
+    let (mut port, directory, mut frames) = port_on(65, 1..=24);
     port.open(other);
     for (p, i, apic, page) in [
         (P, 0, true, 0x80),
@@ -294,6 +306,7 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
         (P, 3, false, 0x84),
         (P, 2, true, 0x86),
         (other, 0, true, 0x88),
+        (P, 6, true, 0x8a),
     ] {
         assert_eq!(
             port.create(&mut frames, p, i, EPT, [page, page + 1], apic),
@@ -301,7 +314,7 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
         );
     }
     port.set_tsc_offset(P, 100);
-    assert_eq!(REARMS.take(), 0);
+    assert_eq!(REARMS.take(), [0, 0]);
     port.finalize(P);
     port.finalize(other);
     let run = |p: u16, i, cpu| {
@@ -309,19 +322,23 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
         (slot, slot.run(slot.hold(cpu).unwrap(), cpu))
     };
     let (b0, c0) = run(P, 0, 1);
-    let (b7, c7) = run(P, 7, 2);
+    let (b7, c7) = run(P, 7, 63);
+    let (b6, c6) = run(P, 6, 64);
     let (a, ca) = run(P, 3, 3);
     let (peer, cp) = run(other, 0, 4);
 
     port.set_tsc_offset(P, 100);
-    assert_eq!(REARMS.take(), 0);
+    assert_eq!(REARMS.take(), [0, 0]);
+    let before = ALLOCATED.get();
     port.set_tsc_offset(P, 200);
+    assert_eq!(ALLOCATED.get(), before);
     assert_eq!(directory.tsc_offset(P.into()), 200);
     assert_eq!(directory.tsc_offset(other.into()), 0);
-    assert_eq!(REARMS.take(), (1 << 1) | (1 << 2));
+    assert_eq!(REARMS.take(), [(1 << 1) | (1 << 63), 1]);
     b7.park(c7);
+    b6.park(c6);
     port.set_tsc_offset(P, 0);
-    assert_eq!(REARMS.take(), 1 << 1);
+    assert_eq!(REARMS.take(), [1 << 1, 0]);
     b0.park(c0);
     a.park(ca);
     peer.park(cp);

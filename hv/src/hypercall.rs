@@ -78,13 +78,18 @@ static REP_TICKS: AtomicU64 = AtomicU64::new(0);
 static TSC_REARMS: AtomicU64 = AtomicU64::new(0);
 const _: () = assert!(MAX_CPUS <= u64::BITS as usize);
 
-/// Records a CPU observed by the VP port after a TSC-offset commit, under the partition table's
-/// lock. The directory uses the indices of `percpu::cpus()`.
-pub(crate) fn defer_tsc_rearm(cpu: u64) {
-    if cpu >= percpu::cpus().len() as u64 {
+/// Records the VP port's target mask under the table lock. All of hv's CPUs fit in one word.
+pub(crate) fn defer_tsc_rearms(words: &[u64]) {
+    let &[mask] = words else {
+        stop::fatal(|| error!("world: a timer rearm mask does not fit hv's CPUs"));
+    };
+    if mask == 0 {
+        return;
+    }
+    if (u64::BITS - mask.leading_zeros()) as usize > percpu::cpus().len() {
         stop::fatal(|| error!("world: a timer rearm names an unlisted CPU"));
     }
-    TSC_REARMS.fetch_or(1 << cpu, Ordering::Relaxed);
+    TSC_REARMS.fetch_or(mask, Ordering::Relaxed);
 }
 
 /// The most DMA faults that hv logs after one LogRead or Stats call: a device that keeps faulting
@@ -467,7 +472,7 @@ impl<T: Table> Components<T> {
         }
     }
 
-    /// Ends the VMCALL: lets the table go, if the dispatcher reached it.
+    /// Ends the VMCALL: drains the rearm mask under the table lock and kicks after unlocking.
     fn release(self) {
         if let Some(guard) = self.guard.into_inner() {
             let mut rearm = TSC_REARMS.load(Ordering::Relaxed);

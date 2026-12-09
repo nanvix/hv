@@ -752,16 +752,33 @@ impl<R, M: Records<R>> Slot<R, M> {
         ensures
             r matches Some(cpu) ==> cpu < self.cpus(),
     {
+        self.observe_runner().0
+    }
+
+    /// Keep a ghost snapshot of the run-owner token at the atomic load, not a claim on the VP.
+    pub(super) fn observe_runner(&self) -> (r: (Option<u64>, Ghost<WordToken<R, M>>))
+        ensures
+            r.1@.instance_id() == self.instance_id(),
+            r.1@.key() == self.key(),
+            match r.0 {
+                Some(c) => c < self.cpus() && r.1@.value().status == (Status::Running {
+                    cpu: c as nat,
+                }),
+                None => !(r.1@.value().status is Running),
+            },
+    {
         proof {
             use_type_invariant(self);
         }
-        let v = atomic_with_ghost!(&self.word => load(); ghost g => {});
+        let ghost mut seen = None;
+        let v = atomic_with_ghost!(&self.word => load(); ghost g => { seen = Some(g); });
         let status = v & STATUS;
-        if status >= RUNNING {
+        let cpu = if status >= RUNNING {
             Some(status - RUNNING)
         } else {
             None
-        }
+        };
+        (cpu, Ghost(seen.unwrap()))
     }
 
     /// Delivers `p` under this VP's lock. Only after a receipt and its hold's release, reads the

@@ -120,6 +120,8 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     phases: Vec<directory::Phase>,
     offsets: Vec<u64>,
     pages: Vec<(u64, u64)>,
+    /// Scratch for a changed TSC offset's target mask, reserved once, under the table lock.
+    rearm_words: Vec<u64>,
     /// Each partition slot's flag of whether hv keeps its hypercall page: whether its MSR policy
     /// holds the page's MSRs.
     keeps: Vec<bool>,
@@ -426,6 +428,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             phases,
             offsets,
             pages,
+            rearm_words: Vec::with_capacity(directory.rearm_word_count()),
             keeps,
             entries,
             tops,
@@ -469,36 +472,6 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             features_ok(self.vps_of(p as nat)[i as nat].cpuid, f),
     {
         self.limits(p, i).features
-    }
-
-    /// The new offset is already visible. A dispatch publishes its CPU before planning its
-    /// entry: either it sees the new offset, or this scan sees its CPU (unless the run ended).
-    fn defer_timer_rearms(&self, p: u16)
-        requires
-            self.inv(),
-            p < self.phases@.len(),
-    {
-        let top = self.tops[p as usize];
-        let mut i: u32 = 0;
-        while i < top
-            invariant
-                i <= top <= MAX_VPS,
-                self.directory.wf(),
-                p < self.directory.len(),
-            decreases top - i,
-        {
-            let slot = self.directory.slot(p as u64, i as u64);
-            if let Some(cpu) = slot.runner() {
-                let (lock, _) = slot.local();
-                let read = lock.acquire_read();
-                let stage_b = read.borrow().local.is_some();
-                read.release_read();
-                if stage_b {
-                    M::defer_tsc_rearm(cpu);
-                }
-            }
-            i += 1;
-        }
     }
 
     /// The limits that the CPUID table of VP `i` of partition `p`, which exists, sets.
@@ -1685,7 +1658,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let ghost before = *self;
         self.directory.set_tsc_offset(p as u64, offset);
         if matches!(self.phases[p as usize], directory::Phase::Finalized) {
-            self.defer_timer_rearms(p);
+            let top = self.tops[p as usize];
+            let _scan = self.directory.rearm_targets(p as u64, top, &mut self.rearm_words);
+            let ghost cpus;
+            proof {
+                cpus = self.directory.rearm_cpus(p as u64, top, _scan@);
+            }
+            M::defer_tsc_rearms(self.rearm_words.as_slice(), Ghost(cpus));
         }
         self.offsets.set(p as usize, offset);
         proof {

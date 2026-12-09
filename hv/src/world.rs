@@ -36,6 +36,7 @@ use hv_vmx::block::Block;
 use hv_vmx::caps::{Caps, discover};
 use hv_vmx::cpu::{Region, copy_host, read_raw};
 use hv_vmx::filter::{Bitmaps, Filter};
+use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::slot::MAX_CPUS;
 use hv_vp::directory::{Directory, MAX_PARTITIONS, Records};
 use hv_vp::dispatch::CHILD_VP_TAG;
@@ -142,8 +143,8 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
         read_tsc()
     }
 
-    fn defer_tsc_rearm(cpu: u64) {
-        crate::hypercall::defer_tsc_rearm(cpu);
+    fn defer_tsc_rearms(words: &[u64], _: RearmCpus) {
+        crate::hypercall::defer_tsc_rearms(words);
     }
 
     type Ram = DirectRam;

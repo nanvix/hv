@@ -191,8 +191,8 @@ impl Blocks<SvmBlock> for Host {
         0
     }
 
-    fn defer_tsc_rearm(_: u64) {
-        unreachable!()
+    fn defer_tsc_rearms(words: &[u64], _: hv_vp::directory::rearm::RearmCpus) {
+        assert!(words.iter().all(|&word| word == 0));
     }
 
     type Ram = NoRam;
