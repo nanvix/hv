@@ -47,6 +47,7 @@ use spec::{
     set_registers, state_out, taken, valid_all, written,
 };
 
+mod apic;
 pub mod cpuid;
 pub mod page;
 #[cfg(verus_keep_ghost)]

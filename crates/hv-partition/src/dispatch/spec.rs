@@ -115,6 +115,9 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
         Call::FinalizePartition { partition } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
+            Reason::Parameter => in_setup(s, partition) && !hv_spec::abi::apic::ids_unique(
+                s.partitions[partition],
+            ),
             _ => false,
         },
         Call::SetMsrPolicy { partition, msrs } => match reason {

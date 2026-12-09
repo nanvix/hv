@@ -393,7 +393,7 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
         after.child(p).apic == before.child(p).apic,
-        !before.child(p).apic,
+        hv_spec::abi::apic::ids_unique(pre.partitions[p]),
         after.caches_safe(),
         rephased(before.vps, after.vps, p, Some(hv_spec::state::Phase::Finalized)),
         after.vps.tsc_offset(p) == before.vps.tsc_offset(p),
