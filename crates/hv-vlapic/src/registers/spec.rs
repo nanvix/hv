@@ -44,7 +44,7 @@ impl View for Registers {
     open(super) spec fn view(&self) -> Apic {
         Apic {
             x2apic_id: self.x2apic_id,
-            xapic_id: self.xapic_id,
+            xapic_id: self.x2apic_id as u8,
             version: VERSION,
             ints: self.fixed@,
             esr: self.esr,

@@ -76,6 +76,16 @@ pub broadcast proof fn lemma_registers_wf(r: Registers)
     lemma_fixed_wf(r.fixed);
 }
 
+/// The registers report the vLAPIC's version, their xAPIC ID is their x2APIC ID's bits 7:0, and
+/// their CMCI entry, which the vLAPIC doesn't have, is masked.
+pub proof fn lemma_registers_ids(r: Registers)
+    ensures
+        r@.version == VERSION,
+        r@.xapic_id == r@.x2apic_id as u8,
+        r@.lvt[0] == LVT_MASK,
+{
+}
+
 /// The fixed-interrupt state that `Fixed::power_up` gives is the model's power-up one.
 pub proof fn lemma_power_up(id: u32)
     ensures
