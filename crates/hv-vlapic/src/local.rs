@@ -30,4 +30,25 @@ pub enum Signal {
     ExtInt,
 }
 
+/// What happened at the pin, not whether an IRR bit changed. An illegal fixed vector is received
+/// by the error register; a repeated legal vector is received even if its bit was already set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinReceipt {
+    Dropped,
+    Fixed(u8),
+    Signal(Signal),
+}
+
+impl PinReceipt {
+    pub(crate) fn signal(self) -> (r: Option<Signal>)
+        ensures
+            r == self.direct(),
+    {
+        match self {
+            Self::Signal(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
 } // verus!
