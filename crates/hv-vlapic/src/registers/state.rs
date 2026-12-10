@@ -144,7 +144,7 @@ fn words(s: &[u32; STATE_DWORDS], at: usize) -> (r: [u32; 8])
 impl Registers {
     /// Whether the registers, in x2APIC mode (if `x2apic`) or in xAPIC mode, can hold `APIC`
     /// state `s` (`state_valid`).
-    fn holds(&self, s: &[u32; STATE_DWORDS], x2apic: bool) -> (r: bool)
+    pub(crate) fn holds(&self, s: &[u32; STATE_DWORDS], x2apic: bool) -> (r: bool)
         ensures
             r == state_valid(self@, x2apic, s@),
     {

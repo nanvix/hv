@@ -1067,20 +1067,20 @@ fn the_vp_double_reads_and_writes_a_held_stage_b_vps_apic_state() {
     // A state with another ID is refused; one with the VP's is taken, and its IRR, vector 40h,
     // replaces the VP's events.
     s[0] = 4 << 24;
-    assert!(!t.vps.set_apic_state(1, 0, &s).0);
+    assert!(!t.vps.set_apic_state(1, 0, &s, true).0);
     (s[0], s[21], s[22], s[23]) = (3 << 24, 0, 0, 1);
-    assert!(t.vps.set_apic_state(1, 0, &s).0);
+    assert!(t.vps.set_apic_state(1, 0, &s, true).0);
     let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
     assert_eq!(pending, [0x40]);
     assert_eq!(t.vps.get_apic_state(1, 0), s);
     // A state in TSC-deadline mode, then a deadline, then a state in one-shot mode: the change of
     // the timer's mode disarms the timer, and IA32_TSC_DEADLINE reads 0.
     s[32] = 0x4_0040;
-    assert!(t.vps.set_apic_state(1, 0, &s).0);
+    assert!(t.vps.set_apic_state(1, 0, &s, true).0);
     assert!(t.vps.set_apic(1, 0, &[(TSC_DEADLINE.0, 1000)]).0);
     assert_eq!(t.vps.get_apic(1, 0).tsc_deadline, 1000);
     s[32] = 0x40;
-    assert!(t.vps.set_apic_state(1, 0, &s).0);
+    assert!(t.vps.set_apic_state(1, 0, &s, true).0);
     assert_eq!(t.vps.get_apic(1, 0).tsc_deadline, 0);
     assert_eq!(t.vps.get(1, 0, TSC_DEADLINE.0), 0);
     t.vps.release();
@@ -1106,7 +1106,7 @@ fn the_vp_double_reads_and_restores_a_stage_b_vps_apic_state_in_its_mode() {
     assert!(t.vps.set_apic(1, 0, &[(APIC_BASE.0, 0xfee0_0d00)]).0);
     let s = t.vps.get_apic_state(1, 0);
     assert_eq!((s[0], s[2], s[3]), (0x13, (1 << 16) | (1 << 3), 0));
-    assert!(t.vps.set_apic_state(1, 0, &s).0);
+    assert!(t.vps.set_apic_state(1, 0, &s, true).0);
     assert_eq!(t.vps.get_apic_state(1, 0), s);
     t.vps.release();
 }

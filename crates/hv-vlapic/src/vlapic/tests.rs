@@ -221,8 +221,12 @@ fn a_saved_apic_state_restores_and_a_bad_one_changes_nothing() {
     assert_eq!(v.xapic_write(0x35, 0x700), Some(Effect::None));
     v.assert_fixed(0x51, true);
     let saved = v.state(true);
-    // Another VP with the same ID takes the state, and then reports it.
+    // Another VP with the same ID takes the state, which a check alone leaves untaken, and then
+    // reports it.
     let mut w = Vlapic::power_up(5, true);
+    let fresh = w.state(true);
+    assert!(w.takes_state(&saved));
+    assert_eq!(w.state(true), fresh);
     assert_eq!(w.set_state(&saved), Some(true));
     assert_eq!(w.state(true), saved);
     // A wrong ID, a vector below 16, a reserved SVR bit, an unmasked entry while software
@@ -235,6 +239,7 @@ fn a_saved_apic_state_restores_and_a_bad_one_changes_nothing() {
     bad[4][38] = 0x1_0000;
     bad[5][29] = 1 << 8;
     for state in &bad {
+        assert!(!w.takes_state(state));
         assert_eq!(w.set_state(state), None);
         assert_eq!(w.state(true), saved);
     }
@@ -245,6 +250,7 @@ fn a_saved_apic_state_restores_and_a_bad_one_changes_nothing() {
     w.accept(0x5, false);
     w.assert_fixed(0x40, false);
     assert_eq!(w.state(false), init);
+    assert!(w.takes_state(&init) && !w.takes_state(&saved));
     assert_eq!(w.set_state(&init), Some(false));
     assert_eq!(w.set_state(&saved), None);
 }

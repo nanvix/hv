@@ -250,6 +250,38 @@ impl Vlapic {
         r
     }
 
+    /// Whether `set_state` would take `APIC` state `s`, checked without changing anything: so a
+    /// caller that checks other inputs too can refuse the call before it changes anything.
+    pub fn takes_state(&self, s: &[u32; STATE_DWORDS]) -> (r: bool)
+        ensures
+            (apic_mode(self@.0) is XApic || apic_mode(self@.0) is X2Apic) ==> (r <==> state_valid(
+                self@.1,
+                apic_mode(self@.0) is X2Apic,
+                s@,
+            )),
+            !(apic_mode(self@.0) is XApic || apic_mode(self@.0) is X2Apic) ==> (r <==> state_allows(
+                self@.1,
+                false,
+                s@[21] & 4 != 0,
+                s@,
+            )),
+    {
+        proof {
+            lemma_apic_mode(self.base);
+        }
+        if self.base & EN == 0 {
+            let nmi = s[21] & 4 != 0;
+            let current = self.regs.state(false, nmi);
+            proof {
+                if state_allows(self@.1, false, nmi, s@) {
+                    lemma_state_unique(self@.1, false, nmi, s@, current@);
+                }
+            }
+            return same_state(s, &current);
+        }
+        self.regs.holds(s, self.base & EXTD != 0)
+    }
+
     /// Whether a WRMSR of `value` to IA32_APIC_BASE raises #GP while it holds `from`, on a VP whose
     /// physical addresses have `maxphyaddr` bits (`set_apic_base`): so a caller that writes several
     /// values in turn can check them all before it writes any.

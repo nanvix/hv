@@ -371,25 +371,26 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
 }
 
 /// Writes `APIC` state `state` to stage B VP `i` of partition `p`'s APIC side, whose slot is `s`,
-/// in one write hold (`apic::state::write`): whether the side took it, IA32_TSC_DEADLINE as the
-/// vLAPIC keeps it after the hold, the side as the hold found it, and the side that the hold
-/// left, which is the found one's once it takes the state (`apic::state::spec::set`), or the
-/// found one if it doesn't. Both sides' activities are never a shutdown, and their pending events
-/// come from sources that hv-spec permits at the VP; the found one's events are tied, and its
-/// registers are as hv-vlapic's always are. As in `side`, a slot that holds no side contradicts
-/// the port.
+/// in one write hold (`apic::state::write`), if `take`, or only checks it otherwise: whether the
+/// side takes it, IA32_TSC_DEADLINE as the vLAPIC keeps it after the hold, the side as the hold
+/// found it, and the side that the hold left, which is the found one's once it takes the state
+/// (`apic::state::spec::set`), or the found one if it doesn't or only checks it. Both sides'
+/// activities are never a shutdown, and their pending events come from sources that hv-spec
+/// permits at the VP; the found one's events are tied, and its registers are as hv-vlapic's always
+/// are. As in `side`, a slot that holds no side contradicts the port.
 fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
     state: &[u32; APIC_STATE_DWORDS],
+    take: bool,
 ) -> (r: (bool, u64, Ghost<LocalView>, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
     ensures
         r.0 == (side_set(r.2@, state@) is Some),
-        r.3@ == if r.0 {
+        r.3@ == if r.0 && take {
             side_set(r.2@, state@)->Some_0
         } else {
             r.2@
@@ -403,7 +404,7 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
         forall|ev: Event| #[trigger] r.3@.events.contains(ev) ==> from_child(ev, p),
 {
     let (lock, history) = s.local();
-    let (wrote, Tracked(seen)) = crate::apic::state::write(lock, history, state);
+    let (wrote, Tracked(seen)) = crate::apic::state::write(lock, history, state, take);
     proof {
         proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
     }
@@ -2211,7 +2212,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         state
     }
 
-    fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS]) -> (r: (
+    fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS], take: bool) -> (r: (
         bool,
         Ghost<Vp>,
     )) {
@@ -2226,13 +2227,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let ghost features = self.entry(p as nat, i as nat).limits.features;
         let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
-        // The write takes effect in one write hold of the side's lock, on the view refreshed from
-        // the side as the hold found it, as `set_apic`'s. The side drops its latched INIT and SIPI
-        // if it takes the state, and the record, which holds only whether the VP shut down, doesn't
-        // change.
+        // The write, or the check alone, takes effect in one write hold of the side's lock, on the
+        // view refreshed from the side as the hold found it, as `set_apic`'s. The side drops its
+        // latched INIT and SIPI if it takes the state, and the record, which holds only whether the
+        // VP shut down, doesn't change.
         let k = key(p, i);
         let (ok, d, Ghost(found), Ghost(after)) = match &self.entries[k] {
-            Some(e) => side_set_state(e.slot, Ghost(p as nat), Ghost(i as nat), s),
+            Some(e) => side_set_state(e.slot, Ghost(p as nat), Ghost(i as nat), s, take),
             None => unreached(),
         };
         if let Some(e) = &mut self.entries[k] {
@@ -2629,6 +2630,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let _ = frames;
         // SAFETY: the partition table checked that `page` is the root's RAM.
         unsafe { M::write_hypercall_page(page) }
+    }
+
+    fn write_root(&self, frames: &Frames, page: u64, bytes: &[u8]) -> (r: Ghost<Seq<u8>>) {
+        let _ = frames;
+        // SAFETY: the partition table checked that `page` is the root's RAM, and `bytes` fits a
+        // page.
+        unsafe { M::write_root(page, bytes) };
+        Ghost(bytes@)
     }
 
     fn write_state(&self, frames: &Frames, p: u16, i: u32, dirty: &[(u32, u128)], page: u64) -> (r:
