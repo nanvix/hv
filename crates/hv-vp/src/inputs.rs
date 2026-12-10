@@ -218,7 +218,7 @@ proof fn lemma_interrupt_small(shadow: bool, nmi: bool)
 }
 
 /// Keeping a record's other parts across two changes keeps them across both.
-proof fn lemma_kept_trans<B: ControlBlock>(a: Record<B>, b: Record<B>, c: Record<B>)
+pub(crate) proof fn lemma_kept_trans<B: ControlBlock>(a: Record<B>, b: Record<B>, c: Record<B>)
     requires
         kept(a, b),
         kept(b, c),
