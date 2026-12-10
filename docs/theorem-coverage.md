@@ -640,9 +640,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - In a stage B partition, the model's SetVpState drops a VP's latched INIT and SIPI when it writes the VP's internal
     activity state, even to its current activity, or its `APIC` state, and keeps them through every other write,
     `ApicBase`'s included (`hypercall::vp::unlatched`, `lemma_set_state_latches`, #2042). hv-partition refines the
-    call in stage A, where nothing latches, and a stage B VP's SetVpRegisters (#2159). hv's VP port drops the latches
-    that a VP's APIC side keeps, once INIT and SIPI latch there (#2046), in those same writes, under the side's lock
-    (#2048): the internal activity state's (`Vps::set_apic`) and, for a held VP, the `APIC` state's
+    call in stage A, where nothing latches, and a stage B VP's SetVpRegisters and XSAVE state (#2159). hv's VP port
+    drops the latches that a VP's APIC side keeps, once INIT and SIPI latch there (#2046), in those same writes, under
+    the side's lock (#2048): the internal activity state's (`Vps::set_apic`) and, for a held VP, the `APIC` state's
     (`Vps::set_apic_state`). hv-partition's `APIC` state calls are to refine the latter (#2159), and the `APIC`
     state's setup path comes with S14 (#2049).
   - hv-partition's table keeps each child's stage, dormant until S15 (#2050) turns stage B on. FinalizePartition
@@ -654,7 +654,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the side's write of the internal activity state sets the VP's activity (#2159). The dispatcher's SetVpRegisters
     hands a stage B VP's call to it (`set_apic_registers_call`), which runs as hv-spec's stage B decoding says
     (`decode::vp::folded`): `InitialApicId` fails a finalized child's call with INVALID_PARTITION_STATE, and a value
-    that the fold refuses fails the call with INVALID_REGISTER_VALUE (#2159).
+    that the fold refuses fails the call with INVALID_REGISTER_VALUE (#2159). GetVpState and SetVpState take a stage B
+    VP's XSAVE state as a stage A VP's, since it names no register that the APIC side holds or derives (#2159).
   - In a stage B partition, the model's AssertVirtualInterrupt (#2045): its receivers are exact, as hv-hwspec's IPI
     destinations and receivers allow, with the vLAPIC's choices where they leave room, each VP matched in its own
     mode, a lowest-priority interrupt to the lowest-index named VP that's software-enabled, or else the lowest-index

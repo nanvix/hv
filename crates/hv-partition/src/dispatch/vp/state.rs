@@ -352,8 +352,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             lemma_runs_settle_refl(pre@, me as nat);
             vp_proofs::lemma_zero_page(page@);
             reveal(tsc_register);
-            // Dormant until S13c-9 (#2159).
-            self.lemma_stage_a(pre@);
         }
         let (count, first) = match self.state_pages(pre, input) {
             Ok(pages) => pages,
@@ -415,7 +413,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proof {
                     match e {
                         Error::Invalid(Reason::RegisterValue) => {
-                            proofs::lemma_set_value::<V>(pre@, me as nat, input@, ran);
+                            proofs::lemma_set_value::<V>(input@, ran);
                         },
                         Error::Invalid(Reason::Parameter) => proofs::lemma_set_malformed(
                             input@,

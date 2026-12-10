@@ -2,13 +2,20 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::register::register_name as name;
+use hv_spec::abi::apic::{
+    APIC_BLOB, APIC_IRR0, checked, derived, folded_name, irr_word, kept, set_irr, written_vector,
+};
 use hv_spec::abi::decode::vp::{known_register, xmm, xsave_ids, xsave_regs, xsave_size};
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::encode::xsave_state;
 use hv_spec::abi::{reg, reg_value, xsave};
-use hv_spec::hypercall::vp::{own_regs, page_registers, set_state, tsc_register};
+use hv_spec::hypercall::vp::{
+    clears_latches, idle_child_vp, own_regs, page_registers, page_regs_valid, set_state,
+    tsc_register, unlatched, values_valid,
+};
+use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::prim::{RegId, Regs, VpRef};
-use hv_spec::state::{CpuidKey, State, Vp};
+use hv_spec::state::{Activity, CpuidKey, State, Vp};
 use vstd::prelude::*;
 
 use super::super::page::dirty_name;
@@ -81,12 +88,17 @@ pub(super) proof fn lemma_state_size(vp: Vp)
 }
 
 /// GetVpState's output, registers `regs` of VP `vp` restricted to its XSAVE state's, gives the
-/// state that `regs` give, and holds no TSC and none of the hypercall page's registers.
+/// state that `regs` give, and holds no TSC and none of the hypercall page's registers. A stage B
+/// VP's reads derive none of them (`abi::apic::derived`), so the output is the same in either
+/// stage.
 pub(super) proof fn lemma_state_out(vp: Vp, d: Regs)
     ensures
         ({
             let regs = vp.regs.union_prefer_right(d);
-            xsave_state(vp, regs.restrict(xsave_ids(vp))) == xsave_state(vp, regs)
+            &&& xsave_state(vp, regs.restrict(xsave_ids(vp))) == xsave_state(vp, regs)
+            &&& regs.union_prefer_right(derived(vp)).restrict(xsave_ids(vp)) == regs.restrict(
+                xsave_ids(vp),
+            )
         }),
         !xsave_ids(vp).contains(tsc_register()),
         xsave_ids(vp).disjoint(page_registers()),
@@ -108,10 +120,12 @@ pub(super) proof fn lemma_state_out(vp: Vp, d: Regs)
     assert(ids.contains(xsave::XSAVE_REST));
     assert(reg_value(out, xsave::XSAVE_REST) == reg_value(regs, xsave::XSAVE_REST));
     assert(xsave::area(e, out) =~= xsave::area(e, regs));
+    assert(regs.union_prefer_right(derived(vp)).restrict(ids) =~= out);
 }
 
 /// The registers that XSAVE state `state` gives VP `vp`, which can take it: its XMM registers,
-/// XMM0 to XMM15, and `XSAVE_REST`, none of them the TSC or one of the hypercall page's registers.
+/// XMM0 to XMM15, and `XSAVE_REST`, none of them the TSC, one of the hypercall page's registers,
+/// or a name that stage B's decoding folds (`abi::apic::folded_name`).
 pub(super) proof fn lemma_xsave_regs(vp: Vp, state: Seq<u8>)
     requires
         xsave_regs(vp, state) is Some,
@@ -125,10 +139,13 @@ pub(super) proof fn lemma_xsave_regs(vp: Vp, state: Seq<u8>)
         !xsave::xmms(state).contains_key(TSC as nat),
         !xsave_regs(vp, state)->Some_0.contains_key(TSC as nat),
         xsave_regs(vp, state)->Some_0.dom().disjoint(page_registers()),
+        forall|n: RegId| #[trigger]
+            xsave_regs(vp, state)->Some_0.contains_key(n) ==> !folded_name(n),
 {
     reveal(xsave_regs);
     let x = xsave_regs(vp, state)->Some_0;
-    assert forall|n: RegId| #[trigger] x.contains_key(n) implies !page_registers().contains(n) by {
+    assert forall|n: RegId| #[trigger] x.contains_key(n) implies !page_registers().contains(n)
+        && !folded_name(n) by {
         assert(xmm(0) <= n < xmm(16) || n == xsave::XSAVE_REST);
     }
 }
@@ -171,19 +188,22 @@ pub(super) proof fn lemma_xsave_lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Se
 }
 
 /// The registers that a call takes from a register page whose dirty fields are `dirty`, which
-/// name registers that v0 knows, have 32-bit names, none of them the TSC, one of the hypercall
-/// page's registers, IA32_APIC_BASE, or `InitialApicId`.
+/// name the page's fields (`page::dirty_name`), have 32-bit names, none of them the TSC, one of the
+/// hypercall page's registers, or a name that stage B's decoding folds
+/// (`abi::apic::folded_name`), IA32_APIC_BASE and `InitialApicId` among them.
 pub(super) proof fn lemma_taken_names<V: Vps>(dirty: Seq<(u32, u128)>, vp: Vp)
     requires
         forall|k: int|
             #![trigger dirty[k]]
-            0 <= k < dirty.len() ==> dirty[k].0 != TSC && V::known(dirty[k].0 as nat),
+            0 <= k < dirty.len() ==> dirty[k].0 != TSC && V::known(dirty[k].0 as nat) && dirty_name(
+                dirty[k].0 as nat,
+            ),
     ensures
         forall|n: RegId| #[trigger]
             taken::<V>(regs_of(dirty), vp).contains_key(n) ==> n < 0x1_0000_0000 && n != TSC as nat
                 && !page_registers().contains(n) && n != reg(name::APIC_BASE) && n != reg(
                 name::INITIAL_APIC_ID,
-            ),
+            ) && !folded_name(n),
 {
     V::lemma_known_pages();
     V::lemma_known_only();
@@ -191,10 +211,12 @@ pub(super) proof fn lemma_taken_names<V: Vps>(dirty: Seq<(u32, u128)>, vp: Vp)
     assert forall|n: RegId| #[trigger] taken::<V>(regs_of(dirty), vp).contains_key(n) implies n
         < 0x1_0000_0000 && n != TSC as nat && !page_registers().contains(n) && n != reg(
         name::APIC_BASE,
-    ) && n != reg(name::INITIAL_APIC_ID) by {
+    ) && n != reg(name::INITIAL_APIC_ID) && !folded_name(n) by {
         if n != INTERRUPT_STATE as nat {
             let k = super::super::proofs::lemma_regs_of_present(dirty, n);
-            assert(dirty[k].0 != TSC && V::known(dirty[k].0 as nat));
+            assert(dirty[k].0 != TSC && V::known(dirty[k].0 as nat) && dirty_name(
+                dirty[k].0 as nat,
+            ));
         }
     }
 }
@@ -270,14 +292,16 @@ pub(super) proof fn lemma_state_written(regs: Regs, t: Regs, x: Regs, xregs: Reg
     ));
 }
 
-/// SetVpState of registers `regs`, which hold no TSC and none of the hypercall page's registers, on
-/// VP `v` of a stage A partition, which is `vp` in `pre` but for its registers, activity, and
-/// pending events, keeps the VP's activity and its partition's page.
+/// SetVpState of registers `regs`, which hold no TSC, none of the hypercall page's registers, and
+/// no name that stage B's decoding folds (`abi::apic::folded_name`), on VP `v`, which is `vp` in
+/// `pre` but for its registers, activity, and pending events, keeps the VP's activity, its pending
+/// events, and its partition's page, in either stage: a stage B VP stores all of `regs`
+/// (`abi::apic::kept`), which neither write its IRR's words nor drop its latches.
 pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
     requires
         !regs.contains_key(tsc_register()),
         regs.dom().disjoint(page_registers()),
-        !pre.partitions[v.partition].apic,
+        forall|n: RegId| #[trigger] regs.contains_key(n) ==> !folded_name(n),
     ensures
         set_state(pre.with_vp(v, vp), v, regs, vp.activity, 0) == pre.with_vp(
             v,
@@ -287,6 +311,20 @@ pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
     let lin = pre.with_vp(v, vp);
     let after = Vp { regs: vp.regs.union_prefer_right(regs), ..vp };
     assert(lin.vp(v) == vp);
+    if pre.partitions[v.partition].apic {
+        broadcast use vstd::set::Set::lemma_map_by_contains;
+
+        reveal(unlatched);
+        assert(folded_name(reg(name::INTERNAL_ACTIVITY_STATE)) && folded_name(APIC_BLOB));
+        assert(!clears_latches(regs));
+        assert forall|w: nat| !#[trigger] written_vector(regs, w) by {
+            if w == 2 || 16 <= w < 256 {
+                assert(irr_word(APIC_IRR0 + w / 32));
+            }
+        }
+        assert(set_irr(vp.events, regs) =~= vp.events);
+        assert(kept(regs) =~= regs);
+    }
     assert(own_regs(regs) == regs);
     assert(regs.remove(tsc_register()) =~= regs);
     assert(lin.with_vp(v, after).partitions[v.partition].vps =~= pre.with_vp(
@@ -294,6 +332,24 @@ pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
         after,
     ).partitions[v.partition].vps);
     assert(lin.with_vp(v, after).partitions =~= pre.with_vp(v, after).partitions);
+}
+
+/// SetVpState of registers `regs` that hold no TSC and no name that stage B's decoding folds
+/// (`abi::apic::folded_name`), on idle VP `v` of a child in either stage: validating the VP's
+/// values and the partition's page validates it, since a stage B call's validity then checks all
+/// of `regs` one by one (`abi::apic::checked`), and it has no output.
+pub(super) proof fn lemma_set_xsave_call(s: State, v: VpRef, regs: Regs, activity: Activity)
+    requires
+        idle_child_vp(s, v),
+        !regs.contains_key(tsc_register()),
+        forall|n: RegId| #[trigger] regs.contains_key(n) ==> !folded_name(n),
+        values_valid(s.vp(v), regs),
+        page_regs_valid(s.partitions[v.partition], regs),
+    ensures
+        valid(s, Call::SetVpState { vp: v, regs, activity }),
+        output(s, Call::SetVpState { vp: v, regs, activity }, Output::None),
+{
+    assert(checked(s.partitions[v.partition].apic, regs) =~= regs);
 }
 
 /// A VP's XSAVE state names none of the hypercall page's registers: XMM0 to XMM15 and

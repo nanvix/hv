@@ -10,6 +10,7 @@ use hv_abi_verus::vp::call_code::{GET_VP_STATE, SET_VP_STATE};
 use hv_abi_verus::vp::{VP_STATE_MAX_PAGES, state_type};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::page::spec::le_bytes;
+use hv_spec::abi::apic::{checked, folded_name};
 use hv_spec::abi::code;
 use hv_spec::abi::decode::vp::{
     dirty, dirty_wf, has_run_page, merged, vp_dirty, vp_taken, xsave_call, xsave_ids, xsave_regs,
@@ -23,7 +24,7 @@ use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::runs_settle;
 use hv_spec::hypercall::vp::{idle_child_vp, set_state, values_valid};
 use hv_spec::hypercall::{Call, Hypercall, Output, output, valid};
-use hv_spec::prim::{CpuId, Regs};
+use hv_spec::prim::{CpuId, RegId, Regs};
 use hv_spec::state::{State, Vp};
 use vstd::prelude::*;
 
@@ -384,11 +385,11 @@ pub(super) proof fn lemma_set_ok<V: Vps>(input: Seq<u8>, r: StateRan)
     lemma_pool_moves_refl(r.5@);
 }
 
-/// `set_vp_state`'s `RegisterValue`: an invalid dirty or XSAVE register rejects the decoded call.
-pub(super) proof fn lemma_set_value<V: Vps>(pre: State, me: CpuId, input: Seq<u8>, r: StateRan)
+/// `set_vp_state`'s `RegisterValue`: an invalid dirty or XSAVE register rejects the decoded call,
+/// in either stage: its registers hold no name that stage B's decoding folds, so a stage B call's
+/// validity checks them all one by one (`abi::apic::checked`).
+pub(super) proof fn lemma_set_value<V: Vps>(input: Seq<u8>, r: StateRan)
     requires
-        !pre.platform.apic,
-        runs_settle(pre, r.4@, me),
         forall|i: Inputs|
             i.page == input && code(i.rcx) == value(SET_VP_STATE) ==> #[trigger] decode::vp::decode(
                 r.4@,
@@ -419,11 +420,26 @@ pub(super) proof fn lemma_set_value<V: Vps>(pre: State, me: CpuId, input: Seq<u8
     let vp = lin.vp(v);
     let low = decode::vp::taken(r.6@, vp);
     let xregs = xsave_regs(vp, r.7@)->Some_0;
-    hv_spec::state::proofs::lemma_stage_a(lin);
     assert(low == taken::<V>(dirty(r.6@), vp));
     decode::vp::lemma_merged(vp, low, xregs);
-    let call = Call::SetVpState { vp: v, regs: merged(vp, low, xregs), activity: vp.activity };
+    vp_proofs::lemma_page_unfolded(r.6@, vp);
+    lemma_xsave_unfolded(vp, r.7@);
+    let regs = merged(vp, low, xregs);
+    assert(checked(lin.partitions[v.partition].apic, regs) =~= regs);
+    let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
     vp_proofs::lemma_ran(lin, lin, call, Err(Error::Invalid(Reason::RegisterValue)));
+}
+
+/// The registers that XSAVE state `state` gives VP `vp` (`decode::vp::xsave_regs`), XMM0 to XMM15
+/// and `XSAVE_REST`, are no name that stage B's decoding folds (`abi::apic::folded_name`).
+proof fn lemma_xsave_unfolded(vp: Vp, state: Seq<u8>)
+    requires
+        xsave_regs(vp, state) is Some,
+    ensures
+        forall|n: RegId| #[trigger]
+            xsave_regs(vp, state)->Some_0.contains_key(n) ==> !folded_name(n),
+{
+    reveal(xsave_regs);
 }
 
 /// `set_vp_state`'s `Parameter`: the register page or the XSAVE copy fails decoding.

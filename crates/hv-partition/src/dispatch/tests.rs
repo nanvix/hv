@@ -1031,6 +1031,38 @@ fn set_vp_state_takes_an_area_that_the_vp_can_take_from_the_first_page() {
 }
 
 #[test]
+fn a_stage_b_vps_xsave_state_goes_both_ways_as_a_stage_a_vps() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    t.stage_b(1);
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
+    assert_eq!(r, Ok(()));
+    let xsave = state_type::XSAVE.0;
+    let mut area = [0; PAGE_SIZE];
+    area[..STATE_SIZE].copy_from_slice(&reset_state());
+    area[160..176].copy_from_slice(&5u128.to_le_bytes());
+    t.directory().root.borrow_mut().insert(0x40, area);
+    let page = state(1, 0, xsave, 1, 0, &[0x40]);
+    assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, code::SUCCESS);
+    assert_eq!(t.directory().regs[&(1, 0)][&register_name::XMM0.0], 5);
+    let mut out = [0xff; PAGE_SIZE];
+    let page = state(1, 0, xsave, 1, 0, &[0x41]);
+    let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 8));
+    assert_eq!(
+        t.directory().root.borrow()[&0x41][160..176],
+        5u128.to_le_bytes()
+    );
+    // The write leaves the registers that the VP's APIC side holds.
+    let page = get_registers(1, 0, 1, &[register_name::APIC_BASE.0]);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 16));
+    assert_eq!(out[..16], 0xfee0_0900u128.to_le_bytes());
+}
+
+#[test]
 fn reports_the_counters_or_why_there_are_none() {
     let mut t = table(3);
     assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));

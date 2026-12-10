@@ -4,7 +4,9 @@
 //! GetVpState and SetVpState (§4.4): a VP's XSAVE state, in the compacted format, in the root's
 //! pages that the call lists, from the start of the first. v0 has the XSAVE state only, which
 //! fits a page. The call holds a finalized child's VP while it reads or writes the state, and
-//! checks the pages' size then, so a call on a VP that runs fails as its validity says.
+//! checks the pages' size then, so a call on a VP that runs fails as its validity says. The state
+//! names no register that a stage B VP's APIC side holds or derives, so the calls take it alike in
+//! either stage.
 
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
@@ -15,6 +17,8 @@ use super::page::read_u128;
 #[cfg(verus_only)]
 use super::spec::{only_vps, still, taken};
 use super::*;
+#[cfg(verus_only)]
+use hv_spec::abi::apic::folded_name;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::{known_register, xmm, xsave_ids, xsave_regs, xsave_size};
 #[cfg(verus_only)]
@@ -203,8 +207,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let slot = i as u16;
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
-            // Dormant until S13c-9 (#2159).
-            self.lemma_child_stage_a(pre@, p as nat);
         }
         if !self.vps.exists(slot, index) {
             return (
@@ -463,10 +465,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 ));
                 super::proofs::lemma_unmarked(vp, regs);
                 super::proofs::lemma_vp_changed(before, *self, pre@, v, after);
-                // Dormant until S13c-9 (#2159).
-                before.lemma_child_stage_a(pre@, p as nat);
                 proofs::lemma_set_state(pre@, v, vp, regs);
-                super::proofs::lemma_set_call(lin, v, regs, vp.activity, Output::None);
+                proofs::lemma_set_xsave_call(lin, v, regs, vp.activity);
             } else if held {
                 super::proofs::lemma_refreshed(before, *self, pre@, v);
             } else {
@@ -512,6 +512,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& regs.dom().disjoint(page_registers())
                         &&& !regs.contains_key(reg(name::APIC_BASE))
                         &&& !regs.contains_key(reg(name::INITIAL_APIC_ID))
+                        &&& forall|n: RegId| #[trigger] regs.contains_key(n) ==> !folded_name(n)
                         &&& only_vps(old(self).vps, final(self).vps, slot as nat)
                         &&& final(self).vps.vps(slot as nat) == old(self).vps.vps(
                             slot as nat,
