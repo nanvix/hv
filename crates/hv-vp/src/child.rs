@@ -37,6 +37,7 @@ use hv_abi_verus::policy::hypercall_msr::ENABLE;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
 use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::cr::CrState;
+use hv_shootdown::partition::Kick;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
@@ -69,6 +70,10 @@ use crate::directory::events::Entry;
 use crate::directory::events::protocol::Words;
 #[cfg(verus_keep_ghost)]
 use crate::directory::events::spec::{after, quiet, shows, standing};
+use crate::directory::ipi::Trace;
+#[cfg(verus_only)]
+use crate::directory::ipi::spec::bits;
+use crate::directory::{Directory, Records};
 use crate::dispatch::{CHILD_VP_TAG, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
@@ -293,12 +298,42 @@ pub enum Handled {
     Vmm,
 }
 
+/// The APIC bus of one dispatch: the directory that holds the sender, its location, and the
+/// notification for a receiver observed running on a different CPU.
+pub struct ApicBus<'a, R, M: Records<R>, K: Kick> {
+    pub directory: &'a Directory<R, M>,
+    pub partition: u64,
+    pub vp: u8,
+    pub cpu: u64,
+    pub kicks: &'a K,
+}
+
+impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
+    /// The sender's APIC side and its history, from the same directory used to resolve its ICR.
+    pub fn local(&self) -> (r: (
+        &'a RwLock<LocalCell, LocalPred>,
+        Tracked<&'a LocalHistory::Instance>,
+    ))
+        requires
+            self.wf(),
+        ensures
+            r.0.pred().inst == r.1@.id(),
+            r.1@.id() == self.directory.history_id(self.partition as nat, self.vp as nat),
+    {
+        self.directory.slot(self.partition, self.vp as u64).local()
+    }
+}
+
 /// What a child's run needs from hv besides the processor: the VMM's inputs for the dispatch, the
 /// state that hv switches in software, the VP's asserted events and the windows that its VMM
 /// asked for, the CPU's translations of its partition, hv's cross-CPU requests, the handlers of
 /// the exits that hv handles itself, which follow the partition's and the VP's policies, and where
 /// hv's exit statistics and watchdog learn of each entry and exit.
 pub trait Host<B: ControlBlock> {
+    type Memory: Records<Record<B>>;
+
+    type Kicks: Kick;
+
     /// Reads the VMM's inputs for this dispatch of the VP of record `rec`, which the dispatch
     /// holds, from the VP's run page, once each: the register-page fields that the VMM changed, and
     /// the event that it asks hv to inject (`Inputs::event`). None if an input is invalid.
@@ -354,8 +389,12 @@ pub trait Host<B: ControlBlock> {
     /// that it asked for. Its deadline becomes `deadline`: a stage B VP's timer's, in the root's
     /// TSC (`apic::timer::reported`), and 0 for a stage A VP. Its wake set becomes `wake`: the
     /// partition's VPs that the run gave an event while they were halted or waited for a SIPI,
-    /// which `hvdrv` wakes at an interrupted return, and none until hv sends IPIs.
-    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet);
+    /// which `hvdrv` wakes on an interrupted return or a shutdown that superseded it.
+    fn ended(&mut self, stop: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet)
+        requires
+            stop is Interrupted || stop is Shutdown || forall|i: int|
+                0 <= i < 32 ==> #[trigger] wake.0@[i] == 0,
+    ;
 
     /// The events asserted for the VP that wait for it, as they all were at one time during the
     /// call (`directory::slot::Slot::snapshot`): whether an NMI was, and the highest vector of the
@@ -380,14 +419,10 @@ pub trait Host<B: ControlBlock> {
     /// dispatch takes as AssertInterrupt would, or one that hv took and didn't deliver.
     fn assert(&mut self, e: Injection);
 
-    /// The lock of the VP's APIC side, which holds a stage B VP's (`apic::Local`) and none
-    /// otherwise, with the history whose clock it holds: those of the slot of the VP that the
-    /// dispatch holds (`directory::slot::Slot::local`), whose predicate names that VP
-    /// (`apic::LocalPred::vp`). A stage B VP's accesses to its vLAPIC are served under it, by
-    /// `apic`'s rules.
-    fn local(&self) -> (r: (&RwLock<LocalCell, LocalPred>, Tracked<&LocalHistory::Instance>))
+    /// The bus of the VP that this dispatch holds, on the CPU that runs the dispatch.
+    fn apic_bus(&self) -> (r: ApicBus<'_, Record<B>, Self::Memory, Self::Kicks>)
         ensures
-            r.0.pred().inst == r.1@.id(),
+            r.wf(),
     ;
 
     /// Before an entry, makes the CPU's cached translations of the VP's partition current, as the
@@ -592,7 +627,7 @@ fn give_back<B: ControlBlock, H: Host<B>>(
     if !apic {
         host.assert(e);
     } else if !is_pic(Some(e), carried) {
-        let (lock, instance) = host.local();
+        let (lock, instance) = host.apic_bus().local();
         let ghost vector = match e {
             Injection::Interrupt { vector } => vector as nat,
             _ => 2,
@@ -963,30 +998,36 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
 /// instruction once the hold ended (`spec::vlapic_access`): a RDMSR with the value in EDX:EAX, a
 /// MOV from CR8 with it in general register `gpr`, and a write of EDX:EAX, or of `gpr` for a MOV
 /// to CR8. A fault, and a slot that holds no APIC side, leave the VP as it was. A ready block
-/// stays ready.
-fn vlapic_access<B: ControlBlock, H: Host<B>>(
+/// stays ready. A completed x2APIC ICR is sent on the same bus after the sender's lock is free.
+fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     rec: &mut Record<B>,
-    host: &H,
+    bus: &ApicBus<'_, Record<B>, M, K>,
     access: Access,
     gpr: u8,
     len: u8,
-) -> (o: Outcome)
+) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
     requires
+        bus.wf(),
         gpr < 16,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
     ensures
         *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
         final(rec).block.placement() == old(rec).block.placement(),
+        old(rec).wf() ==> final(rec).wf(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).block.guest() == spec::vlapic_access(
             old(rec).block.guest(),
             access,
-            o,
+            r.0,
             gpr,
             len,
         ),
         forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
+        bus.routed(r.0, r.1, r.2@),
+        r.1 matches Some(w) ==> bits(w).contains(true),
 {
+    reveal(ApicBus::routed);
     let operand = if let Access::Cr8Write = access {
         source(&rec.block, gpr)
     } else {
@@ -997,7 +1038,7 @@ fn vlapic_access<B: ControlBlock, H: Host<B>>(
     } else {
         rec.limits.physical as u64
     };
-    let (lock, instance) = host.local();
+    let (lock, instance) = bus.local();
     let (o, _) = apply(lock, instance, Ghost(lock.pred().vp), access, operand, width);
     let ghost before = rec.block;
     match o {
@@ -1018,7 +1059,19 @@ fn vlapic_access<B: ControlBlock, H: Host<B>>(
             proofs::lemma_kept(before, rec.block, caps);
         }
     }
-    o
+    if let Outcome::Written(Effect::Ipi(icr)) = o {
+        let (wake, Ghost(trace)) = bus.directory.send_ipi(
+            bus.partition,
+            bus.vp,
+            bus.cpu,
+            icr,
+            true,
+            bus.kicks,
+        );
+        (o, wake, Ghost(Some(trace)))
+    } else {
+        (o, None, Ghost(None))
+    }
 }
 
 /// The VP of record `rec` has both a delivery to redo (the ABI's pending interruption) and a
@@ -1170,6 +1223,48 @@ impl<B: ControlBlock> Planning<B> {
     }
 }
 
+/// Plans from a stage A VP's asserted events and takes a fresh injection. The run loop needs the
+/// witnessed plan, not the snapshot and event-history proof that establish it.
+fn plan_a<B: ControlBlock, H: Host<B>>(
+    host: &mut H,
+    rec: &Record<B>,
+    state: Interruptibility,
+    debug: bool,
+) -> (r: (Plan, Windows, Ghost<Planned<B>>))
+    requires
+        rec.block.guest().activity is Active || rec.block.guest().activity is Halted,
+        state == rec.block.guest().interruptibility(),
+        debug == debug_pending_spec(
+            rec.block.guest().reg(Reg::PendingDebug),
+            rec.block.guest().reg(Reg::Dr7),
+        ),
+    ensures
+        r.2@.ok(),
+        r.2@.rec == *rec,
+        r.2@.inject == r.0.inject,
+{
+    let (events, Tracked(seen)) = host.events();
+    let mine = plan(rec.redo, events.nmi, events.interrupt, state, debug);
+    let ghost planned = Planned {
+        words: seen.1.value(),
+        quiet: quiet(seen.0, seen.2),
+        nmi: events.nmi,
+        interrupt: events.interrupt,
+        state,
+        debug,
+        rec: *rec,
+        redo: rec.redo,
+        inject: mine.inject,
+    };
+    proof {
+        lemma_record_agrees(*rec, seen.1.value().events);
+    }
+    if let (None, Some(e)) = (rec.redo, mine.inject) {
+        host.take(e);
+    }
+    (mine, host.windows(), Ghost(planned))
+}
+
 /// Plans the next entry of the stage B VP of record `rec`, with blocking `state`, a debug exception
 /// first if `debug`, and the PIC's vector of its run page that `pic` keeps, from its APIC side, and
 /// takes what the plan injects fresh, in one hold of the VP's lock (`apic::plan::plan_take`), at
@@ -1205,7 +1300,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
             &&& planned@.plan == p
         },
 {
-    let (lock, instance) = host.local();
+    let (lock, instance) = host.apic_bus().local();
     let ghost vp = lock.pred().vp;
     let left = pic.left;
     let tsc = host.tsc();
@@ -1259,6 +1354,35 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
     Some((t.plan, windows, late, Ghost(planned)))
 }
 
+/// Plan one entry and carry its stage-specific witness without expanding the APIC history in
+/// the run loop. Only stage B can ask the root to rearm its timer before entry.
+fn plan_entry<B: ControlBlock, H: Host<B>>(host: &mut H, rec: &Record<B>, pic: &mut Pic) -> (r:
+    Option<(Plan, Windows, bool, Ghost<Planning<B>>)>)
+    requires
+        rec.block.guest().activity is Active || rec.block.guest().activity is Halted,
+        old(pic).wf(),
+    ensures
+        final(pic).wf(),
+        r is None ==> rec.apic,
+        r matches Some((plan, _, late, witness)) ==> match witness@ {
+            Planning::A(a) => !rec.apic && !late && a.ok() && a.rec == *rec && a.inject
+                == plan.inject,
+            Planning::B(b) => rec.apic && b.ok() && b.rec == *rec && b.plan == plan,
+        },
+{
+    hide(Planned::ok);
+    hide(PlannedB::ok);
+    let state = rec.block.interruptibility();
+    let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
+    if rec.apic {
+        let (p, windows, late, Ghost(b)) = plan_b(host, rec, state, debug, pic)?;
+        Some((p, windows, late, Ghost(Planning::B(b))))
+    } else {
+        let (p, windows, Ghost(a)) = plan_a(host, rec, state, debug);
+        Some((p, windows, false, Ghost(Planning::A(a))))
+    }
+}
+
 /// Decides what hv does with the stage B VP of record `rec` if it halts at its HLT, which hv
 /// completed (`halting`), or if its APIC side says that it's halted or waits for a SIPI, in one
 /// hold of the VP's lock (`apic::halt::hold`): the timer expires first if it's due at the VP's TSC
@@ -1278,7 +1402,7 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     requires
         pic matches Some(v) ==> 16 <= v,
 {
-    let (lock, instance) = host.local();
+    let (lock, instance) = host.apic_bus().local();
     let ghost vp = lock.pred().vp;
     let window = host.windows().interrupt;
     let w = Waiting {
@@ -1379,12 +1503,16 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     held: Option<Injection>,
     carried: Option<u8>,
     left: Option<u8>,
+    wake: &mut Option<WakeSet>,
 ) -> (r: Option<(Stop, bool)>)
     requires
         old(rec).wf(),
         info.wf(),
         left matches Some(v) ==> 16 <= v,
+        *old(wake) == None,
     ensures
+        *final(wake) != None ==> r == Some((Stop::Interrupted, true)),
+        *final(wake) matches Some(w) ==> bits(w).contains(true),
         final(rec).wf(),
         final(rec).keeps_areas(*old(rec)),
         final(rec).block.placement() == old(rec).block.placement(),
@@ -1401,6 +1529,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 {
     hide(ready);
     hide(settled);
+    hide(bits);
+    hide(spec::vlapic_access);
     // A stage B VP's HLT is hv's to complete and decide on.
     if let (Disposition::Handle, Exit::Hlt, true) = (disposition, info.exit, rec.apic) {
         return halt_exit::<P::Block, H>(rec, host, info, held, carried, left);
@@ -1461,7 +1591,19 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             };
             let ghost before = *rec;
             let h = if let Some((access, gpr)) = apic {
-                match vlapic_access::<P::Block, H>(rec, host, access, gpr, info.insn_len) {
+                let (outcome, receivers, _) = vlapic_access(
+                    rec,
+                    &host.apic_bus(),
+                    access,
+                    gpr,
+                    info.insn_len,
+                );
+                if let Some(w) = receivers {
+                    *wake = Some(w);
+                    rec.redo = keep::<P::Block, H>(host, rec.apic, carried, info.interrupted, held);
+                    return Some((Stop::Interrupted, true));
+                }
+                match outcome {
                     Outcome::Fault => Handled::Raise { vector: 13, error_code: Some(0) },
                     // hv completed the EOI, which the VMM's IOAPIC takes.
                     Outcome::Written(Effect::EoiBroadcast(vector)) => {
@@ -1485,10 +1627,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                         );
                         return Some((Stop::Interrupted, false));
                     },
-                    // A read or another write, which completed. An ICR write's IPI
-                    // (`Effect::Ipi`) isn't sent yet: hv-vp has no IPIs' path for a stage B VP,
-                    // and hv-spec makes each delivery a step of its own. A timer register's write
-                    // needs nothing more, since the vLAPIC has only TSC-deadline mode.
+                    // A completed access, including an ICR that didn't wake a sleeping receiver.
                     _ => Handled::Done,
                 }
             } else if debugctl {
@@ -1632,14 +1771,15 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 /// `HANDLED_LIMIT` times, each time after the block passes the entry checks (T8) and only outside
 /// 32-bit PAE paging mode, whose page-directory pointers v0 doesn't load. It keeps a checkable
 /// record checkable (T7, `record::spec::checkable`), so it plans no injection in a block that it
-/// leaves without entering it.
+/// leaves without entering it. A completed ICR that reaches a sleeping receiver ends the run
+/// interrupted, with its exact receipt bitmap; active-only delivery lets it continue.
 #[verifier::spinoff_prover]
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
     host: &mut H,
     pic: Option<u8>,
-) -> (r: (Stop, u32, bool, Option<u8>))
+) -> (r: (Stop, u32, bool, Option<u8>, Option<WakeSet>))
     requires
         old(rec).wf(),
         old(cpu).current() == Some(old(rec).block.placement().id),
@@ -1647,6 +1787,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         old(cpu).caps().allows(old(rec).block.guest().intercepts),
         pic matches Some(v) ==> 16 <= v,
     ensures
+        r.4 is Some ==> r.0 is Interrupted && r.1 > 0 && r.2,
+        r.4 matches Some(w) ==> bits(w).contains(true),
         final(rec).wf(),
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -1669,6 +1811,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     hide(ready);
     hide(settled);
     hide(plans);
+    hide(Planned::ok);
+    hide(PlannedB::ok);
+    hide(bits);
     let ghost placement = rec.block.placement();
     let ghost intercepts = rec.block.guest().intercepts;
     let ghost caps = cpu.caps();
@@ -1705,60 +1850,27 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         decreases HANDLED_LIMIT - handled,
     {
         if !host.refresh() {
-            return (Stop::Interrupted, handled, entered, pic.left);
+            return (Stop::Interrupted, handled, entered, pic.left, None);
         }
         if !rec.block.activity().enterable(cpu.capabilities()) {
-            return (Stop::Idle, handled, entered, pic.left);
+            return (Stop::Idle, handled, entered, pic.left, None);
         }
-        let state = rec.block.interruptibility();
-        let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
         // A stage B VP's plan takes what it injects in its own hold (`plan_b`), and a slot that
         // holds no APIC side, or a VP that isn't active, ends the run as hv's own return. So does a
         // timer's deadline that hvdrv's timer would miss, so that hvdrv re-arms it at the deadline
         // that the dispatch reports, with what the plan took waiting in the record.
-        let (mine, windows, Ghost(planning)) = if rec.apic {
-            match plan_b::<P::Block, H>(host, rec, state, debug, &mut pic) {
-                Some((p, w, late, _b)) => {
-                    if late {
-                        rec.redo = match p.inject {
-                            Some(e) => Some(e),
-                            None => rec.redo,
-                        };
-                        rec.redo_pic = pic.carried.is_some();
-                        return (Stop::Interrupted, handled, entered, pic.left);
-                    }
-                    (p, w, Ghost(Planning::B(_b@)))
-                },
-                None => {
-                    return (Stop::Interrupted, handled, entered, pic.left);
-                },
-            }
-        } else {
-            let (events, Tracked(seen)) = host.events();
-            let mine = plan(rec.redo, events.nmi, events.interrupt, state, debug);
-            // What the run plans this entry from, for the proofs (T5, `Host::planned`): the
-            // snapshot, the blocking, the pending debug exception, and the record as they stand at
-            // the plan.
-            let ghost planned = Planned {
-                words: seen.1.value(),
-                quiet: quiet(seen.0, seen.2),
-                nmi: events.nmi,
-                interrupt: events.interrupt,
-                state,
-                debug,
-                rec: *rec,
-                redo: rec.redo,
-                inject: mine.inject,
-            };
-            proof {
-                lemma_record_agrees(*rec, seen.1.value().events);
-                assert(planned.ok());
-            }
-            if let (None, Some(e)) = (rec.redo, mine.inject) {
-                host.take(e);
-            }
-            (mine, host.windows(), Ghost(Planning::A(planned)))
+
+        let Some((mine, windows, late, Ghost(planning))) = plan_entry(host, rec, &mut pic) else {
+            return (Stop::Interrupted, handled, entered, pic.left, None);
         };
+        if late {
+            rec.redo = match mine.inject {
+                Some(e) => Some(e),
+                None => rec.redo,
+            };
+            rec.redo_pic = pic.carried.is_some();
+            return (Stop::Interrupted, handled, entered, pic.left, None);
+        }
         let held = if mine.inject.is_none() {
             rec.redo
         } else {
@@ -1793,7 +1905,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     }
                 }
             }
-            return (Stop::Invalid, handled, entered, pic.left);
+            return (Stop::Invalid, handled, entered, pic.left, None);
         }
         host.entering();
         proof {
@@ -1823,14 +1935,14 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         if let Exit::Gated = info.exit {
             rec.redo = keep::<P::Block, H>(host, rec.apic, pic.carried, info.interrupted, held);
             rec.redo_pic = pic.carried.is_some();
-            return (Stop::Interrupted, handled, entered, pic.left);
+            return (Stop::Interrupted, handled, entered, pic.left, None);
         }
         host.exited(&info);
         if let Exit::MachineCheck { entry: true } = info.exit {
             // A machine check that failed the entry ran nothing either, and it stops hv.
             rec.redo = keep::<P::Block, H>(host, rec.apic, pic.carried, info.interrupted, held);
             rec.redo_pic = pic.carried.is_some();
-            return (Stop::MachineCheck, handled, entered, pic.left);
+            return (Stop::MachineCheck, handled, entered, pic.left, None);
         }
         entered = true;
         // A stage B VP's VMM asks for the interrupt window only for its PIC, which goes ahead of
@@ -1861,7 +1973,18 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         };
         // A stage B VP's HLT is hv's (`halt_exit`); a stage A VP's goes to its VMM.
         let disposition = route(info.exit, false, covered, vmm_window, refused, rec.apic);
-        let r = handle_exit(cpu, rec, host, info, disposition, held, pic.carried, pic.left);
+        let mut wake = None;
+        let r = handle_exit(
+            cpu,
+            rec,
+            host,
+            info,
+            disposition,
+            held,
+            pic.carried,
+            pic.left,
+            &mut wake,
+        );
         // A PIC's vector that the handling displaced goes back to the run page.
         pic = pic.handled(held, info.interrupted, rec.redo);
         rec.redo_pic = pic.carried.is_some();
@@ -1875,11 +1998,12 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 },
                 true,
                 pic.left,
+                wake,
             );
         }
         handled += 1;
         if handled == HANDLED_LIMIT {
-            return (Stop::Interrupted, handled, true, pic.left);
+            return (Stop::Interrupted, handled, true, pic.left, None);
         }
     }
 }

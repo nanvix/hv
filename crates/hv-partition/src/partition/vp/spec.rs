@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::register::register_name as name;
 use hv_spec::env::runs_settle;
 use hv_spec::exit::keeps_page;
 use hv_spec::hypercall::Call;
@@ -121,9 +122,15 @@ pub open spec fn names_of(names: Seq<u32>) -> Set<RegId>
 }
 
 /// Name `n` names a register of the VPs of child `p` in `s` (hv-spec's `decode::vp::vp_register`):
-/// one of v0's, or, while hv keeps the child's hypercall page, one of the page's.
+/// one of v0's; for a stage B child, IA32_APIC_BASE or `InitialApicId`; or, while hv keeps the
+/// child's hypercall page, one of the page's.
 pub open spec fn named<V: Vps>(s: State, p: nat, n: nat) -> bool {
     ||| V::known(n)
+    ||| {
+        &&& n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0
+        &&& s.is_child(p)
+        &&& s.partitions[p].apic
+    }
     ||| {
         &&& page_registers().contains(n)
         &&& s.is_child(p)

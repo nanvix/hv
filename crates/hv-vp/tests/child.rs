@@ -8,9 +8,10 @@
 mod mock;
 
 use std::alloc::{Layout, alloc};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 
 use hv_abi_verus::vp::WakeSet;
+use hv_shootdown::partition::Kick;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
@@ -20,9 +21,8 @@ use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
-use hv_vp::apic::history::LocalHistory;
-use hv_vp::apic::{Activity as Side, Local, LocalCell, LocalPred, store};
-use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, take_event};
+use hv_vp::apic::{Activity as Side, Local, store};
+use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows, delivery_ok, take_event};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
@@ -34,7 +34,6 @@ use hv_vp::root::complete;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
-use vstd::rwlock::RwLock;
 
 use mock::{Block, Cpu, IF, Run};
 
@@ -161,8 +160,11 @@ struct Hv<'a> {
     refuses: bool,
     /// The page's MSR writes that reached the partition table, by MSR and value.
     page_writes: Vec<(u32, u64)>,
-    /// A directory of its own, whose VP 0's slot holds the VP's APIC side (`Host::local`).
+    /// A directory of its own, whose VP 0's slot holds the VP's APIC side.
     own: OnceCell<Directory<Record<Block>, Heap>>,
+    /// Use the dispatch's directory for a multi-VP run.
+    bus: Option<&'a Directory<Record<Block>, Heap>>,
+    kicked: Cell<Option<usize>>,
     /// The VP's APIC side leaves its slot at each exit, which no dispatch finds.
     drops: bool,
     /// The event that the run page asks hv to inject.
@@ -174,9 +176,23 @@ struct Hv<'a> {
     armed: u64,
     /// The deadline that each dispatch left in the run page.
     deadlines: Vec<u64>,
+    wakes: Vec<WakeSet>,
+}
+
+impl Kick for Hv<'_> {
+    fn kick(&self, cpu: usize) {
+        assert!(
+            self.bus.is_some(),
+            "no remote runner in the single-VP fixture"
+        );
+        assert!(self.kicked.replace(Some(cpu)).is_none());
+    }
 }
 
 impl Host<Block> for Hv<'_> {
+    type Memory = Heap;
+    type Kicks = Self;
+
     fn inputs(&mut self, _: &Record<Block>) -> Option<Inputs> {
         if self.bad_inputs {
             return None;
@@ -211,9 +227,10 @@ impl Host<Block> for Hv<'_> {
         self.refused += 1;
     }
 
-    fn ended(&mut self, _: Stop, pic: Option<u8>, deadline: u64, _: WakeSet) {
+    fn ended(&mut self, _: Stop, pic: Option<u8>, deadline: u64, wake: WakeSet) {
         self.pics.push(pic);
         self.deadlines.push(deadline);
+        self.wakes.push(wake);
         if let Some(slot) = self.slot {
             let seen = slot.hold(7).map(|claim| slot.park(claim)).err();
             self.ended.push(seen);
@@ -255,16 +272,16 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn local(
-        &self,
-    ) -> (
-        &RwLock<LocalCell, LocalPred>,
-        Tracked<&LocalHistory::Instance>,
-    ) {
-        self.own
-            .get_or_init(|| Directory::new(1, 1, RULES))
-            .slot(0, 0)
-            .local()
+    fn apic_bus(&self) -> ApicBus<'_, Record<Block>, Heap, Self> {
+        ApicBus {
+            directory: self
+                .bus
+                .unwrap_or_else(|| self.own.get_or_init(|| Directory::new(1, 1, RULES))),
+            partition: 0,
+            vp: 0,
+            cpu: 0,
+            kicks: self,
+        }
     }
 
     fn refresh(&mut self) -> bool {
@@ -290,7 +307,7 @@ impl Host<Block> for Hv<'_> {
     fn exited(&mut self, info: &ExitInfo) {
         self.reasons.push(info.reason);
         if self.drops {
-            let (lock, history) = self.local();
+            let (lock, history) = self.apic_bus().local();
             store(lock, history, None);
         }
     }
@@ -356,8 +373,9 @@ fn exit(exit: Exit, insn_len: u8) -> Stop {
 
 /// `child::run` of a VP whose run page holds no PIC vector, which it leaves so.
 fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool) {
-    let (stop, handled, entered, pic) = hv_vp::child::run(cpu, rec, hv, None);
+    let (stop, handled, entered, pic, wake) = hv_vp::child::run(cpu, rec, hv, None);
     assert_eq!(pic, None);
+    assert_eq!(wake, None);
     (stop, handled, entered)
 }
 
@@ -573,13 +591,13 @@ fn x2apic(vectors: &[u8]) -> Local {
 /// Makes `rec` a stage B VP's whose slot, `hv`'s, holds `local`, or no APIC side.
 fn stage_b(rec: &mut Record<Block>, hv: &Hv, local: Option<Local>) {
     rec.apic = true;
-    let (lock, history) = hv.local();
+    let (lock, history) = hv.apic_bus().local();
     store(lock, history, local);
 }
 
 /// What `f` reads of the APIC side in `hv`'s slot.
 fn read<R>(hv: &Hv, f: impl FnOnce(&Local) -> R) -> R {
-    let handle = hv.local().0.acquire_read();
+    let handle = hv.apic_bus().local().0.acquire_read();
     let r = f(handle.borrow().local.as_ref().expect("an APIC side"));
     handle.release_read();
     r
@@ -660,7 +678,7 @@ fn run_b(
     hv: &mut Hv,
     pic: Option<u8>,
 ) -> (Stop, Option<u8>) {
-    let (stop, _, _, left) = hv_vp::child::run(cpu, rec, hv, pic);
+    let (stop, _, _, left, _) = hv_vp::child::run(cpu, rec, hv, pic);
     (stop, left)
 }
 
@@ -1738,6 +1756,91 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
 }
 
 #[test]
+fn a_completed_icr_wakes_its_receivers_even_if_the_sender_shuts_down() {
+    for (activity, garbles, nmi) in [
+        (Side::Active, false, false),
+        (Side::Halted, false, false),
+        (Side::WaitForSipi, true, true),
+    ] {
+        let dir = idle(|rec| rec.apic = true);
+        add(&dir, 9, |rec| rec.apic = true);
+        let (lock, history) = dir.slot(0, 0).local();
+        store(lock, history, Some(x2apic(&[])));
+        let receiver = dir.slot(0, 9);
+        let (lock, history) = receiver.local();
+        let mut local = Local::power_up(9);
+        assert!(
+            local
+                .vlapic
+                .set_apic_base(local.vlapic.apic_base() | 0x400, 39)
+        );
+        assert!(local.vlapic.wrmsr(0x80f, 0x1ff).is_some());
+        local.activity = activity;
+        store(lock, history, Some(local));
+        let active = activity == Side::Active;
+        let remote = active.then(|| receiver.run(receiver.hold(1).unwrap(), 1));
+        let mut hv = Hv {
+            garbles,
+            bus: Some(&dir),
+            ..Hv::default()
+        };
+        let mut cpu = Cpu::new(0, caps());
+        let mut binding = Binding { cpu: 0, last: None };
+        let icr = (9u64 << 32) | if nmi { 0x400 } else { 0x51 };
+        cpu.script([
+            with_edx_eax(icr, msr_exit(0x830, true), 2),
+            Run::exit(IO, 1),
+        ]);
+        let stop = if garbles {
+            Stop::Shutdown
+        } else if active {
+            exit(IO, 1)
+        } else {
+            Stop::Interrupted
+        };
+        assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
+        let hold = lock.acquire_read();
+        let l = hold.borrow().local.as_ref().unwrap();
+        assert_eq!(l.nmi, nmi);
+        assert_eq!(l.vlapic.pending(), (!nmi).then_some(0x51));
+        hold.release_read();
+        assert_eq!(hv.entries, if active { 2 } else { 1 });
+        assert_eq!(hv.kicked.get(), active.then_some(1));
+        let mut expected = WakeSet::default();
+        if !active {
+            expected.0[1] = 1 << 1; // VP 9, not CPU 1.
+        }
+        assert_eq!(hv.wakes, [expected]);
+        if garbles {
+            assert_eq!(
+                go_with(&mut cpu, &mut binding, &dir, &mut hv),
+                Err(Refusal::Shutdown)
+            );
+            assert_eq!(hv.wakes, [expected], "a refused dispatch publishes nothing");
+        }
+        if let Some(claim) = remote {
+            receiver.park(claim);
+        }
+    }
+}
+
+#[test]
+fn a_stage_a_icr_still_goes_to_the_vmm_without_waking_anyone() {
+    let dir = idle(|_| {});
+    let mut hv = Hv::default();
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let write = msr_exit(0x830, true);
+    cpu.script([with_edx_eax((3 << 18) | 0x51, write, 2)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(write, 2))
+    );
+    assert!(hv.own.get().is_none(), "stage A never opened an APIC bus");
+    assert_eq!(hv.wakes, [WakeSet::default()]);
+}
+
+#[test]
 fn a_run_that_leaves_an_area_that_xrstors_would_not_take_ends_as_a_shutdown() {
     // XMM0's first byte, which the register page publishes, and which the reset keeps.
     let xmm0 = |rec: &mut Record<Block>| {
@@ -1939,7 +2042,7 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
             injection: Some(event),
             ..Hv::default()
         };
-        let (lock, history) = hv.local();
+        let (lock, history) = hv.apic_bus().local();
         store(lock, history, Some(local));
         cpu.script([Run::exit(IO, 1)]);
         assert_eq!(
@@ -1996,7 +2099,7 @@ fn a_dispatch_reports_its_vps_timer_deadline_in_the_run_page() {
             armed,
             ..Hv::default()
         };
-        let (lock, history) = hv.local();
+        let (lock, history) = hv.apic_bus().local();
         store(lock, history, Some(timed(&[], 1000)));
         let stop = if armed == 0 {
             Stop::Interrupted
@@ -2080,7 +2183,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
             windows,
             ..Hv::default()
         };
-        let (lock, history) = hv.local();
+        let (lock, history) = hv.apic_bus().local();
         store(lock, history, Some(local));
         let wakes = !injected.is_empty();
         if wakes {
@@ -2110,7 +2213,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         };
         let mut local = timed(&[], 1000);
         local.activity = Side::Halted;
-        let (lock, history) = hv.local();
+        let (lock, history) = hv.apic_bus().local();
         store(lock, history, Some(local));
         if stop != Stop::Halted {
             cpu.script([Run::exit(IO, 1)]);
@@ -2136,7 +2239,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         let mut hv = Hv::default();
         let mut local = x2apic(&[]);
         local.activity = activity;
-        let (lock, history) = hv.local();
+        let (lock, history) = hv.apic_bus().local();
         store(lock, history, Some(local));
         let wakes = stop != Stop::Halted;
         if wakes {

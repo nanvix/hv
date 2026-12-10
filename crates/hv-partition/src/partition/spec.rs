@@ -42,8 +42,7 @@ pub open spec fn v0(s: State) -> bool {
 /// stage B calls' proofs vacuous. Only the proofs that need the dormancy reveal it, each with a
 /// comment that names what removes it ("Dormant until"): FLAG_APIC's refusal and the table's boot,
 /// until S15; AssertInterrupt, until S14 (#2049); and, until the S13c PR that handles a stage B
-/// child in each (#2159), GetVpRegisters, SetVpRegisters, GetVpState, and SetVpState. No stage B
-/// proof reveals it.
+/// child in each (#2159), SetVpRegisters, GetVpState, and SetVpState. No stage B proof reveals it.
 #[verifier::opaque]
 pub open spec fn dormant(platform: Platform) -> bool {
     !platform.apic
@@ -706,8 +705,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// Child `p` is a stage A one, as every partition is while the platform runs none (`dormant`),
     /// for the calls that don't handle a stage B child yet: AssertInterrupt, until S14 (#2049),
-    /// and GetVpRegisters, SetVpRegisters, GetVpState, and SetVpState, until the S13c PR that
-    /// handles a stage B child in each (#2159). Each call names it.
+    /// and SetVpRegisters, GetVpState, and SetVpState, until the S13c PR that handles a stage B
+    /// child in each (#2159). Each call names it.
     pub(super) proof fn lemma_child_stage_a(&self, s: State, p: PartitionId)
         requires
             self.refines(s),
