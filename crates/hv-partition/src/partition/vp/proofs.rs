@@ -267,7 +267,8 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
 /// dispatches may do while the call runs on CPU `me`. A VP of a child in setup doesn't run, so
 /// its call doesn't refresh it, and a VP that a triple fault shut down doesn't run either, so its
 /// refresh only adds pending events, or, once a stage B VP's read of its APIC side refreshed it,
-/// changes only what IPIs may change there (`shut_run`).
+/// changes only what `shut_run` lets IPIs change there: its vLAPIC's registers and, until #2185
+/// bounds them, its pending events.
 pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
     requires
         inv(pre),
@@ -321,7 +322,8 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
 /// A stage B VP that a triple fault shut down, `x` in the view, changes only as `vps_run` lets
 /// other CPUs' runs change it (`shut_run`) once its hold, which found it as `m`, and a read of its
 /// APIC side, which refreshed it to `y`, took it: the hold kept its view but for its pending
-/// events, and the read changed only its vLAPIC's registers and its pending events.
+/// events, and the read changed only its vLAPIC's registers and its pending events. #2185 will
+/// also show that the events only grew, but for a latched SIPI.
 pub(super) proof fn lemma_shut_read(x: Vp, m: Vp, y: Vp)
     requires
         x.activity is Shutdown ==> m == (Vp { events: m.events, ..x }),

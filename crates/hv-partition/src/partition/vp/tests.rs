@@ -1149,12 +1149,14 @@ fn a_stage_b_vp_reads_its_apic_registers_from_its_apic_side() {
         Ok([0xfee0_0800, 1, 0, 0, 9].to_vec())
     );
     // The record's CR8 doesn't reach the side, whose TPR's class CR8 reads; the side's writes do.
+    // The VP's timer is in one-shot mode, as at power-up, so IA32_TSC_DEADLINE reads 0, and a
+    // deadline doesn't arm it.
     t.vps.set(1, 1, CR8.0, 3);
     let entries = [(CR8.0, 5), (ACTIVITY.0, 2), (TSC_DEADLINE.0, 1000)];
     assert!(t.vps.set_apic(1, 1, &entries).0);
     assert_eq!(
         get_vp_registers(&mut t, 1, 1, &[CR8.0, ACTIVITY.0, TSC_DEADLINE.0], &[]),
-        Ok([5, 2, 1000].to_vec())
+        Ok([5, 2, 0].to_vec())
     );
     // Finalized, the call holds the VP while it reads the side.
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
