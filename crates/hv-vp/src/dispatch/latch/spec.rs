@@ -1,0 +1,98 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What a dispatch's hold that applies a stage B VP's latches does to the VP's APIC side
+//! (`super::latch_hold`).
+
+use vstd::prelude::*;
+
+use hv_hwspec::lapic::mode::apic_wf;
+use hv_hwspec::lapic::timer::due;
+use hv_spec::abi::xsave::table_result;
+use hv_spec::exit::{CHILD_CODE_ATTRIBUTES, child_init_state, sipi_state};
+use hv_spec::state::{Activity, Event};
+use hv_virt::block::ControlBlock;
+
+use crate::apic::halt::spec::{decision, pended};
+use crate::apic::halt::{Halt, Waiting};
+use crate::apic::history::LocalView;
+use crate::apic::latch::spec::applied;
+use crate::apic::plan::spec::tied_view;
+use crate::record::Record;
+
+verus! {
+
+/// A dispatch's hold of a stage B VP's lock found APIC side `start`, decided from `before` once
+/// the VMM's NMI pended if `nmi` (`apic::halt::spec::pended`) and the latches applied
+/// (`apic::latch::spec::applied`), and left `after`, with decision `d`, with `w` and the PIC's
+/// vector `pic` in the VP's run page, and the VP's TSC `tsc`: `before` is `start` (`same`), unless
+/// the timer was due at `tsc` and expired; `d` is none for a VP that the latches leave active, and
+/// otherwise `decision` in the activity that they leave; and `after` is the side that they leave,
+/// active if the VP wakes. The three are tied, and `before`'s registers are well formed. It's
+/// opaque, so that a caller that reads none of it doesn't unfold it.
+#[verifier::opaque]
+pub open spec fn latch_holds(
+    start: LocalView,
+    before: LocalView,
+    after: LocalView,
+    same: bool,
+    nmi: bool,
+    w: Waiting,
+    pic: Option<u8>,
+    tsc: u64,
+    d: Option<Halt>,
+) -> bool {
+    let read = applied(pended(before, nmi));
+    &&& tied_view(start)
+    &&& tied_view(before)
+    &&& tied_view(after)
+    &&& apic_wf(before.apic)
+    &&& same == !due(start.apic, start.deadline, tsc)
+    &&& same ==> before == start
+    &&& d == if read.activity is Active {
+        None
+    } else {
+        Some(decision(read.activity, read, w, pic))
+    }
+    &&& after == LocalView {
+        activity: if d == Some(Halt::Wake) {
+            Activity::Active
+        } else {
+            read.activity
+        },
+        ..read
+    }
+}
+
+/// INIT, if `inits`, and then the SIPI of vector `starts`, if any, took stage B VP record `rec`
+/// to `mid` and then to `after`, as hv-spec's DispatchVp applies them to the VP's registers
+/// (`exit::child_init_state`, with the signature that the VP's CPUID table gives, and
+/// `sipi_state`), with its CPUID table and run page kept (`switch::latch::lemma_latched_ok`).
+pub open spec fn latched_regs<B: ControlBlock>(
+    rec: Record<B>,
+    mid: Record<B>,
+    after: Record<B>,
+    inits: bool,
+    starts: Option<u8>,
+) -> bool {
+    let (r, m, a) = (
+        rec.view(Set::<Event>::empty()),
+        mid.view(Set::<Event>::empty()),
+        after.view(Set::<Event>::empty()),
+    );
+    &&& m.regs == if inits {
+        child_init_state(r.regs, table_result(r.cpuid, 1, 0).0)
+    } else {
+        r.regs
+    }
+    &&& a.regs == match starts {
+        Some(x) => sipi_state(m.regs, x as nat, CHILD_CODE_ATTRIBUTES),
+        None => m.regs,
+    }
+    &&& m.cpuid == r.cpuid
+    &&& a.cpuid == m.cpuid
+    &&& mid.run_page == rec.run_page
+    &&& after.run_page == mid.run_page
+}
+
+} // verus!
