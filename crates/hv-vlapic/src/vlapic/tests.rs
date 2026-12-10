@@ -124,6 +124,23 @@ fn local_interrupts() {
 }
 
 #[test]
+fn a_fixed_lint1_overwrites_level_but_a_software_disabled_receipt_does_not() {
+    let mut v = Vlapic::power_up(0, true);
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    v.assert_fixed(0x41, true);
+    assert_eq!(v.xapic_read(0x1a), Some(2));
+    assert_eq!(v.xapic_write(0x36, 0x8041), Some(Effect::None));
+    assert_eq!(v.lint(Pin::Lint1), None);
+    assert_eq!(v.xapic_read(0x22), Some(2));
+    assert_eq!(v.xapic_read(0x1a), Some(0));
+
+    assert_eq!(v.xapic_write(0xf, 0xff), Some(Effect::None));
+    let before = v.state(false);
+    v.assert_fixed(0x41, true);
+    assert_eq!(v.state(false), before);
+}
+
+#[test]
 fn the_pic_needs_lint0_in_ext_int_mode() {
     let mut v = Vlapic::power_up(0, true);
     // A software-disabled APIC masks LINT0, whatever its delivery mode.

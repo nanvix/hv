@@ -19,7 +19,7 @@ use crate::fixed::spec::undispatch;
 #[cfg(verus_only)]
 use crate::ipi::spec::dest_matches;
 #[cfg(verus_only)]
-use crate::local::spec::view_signal;
+use crate::local::spec::{lint_delivers, view_signal};
 #[cfg(verus_only)]
 use crate::regs::spec::word_in_range;
 #[cfg(verus_only)]
@@ -31,11 +31,9 @@ use hv_hwspec::lapic::access::{
 #[cfg(verus_only)]
 use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::local::{error_allows, lint_allows};
+use hv_hwspec::lapic::local::error_allows;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::mode::{init, power_up, transition_allows};
-#[cfg(verus_only)]
-use hv_hwspec::lapic::receive_fixed;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::regs::{
     lvt_status_bits, lvt_writable_bits, rdmsr_faults, writable, wrmsr_faults, x2apic_reg, xapic_reg,
@@ -43,7 +41,9 @@ use hv_hwspec::lapic::regs::{
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::timer_mode;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::{cr8_from_tpr, dispatch, pending, tpr_from_cr8};
+use hv_hwspec::lapic::{
+    cr8_from_tpr, dispatch, pending, receive_fixed, software_enabled, tpr_from_cr8,
+};
 #[cfg(verus_only)]
 use hv_hwspec::msr::ApicMode;
 #[cfg(verus_only)]
@@ -243,7 +243,7 @@ impl Registers {
     pub fn lint(&mut self, pin: Pin) -> (r: Option<Signal>)
         ensures
             forall|mode: ApicMode|
-                (mode is XApic || mode is X2Apic) ==> #[trigger] lint_allows(
+                (mode is XApic || mode is X2Apic) ==> #[trigger] lint_delivers(
                     old(self)@,
                     mode,
                     pin@,
@@ -295,6 +295,7 @@ impl Registers {
         ensures
             receive_fixed(old(self)@.ints, final(self)@.ints, vector, level),
             final(self)@ == (Apic { ints: final(self)@.ints, ..old(self)@ }),
+            vector >= 16 && !software_enabled(old(self)@.ints) ==> final(self)@ == old(self)@,
     {
         self.fixed.receive(vector, level);
     }
