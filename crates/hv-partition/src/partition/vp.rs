@@ -1188,6 +1188,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// The decoding refuses the reserved flags, the accessed and dirty update's among them (an
     /// owner decision).
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its page, its CPU, and its ghost state")]
+    #[verifier::spinoff_prover]
     pub fn translate_gva(
         &mut self,
         p: u64,
