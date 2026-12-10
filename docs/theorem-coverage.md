@@ -643,7 +643,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     call in stage A, where nothing latches, and a stage B VP's SetVpRegisters and XSAVE state (#2159). hv's VP port
     drops the latches that a VP's APIC side keeps, once INIT and SIPI latch there (#2046), in those same writes, under
     the side's lock (#2048): the internal activity state's (`Vps::set_apic`) and, for a held VP, the `APIC` state's
-    (`Vps::set_apic_state`). hv-partition's `APIC` state calls are to refine the latter (#2159), and the `APIC`
+    (`Vps::set_apic_state`), through which hv-partition's table writes a held VP's `APIC` state (#2159); the `APIC`
     state's setup path comes with S14 (#2049).
   - hv-partition's table keeps each child's stage, dormant until S15 (#2050) turns stage B on. FinalizePartition
     refuses a stage B child whose VPs share an APIC ID, and GetVpRegisters reads the registers that a stage B VP's APIC
@@ -656,10 +656,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`decode::vp::folded`): `InitialApicId` fails a finalized child's call with INVALID_PARTITION_STATE, and a value
     that the fold refuses fails the call with INVALID_REGISTER_VALUE (#2159). GetVpState and SetVpState take a stage B
     VP's XSAVE state as a stage A VP's, since it names no register that the APIC side holds or derives (#2159).
-    The table's GetVpState of a held stage B VP's `APIC` state (`Partitions::get_vp_apic_state`) reads it through
-    the VP port (`Vps::get_apic_state`) into the first page that the call lists, as the model encodes it
-    (`abi::encode::dwords`). It refuses a VP of a child in setup until S14 (#2049), and the dispatcher is to call
-    it (#2159).
+    The table's GetVpState and SetVpState of a held stage B VP's `APIC` state (`Partitions::get_vp_apic_state`,
+    `set_vp_apic_state`) read it through the VP port (`Vps::get_apic_state`) into the first page that the call
+    lists, as the model encodes it (`abi::encode::dwords`), and write it as the model's SetVpState of the state's
+    registers over the register page's fields: the call checks the fields, then one port call checks the state and
+    writes it only if both pass (`Vps::set_apic_state`), so that a state that the VP can't hold fails first, as the
+    model decodes it. They refuse a VP of a child in setup until S14 (#2049); the dispatcher is to call them (#2159).
   - In a stage B partition, the model's AssertVirtualInterrupt (#2045): its receivers are exact, as hv-hwspec's IPI
     destinations and receivers allow, with the vLAPIC's choices where they leave room, each VP matched in its own
     mode, a lowest-priority interrupt to the lowest-index named VP that's software-enabled, or else the lowest-index
