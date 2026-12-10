@@ -31,9 +31,9 @@ use hv_vlapic::vlapic::Vlapic;
 
 use super::history::LocalHistory;
 use super::send::Entries;
-use super::{LocalCell, LocalPred};
 #[cfg(verus_only)]
-use super::{tied, view_of};
+use super::view_of;
+use super::{LocalCell, LocalPred};
 #[cfg(verus_only)]
 use crate::switch::spec::apic_msr as spec_apic_msr;
 
@@ -243,7 +243,7 @@ pub fn apply(
             return (Outcome::Gone, Tracked((found, found)));
         },
     };
-    let ghost before = view_of(Some(l))->Some_0;
+    let ghost (first, before) = (l, view_of(Some(l))->Some_0);
     let o = serve(&mut l.vlapic, access, operand, width);
     if let Outcome::Written(_) = o {
         let ghost result = result_of(o, l.vlapic@.0, l.vlapic@.1, l.vlapic@.2);
@@ -262,7 +262,8 @@ pub fn apply(
         }
         let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
         proof {
-            assert(tied(l));
+            super::proofs::lemma_apic_events_latches(before.events, result, vp);
+            super::proofs::lemma_tied_kept(first, l);
         }
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
         return (o, Tracked((found, written)));

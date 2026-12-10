@@ -14,6 +14,7 @@ use hv_virt::event::Injection;
 
 use super::{Halt, Waiting};
 use crate::apic::history::LocalView;
+use crate::apic::latched;
 use crate::apic::plan::spec::{accepts_pic, expires, interrupt, tied_view};
 
 verus! {
@@ -28,7 +29,8 @@ pub open spec fn delivers_now(w: Waiting) -> bool {
 }
 
 /// What hv does with the VP of APIC side `v`, in activity `activity`, with `w` and the PIC's vector
-/// `pic` in its run page (hv-spec's `exit::halt_decision`, docs/architecture/vlapic.md): a halted
+/// `pic` in its run page (hv-spec's `exit::halt_decision`, docs/architecture/vlapic.md): a latched
+/// INIT or SIPI goes first, and ends the run for the VP's next dispatch, which applies it. A halted
 /// VP wakes for a delivery that VM entry makes now (`delivers_now`), or, with no delivery to redo,
 /// for an NMI that it can take, or for an interrupt while it can take one: the PIC's vector while
 /// the vLAPIC accepts the PIC's interrupts, or else the vLAPIC's highest vector above its processor
@@ -39,7 +41,9 @@ pub open spec fn decision(activity: Activity, v: LocalView, w: Waiting, pic: Opt
     let takes = w.state.can_take(Injection::Interrupt { vector: 0 });
     let event = w.redo is None && (nmi_pending(v.events) && w.state.can_take(Injection::Nmi) || (
     interrupt(v, pic) is Some && takes));
-    if !(activity is Halted) {
+    if latched(v.events) {
+        Halt::Interrupt
+    } else if !(activity is Halted) {
         Halt::Sleep
     } else if delivers_now(w) || event {
         Halt::Wake

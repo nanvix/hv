@@ -10,7 +10,7 @@ use hv_hwspec::lapic::timer::{due, expire_allows};
 use hv_hwspec::lapic::{dispatch, pending};
 use hv_hwspec::msr::apic_mode;
 use hv_spec::abi::apic::{irr, nmi_pending};
-use hv_spec::exit::{untaken, written_events};
+use hv_spec::exit::{is_init, is_sipi, untaken, written_events};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
 use hv_virt::event::spec::chosen;
@@ -21,10 +21,12 @@ use crate::apic::history::LocalView;
 verus! {
 
 /// The vLAPIC of APIC side `v` holds the IRR that its pending events give, and none of them is the
-/// VMM's PIC's, and each has a vector below 256, as a tied side's (`apic::tied`).
+/// VMM's PIC's, and each has a vector below 256 or is a latched INIT or SIPI, as a tied side's
+/// (`apic::tied`).
 pub open spec fn tied_view(v: LocalView) -> bool {
     &&& irr(v.events) == v.apic.ints.irr
-    &&& forall|e: Event| #[trigger] v.events.contains(e) ==> !(e.source is Pic) && e.vector < 256
+    &&& forall|e: Event| #[trigger]
+        v.events.contains(e) ==> !(e.source is Pic) && (e.vector < 256 || is_init(e) || is_sipi(e))
 }
 
 /// The vLAPIC of APIC side `v` accepts the PIC's interrupts, as hv-vlapic's `accepts_pic` and

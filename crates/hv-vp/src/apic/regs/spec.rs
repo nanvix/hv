@@ -91,8 +91,8 @@ pub open spec fn reset_events(events: Set<Event>) -> Set<Event> {
 
 /// Pending events `events` without the latched INIT and SIPI (hv-spec's `exit::is_init` and
 /// `exit::is_sipi`), as a write of the internal activity state leaves them (hv-spec's
-/// `hypercall::vp::unlatched`). A tied side's events hold no latch (`apic::tied`), so this drops
-/// nothing until the side latches INIT and SIPI among its events.
+/// `hypercall::vp::unlatched`): a tied side's latches, which its `init` and `sipi` fields hold
+/// (`apic::tied`).
 pub open spec fn unlatched(events: Set<Event>) -> Set<Event> {
     events.filter(|e: Event| !(is_init(e) || is_sipi(e)))
 }

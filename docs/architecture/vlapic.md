@@ -237,8 +237,9 @@ hv expires the timer, plans the entry, and takes what the plan injects in one ho
 sender's vector slips in between the plan and the take, and it releases the lock before the entry. The VP's vLAPIC
 is always there for its dispatch: FinalizePartition puts it in before the VP can first be dispatched, and DeleteVp
 takes it out only once the VP is gone. Were it missing, the run would end **interrupted** with nothing changed, as it
-would for a VP that isn't active: hv plans a halted VP's entry only once it decided that the VP wakes
-([below](#halts-and-wakes)).
+does for a VP that isn't active, since hv plans a halted VP's entry only once it decided that the VP wakes
+([below](#halts-and-wakes)), and for one with a latched INIT or SIPI, which its next dispatch applies
+([below](#init-and-sipi)). So no VP runs on past a latch, not even one that it sent itself, which no kick ends.
 
 **Where the vLAPIC lives.** A stage B VP's vLAPIC, its activity, its pending NMI, and its latched INIT and SIPI are in
 one place at a time. CreateVp puts them in the VP's record, which hv's partition calls own during the partition's
@@ -250,14 +251,16 @@ needs the lock then.
 
 ### Halts and wakes
 
-HLT halts the VP only when nothing can wake it. hv completes the instruction first, which ends an STI shadow. It
-enters the VP again, active, if something waits that the VP can take: while its RFLAGS.IF is set, the vLAPIC's
+HLT halts the VP only when nothing can wake it. hv completes the instruction first, which ends an STI shadow. A
+latched INIT or SIPI goes first: the run ends **interrupted**, and the VP's next dispatch applies the latch
+([below](#init-and-sipi)). Otherwise hv enters the VP again, active, if something waits that the VP can take: while
+its RFLAGS.IF is set, the vLAPIC's
 highest vector above its processor priority, or a PIC vector in the run page; while NMIs aren't blocked, an NMI; a
 delivery that its registers hold and that VM entry makes now (the pending interruption, a cut-short delivery or the
 VMM's, once the VP can take it: an interrupt while IF is set and an NMI while NMIs aren't blocked, each outside an
 interrupt shadow; the VMM's pending event 0; or, outside an interrupt shadow, a pending debug exception that VM
 entry delivers: a single step, such as an HLT's under TF, or a breakpoint that DR7 enables, since under a shadow
-the entry may hold it back as MOV SS blocking does); or a latched INIT or SIPI. The pending interruption goes
+the entry may hold it back as MOV SS blocking does). The pending interruption goes
 first: until the VP can take it, hv injects none of the VP's events, so they don't wake the VP, and the VMM's
 window waits too. With IF clear, only an NMI, such a delivery, an INIT, or a SIPI wakes the VP, as on hardware,
 which Linux's `cli; hlt` relies on. A VP that waits for a SIPI keeps such a delivery until the
@@ -275,12 +278,13 @@ sleeps in `hvdrv`, never in the VMM, until one of these:
   PIC's interrupts, and hv1's synthetic timers and messages, which it then asserts through hv.
 
 `hvdrv` then dispatches the VP again, and hv either enters it or returns **halted** again. A VP that waits for its
-SIPI sleeps the same way. hv decides in one hold of the VP's vLAPIC lock: at the VP's HLT, once it completed the
+SIPI sleeps the same way, until an INIT or a SIPI latches. hv decides in one hold of the VP's vLAPIC lock: at the
+VP's HLT, once it completed the
 instruction, and at a dispatch, once it took the run page's injection, which an NMI there joins in that hold. Either
 way, the timer expires first in that hold, if it's due, so that its vector can wake the VP. A VP that wakes at its
 HLT runs on, and the next entry injects what woke it; one that doesn't ends the run with the window's exit or
-**halted**. A VP that doesn't wake at its dispatch isn't entered: the dispatch returns the window's exit or **halted**
-at once.
+**halted**, and one with a latch ends it **interrupted**. A VP that doesn't wake at its dispatch isn't entered: the
+dispatch returns the window's exit or **halted** at once.
 
 ```mermaid
 sequenceDiagram
@@ -388,7 +392,8 @@ hv applies a child's INIT and SIPI as it applies the root's
 - **Both latch,** and the receiver's next dispatch applies them, after it takes the VMM's register-page fields and
   before the entry checks. So an INIT discards the completion of the exit that it interrupted, as on a processor,
   and the entry checks check the INIT or SIPI state. A receiver that runs elsewhere is kicked, and its run ends
-  **interrupted** first. The INIT state keeps the VP's XCR0 and XSAVE area loadable, as every parked VP's must be.
+  **interrupted** first. So does a run that plans an entry, or halts, with a latch, even one that the VP sent itself.
+  The INIT state keeps the VP's XCR0 and XSAVE area loadable, as every parked VP's must be.
 - **One owner of AP startup.** The VMM's register calls act on an idle VP, its activity state included. A latched
   SIPI applies at the next dispatch only if the VP still waits for one then. A VMM's write of the VP's activity
   state, or of its APIC state, clears a latched INIT or SIPI, since the state that it writes replaces them. So a

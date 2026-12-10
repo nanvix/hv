@@ -14,7 +14,7 @@ use hv_hwspec::lapic::timer::expire_allows;
 use hv_hwspec::lapic::{Lapic, dispatch, highest, pending, receive_fixed};
 use hv_spec::abi::apic::{irr, nmi_pending, pending as pends, vlapic_events};
 use hv_spec::exit::proofs::lemma_written_irr;
-use hv_spec::exit::{untaken, written_events};
+use hv_spec::exit::{is_init, is_sipi, untaken, written_events};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
 
@@ -81,8 +81,8 @@ pub proof fn lemma_expiry_tied(v: LocalView, vp: VpRef, tsc: u64, after: LocalVi
         lemma_receive_low(mid.ints, after.apic.ints, (error & 0xff) as u8, false);
     }
     lemma_written_irr(v.events, after.apic, vp);
-    assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic)
-        && e.vector < 256 by {
+    assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic) && (
+    e.vector < 256 || is_init(e) || is_sipi(e)) by {
         if !v.events.contains(e) {
             assert(e.source == IrqSource::Vp { from: vp } && e.vector < 256);
         }

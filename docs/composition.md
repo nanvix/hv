@@ -119,7 +119,7 @@ that stays unproven; see each path's "Nothing checks".
   PIC event. A stage B VP's HLT is one step too (`StageBHlt`), in a hold of the same kind, once hv completed the
   instruction: the expiry first if it's due, then the HLT's write, its halt and decision, which leaves the VP active
   if it wakes, so that the run's next plan injects what woke it; otherwise the run ends with the decision's window
-  exit or `halted` (`halt_stop`).
+  exit or `halted`, or, for a latched INIT or SIPI, which the decision puts first, as hv's own return (`halt_stop`).
   FinalizePartition's write of the APIC side that the VP's record held in setup starts a VP's history, and
   DeleteVp's write of none ends it, inside those calls' transitions, under the partition table's lock. In setup, only
   the partition calls reach the record's side, inside their own transitions, and the port keeps the VP's registers
@@ -132,8 +132,9 @@ that stays unproven; see each path's "Nothing checks".
   (`Inject`), an unchanged write when it injects nothing fresh. The step linearizes at that write even when it
   injects the PIC's vector, which the run page keeps:
   the model counts that vector as taken from the hold on, since a sender's NMI after the hold would outrank it. A hold
-  that finds no APIC side, or a VP that isn't active, which a run never plans for (a halted VP's plan waits for hv's
-  decision that it wakes), writes the side back unchanged, a stutter, and the run ends as hv's own return (`Yield`),
+  that finds no APIC side, a VP that isn't active, which a run never plans for (a halted VP's plan waits for hv's
+  decision that it wakes), or a latched INIT or SIPI, which the VP's next dispatch applies, writes the side back
+  unchanged, a stutter, and the run ends as hv's own return (`Yield`),
   as for an entry that the gate held back. A timer's deadline that `hvdrv`'s timer would miss ends the run the same
   way, after the hold's take, whose delivery waits in the record as the one to redo. The dispatch's read of the
   deadline as it returns is a hold that only reads. A sender's delivery (hv-vp's `apic::send::pend`) is one write too,

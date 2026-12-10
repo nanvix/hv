@@ -156,8 +156,7 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
 /// events are tied to its vLAPIC and come from sources that hv-spec permits at the VP, and whose
 /// registers are as hv-vlapic's always are (`model::vlapic_wf`), and for the one that it left: one
 /// write if the side took it, and none if it didn't. The history's view holds the latched INIT
-/// and SIPI only as events, so the clear of the side's `init` and `sipi` fields shows in
-/// `Local::set_state`'s ensures, and not in these, until the side latches them among its events.
+/// and SIPI as events, which a state that the side takes drops with its `init` and `sipi` fields.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(

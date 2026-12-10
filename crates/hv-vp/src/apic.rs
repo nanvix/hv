@@ -45,8 +45,11 @@
 //! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
 //! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
 //! so every write changes the vLAPIC and the events together, and a dispatch that plans from the
-//! vLAPIC plans from the model's events. Those sources are ones that hv-spec permits at a child's
-//! VP (`sourced`): the VMM, and the VPs of its partition, the VP itself among them.
+//! vLAPIC plans from the model's events. The side's latched INIT and SIPI are events too, above
+//! the x86 vectors (hv-spec's `exit::init_event` and `sipi_event`), which its `init` and `sipi`
+//! fields hold, so a write that changes neither keeps the events' latches as they are
+//! (`lemma_tied_kept`). Those sources are ones that hv-spec permits at a child's VP (`sourced`):
+//! the VMM, and the VPs of its partition, the VP itself among them.
 
 use vstd::prelude::*;
 use vstd::rwlock::{RwLock, RwLockPredicate};
@@ -67,6 +70,8 @@ pub mod untake;
 use hv_hwspec::lapic::mode::power_up;
 #[cfg(verus_only)]
 use hv_spec::abi::apic::{irr, nmi_pending};
+#[cfg(verus_only)]
+use hv_spec::exit::{SIPI_SIGNAL, is_init, is_sipi};
 use hv_spec::prim::VpRef;
 use hv_spec::state::Event;
 #[cfg(verus_only)]
@@ -152,6 +157,20 @@ impl Local {
     }
 }
 
+/// Event `e` is one of the latches that an APIC side whose fields are `init` and `sipi` holds: a
+/// latched INIT if `init`, or a latched SIPI with `sipi`'s vector (hv-spec's `exit::is_init`,
+/// `exit::sipi_event`).
+pub open spec fn latch(e: Event, init: bool, sipi: Option<u8>) -> bool {
+    ||| init && is_init(e)
+    ||| sipi matches Some(v) && e.vector == SIPI_SIGNAL + v as nat
+}
+
+/// Pending events `events` hold a latched INIT or SIPI, as hv-spec's `exit::latched` says of a VP
+/// with them.
+pub open spec fn latched(events: Set<Event>) -> bool {
+    exists|e: Event| #[trigger] events.contains(e) && (is_init(e) || is_sipi(e))
+}
+
 /// Pending events `after` hold the same events above the x86 vectors as `before`: the same
 /// latches, as a write that changes only the vLAPIC's vectors and the NMI's leaves them.
 pub open spec fn same_latches(before: Set<Event>, after: Set<Event>) -> bool {
@@ -164,13 +183,19 @@ pub open spec fn same_latches(before: Set<Event>, after: Set<Event>) -> bool {
 /// APIC side `l`'s vLAPIC holds the IRR and the pending NMI that its pending events give, as
 /// hv-spec's stage B VP derives both from its events (`abi::apic::irr`, `nmi_pending`): the IRR
 /// holds exactly the vectors from 16 to 255 of the events, and the NMI pends exactly while an
-/// event of vector 2 does. None of the events is the VMM's PIC's, whose vector the run page keeps,
-/// and each has an x86 vector, below 256, so none is a latched INIT or SIPI (hv-spec's
-/// `exit::latched`): nothing latches them yet.
+/// event of vector 2 does. None of the events is the VMM's PIC's, whose vector the run page keeps.
+/// Each has an x86 vector, below 256, or is a latch that the side's fields hold (`latch`), and
+/// each latch that they hold is among them: a latched INIT if `init`, and a latched SIPI with
+/// `sipi`'s vector, whose events, all with that vector, give the SIPI that hv-spec's dispatch
+/// applies (`hypercall::vp::sipi_vector`).
 pub open spec fn tied(l: Local) -> bool {
     &&& irr(l.events@) == l.vlapic@.1.ints.irr
     &&& l.nmi == nmi_pending(l.events@)
-    &&& forall|e: Event| #[trigger] l.events@.contains(e) ==> !(e.source is Pic) && e.vector < 256
+    &&& forall|e: Event| #[trigger]
+        l.events@.contains(e) ==> !(e.source is Pic) && (e.vector < 256 || latch(e, l.init, l.sipi))
+    &&& l.init ==> exists|e: Event| #[trigger] l.events@.contains(e) && is_init(e)
+    &&& l.sipi matches Some(v) ==> exists|e: Event| #[trigger]
+        l.events@.contains(e) && e.vector == SIPI_SIGNAL + v as nat
 }
 
 /// What APIC side `local` is, as hv-spec's stage B VP takes it (`history::LocalView`), or `None`

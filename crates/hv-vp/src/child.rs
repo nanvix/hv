@@ -1276,8 +1276,9 @@ fn plan_a<B: ControlBlock, H: Host<B>>(
 /// page's vector to go, whether the run ends before the entry so that hvdrv re-arms its timer at
 /// the timer's deadline as the hold left it (`apic::timer::rearms`), and what the run planned the
 /// entry from (T5), or `None` for a slot that holds no APIC side, which a dispatch never finds
-/// (`crate::apic`), or a VP that isn't active, which a run never plans for (`apic::halt`): the run
-/// then ends as hv's own return, with the VP as it was.
+/// (`crate::apic`), a VP that isn't active, which a run never plans for (`apic::halt`), or one with
+/// a latched INIT or SIPI, which its next dispatch applies: the run then ends as hv's own return,
+/// with the VP as it was.
 fn plan_b<B: ControlBlock, H: Host<B>>(
     host: &H,
     rec: &Record<B>,
@@ -1390,8 +1391,9 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(host: &mut H, rec: &Record<B>, pic: &
 /// page's at a dispatch; then hv decides from the record's deliveries and blocking, the PIC's
 /// vector `pic` in the run page, and the VMM's request for the interrupt window, as hv-spec's
 /// `halt_decision` decides for the VP's model (`Host::decided`). It returns the stop that ends the
-/// run: the interrupt window's exit, for the VMM, `Stop::Halted`, or hv's own return for a slot that
-/// holds no APIC side, which a dispatch never finds; or `None` if the VP runs, active or woken.
+/// run: hv's own return for a latched INIT or SIPI, which the VP's next dispatch applies, the
+/// interrupt window's exit, for the VMM, `Stop::Halted`, or hv's own return for a slot that holds no
+/// APIC side, which a dispatch never finds; or `None` if the VP runs, active or woken.
 pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     host: &H,
     rec: &Record<B>,
@@ -1426,6 +1428,8 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
                 host.decided(Decided { rec: *rec, apic: read, activity, pic, window, decision: d });
             }
             match d {
+                // A latch ends the run as hv's own return, for the VP's next dispatch.
+                Halt::Interrupt => Some(Stop::Interrupted),
                 Halt::Wake => None,
                 Halt::Window => Some(
                     Stop::Exit(
@@ -1449,8 +1453,8 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
 /// which ends an STI shadow and sets RFLAGS.TF's single step pending, and decides as for a halted
 /// VP (`halt`), with the PIC's vector `left` in the run page. It returns None if the VP wakes, so
 /// that the run's next plan injects what woke it, and otherwise the stop that ends the run, which
-/// hv handled itself: the VMM's window exit, or `Stop::Halted`. It keeps a ready block ready, as
-/// `handle_exit` does, with the same frame.
+/// hv handled itself: hv's own return for a latched INIT or SIPI, the VMM's window exit, or
+/// `Stop::Halted`. It keeps a ready block ready, as `handle_exit` does, with the same frame.
 #[verifier::spinoff_prover]
 fn halt_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,

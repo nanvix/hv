@@ -18,9 +18,9 @@ use hv_spec::state::Event;
 use hv_vlapic::ipi::{Delivery, delivery_mode};
 
 use super::history::LocalHistory;
-use super::{Activity, LocalCell, LocalPred};
 #[cfg(verus_only)]
-use super::{tied, view_of};
+use super::view_of;
+use super::{Activity, LocalCell, LocalPred};
 
 #[cfg(verus_keep_ghost)]
 pub(super) mod proofs;
@@ -113,7 +113,7 @@ pub fn pend(
             return (None, Tracked((found, written)));
         },
     };
-    let ghost before = view_of(Some(l))->Some_0;
+    let ghost (first, before) = (l, view_of(Some(l))->Some_0);
     let ghost source = sender.source();
     let accepts = match p {
         Pend::Nmi => matches!(sender, Sender::Vmm) || l.vlapic.on_bus(),
@@ -145,6 +145,14 @@ pub fn pend(
                     l.vlapic@.1,
                     vp,
                 );
+                super::proofs::lemma_arrival_latches(
+                    before.events,
+                    source,
+                    vector,
+                    takes_fixed(before),
+                    l.vlapic@.1,
+                    vp,
+                );
                 proofs::lemma_fixed_tied(
                     before,
                     view_of(Some(l))->Some_0,
@@ -165,13 +173,14 @@ pub fn pend(
                     Event { source, vector: 2 },
                     vp.partition,
                 );
+                super::proofs::lemma_vector_latches(before.events, Event { source, vector: 2 });
                 proofs::lemma_nmi_tied(before, source);
             }
         },
     }
     let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
     proof {
-        assert(tied(l));
+        super::proofs::lemma_tied_kept(first, l);
     }
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (Some(activity), Tracked((found, written)))

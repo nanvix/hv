@@ -5,8 +5,8 @@
 //! hv-spec's decision for the VP's model (`exit::halt_decision` of `Record::view_b`), in that
 //! activity and with its VMM's window request (T5): the decision reads the record's delivery to
 //! redo, pending exception event, blocking and pending debug exception, the APIC side, and the
-//! PIC's vector in the VP's run page. A tied side's events have x86 vectors, so none is a latched
-//! INIT or SIPI.
+//! PIC's vector in the VP's run page. A latched INIT or SIPI goes first in both, and the model's
+//! latches are the side's.
 
 use vstd::arithmetic::power2::lemma2_to64;
 use vstd::prelude::*;
@@ -32,6 +32,7 @@ use super::view::lemma_held;
 use crate::apic::halt::spec::decision;
 use crate::apic::halt::{Halt, Waiting};
 use crate::apic::history::LocalView;
+use crate::apic::latched;
 use crate::apic::plan::spec::{accepts_pic, interrupt, tied_view};
 use crate::record::Record;
 use crate::vps::regs::spec::{event_bits, interruption, pending_bits};
@@ -56,6 +57,7 @@ pub open spec fn waiting<B: ControlBlock>(rec: Record<B>, window: bool) -> Waiti
 /// hv-spec's halt decision (`exit::Halt`) for hv's.
 pub open spec fn model_halt(d: Halt) -> model::Halt {
     match d {
+        Halt::Interrupt => model::Halt::Interrupt,
         Halt::Wake => model::Halt::Wake,
         Halt::Window => model::Halt::Window,
         Halt::Sleep => model::Halt::Sleep,
@@ -363,8 +365,15 @@ pub proof fn lemma_halt_b<B: ControlBlock>(
     let e0 = rec.event0;
     lemma2_to64();
     assert((e0 % 2 == 1) == (e0 & 1 == 1)) by (bit_vector);
-    // The model's events are the side's and the PIC's, none of them a latched INIT or SIPI.
+    // The model's events are the side's and the PIC's, which is no latched INIT or SIPI: the model
+    // has a latch exactly when the side does, and puts it first, as hv does.
     lemma_view_b(rec, apic, pic);
+    if latched(apic.events) {
+        let e = choose|e: Event| #[trigger]
+            apic.events.contains(e) && (model::is_init(e) || model::is_sipi(e));
+        assert(vp.events.contains(e));
+        return;
+    }
     assert forall|e: Event| #[trigger] vp.events.contains(e) implies !model::is_init(e)
         && !model::is_sipi(e) by {
         if !apic.events.contains(e) {

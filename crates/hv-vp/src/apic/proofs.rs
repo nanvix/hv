@@ -2,23 +2,82 @@
 // Licensed under the MIT License.
 
 //! Proofs about a stage B VP's APIC side: the one that CreateVp makes is tied (`super::tied`),
-//! each write keeps its events from sources that hv-spec permits at the VP (`super::sourced`), and
-//! a write that changes only the vLAPIC's vectors and the NMI's keeps the events' latched INIT and
-//! SIPI (`super::same_latches`).
+//! each write keeps it tied and its events from sources that hv-spec permits at the VP
+//! (`super::sourced`), and a write that changes only the vLAPIC's vectors and the NMI's keeps the
+//! events' latched INIT and SIPI (`super::same_latches`).
 
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::mode::power_up;
 use hv_spec::abi::apic::{irr, nmi_pending, pending, vlapic_events};
-use hv_spec::exit::{ApicResult, apic_events, eoi_broadcast, untaken, written_events};
+use hv_spec::exit::{
+    ApicResult, SIPI_SIGNAL, apic_events, eoi_broadcast, is_init, is_sipi, untaken, written_events,
+};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
 
+use super::plan::spec::tied_view;
 use super::send::spec::arrival;
-use super::{from_child, lemma_sourced, same_latches, sourced};
+use super::{
+    Local, from_child, latch, latched, lemma_sourced, same_latches, sourced, tied, view_of,
+};
 
 verus! {
+
+/// An APIC side `after`, whose events are tied to its vLAPIC as `tied_view` says, with the NMI
+/// that they give, is tied if `before` is, and `after` has `before`'s latches: the same fields,
+/// and the same events above the x86 vectors (`same_latches`), as every write keeps them but a
+/// latch's and its application's.
+pub proof fn lemma_tied_kept(before: Local, after: Local)
+    requires
+        tied(before),
+        tied_view(view_of(Some(after))->Some_0),
+        after.nmi == nmi_pending(after.events@),
+        after.init == before.init,
+        after.sipi == before.sipi,
+        same_latches(before.events@, after.events@),
+    ensures
+        tied(after),
+{
+    assert forall|e: Event| #[trigger] after.events@.contains(e) implies !(e.source is Pic) && (
+    e.vector < 256 || latch(e, after.init, after.sipi)) by {
+        if e.vector >= 256 {
+            assert(before.events@.contains(e));
+        }
+    }
+    if after.init {
+        let e = choose|e: Event| #[trigger] before.events@.contains(e) && is_init(e);
+        assert(after.events@.contains(e));
+    }
+    if let Some(v) = after.sipi {
+        let e = choose|e: Event| #[trigger]
+            before.events@.contains(e) && e.vector == SIPI_SIGNAL + v as nat;
+        assert(after.events@.contains(e));
+    }
+}
+
+/// A tied APIC side holds a latched INIT or SIPI among its events exactly when its fields say so.
+pub proof fn lemma_latched(l: Local)
+    requires
+        tied(l),
+    ensures
+        (l.init || l.sipi is Some) == latched(l.events@),
+{
+    if l.init {
+        let e = choose|e: Event| #[trigger] l.events@.contains(e) && is_init(e);
+        assert(l.events@.contains(e) && (is_init(e) || is_sipi(e)));
+    }
+    if let Some(v) = l.sipi {
+        let e = choose|e: Event| #[trigger]
+            l.events@.contains(e) && e.vector == SIPI_SIGNAL + v as nat;
+        assert(l.events@.contains(e) && (is_init(e) || is_sipi(e)));
+    }
+    if latched(l.events@) {
+        let e = choose|e: Event| #[trigger] l.events@.contains(e) && (is_init(e) || is_sipi(e));
+        assert(latch(e, l.init, l.sipi));
+    }
+}
 
 /// Events `b` have `a`'s latches if `a` has those of events that have `c`'s.
 pub proof fn lemma_same_latches(a: Set<Event>, b: Set<Event>, c: Set<Event>)

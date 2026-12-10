@@ -2,11 +2,11 @@
 // Licensed under the MIT License.
 
 //! What hv does with a stage B VP that halted, or waits for a SIPI, when it would enter it
-//! (docs/architecture/vlapic.md, "Halts and wakes"; hv-spec's `exit::halt_decision`): hv enters it
-//! again, active, if it has something that it can take; otherwise the dispatch ends with the
-//! interrupt window's exit, if the VMM asked for the window and the VP could take its PIC's
-//! interrupt; otherwise it ends `halted`. hv-spec's decision puts a latched INIT or SIPI first,
-//! which nothing latches yet.
+//! (docs/architecture/vlapic.md, "Halts and wakes"; hv-spec's `exit::halt_decision`): a latched
+//! INIT or SIPI goes first, and ends the run `interrupted`, so that the VP's next dispatch applies
+//! it; otherwise hv enters the VP again, active, if it has something that it can take; otherwise
+//! the dispatch ends with the interrupt window's exit, if the VMM asked for the window and the VP
+//! could take its PIC's interrupt; otherwise it ends `halted`.
 //!
 //! hv decides in one hold of the VP's lock, at the VP's HLT and at the dispatch of a VP that
 //! sleeps. In the hold, the timer expires first if it's due, as a write of its own (hv-spec's
@@ -44,9 +44,12 @@ use spec::{decision, holds};
 verus! {
 
 /// What hv does with a stage B VP that halted, or waits for a SIPI, when it would enter it
-/// (hv-spec's `exit::Halt`, but for a latched INIT or SIPI).
+/// (hv-spec's `exit::Halt`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Halt {
+    /// The VP has a latched INIT or SIPI: the run ends `interrupted`, and the VP's next dispatch
+    /// applies it.
+    Interrupt,
     /// hv enters the VP again, active, for what it can take.
     Wake,
     /// The dispatch ends with the interrupt window's exit, for the VMM's PIC.
@@ -69,13 +72,17 @@ pub struct Waiting {
 }
 
 /// The decision for APIC side `l`, whose VP halted, with `w` and the PIC's vector `pic` in its run
-/// page (`spec::decision`).
+/// page (`spec::decision`), which holds no latch.
 fn decide(l: &Local, w: Waiting, pic: Option<u8>) -> (d: Halt)
     requires
         tied(*l),
+        !l.init && l.sipi is None,
     ensures
         d == decision(hv_spec::state::Activity::Halted, view_of(Some(*l))->Some_0, w, pic),
 {
+    proof {
+        super::proofs::lemma_latched(*l);
+    }
     let takes = w.state.can_take(Injection::Interrupt { vector: 0 });
     let delivery = match w.redo {
         Some(e) => w.state.can_take(e),
@@ -107,7 +114,8 @@ fn decide(l: &Local, w: Waiting, pic: Option<u8>) -> (d: Halt)
 /// wrapping), with a write of its own; then it pends the VMM's NMI if `nmi` (the run page's, at a
 /// dispatch); then it decides from the side, `w` and the PIC's vector `pic` in the VP's run page
 /// (`spec::decision`): the VP is active again if it wakes, and halted at its HLT otherwise, and
-/// waits for a SIPI as it did. Its last write is unchanged, a stutter, if nothing changed. It
+/// waits for a SIPI as it did; a latched INIT or SIPI, which the decision puts first, stays latched
+/// for the VP's next dispatch. Its last write is unchanged, a stutter, if nothing changed. It
 /// returns `Some` of the decision, `Some(None)` for an active VP that doesn't halt, and `None` for
 /// a slot that holds no APIC side, which it leaves as it is.
 // Only ghost code reads `instance`, and plain builds erase ghost code; the decision needs each of
@@ -163,13 +171,14 @@ pub fn hold(
             return (None, Tracked((start, start, after)));
         },
     };
-    let ghost found = view_of(Some(l))->Some_0;
+    let ghost (first, found) = (l, view_of(Some(l))->Some_0);
     let tracked mut before = start;
     if l.vlapic.expire(tsc) {
         l.events = Ghost(written_events(l.events@, l.vlapic@.1, vp));
         let ghost expired = view_of(Some(l))->Some_0;
         proof {
             super::proofs::lemma_written_sourced(found.events, l.vlapic@.1, vp);
+            super::proofs::lemma_written_latches(found.events, l.vlapic@.1, vp);
             super::plan::proofs::lemma_expiry_tied(found, vp, tsc, expired);
             before = instance.borrow().write(Some(expired), &mut clock);
         }
@@ -187,27 +196,37 @@ pub fn hold(
                 Event { source: IrqSource::Vmm, vector: 2 },
                 vp.partition,
             );
+            super::proofs::lemma_vector_latches(
+                read.events,
+                Event { source: IrqSource::Vmm, vector: 2 },
+            );
             super::send::proofs::lemma_nmi_tied(read, IrqSource::Vmm);
         }
+    }
+    proof {
+        super::proofs::lemma_same_latches(read.events, l.events@, first.events@);
+        super::proofs::lemma_tied_kept(first, l);
+        super::proofs::lemma_latched(l);
     }
     let asleep = if halting {
         Activity::Halted
     } else {
         l.activity
     };
-    let d = match asleep {
-        Activity::Active => None,
-        Activity::Halted => Some(decide(&l, w, pic)),
-        Activity::WaitForSipi => Some(Halt::Sleep),
+    let d = if let Activity::Active = asleep {
+        None
+    } else if l.init || l.sipi.is_some() {
+        Some(Halt::Interrupt)
+    } else if let Activity::Halted = asleep {
+        Some(decide(&l, w, pic))
+    } else {
+        Some(Halt::Sleep)
     };
     l.activity = match d {
         Some(Halt::Wake) => Activity::Active,
         _ => asleep,
     };
     let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
-    proof {
-        assert(tied(l));
-    }
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (Some(d), Tracked((start, before, after)))
 }
