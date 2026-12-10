@@ -10,7 +10,9 @@
 //! does to the side what hv-spec's SetVpState does to the VP (`lemma_state_set`): the side takes it
 //! exactly when hv-spec does (`state::state_valid`), and the VP that hv-spec's write of its
 //! registers leaves (`state::state_regs`, hv-partition's `apic_written`) holds the side that it
-//! leaves, with its events.
+//! leaves, with its events. In setup the VP need not store every APIC register: the same write
+//! leaves registers that read as the new side, without changing unrelated registers
+//! (`lemma_setup_state_set`).
 
 use vstd::prelude::*;
 
@@ -39,7 +41,8 @@ use super::spec::{nmi_of, reported, set, state_events};
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
 use crate::apic::regs::fold::lemma_side_regs;
-use crate::apic::regs::spec::{holds_side, reads_side, side_regs, unlatched};
+use crate::apic::regs::setup::{lemma_alike, lemma_alike_union};
+use crate::apic::regs::spec::{holds_side, reads_side, side_name, side_regs, unlatched};
 
 verus! {
 
@@ -424,6 +427,53 @@ pub proof fn lemma_state_set(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>)
     if set(l, s) is Some {
         lemma_state_regs(v, regs, l, s);
         lemma_state_irr(v, l, s);
+    }
+}
+
+/// SetVpState on a setup VP whose registers read as its APIC side, even where an absent register
+/// reads at its power-up value. With the VP's events tied to the side's, they accept the same
+/// state, and a successful write preserves that tie, the activity, and all non-APIC registers.
+pub proof fn lemma_setup_state_set(v: Vp, l: LocalView, s: Seq<u32>)
+    requires
+        reads_side(v.regs, l),
+        v.events == l.events,
+        v.activity == l.activity,
+        tied_view(l),
+        vlapic_wf(l.apic),
+    ensures
+        (set(l, s) is Some) == spec_valid(v, s),
+        set(l, s) matches Some(m) ==> {
+            let after = apic_written(v, state_regs(v, s), v.activity);
+            &&& reads_side(after.regs, m)
+            &&& after.events == m.events
+            &&& after.activity == m.activity
+            &&& forall|id: RegId| #[trigger]
+                after.regs.contains_key(id) && !side_name(id) ==> v.regs.contains_key(id)
+                    && after.regs[id] == v.regs[id]
+            &&& forall|id: RegId| #[trigger]
+                v.regs.contains_key(id) && !side_name(id) ==> after.regs.contains_key(id)
+        },
+{
+    let full = Vp { regs: side_regs(v.regs, l), ..v };
+    lemma_side_regs(v.regs, l);
+    lemma_holds_reads(full.regs, l);
+    lemma_alike(v.regs, full.regs, l);
+    lemma_apic_of(v, l);
+    lemma_apic_of(full, l);
+    assert(stored(APIC_LVT_TIMER));
+    let w = state_regs(v, s);
+    assert(w == state_regs(full, s));
+    lemma_state_set(full, v.regs, l, s);
+    if let Some(m) = set(l, s) {
+        let after = apic_written(v, w, v.activity);
+        lemma_side_regs(v.regs, m);
+        lemma_holds_reads(side_regs(v.regs, m), m);
+        lemma_alike_union(v.regs, full.regs, kept(w), kept(w));
+        lemma_alike(side_regs(v.regs, m), after.regs, m);
+        assert forall|id: RegId| #[trigger] kept(w).contains_key(id) implies side_name(id) by {
+            broadcast use vstd::set_lib::range_set_properties;
+
+        }
     }
 }
 
