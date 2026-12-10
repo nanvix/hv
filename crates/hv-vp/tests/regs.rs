@@ -19,6 +19,7 @@ use hv_virt::event::Injection;
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 use hv_vp::directory::Records;
 use hv_vp::record::{CpuidTable, Record};
+use hv_vp::signal::child;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::regs::{build, read, write};
 use vstd::prelude::Tracked;
@@ -295,4 +296,57 @@ fn a_new_vp_reads_its_reset_state() {
     }
     assert_eq!(rec.run_page, [7, 8]);
     assert_eq!(rec.redo, None);
+}
+
+#[test]
+fn a_childs_init_and_sipi_write_their_states() {
+    let mut rec = record(2);
+    let cases: [(u32, u128); 9] = [
+        (name::RAX.0, 0x1234),
+        (name::CR0.0, 0xe000_0031),
+        (name::CR3.0, 0x10_0000),
+        (name::CR4.0, 0x6a0),
+        (name::EFER.0, 0xd01),
+        (name::LSTAR.0, 0xffff_8000_0000_1000),
+        (name::CS.0, segment(0, 0xffff_ffff, 8, 0xa09b)),
+        (name::INTERRUPT_STATE.0, 3),
+        (name::PENDING_INTERRUPTION.0, 0x30_0001),
+    ];
+    for (n, value) in cases {
+        write::<Block, Heap>(&mut rec, n, value);
+    }
+    rec.redo_pic = true;
+    child::init::<Block, Heap>(&mut rec, 0x806c1);
+    let after: [(u32, u128); 14] = [
+        (name::RAX.0, 0),
+        (name::RDX.0, 0x806c1),
+        (name::RIP.0, 0xfff0),
+        (name::RFLAGS.0, 2),
+        (name::CR0.0, 0x6000_0010),
+        (name::CR3.0, 0),
+        (name::CR4.0, 0),
+        (name::EFER.0, 0),
+        (name::CS.0, segment(0xffff_0000, 0xffff, 0xf000, 0x9b)),
+        (name::TR.0, segment(0, 0xffff, 0, 0x8b)),
+        (name::INTERRUPT_STATE.0, 0),
+        (name::PENDING_INTERRUPTION.0, 0),
+        (name::LSTAR.0, 0xffff_8000_0000_1000),
+        (name::XMM0.0 + 3, 0x0303_0303_0303_0303_0303_0303_0303_0303),
+    ];
+    for (n, value) in after {
+        assert_eq!(read::<Block, Heap>(&rec, n), value, "register {n:#x}");
+    }
+    assert_eq!((rec.redo, rec.redo_pic), (None, false));
+    assert_eq!(
+        rec.block.reg(Reg::Cr0) & 0x6000_0000,
+        0,
+        "the child runs with CD and NW clear"
+    );
+    child::start::<Block, Heap>(&mut rec, 0x9a);
+    assert_eq!(
+        read::<Block, Heap>(&rec, name::CS.0),
+        segment(0x9_a000, 0xffff, 0x9a00, 0x9b)
+    );
+    assert_eq!(read::<Block, Heap>(&rec, name::RIP.0), 0);
+    assert_eq!(read::<Block, Heap>(&rec, name::RDX.0), 0x806c1);
 }

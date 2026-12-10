@@ -402,6 +402,7 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
         k < 16,
     ensures
         moved(*old(rec), *final(rec), Loc::Xmm(k), value as int),
+        final(rec).redo_pic == old(rec).redo_pic,
         xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let ghost old_rec = *rec;
@@ -437,6 +438,7 @@ fn write_cr0<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     ensures
         moved(*old(rec), *final(rec), Loc::Cr0, v as int),
         final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     let (_, cr4) = rec.block.cr_ownership();
     let fixed = B::fixed();
@@ -457,6 +459,7 @@ fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     ensures
         moved(*old(rec), *final(rec), Loc::Cr4, v as int),
         final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     let (cr0, _) = rec.block.cr_ownership();
     let fixed = B::fixed();
@@ -477,6 +480,7 @@ fn write_block<B: ControlBlock>(rec: &mut Record<B>, r: Reg, v: u64)
     ensures
         moved(*old(rec), *final(rec), Loc::Block(r), v as int),
         final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     rec.block.set_reg(r, v);
 }
@@ -486,6 +490,7 @@ fn write_segment<B: ControlBlock>(rec: &mut Record<B>, s: Segment, value: u128)
     ensures
         moved(*old(rec), *final(rec), Loc::Segment(s), value as int),
         final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     proof {
         lemma_segment_written(value);
@@ -504,6 +509,7 @@ fn write_table<B: ControlBlock>(rec: &mut Record<B>, gdtr: bool, value: u128)
     ensures
         moved(*old(rec), *final(rec), Loc::Table(gdtr), value as int),
         final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     let (base, limit) = if gdtr {
         (Reg::GdtrBase, Reg::GdtrLimit)
@@ -525,6 +531,7 @@ fn write_interrupt<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     ensures
         moved(*old(rec), *final(rec), Loc::Interrupt, v as int),
         final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     rec.block.set_blocking(
         v & interrupt_state::INTERRUPT_SHADOW != 0,
@@ -547,6 +554,7 @@ pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32
     ensures
         final(rec).areas::<M>(),
         written(*old(rec), *final(rec), n as nat, value as int),
+        final(rec).redo_pic == (old(rec).redo_pic && loc(n as nat) != Loc::Pending),
         xstate_ok(*old(rec)) && (loc(n as nat) == Loc::Xcr0 ==> xcr0_ok(
             value as u64,
             old(rec).limits.features,
