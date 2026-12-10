@@ -268,7 +268,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     // How the dispatch of a stage B VP that sleeps ends without its run (`latch::latch_hold`).
     let mut asleep: Option<Stop> = None;
     // Whether a stage B VP's latched INIT applied, which drops its cached translations.
-    let mut inited = false;
+    let ghost mut inited = false;
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -301,7 +301,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let tsc = host.tsc().wrapping_add(host.tsc_offset());
-                                let (held, init, _) = latch::latch_hold::<P, H, M>(
+                                let (held, _init, _) = latch::latch_hold::<P, H, M>(
                                     cpu,
                                     rec,
                                     host,
@@ -316,7 +316,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                     lemma_kept_trans(before, taken, kept_rec);
                                     lemma_kept_idle(before, kept_rec, caps);
                                 }
-                                inited = init;
+                                proof {
+                                    inited = _init;
+                                }
                                 match held {
                                     Some(d) => {
                                         asleep =
