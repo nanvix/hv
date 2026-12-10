@@ -1039,6 +1039,10 @@ fn a_stage_b_vps_xsave_state_goes_both_ways_as_a_stage_a_vps() {
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
     assert_eq!(r, Ok(()));
+    // CR8 goes to the VP's APIC side.
+    let cr8 = register_name::CR8.0;
+    let page = set_registers(1, 0, 1, &[(cr8, 3, 0)]);
+    assert_eq!(t.set_vp_registers_call(pre(), ME, &page).0, code::SUCCESS);
     let xsave = state_type::XSAVE.0;
     let mut area = [0; PAGE_SIZE];
     area[..STATE_SIZE].copy_from_slice(&reset_state());
@@ -1056,10 +1060,59 @@ fn a_stage_b_vps_xsave_state_goes_both_ways_as_a_stage_a_vps() {
         5u128.to_le_bytes()
     );
     // The write leaves the registers that the VP's APIC side holds.
-    let page = get_registers(1, 0, 1, &[register_name::APIC_BASE.0]);
+    let page = get_registers(1, 0, 2, &[register_name::APIC_BASE.0, cr8]);
     let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
-    assert_eq!((st, length), (code::SUCCESS, 16));
+    assert_eq!((st, length), (code::SUCCESS, 32));
     assert_eq!(out[..16], 0xfee0_0900u128.to_le_bytes());
+    assert_eq!(out[16..32], 3u128.to_le_bytes());
+}
+
+#[test]
+fn a_stage_b_vps_apic_state_goes_both_ways_once_its_child_is_finalized() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    t.stage_b(1);
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    let apic = state_type::APIC.0;
+    let mut out = [0xff; PAGE_SIZE];
+    // In setup, the table refuses a VP's `APIC` state until S14 (#2049).
+    let page = state(1, 0, apic, 1, 0, &[0x40]);
+    let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::INVALID_PARTITION_STATE, 0));
+    let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
+    assert_eq!(r, Ok(()));
+    // The state's size, 176 bytes, with no pages, then the state at the start of the first page:
+    // the BSP's ID, 0, in xAPIC mode, and the vLAPIC's version.
+    let size = 176u64.to_le_bytes();
+    let page = state(1, 0, apic, 0, 0, &[]);
+    let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::INSUFFICIENT_BUFFER, 8));
+    assert_eq!(out[..8], size);
+    let page = state(1, 0, apic, 1, 0, &[0x40]);
+    let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 8));
+    assert_eq!(out[..8], size);
+    let mut first = t.directory().root.borrow()[&0x40];
+    assert_eq!(first[..8], [0, 0, 0, 0, 0x14, 0, 5, 0]);
+    // The VMM restores the state with vector 40h pending, its IRR's word 2's bit 0; a state with
+    // another ID fails, and so do pages outside the root's RAM.
+    first[92] = 1;
+    t.directory().root.borrow_mut().insert(0x41, first);
+    let page = state(1, 0, apic, 1, 0, &[0x41]);
+    assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, code::SUCCESS);
+    assert!(t.directory().events[&(1, 0)].iter().eq(&[0x40]));
+    first[3] = 1;
+    t.directory().root.borrow_mut().insert(0x42, first);
+    let cases = [
+        (state(1, 0, apic, 1, 0, &[0x42]), code::INVALID_PARAMETER),
+        (state(1, 0, apic, 1, 0, &[0x150]), code::ACCESS_DENIED),
+        (state(1, 1, apic, 1, 0, &[0x41]), code::INVALID_VP_INDEX),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, status);
+    }
+    assert!(t.directory().events[&(1, 0)].iter().eq(&[0x40]));
 }
 
 #[test]

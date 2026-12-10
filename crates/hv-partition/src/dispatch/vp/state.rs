@@ -2,12 +2,12 @@
 // Licensed under the MIT License.
 
 //! The state calls as hv's dispatcher hands them over: GET_VP_STATE and SET_VP_STATE, whose XSAVE
-//! state is in root pages that the input lists, after a 24-byte header, besides the VP's register
-//! page, which the decoding reads as `Inputs::registers`, and the state's copy, which it reads as
-//! `Inputs::state`. Each checks its header and its pages before the table sees the call; the
-//! table checks the pages' size once it holds the VP. GET_VP_STATE reports the state's size in its
-//! output page, also when the pages can't hold the state, so that a VMM asks for the size with no
-//! pages (docs/abi.md).
+//! state, or a stage B child's VP's `APIC` state, is in root pages that the input lists, after a
+//! 24-byte header, besides the VP's register page, which the decoding reads as
+//! `Inputs::registers`, and the state's copy, which it reads as `Inputs::state`. Each checks its
+//! header and its pages before the table sees the call; the table checks the pages' size once it
+//! holds the VP. GET_VP_STATE reports the state's size in its output page, also when the pages
+//! can't hold the state, so that a VMM asks for the size with no pages (docs/abi.md).
 
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
@@ -23,7 +23,7 @@ use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::vp::{known_register, xsave_call};
+use hv_spec::abi::decode::vp::{apic_partition, known_register, xsave_call};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, malformed, root_ram, value};
 #[cfg(verus_only)]
@@ -33,6 +33,8 @@ use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
 use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Output;
+#[cfg(verus_only)]
+use hv_spec::hypercall::partition::tsc_offset_property;
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{tsc_register, values_valid};
 #[cfg(verus_only)]
@@ -96,10 +98,10 @@ pub open spec fn set_ran(input: Seq<u8>, r: StateRan) -> bool {
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The pages of a state call's input page `input` in `pre`, which the table refines: their
     /// number and the first one's frame, or zero if there's none, if the header has a zero
-    /// reserved field, no more pages than `VP_STATE_MAX_PAGES`, and the XSAVE state's type, and
-    /// each page is the root's RAM. Otherwise, the status of the first check that fails, which
-    /// the decoding gives whatever else the VMCALL reads. The `APIC` state's type fails with
-    /// `FEATURE_UNAVAILABLE`, since every partition that the table refines is stage A.
+    /// reserved field, no more pages than `VP_STATE_MAX_PAGES`, and the XSAVE state's type, or the
+    /// `APIC` state's for a VP of a stage B child, and each page is the root's RAM. Otherwise, the
+    /// status of the first check that fails, which the decoding gives whatever else the VMCALL
+    /// reads: the `APIC` state's type fails with `FEATURE_UNAVAILABLE` for any other VP.
     fn state_pages(&self, pre: Ghost<State>, input: &Page) -> (r: Result<(u32, u64), Status>)
         requires
             self.refines(pre@),
@@ -110,7 +112,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     &&& count == le_u32(input@, 16)
                     &&& count <= VP_STATE_MAX_PAGES
                     &&& le_u32(input@, 20) == 0
-                    &&& le_u32(input@, 12) == state_type::XSAVE.0
+                    &&& le_u32(input@, 12) == state_type::XSAVE.0 || (le_u32(input@, 12)
+                        == state_type::APIC.0 && apic_partition(pre@, decode::header_vp(input@)))
                     &&& forall|k: int|
                         0 <= k < count ==> root_ram(
                             pre@,
@@ -132,12 +135,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             return Err(code::INVALID_PARAMETER);
         }
         if kind == state_type::APIC.0 {
+            let apic = self.apic_partition(read_u64(input, 0), pre);
             proof {
-                // Dormant until S13c-12 (#2159).
-                self.lemma_stage_a(pre@);
-                hv_spec::state::proofs::lemma_stage_a(pre@);
+                proofs::lemma_apic_partition(pre@, input@);
             }
-            return Err(code::FEATURE_UNAVAILABLE);
+            if !apic {
+                return Err(code::FEATURE_UNAVAILABLE);
+            }
         }
         let (mut k, mut first): (u32, u64) = (0, 0);
         while k < count
@@ -146,7 +150,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 count == le_u32(input@, 16),
                 count <= VP_STATE_MAX_PAGES,
                 kind == le_u32(input@, 12),
-                kind == state_type::XSAVE.0,
+                kind == state_type::XSAVE.0 || (kind == state_type::APIC.0 && apic_partition(
+                    pre@,
+                    decode::header_vp(input@),
+                )),
                 le_u32(input@, 20) == 0,
                 k <= count,
                 k > 0 ==> first == le_u64(input@, 24) && root_ram(pre@, first as nat),
@@ -174,10 +181,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// GET_VP_STATE from input page `input`, from CPU `me`, into `output`: the XSAVE state of the
-    /// VP that the header names, into the root pages that the input lists, and its size in the
-    /// output page, which the call also reports when the pages are too small. It returns what
-    /// GET_VP_REGISTERS does, and the bytes that it wrote into the pages, from the start of the
-    /// first.
+    /// VP that the header names, or a stage B child's VP's `APIC` state (`get_apic_state_call`),
+    /// into the root pages that the input lists, and its size in the output page, which the call
+    /// also reports when the pages are too small. It returns what GET_VP_REGISTERS does, and the
+    /// bytes that it wrote into the pages, from the start of the first.
     #[verifier::spinoff_prover]
     pub fn get_vp_state_call(
         &mut self,
@@ -228,6 +235,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 return ran;
             },
         };
+        if read_u32(input, 12) == state_type::APIC.0 {
+            return self.get_apic_state_call(pre, me, input, output, count, first);
+        }
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
         let (r, size, post, lin, _out, bytes) = self.get_vp_state(
             p,
@@ -322,9 +332,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// SET_VP_STATE from input page `input`, from CPU `me`: the XSAVE state of the VP that the
-    /// header names, from the root pages that the input lists, over what it takes from the VP's
-    /// register page. It returns what GET_VP_STATE does, with no output, and the state copy that
-    /// it decoded, the first page's: the decoding reads it only for an idle VP of a child.
+    /// header names, or a stage B child's VP's `APIC` state (`set_apic_state_call`), from the root
+    /// pages that the input lists, over what it takes from the VP's register page. It returns what
+    /// GET_VP_STATE does, with no output, and the state copy that it decoded, the first page's:
+    /// the decoding reads it only for an idle VP of a child.
     #[verifier::spinoff_prover]
     pub fn set_vp_state_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: StateRan)
         requires
@@ -363,6 +374,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 return ran;
             },
         };
+        if read_u32(input, 12) == state_type::APIC.0 {
+            return self.set_apic_state_call(pre, me, input, count, first);
+        }
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
         let (r, post, lin) = self.set_vp_state(
             p,
@@ -421,6 +435,267 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         ),
                         Error::Invalid(Reason::Buffer) => proofs::lemma_set_short(input@, ran),
                         _ => proofs::lemma_set_failed(e, input@, ran),
+                    }
+                }
+                ran
+            },
+        }
+    }
+
+    /// GET_VP_STATE of the `APIC` state of a stage B child's VP, from input page `input`, from CPU
+    /// `me`, into `output`, once `get_vp_state_call` found that the header and the pages, `count`
+    /// of them from root frame `first`, pass their checks (`state_pages`): the table's
+    /// `get_vp_apic_state`, which writes the state at the start of the first page, and its size in
+    /// the output page, which the call also reports when there are no pages.
+    #[verifier::spinoff_prover]
+    fn get_apic_state_call(
+        &mut self,
+        pre: Ghost<State>,
+        me: u32,
+        input: &Page,
+        output: &mut Page,
+        count: u32,
+        first: u64,
+    ) -> (r: StateRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            count == le_u32(input@, 16),
+            count <= VP_STATE_MAX_PAGES,
+            le_u32(input@, 20) == 0,
+            le_u32(input@, 12) == state_type::APIC.0,
+            apic_partition(pre@, decode::header_vp(input@)),
+            forall|k: int|
+                0 <= k < count ==> root_ram(pre@, #[trigger] le_u64(input@, 24 + 8 * k) as nat),
+            count > 0 ==> first == le_u64(input@, 24) && root_ram(pre@, first as nat),
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            r.1 <= PAGE_SIZE,
+            runs_settle(pre@, r.4@, me as nat),
+            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            got(input@, final(output)@, r),
+    {
+        hide(decode::vp::decode);
+        hide(got);
+        hide(runs_settle);
+        hide(inv);
+        let mut page = [0u8;4096];
+        proof {
+            vp_proofs::lemma_zero_page(page@);
+            proofs::lemma_apic_partition(pre@, input@);
+        }
+        let (p, index) = (read_u64(input, 0), read_u32(input, 8));
+        let (r, size, post, lin, _out, bytes) = self.get_vp_apic_state(
+            p,
+            index,
+            count,
+            first,
+            &mut page,
+            me,
+            pre,
+        );
+        let ghost before = output@;
+        proof {
+            proofs::lemma_apic_decode(pre@, lin@, me as nat, input@, value(GET_VP_STATE));
+        }
+        match r {
+            Ok(()) => {
+                write_u64(output, 0, size);
+                let ran = (
+                    code::SUCCESS,
+                    8,
+                    post,
+                    Ghost(Output::State { regs: _out@ }),
+                    lin,
+                    post,
+                    Ghost(page@),
+                    bytes,
+                );
+                proof {
+                    proofs::lemma_apic_got_read(
+                        lin@,
+                        input@,
+                        page@,
+                        _out@,
+                        size,
+                        before,
+                        output@,
+                        ran,
+                    );
+                }
+                ran
+            },
+            Err(Error::Invalid(Reason::Buffer)) => {
+                write_u64(output, 0, size);
+                let ran = (
+                    code::INSUFFICIENT_BUFFER,
+                    8,
+                    post,
+                    Ghost(Output::None),
+                    lin,
+                    lin,
+                    Ghost(page@),
+                    Ghost(Seq::empty()),
+                );
+                proof {
+                    proofs::lemma_apic_got_short(lin@, input@, size, before, output@, ran);
+                }
+                ran
+            },
+            Err(e) => {
+                let ghost after = if e == Error::Invalid(Reason::VpState) {
+                    lin@
+                } else {
+                    post@
+                };
+                let ran = (
+                    status(e),
+                    0,
+                    post,
+                    Ghost(Output::None),
+                    lin,
+                    Ghost(after),
+                    Ghost(page@),
+                    Ghost(Seq::empty()),
+                );
+                proof {
+                    if e == Error::Invalid(Reason::State) {
+                        // Dormant until S14 (#2049), which gives a VP of a stage B child in setup
+                        // its `APIC` state.
+                        self.lemma_stage_a(pre@);
+                        hv_spec::state::proofs::lemma_stage_a(pre@);
+                    } else {
+                        proofs::lemma_apic_got_failed(
+                            pre@,
+                            lin@,
+                            post@,
+                            me as nat,
+                            e,
+                            input@,
+                            page@,
+                            output@,
+                            ran,
+                        );
+                    }
+                }
+                ran
+            },
+        }
+    }
+
+    /// SET_VP_STATE of the `APIC` state of a stage B child's VP, from input page `input`, from CPU
+    /// `me`, once `set_vp_state_call` found that the header and the pages, `count` of them from
+    /// root frame `first`, pass their checks (`state_pages`): the table's `set_vp_apic_state`,
+    /// which reads the state from the start of the first page, over what it takes from the VP's
+    /// register page.
+    #[verifier::spinoff_prover]
+    fn set_apic_state_call(
+        &mut self,
+        pre: Ghost<State>,
+        me: u32,
+        input: &Page,
+        count: u32,
+        first: u64,
+    ) -> (r: StateRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            count == le_u32(input@, 16),
+            count <= VP_STATE_MAX_PAGES,
+            le_u32(input@, 20) == 0,
+            le_u32(input@, 12) == state_type::APIC.0,
+            apic_partition(pre@, decode::header_vp(input@)),
+            forall|k: int|
+                0 <= k < count ==> root_ram(pre@, #[trigger] le_u64(input@, 24 + 8 * k) as nat),
+            count > 0 ==> first == le_u64(input@, 24) && root_ram(pre@, first as nat),
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            r.1 == 0,
+            runs_settle(pre@, r.4@, me as nat),
+            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            set_ran(input@, r),
+    {
+        hide(decode::vp::decode);
+        hide(set_ran);
+        hide(runs_settle);
+        hide(inv);
+        let (mut page, mut state) = ([0u8;4096], [0u8;4096]);
+        proof {
+            vp_proofs::lemma_zero_page(page@);
+            proofs::lemma_apic_partition(pre@, input@);
+            reveal(tsc_register);
+            reveal(tsc_offset_property);
+        }
+        let (p, index) = (read_u64(input, 0), read_u32(input, 8));
+        let (r, post, lin) = self.set_vp_apic_state(
+            p,
+            index,
+            count,
+            first,
+            &mut page,
+            &mut state,
+            me,
+            pre,
+        );
+        proof {
+            proofs::lemma_apic_decode(pre@, lin@, me as nat, input@, value(SET_VP_STATE));
+        }
+        match r {
+            Ok(()) => {
+                let ran = (
+                    code::SUCCESS,
+                    0,
+                    post,
+                    Ghost(Output::None),
+                    lin,
+                    post,
+                    Ghost(page@),
+                    Ghost(state@),
+                );
+                proof {
+                    proofs::lemma_apic_set_ok::<V>(input@, ran);
+                }
+                ran
+            },
+            Err(e) => {
+                let ghost after = if e == Error::Invalid(Reason::VpState) {
+                    lin@
+                } else {
+                    post@
+                };
+                let ran = (
+                    status(e),
+                    0,
+                    post,
+                    Ghost(Output::None),
+                    lin,
+                    Ghost(after),
+                    Ghost(page@),
+                    Ghost(state@),
+                );
+                proof {
+                    match e {
+                        Error::Invalid(Reason::RegisterValue) => {
+                            proofs::lemma_apic_set_value::<V>(input@, ran);
+                        },
+                        Error::Invalid(Reason::Parameter) => proofs::lemma_apic_set_malformed(
+                            input@,
+                            ran,
+                        ),
+                        Error::Invalid(Reason::Buffer) => proofs::lemma_apic_set_short(input@, ran),
+                        Error::Invalid(Reason::State) => {
+                            // Dormant until S14 (#2049), which gives a VP of a stage B child in
+                            // setup its `APIC` state.
+                            self.lemma_stage_a(pre@);
+                            hv_spec::state::proofs::lemma_stage_a(pre@);
+                        },
+                        _ => proofs::lemma_apic_set_failed(e, input@, ran),
                     }
                 }
                 ran
