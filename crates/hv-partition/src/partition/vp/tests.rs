@@ -1165,3 +1165,93 @@ fn a_stage_b_vp_reads_its_apic_registers_from_its_apic_side() {
         Ok([0xfee0_0900, 0].to_vec())
     );
 }
+
+/// Sets registers `pairs` of stage B VP `index` of child `p`, over the register page's dirty
+/// fields `dirty`; the call holds no VP once it returns.
+fn set_apic_registers(
+    t: &mut Table,
+    p: u64,
+    index: u32,
+    pairs: &[(u32, u128)],
+    dirty: &[(u32, u128)],
+) -> Result<(), Error> {
+    dirty_page(t, p, index, dirty);
+    let mut page = [0xa5; 4096];
+    let r = t.set_apic_registers(p, index, pairs, &mut page, ME, Ghost::assume_new());
+    assert!(t.vps.held.is_none());
+    r.0
+}
+
+#[test]
+fn a_stage_b_vp_writes_its_apic_registers_to_its_apic_side_all_or_none() {
+    use hv_abi_verus::register::register_name::{CR8, INTERNAL_ACTIVITY_STATE as ACTIVITY};
+    let mut t = child(3);
+    t.children[1].as_mut().unwrap().apic = true;
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    // The side takes CR8 and the activity, in their order, and the record RAX, over the register
+    // page's RCX.
+    let pairs = [(CR8.0, 3), (RAX, 1), (CR8.0, 5), (ACTIVITY.0, 1)];
+    assert_eq!(
+        set_apic_registers(&mut t, 1, 0, &pairs, &[(RCX, 2)]),
+        Ok(())
+    );
+    let names = [CR8.0, ACTIVITY.0, RAX, RCX, RBX];
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &names, &[]),
+        Ok([5, 1, 1, 2, 0].to_vec())
+    );
+    // A value that the side refuses, or one that the record can't hold, fails the write whole.
+    let invalid = Err(Error::Invalid(Reason::RegisterValue));
+    for pairs in [[(RAX, 7), (CR8.0, 0x10)], [(CR8.0, 9), (RBX, INVALID)]] {
+        assert_eq!(set_apic_registers(&mut t, 1, 0, &pairs, &[]), invalid);
+    }
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &names, &[]),
+        Ok([5, 1, 1, 2, 0].to_vec())
+    );
+    // Only the side's write of the activity changes it: the call doesn't make the VP active.
+    assert_eq!(set_apic_registers(&mut t, 1, 0, &[(RBX, 4)], &[]), Ok(()));
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &names, &[]),
+        Ok([5, 1, 1, 2, 4].to_vec())
+    );
+}
+
+#[test]
+fn a_stage_b_vp_takes_an_initial_apic_id_only_in_setup() {
+    use hv_abi_verus::register::register_name::{APIC_BASE, INITIAL_APIC_ID};
+    let mut t = child(3);
+    t.children[1].as_mut().unwrap().apic = true;
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(
+        set_apic_registers(&mut t, 1, 0, &[(INITIAL_APIC_ID.0, 4)], &[]),
+        Ok(())
+    );
+    let names = [INITIAL_APIC_ID.0, RAX, APIC_BASE.0];
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &names, &[]),
+        Ok([4, 0, 0xfee0_0900].to_vec())
+    );
+    // Once the child is finalized, the call holds the VP, and it refuses the ID with every other
+    // pair.
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    assert_eq!(
+        set_apic_registers(&mut t, 1, 0, &[(RAX, 8), (INITIAL_APIC_ID.0, 6)], &[]),
+        Err(Error::Invalid(Reason::State))
+    );
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &names, &[]),
+        Ok([4, 0, 0xfee0_0900].to_vec())
+    );
+    assert_eq!(set_apic_registers(&mut t, 1, 0, &[(RAX, 8)], &[]), Ok(()));
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(
+        set_apic_registers(&mut t, 1, 0, &[(RAX, 9)], &[]),
+        Err(Error::Invalid(Reason::VpState))
+    );
+    t.vps.running.remove(&(1, 0));
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &names, &[]),
+        Ok([4, 8, 0xfee0_0900].to_vec())
+    );
+}
