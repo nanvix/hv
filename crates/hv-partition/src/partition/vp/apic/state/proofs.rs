@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_spec::abi::apic::state::{state_ids, state_regs};
-use hv_spec::abi::apic::{APIC_IRR0, checked, folded_name, irr_word, kept, set_irr};
+use hv_spec::abi::apic::{checked, folded_name, kept, set_irr};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::encode::{dwords, le_bytes};
 use hv_spec::hypercall::vp::{
@@ -10,14 +10,14 @@ use hv_spec::hypercall::vp::{
     values_valid,
 };
 use hv_spec::hypercall::{Call, Output, output, valid};
-use hv_spec::prim::{RegId, Regs, VpRef};
+use hv_spec::prim::{Regs, VpRef};
 use hv_spec::state::{HypercallPage, State, Vp};
 use vstd::prelude::*;
 
 use super::super::super::page::dirty_name;
 use super::super::super::spec::{dirty_list, lists, page_taken};
 use crate::ports::Vps;
-use crate::ports::fold::lemma_set_state;
+use crate::ports::fold::{lemma_set_state, lemma_state_folded};
 use crate::ports::spec::apic_written;
 use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, TSC};
 
@@ -83,20 +83,6 @@ pub(super) proof fn lemma_state_out(s: State, v: VpRef, dirty: Regs)
 {
     reveal(tsc_register);
     assert(!state_ids().contains(tsc_register()));
-}
-
-/// The registers that SetVpState writes for `APIC` state `s` of VP `vp` (hv-spec's
-/// `abi::apic::state::state_regs`) are names that stage B's decoding folds
-/// (`abi::apic::folded_name`): it checks them itself, against the VP's APIC.
-proof fn lemma_state_folded(vp: Vp, s: Seq<u32>)
-    ensures
-        forall|n: RegId| #[trigger] state_regs(vp, s).contains_key(n) ==> folded_name(n),
-{
-    assert forall|n: RegId| #[trigger] state_regs(vp, s).contains_key(n) implies folded_name(n) by {
-        if APIC_IRR0 <= n < APIC_IRR0 + 8 {
-            assert(irr_word(n));
-        }
-    }
 }
 
 /// The register page's dirty fields `changed`, which name distinct fields of the page, are a list

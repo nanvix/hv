@@ -10,14 +10,16 @@
 //!
 //! hv-spec's stage B SetVpState splits the same way (`lemma_set_state`): the APIC side's write
 //! (`spec::apic_written`), then the record's registers over it. Only the side's writes name the
-//! IRR's words or drop the latched INIT and SIPI (`lemma_unlatched`).
+//! IRR's words or drop the latched INIT and SIPI (`lemma_unlatched`), and the `APIC` state's
+//! registers are all names that the side folds (`lemma_state_folded`).
 
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
+use hv_spec::abi::apic::state::state_regs;
 use hv_spec::abi::apic::{
-    APIC_BLOB, APIC_ISR0, APIC_TMR0, apic_names, apic_of, base_effect, folded_name, irr_word, kept,
-    set_irr, stored,
+    APIC_BLOB, APIC_IRR0, APIC_ISR0, APIC_TMR0, apic_names, apic_of, base_effect, folded_name,
+    irr_word, kept, set_irr, stored,
 };
 use hv_spec::abi::decode::le_u32;
 use hv_spec::abi::decode::le_u128;
@@ -271,6 +273,20 @@ pub proof fn lemma_unlatched(events: Set<Event>, regs: Regs, w: Regs)
         unlatched(events, regs) == unlatched(events, w),
 {
     reveal(unlatched);
+}
+
+/// The registers that SetVpState writes for `APIC` state `s` of VP `vp` (hv-spec's
+/// `abi::apic::state::state_regs`) are names that stage B's decoding folds
+/// (`abi::apic::folded_name`): it checks them itself, against the VP's APIC.
+pub proof fn lemma_state_folded(vp: Vp, s: Seq<u32>)
+    ensures
+        forall|n: RegId| #[trigger] state_regs(vp, s).contains_key(n) ==> folded_name(n),
+{
+    assert forall|n: RegId| #[trigger] state_regs(vp, s).contains_key(n) implies folded_name(n) by {
+        if APIC_IRR0 <= n < APIC_IRR0 + 8 {
+            assert(irr_word(n));
+        }
+    }
 }
 
 /// A stage B SetVpState (hv-spec's `hypercall::vp::set_state`) on VP `x` of the register page's
