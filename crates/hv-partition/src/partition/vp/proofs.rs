@@ -1054,6 +1054,51 @@ pub(super) proof fn lemma_held<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     assert(pre.with_vp(v, vp).vp(v) == vp);
 }
 
+/// What a write's hold of VP `index` of child `p` hands over (`held_at`), as the write's checks
+/// need it: the table `mid`, its VP directory, and the VP as the hold found it, and where the
+/// write takes effect, `lin`.
+pub(super) proof fn lemma_held_at<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    pre: State,
+    lin: State,
+    p: nat,
+    index: nat,
+    held: bool,
+)
+    requires
+        before.held_at(mid, pre, lin, p, index, held),
+    ensures
+        ({
+            let v = VpRef { partition: p, index };
+            let vp = mid.vps.vps(p)[index];
+            &&& before.refines(pre)
+            &&& p <= u16::MAX
+            &&& mid.vps.wf()
+            &&& mid.vps.vps(p).contains_key(index)
+            &&& mid.vps.phase(p) == Some(hv_spec::state::Phase::Setup) || mid.vps.held() == Some(v)
+            &&& mid.vps.held() is Some == held
+            &&& lin == pre.with_vp(v, vp)
+            &&& lin.vp(v) == vp
+            &&& refreshed(pre, lin, v)
+            &&& inv(lin)
+            &&& lin.is_child(p)
+            &&& vp.run is Idle
+            &&& lin.partitions[p].apic == before.child(p).apic
+            &&& (lin.partitions[p].phase is Finalized) == held
+            &&& (pre.partitions[p].phase is Finalized) == held
+            &&& stage_b(vp) == before.child(p).apic
+        }),
+{
+    let v = VpRef { partition: p, index };
+    lemma_register_slot(before, pre, v);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(stage_b(before.vps.vps(p)[index]) == before.child(p).apic) by {
+        reveal(Partitions::wf);
+    }
+    assert(lin.vp(v) == mid.vps.vps(p)[index]);
+}
+
 /// A table whose VP directory gave VP `v` of a stage A child the registers `regs`, none of which
 /// marks a stage B VP, but the TSC, over those of `vp`, where the call found it, and the activity
 /// `activity`, and whose child `v.partition` has TSC offset `offset` if it's set, refines the

@@ -4,26 +4,32 @@
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{apic_id, checked, derived, folded_name, ids_unique, kept, set_irr};
 use hv_spec::abi::reg;
+use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::{
-    idle_child_vp, own_regs, page_registers, page_regs_valid, tsc_register, unlatched, values_valid,
+    idle_child_vp, own_regs, page_registers, page_regs_valid, set_page, set_state, tsc_register,
+    unlatched, values_valid,
 };
-use hv_spec::hypercall::{Output, output, valid};
-use hv_spec::prim::{RegId, Regs, VpRef};
-use hv_spec::state::{Partition, State, Vp};
+use hv_spec::hypercall::{Call, Output, output, valid};
+use hv_spec::invariant::inv;
+use hv_spec::prim::{PartitionId, ROOT, RegId, Regs, VpRef};
+use hv_spec::state::proofs::lemma_vp_update;
+use hv_spec::state::{Activity, Event, Partition, State, Vp};
 use vstd::prelude::*;
 
+use super::super::super::spec::*;
 use super::super::page::dirty_name;
 use super::super::proofs::{lemma_regs_of_present, lemma_regs_of_take};
 use super::super::spec::{
     apic_checks, apic_lists, apic_registers, dirty_list, lists, page_taken, pairs_valid,
-    record_entries, records_regs, regs_of, taken, valid_all, written,
+    record_entries, records_regs, refreshed, regs_of, taken, valid_all, written,
 };
 use super::*;
 use crate::ports::fold::{lemma_apic_fold_names, lemma_record_regs, lemma_set_state};
 use crate::ports::spec::{
-    apic_fold, apic_held, apic_read, apic_written, record_regs, record_valid, stage_b, stage_b_name,
+    apic_fold, apic_held, apic_read, apic_written, pool_of, record_regs, record_valid, stage_b,
+    stage_b_name,
 };
-use crate::ports::vps::ApicRegs;
+use crate::ports::vps::{ApicRegs, from_child};
 
 verus! {
 
@@ -289,6 +295,30 @@ pub(super) proof fn lemma_checked(low: Regs, w: Regs, r: Regs)
     assert(checked(true, regs) =~= low.union_prefer_right(r));
 }
 
+/// `pre` with VP `v` as a write of its APIC side found it, `found`: the view that the hold found,
+/// `mid`, but its registers, activity, and pending events, which come from the sources that
+/// hv-spec permits at the VP. A call on the VP takes effect there, and it meets the invariant.
+pub(super) proof fn lemma_found(pre: State, v: VpRef, mid: Vp, found: Vp)
+    requires
+        inv(pre),
+        pre.has_vp(v),
+        v.partition != ROOT,
+        mid == (Vp { regs: mid.regs, activity: mid.activity, events: mid.events, ..pre.vp(v) }),
+        found == (Vp { regs: found.regs, activity: found.activity, events: found.events, ..mid }),
+        forall|e: Event| #[trigger] found.events.contains(e) ==> from_child(e, v.partition),
+    ensures
+        refreshed(pre, pre.with_vp(v, found), v),
+        inv(pre.with_vp(v, found)),
+{
+    assert forall|e: Event| #[trigger] found.events.contains(e) implies pre.permitted_source(
+        v,
+        e.source,
+    ) by {
+        reveal(from_child);
+    }
+    lemma_vp_update(pre, v, found);
+}
+
 /// Whether the record's checks pass (`ports::spec::record_valid`) depends only on the VP's CPUID
 /// table, which a write of its APIC side keeps.
 pub(super) proof fn lemma_record_valid<V: Vps>(x: Vp, y: Vp, pairs: Seq<(u32, u128)>, k: nat)
@@ -496,6 +526,177 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
     if rr.contains_key(h) {
         assert(regs_of(pairs).contains_key(h) && regs_of(pairs)[h] == rr[h]);
     }
+}
+
+/// A table whose VP directory gave VP `v` of a stage B child, where the call found it as `vp`,
+/// what hv-spec's SetVpState of registers `regs` with activity `activity` leaves of it
+/// (`hypercall::vp::set_state`): the registers that it stores, but the TSC, the pending events
+/// that the IRR's words and the latches leave, and the activity. Its child `v.partition` has TSC
+/// offset `offset` if it's set, and the hypercall page that the registers give. It refines the
+/// state after SetVpState on `pre` with the VP as found, with output offset `o`.
+pub(super) proof fn lemma_apic_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    pre: State,
+    v: VpRef,
+    vp: Vp,
+    regs: Regs,
+    activity: Activity,
+    offset: Option<u64>,
+    o: int,
+)
+    requires
+        before.refines(pre),
+        before.live(v.partition),
+        before.child(v.partition).apic,
+        before.vps.vps(v.partition).contains_key(v.index),
+        vp.run == before.vps.vps(v.partition)[v.index].run,
+        stage_b(vp),
+        tsc_register() == TSC as nat,
+        tsc_offset_property() == TSC_OFFSET as nat,
+        after == (Partitions { children: after.children, vps: after.vps, ..before }),
+        after.children@ == before.children@.update(
+            v.partition as int,
+            after.children@[v.partition as int],
+        ),
+        after.live(v.partition),
+        after.child(v.partition) == (Child {
+            tsc_offset: if offset is Some {
+                offset
+            } else {
+                before.child(v.partition).tsc_offset
+            },
+            ..before.child(v.partition)
+        }),
+        after.vps.wf(),
+        after.vps.cpus() == before.vps.cpus(),
+        after.vps.enterable() == before.vps.enterable(),
+        after.vps.held() == before.vps.held(),
+        forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
+        forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
+        forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
+        forall|q: nat|
+            q != v.partition ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat|
+            q != v.partition ==> #[trigger] after.vps.hypercall_page(q)
+                == before.vps.hypercall_page(q),
+        after.vps.hypercall_page(v.partition) == set_page(
+            before.vps.hypercall_page(v.partition),
+            regs,
+        ),
+        after.vps.tsc_offset(v.partition) == tsc_offset_of(after.child(v.partition).tsc_offset),
+        after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(
+            v.index,
+            Vp {
+                regs: vp.regs.union_prefer_right(own_regs(kept(regs)).remove(tsc_register())),
+                activity,
+                events: set_irr(unlatched(vp.events, regs), regs),
+                ..vp
+            },
+        ),
+        regs.contains_key(TSC as nat) == offset is Some,
+        offset is Some ==> o == offset->0 as int,
+    ensures
+        after.refines(set_state(pre.with_vp(v, vp), v, regs, activity, o)),
+        crate::partition::o1::call::kept(after, before),
+{
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies before.live(q) && after.child(
+        q,
+    ).space == before.child(q).space by {
+        assert(after.children@[q as int] == before.children@[q as int] || q == v.partition);
+    }
+    crate::partition::o1::call::lemma_kept_root(before, after);
+    let p = v.partition;
+    let lin = pre.with_vp(v, vp);
+    let post = set_state(lin, v, regs, activity, o);
+    crate::partition::stats::proofs::lemma_counted_slot(before, p);
+    crate::partition::stats::proofs::lemma_counted_same(before.child(p), after.child(p));
+    crate::partition::stats::proofs::lemma_counted_update(
+        before.children@,
+        p as int,
+        after.children@[p as int],
+    );
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(before.vps.hypercall_page(p) == lin.partitions[p].hypercall_page);
+    if regs.dom().disjoint(page_registers()) {
+        // A write of none of the page's registers keeps the page.
+        assert(page_registers().contains(HYPERCALL as nat));
+        assert(page_registers().contains(GUEST_OS_ID as nat));
+        assert(set_page(before.vps.hypercall_page(p), regs) == before.vps.hypercall_page(p));
+    }
+    assert(lin.vp(v) == vp);
+    assert(lin.partitions[p].apic);
+    assert(post.partitions.dom() =~= pre.partitions.dom());
+    assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        assert(before.vps.phase(q) == before.phase(q));
+    }
+    assert(after.vps.vps(p).dom() =~= before.vps.vps(p).dom());
+    assert forall|q: PartitionId|
+        #![trigger after.vps.vps(q)]
+        after.vps.vps(q).is_empty() implies after.vps.metadata(q).is_empty() by {
+        if q == p {
+            assert(after.vps.vps(q).contains_key(v.index));
+        }
+    }
+    assert forall|q: PartitionId| #![trigger after.vps.vps(q)] !after.live(q) implies after.vps.vps(
+        q,
+    ).is_empty() by {
+        assert(!before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId, i: nat|
+        #![trigger after.vps.vps(q)[i]]
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS
+        && stage_b(after.vps.vps(q)[i]) == after.child(q).apic by {
+        assert(before.live(q));
+        if q != p || i != v.index {
+            assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
+        }
+    }
+    assert forall|q: PartitionId|
+        #![trigger after.vps.tsc_offset(q)]
+        after.live(q) implies after.vps.tsc_offset(q) == tsc_offset_of(
+        after.child(q).tsc_offset,
+    ) by {
+        if q != p {
+            assert(before.live(q));
+            assert(before.vps.tsc_offset(q) == tsc_offset_of(before.child(q).tsc_offset));
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q == p {
+            assert(post.partitions[q].vps =~= after.vps.vps(q));
+            assert(post.partitions[q].hypercall_page == after.vps.hypercall_page(q));
+            if offset is Some {
+                assert(post.partitions[q].props =~= props(after.child(q).tsc_offset));
+            }
+        } else {
+            assert(after.child(q) == before.child(q));
+        }
+    }
+    crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
+    crate::partition::o1::table::lemma_discs_kept(before, after);
+    crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 } // verus!
