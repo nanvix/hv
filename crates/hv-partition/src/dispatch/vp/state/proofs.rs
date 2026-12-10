@@ -419,7 +419,7 @@ pub(super) proof fn lemma_set_value<V: Vps>(pre: State, me: CpuId, input: Seq<u8
     let vp = lin.vp(v);
     let low = decode::vp::taken(r.6@, vp);
     let xregs = xsave_regs(vp, r.7@)->Some_0;
-    vp_proofs::lemma_vp_stage_a(pre, lin, v, me);
+    hv_spec::state::proofs::lemma_stage_a(lin);
     assert(low == taken::<V>(dirty(r.6@), vp));
     decode::vp::lemma_merged(vp, low, xregs);
     let call = Call::SetVpState { vp: v, regs: merged(vp, low, xregs), activity: vp.activity };

@@ -665,6 +665,70 @@ fn set_vp_registers_names_the_hypercall_pages_registers_only_while_hv_keeps_the_
     assert_eq!(t.directory().page_msrs[&1], (0x8100_0000_0000_0000, 0x1000));
 }
 
+#[test]
+fn set_vp_registers_takes_initial_apic_id_for_a_stage_b_child_in_setup_only() {
+    let (rax, cr8, id) = (
+        register_name::RAX.0,
+        register_name::CR8.0,
+        register_name::INITIAL_APIC_ID.0,
+    );
+    let page = set_registers(1, 0, 2, &[(rax, 7, 0), (id, 3, 0)]);
+    let mut t = child_with_vp(false);
+    assert_eq!(
+        t.set_vp_registers_call(pre(), ME, &page).0,
+        code::UNKNOWN_REGISTER_NAME
+    );
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    t.stage_b(1);
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    assert_eq!(t.set_vp_registers_call(pre(), ME, &page).0, code::SUCCESS);
+    // The APIC side refuses a CR8 above 0Fh, and the double a dirty XMM0 of all ones from the
+    // register page; a reserved dirty bit fails the call first. Each leaves the VP as it was.
+    let cr8_page = set_registers(1, 0, 2, &[(rax, 8, 0), (cr8, 0x10, 0)]);
+    assert_eq!(
+        t.set_vp_registers_call(pre(), ME, &cr8_page).0,
+        code::INVALID_REGISTER_VALUE
+    );
+    let rax_page = set_registers(1, 0, 1, &[(rax, 9, 0)]);
+    let mut registers = [0; PAGE_SIZE];
+    put(&mut registers, 4, 1 << 2, 4);
+    registers[160..176].copy_from_slice(&INVALID.to_le_bytes());
+    t.directory()
+        .register_pages
+        .get_mut()
+        .insert((1, 0), registers);
+    assert_eq!(
+        t.set_vp_registers_call(pre(), ME, &rax_page).0,
+        code::INVALID_REGISTER_VALUE
+    );
+    put(&mut registers, 4, 1 << 2 | 1 << 5, 4);
+    t.directory()
+        .register_pages
+        .get_mut()
+        .insert((1, 0), registers);
+    assert_eq!(
+        t.set_vp_registers_call(pre(), ME, &rax_page).0,
+        code::INVALID_PARAMETER
+    );
+    t.directory().register_pages.get_mut().clear();
+    // Once the child is finalized, the ID fails the call, which writes nothing.
+    let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
+    assert_eq!(r, Ok(()));
+    let late = set_registers(1, 0, 2, &[(rax, 6, 0), (id, 4, 0)]);
+    assert_eq!(
+        t.set_vp_registers_call(pre(), ME, &late).0,
+        code::INVALID_PARTITION_STATE
+    );
+    let mut out = [0xff; PAGE_SIZE];
+    let get = get_registers(1, 0, 2, &[id, rax]);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 32));
+    assert_eq!(out[..16], 3u128.to_le_bytes());
+    assert_eq!(out[16..32], 7u128.to_le_bytes());
+}
+
 /// The VMCALL registers of a call with code `code`, fast if `fast`, and RDX and R8 `rdx` and `r8`.
 fn vmcall(code: u16, fast: bool, rdx: u64, r8: u64) -> VmcallRegs {
     let fast = if fast { 1 << 16 } else { 0 };
