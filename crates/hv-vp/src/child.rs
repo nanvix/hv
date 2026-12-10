@@ -334,12 +334,14 @@ pub struct Refused<B> {
 
 /// A stage B VP's latch hold that refused the state that the latches give, from what (T5): the
 /// entries of the VP's history that it found, that it wrote at the timer's expiry, or found if the
-/// timer didn't expire, and that it found last; the VP whose lock it held; and the VP's TSC, at
-/// which the timer expired if it was due (`dispatch::latch::latch_hold`).
+/// timer didn't expire, and that it found last; the instance of the history of the lock that it
+/// held, and the VP whose lock it is (`apic::LocalPred`); and the VP's TSC, at which the timer
+/// expired if it was due (`dispatch::latch::latch_hold`).
 pub struct LatchRefused {
     pub found: LocalHistory::history,
     pub expiry: LocalHistory::history,
     pub last: LocalHistory::history,
+    pub inst: vstd::tokens::InstanceId,
     pub vp: hv_spec::prim::VpRef,
     pub tsc: u64,
 }
@@ -349,9 +351,10 @@ impl<B: ControlBlock> Refused<B> {
     /// fails: every place of the record holds what it held as the dispatch found it, with its
     /// areas (`kept`) and `redo_pic`; the VMM's inputs stay untaken, with their dirty bits; and a
     /// latch hold's refusal is `Refusal::Invalid`, which the glue reports as INVALID_REGISTER_VALUE
-    /// (#1911), with its write at the timer's expiry, if the timer was due, as hv-spec's
-    /// `Step::Expire` (`dispatch::latch::spec::expiry`), and no write of the VP's history after
-    /// it, so that its latches stay latched and its run page's NMI doesn't pend.
+    /// (#1911), with its entries all of its lock's history, its write at the timer's expiry, if the
+    /// timer was due, as hv-spec's `Step::Expire` (`dispatch::latch::spec::expiry`), and no write
+    /// of the VP's history after it, so that its latches stay latched and its run page's NMI doesn't
+    /// pend.
     pub open spec fn ok(self) -> bool {
         &&& kept(self.found, self.left)
         &&& forall|m: Loc|
@@ -361,6 +364,9 @@ impl<B: ControlBlock> Refused<B> {
         &&& !self.took
         &&& self.latched matches Some(h) ==> {
             &&& self.refusal is Invalid
+            &&& h.found.instance_id() == h.inst
+            &&& h.expiry.instance_id() == h.inst
+            &&& h.last.instance_id() == h.inst
             &&& h.found.value() is Some
             &&& h.expiry.value() is Some
             &&& h.expiry.key() == h.found.key() || h.expiry.key() == h.found.key() + 1

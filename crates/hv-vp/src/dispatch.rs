@@ -322,10 +322,13 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let tsc = host.tsc().wrapping_add(host.tsc_offset());
+                                let (lock, instance) = host.apic_bus().local();
                                 let hold = latch::latch_hold::<P, H, M>(
                                     cpu,
                                     rec,
                                     host,
+                                    lock,
+                                    instance,
                                     nmi,
                                     pic,
                                     window,
@@ -358,7 +361,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                                     found: hold.2@.0,
                                                     expiry: hold.2@.1,
                                                     last: hold.2@.2,
-                                                    vp: hold.3@,
+                                                    inst: instance@.id(),
+                                                    vp: lock.pred().vp,
                                                     tsc,
                                                 },
                                             );

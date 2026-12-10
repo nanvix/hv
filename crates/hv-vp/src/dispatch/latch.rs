@@ -18,10 +18,16 @@
 //! tag before its next entry, whatever CPU it last ran on.
 
 use vstd::prelude::*;
+use vstd::rwlock::RwLock;
 
 #[cfg(verus_only)]
+use hv_hwspec::lapic::access::Apic;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::local::error_allows;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::timer::expire_allows;
+#[cfg(verus_only)]
 use hv_spec::exit::written_events;
-use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
 use hv_spec::state::{Event, IrqSource};
 use hv_virt::block::ControlBlock;
@@ -31,6 +37,7 @@ use hv_virt::processor::Processor;
 
 use super::invalid;
 use crate::apic::halt::{Halt, Waiting, decide};
+use crate::apic::history::LocalHistory;
 #[cfg(verus_keep_ghost)]
 use crate::apic::latch::spec::applied;
 use crate::apic::plan::Entries;
@@ -43,7 +50,7 @@ use crate::apic::proofs::{
 };
 #[cfg(verus_keep_ghost)]
 use crate::apic::send::proofs::lemma_nmi_tied;
-use crate::apic::{Activity, LocalCell};
+use crate::apic::{Activity, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use crate::apic::{lemma_sourced, tied, view_of};
 use crate::child::Host;
@@ -78,38 +85,42 @@ verus! {
 
 /// Applies the latched INIT and SIPI of the stage B VP of record `rec`, whose dispatch took the
 /// VMM's inputs into the record, and decides what hv does with the VP, in one hold of the VP's
-/// lock, with `nmi` the run page's NMI, `pic` the PIC's vector in the run page, `window` the VMM's
-/// request for the interrupt window, and `tsc` the VP's TSC now (the root's plus the partition's
-/// offset, wrapping), at which the timer expires first if it's due. INIT applies first, then a
-/// SIPI that starts the VP: one that INIT left waiting for it, or that waited already
-/// (`apic::latch::spec::started`). The record that they give must pass DispatchVp's checks of its
-/// state, with MSR rules `rules` (`super::invalid`); it returns `None` if it fails them, with every
-/// place of the record holding its value from before the latches, and no write of the VP's history
-/// after the timer's expiry, whose write it states as for a dispatch that succeeds
-/// (`spec::expiry`). Otherwise it returns `Some` of hv's decision for the VP from the side and the
-/// record that the latches left, `None` for a VP that they leave active, as `spec::latch_holds`
-/// says, or of `Halt::Interrupt`, hv's own return, for a slot that holds no APIC side, which a
-/// dispatch never finds, and whether an INIT applied. A processor's INIT flushes its TLBs, so an
-/// INIT that applies leaves the record with no CPU whose translations are current for the VP
-/// (`Record::last_cpu`, as a call that sets the VP's registers does), and the dispatch's flush
-/// decision flushes the VP's tag before its next entry (`super::Binding::stale`). It also returns
-/// the entries of the VP's history that the hold found, that it wrote at the timer's expiry, or
-/// found if the timer didn't expire, and that it wrote last, and the VP whose lock it holds
-/// (`apic::LocalPred::vp`), whose events the expiry pends.
+/// lock `lock`, whose APIC side and history are `lock`'s and `instance`'s, with `nmi` the run
+/// page's NMI, `pic` the PIC's vector in the run page, `window` the VMM's request for the interrupt
+/// window, and `tsc` the VP's TSC now (the root's plus the partition's offset, wrapping), at which
+/// the timer expires first if it's due. INIT applies first, then a SIPI that starts the VP: one
+/// that INIT left waiting for it, or that waited already (`apic::latch::spec::started`). The
+/// record that they give must pass DispatchVp's checks of its state, with MSR rules `rules`
+/// (`super::invalid`); it returns `None` if it fails them, with every place of the record holding
+/// its value from before the latches, and no write of the VP's history after the timer's expiry,
+/// whose write it states as for a dispatch that succeeds (`spec::expiry`). Otherwise it returns
+/// `Some` of hv's decision for the VP from the side and the record that the latches left, `None`
+/// for a VP that they leave active, as `spec::latch_holds` says, or of `Halt::Interrupt`, hv's own
+/// return, for a slot that holds no APIC side, which a dispatch never finds, and whether an INIT
+/// applied. A processor's INIT flushes its TLBs, so an INIT that applies leaves the record with no
+/// CPU whose translations are current for the VP (`Record::last_cpu`, as a call that sets the VP's
+/// registers does), and the dispatch's flush decision flushes the VP's tag before its next entry
+/// (`super::Binding::stale`). It also returns the entries of the VP's history that the hold found,
+/// that it wrote at the timer's expiry, or found if the timer didn't expire, and that it wrote
+/// last, all of `instance`'s. The expiry pends its events from the VP whose lock it is
+/// (`apic::LocalPred::vp`).
 // Only ghost code reads the history's instance, and plain builds erase ghost code; the hold needs
-// each of its eight inputs.
+// each of its ten inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
 pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &P,
     rec: &mut Record<P::Block>,
     host: &H,
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
     nmi: bool,
     pic: Option<u8>,
     window: bool,
     tsc: u64,
     rules: MsrRules,
-) -> (r: (Option<Option<Halt>>, bool, Tracked<Entries>, Ghost<VpRef>))
+) -> (r: (Option<Option<Halt>>, bool, Tracked<Entries>))
     requires
+        lock.pred().inst == instance@.id(),
         old(rec).areas::<M>(),
         xstate_ok(*old(rec)),
         pic matches Some(v) ==> 16 <= v,
@@ -123,6 +134,9 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         },
         r.1 ==> r.0 is Some,
         xstate_ok(*final(rec)),
+        r.2@.0.instance_id() == instance@.id(),
+        r.2@.1.instance_id() == instance@.id(),
+        r.2@.2.instance_id() == instance@.id(),
         r.0 is None ==> {
             &&& forall|m: Loc|
                 #![trigger at(*final(rec), m)]
@@ -137,7 +151,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
                 r.2@.0.value()->Some_0,
                 r.2@.1.value()->Some_0,
                 r.2@.1.key() == r.2@.0.key(),
-                r.3@,
+                lock.pred().vp,
                 tsc,
             )
         },
@@ -153,7 +167,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
                 r.2@.1.value()->Some_0,
                 r.2@.2.value()->Some_0,
                 r.2@.1.key() == r.2@.0.key(),
-                r.3@,
+                lock.pred().vp,
                 nmi,
                 waiting(*final(rec), window),
                 pic,
@@ -162,7 +176,6 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
             )
         },
 {
-    let (lock, instance) = host.apic_bus().local();
     let ghost vp = lock.pred().vp;
     let (cell, handle) = lock.acquire_write();
     let LocalCell { local: held, clock: Tracked(mut clock) } = cell;
@@ -171,7 +184,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         Some(l) => l,
         None => {
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
-            return (Some(Some(Halt::Interrupt)), false, Tracked((found, found, found)), Ghost(vp));
+            return (Some(Some(Halt::Interrupt)), false, Tracked((found, found, found)));
         },
     };
     let ghost (first, start) = (l, view_of(Some(l))->Some_0);
@@ -185,6 +198,15 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         proof {
             lemma_written_sourced(start.events, l.vlapic@.1, vp);
             lemma_written_latches(start.events, l.vlapic@.1, vp);
+            // The vLAPIC's step at the expiry, as `expire` gives it.
+            let mid = choose|mid: Apic|
+                #![trigger error_allows(first.vlapic@.1.ints.errors, mid, l.vlapic@.1)]
+                expire_allows(first.vlapic@.1, first.vlapic@.2, mid, l.vlapic@.2) && error_allows(
+                    first.vlapic@.1.ints.errors,
+                    mid,
+                    l.vlapic@.1,
+                );
+            assert(expire_allows(start.apic, start.deadline, mid, expired.deadline));
             lemma_expiry_tied(start, vp, tsc, expired);
             before = instance.borrow().write(Some(expired), &mut clock);
         }
@@ -219,7 +241,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     if refused {
         let tracked last = instance.borrow().observe(&clock);
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (None, false, Tracked((found, before, last)), Ghost(vp));
+        return (None, false, Tracked((found, before, last)));
     }
     // The record that the latches give passed the checks: the run page's NMI pends, and the latches
     // apply to the APIC side.
@@ -314,7 +336,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     if init_latched {
         rec.last_cpu = None;
     }
-    (Some(d), init_latched, Tracked((found, before, last)), Ghost(vp))
+    (Some(d), init_latched, Tracked((found, before, last)))
 }
 
 /// Applies INIT to the stage B VP of record `rec` if `inits`, and then the SIPI of vector `starts`
