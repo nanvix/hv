@@ -165,7 +165,7 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
 /// the root's TSC now (`apic::timer::reported`), and 0 for a stage A VP's.
 fn run_page_deadline<B: ControlBlock, H: Host<B>>(host: &H, apic: bool) -> u64 {
     if apic {
-        let (lock, _) = host.local();
+        let (lock, _) = host.apic_bus().local();
         reported(armed_deadline(lock), host.tsc(), host.tsc_offset())
     } else {
         0
@@ -309,7 +309,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         return (Err(refused), None);
     }
     let mut claim = slot.run(claim, binding.cpu);
-    let (stop, deadline) = {
+    let (stop, deadline, wake) = {
         let rec = claim.get_mut();
         // A checkable record stays checkable through the run: loading and clearing the block keep
         // its guest state, canonical form, and filter, the host's switch keeps the block, and the
@@ -331,8 +331,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         proof {
             assert(ok ==> checkable(*rec, caps));
         }
-        let (stop, handled, entered, untaken) = match asleep {
-            Some(stop) => (stop, 0, false, pic),
+        let (stop, handled, entered, untaken, wake) = match asleep {
+            Some(stop) => (stop, 0, false, pic, None),
             None => run(cpu, rec, host, pic),
         };
         pic = untaken;
@@ -387,10 +387,11 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);
         }
-        (stop, run_page_deadline::<P::Block, H>(host, rec.apic))
+        (stop, run_page_deadline::<P::Block, H>(host, rec.apic), wake)
     };
     binding.last = Some(key);
-    host.ended(stop, pic, deadline, WakeSet([0;32]));
+    // A shutdown may supersede the interrupted stop, but not a receiver's completed delivery.
+    host.ended(stop, pic, deadline, wake.unwrap_or(WakeSet([0;32])));
     if let Stop::Shutdown = stop {
         return (Ok(stop), Some(claim));
     }

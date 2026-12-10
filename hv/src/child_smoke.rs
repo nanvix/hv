@@ -43,9 +43,7 @@ use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
-use hv_vp::apic::history::LocalHistory;
-use hv_vp::apic::{LocalCell, LocalPred};
-use hv_vp::child::{Events, Handled, Host, Stop, Windows};
+use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VP_TAG, dispatch};
@@ -55,13 +53,12 @@ use hv_vp::root::complete;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
-use vstd::rwlock::RwLock;
 
 use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::PerCpu;
 use crate::vmx::physical;
-use crate::{apic, stop};
+use crate::{apic, smp, stop};
 
 /// A 4-KByte page of the child's setup.
 #[repr(C, align(4096))]
@@ -261,9 +258,10 @@ impl SmokeBackend for Vmx {
 /// NMIs that go to hv's NMI handler, and CPUID, which hv answers with zeros. It counts, in a
 /// dispatch, the CPUIDs that it answered, the entries, and the exits that reached the processor,
 /// and keeps the kind of the last of those exits. `vp` is the VP that the dispatch holds, whose
-/// slot's APIC side is `local`'s.
+/// slot holds its APIC side.
 struct Smoke<K> {
     vp: u64,
+    cpu: u32,
     cpuids: u32,
     entries: u32,
     exits: u32,
@@ -272,9 +270,10 @@ struct Smoke<K> {
 }
 
 impl<K> Smoke<K> {
-    fn new(vp: u64) -> Self {
+    fn new(vp: u64, cpu: u32) -> Self {
         Smoke {
             vp,
+            cpu,
             cpuids: 0,
             entries: 0,
             exits: 0,
@@ -285,6 +284,9 @@ impl<K> Smoke<K> {
 }
 
 impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
+    type Memory = Image;
+    type Kicks = smp::VpKicks;
+
     fn inputs(&mut self, _: &Record<K::Block>) -> Option<Inputs> {
         Some(Inputs {
             fields: [(0, 0); MAX_FIELDS],
@@ -324,13 +326,14 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn assert(&mut self, _: Injection) {}
 
-    fn local(
-        &self,
-    ) -> (
-        &RwLock<LocalCell, LocalPred>,
-        Tracked<&LocalHistory::Instance>,
-    ) {
-        directory::<K>().slot(0, self.vp).local()
+    fn apic_bus(&self) -> ApicBus<'_, Record<K::Block>, Image, smp::VpKicks> {
+        ApicBus {
+            directory: directory::<K>(),
+            partition: 0,
+            vp: self.vp as u8,
+            cpu: u64::from(self.cpu),
+            kicks: &smp::VpKicks,
+        }
     }
 
     fn refresh(&mut self) -> bool {
@@ -531,7 +534,7 @@ fn go_vp<K: SmokeBackend>(
 ) -> Ran {
     let directory = directory::<K>();
     let slot = directory.slot(0, vp);
-    let mut host = Smoke::<K>::new(vp);
+    let mut host = Smoke::<K>::new(vp, index);
     let (outcome, shut) = dispatch(
         processor,
         binding,

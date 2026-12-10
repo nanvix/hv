@@ -36,9 +36,7 @@ use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_vp::apic::history::LocalHistory;
-use hv_vp::apic::{LocalCell, LocalPred};
-use hv_vp::child::{Events, Handled, Host, Stop, Windows};
+use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Claim, Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
@@ -54,7 +52,6 @@ use hv_vp::switch::{
 use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
 use vstd::prelude::{Ghost, Tracked};
-use vstd::rwlock::RwLock;
 
 use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
 use crate::backend::{Backend, RootBackend};
@@ -63,7 +60,7 @@ use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::ports::space;
-use crate::{hypercall, mce, memory, mitigation, shootdown, stats, stop, watchdog};
+use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
 /// binding per CPU, which only that CPU uses, for all of its dispatches, as `dispatch`'s flush
@@ -611,6 +608,9 @@ impl<K: RootBackend> Child<'_, K> {
 }
 
 impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
+    type Memory = Frames<K>;
+    type Kicks = smp::VpKicks;
+
     fn inputs(&mut self, rec: &Record<K::Block>) -> Option<Inputs> {
         // `run` checked the partition before the dispatch held the VP, so the partition may have
         // been deleted and its identifier reused meanwhile. Now the held VP keeps the partition, so
@@ -803,13 +803,14 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         }
     }
 
-    fn local(
-        &self,
-    ) -> (
-        &RwLock<LocalCell, LocalPred>,
-        Tracked<&LocalHistory::Instance>,
-    ) {
-        self.slot.local()
+    fn apic_bus(&self) -> ApicBus<'_, Record<K::Block>, Frames<K>, smp::VpKicks> {
+        ApicBus {
+            directory: self.vps,
+            partition: u64::from(self.partition),
+            vp: self.vp as u8,
+            cpu: self.cpu as u64,
+            kicks: &smp::VpKicks,
+        }
     }
 
     fn refresh(&mut self) -> bool {
