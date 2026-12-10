@@ -7,22 +7,27 @@
 //! earlier entries left, and its CPUID, an entry for the record reads only the CPUID
 //! (`abi::value_valid`), and the record's names aren't among those that the side's entries write
 //! (`abi::apic::folded_name`).
+//!
+//! hv-spec's stage B SetVpState splits the same way (`lemma_set_state`): the APIC side's write
+//! (`spec::apic_written`), then the record's registers over it. Only the side's writes name the
+//! IRR's words or drop the latched INIT and SIPI (`lemma_unlatched`).
 
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{
-    APIC_BLOB, APIC_ISR0, APIC_TMR0, apic_names, apic_of, base_effect, folded_name, irr_word,
-    stored,
+    APIC_BLOB, APIC_ISR0, APIC_TMR0, apic_names, apic_of, base_effect, folded_name, irr_word, kept,
+    set_irr, stored,
 };
 use hv_spec::abi::decode::le_u32;
 use hv_spec::abi::decode::le_u128;
 use hv_spec::abi::decode::vp::{apic_entry, folded};
 use hv_spec::abi::reg;
+use hv_spec::hypercall::vp::{own_regs, page_registers, tsc_register, unlatched};
 use hv_spec::prim::{RegId, Regs};
-use hv_spec::state::{Activity, Vp};
+use hv_spec::state::{Activity, Event, Vp};
 
-use super::spec::{apic_fold, apic_held, record_regs, record_valid, stage_b_name};
+use super::spec::{apic_fold, apic_held, apic_written, record_regs, record_valid, stage_b_name};
 
 verus! {
 
@@ -49,7 +54,7 @@ proof fn lemma_record_name(n: nat)
 
 /// The APIC side's fold writes only names that it folds (`abi::apic::folded_name`), never
 /// `APIC_BLOB`.
-proof fn lemma_apic_fold_names(v: Vp, entries: Seq<(u32, u128)>, k: nat)
+pub proof fn lemma_apic_fold_names(v: Vp, entries: Seq<(u32, u128)>, k: nat)
     requires
         k <= entries.len(),
     ensures
@@ -75,7 +80,7 @@ proof fn lemma_apic_fold_names(v: Vp, entries: Seq<(u32, u128)>, k: nat)
 }
 
 /// The record's registers that the entries write are none that the APIC side's entries write.
-proof fn lemma_record_regs(entries: Seq<(u32, u128)>, k: nat)
+pub proof fn lemma_record_regs(entries: Seq<(u32, u128)>, k: nat)
     requires
         k <= entries.len(),
         forall|j: int| 0 <= j < k ==> stage_b_name(#[trigger] entries[j].0 as nat),
@@ -250,6 +255,74 @@ pub proof fn lemma_folded(v: Vp, p: Seq<u8>, entries: Seq<(u32, u128)>, n: nat)
             }
         }
     }
+}
+
+/// hv-spec's `unlatched` drops the latched INIT and SIPI of `events` for registers `regs` as it
+/// does for `w`, when both or neither name the internal activity state, and likewise the `APIC`
+/// state (`abi::apic::APIC_BLOB`): only those writes drop them (`hypercall::vp::clears_latches`).
+/// A stage B write's record registers name neither, so it drops them with or without them.
+pub proof fn lemma_unlatched(events: Set<Event>, regs: Regs, w: Regs)
+    requires
+        regs.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) == w.contains_key(
+            reg(name::INTERNAL_ACTIVITY_STATE),
+        ),
+        regs.contains_key(APIC_BLOB) == w.contains_key(APIC_BLOB),
+    ensures
+        unlatched(events, regs) == unlatched(events, w),
+{
+    reveal(unlatched);
+}
+
+/// A stage B SetVpState (hv-spec's `hypercall::vp::set_state`) on VP `x` of the register page's
+/// fields `low`, below the APIC side's writes `w`, which leave activity `act`, and the record's
+/// registers `r`, leaves the VP as the side's write does (`spec::apic_written`), with `low` and
+/// `r` over it but the TSC, which sets the partition's TSC offset, and the hypercall page's
+/// registers, which the partition keeps. The side writes only the names that it folds
+/// (`abi::apic::folded_name`), and `low` and `r` name none of them, so the IRR's words and the
+/// latches see the side's writes alone.
+pub proof fn lemma_set_state(x: Vp, w: Regs, act: Activity, low: Regs, r: Regs)
+    requires
+        forall|n: RegId| #[trigger] w.contains_key(n) ==> folded_name(n),
+        forall|n: RegId| #[trigger] low.contains_key(n) ==> !folded_name(n),
+        forall|n: RegId| #[trigger] r.contains_key(n) ==> !folded_name(n),
+    ensures
+        ({
+            let regs = low.union_prefer_right(w.union_prefer_right(r));
+            let y = apic_written(x, w, act);
+            Vp {
+                regs: x.regs.union_prefer_right(own_regs(kept(regs)).remove(tsc_register())),
+                activity: act,
+                events: set_irr(unlatched(x.events, regs), regs),
+                ..x
+            } == Vp {
+                regs: y.regs.union_prefer_right(
+                    low.union_prefer_right(r).remove(tsc_register()).remove_keys(page_registers()),
+                ),
+                ..y
+            }
+        }),
+{
+    broadcast use vstd::set::Set::lemma_map_by_contains;
+    broadcast use vstd::set_lib::range_set_properties;
+
+    reveal(tsc_register);
+    let regs = low.union_prefer_right(w.union_prefer_right(r));
+    let y = apic_written(x, w, act);
+    // Neither the TSC nor the hypercall page's registers are names that the side folds.
+    assert(!folded_name(tsc_register()));
+    assert(!folded_name(reg(name::HYPERCALL)) && !folded_name(reg(name::GUEST_OS_ID)));
+    assert(own_regs(kept(regs)) =~= kept(regs).remove_keys(page_registers()));
+    assert(x.regs.union_prefer_right(own_regs(kept(regs)).remove(tsc_register()))
+        =~= y.regs.union_prefer_right(
+        low.union_prefer_right(r).remove(tsc_register()).remove_keys(page_registers()),
+    ));
+    // The internal activity state, the `APIC` state, and the IRR's words are folded names, which
+    // only `w` holds.
+    assert(folded_name(reg(name::INTERNAL_ACTIVITY_STATE)) && folded_name(APIC_BLOB));
+    lemma_unlatched(x.events, regs, w);
+    assert forall|k: RegId| irr_word(k) implies #[trigger] regs.contains_key(k) == w.contains_key(k)
+        && (w.contains_key(k) ==> regs[k] == w[k]) by {}
+    assert(set_irr(unlatched(x.events, w), regs) =~= set_irr(unlatched(x.events, w), w));
 }
 
 } // verus!

@@ -12,7 +12,9 @@ use vstd::prelude::*;
 
 use crate::partition::Reason;
 use crate::ports::Vps;
+use crate::ports::spec::{apic_fold, apic_held, record_regs, record_valid};
 use crate::ports::vps::{CpuidEntry, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP, TSC};
+use hv_spec::abi::apic::folded_name;
 
 verus! {
 
@@ -223,6 +225,88 @@ pub open spec fn set_registers<V: Vps>(s: State, v: VpRef, pairs: Regs, dirty: R
             s.vp(v).activity
         },
     }
+}
+
+/// The input's `pairs` that name the record's registers rather than the APIC side's
+/// (`ports::spec::apic_held`), the first `k`'s, in their order: what the record's writes of a
+/// stage B SetVpRegisters take.
+pub open spec fn record_entries(pairs: Seq<(u32, u128)>, k: nat) -> Seq<(u32, u128)>
+    decreases k,
+{
+    if k == 0 {
+        Seq::empty()
+    } else {
+        let rest = record_entries(pairs, (k - 1) as nat);
+        if apic_held(pairs[k - 1].0 as nat) {
+            rest
+        } else {
+            rest.push(pairs[k - 1])
+        }
+    }
+}
+
+/// The record's registers that a stage B SetVpRegisters' input `pairs` give
+/// (`ports::spec::record_regs`), as their record's pairs (`record_entries`) give them: the pairs'
+/// own for every name that the APIC side doesn't hold, and none that the side folds
+/// (`abi::apic::folded_name`). The table's calls hand such facts on as one, which a call's own
+/// query matches at little cost.
+pub open spec fn records_regs(pairs: Seq<(u32, u128)>) -> bool {
+    let (rr, pr) = (record_regs(pairs, pairs.len()), regs_of(pairs));
+    &&& regs_of(record_entries(pairs, pairs.len())) == rr
+    &&& forall|n: nat|
+        #![trigger rr.contains_key(n)]
+        #![trigger pr.contains_key(n)]
+        !apic_held(n) ==> rr.contains_key(n) == pr.contains_key(n) && (rr.contains_key(n) ==> rr[n]
+            == pr[n])
+    &&& forall|n: RegId| #[trigger] rr.contains_key(n) ==> !folded_name(n)
+}
+
+/// Registers `regs` that a stage B SetVpRegisters takes from the register page name none that the
+/// APIC side folds (`abi::apic::folded_name`), nor the hypercall page's or the TSC.
+pub open spec fn page_taken(regs: Regs) -> bool {
+    forall|n: RegId| #[trigger]
+        regs.contains_key(n) ==> !folded_name(n) && !page_registers().contains(n) && n != TSC as nat
+}
+
+/// SetVpRegisters on stage B VP `v` in `s`, with the input's `pairs`, in their order, and the
+/// register page's dirty fields `dirty`, once the APIC side's fold of the pairs succeeds
+/// (`ports::spec::apic_fold`): it sets the fields that it takes from the page, below the side's
+/// writes and the record's registers (`ports::spec::record_regs`), and leaves the fold's activity,
+/// as hv-spec's stage B decoding does (`decode::vp::registers_call`, through
+/// `ports::fold::lemma_folded`). The fold writes the internal activity state, so the call doesn't
+/// make the VP active itself.
+pub open spec fn apic_registers<V: Vps>(
+    s: State,
+    v: VpRef,
+    pairs: Seq<(u32, u128)>,
+    dirty: Regs,
+) -> Call {
+    let (w, activity) = apic_fold(s.vp(v), pairs, pairs.len())->Some_0;
+    Call::SetVpState {
+        vp: v,
+        regs: taken::<V>(dirty, s.vp(v)).union_prefer_right(
+            w.union_prefer_right(record_regs(pairs, pairs.len())),
+        ),
+        activity,
+    }
+}
+
+/// A stage B SetVpRegisters' checks of VP `v` in `s`, before it writes any register, with the
+/// input's `pairs` and the register page's dirty fields `dirty`: every field that it takes from
+/// the page, the pairs that name a register that the APIC side holds, which are its fold's, all
+/// or none, each against the VP as the earlier ones left it (`ports::spec::apic_fold`), and the
+/// others, which are the record's, even one that a later pair replaces
+/// (`ports::spec::record_valid`).
+pub open spec fn apic_checks<V: Vps>(
+    s: State,
+    v: VpRef,
+    pairs: Seq<(u32, u128)>,
+    dirty: Regs,
+) -> bool {
+    let vp = s.vp(v);
+    &&& record_valid(vp, pairs, pairs.len())
+    &&& apic_fold(vp, pairs, pairs.len()) is Some
+    &&& valid_all::<V>(vp.cpuid, taken::<V>(dirty, vp))
 }
 
 /// The registers that SetVpRegisters writes: the register page's dirty fields `dirty`, with the
