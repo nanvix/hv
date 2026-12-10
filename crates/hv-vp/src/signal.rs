@@ -26,6 +26,10 @@
 //! the root drives itself, so `apply` resets that through a `Local`. And it clears MPX's state,
 //! which a control block doesn't hold, but the root's CPUID view hides MPX, so the root never has
 //! any.
+//!
+//! A stage B child's INIT and SIPI latch at its APIC side, and its dispatch applies them to its
+//! record (`child`) through SetVpRegisters' register writes rather than `apply`, since hv keeps a
+//! child's CR0 and CR4 bits that it owns in their shadows, and its delivery to redo in its record.
 
 use vstd::prelude::*;
 
@@ -44,6 +48,7 @@ mod tests;
 #[cfg(verus_keep_ghost)]
 pub mod window;
 
+pub mod child;
 pub mod latch;
 
 #[cfg(verus_only)]
