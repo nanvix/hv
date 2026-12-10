@@ -71,6 +71,14 @@ flowchart LR
   interrupt, fails the call with `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the
   partition's own VMM can make the call: `hvdrv` makes it only for a partition that the caller created, as for
   every call.
+
+  In setup the VP port owns the APIC sides. Once the partition is finalized, the table lock keeps its membership
+  fixed, not the state of running VPs. hv visits those VPs in ascending index, taking only one APIC lock at a
+  time. It matches the destination, applies the receipt and records a wake for a halted receiver that didn't
+  drop it, all in that hold. Lowest priority stops in the first matching software-enabled VP's hold. If there
+  was none, the first disabled match is the receiver: its legal vector was dropped in its original hold, so hv
+  need not revisit it. Only a scan with no match counts as an empty destination. This rule is for the VMM's
+  destination-based call, not a change to guest IPIs or the VP-addressed `AssertInterrupt`.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts

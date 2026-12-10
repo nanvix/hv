@@ -148,8 +148,17 @@ that stays unproven; see each path's "Nothing checks".
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
   read of the side. The run completes the instruction or raises #GP once it released the lock; until then the
   completion stays pending, unobservable, since only the dispatch reaches a running VP's registers.
-- **A hypercall** other than DispatchVp is one transition, from its VMCALL exit to the return to the root: its
-  hypercall step and its pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by
+- **A finalized child's AssertVirtualInterrupt** has one observation per visited VP, ordered by VP index
+  (hv-spec's `hypercall::interrupt::scan`). Each observation has its own before and after in one APIC hold.
+  Other CPUs may act between holds; neither the wake set nor the empty-destination count requires sampling a
+  VP again. A lowest-priority scan may end early and observes nothing about the remaining VPs. On stable
+  inputs `lemma_stable_results` and `lemma_stable_effect` relate these observations to the single-state call,
+  even with an unvisited suffix. They do not prove that a concurrent run had a partition-wide observation
+  point. Connecting the finalized runtime and its per-VP histories to these observations remains part of #2049.
+  In setup only the VP port reaches the sides, and the single-state call still applies.
+- **A hypercall** other than DispatchVp or the finalized call above is one transition, from its VMCALL exit to
+  the return to the root: its hypercall step and its pool moves (a run of PoolTake and PoolRelease steps,
+  `lemma_pool_moves_run`), followed by
   `caches_settle`. It's coarse on purpose:
   - hv holds PARTITIONS, the lock that the architecture pages call hv's lock, from the dispatcher's first table
     call until the call ends, and the call linearizes at its table update under the lock;
@@ -178,10 +187,11 @@ that stays unproven; see each path's "Nothing checks".
 
 Transitions on different CPUs overlap in time, and the lock doesn't cover a call from its exit to its return. The
 composition orders the transitions at their linearization points: the other CPUs' activity during a call is their
-own transitions, ordered before or after the call's. That reduction is what the lock, the call's CPU-local parts and
+own transitions, ordered before or after an individual step, not necessarily before or after the whole call.
+For single-transition calls that reduction is what the lock, the call's CPU-local parts and
 T7's `runs_settle` justify. Like the rest of the composition, nothing proves it: this page names the boundaries,
 and doesn't prove that every interleaving reduces to them. Since the abstraction is never taken between a call's
-linearization point and the end of its shootdown, a CPU that made a hypercall other than DispatchVp reaches a
+linearization point and the end of its shootdown, a CPU that made a single-transition hypercall reaches a
 boundary only once the call's shootdown has finished. DispatchVp's VMCALL is still in progress at the child's
 entries and at the child exits that hv handles, and those are boundaries of their own.
 
