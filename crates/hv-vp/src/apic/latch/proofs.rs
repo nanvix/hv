@@ -4,15 +4,18 @@
 //! Proofs that applying a tied APIC side's latches keeps it tied (`super::Local::apply_latches`):
 //! its fields hold a latch exactly when its events do, INIT leaves only a latched SIPI with a vLAPIC
 //! whose IRR is clear, and a SIPI's latch, above the x86 vectors, gives no IRR vector and no NMI.
+//! The SIPI that the side's application starts the VP with is hv-spec's (`lemma_started`).
 
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::mode::init;
 use hv_spec::abi::apic::{irr, nmi_pending, pending, vlapic_events};
 use hv_spec::exit::{SIPI_SIGNAL, is_init, is_sipi};
+use hv_spec::hypercall::vp::sipi_vector;
 use hv_spec::state::Event;
 
-use crate::apic::{Local, latch, tied};
+use super::spec::{init_side, started};
+use crate::apic::{Local, latch, tied, view_of};
 
 verus! {
 
@@ -37,6 +40,41 @@ pub proof fn lemma_latch_fields(l: Local)
         let e = choose|e: Event| #[trigger]
             l.events@.contains(e) && e.vector == SIPI_SIGNAL + v as nat;
         assert(is_sipi(e));
+    }
+}
+
+/// A tied side `l`'s latched SIPI starts its VP once its INIT, if any, applied (`spec::started`)
+/// exactly when hv-spec's `sipi_applied` starts it: the side that INIT leaves
+/// (`spec::init_side`) waits for a SIPI and holds one. Every SIPI that it holds then has
+/// `started`'s vector, which hv-spec's `sipi_vector` reads.
+pub proof fn lemma_started(l: Local)
+    requires
+        tied(l),
+    ensures
+        ({
+            let w = init_side(view_of(Some(l))->Some_0);
+            &&& (started(l) is Some) == (w.activity is WaitForSipi && exists|e: Event| #[trigger]
+                w.events.contains(e) && is_sipi(e))
+            &&& started(l) matches Some(x) ==> {
+                &&& forall|e: Event| #[trigger]
+                    w.events.contains(e) && is_sipi(e) ==> e.vector == SIPI_SIGNAL + x as nat
+                &&& sipi_vector(w.events) == x as nat
+            }
+        }),
+{
+    let w = init_side(view_of(Some(l))->Some_0);
+    lemma_latch_fields(l);
+    assert forall|e: Event| #[trigger] w.events.contains(e) implies l.events@.contains(e) by {}
+    if let Some(v) = l.sipi {
+        let e = choose|e: Event| #[trigger]
+            l.events@.contains(e) && e.vector == SIPI_SIGNAL + v as nat;
+        assert(w.events.contains(e) && is_sipi(e));
+    }
+    if let Some(x) = started(l) {
+        assert forall|e: Event| #[trigger] w.events.contains(e) && is_sipi(e) implies e.vector
+            == SIPI_SIGNAL + x as nat by {
+            assert(latch(e, l.init, l.sipi));
+        }
     }
 }
 
