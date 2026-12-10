@@ -1255,3 +1255,67 @@ fn a_stage_b_vp_takes_an_initial_apic_id_only_in_setup() {
         Ok([4, 8, 0xfee0_0900].to_vec())
     );
 }
+
+/// GetVpState of the `APIC` state of stage B VP `index` of child `p` into `count` root pages from
+/// root page 0x40, with the register page's dirty fields `dirty`: its result, the size that it
+/// reports, and the first page as the root then finds it. The call holds no VP once it returns.
+fn get_vp_apic_state(
+    t: &mut Table,
+    p: u64,
+    index: u32,
+    count: u32,
+    dirty: &[(u32, u128)],
+) -> (Result<(), Error>, u64, Page) {
+    dirty_page(t, p, index, dirty);
+    let mut page = [0xa5; 4096];
+    let r = t.get_vp_apic_state(p, index, count, 0x40, &mut page, ME, Ghost::assume_new());
+    assert!(t.vps.held.is_none());
+    let first = t.vps.root.borrow().get(&0x40).copied().unwrap_or([0; 4096]);
+    (r.0, r.1, first)
+}
+
+/// The `APIC` state's dwords at the start of page `first`.
+fn apic_state(first: &Page) -> [u32; 44] {
+    core::array::from_fn(|k| u32::from_le_bytes(first[4 * k..4 * k + 4].try_into().unwrap()))
+}
+
+#[test]
+fn a_stage_b_vps_apic_state_reads_from_its_apic_side_into_the_first_page() {
+    let mut t = child(3);
+    t.children[1].as_mut().unwrap().apic = true;
+    assert_eq!(create_vp(&mut t, 1, 2, [0x30, 0x31]), Ok(()));
+    // In setup, the VP's record holds its APIC side: the call refuses it until S14 (#2049).
+    let refused = Err(Error::Invalid(Reason::State));
+    assert_eq!(get_vp_apic_state(&mut t, 1, 2, 1, &[]).0, refused);
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // A VMM asks for the size with no pages.
+    let (r, n, first) = get_vp_apic_state(&mut t, 1, 2, 0, &[]);
+    assert_eq!((r, n), (Err(Error::Invalid(Reason::Buffer)), 176));
+    assert_eq!(first, [0; 4096]);
+    // The NMI and vector 30h pend. The state's dwords start the first page, in xAPIC mode with the
+    // VP's index as its ID, and the page's other bytes stay as the root left them.
+    t.vps.events.insert((1, 2), [2, 0x30].into());
+    t.vps.root.borrow_mut().insert(0x40, [0x5a; 4096]);
+    let (r, n, first) = get_vp_apic_state(&mut t, 1, 2, 1, &[(RAX, 1)]);
+    assert_eq!((r, n), (Ok(()), 176));
+    let s = apic_state(&first);
+    assert_eq!(
+        (s[0], s[1], s[21], s[22]),
+        (2 << 24, 0x0005_0014, 4, 1 << 16)
+    );
+    assert_eq!(first[176..], [0x5a; 4096 - 176]);
+    // A register page with a reserved dirty bit fails the call, which writes no page.
+    let mut reserved = page_of(&[]);
+    reserved[4] |= 1 << 5;
+    t.vps.register_pages.get_mut().insert((1, 2), reserved);
+    let mut page = [0; 4096];
+    let r = t.get_vp_apic_state(1, 2, 1, 0x50, &mut page, ME, Ghost::assume_new());
+    assert_eq!((r.0, r.1), (Err(Error::Invalid(Reason::Parameter)), 176));
+    assert!(!t.vps.root.borrow().contains_key(&0x50));
+    // A VP that runs fails as the call's validity says.
+    t.vps.running.insert((1, 2), 3);
+    assert_eq!(
+        get_vp_apic_state(&mut t, 1, 2, 1, &[]).0,
+        Err(Error::Invalid(Reason::VpState))
+    );
+}
