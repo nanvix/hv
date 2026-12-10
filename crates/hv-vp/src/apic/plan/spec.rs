@@ -17,6 +17,7 @@ use hv_virt::event::spec::chosen;
 use hv_virt::event::{Injection, Interruptibility, Plan};
 
 use crate::apic::history::LocalView;
+use crate::apic::latched;
 
 verus! {
 
@@ -107,14 +108,14 @@ pub open spec fn expires(v: LocalView, vp: VpRef, tsc: u64, after: LocalView) ->
     }
 }
 
-/// A hold of stage B VP `vp`'s lock found APIC side `start`, an active VP's, planned the VP's next
-/// entry from `before`, and left `after`, with the plan `p` and whether it injects the PIC's vector
-/// fresh (`from`), for delivery to redo `redo`, blocking `state`, a debug exception first if
-/// `debug`, the PIC's vector `pic`, and the VP's TSC `tsc`, if any: `before` is `start` (`same`),
-/// unless the timer was due at `tsc` and expired; the plan's injection is hv-virt's choice from the
-/// delivery to redo, the NMI and the interrupt that `before` gives (`interrupt`); and `after` is
-/// `before` with what the plan injects fresh taken (`taken`). The three are tied, and `before`'s
-/// registers are well formed.
+/// A hold of stage B VP `vp`'s lock found APIC side `start`, an active VP's with no latched INIT or
+/// SIPI, planned the VP's next entry from `before`, and left `after`, with the plan `p` and whether
+/// it injects the PIC's vector fresh (`from`), for delivery to redo `redo`, blocking `state`, a
+/// debug exception first if `debug`, the PIC's vector `pic`, and the VP's TSC `tsc`, if any:
+/// `before` is `start` (`same`), unless the timer was due at `tsc` and expired; the plan's injection
+/// is hv-virt's choice from the delivery to redo, the NMI and the interrupt that `before` gives
+/// (`interrupt`); and `after` is `before` with what the plan injects fresh taken (`taken`). The
+/// three are tied, and `before`'s registers are well formed.
 pub open spec fn plans(
     start: LocalView,
     before: LocalView,
@@ -131,6 +132,7 @@ pub open spec fn plans(
 ) -> bool {
     let due_now = (tsc matches Some(t) && due(start.apic, start.deadline, t));
     &&& start.activity is Active
+    &&& !latched(start.events)
     &&& tied_view(start)
     &&& tied_view(before)
     &&& tied_view(after)
