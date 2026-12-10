@@ -8,14 +8,16 @@
 //! the dispatch ends with the interrupt window's exit, if the VMM asked for the window and the VP
 //! could take its PIC's interrupt; otherwise it ends `halted`.
 //!
-//! hv decides in one hold of the VP's lock, at the VP's HLT and at the dispatch of a VP that
-//! sleeps. In the hold, the timer expires first if it's due, as a write of its own (hv-spec's
-//! `Step::Expire`), so that the decision sees its vector; then a dispatch's NMI from the run page
-//! pends, so that DispatchVp's take of it and its decision share the hold, as its one hv-spec step
-//! does; and the decision is the hold's last write, which leaves the VP active if it wakes, and
-//! halted at its HLT otherwise. A sender that delivered before the hold gave the decision its
-//! event; one that delivers after it finds the VP halted, if the decision left it halted, and
-//! otherwise reaches the VP's next plan, as for any running VP (`apic`'s rules).
+//! hv decides in one hold of the VP's lock, at the VP's HLT (`hold`) and at the dispatch of a VP
+//! that sleeps, whose hold also applies the VP's latched INIT and SIPI first, so that no latch is
+//! left for its decision (`dispatch::latch`). In the hold, the timer expires first if it's due, as
+//! a write of its own (hv-spec's `Step::Expire`), so that the decision sees its vector; then a
+//! dispatch's NMI from the run page pends, so that DispatchVp's take of it and its decision share
+//! the hold, as its one hv-spec step does; and the decision is the hold's last write, which leaves
+//! the VP active if it wakes, and halted at its HLT otherwise. A sender that delivered before the
+//! hold gave the decision its event; one that delivers after it finds the VP halted, if the
+//! decision left it halted, and otherwise reaches the VP's next plan, as for any running VP
+//! (`apic`'s rules).
 
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;

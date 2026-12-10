@@ -11,6 +11,7 @@ use std::alloc::{Layout, alloc};
 use std::cell::{Cell, OnceCell};
 
 use hv_abi_verus::vp::WakeSet;
+use hv_partition::ports::vps::CpuidEntry;
 use hv_shootdown::partition::Kick;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
@@ -29,7 +30,7 @@ use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Refusal, dispatch};
 use hv_vp::exits::MsrRules;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
-use hv_vp::record::{Record, XsaveArea};
+use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use hv_vp::root::complete;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
@@ -2304,6 +2305,263 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
 
 /// RFLAGS.TF.
 const TF: u64 = 1 << 8;
+
+/// Gives `rec` a CPUID table whose leaf 1 reports signature `eax`, as SetVpCpuid would set it.
+fn signature(rec: &mut Record<Block>, eax: u32) {
+    let entry = CpuidEntry {
+        leaf: 1,
+        subleaf: 0,
+        significant: false,
+        result: [eax, 0, 0, 0],
+    };
+    let table: &'static mut CpuidTable = Box::leak(Box::new([entry; CPUID_ENTRIES]));
+    rec.cpuid = table as *mut CpuidTable as u64;
+    rec.cpuid_len = 1;
+}
+
+/// Latches an INIT if `init`, and a SIPI with vector `sipi` if any, at the APIC side in `hv`'s
+/// slot, as another VP's ICR write does.
+fn latch(hv: &Hv, init: bool, sipi: Option<u8>) {
+    let (mut cell, handle) = hv.apic_bus().local().0.acquire_write();
+    let local = cell.local.as_mut().expect("an APIC side");
+    (local.init, local.sipi) = (init, sipi);
+    handle.release_write(cell);
+}
+
+/// RIP, RAX, RDX, and CS's selector and base, as the record of VP 0 of `dir` holds them.
+fn entry_regs(dir: &Directory<Record<Block>, Heap>) -> (u64, u64, u64, u64, u64) {
+    held(dir, |rec| {
+        let b = &rec.block;
+        (
+            b.reg(Reg::Rip),
+            b.reg(Reg::Gpr(0)),
+            b.reg(Reg::Gpr(2)),
+            b.reg(Reg::Selector(Segment::Cs)),
+            b.reg(Reg::Base(Segment::Cs)),
+        )
+    })
+}
+
+#[test]
+fn a_dispatch_applies_a_stage_b_vps_latched_init_and_sipi_before_it_decides() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let dir = idle(|rec| {
+        rec.apic = true;
+        signature(rec, 0x806c1);
+        rec.block.set_reg(Reg::Rip, 0x1234);
+        rec.block.set_reg(Reg::Gpr(0), 7);
+    });
+    // An INIT, with the run page's NMI: the VP takes INIT's state and waits for a SIPI, so the
+    // dispatch returns halted, without an entry. The vLAPIC takes its state after INIT but for
+    // IA32_APIC_BASE and the ID, and the NMI and the vLAPIC's vector go with the INIT.
+    let mut hv = Hv {
+        injection: Some(Injection::Nmi),
+        ..Hv::default()
+    };
+    let mut local = x2apic(&[0x51]);
+    local.init = true;
+    let (lock, history) = hv.apic_bus().local();
+    store(lock, history, Some(local));
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(Stop::Halted)
+    );
+    assert_eq!((hv.entries, hv.took), (0, 1));
+    assert_eq!(entry_regs(&dir), (0xfff0, 0, 0x806c1, 0xf000, 0xffff_0000));
+    read(&hv, |l| {
+        assert_eq!(
+            (l.init, l.sipi, l.nmi, l.activity),
+            (false, None, false, Side::WaitForSipi)
+        );
+        assert_eq!(l.vlapic.apic_base(), 0xfee0_0d00, "IA32_APIC_BASE stays");
+        assert_eq!(l.vlapic.rdmsr(0x80f), Some(0xff), "SVR: software-disabled");
+        assert_eq!(l.vlapic.pending(), None);
+    });
+    // A SIPI then starts the VP in real mode at its vector's page, and the dispatch runs it.
+    hv.injection = None;
+    latch(&hv, false, Some(0x9a));
+    cpu.script([Run::exit(IO, 1)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(IO, 1))
+    );
+    assert_eq!(hv.entries, 1);
+    assert_eq!(entry_regs(&dir), (0, 0, 0x806c1, 0x9a00, 0x9_a000));
+    read(&hv, |l| {
+        assert_eq!((l.sipi, l.activity), (None, Side::Active))
+    });
+    // A SIPI that finds the VP active is lost, and the VP runs as it was.
+    latch(&hv, false, Some(0x10));
+    cpu.script([Run::exit(IO, 1)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(IO, 1))
+    );
+    assert_eq!(entry_regs(&dir), (0, 0, 0x806c1, 0x9a00, 0x9_a000));
+    read(&hv, |l| {
+        assert_eq!((l.sipi, l.activity), (None, Side::Active))
+    });
+    // An INIT and a SIPI that came after it apply in one dispatch, which runs the VP at the SIPI's
+    // page.
+    latch(&hv, true, Some(0x10));
+    cpu.script([Run::exit(IO, 1)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(IO, 1))
+    );
+    assert_eq!(entry_regs(&dir), (0, 0, 0x806c1, 0x1000, 0x1_0000));
+    read(&hv, |l| {
+        assert_eq!((l.init, l.sipi, l.activity), (false, None, Side::Active))
+    });
+}
+
+#[test]
+fn a_dispatch_refuses_a_latched_state_that_fails_the_checks_and_changes_nothing() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let pic = Injection::Interrupt { vector: 0x30 };
+    let dir = idle(|rec| {
+        rec.apic = true;
+        signature(rec, 0x806c1);
+        rec.block.set_reg(Reg::Rip, 0x1234);
+        (rec.redo, rec.redo_pic) = (Some(pic), true);
+    });
+    let before = entry_regs(&dir);
+    let mut hv = Hv {
+        injection: Some(Injection::Nmi),
+        fields: vec![(RAX, 0x42)],
+        ..Hv::default()
+    };
+    let mut local = x2apic(&[0x51]);
+    local.init = true;
+    let (lock, history) = hv.apic_bus().local();
+    store(lock, history, Some(local));
+    // The state that the INIT gives fails the entry checks: the dispatch fails as for an invalid
+    // state, and the record, the VMM's fields, and the APIC side stay as they were.
+    cpu.invalid_rip = Some(0xfff0);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Err(Refusal::Invalid)
+    );
+    assert_eq!((hv.took, hv.refused, hv.entries), (0, 1, 0));
+    assert_eq!(entry_regs(&dir), before);
+    assert_eq!(
+        held(&dir, |rec| (rec.redo, rec.redo_pic)),
+        (Some(pic), true)
+    );
+    read(&hv, |l| {
+        assert_eq!(
+            (l.init, l.nmi, l.activity),
+            (true, false, Side::Active),
+            "the INIT stays latched, and the run page's NMI doesn't pend"
+        );
+        assert_eq!(
+            l.vlapic.rdmsr(0x80f),
+            Some(0x1ff),
+            "the vLAPIC keeps its state"
+        );
+        assert_eq!(l.vlapic.pending(), Some(0x51));
+    });
+    // Once that state passes them, the next dispatch applies the INIT.
+    cpu.invalid_rip = None;
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(Stop::Halted)
+    );
+    assert_eq!(hv.took, 1);
+    assert_eq!(held(&dir, |rec| (rec.redo, rec.redo_pic)), (None, false));
+    read(&hv, |l| {
+        assert_eq!((l.init, l.activity), (false, Side::WaitForSipi))
+    });
+}
+
+#[test]
+fn a_dispatch_refuses_a_sipi_state_that_fails_the_checks_and_keeps_both_latches() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let pic = Injection::Interrupt { vector: 0x30 };
+    let dir = idle(|rec| {
+        rec.apic = true;
+        signature(rec, 0x806c1);
+        rec.block.set_reg(Reg::Rip, 0x1234);
+        (rec.redo, rec.redo_pic) = (Some(pic), true);
+    });
+    let before = entry_regs(&dir);
+    let mut hv = Hv {
+        injection: Some(Injection::Nmi),
+        ..Hv::default()
+    };
+    let mut local = x2apic(&[0x51]);
+    (local.init, local.sipi) = (true, Some(0x9a));
+    let (lock, history) = hv.apic_bus().local();
+    store(lock, history, Some(local));
+    // INIT's state passes the entry checks, but the SIPI's, at RIP 0, fails them: the dispatch
+    // fails as for an invalid state, and the record and the APIC side stay as they were, with both
+    // latches still latched.
+    cpu.invalid_rip = Some(0);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Err(Refusal::Invalid)
+    );
+    assert_eq!((hv.took, hv.refused, hv.entries), (0, 1, 0));
+    assert_eq!(entry_regs(&dir), before);
+    assert_eq!(
+        held(&dir, |rec| (rec.redo, rec.redo_pic)),
+        (Some(pic), true)
+    );
+    read(&hv, |l| {
+        assert_eq!(
+            (l.init, l.sipi, l.nmi, l.activity),
+            (true, Some(0x9a), false, Side::Active),
+            "both latches stay, and the run page's NMI doesn't pend"
+        );
+        assert_eq!(l.vlapic.pending(), Some(0x51), "the vLAPIC keeps its state");
+    });
+}
+
+#[test]
+fn an_init_that_applies_flushes_the_vps_translations_on_the_cpu_that_ran_it_last() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let dir = idle(|rec| {
+        rec.apic = true;
+        signature(rec, 0x806c1);
+    });
+    let mut hv = Hv::default();
+    let (lock, history) = hv.apic_bus().local();
+    store(lock, history, Some(x2apic(&[])));
+    // The VP runs on CPU 0, and then again there, unchanged, without a flush.
+    for _ in 0..2 {
+        cpu.flushes.clear();
+        cpu.script([Run::exit(IO, 1)]);
+        assert_eq!(
+            go_with(&mut cpu, &mut binding, &dir, &mut hv),
+            Ok(exit(IO, 1))
+        );
+    }
+    assert!(cpu.flushes.is_empty());
+    // An INIT's dispatch flushes the children's tag on that CPU, as a processor's INIT flushes
+    // its TLBs, so the SIPI's entry after it uses no translation from before the INIT.
+    latch(&hv, true, None);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(Stop::Halted)
+    );
+    assert_eq!(cpu.flushes, [Flush::Vp(CHILD_VP_TAG)]);
+    cpu.flushes.clear();
+    latch(&hv, false, Some(0x9a));
+    cpu.script([Run::exit(IO, 1)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(IO, 1))
+    );
+    assert!(
+        cpu.flushes.is_empty(),
+        "nothing ran there since the INIT's flush"
+    );
+    assert_eq!(hv.entries, 3);
+}
 
 /// A stage B VP's run whose first entry ends at a HLT, and whose next one at a port write, with
 /// RFLAGS `rflags`, an STI shadow if `sti`, the APIC side `local`, the PIC's vector `pic` in its

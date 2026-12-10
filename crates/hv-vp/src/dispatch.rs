@@ -5,17 +5,19 @@
 //! partitions-and-world-switch.md, "VP run ownership" and "VMCS migration").
 //!
 //! A dispatch holds the VP through its slot while it takes the VMM's inputs and checks the VP,
-//! runs it only if they're valid and the checks pass, and, for a stage B VP that's halted or waits
-//! for a SIPI, only if hv decides that it wakes (`child::halt`), with hv's software-switched state
-//! switched to the VP's around the run, and parks it again once its control block is clear. A
-//! dispatch that fails changes nothing: the VMM's register-page fields go into the VP's record only
-//! for the entry checks, which see them, and come out again if the checks fail (`inputs`), and the
-//! host clears their dirty bits, and the dispatch takes the VMM's event (`take_injection`), only
-//! for a dispatch that succeeds (`Host::took`), whether or not its run enters the VP. So a control
-//! block moves to another CPU only after its old CPU cleared it, and the next dispatch starts it
-//! with a launch. All of the children's VPs share one VP tag (VMX: their VPID), and a CPU uses only
-//! the translations that it cached itself: a dispatch flushes the tag on its CPU unless that CPU
-//! last ran this VP, and the VP's translations there are still current.
+//! runs it only if they're valid and the checks pass, and, for a stage B VP, applies its latched
+//! INIT and SIPI, and runs one that's halted or waits for a SIPI only if hv decides that it wakes
+//! (`latch`), with hv's software-switched state switched to the VP's around the run, and parks it
+//! again once its control block is clear. A dispatch that fails changes nothing: the VMM's
+//! register-page fields go into the VP's record only for the entry checks, which see them, and come
+//! out again if the checks fail (`inputs`); a stage B VP's latches apply only if the state that
+//! they give passes the checks too (`latch`); and the host clears the fields' dirty bits, and the
+//! dispatch takes the VMM's event (`take_injection`), only for a dispatch that succeeds
+//! (`Host::took`), whether or not its run enters the VP. So a control block moves to another CPU
+//! only after its old CPU cleared it, and the next dispatch starts it with a launch. All of the
+//! children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the translations that it
+//! cached itself: a dispatch flushes the tag on its CPU unless that CPU last ran this VP, and the
+//! VP's translations there are still current.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
@@ -31,13 +33,13 @@ use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
 use crate::apic::timer::{armed_deadline, reported};
-use crate::child::{Host, Stop, delivery_ok, halt, run, take_event};
+use crate::child::{Host, Stop, delivery_ok, run, stop_of, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
-#[cfg(verus_only)]
-use crate::inputs::lemma_kept_idle;
 use crate::inputs::{event_ok, restore, take};
+#[cfg(verus_only)]
+use crate::inputs::{lemma_kept_idle, lemma_kept_trans, lemma_undoes_same};
 #[cfg(verus_only)]
 use crate::record::spec::{checkable, ready};
 use crate::record::{Record, XsaveArea};
@@ -152,9 +154,9 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// as AssertInterrupt would. For a stage B VP (`apic`), an external interrupt is the VMM's PIC's,
 /// whose vector it returns: that vector stays in the run page until the VP's run injects it
 /// (`child::run`), and the dispatch hands back what's left of it as it ends (`Host::ended`). A stage
-/// B VP's NMI pends from its VMM in the hold in which hv decides whether the VP sleeps
-/// (`child::halt`), so that DispatchVp takes it and decides in one hold, as its one hv-spec step
-/// does.
+/// B VP's NMI pends from its VMM in the hold in which hv applies the VP's latches and decides
+/// whether it sleeps (`latch::latch_hold`), so that DispatchVp takes it and decides in one hold, as
+/// its one hv-spec step does.
 fn take_injection<B: ControlBlock, H: Host<B>>(
     host: &mut H,
     apic: bool,
@@ -196,18 +198,20 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(host: &H, apic: bool) -> u64 {
 /// `rules`, take (`exits::msrs_loadable`), and its control block, with the VMM's register-page
 /// fields in it, passes the entry checks. It runs the VP only if the inputs are valid, the run
 /// page's event among them (`inputs::event_ok`), and the checks pass, taking that event first
-/// (`take_injection`), with the state that hv switches in software switched to the VP's; a stage B
-/// VP that's halted, or waits for a SIPI, runs only if hv then decides that it wakes
-/// (`child::halt`), and otherwise the dispatch ends with the VMM's window exit or `Stop::Halted`
-/// without entering it, its state still switched around, so that the host's `leave` rewrites its
-/// register page and reads its registers for the exit message. If it refuses the VP once it took
-/// the VMM's fields, `inputs::restore` puts back what they replaced, so that every register of its
-/// record holds what it held before. It refuses a VP that has both a pending exception event and a
-/// delivery to redo (`child::both_pending`), which the VMM's fields don't change. Once it knows
-/// that the VP runs, it takes that event into the delivery that the entry makes first
-/// (`child::take_event`); a stage B VP that sleeps keeps it pending. Either way it parks the VP
-/// again with its control block clear, so that any CPU may load it next, unless the VP shut down.
-/// The host ends the dispatch before then, while the VP is still held (`Host::refused`,
+/// (`take_injection`), with the state that hv switches in software switched to the VP's. A stage B
+/// VP's latched INIT and SIPI then apply, in the hold of its lock in which hv decides for it, and
+/// the state that they give must pass the checks too, or the dispatch refuses the VP as invalid
+/// with its latches still latched (`latch::latch_hold`). A stage B VP that's halted, or waits for a
+/// SIPI, runs only if hv then decides that it wakes, and otherwise the dispatch ends with the VMM's
+/// window exit or `Stop::Halted` without entering it, its state still switched around, so that the
+/// host's `leave` rewrites its register page and reads its registers for the exit message. If it
+/// refuses the VP once it took the VMM's fields, `inputs::restore` puts back what they replaced, so
+/// that every register of its record holds what it held before. It refuses a VP that has both a
+/// pending exception event and a delivery to redo (`child::both_pending`), which the VMM's fields
+/// don't change. Once it knows that the VP runs, it takes that event into the delivery that the
+/// entry makes first (`child::take_event`); a stage B VP that sleeps keeps it pending. Either way it
+/// parks the VP again with its control block clear, so that any CPU may load it next, unless the VP
+/// shut down. The host ends the dispatch before then, while the VP is still held (`Host::refused`,
 /// `Host::ended`), and a run's end reports a stage B VP's timer deadline in the run page
 /// (`run_page_deadline`). A VP that a triple fault shut down, in the run or before it, comes back
 /// to the caller instead, claimed as running on `cpu`, and refused before anything in its record
@@ -261,8 +265,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     // The PIC's vector in a stage B VP's run page, which stays there until the VP's run injects
     // it (`take_injection`).
     let mut pic: Option<u8> = None;
-    // How the dispatch of a stage B VP that sleeps ends without its run (`child::halt`).
+    // How the dispatch of a stage B VP that sleeps ends without its run (`latch::latch_hold`).
     let mut asleep: Option<Stop> = None;
+    // Whether a stage B VP's latched INIT applied, which drops its cached translations.
+    let ghost mut inited = false;
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -282,10 +288,53 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                             proof {
                                 lemma_kept_idle(before, *rec, caps);
                             }
+                            let ghost taken = *rec;
                             let refused = if invalid(cpu, rec, rules) {
                                 Some(Refusal::Invalid)
                             } else if rec.event0 & 1 == 1 && rec.redo.is_some() {
                                 Some(Refusal::Events)
+                            } else if rec.apic {
+                                // A stage B VP's latches apply, and hv decides for it, in one hold
+                                // of its lock, which refuses a latched state that fails the checks
+                                // and then changes nothing (`latch::latch_hold`).
+                                pic = take_injection::<P::Block, H>(host, true, inputs.event);
+                                let nmi = matches!(inputs.event, Some(Injection::Nmi));
+                                let window = host.windows().interrupt;
+                                let tsc = host.tsc().wrapping_add(host.tsc_offset());
+                                let (held, _init, _) = latch::latch_hold::<P, H, M>(
+                                    cpu,
+                                    rec,
+                                    host,
+                                    nmi,
+                                    pic,
+                                    window,
+                                    tsc,
+                                    rules,
+                                );
+                                let ghost kept_rec = Record { last_cpu: taken.last_cpu, ..*rec };
+                                proof {
+                                    lemma_kept_trans(before, taken, kept_rec);
+                                    lemma_kept_idle(before, kept_rec, caps);
+                                }
+                                proof {
+                                    inited = _init;
+                                }
+                                match held {
+                                    Some(d) => {
+                                        asleep =
+                                        match d {
+                                            Some(d) => stop_of(d),
+                                            None => None,
+                                        };
+                                        None
+                                    },
+                                    None => {
+                                        proof {
+                                            lemma_undoes_same(undo, before, taken, *rec);
+                                        }
+                                        Some(Refusal::Invalid)
+                                    },
+                                }
                             } else {
                                 None
                             };
@@ -296,10 +345,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 }
                             } else {
                                 host.took();
-                                pic = take_injection::<P::Block, H>(host, rec.apic, inputs.event);
-                                if rec.apic {
-                                    let nmi = matches!(inputs.event, Some(Injection::Nmi));
-                                    asleep = halt::<P::Block, H>(host, rec, nmi, false, pic);
+                                if !rec.apic {
+                                    pic = take_injection::<P::Block, H>(host, false, inputs.event);
                                 }
                                 if asleep.is_none() {
                                     // Only a VP that runs takes its pending exception event: one
@@ -333,7 +380,13 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         proof {
             assert(ok ==> checkable(*rec, caps));
         }
-        if binding.stale(key, rec.last_cpu) {
+        let stale = binding.stale(key, rec.last_cpu);
+        proof {
+            // An INIT that applied dropped the VP's translations, as a processor's INIT flushes
+            // its TLBs (`latch::latch_hold`), so the flush comes whatever CPU the VP ran on last.
+            assert(inited ==> stale);
+        }
+        if stale {
             cpu.flush(Flush::Vp(CHILD_VP_TAG));
         }
         let ghost pre = *rec;

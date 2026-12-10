@@ -1,12 +1,12 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What hv decides for a stage B VP that halted, or waits for a SIPI (`apic::halt::hold`), is
-//! hv-spec's decision for the VP's model (`exit::halt_decision` of `Record::view_b`), in that
-//! activity and with its VMM's window request (T5): the decision reads the record's delivery to
-//! redo, pending exception event, blocking and pending debug exception, the APIC side, and the
-//! PIC's vector in the VP's run page. A latched INIT or SIPI goes first in both, and the model's
-//! latches are the side's.
+//! What hv decides for a stage B VP that halted, or waits for a SIPI (`apic::halt::hold`,
+//! `dispatch::latch`), is hv-spec's decision for the VP's model (`exit::halt_decision` of
+//! `Record::view_b`), in that activity and with its VMM's window request (T5): the decision reads
+//! the record's delivery to redo, pending exception event, blocking and pending debug exception,
+//! the APIC side, and the PIC's vector in the VP's run page. A latched INIT or SIPI goes first in
+//! both, and the model's latches are the side's.
 
 use vstd::arithmetic::power2::lemma2_to64;
 use vstd::prelude::*;

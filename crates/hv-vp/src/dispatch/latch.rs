@@ -13,7 +13,9 @@
 //! run page's NMI doesn't pend, and the vLAPIC keeps its registers. Otherwise the run page's NMI
 //! pends, the latches apply to the APIC side (`apic::Local::apply_latches`), and hv decides for a
 //! VP that's halted, or waits for a SIPI, from the side and the record that the latches left
-//! (`apic::halt::spec::decision`), in the hold's last write.
+//! (`apic::halt::spec::decision`), in the hold's last write. An INIT that applies also drops the
+//! VP's cached translations, as a processor's INIT flushes its TLBs: the dispatch flushes the VP's
+//! tag before its next entry, whatever CPU it last ran on.
 
 use vstd::prelude::*;
 
@@ -85,9 +87,12 @@ verus! {
 /// after the timer's expiry. Otherwise it returns `Some` of hv's decision for the VP from the side
 /// and the record that the latches left, `None` for a VP that they leave active, as
 /// `spec::latch_holds` says, or of `Halt::Interrupt`, hv's own return, for a slot that holds no
-/// APIC side, which a dispatch never finds. It also returns the entries of the VP's history that
-/// the hold found, that it wrote at the timer's expiry, or found if the timer didn't expire, and
-/// that it wrote last.
+/// APIC side, which a dispatch never finds, and whether an INIT applied. A processor's INIT flushes
+/// its TLBs, so an INIT that applies leaves the record with no CPU whose translations are current
+/// for the VP (`Record::last_cpu`, as a call that sets the VP's registers does), and the dispatch's
+/// flush decision flushes the VP's tag before its next entry (`super::Binding::stale`). It also
+/// returns the entries of the VP's history that the hold found, that it wrote at the timer's
+/// expiry, or found if the timer didn't expire, and that it wrote last.
 // Only ghost code reads the history's instance, and plain builds erase ghost code; the hold needs
 // each of its eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -100,36 +105,42 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     window: bool,
     tsc: u64,
     rules: MsrRules,
-) -> (r: (Option<Option<Halt>>, Tracked<Entries>))
+) -> (r: (Option<Option<Halt>>, bool, Tracked<Entries>))
     requires
         old(rec).areas::<M>(),
         xstate_ok(*old(rec)),
         pic matches Some(v) ==> 16 <= v,
     ensures
         final(rec).areas::<M>(),
-        kept(*old(rec), *final(rec)),
+        kept(*old(rec), Record { last_cpu: old(rec).last_cpu, ..*final(rec) }),
+        final(rec).last_cpu == if r.1 {
+            None
+        } else {
+            old(rec).last_cpu
+        },
+        r.1 ==> r.0 is Some,
         xstate_ok(*final(rec)),
         r.0 is None ==> {
             &&& forall|m: Loc|
                 #![trigger at(*final(rec), m)]
                 placed(m) ==> at(*final(rec), m) == at(*old(rec), m)
             &&& final(rec).redo_pic == old(rec).redo_pic
-            &&& r.1@.1.key() == r.1@.0.key() || r.1@.1.key() == r.1@.0.key() + 1
-            &&& r.1@.2.key() == r.1@.1.key()
-            &&& r.1@.2.value() == r.1@.1.value()
+            &&& r.2@.1.key() == r.2@.0.key() || r.2@.1.key() == r.2@.0.key() + 1
+            &&& r.2@.2.key() == r.2@.1.key()
+            &&& r.2@.2.value() == r.2@.1.value()
         },
-        r.0 matches Some(d) ==> if r.1@.0.value() is None {
-            d == Some(Halt::Interrupt) && r.1@.2 == r.1@.0
+        r.0 matches Some(d) ==> if r.2@.0.value() is None {
+            d == Some(Halt::Interrupt) && r.2@.2 == r.2@.0
         } else {
-            &&& r.1@.1.value() is Some
-            &&& r.1@.2.value() is Some
-            &&& r.1@.1.key() == r.1@.0.key() || r.1@.1.key() == r.1@.0.key() + 1
-            &&& r.1@.2.key() == r.1@.1.key() + 1
+            &&& r.2@.1.value() is Some
+            &&& r.2@.2.value() is Some
+            &&& r.2@.1.key() == r.2@.0.key() || r.2@.1.key() == r.2@.0.key() + 1
+            &&& r.2@.2.key() == r.2@.1.key() + 1
             &&& spec::latch_holds(
-                r.1@.0.value()->Some_0,
-                r.1@.1.value()->Some_0,
-                r.1@.2.value()->Some_0,
-                r.1@.1.key() == r.1@.0.key(),
+                r.2@.0.value()->Some_0,
+                r.2@.1.value()->Some_0,
+                r.2@.2.value()->Some_0,
+                r.2@.1.key() == r.2@.0.key(),
                 nmi,
                 waiting(*final(rec), window),
                 pic,
@@ -147,7 +158,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         Some(l) => l,
         None => {
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
-            return (Some(Some(Halt::Interrupt)), Tracked((found, found, found)));
+            return (Some(Some(Halt::Interrupt)), false, Tracked((found, found, found)));
         },
     };
     let ghost (first, start) = (l, view_of(Some(l))->Some_0);
@@ -186,7 +197,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     if refused {
         let tracked last = instance.borrow().observe(&clock);
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (None, Tracked((found, before, last)));
+        return (None, false, Tracked((found, before, last)));
     }
     // The record that the latches give passed the checks: the run page's NMI pends, and the latches
     // apply to the APIC side.
@@ -276,7 +287,11 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
             );
         }
     }
-    (Some(d), Tracked((found, before, last)))
+    // A processor's INIT flushes its TLBs: no CPU's translations are current for the VP now.
+    if init_latched {
+        rec.last_cpu = None;
+    }
+    (Some(d), init_latched, Tracked((found, before, last)))
 }
 
 /// Applies INIT to the stage B VP of record `rec` if `inits`, and then the SIPI of vector `starts`
