@@ -32,12 +32,10 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
-#[cfg(verus_only)]
-use crate::apic::history::LocalHistory;
 use crate::apic::timer::{armed_deadline, reported};
-#[cfg(verus_keep_ghost)]
-use crate::child::Refused;
 use crate::child::{Host, Stop, delivery_ok, run, stop_of, take_event};
+#[cfg(verus_keep_ghost)]
+use crate::child::{LatchRefused, Refused};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
@@ -286,12 +284,12 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let mut asleep: Option<Stop> = None;
     // Whether a stage B VP's latched INIT applied, which drops its cached translations.
     let ghost mut inited = false;
-    // The VP's record as the dispatch found it, and the entries of the VP's history that a stage B
-    // VP's latch hold that refused it found at the timer's expiry and last (`Host::unchanged`).
+    // The VP's record as the dispatch found it, and what a stage B VP's latch hold that refused it
+    // found and wrote (`Host::unchanged`).
     let ghost found = claim.record();
     // Whether the dispatch had the host take the VMM's inputs (`took_inputs`).
     let mut called = Ghost(false);
-    let ghost mut latched: Option<(LocalHistory::history, LocalHistory::history)> = None;
+    let ghost mut latched: Option<LatchRefused> = None;
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -354,7 +352,16 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                     None => {
                                         proof {
                                             lemma_undoes_same(undo, before, taken, *rec);
-                                            latched = Some((hold.2@.1, hold.2@.2));
+                                            latched =
+                                            Some(
+                                                LatchRefused {
+                                                    found: hold.2@.0,
+                                                    expiry: hold.2@.1,
+                                                    last: hold.2@.2,
+                                                    vp: hold.3@,
+                                                    tsc,
+                                                },
+                                            );
                                         }
                                         Some(Refusal::Invalid)
                                     },

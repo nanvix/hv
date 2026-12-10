@@ -85,16 +85,17 @@ verus! {
 /// (`apic::latch::spec::started`). The record that they give must pass DispatchVp's checks of its
 /// state, with MSR rules `rules` (`super::invalid`); it returns `None` if it fails them, with every
 /// place of the record holding its value from before the latches, and no write of the VP's history
-/// after the timer's expiry. Otherwise it returns `Some` of hv's decision for the VP from the side
-/// and the record that the latches left, `None` for a VP that they leave active, as
-/// `spec::latch_holds` says, or of `Halt::Interrupt`, hv's own return, for a slot that holds no
-/// APIC side, which a dispatch never finds, and whether an INIT applied. A processor's INIT flushes
-/// its TLBs, so an INIT that applies leaves the record with no CPU whose translations are current
-/// for the VP (`Record::last_cpu`, as a call that sets the VP's registers does), and the dispatch's
-/// flush decision flushes the VP's tag before its next entry (`super::Binding::stale`). It also
-/// returns the entries of the VP's history that the hold found, that it wrote at the timer's
-/// expiry, or found if the timer didn't expire, and that it wrote last, and the VP whose lock it
-/// holds (`apic::LocalPred::vp`), whose events the expiry pends.
+/// after the timer's expiry, whose write it states as for a dispatch that succeeds
+/// (`spec::expiry`). Otherwise it returns `Some` of hv's decision for the VP from the side and the
+/// record that the latches left, `None` for a VP that they leave active, as `spec::latch_holds`
+/// says, or of `Halt::Interrupt`, hv's own return, for a slot that holds no APIC side, which a
+/// dispatch never finds, and whether an INIT applied. A processor's INIT flushes its TLBs, so an
+/// INIT that applies leaves the record with no CPU whose translations are current for the VP
+/// (`Record::last_cpu`, as a call that sets the VP's registers does), and the dispatch's flush
+/// decision flushes the VP's tag before its next entry (`super::Binding::stale`). It also returns
+/// the entries of the VP's history that the hold found, that it wrote at the timer's expiry, or
+/// found if the timer didn't expire, and that it wrote last, and the VP whose lock it holds
+/// (`apic::LocalPred::vp`), whose events the expiry pends.
 // Only ghost code reads the history's instance, and plain builds erase ghost code; the hold needs
 // each of its eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -130,6 +131,15 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
             &&& r.2@.1.key() == r.2@.0.key() || r.2@.1.key() == r.2@.0.key() + 1
             &&& r.2@.2.key() == r.2@.1.key()
             &&& r.2@.2.value() == r.2@.1.value()
+            &&& r.2@.0.value() is Some
+            &&& r.2@.1.value() is Some
+            &&& spec::expiry(
+                r.2@.0.value()->Some_0,
+                r.2@.1.value()->Some_0,
+                r.2@.1.key() == r.2@.0.key(),
+                r.3@,
+                tsc,
+            )
         },
         r.0 matches Some(d) ==> if r.2@.0.value() is None {
             d == Some(Halt::Interrupt) && r.2@.2 == r.2@.0
@@ -188,6 +198,15 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     let ghost read = l;
     proof {
         assert(before.value() == view_of(Some(read)));
+        assert(spec::expiry(
+            start,
+            view_of(Some(read))->Some_0,
+            before.key() == found.key(),
+            vp,
+            tsc,
+        )) by {
+            reveal(spec::expiry);
+        }
     }
     let init_latched = l.init;
     let starts = if l.init || matches!(l.activity, Activity::WaitForSipi) {

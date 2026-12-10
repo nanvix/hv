@@ -23,11 +23,28 @@ use crate::record::Record;
 
 verus! {
 
+/// A hold of stage B VP `vp`'s lock found APIC side `start`, and `before` once the timer expired:
+/// the same side (`same`), unless the timer was due at the VP's TSC `tsc` and expired, pending its
+/// events from `vp`, as hv-spec's `Step::Expire` does (`plan::spec::expires`). It's opaque, as
+/// `latch_holds` is, so that the dispatch's proofs of a refusal carry it as it is.
+#[verifier::opaque]
+pub open spec fn expiry(
+    start: LocalView,
+    before: LocalView,
+    same: bool,
+    vp: VpRef,
+    tsc: u64,
+) -> bool {
+    &&& same == !due(start.apic, start.deadline, tsc)
+    &&& same ==> before == start
+    &&& !same ==> expires(start, vp, tsc, before)
+}
+
 /// A dispatch's hold of a stage B VP's lock found APIC side `start`, decided from `before` once
 /// the VMM's NMI pended if `nmi` (`apic::halt::spec::pended`) and the latches applied
 /// (`apic::latch::spec::applied`), and left `after`, with decision `d`, with `w` and the PIC's
 /// vector `pic` in the VP's run page, and the VP's TSC `tsc`: `before` is `start` (`same`), unless
-/// the timer was due at `tsc` and expired, pending its events from VP `vp` (`expires`); `d` is none
+/// the timer was due at `tsc` and expired, pending its events from VP `vp` (`expiry`); `d` is none
 /// for a VP that the latches leave active, and otherwise `decision` in the activity that they
 /// leave; and `after` is the side that they leave, active if the VP wakes. The three are tied,
 /// and `before`'s registers are well formed. It's opaque, so that a caller that reads none of it
@@ -50,9 +67,7 @@ pub open spec fn latch_holds(
     &&& tied_view(before)
     &&& tied_view(after)
     &&& apic_wf(before.apic)
-    &&& same == !due(start.apic, start.deadline, tsc)
-    &&& same ==> before == start
-    &&& !same ==> expires(start, vp, tsc, before)
+    &&& expiry(start, before, same, vp, tsc)
     &&& d == if read.activity is Active {
         None
     } else {

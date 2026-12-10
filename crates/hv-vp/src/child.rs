@@ -74,6 +74,8 @@ use crate::directory::ipi::Trace;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
 use crate::directory::{Directory, Records};
+#[cfg(verus_keep_ghost)]
+use crate::dispatch::latch::spec::expiry;
 use crate::dispatch::{CHILD_VP_TAG, Refusal, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
@@ -320,14 +322,26 @@ impl<B: ControlBlock> Latched<B> {
 /// What a dispatch that refused the VP that it held left of the VP, from what (T5), for the
 /// proofs: the VP's record as the dispatch found it (`found`) and as it parks it again (`left`),
 /// the refusal, whether the host took the VMM's inputs (`took`, `Host::took`), and, if a stage B
-/// VP's latch hold refused the state that the latches give, the hold's entries of the VP's history
-/// at the timer's expiry and last (`latched`, `dispatch::latch::latch_hold`).
+/// VP's latch hold refused the state that the latches give, what that hold found and wrote
+/// (`latched`).
 pub struct Refused<B> {
     pub found: Record<B>,
     pub left: Record<B>,
     pub refusal: Refusal,
     pub took: bool,
-    pub latched: Option<(LocalHistory::history, LocalHistory::history)>,
+    pub latched: Option<LatchRefused>,
+}
+
+/// A stage B VP's latch hold that refused the state that the latches give, from what (T5): the
+/// entries of the VP's history that it found, that it wrote at the timer's expiry, or found if the
+/// timer didn't expire, and that it found last; the VP whose lock it held; and the VP's TSC, at
+/// which the timer expired if it was due (`dispatch::latch::latch_hold`).
+pub struct LatchRefused {
+    pub found: LocalHistory::history,
+    pub expiry: LocalHistory::history,
+    pub last: LocalHistory::history,
+    pub vp: hv_spec::prim::VpRef,
+    pub tsc: u64,
 }
 
 impl<B: ControlBlock> Refused<B> {
@@ -335,8 +349,9 @@ impl<B: ControlBlock> Refused<B> {
     /// fails: every place of the record holds what it held as the dispatch found it, with its
     /// areas (`kept`) and `redo_pic`; the VMM's inputs stay untaken, with their dirty bits; and a
     /// latch hold's refusal is `Refusal::Invalid`, which the glue reports as INVALID_REGISTER_VALUE
-    /// (#1911), with no write of the VP's history after the timer's expiry, so that its latches stay
-    /// latched and its run page's NMI doesn't pend.
+    /// (#1911), with its write at the timer's expiry, if the timer was due, as hv-spec's
+    /// `Step::Expire` (`dispatch::latch::spec::expiry`), and no write of the VP's history after
+    /// it, so that its latches stay latched and its run page's NMI doesn't pend.
     pub open spec fn ok(self) -> bool {
         &&& kept(self.found, self.left)
         &&& forall|m: Loc|
@@ -344,10 +359,20 @@ impl<B: ControlBlock> Refused<B> {
             placed(m) ==> at(self.left, m) == at(self.found, m)
         &&& self.left.redo_pic == self.found.redo_pic
         &&& !self.took
-        &&& self.latched matches Some((expiry, last)) ==> {
+        &&& self.latched matches Some(h) ==> {
             &&& self.refusal is Invalid
-            &&& last.key() == expiry.key()
-            &&& last.value() == expiry.value()
+            &&& h.found.value() is Some
+            &&& h.expiry.value() is Some
+            &&& h.expiry.key() == h.found.key() || h.expiry.key() == h.found.key() + 1
+            &&& expiry(
+                h.found.value()->Some_0,
+                h.expiry.value()->Some_0,
+                h.expiry.key() == h.found.key(),
+                h.vp,
+                h.tsc,
+            )
+            &&& h.last.key() == h.expiry.key()
+            &&& h.last.value() == h.expiry.value()
         }
     }
 }
