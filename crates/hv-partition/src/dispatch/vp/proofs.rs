@@ -32,7 +32,7 @@ use hv_spec::abi::decode::vp::{
 };
 use hv_spec::abi::decode::{
     Inputs, decode as abi_decode, form, generic_failure, header_vp, invalid, le_u16, le_u32,
-    malformed, value,
+    le_u64, malformed, value,
 };
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
@@ -61,7 +61,9 @@ use super::super::spec::{vp_checked, vp_ran};
 use super::state::{StateRan, got, set_ran};
 use crate::partition::spec::{code_set, pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
-use crate::partition::vp::spec::{names_of, pairs_valid, regs_of, set_registers, taken, valid_all};
+use crate::partition::vp::spec::{
+    hold_failed, names_of, pairs_valid, refreshed, regs_of, set_registers, taken, valid_all,
+};
 use crate::partition::{Error, Reason};
 use crate::ports::Vps;
 use crate::ports::spec::{cpuid_of, msr_set};
@@ -238,6 +240,186 @@ pub(super) proof fn lemma_translation_bytes(
         page as nat,
         8,
     ));
+}
+
+/// TRANSLATE_GVA from input page `p` that sets its reserved field or a reserved flag doesn't
+/// decode in `s`: it fails there with INVALID_PARAMETER, changes nothing, and writes nothing into
+/// output buffer `out_page`.
+pub(super) proof fn lemma_translate_malformed(s: State, p: Seq<u8>, out_page: Seq<u8>)
+    requires
+        le_u32(p, 12) != 0 || le_u64(p, 16) & translate_flags::RESERVED != 0,
+    ensures
+        forall|i: Inputs|
+            i.page == p && code(i.rcx) == value(TRANSLATE_GVA) ==> {
+                &&& simple_ran(
+                    s,
+                    s,
+                    #[trigger] decode_event(s, i),
+                    hv_abi_verus::hypercall::status::INVALID_PARAMETER,
+                    Output::None,
+                )
+                &&& simple_wrote(
+                    s,
+                    i,
+                    decode_event(s, i),
+                    hv_abi_verus::hypercall::status::INVALID_PARAMETER,
+                    Output::None,
+                    out_page,
+                    0,
+                )
+            },
+{
+}
+
+/// TRANSLATE_GVA from input page `p`, with no reserved field or flag set, which the table's
+/// `translate_gva` ran as it does when it succeeds (its `Ok` arm), in `lin`, with register page
+/// `page` and the child's memory as the walk read it, `memory`, giving the walk's `result` and
+/// guest-physical page `gpa`, and which then wrote the translation into output buffer `out_page`,
+/// ran as hv-spec decodes it there.
+pub(super) proof fn lemma_translated(
+    lin: State,
+    p: Seq<u8>,
+    page: Seq<u8>,
+    memory: Map<nat, nat>,
+    result: u32,
+    gpa: u64,
+    out_page: Seq<u8>,
+)
+    requires
+        le_u32(p, 12) == 0,
+        le_u64(p, 16) & translate_flags::RESERVED == 0,
+        dirty_wf(page),
+        ({
+            let call = Call::TranslateGva {
+                vp: header_vp(p),
+                gva: le_u64(p, 24) as nat,
+                flags: le_u64(p, 16) as nat,
+                dirty: dirty(page),
+                memory,
+            };
+            &&& valid(lin, call)
+            &&& output(lin, call, Output::Translation { result: result as nat, page: gpa as nat })
+        }),
+        out_page.len() >= 16,
+        out_page.take(16) == le_bytes(result as nat, 4) + le_bytes(0, 4) + le_bytes(gpa as nat, 8),
+    ensures
+        forall|i: Inputs|
+            i.page == p && i.registers == page && i.guest == memory && code(i.rcx) == value(
+                TRANSLATE_GVA,
+            ) ==> {
+                &&& simple_ran(
+                    lin,
+                    lin,
+                    #[trigger] decode_event(lin, i),
+                    hv_abi_verus::hypercall::status::SUCCESS,
+                    Output::Translation { result: result as nat, page: gpa as nat },
+                )
+                &&& simple_wrote(
+                    lin,
+                    i,
+                    decode_event(lin, i),
+                    hv_abi_verus::hypercall::status::SUCCESS,
+                    Output::Translation { result: result as nat, page: gpa as nat },
+                    out_page,
+                    16,
+                )
+            },
+{
+    lemma_pool_moves_refl(lin);
+    assert(lin.has_vp(header_vp(p)));
+}
+
+/// TRANSLATE_GVA from input page `p`, with no reserved field or flag set, whose table call failed
+/// with `e`, as the table's `translate_gva` says (its `Err` arms), in `lin`, from `pre`, on CPU
+/// `me`, with register page `page` and the child's memory as the walk read it, `memory`, ending in
+/// `post`, ran as hv-spec decodes it there, and it wrote nothing into output buffer `out_page`: a
+/// VP that a dispatch runs fails in `lin`, a malformed register page fails the decoding, and a
+/// partition or VP that doesn't exist fails in `pre`.
+pub(super) proof fn lemma_translate_failed(
+    pre: State,
+    lin: State,
+    post: State,
+    me: CpuId,
+    e: Error,
+    p: Seq<u8>,
+    page: Seq<u8>,
+    memory: Map<nat, nat>,
+    out_page: Seq<u8>,
+)
+    requires
+        le_u32(p, 12) == 0,
+        le_u64(p, 16) & translate_flags::RESERVED == 0,
+        ({
+            let v = header_vp(p);
+            match e {
+                Error::Invalid(Reason::Parameter) => {
+                    &&& lin == post
+                    &&& !dirty_wf(page)
+                    &&& refreshed(pre, post, v)
+                    &&& post.is_child(v.partition)
+                },
+                _ => {
+                    &&& post == pre
+                    &&& dirty_wf(page)
+                    &&& match e {
+                        Error::Invalid(Reason::Partition) => lin == pre && !pre.is_child(
+                            v.partition,
+                        ),
+                        Error::Invalid(Reason::VpIndex) => lin == pre && pre.is_child(v.partition)
+                            && !pre.has_vp(v),
+                        Error::Invalid(Reason::VpState) => hold_failed(pre, lin, v, me),
+                        _ => false,
+                    }
+                },
+            }
+        }),
+    ensures
+        forall|i: Inputs|
+            i.page == p && i.registers == page && i.guest == memory && code(i.rcx) == value(
+                TRANSLATE_GVA,
+            ) ==> {
+                &&& simple_ran(
+                    lin,
+                    if e == Error::Invalid(Reason::VpState) {
+                        lin
+                    } else {
+                        post
+                    },
+                    #[trigger] decode_event(lin, i),
+                    crate::dispatch::spec::status(e),
+                    Output::None,
+                )
+                &&& simple_wrote(
+                    lin,
+                    i,
+                    decode_event(lin, i),
+                    crate::dispatch::spec::status(e),
+                    Output::None,
+                    out_page,
+                    0,
+                )
+            },
+{
+    let v = header_vp(p);
+    let call = Call::TranslateGva {
+        vp: v,
+        gva: le_u64(p, 24) as nat,
+        flags: le_u64(p, 16) as nat,
+        dirty: if has_run_page(lin, v) {
+            dirty(page)
+        } else {
+            Map::empty()
+        },
+        memory,
+    };
+    if e == Error::Invalid(Reason::VpState) {
+        assert(lin.has_vp(v) && dirty_wf(page));
+        lemma_ran(lin, lin, call, Err(e));
+    } else if e == Error::Invalid(Reason::Parameter) {
+        assert(lin.has_vp(v));
+    } else {
+        lemma_ran(pre, post, call, Err(e));
+    }
 }
 
 /// The MSRs of the first `n` ranges of `ranges`, which are the first `n` ranges of policy input

@@ -648,6 +648,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// decoding reads beyond the input page: the VP's register page, the table's copy or a zeroed
     /// page if the call made none (`Inputs::registers`), and the child's memory as the walk read it
     /// (`Inputs::guest`).
+    #[verifier::spinoff_prover]
     pub fn translate_gva_call(
         &mut self,
         pre: Ghost<State>,
@@ -679,6 +680,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     )
                 },
     {
+        hide(decode::event::decode);
+        // The table's contract gives the invariant and the runs' settling whole, and each
+        // outcome's lemma proves its run.
+        hide(runs_settle);
+        hide(inv);
+        hide(simple_ran);
+        hide(simple_wrote);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -687,6 +695,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
         let flags = read_u64(input, 16);
         if read_u32(input, 12) != 0 || flags & translate_flags::RESERVED != 0 {
+            proof {
+                proofs::lemma_translate_malformed(pre@, input@, output@);
+            }
             return (
                 code::INVALID_PARAMETER,
                 0,
@@ -711,18 +722,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             me,
             pre,
         );
-        let ghost v = VpRef { partition: p as nat, index: index as nat };
-        let ghost call = Call::TranslateGva {
-            vp: v,
-            gva: gva_page as nat,
-            flags: flags as nat,
-            dirty: if decode::vp::has_run_page(lin@, v) {
-                decode::vp::dirty(page@)
-            } else {
-                Map::empty()
-            },
-            memory: memory@,
-        };
         match r {
             Ok((result, gpa_page)) => {
                 let ghost blank = output@;
@@ -732,13 +731,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 let ghost second = output@;
                 write_u64(output, 8, gpa_page);
                 proof {
-                    hv_spec::env::proofs::lemma_pool_moves_refl(lin@);
                     proofs::lemma_translation_bytes(
                         result,
                         gpa_page,
                         blank,
                         first,
                         second,
+                        output@,
+                    );
+                    proofs::lemma_translated(
+                        lin@,
+                        input@,
+                        page@,
+                        memory@,
+                        result,
+                        gpa_page,
                         output@,
                     );
                 }
@@ -754,23 +761,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 )
             },
             Err(e) => {
-                let ghost failed = e == Error::Invalid(Reason::VpState);
-                let ghost malformed = e == Error::Invalid(Reason::Parameter);
-                proof {
-                    if failed {
-                        assert(lin@.has_vp(v) && decode::vp::dirty_wf(page@));
-                        proofs::lemma_ran(lin@, lin@, call, Err(e));
-                    } else if malformed {
-                        assert(lin@.has_vp(v));
-                    } else {
-                        proofs::lemma_ran(pre@, post@, call, Err(e));
-                    }
-                }
-                let ghost after = if failed {
+                let ghost after = if e == Error::Invalid(Reason::VpState) {
                     lin@
                 } else {
                     post@
                 };
+                proof {
+                    proofs::lemma_translate_failed(
+                        pre@,
+                        lin@,
+                        post@,
+                        me as nat,
+                        e,
+                        input@,
+                        page@,
+                        memory@,
+                        output@,
+                    );
+                }
                 (status(e), 0, post, Ghost(Output::None), lin, Ghost(after), Ghost(page@), memory)
             },
         }
