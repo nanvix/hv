@@ -324,7 +324,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let tsc = host.tsc().wrapping_add(host.tsc_offset());
-                                let (held, _init, Tracked(entries)) = latch::latch_hold::<P, H, M>(
+                                let hold = latch::latch_hold::<P, H, M>(
                                     cpu,
                                     rec,
                                     host,
@@ -340,9 +340,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                     lemma_kept_idle(before, kept_rec, caps);
                                 }
                                 proof {
-                                    inited = _init;
+                                    inited = hold.1;
                                 }
-                                match held {
+                                match hold.0 {
                                     Some(d) => {
                                         asleep =
                                         match d {
@@ -354,8 +354,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                     None => {
                                         proof {
                                             lemma_undoes_same(undo, before, taken, *rec);
-                                            latched = Some((entries.1, entries.2));
-
+                                            latched = Some((hold.2@.1, hold.2@.2));
                                         }
                                         Some(Refusal::Invalid)
                                     },

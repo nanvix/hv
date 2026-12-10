@@ -21,6 +21,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use hv_spec::exit::written_events;
+use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
 use hv_spec::state::{Event, IrqSource};
 use hv_virt::block::ControlBlock;
@@ -92,7 +93,8 @@ verus! {
 /// for the VP (`Record::last_cpu`, as a call that sets the VP's registers does), and the dispatch's
 /// flush decision flushes the VP's tag before its next entry (`super::Binding::stale`). It also
 /// returns the entries of the VP's history that the hold found, that it wrote at the timer's
-/// expiry, or found if the timer didn't expire, and that it wrote last.
+/// expiry, or found if the timer didn't expire, and that it wrote last, and the VP whose lock it
+/// holds (`apic::LocalPred::vp`), whose events the expiry pends.
 // Only ghost code reads the history's instance, and plain builds erase ghost code; the hold needs
 // each of its eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -105,7 +107,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     window: bool,
     tsc: u64,
     rules: MsrRules,
-) -> (r: (Option<Option<Halt>>, bool, Tracked<Entries>))
+) -> (r: (Option<Option<Halt>>, bool, Tracked<Entries>, Ghost<VpRef>))
     requires
         old(rec).areas::<M>(),
         xstate_ok(*old(rec)),
@@ -141,6 +143,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
                 r.2@.1.value()->Some_0,
                 r.2@.2.value()->Some_0,
                 r.2@.1.key() == r.2@.0.key(),
+                r.3@,
                 nmi,
                 waiting(*final(rec), window),
                 pic,
@@ -158,7 +161,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
         Some(l) => l,
         None => {
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
-            return (Some(Some(Halt::Interrupt)), false, Tracked((found, found, found)));
+            return (Some(Some(Halt::Interrupt)), false, Tracked((found, found, found)), Ghost(vp));
         },
     };
     let ghost (first, start) = (l, view_of(Some(l))->Some_0);
@@ -197,7 +200,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     if refused {
         let tracked last = instance.borrow().observe(&clock);
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (None, false, Tracked((found, before, last)));
+        return (None, false, Tracked((found, before, last)), Ghost(vp));
     }
     // The record that the latches give passed the checks: the run page's NMI pends, and the latches
     // apply to the APIC side.
@@ -261,6 +264,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
             view_of(Some(read))->Some_0,
             view_of(Some(l))->Some_0,
             before.key() == found.key(),
+            vp,
             nmi,
             w,
             pic,
@@ -291,7 +295,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     if init_latched {
         rec.last_cpu = None;
     }
-    (Some(d), init_latched, Tracked((found, before, last)))
+    (Some(d), init_latched, Tracked((found, before, last)), Ghost(vp))
 }
 
 /// Applies INIT to the stage B VP of record `rec` if `inits`, and then the SIPI of vector `starts`

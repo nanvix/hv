@@ -10,6 +10,7 @@ use hv_hwspec::lapic::mode::apic_wf;
 use hv_hwspec::lapic::timer::due;
 use hv_spec::abi::xsave::table_result;
 use hv_spec::exit::{CHILD_CODE_ATTRIBUTES, child_init_state, sipi_state};
+use hv_spec::prim::VpRef;
 use hv_spec::state::{Activity, Event};
 use hv_virt::block::ControlBlock;
 
@@ -17,7 +18,7 @@ use crate::apic::halt::spec::{decision, pended};
 use crate::apic::halt::{Halt, Waiting};
 use crate::apic::history::LocalView;
 use crate::apic::latch::spec::applied;
-use crate::apic::plan::spec::tied_view;
+use crate::apic::plan::spec::{expires, tied_view};
 use crate::record::Record;
 
 verus! {
@@ -26,16 +27,18 @@ verus! {
 /// the VMM's NMI pended if `nmi` (`apic::halt::spec::pended`) and the latches applied
 /// (`apic::latch::spec::applied`), and left `after`, with decision `d`, with `w` and the PIC's
 /// vector `pic` in the VP's run page, and the VP's TSC `tsc`: `before` is `start` (`same`), unless
-/// the timer was due at `tsc` and expired; `d` is none for a VP that the latches leave active, and
-/// otherwise `decision` in the activity that they leave; and `after` is the side that they leave,
-/// active if the VP wakes. The three are tied, and `before`'s registers are well formed. It's
-/// opaque, so that a caller that reads none of it doesn't unfold it.
+/// the timer was due at `tsc` and expired, pending its events from VP `vp` (`expires`); `d` is none
+/// for a VP that the latches leave active, and otherwise `decision` in the activity that they
+/// leave; and `after` is the side that they leave, active if the VP wakes. The three are tied,
+/// and `before`'s registers are well formed. It's opaque, so that a caller that reads none of it
+/// doesn't unfold it.
 #[verifier::opaque]
 pub open spec fn latch_holds(
     start: LocalView,
     before: LocalView,
     after: LocalView,
     same: bool,
+    vp: VpRef,
     nmi: bool,
     w: Waiting,
     pic: Option<u8>,
@@ -49,6 +52,7 @@ pub open spec fn latch_holds(
     &&& apic_wf(before.apic)
     &&& same == !due(start.apic, start.deadline, tsc)
     &&& same ==> before == start
+    &&& !same ==> expires(start, vp, tsc, before)
     &&& d == if read.activity is Active {
         None
     } else {
