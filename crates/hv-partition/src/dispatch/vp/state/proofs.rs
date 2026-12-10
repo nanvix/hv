@@ -38,6 +38,7 @@ use crate::dispatch::spec::{idle_refused, result_status};
 use crate::partition::vp::spec::{hold_failed, refreshed, taken, valid_all};
 use crate::partition::{Error, Reason};
 use crate::ports::Vps;
+use crate::ports::fold::lemma_state_folded;
 
 verus! {
 
@@ -765,6 +766,162 @@ pub(super) proof fn lemma_apic_got_failed(
     } else if e != Error::Invalid(Reason::Parameter) {
         vp_proofs::lemma_ran(pre, post, call, Err(e));
     }
+}
+
+/// SET_VP_STATE of the `APIC` state from input page `input` that the table's call took
+/// (`Partitions::set_vp_apic_state`'s `Ok` arm): the state's registers over the valid fields that
+/// it takes from the register page.
+pub(super) proof fn lemma_apic_set_ok<V: Vps>(input: Seq<u8>, r: StateRan)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(SET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                r.4@,
+                i,
+            ) == apic_call(r.4@, i),
+        forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+        forall|vp: Vp, regs: Regs| #[trigger]
+            values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ({
+            let lin = r.4@;
+            let v = header_vp(input);
+            let vp = lin.vp(v);
+            let low = taken::<V>(dirty(r.6@), vp);
+            let words = apic_words(r.7@);
+            let regs = low.union_prefer_right(state_regs(vp, words));
+            let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
+            &&& dirty_wf(r.6@)
+            &&& le_u32(input, 16) * PAGE_SIZE >= apic_state_size()
+            &&& state_valid(vp, words)
+            &&& valid_all::<V>(vp.cpuid, low)
+            &&& valid(lin, call)
+            &&& output(lin, call, Output::None)
+            &&& r.5@ == set_state(lin, v, regs, vp.activity, 0)
+        }),
+        r.0 == status::SUCCESS,
+        r.3@ == Output::None,
+    ensures
+        set_ran(input, r),
+{
+    let v = header_vp(input);
+    let vp = r.4@.vp(v);
+    let low = decode::vp::taken(r.6@, vp);
+    assert(low == taken::<V>(dirty(r.6@), vp));
+    decode::vp::lemma_merged(vp, low, state_regs(vp, apic_words(r.7@)));
+    lemma_pool_moves_refl(r.5@);
+}
+
+/// SET_VP_STATE of the `APIC` state from input page `input` whose table call found a field that
+/// the VP can't hold among those that it takes from the register page, once the state passed
+/// (`Partitions::set_vp_apic_state`'s `Reason::RegisterValue` arm): the decoded call's validity
+/// checks those fields alone, since the state's registers are names that stage B's decoding folds
+/// (`abi::apic::checked`, `ports::fold::lemma_state_folded`).
+pub(super) proof fn lemma_apic_set_value<V: Vps>(input: Seq<u8>, r: StateRan)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(SET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                r.4@,
+                i,
+            ) == apic_call(r.4@, i),
+        forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+        forall|vp: Vp, regs: Regs| #[trigger]
+            values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ({
+            let v = header_vp(input);
+            let vp = r.4@.vp(v);
+            &&& dirty_wf(r.6@)
+            &&& idle_child_vp(r.4@, v)
+            &&& r.4@.partitions[v.partition].apic
+            &&& le_u32(input, 16) * PAGE_SIZE >= apic_state_size()
+            &&& state_valid(vp, apic_words(r.7@))
+            &&& !valid_all::<V>(vp.cpuid, taken::<V>(dirty(r.6@), vp))
+        }),
+        r.0 == status::INVALID_REGISTER_VALUE,
+        r.3@ == Output::None,
+        r.5@ == r.4@,
+    ensures
+        set_ran(input, r),
+{
+    let lin = r.4@;
+    let v = header_vp(input);
+    let vp = lin.vp(v);
+    let low = decode::vp::taken(r.6@, vp);
+    let w = state_regs(vp, apic_words(r.7@));
+    assert(low == taken::<V>(dirty(r.6@), vp));
+    vp_proofs::lemma_page_unfolded(r.6@, vp);
+    lemma_state_folded(vp, apic_words(r.7@));
+    let regs = merged(vp, low, w);
+    assert(checked(true, regs) =~= low);
+    let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
+    vp_proofs::lemma_ran(lin, lin, call, Err(Error::Invalid(Reason::RegisterValue)));
+}
+
+/// SET_VP_STATE of the `APIC` state from input page `input` whose register page or state fails
+/// the decoding (`Partitions::set_vp_apic_state`'s `Reason::Parameter` arm).
+pub(super) proof fn lemma_apic_set_malformed(input: Seq<u8>, r: StateRan)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(SET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                r.4@,
+                i,
+            ) == apic_call(r.4@, i),
+        idle_child_vp(r.4@, header_vp(input)),
+        le_u32(input, 16) * PAGE_SIZE >= apic_state_size(),
+        !dirty_wf(r.6@) || !state_valid(r.4@.vp(header_vp(input)), apic_words(r.7@)),
+        r.0 == status::INVALID_PARAMETER,
+        r.5@ == r.4@,
+    ensures
+        set_ran(input, r),
+{
+}
+
+/// SET_VP_STATE of the `APIC` state from input page `input` with no pages
+/// (`Partitions::set_vp_apic_state`'s `Reason::Buffer` arm).
+pub(super) proof fn lemma_apic_set_short(input: Seq<u8>, r: StateRan)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(SET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                r.4@,
+                i,
+            ) == apic_call(r.4@, i),
+        idle_child_vp(r.4@, header_vp(input)),
+        le_u32(input, 16) * PAGE_SIZE < apic_state_size(),
+        r.0 == status::INSUFFICIENT_BUFFER,
+        r.5@ == r.4@,
+    ensures
+        set_ran(input, r),
+{
+}
+
+/// SET_VP_STATE of the `APIC` state from input page `input` whose VP doesn't exist or runs
+/// (`Partitions::set_vp_apic_state`'s other `Err` arms but the setup one).
+pub(super) proof fn lemma_apic_set_failed(e: Error, input: Seq<u8>, r: StateRan)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(SET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                r.4@,
+                i,
+            ) == apic_call(r.4@, i),
+        match e {
+            Error::Invalid(reason) => idle_refused(r.4@, header_vp(input), reason),
+            _ => false,
+        },
+        dirty_wf(r.6@),
+        r.0 == result_status(Err(e)),
+        r.3@ == Output::None,
+        r.5@ == r.4@,
+    ensures
+        set_ran(input, r),
+{
+    let lin = r.4@;
+    let v = header_vp(input);
+    let vp = lin.vp(v);
+    let low = if has_run_page(lin, v) {
+        decode::vp::taken(r.6@, vp)
+    } else {
+        Map::empty()
+    };
+    let call = Call::SetVpState { vp: v, regs: low, activity: vp.activity };
+    vp_proofs::lemma_ran(lin, lin, call, Err(e));
 }
 
 } // verus!
