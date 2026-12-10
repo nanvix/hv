@@ -596,6 +596,12 @@ no kick call.
     input, and LINT0 its INTR input, which the window serves. A fixed or lowest-priority interrupt's vector must be
     from 16 to 255, and the other types ignore the vector.
 
+    In setup the VPs cannot run; the destination and all receipts use the partition's setup state. After
+    finalization hv visits VPs in ascending VP index. Matching, taking the interrupt and testing whether the VP
+    was halted use the state in that VP's own lock. The VMM is not promised that all targets matched at one
+    instant. Lowest priority stops at the first match observed software-enabled. If every match was disabled, the
+    first match dropped the vector when observed; enabling it later does not cause a retry.
+
     The output page receives the wake set, 32 bytes, in the run page's format: the receivers that are halted and
     took the interrupt, as a fixed vector that their vLAPIC accepted, an NMI, or a pulse that their pin delivered, an
     INIT included. `hvdrv` wakes them after a successful call, so that each one's next dispatch takes what it got: an
@@ -606,7 +612,8 @@ no kick call.
     The call fails with `INVALID_PARTITION_ID` for a partition that isn't a child, and with `FEATURE_UNAVAILABLE`
     for a stage A one. It fails with `INVALID_PARAMETER` for another type, a reserved bit, a fixed or
     lowest-priority vector outside 16 to 255, a logical LINT, or a VTL other than 0. A destination that names no VP
-    drops the interrupt: the call still succeeds, and the partition's Stats block counts it.
+    drops the interrupt: the call still succeeds, and the partition's Stats block counts it once. A named VP that
+    drops a receipt, for example because its pin is masked, does not make the destination empty.
   - **The PIC.** When its PIC raises an interrupt, the VMM kicks the VP's thread, which sets the run page's interrupt
     window before its next dispatch. The window opens once the VP can take an external interrupt and its vLAPIC
     accepts the PIC's: LINT0's LVT entry unmasked in ExtINT mode, or the APIC globally disabled. The VMM then puts the

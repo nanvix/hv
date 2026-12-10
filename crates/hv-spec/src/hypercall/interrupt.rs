@@ -16,6 +16,8 @@
 //!   vector always edge-triggered.
 //! - The call's output names the halted receivers that took the interrupt, for `hvdrv` to wake. A
 //!   VP that waits for a SIPI isn't one of them, since nothing that the call delivers starts it.
+//!
+//! `scan` gives the finalized call's per-VP observations and relates them to this single-state rule.
 use vstd::prelude::*;
 
 use hv_hwspec::apic::ipi_addresses;
@@ -33,6 +35,7 @@ use crate::prim::*;
 use crate::state::*;
 
 pub mod proofs;
+pub mod scan;
 
 verus! {
 
@@ -95,20 +98,20 @@ pub open spec fn addressed(x: Vp, dest: u64, logical: bool) -> bool {
     }
 }
 
-/// The VPs of partition `part`, by index, that the VMM's interrupt `kind` to destination `dest`,
-/// logical if `logical`, names (`addressed`). A pulse of a LINT pin names those whose APIC ID is
-/// `dest` instead, whatever their vLAPICs' modes, since the pins work without the APIC.
+/// A LINT pulse names the full APIC ID in any mode; other requests address the APIC bus.
+pub open spec fn names(x: Vp, kind: InterruptKind, dest: u64, logical: bool) -> bool {
+    if kind is Lint {
+        apic_id(x.regs) as u64 == dest
+    } else {
+        addressed(x, dest, logical)
+    }
+}
+
+/// The VPs of partition `part`, by index, that the VMM's interrupt names in this state.
 pub open spec fn named(part: Partition, kind: InterruptKind, dest: u64, logical: bool) -> Set<
     VpIndex,
 > {
-    part.vps.dom().filter(
-        |i: VpIndex|
-            if kind is Lint {
-                apic_id(part.vps[i].regs) as u64 == dest
-            } else {
-                addressed(part.vps[i], dest, logical)
-            },
-    )
+    part.vps.dom().filter(|i: VpIndex| names(part.vps[i], kind, dest, logical))
 }
 
 /// The lowest index in `s`, if it holds any (`proofs::lemma_least`).
