@@ -22,6 +22,7 @@ use spec::{
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+mod state;
 
 verus! {
 
