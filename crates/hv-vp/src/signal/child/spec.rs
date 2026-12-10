@@ -21,6 +21,10 @@ verus! {
 /// How many registers INIT writes in a child's record (`init_name`).
 pub spec const INITS: int = 44;
 
+/// How many of them `super::restore` writes back by name: the others, CR0, CR4, CR8, the pending
+/// interruption and pending event 0, it puts back as the record held them.
+pub spec const NAMED: int = 39;
+
 /// The `k`th register that INIT writes in a child's record, by its TLFS name: hv-spec's
 /// `exit::init_state`'s, but PENDING_EVENT1, which v0 holds at zero (`vps::regs::spec::loc`).
 /// CR0, CR4, CR8, the pending interruption and pending event 0 come last: the record holds more of

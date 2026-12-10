@@ -22,7 +22,7 @@ use hv_vp::record::{CpuidTable, Record};
 use hv_vp::signal::child;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::regs::{build, read, write};
-use vstd::prelude::Tracked;
+use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
 
 use mock::Block;
@@ -298,8 +298,24 @@ fn a_new_vp_reads_its_reset_state() {
     assert_eq!(rec.redo, None);
 }
 
+/// What a record reads, by name, for each register that INIT writes, and for two that it keeps.
+fn reads(rec: &Record<Block>) -> Vec<(u32, u128)> {
+    let names = (name::RAX.0..=name::RFLAGS.0)
+        .chain(name::ES.0..=name::TR.0)
+        .chain(name::CR0.0..=name::CR8.0)
+        .chain(name::DR0.0..=name::DR7.0)
+        .chain([name::IDTR.0, name::GDTR.0, name::EFER.0])
+        .chain(name::PENDING_INTERRUPTION.0..=name::PENDING_EVENT0.0)
+        .chain([
+            name::PENDING_DEBUG_EXCEPTION.0,
+            name::LSTAR.0,
+            name::XMM0.0 + 3,
+        ]);
+    names.map(|n| (n, read::<Block, Heap>(rec, n))).collect()
+}
+
 #[test]
-fn a_childs_init_and_sipi_write_their_states() {
+fn a_childs_init_and_sipi_write_their_states_and_restore_takes_them_back() {
     let mut rec = record(2);
     let cases: [(u32, u128); 9] = [
         (name::RAX.0, 0x1234),
@@ -316,6 +332,12 @@ fn a_childs_init_and_sipi_write_their_states() {
         write::<Block, Heap>(&mut rec, n, value);
     }
     rec.redo_pic = true;
+    let (before, cr0, cr4) = (
+        reads(&rec),
+        rec.block.reg(Reg::Cr0),
+        rec.block.reg(Reg::Cr4),
+    );
+    let saved = child::save::<Block, Heap>(&rec);
     child::init::<Block, Heap>(&mut rec, 0x806c1);
     let after: [(u32, u128); 14] = [
         (name::RAX.0, 0),
@@ -349,4 +371,12 @@ fn a_childs_init_and_sipi_write_their_states() {
     );
     assert_eq!(read::<Block, Heap>(&rec, name::RIP.0), 0);
     assert_eq!(read::<Block, Heap>(&rec, name::RDX.0), 0x806c1);
+    child::restore::<Block, Heap>(&mut rec, &saved, Ghost::assume_new());
+    assert_eq!(reads(&rec), before);
+    assert_eq!(
+        (rec.block.reg(Reg::Cr0), rec.block.reg(Reg::Cr4)),
+        (cr0, cr4)
+    );
+    let redo = Some(Injection::Interrupt { vector: 0x30 });
+    assert_eq!((rec.redo, rec.redo_pic), (redo, true));
 }
