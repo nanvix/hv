@@ -44,7 +44,7 @@ fn ipi(lock: &RwLock<LocalCell, LocalPred>, icr: u64, x2apic: bool) -> Option<Ac
         Tracked::assume_new(),
         Ghost::assume_new(),
         Sender::Ipi(Ghost::assume_new()),
-        decode(icr, x2apic).expect("a fixed or NMI ICR"),
+        decode(icr, x2apic).expect("an ICR that delivers"),
     )
     .0
 }
@@ -138,9 +138,43 @@ fn lowest_priority_is_edge_triggered_and_fixed_vector_two_is_not_an_nmi() {
     assert_eq!(ipi(&lock, 2, true), Some(Activity::WaitForSipi));
     read(&lock, |l| assert!(!l.nmi));
     assert_eq!(decode(0x141, true), None, "no x2APIC lowest priority");
-    for mode in [2, 3, 5, 6, 7] {
+    for mode in [2, 3, 7] {
         assert_eq!(decode(mode << 8, false), None);
     }
+}
+
+#[test]
+fn an_icrs_init_and_sipi_latch_as_a_processor_would_take_them() {
+    assert_eq!(decode(0xc500, false), Some(Pend::Init), "Linux's INIT");
+    assert_eq!(decode(0x500, true), Some(Pend::Init));
+    assert_eq!(decode(0x8500, true), None, "an INIT level de-assert");
+    assert_eq!(decode(0x69a, false), Some(Pend::Sipi { vector: 0x9a }));
+    let mut l = x2apic();
+    l.activity = Activity::Halted;
+    let lock = lock(Some(l));
+    // A SIPI latches, and a second one doesn't replace it: the first would have started the VP.
+    assert_eq!(ipi(&lock, 0x610, true), Some(Activity::Halted));
+    assert_eq!(ipi(&lock, 0x620, true), Some(Activity::Halted));
+    read(&lock, |l| assert_eq!((l.init, l.sipi), (false, Some(0x10))));
+    // An INIT drops it, which it would overtake, and latches, and a SIPI latches after it.
+    assert_eq!(ipi(&lock, 0xc500, true), Some(Activity::Halted));
+    read(&lock, |l| assert_eq!((l.init, l.sipi), (true, None)));
+    assert_eq!(ipi(&lock, 0x69a, true), Some(Activity::Halted));
+    assert_eq!(ipi(&lock, 0xc500, true), Some(Activity::Halted));
+    assert_eq!(ipi(&lock, 0x6a0, true), Some(Activity::Halted));
+    read(&lock, |l| {
+        assert_eq!((l.init, l.sipi), (true, Some(0xa0)));
+        assert_eq!(
+            l.activity,
+            Activity::Halted,
+            "the next dispatch applies them"
+        );
+        assert_eq!(
+            l.vlapic.rdmsr(0x80f),
+            Some(0x1ff),
+            "the vLAPIC keeps its state"
+        );
+    });
 }
 
 #[test]
