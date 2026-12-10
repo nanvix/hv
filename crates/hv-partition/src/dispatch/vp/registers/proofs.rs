@@ -21,11 +21,11 @@ use hv_spec::abi::code as call_code;
 use hv_spec::abi::decode::vp::{
     apic_partition, assoc_reserved_zero, assocs, decode as decode_vp, dirty, dirty_wf, folded,
     has_run_page, invalid_in, known_register, merged, names as decode_names, names_initial_id,
-    page_regs, vp_register, written, xmm,
+    vp_register, written,
 };
 use hv_spec::abi::decode::{self, Inputs, header_vp, le_u32, malformed, value};
 use hv_spec::abi::encode::register_values;
-use hv_spec::abi::{reg, register_value_valid, reset_value, value_valid as abi_value_valid};
+use hv_spec::abi::{register_value_valid, reset_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::{runs_settle, vps_run};
 use hv_spec::exit::keeps_page;
@@ -688,40 +688,6 @@ proof fn lemma_initial_allowed(pre: State, lin: State, p: Seq<u8>, pairs: Seq<(u
     }
 }
 
-/// Registers `first` to `first + n - 1` are the ones that `page_regs` gives.
-proof fn lemma_page_regs_names(p: Seq<u8>, first: RegId, n: nat, off: int, width: int)
-    ensures
-        forall|k: RegId| #[trigger]
-            page_regs(p, first, n, off, width).contains_key(k) ==> first <= k < first + n,
-    decreases n,
-{
-    if n > 0 {
-        let m = (n - 1) as nat;
-        lemma_page_regs_names(p, first, m, off, width);
-        assert(page_regs(p, first, n, off, width).dom() =~= page_regs(
-            p,
-            first,
-            m,
-            off,
-            width,
-        ).dom().insert(first + m));
-    }
-}
-
-/// The registers that a call takes from register page `p` for VP `vp` (`decode::vp::taken`), the
-/// page's fields and the interrupt state that a dirty RIP takes, are none that stage B's decoding
-/// folds (`abi::apic::folded_name`).
-proof fn lemma_page_unfolded(p: Seq<u8>, vp: Vp)
-    ensures
-        forall|n: RegId| #[trigger] decode::vp::taken(p, vp).contains_key(n) ==> !folded_name(n),
-{
-    lemma_page_regs_names(p, reg(register_name::RAX), 16, 8, 8);
-    lemma_page_regs_names(p, reg(register_name::RIP), 1, 136, 8);
-    lemma_page_regs_names(p, reg(register_name::RFLAGS), 1, 144, 8);
-    lemma_page_regs_names(p, xmm(0), 6, 160, 16);
-    lemma_page_regs_names(p, reg(register_name::ES), 6, 256, 16);
-}
-
 /// A stage B call that keeps a value of `low`, what it takes from the register page, that VP `vp`
 /// can't hold, of a name that the decoding doesn't fold, fails its validity's check of the
 /// values (`abi::apic::checked`), whatever else it writes (`high`).
@@ -890,7 +856,7 @@ pub(super) proof fn lemma_apic_set_refused<V: Vps>(
         Some((w, _)) => {
             decode::vp::lemma_merged(vp, low, w);
             if !values_valid(vp, low) {
-                lemma_page_unfolded(page, vp);
+                vp_proofs::lemma_page_unfolded(page, vp);
                 lemma_low_refused(vp, low, w);
             }
         },

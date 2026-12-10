@@ -28,7 +28,7 @@ use hv_spec::abi::decode::policy::{
 use hv_spec::abi::decode::vp::{
     apic_partition, assoc_reserved_zero, assocs, decode as decode_vp, dirty, dirty_wf, entry_valid,
     folded, has_run_page, known_register, merged, names as decode_names, names_initial_id,
-    vp_dirty, vp_register, vp_taken, written as decode_written,
+    page_regs, vp_dirty, vp_register, vp_taken, written as decode_written, xmm,
 };
 use hv_spec::abi::decode::{
     Inputs, decode as abi_decode, form, generic_failure, header_vp, invalid, le_u16, le_u32,
@@ -841,6 +841,42 @@ pub(super) proof fn lemma_apic_set_known(s: State, i: Inputs)
     ensures
         decode_vp(s, i) == apic_set_call(s, i),
 {
+}
+
+/// Registers `first` to `first + n - 1` are the ones that `page_regs` gives.
+proof fn lemma_page_regs_names(p: Seq<u8>, first: RegId, n: nat, off: int, width: int)
+    ensures
+        forall|k: RegId| #[trigger]
+            page_regs(p, first, n, off, width).contains_key(k) ==> first <= k < first + n,
+    decreases n,
+{
+    if n > 0 {
+        let m = (n - 1) as nat;
+        lemma_page_regs_names(p, first, m, off, width);
+        assert(page_regs(p, first, n, off, width).dom() =~= page_regs(
+            p,
+            first,
+            m,
+            off,
+            width,
+        ).dom().insert(first + m));
+    }
+}
+
+/// The registers that a call takes from register page `p` for VP `vp` (`decode::vp::taken`), the
+/// page's fields and the interrupt state that a dirty RIP takes, are none that stage B's decoding
+/// folds (`abi::apic::folded_name`), so a stage B call's validity checks them one by one, as the
+/// register and state calls' lemmas need.
+pub(super) proof fn lemma_page_unfolded(p: Seq<u8>, vp: Vp)
+    ensures
+        forall|n: RegId| #[trigger]
+            hv_spec::abi::decode::vp::taken(p, vp).contains_key(n) ==> !apic::folded_name(n),
+{
+    lemma_page_regs_names(p, reg(register_name::RAX), 16, 8, 8);
+    lemma_page_regs_names(p, reg(register_name::RIP), 1, 136, 8);
+    lemma_page_regs_names(p, reg(register_name::RFLAGS), 1, 144, 8);
+    lemma_page_regs_names(p, xmm(0), 6, 160, 16);
+    lemma_page_regs_names(p, reg(register_name::ES), 6, 256, 16);
 }
 
 /// SET_VP_REGISTERS' table call that refuses a value, or a hypercall MSR that the child can't take

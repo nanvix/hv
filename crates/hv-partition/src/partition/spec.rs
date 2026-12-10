@@ -41,8 +41,8 @@ pub open spec fn v0(s: State) -> bool {
 /// opaque, since hv-spec's invariant would then make every partition a stage A one, and hv's
 /// stage B calls' proofs vacuous. Only the proofs that need the dormancy reveal it, each with a
 /// comment that names what removes it ("Dormant until"): FLAG_APIC's refusal and the table's boot,
-/// until S15; AssertInterrupt, until S14 (#2049); and, until the S13c PR that handles a stage B
-/// child in each (#2159), GetVpState and SetVpState. No stage B proof reveals it.
+/// until S15; AssertInterrupt, until S14 (#2049); and the state calls' refusal of the `APIC`
+/// state, until S13c-12 (#2159). No stage B proof reveals it.
 #[verifier::opaque]
 pub open spec fn dormant(platform: Platform) -> bool {
     !platform.apic
@@ -691,8 +691,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The table refines only states whose platform runs no stage B partition, since hv runs none
     /// yet (`represents`, `dormant`). hv-hypercall refuses CreatePartition's FLAG_APIC with it,
-    /// until S15 (#2050), and the dispatcher's state calls take their stage A from it until the
-    /// S13c PR that handles a stage B child in each (#2159), as their comments say.
+    /// until S15 (#2050), and the dispatcher's state calls refuse the `APIC` state with it until
+    /// S13c-12 (#2159), as their comment says.
     pub proof fn lemma_stage_a(&self, s: State)
         requires
             self.refines(s),
@@ -704,9 +704,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// Child `p` is a stage A one, as every partition is while the platform runs none (`dormant`),
-    /// for the calls that don't handle a stage B child yet: AssertInterrupt, until S14 (#2049),
-    /// and GetVpState and SetVpState, until the S13c PR that handles a stage B child in each
-    /// (#2159). Each call names it.
+    /// for the call that doesn't handle a stage B child yet, AssertInterrupt, until S14 (#2049),
+    /// which names it.
     pub(super) proof fn lemma_child_stage_a(&self, s: State, p: PartitionId)
         requires
             self.refines(s),
