@@ -205,7 +205,7 @@ proof fn lemma_field_places(n1: u32, n2: u32)
 }
 
 /// An interrupt state reads as below 4: its interrupt shadow and NMI blocking.
-proof fn lemma_interrupt_small(shadow: bool, nmi: bool)
+pub(crate) proof fn lemma_interrupt_small(shadow: bool, nmi: bool)
     ensures
         interrupt_bits(shadow, nmi) < 4,
 {

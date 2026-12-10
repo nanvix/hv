@@ -5,18 +5,21 @@
 //! `hypercall::vp::init_applied` and `sipi_applied`). INIT gives the VP hv-spec's INIT state
 //! (`exit::child_init_state`), and a SIPI starts a VP that waits for one in real mode, at the
 //! vector's page (`exit::sipi_state`). Each register goes through `vps::regs::write`, as
-//! SetVpRegisters writes it, so the record holds the state by the registers' TLFS names
-//! (`spec::init_name`, `spec::init_value`, `spec::sipi_cs`). Unlike a root vCPU's
-//! (`super::apply`), a child's CR0 and CR4 bits that hv owns are in their shadows, and its delivery
-//! to redo and its pending event 0 in its record, so INIT clears the delivery's PIC origin with it
-//! (`Record::redo_pic`).
+//! SetVpRegisters writes it, so the record's view reads the state by the registers' TLFS names
+//! (`vps::regs::spec::held`). Unlike a root vCPU's (`super::apply`), a child's CR0 and CR4 bits
+//! that hv owns are in their shadows, and its delivery to redo and its pending event 0 in its
+//! record, so INIT clears the delivery's PIC origin with it (`Record::redo_pic`). A dispatch saves
+//! what the latches replace first (`save`), so that it can put it back (`restore`) if the state
+//! that they give fails the entry checks (hv-spec's `hypercall::vp::latched_valid`).
 
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
 #[cfg(verus_only)]
-use hv_virt::guest::{Reg, Segment};
+use hv_virt::guest::Segment;
+use hv_virt::guest::{Owned, Reg};
 
 use super::CR0_CACHE;
 use crate::directory::Records;
@@ -42,6 +45,42 @@ verus! {
 
 /// How many registers INIT writes in a child's record (`spec::init_name`).
 pub const INITS: usize = 44;
+
+/// How many of them `restore` writes back by name (`spec::NAMED`).
+pub const NAMED: usize = 39;
+
+/// What INIT and a SIPI replace in a child's record, as `save` read it: the values of the
+/// registers that INIT writes, but CR0, CR4, CR8, the pending interruption and pending event 0,
+/// which it keeps as the record holds them. So it keeps CR0 and CR4 as the control block holds
+/// them, with hv's ownership of their bits, since a value that a child reads for CR4 needn't be
+/// one that a register write takes (`vps::regs::spec::fits`), and the delivery to redo with its
+/// PIC origin.
+pub struct Saved {
+    olds: [u128; NAMED],
+    cr0: u64,
+    cr4: u64,
+    owned: (Owned, Owned),
+    cr8: u8,
+    redo: Option<Injection>,
+    redo_pic: bool,
+    event0: u128,
+}
+
+impl Saved {
+    /// `self` holds what record `before` holds in the places of the registers that INIT writes.
+    pub closed spec fn of<B: ControlBlock>(self, before: Record<B>) -> bool {
+        let g = before.block.guest();
+        &&& forall|j: int|
+            0 <= j < spec::NAMED ==> #[trigger] self.olds@[j] as int == at(
+                before,
+                loc(spec::init_name(j) as nat),
+            )
+        &&& self.cr0 == g.reg(Reg::Cr0) && self.cr4 == g.reg(Reg::Cr4)
+        &&& self.owned == (g.cr0_owned, g.cr4_owned)
+        &&& self.cr8 == before.cr8 && self.redo == before.redo && self.redo_pic == before.redo_pic
+        &&& self.event0 == before.event0
+    }
+}
 
 /// The `k`th register that INIT writes, by its TLFS name (`spec::init_name`).
 fn init_name(k: usize) -> (n: u32)
@@ -124,7 +163,8 @@ fn init_value(n: u32, signature: u32, cr0: u64) -> (v: u128)
 }
 
 /// Gives the child of record `rec`, whose signature (CPUID.01H:EAX) is `signature`, the state
-/// after INIT (`spec::inited`), one register at a time. INIT clears the delivery to redo, and with
+/// after INIT (`spec::inited`), one register at a time: the record's view then reads hv-spec's
+/// `exit::child_init_state` (`proofs::lemma_init_held`). INIT clears the delivery to redo, and with
 /// it its PIC origin. The VP's activity is its APIC side's, which the caller sets.
 pub fn init<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, signature: u32)
     requires
@@ -187,7 +227,8 @@ pub fn init<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, signatu
 }
 
 /// Starts the child of record `rec`, which waits for a SIPI, at the SIPI's `vector`: in real mode,
-/// with CS's selector `vector << 8` and base `vector << 12`, and IP 0 (`spec::sipi_cs`).
+/// with CS's selector `vector << 8` and base `vector << 12`, and IP 0 (`spec::sipi_cs`). The record's
+/// view then reads hv-spec's `exit::sipi_state` (`proofs::lemma_start_held`).
 pub fn start<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, vector: u8)
     requires
         old(rec).areas::<M>(),
@@ -217,6 +258,135 @@ pub fn start<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, vector
     write::<B, M>(rec, name::RIP.0, 0);
     proof {
         lemma_kept_trans(before, mid, *rec);
+    }
+}
+
+/// What INIT and a SIPI would replace in record `rec` (`Saved::of`).
+pub fn save<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>) -> (s: Saved)
+    requires
+        rec.areas::<M>(),
+    ensures
+        s.of(*rec),
+{
+    let mut olds = [0u128;NAMED];
+    let mut k: usize = 0;
+    while k < NAMED
+        invariant
+            k <= NAMED,
+            rec.areas::<M>(),
+            forall|j: int|
+                0 <= j < k ==> #[trigger] olds@[j] as int == at(
+                    *rec,
+                    loc(spec::init_name(j) as nat),
+                ),
+        decreases NAMED - k,
+    {
+        olds[k] = read::<B, M>(rec, init_name(k));
+        k += 1;
+    }
+    let owned = rec.block.cr_ownership();
+    Saved {
+        olds,
+        cr0: rec.block.reg(Reg::Cr0),
+        cr4: rec.block.reg(Reg::Cr4),
+        owned,
+        cr8: rec.cr8,
+        redo: rec.redo,
+        redo_pic: rec.redo_pic,
+        event0: rec.event0,
+    }
+}
+
+/// Puts back into record `rec`, which holds `before`'s value in every place but those that INIT
+/// writes (`spec::untouched`), what `saved` holds of `before` (`Saved::of`): every place of the
+/// record then holds `before`'s value again, and its delivery to redo has its PIC origin again. So
+/// a dispatch that refuses the state that the latches give leaves the VP's view as it was
+/// (`inputs::lemma_restored_view`).
+pub fn restore<B: ControlBlock, M: Records<Record<B>>>(
+    rec: &mut Record<B>,
+    saved: &Saved,
+    Ghost(before): Ghost<Record<B>>,
+)
+    requires
+        old(rec).areas::<M>(),
+        kept(before, *old(rec)),
+        untouched(*old(rec), before, 0, spec::INITS),
+        saved.of(before),
+    ensures
+        final(rec).areas::<M>(),
+        kept(before, *final(rec)),
+        forall|m: Loc|
+            #![trigger at(*final(rec), m)]
+            placed(m) ==> at(*final(rec), m) == at(before, m),
+        final(rec).redo_pic == before.redo_pic,
+        xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
+{
+    let ghost after = *rec;
+    let mut k: usize = 0;
+    while k < NAMED
+        invariant
+            k <= NAMED,
+            rec.areas::<M>(),
+            kept(before, *rec),
+            saved.of(before),
+            untouched(*rec, before, k as int, spec::INITS),
+            rec.redo_pic == after.redo_pic,
+            xstate_ok(after) ==> xstate_ok(*rec),
+        decreases NAMED - k,
+    {
+        let n = init_name(k);
+        proof {
+            proofs::lemma_init_name(k as int, 0, 0);
+            proofs::lemma_saved_fits(before, k as int);
+        }
+        let ghost mid = *rec;
+        write::<B, M>(rec, n, saved.olds[k]);
+        proof {
+            lemma_kept_trans(before, mid, *rec);
+            assert forall|m: Loc|
+                #![trigger at(*rec, m)]
+                placed(m) && none_init(m, k + 1, spec::INITS) implies at(*rec, m) == at(
+                before,
+                m,
+            ) by {
+                if m != loc(spec::init_name(k as int) as nat) {
+                    assert forall|j: int| k <= j < spec::INITS implies m != loc(
+                        #[trigger] spec::init_name(j) as nat,
+                    ) by {
+                        if j > k {
+                            assert(none_init(m, k + 1, spec::INITS));
+                        }
+                    }
+                    assert(at(mid, m) == at(before, m));
+                }
+            }
+        }
+        k += 1;
+    }
+    let ghost named = *rec;
+    rec.block.set_reg(Reg::Cr0, saved.cr0);
+    rec.block.set_reg(Reg::Cr4, saved.cr4);
+    rec.block.set_cr_ownership(saved.owned.0, saved.owned.1);
+    rec.cr8 = saved.cr8;
+    rec.redo = saved.redo;
+    rec.redo_pic = saved.redo_pic;
+    rec.event0 = saved.event0;
+    proof {
+        // CR0, CR4, CR8, the pending interruption and pending event 0 are as `before` held them,
+        // and every other place as `named` holds it.
+        proofs::lemma_tail_places();
+        assert forall|m: Loc| #![trigger at(*rec, m)] placed(m) implies at(*rec, m) == at(
+            before,
+            m,
+        ) by {
+            if none_init(m, spec::NAMED, spec::INITS) {
+                assert(at(named, m) == at(before, m));
+            }
+        }
+        assert forall|r: Reg| !r.wf() implies #[trigger] rec.block.guest().reg(r)
+            == before.block.guest().reg(r) by {
+            assert(named.block.guest().reg(r) == before.block.guest().reg(r));
+        }
     }
 }
 
