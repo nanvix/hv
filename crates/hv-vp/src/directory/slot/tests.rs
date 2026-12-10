@@ -230,6 +230,89 @@ fn a_delivery_names_the_cpu_that_runs_the_vp_once_its_hold_ended() {
 }
 
 #[test]
+fn a_bus_fixed_receipt_distinguishes_no_match_from_a_disabled_match() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let slot = &s[0];
+    let fixed = Pend::Fixed {
+        vector: 0x41,
+        level: true,
+    };
+    let deliver = |dest| slot.deliver_to(Ghost::assume_new(), dest, true, fixed).0;
+    assert!(matches!(deliver(1), Receipt::NotNamed), "empty slot");
+
+    let (lock, history) = slot.local();
+    let mut l = Local::power_up(0);
+    assert!(l.vlapic.set_apic_base(0xfee0_0d00, 39));
+    l.activity = Activity::Halted;
+    store(lock, history, Some(l));
+    assert!(matches!(deliver(2), Receipt::NotNamed));
+    let dropped = deliver(1);
+    assert!(!dropped.wakes());
+    assert!(matches!(dropped, Receipt::Dropped));
+    {
+        let (mut cell, hold) = lock.acquire_write();
+        let l = cell.local.as_mut().unwrap();
+        assert_eq!(l.vlapic.rdmsr(0x822), Some(0));
+        assert_eq!(l.vlapic.rdmsr(0x81a), Some(0));
+        assert!(l.vlapic.wrmsr(0x80f, 0x1ff).is_some());
+        hold.release_write(cell);
+    }
+    assert!(matches!(deliver(2), Receipt::NotNamed));
+    let hold = lock.acquire_read();
+    assert_eq!(hold.borrow().local.as_ref().unwrap().vlapic.pending(), None);
+    hold.release_read();
+    let took = deliver(1);
+    {
+        let (mut cell, hold) = lock.acquire_write();
+        let l = cell.local.as_mut().unwrap();
+        assert_eq!(l.vlapic.rdmsr(0x822), Some(2));
+        assert_eq!(l.vlapic.rdmsr(0x81a), Some(2));
+        l.activity = Activity::Active;
+        hold.release_write(cell);
+    }
+    assert!(took.wakes(), "halted at receipt, not at a later read");
+    assert!(matches!(
+        took,
+        Receipt::Taken(Received { runner: None, .. })
+    ));
+}
+
+#[test]
+fn a_bus_nmi_requires_a_match_but_not_software_enable() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let slot = &s[0];
+    let (lock, history) = slot.local();
+    let mut l = Local::power_up(0);
+    l.activity = Activity::WaitForSipi;
+    assert!(l.vlapic.set_apic_base(0xfee0_0100, 39));
+    store(lock, history, Some(l));
+    slot.park(create(slot, frame()));
+    let nmi = || slot.deliver_to(Ghost::assume_new(), 0, false, Pend::Nmi).0;
+    assert!(matches!(nmi(), Receipt::NotNamed), "off the bus");
+    {
+        let (mut cell, hold) = lock.acquire_write();
+        let l = cell.local.as_mut().unwrap();
+        assert!(!l.nmi);
+        assert!(l.vlapic.set_apic_base(0xfee0_0900, 39));
+        hold.release_write(cell);
+    }
+    let running = slot.run(slot.hold(0).ok().unwrap(), 5);
+    let took = nmi();
+    assert!(!took.wakes(), "an NMI doesn't start a VP waiting for SIPI");
+    assert!(matches!(
+        took,
+        Receipt::Taken(Received {
+            runner: Some(5),
+            ..
+        })
+    ));
+    slot.park(running);
+    let hold = lock.acquire_read();
+    assert!(hold.borrow().local.as_ref().unwrap().nmi);
+    hold.release_read();
+}
+
+#[test]
 fn holders_take_turns_on_a_vp() {
     const ROUNDS: u64 = 2000;
     let s = slots::<u64, Frames>(1, Ghost::assume_new());

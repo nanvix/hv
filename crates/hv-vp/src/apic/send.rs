@@ -3,9 +3,9 @@
 
 //! A sender's delivery to a stage B VP's APIC side (docs/architecture/vlapic.md, "IPIs and
 //! kicks"): an interrupt or an NMI, through another VP's IPI or from the VMM, in one hold of the
-//! receiver's lock, as one write of the receiver's APIC history. The sender reads where the
-//! receiver runs, to kick its CPU, only once the hold ended (`directory::slot::Slot::deliver`), as
-//! `apic`'s rule 2 has it.
+//! receiver's lock. A destination-based VMM request matches in that hold; a miss or a named drop
+//! only observes the receiver's history. A sender reads where the receiver runs, to kick its CPU,
+//! only once the hold ended (`directory::slot::Slot::deliver` and `deliver_to`).
 
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
@@ -16,6 +16,7 @@ use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
 use hv_spec::state::Event;
 use hv_vlapic::ipi::{Delivery, delivery_mode};
+use hv_vlapic::vlapic::Destination;
 
 use super::history::LocalHistory;
 #[cfg(verus_only)]
@@ -44,11 +45,20 @@ pub enum Pend {
     Nmi,
 }
 
-/// Where a delivery came from. An IPI goes over the APIC bus; the VMM's NMI bypasses it.
+/// Where a delivery came from. A VP-addressed VMM NMI bypasses the APIC bus; a 0303h NMI must
+/// first match a bus destination.
 #[derive(Clone, Copy)]
 pub enum Sender {
     Ipi(Ghost<VpRef>),
     Vmm,
+}
+
+/// One VP's contribution to a destination-based interrupt. A named drop is not an empty
+/// destination; a taken receipt carries the activity observed in the delivery hold.
+pub enum Receipt<A> {
+    NotNamed,
+    Dropped,
+    Taken(A),
 }
 
 /// The fixed interrupt or NMI of an ICR write. INIT and SIPI use separate latches.
@@ -68,14 +78,12 @@ pub fn decode(icr: u64, x2apic: bool) -> (p: Option<Pend>)
     }
 }
 
-/// The entries of a stage B VP's APIC history that a delivery found and wrote (`pend`).
+/// The APIC history at the start and end of the hold; the same entry for a read-only observation.
 pub type Entries = (LocalHistory::history, LocalHistory::history);
 
 /// Delivers `p` under the receiver's lock. Returns the activity observed at receipt, not at a
 /// later read when the receiver may have halted or resumed. A missing side or dropped delivery
 /// reports no activity and writes an unchanged history entry.
-// Only ghost code reads `instance`, and plain builds erase ghost code.
-#[allow(unused_variables)]
 pub fn pend(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
@@ -102,15 +110,55 @@ pub fn pend(
             p,
         ),
 {
+    let (receipt, entries) = pend_at(lock, instance, Ghost(vp), sender, p, None);
+    match receipt {
+        Receipt::Taken(activity) => (Some(activity), entries),
+        _ => (None, entries),
+    }
+}
+
+/// With a VMM bus destination, match and deliver in the same hold. A miss or a disabled
+/// fixed-vector fallback only observes; it must not write or be retried under a later hold.
+// Only ghost code reads `instance`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub(crate) fn pend_at(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    Ghost(vp): Ghost<VpRef>,
+    sender: Sender,
+    p: Pend,
+    destination: Option<Destination>,
+) -> (r: (Receipt<Activity>, Tracked<Entries>))
+    requires
+        lock.pred().inst == instance@.id(),
+        vp == lock.pred().vp,
+        sender.valid(vp, p),
+        destination matches Some(d) ==> sender is Vmm && !(d is Pin) && (p matches Pend::Fixed {
+            vector,
+            ..
+        } ==> vector >= 16),
+    ensures
+        spec::receipt(r.1@, instance@.id(), vp, sender, p, destination, r.0),
+{
     let (cell, handle) = lock.acquire_write();
     let LocalCell { local: held, clock: Tracked(mut clock) } = cell;
     let tracked found = instance.borrow().observe(&clock);
+    if let Some(d) = destination {
+        let named = match &held {
+            Some(l) => l.vlapic.is_destination(d),
+            None => false,
+        };
+        if !named {
+            handle.release_write(LocalCell { local: held, clock: Tracked(clock) });
+            return (Receipt::NotNamed, Tracked((found, found)));
+        }
+    }
     let mut l = match held {
         Some(l) => l,
         None => {
             let tracked written = instance.borrow().write(None, &mut clock);
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
-            return (None, Tracked((found, written)));
+            return (Receipt::NotNamed, Tracked((found, written)));
         },
     };
     let ghost (first, before) = (l, view_of(Some(l))->Some_0);
@@ -121,9 +169,13 @@ pub fn pend(
             || l.vlapic.registers().dest().enabled),
     };
     if !accepts {
-        let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
+        let tracked written = if destination is Some {
+            found
+        } else {
+            instance.borrow().write(view_of(Some(l)), &mut clock)
+        };
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (None, Tracked((found, written)));
+        return (Receipt::Dropped, Tracked((found, written)));
     }
     let activity = l.activity;
     match p {
@@ -183,7 +235,7 @@ pub fn pend(
         super::proofs::lemma_tied_kept(first, l);
     }
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-    (Some(activity), Tracked((found, written)))
+    (Receipt::Taken(activity), Tracked((found, written)))
 }
 
 } // verus!

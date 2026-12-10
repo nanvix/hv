@@ -8,6 +8,15 @@ use super::*;
 
 verus! {
 
+/// The result from the APIC hold, before looking up the runner.
+pub open spec fn at_receiver(r: Receipt<Received>) -> Receipt<Activity> {
+    match r {
+        Receipt::NotNamed => Receipt::NotNamed,
+        Receipt::Dropped => Receipt::Dropped,
+        Receipt::Taken(d) => Receipt::Taken(d.activity),
+    }
+}
+
 /// `v` is a word that a slot can hold: its high bits clear, a status code, and no frame without a
 /// VP.
 pub open spec fn valid(v: u64) -> bool {
