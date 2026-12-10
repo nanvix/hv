@@ -1052,4 +1052,10 @@ impl<A, S, E, I, V> Partitions<A, S, E, I, V> {
     pub(crate) fn directory(&mut self) -> &mut V {
         &mut self.vps
     }
+
+    /// Makes child `p` a stage B one, as only CreatePartition's FLAG_APIC does once S15 (#2050)
+    /// turns stage B on, for tests elsewhere in the crate.
+    pub(crate) fn stage_b(&mut self, p: usize) {
+        self.children[p].as_mut().unwrap().apic = true;
+    }
 }

@@ -465,6 +465,24 @@ pub(super) proof fn lemma_vp_registers_kept(s: State, v: VpRef, kept: bool)
     hv_spec::state::proofs::lemma_stage_a(s);
 }
 
+/// The registers that the register calls name for VP `v` in `s`: v0's; IA32_APIC_BASE and
+/// `InitialApicId` if `v`'s partition is a stage B child, as `apic` says; and the hypercall page's
+/// while hv keeps the page of `v`'s partition, a child, as `kept` says. The root is a stage A
+/// partition (hv-spec's `inv_root`).
+pub(super) proof fn lemma_vp_registers_named(s: State, v: VpRef, kept: bool, apic: bool)
+    requires
+        inv(s),
+        kept == (s.is_child(v.partition) && keeps_page(s.partitions[v.partition])),
+        apic == (s.is_child(v.partition) && s.partitions[v.partition].apic),
+    ensures
+        forall|n: nat| #[trigger]
+            vp_register(s, v, n) == (known_register(n) || (apic && (n == register_name::APIC_BASE.0
+                || n == register_name::INITIAL_APIC_ID.0)) || (kept && page_registers().contains(
+                n,
+            ))),
+{
+}
+
 /// The registers that the register calls name for VP `v` stay the same while other CPUs run VPs:
 /// runs change only VPs, not the partitions or their MSR policies.
 pub(super) proof fn lemma_vp_registers_settle(pre: State, lin: State, v: VpRef, me: CpuId)

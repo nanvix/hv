@@ -164,6 +164,17 @@ fn stage_b(regs: &BTreeMap<u32, u128>) -> bool {
     regs.contains_key(&name::APIC_BASE.0) && regs.contains_key(&name::INITIAL_APIC_ID.0)
 }
 
+impl Directory {
+    /// Whether stage B VP `i` of child `p` has its timer in TSC-deadline mode, as hv-spec's
+    /// `abi::apic::deadline_mode` reads it: the LVT timer entry of the `APIC` state that
+    /// SetVpState last set has bits 18:17 at 10b. The power-up entry is masked, in one-shot mode.
+    fn deadline_mode(&self, p: u16, i: u32) -> bool {
+        self.apic_states
+            .get(&(p, i))
+            .is_some_and(|s| (s[32] >> 17) & 3 == 2)
+    }
+}
+
 impl Vps for Directory {
     fn open(&mut self, p: u16) {
         assert!(self.phases.insert(p, Phase::Setup).is_none());
@@ -369,9 +380,9 @@ impl Vps for Directory {
     }
 
     /// The double keeps no APIC side: a stage B VP's registers read as its map holds them, with
-    /// IA32_TSC_DEADLINE as written, CR8 as its TPR's class (`tpr`), a shut-down VP's internal
-    /// activity state as 0, one that waits for a SIPI's as 1, and another VP that isn't active as
-    /// halted.
+    /// IA32_TSC_DEADLINE as written in TSC-deadline mode and 0 otherwise (`deadline_mode`), CR8 as
+    /// its TPR's class (`tpr`), a shut-down VP's internal activity state as 0, one that waits for
+    /// a SIPI's as 1, and another VP that isn't active as halted, as hv-spec derives them.
     fn get_apic(&mut self, p: u16, i: u32) -> ApicRegs {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
@@ -385,10 +396,15 @@ impl Vps for Directory {
         } else {
             2
         };
+        let tsc_deadline = if self.deadline_mode(p, i) {
+            reg(name::TSC_DEADLINE)
+        } else {
+            0
+        };
         ApicRegs {
             apic_base: reg(name::APIC_BASE),
             initial_apic_id: reg(name::INITIAL_APIC_ID),
-            tsc_deadline: reg(name::TSC_DEADLINE),
+            tsc_deadline,
             cr8: self.tpr.get(&(p, i)).copied().unwrap_or(0) >> 4,
             activity,
         }
@@ -398,8 +414,9 @@ impl Vps for Directory {
     /// as the VP's registers, refusing an internal activity state above 2, a CR8 above 15, an
     /// `InitialApicId` of FFFF_FFFFh or more, and an IA32_TSC_DEADLINE or IA32_APIC_BASE wider
     /// than 64 bits, but none of IA32_APIC_BASE's WRMSR checks, which are the side's. CR8 sets the
-    /// TPR's class (`tpr`), with the sub-class clear. An internal activity state of 0 makes the VP
-    /// active, 1 makes it wait for a SIPI (`sipi`), and 2 halts it.
+    /// TPR's class (`tpr`), with the sub-class clear. IA32_TSC_DEADLINE takes effect only in
+    /// TSC-deadline mode (`deadline_mode`), as the guest's WRMSR does. An internal activity state
+    /// of 0 makes the VP active, 1 makes it wait for a SIPI (`sipi`), and 2 halts it.
     fn set_apic(&mut self, p: u16, i: u32, entries: &[(u32, u128)]) -> (bool, Ghost<Vp>) {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
@@ -433,10 +450,11 @@ impl Vps for Directory {
                     }
                 } else if n == name::CR8.0 {
                     self.tpr.insert((p, i), (value as u64) << 4);
-                } else if [name::APIC_BASE, name::INITIAL_APIC_ID, name::TSC_DEADLINE]
-                    .iter()
-                    .any(|held| held.0 == n)
-                {
+                } else if n == name::TSC_DEADLINE.0 {
+                    if self.deadline_mode(p, i) {
+                        self.regs.entry((p, i)).or_default().insert(n, value);
+                    }
+                } else if n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 {
                     self.regs.entry((p, i)).or_default().insert(n, value);
                 }
             }

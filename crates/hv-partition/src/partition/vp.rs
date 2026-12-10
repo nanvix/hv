@@ -9,11 +9,12 @@ use hv_mm::table::Owner;
 
 use super::*;
 #[cfg(verus_only)]
-use crate::ports::spec::stage_b;
+use crate::ports::spec::{apic_held, apic_read, stage_b};
 #[cfg(verus_only)]
 use crate::ports::vps::from_child;
 use crate::ports::vps::{
-    GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP, Running, TSC,
+    ApicRegs, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP,
+    Running, TSC,
 };
 use hv_hypercall::page::Page;
 #[cfg(verus_only)]
@@ -311,17 +312,38 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
-    /// GetVpRegisters: the values of registers `names` of VP `index` of child `p`, each v0's or,
-    /// while hv keeps the child's hypercall page, one of the page's (`spec::named`), into
-    /// `values`, in order, as the VP's register page shows them: the fields that the VMM changed
-    /// there, which the call reads from its copy of the page, `page`, replace the VP's own. A page
-    /// that sets a reserved dirty bit fails the call. A register that the VP's state doesn't hold
-    /// reads as its reset value, the TSC as the host's plus the child's TSC offset, and the
-    /// hypercall page's registers as the child's page. The call holds a finalized child's VP while
-    /// it reads; the reads take effect where the VP is as the hold found it, `r.2`, which is also
-    /// the view after, `r.1`, with output `r.3`. If a dispatch runs the VP, on a CPU other than
-    /// `me`, the caller's, the call fails in a state `r.2` where the VP runs, and the view stays
-    /// `pre`.
+    /// Whether partition `p` in `pre`, which the table refines, is a stage B child, whose VPs'
+    /// APICs hv keeps (hv-spec's `decode::vp::apic_partition`). False for any other partition.
+    pub fn apic_partition(&self, p: u64, _pre: Ghost<State>) -> (r: bool)
+        requires
+            self.refines(_pre@),
+        ensures
+            r == (_pre@.is_child(p as nat) && _pre@.partitions[p as nat].apic),
+    {
+        match self.slot(p) {
+            Some(i) => {
+                proof {
+                    assert(_pre@.partitions[p as nat] == self.child_view(p as nat));
+                }
+                self.child_at(i).apic
+            },
+            None => false,
+        }
+    }
+
+    /// GetVpRegisters: the values of registers `names` of VP `index` of child `p`, each v0's, for a
+    /// stage B child IA32_APIC_BASE or `InitialApicId`, or, while hv keeps the child's hypercall
+    /// page, one of the page's (`spec::named`), into `values`, in order, as the VP's register page
+    /// shows them: the fields that the VMM changed there, which the call reads from its copy of the
+    /// page, `page`, replace the VP's own. A page that sets a reserved dirty bit fails the call. A
+    /// register that the VP's state doesn't hold reads as its reset value, the TSC as the host's
+    /// plus the child's TSC offset, and the hypercall page's registers as the child's page. A stage
+    /// B VP's APIC side holds IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, CR8, and the
+    /// internal activity state, which read as hv-spec derives them (`ports::spec::apic_read`). The
+    /// call holds a finalized child's VP while it reads; the reads take effect where the VP is as
+    /// the hold and the read of its APIC side found it, `r.2`, which is also the view after, `r.1`,
+    /// with output `r.3`. If a dispatch runs the VP, on a CPU other than `me`, the caller's, the
+    /// call fails in a state `r.2` where the VP runs, and the view stays `pre`.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its output, its CPU, and its ghost state")]
     pub fn get_vp_registers(
         &mut self,
@@ -408,8 +430,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let slot = i as u16;
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
-            // Dormant until S13c-5 (#2159).
-            self.lemma_child_stage_a(pre@, p as nat);
         }
         if !self.vps.exists(slot, index) {
             return (Err(Error::Invalid(Reason::VpIndex)), pre, pre, Ghost(Map::empty()));
@@ -468,6 +488,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let changed = &all[..n];
         let offset = self.child_at(i).tsc_offset.unwrap_or(0);
         let tsc = self.vps.tsc().wrapping_add(offset);
+        let ghost found = self.vps.vps(p as nat)[index as nat];
+        proof {
+            assert(stage_b(before.vps.vps(p as nat)[index as nat]) == before.child(p as nat).apic);
+        }
+        // A stage B VP's APIC side holds the registers that it reads (`ApicRegs::holds`).
+        let apic = if self.child_at(i).apic {
+            Some(self.vps.get_apic(slot, index))
+        } else {
+            None
+        };
         let ghost mid = *self;
         let ghost vp = self.vps.vps(p as nat)[index as nat];
         let ghost d = regs_of(changed@);
@@ -489,6 +519,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.vps.vps(p as nat)[index as nat] == vp,
                 self.vps.phase(p as nat) == Some(hv_spec::state::Phase::Setup) || self.vps.held()
                     == Some(v),
+                apic is Some == pre@.partitions[p as nat].apic,
+                apic matches Some(a) ==> forall|m: nat| #[trigger]
+                    apic_held(m) ==> a.value(m) == apic_read(vp, m),
                 forall|j: int|
                     0 <= j < names@.len() ==> named::<V>(
                         pre@,
@@ -503,6 +536,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         page.1 as int
                     } else if names@[j] == GUEST_OS_ID {
                         page.0 as int
+                    } else if apic is Some && apic_held(names@[j] as nat) {
+                        apic_read(vp, names@[j] as nat)
                     } else {
                         reg_value::<V>(vp.regs.union_prefer_right(d), names@[j] as nat)
                     },
@@ -515,6 +550,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 page.1 as u128
             } else if name == GUEST_OS_ID {
                 page.0 as u128
+            } else if apic.is_some() && ApicRegs::holds(name) {
+                apic.unwrap().get(name) as u128
             } else {
                 match lookup(changed, name) {
                     Some(value) => value,
@@ -531,7 +568,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost ids = names_of(names@);
         let ghost out = state_out(lin, v, ids, d, tsc as int);
         proof {
-            if held {
+            if apic is Some {
+                assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
+                    index as nat,
+                    vp,
+                ));
+                if held {
+                    proofs::lemma_shut_read(pre@.vp(v), found, vp);
+                }
+            }
+            if held || apic is Some {
                 proofs::lemma_refreshed(before, *self, pre@, v);
             } else {
                 proofs::lemma_unrefreshed(pre@, v);
@@ -540,6 +586,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(lin.vp(v) == vp);
             assert(lin.partitions[p as nat] == self.child_view(p as nat));
             assert(out.remove(tsc_register()) =~= read_regs(lin, v, ids, d).remove(tsc_register()));
+            proofs::lemma_dirty_unmarked(all@, n as int);
             assert forall|k: int|
                 #![trigger values@[k]]
                 0 <= k < names@.len() implies values@[k] as int == reg_value::<V>(
