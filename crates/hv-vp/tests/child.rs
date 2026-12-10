@@ -2420,10 +2420,12 @@ fn a_dispatch_applies_a_stage_b_vps_latched_init_and_sipi_before_it_decides() {
 fn a_dispatch_refuses_a_latched_state_that_fails_the_checks_and_changes_nothing() {
     let mut cpu = Cpu::new(0, caps());
     let mut binding = Binding { cpu: 0, last: None };
+    let pic = Injection::Interrupt { vector: 0x30 };
     let dir = idle(|rec| {
         rec.apic = true;
         signature(rec, 0x806c1);
         rec.block.set_reg(Reg::Rip, 0x1234);
+        (rec.redo, rec.redo_pic) = (Some(pic), true);
     });
     let before = entry_regs(&dir);
     let mut hv = Hv {
@@ -2444,6 +2446,10 @@ fn a_dispatch_refuses_a_latched_state_that_fails_the_checks_and_changes_nothing(
     );
     assert_eq!((hv.took, hv.refused, hv.entries), (0, 1, 0));
     assert_eq!(entry_regs(&dir), before);
+    assert_eq!(
+        held(&dir, |rec| (rec.redo, rec.redo_pic)),
+        (Some(pic), true)
+    );
     read(&hv, |l| {
         assert_eq!(
             (l.init, l.nmi, l.activity),
@@ -2464,8 +2470,53 @@ fn a_dispatch_refuses_a_latched_state_that_fails_the_checks_and_changes_nothing(
         Ok(Stop::Halted)
     );
     assert_eq!(hv.took, 1);
+    assert_eq!(held(&dir, |rec| (rec.redo, rec.redo_pic)), (None, false));
     read(&hv, |l| {
         assert_eq!((l.init, l.activity), (false, Side::WaitForSipi))
+    });
+}
+
+#[test]
+fn a_dispatch_refuses_a_sipi_state_that_fails_the_checks_and_keeps_both_latches() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let pic = Injection::Interrupt { vector: 0x30 };
+    let dir = idle(|rec| {
+        rec.apic = true;
+        signature(rec, 0x806c1);
+        rec.block.set_reg(Reg::Rip, 0x1234);
+        (rec.redo, rec.redo_pic) = (Some(pic), true);
+    });
+    let before = entry_regs(&dir);
+    let mut hv = Hv {
+        injection: Some(Injection::Nmi),
+        ..Hv::default()
+    };
+    let mut local = x2apic(&[0x51]);
+    (local.init, local.sipi) = (true, Some(0x9a));
+    let (lock, history) = hv.apic_bus().local();
+    store(lock, history, Some(local));
+    // INIT's state passes the entry checks, but the SIPI's, at RIP 0, fails them: the dispatch
+    // fails as for an invalid state, and the record and the APIC side stay as they were, with both
+    // latches still latched.
+    cpu.invalid_rip = Some(0);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Err(Refusal::Invalid)
+    );
+    assert_eq!((hv.took, hv.refused, hv.entries), (0, 1, 0));
+    assert_eq!(entry_regs(&dir), before);
+    assert_eq!(
+        held(&dir, |rec| (rec.redo, rec.redo_pic)),
+        (Some(pic), true)
+    );
+    read(&hv, |l| {
+        assert_eq!(
+            (l.init, l.sipi, l.nmi, l.activity),
+            (true, Some(0x9a), false, Side::Active),
+            "both latches stay, and the run page's NMI doesn't pend"
+        );
+        assert_eq!(l.vlapic.pending(), Some(0x51), "the vLAPIC keeps its state");
     });
 }
 
