@@ -1274,6 +1274,30 @@ fn get_vp_apic_state(
     (r.0, r.1, first)
 }
 
+/// SetVpState of `APIC` state `s` of stage B VP `index` of child `p` from `count` root pages, the
+/// first of which, root page 0x40, holds the state, with the register page's dirty fields `dirty`;
+/// the call holds no VP once it returns.
+fn set_vp_apic_state(
+    t: &mut Table,
+    p: u64,
+    index: u32,
+    count: u32,
+    s: &[u32; 44],
+    dirty: &[(u32, u128)],
+) -> Result<(), Error> {
+    dirty_page(t, p, index, dirty);
+    let mut first = [0; 4096];
+    for (k, word) in s.iter().enumerate() {
+        first[4 * k..4 * k + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    t.vps.root.borrow_mut().insert(0x40, first);
+    let (mut page, mut copy) = ([0xa5; 4096], [0xa5; 4096]);
+    let pre = Ghost::assume_new();
+    let r = t.set_vp_apic_state(p, index, count, 0x40, &mut page, &mut copy, ME, pre);
+    assert!(t.vps.held.is_none());
+    r.0
+}
+
 /// The `APIC` state's dwords at the start of page `first`.
 fn apic_state(first: &Page) -> [u32; 44] {
     core::array::from_fn(|k| u32::from_le_bytes(first[4 * k..4 * k + 4].try_into().unwrap()))
@@ -1318,4 +1342,50 @@ fn a_stage_b_vps_apic_state_reads_from_its_apic_side_into_the_first_page() {
         get_vp_apic_state(&mut t, 1, 2, 1, &[]).0,
         Err(Error::Invalid(Reason::VpState))
     );
+}
+
+#[test]
+fn a_stage_b_vps_apic_state_restores_through_its_apic_side_over_the_register_page() {
+    let mut t = child(3);
+    t.children[1].as_mut().unwrap().apic = true;
+    assert_eq!(create_vp(&mut t, 1, 2, [0x30, 0x31]), Ok(()));
+    assert_eq!(
+        set_vp_apic_state(&mut t, 1, 2, 1, &[0; 44], &[]),
+        Err(Error::Invalid(Reason::State))
+    );
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    t.vps.events.insert((1, 2), [0x30].into());
+    let (r, _, first) = get_vp_apic_state(&mut t, 1, 2, 1, &[]);
+    assert_eq!(r, Ok(()));
+    // The state that the VMM restores has vector 40h pending in place of 30h.
+    let mut s = apic_state(&first);
+    (s[22], s[23]) = (0, 1);
+    assert_eq!(
+        set_vp_apic_state(&mut t, 1, 2, 0, &s, &[]),
+        Err(Error::Invalid(Reason::Buffer))
+    );
+    // A state that the VP's APIC can't hold, another ID's, fails before the register page's
+    // fields; a state that it can hold, with a field that the VP can't, fails whole.
+    let mut other = s;
+    other[0] = 3 << 24;
+    assert_eq!(
+        set_vp_apic_state(&mut t, 1, 2, 1, &other, &[(ES, INVALID)]),
+        Err(Error::Invalid(Reason::Parameter))
+    );
+    assert_eq!(
+        set_vp_apic_state(&mut t, 1, 2, 1, &s, &[(ES, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    let pending: Vec<u32> = t.vps.events[&(1, 2)].iter().copied().collect();
+    assert_eq!(pending, [0x30]);
+    // The state's IRR replaces the VP's pending vectors, and the VP takes the page's fields. The
+    // page then shows the VP's state, with no field dirty, and the call reads the state back.
+    assert_eq!(set_vp_apic_state(&mut t, 1, 2, 1, &s, &[(RAX, 1)]), Ok(()));
+    let pending: Vec<u32> = t.vps.events[&(1, 2)].iter().copied().collect();
+    assert_eq!(pending, [0x40]);
+    let page = register_page(&t, 1, 2);
+    assert_eq!(page[4..8], [0; 4]);
+    assert_eq!(word_at(&page, 8), 1);
+    let (r, _, first) = get_vp_apic_state(&mut t, 1, 2, 1, &[]);
+    assert_eq!((r, apic_state(&first)), (Ok(()), s));
 }
