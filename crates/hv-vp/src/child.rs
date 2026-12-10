@@ -281,6 +281,38 @@ impl<B: ControlBlock> Decided<B> {
     }
 }
 
+/// What a stage B VP's dispatch applied of the VP's latched INIT and SIPI, from what (T5), for the
+/// proofs: the VP's record once the dispatch took the VMM's inputs (`rec`), the APIC side that the
+/// dispatch's hold read, with the run page's NMI pending (`apic`), the PIC's vector in the run page
+/// (`pic`), and the record and the APIC side once the latches applied (`latched`, `applied`).
+pub struct Latched<B> {
+    pub rec: Record<B>,
+    pub apic: LocalView,
+    pub pic: Option<u8>,
+    pub latched: Record<B>,
+    pub applied: LocalView,
+}
+
+impl<B: ControlBlock> Latched<B> {
+    /// The latches applied as hv-spec's DispatchVp applies them (`hypercall::vp::apply_latches`,
+    /// `switch::latch::lemma_latched_ok`): in every state in which a child's VP `v` has the
+    /// record's model with that side and that PIC vector (`Record::view_b`), with any request for
+    /// the interrupt window, the VP that its INIT and then its SIPI leave (`init_applied`,
+    /// `sipi_applied`) has the latched record's model with the applied side, with that request.
+    pub open spec fn ok(self) -> bool {
+        forall|s: hv_spec::state::State, v: hv_spec::prim::VpRef|
+            #![trigger hv_spec::hypercall::vp::init_applied(s, v)]
+            v.partition != hv_spec::prim::ROOT && s.vp(v) == (hv_spec::state::Vp {
+                window: s.vp(v).window,
+                ..self.rec.view_b(self.apic, self.pic)
+            }) ==> hv_spec::hypercall::vp::sipi_applied(hv_spec::hypercall::vp::init_applied(s, v))
+                == (hv_spec::state::Vp {
+                window: s.vp(v).window,
+                ..self.latched.view_b(self.applied, self.pic)
+            })
+    }
+}
+
 /// What hv did with an exit that it handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
@@ -470,6 +502,16 @@ pub trait Host<B: ControlBlock> {
     proof fn decided(&self, decided: Decided<B>)
         requires
             decided.ok(),
+    {
+    }
+
+    /// Right after a stage B VP's dispatch applied the VP's latched INIT and SIPI, in the hold of
+    /// its lock in which it decides, for the proofs (T5): the dispatch applied them as `latched`
+    /// says, which is hv-spec's application for the VP's model (`Latched::ok`), whether or not the
+    /// state that they give passes the entry checks. It does nothing.
+    proof fn latched(&self, latched: Latched<B>)
+        requires
+            latched.ok(),
     {
     }
 

@@ -28,6 +28,8 @@ pub mod halt;
 #[cfg(verus_keep_ghost)]
 pub mod inject;
 #[cfg(verus_keep_ghost)]
+pub mod latch;
+#[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
