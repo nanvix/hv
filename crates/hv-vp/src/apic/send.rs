@@ -23,7 +23,7 @@ use super::view_of;
 use super::{Activity, LocalCell, LocalPred};
 
 #[cfg(verus_keep_ghost)]
-pub(super) mod proofs;
+pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]

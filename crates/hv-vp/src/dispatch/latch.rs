@@ -1,0 +1,346 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The hold of a stage B VP's lock in which its dispatch applies the VP's latched INIT and SIPI
+//! and decides what hv does with the VP, once the dispatch took the VMM's inputs and the VP passed
+//! the checks, as hv-spec's DispatchVp does in one step (`hypercall::vp::apply_latches`,
+//! `exit::halt_decision`; docs/architecture/vlapic.md, "INIT and SIPI"). In the hold, the timer
+//! expires first if it's due, in a write of its own (hv-spec's `Step::Expire`). Then the latches
+//! apply to the VP's record (`signal::child`), and the record that they give must pass the checks
+//! too (hv-spec's `latched_valid`). If it fails them, the dispatch fails with
+//! INVALID_REGISTER_VALUE and changes nothing: the record takes back what INIT and the SIPI
+//! replaced (`signal::child::restore`), and the hold writes nothing more, so the latches stay, the
+//! run page's NMI doesn't pend, and the vLAPIC keeps its registers. Otherwise the run page's NMI
+//! pends, the latches apply to the APIC side (`apic::Local::apply_latches`), and hv decides for a
+//! VP that's halted, or waits for a SIPI, from the side and the record that the latches left
+//! (`apic::halt::spec::decision`), in the hold's last write.
+
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use hv_spec::exit::written_events;
+#[cfg(verus_only)]
+use hv_spec::state::{Event, IrqSource};
+use hv_virt::block::ControlBlock;
+use hv_virt::event::debug_pending;
+use hv_virt::guest::Reg;
+use hv_virt::processor::Processor;
+
+use super::invalid;
+use crate::apic::halt::{Halt, Waiting, decide};
+#[cfg(verus_keep_ghost)]
+use crate::apic::latch::spec::applied;
+use crate::apic::plan::Entries;
+#[cfg(verus_keep_ghost)]
+use crate::apic::plan::proofs::lemma_expiry_tied;
+#[cfg(verus_keep_ghost)]
+use crate::apic::proofs::{
+    lemma_inserted_sourced, lemma_latched, lemma_tied_kept, lemma_tied_view, lemma_vector_latches,
+    lemma_written_latches, lemma_written_sourced,
+};
+#[cfg(verus_keep_ghost)]
+use crate::apic::send::proofs::lemma_nmi_tied;
+use crate::apic::{Activity, LocalCell};
+#[cfg(verus_only)]
+use crate::apic::{lemma_sourced, tied, view_of};
+use crate::child::Host;
+#[cfg(verus_keep_ghost)]
+use crate::child::{Decided, Latched};
+use crate::directory::Records;
+use crate::exits::MsrRules;
+use crate::exits::cpuid::signature;
+#[cfg(verus_only)]
+use crate::inputs::lemma_kept_trans;
+use crate::record::Record;
+#[cfg(verus_keep_ghost)]
+use crate::signal::child::proofs::{lemma_init_held, lemma_start_held, lemma_start_names};
+#[cfg(verus_keep_ghost)]
+use crate::signal::child::spec::{INITS, init_name, none_init};
+use crate::signal::child::{init, restore, save, start};
+#[cfg(verus_keep_ghost)]
+use crate::switch::halt::{lemma_halt_b, waiting};
+#[cfg(verus_keep_ghost)]
+use crate::switch::latch::lemma_latched_ok;
+#[cfg(verus_only)]
+use crate::vps::regs::Loc;
+#[cfg(verus_only)]
+use crate::vps::regs::spec::{at, kept, loc, placed};
+#[cfg(verus_keep_ghost)]
+use crate::vps::xsave::spec::xstate_ok;
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+
+verus! {
+
+/// Applies the latched INIT and SIPI of the stage B VP of record `rec`, whose dispatch took the
+/// VMM's inputs into the record, and decides what hv does with the VP, in one hold of the VP's
+/// lock, with `nmi` the run page's NMI, `pic` the PIC's vector in the run page, `window` the VMM's
+/// request for the interrupt window, and `tsc` the VP's TSC now (the root's plus the partition's
+/// offset, wrapping), at which the timer expires first if it's due. INIT applies first, then a
+/// SIPI that starts the VP: one that INIT left waiting for it, or that waited already
+/// (`apic::latch::spec::started`). The record that they give must pass DispatchVp's checks of its
+/// state, with MSR rules `rules` (`super::invalid`); it returns `None` if it fails them, with every
+/// place of the record holding its value from before the latches, and no write of the VP's history
+/// after the timer's expiry. Otherwise it returns `Some` of hv's decision for the VP from the side
+/// and the record that the latches left, `None` for a VP that they leave active, as
+/// `spec::latch_holds` says, or of `Halt::Interrupt`, hv's own return, for a slot that holds no
+/// APIC side, which a dispatch never finds. It also returns the entries of the VP's history that
+/// the hold found, that it wrote at the timer's expiry, or found if the timer didn't expire, and
+/// that it wrote last.
+// Only ghost code reads the history's instance, and plain builds erase ghost code; the hold needs
+// each of its eight inputs.
+#[allow(unused_variables, clippy::too_many_arguments)]
+pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
+    cpu: &P,
+    rec: &mut Record<P::Block>,
+    host: &H,
+    nmi: bool,
+    pic: Option<u8>,
+    window: bool,
+    tsc: u64,
+    rules: MsrRules,
+) -> (r: (Option<Option<Halt>>, Tracked<Entries>))
+    requires
+        old(rec).areas::<M>(),
+        xstate_ok(*old(rec)),
+        pic matches Some(v) ==> 16 <= v,
+    ensures
+        final(rec).areas::<M>(),
+        kept(*old(rec), *final(rec)),
+        xstate_ok(*final(rec)),
+        r.0 is None ==> {
+            &&& forall|m: Loc|
+                #![trigger at(*final(rec), m)]
+                placed(m) ==> at(*final(rec), m) == at(*old(rec), m)
+            &&& final(rec).redo_pic == old(rec).redo_pic
+            &&& r.1@.1.key() == r.1@.0.key() || r.1@.1.key() == r.1@.0.key() + 1
+            &&& r.1@.2.key() == r.1@.1.key()
+            &&& r.1@.2.value() == r.1@.1.value()
+        },
+        r.0 matches Some(d) ==> if r.1@.0.value() is None {
+            d == Some(Halt::Interrupt) && r.1@.2 == r.1@.0
+        } else {
+            &&& r.1@.1.value() is Some
+            &&& r.1@.2.value() is Some
+            &&& r.1@.1.key() == r.1@.0.key() || r.1@.1.key() == r.1@.0.key() + 1
+            &&& r.1@.2.key() == r.1@.1.key() + 1
+            &&& spec::latch_holds(
+                r.1@.0.value()->Some_0,
+                r.1@.1.value()->Some_0,
+                r.1@.2.value()->Some_0,
+                r.1@.1.key() == r.1@.0.key(),
+                nmi,
+                waiting(*final(rec), window),
+                pic,
+                tsc,
+                d,
+            )
+        },
+{
+    let (lock, instance) = host.apic_bus().local();
+    let ghost vp = lock.pred().vp;
+    let (cell, handle) = lock.acquire_write();
+    let LocalCell { local: held, clock: Tracked(mut clock) } = cell;
+    let tracked found = instance.borrow().observe(&clock);
+    let mut l = match held {
+        Some(l) => l,
+        None => {
+            handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
+            return (Some(Some(Halt::Interrupt)), Tracked((found, found, found)));
+        },
+    };
+    let ghost (first, start) = (l, view_of(Some(l))->Some_0);
+    proof {
+        lemma_tied_view(first);
+    }
+    let tracked mut before = found;
+    if l.vlapic.expire(tsc) {
+        l.events = Ghost(written_events(l.events@, l.vlapic@.1, vp));
+        let ghost expired = view_of(Some(l))->Some_0;
+        proof {
+            lemma_written_sourced(start.events, l.vlapic@.1, vp);
+            lemma_written_latches(start.events, l.vlapic@.1, vp);
+            lemma_expiry_tied(start, vp, tsc, expired);
+            before = instance.borrow().write(Some(expired), &mut clock);
+        }
+    }
+    proof {
+        lemma_tied_kept(first, l);
+        l.vlapic.lemma_wf();
+        l.vlapic.lemma_ids();
+    }
+    // The side as the lock holds it now, which a refusal leaves.
+    let ghost read = l;
+    proof {
+        assert(before.value() == view_of(Some(read)));
+    }
+    let init_latched = l.init;
+    let starts = if l.init || matches!(l.activity, Activity::WaitForSipi) {
+        l.sipi
+    } else {
+        None
+    };
+    let ghost taken = *rec;
+    let (refused, Ghost(mid)) = latch_record::<P, M>(cpu, rec, init_latched, starts, rules);
+    if refused {
+        let tracked last = instance.borrow().observe(&clock);
+        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+        return (None, Tracked((found, before, last)));
+    }
+    // The record that the latches give passed the checks: the run page's NMI pends, and the latches
+    // apply to the APIC side.
+
+    if nmi {
+        let ghost pre = view_of(Some(l))->Some_0;
+        let ghost e = Event { source: IrqSource::Vmm, vector: 2 };
+        l.nmi = true;
+        l.events = Ghost(l.events@.insert(Event { source: IrqSource::Vmm, vector: 2 }));
+        proof {
+            lemma_inserted_sourced(pre.events, e, vp.partition);
+            lemma_vector_latches(pre.events, e);
+            lemma_nmi_tied(pre, IrqSource::Vmm);
+            lemma_tied_kept(read, l);
+        }
+    }
+    let ghost pended = l;
+    let ghost apic = view_of(Some(l))->Some_0;
+    proof {
+        assert(apic == crate::apic::halt::spec::pended(view_of(Some(read))->Some_0, nmi));
+    }
+    l.apply_latches();
+    proof {
+        let p = vp.partition;
+        assert forall|e: Event| #[trigger] l.events@.contains(e) implies pended.events@.contains(e)
+            || crate::apic::from_child(e, p) by {}
+        lemma_sourced(pended.events@, l.events@, p);
+        lemma_latched_ok(
+            taken,
+            mid,
+            *rec,
+            pended,
+            pic,
+            hv_spec::abi::xsave::table_result(taken.view(Set::<Event>::empty()).cpuid, 1, 0).0,
+        );
+        host.latched(Latched { rec: taken, apic, pic, latched: *rec, applied: applied(apic) });
+        l.vlapic.lemma_wf();
+        lemma_latched(l);
+    }
+    let w = Waiting {
+        redo: rec.redo,
+        exception: rec.event0 & 1 == 1,
+        state: rec.block.interruptibility(),
+        debug: debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7)),
+        window,
+    };
+    let ghost decided = view_of(Some(l))->Some_0;
+    let d = match l.activity {
+        Activity::Active => None,
+        Activity::Halted => Some(decide(&l, w, pic)),
+        Activity::WaitForSipi => Some(Halt::Sleep),
+    };
+    if let Some(Halt::Wake) = d {
+        l.activity = Activity::Active;
+    }
+    proof {
+        lemma_tied_view(l);
+        assert(w == waiting(*rec, window));
+        assert(spec::latch_holds(
+            start,
+            view_of(Some(read))->Some_0,
+            view_of(Some(l))->Some_0,
+            before.key() == found.key(),
+            nmi,
+            w,
+            pic,
+            tsc,
+            d,
+        )) by {
+            reveal(spec::latch_holds);
+        }
+    }
+    let tracked last = instance.borrow().write(view_of(Some(l)), &mut clock);
+    handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+    proof {
+        if let Some(decision) = d {
+            lemma_halt_b(*rec, decided, decided.activity, pic, window);
+            host.decided(
+                Decided {
+                    rec: *rec,
+                    apic: decided,
+                    activity: decided.activity,
+                    pic,
+                    window,
+                    decision,
+                },
+            );
+        }
+    }
+    (Some(d), Tracked((found, before, last)))
+}
+
+/// Applies INIT to the stage B VP of record `rec` if `inits`, and then the SIPI of vector `starts`
+/// if any (`signal::child`), and checks the record that they give, if they changed it, as
+/// DispatchVp checks its state, with MSR rules `rules` (`super::invalid`). It returns whether the
+/// record fails the checks, in which case it puts back what INIT and the SIPI replaced
+/// (`signal::child::restore`), and the record between INIT and the SIPI.
+fn latch_record<P: Processor, M: Records<Record<P::Block>>>(
+    cpu: &P,
+    rec: &mut Record<P::Block>,
+    inits: bool,
+    starts: Option<u8>,
+    rules: MsrRules,
+) -> (r: (bool, Ghost<Record<P::Block>>))
+    requires
+        old(rec).areas::<M>(),
+        xstate_ok(*old(rec)),
+    ensures
+        final(rec).areas::<M>(),
+        kept(*old(rec), *final(rec)),
+        xstate_ok(*final(rec)),
+        r.0 ==> {
+            &&& forall|m: Loc|
+                #![trigger at(*final(rec), m)]
+                placed(m) ==> at(*final(rec), m) == at(*old(rec), m)
+            &&& final(rec).redo_pic == old(rec).redo_pic
+        },
+        !r.0 ==> spec::latched_regs(*old(rec), r.1@, *final(rec), inits, starts),
+{
+    let ghost taken = *rec;
+    let ghost mut mid = *rec;
+    if !inits && starts.is_none() {
+        return (false, Ghost(mid));
+    }
+    let saved = save::<P::Block, M>(rec);
+    if inits {
+        let signature = signature::<P::Block, M>(rec);
+        init::<P::Block, M>(rec, signature);
+        proof {
+            lemma_init_held(taken, *rec, signature as nat);
+        }
+    }
+    proof {
+        mid = *rec;
+    }
+    if let Some(vector) = starts {
+        start::<P::Block, M>(rec, vector);
+        proof {
+            lemma_start_held(mid, *rec, vector as nat);
+            lemma_kept_trans(taken, mid, *rec);
+            // A SIPI writes CS and RIP, which INIT writes too.
+            lemma_start_names();
+            assert forall|m: Loc|
+                #![trigger at(*rec, m)]
+                placed(m) && none_init(m, 0, INITS) implies at(*rec, m) == at(taken, m) by {
+                assert(m != loc(init_name(19) as nat) && m != loc(init_name(16) as nat));
+            }
+        }
+    }
+    if invalid(cpu, rec, rules) {
+        restore::<P::Block, M>(rec, &saved, Ghost(taken));
+        return (true, Ghost(mid));
+    }
+    (false, Ghost(mid))
+}
+
+} // verus!

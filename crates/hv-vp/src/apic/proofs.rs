@@ -79,6 +79,18 @@ pub proof fn lemma_latched(l: Local)
     }
 }
 
+/// A tied APIC side's view is tied as `tied_view` says: each latch that the side's fields hold is
+/// an INIT or a SIPI.
+pub proof fn lemma_tied_view(l: Local)
+    requires
+        tied(l),
+    ensures
+        tied_view(view_of(Some(l))->Some_0),
+{
+    assert forall|e: Event| #[trigger] l.events@.contains(e) implies !(e.source is Pic) && (e.vector
+        < 256 || is_init(e) || is_sipi(e)) by {}
+}
+
 /// Events `b` have `a`'s latches if `a` has those of events that have `c`'s.
 pub proof fn lemma_same_latches(a: Set<Event>, b: Set<Event>, c: Set<Event>)
     requires

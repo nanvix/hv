@@ -60,7 +60,7 @@ pub mod halt;
 pub mod latch;
 pub mod plan;
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(crate) mod proofs;
 pub mod regs;
 pub mod send;
 pub mod state;

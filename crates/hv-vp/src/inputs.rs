@@ -379,11 +379,10 @@ impl Undo {
         &&& !(self.interrupt is Some && m == Loc::Interrupt)
     }
 
-    /// `self` puts back what a `take` from record `before` replaced, which gave a record whose
-    /// places `after` has: `after` holds `before`'s value in every other place (`other`), and
-    /// `self` holds `before`'s value of each register-page field that it names, which fits its
-    /// place, and of the interrupt state if it holds it.
-    pub closed spec fn undoes<B: ControlBlock>(self, before: Record<B>, after: Record<B>) -> bool {
+    /// `self` holds what a `take` from record `before` replaced: `before`'s value of each
+    /// register-page field that it names, which fits its place, and of the interrupt state if it
+    /// holds it.
+    pub closed spec fn saved<B: ControlBlock>(self, before: Record<B>) -> bool {
         &&& self.len <= MAX_FIELDS
         &&& forall|k: int|
             0 <= k < self.len ==> {
@@ -392,9 +391,40 @@ impl Undo {
                 &&& self.olds@[k] as int == #[trigger] at(before, loc(self.names@[k] as nat))
             }
         &&& self.interrupt matches Some(v) ==> v < 4 && v as int == at(before, Loc::Interrupt)
+    }
+
+    /// `self` puts back what a `take` from record `before` replaced, which gave a record whose
+    /// places `after` has: `self` holds what the take replaced (`saved`), and `after` holds
+    /// `before`'s value in every other place (`other`).
+    pub closed spec fn undoes<B: ControlBlock>(self, before: Record<B>, after: Record<B>) -> bool {
+        &&& self.saved(before)
         &&& forall|m: Loc|
             #![trigger at(after, m)]
             placed(m) && self.other(m) ==> at(after, m) == at(before, m)
+    }
+}
+
+/// What `u` puts back of a `take` from record `before` that gave a record with `a`'s places, it
+/// puts back of one that gave `b`'s, which holds `a`'s value in every place: so after a dispatch
+/// refuses a stage B VP's latched state, whose record takes back its values from before the
+/// latches (`signal::child::restore`), `restore` still undoes the take.
+pub proof fn lemma_undoes_same<B: ControlBlock>(
+    u: Undo,
+    before: Record<B>,
+    a: Record<B>,
+    b: Record<B>,
+)
+    requires
+        u.undoes(before, a),
+        forall|m: Loc| #![trigger at(b, m)] placed(m) ==> at(b, m) == at(a, m),
+    ensures
+        u.undoes(before, b),
+{
+    assert forall|m: Loc| #![trigger at(b, m)] placed(m) && u.other(m) implies at(b, m) == at(
+        before,
+        m,
+    ) by {
+        assert(at(b, m) == at(a, m));
     }
 }
 

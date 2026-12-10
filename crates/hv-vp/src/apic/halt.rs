@@ -73,7 +73,7 @@ pub struct Waiting {
 
 /// The decision for APIC side `l`, whose VP halted, with `w` and the PIC's vector `pic` in its run
 /// page (`spec::decision`), which holds no latch.
-fn decide(l: &Local, w: Waiting, pic: Option<u8>) -> (d: Halt)
+pub(crate) fn decide(l: &Local, w: Waiting, pic: Option<u8>) -> (d: Halt)
     requires
         tied(*l),
         !l.init && l.sipi is None,

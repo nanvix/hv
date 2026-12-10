@@ -51,6 +51,8 @@ use hv_spec::abi::xsave::{area_size, area_valid};
 #[cfg(test)]
 mod tests;
 
+pub mod latch;
+
 verus! {
 
 /// The VP tag of every child's VP (VMX: their VPID; SVM: hv-svm maps it to an ASID on each CPU). The
@@ -125,6 +127,20 @@ pub fn pae_paging<B: ControlBlock>(block: &B) -> (r: bool)
 {
     block.reg(Reg::Cr0) & CR0_PG != 0 && block.reg(Reg::Cr4) & CR4_PAE != 0 && block.reg(Reg::Efer)
         & EFER_LMA == 0
+}
+
+/// DispatchVp refuses the VP of record `rec` for its state (`Refusal::Invalid`): its guest is in
+/// 32-bit PAE paging mode (`pae_paging`), its control block fails `cpu`'s entry checks, its first
+/// delivery is one that VM entry can't make (`child::delivery_ok`), or its switched MSRs hold
+/// values that the CPUs, with rules `rules`, wouldn't load (`exits::msrs_loadable`). The dispatch
+/// checks the record that the VMM's inputs give, and a stage B VP's that its latches then give
+/// (`latch::latch_hold`).
+fn invalid<P: Processor>(cpu: &P, rec: &Record<P::Block>, rules: MsrRules) -> bool {
+    pae_paging(&rec.block) || !cpu.check(&rec.block) || !delivery_ok(
+        rec.block.reg(Reg::Cr0),
+        rec.redo,
+        rec.event0,
+    ) || !msrs_loadable(&rec.msrs, rules)
 }
 
 /// What a dispatch returns: its outcome, and the claim on a VP that shut down, which the caller
@@ -266,9 +282,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                             proof {
                                 lemma_kept_idle(before, *rec, caps);
                             }
-                            let refused = if pae_paging(&rec.block) || !cpu.check(&rec.block)
-                                || !delivery_ok(rec.block.reg(Reg::Cr0), rec.redo, rec.event0)
-                                || !msrs_loadable(&rec.msrs, rules) {
+                            let refused = if invalid(cpu, rec, rules) {
                                 Some(Refusal::Invalid)
                             } else if rec.event0 & 1 == 1 && rec.redo.is_some() {
                                 Some(Refusal::Events)
