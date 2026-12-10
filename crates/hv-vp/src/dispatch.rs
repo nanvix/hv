@@ -267,6 +267,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let mut pic: Option<u8> = None;
     // How the dispatch of a stage B VP that sleeps ends without its run (`latch::latch_hold`).
     let mut asleep: Option<Stop> = None;
+    // Whether a stage B VP's latched INIT applied, which drops its cached translations.
+    let mut inited = false;
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -299,7 +301,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let tsc = host.tsc().wrapping_add(host.tsc_offset());
-                                let (held, _) = latch::latch_hold::<P, H, M>(
+                                let (held, init, _) = latch::latch_hold::<P, H, M>(
                                     cpu,
                                     rec,
                                     host,
@@ -309,13 +311,16 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                     tsc,
                                     rules,
                                 );
+                                let ghost kept_rec = Record { last_cpu: taken.last_cpu, ..*rec };
                                 proof {
-                                    lemma_kept_trans(before, taken, *rec);
-                                    lemma_kept_idle(before, *rec, caps);
+                                    lemma_kept_trans(before, taken, kept_rec);
+                                    lemma_kept_idle(before, kept_rec, caps);
                                 }
+                                inited = init;
                                 match held {
                                     Some(d) => {
-                                        asleep = match d {
+                                        asleep =
+                                        match d {
                                             Some(d) => stop_of(d),
                                             None => None,
                                         };
@@ -373,7 +378,13 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         proof {
             assert(ok ==> checkable(*rec, caps));
         }
-        if binding.stale(key, rec.last_cpu) {
+        let stale = binding.stale(key, rec.last_cpu);
+        proof {
+            // An INIT that applied dropped the VP's translations, as a processor's INIT flushes
+            // its TLBs (`latch::latch_hold`), so the flush comes whatever CPU the VP ran on last.
+            assert(inited ==> stale);
+        }
+        if stale {
             cpu.flush(Flush::Vp(CHILD_VP_TAG));
         }
         let ghost pre = *rec;

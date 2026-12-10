@@ -2469,6 +2469,49 @@ fn a_dispatch_refuses_a_latched_state_that_fails_the_checks_and_changes_nothing(
     });
 }
 
+#[test]
+fn an_init_that_applies_flushes_the_vps_translations_on_the_cpu_that_ran_it_last() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let dir = idle(|rec| {
+        rec.apic = true;
+        signature(rec, 0x806c1);
+    });
+    let mut hv = Hv::default();
+    let (lock, history) = hv.apic_bus().local();
+    store(lock, history, Some(x2apic(&[])));
+    // The VP runs on CPU 0, and then again there, unchanged, without a flush.
+    for _ in 0..2 {
+        cpu.flushes.clear();
+        cpu.script([Run::exit(IO, 1)]);
+        assert_eq!(
+            go_with(&mut cpu, &mut binding, &dir, &mut hv),
+            Ok(exit(IO, 1))
+        );
+    }
+    assert!(cpu.flushes.is_empty());
+    // An INIT's dispatch flushes the children's tag on that CPU, as a processor's INIT flushes
+    // its TLBs, so the SIPI's entry after it uses no translation from before the INIT.
+    latch(&hv, true, None);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(Stop::Halted)
+    );
+    assert_eq!(cpu.flushes, [Flush::Vp(CHILD_VP_TAG)]);
+    cpu.flushes.clear();
+    latch(&hv, false, Some(0x9a));
+    cpu.script([Run::exit(IO, 1)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(IO, 1))
+    );
+    assert!(
+        cpu.flushes.is_empty(),
+        "nothing ran there since the INIT's flush"
+    );
+    assert_eq!(hv.entries, 3);
+}
+
 /// A stage B VP's run whose first entry ends at a HLT, and whose next one at a port write, with
 /// RFLAGS `rflags`, an STI shadow if `sti`, the APIC side `local`, the PIC's vector `pic` in its
 /// run page, and the VMM's windows `windows`: what it returns, what it injects, and the side's
