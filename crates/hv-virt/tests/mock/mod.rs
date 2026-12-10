@@ -320,6 +320,9 @@ pub struct Cpu {
     pub vp_flushes: Vec<u64>,
     /// The flushes that the CPU executed, in order.
     pub flushes: Vec<Flush>,
+    /// The entry checks fail for a control block whose RIP is this one, as for a state that a VM
+    /// entry refuses.
+    pub invalid_rip: Option<u64>,
     script: VecDeque<Run>,
 }
 
@@ -332,6 +335,7 @@ impl Cpu {
             cached: Vec::new(),
             vp_flushes: Vec::new(),
             flushes: Vec::new(),
+            invalid_rip: None,
             script: VecDeque::new(),
         }
     }
@@ -356,7 +360,7 @@ impl Processor for Cpu {
     }
 
     fn check(&self, block: &Block) -> bool {
-        block.valid()
+        block.valid() && self.invalid_rip != Some(block.reg(Reg::Rip))
     }
 
     fn load(&mut self, block: &mut Block) {

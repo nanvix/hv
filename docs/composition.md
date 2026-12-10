@@ -110,11 +110,15 @@ that stays unproven; see each path's "Nothing checks".
   exactly one write of the history, at the step's linearization point, even when it changes nothing, which is then
   a stutter. A hold that only reads, an access that faults, and an access that finds no APIC side make none. No model
   step spans two holds: DispatchVp is one hv-spec step, so its take of the run page's inputs, its latches and its halt
-  decision share a hold (hv-vp's `apic::halt::hold`), which every stage B dispatch makes. It expires the timer first if
-  it's due (`Expire`), then makes DispatchVp's write: its take of the run page's NMI, which pends as the VMM's, as a
-  sender's delivery does (hv-vp's `apic::send::pend`), and the halt decision for a VP that's halted or waits for a
-  SIPI, which leaves the VP active if it wakes; that write is a stutter when it changes nothing, and the latches join
-  it as they land. A VP that doesn't wake isn't entered: the dispatch returns the decision's window exit or `halted`
+  decision share a hold (hv-vp's `dispatch::latch::latch_hold`), which every stage B dispatch makes. It expires the
+  timer first if it's due (`Expire`), then applies the latches to the VP's record, which the dispatch holds and no
+  other CPU reads, and checks the state that they give (hv-spec's `latched_valid`). If that state fails the checks,
+  DispatchVp fails: the record takes its values back, and the hold writes nothing after the expiry, so the latches
+  stay and the run page's NMI doesn't pend. Otherwise the hold makes DispatchVp's write: its take of the run page's
+  NMI, which pends as the VMM's, as a sender's delivery does (hv-vp's `apic::send::pend`); the latches' application
+  to the side, INIT's reset of the vLAPIC and its wait for a SIPI, then a SIPI's start; and the halt decision for a VP
+  that's halted or waits for a SIPI, which leaves the VP active if it wakes. That write is a stutter when it changes
+  nothing. A VP that doesn't wake isn't entered: the dispatch returns the decision's window exit or `halted`
   (`halt_now`). The run page's PIC vector stays in the run page, which the model's DispatchVp makes the VP's
   PIC event. A stage B VP's HLT is one step too (`StageBHlt`), in a hold of the same kind, once hv completed the
   instruction: the expiry first if it's due, then the HLT's write, its halt and decision, which leaves the VP active

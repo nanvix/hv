@@ -27,9 +27,9 @@
 //! accesses to its vLAPIC, the APIC's MSRs and CR8, are served from that side as well
 //! (`apic::access::apply`), whatever its partition's MSR policy holds, and an EOI that the vLAPIC
 //! broadcasts ends the run, for the VMM's IOAPIC. Its HLT is hv's too: hv completes it, and decides
-//! in one hold whether the VP wakes (`halt_exit`), as a halted VP's dispatch does (`halt`). A VP
-//! that wakes runs on, and the next entry injects what woke it; one that doesn't ends the run with
-//! its VMM's interrupt window's exit, or with `Stop::Halted`.
+//! in one hold whether the VP wakes (`halt_exit`), as a halted VP's dispatch does
+//! (`dispatch::latch`). A VP that wakes runs on, and the next entry injects what woke it; one that
+//! doesn't ends the run with its VMM's interrupt window's exit, or with `Stop::Halted`.
 
 use vstd::prelude::*;
 
@@ -1429,14 +1429,14 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(host: &mut H, rec: &Record<B>, pic: &
 /// Decides what hv does with the stage B VP of record `rec` if it halts at its HLT, which hv
 /// completed (`halting`), or if its APIC side says that it's halted or waits for a SIPI, in one
 /// hold of the VP's lock (`apic::halt::hold`): the timer expires first if it's due at the VP's TSC
-/// now, the root's plus the partition's offset, wrapping, and the VMM's NMI pends if `nmi`, the run
-/// page's at a dispatch; then hv decides from the record's deliveries and blocking, the PIC's
-/// vector `pic` in the run page, and the VMM's request for the interrupt window, as hv-spec's
-/// `halt_decision` decides for the VP's model (`Host::decided`). It returns the stop that ends the
-/// run (`stop_of`): hv's own return for a latched INIT or SIPI, which the VP's next dispatch
-/// applies, the interrupt window's exit, for the VMM, `Stop::Halted`, or hv's own return for a slot
-/// that holds no APIC side, which a dispatch never finds; or `None` if the VP runs, active or
-/// woken.
+/// now, the root's plus the partition's offset, wrapping, and the VMM's NMI pends if `nmi`; then hv
+/// decides from the record's deliveries and blocking, the PIC's vector `pic` in the run page, and
+/// the VMM's request for the interrupt window, as hv-spec's `halt_decision` decides for the VP's
+/// model (`Host::decided`). It returns the stop that ends the run (`stop_of`): hv's own return for
+/// a latched INIT or SIPI, which the VP's next dispatch applies, the interrupt window's exit, for
+/// the VMM, `Stop::Halted`, or hv's own return for a slot that holds no APIC side, which a dispatch
+/// never finds; or `None` if the VP runs, active or woken. A dispatch decides in the hold in which
+/// it applies the VP's latches instead (`dispatch::latch`).
 pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     host: &H,
     rec: &Record<B>,

@@ -279,10 +279,11 @@ one of these:
 `hvdrv` then dispatches the VP again, and hv either enters it or returns **halted** again. A VP that waits for its SIPI
 sleeps the same way, until an INIT or a SIPI latches. hv decides in one hold of the VP's vLAPIC lock: at the VP's HLT,
 once it completed the instruction, and at a dispatch, once it took the run page's injection, which an NMI there joins in
-that hold. Either way, the timer expires first in that hold, if it's due, so that its vector can wake the VP. A VP that
-wakes at its HLT runs on, and the next entry injects what woke it; one that doesn't ends the run with the window's exit
-or **halted**, and one with a latch ends it **interrupted**. A VP that doesn't wake at its dispatch isn't entered: the
-dispatch returns the window's exit or **halted** at once.
+that hold, and applied the VP's latched INIT and SIPI ([below](#init-and-sipi)). Either way, the timer expires first in
+that hold, if it's due, so that its vector can wake the VP. A VP that wakes at its HLT runs on, and the next entry
+injects what woke it; one that doesn't ends the run with the window's exit or **halted**, and one with a latch ends it
+**interrupted**. A VP that doesn't wake at its dispatch isn't entered: the dispatch returns the window's exit or
+**halted** at once.
 
 ```mermaid
 sequenceDiagram
@@ -387,11 +388,14 @@ hv applies a child's INIT and SIPI as it applies the root's
   value but the APIC ID, and IA32_APIC_BASE, and so the mode, unchanged. The VP then waits for a SIPI, and hv never
   enters it: DispatchVp returns **halted** for it, so neither backend needs a wait-for-SIPI state.
 - **SIPI** starts a VP that waits for one, in real mode at the vector's page. A SIPI to any other VP is lost.
-- **Both latch,** and the receiver's next dispatch applies them, after it takes the VMM's register-page fields and
-  before the entry checks. So an INIT discards the completion of the exit that it interrupted, as on a processor,
-  and the entry checks check the INIT or SIPI state. A receiver that runs elsewhere is kicked, and its run ends
-  **interrupted** first. So does a run that plans an entry, or halts, with a latch, even one that the VP sent itself.
-  The INIT state keeps the VP's XCR0 and XSAVE area loadable, as every parked VP's must be.
+- **Both latch,** and the receiver's next dispatch applies them, INIT first, once it took the VMM's register-page
+  fields and its checks passed, in the hold of the VP's vLAPIC lock in which it decides
+  ([above](#halts-and-wakes)). So an INIT discards the completion of the exit that it interrupted, as on a processor.
+  The state that they give must pass the entry checks too: if it doesn't, DispatchVp fails with
+  INVALID_REGISTER_VALUE and changes nothing, the latches included, which wait for the next dispatch. A receiver that
+  runs elsewhere is kicked, and its run ends **interrupted** first. So does a run that plans an entry, or halts, with
+  a latch, even one that the VP sent itself. The INIT state keeps the VP's XCR0 and XSAVE area loadable, as every
+  parked VP's must be, and clears the delivery to redo, its PIC origin with it.
 - **One owner of AP startup.** The VMM's register calls act on an idle VP, its activity state included. A latched
   SIPI applies at the next dispatch only if the VP still waits for one then. A VMM's write of the VP's activity
   state, or of its APIC state, clears a latched INIT or SIPI, since the state that it writes replaces them. So a
@@ -542,7 +546,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- INIT/SIPI latching and application remain #2046. Stage B remains disabled until #2050.
+- Routing the ICR's INIT and SIPI to their receivers' latches remains #2046. Stage B remains disabled until #2050.
 - The xAPIC page, which waits for the MOV decoder's encoding model and the owner's approval of it (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
