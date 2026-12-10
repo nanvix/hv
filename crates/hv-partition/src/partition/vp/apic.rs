@@ -1,12 +1,24 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! FinalizePartition's check of a stage B child's VPs: no two may share an APIC ID (docs/abi.md,
-//! "Stage B"), by which IPIs address them.
+//! The table's stage B VP calls. FinalizePartition's check of a stage B child's VPs: no two may
+//! share an APIC ID (docs/abi.md, "Stage B"), by which IPIs address them. SetVpRegisters of a
+//! stage B VP: the registers that its APIC side holds go there, through the VP port, and the
+//! others to its record.
 
 use super::*;
 #[cfg(verus_only)]
-use hv_spec::abi::apic::{apic_id, ids_unique};
+use crate::ports::spec::{apic_fold, apic_written, record_regs, record_valid};
+#[cfg(verus_only)]
+use hv_abi_verus::register::register_name as name;
+use hv_abi_verus::register::register_name::INITIAL_APIC_ID;
+use hv_abi_verus::vp::SET_REGISTERS_MAX;
+#[cfg(verus_only)]
+use hv_spec::abi::apic::{apic_id, checked, folded_name, ids_unique};
+#[cfg(verus_only)]
+use spec::{
+    apic_checks, apic_lists, apic_registers, dirty_list, page_taken, record_entries, records_regs,
+};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -15,6 +27,161 @@ verus! {
 
 /// The VPs that a child may have, as an array length.
 const SLOTS: usize = MAX_VPS as usize;
+
+/// The pairs that SetVpRegisters may take, as an array length.
+const PAIRS: usize = SET_REGISTERS_MAX as usize;
+
+/// What `record_pairs` wrote into `records` for the input's `pairs`, its first `m`: the pairs that
+/// name the record's registers (`spec::record_entries`). The table's calls state what an array
+/// holds through its value, as the callee's facts give it, not through its view, which a call's
+/// own query would have to relate to the value at much cost.
+spec fn records_out(records: [(u32, u128); PAIRS], m: int, pairs: Seq<(u32, u128)>) -> bool {
+    &&& 0 <= m <= PAIRS
+    &&& records@.take(m) == record_entries(pairs, pairs.len())
+}
+
+/// What `apic_fields` wrote into `fields` of register page `page`, its first `n`: the page's dirty
+/// fields, which name distinct registers.
+spec fn fields_out(fields: [(u32, u128); DIRTY_MAX], n: int, page: Seq<u8>) -> bool {
+    &&& 0 <= n <= DIRTY_MAX
+    &&& regs_of(fields@.take(n)) == dirty(page)
+    &&& forall|k: int| 0 <= k < n ==> dirty_name(#[trigger] fields@[k].0 as nat)
+    &&& forall|a: int, b: int|
+        #![trigger fields@[a], fields@[b]]
+        0 <= a < b < n ==> fields@[a].0 != fields@[b].0
+}
+
+/// The pairs of `pairs` that name the record's registers rather than the APIC side's
+/// (`ports::spec::apic_held`), in their order, into `out`: how many there are.
+fn record_pairs(pairs: &[(u32, u128)], out: &mut [(u32, u128); PAIRS]) -> (m: usize)
+    requires
+        pairs@.len() <= SET_REGISTERS_MAX,
+    ensures
+        records_out(*final(out), m as int, pairs@),
+{
+    let mut m: usize = 0;
+    let mut k: usize = 0;
+    while k < pairs.len()
+        invariant
+            k <= pairs@.len() <= PAIRS,
+            m <= k,
+            out@.len() == PAIRS,
+            out@.take(m as int) == record_entries(pairs@, k as nat),
+        decreases pairs@.len() - k,
+    {
+        if !ApicRegs::holds(pairs[k].0) {
+            let ghost before = out@;
+            out[m] = pairs[k];
+            proof {
+                assert(out@.take(m + 1) =~= before.take(m as int).push(pairs@[k as int]));
+            }
+            m += 1;
+        }
+        k += 1;
+    }
+    m
+}
+
+/// The record's pairs that `record_pairs` wrote into `records`, its first `m`.
+fn record_prefix(
+    records: &[(u32, u128); PAIRS],
+    m: usize,
+    Ghost(pairs): Ghost<Seq<(u32, u128)>>,
+) -> (r: &[(u32, u128)])
+    requires
+        records_out(*records, m as int, pairs),
+    ensures
+        r@ == record_entries(pairs, pairs.len()),
+{
+    let all: &[(u32, u128)] = records;
+    vstd::slice::slice_subrange(all, 0, m)
+}
+
+/// `page::dirty_fields`, with what it wrote as one fact (`fields_out`).
+fn apic_fields(page: &Page, fields: &mut [(u32, u128); DIRTY_MAX]) -> (r: Option<usize>)
+    ensures
+        r is Some == dirty_wf(page@),
+        r matches Some(n) ==> fields_out(*final(fields), n as int, page@),
+{
+    dirty_fields(page, fields)
+}
+
+/// The register page's dirty fields that `apic_fields` wrote into `fields`, its first `n`.
+fn fields_prefix(fields: &[(u32, u128); DIRTY_MAX], n: usize, Ghost(page): Ghost<Seq<u8>>) -> (r:
+    &[(u32, u128)])
+    requires
+        fields_out(*fields, n as int, page),
+    ensures
+        regs_of(r@) == dirty(page),
+        dirty_list(r@),
+{
+    let all: &[(u32, u128)] = fields;
+    vstd::slice::slice_subrange(all, 0, n)
+}
+
+/// The interrupt state that SetVpRegisters takes with the register page's dirty fields `changed`
+/// of VP `i` of child `p`, which is still: with a dirty RIP, the VP's, without its shadow. What
+/// the call then takes from the page (`spec::taken`) names none of the registers that the APIC
+/// side folds, nor the hypercall page's or the TSC. `q` is the child's ID, as the table's calls
+/// name it.
+fn taken_state<V: Vps>(
+    vps: &V,
+    p: u16,
+    i: u32,
+    changed: &[(u32, u128)],
+    Ghost(q): Ghost<nat>,
+) -> (state: Option<u128>)
+    requires
+        vps.wf(),
+        vps.vps(p as nat).contains_key(i as nat),
+        vps.phase(p as nat) == Some(hv_spec::state::Phase::Setup) || vps.held() == Some(
+            VpRef { partition: p as nat, index: i as nat },
+        ),
+        V::known(INTERRUPT_STATE as nat),
+        INTERRUPT_STATE != TSC,
+        dirty_list(changed@),
+        p as nat == q,
+    ensures
+        ({
+            let (d, vp) = (regs_of(changed@), vps.vps(q)[i as nat]);
+            &&& state is Some == d.contains_key(RIP as nat)
+            &&& state matches Some(value) ==> value as int == spec::without_shadow(
+                reg_value::<V>(vp.regs, INTERRUPT_STATE as nat),
+            )
+            &&& written(d, state, Map::empty()) == taken::<V>(d, vp)
+            &&& page_taken(written(d, state, Map::empty()))
+        }),
+{
+    let state = match lookup(changed, RIP) {
+        Some(_) => {
+            let value = vps.get(p, i, INTERRUPT_STATE);
+            Some(value - value % 2)
+        },
+        None => None,
+    };
+    proof {
+        super::proofs::lemma_taken_written::<V>(
+            vps.vps(q)[i as nat],
+            regs_of(changed@),
+            state,
+            Map::empty(),
+        );
+        proofs::lemma_taken_unfolded(changed, state);
+    }
+    state
+}
+
+/// Whether VP `i` of child `p` may hold each of the record's pairs `rec` (`regs::pairs_ok`).
+fn records_ok<V: Vps>(vps: &V, p: u16, i: u32, rec: &[(u32, u128)]) -> (ok: bool)
+    requires
+        vps.wf(),
+        vps.vps(p as nat).contains_key(i as nat),
+        lists::<V>(rec@, Seq::empty()),
+    ensures
+        ok == pairs_valid::<V>(vps.vps(p as nat)[i as nat].cpuid, rec@),
+{
+    regs::pairs_ok(vps, p, i, rec)
+}
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Whether the VPs of stage B child `p`, which is in setup, have distinct APIC IDs (hv-spec's
@@ -85,6 +252,351 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_ids(_pre@.partitions[p as nat], ids@, present@);
         }
         distinct(&ids, &present)
+    }
+
+    /// SetVpRegisters of VP `index` of child `p`, a stage B one, all or none: what
+    /// `set_vp_registers` does for a stage A child, but the input's `pairs` that name a register
+    /// that the VP's APIC side holds (`ports::spec::apic_held`) go there, in their order, through
+    /// the VP port (`Vps::set_apic`), each against the VP as the earlier ones left it
+    /// (`ports::spec::apic_fold`); `InitialApicId` takes a pair only in setup, and the call refuses
+    /// it once the child is finalized (INVALID_PARTITION_STATE). The side's write of the internal
+    /// activity state sets the VP's activity, and revives a shut-down VP, so the call doesn't make
+    /// the VP active itself (`spec::apic_registers`). It takes effect in `r.2`, where the VP is as
+    /// the hold found it, or, once the record's values passed their checks
+    /// (`spec::apic_checks`), the side's write.
+    #[verifier::spinoff_prover]
+    pub fn set_apic_registers(
+        &mut self,
+        p: u64,
+        index: u32,
+        pairs: &[(u32, u128)],
+        page: &mut Page,
+        me: u32,
+        pre: Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>, Ghost<Output>))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            pre@.is_child(p as nat),
+            pre@.partitions[p as nat].apic,
+            tsc_register() == TSC as nat,
+            tsc_offset_property() == TSC_OFFSET as nat,
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+            pairs@.len() <= SET_REGISTERS_MAX,
+            apic_lists::<V>(pairs@),
+            forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n),
+        ensures
+            final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
+            runs_settle(pre@, r.2@, me as nat),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                let (post, lin, out) = (r.1@, r.2@, r.3@);
+                let call = apic_registers::<V>(lin, v, pairs@, dirty(final(page)@));
+                let checks = apic_checks::<V>(lin, v, pairs@, dirty(final(page)@));
+                match r.0 {
+                    Ok(()) => {
+                        &&& dirty_wf(final(page)@)
+                        &&& refreshed(pre@, lin, v)
+                        &&& inv(lin)
+                        &&& checks
+                        &&& valid(lin, call)
+                        &&& output(lin, call, out)
+                        &&& post == model::set_state(lin, v, call->regs, call->activity, out->value)
+                        &&& pre@.partitions[p as nat].phase is Finalized ==> !regs_of(
+                            pairs@,
+                        ).contains_key(name::INITIAL_APIC_ID.0 as nat)
+                    },
+                    Err(Error::Invalid(Reason::RegisterValue)) => {
+                        &&& dirty_wf(final(page)@)
+                        &&& refreshed(pre@, lin, v)
+                        &&& inv(lin)
+                        &&& !(checks && values_valid(lin.vp(v), checked(true, call->regs))
+                            && page_regs_valid(lin.partitions[p as nat], call->regs))
+                        &&& lin.is_child(p as nat)
+                        &&& lin.vp(v).run is Idle
+                        &&& post == lin
+                        &&& pre@.partitions[p as nat].phase is Finalized ==> !regs_of(
+                            pairs@,
+                        ).contains_key(name::INITIAL_APIC_ID.0 as nat)
+                    },
+                    Err(Error::Invalid(Reason::State)) => {
+                        &&& dirty_wf(final(page)@)
+                        &&& refreshed(pre@, lin, v)
+                        &&& inv(lin)
+                        &&& lin.is_child(p as nat)
+                        &&& lin.partitions[p as nat].phase is Finalized
+                        &&& lin.vp(v).run is Idle
+                        &&& exists|k: int|
+                            0 <= k < pairs@.len() && #[trigger] pairs@[k].0
+                                == name::INITIAL_APIC_ID.0
+                        &&& post == lin
+                    },
+                    Err(Error::Invalid(Reason::Parameter)) => {
+                        &&& !dirty_wf(final(page)@)
+                        &&& refreshed(pre@, lin, v)
+                        &&& lin.is_child(p as nat)
+                        &&& inv(lin)
+                        &&& post == lin
+                    },
+                    Err(e) => {
+                        &&& post == pre@
+                        &&& final(page)@ == old(page)@
+                        &&& match e {
+                            Error::Invalid(Reason::VpIndex) => lin == pre@ && !pre@.has_vp(v),
+                            Error::Invalid(Reason::VpState) => hold_failed(pre@, lin, v, me as nat),
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let (i, held, target, before, lin) = match self.set_hold(p, index, pairs, me, pre) {
+            Ok(found) => found,
+            Err((e, lin)) => return (Err(e), pre, lin, Ghost(Output::None)),
+        };
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let ghost mid = self.vps.vps(p as nat)[index as nat];
+        let slot = i as u16;
+        proof {
+            super::proofs::lemma_held_at(before@, *self, pre@, lin@, p as nat, index as nat, held);
+        }
+        self.vps.copy_registers(slot, index, page);
+        let mut fields: [(u32, u128); DIRTY_MAX] = blank();
+        let n = match apic_fields(page, &mut fields) {
+            Some(n) => n,
+            None => {
+                self.release_held(Ghost(p), Ghost(index), held, pre, before, lin);
+                return (Err(Error::Invalid(Reason::Parameter)), lin, lin, Ghost(Output::None));
+            },
+        };
+        let changed = fields_prefix(&fields, n, Ghost(page@));
+        // `InitialApicId` takes a pair only in setup (docs/abi.md, "Stage B").
+        if held && lookup(pairs, INITIAL_APIC_ID.0).is_some() {
+            self.release_held(Ghost(p), Ghost(index), held, pre, before, lin);
+            proof {
+                proofs::lemma_initial_named(pairs);
+            }
+            return (Err(Error::Invalid(Reason::State)), lin, lin, Ghost(Output::None));
+        }
+        let mut records: [(u32, u128); PAIRS] = blank();
+        let m = record_pairs(pairs, &mut records);
+        let rec = record_prefix(&records, m, Ghost(pairs@));
+        proof {
+            proofs::lemma_record_entries::<V>(mid, pairs@);
+            proofs::lemma_apic_lists::<V>(pairs, rec, changed);
+        }
+        let state = taken_state(&self.vps, slot, index, changed, Ghost(p as nat));
+        if !records_ok(&self.vps, slot, index, rec) || !regs::taken_ok(
+            &self.vps,
+            slot,
+            index,
+            changed,
+            state,
+        ) || !regs::values_ok(&self.vps, slot, index, rec, changed, state) || target.is_err() {
+            self.release_held(Ghost(p), Ghost(index), held, pre, before, lin);
+            proof {
+                proofs::lemma_apic_unchecked::<V>(
+                    pre@,
+                    lin@,
+                    v,
+                    pairs,
+                    changed,
+                    state,
+                    rec,
+                    target,
+                );
+            }
+            return (Err(Error::Invalid(Reason::RegisterValue)), lin, lin, Ghost(Output::None));
+        }
+        self.write_apic_registers(
+            Ghost(p),
+            index,
+            i,
+            pairs,
+            rec,
+            changed,
+            state,
+            held,
+            target,
+            Ghost(me),
+            pre,
+            before,
+            lin,
+        )
+    }
+
+    /// The writes of `set_apic_registers`, once the values that the VP's record takes passed
+    /// their checks: the input's `pairs` that the VP's APIC side holds go there, in their order,
+    /// through the VP port (`Vps::set_apic`), all or none, and then the record's pairs `rec` over
+    /// the register page's fields `changed`, with the interrupt state `state` that a dirty RIP
+    /// takes, the TSC offset, and the hypercall page, at `target` if the pairs move it. The call
+    /// takes effect where the side's write found the VP.
+    #[allow(clippy::too_many_arguments, reason = "the call's inputs, what the checks found, and its ghost state")]
+    #[verifier::spinoff_prover]
+    fn write_apic_registers(
+        &mut self,
+        Ghost(p): Ghost<u64>,
+        index: u32,
+        i: usize,
+        pairs: &[(u32, u128)],
+        rec: &[(u32, u128)],
+        changed: &[(u32, u128)],
+        state: Option<u128>,
+        held: bool,
+        target: Result<Option<u64>, ()>,
+        Ghost(me): Ghost<u32>,
+        Ghost(pre): Ghost<State>,
+        Ghost(before): Ghost<Self>,
+        Ghost(lin): Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>, Ghost<Output>))
+        requires
+            before.held_at(*old(self), pre, lin, p as nat, index as nat, held),
+            before.child(p as nat).apic,
+            stage_b(old(self).vps.vps(p as nat)[index as nat]),
+            i == p,
+            tsc_register() == TSC as nat,
+            tsc_offset_property() == TSC_OFFSET as nat,
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+            lists::<V>(rec@, changed@),
+            dirty_list(changed@),
+            rec@ == record_entries(pairs@, pairs@.len()),
+            records_regs(pairs@),
+            ({
+                let mid = old(self).vps.vps(p as nat)[index as nat];
+                let d = regs_of(changed@);
+                &&& record_valid(mid, pairs@, pairs@.len())
+                &&& state matches Some(value) ==> value as int == super::spec::without_shadow(
+                    reg_value::<V>(mid.regs, INTERRUPT_STATE as nat),
+                )
+                &&& state is Some == d.contains_key(RIP as nat)
+                &&& valid_all::<V>(mid.cpuid, written(d, state, Map::empty()))
+                &&& valid_all::<V>(mid.cpuid, written(d, state, regs_of(rec@)))
+            }),
+            ({
+                let pr = regs_of(pairs@);
+                pr.contains_key(HYPERCALL as nat) && pr[HYPERCALL as nat] <= u64::MAX as int
+                    ==> hv_spec::exit::page_mapped(
+                    pre.partitions[p as nat],
+                    pr[HYPERCALL as nat] as nat,
+                )
+            }),
+            target is Ok,
+            target matches Ok(Some(f)) ==> crate::ports::spec::root_page(before.frames@, f as nat),
+        ensures
+            final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), before),
+            runs_settle(pre, r.2@, me as nat),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                let (post, lin, out) = (r.1@, r.2@, r.3@);
+                let d = regs_of(changed@);
+                let call = apic_registers::<V>(lin, v, pairs@, d);
+                let checks = apic_checks::<V>(lin, v, pairs@, d);
+                &&& refreshed(pre, lin, v)
+                &&& inv(lin)
+                &&& lin.is_child(p as nat)
+                &&& lin.partitions[p as nat].apic
+                &&& match r.0 {
+                    Ok(()) => {
+                        &&& checks
+                        &&& valid(lin, call)
+                        &&& output(lin, call, out)
+                        &&& post == model::set_state(lin, v, call->regs, call->activity, out->value)
+                    },
+                    Err(Error::Invalid(Reason::RegisterValue)) => {
+                        &&& !checks
+                        &&& lin.vp(v).run is Idle
+                        &&& post == lin
+                    },
+                    Err(_) => false,
+                }
+            }),
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let ghost mid = self.vps.vps(p as nat)[index as nat];
+        let ghost d = regs_of(changed@);
+        let slot = i as u16;
+        proof {
+            super::proofs::lemma_register_slot(before, pre, v);
+        }
+        let (ok, Ghost(found)) = self.vps.set_apic(slot, index, pairs);
+        let ghost lin2 = pre.with_vp(v, found);
+        proof {
+            proofs::lemma_found(pre, v, mid, found);
+            super::proofs::lemma_shut_read(pre.vp(v), mid, found);
+            super::proofs::lemma_settles(pre, lin2, v, me as nat);
+            super::proofs::lemma_taken_written::<V>(found, d, state, Map::empty());
+            proofs::lemma_taken_unfolded(changed, state);
+            assert(self.vps.vps(p as nat)[index as nat].cpuid == mid.cpuid);
+        }
+        if !ok {
+            if held {
+                self.vps.release();
+            }
+            proof {
+                assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
+                    index as nat,
+                    found,
+                ));
+                super::proofs::lemma_refreshed(before, *self, pre, v);
+                proofs::lemma_apic_refused::<V>(lin2, v, pairs, d);
+            }
+            return (
+                Err(Error::Invalid(Reason::RegisterValue)),
+                Ghost(lin2),
+                Ghost(lin2),
+                Ghost(Output::None),
+            );
+        }
+        regs::write(&mut self.vps, slot, index, rec, changed, state);
+        let ghost mut out: (Option<u64>, Output) = (None, Output::None);
+        if let Some(value) = lookup(rec, TSC) {
+            let offset = (value as u64).wrapping_sub(self.vps.tsc());
+            let child = self.children[i].take().unwrap();
+            self.children[i] = Some(Child { tsc_offset: Some(offset), ..child });
+            self.vps.set_tsc_offset(slot, offset);
+            proof {
+                out = (Some(offset), Output::Value { value: offset as int });
+            }
+        }
+        if let Ok(Some(frame)) = target {
+            self.vps.write_hypercall_page(&self.frames, frame);
+        }
+        let ghost call = apic_registers::<V>(lin2, v, pairs@, d);
+        let hypercall = lookup(rec, HYPERCALL);
+        let guest_os_id = lookup(rec, GUEST_OS_ID);
+        proof {
+            proofs::lemma_record_valid::<V>(mid, found, pairs@, pairs@.len());
+            proofs::lemma_apic_set::<V>(pre, lin2, v, pairs, changed, state, rec, out.1);
+        }
+        regs::write_page_regs(&mut self.vps, slot, hypercall, guest_os_id, Ghost(call->regs));
+        self.vps.rewrite_page(slot, index);
+        if held {
+            self.vps.release();
+        }
+        let ghost post = model::set_state(lin2, v, call->regs, call->activity, out.1->value);
+        proof {
+            assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
+                index as nat,
+                self.vps.vps(p as nat)[index as nat],
+            ));
+            proofs::lemma_apic_written(
+                before,
+                *self,
+                pre,
+                v,
+                found,
+                call->regs,
+                call->activity,
+                out.0,
+                out.1->value,
+            );
+        }
+        (Ok(()), Ghost(post), Ghost(lin2), Ghost(out.1))
     }
 }
 

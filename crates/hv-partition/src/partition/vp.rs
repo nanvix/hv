@@ -613,7 +613,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// finalized child's VP while it works. It takes effect in `lin`, `r.2`, where the VP is as the
     /// hold found it, with output `r.3`: the TSC offset, if it sets one. If a dispatch runs the VP,
     /// on a CPU other than `me`, the caller's, the call fails in a state `r.2` where the VP runs,
-    /// and the view stays `pre`. The caller sees that the child is a stage A one.
+    /// and the view stays `pre`. The caller sees that the child is a stage A one: a stage B
+    /// child's VPs take `set_apic_registers`.
     pub fn set_vp_registers(
         &mut self,
         p: u64,
@@ -901,6 +902,39 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             &&& self.vps.phase(p) == Some(hv_spec::state::Phase::Setup)
             &&& mid == self
             &&& lin == pre
+        }
+    }
+
+    /// Lets VP `index` of child `p` go if the write holds it (`held`), once `held_at` handed it
+    /// over and the write changed nothing: the table refines `lin`, where the write took effect.
+    fn release_held(
+        &mut self,
+        Ghost(p): Ghost<u64>,
+        Ghost(index): Ghost<u32>,
+        held: bool,
+        Ghost(pre): Ghost<State>,
+        Ghost(before): Ghost<Self>,
+        Ghost(lin): Ghost<State>,
+    )
+        requires
+            before.held_at(*old(self), pre, lin, p as nat, index as nat, held),
+        ensures
+            final(self).refines(lin),
+            crate::partition::o1::call::kept(*final(self), before),
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            proofs::lemma_register_slot(before, pre, v);
+        }
+        if held {
+            self.vps.release();
+            proof {
+                proofs::lemma_refreshed(before, *self, pre, v);
+            }
+        } else {
+            proof {
+                crate::partition::o1::call::lemma_kept_refl(before);
+            }
         }
     }
 
@@ -1481,6 +1515,12 @@ fn lookup(pairs: &[(u32, u128)], name: u32) -> (r: Option<u128>)
         proofs::lemma_regs_of_absent(pairs@, name as nat);
     }
     None
+}
+
+/// An array of `N` pairs, by name and value, for a call to fill before it reads them. A call's own
+/// query then carries nothing of the array's first contents.
+fn blank<const N: usize>() -> [(u32, u128); N] {
+    [(0u32, 0u128);N]
 }
 
 } // verus!
