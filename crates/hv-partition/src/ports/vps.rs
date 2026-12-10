@@ -902,13 +902,16 @@ pub trait Vps: Sized {
 
     /// SetVpState's `APIC` state `s` on stage B VP `i` of child `p`, which the lock holder holds, in
     /// one hold of the side's lock, on the view as `get_apic` would refresh it from the side that
-    /// the hold found, which it returns with whether the VP took the state (hv-spec's
+    /// the hold found, which it returns with whether the VP takes the state (hv-spec's
     /// `abi::apic::state::state_valid`). That view of a shut-down VP keeps every register but its
-    /// vLAPIC's, as in `set_apic`. If it took it, the VP is as hv-spec's SetVpState of the state's
-    /// registers leaves it (`abi::apic::state::state_regs`, `spec::apic_written`): the IRR's
-    /// vectors pend as the VMM's, IRR bit 2 is the pending NMI, and the latched INIT and SIPI are
-    /// dropped. A VP of a child in setup has no such call until S14 (#2049), as `get_apic_state`.
-    fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS]) -> (r: (
+    /// vLAPIC's, as in `set_apic`. If the VP takes the state and `take` is set, the VP is as
+    /// hv-spec's SetVpState of the state's registers leaves it (`abi::apic::state::state_regs`,
+    /// `spec::apic_written`): the IRR's vectors pend as the VMM's, IRR bit 2 is the pending NMI,
+    /// and the latched INIT and SIPI are dropped. If `take` is clear, the call only checks the
+    /// state, and the VP stays as the hold found it: SetVpState checks the state before the
+    /// register page's fields, but it writes nothing until both pass. A VP of a child in setup has
+    /// no such call until S14 (#2049), as `get_apic_state`.
+    fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS], take: bool) -> (r: (
         bool,
         Ghost<Vp>,
     ))
@@ -949,7 +952,7 @@ pub trait Vps: Sized {
                 &&& r.0 == apic_state_valid(found, s@)
                 &&& after == before.insert(
                     i as nat,
-                    if r.0 {
+                    if r.0 && take {
                         apic_written(found, apic_state_regs(found, s@), found.activity)
                     } else {
                         found
@@ -1013,6 +1016,17 @@ pub trait Vps: Sized {
                 let vp = self.vps(p as nat)[i as nat];
                 r@ == xsave_state(vp, vp.regs.union_prefer_right(regs_of(dirty@)))
             }),
+    ;
+
+    /// Copies `bytes`, at most a page of them, to the start of root page `page`, by page number,
+    /// which is the root's RAM: GetVpState's `APIC` state, which the caller encodes. It returns
+    /// the bytes that it wrote.
+    fn write_root(&self, frames: &Frames, page: u64, bytes: &[u8]) -> (r: Ghost<Seq<u8>>)
+        requires
+            root_page(frames@, page as nat),
+            bytes@.len() <= PAGE_SIZE,
+        ensures
+            r@ == bytes@,
     ;
 
     /// Whether VP `i` of child `p`, which is still, can take XSAVE state `state` as its own: XRSTORS

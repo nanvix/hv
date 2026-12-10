@@ -134,15 +134,26 @@ fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
 fn a_hold_reads_and_writes_the_state() {
     let lock = lock(Some(latched(2)));
     let read_from = || read(&lock, Tracked::assume_new()).0.expect("an APIC side");
-    let write_to =
-        |s: &[u32; STATE_DWORDS]| write(&lock, Tracked::assume_new(), s).0.map(|(ok, _)| ok);
+    let write_to = |s: &[u32; STATE_DWORDS], take: bool| {
+        write(&lock, Tracked::assume_new(), s, take)
+            .0
+            .map(|(ok, _)| ok)
+    };
     let (mut s, deadline) = read_from();
     assert_eq!((s[0], deadline), (2 << 24, 0));
     s[1] = 0;
-    assert_eq!(write_to(&s), Some(false));
+    assert_eq!(write_to(&s, true), Some(false));
     s[1] = VERSION;
     s[4] = 0x1ff;
-    assert_eq!(write_to(&s), Some(true));
+    // A check alone takes nothing, and keeps the latches.
+    let before = read_from().0;
+    assert_eq!(write_to(&s, false), Some(true));
+    assert_eq!(read_from().0, before);
+    let handle = lock.acquire_read();
+    let l = handle.borrow().local.as_ref().expect("an APIC side");
+    assert!(l.init);
+    handle.release_read();
+    assert_eq!(write_to(&s, true), Some(true));
     assert_eq!(read_from().0, s);
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
@@ -150,5 +161,5 @@ fn a_hold_reads_and_writes_the_state() {
     handle.release_read();
     let empty = self::lock(None);
     assert!(read(&empty, Tracked::assume_new()).0.is_none());
-    assert!(write(&empty, Tracked::assume_new(), &s).0.is_none());
+    assert!(write(&empty, Tracked::assume_new(), &s, true).0.is_none());
 }

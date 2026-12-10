@@ -498,18 +498,23 @@ impl Vps for Directory {
 
     /// The double keeps no APIC side: it takes a state whose ID and version are the ones that the
     /// VP reports (`get_apic_state`), as the side checks first, but none of the side's other
-    /// checks. The state's IRR vectors then replace the VP's events, IRR bit 2 for an NMI, and a
-    /// state whose LVT timer entry changes the timer's mode, bits 18:17, disarms the timer, so that
-    /// IA32_TSC_DEADLINE reads 0, as the side's does.
+    /// checks, and only checks it unless `take`. A state that it takes then replaces the VP's
+    /// events with its IRR vectors, IRR bit 2 for an NMI, and a state whose LVT timer entry changes
+    /// the timer's mode, bits 18:17, disarms the timer, so that IA32_TSC_DEADLINE reads 0, as the
+    /// side's does.
     fn set_apic_state(
         &mut self,
         p: u16,
         i: u32,
         s: &[u32; APIC_STATE_DWORDS],
+        take: bool,
     ) -> (bool, Ghost<Vp>) {
         let reported = self.get_apic_state(p, i);
         if s[..2] != reported[..2] {
             return (false, Ghost::assume_new());
+        }
+        if !take {
+            return (true, Ghost::assume_new());
         }
         let mode = |timer: u32| (timer >> 17) & 3;
         if mode(s[32]) != mode(reported[32]) {
@@ -573,6 +578,14 @@ impl Vps for Directory {
         let mut root = self.root.borrow_mut();
         let out = root.entry(page).or_insert([0; 4096]);
         out[..STATE_SIZE].copy_from_slice(&state);
+        Ghost::assume_new()
+    }
+
+    fn write_root(&self, _frames: &Frames, page: u64, bytes: &[u8]) -> Ghost<Seq<u8>> {
+        assert!(bytes.len() <= 4096);
+        let mut root = self.root.borrow_mut();
+        let out = root.entry(page).or_insert([0; 4096]);
+        out[..bytes.len()].copy_from_slice(bytes);
         Ghost::assume_new()
     }
 

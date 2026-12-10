@@ -13,7 +13,9 @@
 //! IRR bit 2 assigns the pending NMI, so that a state without it drops the one pending, and the
 //! IRR's vectors pend as the VMM's events, as hv-spec's `abi::apic::set_irr` takes the IRR's words.
 //! The write also drops the VP's latched INIT and SIPI, as hv-spec's `hypercall::vp::set_state`
-//! drops them for the `APIC` state (`hypercall::vp::unlatched`).
+//! drops them for the `APIC` state (`hypercall::vp::unlatched`). SetVpState can also check a state
+//! without taking it, in the same kind of hold, so that it refuses a call whose other inputs fail
+//! before it changes anything.
 //!
 //! `model` states the read in hv-spec's terms: the state that the side reports is the one that
 //! hv-spec's GetVpState writes for a VP whose registers and events are the side's.
@@ -92,6 +94,16 @@ impl Local {
         self.sipi = None;
         true
     }
+
+    /// Whether the side takes `APIC` state `s` (`set_state`), checked without changing anything.
+    pub fn takes_state(&self, s: &[u32; STATE_DWORDS]) -> (ok: bool)
+        requires
+            tied(*self),
+        ensures
+            ok == set_spec(view_of(Some(*self))->Some_0, s@) is Some,
+    {
+        self.vlapic.takes_state(s)
+    }
 }
 
 /// Reads the `APIC` state of the stage B VP's APIC side that `lock` holds, with history
@@ -136,21 +148,23 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
 }
 
 /// Writes `APIC` state `s` to the stage B VP's APIC side that `lock` holds, with history
-/// `instance`, in one write hold, as `Local::set_state` takes it. It returns `None` for a slot that
-/// holds no APIC side, which it leaves as it is, and otherwise whether the side took the state,
-/// with IA32_TSC_DEADLINE as the vLAPIC keeps it after the hold, and the history's entries for the
-/// side that the hold found, whose activity is never a shutdown, whose events are tied to its
-/// vLAPIC and come from sources that hv-spec permits at the VP, and whose registers are as
-/// hv-vlapic's always are (`model::vlapic_wf`), and for the one that it left: one write if the side
-/// took it, and none if it didn't. The history's view holds the latched INIT and SIPI only as
-/// events, so the clear of the side's `init` and `sipi` fields shows in `Local::set_state`'s
-/// ensures, and not in these, until the side latches them among its events.
+/// `instance`, in one write hold, as `Local::set_state` takes it, if `take`; otherwise it only
+/// checks whether the side takes the state (`Local::takes_state`), and writes nothing. It returns
+/// `None` for a slot that holds no APIC side, which it leaves as it is, and otherwise whether the
+/// side takes the state, with IA32_TSC_DEADLINE as the vLAPIC keeps it after the hold, and the
+/// history's entries for the side that the hold found, whose activity is never a shutdown, whose
+/// events are tied to its vLAPIC and come from sources that hv-spec permits at the VP, and whose
+/// registers are as hv-vlapic's always are (`model::vlapic_wf`), and for the one that it left: one
+/// write if the side took it, and none if it didn't. The history's view holds the latched INIT
+/// and SIPI only as events, so the clear of the side's `init` and `sipi` fields shows in
+/// `Local::set_state`'s ensures, and not in these, until the side latches them among its events.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
     s: &[u32; STATE_DWORDS],
+    take: bool,
 ) -> (r: (Option<(bool, u64)>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
@@ -158,8 +172,8 @@ pub fn write(
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),
         r.0 is None <==> r.1@.0.value() is None,
-        r.0 matches Some((true, _)) ==> r.1@.1.key() == r.1@.0.key() + 1,
-        !(r.0 matches Some((true, _))) ==> r.1@.1 == r.1@.0,
+        (take && r.0 matches Some((true, _))) ==> r.1@.1.key() == r.1@.0.key() + 1,
+        !(take && r.0 matches Some((true, _))) ==> r.1@.1 == r.1@.0,
         r.0 matches Some((_, d)) ==> d == r.1@.1.value()->Some_0.deadline,
         r.1@.1.value() matches Some(after) ==> {
             &&& !(after.activity is Shutdown)
@@ -167,7 +181,7 @@ pub fn write(
         },
         r.1@.0.value() matches Some(found) ==> {
             &&& r.0->Some_0.0 == (set_spec(found, s@) is Some)
-            &&& r.0->Some_0.0 ==> r.1@.1.value() == set_spec(found, s@)
+            &&& take && r.0->Some_0.0 ==> r.1@.1.value() == set_spec(found, s@)
             &&& !(found.activity is Shutdown)
             &&& tied_view(found)
             &&& vlapic_wf(found.apic)
@@ -188,6 +202,12 @@ pub fn write(
     proof {
         l.vlapic.lemma_wf();
         l.vlapic.lemma_ids();
+    }
+    if !take {
+        let ok = l.takes_state(s);
+        let d = l.vlapic.deadline();
+        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+        return (Some((ok, d)), Tracked((found, found)));
     }
     if !l.set_state(s) {
         let d = l.vlapic.deadline();
