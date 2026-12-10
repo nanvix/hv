@@ -1,8 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Proofs about a stage B VP's APIC side: the one that CreateVp makes is tied (`super::tied`), and
-//! each write keeps its events from sources that hv-spec permits at the VP (`super::sourced`).
+//! Proofs about a stage B VP's APIC side: the one that CreateVp makes is tied (`super::tied`),
+//! each write keeps its events from sources that hv-spec permits at the VP (`super::sourced`), and
+//! a write that changes only the vLAPIC's vectors and the NMI's keeps the events' latched INIT and
+//! SIPI (`super::same_latches`).
 
 use vstd::prelude::*;
 
@@ -14,9 +16,76 @@ use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
 
 use super::send::spec::arrival;
-use super::{from_child, lemma_sourced, sourced};
+use super::{from_child, lemma_sourced, same_latches, sourced};
 
 verus! {
+
+/// Events `b` have `a`'s latches if `a` has those of events that have `c`'s.
+pub proof fn lemma_same_latches(a: Set<Event>, b: Set<Event>, c: Set<Event>)
+    requires
+        same_latches(c, a),
+        same_latches(a, b),
+    ensures
+        same_latches(c, b),
+{
+    assert forall|e: Event|
+        #![trigger b.contains(e)]
+        #![trigger c.contains(e)]
+        e.vector >= 256 implies (b.contains(e) == c.contains(e)) by {
+        assert(b.contains(e) == a.contains(e));
+    }
+}
+
+/// A write of the vLAPIC (hv-spec's `exit::written_events`) keeps the events' latches: it changes
+/// only the events of vectors from 16 to 255.
+pub proof fn lemma_written_latches(events: Set<Event>, a: Apic, v: VpRef)
+    ensures
+        same_latches(events, written_events(events, a, v)),
+{
+    broadcast use vstd::set::Set::lemma_map_by_contains;
+
+}
+
+/// Taking an injection's event `e`, an x86 vector's (hv-spec's `exit::untaken`), keeps the events'
+/// latches, and so does pending one again.
+pub proof fn lemma_vector_latches(events: Set<Event>, e: Event)
+    requires
+        e.vector < 256,
+    ensures
+        same_latches(events, untaken(events, e)),
+        same_latches(events, events.insert(e)),
+{
+}
+
+/// A fixed interrupt's arrival, and the write of the vLAPIC that takes it (`send::spec::arrival`,
+/// hv-spec's `exit::written_events`), keep the events' latches.
+pub proof fn lemma_arrival_latches(
+    events: Set<Event>,
+    source: IrqSource,
+    vector: u8,
+    takes: bool,
+    a: Apic,
+    v: VpRef,
+)
+    ensures
+        same_latches(events, written_events(arrival(events, source, vector, takes), a, v)),
+{
+    let arrived = arrival(events, source, vector, takes);
+    lemma_vector_latches(events, Event { source, vector: vector as nat });
+    lemma_written_latches(arrived, a, v);
+    lemma_same_latches(arrived, written_events(arrived, a, v), events);
+}
+
+/// The events that a vLAPIC access leaves (hv-spec's `exit::apic_events`) have `events`' latches,
+/// as `lemma_written_latches` says of a write's.
+pub proof fn lemma_apic_events_latches(events: Set<Event>, result: ApicResult, v: VpRef)
+    ensures
+        same_latches(events, apic_events(events, result, v)),
+{
+    if result is Written && !eoi_broadcast(result) {
+        lemma_written_latches(events, result->apic, v);
+    }
+}
 
 /// An APIC side with no pending events and a vLAPIC at power-up is tied: no vector pends, so the
 /// events' IRR is as clear as power-up leaves the vLAPIC's, and no NMI pends.

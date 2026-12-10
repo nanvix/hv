@@ -302,8 +302,7 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
         !(r.3@.activity is Shutdown),
         forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> from_child(ev, p),
         forall|ev: Event| #[trigger] r.3@.events.contains(ev) ==> from_child(ev, p),
-        forall|ev: Event| #[trigger]
-            r.2@.events.contains(ev) ==> !(ev.source is Pic) && ev.vector < 256,
+        forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> !(ev.source is Pic),
 {
     let (lock, history) = s.local();
     let (wrote, Tracked(seen)) = crate::apic::regs::write(lock, history, entries, width);
