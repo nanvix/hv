@@ -16,7 +16,7 @@ use super::history::LocalHistory;
 use super::send::Entries;
 use super::{LocalCell, LocalPred};
 #[cfg(verus_only)]
-use super::{from_child, tied, view_of};
+use super::{from_child, view_of};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -68,7 +68,7 @@ pub fn untake(
             return Tracked((found, written));
         },
     };
-    let ghost before = view_of(Some(l))->Some_0;
+    let ghost (first, before) = (l, view_of(Some(l))->Some_0);
     match i {
         Injection::Interrupt { vector } if vector != 2 => l.vlapic.undispatch(vector),
         _ => l.nmi = true,
@@ -76,11 +76,12 @@ pub fn untake(
     l.events = Ghost(l.events@.insert(e));
     proof {
         super::proofs::lemma_inserted_sourced(before.events, e, lock.pred().vp.partition);
+        super::proofs::lemma_vector_latches(before.events, e);
         proofs::lemma_untake_tied(before, e);
     }
     let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
     proof {
-        assert(tied(l));
+        super::proofs::lemma_tied_kept(first, l);
     }
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     Tracked((found, written))

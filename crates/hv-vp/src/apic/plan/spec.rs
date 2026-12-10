@@ -10,21 +10,24 @@ use hv_hwspec::lapic::timer::{due, expire_allows};
 use hv_hwspec::lapic::{dispatch, pending};
 use hv_hwspec::msr::apic_mode;
 use hv_spec::abi::apic::{irr, nmi_pending};
-use hv_spec::exit::{untaken, written_events};
+use hv_spec::exit::{is_init, is_sipi, untaken, written_events};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
 use hv_virt::event::spec::chosen;
 use hv_virt::event::{Injection, Interruptibility, Plan};
 
 use crate::apic::history::LocalView;
+use crate::apic::latched;
 
 verus! {
 
 /// The vLAPIC of APIC side `v` holds the IRR that its pending events give, and none of them is the
-/// VMM's PIC's, and each has a vector below 256, as a tied side's (`apic::tied`).
+/// VMM's PIC's, and each has a vector below 256 or is a latched INIT or SIPI, as a tied side's
+/// (`apic::tied`).
 pub open spec fn tied_view(v: LocalView) -> bool {
     &&& irr(v.events) == v.apic.ints.irr
-    &&& forall|e: Event| #[trigger] v.events.contains(e) ==> !(e.source is Pic) && e.vector < 256
+    &&& forall|e: Event| #[trigger]
+        v.events.contains(e) ==> !(e.source is Pic) && (e.vector < 256 || is_init(e) || is_sipi(e))
 }
 
 /// The vLAPIC of APIC side `v` accepts the PIC's interrupts, as hv-vlapic's `accepts_pic` and
@@ -105,14 +108,14 @@ pub open spec fn expires(v: LocalView, vp: VpRef, tsc: u64, after: LocalView) ->
     }
 }
 
-/// A hold of stage B VP `vp`'s lock found APIC side `start`, an active VP's, planned the VP's next
-/// entry from `before`, and left `after`, with the plan `p` and whether it injects the PIC's vector
-/// fresh (`from`), for delivery to redo `redo`, blocking `state`, a debug exception first if
-/// `debug`, the PIC's vector `pic`, and the VP's TSC `tsc`, if any: `before` is `start` (`same`),
-/// unless the timer was due at `tsc` and expired; the plan's injection is hv-virt's choice from the
-/// delivery to redo, the NMI and the interrupt that `before` gives (`interrupt`); and `after` is
-/// `before` with what the plan injects fresh taken (`taken`). The three are tied, and `before`'s
-/// registers are well formed.
+/// A hold of stage B VP `vp`'s lock found APIC side `start`, an active VP's with no latched INIT or
+/// SIPI, planned the VP's next entry from `before`, and left `after`, with the plan `p` and whether
+/// it injects the PIC's vector fresh (`from`), for delivery to redo `redo`, blocking `state`, a
+/// debug exception first if `debug`, the PIC's vector `pic`, and the VP's TSC `tsc`, if any:
+/// `before` is `start` (`same`), unless the timer was due at `tsc` and expired; the plan's injection
+/// is hv-virt's choice from the delivery to redo, the NMI and the interrupt that `before` gives
+/// (`interrupt`); and `after` is `before` with what the plan injects fresh taken (`taken`). The
+/// three are tied, and `before`'s registers are well formed.
 pub open spec fn plans(
     start: LocalView,
     before: LocalView,
@@ -129,6 +132,7 @@ pub open spec fn plans(
 ) -> bool {
     let due_now = (tsc matches Some(t) && due(start.apic, start.deadline, t));
     &&& start.activity is Active
+    &&& !latched(start.events)
     &&& tied_view(start)
     &&& tied_view(before)
     &&& tied_view(after)

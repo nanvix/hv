@@ -167,6 +167,9 @@ struct Hv<'a> {
     kicked: Cell<Option<usize>>,
     /// The VP's APIC side leaves its slot at each exit, which no dispatch finds.
     drops: bool,
+    /// The INIT, if set, and the SIPI, if any, that another VP latches at the VP's APIC side at each
+    /// exit.
+    latches: Option<(bool, Option<u8>)>,
     /// The event that the run page asks hv to inject.
     injection: Option<Injection>,
     /// The PIC's vector that each dispatch left in the run page.
@@ -309,6 +312,13 @@ impl Host<Block> for Hv<'_> {
         if self.drops {
             let (lock, history) = self.apic_bus().local();
             store(lock, history, None);
+        }
+        if let Some((init, sipi)) = self.latches {
+            let (mut cell, handle) = self.apic_bus().local().0.acquire_write();
+            if let Some(l) = cell.local.as_mut() {
+                (l.init, l.sipi) = (init, sipi);
+            }
+            handle.release_write(cell);
         }
     }
 
@@ -660,6 +670,40 @@ fn a_stage_b_run_whose_slot_holds_no_apic_side_returns_with_the_vp_as_it_was() {
         (Stop::Interrupted, 0, false)
     );
     assert_eq!((hv.entries, rec.redo), (0, None));
+}
+
+#[test]
+fn a_latched_init_or_sipi_ends_a_stage_b_run_for_the_vps_next_dispatch() {
+    // A latch before the run: nothing enters the VP, whose side keeps it.
+    let (mut cpu, mut rec) = child([Run::exit(IO, 1)]);
+    let mut hv = Hv::default();
+    let mut l = x2apic(&[0x51]);
+    l.init = true;
+    stage_b(&mut rec, &hv, Some(l));
+    let returned = (Stop::Interrupted, 0, false);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), returned);
+    assert_eq!(hv.entries, 0);
+    read(&hv, |l| assert!(l.init && l.vlapic.pending() == Some(0x51)));
+    // One that another VP latches while the VP runs, before an `sti; hlt`: the HLT, which ends the
+    // STI shadow, halts the VP, which can take its vector then, but the latch goes first and ends
+    // the run.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    rec.block.set_blocking(true, false);
+    let mut hv = Hv {
+        latches: Some((false, Some(0x9a))),
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(x2apic(&[0x51])));
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        (Stop::Interrupted, 1, true)
+    );
+    assert_eq!(rec.block.reg(Reg::Rip), 1, "hv completed the HLT");
+    read(&hv, |l| {
+        assert_eq!((l.activity, l.sipi), (Side::Halted, Some(0x9a)));
+        assert_eq!(l.vlapic.pending(), Some(0x51));
+    });
 }
 
 /// `x2apic`'s APIC side, with LINT0 unmasked in ExtINT mode, so that it accepts the PIC's

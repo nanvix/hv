@@ -167,14 +167,16 @@ pub proof fn lemma_side_agrees<B: ControlBlock>(rec: Record<B>, side: Option<Loc
     }
 }
 
-/// An APIC side `m` with side `l`'s vLAPIC registers, NMI, and events is tied as `l` is, with
-/// its events sourced as `l`'s are (`spec::side_wf`).
+/// An APIC side `m` with side `l`'s vLAPIC registers, NMI, events, and latches is tied as `l` is,
+/// with its events sourced as `l`'s are (`spec::side_wf`).
 pub proof fn lemma_side_wf_kept(l: Local, m: Local, apic: bool, p: nat)
     requires
         side_wf(Some(l), apic, p),
         m.vlapic@.1 == l.vlapic@.1,
         m.nmi == l.nmi,
         m.events@ == l.events@,
+        m.init == l.init,
+        m.sipi == l.sipi,
     ensures
         side_wf(Some(m), apic, p),
 {

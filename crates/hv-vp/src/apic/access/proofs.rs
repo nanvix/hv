@@ -17,7 +17,8 @@ use hv_hwspec::lapic::regs::{Lvt, Reg, x2apic_reg};
 use hv_spec::abi::apic::{VERSION, nmi_pending};
 use hv_spec::exit::proofs::lemma_written_irr;
 use hv_spec::exit::{
-    ApicAccess, ApicResult, apic_allows, apic_events, eoi_broadcast, send_errors, write_errors,
+    ApicAccess, ApicResult, apic_allows, apic_events, eoi_broadcast, is_init, is_sipi, send_errors,
+    write_errors,
 };
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
@@ -229,8 +230,8 @@ pub proof fn lemma_written_tied(
     } else {
         lemma_written_low(found.apic, found.base, found.deadline, width, access, operand, result);
         lemma_written_irr(found.events, after.apic, vp);
-        assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic)
-            && e.vector < 256 by {
+        assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic) && (
+        e.vector < 256 || is_init(e) || is_sipi(e)) by {
             if !found.events.contains(e) {
                 assert(e.source == IrqSource::Vp { from: vp } && e.vector < 256);
             }

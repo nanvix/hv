@@ -106,8 +106,8 @@ impl Local {
     /// the entries for the registers that the side doesn't hold are the VP's record's, which the
     /// side leaves as they are. All or none: it returns whether the side takes every entry, and
     /// changes nothing if it doesn't. A write of the internal activity state drops the latched
-    /// INIT and SIPI, whatever its value: the side's fields, and the events that would stand for
-    /// them (`spec::unlatched`).
+    /// INIT and SIPI, whatever its value: the side's fields, and the events that stand for them
+    /// (`spec::unlatched`).
     pub fn set_registers(&mut self, entries: &[(u32, u128)], width: u64) -> (ok: bool)
         requires
             tied(*old(self)),
@@ -211,6 +211,8 @@ impl Local {
                 proof {
                     assert(_taken);
                     proofs::lemma_reset_events(events);
+                    proofs::lemma_reset_latches(events);
+                    super::proofs::lemma_tied_kept(prior, *self);
                 }
             } else if n == name::INITIAL_APIC_ID.0 {
                 self.vlapic.set_id(value as u32);
@@ -339,9 +341,8 @@ pub fn deadline(
 /// - `width` is the VP's physical-address width, from its CPUID table (hv-spec's
 ///   `abi::registers::physical_width`), not the host's.
 ///
-/// The history's view holds the latched INIT and SIPI only as events (`spec::unlatched`), so the
-/// clear of the side's `init` and `sipi` fields shows in `Local::set_registers`' ensures, and not
-/// in these, until the side latches them among its events.
+/// The history's view holds the latched INIT and SIPI as events, which a write of the internal
+/// activity state drops with the side's `init` and `sipi` fields (`spec::unlatched`).
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(
