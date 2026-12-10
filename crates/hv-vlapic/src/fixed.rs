@@ -86,6 +86,7 @@ impl Fixed {
     pub fn receive(&mut self, vector: u8, level: bool)
         ensures
             receive_fixed(old(self)@, final(self)@, vector, level),
+            vector >= 16 && !software_enabled(old(self)@) ==> final(self)@ == old(self)@,
     {
         if vector < 16 {
             self.errors |= RECEIVE_ILLEGAL_VECTOR;

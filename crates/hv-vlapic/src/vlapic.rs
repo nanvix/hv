@@ -19,7 +19,7 @@ use crate::registers::{Effect, Registers};
 #[cfg(verus_only)]
 use crate::fixed::spec::undispatch;
 #[cfg(verus_only)]
-use crate::local::spec::view_signal;
+use crate::local::spec::{lint_delivers, view_signal};
 #[cfg(verus_only)]
 use crate::registers::proofs::{lemma_lint_entry, lemma_registers_ids, lemma_registers_wf};
 #[cfg(verus_only)]
@@ -49,7 +49,9 @@ use hv_hwspec::lapic::timer::{
     deadline_after, deadline_read_allows, deadline_write_allows, due, expire_allows, timer_mode,
 };
 #[cfg(verus_only)]
-use hv_hwspec::lapic::{cr8_from_tpr, dispatch, pending, receive_fixed, tpr_from_cr8};
+use hv_hwspec::lapic::{
+    cr8_from_tpr, dispatch, pending, receive_fixed, software_enabled, tpr_from_cr8,
+};
 #[cfg(verus_only)]
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
 
@@ -601,7 +603,7 @@ impl Vlapic {
             final(self)@.2 == old(self)@.2,
             exists|mid: Apic|
                 #![trigger error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)]
-                lint_allows(old(self)@.1, apic_mode(old(self)@.0), pin@, mid, view_signal(r))
+                lint_delivers(old(self)@.1, apic_mode(old(self)@.0), pin@, mid, view_signal(r))
                     && error_allows(old(self)@.1.ints.errors, mid, final(self)@.1),
     {
         proof {
@@ -612,7 +614,7 @@ impl Vlapic {
                 Pin::Lint0 => Some(Signal::ExtInt),
                 Pin::Lint1 => Some(Signal::Nmi),
             };
-            assert(lint_allows(
+            assert(lint_delivers(
                 old(self)@.1,
                 apic_mode(old(self)@.0),
                 pin@,
@@ -625,7 +627,7 @@ impl Vlapic {
         let r = self.regs.lint(pin);
         let ghost mid = self.regs@;
         self.regs.raise_error(errors);
-        assert(lint_allows(old(self)@.1, apic_mode(old(self)@.0), pin@, mid, view_signal(r))
+        assert(lint_delivers(old(self)@.1, apic_mode(old(self)@.0), pin@, mid, view_signal(r))
             && error_allows(old(self)@.1.ints.errors, mid, self@.1));
         r
     }
@@ -738,11 +740,12 @@ impl Vlapic {
 
     /// A fixed interrupt with `vector` that the VMM asserts for its device models, level-triggered
     /// if `level` holds. An illegal vector raises the error interrupt. A globally disabled vLAPIC
-    /// takes nothing, as a processor's doesn't.
+    /// takes nothing; a software-disabled one drops legal vectors even if already pending.
     pub fn assert_fixed(&mut self, vector: u8, level: bool)
         ensures
             final(self)@.0 == old(self)@.0,
             final(self)@.2 == old(self)@.2,
+            vector >= 16 && !software_enabled(old(self)@.1.ints) ==> final(self)@ == old(self)@,
             !(apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic)
                 ==> final(self)@ == old(self)@,
             (apic_mode(old(self)@.0) is XApic || apic_mode(old(self)@.0) is X2Apic) ==> exists|
