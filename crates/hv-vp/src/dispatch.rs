@@ -239,8 +239,8 @@ fn took_inputs<B: ControlBlock, H: Host<B>>(host: &mut H, called: &mut Ghost<boo
 /// every parked record idle for CPUs with capabilities `caps`, with the areas that it reaches, and
 /// an XSAVE state that the CPUs load (`Record::parkable`), which the host's switch then loads
 /// unchecked. Since the slot's key names its VP in the directory, `binding`, the CPU's only one,
-/// keeps telling apart the VPs that ran on the CPU. A refusal tells the proofs that it changed
-/// nothing of the VP (`Host::unchanged`).
+/// keeps telling apart the VPs that ran on the CPU. A refusal once it holds the VP, but a shut-down
+/// VP's, tells the proofs that it changed nothing of the VP (`Host::unchanged`).
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
