@@ -705,8 +705,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// Child `p` is a stage A one, as every partition is while the platform runs none (`dormant`),
     /// for the calls that don't handle a stage B child yet: AssertInterrupt, until S14 (#2049),
-    /// and SetVpRegisters, GetVpState, and SetVpState, until the S13c PR that handles a stage B
-    /// child in each (#2159). Each call names it.
+    /// and GetVpState and SetVpState, until the S13c PR that handles a stage B child in each
+    /// (#2159). Each call names it.
     pub(super) proof fn lemma_child_stage_a(&self, s: State, p: PartitionId)
         requires
             self.refines(s),

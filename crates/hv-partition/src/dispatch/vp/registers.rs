@@ -597,6 +597,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             // Dormant until S13c-8 (#2159).
             self.lemma_stage_a(pre@);
+            hv_spec::state::proofs::lemma_stage_a(pre@);
         }
         let kept = self.page_kept(read_u64(input, 0), pre);
         let count = match set_registers_pairs(input, &mut pairs, kept, pre) {
