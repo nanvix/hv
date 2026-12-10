@@ -32,7 +32,7 @@ use super::{Activity, LocalCell, LocalPred};
 use super::{latched, view_of};
 
 #[cfg(verus_keep_ghost)]
-pub(super) mod proofs;
+pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]

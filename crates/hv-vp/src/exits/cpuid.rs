@@ -169,6 +169,23 @@ pub fn answer<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     r
 }
 
+/// The signature of the child's VP of record `rec`, CPUID.01H:EAX, which its CPUID table gives
+/// and no register changes (`switch::latch::lemma_signature`): INIT leaves it in EDX
+/// (`signal::child::init`).
+pub fn signature<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>) -> (r: u32)
+    requires
+        rec.areas::<M>(),
+    ensures
+        r as nat == table_result(rec.view(Set::<Event>::empty()).cpuid, 1, 0).0,
+{
+    let table: &CpuidTable = ptr_ref(
+        M::exec_page::<CpuidTable>(rec.cpuid),
+        Tracked(rec.cpuid_perm.borrow()),
+    );
+    let r = lookup(table, rec.cpuid_len as usize, 1, 0);
+    r[0]
+}
+
 /// What the first `n` entries of CPUID table `table` give for leaf `leaf` and subleaf `subleaf`
 /// (hv-spec's `xsave::table_result`): the last entry for both, or else the last entry for the
 /// leaf and any subleaf, or zeros. A later entry for a key replaces an earlier one (`cpuid_of`).

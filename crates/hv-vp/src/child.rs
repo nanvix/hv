@@ -1433,9 +1433,10 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(host: &mut H, rec: &Record<B>, pic: &
 /// page's at a dispatch; then hv decides from the record's deliveries and blocking, the PIC's
 /// vector `pic` in the run page, and the VMM's request for the interrupt window, as hv-spec's
 /// `halt_decision` decides for the VP's model (`Host::decided`). It returns the stop that ends the
-/// run: hv's own return for a latched INIT or SIPI, which the VP's next dispatch applies, the
-/// interrupt window's exit, for the VMM, `Stop::Halted`, or hv's own return for a slot that holds no
-/// APIC side, which a dispatch never finds; or `None` if the VP runs, active or woken.
+/// run (`stop_of`): hv's own return for a latched INIT or SIPI, which the VP's next dispatch
+/// applies, the interrupt window's exit, for the VMM, `Stop::Halted`, or hv's own return for a slot
+/// that holds no APIC side, which a dispatch never finds; or `None` if the VP runs, active or
+/// woken.
 pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     host: &H,
     rec: &Record<B>,
@@ -1469,23 +1470,25 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
                 lemma_halt_b(*rec, read, activity, pic, window);
                 host.decided(Decided { rec: *rec, apic: read, activity, pic, window, decision: d });
             }
-            match d {
-                // A latch ends the run as hv's own return, for the VP's next dispatch.
-                Halt::Interrupt => Some(Stop::Interrupted),
-                Halt::Wake => None,
-                Halt::Window => Some(
-                    Stop::Exit(
-                        ExitInfo {
-                            exit: Exit::InterruptWindow,
-                            insn_len: 0,
-                            interrupted: None,
-                            reason: 0,
-                        },
-                    ),
-                ),
-                Halt::Sleep => Some(Stop::Halted),
-            }
+            stop_of(d)
         },
+    }
+}
+
+/// The stop that ends a stage B VP's run for hv's decision `d` (`apic::halt::Halt`), or `None` if
+/// the VP wakes: hv's own return for a latched INIT or SIPI, which the VP's next dispatch applies,
+/// the interrupt window's exit, for the VMM, or `Stop::Halted`.
+pub(crate) fn stop_of(d: Halt) -> Option<Stop> {
+    match d {
+        // A latch ends the run as hv's own return, for the VP's next dispatch.
+        Halt::Interrupt => Some(Stop::Interrupted),
+        Halt::Wake => None,
+        Halt::Window => Some(
+            Stop::Exit(
+                ExitInfo { exit: Exit::InterruptWindow, insn_len: 0, interrupted: None, reason: 0 },
+            ),
+        ),
+        Halt::Sleep => Some(Stop::Halted),
     }
 }
 
