@@ -1,9 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a sender's delivery does to a stage B VP's APIC side (`super::pend`).
+//! What a sender's delivery observes and changes in one APIC hold (`pend` and `pend_at`).
 
 use vstd::prelude::*;
+use vstd::tokens::InstanceId;
 
 use hv_hwspec::apic::icr_vector;
 use hv_hwspec::lapic::access::Apic;
@@ -14,8 +15,9 @@ use hv_hwspec::msr::apic_mode;
 use hv_spec::exit::written_events;
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
+use hv_vlapic::vlapic::Destination;
 
-use super::{Pend, Sender};
+use super::{Entries, Pend, Receipt, Sender};
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
 use crate::apic::{Activity, activity_view};
@@ -69,6 +71,40 @@ pub open spec fn observed(
                 a is None
             }
         },
+    }
+}
+
+/// The history entries and disposition of one hold. Without a filter `pend` keeps its
+/// one-write contract, including stutters. A filtered hold writes only on an actual receipt.
+pub open spec fn receipt(
+    entries: Entries,
+    inst: InstanceId,
+    vp: VpRef,
+    sender: Sender,
+    p: Pend,
+    destination: Option<Destination>,
+    r: Receipt<Activity>,
+) -> bool {
+    let (first, last) = entries;
+    let (before, after) = (first.value(), last.value());
+    let named = before matches Some(v) && (destination matches Some(d) ==> d.names(v.base, v.apic));
+    let activity = match r {
+        Receipt::Taken(a) => Some(a),
+        _ => None,
+    };
+    &&& first.instance_id() == inst && last.instance_id() == inst
+    &&& if destination is Some && !(r is Taken) {
+        last == first
+    } else {
+        last.key() == first.key() + 1
+    }
+    &&& before is None <==> after is None
+    &&& (r is NotNamed) == !named
+    &&& named ==> observed(before, sender, p, activity)
+    &&& if r is Taken {
+        pends(before->Some_0, after->Some_0, vp, sender.source(), p)
+    } else {
+        after == before
     }
 }
 

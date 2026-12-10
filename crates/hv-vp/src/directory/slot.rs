@@ -31,6 +31,7 @@ use vstd::tokens::InstanceId;
 
 use hv_spec::prim::VpRef;
 use hv_virt::event::Injection;
+use hv_vlapic::vlapic::Destination;
 
 use super::Records;
 #[cfg(verus_only)]
@@ -42,7 +43,7 @@ use super::protocol::{Status, Word};
 #[cfg(verus_only)]
 use super::{MAX_VPS, spec::key};
 use crate::apic::history::LocalHistory;
-use crate::apic::send::{self, Pend, Sender};
+use crate::apic::send::{self, Pend, Receipt, Sender};
 use crate::apic::{Activity, LocalCell, LocalPred};
 use crate::child::Events;
 #[cfg(verus_only)]
@@ -59,6 +60,16 @@ verus! {
 pub struct Received {
     pub activity: Activity,
     pub runner: Option<u64>,
+}
+
+impl Receipt<Received> {
+    /// Whether 0303h puts this VP in the VMM's wake set. A VP waiting for a SIPI is not halted.
+    pub fn wakes(&self) -> (wake: bool)
+        ensures
+            wake == (*self matches Receipt::Taken(d) && d.activity is Halted),
+    {
+        matches!(self, Receipt::Taken(d) if matches!(d.activity, Activity::Halted))
+    }
 }
 
 /// A slot word's status when there's no VP, in the word's bits 11:0.
@@ -824,6 +835,54 @@ impl<R, M: Records<R>> Slot<R, M> {
         match activity {
             Some(activity) => (Some(Received { activity, runner: self.runner() }), entries),
             None => (None, entries),
+        }
+    }
+
+    /// One finalized VP's fixed (including lowest priority) or NMI bus delivery for 0303h.
+    /// A miss or named drop neither wakes a VP nor reads a runner to kick.
+    pub fn deliver_to(&self, vp: Ghost<VpRef>, dest: u64, logical: bool, p: Pend) -> (r: (
+        Receipt<Received>,
+        Tracked<send::Entries>,
+    ))
+        requires
+            key(vp@.partition, vp@.index) == self.key(),
+            vp@.index < MAX_VPS as nat,
+            p matches Pend::Fixed { vector, .. } ==> vector >= 16,
+        ensures
+            r.0 matches Receipt::Taken(d) ==> d.runner matches Some(cpu) ==> cpu < self.cpus(),
+            send::spec::receipt(
+                r.1@,
+                self.apic_id(),
+                vp@,
+                Sender::Vmm,
+                p,
+                Some(
+                    if logical {
+                        Destination::Logical(dest)
+                    } else {
+                        Destination::Physical(dest)
+                    },
+                ),
+                spec::at_receiver(r.0),
+            ),
+    {
+        let (lock, instance) = self.local();
+        proof {
+            assert(vp@ == lock.pred().vp);
+        }
+        let d = if logical {
+            Destination::Logical(dest)
+        } else {
+            Destination::Physical(dest)
+        };
+        let (receipt, entries) = send::pend_at(lock, instance, vp, Sender::Vmm, p, Some(d));
+        match receipt {
+            Receipt::NotNamed => (Receipt::NotNamed, entries),
+            Receipt::Dropped => (Receipt::Dropped, entries),
+            Receipt::Taken(activity) => (
+                Receipt::Taken(Received { activity, runner: self.runner() }),
+                entries,
+            ),
         }
     }
 
