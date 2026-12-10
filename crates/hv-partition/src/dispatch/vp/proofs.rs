@@ -3,7 +3,7 @@
 
 use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::translate_flags;
-use hv_abi_verus::hypercall::status::UNKNOWN_REGISTER_NAME;
+use hv_abi_verus::hypercall::status::{INVALID_PARTITION_STATE, UNKNOWN_REGISTER_NAME};
 use hv_abi_verus::hypercall::{PAGE_SIZE, Status};
 use hv_abi_verus::policy::call_code::{
     GET_SUPPORTED_CPUID, SET_HYPERCALL_POLICY, SET_MSR_POLICY, SET_VP_CPUID,
@@ -27,24 +27,25 @@ use hv_spec::abi::decode::policy::{
 };
 use hv_spec::abi::decode::vp::{
     apic_partition, assoc_reserved_zero, assocs, decode as decode_vp, dirty, dirty_wf, entry_valid,
-    has_run_page, known_register, merged, names as decode_names, vp_dirty, vp_register, vp_taken,
-    written as decode_written,
+    folded, has_run_page, known_register, merged, names as decode_names, names_initial_id,
+    vp_dirty, vp_register, vp_taken, written as decode_written,
 };
 use hv_spec::abi::decode::{
     Inputs, decode as abi_decode, form, generic_failure, header_vp, invalid, le_u16, le_u32,
-    le_u64, malformed, value,
+    le_u64, malformed, simple, value,
 };
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
 use hv_spec::abi::encode::{reg_bytes, register_values};
 use hv_spec::abi::explain::in_use;
-use hv_spec::abi::{U64_RANGE, reg, reg_value, value_valid as abi_value_valid};
+use hv_spec::abi::{U64_RANGE, apic, reg, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::{runs_settle, vps_run};
 use hv_spec::exit::keeps_page;
 use hv_spec::hypercall::partition::in_setup;
 use hv_spec::hypercall::vp::{
-    cpuid_allowed, max_vps, page_registers, page_regs_valid, pkru_saved, tsc_register, values_valid,
+    cpuid_allowed, idle_child_vp, max_vps, page_registers, page_regs_valid, pkru_saved,
+    tsc_register, values_valid,
 };
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::invariant::inv;
@@ -801,6 +802,57 @@ pub(super) proof fn lemma_set_registers_known(s: State, i: Inputs)
         !apic_partition(s, header_vp(i.page)),
     ensures
         decode_vp(s, i) == set_registers_call(s, i),
+{
+}
+
+/// SET_VP_REGISTERS' decoding in `s` of input `i` for a VP of a stage B partition, whose count is
+/// at most `SET_REGISTERS_MAX`, whose `RegisterAssoc`s have zero reserved fields, and whose names
+/// are its VP's registers: invalid for a malformed register page of a VP with a run page;
+/// INVALID_PARTITION_STATE for an idle VP of a finalized child if an entry names
+/// `InitialApicId`; and otherwise the write that the entries' fold gives (`folded`) over the
+/// register page's dirty ones, or, if the fold fails, one that fails with INVALID_REGISTER_VALUE
+/// (`apic::INVALID`).
+pub open spec fn apic_set_call(s: State, i: Inputs) -> Hypercall {
+    let v = header_vp(i.page);
+    let count = le_u32(i.page, 12) as nat;
+    let low = vp_taken(s, i, v);
+    if has_run_page(s, v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else if idle_child_vp(s, v) && names_initial_id(i.page, count) && !in_setup(s, v.partition) {
+        malformed(i.rcx, INVALID_PARTITION_STATE)
+    } else {
+        match folded(s.vp(v), i.page, count) {
+            Some((w, activity)) => simple(
+                Call::SetVpState { vp: v, regs: merged(s.vp(v), low, w), activity },
+            ),
+            None => simple(
+                Call::SetVpState {
+                    vp: v,
+                    regs: merged(s.vp(v), low, map![apic::INVALID => 0]),
+                    activity: s.vp(v).activity,
+                },
+            ),
+        }
+    }
+}
+
+/// SET_VP_REGISTERS whose entries are well formed and name its VP's registers decodes as
+/// `apic_set_call`, for a VP of a stage B partition.
+pub(super) proof fn lemma_apic_set_known(s: State, i: Inputs)
+    requires
+        code(i.rcx) == value(SET_VP_REGISTERS),
+        le_u32(i.page, 12) <= SET_REGISTERS_MAX,
+        forall|j: int|
+            0 <= j < le_u32(i.page, 12) ==> #[trigger] assoc_reserved_zero(i.page, 16 + 32 * j),
+        forall|j: int|
+            0 <= j < le_u32(i.page, 12) ==> vp_register(
+                s,
+                header_vp(i.page),
+                #[trigger] le_u32(i.page, 16 + 32 * j) as nat,
+            ),
+        apic_partition(s, header_vp(i.page)),
+    ensures
+        decode_vp(s, i) == apic_set_call(s, i),
 {
 }
 

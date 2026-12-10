@@ -10,19 +10,21 @@
 //!   (`Partitions::get_vp_registers` or `Partitions::set_vp_registers`), and change with them.
 
 use hv_abi_verus::hypercall::{Status, status as code};
+use hv_abi_verus::register::register_name;
 use hv_abi_verus::vp::call_code::{GET_VP_REGISTERS, SET_VP_REGISTERS};
 use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
+use hv_spec::abi::apic;
 use hv_spec::abi::code as call_code;
 use hv_spec::abi::decode::vp::{
-    assoc_reserved_zero, assocs, decode as decode_vp, dirty, dirty_wf, has_run_page,
-    known_register, merged, names as decode_names, vp_register, written,
+    apic_partition, assoc_reserved_zero, assocs, decode as decode_vp, dirty, dirty_wf, folded,
+    has_run_page, known_register, merged, names as decode_names, vp_register, written,
 };
 use hv_spec::abi::decode::{self, Inputs, header_vp, le_u32, malformed, value};
 use hv_spec::abi::encode::register_values;
 use hv_spec::abi::reset_value;
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::env::runs_settle;
+use hv_spec::env::{runs_settle, vps_run};
 use hv_spec::exit::keeps_page;
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::{
@@ -34,7 +36,9 @@ use hv_spec::prim::{CpuId, Regs};
 use hv_spec::state::{Activity, State, Vp};
 use vstd::prelude::*;
 
-use super::super::proofs::{self as vp_proofs, get_registers_call, set_registers_call};
+use super::super::proofs::{
+    self as vp_proofs, apic_set_call, get_registers_call, set_registers_call,
+};
 use crate::dispatch::spec::{assoc_at, status};
 use crate::partition::vp::page::dirty_name;
 use crate::partition::vp::spec::{
@@ -548,6 +552,131 @@ pub(super) proof fn lemma_set_registers_failed(
         },
     };
     if e == Error::Invalid(Reason::VpState) {
+        assert(lin.has_vp(v) && dirty_wf(page));
+        vp_proofs::lemma_ran(lin, lin, call, Err(e));
+    } else if e == Error::Invalid(Reason::Parameter) {
+        assert(lin.has_vp(v));
+    } else {
+        vp_proofs::lemma_ran(pre, post, call, Err(e));
+    }
+}
+
+/// SET_VP_REGISTERS from input page `p`, whose `RegisterAssoc`s passed `set_registers_pairs`'
+/// checks in `pre`, for a VP of a stage B partition, decodes as `apic_set_call` says in `lin`,
+/// `pre` once other CPUs than `me` ran.
+pub(super) proof fn lemma_apic_set_decode(pre: State, lin: State, me: CpuId, p: Seq<u8>)
+    requires
+        apic_partition(pre, header_vp(p)),
+        runs_settle(pre, lin, me),
+        le_u32(p, 12) <= SET_REGISTERS_MAX,
+        forall|j: int| 0 <= j < le_u32(p, 12) ==> #[trigger] assoc_reserved_zero(p, 16 + 32 * j),
+        forall|j: int|
+            0 <= j < le_u32(p, 12) ==> vp_register(
+                pre,
+                header_vp(p),
+                #[trigger] le_u32(p, 16 + 32 * j) as nat,
+            ),
+    ensures
+        forall|i: Inputs|
+            i.page == p && call_code(i.rcx) == value(SET_VP_REGISTERS) ==> #[trigger] decode_vp(
+                lin,
+                i,
+            ) == apic_set_call(lin, i),
+{
+    let v = header_vp(p);
+    assert(vps_run(pre.partitions[v.partition], lin.partitions[v.partition]));
+    vp_proofs::lemma_vp_registers_settle(pre, lin, v, me);
+    assert forall|i: Inputs|
+        i.page == p && call_code(i.rcx) == value(SET_VP_REGISTERS) implies #[trigger] decode_vp(
+        lin,
+        i,
+    ) == apic_set_call(lin, i) by {
+        vp_proofs::lemma_apic_set_known(lin, i);
+    }
+}
+
+/// Stage B SET_VP_REGISTERS from input page `p` whose table call failed with `e`, other than
+/// `Reason::RegisterValue`, as that call says (`Partitions::set_apic_registers`' other `Err`
+/// arms), in `lin`, from `pre`, on CPU `me`, with `pairs`, the page's `RegisterAssoc`s, and
+/// register page `page`, ending in `post`, ran as hv-spec decodes it there: a malformed register
+/// page, and a pair that names `InitialApicId` once the child is finalized, fail the decoding, a
+/// VP that a dispatch runs fails in `lin`, and a VP that doesn't exist fails in `pre`.
+pub(super) proof fn lemma_apic_set_failed(
+    pre: State,
+    lin: State,
+    post: State,
+    me: CpuId,
+    e: Error,
+    p: Seq<u8>,
+    pairs: Seq<(u32, u128)>,
+    page: Seq<u8>,
+)
+    requires
+        forall|i: Inputs|
+            i.page == p && call_code(i.rcx) == value(SET_VP_REGISTERS) ==> #[trigger] decode_vp(
+                lin,
+                i,
+            ) == apic_set_call(lin, i),
+        pre.is_child(header_vp(p).partition),
+        pairs.len() == le_u32(p, 12),
+        forall|j: int| 0 <= j < pairs.len() ==> #[trigger] pairs[j] == assoc_at(p, j),
+        ({
+            let v = header_vp(p);
+            match e {
+                Error::Invalid(Reason::Parameter) => {
+                    &&& !dirty_wf(page)
+                    &&& refreshed(pre, lin, v)
+                    &&& lin.is_child(v.partition)
+                    &&& post == lin
+                },
+                Error::Invalid(Reason::State) => {
+                    &&& dirty_wf(page)
+                    &&& refreshed(pre, lin, v)
+                    &&& lin.is_child(v.partition)
+                    &&& lin.partitions[v.partition].phase is Finalized
+                    &&& lin.vp(v).run is Idle
+                    &&& exists|k: int|
+                        0 <= k < pairs.len() && #[trigger] pairs[k].0
+                            == register_name::INITIAL_APIC_ID.0
+                    &&& post == lin
+                },
+                _ => {
+                    &&& post == pre
+                    &&& dirty_wf(page)
+                    &&& match e {
+                        Error::Invalid(Reason::VpIndex) => lin == pre && !pre.has_vp(v),
+                        Error::Invalid(Reason::VpState) => hold_failed(pre, lin, v, me),
+                        _ => false,
+                    }
+                },
+            }
+        }),
+    ensures
+        forall|i: Inputs|
+            i.page == p && i.registers == page && call_code(i.rcx) == value(SET_VP_REGISTERS)
+                ==> simple_ran(lin, lin, #[trigger] decode_vp(lin, i), status(e), Output::None),
+{
+    let v = header_vp(p);
+    let vp = lin.vp(v);
+    let low = if has_run_page(lin, v) {
+        decode::vp::taken(page, vp)
+    } else {
+        Map::empty()
+    };
+    let call = match folded(vp, p, pairs.len()) {
+        Some((w, activity)) => Call::SetVpState { vp: v, regs: merged(vp, low, w), activity },
+        None => Call::SetVpState {
+            vp: v,
+            regs: merged(vp, low, map![apic::INVALID => 0]),
+            activity: vp.activity,
+        },
+    };
+    if e == Error::Invalid(Reason::State) {
+        let k = choose|k: int|
+            0 <= k < pairs.len() && #[trigger] pairs[k].0 == register_name::INITIAL_APIC_ID.0;
+        assert(pairs[k] == assoc_at(p, k));
+        assert(lin.has_vp(v));
+    } else if e == Error::Invalid(Reason::VpState) {
         assert(lin.has_vp(v) && dirty_wf(page));
         vp_proofs::lemma_ran(lin, lin, call, Err(e));
     } else if e == Error::Invalid(Reason::Parameter) {
