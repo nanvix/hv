@@ -3,27 +3,31 @@
 
 //! The state calls' decoding once their header and pages pass their checks, and how they ran, by
 //! outcome. As in `registers::proofs`, the calls keep the hides and the lemmas the unfolding.
-//! Each outcome lemma takes its arm of `Partitions::get_vp_state` or `Partitions::set_vp_state`.
+//! Each outcome lemma takes its arm of `Partitions::get_vp_state` or `Partitions::set_vp_state`,
+//! or, for a stage B child's VP's `APIC` state (`apic_call`), of `Partitions::get_vp_apic_state`
+//! or `Partitions::set_vp_apic_state`.
 
 use hv_abi_verus::hypercall::{PAGE_SIZE, Status, status};
 use hv_abi_verus::vp::call_code::{GET_VP_STATE, SET_VP_STATE};
 use hv_abi_verus::vp::{VP_STATE_MAX_PAGES, state_type};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::page::spec::le_bytes;
+use hv_spec::abi::apic::state::{state_ids, state_regs, state_valid};
 use hv_spec::abi::apic::{checked, folded_name};
 use hv_spec::abi::code;
 use hv_spec::abi::decode::vp::{
-    dirty, dirty_wf, has_run_page, merged, vp_dirty, vp_taken, xsave_call, xsave_ids, xsave_regs,
-    xsave_size,
+    apic_partition, apic_state_size, apic_words, dirty, dirty_wf, has_run_page, merged, vp_dirty,
+    vp_taken, xsave_call, xsave_ids, xsave_regs, xsave_size,
 };
 use hv_spec::abi::decode::{
     self, Inputs, header_vp, invalid, le_u32, le_u64, malformed, root_ram, simple, value,
 };
 use hv_spec::abi::reset_value;
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::env::runs_settle;
+use hv_spec::env::{runs_settle, vps_run};
 use hv_spec::hypercall::vp::{idle_child_vp, set_state, values_valid};
 use hv_spec::hypercall::{Call, Hypercall, Output, output, valid};
+use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, RegId, Regs};
 use hv_spec::state::{State, Vp};
 use vstd::prelude::*;
@@ -506,6 +510,261 @@ pub(super) proof fn lemma_set_failed(e: Error, input: Seq<u8>, r: StateRan)
     };
     let call = Call::SetVpState { vp: v, regs: low, activity: vp.activity };
     vp_proofs::lemma_ran(lin, lin, call, Err(e));
+}
+
+/// The decoding of `APIC` state call `i` in `s` once its header and pages pass their checks, for a
+/// VP of a stage B partition (hv-spec's `decode::vp::apic_state_call`): the pages' size for an
+/// idle VP of a child, the register page, and then the call, with the state's copy for
+/// SET_VP_STATE.
+pub open spec fn apic_call(s: State, i: Inputs) -> Hypercall {
+    let v = header_vp(i.page);
+    let pages = le_u32(i.page, 16) as nat;
+    let words = apic_words(i.state);
+    if idle_child_vp(s, v) && pages * 4096 < apic_state_size() {
+        malformed(i.rcx, status::INSUFFICIENT_BUFFER)
+    } else if has_run_page(s, v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else if code(i.rcx) == value(GET_VP_STATE) {
+        simple(Call::GetVpState { vp: v, ids: state_ids(), dirty: vp_dirty(s, i, v) })
+    } else if !idle_child_vp(s, v) {
+        simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
+    } else if state_valid(s.vp(v), words) {
+        simple(
+            Call::SetVpState {
+                vp: v,
+                regs: merged(s.vp(v), vp_taken(s, i, v), state_regs(s.vp(v), words)),
+                activity: s.vp(v).activity,
+            },
+        )
+    } else {
+        invalid(i)
+    }
+}
+
+/// A partition whose VP's `APIC` state a state call names is a stage B one exactly when it's a
+/// stage B child, as hv-spec's invariant keeps the root a stage A partition, and the `APIC` state's
+/// type of any other partition's VP fails with FEATURE_UNAVAILABLE, whatever else the VMCALL
+/// reads.
+pub(super) proof fn lemma_apic_partition(s: State, input: Seq<u8>)
+    requires
+        inv(s),
+        le_u32(input, 20) == 0,
+        le_u32(input, 16) <= VP_STATE_MAX_PAGES,
+        le_u32(input, 12) == state_type::APIC.0,
+    ensures
+        ({
+            let p = header_vp(input).partition;
+            apic_partition(s, header_vp(input)) == (s.is_child(p) && s.partitions[p].apic)
+        }),
+        !apic_partition(s, header_vp(input)) ==> forall|i: Inputs|
+            i.page == input ==> #[trigger] xsave_call(s, i) == malformed(
+                i.rcx,
+                status::FEATURE_UNAVAILABLE,
+            ),
+{
+}
+
+/// An `APIC` state call from input page `input`, whose header and pages pass their checks in
+/// `pre` (`state_pages`), for a VP of a stage B partition there, decodes as `apic_call` says in
+/// `lin`, `pre` once other CPUs than `me` ran: runs change neither the frames nor a partition's
+/// stage.
+pub(super) proof fn lemma_apic_decode(pre: State, lin: State, me: CpuId, input: Seq<u8>, op: nat)
+    requires
+        op == value(GET_VP_STATE) || op == value(SET_VP_STATE),
+        runs_settle(pre, lin, me),
+        le_u32(input, 16) <= VP_STATE_MAX_PAGES,
+        le_u32(input, 20) == 0,
+        le_u32(input, 12) == state_type::APIC.0,
+        apic_partition(pre, header_vp(input)),
+        forall|k: int|
+            0 <= k < le_u32(input, 16) ==> root_ram(
+                pre,
+                #[trigger] le_u64(input, 24 + 8 * k) as nat,
+            ),
+    ensures
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == op ==> #[trigger] decode::vp::decode(lin, i)
+                == apic_call(lin, i),
+{
+    let p = header_vp(input).partition;
+    assert(vps_run(pre.partitions[p], lin.partitions[p]));
+    assert forall|i: Inputs|
+        i.page == input && code(i.rcx) == op implies #[trigger] decode::vp::decode(lin, i)
+        == apic_call(lin, i) by {
+        assert forall|k: int| 0 <= k < le_u32(i.page, 16) implies root_ram(
+            lin,
+            #[trigger] le_u64(i.page, 24 + 8 * k) as nat,
+        ) by {
+            assert(root_ram(pre, le_u64(i.page, 24 + 8 * k) as nat));
+        }
+    }
+}
+
+/// GET_VP_STATE from input page `input`, which read the `APIC` state of VP `header_vp(input)` as
+/// the table's call does when it succeeds (`Partitions::get_vp_apic_state`'s `Ok` arm), in `lin`,
+/// with register page `page` and output `regs`, and then wrote the state's size, `size`, at the
+/// start of the output buffer, from `before` to `out_page`, ran as `r` says (`got`).
+pub(super) proof fn lemma_apic_got_read(
+    lin: State,
+    input: Seq<u8>,
+    page: Seq<u8>,
+    regs: Regs,
+    size: u64,
+    before: Seq<u8>,
+    out_page: Seq<u8>,
+    r: StateRan,
+)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(GET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                lin,
+                i,
+            ) == apic_call(lin, i),
+        le_u32(input, 12) == state_type::APIC.0,
+        ({
+            let v = header_vp(input);
+            let call = Call::GetVpState { vp: v, ids: state_ids(), dirty: dirty(page) };
+            &&& dirty_wf(page)
+            &&& valid(lin, call)
+            &&& output(lin, call, Output::State { regs })
+            &&& size as nat == apic_state_size()
+            &&& le_u32(input, 16) * PAGE_SIZE >= size
+        }),
+        before.len() == PAGE_SIZE,
+        out_page == before.take(0) + le_bytes(size) + before.skip(8),
+        r.0 == status::SUCCESS,
+        r.1 == 8,
+        r.3@ == (Output::State { regs }),
+        r.4@ == lin,
+        r.5@ == lin,
+        r.6@ == page,
+    ensures
+        got(input, out_page, r),
+{
+    let v = header_vp(input);
+    let call = Call::GetVpState { vp: v, ids: state_ids(), dirty: dirty(page) };
+    hv_hypercall::page::proofs::lemma_le_bytes(size);
+    lemma_pool_moves_refl(lin);
+    assert(out_page.take(8) =~= le_bytes(size));
+    assert forall|i: Inputs|
+        i.page == input && i.registers == r.6@ && i.state == r.7@ && code(i.rcx) == value(
+            GET_VP_STATE,
+        ) implies {
+        &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
+        &&& simple_wrote(r.4@, i, decode::vp::decode(r.4@, i), r.0, r.3@, out_page, r.1 as nat)
+    } by {
+        assert(decode::vp::decode(lin, i) == simple(call));
+    }
+}
+
+/// GET_VP_STATE from input page `input`, with no pages, so that they can't hold the `APIC` state
+/// of VP `header_vp(input)`, an idle VP of a child in `lin` (`Partitions::get_vp_apic_state`'s
+/// `Reason::Buffer` arm), and which then wrote the state's size, `size`, at the start of the output
+/// buffer, from `before` to `out_page`, ran as `r` says (`got`).
+pub(super) proof fn lemma_apic_got_short(
+    lin: State,
+    input: Seq<u8>,
+    size: u64,
+    before: Seq<u8>,
+    out_page: Seq<u8>,
+    r: StateRan,
+)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(GET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                lin,
+                i,
+            ) == apic_call(lin, i),
+        le_u32(input, 12) == state_type::APIC.0,
+        idle_child_vp(lin, header_vp(input)),
+        size as nat == apic_state_size(),
+        le_u32(input, 16) * PAGE_SIZE < size,
+        before.len() == PAGE_SIZE,
+        out_page == before.take(0) + le_bytes(size) + before.skip(8),
+        r.0 == status::INSUFFICIENT_BUFFER,
+        r.1 == 8,
+        r.3@ == Output::None,
+        r.4@ == lin,
+        r.5@ == lin,
+    ensures
+        got(input, out_page, r),
+{
+    hv_hypercall::page::proofs::lemma_le_bytes(size);
+    assert(out_page.take(8) =~= le_bytes(size));
+}
+
+/// GET_VP_STATE of the `APIC` state from input page `input`, whose table call failed with `e`, as
+/// that call says (`Partitions::get_vp_apic_state`'s other `Err` arms but the setup one), in `lin`,
+/// from `pre`, on CPU `me`, with register page `page`, ending in `post`, ran as `r` says (`got`): a
+/// VP that a dispatch runs fails in `lin`, a malformed register page fails the decoding, and a VP
+/// that doesn't exist fails in `pre`.
+pub(super) proof fn lemma_apic_got_failed(
+    pre: State,
+    lin: State,
+    post: State,
+    me: CpuId,
+    e: Error,
+    input: Seq<u8>,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    r: StateRan,
+)
+    requires
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(GET_VP_STATE) ==> #[trigger] decode::vp::decode(
+                lin,
+                i,
+            ) == apic_call(lin, i),
+        ({
+            let v = header_vp(input);
+            match e {
+                Error::Invalid(Reason::Parameter) => {
+                    &&& lin == post
+                    &&& !dirty_wf(page)
+                    &&& idle_child_vp(lin, v)
+                    &&& le_u32(input, 16) * PAGE_SIZE >= apic_state_size()
+                },
+                _ => {
+                    &&& post == pre
+                    &&& dirty_wf(page)
+                    &&& match e {
+                        Error::Invalid(Reason::VpIndex) => lin == pre && pre.is_child(v.partition)
+                            && !pre.has_vp(v),
+                        Error::Invalid(Reason::VpState) => hold_failed(pre, lin, v, me),
+                        _ => false,
+                    }
+                },
+            }
+        }),
+        r.0 == result_status(Err(e)),
+        r.1 == 0,
+        r.3@ == Output::None,
+        r.4@ == lin,
+        r.5@ == if e == Error::Invalid(Reason::VpState) {
+            lin
+        } else {
+            post
+        },
+        r.6@ == page,
+    ensures
+        got(input, out_page, r),
+{
+    let v = header_vp(input);
+    let call = Call::GetVpState {
+        vp: v,
+        ids: state_ids(),
+        dirty: if has_run_page(lin, v) {
+            dirty(page)
+        } else {
+            Map::empty()
+        },
+    };
+    if e == Error::Invalid(Reason::VpState) {
+        assert(lin.has_vp(v) && dirty_wf(page));
+        vp_proofs::lemma_ran(lin, lin, call, Err(e));
+    } else if e != Error::Invalid(Reason::Parameter) {
+        vp_proofs::lemma_ran(pre, post, call, Err(e));
+    }
 }
 
 } // verus!
