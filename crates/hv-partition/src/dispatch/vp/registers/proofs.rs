@@ -2,12 +2,14 @@
 // Licensed under the MIT License.
 
 //! How the register calls ran, by outcome: each outcome's proof is a lemma of its own, which keeps
-//! `get_vp_registers_call` and `set_vp_registers_call` within the rlimit.
+//! `get_vp_registers_call`, `set_vp_registers_call`, and `set_apic_registers_call` within the
+//! rlimit.
 //! - The calls hide the decoding and the predicates that they only hand over, and the lemmas
 //!   unfold them. Each `hide` adds a case for every spec function that the call reaches to its
 //!   fuel axiom, so new reasoning belongs in a lemma here rather than in more hides.
 //! - Each outcome lemma's requires restate that outcome's arm of the table call's ensures
-//!   (`Partitions::get_vp_registers` or `Partitions::set_vp_registers`), and change with them.
+//!   (`Partitions::get_vp_registers`, `Partitions::set_vp_registers`, or
+//!   `Partitions::set_apic_registers`), and change with them.
 
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_abi_verus::register::register_name;
@@ -43,8 +45,8 @@ use super::super::proofs::{
 use crate::dispatch::spec::{assoc_at, status};
 use crate::partition::vp::page::dirty_name;
 use crate::partition::vp::spec::{
-    apic_checks, apic_registers, hold_failed, lists, names_of, pairs_valid, refreshed, regs_of,
-    set_registers, taken, valid_all,
+    apic_checks, apic_lists, apic_registers, hold_failed, lists, names_of, pairs_valid, refreshed,
+    regs_of, set_registers, taken, valid_all,
 };
 use crate::partition::{Error, Reason, TSC_OFFSET};
 use crate::ports::Vps;
@@ -248,9 +250,9 @@ pub(super) proof fn lemma_get_registers_failed(
     }
 }
 
-/// The `pairs` that `set_registers_pairs` read from input page `p` in `pre`, the first ones of
-/// `all`, which name the VP's registers there, are what the table's `set_vp_registers` takes
-/// (`lists`), and they give the page's `RegisterAssoc`s.
+/// The `pairs` that `set_registers_pairs` read from input page `p` in `pre` for a VP of a stage A
+/// partition, the first ones of `all`, which name the VP's registers there, are what the table's
+/// `set_vp_registers` takes (`lists`), and they give the page's `RegisterAssoc`s.
 pub(super) proof fn lemma_set_registers_lists<V: Vps>(
     pre: State,
     p: Seq<u8>,
@@ -259,7 +261,7 @@ pub(super) proof fn lemma_set_registers_lists<V: Vps>(
 )
     requires
         inv(pre),
-        !pre.platform.apic,
+        !(pre.is_child(header_vp(p).partition) && pre.partitions[header_vp(p).partition].apic),
         kept == (pre.is_child(header_vp(p).partition) && keeps_page(
             pre.partitions[header_vp(p).partition],
         )),
@@ -273,6 +275,7 @@ pub(super) proof fn lemma_set_registers_lists<V: Vps>(
                 #[trigger] le_u32(p, 16 + 32 * j) as nat,
             ),
     ensures
+        !apic_partition(pre, header_vp(p)),
         ({
             let pairs = all.take(le_u32(p, 12) as int);
             &&& tsc_register() == TSC as nat
@@ -288,7 +291,7 @@ pub(super) proof fn lemma_set_registers_lists<V: Vps>(
     reveal(tsc_register);
     reveal(tsc_offset_property);
     vp_proofs::lemma_assocs(p, all, le_u32(p, 12) as nat);
-    vp_proofs::lemma_vp_registers_kept(pre, header_vp(p), kept);
+    vp_proofs::lemma_vp_registers_named(pre, header_vp(p), kept, false);
     assert forall|k: int| 0 <= k < pairs.len() implies V::known(#[trigger] pairs[k].0 as nat)
         || page_registers().contains(pairs[k].0 as nat) by {
         assert(pairs[k] == assoc_at(p, k));
@@ -302,11 +305,11 @@ pub(super) proof fn lemma_set_registers_lists<V: Vps>(
 }
 
 /// SET_VP_REGISTERS from input page `p`, whose `RegisterAssoc`s passed `set_registers_pairs`'
-/// checks in `pre`, on a platform that runs no stage B partition, decodes as `set_registers_call`
-/// says in `lin`, `pre` once other CPUs than `me` ran.
+/// checks in `pre`, for a VP of a stage A partition, decodes as `set_registers_call` says in
+/// `lin`, `pre` once other CPUs than `me` ran.
 pub(super) proof fn lemma_set_registers_decode(pre: State, lin: State, me: CpuId, p: Seq<u8>)
     requires
-        !pre.platform.apic,
+        !apic_partition(pre, header_vp(p)),
         runs_settle(pre, lin, me),
         le_u32(p, 12) <= SET_REGISTERS_MAX,
         forall|j: int| 0 <= j < le_u32(p, 12) ==> #[trigger] assoc_reserved_zero(p, 16 + 32 * j),
@@ -403,10 +406,10 @@ pub(super) proof fn lemma_set_registers_ok<V: Vps>(
 }
 
 /// SET_VP_REGISTERS from input page `p` whose table call refused a value or a hypercall MSR
-/// (`Reason::RegisterValue`), as that call says (`Partitions::set_vp_registers`' arm for it), in
-/// `lin`, `pre` once other CPUs than `me` ran and the call refreshed the VP, from `pairs`, the
-/// page's `RegisterAssoc`s, and register page `page`, ran as hv-spec decodes it there: it changes
-/// nothing.
+/// (`Reason::RegisterValue`), as that call says (`Partitions::set_vp_registers`' arm for it), for
+/// a VP of a stage A partition, in `lin`, `pre` once other CPUs than `me` ran and the call
+/// refreshed the VP, from `pairs`, the page's `RegisterAssoc`s, and register page `page`, ran as
+/// hv-spec decodes it there: it changes nothing.
 pub(super) proof fn lemma_set_registers_refused_ran<V: Vps>(
     pre: State,
     lin: State,
@@ -416,7 +419,7 @@ pub(super) proof fn lemma_set_registers_refused_ran<V: Vps>(
     page: Seq<u8>,
 )
     requires
-        !pre.platform.apic,
+        !apic_partition(pre, header_vp(p)),
         runs_settle(pre, lin, me),
         forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
         forall|vp: Vp, regs: Regs| #[trigger]
@@ -562,6 +565,53 @@ pub(super) proof fn lemma_set_registers_failed(
         assert(lin.has_vp(v));
     } else {
         vp_proofs::lemma_ran(pre, post, call, Err(e));
+    }
+}
+
+/// The `pairs` that `set_registers_pairs` read from input page `p` in `pre` for a VP of a stage B
+/// partition, the first ones of `all`, which name the VP's registers there, are what the table's
+/// `set_apic_registers` takes (`apic_lists`), each names one of a stage B VP's registers
+/// (`stage_b_name`), and they give the page's `RegisterAssoc`s.
+pub(super) proof fn lemma_apic_set_lists<V: Vps>(pre: State, p: Seq<u8>, all: Seq<(u32, u128)>)
+    requires
+        apic_partition(pre, header_vp(p)),
+        forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+        le_u32(p, 12) <= all.len(),
+        forall|j: int| 0 <= j < le_u32(p, 12) ==> #[trigger] all[j] == assoc_at(p, j),
+        forall|j: int|
+            0 <= j < le_u32(p, 12) ==> vp_register(
+                pre,
+                header_vp(p),
+                #[trigger] le_u32(p, 16 + 32 * j) as nat,
+            ),
+    ensures
+        ({
+            let pairs = all.take(le_u32(p, 12) as int);
+            &&& tsc_register() == TSC as nat
+            &&& tsc_offset_property() == TSC_OFFSET as nat
+            &&& apic_lists::<V>(pairs)
+            &&& forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n)
+            &&& pairs.len() == le_u32(p, 12)
+            &&& forall|j: int| 0 <= j < pairs.len() ==> #[trigger] pairs[j] == assoc_at(p, j)
+            &&& forall|j: int| 0 <= j < pairs.len() ==> stage_b_name(#[trigger] pairs[j].0 as nat)
+            &&& regs_of(pairs) == assocs(p, pairs.len())
+        }),
+{
+    let pairs = all.take(le_u32(p, 12) as int);
+    reveal(tsc_register);
+    reveal(tsc_offset_property);
+    vp_proofs::lemma_assocs(p, all, le_u32(p, 12) as nat);
+    assert forall|k: int| 0 <= k < pairs.len() implies stage_b_name(#[trigger] pairs[k].0 as nat)
+        && (V::known(pairs[k].0 as nat) || page_registers().contains(pairs[k].0 as nat)
+        || pairs[k].0 == register_name::APIC_BASE.0 || pairs[k].0
+        == register_name::INITIAL_APIC_ID.0) by {
+        assert(pairs[k] == assoc_at(p, k));
+    }
+    assert forall|n: nat| dirty_name(n) implies #[trigger] V::known(n) by {
+        assert(known_register(n));
+    }
+    assert(V::known(INTERRUPT_STATE as nat)) by {
+        assert(known_register(INTERRUPT_STATE as nat));
     }
 }
 

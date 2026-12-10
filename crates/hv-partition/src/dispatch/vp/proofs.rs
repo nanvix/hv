@@ -619,45 +619,32 @@ pub(super) proof fn lemma_names(p: Seq<u8>, names: Seq<u32>, n: nat)
     }
 }
 
-/// VP `v`'s partition is stage A in `lin`, which is `pre` once other CPUs ran, on a platform that
-/// runs no stage B partition, so the decoding's and the validity's stage B branches fall away
-/// (hv-spec's `lemma_stage_a`).
+/// VP `v`'s partition, a stage A one in `pre`, is still one in `lin`, `pre` once other CPUs ran,
+/// since runs change only VPs, so the decoding's and the validity's stage B branches fall away.
 pub(super) proof fn lemma_vp_stage_a(pre: State, lin: State, v: VpRef, me: CpuId)
     requires
-        !pre.platform.apic,
+        !apic_partition(pre, v),
         runs_settle(pre, lin, me),
     ensures
         !apic_partition(lin, v),
         lin.partitions.contains_key(v.partition) ==> !lin.partitions[v.partition].apic,
 {
-    hv_spec::state::proofs::lemma_stage_a(lin);
-}
-
-/// The registers that the register calls name for VP `v` in `s`: v0's, and the hypercall page's
-/// while hv keeps the page of `v`'s partition, a child, as `kept` says. Every partition is stage A
-/// (hv-spec's `lemma_stage_a`), so none names the APIC's.
-pub(super) proof fn lemma_vp_registers_kept(s: State, v: VpRef, kept: bool)
-    requires
-        inv(s),
-        !s.platform.apic,
-        kept == (s.is_child(v.partition) && keeps_page(s.partitions[v.partition])),
-    ensures
-        forall|n: nat| #[trigger]
-            vp_register(s, v, n) == (known_register(n) || (kept && page_registers().contains(n))),
-{
-    hv_spec::state::proofs::lemma_stage_a(s);
+    if lin.partitions.contains_key(v.partition) {
+        assert(vps_run(pre.partitions[v.partition], lin.partitions[v.partition]));
+    }
 }
 
 /// The registers that the register calls name for VP `v` in `s`: v0's; IA32_APIC_BASE and
 /// `InitialApicId` if `v`'s partition is a stage B child, as `apic` says; and the hypercall page's
 /// while hv keeps the page of `v`'s partition, a child, as `kept` says. The root is a stage A
-/// partition (hv-spec's `inv_root`).
+/// partition (hv-spec's `inv_root`), so `apic` says whether `v`'s partition is a stage B one.
 pub(super) proof fn lemma_vp_registers_named(s: State, v: VpRef, kept: bool, apic: bool)
     requires
         inv(s),
         kept == (s.is_child(v.partition) && keeps_page(s.partitions[v.partition])),
         apic == (s.is_child(v.partition) && s.partitions[v.partition].apic),
     ensures
+        apic == apic_partition(s, v),
         forall|n: nat| #[trigger]
             vp_register(s, v, n) == (known_register(n) || (apic && (n == register_name::APIC_BASE.0
                 || n == register_name::INITIAL_APIC_ID.0)) || (kept && page_registers().contains(
