@@ -6,14 +6,17 @@ use vstd::prelude::*;
 use hv_abi_verus::policy::{HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL};
 use hv_hwspec::lapic::mode::power_up;
 use hv_partition::ports::spec::keeps_page_of;
-use hv_spec::abi::apic::defaults;
+use hv_spec::abi::apic::{APIC_DFR, APIC_LDR, defaults, stored, x2apic};
 use hv_spec::abi::reg;
+use hv_spec::hypercall::InterruptKind;
 use hv_spec::hypercall::fast_path::page_msrs;
+use hv_spec::hypercall::interrupt::{addressed, fits, named};
 use hv_spec::hypercall::partition::default_msrs;
-use hv_spec::prim::{Frame, RegId};
-use hv_spec::state::CpuidKey;
+use hv_spec::prim::{Frame, RegId, VpIndex};
+use hv_spec::state::{CpuidKey, Partition};
 use hv_virt::caps::Caps;
 use hv_vlapic::regs::VERSION;
+use hv_vlapic::vlapic::Destination;
 
 use super::policy::Limits;
 use super::regs::spec::{agrees, lemma_agrees, value};
@@ -21,11 +24,45 @@ use super::spec::{below, distinct, frame_set, has_frame, side_view, side_wf};
 use super::xsave::spec::{lemma_table_ok, table_ok};
 use super::*;
 use crate::apic::regs::setup;
-use crate::apic::regs::spec::side_name;
+use crate::apic::regs::spec::{reads_side, side_name};
 use crate::apic::view_of;
 use crate::directory::spec::key;
 
 verus! {
+
+/// The VMM destination match on one APIC side agrees with membership in hv-spec's named set.
+/// Only the addressing registers matter, not the VP's events or software enable.
+pub proof fn lemma_interrupt_destination(
+    part: Partition,
+    i: VpIndex,
+    l: LocalView,
+    kind: InterruptKind,
+    dest: u64,
+    logical: bool,
+)
+    requires
+        part.vps.contains_key(i),
+        reads_side(part.vps[i].regs, l),
+        l.apic.xapic_id == l.apic.x2apic_id as u8,
+    ensures
+        ({
+            let d = if kind is Lint {
+                Destination::Pin(dest)
+            } else if logical {
+                Destination::Logical(dest)
+            } else {
+                Destination::Physical(dest)
+            };
+            d.names(l.base, l.apic) == named(part, kind, dest, logical).contains(i)
+        }),
+{
+    let v = part.vps[i];
+    reveal(addressed);
+    assert(stored(APIC_LDR) && stored(APIC_DFR));
+    if x2apic(v.regs) && fits(dest, true) {
+        hv_spec::hypercall::interrupt::proofs::lemma_icr(dest, logical, true);
+    }
+}
 
 /// Four distinct frames make a set of four.
 pub proof fn lemma_frame_set_len(f: [u64; 4])

@@ -75,6 +75,44 @@ pub fn delivery_mode(icr: u64, x2apic: bool) -> (r: Option<Delivery>)
     }
 }
 
+/// Match an explicit destination using the supplied APIC mode: the sender's for an IPI,
+/// the receiver's for a VMM interrupt.
+pub(crate) fn matches_explicit(
+    target: &Dest,
+    dest: u64,
+    logical: bool,
+    x2apic: bool,
+    Ghost(a): Ghost<Apic>,
+) -> (r: bool)
+    requires
+        dest_matches(*target, a),
+    ensures
+        r == explicit_match(a, dest, logical, x2apic),
+{
+    if x2apic {
+        if dest > u32::MAX as u64 {
+            return false;
+        }
+        let ldr = logical_id(target.x2apic_id) as u64;
+        dest == 0xffff_ffff || (!logical && dest == target.x2apic_id as u64) || (logical && dest
+            >> 16u64 == ldr >> 16u64 && dest & ldr & 0xffff != 0)
+    } else {
+        let id = (target.ldr >> 24u32) as u64;
+        let model = target.dfr >> 28u32;
+        if dest > 0xff {
+            false
+        } else if dest == 0xff {
+            true
+        } else if !logical {
+            dest == target.xapic_id as u64
+        } else if model == 0xf {
+            dest & id != 0
+        } else {
+            model == 0 && dest >> 4u64 == id >> 4u64 && dest & id & 0xf != 0
+        }
+    }
+}
+
 /// Whether the IPI that VP `s`, `sender`, sends with ICR value `icr` in x2APIC mode (if
 /// `x2apic`) or in xAPIC mode addresses VP `t`, `target`. Where the model leaves it open, a
 /// logical MDA of FFH addresses every VP, a DFR model other than flat and cluster none, and a
@@ -101,32 +139,21 @@ fn addresses_vp(
     }
     let shorthand = (icr >> 18u64) & 3;
     let logical = icr & 0x800 != 0;
-    if x2apic {
-        let dest = icr >> 32u64;
-        let ldr = logical_id(target.x2apic_id) as u64;
+    if shorthand == 0 {
+        let dest = if x2apic {
+            icr >> 32u64
+        } else {
+            icr >> 56u64
+        };
+        matches_explicit(target, dest, logical, x2apic, Ghost(apics[t as int]))
+    } else if x2apic {
         match shorthand {
-            0 => dest == 0xffff_ffff || (!logical && dest == target.x2apic_id as u64) || (logical
-                && dest >> 16u64 == ldr >> 16u64 && dest & ldr & 0xffff != 0),
             1 => target.x2apic_id == sender.x2apic_id,
             2 => true,
             _ => target.x2apic_id != sender.x2apic_id,
         }
     } else {
-        let mda = icr >> 56u64;
-        let id = (target.ldr >> 24u32) as u64;
-        let model = target.dfr >> 28u32;
         match shorthand {
-            0 => if !logical {
-                mda == 0xff || mda == target.xapic_id as u64
-            } else if mda == 0xff {
-                true
-            } else if model == 0xf {
-                mda & id != 0
-            } else if model == 0 {
-                mda >> 4u64 == id >> 4u64 && mda & id & 0xf != 0
-            } else {
-                false
-            },
             1 => t == s,
             2 => true,
             _ => t != s,

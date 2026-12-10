@@ -73,6 +73,14 @@ const EN: u64 = 0x800;
 /// IA32_APIC_BASE's EXTD flag (bit 10), which selects x2APIC mode.
 const EXTD: u64 = 0x400;
 
+/// Where the VMM directs an interrupt: an APIC bus destination, or a VP's local interrupt pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Physical(u64),
+    Logical(u64),
+    Pin(u64),
+}
+
 /// A VP's vLAPIC. Its view is its IA32_APIC_BASE, its registers, hv-hwspec's `Apic`, and its
 /// timer's deadline, IA32_TSC_DEADLINE.
 pub struct Vlapic {
@@ -152,6 +160,32 @@ impl Vlapic {
             r == self@.1.x2apic_id,
     {
         self.regs.id()
+    }
+
+    /// Whether a VMM interrupt names this VP. Bus messages use this vLAPIC's own mode, whereas
+    /// a pin is wired to the full APIC ID even when the APIC is off.
+    pub fn is_destination(&self, destination: Destination) -> (r: bool)
+        ensures
+            r == destination.names(self@.0, self@.1),
+    {
+        let (dest, logical) = match destination {
+            Destination::Pin(id) => return id == self.id() as u64,
+            Destination::Physical(id) => (id, false),
+            Destination::Logical(id) => (id, true),
+        };
+        if !self.on_bus() {
+            return false;
+        }
+        proof {
+            lemma_apic_mode(self.base);
+        }
+        crate::ipi::matches_explicit(
+            &self.regs.dest(),
+            dest,
+            logical,
+            self.base & EXTD != 0,
+            Ghost(self@.1),
+        )
     }
 
     /// Sets the APIC ID to `id`, as a write of `InitialApicId` does (docs/abi.md, "Stage B"): the
