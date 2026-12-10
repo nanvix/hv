@@ -225,3 +225,30 @@ fn the_timer_expires_and_the_vmms_nmi_pends_before_the_decision() {
     assert_eq!(woken, Some(Some(Halt::Wake)));
     read(&nmi, |l| assert!(l.nmi));
 }
+
+#[test]
+fn a_latched_init_or_sipi_goes_first_and_stays_for_the_next_dispatch() {
+    for (init, sipi) in [(true, None), (false, Some(0x9a))] {
+        // Ahead of an NMI that the VP can take, at its HLT and at a dispatch of a sleeping VP.
+        for (activity, halting) in [
+            (Activity::Active, true),
+            (Activity::Halted, false),
+            (Activity::WaitForSipi, false),
+        ] {
+            let mut l = pending(true);
+            (l.activity, l.init, l.sipi) = (activity, init, sipi);
+            let latched = lock(Some(l));
+            let d = at(&latched, false, halting, regs(OPEN, true), None, 0);
+            assert_eq!(d, Some(Some(Halt::Interrupt)));
+            let asleep = if halting { Activity::Halted } else { activity };
+            read(&latched, |l| {
+                assert_eq!((l.activity, l.init, l.sipi), (asleep, init, sipi));
+                assert!(l.nmi);
+            });
+        }
+        // An active VP that doesn't halt takes no decision, whatever it latched.
+        let mut l = side(Activity::Active, false);
+        (l.init, l.sipi) = (init, sipi);
+        assert_eq!(decide(&lock(Some(l)), regs(OPEN, false), None), None);
+    }
+}

@@ -104,6 +104,21 @@ fn a_vp_that_isnt_active_plans_nothing_until_hv_decides_that_it_wakes() {
 }
 
 #[test]
+fn a_latched_init_or_sipi_plans_nothing_until_a_dispatch_applies_it() {
+    for (init, sipi) in [(true, None), (false, Some(0x9a)), (true, Some(0x9a))] {
+        let mut l = x2apic();
+        l.nmi = true;
+        (l.init, l.sipi) = (init, sipi);
+        let lock = lock(Some(l));
+        assert_eq!(plan(&lock, None, OPEN, Some(0x30), Some(0)), None);
+        read(&lock, |l| {
+            assert!(l.nmi);
+            assert_eq!((l.init, l.sipi), (init, sipi));
+        });
+    }
+}
+
+#[test]
 fn an_nmi_goes_first_and_leaves_the_vector_pending() {
     let mut l = x2apic();
     l.nmi = true;
