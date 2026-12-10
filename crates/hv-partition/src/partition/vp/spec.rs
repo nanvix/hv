@@ -10,6 +10,7 @@ use hv_spec::prim::{CpuId, Frame, RegId, Regs, VpRef};
 use hv_spec::state::{Activity, CpuidKey, FrameState, Phase, State, Vp};
 use vstd::prelude::*;
 
+use super::page::dirty_name;
 use crate::partition::Reason;
 use crate::ports::Vps;
 use crate::ports::spec::{apic_fold, apic_held, record_regs, record_valid};
@@ -227,6 +228,21 @@ pub open spec fn set_registers<V: Vps>(s: State, v: VpRef, pairs: Regs, dirty: R
     }
 }
 
+/// SetVpRegisters' input `pairs` for a stage B child name registers that the call sets: v0's, the
+/// hypercall page's, IA32_APIC_BASE, and `InitialApicId` (hv-spec's `decode::vp::vp_register`).
+/// The call takes the interrupt state that a dirty RIP clears.
+pub open spec fn apic_lists<V: Vps>(pairs: Seq<(u32, u128)>) -> bool {
+    &&& V::known(INTERRUPT_STATE as nat)
+    &&& forall|k: int|
+        #![trigger pairs[k]]
+        0 <= k < pairs.len() ==> {
+            ||| V::known(pairs[k].0 as nat)
+            ||| page_registers().contains(pairs[k].0 as nat)
+            ||| pairs[k].0 == name::APIC_BASE.0
+            ||| pairs[k].0 == name::INITIAL_APIC_ID.0
+        }
+}
+
 /// The input's `pairs` that name the record's registers rather than the APIC side's
 /// (`ports::spec::apic_held`), the first `k`'s, in their order: what the record's writes of a
 /// stage B SetVpRegisters take.
@@ -259,6 +275,15 @@ pub open spec fn records_regs(pairs: Seq<(u32, u128)>) -> bool {
         !apic_held(n) ==> rr.contains_key(n) == pr.contains_key(n) && (rr.contains_key(n) ==> rr[n]
             == pr[n])
     &&& forall|n: RegId| #[trigger] rr.contains_key(n) ==> !folded_name(n)
+}
+
+/// The register page's dirty fields `fields`, as SetVpRegisters takes them: they name distinct
+/// registers that the page holds (`page::dirty_name`).
+pub open spec fn dirty_list(fields: Seq<(u32, u128)>) -> bool {
+    &&& forall|k: int| 0 <= k < fields.len() ==> dirty_name(#[trigger] fields[k].0 as nat)
+    &&& forall|a: int, b: int|
+        #![trigger fields[a], fields[b]]
+        0 <= a < b < fields.len() ==> fields[a].0 != fields[b].0
 }
 
 /// Registers `regs` that a stage B SetVpRegisters takes from the register page name none that the
