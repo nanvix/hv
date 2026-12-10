@@ -46,4 +46,28 @@ pub open spec fn dest_matches(d: Dest, a: Apic) -> bool {
     &&& d.enabled == software_enabled(a.ints)
 }
 
+/// hv's exact match for a destination without an ICR shorthand. A destination that doesn't fit
+/// the mode's field is not truncated. Software enable matters to arbitration, not to this match.
+pub open spec fn explicit_match(a: Apic, dest: u64, logical: bool, x2apic: bool) -> bool {
+    if x2apic {
+        let ldr = hv_hwspec::apic::logical_id(a.x2apic_id);
+        &&& dest <= 0xffff_ffff
+        &&& (dest == 0xffff_ffff || (!logical && dest == a.x2apic_id as u64) || (logical && dest
+            >> 16 == ldr >> 16 && dest & ldr & 0xffff != 0))
+    } else {
+        let id = (a.ldr >> 24u32) as u64;
+        let model = a.dfr >> 28u32;
+        &&& dest <= 0xff
+        &&& if dest == 0xff {
+            true
+        } else if !logical {
+            dest == a.xapic_id as u64
+        } else if model == 0xf {
+            dest & id != 0
+        } else {
+            model == 0 && dest >> 4 == id >> 4 && dest & id & 0xf != 0
+        }
+    }
+}
+
 } // verus!

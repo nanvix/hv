@@ -85,7 +85,7 @@ pub proof fn lemma_receivers_named(part: Partition, kind: InterruptKind, dest: u
 
 /// The fields of an ICR value from `icr` that hv-hwspec's IPI model reads: no shorthand, the
 /// destination mode, and the destination, which fits the mode's field.
-proof fn lemma_icr(dest: u64, logical: bool, x2apic: bool)
+pub proof fn lemma_icr(dest: u64, logical: bool, x2apic: bool)
     requires
         fits(dest, x2apic),
     ensures

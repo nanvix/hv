@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::Vlapic;
+use super::{Destination, Vlapic};
 use crate::local::{Pin, Signal};
 use crate::registers::Effect;
 
@@ -56,6 +56,44 @@ fn the_initial_apic_id_sets_both_ids() {
     assert!(v.set_apic_base(0xfee0_0c00, 39));
     assert_eq!(v.rdmsr(0x802), Some(0x1234));
     assert_eq!(v.rdmsr(0x80d), Some(0x0123_0010));
+}
+
+#[test]
+fn vmm_destinations_use_each_receivers_mode_without_truncating() {
+    use Destination::{Logical, Physical, Pin};
+    let narrow = Vlapic::power_up(0x134, false);
+    let mut wide = Vlapic::power_up(0x234, false);
+    assert!(wide.set_apic_base(0xfee0_0c00, 39));
+    let hits = |d| (narrow.is_destination(d), wide.is_destination(d));
+    assert_eq!(hits(Physical(0x34)), (true, false));
+    assert_eq!(hits(Physical(0x234)), (false, true));
+    assert_eq!(hits(Physical(0xff)), (true, false));
+    assert_eq!(hits(Physical(0xffff_ffff)), (false, true));
+    assert_eq!(hits(Logical(0x23_0010)), (false, true));
+    assert_eq!(hits(Logical(0x1_0023_0010)), (false, false));
+    assert_eq!(hits(Pin(0x134)), (true, false));
+    assert_eq!(hits(Pin(0x34)), (false, false));
+
+    assert!(wide.set_apic_base(0xfee0_0000, 39));
+    assert!(!wide.is_destination(Physical(0x234)));
+    assert!(!wide.is_destination(Logical(0xffff_ffff)));
+    assert!(wide.is_destination(Pin(0x234)));
+}
+
+#[test]
+fn vmm_logical_xapic_matches_flat_cluster_and_broadcast() {
+    let mut v = Vlapic::power_up(1, false);
+    let hits = |v: &Vlapic, d| v.is_destination(Destination::Logical(d));
+    assert!(hits(&v, 0xff)); // Broadcast includes an APIC with an empty LDR.
+    assert_eq!(v.xapic_write(0xd, 0x4200_0000), Some(Effect::None));
+    assert!(hits(&v, 0x02));
+    assert_eq!(v.xapic_write(0xe, 0), Some(Effect::None));
+    assert!(hits(&v, 0x42));
+    assert!(!hits(&v, 0x12));
+    assert!(!hits(&v, 0x41));
+    assert_eq!(v.xapic_write(0xe, 0x1000_0000), Some(Effect::None));
+    assert!(!hits(&v, 0x42));
+    assert!(hits(&v, 0xff));
 }
 
 #[test]
