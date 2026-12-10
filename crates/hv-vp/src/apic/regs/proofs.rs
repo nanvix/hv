@@ -19,9 +19,9 @@ use hv_spec::state::{Event, IrqSource, State};
 use hv_virt::block::ControlBlock;
 use hv_vlapic::registers::proofs::lemma_timer_mode;
 
-use super::spec::{held, read, reset_events, unlatched, written};
+use super::spec::{clears, held, read, reset_events, unlatched, written};
 use crate::apic::history::LocalView;
-use crate::apic::{from_child, lemma_sourced, sourced};
+use crate::apic::{Local, from_child, lemma_sourced, same_latches, sourced, tied};
 use crate::record::Record;
 
 verus! {
@@ -121,15 +121,73 @@ pub proof fn lemma_reset_events(events: Set<Event>)
     }
 }
 
-/// Events whose vectors are below 256, as a tied side's are (`apic::tied`), hold no latched INIT
-/// or SIPI, so a write of the internal activity state leaves them as they are (`unlatched`).
-pub proof fn lemma_unlatched(events: Set<Event>)
-    requires
-        forall|e: Event| #[trigger] events.contains(e) ==> e.vector < 256,
+/// The events that a change of IA32_APIC_BASE to or from the disabled state leaves
+/// (`reset_events`) keep the latched INIT and SIPI, above the IRR's vectors.
+pub proof fn lemma_reset_latches(events: Set<Event>)
     ensures
-        unlatched(events) == events,
+        same_latches(events, reset_events(events)),
 {
-    assert(unlatched(events) =~= events);
+}
+
+/// A write of the internal activity state, which drops a tied side's latched INIT and SIPI from its
+/// events (`unlatched`), leaves the IRR and the NMI that they give, and events with x86 vectors,
+/// none of them the PIC's, so the side is tied once its fields drop them too.
+pub proof fn lemma_unlatched(l: Local)
+    requires
+        tied(l),
+    ensures
+        irr(unlatched(l.events@)) == irr(l.events@),
+        nmi_pending(unlatched(l.events@)) == nmi_pending(l.events@),
+        forall|e: Event| #[trigger]
+            unlatched(l.events@).contains(e) ==> !(e.source is Pic) && e.vector < 256,
+{
+    let (events, after) = (l.events@, unlatched(l.events@));
+    assert forall|v: int| 0 <= v < 256 implies #[trigger] irr(after)[v] == irr(events)[v] by {
+        if 16 <= v && pending(vlapic_events(events), v as nat) {
+            let e = choose|e: Event| #[trigger] vlapic_events(events).contains(e) && e.vector == v;
+            assert(vlapic_events(after).contains(e));
+        }
+        if 16 <= v && pending(vlapic_events(after), v as nat) {
+            let e = choose|e: Event| #[trigger] vlapic_events(after).contains(e) && e.vector == v;
+            assert(vlapic_events(events).contains(e));
+        }
+    }
+    assert(irr(after) =~= irr(events));
+    if nmi_pending(events) {
+        let e = choose|e: Event| #[trigger] events.contains(e) && e.vector == 2;
+        assert(after.contains(e));
+    }
+    if nmi_pending(after) {
+        let e = choose|e: Event| #[trigger] after.contains(e) && e.vector == 2;
+        assert(events.contains(e));
+    }
+}
+
+/// SetVpRegisters' first `k + 1` entries write the internal activity state exactly when their first
+/// `k` do or the next one does (`clears`).
+pub proof fn lemma_clears_step(entries: Seq<(u32, u128)>, k: nat)
+    requires
+        k < entries.len(),
+    ensures
+        clears(entries.take(k as int + 1)) == (clears(entries.take(k as int)) || entries[k as int].0
+            == name::INTERNAL_ACTIVITY_STATE.0),
+{
+    let (a, b) = (entries.take(k as int), entries.take(k as int + 1));
+    if clears(b) {
+        let j = choose|j: int|
+            0 <= j < b.len() && #[trigger] b[j].0 == name::INTERNAL_ACTIVITY_STATE.0;
+        if j < k {
+            assert(a[j] == b[j]);
+        }
+    }
+    if clears(a) {
+        let j = choose|j: int|
+            0 <= j < a.len() && #[trigger] a[j].0 == name::INTERNAL_ACTIVITY_STATE.0;
+        assert(b[j] == a[j]);
+    }
+    if entries[k as int].0 == name::INTERNAL_ACTIVITY_STATE.0 {
+        assert(b[k as int] == entries[k as int]);
+    }
 }
 
 /// The events that SetVpRegisters' first `k` entries leave the side with (`written`) are some of

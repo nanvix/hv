@@ -301,7 +301,7 @@ pub proof fn lemma_setup_fold(v: Vp, l: LocalView, width: u64, entries: Seq<(u32
     requires
         reads_side(v.regs, l),
         v.activity == l.activity,
-        forall|e: Event| #[trigger] l.events.contains(e) ==> !(e.source is Pic) && e.vector < 256,
+        forall|e: Event| #[trigger] l.events.contains(e) ==> !(e.source is Pic),
         width as nat == maxphyaddr(v),
     ensures
         ({

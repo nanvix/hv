@@ -29,7 +29,7 @@ use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, IrqSource, Vp};
 use hv_vlapic::registers::proofs::lemma_timer_mode;
 
-use super::proofs::{lemma_reset_events, lemma_unlatched};
+use super::proofs::lemma_reset_events;
 use super::spec::{
     activity_state, clears, entry, held, holds_side, read, reset_events, side_regs, unlatched,
     written,
@@ -45,7 +45,8 @@ verus! {
 ///   that the fold writes (hv-spec's `abi::apic::folded_name`), never `APIC_BLOB`;
 /// - once a change of IA32_APIC_BASE reset the APIC, `w` holds the IRR's eight words, clear but
 ///   for `l`'s pending NMI, and `m`'s events are those that the reset left (`spec::reset_events`).
-///   Before, `w` holds none of them, and `m`'s events are `l`'s;
+///   Before, `w` holds none of them, and `m`'s events are `l`'s. Once `w` writes the internal
+///   activity state, they lack the latched INIT and SIPI too (`spec::unlatched`);
 /// - once `w` writes the internal activity state, `act` is `m`'s activity. Before, `act` is
 ///   `v`'s, and `m`'s activity is `l`'s.
 pub open spec fn folds(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView) -> bool {
@@ -61,14 +62,30 @@ pub open spec fn names_folded(w: Regs) -> bool {
     forall|id: RegId| #[trigger] w.contains_key(id) ==> folded_name(id) && id != APIC_BLOB
 }
 
+/// The events that the fold's writes `w` leave of events `events`: a reset's (`spec::reset_events`)
+/// if `w` holds the IRR's words, and without the latched INIT and SIPI (`spec::unlatched`) if `w`
+/// writes the internal activity state.
+pub open spec fn folded_events(events: Set<Event>, w: Regs) -> Set<Event> {
+    let reset = if w.contains_key(APIC_IRR0) {
+        reset_events(events)
+    } else {
+        events
+    };
+    if w.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) {
+        unlatched(reset)
+    } else {
+        reset
+    }
+}
+
 /// The IRR's words in the fold's writes `w`, and side `m`'s events, from side `l`'s (`folds`).
 pub open spec fn irr_folded(l: LocalView, w: Regs, m: LocalView) -> bool {
-    if w.contains_key(APIC_IRR0) {
-        irr_reset(w, nmi_pending(l.events)) && m.events == reset_events(l.events)
+    &&& if w.contains_key(APIC_IRR0) {
+        irr_reset(w, nmi_pending(l.events))
     } else {
-        &&& forall|id: RegId| #[trigger] w.contains_key(id) ==> !irr_word(id)
-        &&& m.events == l.events
+        forall|id: RegId| #[trigger] w.contains_key(id) ==> !irr_word(id)
     }
+    &&& m.events == folded_events(l.events, w)
 }
 
 /// Registers `w` hold the IRR's eight words as an INIT leaves them (hv-spec's
@@ -143,6 +160,43 @@ proof fn lemma_reset_twice(events: Set<Event>)
     assert(reset_events(once) =~= once);
 }
 
+/// Dropping the latches twice drops what dropping them once does.
+proof fn lemma_unlatched_twice(events: Set<Event>)
+    ensures
+        unlatched(unlatched(events)) == unlatched(events),
+{
+    assert(unlatched(unlatched(events)) =~= unlatched(events));
+}
+
+/// A reset and the drop of the latches commute: they change apart events, the IRR's and the
+/// NMI's, and the latches, above them.
+proof fn lemma_reset_unlatched(events: Set<Event>)
+    ensures
+        reset_events(unlatched(events)) == unlatched(reset_events(events)),
+{
+    if nmi_pending(events) {
+        let e = choose|e: Event| #[trigger] events.contains(e) && e.vector == 2;
+        assert(unlatched(events).contains(e));
+    }
+    if nmi_pending(unlatched(events)) {
+        let e = choose|e: Event| #[trigger] unlatched(events).contains(e) && e.vector == 2;
+        assert(events.contains(e));
+    }
+    assert(reset_events(unlatched(events)) =~= unlatched(reset_events(events)));
+}
+
+/// The events that the fold's writes leave (`folded_events`) don't change with a write of a
+/// register that's none of the IRR's words nor the internal activity state.
+proof fn lemma_folded_kept(events: Set<Event>, w: Regs, id: RegId, value: int)
+    requires
+        !irr_word(id),
+        id != reg(name::INTERNAL_ACTIVITY_STATE),
+    ensures
+        folded_events(events, w.insert(id, value)) == folded_events(events, w),
+{
+    assert(irr_word(APIC_IRR0));
+}
+
 /// The registers that `side_regs` gives hold the side's (`holds_side`).
 pub proof fn lemma_side_regs(regs: Regs, l: LocalView)
     ensures
@@ -187,8 +241,8 @@ proof fn lemma_base_same(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalVi
 
 /// `folds` but for its registers' clause (`holds_side`) holds of `w` with name `id` written, which
 /// isn't one of the IRR's words, nor the internal activity state's unless `activity` is `m2`'s,
-/// and of side `m2`, with `m`'s events and, unless `id` is the internal activity state, its
-/// activity: so `folds` holds of them once `holds_side` does.
+/// and of side `m2`, with `m`'s events, but without the latches if `id` is the internal activity
+/// state, and, unless it is, `m`'s activity: so `folds` holds of them once `holds_side` does.
 proof fn lemma_keeps(
     v: Vp,
     l: LocalView,
@@ -205,29 +259,43 @@ proof fn lemma_keeps(
         folded_name(id),
         id != APIC_BLOB,
         !irr_word(id),
-        m2.events == m.events,
         if id == reg(name::INTERNAL_ACTIVITY_STATE) {
-            activity == m2.activity
+            &&& activity == m2.activity
+            &&& m2.events == unlatched(m.events)
         } else {
-            activity == act && m2.activity == m.activity
+            &&& activity == act && m2.activity == m.activity
+            &&& m2.events == m.events
         },
         holds_side(v.regs.union_prefer_right(w.insert(id, value)), m2),
     ensures
         folds(v, l, w.insert(id, value), activity, m2),
 {
     let w2 = w.insert(id, value);
-    assert(w2.contains_key(APIC_IRR0) == w.contains_key(APIC_IRR0));
+    let ias = reg(name::INTERNAL_ACTIVITY_STATE);
+    assert(w2.contains_key(APIC_IRR0) == w.contains_key(APIC_IRR0)) by {
+        assert(irr_word(APIC_IRR0));
+    }
+    if id == ias {
+        let reset = if w.contains_key(APIC_IRR0) {
+            reset_events(l.events)
+        } else {
+            l.events
+        };
+        lemma_unlatched_twice(reset);
+        assert(m2.events == folded_events(l.events, w2));
+    } else {
+        lemma_folded_kept(l.events, w, id, value);
+    }
     if w.contains_key(APIC_IRR0) {
         lemma_irr_kept(w, w2, nmi_pending(l.events));
-        assert(irr_folded(l, w2, m2));
     } else {
         assert forall|k: RegId| #[trigger] w2.contains_key(k) implies !irr_word(k) by {
             if k != id {
                 assert(w.contains_key(k));
             }
         }
-        assert(irr_folded(l, w2, m2));
     }
+    assert(irr_folded(l, w2, m2));
     assert forall|k: RegId| #[trigger] w2.contains_key(k) implies folded_name(k) && k
         != APIC_BLOB by {
         if k != id {
@@ -286,6 +354,11 @@ proof fn lemma_base_x2(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView
         name::APIC_BASE,
     )) by {}
     assert(names_folded(w2));
+    assert(w2.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) == w.contains_key(
+        reg(name::INTERNAL_ACTIVITY_STATE),
+    ));
+    assert(w2.contains_key(APIC_IRR0) == w.contains_key(APIC_IRR0));
+    assert(folded_events(l.events, w2) == folded_events(l.events, w));
     if w.contains_key(APIC_IRR0) {
         lemma_irr_kept(w, w2, nmi_pending(l.events));
         assert(irr_folded(l, w2, m2));
@@ -393,9 +466,16 @@ proof fn lemma_base_reset(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalV
         != APIC_BLOB by {
         lemma_apic_names(id);
     }
+    let before = if w.contains_key(APIC_IRR0) {
+        reset_events(l.events)
+    } else {
+        l.events
+    };
     lemma_reset_twice(l.events);
-    assert(m2.events == reset_events(l.events));
+    lemma_reset_unlatched(before);
+    assert(reset_events(before) == reset_events(l.events));
     assert(w2.contains_key(ias) == w.contains_key(ias));
+    assert(m2.events == folded_events(l.events, w2));
     assert(names_folded(w2));
     assert(irr_folded(l, w2, m2));
     assert(activity_folded(v, l, w2, act, m2));
@@ -497,7 +577,8 @@ proof fn lemma_id(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView, val
 }
 
 /// An entry of `value` for the internal activity state keeps `folds`: both take the activity, and
-/// the side's events hold no latch to drop (`spec::unlatched`).
+/// both drop the latched INIT and SIPI (`spec::unlatched`), the side at once, and the fold once it
+/// ends (hv-spec's `hypercall::vp::unlatched`).
 proof fn lemma_activity(
     v: Vp,
     l: LocalView,
@@ -509,7 +590,6 @@ proof fn lemma_activity(
 )
     requires
         folds(v, l, w, act, m),
-        forall|e: Event| #[trigger] l.events.contains(e) ==> e.vector < 256,
     ensures
         folds(
             v,
@@ -520,12 +600,6 @@ proof fn lemma_activity(
         ),
 {
     let ias = reg(name::INTERNAL_ACTIVITY_STATE);
-    assert forall|e: Event| #[trigger] m.events.contains(e) implies e.vector < 256 by {
-        if w.contains_key(APIC_IRR0) {
-            assert(reset_events(l.events).contains(e));
-        }
-    }
-    lemma_unlatched(m.events);
     let m2 = LocalView { activity, events: unlatched(m.events), ..m };
     let (regs, regs2) = (
         v.regs.union_prefer_right(w),
@@ -620,16 +694,15 @@ proof fn lemma_cr8(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView, va
 }
 
 /// SetVpRegisters' first `k` entries keep `folds` between APIC side `l` and VP `v`, whose
-/// registers hold `l`'s, whose events are `l`'s, below 256, and whose physical addresses have
-/// `width` bits, the guest's (hv-spec's `exit::maxphyaddr`): the side takes them exactly when
-/// hv-spec's fold does (`ports::spec::apic_fold`), and the fold writes the internal activity state
-/// exactly when one of them names it.
+/// registers hold `l`'s, whose events are `l`'s, and whose physical addresses have `width` bits,
+/// the guest's (hv-spec's `exit::maxphyaddr`): the side takes them exactly when hv-spec's fold does
+/// (`ports::spec::apic_fold`), and the fold writes the internal activity state exactly when one of
+/// them names it.
 pub proof fn lemma_folds(v: Vp, l: LocalView, width: u64, entries: Seq<(u32, u128)>, k: nat)
     requires
         k <= entries.len(),
         holds_side(v.regs, l),
         v.events == l.events,
-        forall|e: Event| #[trigger] l.events.contains(e) ==> e.vector < 256,
         width as nat == maxphyaddr(v),
     ensures
         (written(l, width, entries, k) is Some) == (apic_fold(v, entries, k) is Some),
@@ -692,32 +765,38 @@ pub proof fn lemma_folds(v: Vp, l: LocalView, width: u64, entries: Seq<(u32, u12
     }
 }
 
-/// The events that SetVpState leaves of events `events`, which hold no PIC's event and no latch,
-/// once a fold whose IRR words are `w`'s wrote them (`abi::apic::set_irr`, after
-/// `hypercall::vp::unlatched`): `events` if `w` holds none of the IRR's words, and the events that
-/// a reset leaves (`spec::reset_events`) if it holds all eight, clear but for the pending NMI.
+/// The events that SetVpState leaves of events `events`, which hold no PIC's event, once a fold
+/// whose writes are `w`, which name no `APIC_BLOB`, wrote them (`abi::apic::set_irr`, after
+/// `hypercall::vp::unlatched`): `folded_events`, as hv's side leaves them. A write of the internal
+/// activity state drops the latched INIT and SIPI; and the IRR's words, if `w` holds all eight,
+/// clear but for the pending NMI, leave the events that a reset leaves (`spec::reset_events`),
+/// while none leaves them as they are.
 proof fn lemma_set_irr(events: Set<Event>, w: Regs)
     requires
-        forall|e: Event| #[trigger] events.contains(e) ==> !(e.source is Pic) && e.vector < 256,
+        forall|e: Event| #[trigger] events.contains(e) ==> !(e.source is Pic),
+        !w.contains_key(APIC_BLOB),
         w.contains_key(APIC_IRR0) ==> irr_reset(w, nmi_pending(events)),
         !w.contains_key(APIC_IRR0) ==> forall|id: RegId| #[trigger]
             w.contains_key(id) ==> !irr_word(id),
     ensures
-        set_irr(hv_spec::hypercall::vp::unlatched(events, w), w) == if w.contains_key(APIC_IRR0) {
-            reset_events(events)
-        } else {
-            events
-        },
+        set_irr(hv_spec::hypercall::vp::unlatched(events, w), w) == folded_events(events, w),
 {
     broadcast use vstd::set::Set::lemma_map_by_contains;
 
     reveal(hv_spec::hypercall::vp::unlatched);
-    lemma_unlatched(events);
-    assert(hv_spec::hypercall::vp::unlatched(events, w) == events) by {
-        assert(events.filter(|e: Event| !(hv_spec::exit::is_init(e) || hv_spec::exit::is_sipi(e)))
-            =~= events);
+    let kept = hv_spec::hypercall::vp::unlatched(events, w);
+    assert(kept =~= if w.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) {
+        unlatched(events)
+    } else {
+        events
+    });
+    assert(nmi_pending(kept) == nmi_pending(events)) by {
+        if nmi_pending(events) {
+            let e = choose|e: Event| #[trigger] events.contains(e) && e.vector == 2;
+            assert(kept.contains(e));
+        }
     }
-    let after = set_irr(events, w);
+    let after = set_irr(kept, w);
     if w.contains_key(APIC_IRR0) {
         assert forall|v: nat| v < 256 implies #[trigger] written_vector(w, v) == (v == 2 || 16
             <= v) by {
@@ -741,12 +820,13 @@ proof fn lemma_set_irr(events: Set<Event>, w: Regs)
             ;
             assert(0u32 & (1u32 << k) == 0) by (bit_vector);
         }
-        assert(after =~= reset_events(events));
+        assert(after =~= reset_events(kept));
+        lemma_reset_unlatched(events);
     } else {
         assert forall|v: nat| #[trigger] written_vector(w, v) implies false by {
             assert(irr_word(APIC_IRR0 + v / 32));
         }
-        assert(after =~= events);
+        assert(after =~= kept);
     }
 }
 
@@ -777,9 +857,9 @@ proof fn lemma_kept(regs: Regs, l: LocalView, w: Regs, m: LocalView)
 
 /// SetVpRegisters' `entries` do to APIC side `l` what hv-spec's stage B fold and SetVpState do to
 /// a VP `v` whose registers are `regs` with `l`'s in place of the APIC's names (`side_regs`),
-/// whose pending events are `l`'s, with no PIC event and no latch, and whose physical addresses
-/// have `width` bits, the guest's (hv-spec's `exit::maxphyaddr`): the side takes them exactly when
-/// the fold does (`ports::spec::apic_fold`), and then leaves the VP as hv-spec's SetVpState does
+/// whose pending events are `l`'s, with no PIC event, and whose physical addresses have `width`
+/// bits, the guest's (hv-spec's `exit::maxphyaddr`): the side takes them exactly when the fold
+/// does (`ports::spec::apic_fold`), and then leaves the VP as hv-spec's SetVpState does
 /// (`ports::spec::apic_written`): `regs` with the new side's in place of the APIC's names, its
 /// events, and the activity that the fold leaves, which is the new side's if the entries write the
 /// internal activity state (`spec::clears`), and `v`'s otherwise, while the side keeps its own.
@@ -787,7 +867,7 @@ pub proof fn lemma_fold(v: Vp, regs: Regs, l: LocalView, width: u64, entries: Se
     requires
         v.regs == side_regs(regs, l),
         v.events == l.events,
-        forall|e: Event| #[trigger] l.events.contains(e) ==> !(e.source is Pic) && e.vector < 256,
+        forall|e: Event| #[trigger] l.events.contains(e) ==> !(e.source is Pic),
         width as nat == maxphyaddr(v),
     ensures
         ({

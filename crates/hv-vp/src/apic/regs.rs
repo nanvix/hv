@@ -176,7 +176,6 @@ impl Local {
             k += 1;
         }
         let ghost before = *self;
-        let mut clear = false;
         let mut k: usize = 0;
         while k < entries.len()
             invariant
@@ -185,16 +184,20 @@ impl Local {
                 written(start, width, entries@, entries@.len()) is Some,
                 view_of(Some(*self)) == written(start, width, entries@, k as nat),
                 tied(*self),
-                self.init == before.init,
-                self.sipi == before.sipi,
-                clear == exists|j: int|
-                    0 <= j < k && #[trigger] entries@[j].0 == name::INTERNAL_ACTIVITY_STATE.0,
+                self.init == (before.init && !clears(entries@.take(k as int))),
+                self.sipi == if clears(entries@.take(k as int)) {
+                    None
+                } else {
+                    before.sipi
+                },
             decreases entries@.len() - k,
         {
             proof {
                 proofs::lemma_taken(start, width, entries@, (k + 1) as nat, entries@.len());
+                proofs::lemma_clears_step(entries@, k as nat);
             }
             let (n, value) = entries[k];
+            let ghost prior = *self;
             if n == name::APIC_BASE.0 {
                 let ghost (events, from) = (self.events@, self.vlapic@.0);
                 let _taken = self.vlapic.set_apic_base(value as u64, width);
@@ -213,7 +216,7 @@ impl Local {
                 self.vlapic.set_id(value as u32);
             } else if n == name::INTERNAL_ACTIVITY_STATE.0 {
                 proof {
-                    proofs::lemma_unlatched(self.events@);
+                    proofs::lemma_unlatched(prior);
                 }
                 self.events = Ghost(unlatched(self.events@));
                 self.activity = if value == 0 {
@@ -223,7 +226,8 @@ impl Local {
                 } else {
                     Activity::Halted
                 };
-                clear = true;
+                self.init = false;
+                self.sipi = None;
             } else if n == name::TSC_DEADLINE.0 {
                 self.vlapic.set_tsc_deadline(value as u64);
             } else if n == name::CR8.0 {
@@ -238,9 +242,8 @@ impl Local {
             }
             k += 1;
         }
-        if clear {
-            self.init = false;
-            self.sipi = None;
+        proof {
+            assert(entries@.take(entries@.len() as int) =~= entries@);
         }
         true
     }
@@ -363,8 +366,7 @@ pub fn write(
             &&& r.0->Some_0.0 ==> r.1@.1.value() == written(found, width, entries@, entries@.len())
             &&& !(found.activity is Shutdown)
             &&& sourced(found.events, lock.pred().vp.partition)
-            &&& forall|e: Event| #[trigger]
-                found.events.contains(e) ==> !(e.source is Pic) && e.vector < 256
+            &&& forall|e: Event| #[trigger] found.events.contains(e) ==> !(e.source is Pic)
         },
 {
     let (cell, handle) = lock.acquire_write();

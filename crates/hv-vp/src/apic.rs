@@ -152,6 +152,15 @@ impl Local {
     }
 }
 
+/// Pending events `after` hold the same events above the x86 vectors as `before`: the same
+/// latches, as a write that changes only the vLAPIC's vectors and the NMI's leaves them.
+pub open spec fn same_latches(before: Set<Event>, after: Set<Event>) -> bool {
+    forall|e: Event|
+        #![trigger after.contains(e)]
+        #![trigger before.contains(e)]
+        e.vector >= 256 ==> (after.contains(e) == before.contains(e))
+}
+
 /// APIC side `l`'s vLAPIC holds the IRR and the pending NMI that its pending events give, as
 /// hv-spec's stage B VP derives both from its events (`abi::apic::irr`, `nmi_pending`): the IRR
 /// holds exactly the vectors from 16 to 255 of the events, and the NMI pends exactly while an

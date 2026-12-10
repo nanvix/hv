@@ -8,6 +8,7 @@ use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
 use hv_spec::abi::apic::{irr, nmi_pending, pending, vlapic_events};
+use hv_spec::exit::{is_init, is_sipi};
 use hv_spec::state::{Event, IrqSource};
 use hv_vlapic::registers::state::spec::{loaded, state_valid, vector_set};
 
@@ -41,10 +42,14 @@ pub proof fn lemma_loaded_irr(a: Apic, x2apic: bool, s: Seq<u32>)
 /// The events that an `APIC` state leaves (`state_events`) are tied to the vLAPIC that took it,
 /// `a`, as `apic::tied` asks, if the events before were tied's and `a`'s IRR has a flag for each of
 /// the 256 vectors and none below 16: the IRR is the events' vectors from 16 to 255, the NMI pends
-/// exactly if `nmi`, and every event is the vLAPIC's, below 256.
+/// exactly if `nmi`, and every event is the vLAPIC's, below 256, since the state drops the latched
+/// INIT and SIPI.
 pub proof fn lemma_state_events(events: Set<Event>, a: Apic, nmi: bool)
     requires
-        forall|e: Event| #[trigger] events.contains(e) ==> !(e.source is Pic) && e.vector < 256,
+        forall|e: Event| #[trigger]
+            events.contains(e) ==> !(e.source is Pic) && (e.vector < 256 || is_init(e) || is_sipi(
+                e,
+            )),
         a.ints.irr.len() == 256,
         forall|v: int| 0 <= v < 16 ==> !#[trigger] a.ints.irr[v],
     ensures
