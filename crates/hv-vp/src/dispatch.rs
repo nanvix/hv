@@ -32,7 +32,11 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
+#[cfg(verus_only)]
+use crate::apic::history::LocalHistory;
 use crate::apic::timer::{armed_deadline, reported};
+#[cfg(verus_keep_ghost)]
+use crate::child::Refused;
 use crate::child::{Host, Stop, delivery_ok, run, stop_of, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
@@ -83,7 +87,8 @@ pub enum Refusal {
     Shutdown,
     /// The VP's control block fails the entry checks, its guest is in 32-bit PAE paging mode
     /// (`pae_paging`), or its switched MSRs hold values that the CPUs wouldn't load
-    /// (`exits::msrs_loadable`).
+    /// (`exits::msrs_loadable`), with the VMM's inputs, or with a stage B VP's latches, applied
+    /// (`latch::latch_hold`).
     Invalid,
     /// The VP has both a delivery to redo and a pending exception event (`child::both_pending`).
     Events,
@@ -190,6 +195,17 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(host: &H, apic: bool) -> u64 {
     }
 }
 
+/// The dispatch took the VMM's inputs into the VP's record, for a run: the host clears the
+/// register page's dirty bits (`Host::took`). It sets `called`, which says to the proofs of a
+/// refusal that it did (`Host::unchanged`).
+fn took_inputs<B: ControlBlock, H: Host<B>>(host: &mut H, called: &mut Ghost<bool>)
+    ensures
+        final(called)@,
+{
+    host.took();
+    *called = Ghost(true);
+}
+
 /// Dispatches the VP in `slot`, whose key is `key`, on `cpu`, the CPU that `binding` describes, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. It holds the VP while it takes the VMM's inputs for the dispatch and checks
@@ -225,7 +241,8 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(host: &H, apic: bool) -> u64 {
 /// every parked record idle for CPUs with capabilities `caps`, with the areas that it reaches, and
 /// an XSAVE state that the CPUs load (`Record::parkable`), which the host's switch then loads
 /// unchecked. Since the slot's key names its VP in the directory, `binding`, the CPU's only one,
-/// keeps telling apart the VPs that ran on the CPU.
+/// keeps telling apart the VPs that ran on the CPU. A refusal tells the proofs that it changed
+/// nothing of the VP (`Host::unchanged`).
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -269,6 +286,12 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let mut asleep: Option<Stop> = None;
     // Whether a stage B VP's latched INIT applied, which drops its cached translations.
     let ghost mut inited = false;
+    // The VP's record as the dispatch found it, and the entries of the VP's history that a stage B
+    // VP's latch hold that refused it found at the timer's expiry and last (`Host::unchanged`).
+    let ghost found = claim.record();
+    // Whether the dispatch had the host take the VMM's inputs (`took_inputs`).
+    let mut called = Ghost(false);
+    let ghost mut latched: Option<(LocalHistory::history, LocalHistory::history)> = None;
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -301,7 +324,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let tsc = host.tsc().wrapping_add(host.tsc_offset());
-                                let (held, _init, _) = latch::latch_hold::<P, H, M>(
+                                let (held, _init, Tracked(entries)) = latch::latch_hold::<P, H, M>(
                                     cpu,
                                     rec,
                                     host,
@@ -331,6 +354,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                     None => {
                                         proof {
                                             lemma_undoes_same(undo, before, taken, *rec);
+                                            latched = Some((entries.1, entries.2));
+
                                         }
                                         Some(Refusal::Invalid)
                                     },
@@ -344,7 +369,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                     lemma_kept_idle(before, *rec, caps);
                                 }
                             } else {
-                                host.took();
+                                took_inputs::<P::Block, H>(host, &mut called);
                                 if !rec.apic {
                                     pic = take_injection::<P::Block, H>(host, false, inputs.event);
                                 }
@@ -364,6 +389,11 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     if let Some(refused) = refusal {
         if let Refusal::Shutdown = refused {
             return (Err(refused), Some(slot.run(claim, binding.cpu)));
+        }
+        proof {
+            host.unchanged(
+                Refused { found, left: claim.record(), refusal: refused, took: called@, latched },
+            );
         }
         host.refused();
         slot.park(claim);
