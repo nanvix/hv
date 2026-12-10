@@ -600,20 +600,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(()), Ghost(lin), Ghost(lin), Ghost(out))
     }
 
-    /// SetVpRegisters: registers of VP `index` of child `p`, all or none. The call sets the input's
-    /// `pairs`, by name and value, where a later pair for a name replaces an earlier one, over what
-    /// it takes from the VP's register page: the fields that the VMM changed there, `dirty`, and
-    /// with a dirty RIP the interrupt state without its shadow, since the VMM completed the
-    /// instruction that exited. Each register must be able to hold its value, and so must every
-    /// pair's register, even when a later pair replaces it, and every field that the call takes
-    /// from the register page, even one that a pair sets. Writing the TSC sets the child's TSC
-    /// offset, which all its VPs share, so that the VP's TSC reads as the value now; writing the
-    /// internal activity state makes the VP active. When it succeeds, the call rewrites the VP's
-    /// register page from the VP's state, with no field dirty. The call holds a finalized child's
-    /// VP while it works. It takes effect in `lin`, `r.2`, where the VP is as the hold found it,
-    /// with output
-    /// `r.3`: the TSC offset, if it sets one. If a dispatch runs the VP, on a CPU other than `me`,
-    /// the caller's, the call fails in a state `r.2` where the VP runs, and the view stays `pre`.
+    /// SetVpRegisters: registers of VP `index` of child `p`, a stage A one, all or none. The call
+    /// sets the input's `pairs`, by name and value, where a later pair for a name replaces an
+    /// earlier one, over what it takes from the VP's register page: the fields that the VMM changed
+    /// there, `dirty`, and with a dirty RIP the interrupt state without its shadow, since the VMM
+    /// completed the instruction that exited. Each register must be able to hold its value, and so
+    /// must every pair's register, even when a later pair replaces it, and every field that the
+    /// call takes from the register page, even one that a pair sets. Writing the TSC sets the
+    /// child's TSC offset, which all its VPs share, so that the VP's TSC reads as the value now;
+    /// writing the internal activity state makes the VP active. When it succeeds, the call
+    /// rewrites the VP's register page from the VP's state, with no field dirty. The call holds a
+    /// finalized child's VP while it works. It takes effect in `lin`, `r.2`, where the VP is as the
+    /// hold found it, with output `r.3`: the TSC offset, if it sets one. If a dispatch runs the VP,
+    /// on a CPU other than `me`, the caller's, the call fails in a state `r.2` where the VP runs,
+    /// and the view stays `pre`. The caller sees that the child is a stage A one.
     pub fn set_vp_registers(
         &mut self,
         p: u64,
@@ -626,6 +626,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         requires
             old(self).refines(pre@),
             inv(pre@),
+            pre@.is_child(p as nat) ==> !pre@.partitions[p as nat].apic,
             tsc_register() == TSC as nat,
             tsc_offset_property() == TSC_OFFSET as nat,
             forall|vp: Vp, regs: Regs| #[trigger]
@@ -694,18 +695,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         match self.set_hold(p, index, pairs, me, pre) {
-            Ok((i, held, target, before, lin)) => self.set_held_registers(
-                Ghost(p),
-                index,
-                i,
-                pairs,
-                page,
-                held,
-                target,
-                Ghost(pre@),
-                before,
-                lin,
-            ),
+            Ok((i, held, target, before, lin)) => {
+                proof {
+                    assert(pre@.partitions[p as nat] == before@.child_view(p as nat));
+                }
+                self.set_held_registers(
+                    Ghost(p),
+                    index,
+                    i,
+                    pairs,
+                    page,
+                    held,
+                    target,
+                    Ghost(pre@),
+                    before,
+                    lin,
+                )
+            },
             Err((e, lin)) => (Err(e), pre, lin, Ghost(Output::None)),
         }
     }
@@ -918,6 +924,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>, Ghost<Output>))
         requires
             before.held_at(*old(self), pre, lin, p as nat, index as nat, held),
+            !before.child(p as nat).apic,
             i == p,
             tsc_register() == TSC as nat,
             tsc_offset_property() == TSC_OFFSET as nat,
@@ -1100,8 +1107,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let ghost post = model::set_state(lin, v, call->regs, call->activity, out.1->value);
         proof {
-            // Dormant until S13c-7 (#2159).
-            before.lemma_child_stage_a(pre, p as nat);
             proofs::lemma_set_call(lin, v, call->regs, call->activity, out.1);
             proofs::lemma_written_unmarked::<V>(lin, v, pairs@, changed@);
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
