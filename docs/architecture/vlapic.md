@@ -52,8 +52,11 @@ flowchart LR
   its NMI becomes the VP's pending NMI. In setup both go to the claimed record's APIC side, never to the stage A
   slot words. A globally or software-disabled vLAPIC drops a fixed vector; an NMI still pends. A drop is a
   successful call, just like acceptance: the receipt is part of the proof, not a wire output. The setup view's
-  pending events are the side's, and finalization moves that same side into the slot. hv1's SINTs and synthetic
-  timers use the call without auto-EOI, as in stage A.
+  pending events are the side's, and finalization moves that same side into the slot. The finalized slot's
+  fixed-receipt operation marks the resulting pending events under the same APIC lock as the delivery.
+  Even a drop refreshes the mark; an absent side returns no receipt and leaves the mark alone. The port
+  still has to connect that hold to the finalized call. hv1's SINTs and synthetic timers use the call
+  without auto-EOI, as in stage A.
 - **A destination-based call** serves the IOAPIC's routes and MSIs. It takes the input of the TLFS's
   `HvCallAssertVirtualInterrupt`:
   - the type: fixed, lowest priority, NMI, or one VP's LINT0 or LINT1;

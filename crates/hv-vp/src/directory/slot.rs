@@ -50,6 +50,7 @@ use crate::child::Events;
 #[cfg(verus_only)]
 use spec::{below, decode, valid};
 
+pub mod addressed;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
