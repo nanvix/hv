@@ -10,15 +10,14 @@ use hv_spec::state::State;
 use vstd::prelude::*;
 
 use super::{
-    AddressSpace, Iommu, Outcome, Partitions, Request, RootEpt, SetupDelivery, SetupInterrupts,
-    Shootdown,
+    AddressSpace, Iommu, Partitions, Request, RootEpt, SetupDelivery, SetupInterrupts, Shootdown,
 };
 
 verus! {
 
 pub enum Start {
     Refused(Status),
-    Setup(Outcome),
+    Setup { written: usize },
     Finalized { partition: u16, request: Request },
 }
 
@@ -29,13 +28,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: SetupInterrupts> Pa
     I,
     V,
 > {
-    /// Validate the page before touching a receiver. Only setup can return a delivery here;
-    /// finalized callers receive the checked operands for their live receiver scan.
-    pub fn start_virtual_interrupt(&mut self, input: &Page, pre: Ghost<State>) -> (r: (
-        Start,
-        Ghost<State>,
-        Ghost<Output>,
-    ))
+    /// Only setup has a delivery to write to the dispatcher's output buffer. A refusal or a
+    /// handoff to the finalized scan leaves the entire buffer alone.
+    pub fn start_virtual_interrupt(
+        &mut self,
+        input: &Page,
+        reply: &mut Page,
+        pre: Ghost<State>,
+    ) -> (r: (Start, Ghost<State>, Ghost<Output>))
         requires
             old(self).refines(pre@),
         ensures
@@ -43,6 +43,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: SetupInterrupts> Pa
             crate::partition::o1::call::kept(*final(self), *old(self)),
             !(r.0 is Setup) ==> *final(self) == *old(self),
             super::spec::started(pre@, input@, r.0, r.1@, r.2@),
+            super::spec::wrote(r.0, r.2@, old(reply)@, final(reply)@),
     {
         proof {
             crate::partition::o1::call::lemma_kept_refl(*self);
@@ -67,7 +68,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: SetupInterrupts> Pa
         let (route, post, answer) = self.try_setup_interrupt(p, q, pre);
         let start = match route {
             SetupDelivery::Invalid => Start::Refused(status::INVALID_PARAMETER),
-            SetupDelivery::Delivered(out) => Start::Setup(out),
+            SetupDelivery::Delivered(out) => {
+                let ghost before = reply@;
+                let written = out.write_wake(reply);
+                proof {
+                    assert(reply@.skip(written as int) =~= before.skip(written as int));
+                }
+                Start::Setup { written }
+            },
             SetupDelivery::Finalized => Start::Finalized { partition: i as u16, request: q },
         };
         (start, post, answer)
