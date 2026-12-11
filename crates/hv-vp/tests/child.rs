@@ -1670,7 +1670,8 @@ fn add(dir: &Directory<Record<Block>, Heap>, i: u64, vp: impl FnOnce(&mut Record
     slot.park(
         slot.create(frame as u64, Tracked::assume_new())
             .ok()
-            .unwrap(),
+            .unwrap()
+            .0,
     );
 }
 

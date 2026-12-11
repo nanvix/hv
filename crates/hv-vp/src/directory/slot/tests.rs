@@ -32,7 +32,7 @@ pub fn frame() -> u64 {
 }
 
 fn create(slot: &Slot<u64, Frames>, frame: u64) -> Claim<u64, Frames> {
-    slot.create(frame, Tracked::assume_new()).ok().unwrap()
+    slot.create(frame, Tracked::assume_new()).ok().unwrap().0
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn a_new_vp_counts_its_dispatches_from_zero() {
         hv_exits: 65,
     };
     assert_eq!(s[0].stats(), counted);
-    s[0].discard(s[0].hold(0).ok().unwrap());
+    s[0].discard(s[0].hold(0).ok().unwrap(), Tracked::assume_new());
     s[0].park(create(&s[0], frame()));
     assert_eq!(s[0].stats(), zero);
 }
@@ -164,7 +164,7 @@ fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
     s[0].take(Injection::Interrupt { vector: 0x20 });
     assert_eq!(s[0].events().interrupt, Some(0x00));
     s[0].park(running);
-    s[0].discard(s[0].hold(0).ok().unwrap());
+    s[0].discard(s[0].hold(0).ok().unwrap(), Tracked::assume_new());
     s[0].park(create(&s[0], frame()));
     assert_eq!(s[0].events(), none, "a new VP has nothing asserted");
 }
@@ -194,12 +194,12 @@ fn vector_2_asserts_and_takes_the_nmi() {
 fn a_deleted_vp_leaves_its_slot_empty() {
     let s = slots::<u64, Frames>(1, Ghost::assume_new());
     let first = frame();
-    let (freed, _) = s[0].discard(create(&s[0], first));
+    let (freed, _) = s[0].discard(create(&s[0], first), Tracked::assume_new());
     assert_eq!(freed, first);
     assert_eq!(s[0].hold(0).err(), Some(Observed::Empty));
     s[0].park(create(&s[0], frame()));
     let held = s[0].hold(0).ok().unwrap();
-    s[0].discard(held);
+    s[0].discard(held, Tracked::assume_new());
     assert_eq!(s[0].hold(0).err(), Some(Observed::Empty));
 }
 
