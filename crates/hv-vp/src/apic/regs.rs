@@ -31,6 +31,8 @@ use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 use hv_abi_verus::register::register_name as name;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::lapic::cr8_from_tpr;
 use hv_vlapic::vlapic::Vlapic;
 
 use super::history::LocalHistory;
@@ -299,6 +301,43 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
     }
     handle.release_read();
     (None, Tracked(found))
+}
+
+/// Reads CR8, the class of the TPR, of the stage B VP's APIC side that `lock` holds, with history
+/// `instance`, in one read hold: `None` for a slot that holds no APIC side. It returns the
+/// history's entry for the side that it read. DispatchVp reads it after the run, for the VP's
+/// register page and exit message (`child::Host::shown`).
+// Only ghost code reads `instance`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub fn cr8(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory::Instance>) -> (r: (
+    Option<u8>,
+    Tracked<LocalHistory::history>,
+))
+    requires
+        lock.pred().inst == instance@.id(),
+    ensures
+        r.1@.instance_id() == instance@.id(),
+        r.0 is None <==> r.1@.value() is None,
+        r.0 matches Some(c) ==> c < 16 && c as u64 == cr8_from_tpr(
+            r.1@.value()->Some_0.apic.ints.tpr,
+        ),
+{
+    let handle = lock.acquire_read();
+    let cell = handle.borrow();
+    let tracked found = instance.borrow().observe(cell.clock.borrow());
+    let r = match &cell.local {
+        Some(l) => {
+            let (_, c) = l.cached();
+            proof {
+                let tpr = view_of(Some(*l))->Some_0.apic.ints.tpr;
+                assert(tpr >> 4u8 < 16u8) by (bit_vector);
+            }
+            Some(c as u8)
+        },
+        None => None,
+    };
+    handle.release_read();
+    (r, Tracked(found))
 }
 
 /// Writes SetVpRegisters' `entries` to the registers that a stage B VP's APIC side holds, which

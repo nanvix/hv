@@ -446,7 +446,8 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
 at every exit and whenever a call changes the VP's state. The VMM may change the general registers, RIP, RFLAGS,
 XMM0 to XMM5, and the six segments, each group with its dirty bit; CR0, CR3, CR4, CR8, EFER, DR7, the pending
-interruption, and the interrupt state are read only there. The calls that read registers or state, and
+interruption, and the interrupt state are read only there. In a [stage B](#stage-b-hvs-apic-for-children) partition,
+CR8 (word 47) is the class of the vLAPIC's TPR, as a read gives it. The calls that read registers or state, and
 `TranslateGva`, see the dirty fields in place of hv's copy and leave them dirty. The calls that set registers or
 state, and `DispatchVp`, take the dirty fields as values to set, below the ones that the call names, and clear the
 dirty bits when they succeed. The VMM sets RIP when it completes the instruction that exited, so taking a dirty RIP
@@ -664,7 +665,9 @@ no kick call.
     them: the dispatch then fails with `INVALID_REGISTER_VALUE`.
   - CR8: a write sets the vLAPIC's TPR to the value shifted left by 4, with the sub-class clear, as MOV to CR8 does;
     a read gives the TPR's bits 7:4. It does so whatever `ApicBase`'s EN flag says, since the vLAPIC keeps its TPR
-    while globally disabled.
+    while globally disabled. The register page's CR8 and an exit message's show the same class: hv takes it from the
+    TPR whenever it rewrites the page, so a `DispatchVp` that returns, with or without entering the VP, shows the
+    guest's and the VMM's latest writes of CR8 and the TPR.
 - **The `APIC` state type** (2): the TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords (176 bytes), in this order:
   - the APIC ID, as the ID register reads in the VP's mode;
   - the version, the LDR, the DFR, and the spurious-interrupt vector register;

@@ -140,8 +140,10 @@ that stays unproven; see each path's "Nothing checks".
   decision that it wakes), or a latched INIT or SIPI, which the VP's next dispatch applies, writes the side back
   unchanged, a stutter, and the run ends as hv's own return (`Yield`),
   as for an entry that the gate held back. A timer's deadline that `hvdrv`'s timer would miss ends the run the same
-  way, after the hold's take, whose delivery waits in the record as the one to redo. The dispatch's read of the
-  deadline as it returns is a hold that only reads. A sender's delivery (hv-vp's `apic::send::pend`) is one write too,
+  way, after the hold's take, whose delivery waits in the record as the one to redo. The dispatch's reads as it
+  returns, of the TPR's class, which the VP's record takes for the register page and the exit message (hv-vp's
+  `apic::regs::cr8`), and of the deadline, are holds that only read. A sender's delivery (hv-vp's
+  `apic::send::pend`) is one write too,
   where the receiver's part of another VP's IPI (`Ipi`) or of its VMM's interrupt (`AssertInterrupt`) linearizes: the
   model records the receiver's result in the step, not on the wire. An accepted fixed vector pends from the sender,
   with its trigger mode in TMR (always edge for an IPI). A globally disabled receiver drops it; a software-disabled

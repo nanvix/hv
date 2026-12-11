@@ -132,6 +132,9 @@ struct Hv<'a> {
     /// The times that hv switched to the VP's software-switched state and back.
     entered: u32,
     left: u32,
+    /// The CR8 that the VP's record held as each switch back wrote its register page and exit
+    /// message.
+    cr8s: Vec<u8>,
     /// The switch back writes the VP's XSAVE area with a header that XRSTORS wouldn't take.
     garbles: bool,
     /// The entries made.
@@ -224,6 +227,7 @@ impl Host<Block> for Hv<'_> {
 
     fn leave(&mut self, rec: &mut Record<Block>) {
         self.left += 1;
+        self.cr8s.push(rec.cr8);
         if self.garbles {
             // SAFETY: the record's area is a frame that only the holder of the VP reaches.
             unsafe { (*(rec.xsave as *mut XsaveArea))[520] = 0 };
@@ -2604,6 +2608,58 @@ fn a_dispatch_applies_a_stage_b_vps_latched_init_and_sipi_before_it_decides() {
     read(&hv, |l| {
         assert_eq!((l.init, l.sipi, l.activity), (false, None, Side::Active))
     });
+}
+
+#[test]
+fn a_stage_b_vps_dispatch_shows_its_tprs_class_as_cr8() {
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    // The VMM set the TPR's class to 5, at the APIC side, which the record's CR8 doesn't hold.
+    let dir = idle(|rec| {
+        rec.apic = true;
+        rec.cr8 = 9;
+        signature(rec, 0x806c1);
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        rec.block.set_reg(Reg::Gpr(1), 3);
+    });
+    let mut hv = Hv::default();
+    let mut local = x2apic(&[]);
+    local.activity = Side::Halted;
+    assert!(local.vlapic.set_cr8(5));
+    let (lock, history) = hv.apic_bus().local();
+    store(lock, history, Some(local));
+    // A halted VP that doesn't wake shows the class as its dispatch returns, without a run.
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(Stop::Halted)
+    );
+    assert_eq!((hv.entries, hv.cr8s.clone()), (0, vec![5]));
+    // The run page's NMI wakes it, and its run writes 3 to CR8, which goes to the side.
+    hv.injection = Some(Injection::Nmi);
+    cpu.script([Run::exit(cr8(CrOp::Write { gpr: 1 }), 4), Run::exit(IO, 1)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(IO, 1))
+    );
+    assert_eq!(hv.cr8s, [5, 3]);
+    // An INIT clears the TPR, and leaves the VP waiting for a SIPI, without a run.
+    hv.injection = None;
+    latch(&hv, true, None);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(Stop::Halted)
+    );
+    assert_eq!(hv.cr8s, [5, 3, 0]);
+    assert_eq!(held(&dir, |rec| rec.cr8), 0);
+    // A stage A VP's record holds its CR8, which its dispatch shows as it is.
+    let dir = idle(|rec| rec.cr8 = 9);
+    let mut hv = Hv::default();
+    cpu.script([Run::exit(IO, 1)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(exit(IO, 1))
+    );
+    assert_eq!(hv.cr8s, [9]);
 }
 
 #[test]
