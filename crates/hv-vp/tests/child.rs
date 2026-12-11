@@ -402,7 +402,7 @@ fn exit(exit: Exit, insn_len: u8) -> Stop {
 fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool) {
     let bus = hv.apic_bus();
     let (stop, handled, entered, pic, wake) =
-        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus), None);
+        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus, Ghost::assume_new()), None);
     assert_eq!(pic, None);
     assert_eq!(wake, None);
     (stop, handled, entered)
@@ -742,7 +742,8 @@ fn run_b(
     pic: Option<u8>,
 ) -> (Stop, Option<u8>) {
     let bus = hv.apic_bus();
-    let (stop, _, _, left, _) = hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus), pic);
+    let (stop, _, _, left, _) =
+        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus, Ghost::assume_new()), pic);
     (stop, left)
 }
 
