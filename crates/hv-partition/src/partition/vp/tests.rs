@@ -1308,14 +1308,15 @@ fn a_stage_b_vps_apic_state_reads_from_its_apic_side_into_the_first_page() {
     let mut t = child(3);
     t.children[1].as_mut().unwrap().apic = true;
     assert_eq!(create_vp(&mut t, 1, 2, [0x30, 0x31]), Ok(()));
-    // In setup, the VP's record holds its APIC side: the call refuses it until S14 (#2049).
-    let refused = Err(Error::Invalid(Reason::State));
-    assert_eq!(get_vp_apic_state(&mut t, 1, 2, 1, &[]).0, refused);
-    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
-    // A VMM asks for the size with no pages.
+    // A VMM can size and read the state before finalization, including an asserted NMI.
     let (r, n, first) = get_vp_apic_state(&mut t, 1, 2, 0, &[]);
     assert_eq!((r, n), (Err(Error::Invalid(Reason::Buffer)), 176));
     assert_eq!(first, [0; 4096]);
+    t.vps.assert(1, 2, 2);
+    let (r, n, first) = get_vp_apic_state(&mut t, 1, 2, 1, &[]);
+    let s = apic_state(&first);
+    assert_eq!((r, n, s[0], s[21]), (Ok(()), 176, 2 << 24, 4));
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     // The NMI and vector 30h pend. The state's dwords start the first page, in xAPIC mode with the
     // VP's index as its ID, and the page's other bytes stay as the root left them.
     t.vps.events.insert((1, 2), [2, 0x30].into());

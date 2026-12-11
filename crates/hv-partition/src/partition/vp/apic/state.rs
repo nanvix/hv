@@ -4,8 +4,8 @@
 //! GetVpState and SetVpState of a stage B VP's `APIC` state (docs/abi.md, "The `APIC` state
 //! type"): TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords, little-endian, in the root's pages
 //! that the call lists, from the start of the first. The VP's APIC side holds the state, which the
-//! calls reach through the VP port, each in one hold of the side's lock. They hold a finalized
-//! child's VP while they work: a VP of a child in setup has no such call until S14 (#2049).
+//! calls reach through the VP port. In setup GetVpState reads the side in the claimed record.
+//! After finalization both calls hold the VP and access its side in one hold of the slot's lock.
 
 use super::super::state::StateRead;
 use super::*;
@@ -93,14 +93,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// GetVpState of the `APIC` state of VP `index` of stage B child `p` (hv-spec's
     /// `abi::apic::state::state_of`) into the root's `count` pages, the first of which is root
     /// frame `first`: what `get_vp_state` returns of the XSAVE state, with the `APIC` state's size,
-    /// 176 bytes. The call holds the VP, a finalized child's, while it reads the state through the
-    /// VP port (`Vps::get_apic_state`), which refreshes the view of the VP's APIC registers, its
-    /// activity, and its pending events from its APIC side: the call takes effect where that read
-    /// found the VP, `r.3`, which is also the view after, `r.2`, or, if a check fails before it,
-    /// where the hold found it. If a dispatch runs the VP, on a CPU other than `me`, the caller's,
-    /// the call fails in a state `r.3` where the VP runs, and the view stays `pre`. A VP of a child
-    /// in setup has no such call until S14 (#2049): the call refuses it (`Reason::State`) and
-    /// changes nothing.
+    /// 176 bytes. In setup the VP port reads the claimed record's side and the view stays `pre`.
+    /// For a finalized child the call holds the VP and refreshes the view from its APIC side:
+    /// the call takes effect where that read found the VP, `r.3`, also the view after, `r.2`, or,
+    /// if a check fails before it, where the hold found it. If a dispatch runs the VP on another
+    /// CPU, the call fails in a state `r.3` where the VP runs, and the view stays `pre`.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its CPU, and its ghost state")]
     #[verifier::spinoff_prover]
     pub fn get_vp_apic_state(
@@ -130,6 +127,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 match r.0 {
                     Ok(()) => {
                         &&& lin == post
+                        &&& pre@.partitions[p as nat].phase is Setup ==> lin == pre@
                         &&& dirty_wf(final(page)@)
                         &&& refreshed(pre@, lin, v)
                         &&& inv(lin)
@@ -161,8 +159,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& match e {
                             Error::Invalid(Reason::VpIndex) => lin == pre@ && !pre@.has_vp(v),
                             Error::Invalid(Reason::VpState) => hold_failed(pre@, lin, v, me as nat),
-                            Error::Invalid(Reason::State) => lin == pre@
-                                && pre@.partitions[p as nat].phase is Setup,
                             _ => false,
                         }
                     },
@@ -186,19 +182,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 held,
             );
             super::super::proofs::lemma_register_slot(before, pre@, v);
-        }
-        if !held {
-            proof {
-                crate::partition::o1::call::lemma_kept_refl(before);
-            }
-            return (
-                Err(Error::Invalid(Reason::State)),
-                0,
-                pre,
-                pre,
-                Ghost(Map::empty()),
-                Ghost(Seq::empty()),
-            );
         }
         let ghost mid = self.vps.vps(p as nat)[index as nat];
         // The state fits a page.
@@ -231,9 +214,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let bytes = state_bytes(&words);
         let all: &[u8] = &bytes;
         let written = self.vps.write_root(&self.frames, first, all);
-        self.vps.release();
+        if held {
+            self.vps.release();
+        }
         let ghost lin = pre@.with_vp(v, found);
         proof {
+            if !held {
+                super::super::proofs::lemma_unrefreshed(pre@, v);
+            }
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(index as nat, found));
             super::super::proofs::lemma_shut_read(pre@.vp(v), mid, found);
             super::super::proofs::lemma_refreshed(before, *self, pre@, v);

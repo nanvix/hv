@@ -129,7 +129,9 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
   - a pending NMI, as IRR bit 2. That's the Microsoft hypervisor's convention, and the bit is free, since vectors
     below 16 never pend.
 
-  The timer's count registers read 0 and take only 0.
+  The timer's count registers read 0 and take only 0. Before finalization, `GetVpState` reads the
+  APIC registers and the pending NMI from the claimed VP record, without taking a slot lock or
+  changing the VP. After finalization it reads both from the slot's APIC side in one lock hold.
 - **The TLFS register names:**
   - `ApicBase`: IA32_APIC_BASE;
   - `InitialApicId`: the VP's APIC ID, set during setup and unique within the partition; the VP index by default;
