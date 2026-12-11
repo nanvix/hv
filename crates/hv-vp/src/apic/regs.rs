@@ -42,7 +42,7 @@ use super::{sourced, tied, view_of};
 use hv_spec::state::Event;
 
 #[cfg(verus_keep_ghost)]
-use spec::{clears, held, read as read_value, reset_events, resets, unlatched, written};
+use spec::{cached, clears, held, read as read_value, reset_events, resets, unlatched, written};
 
 verus! {
 
@@ -81,6 +81,10 @@ pub fn writes_activity(entries: &[(u32, u128)]) -> (r: bool)
 /// hv-partition reads them.
 pub use hv_partition::ports::vps::ApicRegs as Values;
 
+/// What the VP port keeps of a stage B VP's APIC side beside the VP's view (`spec::cached`):
+/// IA32_TSC_DEADLINE as the vLAPIC keeps it, whatever the timer's mode, and CR8, the TPR's class.
+pub type Cached = (u64, u64);
+
 impl Local {
     /// The registers that the side holds, as GetVpRegisters reads them (`spec::read`).
     pub fn values(&self) -> (v: Values)
@@ -99,6 +103,14 @@ impl Local {
                 Activity::Halted => 2,
             },
         }
+    }
+
+    /// What the VP port keeps of the side beside a held VP's view (`Cached`).
+    pub fn cached(&self) -> (c: Cached)
+        ensures
+            c == cached(view_of(Some(*self))->Some_0),
+    {
+        (self.vlapic.deadline(), self.vlapic.cr8())
     }
 
     /// Takes SetVpRegisters' `entries`, by name and value, in their order, each to the side as the
@@ -256,7 +268,7 @@ impl Local {
 /// whatever the timer's mode: `None` for a slot that holds no APIC side. It returns the history's
 /// entry for the side that it read, whose activity is an APIC side's, never a shutdown, and whose
 /// events come from sources that hv-spec permits at the VP (`apic::sourced`). The VP port's
-/// GetVpRegisters refreshes the VP's view from that side.
+/// GetVpRegisters refreshes the VP's view from that side, as does its hold of the VP.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory::Instance>) -> (r:
@@ -289,40 +301,6 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
     (None, Tracked(found))
 }
 
-/// Reads IA32_TSC_DEADLINE of the stage B VP's APIC side that `lock` holds, with history
-/// `instance`, as the vLAPIC keeps it, whatever the timer's mode, in one read hold: `None` for a
-/// slot that holds no APIC side. It returns the history's entry for the side that it read, whose
-/// activity is an APIC side's, never a shutdown, and whose events come from sources that hv-spec
-/// permits at the VP (`apic::sourced`). The VP port refreshes a held VP's view from that side.
-// Only ghost code reads `instance`, and plain builds erase ghost code.
-#[allow(unused_variables)]
-pub fn deadline(
-    lock: &RwLock<LocalCell, LocalPred>,
-    instance: Tracked<&LocalHistory::Instance>,
-) -> (r: (Option<u64>, Tracked<LocalHistory::history>))
-    requires
-        lock.pred().inst == instance@.id(),
-    ensures
-        r.1@.instance_id() == instance@.id(),
-        r.0 is None <==> r.1@.value() is None,
-        r.0 matches Some(d) ==> d == r.1@.value()->Some_0.deadline,
-        r.1@.value() matches Some(v) ==> {
-            &&& !(v.activity is Shutdown)
-            &&& sourced(v.events, lock.pred().vp.partition)
-        },
-{
-    let handle = lock.acquire_read();
-    let cell = handle.borrow();
-    let tracked found = instance.borrow().observe(cell.clock.borrow());
-    if let Some(l) = &cell.local {
-        let d = l.vlapic.deadline();
-        handle.release_read();
-        return (Some(d), Tracked(found));
-    }
-    handle.release_read();
-    (None, Tracked(found))
-}
-
 /// Writes SetVpRegisters' `entries` to the registers that a stage B VP's APIC side holds, which
 /// `lock` holds, with history `instance`, in one write hold, as `Local::set_registers` takes them,
 /// on a VP whose physical addresses have `width` bits. It returns `None` for a slot that holds no
@@ -330,7 +308,8 @@ pub fn deadline(
 /// IA32_TSC_DEADLINE as the vLAPIC keeps it after the hold, and the history's entries for the side
 /// that the hold found, whose activity is never a shutdown and whose events are tied and come
 /// from sources that hv-spec permits at the VP, and for the one that it left: one write if the
-/// side took them, and none if it didn't.
+/// side took them, and none if it didn't. The deadline comes with CR8, the TPR's class, as the VP
+/// port keeps both (`Cached`).
 ///
 /// The side checks only its own registers, so its caller keeps the call all or none, and
 /// hv-spec's (`decode::vp::registers_call`):
@@ -350,7 +329,7 @@ pub fn write(
     instance: Tracked<&LocalHistory::Instance>,
     entries: &[(u32, u128)],
     width: u64,
-) -> (r: (Option<(bool, u64)>, Tracked<Entries>))
+) -> (r: (Option<(bool, Cached)>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
         width < 64,
@@ -360,7 +339,7 @@ pub fn write(
         r.0 is None <==> r.1@.0.value() is None,
         r.0 matches Some((true, _)) ==> r.1@.1.key() == r.1@.0.key() + 1,
         !(r.0 matches Some((true, _))) ==> r.1@.1 == r.1@.0,
-        r.0 matches Some((_, d)) ==> d == r.1@.1.value()->Some_0.deadline,
+        r.0 matches Some((_, d)) ==> d == cached(r.1@.1.value()->Some_0),
         r.1@.1.value() matches Some(after) ==> !(after.activity is Shutdown),
         r.1@.0.value() matches Some(found) ==> {
             &&& r.0->Some_0.0 == (written(found, width, entries@, entries@.len()) is Some)
@@ -382,14 +361,14 @@ pub fn write(
     };
     let ghost start = view_of(Some(l))->Some_0;
     if !l.set_registers(entries, width) {
-        let d = l.vlapic.deadline();
+        let d = l.cached();
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
         return (Some((false, d)), Tracked((found, found)));
     }
     proof {
         proofs::lemma_entries_sourced(start, width, entries@, lock.pred().vp.partition);
     }
-    let d = l.vlapic.deadline();
+    let d = l.cached();
     let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (Some((true, d)), Tracked((found, after)))

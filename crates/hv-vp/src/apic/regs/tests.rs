@@ -203,7 +203,7 @@ fn a_hold_writes_every_entry_or_none() {
     let write_to = |entries: &[(u32, u128)]| {
         write(&lock, Tracked::assume_new(), entries, 39)
             .0
-            .map(|(ok, _)| ok)
+            .map(|(ok, (_, cr8))| (ok, cr8))
     };
     let read_from = || {
         read(&lock, Tracked::assume_new())
@@ -211,9 +211,10 @@ fn a_hold_writes_every_entry_or_none() {
             .expect("an APIC side")
             .0
     };
-    assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 3)]), Some(false));
+    // The hold returns CR8, the TPR's class, as it leaves the side.
+    assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 3)]), Some((false, 0)));
     assert_eq!((read_from().cr8, read_from().activity), (0, 0));
-    assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 2)]), Some(true));
+    assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 2)]), Some((true, 4)));
     assert_eq!((read_from().cr8, read_from().activity), (4, 2));
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");

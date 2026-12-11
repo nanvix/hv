@@ -39,6 +39,9 @@ use hv_vlapic::registers::state::STATE_DWORDS;
 use super::history::LocalHistory;
 #[cfg(verus_only)]
 use super::plan::spec::tied_view;
+use super::regs::Cached;
+#[cfg(verus_only)]
+use super::regs::spec::cached;
 use super::send::Entries;
 use super::{Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
@@ -111,18 +114,20 @@ impl Local {
 /// `None` for a slot that holds no APIC side. It returns the history's entry for the side that it
 /// read, whose activity is never a shutdown, whose events are tied to its vLAPIC, whose registers
 /// are as hv-vlapic's always are (`model::vlapic_wf`), and whose events come from sources that
-/// hv-spec permits at the VP.
+/// hv-spec permits at the VP. The deadline comes with CR8, the TPR's class, as the VP port keeps
+/// both (`regs::Cached`).
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory::Instance>) -> (r:
-    (Option<([u32; STATE_DWORDS], u64)>, Tracked<LocalHistory::history>))
+    (Option<([u32; STATE_DWORDS], Cached)>, Tracked<LocalHistory::history>))
     requires
         lock.pred().inst == instance@.id(),
     ensures
         r.1@.instance_id() == instance@.id(),
         r.0 is None <==> r.1@.value() is None,
-        r.0 matches Some((s, d)) ==> reported(r.1@.value()->Some_0, s@) && d
-            == r.1@.value()->Some_0.deadline,
+        r.0 matches Some((s, d)) ==> reported(r.1@.value()->Some_0, s@) && d == cached(
+            r.1@.value()->Some_0,
+        ),
         r.1@.value() matches Some(found) ==> {
             &&& !(found.activity is Shutdown)
             &&& tied_view(found)
@@ -135,7 +140,7 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
     let tracked found = instance.borrow().observe(cell.clock.borrow());
     if let Some(l) = &cell.local {
         let s = l.state();
-        let d = l.vlapic.deadline();
+        let d = l.cached();
         proof {
             l.vlapic.lemma_wf();
             l.vlapic.lemma_ids();
@@ -157,6 +162,7 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
 /// registers are as hv-vlapic's always are (`model::vlapic_wf`), and for the one that it left: one
 /// write if the side took it, and none if it didn't. The history's view holds the latched INIT
 /// and SIPI as events, which a state that the side takes drops with its `init` and `sipi` fields.
+/// The deadline comes with CR8, the TPR's class, as the VP port keeps both (`regs::Cached`).
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(
@@ -164,7 +170,7 @@ pub fn write(
     instance: Tracked<&LocalHistory::Instance>,
     s: &[u32; STATE_DWORDS],
     take: bool,
-) -> (r: (Option<(bool, u64)>, Tracked<Entries>))
+) -> (r: (Option<(bool, Cached)>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
     ensures
@@ -173,7 +179,7 @@ pub fn write(
         r.0 is None <==> r.1@.0.value() is None,
         (take && r.0 matches Some((true, _))) ==> r.1@.1.key() == r.1@.0.key() + 1,
         !(take && r.0 matches Some((true, _))) ==> r.1@.1 == r.1@.0,
-        r.0 matches Some((_, d)) ==> d == r.1@.1.value()->Some_0.deadline,
+        r.0 matches Some((_, d)) ==> d == cached(r.1@.1.value()->Some_0),
         r.1@.1.value() matches Some(after) ==> {
             &&& !(after.activity is Shutdown)
             &&& sourced(after.events, lock.pred().vp.partition)
@@ -204,12 +210,12 @@ pub fn write(
     }
     if !take {
         let ok = l.takes_state(s);
-        let d = l.vlapic.deadline();
+        let d = l.cached();
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
         return (Some((ok, d)), Tracked((found, found)));
     }
     if !l.set_state(s) {
-        let d = l.vlapic.deadline();
+        let d = l.cached();
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
         return (Some((false, d)), Tracked((found, found)));
     }
@@ -217,7 +223,7 @@ pub fn write(
         proofs::lemma_state_sources(start.events, l.vlapic@.1, nmi_of(s@));
         super::lemma_sourced(start.events, l.events@, lock.pred().vp.partition);
     }
-    let d = l.vlapic.deadline();
+    let d = l.cached();
     let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (Some((true, d)), Tracked((found, after)))

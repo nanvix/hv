@@ -5,6 +5,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
+use hv_hwspec::lapic::cr8_from_tpr;
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::TSC;
 use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
@@ -23,8 +24,9 @@ use hv_virt::guest::{Reg, Segment};
 use super::super::xsave::spec::mxcsr_loaded;
 use super::Loc;
 use crate::apic::history::LocalView;
+use crate::apic::regs::fold::lemma_side_class;
 use crate::apic::regs::setup::lemma_names;
-use crate::apic::regs::spec::{side_name, side_regs};
+use crate::apic::regs::spec::{side_name, side_regs, tpr_class};
 use crate::exits::OWNED_CR4;
 use crate::record::Record;
 use crate::record::spec::determined;
@@ -737,7 +739,8 @@ pub proof fn lemma_refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record
 /// A stage B VP's view refreshed from its record and its APIC side, whose activity is never a
 /// shutdown, agrees with the record, and differs from the view only in its registers, its
 /// activity, and its pending events, which are the side's. Its activity is a shutdown exactly when
-/// the record's is. It marks a stage B VP (`ports::spec::stage_b`).
+/// the record's is. It marks a stage B VP (`ports::spec::stage_b`), and its CR8 reads as the side's
+/// (`apic::regs::spec::tpr_class`).
 pub proof fn lemma_refreshed_b<B: ControlBlock>(
     vp: Vp,
     features: u64,
@@ -759,6 +762,9 @@ pub proof fn lemma_refreshed_b<B: ControlBlock>(
             <==> rec.block.guest().activity@ is Shutdown,
         reg_value(refreshed_b(vp, features, rec, side).regs, name::TSC_DEADLINE.0 as nat)
             == side.deadline as int,
+        tpr_class(refreshed_b(vp, features, rec, side).regs) == cr8_from_tpr(
+            side.apic.ints.tpr,
+        ) as int,
         refreshed_b(vp, features, rec, side).regs == side_regs(held(rec, features), side),
         refreshed_b(vp, features, rec, side).activity
             == if rec.block.guest().activity@ is Shutdown {
@@ -779,6 +785,7 @@ pub proof fn lemma_refreshed_b<B: ControlBlock>(
     }
     assert(names().contains(XSAVE_REST));
     assert(!apic_names().contains(XSAVE_REST));
+    lemma_side_class(held(rec, features), side);
 }
 
 /// The registers that a held stage B VP's view keeps under its APIC side's when a call refreshes
@@ -813,7 +820,8 @@ pub closed spec fn refreshed_side<B: ControlBlock>(
 /// (`refreshed_side`), agrees with the record too, and differs from the view only in its
 /// registers, which are the side's over `side_base`'s, its activity, which is the side's, or a
 /// shutdown if the record's is, and its pending events, which are the side's. So a shut-down VP
-/// keeps every register but its vLAPIC's. It marks a stage B VP (`ports::spec::stage_b`).
+/// keeps every register but its vLAPIC's, and its CR8 reads as the side's
+/// (`apic::regs::spec::tpr_class`). It marks a stage B VP (`ports::spec::stage_b`).
 pub proof fn lemma_refreshed_side<B: ControlBlock>(
     vp: Vp,
     features: u64,
@@ -837,6 +845,7 @@ pub proof fn lemma_refreshed_side<B: ControlBlock>(
                 side.activity
             }
             &&& reg_value(r.regs, name::TSC_DEADLINE.0 as nat) == side.deadline as int
+            &&& tpr_class(r.regs) == cr8_from_tpr(side.apic.ints.tpr) as int
             &&& stage_b(r)
             &&& shut ==> r.regs.remove_keys(vlapic_names()) == vp.regs.remove_keys(vlapic_names())
         }),
@@ -844,6 +853,7 @@ pub proof fn lemma_refreshed_side<B: ControlBlock>(
     broadcast use vstd::set_lib::range_set_properties;
 
     lemma_refreshed_b(vp, features, rec, side);
+    lemma_side_class(side_base(vp, features, rec), side);
     if rec.block.guest().activity@ is Shutdown {
         let r = refreshed_side(vp, features, rec, side);
         // Outside the vLAPIC's names, the side's registers are the view's own.

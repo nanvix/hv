@@ -11,7 +11,7 @@
 mod mock;
 
 use std::alloc::{GlobalAlloc, Layout, System, alloc_zeroed};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use hv_abi_verus::boot::PARTITION_BYTES;
 use hv_abi_verus::register::register_name as name;
@@ -68,6 +68,8 @@ thread_local! {
     static ALLOCATED: Cell<usize> = const { Cell::new(0) };
     /// The CPUs for which the port requested a timer rearm during this call.
     static REARMS: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
+    /// The bytes that the port last wrote to the root's RAM: a VP's register page.
+    static WRITTEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The system's allocator, which counts the bytes that it hands out on each thread.
@@ -129,8 +131,8 @@ impl Blocks<Block> for Host {
         unreachable!()
     }
 
-    unsafe fn write_root(_: u64, _: &[u8]) {
-        unreachable!()
+    unsafe fn write_root(_: u64, bytes: &[u8]) {
+        WRITTEN.with(|written| *written.borrow_mut() = bytes.to_vec());
     }
 
     unsafe fn write_hypercall_page(_: u64) {
@@ -731,6 +733,40 @@ fn a_held_stage_b_vp_writes_its_slots_side_and_only_an_activity_write_drops_the_
         assert_eq!(l.activity, hv_vp::apic::Activity::Active);
         assert_eq!((l.init, l.sipi), (false, None));
     });
+}
+
+/// The CR8 that VP `i` of `P`'s register page shows once the port rewrites it: its word 47.
+fn page_cr8(port: &Port, i: u32) -> u64 {
+    let _ = port.rewrite_page(P, i);
+    let page = WRITTEN.with(RefCell::take);
+    u64::from_le_bytes(page[8 * 47..8 * 48].try_into().unwrap())
+}
+
+#[test]
+fn a_stage_b_vps_register_page_shows_its_tprs_class_as_cr8() {
+    let (mut port, directory, mut frames) = port(1..=8);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], false),
+        Ok(())
+    );
+    // A stage A VP's page shows its record's CR8.
+    port.set(P, 1, name::CR8.0, 4);
+    assert_eq!(page_cr8(&port, 1), 4);
+    // A stage B VP's shows the class of its side's TPR, which its record's CR8 doesn't reach: 0 at
+    // power-up, then what the side's write of CR8 left.
+    port.set(P, 0, name::CR8.0, 9);
+    assert_eq!(page_cr8(&port, 0), 0);
+    assert!(port.set_apic(P, 0, &[(name::CR8.0, 5)]).0);
+    assert_eq!(page_cr8(&port, 0), 5);
+    port.finalize(P);
+    // A run sets the TPR's class to 3, which the next hold reads from the side.
+    on_side(directory, 0, |l| assert!(l.vlapic.set_cr8(3)));
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(page_cr8(&port, 0), 3);
+    assert!(port.set_apic(P, 0, &[(name::CR8.0, 6)]).0);
+    assert_eq!(page_cr8(&port, 0), 6);
+    port.release();
 }
 
 #[test]

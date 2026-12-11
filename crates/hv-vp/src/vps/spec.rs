@@ -13,7 +13,7 @@ use super::policy::spec::limits_ok;
 use super::regs::spec::agrees;
 use super::xsave::spec::table_ok;
 use super::*;
-use crate::apic::regs::spec::reads_side;
+use crate::apic::regs::spec::{reads_side, tpr_class};
 use crate::apic::{activity_view, from_child, sourced, tied, view_of};
 use crate::directory::protocol::Status;
 use crate::directory::slot::MAX_CPUS;
@@ -146,7 +146,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// VP's, its run page and frames are the view's, and it holds a claim on its record while
     /// the port owns the record, which can then be parked, agrees with the view, and has the
     /// entry's limits. A stage B VP's entry then also holds its view's IA32_TSC_DEADLINE, which
-    /// its record doesn't (`regs::spec::holds`), and in setup, its record holds its APIC side
+    /// its record doesn't (`regs::spec::holds`), and its view's CR8, the TPR's class
+    /// (`apic::regs::spec::tpr_class`), and in setup, its record holds its APIC side
     /// (`side_wf`), whose registers and activity the view holds (`side_view`) and whose pending
     /// events are exactly the view's. The view marks a stage B VP
     /// (`ports::spec::stage_b`) exactly when the entry's stage (`apic`) says so, which is the
@@ -187,6 +188,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 == l.events@)
             &&& c.record().apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int
+            &&& c.record().apic ==> tpr_class(vp.regs) == e.cr8 as int
             &&& c.record().apic == e.apic
         })
         &&& limits_ok(vp.cpuid, e.limits)
@@ -204,6 +206,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             &&& !e.stale ==> agrees(vp, e.limits.features, t.value().1)
             &&& !e.stale && t.value().1.apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int
+            &&& !e.stale && t.value().1.apic ==> tpr_class(vp.regs) == e.cr8 as int
             &&& !e.stale ==> t.value().1.apic == e.apic
         })
         &&& phase == directory::Phase::Setup ==> !(vp.activity is Shutdown)

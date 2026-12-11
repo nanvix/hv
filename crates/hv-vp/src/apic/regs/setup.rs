@@ -14,6 +14,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::access::LVT_MASK;
+use hv_hwspec::lapic::cr8_from_tpr;
 use hv_hwspec::lapic::mode::{init, power_up};
 use hv_hwspec::lapic::timer::timer_mode;
 use hv_partition::ports::spec::{apic_fold, apic_held, apic_read, apic_written};
@@ -33,7 +34,7 @@ use hv_vlapic::regs::VERSION;
 
 use super::fold::{lemma_fold, lemma_folds, lemma_side_regs, lemma_word_clear};
 use super::spec::{
-    absent_value, activity_state, held, read, reads_side, side_name, side_regs, written,
+    absent_value, activity_state, held, read, reads_side, side_name, side_regs, tpr_class, written,
 };
 use crate::apic::history::LocalView;
 
@@ -172,6 +173,19 @@ pub proof fn lemma_reads_read(v: Vp, l: LocalView, n: nat)
     lemma_timer_mode(timer);
     assert(((timer >> 17u32) & 3u32) as u64 == (timer as u64 >> 17u64) & 3u64) by (bit_vector);
     assert(lvt_entry(v.regs, 1) == timer);
+}
+
+/// Registers `regs` that hold APIC side `l` as hv-spec's model reads them (`spec::reads_side`)
+/// hold its TPR's class (`spec::tpr_class`), the side's CR8 (`spec::read`).
+pub proof fn lemma_reads_class(regs: Regs, l: LocalView)
+    requires
+        reads_side(regs, l),
+    ensures
+        tpr_class(regs) == cr8_from_tpr(l.apic.ints.tpr) as int,
+{
+    assert(stored(APIC_TPR));
+    let tpr = l.apic.ints.tpr;
+    assert(tpr >> 4u8 == tpr / 16u8) by (bit_vector);
 }
 
 /// Registers `a` and `b` hold the same APIC side as hv-spec's model reads them: each stored

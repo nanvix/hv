@@ -51,12 +51,12 @@ use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use super::spec::{apic_fold, apic_held, apic_read, apic_written, stage_b};
+use super::spec::{apic_fold, apic_held, apic_read, apic_written, page_reads, stage_b};
 #[cfg(verus_only)]
 use super::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled, root_page};
 use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
-use crate::partition::vp::page::{reads, shows};
+use crate::partition::vp::page::shows;
 #[cfg(verus_only)]
 use crate::partition::vp::spec::regs_of;
 use hv_abi_verus::register::register_name as name;
@@ -682,9 +682,10 @@ pub trait Vps: Sized {
 
     /// Rewrites the register page of VP `i` of child `p`, which is still, from the VP's state, with
     /// no field dirty (docs/abi.md, "Page 1, registers"), and returns the bytes that it wrote
-    /// there: each register as `get` reads it. A call that changes the VP's state does it when it
-    /// succeeds, so that the VMM's copy of the registers is current and the dirty bits that the
-    /// call took are clear. The page is the root's, which the view doesn't hold.
+    /// there: each register as GetVpRegisters reads it (`spec::page_reads`), so a stage B VP's CR8
+    /// as its TPR's class. A call that changes the VP's state does it when it succeeds, so that the
+    /// VMM's copy of the registers is current and the dirty bits that the call took are clear. The
+    /// page is the root's, which the view doesn't hold.
     fn rewrite_page(&self, p: u16, i: u32) -> (r: Ghost<Seq<u8>>)
         requires
             self.wf(),
@@ -693,7 +694,7 @@ pub trait Vps: Sized {
                 VpRef { partition: p as nat, index: i as nat },
             ),
         ensures
-            shows(r@, reads(self.vps(p as nat)[i as nat].regs)),
+            shows(r@, page_reads(self.vps(p as nat)[i as nat])),
     ;
 
     /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:
