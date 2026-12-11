@@ -410,7 +410,6 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         r.1 matches Some(c) ==> bus.holds(c) && c.status() is Running && M::parked(c.record()),
 {
     let (slot, key) = bus.slot();
-    let bus = HeldBus::new(bus);
     let mut claim = match slot.hold(binding.cpu) {
         Ok(c) => c,
         Err(Observed::Shutdown) => {
@@ -420,6 +419,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             return (Err(Refusal::Slot(o)), None);
         },
     };
+    let bus = HeldBus::new(bus, Ghost(claim));
     // The PIC's vector in a stage B VP's run page, which stays there until the VP's run injects
     // it (`take_injection`).
     let mut pic: Option<u8> = None;

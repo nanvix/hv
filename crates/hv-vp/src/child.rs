@@ -73,7 +73,7 @@ use crate::directory::events::spec::{after, quiet, shows, standing};
 use crate::directory::ipi::Trace;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
-use crate::directory::slot::Slot;
+use crate::directory::slot::{Claim, Slot};
 use crate::directory::{Directory, Records};
 #[cfg(verus_keep_ghost)]
 use crate::dispatch::latch::spec::expiry;
@@ -470,9 +470,9 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
     }
 }
 
-/// The APIC bus of a dispatch that checked it well formed (`ApicBus::wf`), which the dispatch hands
-/// its run: the run's steps take the bus from it (`bus`), with no proof of their own that it's well
-/// formed.
+/// The APIC bus of a dispatch that holds the bus's slot and checked the bus well formed
+/// (`ApicBus::wf`), which the dispatch hands its run: the run's steps take the bus from it (`bus`),
+/// with no proof of their own that it's well formed, and can't build one for another slot (`new`).
 pub struct HeldBus<'b, 'a, R, M: Records<R>, K: Kick> {
     bus: &'b ApicBus<'a, R, M, K>,
 }
@@ -488,10 +488,12 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         *self.bus
     }
 
-    /// Bus `bus`, which is well formed.
-    pub fn new(bus: &'b ApicBus<'a, R, M, K>) -> (h: Self)
+    /// Bus `bus`, which is well formed, for the dispatch that holds its slot, with claim `claim`
+    /// (`ApicBus::holds`): no code that doesn't hold the slot can check its bus.
+    pub fn new(bus: &'b ApicBus<'a, R, M, K>, Ghost(claim): Ghost<Claim<R, M>>) -> (h: Self)
         requires
             bus.wf(),
+            bus.holds(claim),
         ensures
             h@ == *bus,
     {
