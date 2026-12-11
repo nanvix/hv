@@ -252,7 +252,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             i += 1;
         }
         if out.empty_destination {
-            self.entries[p as usize].empty_destinations.add(1);
+            self.count_empty_destination(p);
         }
         (out, Ghost(Trace { visits, receiver: fallback }))
     }

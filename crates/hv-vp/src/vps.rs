@@ -94,6 +94,7 @@ use spec::{distinct, frame_set, side_view, side_wf, unclaimed, with_frames};
 use xsave::spec::{features_ok, lemma_limits_features};
 
 pub mod blocks;
+pub mod interrupt;
 pub mod page;
 pub mod policy;
 #[cfg(verus_keep_ghost)]

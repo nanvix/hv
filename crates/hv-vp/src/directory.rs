@@ -361,6 +361,13 @@ impl<R, M: Records<R>> Directory<R, M> {
         self.entries[p as usize].empty_destinations.get()
     }
 
+    pub(crate) fn count_empty_destination(&self, p: u64)
+        requires
+            p < self.len(),
+    {
+        self.entries[p as usize].empty_destinations.add(1);
+    }
+
     /// Partition `p`'s TSC offset, which every entry of its VPs writes to their control blocks.
     pub fn tsc_offset(&self, p: u64) -> u64
         requires

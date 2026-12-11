@@ -638,6 +638,68 @@ fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
 }
 
 #[test]
+fn setup_bus_nmis_match_claimed_records_before_their_slots_have_sides() {
+    let (mut port, directory, mut frames) = port(1..=16);
+    let send = |port: &mut Port, dest, logical| {
+        port.deliver_setup_nmi(P, dest, logical, Ghost::assume_new())
+            .0
+    };
+    assert!(send(&mut port, 0xff, false).empty_destination);
+    port.open(2);
+    for (p, i, start) in [(P, 7, 0x80), (P, 8, 0x82), (P, 255, 0x84), (2, 7, 0x86)] {
+        assert_eq!(
+            port.create(&mut frames, p, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+    }
+    let base = name::APIC_BASE.0;
+    let activity = name::INTERNAL_ACTIVITY_STATE.0;
+    for (p, i, id, state) in [(P, 7, 9, 2), (P, 8, 8, 1), (2, 7, 9, 2)] {
+        assert!(
+            port.set_apic(
+                p,
+                i,
+                &[
+                    (name::INITIAL_APIC_ID.0, id),
+                    (base, 0xfee0_0c00),
+                    (activity, state)
+                ]
+            )
+            .0
+        );
+    }
+    assert!(port.set_apic(P, 255, &[(base, 0xfee0_0000)]).0);
+
+    let miss = send(&mut port, 255, false);
+    assert!(miss.empty_destination);
+    assert_eq!(miss.wake.0, [0; 32]);
+    let mut wake = [0; 32];
+    wake[0] = 0x80;
+    let physical = send(&mut port, 9, false);
+    assert_eq!(
+        physical.wake.0, wake,
+        "the APIC ID need not be the VP index"
+    );
+    assert_eq!(port.get_apic_state(P, 8)[21] & 4, 0);
+    for _ in 0..2 {
+        let out = send(&mut port, (1 << 9) | (1 << 8), true);
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, wake, "only the halted VP, even on a repeat");
+    }
+    assert_eq!(port.empty_destinations(P), 2);
+    assert_eq!(port.empty_destinations(2), 0);
+    for i in [7, 8] {
+        assert_eq!(port.get_apic_state(P, i)[21] & 4, 4);
+        assert!(!directory.slot(P.into(), i.into()).events().nmi);
+    }
+    assert_eq!(port.get_apic_state(2, 7)[21] & 4, 0);
+    port.finalize(P);
+    for (i, pending) in [(7, true), (8, true), (255, false)] {
+        on_side(directory, i, |l| assert_eq!(l.nmi, pending));
+    }
+}
+
+#[test]
 fn a_setup_fixed_interrupt_never_reaches_the_stage_a_slot() {
     let (mut port, directory, mut frames) = port(1..=4);
     assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
