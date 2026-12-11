@@ -93,7 +93,9 @@ flowchart LR
   LINT1 entry always edge-triggered ([below](#choices-where-the-sdm-leaves-room)), an INIT entry latches an INIT as an
   IPI's does, and an ExtINT entry leaves the delivery to the window; an SMI entry, since children have no SMM, and a
   reserved delivery mode deliver nothing. At a globally disabled vLAPIC, LINT1 is the VP's NMI input, and LINT0 its
-  INTR input, which leaves the delivery to the window too.
+  INTR input, which leaves the delivery to the window too. Wake eligibility follows the receipt, not a change
+  in an IRR bit: a fixed LVT vector that already pends is still received, as is an illegal LVT vector that the
+  vLAPIC records as an error. A masked pulse or one left to the PIC is not a wake.
 
 **EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
 broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming

@@ -58,6 +58,7 @@ use vstd::tokens::InstanceId;
 pub mod access;
 pub mod halt;
 pub mod latch;
+pub mod pin;
 pub mod plan;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod proofs;
