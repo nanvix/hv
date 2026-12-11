@@ -1128,6 +1128,7 @@ fn reports_the_counters_or_why_there_are_none() {
     MemoryCalls::end_reps(&mut t, pre());
     // Stats reports the table's own counters: one mapped page, and the pool frames that hold the
     // child's tables.
+    t.directory().empty_destinations.insert(1, 7);
     let counts = t.partition_counts(1).unwrap();
     assert_eq!(counts.mapped_pages, 1);
     assert!(counts.pool_frames > 0);
@@ -1135,6 +1136,7 @@ fn reports_the_counters_or_why_there_are_none() {
         vps: counts.vps as u64,
         mapped_pages: counts.mapped_pages,
         pool_frames: counts.pool_frames,
+        empty_destinations: 7,
     };
     assert_eq!(t.partition_stats(pre(), 1), Ok(stats));
     assert_eq!(t.partition_stats(pre(), 2), Err(code::INVALID_PARTITION_ID));

@@ -1300,6 +1300,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         n
     }
 
+    fn empty_destinations(&self, p: u16) -> u64 {
+        self.directory.empty_destinations(p as u64)
+    }
+
     fn vp_frames(&self, p: u16) -> (n: u64) {
         let ghost owners = self.owners_of(p as nat);
         proof {

@@ -288,7 +288,12 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 StatsScope::PARTITION => {
                     let partition = state.partition(partition)?;
                     let mapped = partition.mappings.iter().map(|m| m.size / PAGE_SIZE as u64);
-                    vec![partition.vps.len() as u64, mapped.sum(), 0]
+                    vec![
+                        partition.vps.len() as u64,
+                        mapped.sum(),
+                        0,
+                        partition.empty_destinations,
+                    ]
                 }
                 StatsScope::VP => {
                     let vp = state.partition(partition)?.vp(vp)?;
@@ -505,8 +510,11 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 destination,
                 vector,
             });
+            if partition.wake.is_none() {
+                partition.empty_destinations = partition.empty_destinations.wrapping_add(1);
+            }
             // hvdrv copies the prefix of hv's output page that the caller asks for.
-            let wake = &partition.wake.0;
+            let wake = partition.wake.unwrap_or_default().0;
             let length = output.len().min(wake.len());
             output[..length].copy_from_slice(&wake[..length]);
             output[length..].fill(0);

@@ -43,7 +43,9 @@ fn a_named_drop_is_not_an_empty_destination_even_without_a_wake() {
         level: true,
     };
     let (miss, _) = d.deliver_fixed(1, 0, Fixed { dest: 1, ..q }, &no_kick);
+    assert_eq!(d.empty_destinations(1), 1);
     let (drop, _) = d.deliver_fixed(1, 0, q, &no_kick);
+    assert_eq!(d.empty_destinations(1), 1);
     assert!(miss.empty_destination);
     assert!(!drop.empty_destination);
     assert_eq!(miss.wake.0, [0; 32]);
@@ -146,6 +148,7 @@ fn a_bus_nmi_needs_a_destination_match_but_not_software_enablement() {
     }
     slot.park(running);
     assert_eq!(kicks.get(), 2);
+    assert_eq!(d.empty_destinations(1), 1);
     for (p, i, nmi) in [
         (1, 7, true),
         (1, 8, true),

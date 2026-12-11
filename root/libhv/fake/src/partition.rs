@@ -30,9 +30,9 @@ pub(crate) struct Partition {
     pub(crate) vps: BTreeMap<u32, Vp>,
     /// Stage B: the interrupts that `ASSERT_VIRTUAL_INTERRUPT` took, in order.
     pub(crate) virtual_interrupts: Vec<VirtualInterruptCall>,
-    /// Stage B: the wake set that `ASSERT_VIRTUAL_INTERRUPT` answers, which a test sets: the fake
-    /// keeps no VP halted.
-    pub(crate) wake: WakeSet,
+    /// Simulated destination match and its wake set. A named VP need not wake.
+    pub(crate) wake: Option<WakeSet>,
+    pub(crate) empty_destinations: u64,
 }
 
 /// A destination-based interrupt that the fake took: `ASSERT_VIRTUAL_INTERRUPT`'s input, after
@@ -64,7 +64,8 @@ impl Default for Partition {
             mappings: Vec::new(),
             vps: BTreeMap::new(),
             virtual_interrupts: Vec::new(),
-            wake: WakeSet::default(),
+            wake: None,
+            empty_destinations: 0,
         }
     }
 }

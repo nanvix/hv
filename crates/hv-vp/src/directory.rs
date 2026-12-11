@@ -107,6 +107,48 @@ pub enum Phase {
 }
 
 struct_with_invariants! {
+    /// A diagnostic count that any CPU reads and changes, which no proof reads.
+    struct Counter {
+        value: AtomicU64<_, (), _>,
+    }
+
+    #[verifier::type_invariant]
+    spec fn wf(&self) -> bool {
+        invariant on value is (v: u64, g: ()) {
+            true
+        }
+    }
+}
+
+impl Counter {
+    fn new() -> Self {
+        Counter { value: AtomicU64::new(Ghost(()), 0, Tracked(())) }
+    }
+
+    fn get(&self) -> u64 {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => load(); ghost g => {})
+    }
+
+    /// Adds `n`, wrapping around.
+    fn add(&self, n: u64) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => fetch_add_wrapping(n); ghost g => {});
+    }
+
+    fn clear(&self) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => store(0); ghost g => {});
+    }
+}
+
+struct_with_invariants! {
     /// The entry of a partition identifier.
     pub struct Entry {
         phase: AtomicU64<_, (), _>,
@@ -115,6 +157,7 @@ struct_with_invariants! {
         guest_os_id: AtomicU64<_, (), _>,
         hypercall_msr: AtomicU64<_, (), _>,
         page_count: AtomicU64<_, (), _>,
+        empty_destinations: Counter,
     }
 
     #[verifier::type_invariant]
@@ -233,7 +276,17 @@ impl<R, M: Records<R>> Directory<R, M> {
             let guest_os_id = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let hypercall_msr = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let page_count = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            entries.push(Entry { phase, tsc_offset, msrs, guest_os_id, hypercall_msr, page_count });
+            entries.push(
+                Entry {
+                    phase,
+                    tsc_offset,
+                    msrs,
+                    guest_os_id,
+                    hypercall_msr,
+                    page_count,
+                    empty_destinations: Counter::new(),
+                },
+            );
             p += 1;
         }
         Directory { entries, slots, cpus, rules }
@@ -280,7 +333,7 @@ impl<R, M: Records<R>> Directory<R, M> {
         }
     }
 
-    /// Sets partition `p`'s phase.
+    /// Sets partition `p`'s phase. Setup starts a new child's counters even when it reuses an ID.
     pub fn set_phase(&self, p: u64, phase: Phase)
         requires
             p < self.len(),
@@ -291,10 +344,21 @@ impl<R, M: Records<R>> Directory<R, M> {
         }
         let v = match phase {
             Phase::None => PHASE_NONE,
-            Phase::Setup => PHASE_SETUP,
+            Phase::Setup => {
+                entry.empty_destinations.clear();
+                PHASE_SETUP
+            },
             Phase::Finalized => PHASE_FINALIZED,
         };
         atomic_with_ghost!(&entry.phase => store(v); ghost g => {});
+    }
+
+    /// The VMM interrupts whose destination named no VP of this child.
+    pub(crate) fn empty_destinations(&self, p: u64) -> u64
+        requires
+            p < self.len(),
+    {
+        self.entries[p as usize].empty_destinations.get()
     }
 
     /// Partition `p`'s TSC offset, which every entry of its VPs writes to their control blocks.

@@ -381,6 +381,13 @@ pub trait Vps: Sized {
             self.wf(),
     ;
 
+    /// The destination-based VMM interrupts that named no VP of child `p`, for GetStats.
+    fn empty_destinations(&self, p: u16) -> u64
+        requires
+            self.wf(),
+            self.phase(p as nat) is Some,
+    ;
+
     /// The number of pool frames that child `p`'s VPs' records hold, its metadata in the VP
     /// directory, which GetStats counts among the child's (hv-abi's `PartitionStats`).
     fn vp_frames(&self, p: u16) -> (n: u64)

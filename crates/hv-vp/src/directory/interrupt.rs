@@ -143,6 +143,9 @@ impl<R, M: Records<R>> Directory<R, M> {
             }
             i += 1;
         }
+        if out.empty_destination {
+            self.entries[p as usize].empty_destinations.add(1);
+        }
         (out, Ghost(visits))
     }
 }
