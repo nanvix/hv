@@ -70,9 +70,11 @@ pub enum Receipt<A> {
 }
 
 /// What each receiver of an ICR write takes (`spec::decoded`): a fixed or lowest-priority IPI's
-/// interrupt, an NMI, an INIT, or a SIPI with the ICR's vector. An SMI, a reserved delivery mode,
-/// and an INIT level de-assert (level 0, trigger mode level), which processors since the Pentium 4
-/// ignore, deliver nothing, as the root's ICR emulation has it (`icr`).
+/// interrupt, an NMI, an INIT, or a SIPI with the ICR's vector. An SMI and a reserved delivery
+/// mode deliver nothing. Neither does an INIT level de-assert (level 0, trigger mode level), which
+/// Linux sends right after each INIT: Pentium 4 and later processors send it as one more INIT,
+/// which changes nothing at a CPU that an INIT has just reset, and hv ignores it, as KVM and Xen do
+/// and as the root's ICR emulation has it (`icr::spec::init_deassert`).
 pub fn decode(icr: u64, x2apic: bool) -> (p: Option<Pend>)
     ensures
         p == decoded(icr, x2apic),
