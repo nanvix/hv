@@ -51,8 +51,8 @@ pub struct Directory {
     /// inactive too, and their internal activity state reads 1 (`get_apic`).
     pub sipi: BTreeSet<(u16, u32)>,
     /// The task priority that a stage B VP's APIC side holds, 0 unless set, whose class its CR8
-    /// reads (`get_apic`), as hv-spec derives CR8 from the TPR: a write of CR8 to the record
-    /// (`set`) doesn't reach it.
+    /// reads (`get_apic`), and its register page shows (`rewrite_page`), as hv-spec derives CR8
+    /// from the TPR: a write of CR8 to the record (`set`) doesn't reach it.
     pub tpr: BTreeMap<(u16, u32), u64>,
     /// The `APIC` states that SetVpState last set of the stage B VPs, whose IRR words the VPs'
     /// events give instead (`get_apic_state`).
@@ -329,7 +329,16 @@ impl Vps for Directory {
     fn rewrite_page(&self, p: u16, i: u32) -> Ghost<Seq<u8>> {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
-        let get = |name: RegisterName| self.get(p, i, name.0);
+        // A stage B VP's CR8 reads as its TPR's class, as GetVpRegisters reads it (`get_apic`).
+        let tpr = self
+            .regs
+            .get(&(p, i))
+            .is_some_and(stage_b)
+            .then(|| self.tpr.get(&(p, i)).copied().unwrap_or(0));
+        let get = |n: RegisterName| match tpr {
+            Some(tpr) if n.0 == name::CR8.0 => u128::from(tpr >> 4),
+            _ => self.get(p, i, n.0),
+        };
         let mut page = [0; 4096];
         let mut put =
             |off: usize, bytes: &[u8]| page[off..off + bytes.len()].copy_from_slice(bytes);

@@ -1195,6 +1195,8 @@ fn a_stage_b_vp_writes_its_apic_registers_to_its_apic_side_all_or_none() {
         set_apic_registers(&mut t, 1, 0, &pairs, &[(RCX, 2)]),
         Ok(())
     );
+    // The call rewrites the register page, which shows CR8 as the read does: the TPR's class.
+    assert_eq!(word_at(&register_page(&t, 1, 0), 376), 5);
     let names = [CR8.0, ACTIVITY.0, RAX, RCX, RBX];
     assert_eq!(
         get_vp_registers(&mut t, 1, 0, &names, &[]),

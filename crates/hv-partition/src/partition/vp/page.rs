@@ -4,7 +4,8 @@
 //! A VP's register page (docs/abi.md, "Page 1, registers"): the fields that the VMM changed there,
 //! by their dirty bits. The calls on a VP's registers copy the page while the VP is still, and act
 //! on the copy alone. The calls that change a VP's state rewrite the page from it when they
-//! succeed, with no field dirty (`shows`).
+//! succeed, with no field dirty, each register as GetVpRegisters reads it (`shows`,
+//! `ports::spec::page_reads`).
 
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
