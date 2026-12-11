@@ -6,8 +6,8 @@
 //! none of the values, and a call on anything but a child, or on a VP that it doesn't have, fails.
 //! A child's counts are its address space's (`spec::counted_child`), which its memory calls keep:
 //! the guest frames that it maps, which its view holds, and the pool frames that hold its tables.
-//! So what Stats says of a child's memory depends only on its view and on the pool (T6). Its VPs,
-//! and their counters, are the VP directory's, whose dispatches keep the counters.
+//! So what Stats says of a child's memory depends only on its view and on the pool (T6). The VP
+//! directory counts the child's VPs, their dispatches, and interrupt destinations that named no VP.
 
 use super::*;
 use hv_abi_verus::diag::VpStats;
@@ -31,14 +31,14 @@ pub struct Counts {
     pub pool_free: u64,
 }
 
-/// What GetStats reports of a child: its VPs, the guest pages that its memory maps (a large
-/// mapping maps 512), and the pool frames that hold its metadata, its address space's tables and
-/// its VPs' records (hv-abi's `PartitionStats`).
+/// What GetStats reports of a child: its VPs, mapped guest pages (512 for a large mapping),
+/// pool frames holding its tables and VP records, and VMM interrupts that named no VP.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartitionCounts {
     pub vps: u32,
     pub mapped_pages: u64,
     pub pool_frames: u64,
+    pub empty_destinations: u64,
 }
 
 /// `count`, plus `up`, minus `down`, saturating at the ends rather than wrapping.
@@ -132,7 +132,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let (vps, frames) = (self.vps.vp_count(i as u16), self.vps.vp_frames(i as u16));
         let pool_frames = adjust(child.tables, frames, 0);
-        Some(PartitionCounts { vps, mapped_pages: child.mapped, pool_frames })
+        let empty_destinations = self.vps.empty_destinations(i as u16);
+        Some(PartitionCounts { vps, mapped_pages: child.mapped, pool_frames, empty_destinations })
     }
 
     /// The counters of VP `vp` of child `p`, or why there are none: `p` isn't a child, or has no

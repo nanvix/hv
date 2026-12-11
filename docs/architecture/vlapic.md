@@ -88,8 +88,9 @@ flowchart LR
 
   The directory implements this scan for fixed interrupts and NMIs to a finalized child's slot-owned APIC sides.
   A bus NMI needs a destination match, even though a VP-addressed NMI does not. Every match takes the NMI,
-  even with the SVR disabled. Both scans return the wake bitmap and whether no destination matched. The
-  `0303h` dispatcher and the partition counter are not yet wired to them.
+  even with the SVR disabled. Both scans return the wake bitmap and whether no destination matched. In that
+  case the scan increments the child's `Stats` counter once, after the last hold. The counter starts at zero
+  when the partition ID is allocated to a new child. The `0303h` dispatcher is not yet wired to these scans.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts

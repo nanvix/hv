@@ -211,13 +211,13 @@ impl FakeHv {
             .clone()
     }
 
-    /// Stage B: the wake set that the partition's next destination-based interrupts answer.
-    pub fn set_wake_set(&self, partition: u64, wake: WakeSet) {
+    /// Stage B: the wake set for a matched destination, or `None` to simulate no match.
+    pub fn set_wake_set(&self, partition: u64, wake: impl Into<Option<WakeSet>>) {
         self.state()
             .partitions
             .get_mut(&partition)
             .expect("no such partition")
-            .wake = wake;
+            .wake = wake.into();
     }
 
     /// hv's copy of a register of the VP's: as libhv last set it, or as an exit left it, or zero.

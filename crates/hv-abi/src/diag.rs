@@ -100,6 +100,8 @@ pub struct PartitionStats {
     pub mapped_pages: u64,
     /// The pool frames that hold the child's metadata.
     pub pool_frames: u64,
+    /// The `ASSERT_VIRTUAL_INTERRUPT` calls whose destination named no VP.
+    pub empty_destinations: u64,
 }
 
 #[repr(C)]
@@ -192,7 +194,8 @@ const _: () = {
     assert!(size_of::<StatsInput>() == 16);
     assert!(size_of::<StatsScope>() == 4);
     assert!(size_of::<HvStats>() == 32);
-    assert!(size_of::<PartitionStats>() == 24);
+    assert!(size_of::<PartitionStats>() == 32);
+    assert!(core::mem::offset_of!(PartitionStats, empty_destinations) == 24);
     assert!(size_of::<VpStats>() == 32);
     assert!(size_of::<ExitCounts>() == 16);
     assert!(size_of::<ExitStats>() == 2064);

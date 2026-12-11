@@ -424,6 +424,35 @@ fn a_call_that_activates_a_shut_down_vp_lets_dispatches_take_it() {
 }
 
 #[test]
+fn empty_destinations_belong_to_one_lifetime_of_one_child() {
+    struct NoKick;
+    impl hv_shootdown::partition::Kick for NoKick {
+        fn kick(&self, _: usize) {
+            panic!("an empty partition has no runner");
+        }
+    }
+
+    let (mut port, directory, _) = port([]);
+    let other = P + 1;
+    port.open(other);
+    port.finalize(P);
+    port.finalize(other);
+    for p in [P, other, P] {
+        directory.deliver_nmi(p.into(), 0, 0, false, &NoKick);
+    }
+    assert_eq!(
+        (port.empty_destinations(P), port.empty_destinations(other)),
+        (2, 1)
+    );
+    port.close(P);
+    port.open(P);
+    assert_eq!(
+        (port.empty_destinations(P), port.empty_destinations(other)),
+        (0, 1)
+    );
+}
+
+#[test]
 fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
     let (mut port, directory, _frames) = port([]);
     assert_eq!(port.page_msrs(P), (0, 0));

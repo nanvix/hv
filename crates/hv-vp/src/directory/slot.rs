@@ -33,13 +33,13 @@ use hv_spec::prim::VpRef;
 use hv_virt::event::Injection;
 use hv_vlapic::vlapic::Destination;
 
-use super::Records;
 #[cfg(verus_only)]
 use super::events::spec::{after, place, quiet, reports, shows, standing};
 use super::events::{Entry, EventWords, NMI, interrupt, locate};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
 use super::protocol::{Status, Word};
+use super::{Counter, Records};
 #[cfg(verus_only)]
 use super::{MAX_VPS, spec::key};
 use crate::apic::history::LocalHistory;
@@ -135,48 +135,6 @@ pub struct Stats {
     pub hv_exits: u64,
 }
 
-struct_with_invariants! {
-    /// A count that any CPU reads and changes, which no proof reads.
-    struct Plain {
-        value: AtomicU64<_, (), _>,
-    }
-
-    #[verifier::type_invariant]
-    spec fn wf(&self) -> bool {
-        invariant on value is (v: u64, g: ()) {
-            true
-        }
-    }
-}
-
-impl Plain {
-    fn new() -> Self {
-        Plain { value: AtomicU64::new(Ghost(()), 0, Tracked(())) }
-    }
-
-    fn get(&self) -> u64 {
-        proof {
-            use_type_invariant(self);
-        }
-        atomic_with_ghost!(&self.value => load(); ghost g => {})
-    }
-
-    /// Adds `n`, wrapping around.
-    fn add(&self, n: u64) {
-        proof {
-            use_type_invariant(self);
-        }
-        atomic_with_ghost!(&self.value => fetch_add_wrapping(n); ghost g => {});
-    }
-
-    fn clear(&self) {
-        proof {
-            use_type_invariant(self);
-        }
-        atomic_with_ghost!(&self.value => store(0); ghost g => {});
-    }
-}
-
 /// The slot word with record address `frame` and status `status`.
 fn word(frame: u64, status: u64) -> (v: u64)
     requires
@@ -210,10 +168,10 @@ struct_with_invariants! {
         /// The events asserted for the VP: word `NMI` is 1 if an NMI is, else 0, and vector `v`
         /// is bit `v % 64` of word `1 + v / 64`.
         events: EventWords,
-        dispatches: Plain,
-        vmm_exits: Plain,
-        interrupted: Plain,
-        hv_exits: Plain,
+        dispatches: Counter,
+        vmm_exits: Counter,
+        interrupted: Counter,
+        hv_exits: Counter,
         /// A stage B VP's APIC side, or none, with its history's clock (`crate::apic`).
         local: RwLock<LocalCell, LocalPred>,
         // Only ghost code reads them, and plain builds erase ghost code.
@@ -323,10 +281,10 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
             Slot {
                 word,
                 events: EventWords::new(),
-                dispatches: Plain::new(),
-                vmm_exits: Plain::new(),
-                interrupted: Plain::new(),
-                hv_exits: Plain::new(),
+                dispatches: Counter::new(),
+                vmm_exits: Counter::new(),
+                interrupted: Counter::new(),
+                hv_exits: Counter::new(),
                 local,
                 apic: Tracked(apic),
                 instance,

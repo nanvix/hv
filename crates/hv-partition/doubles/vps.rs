@@ -36,6 +36,7 @@ pub struct Record {
 #[derive(Default)]
 pub struct Directory {
     pub phases: BTreeMap<u16, Phase>,
+    pub empty_destinations: BTreeMap<u16, u64>,
     pub run_pages: BTreeMap<(u16, u32), [u64; 2]>,
     pub records: BTreeMap<(u16, u32), Record>,
     /// The VPs that a dispatch runs, and their CPUs.
@@ -178,6 +179,7 @@ impl Directory {
 impl Vps for Directory {
     fn open(&mut self, p: u16) {
         assert!(self.phases.insert(p, Phase::Setup).is_none());
+        self.empty_destinations.insert(p, 0);
         self.tsc_offsets.insert(p, 0);
         self.page_msrs.insert(p, (0, 0));
         self.msr_policies.remove(&p);
@@ -202,6 +204,10 @@ impl Vps for Directory {
 
     fn vp_count(&self, p: u16) -> u32 {
         self.run_pages.keys().filter(|&&(q, _)| q == p).count() as u32
+    }
+
+    fn empty_destinations(&self, p: u16) -> u64 {
+        self.empty_destinations[&p]
     }
 
     fn vp_frames(&self, p: u16) -> u64 {
