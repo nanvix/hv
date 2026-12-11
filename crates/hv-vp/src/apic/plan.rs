@@ -136,6 +136,7 @@ pub fn plan_take(
             return (None, Tracked((start, start, after)));
         },
     };
+    l.dirty = true;
     proof {
         super::proofs::lemma_latched(l);
     }

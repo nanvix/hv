@@ -68,6 +68,7 @@ pub fn untake(
             return Tracked((found, written));
         },
     };
+    l.dirty = true;
     let ghost (first, before) = (l, view_of(Some(l))->Some_0);
     match i {
         Injection::Interrupt { vector } if vector != 2 => l.vlapic.undispatch(vector),

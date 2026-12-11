@@ -5,11 +5,22 @@
 //! counterpart for the lock in the VP's slot of the event words' `EventProtocol`.
 //!
 //! `clock` is the number of writes so far, and the APIC side now: the lock's value owns its token,
-//! so only a CPU that holds the lock writes. Each write under the lock is one `write` of the APIC
-//! side after it, at the write's linearization point, and `history` records it by logical time, in
-//! a persistent map whose entries readers keep: a reader that keeps an entry knows the APIC side at
+//! so only a CPU that holds the lock writes. Each write under the lock is one step of the APIC side
+//! after it, at the write's linearization point, and `history` records it by logical time, in a
+//! persistent map whose entries readers keep: a reader that keeps an entry knows the APIC side at
 //! that time for good. Plain builds compile this module too, with its ghost code erased, because
 //! the lock's value names the tokens.
+//!
+//! A write is one of two steps:
+//! - a sender's delivery, another VP's IPI or the VMM's interrupt or pin pulse, is a `grow`: it
+//!   keeps every pending event of the side, but a latched SIPI that an INIT drops (`grown`), as
+//!   hv-spec's `env::shut_run` lets other CPUs' runs change a shut-down VP's;
+//! - every other write is a `write`, which may drop events, such as the VP's own dispatch's take of
+//!   the event that it injects: it marks the side dirty (`Clock::dirty`).
+//!
+//! The VP port marks a stage B VP's side at its holds of the side (`clean`), and keeps the side's
+//! `mark`, the pending events that it found there. While the side isn't dirty, only `grow`s came
+//! since, so the side's events keep the mark's, but a latched SIPI (`kept`).
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]
@@ -18,7 +29,12 @@ use verus_state_machines_macros::tokenized_state_machine;
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
+#[cfg(verus_only)]
+use hv_spec::exit::is_sipi;
 use hv_spec::state::{Activity, Event};
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 
 verus! {
 
@@ -34,10 +50,28 @@ pub struct LocalView {
 }
 
 /// The number of writes so far, and the APIC side now, or `None` while the slot holds no stage B
-/// VP.
+/// VP, and whether a write that isn't a `grow` came since the VP port last marked the side
+/// (`dirty`), as one may drop pending events.
 pub struct Clock {
     pub time: nat,
     pub now: Option<LocalView>,
+    pub dirty: bool,
+}
+
+/// Pending events `after` keep every event of `before` but a latched SIPI, which an INIT that
+/// latches drops (hv-spec's `env::latch`): more may pend.
+pub open spec fn grows(before: Set<Event>, after: Set<Event>) -> bool {
+    forall|e: Event| #[trigger] before.contains(e) && !is_sipi(e) ==> after.contains(e)
+}
+
+/// APIC side `after` is `before` once a write that only adds pending events, but drops a latched
+/// SIPI as an INIT latches (`grows`), took it: both are sides, or neither is.
+pub open spec fn grown(before: Option<LocalView>, after: Option<LocalView>) -> bool {
+    match (before, after) {
+        (Some(b), Some(a)) => grows(b.events, a.events),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 } // verus!
@@ -52,19 +86,35 @@ tokenized_state_machine! {
             /// The APIC side after each write, from logical time 0 on.
             #[sharding(persistent_map)]
             pub history: Map<nat, Option<LocalView>>,
+
+            /// The side's pending events as the VP port last marked the side.
+            #[sharding(variable)]
+            pub mark: Set<Event>,
         }
 
         init! {
             initialize() {
-                init clock = Clock { time: 0, now: None };
+                init clock = Clock { time: 0, now: None, dirty: true };
                 init history = Map::empty().insert(0, None);
+                init mark = Set::empty();
             }
         }
 
-        // A write under the lock makes the APIC side `v`.
+        // A write under the lock makes the APIC side `v`, which may drop pending events: it marks
+        // the side dirty.
         transition! {
             write(v: Option<LocalView>) {
-                update clock = Clock { time: pre.clock.time + 1, now: v };
+                update clock = Clock { time: pre.clock.time + 1, now: v, dirty: true };
+                add history (union)= [pre.clock.time + 1 => v];
+            }
+        }
+
+        // A sender's write under the lock makes the APIC side `v`, which keeps the side's pending
+        // events but a latched SIPI (`grown`), and leaves the side as dirty as it was.
+        transition! {
+            grow(v: Option<LocalView>) {
+                require grown(pre.clock.now, v);
+                update clock = Clock { time: pre.clock.time + 1, now: v, ..pre.clock };
                 add history (union)= [pre.clock.time + 1 => v];
             }
         }
@@ -73,6 +123,16 @@ tokenized_state_machine! {
         transition! {
             observe() {
                 add history (union)= [pre.clock.time => pre.clock.now];
+            }
+        }
+
+        // The VP port marks the side under the lock: the mark takes the side's pending events now,
+        // and the side isn't dirty.
+        transition! {
+            clean() {
+                require pre.clock.now is Some;
+                update clock = Clock { dirty: false, ..pre.clock };
+                update mark = pre.clock.now->Some_0.events;
             }
         }
 
@@ -85,11 +145,26 @@ tokenized_state_machine! {
             }
         }
 
+        // While only `grow`s came since the port marked the side, the side's pending events keep
+        // the mark's, but a latched SIPI.
+        property! {
+            kept() {
+                require !pre.clock.dirty;
+                assert pre.clock.now matches Some(n) && grows(pre.mark, n.events);
+            }
+        }
+
         /// The history holds every time until now, and now's APIC side.
         #[invariant]
         pub fn recorded(&self) -> bool {
             &&& forall|t: nat| #[trigger] self.history.contains_key(t) <==> t <= self.clock.time
             &&& self.history[self.clock.time] == self.clock.now
+        }
+
+        /// While the side isn't dirty, its pending events keep the mark's, but a latched SIPI.
+        #[invariant]
+        pub fn marked(&self) -> bool {
+            !self.clock.dirty ==> (self.clock.now matches Some(n) && grows(self.mark, n.events))
         }
 
         #[inductive(initialize)]
@@ -106,9 +181,31 @@ tokenized_state_machine! {
             }
         }
 
+        #[inductive(grow)]
+        fn grow_inductive(pre: Self, post: Self, v: Option<LocalView>) {
+            assert forall|t: nat| #[trigger] post.history.contains_key(t) <==> t
+                <= post.clock.time by {
+                if t <= pre.clock.time {
+                    assert(pre.history.contains_key(t));
+                }
+            }
+            if !pre.clock.dirty {
+                let (n, w) = (pre.clock.now->Some_0.events, v->Some_0.events);
+                assert forall|e: Event| #[trigger] pre.mark.contains(e) && !is_sipi(e) implies w.contains(
+                    e,
+                ) by {
+                    assert(n.contains(e));
+                }
+            }
+        }
+
         #[inductive(observe)]
         fn observe_inductive(pre: Self, post: Self) {
             assert(post.history =~= pre.history);
+        }
+
+        #[inductive(clean)]
+        fn clean_inductive(pre: Self, post: Self) {
         }
     }
 }

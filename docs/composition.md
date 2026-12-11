@@ -108,7 +108,10 @@ that stays unproven; see each path's "Nothing checks".
   and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
   delivery, an injection's take, an expiry, a halt's, an access's write, or a call's: DispatchVp's, SetVpState's), makes
   exactly one write of the history, at the step's linearization point, even when it changes nothing, which is then
-  a stutter. A hold that only reads, an access that faults, and an access that finds no APIC side make none. No model
+  a stutter. A delivery's write is a `grow`, which keeps every pending event of the side but a latched SIPI that an
+  INIT drops; every other write may drop events, and marks the side dirty (`Clock::dirty`), which only the VP port's
+  mark clears (`LocalHistory::clean`, #2185). A hold that only reads, an access that faults, and an access that finds
+  no APIC side make none. No model
   step spans two holds: DispatchVp is one hv-spec step, so its take of the run page's inputs, its latches and its halt
   decision share a hold (hv-vp's `dispatch::latch::latch_hold`), which every stage B dispatch makes. It expires the
   timer first if it's due (`Expire`), then applies the latches to the VP's record, which the dispatch holds and no

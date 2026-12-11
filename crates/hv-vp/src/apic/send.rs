@@ -124,6 +124,7 @@ impl Local {
         ensures
             tied(*final(self)),
             sourced(final(self).events@, vp.partition),
+            final(self).dirty == old(self).dirty,
             r is None ==> *final(self) == *old(self),
             r is Some ==> r == Some(old(self).activity),
             spec::owned_fixed(
@@ -259,7 +260,7 @@ pub(crate) fn pend_at(
     let mut l = match held {
         Some(l) => l,
         None => {
-            let tracked written = instance.borrow().write(None, &mut clock);
+            let tracked written = instance.borrow().grow(None, &mut clock);
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
             return (Receipt::NotNamed, Tracked((found, written)));
         },
@@ -298,10 +299,22 @@ pub(crate) fn pend_at(
             Some(l.activity)
         },
     };
+    // A delivery only adds events, but a latched SIPI that an INIT drops: a `grow`.
+    proof {
+        if took is Some {
+            super::history::proofs::lemma_pends_grown(
+                view_of(Some(first))->Some_0,
+                view_of(Some(l))->Some_0,
+                vp,
+                source,
+                p,
+            );
+        }
+    }
     let tracked written = if destination is Some && took is None {
         found
     } else {
-        instance.borrow().write(view_of(Some(l)), &mut clock)
+        instance.borrow().grow(view_of(Some(l)), &mut clock)
     };
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     let receipt = match took {
