@@ -9,6 +9,7 @@ use hv_abi_verus::hypercall::{PAGE_SIZE, status};
 use hv_abi_verus::register::register_name;
 use hv_abi_verus::vp::WakeSet;
 use hv_hypercall::page::Page;
+use hv_shootdown::partition::Kick;
 use hv_spec::state::Partition;
 use vstd::prelude::Ghost;
 
@@ -16,11 +17,33 @@ use super::{Outcome, Request, SetupDelivery, SetupInterrupts, input::Start};
 use crate::doubles::vps::Directory;
 use crate::partition::tests::table;
 use crate::ports::Vps;
-use crate::ports::interrupt::{Kind, Receipts};
+use crate::ports::interrupt::{FinalizedInterrupts, Kind, Receipts};
 
 // Script the port boundary, not the arbitration. hv-vp exercises the real receivers.
 std::thread_local! {
     static NEXT: Cell<Option<(u16, Request, Option<Outcome>)>> = const { Cell::new(None) };
+    static SCAN: Cell<Option<Scan>> = const { Cell::new(None) };
+}
+
+struct Scan {
+    child: u16,
+    caller: u64,
+    request: Request,
+    out: Outcome,
+    kick: Option<usize>,
+}
+
+fn fields(q: Request) -> (Kind, u64, bool, u32, bool) {
+    (q.kind, q.dest, q.logical, q.vector, q.level)
+}
+
+#[derive(Default)]
+struct Kicks(Cell<Option<usize>>);
+
+impl Kick for Kicks {
+    fn kick(&self, cpu: usize) {
+        assert!(self.0.replace(Some(cpu)).is_none());
+    }
 }
 
 impl SetupInterrupts for Directory {
@@ -31,7 +54,6 @@ impl SetupInterrupts for Directory {
         _: Ghost<Partition>,
     ) -> Option<(Outcome, Ghost<Receipts>)> {
         let (child, request, answer) = NEXT.take().expect("unexpected setup delivery");
-        let fields = |q: Request| (q.kind, q.dest, q.logical, q.vector, q.level);
         assert_eq!((p, fields(q)), (child, fields(request)));
         answer.map(|out| {
             if out.empty_destination {
@@ -39,6 +61,28 @@ impl SetupInterrupts for Directory {
             }
             (out, Ghost::assume_new())
         })
+    }
+}
+
+impl FinalizedInterrupts for Directory {
+    type Trace = ();
+
+    fn scan_interrupt<K: Kick>(
+        &self,
+        p: u16,
+        cpu: u64,
+        q: Request,
+        kicks: &K,
+    ) -> (Outcome, Ghost<()>) {
+        let scan = SCAN.take().expect("unexpected finalized scan");
+        assert_eq!(
+            (p, cpu, fields(q)),
+            (scan.child, scan.caller, fields(scan.request))
+        );
+        if let Some(remote) = scan.kick {
+            kicks.kick(remote);
+        }
+        (scan.out, Ghost::assume_new())
     }
 }
 
@@ -81,9 +125,8 @@ fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
             }),
         )));
         let page = input(2, 4 | (1 << 32), dest, q.vector, 0);
-        let Start::Setup { written } = t
-            .start_virtual_interrupt(&page, &mut reply, Ghost::assume_new())
-            .0
+        let Start::Setup { written, .. } =
+            t.start_virtual_interrupt(&page, &mut reply, 1, &Kicks::default(), Ghost::assume_new())
         else {
             panic!("a valid setup request must return the delivery");
         };
@@ -150,7 +193,7 @@ fn malformed_input_and_wrong_partitions_never_reach_a_receiver() {
     let mut reply = before;
     let mut check = |page, expected| {
         assert!(matches!(
-            t.start_virtual_interrupt(&page, &mut reply, Ghost::assume_new()).0,
+            t.start_virtual_interrupt(&page, &mut reply, 1, &Kicks::default(), Ghost::assume_new()),
             Start::Refused(st) if st == expected
         ));
         assert_eq!(reply, before);
@@ -182,7 +225,7 @@ fn malformed_input_and_wrong_partitions_never_reach_a_receiver() {
 }
 
 #[test]
-fn the_wire_request_writes_in_setup_but_only_hands_off_after_finalization() {
+fn the_wire_request_writes_in_setup_and_returns_the_actual_scan_after_finalization() {
     let mut t = table(2, 4);
     assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
     t.stage_b(1);
@@ -205,14 +248,21 @@ fn the_wire_request_writes_in_setup_but_only_hands_off_after_finalization() {
     let before = [0x5a; PAGE_SIZE];
     let mut reply = before;
     let page = input(1, 4 | (3 << 32), dest, nmi.vector, 0);
+    let cpu = 0;
+    let kicks = Kicks::default();
     assert!(matches!(
-        t.start_virtual_interrupt(&page, &mut reply, Ghost::assume_new())
-            .0,
-        Start::Setup { written: 32 }
+        t.start_virtual_interrupt(&page, &mut reply, cpu, &kicks, Ghost::assume_new()),
+        Start::Setup { written: 32, .. }
     ));
     assert_eq!(t.vps.empty_destinations(1), 1);
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     reply = before;
+    let invalid = input(1, 0, dest, 256, 0);
+    assert!(matches!(
+        t.start_virtual_interrupt(&invalid, &mut reply, cpu, &kicks, Ghost::assume_new()),
+        Start::Refused(st) if st == status::INVALID_PARAMETER
+    ));
+    assert_eq!(reply, before);
     for (ty, kind, vector, logical) in [
         (0, Kind::Fixed, 16, true),
         (1, Kind::LowestPriority, 255, false),
@@ -222,19 +272,42 @@ fn the_wire_request_writes_in_setup_but_only_hands_off_after_finalization() {
     ] {
         let control = ty | (1 << 32) | (u64::from(logical) << 33);
         let page = input(1, control, dest, vector, 0);
-        let Start::Finalized {
-            partition,
-            request: q,
-        } = t
-            .start_virtual_interrupt(&page, &mut reply, Ghost::assume_new())
-            .0
-        else {
-            panic!("expected checked operands, not a delivery");
+        let q = Request {
+            kind,
+            dest,
+            vector,
+            logical,
+            level: true,
         };
-        assert_eq!(
-            (partition, q.kind, q.dest, q.vector, q.logical, q.level),
-            (1, kind, dest, vector, logical, true)
-        );
+        let empty = kind == Kind::Lint1;
+        let mut bitmap = [0; 32];
+        if kind == Kind::Fixed {
+            bitmap[19] = 4;
+        }
+        let kick = (kind == Kind::Nmi).then_some(1);
+        SCAN.set(Some(Scan {
+            child: 1,
+            caller: cpu,
+            request: q,
+            out: Outcome {
+                wake: WakeSet(bitmap),
+                empty_destination: empty,
+            },
+            kick,
+        }));
+        let Start::Scanned {
+            partition,
+            request,
+            out,
+            ..
+        } = t.start_virtual_interrupt(&page, &mut reply, cpu, &kicks, Ghost::assume_new())
+        else {
+            panic!("expected the finalized port's scan");
+        };
+        assert!(SCAN.take().is_none());
+        assert_eq!((partition, fields(request)), (1, fields(q)));
+        assert_eq!((out.wake.0, out.empty_destination), (bitmap, empty));
+        assert_eq!(kicks.0.take(), kick);
         assert_eq!(reply, before);
     }
     assert_eq!(t.vps.empty_destinations(1), 1);

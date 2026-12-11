@@ -11,11 +11,30 @@ use hv_spec::prim::PartitionId;
 use hv_spec::state::State;
 use vstd::prelude::*;
 
-use super::{SetupDelivery, input::Start};
+use super::{AddressSpace, Iommu, Partitions, RootEpt, SetupDelivery, Shootdown, input::Start};
 use crate::ports::interrupt::spec::bits;
+use crate::ports::interrupt::{FinalizedInterrupts, Outcome, Request};
 use crate::ports::vps::MAX_VPS;
 
 verus! {
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: FinalizedInterrupts> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
+    pub open(super) spec fn observed_interrupt(
+        &self,
+        p: u16,
+        q: Request,
+        t: V::Trace,
+        out: Outcome,
+    ) -> bool {
+        self.vps.observed(p, q, t, out)
+    }
+}
 
 pub open spec fn setup_completed(
     pre: State,
@@ -55,38 +74,35 @@ pub open spec fn setup_ran(
     }
 }
 
-/// A finalized operand is a handoff, not a successful ABI return: it has not observed any VP.
-pub open spec fn started(
-    pre: State,
-    page: Seq<u8>,
-    start: Start,
-    post: State,
-    answer: Output,
-) -> bool {
+/// Only setup has a single post-state and call output. The finalized arm returns its trace.
+pub open spec fn started<T>(pre: State, page: Seq<u8>, start: Start<T>) -> bool {
     match (virtual_interrupt(page), start) {
-        (None, Start::Refused(st)) => st == status::INVALID_PARAMETER && post == pre
-            && answer is None,
+        (None, Start::Refused(st)) => st == status::INVALID_PARAMETER,
         (Some((p, q)), Start::Refused(st)) => {
             &&& !valid(pre, q.call(p))
             &&& vp_explains(pre, q.call(p), st.0 as nat)
-            &&& post == pre && answer is None
         },
-        (Some((p, q)), Start::Finalized { partition, request }) => {
+        (Some((p, q)), Start::Scanned { partition, request, .. }) => {
             &&& partition == p && request@ == q
             &&& valid(pre, q.call(p)) && pre.partitions[p].phase is Finalized
-            &&& post == pre && answer is None
         },
-        (Some((p, q)), Start::Setup { .. }) => setup_completed(pre, p, q, post, answer),
+        (Some((p, q)), Start::Setup { post, answer, .. }) => setup_completed(
+            pre,
+            p,
+            q,
+            post@,
+            answer@,
+        ),
         _ => false,
     }
 }
 
-pub open spec fn wrote(start: Start, answer: Output, before: Seq<u8>, after: Seq<u8>) -> bool {
+pub open spec fn wrote<T>(start: Start<T>, before: Seq<u8>, after: Seq<u8>) -> bool {
     match start {
-        Start::Setup { written } => {
-            &&& answer is Interrupts
+        Start::Setup { written, answer, .. } => {
+            &&& answer@ is Interrupts
             &&& written == 32
-            &&& after.take(written as int) == wake_set(answer->wake)
+            &&& after.take(written as int) == wake_set(answer@->wake)
             &&& after.skip(written as int) == before.skip(written as int)
         },
         _ => after == before,
