@@ -76,9 +76,11 @@ flowchart LR
   partition's own VMM can make the call: `hvdrv` makes it only for a partition that the caller created, as for
   every call.
 
-  In setup the VP port owns the APIC sides. Its bus NMI scan matches each claimed record in the incoming
-  partition state. It pends the NMI there even with the SVR disabled, reports only halted matches, and counts
-  a destination with no match once. No setup VP has a runner to kick. After finalization, the table lock keeps membership
+  In setup the VP port owns the APIC sides. It matches fixed interrupts and NMIs against the claimed records
+  in the incoming partition state. A matched NMI pends even with the SVR disabled. A matched fixed interrupt
+  keeps its trigger mode on acceptance; a disabled receiver drops it without making the destination empty.
+  Only halted VPs that accepted the interrupt need waking, even on a repeat. No setup VP has a runner to
+  kick. After finalization, the table lock keeps membership
   fixed, not the state of running VPs. hv visits those VPs in ascending index, taking only one APIC lock at a
   time. It matches the destination, applies the receipt and records a wake for a halted receiver that didn't
   drop it, all in that hold. Lowest priority stops in the first matching software-enabled VP's hold. If there

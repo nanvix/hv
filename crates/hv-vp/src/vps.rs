@@ -784,6 +784,87 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             None => unreached(),
         }
     }
+
+    /// Deliver a legal fixed vector to an already selected stage B VP in setup. Its activity
+    /// is returned on acceptance, even for an already pending vector; a disabled APIC drops it.
+    fn receive_setup_fixed(&mut self, p: u16, i: u32, vector: u8, level: bool) -> (r: (
+        Option<crate::apic::Activity>,
+        Ghost<Receipt>,
+    ))
+        requires
+            old(self).wf(),
+            old(self).phase(p as nat) == Some(hv_spec::state::Phase::Setup),
+            old(self).vps(p as nat).contains_key(i as nat),
+            stage_b(old(self).vps(p as nat)[i as nat]),
+            vector >= 16,
+        ensures
+            final(self).wf(),
+            final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
+            final(self).held() == old(self).held(),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+            ({
+                let vp = old(self).vps(p as nat)[i as nat];
+                let v = VpRef { partition: p as nat, index: i as nat };
+                let ev = Event { source: IrqSource::Vmm, vector: vector as nat };
+                let after = hv_spec::env::received(vp, v, ev, r.1@);
+                &&& hv_spec::env::fixed_receipt(vp, vector, level, r.1@)
+                &&& (r.0 is None) == (r.1@ is Dropped)
+                &&& r.0 matches Some(a) ==> crate::apic::activity_view(a) == vp.activity
+                &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(i as nat, after)
+                &&& stage_b(after)
+            }),
+    {
+        let ghost before = *self;
+        let ghost vp = before.vps_of(p as nat)[i as nat];
+        let ghost target = VpRef { partition: p as nat, index: i as nat };
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+            reveal(side_wf);
+            reveal(side_view);
+        }
+        let e = self.entries[key(p, i)].as_mut().unwrap();
+        let c = e.claim.as_mut().unwrap();
+        let ghost rec = c.record();
+        let mut l = c.get_mut().take_side().unwrap();
+        let ghost first = l;
+        let took = l.pend_fixed(
+            vector,
+            level,
+            Ghost(target),
+            Ghost(crate::apic::send::Sender::Vmm),
+        );
+        let ghost receipt = proofs::lemma_setup_fixed(vp, target, first, l, vector, level, took);
+        let ghost ev = Event { source: IrqSource::Vmm, vector: vector as nat };
+        let ghost after = hv_spec::env::received(vp, target, ev, receipt);
+        let ghost side = Some(l);
+        proof {
+            regs::spec::lemma_agrees_names(vp, after, e.limits.features, rec);
+            crate::apic::lemma_sourced_events(l.events@, p as nat);
+        }
+        c.get_mut().set_side(Some(l));
+        self.vps = Ghost(
+            before.vps@.insert(p as nat, before.vps_of(p as nat).insert(i as nat, after)),
+        );
+        proof {
+            proofs::lemma_side_moved::<B, M>(rec, side, M::caps());
+            proofs::lemma_side_agrees(rec, side);
+            Self::lemma_held_frame(before, *self);
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, after);
+        }
+        (took, Ghost(receipt))
+    }
 }
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps for Children<
@@ -2550,7 +2631,6 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let ghost vp = before.vps_of(p as nat)[i as nat];
         let ghost target = VpRef { partition: p as nat, index: i as nat };
         let ghost ev = Event { source: IrqSource::Vmm, vector: vector as nat };
-        let ghost mut receipt = Receipt::Pend;
         proof {
             assert(before.part_wf(p as nat));
             assert(before.present(p as nat, i as nat));
@@ -2559,8 +2639,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let setup = matches!(self.phases[p as usize], directory::Phase::Setup);
         let k = key(p, i);
+        let setup_apic = setup && self.entries[k].as_ref().unwrap().apic;
+        if setup_apic && vector != 2 {
+            return self.receive_setup_fixed(p, i, vector as u8, false).1;
+        }
         let e = self.entries[k].as_mut().unwrap();
-        if setup && e.apic {
+        if setup_apic {
             let c = e.claim.as_mut().unwrap();
             let ghost rec = c.record();
             proof {
@@ -2568,23 +2652,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 reveal(side_view);
             }
             let mut l = c.get_mut().take_side().unwrap();
-            if vector == 2 {
-                l.pend_nmi(Ghost(p as nat), Ghost(IrqSource::Vmm));
-            } else {
-                let ghost first = l;
-                let _took = l.pend_fixed(
-                    vector as u8,
-                    false,
-                    Ghost(target),
-                    Ghost(crate::apic::send::Sender::Vmm),
-                );
-                proof {
-                    receipt = proofs::lemma_setup_fixed(vp, target, first, l, vector as u8, _took);
-                    let after = hv_spec::env::received(vp, target, ev, receipt);
-                    regs::spec::lemma_agrees_names(vp, after, e.limits.features, rec);
-                    crate::apic::lemma_sourced_events(l.events@, p as nat);
-                }
-            }
+            l.pend_nmi(Ghost(p as nat), Ghost(IrqSource::Vmm));
             let ghost side = Some(l);
             c.get_mut().set_side(Some(l));
             proof {
@@ -2598,14 +2666,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         } else {
             e.slot.assert_interrupt(vector as u8);
         }
-        let ghost vp2 = hv_spec::env::received(vp, target, ev, receipt);
+        let ghost vp2 = hv_spec::env::received(vp, target, ev, Receipt::Pend);
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
         proof {
             let e = self.entry(p as nat, i as nat);
             if let Some(c) = e.claim {
-                if receipt is Pend {
-                    lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, c.record());
-                }
+                lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, c.record());
                 reveal(side_view);
                 reveal(side_wf);
             }
@@ -2616,7 +2682,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
         }
-        Ghost(receipt)
+        Ghost(Receipt::Pend)
     }
 
     fn handles(&self, first: u32, last: u32) -> (r: bool) {

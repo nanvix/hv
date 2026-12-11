@@ -39,6 +39,7 @@ pub(super) proof fn lemma_setup_fixed(
     first: Local,
     last: Local,
     vector: u8,
+    level: bool,
     took: Option<crate::apic::Activity>,
 ) -> (receipt: Receipt)
     requires
@@ -54,12 +55,14 @@ pub(super) proof fn lemma_setup_fixed(
                 target,
                 Sender::Vmm,
                 vector,
-                false,
+                level,
                 took,
             )
         }),
     ensures
-        hv_spec::env::fixed_receipt(vp, vector, false, receipt),
+        hv_spec::env::fixed_receipt(vp, vector, level, receipt),
+        (took is None) == (receipt is Dropped),
+        took matches Some(a) ==> crate::apic::activity_view(a) == vp.activity,
         ({
             let a = view_of(Some(last))->Some_0;
             let event = Event { source: IrqSource::Vmm, vector: vector as nat };
@@ -83,7 +86,7 @@ pub(super) proof fn lemma_setup_fixed(
     crate::apic::state::model::lemma_apic_of(vp, b);
     assert(hv_spec::abi::apic::vlapic_events(vp.events) =~= b.events);
     assert(vp.events.filter(|e: Event| e.source is Pic) =~= Set::<Event>::empty());
-    crate::apic::send::proofs::lemma_owned_fixed(vp, target, b, a, vector, false, took);
+    crate::apic::send::proofs::lemma_owned_fixed(vp, target, b, a, vector, level, took);
     if took is Some {
         let r = Receipt::Fixed { apic: a.apic };
         let e = Event { source: IrqSource::Vmm, vector: vector as nat };
