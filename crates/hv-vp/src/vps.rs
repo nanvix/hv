@@ -217,7 +217,10 @@ fn key(p: u16, i: u32) -> (k: usize)
 /// a stage B VP's side before the port first holds the VP, and DeleteVp writes none only once the
 /// VP is gone, so a slot that holds none contradicts the port. The deadline comes with CR8, the
 /// TPR's class, as the port keeps both (`Cached`). The hold marks the side with the VP's `mark`,
-/// which then holds the side's events (`apic::history::LocalHistory::clean`).
+/// which then holds the side's events (`apic::history::LocalHistory::clean`), and doesn't check
+/// the dirty bit, which every write but a delivery sets. `hold` comes here to refresh a VP's view
+/// after writes that set it: a parked VP's runs, or FinalizePartition's `store` before the VP's
+/// first hold, and the run that shut a VP down.
 fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
