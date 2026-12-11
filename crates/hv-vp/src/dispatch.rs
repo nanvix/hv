@@ -186,9 +186,8 @@ fn take_injection<B: ControlBlock, H: Host<B>>(
 }
 
 /// The deadline that the run page reports as a dispatch of the VP that `host` holds returns
-/// (docs/abi.md): a stage B VP's (`apic`) timer's armed deadline, read in one hold of its lock on
-/// the dispatch's bus `bus`, in the root's TSC now (`apic::timer::reported`), and 0 for a stage A
-/// VP's.
+/// (docs/abi.md): a stage B VP's (`apic`) timer's armed deadline, read in one hold of its lock, in
+/// the root's TSC now (`apic::timer::reported`), and 0 for a stage A VP's.
 fn run_page_deadline<B: ControlBlock, H: Host<B>>(
     host: &H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
@@ -252,12 +251,12 @@ fn took_inputs<B: ControlBlock, H: Host<B>>(host: &mut H, called: &mut Ghost<boo
 /// Ends the run of the VP of record `rec` once it stopped for `stop`, whether or not it entered the
 /// VP: `cpu` holds the VP's control block loaded, and the state that hv switches in software is
 /// still the VP's, which the host switched in from `pre` (`Host::enter`). A stage B VP's record
-/// first takes the CR8 that `leave` shows, from its APIC side on the dispatch's bus `bus`
-/// (`shown_cr8`, `Host::shown`); the host then switches the CPU back (`Host::leave`), hv checks the
-/// XSAVE area that the run wrote, and `cpu` clears the control block, so that the record parks
-/// again (`Record::parkable`). Returns the stop that the dispatch reports: `stop`, or a shutdown
-/// for an area that XRSTORS wouldn't take, unless `stop` is one that hv's fatal path takes. Its own
-/// function, so that `dispatch`'s proof doesn't carry these steps.
+/// first takes the CR8 that `leave` shows (`shown_cr8`, `Host::shown`); the host then switches the
+/// CPU back (`Host::leave`), hv checks the XSAVE area that the run wrote, and `cpu` clears the
+/// control block, so that the record parks again (`Record::parkable`). Returns the stop that the
+/// dispatch reports: `stop`, or a shutdown for an area that XRSTORS wouldn't take, unless `stop`
+/// is one that hv's fatal path takes. Its own function, so that `dispatch`'s proof doesn't carry
+/// these steps.
 fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
@@ -360,9 +359,9 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 /// window exit or `Stop::Halted` without entering it, its state still switched around, so that the
 /// host's `leave` rewrites its register page and reads its registers for the exit message. Either
 /// way, a stage B VP's record first takes its CR8, the class of its TPR, from its APIC side, in a
-/// hold that only reads, for `leave` to show (`finish_run`, `shown_cr8`, `Host::shown`). If it
-/// refuses the VP once it took the VMM's fields, `inputs::restore` puts back what they replaced, so
-/// that every register of its record holds what it held before. It refuses a VP that has both a
+/// hold that only reads, for `leave` to show (`shown_cr8`, `Host::shown`). If it refuses the VP
+/// once it took the VMM's fields, `inputs::restore` puts back what they replaced, so that every
+/// register of its record holds what it held before. It refuses a VP that has both a
 /// pending exception event and a delivery to redo (`child::both_pending`), which the VMM's fields
 /// don't change. Once it knows that the VP runs, it takes that event into the delivery that the
 /// entry makes first (`child::take_event`); a stage B VP that sleeps keeps it pending. Either way it
