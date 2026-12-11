@@ -86,11 +86,12 @@ flowchart LR
   [T7 model](../theorem-coverage.md#t7-hypercall-correctness), the return reports the visits' wake set;
   it neither resamples the VPs nor applies their receipts again.
 
-  The directory implements this scan for fixed interrupts and NMIs to a finalized child's slot-owned APIC sides.
+  The directory implements this scan for fixed, lowest-priority, and NMI delivery to a finalized child's slots.
   A bus NMI needs a destination match, even though a VP-addressed NMI does not. Every match takes the NMI,
-  even with the SVR disabled. Both scans return the wake bitmap and whether no destination matched. In that
-  case the scan increments the child's `Stats` counter once, after the last hold. The counter starts at zero
-  when the partition ID is allocated to a new child. The `0303h` dispatcher is not yet wired to these scans.
+  even with the SVR disabled. Lowest priority stops on acceptance, not on a wake: an active receiver wins too.
+  All three paths return the wake bitmap and whether no destination matched. In that case the scan increments
+  the child's `Stats` counter once, after the last hold. The counter starts at zero when the partition ID is
+  allocated to a new child. The `0303h` dispatcher is not yet wired to these scans.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts

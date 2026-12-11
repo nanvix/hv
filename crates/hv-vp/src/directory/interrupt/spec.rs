@@ -5,11 +5,38 @@ use hv_spec::prim::VpRef;
 use hv_vlapic::vlapic::Destination;
 use vstd::prelude::*;
 
-use super::{Activity, Directory, Fixed, MAX_VPS, Outcome, Pend, Receipt, Records, Visit};
+use super::{Activity, Directory, Fixed, MAX_VPS, Outcome, Pend, Receipt, Records, Trace, Visit};
 use crate::apic::send::{Sender, spec::receipt};
 use crate::directory::ipi::spec::bits;
 
 verus! {
+
+/// No receipt in this prefix was taken. Keep exactly its first named drop, if any.
+pub open spec fn fallback(visits: Seq<Visit>, first: Option<nat>) -> bool {
+    &&& forall|j: int| 0 <= j < visits.len() ==> !((#[trigger] visits[j]).result is Taken)
+    &&& match first {
+        None => forall|j: int| 0 <= j < visits.len() ==> (#[trigger] visits[j]).result is NotNamed,
+        Some(i) => {
+            &&& i < visits.len()
+            &&& visits[i as int].result is Dropped
+            &&& forall|j: int| 0 <= j < i ==> (#[trigger] visits[j]).result is NotNamed
+        },
+    }
+}
+
+/// A taken receipt ends the visited prefix at the winner. Without one, every slot was visited
+/// and the first disabled match is the sole selected drop, not another delivery.
+pub open spec fn arbitrated(t: Trace) -> bool {
+    let n = t.visits.len();
+    &&& 0 < n <= MAX_VPS
+    &&& if t.visits.last().result is Taken {
+        &&& t.receiver == Some((n - 1) as nat)
+        &&& forall|j: int| 0 <= j < n - 1 ==> !((#[trigger] t.visits[j]).result is Taken)
+    } else {
+        &&& n == MAX_VPS
+        &&& fallback(t.visits, t.receiver)
+    }
+}
 
 impl<R, M: Records<R>> Directory<R, M> {
     pub open spec fn bus_visit(
