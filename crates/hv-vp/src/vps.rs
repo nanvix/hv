@@ -261,10 +261,9 @@ fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
 
 /// Stops hv if the APIC side of a shut-down VP (`shut`), which a hold of it found dirty
 /// (`dirty`), took a write since the port last marked it that wasn't a delivery. While the port
-/// holds the VP, or parked it shut, only a dispatch would make one, and none runs the VP, so that
-/// contradicts the port, as a slot that holds no side does, unless hv's DispatchVp glue handed a
-/// dispatch another slot's side (`child::Host::apic_bus`, which the row in docs/TRUSTED.md for
-/// hv's VP-runner notification for IPIs trusts to name the held slot; #2195 is to verify it). A
+/// holds the VP, or parked it shut, only a dispatch would make one, and none runs the VP: a
+/// dispatch writes only the side of the slot that it holds, the one that its APIC bus names
+/// (`child::ApicBus::slot`). So that contradicts the port, as a slot that holds no side does. A
 /// VP that its dispatch's run shut down doesn't reach it: the run's writes mark the side dirty,
 /// but the glue parks the VP shut with a stale view (`park_shut`), and the port's first hold of it
 /// refreshes the view from the side (`side`), whose hold marks the side before any check. Nor do

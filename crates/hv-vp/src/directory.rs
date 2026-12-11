@@ -314,6 +314,25 @@ impl<R, M: Records<R>> Directory<R, M> {
         &self.slots[(p * MAX_VPS + i) as usize]
     }
 
+    /// The key of the slot of VP `i` of partition `p` (`slot`).
+    pub fn key(&self, p: u64, i: u64) -> (k: u64)
+        requires
+            self.wf(),
+            p < self.len(),
+            i < MAX_VPS,
+        ensures
+            k == key(p as nat, i as nat),
+    {
+        proof {
+            assert(p * MAX_VPS + i < self.entries.len() * MAX_VPS) by (nonlinear_arith)
+                requires
+                    p < self.entries.len(),
+                    i < MAX_VPS,
+            ;
+        }
+        p * MAX_VPS + i
+    }
+
     /// Partition `p`'s phase.
     pub fn phase(&self, p: u64) -> Phase
         requires
