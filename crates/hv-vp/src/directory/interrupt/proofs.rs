@@ -1,13 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_partition::ports::interrupt::{Kind, Request as PortRequest};
 use hv_spec::abi::apic::{apic_of, base, software_enabled, x2apic};
 use hv_spec::env::received;
 use hv_spec::exit::NMI_VECTOR;
 use hv_spec::hypercall::InterruptKind;
 use hv_spec::hypercall::interrupt::proofs::{lemma_icr, lemma_least};
 use hv_spec::hypercall::interrupt::scan::{Hold, Request};
-use hv_spec::hypercall::interrupt::{addressed, fits, least};
+use hv_spec::hypercall::interrupt::{addressed, fits, least, names};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, Vp};
 use hv_virt::event::spec::pic_alone;
@@ -44,6 +45,83 @@ proof fn lemma_bus_destination(x: Vp, dest: u64, logical: bool)
 }
 
 impl<R, M: Records<R>> Directory<R, M> {
+    proof fn lemma_name_at(&self, p: u64, q: PortRequest, i: int, v: Visit, x: Option<Vp>)
+        requires
+            self.route_visit(p, Route::of(q), i, v),
+            (x is Some) == (v.entries.0.value() is Some),
+            x matches Some(vp) ==> {
+                let b = v.entries.0.value()->Some_0;
+                &&& apic_of(vp) == b.apic
+                &&& base(vp.regs) == b.base
+            },
+        ensures
+            !(v.result is NotNamed) == (x matches Some(vp) && names(
+                vp,
+                q@.kind,
+                q.dest,
+                q.logical,
+            )),
+    {
+        let d = if q.kind is Lint0 || q.kind is Lint1 {
+            Destination::Pin(q.dest)
+        } else if q.logical {
+            Destination::Logical(q.dest)
+        } else {
+            Destination::Physical(q.dest)
+        };
+        assert(!(v.result is NotNamed) == (v.entries.0.value() matches Some(b) && d.names(
+            b.base,
+            b.apic,
+        ))) by {
+            match q.kind {
+                Kind::Fixed | Kind::LowestPriority => {},
+                Kind::Nmi => {},
+                Kind::Lint0 | Kind::Lint1 => {},
+            }
+        }
+        if let Some(vp) = x {
+            if !(q.kind is Lint0 || q.kind is Lint1) {
+                lemma_bus_destination(vp, q.dest, q.logical);
+            }
+        }
+    }
+
+    /// Account for every match at its hold, without requiring the VP and side to agree on
+    /// activity. The wake set needs stronger receiver evidence; destination accounting does not.
+    pub(crate) proof fn lemma_destinations(&self, p: u64, q: PortRequest, t: Trace, out: Outcome)
+        requires
+            self.scan(p, Route::of(q), t.visits, out),
+        ensures
+            t.destinations(q@, out),
+    {
+        assert forall|h: Map<nat, Hold>| #[trigger] t.address_holds(h) implies {
+            &&& forall|i: nat| #[trigger] q@.named(h).contains(i) == t.named_at(i)
+            &&& q@.empty_destination(h) == out.empty_destination
+        } by {
+            let named = q@.named(h);
+            assert forall|i: nat| #[trigger] named.contains(i) == t.named_at(i) by {
+                if i < t.visits.len() {
+                    let v = t.visits[i as int];
+                    assert(self.route_visit(p, Route::of(q), i as int, v));
+                    if h.contains_key(i) {
+                        self.lemma_name_at(p, q, i as int, v, Some(h[i].before));
+                    } else {
+                        self.lemma_name_at(p, q, i as int, v, None);
+                    }
+                } else {
+                    assert(!h.contains_key(i));
+                }
+            }
+            if out.empty_destination {
+                assert(named =~= Set::<nat>::empty());
+            } else {
+                let i = choose|i: int|
+                    0 <= i < t.visits.len() && !((#[trigger] t.visits[i]).result is NotNamed);
+                assert(named.contains(i as nat));
+            }
+        }
+    }
+
     /// Interpret a `deliver_fixed` or `deliver_nmi` visit at this VP, even if it is running.
     /// A named fixed drop has a model receipt; a bus miss has none.
     pub proof fn lemma_bus_observation(

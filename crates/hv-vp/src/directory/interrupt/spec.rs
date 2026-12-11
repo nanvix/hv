@@ -1,11 +1,15 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_partition::ports::interrupt::{Kind, Request as PortRequest};
 use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events, written_regs};
 use hv_spec::env::received;
 use hv_spec::exit::NMI_VECTOR;
 use hv_spec::hypercall::InterruptKind;
-use hv_spec::hypercall::interrupt::{names, scan::Request};
+use hv_spec::hypercall::interrupt::{
+    names,
+    scan::{Hold, Request},
+};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, Receipt as ModelReceipt, Vp};
 use hv_virt::event::spec::pic_alone;
@@ -119,6 +123,33 @@ impl Fixed {
 }
 
 impl Trace {
+    /// The observed APIC images, not the table's cached VPs. An empty slot has no model hold,
+    /// and an early stop has no holds in its unvisited suffix. Matching does not read activity.
+    pub open spec fn address_holds(self, h: Map<nat, Hold>) -> bool {
+        &&& forall|i: nat| #[trigger]
+            h.contains_key(i) == (i < self.visits.len()
+                && self.visits[i as int].entries.0.value() is Some)
+        &&& forall|i: nat| #[trigger]
+            h.contains_key(i) ==> {
+                let b = self.visits[i as int].entries.0.value()->Some_0;
+                &&& apic_of(h[i].before) == b.apic
+                &&& base(h[i].before.regs) == b.base
+            }
+    }
+
+    /// Includes named drops and disabled candidates passed over by lowest priority.
+    pub open spec fn named_at(self, i: nat) -> bool {
+        i < self.visits.len() && !(self.visits[i as int].result is NotNamed)
+    }
+
+    pub open spec fn destinations(self, q: Request, out: Outcome) -> bool {
+        forall|h: Map<nat, Hold>| #[trigger]
+            self.address_holds(h) ==> {
+                &&& forall|i: nat| #[trigger] q.named(h).contains(i) == self.named_at(i)
+                &&& q.empty_destination(h) == out.empty_destination
+            }
+    }
+
     /// A named drop is the call's receipt only when this VP was selected as the fallback.
     pub open spec fn lowest_take(self, f: Fixed, i: nat) -> Option<(nat, ModelReceipt)> {
         if i < self.visits.len() && self.receiver == Some(i) {
@@ -130,6 +161,19 @@ impl Trace {
 }
 
 impl Route {
+    pub(crate) open spec fn of(q: PortRequest) -> Route {
+        match q.kind {
+            Kind::Fixed | Kind::LowestPriority => Route::Bus {
+                dest: q.dest,
+                logical: q.logical,
+                pend: Pend::Fixed { vector: q.vector as u8, level: q.level },
+            },
+            Kind::Nmi => Route::Bus { dest: q.dest, logical: q.logical, pend: Pend::Nmi },
+            Kind::Lint0 => Route::Pin { dest: q.dest, pin: Pin::Lint0 },
+            Kind::Lint1 => Route::Pin { dest: q.dest, pin: Pin::Lint1 },
+        }
+    }
+
     pub(super) open spec fn valid(self, lowest: bool) -> bool {
         match self {
             Route::Bus { pend, .. } => (!lowest && pend is Nmi) || (pend matches Pend::Fixed {
