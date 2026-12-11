@@ -56,8 +56,10 @@ flowchart LR
   addressed-receipt operation marks the resulting pending events under the same APIC lock as the delivery.
   An addressed NMI adds the VMM event even off the APIC bus; it neither changes the VP's activity nor uses
   the stage A event words. Even a fixed drop refreshes the mark; an absent side returns no receipt and
-  leaves the mark alone. The port still has to connect that hold to the finalized call. hv1's SINTs and
-  synthetic timers use the call without auto-EOI, as in stage A.
+  leaves the mark alone. Only after an accepted delivery releases the lock does the slot read the
+  runner to kick, so a dispatch that missed the delivery during entry can be interrupted. The port
+  still has to connect the receipt and kick to the finalized call. hv1's SINTs and synthetic timers
+  use the call without auto-EOI, as in stage A.
 - **A destination-based call** serves the IOAPIC's routes and MSIs. It takes the input of the TLFS's
   `HvCallAssertVirtualInterrupt`:
   - the type: fixed, lowest priority, NMI, or one VP's LINT0 or LINT1;

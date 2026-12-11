@@ -259,13 +259,17 @@ fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
     let before = l.state();
     store(lock, history, Some(l));
     slot.park(claim);
-    assert!(addressed(slot, 0x41, &mut mark).unwrap().was_dirty);
+    let running = slot.run(slot.hold(0).ok().unwrap(), 1);
+    let dropped = addressed(slot, 0x41, &mut mark).unwrap();
+    assert!(dropped.was_dirty);
+    assert_eq!(dropped.runner, None, "a drop cannot require a kick");
     assert!(!addressed(slot, 0x41, &mut mark).unwrap().was_dirty);
     let h = lock.acquire_read();
     let l = h.borrow().local.as_ref().unwrap();
     assert_eq!(l.state(), before);
     assert!(!l.dirty);
     h.release_read();
+    slot.park(running);
 }
 
 #[test]
@@ -292,6 +296,7 @@ fn addressed_fixed_on_a_runner_takes_a_pending_vector_edge_triggered() {
     assert!(sent.0.is_some());
     let r = addressed(slot, 0x91, &mut mark).unwrap();
     assert_eq!(r.cached, (0, 7));
+    assert_eq!(r.runner, Some(1));
     assert!(r.was_dirty);
     let h = lock.acquire_read();
     let l = h.borrow().local.as_ref().unwrap();
@@ -315,7 +320,9 @@ fn addressed_nmi_pends_off_bus_and_marks_even_a_repeated_receipt() {
     slot.park(claim);
     let shut = slot.park_shut(slot.hold(0).ok().unwrap());
 
-    assert!(addressed(slot, 2, &mut mark).unwrap().was_dirty);
+    let first = addressed(slot, 2, &mut mark).unwrap();
+    assert!(first.was_dirty);
+    assert_eq!(first.runner, None, "a shut slot has no runner");
     assert!(!addressed(slot, 2, &mut mark).unwrap().was_dirty);
     let h = lock.acquire_read();
     let l = h.borrow().local.as_ref().unwrap();
@@ -324,7 +331,9 @@ fn addressed_nmi_pends_off_bus_and_marks_even_a_repeated_receipt() {
     h.release_read();
     assert!(!slot.events().nmi, "stage A event words are untouched");
     assert_eq!(slot.hold(0).err(), Some(Observed::Shutdown));
-    slot.park(slot.hold_shut(shut));
+    let running = slot.run(slot.hold_shut(shut), 1);
+    assert_eq!(addressed(slot, 2, &mut mark).unwrap().runner, Some(1));
+    slot.park(running);
 }
 
 #[test]
