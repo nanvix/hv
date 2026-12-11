@@ -165,7 +165,16 @@ fn run<K: RootBackend>(
     // SAFETY: only this CPU's run loop uses its binding, one dispatch at a time.
     let binding = unsafe { &mut *BINDINGS.0[index].get() };
     binding.cpu = u64::from(cpu.index);
-    let key = partition * MAX_VPS + vp;
+    // The dispatch holds the slot that the bus names, and the VP's APIC side and IPIs go through
+    // it. Its CPU is the binding's: this one. `vp` is below `MAX_VPS`, which a `u8` holds.
+    const _: () = assert!(MAX_VPS <= 256);
+    let bus = ApicBus {
+        directory: vps,
+        partition,
+        vp: vp as u8,
+        cpu: binding.cpu,
+        kicks: &smp::VpKicks,
+    };
     // What the processor does by itself during the run, between the run loop's calls, is for the
     // child's partition until the dispatch ends (under SVM, its instruction fetch's memory and its
     // reentries' `shootdown::enter`), and then for the root's again.
@@ -175,8 +184,7 @@ fn run<K: RootBackend>(
     let (outcome, shut) = dispatch(
         processor,
         binding,
-        slot,
-        key,
+        &bus,
         &mut host,
         vps.msr_rules(),
         Ghost::assume_new(),
@@ -800,16 +808,6 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             Injection::Nmi => self.slot.assert_nmi(),
             Injection::Interrupt { vector } => self.slot.assert_interrupt(vector),
             _ => {}
-        }
-    }
-
-    fn apic_bus(&self) -> ApicBus<'_, Record<K::Block>, Frames<K>, smp::VpKicks> {
-        ApicBus {
-            directory: self.vps,
-            partition: u64::from(self.partition),
-            vp: self.vp as u8,
-            cpu: self.cpu as u64,
-            kicks: &smp::VpKicks,
         }
     }
 
