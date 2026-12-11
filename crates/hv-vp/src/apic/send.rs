@@ -18,13 +18,14 @@ use hv_spec::exit::{INIT_SIGNAL, SIPI_SIGNAL, written_events};
 use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
 use hv_spec::state::Event;
+use hv_spec::state::IrqSource;
 use hv_vlapic::ipi::{Delivery, delivery_mode};
 use hv_vlapic::vlapic::Destination;
 
 use super::history::LocalHistory;
+use super::{Activity, Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
-use super::view_of;
-use super::{Activity, LocalCell, LocalPred};
+use super::{from_child, sourced, tied, view_of};
 
 #[cfg(verus_keep_ghost)]
 pub(crate) mod proofs;
@@ -104,6 +105,35 @@ pub fn decode(icr: u64, x2apic: bool) -> (p: Option<Pend>)
 
 /// The APIC history at the start and end of the hold; the same entry for a read-only observation.
 pub type Entries = (LocalHistory::history, LocalHistory::history);
+
+impl Local {
+    /// Pend an NMI on the owned side, whether it is in the setup record or under the slot lock.
+    pub(crate) fn pend_nmi(&mut self, Ghost(p): Ghost<nat>, Ghost(source): Ghost<IrqSource>)
+        requires
+            tied(*old(self)),
+            sourced(old(self).events@, p),
+            from_child(Event { source, vector: 2 }, p),
+        ensures
+            tied(*final(self)),
+            sourced(final(self).events@, p),
+            *final(self) == (Local {
+                nmi: true,
+                events: Ghost(old(self).events@.insert(Event { source, vector: 2 })),
+                ..*old(self)
+            }),
+    {
+        let ghost first = *self;
+        let ghost e = Event { source, vector: 2 };
+        self.nmi = true;
+        self.events = Ghost(self.events@.insert(e));
+        proof {
+            super::proofs::lemma_inserted_sourced(first.events@, e, p);
+            super::proofs::lemma_vector_latches(first.events@, e);
+            proofs::lemma_nmi_tied(view_of(Some(first))->Some_0, source);
+            super::proofs::lemma_tied_kept(first, *self);
+        }
+    }
+}
 
 /// Delivers `p` under the receiver's lock. Returns the activity observed at receipt, not at a
 /// later read when the receiver may have halted or resumed. A missing side or dropped delivery
@@ -243,18 +273,7 @@ pub(crate) fn pend_at(
             }
         },
         Pend::Nmi => {
-            l.nmi = true;
-            l.events = Ghost(l.events@.insert(Event { source, vector: 2 }));
-            proof {
-                super::proofs::lemma_inserted_sourced(
-                    before.events,
-                    Event { source, vector: 2 },
-                    vp.partition,
-                );
-                super::proofs::lemma_vector_latches(before.events, Event { source, vector: 2 });
-                proofs::lemma_nmi_tied(before, source);
-                super::proofs::lemma_tied_kept(first, l);
-            }
+            l.pend_nmi(Ghost(vp.partition), Ghost(source));
         },
         // An INIT drops a latched SIPI, which it would overtake, and latches unless one is.
         Pend::Init => {

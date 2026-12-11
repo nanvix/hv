@@ -585,6 +585,25 @@ fn a_stage_b_vp_in_setup_reads_its_records_apic_side() {
 }
 
 #[test]
+fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
+    let (mut port, directory, mut frames) = port(1..=8);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], true),
+        Ok(())
+    );
+    // A VP-addressed NMI bypasses even the globally disabled APIC. Re-enabling it resets
+    // the IRR, not the NMI; the stage A slot word must never receive a copy.
+    assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0000)]).0);
+    port.assert(P, 1, 2);
+    assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0800)]).0);
+    assert!(!directory.slot(P.into(), 1).events().nmi);
+    port.finalize(P);
+    on_side(directory, 0, |l| assert!(!l.nmi));
+    on_side(directory, 1, |l| assert!(l.nmi));
+}
+
+#[test]
 fn a_held_stage_b_vp_reads_its_slots_apic_side_as_the_hold_finds_it() {
     let (mut port, directory, mut frames) = port(1..=4);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));

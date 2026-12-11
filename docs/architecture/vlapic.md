@@ -49,7 +49,9 @@ flowchart LR
 
 **Interrupts from the VMM:**
 - **`AssertInterrupt` names one VP.** In stage B its fixed interrupt goes into the VP's vLAPIC, edge-triggered, and
-  its NMI becomes the VP's pending NMI. hv1's SINTs and synthetic timers use it, without auto-EOI, as in stage A.
+  its NMI becomes the VP's pending NMI. In setup that NMI pends on the claimed record's APIC side, not in the stage A
+  slot words, even with the APIC globally disabled. The setup view's pending events are the side's; finalization
+  moves that same side into the slot. hv1's SINTs and synthetic timers use the call without auto-EOI, as in stage A.
 - **A destination-based call** serves the IOAPIC's routes and MSIs. It takes the input of the TLFS's
   `HvCallAssertVirtualInterrupt`:
   - the type: fixed, lowest priority, NMI, or one VP's LINT0 or LINT1;

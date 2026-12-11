@@ -2098,8 +2098,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 reveal(side_wf);
                 crate::apic::regs::setup::lemma_setup_fold(vp, start, width, entries@);
                 if ok {
-                    let w = apic_fold(vp, entries@, n)->Some_0.0;
-                    crate::apic::regs::setup::lemma_set_irr_from(vp.events, w);
+                    crate::apic::lemma_sourced_events(end.events, p as nat);
                     regs::spec::lemma_agrees_names(vp, vp2, features, rec);
                 }
                 Self::lemma_held_frame(before, *self);
@@ -2431,29 +2430,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let k = key(p, i);
         if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
             regs::activate::<B, M>(c.get_mut(), limits.features, Ghost(vp));
-            // In setup, a stage B VP's record holds its APIC side, whose activity is the VP's.
-            let ghost mid = c.record();
-            let side = match c.get_mut().take_side() {
-                Some(mut l) => {
-                    l.activity = crate::apic::Activity::Active;
-                    Some(l)
-                },
-                None => None,
-            };
-            let ghost after = side;
-            c.get_mut().set_side(side);
             proof {
-                proofs::lemma_side_moved::<B, M>(mid, after, M::caps());
-                proofs::lemma_side_agrees(mid, after);
-                if before.phases@[p as int] == directory::Phase::Setup {
-                    if let Some(l) = mid.side {
-                        let m = after->Some_0;
-                        proofs::lemma_side_wf_kept(l, m, mid.apic, p as nat);
-                        proofs::lemma_view_activated(vp.regs, vp.activity, l, m);
-                    } else {
-                        proofs::lemma_view_none(vp2.regs, vp2.activity);
-                    }
-                }
+                reveal(side_wf);
+                proofs::lemma_view_none(vp2.regs, vp2.activity);
             }
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
@@ -2466,18 +2445,37 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
     fn assert(&mut self, p: u16, i: u32, vector: u32) {
         let ghost before = *self;
+        let ghost vp = before.vps_of(p as nat)[i as nat];
         proof {
             assert(before.part_wf(p as nat));
             assert(before.present(p as nat, i as nat));
             assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
         }
-        let slot = self.directory.slot(p as u64, i as u64);
-        if vector == 2 {
-            slot.assert_nmi();
+        let setup = matches!(self.phases[p as usize], directory::Phase::Setup);
+        let k = key(p, i);
+        let e = self.entries[k].as_mut().unwrap();
+        if setup && e.apic && vector == 2 {
+            let c = e.claim.as_mut().unwrap();
+            let ghost rec = c.record();
+            proof {
+                reveal(side_wf);
+            }
+            let mut l = c.get_mut().take_side().unwrap();
+            l.pend_nmi(Ghost(p as nat), Ghost(IrqSource::Vmm));
+            let ghost side = Some(l);
+            c.get_mut().set_side(Some(l));
+            proof {
+                proofs::lemma_side_moved::<B, M>(rec, side, M::caps());
+                proofs::lemma_side_agrees(rec, side);
+                reveal(side_view);
+                reveal(side_wf);
+            }
+        } else if vector == 2 {
+            e.slot.assert_nmi();
         } else {
-            slot.assert_interrupt(vector as u8);
+            e.slot.assert_interrupt(vector as u8);
         }
-        let ghost vp = self.vps_of(p as nat)[i as nat];
         let ghost ev = Event { source: IrqSource::Vmm, vector: vector as nat };
         let ghost vp2 = Vp { events: vp.events.insert(ev), ..vp };
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
@@ -2485,6 +2483,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let e = self.entry(p as nat, i as nat);
             if let Some(c) = e.claim {
                 lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, c.record());
+                reveal(side_wf);
             }
             if let Some(t) = e.token@ {
                 lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, t.value().1);

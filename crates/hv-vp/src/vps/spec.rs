@@ -70,9 +70,8 @@ pub open spec fn side_wf(side: Option<Local>, apic: bool, p: nat) -> bool {
 /// The view of a stage B VP whose partition is in setup, with registers `regs` and activity
 /// `activity`, holds the APIC side that its record holds, `side`: its registers hold the side as
 /// hv-spec's model reads them (`apic::regs::spec::reads_side`), and its activity is the side's.
-/// Its pending events aren't tied to the side's in setup, where the VMM's interrupts still pend
-/// through the slot's event words (`Vps::assert`). It's opaque, so that the proofs that keep the
-/// view's registers and activity keep it without unfolding it.
+/// `entry_wf` ties its events to the same side separately. Keeping this predicate opaque lets
+/// changes to the events preserve the register and activity view without unfolding it.
 #[verifier::opaque]
 pub open spec fn side_view(regs: Regs, activity: Activity, side: Option<Local>) -> bool {
     side matches Some(l) ==> {
@@ -148,7 +147,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// the port owns the record, which can then be parked, agrees with the view, and has the
     /// entry's limits. A stage B VP's entry then also holds its view's IA32_TSC_DEADLINE, which
     /// its record doesn't (`regs::spec::holds`), and in setup, its record holds its APIC side
-    /// (`side_wf`), which the view holds (`side_view`). The view marks a stage B VP
+    /// (`side_wf`), whose registers and activity the view holds (`side_view`) and whose pending
+    /// events are exactly the view's. The view marks a stage B VP
     /// (`ports::spec::stage_b`) exactly when the entry's stage (`apic`) says so, which is the
     /// record's while the port owns the record. While the VP is parked shut, the entry holds the
     /// slot's token for the parked record, which agrees with the view, and has the entry's stage,
@@ -183,6 +183,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 vp.activity,
                 c.record().side,
             )
+            &&& phase == directory::Phase::Setup ==> (c.record().side matches Some(l) ==> vp.events
+                == l.events@)
             &&& c.record().apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int
             &&& c.record().apic == e.apic
