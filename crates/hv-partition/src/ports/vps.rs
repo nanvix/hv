@@ -911,17 +911,17 @@ pub trait Vps: Sized {
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
-    /// SetVpState's `APIC` state `s` on stage B VP `i` of child `p`, which the lock holder holds, in
-    /// one hold of the side's lock, on the view as `get_apic` would refresh it from the side that
-    /// the hold found, which it returns with whether the VP takes the state (hv-spec's
+    /// SetVpState's `APIC` state `s` on stage B VP `i` of child `p`. In setup the port uses the
+    /// claimed record's side and returns the original VP view. For a held VP the call acts in one
+    /// hold of the side's lock and returns the view as `get_apic` would refresh it from that hold.
+    /// In either case it reports whether the VP takes the state (hv-spec's
     /// `abi::apic::state::state_valid`). That view of a shut-down VP keeps every register but its
     /// vLAPIC's, as in `set_apic`. If the VP takes the state and `take` is set, the VP is as
     /// hv-spec's SetVpState of the state's registers leaves it (`abi::apic::state::state_regs`,
     /// `spec::apic_written`): the IRR's vectors pend as the VMM's, IRR bit 2 is the pending NMI,
     /// and the latched INIT and SIPI are dropped. If `take` is clear, the call only checks the
     /// state, and the VP stays as the hold found it: SetVpState checks the state before the
-    /// register page's fields, but it writes nothing until both pass. A setup restore remains
-    /// separate work in S14 (#2049).
+    /// register page's fields, but it writes nothing until both pass.
     fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS], take: bool) -> (r: (
         bool,
         Ghost<Vp>,
@@ -929,12 +929,17 @@ pub trait Vps: Sized {
         requires
             old(self).wf(),
             old(self).vps(p as nat).contains_key(i as nat),
-            old(self).held() == Some(VpRef { partition: p as nat, index: i as nat }),
+            old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
             stage_b(old(self).vps(p as nat)[i as nat]),
         ensures
             final(self).cpus() == old(self).cpus(),
             final(self).enterable() == old(self).enterable(),
             final(self).wf(),
+            old(self).phase(p as nat) == Some(Phase::Setup) ==> r.1@ == old(self).vps(
+                p as nat,
+            )[i as nat],
             ({
                 let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
                 let (v, found) = (before[i as nat], r.1@);

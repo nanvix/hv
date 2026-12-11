@@ -9,7 +9,8 @@
 //!
 //! SetVpState takes a state that the vLAPIC can hold in its mode, or, while IA32_APIC_BASE's EN is
 //! clear, the state that the VP reports then, with IRR bit 2 either way, and changes nothing
-//! otherwise. In one write hold, which writes the side's history once, the vLAPIC loads the state,
+//! otherwise. The claimed setup side is restored directly; a finalized restore writes the side's
+//! history once in one lock hold. In either case the vLAPIC loads the state,
 //! IRR bit 2 assigns the pending NMI, so that a state without it drops the one pending, and the
 //! IRR's vectors pend as the VMM's events, as hv-spec's `abi::apic::set_irr` takes the IRR's words.
 //! The write also drops the VP's latched INIT and SIPI, as hv-spec's `hypercall::vp::set_state`
@@ -107,6 +108,51 @@ impl Local {
     {
         self.vlapic.takes_state(s)
     }
+
+    /// Validate without writing when the register page was rejected. Both ownership paths apply
+    /// the same restore and keep every pending event sourced to this child.
+    pub(crate) fn restore_state(
+        &mut self,
+        s: &[u32; STATE_DWORDS],
+        take: bool,
+        Ghost(p): Ghost<nat>,
+    ) -> (ok: bool)
+        requires
+            tied(*old(self)),
+            sourced(old(self).events@, p),
+        ensures
+            tied(*final(self)),
+            sourced(final(self).events@, p),
+            ({
+                let b = view_of(Some(*old(self)))->Some_0;
+                &&& tied_view(b)
+                &&& vlapic_wf(b.apic)
+                &&& ok == set_spec(b, s@) is Some
+                &&& view_of(Some(*final(self))) == if take && ok {
+                    set_spec(b, s@)
+                } else {
+                    Some(b)
+                }
+            }),
+    {
+        let ghost start = self.events@;
+        proof {
+            self.vlapic.lemma_wf();
+            self.vlapic.lemma_ids();
+            super::proofs::lemma_tied_view(*self);
+        }
+        if !take {
+            return self.takes_state(s);
+        }
+        let ok = self.set_state(s);
+        proof {
+            if ok {
+                proofs::lemma_state_sources(start, self.vlapic@.1, nmi_of(s@));
+                super::lemma_sourced(start, self.events@, p);
+            }
+        }
+        ok
+    }
 }
 
 /// Reads the `APIC` state of the stage B VP's APIC side that `lock` holds, with history
@@ -203,30 +249,15 @@ pub fn write(
             return (None, Tracked((found, found)));
         },
     };
-    let ghost start = view_of(Some(l))->Some_0;
-    proof {
-        l.vlapic.lemma_wf();
-        l.vlapic.lemma_ids();
-    }
-    if !take {
-        let ok = l.takes_state(s);
-        let d = l.cached();
-        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (Some((ok, d)), Tracked((found, found)));
-    }
-    if !l.set_state(s) {
-        let d = l.cached();
-        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (Some((false, d)), Tracked((found, found)));
-    }
-    proof {
-        proofs::lemma_state_sources(start.events, l.vlapic@.1, nmi_of(s@));
-        super::lemma_sourced(start.events, l.events@, lock.pred().vp.partition);
-    }
+    let ok = l.restore_state(s, take, Ghost(lock.pred().vp.partition));
     let d = l.cached();
-    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+    let tracked after = if take && ok {
+        instance.borrow().write(view_of(Some(l)), &mut clock)
+    } else {
+        found
+    };
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-    (Some((true, d)), Tracked((found, after)))
+    (Some((ok, d)), Tracked((found, after)))
 }
 
 } // verus!

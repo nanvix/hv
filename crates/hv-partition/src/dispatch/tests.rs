@@ -1068,7 +1068,7 @@ fn a_stage_b_vps_xsave_state_goes_both_ways_as_a_stage_a_vps() {
 }
 
 #[test]
-fn a_stage_b_vps_apic_state_goes_both_ways_once_its_child_is_finalized() {
+fn a_stage_b_vps_apic_state_goes_both_ways_in_setup_and_after_finalization() {
     let mut t = table(2);
     assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
     t.stage_b(1);
@@ -1081,6 +1081,9 @@ fn a_stage_b_vps_apic_state_goes_both_ways_once_its_child_is_finalized() {
     let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::SUCCESS, 8));
     assert_eq!(out[..8], 176u64.to_le_bytes());
+    // Restore a pending NMI in setup. Finalize must publish that same state.
+    t.directory().root.borrow_mut().get_mut(&0x40).unwrap()[84] = 4;
+    assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, code::SUCCESS);
     let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
     assert_eq!(r, Ok(()));
     // The state's size, 176 bytes, with no pages, then the state at the start of the first page:
@@ -1096,9 +1099,10 @@ fn a_stage_b_vps_apic_state_goes_both_ways_once_its_child_is_finalized() {
     assert_eq!(out[..8], size);
     let mut first = t.directory().root.borrow()[&0x40];
     assert_eq!(first[..8], [0, 0, 0, 0, 0x14, 0, 5, 0]);
+    assert_eq!(first[84], 4);
     // The VMM restores the state with vector 40h pending, its IRR's word 2's bit 0; a state with
     // another ID fails, and so do pages outside the root's RAM.
-    first[92] = 1;
+    (first[84], first[92]) = (0, 1);
     t.directory().root.borrow_mut().insert(0x41, first);
     let page = state(1, 0, apic, 1, 0, &[0x41]);
     assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, code::SUCCESS);

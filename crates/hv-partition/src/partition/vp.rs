@@ -772,7 +772,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             Error::Invalid(Reason::VpIndex) => lin@ == pre@ && pre@.is_child(
                                 p as nat,
                             ) && !pre@.has_vp(v),
-                            Error::Invalid(Reason::VpState) => hold_failed(
+                            Error::Invalid(
+                                Reason::VpState,
+                            ) => pre@.partitions[p as nat].phase is Finalized && hold_failed(
                                 pre@,
                                 lin@,
                                 v,

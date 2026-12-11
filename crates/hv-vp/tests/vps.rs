@@ -802,6 +802,39 @@ fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
 }
 
 #[test]
+fn a_setup_apic_restore_updates_only_the_claimed_side_and_its_cached_registers() {
+    let (mut port, _, mut frames) = port(1..=8);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], true),
+        Ok(())
+    );
+    let other = port.get_apic_state(P, 0);
+    port.assert(P, 1, 2);
+    let mut armed = port.get_apic_state(P, 1);
+    (armed[4], armed[32]) = (0x1ff, 0x4_0040); // Enabled, in TSC-deadline mode.
+    assert!(port.set_apic_state(P, 1, &armed, true).0);
+    assert!(
+        port.set_apic(P, 1, &[(name::TSC_DEADLINE.0, 1000), (name::CR8.0, 5)])
+            .0
+    );
+    let mut restored = armed;
+    (restored[21], restored[23], restored[32]) = (0, 1, 0x40);
+    assert!(!port.set_apic_state(P, 1, &other, true).0, "wrong APIC ID");
+    assert!(port.set_apic_state(P, 1, &restored, false).0);
+    assert_eq!(port.get_apic_state(P, 1), armed);
+    assert_eq!(port.get(P, 1, name::TSC_DEADLINE.0), 1000);
+    assert!(port.set_apic_state(P, 1, &restored, true).0);
+    assert_eq!(port.get(P, 1, name::TSC_DEADLINE.0), 0);
+    assert_eq!(page_cr8(&port, 1), 5);
+    assert_eq!(port.get_apic_state(P, 0), other);
+    port.finalize(P);
+    assert_eq!(port.hold(P, 1, ME), Ok(()));
+    assert_eq!(port.get_apic_state(P, 1), restored);
+    port.release();
+}
+
+#[test]
 fn a_held_stage_b_vp_reads_and_writes_its_apic_state() {
     let (mut port, directory, mut frames) = port(1..=4);
     assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));

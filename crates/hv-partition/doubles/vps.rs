@@ -525,7 +525,6 @@ impl Vps for Directory {
         s: &[u32; APIC_STATE_DWORDS],
         take: bool,
     ) -> (bool, Ghost<Vp>) {
-        assert_eq!(self.held, Some((p, i)));
         let reported = self.get_apic_state(p, i);
         if s[..2] != reported[..2] {
             return (false, Ghost::assume_new());
