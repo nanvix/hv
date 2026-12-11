@@ -2,68 +2,15 @@
 // Licensed under the MIT License.
 
 //! Segmentation and the system descriptor tables: `lgdt`, `lidt`, `ltr`, and segment-register loads
-//! (SDM Vol. 3A §3.4, §3.5, §10.2).
+//! (SDM Vol. 3A §3.4, §3.5, §10.2). The wrappers of `lgdt`, `lidt`, and `ltr` are in
+//! [`crate::hardware`], with the model of what each one does.
 
 use core::arch::asm;
 use vstd::prelude::*;
 
-/// The memory operand of `lgdt` and `lidt` (SDM Vol. 3A §3.5.1).
-#[repr(C, packed)]
-struct TableRegister {
-    limit: u16,
-    base: u64,
-}
+pub use crate::hardware::{load_gdt, load_idt, load_tr};
 
 verus! {
-
-/// Loads GDTR with the descriptor table at linear address `base`, whose last byte is at
-/// `base + limit`.
-///
-/// # Safety
-///
-/// The table holds valid descriptors for every selector in use, and it stays in place while GDTR
-/// locates it.
-#[verifier::external_body]
-pub unsafe fn load_gdt(base: u64, limit: u16)
-    opens_invariants none
-    no_unwind
-{
-    let operand = TableRegister { limit, base };
-    // SAFETY: the caller guarantees that the table is valid and stays in place.
-    unsafe { asm!("lgdt [{}]", in(reg) &operand, options(readonly, nostack, preserves_flags)) };
-}
-
-/// Loads IDTR with the interrupt descriptor table at linear address `base`, whose last byte is at
-/// `base + limit`.
-///
-/// # Safety
-///
-/// The table's gates lead to handlers that can take every interrupt and exception that may occur,
-/// and the table stays in place while IDTR locates it.
-#[verifier::external_body]
-pub unsafe fn load_idt(base: u64, limit: u16)
-    opens_invariants none
-    no_unwind
-{
-    let operand = TableRegister { limit, base };
-    // SAFETY: the caller guarantees that the table is valid and stays in place.
-    unsafe { asm!("lidt [{}]", in(reg) &operand, options(readonly, nostack, preserves_flags)) };
-}
-
-/// Loads the task register with `selector`, which marks the TSS descriptor that it selects busy.
-///
-/// # Safety
-///
-/// `selector` selects an available TSS descriptor in the GDT, and the TSS stays in place while the
-/// task register locates it.
-#[verifier::external_body]
-pub unsafe fn load_tr(selector: u16)
-    opens_invariants none
-    no_unwind
-{
-    // SAFETY: the caller guarantees that the descriptor and the TSS are valid.
-    unsafe { asm!("ltr {:x}", in(reg) selector, options(nostack, preserves_flags)) };
-}
 
 /// Loads CS with `code`; DS, ES, and SS with `data`; and FS and GS with the null selector.
 ///

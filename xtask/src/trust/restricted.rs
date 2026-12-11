@@ -3,7 +3,9 @@
 
 //! Finds the uses of restricted names: the names of instructions that a review fact confines to a
 //! few files, and of the wrappers that execute them. Only the files that docs/TRUSTED.md's
-//! "Restricted names" table lists may use one.
+//! "Restricted names" table lists may use one. It finds the privileged instructions that code
+//! executes the same way, which only the files that its "Privileged instructions" table lists may
+//! execute.
 
 use std::str::FromStr;
 
@@ -23,6 +25,178 @@ const RESTRICTED: [(&str, &str); 4] = [
     ("vmlaunch", "T8"),
     ("vmresume", "T8"),
     ("vmwrite", "T8"),
+];
+
+/// The privileged instructions, by mnemonic, which only the files that docs/TRUSTED.md's
+/// "Privileged instructions" table lists may execute, so that hv's model of the hardware
+/// (`hv_intrinsics::hardware`) describes each step that hv takes on it:
+/// - the instructions that only CPL 0 may execute (SDM Vol. 3A §6.9 and each instruction's page;
+///   APM Vol. 3), the VMX and SVM instructions among them, and SEV-SNP's and TDX's;
+/// - the I/O-sensitive ones, which hv, at CPL 0, always may (SDM Vol. 1 §20.5.1): IN, INS, OUT,
+///   OUTS, CLI, and STI;
+/// - POPF, which isn't privileged but sets RFLAGS.IF at CPL 0, as STI does;
+/// - the control and debug registers, which only the privileged forms of MOV reach, by name, and
+///   the debug registers by the assembler's other names for them, `db0` to `db15`.
+///
+/// It leaves out RDTSC, RDTSCP, and RDPMC, which CR4 restricts only above CPL 0 and which only
+/// read counters, and IRET, which loads RFLAGS too but returns to what an event interrupted.
+const PRIVILEGED: &[&str] = &[
+    // System instructions.
+    "clac",
+    "cli",
+    "clrssbsy",
+    "clts",
+    "encls",
+    "enclv",
+    "enqcmds",
+    "erets",
+    "eretu",
+    "getsec",
+    "hlt",
+    "hreset",
+    "invd",
+    "invlpg",
+    "invpcid",
+    "lgdt",
+    "lidt",
+    "lkgs",
+    "lldt",
+    "lmsw",
+    "loadiwkey",
+    "ltr",
+    "monitor",
+    "mwait",
+    "pbndkb",
+    "pconfig",
+    "popf",
+    "popfd",
+    "popfq",
+    "rdmsr",
+    "rdmsrlist",
+    "setssbsy",
+    "stac",
+    "sti",
+    "swapgs",
+    "sysexit",
+    "sysret",
+    "wbinvd",
+    "wbnoinvd",
+    "wrmsr",
+    "wrmsrlist",
+    "wrmsrns",
+    "wruss",
+    "wrussd",
+    "xrstors",
+    "xrstors64",
+    "xsaves",
+    "xsaves64",
+    "xsetbv",
+    // Port I/O.
+    "in",
+    "ins",
+    "insb",
+    "insd",
+    "insw",
+    "out",
+    "outs",
+    "outsb",
+    "outsd",
+    "outsw",
+    // VMX.
+    "invept",
+    "invvpid",
+    "vmcall",
+    "vmclear",
+    "vmlaunch",
+    "vmptrld",
+    "vmptrst",
+    "vmread",
+    "vmresume",
+    "vmwrite",
+    "vmxoff",
+    "vmxon",
+    // SVM, and AMD's broadcast TLB invalidation.
+    "clgi",
+    "invlpga",
+    "invlpgb",
+    "skinit",
+    "stgi",
+    "tlbsync",
+    "vmload",
+    "vmrun",
+    "vmsave",
+    // SEV-SNP and TDX.
+    "psmash",
+    "pvalidate",
+    "rmpadjust",
+    "rmpquery",
+    "rmpread",
+    "rmpupdate",
+    "seamcall",
+    "seamops",
+    "seamret",
+    "tdcall",
+    // The control and debug registers.
+    "cr0",
+    "cr1",
+    "cr2",
+    "cr3",
+    "cr4",
+    "cr5",
+    "cr6",
+    "cr7",
+    "cr8",
+    "cr9",
+    "cr10",
+    "cr11",
+    "cr12",
+    "cr13",
+    "cr14",
+    "cr15",
+    "dr0",
+    "dr1",
+    "dr2",
+    "dr3",
+    "dr4",
+    "dr5",
+    "dr6",
+    "dr7",
+    "dr8",
+    "dr9",
+    "dr10",
+    "dr11",
+    "dr12",
+    "dr13",
+    "dr14",
+    "dr15",
+    "db0",
+    "db1",
+    "db2",
+    "db3",
+    "db4",
+    "db5",
+    "db6",
+    "db7",
+    "db8",
+    "db9",
+    "db10",
+    "db11",
+    "db12",
+    "db13",
+    "db14",
+    "db15",
+];
+
+/// The `core::arch` intrinsics that execute a privileged instruction, each with the instruction:
+/// a use of one, as an identifier, executes the instruction.
+const INTRINSICS: [(&str, &str); 7] = [
+    ("_xsetbv", "xsetbv"),
+    ("_xsaves", "xsaves"),
+    ("_xsaves64", "xsaves64"),
+    ("_xrstors", "xrstors"),
+    ("_xrstors64", "xrstors64"),
+    ("_mm_loadiwkey", "loadiwkey"),
+    ("__writeeflags", "popf"),
 ];
 
 /// The macros whose string literals are assembly.
@@ -113,6 +287,8 @@ pub struct Reference {
 pub struct Found {
     /// The uses of restricted names.
     pub uses: Vec<Reference>,
+    /// The privileged instructions that the file executes ([`PRIVILEGED`]), each with its line.
+    pub privileged: Vec<(usize, &'static str)>,
     /// Where the file brings in code that the scan doesn't read, each with what does it.
     pub unread: Vec<(usize, String)>,
 }
@@ -125,16 +301,31 @@ pub fn theorem(name: &str) -> &'static str {
 }
 
 /// What `source`, a Rust file, holds outside tests:
-/// - the uses of restricted names: each identifier that is one, raw or not, and each word of the
+/// - the uses of restricted names: each identifier that is one, raw or not, each word of the
 ///   string literals that `asm!`, `global_asm!`, and `naked_asm!` are given that is one, in any
-///   case ([`words`]). Comments, doc comments among them, and other literals hold none;
+///   case ([`words`]), and each name of a symbol that rustc doesn't mangle that is one, which a
+///   `sym` operand pastes into assembly ([`symbol`]): a `no_mangle` item's ([`attributed`]), an
+///   extern block's item's ([`declared`]), and what an `export_name` or a `link_name` gives,
+///   wherever it's written, as in a macro's arguments ([`unmangled`]). Comments, doc comments among
+///   them, and other literals hold none;
+/// - the privileged instructions that it executes: each word of those string literals that is one,
+///   in any case ([`instructions`]), each identifier that names an intrinsic that executes one
+///   ([`INTRINSICS`]), raw or not, and each such name of a symbol that is one;
 /// - where it brings in code that the scan doesn't read: the identifier `include`, raw or not,
 ///   through which `include!` reads a file; the keyword `mod` anywhere but among a module's items,
 ///   such as in a function or a macro, where the trust report's walk doesn't follow a declaration
-///   to its file; an assembly macro renamed with `as`; and in an assembly macro's arguments, a
-///   template that isn't a string literal ([`templates`]), and a directive that includes a file
-///   ([`INCLUDES`]). A module's items are a file's, an inline module's among them, and an
-///   outermost Verus `verus!`'s among them, as in `blind_spots`.
+///   to its file; an assembly macro renamed with `as`; in an assembly macro's arguments, a
+///   template that isn't a string literal ([`templates`]), a directive that includes a file
+///   ([`INCLUDES`]), and what pastes a word together ([`pastes`]); a symbol's name that a
+///   metavariable gives, or that `export_name` or `link_name` gives other than as a string literal
+///   ([`declared`], [`unmangled`]); `no_mangle` in a macro's arguments, where the macro decides
+///   what it unmangles ([`Place::arguments`]), outside an attribute, on what the scan can't read
+///   as a function or a static ([`attributed`]), or in an inner attribute; an `extern` in a
+///   macro's arguments, or whose items the scan can't read as an extern block's ([`read_extern`]);
+///   and a macro's invocation, a
+///   metavariable, or a repetition among an extern block's items. A module's items are a file's, an
+///   inline module's among them, and an outermost Verus `verus!`'s among them, as in
+///   `blind_spots`.
 ///
 /// Tests are the modules and blocks whose inner attributes hold `#![cfg(test)]`, and the items
 /// under `#[cfg(test)]` ([`marked_item`]), outside another macro's input ([`Place::opaque`]).
@@ -155,6 +346,9 @@ pub fn references(source: &str, verified: bool) -> Result<Found> {
         items: true,
         verus: false,
         assembly: false,
+        foreign: false,
+        attribute: false,
+        arguments: false,
         opaque: false,
     };
     walk(tokens, place, &mut found);
@@ -162,7 +356,10 @@ pub fn references(source: &str, verified: bool) -> Result<Found> {
 }
 
 /// What `source`, an assembly file, holds, comments included: each word that is a restricted
-/// name, in any case, and each line with a directive that includes a file ([`INCLUDES`]).
+/// name, and each that is a privileged instruction, in any case, and each line with a directive
+/// that includes a file ([`INCLUDES`]), with what pastes a word together ([`pastes`]), or that
+/// ends with a backslash, which the C preprocessor splices to the next line, joining what ends one
+/// to what starts the other.
 pub fn assembly(source: &str) -> Found {
     let mut found = Found::default();
     for (index, line) in source.lines().enumerate() {
@@ -171,9 +368,14 @@ pub fn assembly(source: &str) -> Found {
             name,
             assembly: true,
         }));
-        found
-            .unread
-            .extend(includes(line).map(|directive| (index + 1, directive)));
+        (found.privileged).extend(instructions(line).map(|name| (index + 1, name)));
+        (found.unread)
+            .extend((includes(line).chain(pastes(line, false))).map(|what| (index + 1, what)));
+        if line.trim_end().ends_with('\\') {
+            found
+                .unread
+                .push((index + 1, "\\ at the end of a line".to_owned()));
+        }
     }
     found
 }
@@ -189,6 +391,13 @@ struct Place {
     verus: bool,
     /// Whether they're an assembly macro's arguments.
     assembly: bool,
+    /// Whether they're an extern block's items, whose names are their symbols' ([`symbol`]).
+    foreign: bool,
+    /// Whether they're an attribute's tokens, outer or inner.
+    attribute: bool,
+    /// Whether they're a macro's arguments, but for Verus's `verus!`'s, whose items the scan reads
+    /// as a module's: the macro decides where an attribute among them goes.
+    arguments: bool,
     /// Whether they're input to a macro other than Verus's `verus!`: its arguments, an attribute's
     /// tokens, the item that an attribute macro gets ([`Mark::Input`]), or a `macro_rules!`
     /// definition, where `cfg` means nothing until the macro puts the tokens somewhere: so no test
@@ -265,13 +474,34 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                         || (i >= 2
                             && is_punct(&tokens, i - 1, '!')
                             && is_punct(&tokens, i - 2, '#')));
+                // An extern block's items, after `extern` and any ABI ([`read_extern`]).
+                let foreign = group.delimiter() == Delimiter::Brace
+                    && i >= 1
+                    && (text(i - 1) == "extern"
+                        || (i >= 2
+                            && text(i - 2) == "extern"
+                            && matches!(tokens[i - 1], TokenTree::Literal(_))));
                 if invoked {
                     found.unread.extend(templates(group.stream()));
+                }
+                // In a macro's arguments, where the macro decides what an attribute unmangles,
+                // `no_mangle` is unread wherever it is.
+                if attribute && !place.arguments && is_punct(&tokens, i - 1, '#') {
+                    attributed(&tokens, i, found);
+                } else if attribute
+                    && !place.arguments
+                    && unmangles(&group.stream().into_iter().collect::<Vec<_>>())
+                {
+                    // An inner attribute, whose item is what holds it.
+                    found.unread.push((line, "#![no_mangle]".to_owned()));
                 }
                 let inner = Place {
                     items: place.items && (module || (verus && !place.verus)),
                     verus: place.verus || verus,
                     assembly: place.assembly || invoked,
+                    foreign,
+                    attribute: place.attribute || attribute,
+                    arguments: place.arguments || (bang && !verus),
                     opaque: place.opaque || input || attribute,
                     ..place
                 };
@@ -281,6 +511,24 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                 let name = unraw(&ident.to_string());
                 if name == "include" {
                     found.unread.push((line, format!("{ident}!")));
+                } else if name == "no_mangle" && (!place.attribute || place.arguments) {
+                    // In a macro's arguments, or anywhere a macro could put it in an attribute.
+                    found.unread.push((line, name));
+                } else if name == "export_name" || name == "link_name" {
+                    unmangled(&tokens, i, found);
+                } else if ident == "extern" && (place.arguments || !read_extern(&tokens, i)) {
+                    // In a macro's arguments, the macro decides what block `extern` goes before.
+                    let rest = (tokens[i + 1..].iter())
+                        .take_while(|token| !matches!(token, TokenTree::Group(_)))
+                        .take(2)
+                        .map(ToString::to_string);
+                    let what = format!("extern {}", rest.collect::<Vec<_>>().join(" "));
+                    found.unread.push((line, what.trim_end().to_owned()));
+                } else if place.foreign && is_punct(&tokens, i + 1, '!') {
+                    // A macro's invocation among an extern block's items, which could declare one.
+                    found
+                        .unread
+                        .push((line, format!("{name}! in an extern block")));
                 } else if ident == "mod" && !place.items {
                     found.unread.push((line, "mod".to_owned()));
                 } else if ident == "as"
@@ -298,6 +546,12 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                         name,
                         assembly: false,
                     });
+                } else if let Some(&(_, instruction)) =
+                    (INTRINSICS.iter()).find(|(intrinsic, _)| *intrinsic == name)
+                {
+                    found.privileged.push((line, instruction));
+                } else if place.foreign {
+                    declared(&tokens, i, found);
                 }
             }
             TokenTree::Literal(literal) if place.assembly => {
@@ -307,9 +561,18 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     name,
                     assembly: true,
                 }));
-                found
-                    .unread
-                    .extend(includes(&text).map(|directive| (line, directive)));
+                (found.privileged).extend(instructions(&text).map(|name| (line, name)));
+                (found.unread)
+                    .extend((includes(&text).chain(pastes(&text, true))).map(|what| (line, what)));
+            }
+            TokenTree::Punct(punct)
+                if place.foreign
+                    && punct.as_char() == '$'
+                    && !matches!(text(i.wrapping_sub(1)).as_str(), "fn" | "static" | "mut") =>
+            {
+                // A metavariable or a repetition among an extern block's items, which could
+                // declare one; a declared name that one gives is unread already ([`declared`]).
+                found.unread.push((line, "$ in an extern block".to_owned()));
             }
             _ => {}
         }
@@ -497,6 +760,17 @@ fn words(text: &str) -> impl Iterator<Item = &'static str> + '_ {
     })
 }
 
+/// The privileged instructions among the words of `text`, as [`words`] reads them, with or without
+/// any AT&T size suffix, `b`, `w`, `l`, or `q`, as in `outb` or `lgdtq`. A register's name is a
+/// word too, as in `mov cr3, rax`, and so is an operand's, as in `{cr3}`.
+fn instructions(text: &str) -> impl Iterator<Item = &'static str> + '_ {
+    (text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter_map(|word| {
+        let word = word.to_ascii_lowercase();
+        let privileged = |word: &str| PRIVILEGED.iter().copied().find(|&name| name == word);
+        privileged(&word).or_else(|| privileged(word.strip_suffix(['b', 'w', 'l', 'q'])?))
+    })
+}
+
 /// The restricted name that `name` is, if any.
 fn restricted(name: &str) -> Option<&'static str> {
     (RESTRICTED.iter())
@@ -510,6 +784,260 @@ fn includes(text: &str) -> impl Iterator<Item = String> + '_ {
     (INCLUDES.into_iter())
         .filter(move |directive| text.contains(directive))
         .map(str::to_owned)
+}
+
+/// What in `text`, assembly, pastes a word together, each as written:
+/// - the word `altmacro` or `mri`, in any case, as `.altmacro` or `.mri`, which name directives
+///   under which a macro's body names its arguments without a backslash, whether written out or
+///   put together, as in `.irp d, altmacro`;
+/// - if not `operands`, as in an assembly file, `##`, with which the C preprocessor pastes;
+/// - each word that's partly what the scan can't read: a macro's argument (`\name`, whose name may
+///   hold `.` and `$`, and in an assembly file, `&name` or `&name&`), a counter (`\@`, `\+`), a
+///   separator (`\()`, or any `\(text)`), quotes inside a word, which LLVM drops from a macro's
+///   arguments, as in `h"lt"`, or if `operands`, as in an assembly macro's templates, an operand
+///   (`{}`), as in `dr\n`, `\a\()\b`, or `cr{n}`, unless what's written of it rules out every
+///   restricted name and privileged instruction: no two of those parts are next to each other, and
+///   no run of what's written between them is part of a name ([`could_paste`]), as in
+///   `exception_stub_\vector`.
+///
+/// A part on its own, as in `push \register`, is a word that the macro's arguments or the operand
+/// spell out, which the scan reads where they're written, a word that it reports here among them,
+/// or as a symbol ([`symbol`]).
+fn pastes(text: &str, operands: bool) -> Vec<String> {
+    let mut found = Vec::new();
+    for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        let word = word.to_ascii_lowercase();
+        if matches!(word.as_str(), "altmacro" | "mri") {
+            found.push(format!(".{word}"));
+        }
+    }
+    if !operands && text.contains("##") {
+        found.push("##".to_owned());
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let letter = |j: usize| (chars.get(j)).is_some_and(|&c| c.is_ascii_alphanumeric() || c == '_');
+    // How long the name of a macro's argument that starts at `j` is.
+    let name =
+        |j: usize| (j..).take_while(|&k| letter(k) || matches!(chars.get(k), Some('.' | '$')));
+    // The length of the operand that starts at `j`, from `{` to `}`, if one does.
+    let operand = |j: usize| {
+        let opens = operands && chars.get(j) == Some(&'{') && chars.get(j + 1) != Some(&'{');
+        let end = opens.then(|| chars[j..].iter().position(|&c| c == '}'));
+        end.flatten().map(|end| end + 1)
+    };
+    // The length of the part that the scan can't read that starts at `j`, if one does.
+    let unreadable = |j: usize| match chars.get(j) {
+        Some('\\') => match chars.get(j + 1) {
+            Some('(') => Some(
+                (chars[j..].iter().position(|&c| c == ')')).map_or(chars.len() - j, |end| end + 1),
+            ),
+            Some('@' | '+') => Some(2),
+            Some('{') => operand(j + 1).map(|length| length + 1),
+            _ => {
+                let length = name(j + 1).count();
+                (length > 0).then_some(length + 1)
+            }
+        },
+        Some('&') if !operands => {
+            let named = (chars.get(j + 1))
+                .is_some_and(|&c| c.is_ascii_alphabetic() || matches!(c, '_' | '.' | '$'));
+            let length = name(j + 1).count();
+            named.then(|| length + 1 + usize::from(chars.get(j + 1 + length) == Some(&'&')))
+        }
+        _ => operand(j),
+    };
+    // The word that starts at `start`: its runs of what's written, the last one so far, how many
+    // parts of it the scan can't read, and whether two of those are next to each other.
+    let (mut start, mut runs, mut parts, mut adjacent) = (0, vec![String::new()], 0, false);
+    let mut i = 0;
+    while i <= chars.len() {
+        let quotes = (i..).take_while(|&j| chars.get(j) == Some(&'"')).count();
+        let joint =
+            quotes > 0 && i > start && (letter(i + quotes) || unreadable(i + quotes).is_some());
+        let part = if joint { Some(quotes) } else { unreadable(i) };
+        if let Some(length) = part {
+            adjacent |= parts > 0 && runs.last().is_some_and(String::is_empty);
+            parts += 1;
+            runs.push(String::new());
+            i += length;
+        } else if letter(i) {
+            runs.last_mut().expect("a word has a run").push(chars[i]);
+            i += 1;
+        } else {
+            let pasting = |run: &String| !run.is_empty() && could_paste(run);
+            if parts > 0 && (adjacent || runs.iter().any(pasting)) {
+                found.push(chars[start..i].iter().collect());
+            }
+            // `{{` and `}}` are a brace each, which starts or ends no operand.
+            let brace = operands
+                && matches!(chars.get(i), Some('{' | '}'))
+                && chars.get(i + 1) == chars.get(i);
+            i += 1 + usize::from(brace);
+            (start, runs, parts, adjacent) = (i, vec![String::new()], 0, false);
+        }
+    }
+    found
+}
+
+/// Whether `run`, letters, digits, and underscores written in a word that's partly pasted
+/// ([`pastes`]), could be part of a restricted name, a privileged instruction, or a directive that
+/// [`pastes`] reports, in any case and with any AT&T size suffix.
+fn could_paste(run: &str) -> bool {
+    let run = run.to_ascii_lowercase();
+    let names = (RESTRICTED.iter().map(|&(name, _)| name))
+        .chain(PRIVILEGED.iter().copied())
+        .chain(["altmacro", "mri"]);
+    (names.flat_map(|name| ["", "b", "w", "l", "q"].map(|suffix| format!("{name}{suffix}"))))
+        .any(|name| name.contains(&run))
+}
+
+/// Records the symbol that the outer attribute at `i` in `tokens` names, which a `sym` operand
+/// pastes into assembly as it's written ([`symbol`]), if it's `no_mangle` ([`unmangles`]): past
+/// the item's other attributes and its qualifiers, the name of the function or static that it
+/// declares ([`declared`]). Under it, another item, such as a struct or an impl, has no symbol,
+/// and what the scan can't read is unread, such as a macro's invocation, a metavariable, which
+/// could be the item, or nothing, as at the end of a repetition.
+fn attributed(tokens: &[TokenTree], i: usize, found: &mut Found) {
+    let Some(TokenTree::Group(attribute)) = tokens.get(i) else {
+        return;
+    };
+    if !unmangles(&attribute.stream().into_iter().collect::<Vec<_>>()) {
+        return;
+    }
+    let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
+    let mut k = i + 1;
+    while (is_punct(tokens, k, '#') && is_group(tokens, k + 1, Delimiter::Bracket))
+        || matches!(
+            text(k).as_str(),
+            "pub" | "unsafe" | "safe" | "extern" | "const" | "async" | "default"
+        )
+        || (text(k - 1) == "pub" && is_group(tokens, k, Delimiter::Parenthesis))
+        || (text(k - 1) == "extern" && matches!(tokens.get(k), Some(TokenTree::Literal(_))))
+    {
+        k += if is_punct(tokens, k, '#') { 2 } else { 1 };
+    }
+    match text(k).as_str() {
+        "fn" | "static" => declared(tokens, k, found),
+        "struct" | "enum" | "union" | "type" | "trait" | "impl" | "mod" | "use" => {}
+        what => {
+            let line = attribute.span().start().line;
+            let what = format!("#[no_mangle] {what}");
+            found.unread.push((line, what.trim_end().to_owned()));
+        }
+    }
+}
+
+/// Whether `attribute`, the tokens in an attribute's brackets, is `no_mangle`, or a `cfg_attr` or
+/// an `unsafe(...)` that holds it.
+fn unmangles(attribute: &[TokenTree]) -> bool {
+    let Some(TokenTree::Ident(first)) = attribute.first() else {
+        return false;
+    };
+    match (unraw(&first.to_string()).as_str(), attribute.get(1)) {
+        // The attributes after the predicate.
+        ("cfg_attr", Some(TokenTree::Group(arguments))) => {
+            let arguments: Vec<_> = arguments.stream().into_iter().collect();
+            (arguments
+                .split(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',')))
+            .skip(1)
+            .any(unmangles)
+        }
+        ("unsafe", Some(TokenTree::Group(inner))) => {
+            unmangles(&inner.stream().into_iter().collect::<Vec<_>>())
+        }
+        ("no_mangle", _) => true,
+        _ => false,
+    }
+}
+
+/// Records the name that the `export_name` or `link_name` at `i` in `tokens` gives, anywhere, as in
+/// an attribute or a macro's arguments, which could put it in one ([`symbol`]), and where it's no
+/// string literal, as in `export_name = $symbol`, or it's no name, that the scan can't read it.
+fn unmangled(tokens: &[TokenTree], i: usize, found: &mut Found) {
+    let line = tokens[i].span().start().line;
+    let value = match &tokens[i + 1..] {
+        [TokenTree::Punct(equals), TokenTree::Literal(literal), ..] if equals.as_char() == '=' => {
+            string(&literal.to_string())
+        }
+        _ => None,
+    };
+    match value {
+        Some(value) => symbol(&value, line, false, found),
+        None => {
+            // What gives the name, up to any group or comma.
+            let rest = (tokens[i + 1..].iter())
+                .skip_while(|token| is_punct(std::slice::from_ref(token), 0, '='))
+                .take_while(|token| {
+                    !matches!(token, TokenTree::Group(_))
+                        && !is_punct(std::slice::from_ref(token), 0, ',')
+                })
+                .map(ToString::to_string)
+                .collect::<String>();
+            found.unread.push((line, format!("{} = {rest}", tokens[i])));
+        }
+    }
+}
+
+/// Whether the `extern` at `i` in `tokens`, outside a macro's arguments ([`Place::arguments`]), is
+/// one whose items the scan reads as an extern block's ([`Place::foreign`]): one before `crate`, or
+/// before a function or a block of items after any ABI that a literal gives. A metavariable after
+/// it could give the block, or after the ABI, its items.
+fn read_extern(tokens: &[TokenTree], i: usize) -> bool {
+    let item = |j: usize| {
+        is_group(tokens, j, Delimiter::Brace)
+            || matches!(tokens.get(j), Some(TokenTree::Ident(ident)) if ident == "fn")
+    };
+    matches!(tokens.get(i + 1), Some(TokenTree::Ident(ident)) if ident == "crate")
+        || item(i + 1)
+        || (matches!(tokens.get(i + 1), Some(TokenTree::Literal(_))) && item(i + 2))
+}
+
+/// Records the name of the function or static that `tokens` declare at `k`, if they do, whose
+/// symbol it is: an extern block's item, or one under `no_mangle` ([`symbol`]). A name that a
+/// metavariable gives, which the scan can't read, is unread.
+fn declared(tokens: &[TokenTree], k: usize, found: &mut Found) {
+    let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
+    let keyword = text(k);
+    if !matches!(keyword.as_str(), "fn" | "static") {
+        return;
+    }
+    let j = if keyword == "static" && text(k + 1) == "mut" {
+        k + 2
+    } else {
+        k + 1
+    };
+    match tokens.get(j) {
+        Some(TokenTree::Ident(name)) => {
+            symbol(
+                &unraw(&name.to_string()),
+                name.span().start().line,
+                true,
+                found,
+            );
+        }
+        Some(dollar @ TokenTree::Punct(punct)) if punct.as_char() == '$' => {
+            let line = dollar.span().start().line;
+            found
+                .unread
+                .push((line, format!("{keyword} ${}", text(j + 1))));
+        }
+        _ => {}
+    }
+}
+
+/// Records `name`, the name at `line` of a symbol that rustc doesn't mangle, which a `sym` operand
+/// pastes into assembly as it's written: as each privileged instruction that it is, and each
+/// restricted name, in any case and with any AT&T size suffix ([`instructions`], [`words`]), but
+/// for the restricted name that an `identifier` is, which is a use already.
+fn symbol(name: &str, line: usize, identifier: bool, found: &mut Found) {
+    (found.privileged).extend(instructions(name).map(|instruction| (line, instruction)));
+    if !(identifier && restricted(name).is_some()) {
+        found.uses.extend(words(name).map(|name| Reference {
+            line,
+            name,
+            assembly: true,
+        }));
+    }
 }
 
 /// The text of `literal`, a literal as written, if it's a string: plain, raw, byte, or C, with its

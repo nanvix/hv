@@ -74,7 +74,7 @@ use hv_acpi::lookup::{self, Tables};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
 use hv_boot::regions::Region;
-use hv_intrinsics::{cpu, cr};
+use hv_intrinsics::{cpu, cr, hardware};
 use hv_mm::frames::Frames;
 use hv_mm::table::FrameTable;
 use hv_mm::table::iommu::Unit;
@@ -116,6 +116,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
+    // hv takes the hardware, and the permission to the memory that the hardware doesn't own, which
+    // its invariants will rest on.
+    // SAFETY: only the bootstrap processor runs, and this is hv's only call; hvloader handed over
+    // with CR3 pointing to the page tables in `boot.entry.page_tables`, which it allocated from
+    // UEFI, so not at address 0.
+    let (_bsp, _hardware, _memory) =
+        unsafe { hardware::boot(boot.entry.page_tables.base, boot.entry.page_tables.size) };
     // SAFETY: only the bootstrap processor runs, and this comes first.
     unsafe { percpu::install_bsp() };
     // SAFETY: no other processor runs yet, and only this code uses the IDT. `install_bsp` loaded

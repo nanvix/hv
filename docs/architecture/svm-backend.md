@@ -528,7 +528,7 @@ each names its owners here:
   [model 11](#hardware-models), one PR per measure: IBRS, Automatic IBRS, IBPB with the return address predictor,
   branch type confusion, SRSO, TSA's VERW, and LFENCE.
   That no indirect branch runs between #VMEXIT and the trampoline's SPEC_CTRL write is the trampoline's own
-  property, not the hardware's, and `hv_intrinsics::svm::svm_enter`'s TRUSTED row states it. On the CPUs that
+  property, not the hardware's, and `hv_intrinsics::hardware::svm_enter`'s TRUSTED row states it. On the CPUs that
   branch type confusion affects, Zen 2 among them, a child's training may still redirect the trampoline's steps
   between #VMEXIT and its IBPB, none of them a return or an indirect branch (the same row). AMD's paper bounds each
   such redirect's speculation by the early redirect, a bound that no model states, so the gate names those steps as

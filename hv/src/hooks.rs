@@ -7,12 +7,7 @@
 //! over from firmware; or aims a device's DMA at hv's memory, so that a scenario checks that VT-d
 //! stops it.
 
-#[cfg(any(
-    feature = "test-ud",
-    feature = "test-pf",
-    feature = "test-mce",
-    feature = "test-db"
-))]
+#[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-mce"))]
 use core::arch::asm;
 #[cfg(feature = "test-hang")]
 use core::sync::atomic::AtomicBool;
@@ -24,6 +19,8 @@ pub mod dma;
 #[cfg(feature = "test-takeover")]
 pub mod takeover;
 
+#[cfg(feature = "test-db")]
+use hv_intrinsics::dr::{self, DR7_GD, DR7_RESET};
 #[cfg(feature = "test-gp")]
 use hv_intrinsics::msr;
 
@@ -83,12 +80,6 @@ pub fn recover_general_protection() {
     info!("try_read: x2APIC DFR refused: {refused}, IA32_PAT and IA32_EFER read: {read}");
 }
 
-/// DR7's GD (bit 13), and DR7's value at reset, which enables no breakpoint.
-#[cfg(feature = "test-db")]
-const DR7_GD: u64 = 1 << 13;
-#[cfg(feature = "test-db")]
-const DR7_RESET: u64 = 0x400;
-
 /// DR6's value at reset, which hv's #DB handler writes after a general-detect #DB.
 #[cfg(feature = "test-db")]
 const DR6_RESET: u64 = 0xffff_0ff0;
@@ -105,44 +96,9 @@ fn resumed(at: u64, dr7: u64, dr6: u64) -> bool {
 /// prefix. Gives whether the write raised a general-detect #DB that hv's handler resumed.
 #[cfg(feature = "test-db")]
 fn write_dr0(value: u64, rex: bool) -> bool {
-    let (at, dr7, dr6): (u64, u64, u64);
     RESUMED_AT.store(0, Ordering::Relaxed);
-    // Not `nomem`, since the handler writes `RESUMED_AT`.
-    // SAFETY: GD arms only the general-detect #DB of the MOV that follows, which hv's handler
-    // resumes, and DR7 enables no breakpoint, so DR0 arms nothing.
-    unsafe {
-        if rex {
-            asm!(
-                "lea {at}, [rip + 2f]",
-                "mov dr7, {gd}",
-                "2:",
-                "mov dr0, r8",
-                "mov {dr7}, dr7",
-                "mov {dr6}, dr6",
-                gd = in(reg) DR7_RESET | DR7_GD,
-                at = out(reg) at,
-                dr7 = out(reg) dr7,
-                dr6 = out(reg) dr6,
-                in("r8") value,
-                options(nostack, preserves_flags),
-            );
-        } else {
-            asm!(
-                "lea {at}, [rip + 2f]",
-                "mov dr7, {gd}",
-                "2:",
-                "mov dr0, rax",
-                "mov {dr7}, dr7",
-                "mov {dr6}, dr6",
-                gd = in(reg) DR7_RESET | DR7_GD,
-                at = out(reg) at,
-                dr7 = out(reg) dr7,
-                dr6 = out(reg) dr6,
-                in("rax") value,
-                options(nostack, preserves_flags),
-            );
-        }
-    }
+    // SAFETY: hv runs on its IDT, whose #DB handler resumes the general-detect #DB at the MOV.
+    let (at, dr7, dr6) = unsafe { dr::general_detect_write_dr0(value, rex) };
     resumed(at, dr7, dr6)
 }
 
@@ -150,44 +106,9 @@ fn write_dr0(value: u64, rex: bool) -> bool {
 /// Gives whether the read raised a general-detect #DB that hv's handler resumed, and what it read.
 #[cfg(feature = "test-db")]
 fn read_dr0(rex: bool) -> (bool, u64) {
-    let (at, dr7, dr6, value): (u64, u64, u64, u64);
     RESUMED_AT.store(0, Ordering::Relaxed);
-    // Not `nomem`, since the handler writes `RESUMED_AT`.
-    // SAFETY: GD arms only the general-detect #DB of the MOV that follows, which hv's handler
-    // resumes, and reading DR0 has no side effects.
-    unsafe {
-        if rex {
-            asm!(
-                "lea {at}, [rip + 2f]",
-                "mov dr7, {gd}",
-                "2:",
-                "mov r8, dr0",
-                "mov {dr7}, dr7",
-                "mov {dr6}, dr6",
-                gd = in(reg) DR7_RESET | DR7_GD,
-                at = out(reg) at,
-                dr7 = out(reg) dr7,
-                dr6 = out(reg) dr6,
-                out("r8") value,
-                options(nostack, preserves_flags),
-            );
-        } else {
-            asm!(
-                "lea {at}, [rip + 2f]",
-                "mov dr7, {gd}",
-                "2:",
-                "mov rax, dr0",
-                "mov {dr7}, dr7",
-                "mov {dr6}, dr6",
-                gd = in(reg) DR7_RESET | DR7_GD,
-                at = out(reg) at,
-                dr7 = out(reg) dr7,
-                dr6 = out(reg) dr6,
-                out("rax") value,
-                options(nostack, preserves_flags),
-            );
-        }
-    }
+    // SAFETY: hv runs on its IDT, whose #DB handler resumes the general-detect #DB at the MOV.
+    let (at, dr7, dr6, value) = unsafe { dr::general_detect_read_dr0(rex) };
     (resumed(at, dr7, dr6), value)
 }
 
@@ -206,16 +127,9 @@ pub fn recover_general_detect() {
         .filter(|&&r| r)
         .count();
     let kept = rax == 0x1000 && r8 == 0x2000;
-    // SAFETY: DR7 and DR0 get their values at reset back, which arm nothing.
-    unsafe {
-        asm!(
-            "mov dr7, {dr7}",
-            "mov dr0, {dr0}",
-            dr7 = in(reg) DR7_RESET,
-            dr0 = in(reg) 0u64,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
+    // SAFETY: DR7 gets its value at reset back, which arms nothing.
+    unsafe { dr::write_dr7(DR7_RESET) };
+    dr::write_dr(0, 0);
     info!("general detect: {resumed} of 4 MOVs of DR0 resumed, values kept: {kept}");
 }
 

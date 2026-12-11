@@ -138,7 +138,7 @@ pub fn run(workspace: &Workspace) -> Result<()> {
                 .map(move |reference| (location, reference))
         })
         .collect();
-    let sites = sites(&text);
+    let sites = sites(&text, "names");
     let mut misplaced = 0;
     for &(location, reference) in &references {
         let name = reference.name;
@@ -200,6 +200,56 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         unused.len(),
         unread.len()
     );
+    // The privileged instructions that the same code executes, each in a file that lists it or
+    // not, and the listed sites that no instruction matches.
+    let executed: Vec<_> = (scanned.iter())
+        .flat_map(|(location, found)| {
+            (found.privileged.iter()).map(move |&(line, name)| (location, line, name))
+        })
+        .collect();
+    let executors = self::sites(&text, "instructions");
+    let mut unlisted_instructions = 0;
+    for &(location, line, name) in &executed {
+        let listed = (executors.iter()).any(|(site, file)| site == name && file == location);
+        let status = if listed {
+            "listed"
+        } else {
+            unlisted_instructions += 1;
+            "UNLISTED"
+        };
+        println!(
+            "{status:<10} {:<28} {name}  {location}:{line}",
+            "privileged instruction"
+        );
+    }
+    let unexecuted: Vec<_> = (executors.iter())
+        .filter(|(name, location)| {
+            !(executed.iter()).any(|&(file, _, executed)| executed == name && file == location)
+        })
+        .collect();
+    for (name, location) in &unexecuted {
+        println!(
+            "{:<10} {:<28} {name}  {location}",
+            "STALE", "privileged-instruction site"
+        );
+    }
+    let repeated_executors = repeated(executors.iter().map(|(name, location)| (name, location)));
+    for ((name, location), count) in &repeated_executors {
+        println!(
+            "{:<10} {:<28} {name}  {location}: listed {count} times",
+            "DUPLICATE", "privileged-instruction site"
+        );
+    }
+    let executing = (scanned.values())
+        .filter(|found| !found.privileged.is_empty())
+        .count();
+    let extra_executors: usize = repeated_executors.iter().map(|(_, count)| count - 1).sum();
+    println!(
+        "{} privileged instructions in {executing} files, {unlisted_instructions} unlisted; {} \
+         stale and {extra_executors} duplicate sites",
+        executed.len(),
+        unexecuted.len()
+    );
     ensure!(
         calls == 0,
         "assume and admit aren't allowed on main: {calls} found"
@@ -233,12 +283,27 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         "only the files that docs/TRUSTED.md's \"Restricted names\" table lists may use a \
          restricted name. T8 rests on its review fact that only hv-vmx's checked path executes \
          VMWRITE, VMLAUNCH, and VMRESUME: write the VMCS and enter guests through hv_vmx::run \
-         instead of each UNLISTED use, or list its file in the table, a trusted-base change that \
-         needs the orchestrator's approval; fix or remove each STALE site, and each DUPLICATE \
-         one; and keep hv's binaries' code where the report reads it: replace each UNREAD \
-         include! with a module, declare each UNREAD module among a module's items, use each \
-         UNREAD assembly macro under its own name, and write out as string literals the assembly \
-         that each other UNREAD template or directive brings in"
+         instead of each UNLISTED use, and rename each UNLISTED symbol that rustc doesn't \
+         mangle, or list its file in the table, a trusted-base change that needs the \
+         orchestrator's approval; fix or remove each STALE site, and each DUPLICATE one; and \
+         keep hv's binaries' code where the report reads it: replace each UNREAD include! with a \
+         module, declare each UNREAD module among a module's items, use each UNREAD assembly \
+         macro under its own name, write out as string literals the assembly that each UNREAD \
+         template or directive brings in, write out each UNREAD word that assembly pastes \
+         together, without .altmacro, .mri, ##, or a line that ends with a backslash, write out \
+         each UNREAD symbol's name, the item that it names, and each UNREAD extern block rather \
+         than have a macro or a metavariable give them, and move each UNREAD #![no_mangle] out \
+         of its item, and each UNREAD no_mangle out of a macro's arguments"
+    );
+    ensure!(
+        unlisted_instructions == 0 && unexecuted.is_empty() && repeated_executors.is_empty(),
+        "only the files that docs/TRUSTED.md's \"Privileged instructions\" table lists may \
+         execute a privileged instruction, so that hv_intrinsics::hardware's model describes \
+         each step that hv takes on the hardware: call that module's wrapper instead of each \
+         UNLISTED instruction, adding one with its model if there's none, and rename each \
+         UNLISTED symbol that rustc doesn't mangle, or list its file in the table, a \
+         trusted-base change that needs the owner's approval; fix or remove each STALE site, \
+         and each DUPLICATE one"
     );
     Ok(())
 }
@@ -620,12 +685,13 @@ fn entries(markdown: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The (name, location) pairs in the rows of the Markdown tables that have Names and Location
-/// columns, outside code blocks and HTML comments, the sites where restricted names may be used:
-/// one for each of the comma-separated names in a row's Names cell.
-fn sites(markdown: &str) -> Vec<(String, String)> {
+/// The (name, location) pairs in the rows of the Markdown tables that have `column` and Location
+/// columns, outside code blocks and HTML comments: one for each of the comma-separated names in a
+/// row's `column` cell. In the "Names" column, they're the sites where restricted names may be
+/// used; in the "Instructions" column, where privileged instructions may be executed.
+fn sites(markdown: &str, column: &str) -> Vec<(String, String)> {
     let mut sites = Vec::new();
-    for [names, location] in rows(markdown, ["names", "location"]) {
+    for [names, location] in rows(markdown, [column, "location"]) {
         let names = names.split(',').map(str::trim);
         for name in names.filter(|name| !name.is_empty()) {
             sites.push((name.to_owned(), location.clone()));
