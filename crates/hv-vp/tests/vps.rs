@@ -29,6 +29,8 @@ use hv_virt::guest::{Activity, Reg};
 use hv_vlapic::registers::Effect;
 use hv_vlapic::regs::VERSION;
 use hv_vp::apic::Local;
+use hv_vp::apic::access::{self, Access, apply};
+use hv_vp::apic::send::{Pend, Sender};
 use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Phase, Records};
 use hv_vp::exits::MsrRules;
@@ -1061,6 +1063,69 @@ fn a_shut_down_stage_b_vp_reads_its_internal_activity_state_as_0() {
     port.park_shut(P, 0, claim);
     assert_eq!(port.hold(P, 0, ME), Ok(()));
     assert_eq!(port.get_apic(P, 0).activity, 0);
+    port.release();
+}
+
+#[test]
+fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    // The vLAPIC is software-enabled, so that fixed IPIs pend.
+    let mut s = port.get_apic_state(P, 0);
+    s[4] = 0x1ff;
+    assert!(port.set_apic_state(P, 0, &s, true).0);
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 0);
+    let (lock, history) = slot.local();
+    let ipi = |vector| {
+        let fixed = Pend::Fixed {
+            vector,
+            level: false,
+        };
+        let sender = Sender::Ipi(Ghost::assume_new());
+        assert!(slot.deliver(Ghost::assume_new(), sender, fixed).0.is_some());
+    };
+    // The run's MOV to CR8 writes the side, which marks it dirty, and an IPI pends a vector. Then a
+    // triple fault shuts the VP down, and hv's glue parks it shut.
+    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+    let (wrote, _) = apply(lock, history, Ghost::assume_new(), Access::Cr8Write, 3, 39);
+    assert!(matches!(wrote, access::Outcome::Written(_)));
+    ipi(0x41);
+    claim.get_mut().block.set_activity(Activity::Shutdown);
+    port.park_shut(P, 0, claim);
+    on_side(directory, 0, |l| assert!(l.dirty));
+    // Parked shut, the VP still takes IPIs. The first hold refreshes its view from the side, and
+    // marks the side, so the calls that check it read it.
+    ipi(0x42);
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    on_side(directory, 0, |l| assert!(!l.dirty));
+    let regs = port.get_apic(P, 0);
+    assert_eq!((regs.cr8, regs.activity), (3, 0));
+    assert_eq!(port.get_apic_state(P, 0)[23] & 0b110, 0b110);
+    port.release();
+    // Parked shut by the port, it takes another IPI, which leaves the side clean, and keeps the
+    // vectors that the view had.
+    ipi(0x43);
+    on_side(directory, 0, |l| assert!(!l.dirty));
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(port.get_apic_state(P, 0)[23] & 0b1110, 0b1110);
+    assert_eq!(port.get_apic(P, 0).cr8, 3);
+    port.release();
+    // DeleteVp's write of no side, then FinalizePartition's of the next VP's side in the slot, mark
+    // it dirty too. A run that only shuts that VP down leaves it so, and again the first hold marks
+    // the side before the calls that check it.
+    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
+    port.close(P);
+    port.open(P);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    port.finalize(P);
+    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+    claim.get_mut().block.set_activity(Activity::Shutdown);
+    port.park_shut(P, 0, claim);
+    on_side(directory, 0, |l| assert!(l.dirty));
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    on_side(directory, 0, |l| assert!(!l.dirty));
+    assert_eq!(port.get_apic(P, 0), apic_regs(0xfee0_0900, 0, 0, 0, 0));
     port.release();
 }
 

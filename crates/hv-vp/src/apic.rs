@@ -44,11 +44,12 @@
 //!
 //! A sender's delivery only adds pending events, or drops a latched SIPI as an INIT latches, so it
 //! writes the side's history with a `grow` (`history::grown`). Every other write, the VP's own
-//! dispatch's, the port's, FinalizePartition's, and DeleteVp's, may drop events: it marks the side
-//! dirty (`Local::dirty`), the dispatch's holds as they take the side, and `store` and the port's
-//! writes just before they release it. Some holds mark it and then write nothing, so the bit is an
-//! upper bound. While the side isn't dirty, its events keep those of the VP port's mark, but a
-//! latched SIPI (`history::LocalHistory::kept`).
+//! dispatch's, FinalizePartition's, and DeleteVp's, may drop events: it marks the side dirty
+//! (`Local::dirty`), the dispatch's holds as they take the side, and `store` just before it
+//! releases it. Some holds mark it and then write nothing, so the bit is an upper bound. The VP
+//! port's holds of the side, its writes among them, mark the side with the port's mark instead,
+//! which clears the bit (`history::LocalHistory::clean`). While the side isn't dirty, its events
+//! keep the mark's, but a latched SIPI (`history::LocalHistory::kept`).
 //!
 //! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
 //! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
@@ -134,13 +135,12 @@ pub struct Local {
     /// Set if a write of the side that may have dropped pending events, more than a latched SIPI,
     /// came since the VP port last marked it (`history::Clock::dirty`, which the lock's invariant
     /// ties it to, one way). The dispatch's holds that may write the side set it as they take the
-    /// side: its plans, halts, give-backs, latches, and vLAPIC write accesses. `store`, the port's
-    /// SetVpRegisters write that the side takes, and its SetVpState write or check set it just
-    /// before they release the side. A new side has it set, and some holds set it and then write
-    /// nothing: a write access that faults, a dispatch whose checks refuse its latches while its
-    /// timer isn't due, and SetVpState's check alone or of a state that the side refuses. So it's
-    /// an upper bound. A hold that only reads, a sender's delivery, and a refused SetVpRegisters
-    /// leave it, and only the port's mark clears it (`history::LocalHistory::clean`).
+    /// side: its plans, halts, give-backs, latches, and vLAPIC write accesses. `store` sets it just
+    /// before it releases the side. A new side has it set, and some holds set it and then write
+    /// nothing: a write access that faults, and a dispatch whose checks refuse its latches while
+    /// its timer isn't due. So it's an upper bound. A hold that only reads and a sender's delivery
+    /// leave it, and the port's holds of the side, its writes among them, clear it as they mark
+    /// the side (`history::LocalHistory::clean`).
     pub dirty: bool,
 }
 

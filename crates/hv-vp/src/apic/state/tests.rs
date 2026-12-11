@@ -7,7 +7,9 @@ use hv_vlapic::regs::VERSION;
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
-use super::{read, write};
+use super::{Cached, StateRead};
+use crate::apic::history::LocalHistory;
+use crate::apic::send::Entries;
 use crate::apic::{Local, LocalCell, LocalPred};
 
 /// VP `index`'s APIC side at power-up, with an INIT and a SIPI latched.
@@ -130,6 +132,24 @@ fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
     )
 }
 
+/// The port's read hold (`super::read`), with a mark that the tests don't keep.
+fn read(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+) -> (Option<StateRead>, Tracked<LocalHistory::history>) {
+    super::read(lock, instance, Tracked::assume_new())
+}
+
+/// The port's write hold (`super::write`), with a mark that the tests don't keep.
+fn write(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    s: &[u32; STATE_DWORDS],
+    take: bool,
+) -> (Option<(bool, Cached, bool)>, Tracked<Entries>) {
+    super::write(lock, instance, s, take, Tracked::assume_new())
+}
+
 #[test]
 fn a_hold_reads_and_writes_the_state() {
     // The TPR at class 5, which the state doesn't hold: each hold returns it as CR8.
@@ -140,9 +160,9 @@ fn a_hold_reads_and_writes_the_state() {
     let write_to = |s: &[u32; STATE_DWORDS], take: bool| {
         write(&lock, Tracked::assume_new(), s, take)
             .0
-            .map(|(ok, (_, cr8))| (ok, cr8))
+            .map(|(ok, (_, cr8), _)| (ok, cr8))
     };
-    let (mut s, (deadline, cr8)) = read_from();
+    let (mut s, (deadline, cr8), _) = read_from();
     assert_eq!((s[0], deadline, cr8), (2 << 24, 0, 5));
     s[1] = 0;
     assert_eq!(write_to(&s, true), Some((false, 5)));
@@ -157,11 +177,11 @@ fn a_hold_reads_and_writes_the_state() {
     assert!(l.init);
     handle.release_read();
     assert_eq!(write_to(&s, true), Some((true, 5)));
-    assert_eq!(read_from().0, s);
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
-    assert_eq!((l.init, l.sipi), (false, None));
+    assert_eq!((l.init, l.sipi, l.dirty), (false, None, false));
     handle.release_read();
+    assert_eq!(read_from().0, s);
     let empty = self::lock(None);
     assert!(read(&empty, Tracked::assume_new()).0.is_none());
     assert!(write(&empty, Tracked::assume_new(), &s, true).0.is_none());

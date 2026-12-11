@@ -5,7 +5,7 @@ use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, vlapic_names};
 use hv_spec::abi::{reg, register_value_valid, value_valid};
 use hv_spec::env::{runs_settle, shut_run, vps_run};
-use hv_spec::exit::page_mapped;
+use hv_spec::exit::{is_sipi, page_mapped};
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::proofs::lemma_dispatch;
 use hv_spec::hypercall::vp::{
@@ -267,8 +267,8 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
 /// dispatches may do while the call runs on CPU `me`. A VP of a child in setup doesn't run, so
 /// its call doesn't refresh it, and a VP that a triple fault shut down doesn't run either, so its
 /// refresh only adds pending events, or, once a stage B VP's read of its APIC side refreshed it,
-/// changes only what `shut_run` lets IPIs change there: its vLAPIC's registers and, until #2185
-/// bounds them, its pending events.
+/// changes only what `shut_run` lets IPIs change there: its vLAPIC's registers, and its pending
+/// events, which keep all but a latched SIPI.
 pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
     requires
         inv(pre),
@@ -322,19 +322,28 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
 /// A stage B VP that a triple fault shut down, `x` in the view, changes only as `vps_run` lets
 /// other CPUs' runs change it (`shut_run`) once its hold, which found it as `m`, and a read of its
 /// APIC side, which refreshed it to `y`, took it: the hold kept its view but for its pending
-/// events, and the read changed only its vLAPIC's registers and its pending events. #2185 will
-/// also show that the events only grew, but for a latched SIPI.
+/// events, which only grew, and the read changed only its vLAPIC's registers and its pending
+/// events, which kept all but a latched SIPI.
 pub(super) proof fn lemma_shut_read(x: Vp, m: Vp, y: Vp)
     requires
         x.activity is Shutdown ==> m == (Vp { events: m.events, ..x }),
+        x.activity is Shutdown ==> x.events.subset_of(m.events),
         y == (Vp { regs: y.regs, activity: y.activity, events: y.events, ..m }),
         (y.activity is Shutdown) == (m.activity is Shutdown),
         m.activity is Shutdown ==> y.regs.remove_keys(vlapic_names()) == m.regs.remove_keys(
             vlapic_names(),
         ),
+        m.activity is Shutdown ==> forall|e: Event| #[trigger]
+            m.events.contains(e) && !is_sipi(e) ==> y.events.contains(e),
     ensures
         x.activity is Shutdown ==> shut_run(true, x, y),
 {
+    if x.activity is Shutdown {
+        assert forall|e: Event| #[trigger]
+            x.events.contains(e) && !is_sipi(e) implies y.events.contains(e) by {
+            assert(m.events.contains(e));
+        }
+    }
 }
 
 /// A call that found VP `v` of a finalized child running on CPU `c`, which isn't `me`, the
