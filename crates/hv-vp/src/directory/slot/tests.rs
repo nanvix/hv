@@ -239,12 +239,12 @@ fn target() -> Ghost<VpRef> {
     Ghost(VpRef { partition: 1, index: 0 })
 }
 
-fn addressed_fixed(
+fn addressed(
     slot: &Slot<u64, Frames>,
     vector: u8,
     _mark: &mut Tracked<LocalHistory::mark>,
-) -> Option<addressed::FixedReceipt> {
-    slot.assert_fixed(target(), vector, Tracked(_mark.borrow_mut())).0
+) -> Option<addressed::AddressedReceipt> {
+    slot.assert_addressed(target(), vector, Tracked(_mark.borrow_mut())).0
 }
 
 } // verus!
@@ -253,14 +253,14 @@ fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
     let directory = super::super::tests::directory();
     let slot = directory.slot(1, 0);
     let (claim, mut mark) = create_marked(slot, frame());
-    assert!(addressed_fixed(slot, 0x41, &mut mark).is_none());
+    assert!(addressed(slot, 0x41, &mut mark).is_none());
     let (lock, history) = slot.local();
     let l = Local::power_up(0);
     let before = l.state();
     store(lock, history, Some(l));
     slot.park(claim);
-    assert!(addressed_fixed(slot, 0x41, &mut mark).unwrap().was_dirty);
-    assert!(!addressed_fixed(slot, 0x41, &mut mark).unwrap().was_dirty);
+    assert!(addressed(slot, 0x41, &mut mark).unwrap().was_dirty);
+    assert!(!addressed(slot, 0x41, &mut mark).unwrap().was_dirty);
     let h = lock.acquire_read();
     let l = h.borrow().local.as_ref().unwrap();
     assert_eq!(l.state(), before);
@@ -290,7 +290,7 @@ fn addressed_fixed_on_a_runner_takes_a_pending_vector_edge_triggered() {
         },
     );
     assert!(sent.0.is_some());
-    let r = addressed_fixed(slot, 0x91, &mut mark).unwrap();
+    let r = addressed(slot, 0x91, &mut mark).unwrap();
     assert_eq!(r.cached, (0, 7));
     assert!(r.was_dirty);
     let h = lock.acquire_read();
@@ -300,6 +300,31 @@ fn addressed_fixed_on_a_runner_takes_a_pending_vector_edge_triggered() {
     assert!(!l.dirty);
     h.release_read();
     slot.park(running);
+}
+
+#[test]
+fn addressed_nmi_pends_off_bus_and_marks_even_a_repeated_receipt() {
+    let directory = super::super::tests::directory();
+    let slot = directory.slot(1, 0);
+    let (claim, mut mark) = create_marked(slot, frame());
+    assert!(addressed(slot, 2, &mut mark).is_none());
+    let (lock, history) = slot.local();
+    let mut l = Local::power_up(0);
+    assert!(l.vlapic.set_apic_base(0xfee0_0000, 39));
+    store(lock, history, Some(l));
+    slot.park(claim);
+    let shut = slot.park_shut(slot.hold(0).ok().unwrap());
+
+    assert!(addressed(slot, 2, &mut mark).unwrap().was_dirty);
+    assert!(!addressed(slot, 2, &mut mark).unwrap().was_dirty);
+    let h = lock.acquire_read();
+    let l = h.borrow().local.as_ref().unwrap();
+    assert!(l.nmi);
+    assert!(!l.dirty);
+    h.release_read();
+    assert!(!slot.events().nmi, "stage A event words are untouched");
+    assert_eq!(slot.hold(0).err(), Some(Observed::Shutdown));
+    slot.park(slot.hold_shut(shut));
 }
 
 #[test]
