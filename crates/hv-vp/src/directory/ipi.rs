@@ -42,7 +42,7 @@ pub ghost struct Trace {
     pub receipts: Map<int, Entries>,
 }
 
-pub(super) fn empty_wake() -> (w: WakeSet)
+pub(crate) fn empty_wake() -> (w: WakeSet)
     ensures
         bits(w) == reported(None),
 {
@@ -53,7 +53,7 @@ pub(super) fn empty_wake() -> (w: WakeSet)
     w
 }
 
-pub(super) fn mark_wake(w: &mut WakeSet, i: u64)
+pub(crate) fn mark_wake(w: &mut WakeSet, i: u64)
     requires
         i < MAX_VPS,
     ensures
