@@ -12,9 +12,10 @@ use crate::apic::send::spec::takes_fixed;
 
 verus! {
 
+/// A parked-shut VP still receives through its APIC side, which does not encode `Shutdown`.
 pub open spec fn agrees(x: Vp, b: LocalView) -> bool {
     &&& apic_of(x) == b.apic && base(x.regs) == b.base && deadline(x.regs) == b.deadline
-    &&& vlapic_events(x.events) == b.events && x.activity == b.activity
+    &&& vlapic_events(x.events) == b.events
 }
 
 pub open spec fn step(x: Vp, vp: VpRef, vector: u8, a: LocalView, t: Receipt) -> bool {
@@ -26,7 +27,6 @@ pub open spec fn step(x: Vp, vp: VpRef, vector: u8, a: LocalView, t: Receipt) ->
         Vp {
             regs: written_regs(x.regs, a.apic, a.base, a.deadline),
             events: a.events.union(x.events.filter(|f: Event| f.source is Pic)),
-            activity: a.activity,
             ..x
         }
     }
