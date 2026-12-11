@@ -28,6 +28,7 @@ use hv_virt::guest::{Activity, Reg};
 use hv_vlapic::registers::Effect;
 use hv_vlapic::regs::VERSION;
 use hv_vp::apic::Local;
+use hv_vp::directory::interrupt::Fixed;
 use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Phase, Records};
 use hv_vp::exits::MsrRules;
@@ -717,6 +718,65 @@ fn a_setup_fixed_interrupt_never_reaches_the_stage_a_slot() {
     port.finalize(P);
     assert_eq!(slot.events().interrupt, None);
     on_side(directory, 1, |l| assert!(l.nmi));
+}
+
+#[test]
+fn setup_fixed_delivery_distinguishes_named_drops_and_keeps_the_trigger_mode() {
+    let (mut port, directory, mut frames) = port(1..=12);
+    for (i, start) in [(3, 0x80), (6, 0x82), (9, 0x84)] {
+        assert_eq!(
+            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+        assert!(port.set_apic(P, i, &[(name::APIC_BASE.0, 0xfee0_0c00)]).0);
+        if i != 3 {
+            let mut s = port.get_apic_state(P, i);
+            s[4] |= 0x100;
+            assert!(port.set_apic_state(P, i, &s, true).0);
+        }
+        if i != 9 {
+            assert!(
+                port.set_apic(P, i, &[(name::INTERNAL_ACTIVITY_STATE.0, 2)])
+                    .0
+            );
+        }
+    }
+    let send = |port: &mut Port, dest, logical, level| {
+        let q = Fixed {
+            dest,
+            logical,
+            vector: 0x51,
+            level,
+        };
+        port.deliver_setup_fixed(P, q, Ghost::assume_new()).0
+    };
+    let drop = send(&mut port, 3, false, true);
+    assert!(!drop.empty_destination);
+    assert_eq!(drop.wake.0, [0; 32]);
+    assert_eq!(port.empty_destinations(P), 0);
+    assert!(send(&mut port, 4, false, true).empty_destination);
+    let mut wake = [0; 32];
+    wake[0] = 1 << 6;
+    for _ in 0..2 {
+        let out = send(&mut port, (1 << 3) | (1 << 6) | (1 << 9), true, true);
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, wake, "a repeat still reaches the halted VP");
+    }
+    // Vector 51h is bit 17 of IRR and TMR word 2. A later edge clears only its receiver's TMR bit.
+    for (i, bit) in [(3, 0), (6, 1 << 17), (9, 1 << 17)] {
+        let s = port.get_apic_state(P, i);
+        assert_eq!((s[23], s[15]), (bit, bit));
+        assert_eq!(directory.slot(P.into(), i.into()).events().interrupt, None);
+    }
+    assert_eq!(send(&mut port, 6, false, false).wake.0, wake);
+    assert_eq!(port.empty_destinations(P), 1);
+    port.finalize(P);
+    for (i, tmr) in [(6, 0), (9, 1 << 17)] {
+        assert_eq!(port.hold(P, i, ME), Ok(()));
+        let s = port.get_apic_state(P, i);
+        assert_eq!((s[23], s[15]), (1 << 17, tmr));
+        port.release();
+    }
 }
 
 #[test]

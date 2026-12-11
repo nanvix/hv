@@ -4,13 +4,13 @@
 use hv_partition::ports::vps::Vps;
 use hv_spec::env::received;
 use hv_spec::exit::NMI_VECTOR;
-use hv_spec::hypercall::InterruptKind::Nmi;
-use hv_spec::hypercall::interrupt::{named, woken};
+use hv_spec::hypercall::InterruptKind;
+use hv_spec::hypercall::interrupt::{named, proofs::flags, takes, woken};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource, Partition, Receipt, Vp};
 use vstd::prelude::*;
 
-use super::Receipts;
+use super::{Bus, Receipts};
 use crate::directory::{MAX_VPS, interrupt::Outcome, ipi::spec::bits};
 
 verus! {
@@ -29,39 +29,64 @@ pub open spec fn framed<V: Vps>(before: &V, after: &V, p: nat) -> bool {
     &&& forall|q: nat, j: nat| #[trigger] after.parked_shut(q, j) == before.parked_shut(q, j)
 }
 
-pub(super) open spec fn nmis(part: Partition, dest: u64, logical: bool) -> Receipts {
-    Map::new(named(part, Nmi, dest, logical), |_i: nat| (NMI_VECTOR, Receipt::Pend))
+impl Bus {
+    pub(super) open spec fn kind(self) -> InterruptKind {
+        match self {
+            Bus::Nmi => InterruptKind::Nmi,
+            Bus::Fixed { .. } => InterruptKind::Fixed,
+        }
+    }
+
+    pub(super) open spec fn vector(self) -> nat {
+        match self {
+            Bus::Nmi => NMI_VECTOR,
+            Bus::Fixed { vector, .. } => vector as nat,
+        }
+    }
+
+    pub(super) open spec fn level(self) -> bool {
+        self matches Bus::Fixed { level: true, .. }
+    }
 }
 
-pub(super) open spec fn pended(part: Partition, p: nat, i: nat) -> Vp {
+pub(super) open spec fn visited(
+    part: Partition,
+    msg: Bus,
+    dest: u64,
+    logical: bool,
+    end: nat,
+    took: Receipts,
+) -> bool {
+    &&& took.dom() == named(part, msg.kind(), dest, logical).filter(|j: nat| j < end)
+    &&& forall|i: nat| #[trigger]
+        took.contains_key(i) ==> takes(part.vps[i], msg.kind(), msg.vector(), msg.level(), took[i])
+}
+
+pub(super) open spec fn received_at(part: Partition, p: nat, i: nat, t: (nat, Receipt)) -> Vp {
     received(
         part.vps[i],
         VpRef { partition: p, index: i },
-        Event { source: IrqSource::Vmm, vector: NMI_VECTOR },
-        Receipt::Pend,
+        Event { source: IrqSource::Vmm, vector: t.0 },
+        t.1,
     )
 }
 
-pub(super) open spec fn prefix(
+pub(super) open spec fn applied(
     part: Partition,
     p: nat,
     took: Receipts,
-    end: nat,
     vps: Map<nat, Vp>,
     out: Outcome,
 ) -> bool {
     &&& vps.dom() == part.vps.dom()
     &&& forall|j: nat| #[trigger]
-        vps.contains_key(j) ==> vps[j] == if j < end && took.contains_key(j) {
-            pended(part, p, j)
+        vps.contains_key(j) ==> vps[j] == if took.contains_key(j) {
+            received_at(part, p, j, took[j])
         } else {
             part.vps[j]
         }
-    &&& out.empty_destination == (forall|j: nat| #[trigger] took.contains_key(j) ==> end <= j)
-    &&& forall|j: int|
-        0 <= j < MAX_VPS ==> #[trigger] bits(out.wake)[j] == (j < end && woken(part, took).contains(
-            j as nat,
-        ))
+    &&& out.empty_destination == took.dom().is_empty()
+    &&& bits(out.wake) == flags(woken(part, took), MAX_VPS as nat)
 }
 
 } // verus!
