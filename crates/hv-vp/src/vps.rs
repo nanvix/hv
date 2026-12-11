@@ -95,6 +95,7 @@ use spec::{distinct, frame_set, side_view, side_wf, unclaimed, with_frames};
 #[cfg(verus_only)]
 use xsave::spec::{features_ok, lemma_limits_features};
 
+mod addressed;
 pub mod blocks;
 pub mod interrupt;
 pub mod page;
@@ -2756,7 +2757,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
     }
 
-    fn assert(&mut self, p: u16, i: u32, vector: u32) -> Ghost<Receipt> {
+    fn assert(&mut self, p: u16, i: u32, vector: u32, me: u32) -> Ghost<(Vp, Receipt)> {
         let ghost before = *self;
         let ghost vp = before.vps_of(p as nat)[i as nat];
         let ghost target = VpRef { partition: p as nat, index: i as nat };
@@ -2769,12 +2770,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let setup = matches!(self.phases[p as usize], directory::Phase::Setup);
         let k = key(p, i);
-        let setup_apic = setup && self.entries[k].as_ref().unwrap().apic;
-        if setup_apic && vector != 2 {
-            return self.receive_setup_fixed(p, i, vector as u8, false).1;
+        let apic = self.entries[k].as_ref().unwrap().apic;
+        if apic && !setup {
+            return self.receive_addressed(p, i, vector as u8, me).0;
+        }
+        if apic && vector != 2 {
+            let (_, Ghost(t)) = self.receive_setup_fixed(p, i, vector as u8, false);
+            return Ghost((vp, t));
         }
         let e = self.entries[k].as_mut().unwrap();
-        if setup_apic {
+        if apic {
             let c = e.claim.as_mut().unwrap();
             let ghost rec = c.record();
             proof {
@@ -2812,7 +2817,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
         }
-        Ghost(Receipt::Pend)
+        Ghost((vp, Receipt::Pend))
     }
 
     fn handles(&self, first: u32, last: u32) -> (r: bool) {

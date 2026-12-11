@@ -103,6 +103,10 @@ impl Blocks<Block> for Heap {
         0
     }
 
+    fn kick_runner(_: usize) {
+        unreachable!()
+    }
+
     fn defer_tsc_rearms(words: &[u64], _: hv_vp::directory::rearm::RearmCpus) {
         assert!(words.iter().all(|&word| word == 0));
     }

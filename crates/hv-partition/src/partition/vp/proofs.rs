@@ -319,6 +319,32 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
     }
 }
 
+/// An addressed APIC hold may refresh the receiver even when it did not pend the fixed vector.
+pub(super) proof fn lemma_addressed_settles(s: State, v: VpRef, x: Vp, me: CpuId)
+    requires
+        inv(s),
+        s.is_child(v.partition),
+        s.has_vp(v),
+        s.vp(v).run is Idle,
+        s.partitions[v.partition].apic,
+        s.partitions[v.partition].phase is Finalized,
+        x == (Vp { regs: x.regs, events: x.events, ..s.vp(v) }),
+        forall|e: Event| #[trigger] x.events.contains(e) ==> from_child(e, v.partition),
+        s.vp(v).activity is Shutdown ==> shut_run(true, s.vp(v), x),
+    ensures
+        super::spec::addressed_at(s, s.with_vp(v, x), v),
+        runs_settle(s, s.with_vp(v, x), me),
+{
+    assert forall|e: Event| #[trigger] x.events.contains(e) implies s.permitted_source(
+        v,
+        e.source,
+    ) by {
+        reveal(from_child);
+    }
+    lemma_vp_update(s, v, x);
+    lemma_settles(s, s.with_vp(v, x), v, me);
+}
+
 /// A stage B VP that a triple fault shut down, `x` in the view, changes only as `vps_run` lets
 /// other CPUs' runs change it (`shut_run`) once its hold, which found it as `m`, and a read of its
 /// APIC side, which refreshed it to `y`, took it: the hold kept its view but for its pending

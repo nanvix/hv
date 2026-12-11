@@ -1172,14 +1172,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// AssertInterrupt from the VMM to VP `index` of child `p`. Stage A uses the slot's event
     /// words. In stage B setup the claimed APIC side pends an NMI (vector 2) or receives a legal
-    /// fixed vector, edge-triggered. `r.2` is the state at which this one receiver takes the call;
-    /// stage A and setup use `pre`. A fixed receipt is model output, not bytes for the VMM.
+    /// fixed vector, edge-triggered. After finalization the slot's single APIC hold supplies both
+    /// the receiver in `r.2` and its receipt. A fixed receipt is model output, not bytes for the VMM.
     pub fn assert_interrupt(
         &mut self,
         p: u64,
         index: u32,
         vector: u32,
-        _me: u32,
+        me: u32,
         pre: Ghost<State>,
     ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>, Ghost<Output>))
         requires
@@ -1189,7 +1189,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             final(self).refines(r.1@),
             crate::partition::o1::call::kept(*final(self), *old(self)),
-            runs_settle(pre@, r.2@, _me as nat),
+            runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let call = Call::AssertInterrupt { vp: v, vector: vector as nat, level: false };
@@ -1216,7 +1216,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         proof {
-            lemma_runs_settle_refl(pre@, _me as nat);
+            lemma_runs_settle_refl(pre@, me as nat);
         }
         let i = match self.slot(p) {
             Some(i) => i,
@@ -1231,24 +1231,32 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let ghost before = *self;
         proof {
-            // Finalized stage B delivery still needs the view from the receiver's slot hold.
-            if self.vps.phase(p as nat) != Some(hv_spec::state::Phase::Setup) {
-                self.lemma_child_stage_a(pre@, p as nat);
-            }
+            assert(pre@.vp(v) == before.vps.vps(p as nat)[index as nat]);
             assert(stage_b(self.vps.vps(p as nat)[index as nat]) == self.child(p as nat).apic);
-            proofs::lemma_unrefreshed(pre@, v);
         }
-        let Ghost(receipt) = self.vps.assert(slot, index, vector);
+        let Ghost(hit) = self.vps.assert(slot, index, vector, me);
+        let ghost lin = pre@.with_vp(v, hit.0);
+        proof {
+            if hit.0 == pre@.vp(v) {
+                proofs::lemma_unrefreshed(pre@, v);
+            } else {
+                proofs::lemma_addressed_settles(pre@, v, hit.0, me as nat);
+            }
+        }
         let ghost out = if pre@.partitions[p as nat].apic && vector != 2 {
-            Output::Interrupt { receipt }
+            Output::Interrupt { receipt: hit.1 }
         } else {
             Output::None
         };
+        let ghost post = model::assert_interrupt(lin, v, vector as nat, out);
         proof {
-            assert(pre@.vp(v) == before.vps.vps(p as nat)[index as nat]);
-            proofs::lemma_vp_changed(before, *self, pre@, v, self.vps.vps(p as nat)[index as nat]);
+            let vp = self.vps.vps(p as nat)[index as nat];
+            proofs::lemma_vp_changed(before, *self, pre@, v, vp);
+            let direct = pre@.with_vp(v, vp);
+            assert(post.partitions[v.partition].vps =~= direct.partitions[v.partition].vps);
+            assert(post.partitions =~= direct.partitions);
         }
-        (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat, out)), pre, Ghost(out))
+        (Ok(()), Ghost(post), Ghost(lin), Ghost(out))
     }
 
     /// `c` is what a dispatch kept of VP `i` of child `p`, which a triple fault shut down, in its

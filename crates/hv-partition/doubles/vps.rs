@@ -722,10 +722,10 @@ impl Vps for Directory {
         self.states.insert((p, i), kept);
     }
 
-    fn assert(&mut self, p: u16, i: u32, vector: u32) -> Ghost<Receipt> {
+    fn assert(&mut self, p: u16, i: u32, vector: u32, _: u32) -> Ghost<(Vp, Receipt)> {
         assert!(self.exists(p, i) && (vector == 2 || (16..=255).contains(&vector)));
         if let Some(regs) = self.regs.get(&(p, i)).filter(|r| stage_b(r)) {
-            assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+            assert!(self.phases[&p] == Phase::Setup || self.held.is_none());
             if vector != 2 {
                 let Some(state) = self
                     .apic_states

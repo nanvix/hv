@@ -124,6 +124,9 @@ pub trait Blocks<B: ControlBlock> {
     /// The host's TSC, now.
     fn tsc() -> u64;
 
+    /// Interrupts a remote runner observed after an accepted addressed delivery released the side.
+    fn kick_runner(cpu: usize);
+
     /// Adds the mask to the kicks deferred until the table unlocks. Bit `b` of word `w` names
     /// directory CPU `64*w + b`. The offset is published and no APIC lock is held.
     fn defer_tsc_rearms(words: &[u64], observed: RearmCpus)
