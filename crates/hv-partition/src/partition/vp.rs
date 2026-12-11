@@ -1167,13 +1167,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(()), Ghost(post), Ghost(lin), Ghost(out.1))
     }
 
-    /// AssertInterrupt: an interrupt with vector `vector`, or an NMI if it's 2, becomes pending for
-    /// VP `index` of child `p`, from the VMM. Stage A uses the slot's event words; a stage B VP in
-    /// setup takes an NMI on its record's APIC side. The decoding gives only the vectors of
-    /// external interrupts, 16 to 255, and the NMI's.
+    /// AssertInterrupt from the VMM to VP `index` of child `p`. Stage A uses the slot's event
+    /// words. In stage B setup the claimed APIC side pends an NMI (vector 2) or receives a legal
+    /// fixed vector, edge-triggered. Its fixed receipt is model output, not bytes for the VMM.
     pub fn assert_interrupt(&mut self, p: u64, index: u32, vector: u32, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
+        Ghost<Output>,
     ))
         requires
             old(self).refines(pre@),
@@ -1188,12 +1188,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 match r.0 {
                     Ok(()) => {
                         &&& valid(pre@, call)
-                        &&& output(pre@, call, Output::None)
-                        &&& r.1@ == model::assert_interrupt(pre@, v, vector as nat, Output::None)
+                        &&& output(pre@, call, r.2@)
+                        &&& r.1@ == model::assert_interrupt(pre@, v, vector as nat, r.2@)
                     },
                     Err(e) => {
                         &&& !valid(pre@, call)
                         &&& r.1@ == pre@
+                        &&& r.2@ is None
                         &&& match e {
                             Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
                             Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
@@ -1207,30 +1208,34 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         let i = match self.slot(p) {
             Some(i) => i,
-            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+            None => return (Err(Error::Invalid(Reason::Partition)), pre, Ghost(Output::None)),
         };
         let slot = i as u16;
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
         }
         if !self.vps.exists(slot, index) {
-            return (Err(Error::Invalid(Reason::VpIndex)), pre);
+            return (Err(Error::Invalid(Reason::VpIndex)), pre, Ghost(Output::None));
         }
         let ghost before = *self;
         proof {
-            // Setup NMIs are independent of APIC enablement. Stage B fixed receipts and
-            // delivery through a finalized VP's slot are separate S14 paths.
-            if vector != 2 || self.vps.phase(p as nat) != Some(hv_spec::state::Phase::Setup) {
+            // Finalized stage B delivery still needs the view from the receiver's slot hold.
+            if self.vps.phase(p as nat) != Some(hv_spec::state::Phase::Setup) {
                 self.lemma_child_stage_a(pre@, p as nat);
             }
             assert(stage_b(self.vps.vps(p as nat)[index as nat]) == self.child(p as nat).apic);
         }
-        self.vps.assert(slot, index, vector);
+        let Ghost(receipt) = self.vps.assert(slot, index, vector);
+        let ghost out = if pre@.partitions[p as nat].apic && vector != 2 {
+            Output::Interrupt { receipt }
+        } else {
+            Output::None
+        };
         proof {
             assert(pre@.vp(v) == before.vps.vps(p as nat)[index as nat]);
             proofs::lemma_vp_changed(before, *self, pre@, v, self.vps.vps(p as nat)[index as nat]);
         }
-        (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat, Output::None)))
+        (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat, out)), Ghost(out))
     }
 
     /// `c` is what a dispatch kept of VP `i` of child `p`, which a triple fault shut down, in its

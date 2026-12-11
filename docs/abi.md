@@ -325,9 +325,10 @@ own, so a reader finds them in this boot's log. Each keeps the level that the pr
 `previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line breaks and
 replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of this boot.
 `Stats` returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's
-(VPs, mapped guest pages, pool frames that hold its metadata), a VP's (dispatches, exits for the VMM, interrupted
-dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason below 128 (SDM
-Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the children's, and then,
+(VPs, mapped guest pages, pool frames that hold its metadata, interrupts whose destination named no VP), a VP's
+(dispatches, exits for the VMM, interrupted dispatches, exits that hv handled), and hv's VM exits since it started:
+for each VMX basic exit reason below 128 (SDM Vol. 3D, Appendix C), at 16 times the reason, the exits from the
+root's VPs and then from the children's, and then,
 at index 128, those of a kind that VMX has no basic reason for. A VM-entry failure counts under its basic reason.
 Under SVM, hv counts each exit that its backend reports at the basic reason that VMX gives the same kind of exit, and
 one with no such kind at index 128; the #VMEXITs that the backend completes by itself, which VMX doesn't take, aren't

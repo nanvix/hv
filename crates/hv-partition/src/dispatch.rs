@@ -469,6 +469,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     vps: counts.vps as u64,
                     mapped_pages: counts.mapped_pages,
                     pool_frames: counts.pool_frames,
+                    empty_destinations: counts.empty_destinations,
                 },
             ),
             None => {

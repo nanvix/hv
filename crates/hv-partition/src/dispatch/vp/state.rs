@@ -560,24 +560,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Ghost(Seq::empty()),
                 );
                 proof {
-                    if e == Error::Invalid(Reason::State) {
-                        // Dormant until S14 (#2049), which gives a VP of a stage B child in setup
-                        // its `APIC` state.
-                        self.lemma_stage_a(pre@);
-                        hv_spec::state::proofs::lemma_stage_a(pre@);
-                    } else {
-                        proofs::lemma_apic_got_failed(
-                            pre@,
-                            lin@,
-                            post@,
-                            me as nat,
-                            e,
-                            input@,
-                            page@,
-                            output@,
-                            ran,
-                        );
-                    }
+                    proofs::lemma_apic_got_failed(
+                        pre@,
+                        lin@,
+                        post@,
+                        me as nat,
+                        e,
+                        input@,
+                        page@,
+                        output@,
+                        ran,
+                    );
                 }
                 ran
             },

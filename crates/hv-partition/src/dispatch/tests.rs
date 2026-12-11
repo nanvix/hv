@@ -1076,10 +1076,11 @@ fn a_stage_b_vps_apic_state_goes_both_ways_once_its_child_is_finalized() {
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     let apic = state_type::APIC.0;
     let mut out = [0xff; PAGE_SIZE];
-    // In setup, the table refuses a VP's `APIC` state until S14 (#2049).
+    // A setup read writes the state and reports the same size as a finalized read.
     let page = state(1, 0, apic, 1, 0, &[0x40]);
     let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
-    assert_eq!((st, length), (code::INVALID_PARTITION_STATE, 0));
+    assert_eq!((st, length), (code::SUCCESS, 8));
+    assert_eq!(out[..8], 176u64.to_le_bytes());
     let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
     assert_eq!(r, Ok(()));
     // The state's size, 176 bytes, with no pages, then the state at the start of the first page:
@@ -1127,6 +1128,7 @@ fn reports_the_counters_or_why_there_are_none() {
     MemoryCalls::end_reps(&mut t, pre());
     // Stats reports the table's own counters: one mapped page, and the pool frames that hold the
     // child's tables.
+    t.directory().empty_destinations.insert(1, 7);
     let counts = t.partition_counts(1).unwrap();
     assert_eq!(counts.mapped_pages, 1);
     assert!(counts.pool_frames > 0);
@@ -1134,6 +1136,7 @@ fn reports_the_counters_or_why_there_are_none() {
         vps: counts.vps as u64,
         mapped_pages: counts.mapped_pages,
         pool_frames: counts.pool_frames,
+        empty_destinations: 7,
     };
     assert_eq!(t.partition_stats(pre(), 1), Ok(stats));
     assert_eq!(t.partition_stats(pre(), 2), Err(code::INVALID_PARTITION_ID));

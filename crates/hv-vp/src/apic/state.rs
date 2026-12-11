@@ -4,8 +4,8 @@
 //! A stage B VP's `APIC` state, as GetVpState and SetVpState read and write it (docs/abi.md, "The
 //! `APIC` state type"): TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords, each of the vLAPIC's
 //! registers as its mode reads them, with IRR bit 2 for the VP's pending NMI (hv-vlapic's
-//! `Vlapic::state` and `Vlapic::set_state`). GetVpState reads the vLAPIC and the pending NMI in one
-//! hold of the VP's lock, its one linearization point.
+//! `Vlapic::state` and `Vlapic::set_state`). GetVpState reads the vLAPIC and the pending NMI from
+//! the same side: the claimed record's in setup, or the slot's in one lock hold after finalization.
 //!
 //! SetVpState takes a state that the vLAPIC can hold in its mode, or, while IA32_APIC_BASE's EN is
 //! clear, the state that the VP reports then, with IRR bit 2 either way, and changes nothing

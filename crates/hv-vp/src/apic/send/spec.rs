@@ -121,6 +121,26 @@ pub open spec fn receipt(
     }
 }
 
+/// A fixed delivery to a side already named by the caller: it either takes the vector at its
+/// observed activity or drops it unchanged. No directory observation is needed in setup.
+pub open spec fn owned_fixed(
+    before: LocalView,
+    after: LocalView,
+    vp: VpRef,
+    sender: Sender,
+    vector: u8,
+    level: bool,
+    took: Option<Activity>,
+) -> bool {
+    let p = Pend::Fixed { vector, level };
+    &&& observed(Some(before), sender, p, took)
+    &&& if took is Some {
+        pends(before, after, vp, sender.source(), p)
+    } else {
+        after == before
+    }
+}
+
 /// The vLAPIC of APIC side `v` takes fixed interrupts: it's globally enabled, and software-enabled
 /// (SVR bit 8). A software-disabled vLAPIC drops them, as hv-vlapic's does, which hv-hwspec's
 /// `receive_fixed` allows, even for a vector whose IRR bit is already set.

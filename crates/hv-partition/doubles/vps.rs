@@ -22,7 +22,7 @@ use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
 use hv_partition::ports::vps::*;
 use hv_partition::ports::{AddressSpace, NoMemory};
-use hv_spec::state::Vp;
+use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
@@ -36,6 +36,7 @@ pub struct Record {
 #[derive(Default)]
 pub struct Directory {
     pub phases: BTreeMap<u16, Phase>,
+    pub empty_destinations: BTreeMap<u16, u64>,
     pub run_pages: BTreeMap<(u16, u32), [u64; 2]>,
     pub records: BTreeMap<(u16, u32), Record>,
     /// The VPs that a dispatch runs, and their CPUs.
@@ -178,6 +179,7 @@ impl Directory {
 impl Vps for Directory {
     fn open(&mut self, p: u16) {
         assert!(self.phases.insert(p, Phase::Setup).is_none());
+        self.empty_destinations.insert(p, 0);
         self.tsc_offsets.insert(p, 0);
         self.page_msrs.insert(p, (0, 0));
         self.msr_policies.remove(&p);
@@ -202,6 +204,10 @@ impl Vps for Directory {
 
     fn vp_count(&self, p: u16) -> u32 {
         self.run_pages.keys().filter(|&&(q, _)| q == p).count() as u32
+    }
+
+    fn empty_destinations(&self, p: u16) -> u64 {
+        self.empty_destinations[&p]
     }
 
     fn vp_frames(&self, p: u16) -> u64 {
@@ -471,14 +477,15 @@ impl Vps for Directory {
         (ok, Ghost::assume_new())
     }
 
-    /// The double keeps no APIC side: a held stage B VP's `APIC` state is the one that
+    /// The double keeps no APIC side: a stage B VP's `APIC` state is the one that
     /// SetVpState last set, or else its power-up one: the vLAPIC's version, the DFR's and the LVT's
     /// power-up values, and an SVR of FFh. Either way, the ID, the LDR and the DFR read as the mode
     /// that IA32_APIC_BASE selects reads them: in x2APIC mode, `InitialApicId`, the logical ID that
     /// it derives, and 0; in xAPIC mode, `InitialApicId` in bits 31:24, the LDR as set, and the DFR
     /// with bits 27:0 set. Its IRR words are its events', with bit 2 for a pending NMI.
     fn get_apic_state(&mut self, p: u16, i: u32) -> [u32; APIC_STATE_DWORDS] {
-        assert!(self.exists(p, i) && self.held == Some((p, i)));
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         let regs = self.regs.get(&(p, i)).expect("a stage B VP's registers");
         assert!(stage_b(regs), "a stage B VP");
         let base = regs[&name::APIC_BASE.0];
@@ -518,6 +525,7 @@ impl Vps for Directory {
         s: &[u32; APIC_STATE_DWORDS],
         take: bool,
     ) -> (bool, Ghost<Vp>) {
+        assert_eq!(self.held, Some((p, i)));
         let reported = self.get_apic_state(p, i);
         if s[..2] != reported[..2] {
             return (false, Ghost::assume_new());
@@ -715,12 +723,24 @@ impl Vps for Directory {
         self.states.insert((p, i), kept);
     }
 
-    fn assert(&mut self, p: u16, i: u32, vector: u32) {
+    fn assert(&mut self, p: u16, i: u32, vector: u32) -> Ghost<Receipt> {
         assert!(self.exists(p, i) && (vector == 2 || (16..=255).contains(&vector)));
-        if self.regs.get(&(p, i)).is_some_and(stage_b) {
-            assert!(vector == 2 && self.phases.get(&p) == Some(&Phase::Setup));
+        if let Some(regs) = self.regs.get(&(p, i)).filter(|r| stage_b(r)) {
+            assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+            if vector != 2 {
+                let Some(state) = self
+                    .apic_states
+                    .get_mut(&(p, i))
+                    .filter(|s| regs[&name::APIC_BASE.0] & (1 << 11) != 0 && s[4] & (1 << 8) != 0)
+                else {
+                    return Ghost::assume_new();
+                };
+                // An accepted VP-addressed fixed vector is edge-triggered.
+                state[13 + vector as usize / 32] &= !(1 << (vector % 32));
+            }
         }
         self.events.entry((p, i)).or_default().insert(vector);
+        Ghost::assume_new()
     }
 
     fn handles(&self, first: u32, last: u32) -> bool {

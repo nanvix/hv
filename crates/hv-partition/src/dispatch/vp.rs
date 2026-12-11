@@ -310,6 +310,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     pub fn assert_interrupt_call(&mut self, pre: Ghost<State>, input: &Page) -> (r: (
         Status,
         Ghost<State>,
+        Ghost<Output>,
     ))
         requires
             old(self).refines(pre@),
@@ -323,7 +324,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     r.1@,
                     #[trigger] decode::event::decode(pre@, i),
                     r.0,
-                    Output::None,
+                    r.2@,
                 ),
     {
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
@@ -331,24 +332,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let fixed = kind == interrupt_type::FIXED.0 && (16..=255).contains(&vector);
         let nmi = kind == interrupt_type::NMI.0 && vector == 0;
         if read_u32(input, 20) != 0 || !(fixed || nmi) {
-            return (code::INVALID_PARAMETER, pre);
+            return (code::INVALID_PARAMETER, pre, Ghost(Output::None));
         }
         let vector = if nmi {
             2
         } else {
             vector
         };
-        let (r, post) = self.assert_interrupt(p, index, vector, pre);
+        let (r, post, out) = self.assert_interrupt(p, index, vector, pre);
         proof {
             let v = VpRef { partition: p as nat, index: index as nat };
-            proofs::lemma_ran(
-                pre@,
-                post@,
-                Call::AssertInterrupt { vp: v, vector: vector as nat, level: false },
-                r,
-            );
+            if r is Ok {
+                hv_spec::env::proofs::lemma_pool_moves_refl(post@);
+            } else {
+                let call = Call::AssertInterrupt { vp: v, vector: vector as nat, level: false };
+                proofs::lemma_ran(pre@, post@, call, r);
+            }
         }
-        (status_of(r), post)
+        (status_of(r), post, out)
     }
 
     /// SET_MSR_POLICY from input page `input`: the child at offset 0, and as many MSR ranges after
@@ -1274,24 +1275,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
             (r.0, r.1, r.2, r.3, r.4, r.5)
         } else {
-            let (st, post) = self.assert_interrupt_call(pre, input);
+            let (st, post, out) = self.assert_interrupt_call(pre, input);
             proof {
                 let hc = decode::event::decode(pre@, w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    pre@,
-                    post@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    st,
-                    Output::None,
-                    output@,
-                    0,
-                );
+                proofs::lemma_no_output(pre@, w, st, out@, output@);
+                proofs::lemma_vp_ran(pre@, pre@, post@, cpu as nat, w, hc, st, out@, output@, 0);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            (st, 0, post, out, pre, post)
         }
     }
 

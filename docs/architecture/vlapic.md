@@ -49,9 +49,11 @@ flowchart LR
 
 **Interrupts from the VMM:**
 - **`AssertInterrupt` names one VP.** In stage B its fixed interrupt goes into the VP's vLAPIC, edge-triggered, and
-  its NMI becomes the VP's pending NMI. In setup that NMI pends on the claimed record's APIC side, not in the stage A
-  slot words, even with the APIC globally disabled. The setup view's pending events are the side's; finalization
-  moves that same side into the slot. hv1's SINTs and synthetic timers use the call without auto-EOI, as in stage A.
+  its NMI becomes the VP's pending NMI. In setup both go to the claimed record's APIC side, never to the stage A
+  slot words. A globally or software-disabled vLAPIC drops a fixed vector; an NMI still pends. A drop is a
+  successful call, just like acceptance: the receipt is part of the proof, not a wire output. The setup view's
+  pending events are the side's, and finalization moves that same side into the slot. hv1's SINTs and synthetic
+  timers use the call without auto-EOI, as in stage A.
 - **A destination-based call** serves the IOAPIC's routes and MSIs. It takes the input of the TLFS's
   `HvCallAssertVirtualInterrupt`:
   - the type: fixed, lowest priority, NMI, or one VP's LINT0 or LINT1;
@@ -83,6 +85,12 @@ flowchart LR
   destination-based call, not a change to guest IPIs or the VP-addressed `AssertInterrupt`. In the
   [T7 model](../theorem-coverage.md#t7-hypercall-correctness), the return reports the visits' wake set;
   it neither resamples the VPs nor applies their receipts again.
+
+  The directory implements this scan for fixed interrupts and NMIs to a finalized child's slot-owned APIC sides.
+  A bus NMI needs a destination match, even though a VP-addressed NMI does not. Every match takes the NMI,
+  even with the SVR disabled. Both scans return the wake bitmap and whether no destination matched. In that
+  case the scan increments the child's `Stats` counter once, after the last hold. The counter starts at zero
+  when the partition ID is allocated to a new child. The `0303h` dispatcher is not yet wired to these scans.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
@@ -99,7 +107,10 @@ flowchart LR
   reserved delivery mode deliver nothing. At a globally disabled vLAPIC, LINT1 is the VP's NMI input, and LINT0 its
   INTR input, which leaves the delivery to the window too. Wake eligibility follows the receipt, not a change
   in an IRR bit: a fixed LVT vector that already pends is still received, as is an illegal LVT vector that the
-  vLAPIC records as an error. A masked pulse or one left to the PIC is not a wake.
+  vLAPIC records as an error. A masked pulse or one left to the PIC is not a wake. For a finalized receiver,
+  the pin path checks the full `InitialApicId` and pulses the pin in the same APIC hold. A miss and a named
+  drop leave the receiver's history unchanged; a taken pulse records its activity even if the event already
+  pends. This receiver operation does not enable the `0303h` dispatcher.
 
 **EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
 broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming
@@ -129,7 +140,9 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
   - a pending NMI, as IRR bit 2. That's the Microsoft hypervisor's convention, and the bit is free, since vectors
     below 16 never pend.
 
-  The timer's count registers read 0 and take only 0.
+  The timer's count registers read 0 and take only 0. Before finalization, `GetVpState` reads the
+  APIC registers and the pending NMI from the claimed VP record, without taking a slot lock or
+  changing the VP. After finalization it reads both from the slot's APIC side in one lock hold.
 - **The TLFS register names:**
   - `ApicBase`: IA32_APIC_BASE;
   - `InitialApicId`: the VP's APIC ID, set during setup and unique within the partition; the VP index by default;

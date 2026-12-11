@@ -426,6 +426,35 @@ fn a_call_that_activates_a_shut_down_vp_lets_dispatches_take_it() {
 }
 
 #[test]
+fn empty_destinations_belong_to_one_lifetime_of_one_child() {
+    struct NoKick;
+    impl hv_shootdown::partition::Kick for NoKick {
+        fn kick(&self, _: usize) {
+            panic!("an empty partition has no runner");
+        }
+    }
+
+    let (mut port, directory, _) = port([]);
+    let other = P + 1;
+    port.open(other);
+    port.finalize(P);
+    port.finalize(other);
+    for p in [P, other, P] {
+        directory.deliver_nmi(p.into(), 0, 0, false, &NoKick);
+    }
+    assert_eq!(
+        (port.empty_destinations(P), port.empty_destinations(other)),
+        (2, 1)
+    );
+    port.close(P);
+    port.open(P);
+    assert_eq!(
+        (port.empty_destinations(P), port.empty_destinations(other)),
+        (0, 1)
+    );
+}
+
+#[test]
 fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
     let (mut port, directory, _frames) = port([]);
     assert_eq!(port.page_msrs(P), (0, 0));
@@ -600,8 +629,31 @@ fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
     port.assert(P, 1, 2);
     assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0800)]).0);
     assert!(!directory.slot(P.into(), 1).events().nmi);
+    let state = port.get_apic_state(P, 1);
+    assert_eq!((state[0], state[21]), (1 << 24, 4));
+    assert_eq!(port.get_apic_state(P, 0)[21], 0);
     port.finalize(P);
     on_side(directory, 0, |l| assert!(!l.nmi));
+    on_side(directory, 1, |l| assert!(l.nmi));
+}
+
+#[test]
+fn a_setup_fixed_interrupt_never_reaches_the_stage_a_slot() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    port.assert(P, 1, 2);
+    let before = port.get_apic_state(P, 1);
+    assert_eq!((before[4], before[21]), (0xff, 4));
+    port.assert(P, 1, 0x30);
+    assert_eq!(
+        port.get_apic_state(P, 1),
+        before,
+        "the disabled SVR drops it"
+    );
+    let slot = directory.slot(P.into(), 1);
+    assert_eq!(slot.events().interrupt, None);
+    port.finalize(P);
+    assert_eq!(slot.events().interrupt, None);
     on_side(directory, 1, |l| assert!(l.nmi));
 }
 

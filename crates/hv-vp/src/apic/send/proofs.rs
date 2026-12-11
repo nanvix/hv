@@ -10,18 +10,23 @@ use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::receive_fixed;
 use hv_hwspec::lapic::regs::Lvt;
 use hv_hwspec::msr::apic_mode;
-use hv_spec::abi::apic::{irr, nmi_pending, pending, vlapic_events};
-use hv_spec::env::latch;
+use hv_spec::abi::apic::{
+    apic_of, base, deadline, irr, nmi_pending, pending, vlapic_events, written_regs,
+};
+use hv_spec::env::{fixed_receipt, latch, received};
 use hv_spec::exit::proofs::lemma_written_irr;
 use hv_spec::exit::{INIT_SIGNAL, SIPI_SIGNAL, is_init, is_sipi, written_events};
 use hv_spec::prim::VpRef;
-use hv_spec::state::{Event, IrqSource};
+use hv_spec::state::{Event, IrqSource, Receipt as ModelReceipt, Vp};
 
+use super::Sender;
 use super::spec::*;
 use crate::apic::history::LocalView;
 use crate::apic::plan::proofs::{lemma_low_clear, lemma_receive_low};
 use crate::apic::plan::spec::tied_view;
-use crate::apic::{Local, from_child, lemma_sourced, sourced, tied, view_of};
+use crate::apic::{
+    Activity, Local, activity_view, from_child, lemma_sourced, sourced, tied, view_of,
+};
 
 verus! {
 
@@ -91,6 +96,108 @@ pub proof fn lemma_fixed_tied(
     if nmi_pending(after.events) {
         let e = choose|e: Event| #[trigger] after.events.contains(e) && e.vector == 2;
         assert(before.events.contains(e));
+    }
+}
+
+pub(super) proof fn lemma_fixed_kept(
+    b: Local,
+    a: Local,
+    vp: VpRef,
+    source: IrqSource,
+    vector: u8,
+    level: bool,
+)
+    requires
+        tied(b),
+        sourced(b.events@, vp.partition),
+        from_child(Event { source, vector: vector as nat }, vp.partition),
+        fixed_allows(b.vlapic@.0, b.vlapic@.1, vector, level, a.vlapic@.1),
+        a.events@ == written_events(
+            arrival(b.events@, source, vector, takes_fixed(view_of(Some(b))->Some_0)),
+            a.vlapic@.1,
+            vp,
+        ),
+        a.nmi == b.nmi && a.init == b.init && a.sipi == b.sipi,
+    ensures
+        tied(a),
+        sourced(a.events@, vp.partition),
+        tied_view(view_of(Some(a))->Some_0),
+{
+    let before = view_of(Some(b))->Some_0;
+    let takes = takes_fixed(before);
+    crate::apic::proofs::lemma_tied_view(b);
+    crate::apic::proofs::lemma_arrival_sourced(b.events@, source, vector, takes, a.vlapic@.1, vp);
+    crate::apic::proofs::lemma_arrival_latches(b.events@, source, vector, takes, a.vlapic@.1, vp);
+    lemma_fixed_tied(before, view_of(Some(a))->Some_0, vp, source, vector, level, takes);
+    crate::apic::proofs::lemma_tied_kept(b, a);
+}
+
+/// The IRR ignores the PIC, even when both sources have the same vector.
+proof fn lemma_written_with_pic(events: Set<Event>, a: Apic, vp: VpRef)
+    ensures
+        written_events(events, a, vp) == written_events(vlapic_events(events), a, vp).union(
+            events.filter(|e: Event| e.source is Pic),
+        ),
+{
+    let side = vlapic_events(events);
+    assert(vlapic_events(side) =~= side);
+    assert(irr(side) =~= irr(events));
+    assert(written_events(events, a, vp) =~= written_events(side, a, vp).union(
+        events.filter(|e: Event| e.source is Pic),
+    ));
+}
+
+/// A legal VMM fixed vector takes one model step on the named VP, whether the caller owns the
+/// side in a setup record or under a slot lock. A named drop is `Dropped`, not a missing receipt.
+pub proof fn lemma_owned_fixed(
+    x: Vp,
+    vp: VpRef,
+    b: LocalView,
+    a: LocalView,
+    vector: u8,
+    level: bool,
+    took: Option<Activity>,
+)
+    requires
+        vector >= 16,
+        owned_fixed(b, a, vp, Sender::Vmm, vector, level, took),
+        apic_of(x) == b.apic,
+        base(x.regs) == b.base && deadline(x.regs) == b.deadline,
+        vlapic_events(x.events) == b.events,
+        x.activity == b.activity,
+    ensures
+        took matches Some(act) ==> activity_view(act) == x.activity,
+        ({
+            let t = if took is Some {
+                ModelReceipt::Fixed { apic: a.apic }
+            } else {
+                ModelReceipt::Dropped
+            };
+            let e = Event { source: IrqSource::Vmm, vector: vector as nat };
+            &&& fixed_receipt(x, vector, level, t)
+            &&& received(x, vp, e, t) == if took is Some {
+                Vp {
+                    regs: written_regs(x.regs, a.apic, a.base, a.deadline),
+                    events: a.events.union(x.events.filter(|f: Event| f.source is Pic)),
+                    activity: a.activity,
+                    ..x
+                }
+            } else {
+                x
+            }
+        }),
+{
+    reveal(fixed_receipt);
+    if took is Some {
+        let e = Event { source: IrqSource::Vmm, vector: vector as nat };
+        assert(takes_fixed(b));
+        assert(fixed_receipt(x, vector, level, ModelReceipt::Fixed { apic: a.apic }));
+        let arrived = x.events.insert(e);
+        assert(vlapic_events(arrived) =~= b.events.insert(e));
+        assert(arrived.filter(|f: Event| f.source is Pic) =~= x.events.filter(
+            |f: Event| f.source is Pic,
+        ));
+        lemma_written_with_pic(arrived, a.apic, vp);
     }
 }
 

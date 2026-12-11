@@ -41,7 +41,7 @@ pub open spec fn v0(s: State) -> bool {
 /// opaque, since hv-spec's invariant would then make every partition a stage A one, and hv's
 /// stage B calls' proofs vacuous. Only the proofs that need the dormancy reveal it, each with a
 /// comment that names what removes it ("Dormant until"): FLAG_APIC's refusal and the table's boot,
-/// until S15; AssertInterrupt and the `APIC` state of a VP of a stage B child in setup, until S14
+/// until S15; AssertInterrupt and restoring the `APIC` state of a stage B VP in setup, until S14
 /// (#2049). Apart from these, no stage B proof reveals it.
 #[verifier::opaque]
 pub open spec fn dormant(platform: Platform) -> bool {
@@ -691,8 +691,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The table refines only states whose platform runs no stage B partition, since hv runs none
     /// yet (`represents`, `dormant`). hv-hypercall refuses CreatePartition's FLAG_APIC with it,
-    /// until S15 (#2050), and the dispatcher's state calls take the table's refusal of the `APIC`
-    /// state of a VP of a stage B child in setup with it, until S14 (#2049), as their comment says.
+    /// until S15 (#2050), and the dispatcher's SetVpState uses it for the table's refusal of a
+    /// setup `APIC` restore until S14 (#2049).
     pub proof fn lemma_stage_a(&self, s: State)
         requires
             self.refines(s),

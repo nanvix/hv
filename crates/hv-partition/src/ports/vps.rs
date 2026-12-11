@@ -45,9 +45,9 @@ use hv_spec::hypercall::translate;
 use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, page_registers, pkru_saved};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, RegId, Regs, VpRef};
-use hv_spec::state::Vp;
 #[cfg(verus_only)]
 use hv_spec::state::{Activity, CpuidKey, Event, HypercallPage, IrqSource, Phase, RunState};
+use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -379,6 +379,13 @@ pub trait Vps: Sized {
     fn vp_count(&self, p: u16) -> u32
         requires
             self.wf(),
+    ;
+
+    /// The destination-based VMM interrupts that named no VP of child `p`, for GetStats.
+    fn empty_destinations(&self, p: u16) -> u64
+        requires
+            self.wf(),
+            self.phase(p as nat) is Some,
     ;
 
     /// The number of pool frames that child `p`'s VPs' records hold, its metadata in the VP
@@ -845,23 +852,26 @@ pub trait Vps: Sized {
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
-    /// GetVpState's `APIC` state of stage B VP `i` of child `p`, which the lock holder holds
-    /// (hv-spec's `abi::apic::state::state_of`), read in one hold of the side's lock: the view
-    /// takes its APIC's registers, its activity and its pending events from the side as the hold
-    /// found it, as `get_apic` refreshes them, and the state is that view's. The record's registers
-    /// keep their values, and a shut-down VP stays shut down and keeps every register but its
-    /// vLAPIC's, as in `get_apic`. A VP of a child in setup has no such call until S14 (#2049) ties
-    /// its pending events to its record's side.
+    /// GetVpState's `APIC` state of stage B VP `i` of child `p` (hv-spec's
+    /// `abi::apic::state::state_of`). In setup the port reads the side in the claimed record; the
+    /// view already holds its registers and pending events and stays unchanged. For a held VP the
+    /// read refreshes the view from the slot's side in one lock hold, as `get_apic` does. A
+    /// shut-down VP stays shut down and keeps every register but its vLAPIC's.
     fn get_apic_state(&mut self, p: u16, i: u32) -> (r: [u32; APIC_STATE_DWORDS])
         requires
             old(self).wf(),
             old(self).vps(p as nat).contains_key(i as nat),
-            old(self).held() == Some(VpRef { partition: p as nat, index: i as nat }),
+            old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
             stage_b(old(self).vps(p as nat)[i as nat]),
         ensures
             final(self).cpus() == old(self).cpus(),
             final(self).enterable() == old(self).enterable(),
             final(self).wf(),
+            old(self).phase(p as nat) == Some(Phase::Setup) ==> final(self).vps(p as nat) == old(
+                self,
+            ).vps(p as nat),
             ({
                 let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
                 let vp = after[i as nat];
@@ -910,8 +920,8 @@ pub trait Vps: Sized {
     /// `spec::apic_written`): the IRR's vectors pend as the VMM's, IRR bit 2 is the pending NMI,
     /// and the latched INIT and SIPI are dropped. If `take` is clear, the call only checks the
     /// state, and the VP stays as the hold found it: SetVpState checks the state before the
-    /// register page's fields, but it writes nothing until both pass. A VP of a child in setup has
-    /// no such call until S14 (#2049), as `get_apic_state`.
+    /// register page's fields, but it writes nothing until both pass. A setup restore remains
+    /// separate work in S14 (#2049).
     fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS], take: bool) -> (r: (
         bool,
         Ghost<Vp>,
@@ -1286,27 +1296,32 @@ pub trait Vps: Sized {
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
-    /// Asserts an interrupt with vector `vector`, or an NMI if it's 2, for VP `i` of child `p`,
-    /// on the stage A slot, or a VP-addressed NMI on a stage B VP's APIC side in setup. These
-    /// always pend; a stage B fixed interrupt instead needs the vLAPIC's receipt.
-    fn assert(&mut self, p: u16, i: u32, vector: u32)
+    /// Asserts `vector` for VP `i` of child `p`. Stage A vectors and VP-addressed NMIs pend
+    /// directly. A stage B fixed vector takes its receipt from the setup record's APIC side.
+    fn assert(&mut self, p: u16, i: u32, vector: u32) -> (receipt: Ghost<Receipt>)
         requires
             old(self).wf(),
             old(self).vps(p as nat).contains_key(i as nat),
             vector == 2 || 16 <= vector <= 255,
-            stage_b(old(self).vps(p as nat)[i as nat]) ==> vector == 2 && old(self).phase(p as nat)
-                == Some(Phase::Setup),
+            stage_b(old(self).vps(p as nat)[i as nat]) ==> old(self).phase(p as nat) == Some(
+                Phase::Setup,
+            ),
         ensures
             final(self).cpus() == old(self).cpus(),
             final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             ({
                 let vp = old(self).vps(p as nat)[i as nat];
+                let v = VpRef { partition: p as nat, index: i as nat };
                 let e = Event { source: IrqSource::Vmm, vector: vector as nat };
-                final(self).vps(p as nat) == old(self).vps(p as nat).insert(
-                    i as nat,
-                    Vp { events: vp.events.insert(e), ..vp },
-                )
+                let after = hv_spec::env::received(vp, v, e, receipt@);
+                &&& if stage_b(vp) && vector != 2 {
+                    hv_spec::env::fixed_receipt(vp, vector as u8, false, receipt@)
+                } else {
+                    receipt@ is Pend
+                }
+                &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(i as nat, after)
+                &&& stage_b(after) == stage_b(vp)
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
