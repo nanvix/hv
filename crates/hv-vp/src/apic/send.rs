@@ -5,8 +5,9 @@
 //! kicks"): an interrupt or an NMI, through another VP's IPI or from the VMM, or an IPI's INIT or
 //! SIPI, which latches for the receiver's next dispatch ("INIT and SIPI"), in one hold of the
 //! receiver's lock. A destination-based VMM request matches in that hold; a miss or a named drop
-//! only observes the receiver's history. A sender reads where the receiver runs, to kick its CPU,
-//! only once the hold ended (`directory::slot::Slot::deliver` and `deliver_to`).
+//! only observes the receiver's history. The fixed-vector receiver (`Local::pend_fixed`) needs
+//! only exclusive access to the side, not a slot. The slot reads where the receiver runs, to kick
+//! its CPU, only once the hold ended (`directory::slot::Slot::deliver` and `deliver_to`).
 
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
@@ -107,6 +108,54 @@ pub fn decode(icr: u64, x2apic: bool) -> (p: Option<Pend>)
 pub type Entries = (LocalHistory::history, LocalHistory::history);
 
 impl Local {
+    /// Deliver a fixed vector on the owned side, without a slot or history token. The result is
+    /// the activity at acceptance, even if the vector already pends. A drop leaves the side alone.
+    pub(crate) fn pend_fixed(
+        &mut self,
+        vector: u8,
+        level: bool,
+        Ghost(vp): Ghost<VpRef>,
+        Ghost(sender): Ghost<Sender>,
+    ) -> (r: Option<Activity>)
+        requires
+            tied(*old(self)),
+            sourced(old(self).events@, vp.partition),
+            sender.valid(vp, Pend::Fixed { vector, level }),
+        ensures
+            tied(*final(self)),
+            sourced(final(self).events@, vp.partition),
+            r is None ==> *final(self) == *old(self),
+            r is Some ==> r == Some(old(self).activity),
+            spec::owned_fixed(
+                view_of(Some(*old(self)))->Some_0,
+                view_of(Some(*final(self)))->Some_0,
+                vp,
+                sender,
+                vector,
+                level,
+                r,
+            ),
+    {
+        if !self.vlapic.on_bus() || (vector >= 16 && !self.vlapic.registers().dest().enabled) {
+            return None;
+        }
+        let ghost first = *self;
+        let ghost before = view_of(Some(first))->Some_0;
+        let ghost source = sender.source();
+        self.vlapic.assert_fixed(vector, level);
+        self.events = Ghost(
+            written_events(
+                arrival(before.events, source, vector, takes_fixed(before)),
+                self.vlapic@.1,
+                vp,
+            ),
+        );
+        proof {
+            proofs::lemma_fixed_kept(first, *self, vp, source, vector, level);
+        }
+        Some(self.activity)
+    }
+
     /// Pend an NMI on the owned side, whether it is in the setup record or under the slot lock.
     pub(crate) fn pend_nmi(&mut self, Ghost(p): Ghost<nat>, Ghost(source): Ghost<IrqSource>)
         requires
@@ -215,65 +264,15 @@ pub(crate) fn pend_at(
             return (Receipt::NotNamed, Tracked((found, written)));
         },
     };
-    let ghost (first, before) = (l, view_of(Some(l))->Some_0);
+    let ghost first = l;
     let ghost source = sender.source();
-    let accepts = match p {
-        Pend::Nmi => matches!(sender, Sender::Vmm) || l.vlapic.on_bus(),
-        Pend::Fixed { vector, .. } => l.vlapic.on_bus() && (vector < 16
-            || l.vlapic.registers().dest().enabled),
-        Pend::Init | Pend::Sipi { .. } => true,
-    };
-    if !accepts {
-        let tracked written = if destination is Some {
-            found
-        } else {
-            instance.borrow().write(view_of(Some(l)), &mut clock)
-        };
-        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (Receipt::Dropped, Tracked((found, written)));
-    }
-    let activity = l.activity;
-    match p {
-        Pend::Fixed { vector, level } => {
-            l.vlapic.assert_fixed(vector, level);
-            l.events = Ghost(
-                written_events(
-                    arrival(l.events@, source, vector, takes_fixed(before)),
-                    l.vlapic@.1,
-                    vp,
-                ),
-            );
-            proof {
-                super::proofs::lemma_arrival_sourced(
-                    before.events,
-                    source,
-                    vector,
-                    takes_fixed(before),
-                    l.vlapic@.1,
-                    vp,
-                );
-                super::proofs::lemma_arrival_latches(
-                    before.events,
-                    source,
-                    vector,
-                    takes_fixed(before),
-                    l.vlapic@.1,
-                    vp,
-                );
-                proofs::lemma_fixed_tied(
-                    before,
-                    view_of(Some(l))->Some_0,
-                    vp,
-                    source,
-                    vector,
-                    level,
-                    takes_fixed(before),
-                );
-                super::proofs::lemma_tied_kept(first, l);
-            }
-        },
-        Pend::Nmi => {
+    let took = match p {
+        Pend::Fixed { vector, level } => l.pend_fixed(vector, level, Ghost(vp), Ghost(sender)),
+        Pend::Nmi => if matches!(sender, Sender::Vmm) || l.vlapic.on_bus() {
             l.pend_nmi(Ghost(vp.partition), Ghost(source));
+            Some(l.activity)
+        } else {
+            None
         },
         // An INIT drops a latched SIPI, which it would overtake, and latches unless one is.
         Pend::Init => {
@@ -283,6 +282,7 @@ pub(crate) fn pend_at(
             proof {
                 proofs::lemma_init_latched(first, l, source, vp.partition);
             }
+            Some(l.activity)
         },
         // A SIPI latches unless one is, which would have started the VP first.
         Pend::Sipi { vector } => {
@@ -295,11 +295,20 @@ pub(crate) fn pend_at(
             proof {
                 proofs::lemma_sipi_latched(first, l, source, vector, vp.partition);
             }
+            Some(l.activity)
         },
-    }
-    let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
+    };
+    let tracked written = if destination is Some && took is None {
+        found
+    } else {
+        instance.borrow().write(view_of(Some(l)), &mut clock)
+    };
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-    (Receipt::Taken(activity), Tracked((found, written)))
+    let receipt = match took {
+        Some(activity) => Receipt::Taken(activity),
+        None => Receipt::Dropped,
+    };
+    (receipt, Tracked((found, written)))
 }
 
 } // verus!
