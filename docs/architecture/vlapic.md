@@ -103,7 +103,10 @@ flowchart LR
   For finalized children, the directory delivers fixed interrupts, lowest-priority interrupts, NMIs, and
   LINT pulses to the slot-owned APIC sides.
   A bus NMI needs a destination match, even though a VP-addressed NMI does not. Every match takes the NMI,
-  even with the SVR disabled. Lowest priority stops on acceptance, not on a wake: an active receiver wins too.
+  even with the SVR disabled. For NMI and fixed delivery, the receiver's hold supplies the model receipt:
+  vector 2 for a taken NMI, the post-delivery APIC for a taken fixed vector, and a dropped receipt for a
+  named fixed drop. A miss supplies no receipt. The run-page PIC event stays separate even when its vector
+  also enters the IRR. Lowest priority stops on acceptance, not on a wake: an active receiver wins too.
   A LINT scan uses the actual pin result, including a named drop that leaves delivery to the PIC.
   The receiver's modeled step keeps the run page's PIC event separate: even if its vector equals a
   fixed LINT vector or an error vector, the pulse neither consumes it nor attributes it to the vLAPIC.

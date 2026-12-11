@@ -1,24 +1,107 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events, written_regs};
+use hv_spec::abi::apic::{apic_of, base, x2apic};
 use hv_spec::env::received;
+use hv_spec::exit::NMI_VECTOR;
 use hv_spec::hypercall::InterruptKind;
-use hv_spec::hypercall::interrupt::{names, scan::Request};
+use hv_spec::hypercall::interrupt::{addressed, fits, proofs::lemma_icr, scan::Request};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, Vp};
 use hv_virt::event::spec::pic_alone;
 use hv_vlapic::local::Pin;
+use hv_vlapic::vlapic::Destination;
 
 use super::spec::{arbitrated, fallback};
-use super::{Activity, Directory, MAX_VPS, Outcome, Receipt, Records, Route, Trace, Visit};
+use super::{Activity, Directory, MAX_VPS, Outcome, Pend, Receipt, Records, Route, Trace, Visit};
 use crate::apic::pin::{proofs as pin_proofs, spec::vmm};
+use crate::apic::send::proofs::lemma_owned_fixed;
 use crate::directory::ipi::spec::bits;
 use vstd::prelude::*;
 
 verus! {
 
+/// Match the receiver's own APIC registers; no partition-wide VP map is needed.
+proof fn lemma_bus_destination(x: Vp, dest: u64, logical: bool)
+    ensures
+        ({
+            let d = if logical {
+                Destination::Logical(dest)
+            } else {
+                Destination::Physical(dest)
+            };
+            d.names(base(x.regs), apic_of(x)) == addressed(x, dest, logical)
+        }),
+{
+    reveal(addressed);
+    if x2apic(x.regs) && fits(dest, true) {
+        lemma_icr(dest, logical, true);
+    }
+}
+
 impl<R, M: Records<R>> Directory<R, M> {
+    /// Interpret a `deliver_fixed` or `deliver_nmi` visit at this VP, even if it is running.
+    /// A named fixed drop has a model receipt; a bus miss has none.
+    pub proof fn lemma_bus_observation(
+        &self,
+        p: u64,
+        pend: Pend,
+        q: Request,
+        visits: Seq<Visit>,
+        out: Outcome,
+        i: int,
+        x: Vp,
+        pic: Option<u8>,
+    )
+        requires
+            match pend {
+                Pend::Nmi => q.kind is Nmi,
+                Pend::Fixed { vector, level } => q.kind is Fixed && vector >= 16 && q.vector
+                    == vector as nat && q.level == level,
+                _ => false,
+            },
+            self.bus_scan(p, q.dest, q.logical, pend, visits, out),
+            0 <= i < visits.len() <= MAX_VPS,
+            visits[i].starts_at(x),
+            pic_alone(x.events, pic),
+        ensures
+            visits[i].observation(
+                x,
+                VpRef { partition: p as nat, index: i as nat },
+                q,
+                visits[i].bus_take(pend),
+                bits(out.wake)[i],
+                pic,
+            ),
+    {
+        let v = visits[i];
+        let vp = VpRef { partition: p as nat, index: i as nat };
+        let (b, a) = (v.entries.0.value()->Some_0, v.entries.1.value()->Some_0);
+        let pics = x.events.filter(|e: Event| e.source is Pic);
+        assert(self.route_visit(p, Route::Bus { dest: q.dest, logical: q.logical, pend }, i, v));
+        lemma_bus_destination(x, q.dest, q.logical);
+        reveal(Request::allows);
+        assert(x.events =~= b.events.union(pics));
+        if !(v.result is NotNamed) {
+            match pend {
+                Pend::Fixed { vector, level } => {
+                    let took = match v.result {
+                        Receipt::Taken(act) => Some(act),
+                        _ => None,
+                    };
+                    lemma_owned_fixed(x, vp, b, a, vector, level, took);
+                },
+                Pend::Nmi => {
+                    assert(x.events.insert(vmm(NMI_VECTOR)) =~= a.events.union(pics));
+                },
+                _ => {},
+            }
+            let t = v.bus_take(pend)->Some_0;
+            let y = received(x, vp, vmm(t.0), t.1);
+            assert(y.events.filter(|e: Event| e.source is Pic) =~= pics);
+        }
+    }
+
     /// Interpret one present VP's hold from `deliver_pin`, not a snapshot of the partition.
     /// Given the VP at the first entry, the receipt, new side and wake all come from this
     /// visit. The VP need not be idle.
@@ -38,44 +121,17 @@ impl<R, M: Records<R>> Directory<R, M> {
             !q.logical,
             self.scan(p, Route::Pin { dest: q.dest, pin }, visits, out),
             0 <= i < visits.len() <= MAX_VPS,
-            visits[i].entries.0.value() matches Some(b) && {
-                &&& apic_of(x) == b.apic
-                &&& base(x.regs) == b.base && deadline(x.regs) == b.deadline
-                &&& x.activity == b.activity && vlapic_events(x.events) == b.events
-            },
+            visits[i].starts_at(x),
             pic_alone(x.events, pic),
         ensures
-            visits[i].entries.1.value() is Some,
-            ({
-                let v = visits[i];
-                let a = v.entries.1.value()->Some_0;
-                let take = v.pin_take(pin);
-                let accepted = take matches Some(t) && !(t.1 is Dropped);
-                &&& q.allows(x, take)
-                &&& take is Some <==> names(x, q.kind, q.dest, q.logical)
-                &&& take is None <==> v.result is NotNamed
-                &&& !(v.result is Taken) ==> v.entries.1 == v.entries.0
-                &&& bits(out.wake)[i] == (x.activity is Halted && accepted)
-                &&& take matches Some(t) ==> {
-                    let y = received(
-                        x,
-                        VpRef { partition: p as nat, index: i as nat },
-                        vmm(t.0),
-                        t.1,
-                    );
-                    &&& pic_alone(y.events, pic)
-                    &&& y == Vp {
-                        regs: if t.1 is Fixed {
-                            written_regs(x.regs, a.apic, a.base, a.deadline)
-                        } else {
-                            x.regs
-                        },
-                        events: a.events.union(x.events.filter(|e: Event| e.source is Pic)),
-                        activity: a.activity,
-                        ..x
-                    }
-                }
-            }),
+            visits[i].observation(
+                x,
+                VpRef { partition: p as nat, index: i as nat },
+                q,
+                visits[i].pin_take(pin),
+                bits(out.wake)[i],
+                pic,
+            ),
     {
         let v = visits[i];
         assert(self.route_visit(p, Route::Pin { dest: q.dest, pin }, i, v));
