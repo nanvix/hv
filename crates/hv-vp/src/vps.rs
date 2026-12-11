@@ -60,6 +60,8 @@ use hv_virt::block::ControlBlock;
 use hv_virt::processor::Processor;
 
 use crate::apic::Local;
+#[cfg(verus_only)]
+use crate::apic::history::grows;
 use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::regs::Cached;
 #[cfg(verus_only)]
@@ -130,8 +132,11 @@ pub const VP_FRAMES: u64 = 4;
 /// `set` wrote to the view since, which doesn't reach the side. Likewise, it keeps its view's CR8
 /// (`cr8`), the class of the TPR that its APIC side holds, as CreateVp made it or as the last hold
 /// that read or wrote the side left it, which the VP's register page shows (`rewrite_page`). And
-/// every VP's entry keeps the mark of its slot's APIC side (`mark`,
-/// `apic::history::LocalHistory::mark`), which its slot gave CreateVp and gets back from DeleteVp.
+/// every VP's entry keeps the mark of its slot's APIC side (`mark`), which its slot gave CreateVp
+/// and gets back from DeleteVp: each hold of a stage B VP's side marks the side with the events
+/// that the view then takes (`apic::history::LocalHistory::clean`), so that the side of a VP that
+/// the port holds, or parked shut, keeps the view's events, but a latched SIPI, while it isn't
+/// dirty.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
@@ -206,32 +211,37 @@ fn key(p: u16, i: u32) -> (k: usize)
     p as usize * MAX_VPS as usize + i as usize
 }
 
-/// The APIC side of stage B VP `i` of partition `p`, whose slot is `s`, read in one read hold:
+/// The APIC side of stage B VP `i` of partition `p`, whose slot is `s`, read in one hold:
 /// IA32_TSC_DEADLINE as its vLAPIC keeps it, and the side, whose activity is never a shutdown and
 /// whose pending events come from sources that hv-spec permits at the VP. FinalizePartition writes
 /// a stage B VP's side before the port first holds the VP, and DeleteVp writes none only once the
 /// VP is gone, so a slot that holds none contradicts the port. The deadline comes with CR8, the
-/// TPR's class, as the port keeps both (`Cached`).
+/// TPR's class, as the port keeps both (`Cached`). The hold marks the side with the VP's `mark`,
+/// which then holds the side's events (`apic::history::LocalHistory::clean`).
 fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
+    Tracked(mark): Tracked<&mut LocalHistory::mark>,
 ) -> (r: (Cached, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
+        old(mark).instance_id() == s.apic_id(),
     ensures
         r.0 == cached(r.1@),
         !(r.1@.activity is Shutdown),
         forall|ev: Event| #[trigger] r.1@.events.contains(ev) ==> from_child(ev, p),
+        final(mark).instance_id() == s.apic_id(),
+        final(mark).value() == r.1@.events,
 {
     let (lock, history) = s.local();
-    let (read, Tracked(found)) = crate::apic::regs::read(lock, history);
+    let (read, Tracked(found)) = crate::apic::regs::read(lock, history, Tracked(mark));
     proof {
         proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
     }
     match read {
-        Some((values, d)) => {
+        Some((values, d, _)) => {
             let ghost l = found.value()->Some_0;
             proof {
                 crate::apic::lemma_sourced_events(l.events, p);
@@ -246,30 +256,59 @@ fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     }
 }
 
+/// Stops hv if the APIC side of a shut-down VP (`shut`), which a hold of it found dirty
+/// (`dirty`), took a write since the port last marked it that wasn't a delivery. While the port
+/// holds the VP, or parked it shut, only a dispatch would make one, and none runs the VP, so that
+/// contradicts the port, as a slot that holds no side does, unless hv's DispatchVp glue handed a
+/// dispatch another slot's side (`child::Host::apic_bus`, which the row in docs/TRUSTED.md for
+/// hv's VP-runner notification for IPIs trusts to name the held slot; #2195 is to verify it). A
+/// VP that its dispatch's run shut down doesn't reach it: the run's writes mark the side dirty,
+/// but the glue parks the VP shut with a stale view (`park_shut`), and the port's first hold of it
+/// refreshes the view from the side (`side`), whose hold marks the side before any check. Nor do
+/// FinalizePartition's and DeleteVp's writes: no VP in setup is shut down, FinalizePartition parks
+/// every VP idle, whose next hold marks the side too, and DeleteVp's VP is gone.
+fn check_clean(shut: bool, dirty: bool)
+    ensures
+        !(shut && dirty),
+{
+    if shut && dirty {
+        stop();
+    }
+}
+
 /// The registers that stage B VP `i` of partition `p`'s APIC side holds, whose slot is `s`, as
-/// GetVpRegisters reads them, read in one read hold, with IA32_TSC_DEADLINE as the vLAPIC keeps
-/// it, and the side, as `side` gives it. As there, a slot that holds no side contradicts the port.
+/// GetVpRegisters reads them, read in one hold, with IA32_TSC_DEADLINE as the vLAPIC keeps it, and
+/// the side, as `side` gives it, which the hold marks with the VP's `mark`. As there, a slot that
+/// holds no side contradicts the port, and if the VP shut down (`shut`), so does a dirty side
+/// (`check_clean`): its events kept the mark's, but a latched SIPI.
 fn side_values<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
+    shut: bool,
+    Tracked(mark): Tracked<&mut LocalHistory::mark>,
 ) -> (r: (ApicRegs, u64, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
+        old(mark).instance_id() == s.apic_id(),
     ensures
         r.1 == r.2@.deadline,
         forall|n: nat| #[trigger] side_held(n) ==> r.0.value(n) == side_read(r.2@, n),
         !(r.2@.activity is Shutdown),
         forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> from_child(ev, p),
+        final(mark).instance_id() == s.apic_id(),
+        final(mark).value() == r.2@.events,
+        shut ==> grows(old(mark).value(), r.2@.events),
 {
     let (lock, history) = s.local();
-    let (read, Tracked(found)) = crate::apic::regs::read(lock, history);
+    let (read, Tracked(found)) = crate::apic::regs::read(lock, history, Tracked(mark));
     proof {
         proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
     }
     match read {
-        Some((values, d)) => {
+        Some((values, d, dirty)) => {
+            check_clean(shut, dirty);
             let ghost l = found.value()->Some_0;
             proof {
                 crate::apic::lemma_sourced_events(l.events, p);
@@ -290,18 +329,24 @@ fn side_values<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 's
 /// the found one's once the entries apply to it (`apic::regs::spec::written`), or the found one if
 /// they don't. Both sides' activities are never a shutdown, and their pending events come from
 /// sources that hv-spec permits at the VP; the found one's events are tied. As in `side`, a slot
-/// that holds no side contradicts the port, and the deadline comes with CR8.
+/// that holds no side contradicts the port, and the deadline comes with CR8; as in
+/// `side_values`, a shut-down VP's dirty side does too, and the hold marks the side that it left
+/// with the VP's `mark`.
+#[allow(clippy::too_many_arguments, reason = "the side's slot, the VP, the write and the mark")]
 fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
     entries: &[(u32, u128)],
     width: u64,
+    shut: bool,
+    Tracked(mark): Tracked<&mut LocalHistory::mark>,
 ) -> (r: (bool, Cached, Ghost<LocalView>, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
         width < 64,
+        old(mark).instance_id() == s.apic_id(),
     ensures
         r.0 == (side_written(r.2@, width, entries@, entries@.len()) is Some),
         r.3@ == if r.0 {
@@ -315,14 +360,24 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
         forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> from_child(ev, p),
         forall|ev: Event| #[trigger] r.3@.events.contains(ev) ==> from_child(ev, p),
         forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> !(ev.source is Pic),
+        final(mark).instance_id() == s.apic_id(),
+        final(mark).value() == r.3@.events,
+        shut ==> grows(old(mark).value(), r.2@.events),
 {
     let (lock, history) = s.local();
-    let (wrote, Tracked(seen)) = crate::apic::regs::write(lock, history, entries, width);
+    let (wrote, Tracked(seen)) = crate::apic::regs::write(
+        lock,
+        history,
+        entries,
+        width,
+        Tracked(mark),
+    );
     proof {
         proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
     }
     match wrote {
-        Some((ok, d)) => {
+        Some((ok, d, dirty)) => {
+            check_clean(shut, dirty);
             let ghost (l, m) = (seen.0.value()->Some_0, seen.1.value()->Some_0);
             proof {
                 crate::apic::lemma_sourced_events(l.events, p);
@@ -341,19 +396,23 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
 }
 
 /// The `APIC` state of stage B VP `i` of partition `p`'s APIC side, whose slot is `s`, as
-/// GetVpState reads it, in one read hold (`apic::state::read`), with IA32_TSC_DEADLINE as the
-/// vLAPIC keeps it, and the side, as `side` gives it: its activity is never a shutdown, its events
-/// are tied and come from sources that hv-spec permits at the VP, and its registers are as
-/// hv-vlapic's always are. As there, a slot that holds no side contradicts the port, and the
-/// deadline comes with CR8.
+/// GetVpState reads it, in one hold (`apic::state::read`), with IA32_TSC_DEADLINE as the vLAPIC
+/// keeps it, and the side, as `side` gives it: its activity is never a shutdown, its events are
+/// tied and come from sources that hv-spec permits at the VP, and its registers are as
+/// hv-vlapic's always are. As in `side_values`, a slot that holds no side contradicts the port,
+/// and so does a shut-down VP's dirty side, the deadline comes with CR8, and the hold marks the
+/// side with the VP's `mark`.
 fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
+    shut: bool,
+    Tracked(mark): Tracked<&mut LocalHistory::mark>,
 ) -> (r: ([u32; APIC_STATE_DWORDS], Cached, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
+        old(mark).instance_id() == s.apic_id(),
     ensures
         reported(r.2@, r.0@),
         r.1 == cached(r.2@),
@@ -361,14 +420,18 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
         crate::apic::plan::spec::tied_view(r.2@),
         vlapic_wf(r.2@.apic),
         forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> from_child(ev, p),
+        final(mark).instance_id() == s.apic_id(),
+        final(mark).value() == r.2@.events,
+        shut ==> grows(old(mark).value(), r.2@.events),
 {
     let (lock, history) = s.local();
-    let (read, Tracked(found)) = crate::apic::state::read(lock, history);
+    let (read, Tracked(found)) = crate::apic::state::read(lock, history, Tracked(mark));
     proof {
         proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
     }
     match read {
-        Some((state, d)) => {
+        Some((state, d, dirty)) => {
+            check_clean(shut, dirty);
             let ghost l = found.value()->Some_0;
             proof {
                 crate::apic::lemma_sourced_events(l.events, p);
@@ -389,18 +452,23 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
 /// (`apic::state::spec::set`), or the found one if it doesn't or only checks it. Both sides'
 /// activities are never a shutdown, and their pending events come from sources that hv-spec
 /// permits at the VP; the found one's events are tied, and its registers are as hv-vlapic's always
-/// are. As in `side`, a slot that holds no side contradicts the port, and the deadline comes with
-/// CR8.
+/// are. As in `side_write`, a slot that holds no side contradicts the port, and so does a
+/// shut-down VP's dirty side, the deadline comes with CR8, and the hold marks the side that it
+/// left with the VP's `mark`.
+#[allow(clippy::too_many_arguments, reason = "the side's slot, the VP, the state and the mark")]
 fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
     state: &[u32; APIC_STATE_DWORDS],
     take: bool,
+    shut: bool,
+    Tracked(mark): Tracked<&mut LocalHistory::mark>,
 ) -> (r: (bool, Cached, Ghost<LocalView>, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
+        old(mark).instance_id() == s.apic_id(),
     ensures
         r.0 == (side_set(r.2@, state@) is Some),
         r.3@ == if r.0 && take {
@@ -415,14 +483,24 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
         vlapic_wf(r.2@.apic),
         forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> from_child(ev, p),
         forall|ev: Event| #[trigger] r.3@.events.contains(ev) ==> from_child(ev, p),
+        final(mark).instance_id() == s.apic_id(),
+        final(mark).value() == r.3@.events,
+        shut ==> grows(old(mark).value(), r.2@.events),
 {
     let (lock, history) = s.local();
-    let (wrote, Tracked(seen)) = crate::apic::state::write(lock, history, state, take);
+    let (wrote, Tracked(seen)) = crate::apic::state::write(
+        lock,
+        history,
+        state,
+        take,
+        Tracked(mark),
+    );
     proof {
         proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
     }
     match wrote {
-        Some((ok, d)) => {
+        Some((ok, d, dirty)) => {
+            check_clean(shut, dirty);
             let ghost (l, m) = (seen.0.value()->Some_0, seen.1.value()->Some_0);
             proof {
                 crate::apic::lemma_sourced_events(l.events, p);
@@ -1816,10 +1894,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 token: tok,
                 deadline: mut dl,
                 cr8: mut c8,
-                mark: mk,
+                mark: mark_token,
             } = e;
             let Tracked(opt) = tok;
             let tracked t = opt.tracked_unwrap();
+            let Tracked(mut mk) = mark_token;
             let c = s.hold_shut(Tracked(t));
             // No write but SetVpCpuid's, which sets the entry's limits too, changes a record's
             // limits, and none changes its stage. The parked record went through a dispatch's run,
@@ -1831,10 +1910,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let ghost vp = before.vps_of(p as nat)[i as nat];
             let ghost mut vp2 = vp;
             // A stale view hasn't seen the run that shut the VP down: the record and the APIC
-            // side give it.
+            // side give it, and the side's hold marks the side, which the run left dirty.
             if stale_view {
                 if c.get().apic {
-                    let ((d, cr8), Ghost(l)) = side(s, Ghost(p as nat), Ghost(i as nat));
+                    let ((d, cr8), Ghost(l)) = side(
+                        s,
+                        Ghost(p as nat),
+                        Ghost(i as nat),
+                        Tracked(&mut mk),
+                    );
                     dl = d;
                     c8 = cr8;
                     proof {
@@ -1863,7 +1947,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         token: Tracked(None),
                         deadline: dl,
                         cr8: c8,
-                        mark: mk,
+                        mark: Tracked(mk),
                     },
                 ),
             );
@@ -1887,7 +1971,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 let ghost vp = before.vps_of(p as nat)[i as nat];
                 let ghost mut vp2 = refreshed(vp, e.limits.features, c.record());
                 if c.get().apic {
-                    let ((d, cr8), Ghost(l)) = side(e.slot, Ghost(p as nat), Ghost(i as nat));
+                    let ((d, cr8), Ghost(l)) = side(
+                        e.slot,
+                        Ghost(p as nat),
+                        Ghost(i as nat),
+                        Tracked(e.mark.borrow_mut()),
+                    );
                     e.deadline = d;
                     e.cr8 = cr8;
                     proof {
@@ -2104,8 +2193,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         // its vLAPIC's, which the side's replace.
         let shut = matches!(self.record(p, i).block.activity(), hv_virt::guest::Activity::Shutdown);
         let k = key(p, i);
-        let (mut values, d, Ghost(l)) = match &self.entries[k] {
-            Some(e) => side_values(e.slot, Ghost(p as nat), Ghost(i as nat)),
+        let (mut values, d, Ghost(l)) = match &mut self.entries[k] {
+            Some(e) => side_values(
+                e.slot,
+                Ghost(p as nat),
+                Ghost(i as nat),
+                shut,
+                Tracked(e.mark.borrow_mut()),
+            ),
             None => unreached(),
         };
         let ghost read = values;
@@ -2244,8 +2339,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
         let shut = matches!(self.record(p, i).block.activity(), hv_virt::guest::Activity::Shutdown);
         let revive = shut && crate::apic::regs::writes_activity(entries);
-        let (ok, (d, class), Ghost(found), Ghost(after)) = match &self.entries[k] {
-            Some(e) => side_write(e.slot, Ghost(p as nat), Ghost(i as nat), entries, width),
+        let (ok, (d, class), Ghost(found), Ghost(after)) = match &mut self.entries[k] {
+            Some(e) => side_write(
+                e.slot,
+                Ghost(p as nat),
+                Ghost(i as nat),
+                entries,
+                width,
+                shut,
+                Tracked(e.mark.borrow_mut()),
+            ),
             None => unreached(),
         };
         let ghost found_view = refreshed_side(vp, features, rec, found);
@@ -2328,12 +2431,19 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let ghost features = self.entry(p as nat, i as nat).limits.features;
         let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
-        // The state and the view come from the same read hold, since IPIs may have pended events
-        // since the view last read the side. As in `get_apic`, a shut-down VP's view keeps its
-        // registers but its vLAPIC's.
+        // The state and the view come from the same hold, since IPIs may have pended events since
+        // the view last read the side. As in `get_apic`, a shut-down VP's view keeps its registers
+        // but its vLAPIC's.
+        let shut = matches!(self.record(p, i).block.activity(), hv_virt::guest::Activity::Shutdown);
         let k = key(p, i);
-        let (state, (d, class), Ghost(l)) = match &self.entries[k] {
-            Some(e) => side_state(e.slot, Ghost(p as nat), Ghost(i as nat)),
+        let (state, (d, class), Ghost(l)) = match &mut self.entries[k] {
+            Some(e) => side_state(
+                e.slot,
+                Ghost(p as nat),
+                Ghost(i as nat),
+                shut,
+                Tracked(e.mark.borrow_mut()),
+            ),
             None => unreached(),
         };
         if let Some(e) = &mut self.entries[k] {
@@ -2420,8 +2530,17 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         // latched INIT and SIPI if it takes the state, and the record, which holds only whether the
         // VP shut down, doesn't change.
 
-        let (ok, (d, class), Ghost(found), Ghost(after)) = match &self.entries[k] {
-            Some(e) => side_set_state(e.slot, Ghost(p as nat), Ghost(i as nat), s, take),
+        let shut = matches!(self.record(p, i).block.activity(), hv_virt::guest::Activity::Shutdown);
+        let (ok, (d, class), Ghost(found), Ghost(after)) = match &mut self.entries[k] {
+            Some(e) => side_set_state(
+                e.slot,
+                Ghost(p as nat),
+                Ghost(i as nat),
+                s,
+                take,
+                shut,
+                Tracked(e.mark.borrow_mut()),
+            ),
             None => unreached(),
         };
         if let Some(e) = &mut self.entries[k] {

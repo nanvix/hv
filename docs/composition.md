@@ -158,7 +158,16 @@ that stays unproven; see each path's "Nothing checks".
   `apic::access::apply`) is its exit step (`Apic`), which
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
   read of the side. The run completes the instruction or raises #GP once it released the lock; until then the
-  completion stays pending, unobservable, since only the dispatch reaches a running VP's registers.
+  completion stays pending, unobservable, since only the dispatch reaches a running VP's registers. The VP port
+  marks a stage B VP's side with the pending events that its view takes, at each of its holds of the side, and keeps
+  the mark while the VP exists (`LocalHistory::mark`). No dispatch runs a VP that the port holds, or parked shut, so
+  only deliveries write a shut-down VP's side meanwhile, and the port's next hold finds the side clean, with the
+  mark's events but a latched SIPI. A VP that its dispatch's run shut down gets there too: the run leaves the side
+  dirty, but the glue parks the VP shut with a view that hasn't seen the run, and the port's first hold of it
+  refreshes the view from the side, which marks the side. The port stops hv on a dirty one, as on a slot that holds
+  no APIC side: that's reached only if hv's DispatchVp glue handed a dispatch another slot's side, which the row in
+  docs/TRUSTED.md for hv's VP-runner notification for IPIs (`Child::apic_bus`) trusts it not to do; #2195 is to
+  verify it.
 - **A finalized child's AssertVirtualInterrupt** in hv-spec has one `InterruptVisit` step per visited VP,
   ordered by VP index (`hypercall::interrupt::scan`). Each step has its own before and after in one APIC hold.
   Other CPUs may act between holds; neither the wake set nor the empty-destination count requires sampling a
