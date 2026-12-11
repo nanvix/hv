@@ -386,8 +386,8 @@ impl<B: ControlBlock> Refused<B> {
 /// What a stage B VP's register page and exit message show as its CR8 as its dispatch returns,
 /// from what (T5), for the proofs: the VP's record as the host's `leave` takes it (`rec`), and the
 /// entry of the VP's history that the dispatch's read of the TPR's class found after the run
-/// (`seen`, `apic::regs::cr8`), with the instance of the history of the lock that it held
-/// (`inst`).
+/// (`seen`, `apic::regs::cr8`; `Host::shown` says what pins that order), with the instance of the
+/// history of the lock that it held (`inst`).
 pub struct Shown<B> {
     pub rec: Record<B>,
     pub seen: LocalHistory::history,
@@ -397,7 +397,8 @@ pub struct Shown<B> {
 impl<B: ControlBlock> Shown<B> {
     /// A stage B VP's record holds, as its CR8, the VP's CR8 as hv-spec derives it with the APIC
     /// side that the read found (`Record::derived_cr8`): its TPR's class, as GetVpRegisters reads
-    /// it. A slot that holds no side leaves the record's CR8.
+    /// it. It says nothing of the record's CR8 for a slot that holds no side, where the dispatch
+    /// keeps the record's.
     pub open spec fn ok(self) -> bool {
         self.rec.apic ==> {
             &&& self.seen.instance_id() == self.inst
@@ -620,7 +621,10 @@ pub trait Host<B: ControlBlock> {
     /// Right before `leave`, in every dispatch that runs the VP or lets it sleep, for the proofs
     /// (T5): the VP's record, as `leave` takes it to write the register page and the exit message,
     /// holds as its CR8 a stage B VP's TPR's class, as hv-spec derives the VP's CR8 from the APIC
-    /// side that the dispatch read after the run (`Shown::ok`). It does nothing.
+    /// side that the dispatch read (`Shown::ok`). It does nothing. `Shown::ok` doesn't order that
+    /// read after the run's holds of the side, since the run returns no entry of the VP's history:
+    /// the dispatch's order, which reads after the run, and its tests pin that, and a proof that
+    /// needs the order (#2050) has to take it from the read's entry's key.
     proof fn shown(&self, shown: Shown<B>)
         requires
             shown.ok(),
