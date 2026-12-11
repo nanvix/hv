@@ -114,7 +114,9 @@ flowchart LR
   fixed LINT vector or an error vector, the pulse neither consumes it nor attributes it to the vLAPIC.
   All four paths return the wake bitmap and whether no destination matched. In that case the scan increments
   the child's `Stats` counter once, after the last hold. The counter starts at zero when the partition ID is
-  allocated to a new child. The `0303h` dispatcher is not yet wired to these scans.
+  allocated to a new child. The finalized VP port validates the full request before touching a receiver,
+  then returns the selected scan's outcome and ordered holds without rereading the VPs or counting another
+  miss. The `0303h` dispatcher is not yet wired to this port.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
