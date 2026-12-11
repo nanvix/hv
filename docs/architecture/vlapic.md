@@ -96,7 +96,9 @@ flowchart LR
   need not revisit it. Only a scan with no match counts as an empty destination. This rule is for the VMM's
   destination-based call, not a change to guest IPIs or the VP-addressed `AssertInterrupt`. In the
   [T7 model](../theorem-coverage.md#t7-hypercall-correctness), the return reports the visits' wake set;
-  it neither resamples the VPs nor applies their receipts again.
+  it neither resamples the VPs nor applies their receipts again. In both phases, only the 32 bytes of
+  the delivery's wake bitmap go on the output page. The receipt data and empty-destination flag are
+  not part of that output.
 
   During setup no VP can change its APIC between selection and delivery. For lowest priority the port picks
   the first software-enabled match by VP index, or the first match if all are disabled, then delivers once
@@ -119,7 +121,9 @@ flowchart LR
   the child's `Stats` counter once, after the last hold. The counter starts at zero when the partition ID is
   allocated to a new child. The finalized VP port validates the full request before touching a receiver,
   then returns the selected scan's outcome and ordered holds without rereading the VPs or counting another
-  miss. The `0303h` dispatcher is not yet wired to this port.
+  miss. Its empty-destination result depends only on the APICs observed in the visited prefix, not on
+  their activity or wake bits. A named drop is still a match, even when lowest priority passes it over.
+  The `0303h` dispatcher is not yet wired to this port.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
