@@ -1,8 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events, written_regs};
+use hv_spec::env::received;
+use hv_spec::exit::NMI_VECTOR;
+use hv_spec::hypercall::interrupt::{names, scan::Request};
 use hv_spec::prim::VpRef;
-use hv_spec::state::Receipt as ModelReceipt;
+use hv_spec::state::{Event, Receipt as ModelReceipt, Vp};
+use hv_virt::event::spec::pic_alone;
 use hv_vlapic::local::Pin;
 use hv_vlapic::vlapic::Destination;
 use vstd::prelude::*;
@@ -10,12 +15,38 @@ use vstd::prelude::*;
 use super::{
     Activity, Directory, Fixed, MAX_VPS, Outcome, Pend, Receipt, Records, Route, Trace, Visit,
 };
+use crate::apic::pin::spec::vmm;
 use crate::apic::send::{Sender, spec::receipt};
 use crate::directory::ipi::spec::bits;
 
 verus! {
 
 impl Visit {
+    /// The VP's view at the first entry of this hold, excluding the run-page PIC from the side.
+    pub open spec fn starts_at(self, x: Vp) -> bool {
+        self.entries.0.value() matches Some(b) && {
+            &&& apic_of(x) == b.apic
+            &&& base(x.regs) == b.base && deadline(x.regs) == b.deadline
+            &&& x.activity == b.activity && vlapic_events(x.events) == b.events
+        }
+    }
+
+    /// Fixed and NMI bus receipts come from the disposition at this hold. Only an accepted
+    /// fixed vector uses the APIC image after delivery.
+    pub open spec fn bus_take(self, pend: Pend) -> Option<(nat, ModelReceipt)> {
+        match (pend, self.result) {
+            (Pend::Nmi, Receipt::Taken(_)) => Some((NMI_VECTOR, ModelReceipt::Pend)),
+            (Pend::Fixed { vector, .. }, Receipt::Dropped) => Some(
+                (vector as nat, ModelReceipt::Dropped),
+            ),
+            (Pend::Fixed { vector, .. }, Receipt::Taken(_)) => match self.entries.1.value() {
+                Some(a) => Some((vector as nat, ModelReceipt::Fixed { apic: a.apic })),
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A named pulse, even a drop, has its own LVT or direct-signal result. A miss has none.
     pub open spec fn pin_take(self, pin: Pin) -> Option<(nat, ModelReceipt)> {
         match (self.pin, self.entries.0.value(), self.entries.1.value()) {
@@ -23,6 +54,41 @@ impl Visit {
                 crate::apic::pin::spec::outcome(b.apic, pin@, a.apic, r),
             ),
             _ => None,
+        }
+    }
+
+    /// One present receiver of a request that visits every match (no lowest-priority arbitration).
+    /// Its receipt, post-state and wake all describe this hold, even if the vector already pends.
+    pub open spec fn observation(
+        self,
+        x: Vp,
+        vp: VpRef,
+        q: Request,
+        take: Option<(nat, ModelReceipt)>,
+        wake: bool,
+        pic: Option<u8>,
+    ) -> bool {
+        let a = self.entries.1.value()->Some_0;
+        let accepted = take matches Some(t) && !(t.1 is Dropped);
+        &&& self.entries.1.value() is Some
+        &&& q.allows(x, take)
+        &&& take is Some <==> names(x, q.kind, q.dest, q.logical)
+        &&& take is None <==> self.result is NotNamed
+        &&& !(self.result is Taken) ==> self.entries.1 == self.entries.0
+        &&& wake == (x.activity is Halted && accepted)
+        &&& take matches Some(t) ==> {
+            let y = received(x, vp, vmm(t.0), t.1);
+            &&& pic_alone(y.events, pic)
+            &&& y == Vp {
+                regs: if t.1 is Fixed {
+                    written_regs(x.regs, a.apic, a.base, a.deadline)
+                } else {
+                    x.regs
+                },
+                events: a.events.union(x.events.filter(|e: Event| e.source is Pic)),
+                activity: a.activity,
+                ..x
+            }
         }
     }
 }
