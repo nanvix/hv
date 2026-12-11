@@ -78,8 +78,10 @@ flowchart LR
 
   In setup the VP port owns the APIC sides. Its destination-based request checks the full vector for
   fixed and lowest-priority interrupts before narrowing it and rejects logical LINT pulses before delivery.
-  The port returns the wake bitmap and the receipts from delivery against that one setup state. Its caller
-  neither reapplies the receipts nor counts the empty destination a second time.
+  The partition table checks the child's phase before calling the setup port. It returns the port's wake
+  bitmap and uses the port's receipts for the single-state call; it neither reapplies the receipts nor
+  counts an empty destination a second time. A finalized child is left untouched for the ordered scan,
+  not rejected as an invalid setup request.
   The port matches fixed interrupts, NMIs, and physical LINT pulses
   against the claimed records in the incoming partition state. A matched NMI pends even with the SVR
   disabled. A matched fixed interrupt keeps its trigger mode on acceptance; a disabled receiver drops it
@@ -107,6 +109,9 @@ flowchart LR
   vector 2 for a taken NMI, the post-delivery APIC for a taken fixed vector, and a dropped receipt for a
   named fixed drop. A miss supplies no receipt. The run-page PIC event stays separate even when its vector
   also enters the IRR. Lowest priority stops on acceptance, not on a wake: an active receiver wins too.
+  Only the selected VP supplies a model receipt. A disabled match that is passed over leaves its side
+  unchanged and supplies no receipt; if every match is disabled, the first supplies a dropped receipt.
+  Both the selection and the empty-destination flag use the APICs observed in the visited prefix.
   A LINT scan uses the actual pin result, including a named drop that leaves delivery to the PIC.
   The receiver's modeled step keeps the run page's PIC event separate: even if its vector equals a
   fixed LINT vector or an error vector, the pulse neither consumes it nor attributes it to the vLAPIC.

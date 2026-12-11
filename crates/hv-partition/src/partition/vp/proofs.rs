@@ -1304,9 +1304,39 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
         after.refines(pre.with_vp(v, vp)),
         crate::partition::o1::call::kept(after, before),
 {
-    crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
-    let post = pre.with_vp(v, vp);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(after.vps.vps(p).dom() =~= before.vps.vps(p).dom());
+    lemma_vps_changed(before, after, pre, p);
+}
+
+/// Changing one child's VP views, but not its membership, run states or stage, replaces just its
+/// VP map in the table's model. Setup delivery may update several of these VPs in one call.
+pub(super) proof fn lemma_vps_changed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    pre: State,
+    p: PartitionId,
+)
+    requires
+        before.refines(pre),
+        before.live(p),
+        after == (Partitions { vps: after.vps, ..before }),
+        only_vps(before.vps, after.vps, p),
+        after.vps.vps(p).dom() == before.vps.vps(p).dom(),
+        forall|i: nat| #[trigger]
+            after.vps.vps(p).contains_key(i) ==> {
+                &&& after.vps.vps(p)[i].run == before.vps.vps(p)[i].run
+                &&& stage_b(after.vps.vps(p)[i]) == stage_b(before.vps.vps(p)[i])
+            },
+    ensures
+        after.refines(
+            pre.with_partition(p, Partition { vps: after.vps.vps(p), ..pre.partitions[p] }),
+        ),
+        crate::partition::o1::call::kept(after, before),
+{
+    crate::partition::o1::call::lemma_kept_root(before, after);
+    let post = pre.with_partition(p, Partition { vps: after.vps.vps(p), ..pre.partitions[p] });
     assert(pre.partitions[p] == before.child_view(p));
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
@@ -1317,13 +1347,10 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
     assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
         assert(before.vps.phase(q) == before.phase(q));
     }
-    assert(after.vps.vps(p).dom() =~= before.vps.vps(p).dom());
     assert forall|q: PartitionId|
         #![trigger after.vps.vps(q)]
         after.vps.vps(q).is_empty() implies after.vps.metadata(q).is_empty() by {
-        if q == p {
-            assert(after.vps.vps(q).contains_key(v.index));
-        }
+        assert(before.vps.vps(q).is_empty());
     }
     assert forall|q: PartitionId| #![trigger after.vps.vps(q)] !after.live(q) implies after.vps.vps(
         q,
@@ -1339,9 +1366,8 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
         #![trigger after.vps.vps(q)[i]]
         after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS
         && stage_b(after.vps.vps(q)[i]) == after.child(q).apic by {
-        if q != p || i != v.index {
-            assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
-        }
+        assert(before.vps.vps(q).contains_key(i));
+        assert(before.vps.vps(q)[i].run is Idle);
     }
     assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
         <==> after.live(q)) by {
