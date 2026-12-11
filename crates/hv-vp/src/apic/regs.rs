@@ -409,6 +409,7 @@ pub fn write(
     }
     let d = l.cached();
     let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+    l.dirty = true;
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (Some((true, d)), Tracked((found, after)))
 }

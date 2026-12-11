@@ -41,6 +41,7 @@ impl Local {
         ensures
             tied(*final(self)),
             !final(self).init && final(self).sipi is None,
+            final(self).dirty == old(self).dirty,
             view_of(Some(*final(self))) == Some(applied(view_of(Some(*old(self)))->Some_0)),
             r.0 == old(self).init,
             r.1 == started(*old(self)),

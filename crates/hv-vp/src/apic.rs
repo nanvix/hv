@@ -42,6 +42,14 @@
 //! writes none only once it discarded the VP, which it held idle. The proofs don't see that, so a
 //! dispatch that finds none ends its run as hv's own return (`plan::plan_take`).
 //!
+//! A sender's delivery only adds pending events, or drops a latched SIPI as an INIT latches, so it
+//! writes the side's history with a `grow` (`history::grown`). Every other write, the VP's own
+//! dispatch's, the port's, FinalizePartition's, and DeleteVp's, may drop events: it marks the side
+//! dirty (`Local::dirty`), the dispatch's holds as they take the side, and `store` and the port's
+//! writes just before they release it. Some holds mark it and then write nothing, so the bit is an
+//! upper bound. While the side isn't dirty, its events keep those of the VP port's mark, but a
+//! latched SIPI (`history::LocalHistory::kept`).
+//!
 //! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
 //! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
 //! so every write changes the vLAPIC and the events together, and a dispatch that plans from the
@@ -123,6 +131,17 @@ pub struct Local {
     /// The VP's pending events that the APIC side keeps, with their sources, as hv-spec's VP has
     /// them: the vLAPIC's IRR keeps only their vectors.
     pub events: Ghost<Set<Event>>,
+    /// Set if a write of the side that may have dropped pending events, more than a latched SIPI,
+    /// came since the VP port last marked it (`history::Clock::dirty`, which the lock's invariant
+    /// ties it to, one way). The dispatch's holds that may write the side set it as they take the
+    /// side: its plans, halts, give-backs, latches, and vLAPIC write accesses. `store`, the port's
+    /// SetVpRegisters write that the side takes, and its SetVpState write or check set it just
+    /// before they release the side. A new side has it set, and some holds set it and then write
+    /// nothing: a write access that faults, a dispatch whose checks refuse its latches while its
+    /// timer isn't due, and SetVpState's check alone or of a state that the side refuses. So it's
+    /// an upper bound. A hold that only reads, a sender's delivery, and a refused SetVpRegisters
+    /// leave it, and only the port's mark clears it (`history::LocalHistory::clean`).
+    pub dirty: bool,
 }
 
 impl Local {
@@ -143,6 +162,7 @@ impl Local {
             r.sipi is None,
             r.activity is Active,
             r.events@ == Set::<Event>::empty(),
+            r.dirty,
             tied(r),
     {
         proof {
@@ -155,6 +175,7 @@ impl Local {
             sipi: None,
             activity: Activity::Active,
             events: Ghost(Set::empty()),
+            dirty: true,
         }
     }
 }
@@ -264,8 +285,9 @@ pub struct LocalCell {
 /// The predicate of the lock that holds a VP's APIC side (`directory::slot::Slot::local`): the
 /// clock is of the history instance `inst`, its APIC side now is the lock's, and the lock's APIC
 /// side, if any, is tied (`tied`), with events from sources that hv-spec permits at `vp`
-/// (`sourced`). `vp` is the VP whose slot holds the lock, from which its APIC side's own new
-/// vectors, a SELF IPI's, the timer's, and the error interrupt's, pend.
+/// (`sourced`), and dirty if the clock is (`Local::dirty`). `vp` is the VP whose slot holds the
+/// lock, from which its APIC side's own new vectors, a SELF IPI's, the timer's, and the error
+/// interrupt's, pend.
 pub ghost struct LocalPred {
     pub inst: InstanceId,
     pub vp: VpRef,
@@ -275,13 +297,17 @@ impl RwLockPredicate<LocalCell> for LocalPred {
     open spec fn inv(self, c: LocalCell) -> bool {
         &&& c.clock@.instance_id() == self.inst
         &&& c.clock@.value().now == view_of(c.local)
-        &&& c.local matches Some(l) ==> tied(l) && sourced(l.events@, self.vp.partition)
+        &&& c.local matches Some(l) ==> {
+            &&& tied(l)
+            &&& sourced(l.events@, self.vp.partition)
+            &&& c.clock@.value().dirty ==> l.dirty
+        }
     }
 }
 
 /// Puts `local` in the lock of a VP's slot, whose history is `instance`'s, as one write of the
-/// history, which the returned entry records: FinalizePartition's APIC side, which the VP's record
-/// held in setup, or DeleteVp's none.
+/// history, which the returned entry records and which marks the side dirty: FinalizePartition's
+/// APIC side, which the VP's record held in setup, or DeleteVp's none.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn store(
@@ -298,6 +324,10 @@ pub fn store(
 {
     let (cell, handle) = lock.acquire_write();
     let LocalCell { local: _, clock: Tracked(mut clock) } = cell;
+    let mut local = local;
+    if let Some(l) = &mut local {
+        l.dirty = true;
+    }
     let ghost v = view_of(local);
     let tracked entry = instance.borrow().write(v, &mut clock);
     handle.release_write(LocalCell { local, clock: Tracked(clock) });

@@ -263,7 +263,7 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
         let key = Ghost(k as nat);
         let instance = Tracked(instance.clone());
         let word = AtomicU64::new(Ghost((instance, key, cpus)), EMPTY, Tracked(token));
-        let tracked (Tracked(apic), Tracked(clock), _) = LocalHistory::Instance::initialize();
+        let tracked (Tracked(apic), Tracked(clock), _, _) = LocalHistory::Instance::initialize();
         // The slot's VP, the one whose key the slot has.
         let ghost vp = VpRef {
             partition: k as nat / MAX_VPS as nat,

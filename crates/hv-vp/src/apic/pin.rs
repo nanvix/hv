@@ -39,6 +39,7 @@ impl Local {
         ensures
             tied(*final(self)),
             sourced(final(self).events@, vp.partition),
+            final(self).dirty == old(self).dirty,
             ({
                 let before = view_of(Some(*old(self)))->Some_0;
                 let after = view_of(Some(*final(self)))->Some_0;
@@ -107,11 +108,23 @@ pub fn pulse_at(
         return (Receipt::NotNamed, Tracked((first, first)), Ghost(None));
     }
     let mut l = held.unwrap();
+    let ghost start = l;
     let (took, _actual) = l.pulse(pin, Ghost(lock.pred().vp));
+    // A pulse only adds events, but a latched SIPI that an INIT drops: a `grow`.
+    proof {
+        super::proofs::lemma_tied_view(start);
+        super::history::proofs::lemma_pulsed_grown(
+            view_of(Some(start))->Some_0,
+            view_of(Some(l))->Some_0,
+            lock.pred().vp,
+            pin@,
+            _actual@,
+        );
+    }
     let tracked last = if took is None {
         first
     } else {
-        _instance.borrow().write(view_of(Some(l)), &mut clock)
+        _instance.borrow().grow(view_of(Some(l)), &mut clock)
     };
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     let disposition = match took {
