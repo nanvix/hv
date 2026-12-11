@@ -430,10 +430,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   2026-12-05). In the model, stage B's destination-based call, AssertVirtualInterrupt, pends the VMM's interrupt
   only at VPs of the partition that it names, its exact receivers among them, as hv-hwspec's IPI destinations and
   receivers allow, with the error interrupts that a pulse raises the receiver's own (`hypercall::interrupt`,
-  `lemma_delivered`, #2045). A dispatch holds the slot that its APIC bus names, and hands its run the same bus
-  (hv-vp's `child::HeldBus`): every hold of a stage B VP's APIC side in the dispatch is of that slot's side, and the
-  VP's ICRs reach only VPs of its partition, so the glue's bus decides only which VP the call dispatches (#2195,
-  vlapic-hv).
+  `lemma_delivered`, #2045). A dispatch holds the slot that its APIC bus names, and hands its run that bus, checked
+  against its claim on the slot (hv-vp's `child::HeldBus`): every hold of the VP's own APIC side in the dispatch is of
+  that slot's side, and the VP's ICRs reach only VPs of its partition, whose sides a send holds only to find its
+  targets and deliver to them, so the glue's bus decides only which VP the call dispatches (#2195, vlapic-hv).
 - **Open.** For the vLAPIC: integration, stage B of M6 (vlapic-hv), where hv gives the send path only the sender's
   partition's VPs, so that its receivers refine hv-spec's `ipi` step. Stage B's design is on main (#1815): hv keeps
   each VP's vLAPIC, activity, pending NMI, and latched INIT and SIPI for a partition created in stage B, and T5's
@@ -583,7 +583,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     holds clear as they mark the side, and hv-partition's stage B calls show it from the port's contract (#2185).
     The port's calls that read or write a shut-down VP's side stop hv if they find it dirty, after the hold that
     refreshed the VP's view, which marks the side without that check; no dispatch causes it, since a dispatch
-    writes only the side of the slot that it holds, the one that its APIC bus names (#2195).
+    writes another VP's side only to deliver its VP's IPIs, which leave the side as clean as it was, and its other
+    writes are all of the side of the slot that it holds, the one that its APIC bus names (#2195).
     TranslateGva's result in the model: hv-hwspec's linear translation in the VP's paging mode, through the words
     that the child can read; a present PDPTE with a reserved bit, which MOV to CR3 refuses, fails it; and
     hv-partition's TranslateGva and the dispatcher proving their output against it, through the VP's register page
