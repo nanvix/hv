@@ -258,7 +258,7 @@ pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: Stat
                 lemma_keeps_view_both(s1, s2, t1, t2, p);
             }
         },
-        Step::Expire { vp, .. } => {
+        Step::Expire { vp, .. } | Step::InterruptVisit { vp, .. } => {
             if observed(s1, step, p) {
                 assert(s2.vp(vp) == s1.vp(vp));
                 lemma_view_with_vp(s1, s2, p, vp, t1.vp(vp));

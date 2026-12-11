@@ -1,8 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Hypercalls (§4.8): the root's calls, each execution of VMCALL a transition of the abstract
-//! state.
+//! Hypercalls (§4.8): the root's calls. A successful finalized AssertVirtualInterrupt has one
+//! step per visited VP and a return (`interrupt::scan`); other VMCALLs use `hypercall`.
 //!
 //! The calling convention follows the TLFS (hv-abi-v0 defines the encoding). A simple call is
 //! one operation. A rep call is a list of reps, which hv processes in order from the rep start
@@ -119,6 +119,15 @@ pub enum InterruptKind {
     Lint { pin: Pin },
 }
 
+/// The destination and interrupt carried through all the holds of one finalized 0303h call.
+pub struct InterruptRequest {
+    pub kind: InterruptKind,
+    pub vector: nat,
+    pub level: bool,
+    pub logical: bool,
+    pub dest: u64,
+}
+
 /// One rep of a rep call: an element of the call's list, with the inputs that its header gives
 /// every rep. With the header's large-page flag, `large`, a memory rep covers the aligned 2 MiB
 /// large page at `gfn` rather than one 4 KiB page.
@@ -164,9 +173,9 @@ pub enum Output {
     /// Model-only result of a stage B fixed assertion. The wire call has no output page.
     Interrupt { receipt: Receipt },
     /// What each receiver of AssertVirtualInterrupt takes, by VP index: the vector of the VMM's
-    /// event and its receipt (`interrupt::takes`). It's model-only, but for the wake set that it
-    /// gives, which the output page carries (`interrupt::woken`).
-    Interrupts { took: Map<VpIndex, (nat, Receipt)> },
+    /// event and its receipt (`interrupt::takes`). Only the wake set goes on the wire. The
+    /// empty-destination flag records when to count the call, independently of dropped receipts.
+    Interrupts { took: Map<VpIndex, (nat, Receipt)>, wake: Set<VpIndex>, empty_destination: bool },
 }
 
 /// How a call completes.
@@ -235,9 +244,7 @@ pub open spec fn hypercall(
     outcome: Outcome,
     len: nat,
 ) -> bool {
-    &&& pre.cpus.contains_key(cpu)
-    &&& pre.cpus[cpu].mode is Root
-    &&& cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0
+    &&& root_caller(pre, cpu)
     &&& match call {
         Hypercall::Simple { call } => simple(pre, post, cpu, call, outcome, len),
         Hypercall::Rep { reps, start } => rep::rep_call(pre, post, cpu, reps, start, outcome, len),
@@ -248,6 +255,12 @@ pub open spec fn hypercall(
             &&& post == returned(pre, cpu, outcome, len)
         },
     }
+}
+
+pub open spec fn root_caller(s: State, cpu: CpuId) -> bool {
+    &&& s.cpus.contains_key(cpu)
+    &&& s.cpus[cpu].mode is Root
+    &&& cpl(s.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0
 }
 
 /// A simple call completes. A valid call succeeds, with its effect and output, except that one
@@ -477,8 +490,8 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
 /// GetVpState reads the hypercall page's registers from the VP's partition (`vp::read_regs`).
 /// DispatchVp of a stage B VP that is halted or waits for a SIPI reports what hv does with it,
 /// once it took the VMM's inputs and applied the VP's latches (`vp::apply_latches`,
-/// `exit::halt_decision`). AssertVirtualInterrupt reports what each VP that receives its interrupt
-/// takes (`interrupt::results`).
+/// `exit::halt_decision`). Only setup admits a single-state AssertVirtualInterrupt output;
+/// the finalized call relates its output to the visits instead (`interrupt::scan`).
 pub open spec fn output(s: State, call: Call, out: Output) -> bool {
     match call {
         Call::DispatchVp { vp, dirty, event, window, .. } => {
@@ -501,15 +514,18 @@ pub open spec fn output(s: State, call: Call, out: Output) -> bool {
             out is None
         },
         Call::AssertVirtualInterrupt { partition, kind, level, logical, destination, vector } => {
-            out matches Output::Interrupts { took } && interrupt::results(
-                s.partitions[partition],
-                kind,
-                vector,
-                level,
-                logical,
-                destination,
-                took,
-            )
+            let part = s.partitions[partition];
+            &&& part.phase is Setup
+            &&& out matches Output::Interrupts { took, wake, empty_destination } && {
+                &&& interrupt::results(part, kind, vector, level, logical, destination, took)
+                &&& wake == interrupt::woken(part, took)
+                &&& empty_destination == interrupt::named(
+                    part,
+                    kind,
+                    destination,
+                    logical,
+                ).is_empty()
+            }
         },
         Call::CreatePartition { .. } => out is Partition && partition::unused(s, out->id),
         Call::GetProperty { partition, prop } => {

@@ -147,6 +147,19 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
             outcome,
             len,
         ),
+        Step::InterruptVisit { vp, take, .. } => {
+            if let Some((vector, receipt)) = take {
+                env::proofs::lemma_received(
+                    pre,
+                    vp,
+                    Event { source: IrqSource::Vmm, vector },
+                    receipt,
+                );
+            }
+        },
+        Step::InterruptReturn { cpu, outcome, len, .. } => {
+            hypercall::proofs::lemma_returned(pre, cpu, outcome, len);
+        },
         Step::Exit { cpu, exit, info } => exit::proofs::lemma_exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::proofs::lemma_inject(pre, post, cpu, event),
         Step::Expire { vp, apic, deadline } => exit::proofs::lemma_expire(

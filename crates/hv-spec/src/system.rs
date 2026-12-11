@@ -7,7 +7,7 @@ use vstd::prelude::*;
 use hv_hwspec::lapic::access::Apic;
 
 use crate::exit::{Exit, ExitInfo};
-use crate::hypercall::{Hypercall, Outcome};
+use crate::hypercall::{Hypercall, InterruptRequest, Outcome};
 use crate::prim::*;
 use crate::state::*;
 #[cfg(verus_only)]
@@ -31,6 +31,21 @@ pub enum IpiKind {
 pub enum Step {
     /// The root VP on `cpu` executes VMCALL, a hypercall, with an instruction `len` bytes long.
     Hypercall { cpu: CpuId, call: Hypercall, outcome: Outcome, len: nat },
+    /// One APIC hold of a finalized AssertVirtualInterrupt, even when it only observes the VP.
+    InterruptVisit {
+        cpu: CpuId,
+        request: InterruptRequest,
+        vp: VpRef,
+        take: Option<(nat, Receipt)>,
+    },
+    /// Its return to the root. The visits have already applied all receiver effects.
+    InterruptReturn {
+        cpu: CpuId,
+        request: InterruptRequest,
+        partition: PartitionId,
+        outcome: Outcome,
+        len: nat,
+    },
     /// The VP that `cpu` runs takes a VM exit, which the VMCS reports with `info`.
     Exit { cpu: CpuId, exit: Exit, info: ExitInfo },
     /// hv injects a pending event into the VP that `cpu` runs.
@@ -69,6 +84,10 @@ pub open spec fn next(pre: State, post: State, step: Step) -> bool {
             outcome,
             len,
         ),
+        Step::InterruptVisit { cpu, request, vp, take } => request.visit(pre, post, cpu, vp, take),
+        Step::InterruptReturn { cpu, request, partition, outcome, len } => {
+            request.finish(pre, post, cpu, partition, outcome, len)
+        },
         Step::Exit { cpu, exit, info } => exit::exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::inject(pre, post, cpu, event),
         Step::Expire { vp, apic, deadline } => exit::expire(pre, post, vp, apic, deadline),

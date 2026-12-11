@@ -255,7 +255,7 @@ pub open spec fn observed(s: State, step: Step, p: PartitionId) -> bool {
         Step::Hypercall { call, outcome, .. } => on_behalf(call, outcome, p),
         Step::Exit { cpu, .. } => s.running(cpu).partition == p,
         Step::Inject { cpu, .. } => s.running(cpu).partition == p,
-        Step::Expire { vp, .. } => vp.partition == p,
+        Step::Expire { vp, .. } | Step::InterruptVisit { vp, .. } => vp.partition == p,
         Step::Untake { cpu, .. } => s.running(cpu).partition == p,
         Step::Run { cpu, .. } => s.running(cpu).partition == p,
         Step::DeviceInterrupt { route } => route.target.partition == p,
@@ -378,8 +378,12 @@ pub open spec fn t6_returned(p: PartitionId, s1: State, s2: State) -> bool {
 /// meanwhile. hypercall-core proves it by refinement: with `abs` mapping hv's concrete state to
 /// this model, every VMCALL that hv handles (`handles`: on `cpu`, from concrete state `c1` to
 /// `c2`, with `outcome`, for a VMCALL instruction `len` bytes long, as the VM exit reports) is a
-/// `hypercall` transition, one execution of a simple call or of a prefix of a rep call. It goes
-/// from the state `lin` at its linearization point, followed by
+/// `hypercall` transition, except for a successful finalized AssertVirtualInterrupt. That call
+/// instead has one `InterruptVisit` per observed VP, in index order, with `runs_settle` between
+/// holds, and an `InterruptReturn` with their accumulated wake set. For that call `handles` supplies
+/// the actual receiver observations (`holds`), not ones chosen to explain the output. Calls on
+/// the single-step path have an empty scan history. `lin` is the scan's start, not a common
+/// observation point. Both forms are followed by
 /// pool moves (a run of PoolTake and PoolRelease steps, `env::proofs::lemma_pool_moves_run`).
 /// Before and after it, the other CPUs run (`env::runs_settle`): they dispatch, run, and stop
 /// child VPs, their root VPs run, and the caches settle, while the call's lock keeps the
@@ -395,10 +399,26 @@ pub open spec fn t6_returned(p: PartitionId, s1: State, s2: State) -> bool {
 /// where only the caches change).
 pub open spec fn t7_hypercall_correctness<C>(
     abs: spec_fn(C) -> State,
-    handles: spec_fn(C, CpuId, Hypercall, Outcome, nat, C) -> bool,
+    handles: spec_fn(
+        C,
+        CpuId,
+        Hypercall,
+        Outcome,
+        nat,
+        Map<VpIndex, interrupt::scan::Hold>,
+        C,
+    ) -> bool,
 ) -> bool {
-    forall|c1: C, cpu: CpuId, call: Hypercall, outcome: Outcome, len: nat, c2: C| #[trigger]
-        handles(c1, cpu, call, outcome, len, c2) && inv(abs(c1)) ==> exists|
+    forall|
+        c1: C,
+        cpu: CpuId,
+        call: Hypercall,
+        outcome: Outcome,
+        len: nat,
+        holds: Map<VpIndex, interrupt::scan::Hold>,
+        c2: C,
+    | #[trigger]
+        handles(c1, cpu, call, outcome, len, holds, c2) && inv(abs(c1)) ==> exists|
             lin: State,
             mid: State,
             settled: State,
@@ -406,7 +426,10 @@ pub open spec fn t7_hypercall_correctness<C>(
             #![trigger runs_settle(abs(c1), lin, cpu), pool_moves(mid, settled)]
             {
                 &&& runs_settle(abs(c1), lin, cpu)
-                &&& hypercall(lin, mid, cpu, call, outcome, len)
+                &&& {
+                    ||| holds.dom().is_empty() && hypercall(lin, mid, cpu, call, outcome, len)
+                    ||| interrupt::scan::spec::execution(lin, mid, cpu, call, outcome, len, holds)
+                }
                 &&& pool_moves(mid, settled)
                 &&& runs_settle(settled, abs(c2), cpu)
             }

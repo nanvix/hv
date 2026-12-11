@@ -11,7 +11,7 @@ use crate::state::proofs::*;
 verus! {
 
 /// Resuming the root VP from its VMCALL preserves the invariant and the partitions.
-proof fn lemma_returned(s: State, cpu: CpuId, outcome: Outcome, len: nat)
+pub(crate) proof fn lemma_returned(s: State, cpu: CpuId, outcome: Outcome, len: nat)
     requires
         inv(s),
         s.cpus.contains_key(cpu),
