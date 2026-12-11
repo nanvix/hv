@@ -53,7 +53,7 @@ use hv_spec::hypercall::vp::{cpuid_reset_regs, page_registers};
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
 use hv_spec::prim::{Frame, Regs};
-use hv_spec::state::{Activity, Vp};
+use hv_spec::state::{Activity, Receipt, Vp};
 #[cfg(verus_only)]
 use hv_spec::state::{CpuidKey, Event, FrameState, HypercallPage, IrqSource};
 use hv_virt::block::ControlBlock;
@@ -2460,9 +2460,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
     }
 
-    fn assert(&mut self, p: u16, i: u32, vector: u32) {
+    fn assert(&mut self, p: u16, i: u32, vector: u32) -> Ghost<Receipt> {
         let ghost before = *self;
         let ghost vp = before.vps_of(p as nat)[i as nat];
+        let ghost target = VpRef { partition: p as nat, index: i as nat };
+        let ghost ev = Event { source: IrqSource::Vmm, vector: vector as nat };
+        let ghost mut receipt = Receipt::Pend;
         proof {
             assert(before.part_wf(p as nat));
             assert(before.present(p as nat, i as nat));
@@ -2472,14 +2475,31 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let setup = matches!(self.phases[p as usize], directory::Phase::Setup);
         let k = key(p, i);
         let e = self.entries[k].as_mut().unwrap();
-        if setup && e.apic && vector == 2 {
+        if setup && e.apic {
             let c = e.claim.as_mut().unwrap();
             let ghost rec = c.record();
             proof {
                 reveal(side_wf);
+                reveal(side_view);
             }
             let mut l = c.get_mut().take_side().unwrap();
-            l.pend_nmi(Ghost(p as nat), Ghost(IrqSource::Vmm));
+            if vector == 2 {
+                l.pend_nmi(Ghost(p as nat), Ghost(IrqSource::Vmm));
+            } else {
+                let ghost first = l;
+                let _took = l.pend_fixed(
+                    vector as u8,
+                    false,
+                    Ghost(target),
+                    Ghost(crate::apic::send::Sender::Vmm),
+                );
+                proof {
+                    receipt = proofs::lemma_setup_fixed(vp, target, first, l, vector as u8, _took);
+                    let after = hv_spec::env::received(vp, target, ev, receipt);
+                    regs::spec::lemma_agrees_names(vp, after, e.limits.features, rec);
+                    crate::apic::lemma_sourced_events(l.events@, p as nat);
+                }
+            }
             let ghost side = Some(l);
             c.get_mut().set_side(Some(l));
             proof {
@@ -2493,13 +2513,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         } else {
             e.slot.assert_interrupt(vector as u8);
         }
-        let ghost ev = Event { source: IrqSource::Vmm, vector: vector as nat };
-        let ghost vp2 = Vp { events: vp.events.insert(ev), ..vp };
+        let ghost vp2 = hv_spec::env::received(vp, target, ev, receipt);
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
         proof {
             let e = self.entry(p as nat, i as nat);
             if let Some(c) = e.claim {
-                lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, c.record());
+                if receipt is Pend {
+                    lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, c.record());
+                }
+                reveal(side_view);
                 reveal(side_wf);
             }
             if let Some(t) = e.token@ {
@@ -2509,6 +2531,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
         }
+        Ghost(receipt)
     }
 
     fn handles(&self, first: u32, last: u32) -> (r: bool) {

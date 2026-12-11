@@ -22,7 +22,7 @@ use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
 use hv_partition::ports::vps::*;
 use hv_partition::ports::{AddressSpace, NoMemory};
-use hv_spec::state::Vp;
+use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
@@ -708,12 +708,24 @@ impl Vps for Directory {
         self.states.insert((p, i), kept);
     }
 
-    fn assert(&mut self, p: u16, i: u32, vector: u32) {
+    fn assert(&mut self, p: u16, i: u32, vector: u32) -> Ghost<Receipt> {
         assert!(self.exists(p, i) && (vector == 2 || (16..=255).contains(&vector)));
-        if self.regs.get(&(p, i)).is_some_and(stage_b) {
-            assert!(vector == 2 && self.phases.get(&p) == Some(&Phase::Setup));
+        if let Some(regs) = self.regs.get(&(p, i)).filter(|r| stage_b(r)) {
+            assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+            if vector != 2 {
+                let Some(state) = self
+                    .apic_states
+                    .get_mut(&(p, i))
+                    .filter(|s| regs[&name::APIC_BASE.0] & (1 << 11) != 0 && s[4] & (1 << 8) != 0)
+                else {
+                    return Ghost::assume_new();
+                };
+                // An accepted VP-addressed fixed vector is edge-triggered.
+                state[13 + vector as usize / 32] &= !(1 << (vector % 32));
+            }
         }
         self.events.entry((p, i)).or_default().insert(vector);
+        Ghost::assume_new()
     }
 
     fn handles(&self, first: u32, last: u32) -> bool {

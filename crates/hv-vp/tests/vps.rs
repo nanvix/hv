@@ -607,6 +607,26 @@ fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
 }
 
 #[test]
+fn a_setup_fixed_interrupt_never_reaches_the_stage_a_slot() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    port.assert(P, 1, 2);
+    let before = port.get_apic_state(P, 1);
+    assert_eq!((before[4], before[21]), (0xff, 4));
+    port.assert(P, 1, 0x30);
+    assert_eq!(
+        port.get_apic_state(P, 1),
+        before,
+        "the disabled SVR drops it"
+    );
+    let slot = directory.slot(P.into(), 1);
+    assert_eq!(slot.events().interrupt, None);
+    port.finalize(P);
+    assert_eq!(slot.events().interrupt, None);
+    on_side(directory, 1, |l| assert!(l.nmi));
+}
+
+#[test]
 fn a_held_stage_b_vp_reads_its_slots_apic_side_as_the_hold_finds_it() {
     let (mut port, directory, mut frames) = port(1..=4);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
