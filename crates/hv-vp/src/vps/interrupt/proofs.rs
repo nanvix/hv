@@ -6,7 +6,7 @@ use hv_spec::state::{Partition, Receipt, Vp};
 use vstd::prelude::*;
 
 use super::spec::{applied, received_at, visited};
-use super::{Bus, Receipts};
+use super::{Delivery, Receipts};
 use crate::directory::{MAX_VPS, interrupt::Outcome, ipi::spec::bits};
 
 verus! {
@@ -55,7 +55,7 @@ pub(super) proof fn lemma_record(
 pub(super) proof fn lemma_finish(
     part: Partition,
     p: nat,
-    msg: Bus,
+    msg: Delivery,
     dest: u64,
     logical: bool,
     end: nat,
@@ -69,15 +69,8 @@ pub(super) proof fn lemma_finish(
         applied(part, p, took, vps, out),
     ensures
         forall|vector: nat, level: bool|
-            msg is Nmi || (vector == msg.vector() && level == msg.level()) ==> #[trigger] results(
-                part,
-                msg.kind(),
-                vector,
-                level,
-                logical,
-                dest,
-                took,
-            ),
+            !(msg is Fixed) || (vector == msg.vector() && level == msg.level())
+                ==> #[trigger] results(part, msg.kind(), vector, level, logical, dest, took),
         vps == delivered(part, p, took).vps,
 {
     reveal(receivers);
