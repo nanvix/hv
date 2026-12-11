@@ -191,7 +191,7 @@ proof fn lemma_interrupt_loc()
 }
 
 /// Distinct register-page fields have distinct places, each one where a register is, and none is
-/// the interrupt state's or XCR0's.
+/// the interrupt state's, XCR0's or the pending interruption's.
 proof fn lemma_field_places(n1: u32, n2: u32)
     requires
         page_register(n1),
@@ -201,6 +201,7 @@ proof fn lemma_field_places(n1: u32, n2: u32)
         placed(loc(n1 as nat)),
         loc(n1 as nat) != Loc::Interrupt,
         loc(n1 as nat) != Loc::Xcr0,
+        loc(n1 as nat) != Loc::Pending,
 {
 }
 
@@ -440,6 +441,7 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
     ensures
         final(rec).areas::<M>(),
         u is None ==> *final(rec) == *old(rec),
+        final(rec).redo_pic == old(rec).redo_pic,
         u matches Some(u) ==> {
             &&& inputs.wf()
             &&& kept(*old(rec), *final(rec))
@@ -528,6 +530,7 @@ pub fn take<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, inputs:
             k <= len,
             rec.areas::<M>(),
             kept(before, *rec),
+            rec.redo_pic == before.redo_pic,
             inputs.wf(),
             forall|j: int| 0 <= j < len ==> #[trigger] names@[j] == inputs.fields@[j].0,
             forall|j: int|
@@ -638,6 +641,7 @@ pub fn restore<B: ControlBlock, M: Records<Record<B>>>(
         forall|m: Loc|
             #![trigger at(*final(rec), m)]
             placed(m) ==> at(*final(rec), m) == at(before, m),
+        final(rec).redo_pic == old(rec).redo_pic,
         xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let ghost after = *rec;
@@ -671,6 +675,7 @@ pub fn restore<B: ControlBlock, M: Records<Record<B>>>(
             k <= len,
             rec.areas::<M>(),
             kept(before, *rec),
+            rec.redo_pic == after.redo_pic,
             u.undoes(before, after),
             same_but(*rec, before, names, k as int, n),
             xstate_ok(after) ==> xstate_ok(*rec),

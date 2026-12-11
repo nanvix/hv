@@ -74,7 +74,9 @@ use crate::directory::ipi::Trace;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
 use crate::directory::{Directory, Records};
-use crate::dispatch::{CHILD_VP_TAG, pae_paging};
+#[cfg(verus_keep_ghost)]
+use crate::dispatch::latch::spec::expiry;
+use crate::dispatch::{CHILD_VP_TAG, Refusal, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
 use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
@@ -94,6 +96,10 @@ use crate::switch::inject::lemma_record_agrees;
 use crate::switch::spec::apic_msr as spec_apic_msr;
 #[cfg(verus_keep_ghost)]
 use crate::switch::stage_b::lemma_record_agrees_b;
+#[cfg(verus_only)]
+use crate::vps::regs::Loc;
+#[cfg(verus_only)]
+use crate::vps::regs::spec::{at, kept, placed};
 #[cfg(verus_keep_ghost)]
 use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
 
@@ -313,6 +319,70 @@ impl<B: ControlBlock> Latched<B> {
     }
 }
 
+/// What a dispatch that refused the VP that it held left of the VP, from what (T5), for the
+/// proofs: the VP's record as the dispatch found it (`found`) and as it parks it again (`left`),
+/// the refusal, whether the host took the VMM's inputs (`took`, `Host::took`), and, if a stage B
+/// VP's latch hold refused the state that the latches give, what that hold found and wrote
+/// (`latched`).
+pub struct Refused<B> {
+    pub found: Record<B>,
+    pub left: Record<B>,
+    pub refusal: Refusal,
+    pub took: bool,
+    pub latched: Option<LatchRefused>,
+}
+
+/// A stage B VP's latch hold that refused the state that the latches give, from what (T5): the
+/// entries of the VP's history that it found, that it wrote at the timer's expiry, or found if the
+/// timer didn't expire, and that it found last; the instance of the history of the lock that it
+/// held, and the VP whose lock it is (`apic::LocalPred`); and the VP's TSC, at which the timer
+/// expired if it was due (`dispatch::latch::latch_hold`).
+pub struct LatchRefused {
+    pub found: LocalHistory::history,
+    pub expiry: LocalHistory::history,
+    pub last: LocalHistory::history,
+    pub inst: vstd::tokens::InstanceId,
+    pub vp: hv_spec::prim::VpRef,
+    pub tsc: u64,
+}
+
+impl<B: ControlBlock> Refused<B> {
+    /// The dispatch changed nothing of the VP, as hv-spec's DispatchVp changes nothing when it
+    /// fails: every place of the record holds what it held as the dispatch found it, with its
+    /// areas (`kept`) and `redo_pic`; the VMM's inputs stay untaken, with their dirty bits; and a
+    /// latch hold's refusal is `Refusal::Invalid`, which the glue reports as INVALID_REGISTER_VALUE
+    /// (#1911), with its entries all of its lock's history, its write at the timer's expiry, if the
+    /// timer was due, as hv-spec's `Step::Expire` (`dispatch::latch::spec::expiry`), and no write
+    /// of the VP's history after it, so that its latches stay latched and its run page's NMI doesn't
+    /// pend.
+    pub open spec fn ok(self) -> bool {
+        &&& kept(self.found, self.left)
+        &&& forall|m: Loc|
+            #![trigger at(self.left, m)]
+            placed(m) ==> at(self.left, m) == at(self.found, m)
+        &&& self.left.redo_pic == self.found.redo_pic
+        &&& !self.took
+        &&& self.latched matches Some(h) ==> {
+            &&& self.refusal is Invalid
+            &&& h.found.instance_id() == h.inst
+            &&& h.expiry.instance_id() == h.inst
+            &&& h.last.instance_id() == h.inst
+            &&& h.found.value() is Some
+            &&& h.expiry.value() is Some
+            &&& h.expiry.key() == h.found.key() || h.expiry.key() == h.found.key() + 1
+            &&& expiry(
+                h.found.value()->Some_0,
+                h.expiry.value()->Some_0,
+                h.expiry.key() == h.found.key(),
+                h.vp,
+                h.tsc,
+            )
+            &&& h.last.key() == h.expiry.key()
+            &&& h.last.value() == h.expiry.value()
+        }
+    }
+}
+
 /// What hv did with an exit that it handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
@@ -373,7 +443,8 @@ pub trait Host<B: ControlBlock> {
 
     /// The dispatch took the inputs that `inputs` returned into the VP's record, for a run: the
     /// host clears the register page's dirty bits. The run page's injection stays, which `ended`
-    /// writes.
+    /// writes. The dispatch calls it only through `dispatch::took_inputs`, which records the call
+    /// for the proofs of a refusal (`unchanged`); a direct call would escape them.
     fn took(&mut self);
 
     /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
@@ -512,6 +583,14 @@ pub trait Host<B: ControlBlock> {
     proof fn latched(&self, latched: Latched<B>)
         requires
             latched.ok(),
+    {
+    }
+
+    /// Right before a dispatch that refused the VP that it held ends (`refused`), for the proofs
+    /// (T5): the refusal left the VP as `refused` says, unchanged (`Refused::ok`). It does nothing.
+    proof fn unchanged(&self, refused: Refused<B>)
+        requires
+            refused.ok(),
     {
     }
 
