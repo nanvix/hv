@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_shootdown::partition::Kick;
+use hv_vlapic::local::Pin::{Lint0, Lint1};
 
 use super::Fixed;
 use crate::apic::{Activity, Local, store};
@@ -10,14 +11,18 @@ use crate::directory::tests::{create, directory};
 use crate::directory::{Directory, Phase};
 
 fn install(d: &Directory<u64, Frames>, p: u64, i: u8, activity: Activity, enabled: bool) {
-    let slot = d.slot(p, i.into());
-    let (lock, history) = slot.local();
     let mut l = Local::power_up(i.into());
     assert!(l.vlapic.set_apic_base(l.vlapic.apic_base() | 0x400, 39));
     if enabled {
         assert!(l.vlapic.wrmsr(0x80f, 0x1ff).is_some());
     }
     l.activity = activity;
+    install_local(d, p, i, l);
+}
+
+fn install_local(d: &Directory<u64, Frames>, p: u64, i: u8, l: Local) {
+    let slot = d.slot(p, i.into());
+    let (lock, history) = slot.local();
     store(lock, history, Some(l));
     slot.park(create(d, p, i.into()));
 }
@@ -176,6 +181,85 @@ fn lowest_distinguishes_a_miss_a_disabled_fallback_and_a_halted_winner() {
         assert_eq!(out.wake.0, wake, "the last VP takes even a repeated vector");
     }
     assert_eq!(d.empty_destinations(1), 1);
+}
+
+#[test]
+fn pin_scans_match_the_full_id_off_the_bus_and_do_not_count_a_pic_drop() {
+    let d = directory();
+    for p in [1, 2] {
+        d.set_phase(p, Phase::Finalized);
+        let mut l = Local::power_up(0x107);
+        l.activity = Activity::WaitForSipi;
+        assert!(l.vlapic.set_apic_base(0xfee0_0000, 39));
+        install_local(&d, p, 7, l);
+    }
+    let slot = d.slot(1, 7);
+    let running = slot.run(slot.hold(1).ok().unwrap(), 1);
+    let no_kick = OnKick(|_| panic!("no remote receiver took the pulse"));
+    for miss in [7, 0x1_0000_0107] {
+        let (out, _) = d.deliver_pin(1, 0, miss, Lint1, &no_kick);
+        assert!(out.empty_destination);
+        assert_eq!(out.wake.0, [0; 32]);
+    }
+    let (pic, _) = d.deliver_pin(1, 0, 0x107, Lint0, &no_kick);
+    assert!(!pic.empty_destination);
+    assert_eq!(pic.wake.0, [0; 32]);
+    let (nmi, _) = d.deliver_pin(1, 1, 0x107, Lint1, &no_kick);
+    assert!(!nmi.empty_destination);
+    assert_eq!(
+        nmi.wake.0, [0; 32],
+        "an NMI does not start a VP waiting for SIPI"
+    );
+    slot.park(running);
+    assert_eq!(d.empty_destinations(1), 2);
+    assert_eq!(d.empty_destinations(2), 0);
+    for p in [1, 2] {
+        let h = d.slot(p, 7).local().0.acquire_read();
+        assert_eq!(h.borrow().local.as_ref().unwrap().nmi, p == 1);
+        h.release_read();
+    }
+}
+
+#[test]
+fn repeated_fixed_pin_pulses_use_activity_at_receipt_and_kick_after_release() {
+    let d = directory();
+    d.set_phase(1, Phase::Finalized);
+    install(&d, 1, 255, Activity::Halted, true);
+    let slot = d.slot(1, 255);
+    let lock = slot.local().0;
+    let (mut cell, h) = lock.acquire_write();
+    assert!(
+        cell.local
+            .as_mut()
+            .unwrap()
+            .vlapic
+            .wrmsr(0x835, 0x41)
+            .is_some()
+    );
+    h.release_write(cell);
+    let running = slot.run(slot.hold(1).ok().unwrap(), 1);
+    let kicks = core::cell::Cell::new(0);
+    let kick = OnKick(|cpu| {
+        assert_eq!(cpu, 1);
+        kicks.set(kicks.get() + 1);
+        let (mut cell, h) = lock.acquire_write();
+        let l = cell.local.as_mut().unwrap();
+        assert_eq!(l.vlapic.rdmsr(0x822), Some(2), "the LVT vector pends");
+        if kicks.get() == 2 {
+            l.activity = Activity::Active;
+        }
+        h.release_write(cell);
+    });
+    for last_byte in [0x80, 0x80, 0] {
+        let (out, _) = d.deliver_pin(1, 0, 255, Lint0, &kick);
+        let mut wake = [0; 32];
+        wake[31] = last_byte;
+        assert_eq!(out.wake.0, wake);
+        assert!(!out.empty_destination);
+    }
+    slot.park(running);
+    assert_eq!(kicks.get(), 3, "an active receiver is still kicked");
+    assert_eq!(d.empty_destinations(1), 0);
 }
 
 #[test]

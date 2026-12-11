@@ -1,16 +1,18 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Fixed, lowest-priority, and NMI bus delivery from the VMM to a finalized child's slot-owned APIC sides.
+//! Bus interrupts and physical LINT pulses from the VMM to a finalized child's slot-owned APIC sides.
 //! Unlike a guest IPI, the VMM's interrupt matches and delivers in the same receiver hold.
 
 use hv_abi_verus::vp::WakeSet;
 use hv_shootdown::partition::Kick;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
+use hv_vlapic::local::{Pin, PinReceipt};
 use vstd::prelude::*;
 
 use super::ipi::{empty_wake, mark_wake};
+use super::slot::Received;
 #[cfg(verus_only)]
 use super::slot::spec::at_receiver;
 use super::{Directory, MAX_VPS, Records};
@@ -35,22 +37,22 @@ pub struct Fixed {
     pub level: bool,
 }
 
-struct Bus {
-    dest: u64,
-    logical: bool,
-    pend: Pend,
+#[derive(Clone, Copy)]
+pub enum Route {
+    Bus { dest: u64, logical: bool, pend: Pend },
+    Pin { dest: u64, pin: Pin },
 }
 
 impl Fixed {
-    fn bus(self) -> (b: Bus)
+    fn bus(self) -> (b: Route)
         ensures
-            b == (Bus {
+            b == (Route::Bus {
                 dest: self.dest,
                 logical: self.logical,
                 pend: Pend::Fixed { vector: self.vector, level: self.level },
             }),
     {
-        Bus {
+        Route::Bus {
             dest: self.dest,
             logical: self.logical,
             pend: Pend::Fixed { vector: self.vector, level: self.level },
@@ -68,6 +70,8 @@ pub struct Outcome {
 pub ghost struct Visit {
     pub entries: Entries,
     pub result: Receipt<Activity>,
+    /// The actual LVT or direct pin result on a named pulse, even when it dropped.
+    pub pin: Option<PinReceipt>,
 }
 
 pub ghost struct Trace {
@@ -91,7 +95,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             r.1@.len() == MAX_VPS,
             self.fixed_scan(p, q, r.1@, r.0),
     {
-        let (out, _trace) = self.deliver_bus(p, cpu, q.bus(), false, kicks);
+        let (out, _trace) = self.deliver_scan(p, cpu, q.bus(), false, kicks);
         (out, Ghost(_trace@.visits))
     }
 
@@ -110,7 +114,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             self.fixed_scan(p, q, r.1@.visits, r.0),
             spec::arbitrated(r.1@),
     {
-        self.deliver_bus(p, cpu, q.bus(), true, kicks)
+        self.deliver_scan(p, cpu, q.bus(), true, kicks)
     }
 
     /// A 0303h NMI ignores the vector and trigger mode. Unlike a VP-addressed NMI, it must
@@ -125,19 +129,67 @@ impl<R, M: Records<R>> Directory<R, M> {
             r.1@.len() == MAX_VPS,
             self.bus_scan(p, dest, logical, Pend::Nmi, r.1@, r.0),
     {
-        let (out, _trace) = self.deliver_bus(
+        let (out, _trace) = self.deliver_scan(
             p,
             cpu,
-            Bus { dest, logical, pend: Pend::Nmi },
+            Route::Bus { dest, logical, pend: Pend::Nmi },
             false,
             kicks,
         );
         (out, Ghost(_trace@.visits))
     }
 
+    /// Pulse the physical pin named by the full initial APIC ID, even off the APIC bus.
+    pub fn deliver_pin<K: Kick>(&self, p: u64, cpu: u64, dest: u64, pin: Pin, kicks: &K) -> (r: (
+        Outcome,
+        Ghost<Seq<Visit>>,
+    ))
+        requires
+            self.wf(),
+            p < self.len(),
+            cpu < self.cpus(),
+        ensures
+            r.1@.len() == MAX_VPS,
+            self.scan(p, Route::Pin { dest, pin }, r.1@, r.0),
+    {
+        let (out, _trace) = self.deliver_scan(p, cpu, Route::Pin { dest, pin }, false, kicks);
+        (out, Ghost(_trace@.visits))
+    }
+
+    fn receive(&self, p: u64, i: u64, q: Route) -> (r: (Receipt<Received>, Ghost<Visit>))
+        requires
+            self.wf(),
+            p < self.len(),
+            i < MAX_VPS,
+            q.valid(false),
+        ensures
+            self.route_visit(p, q, i as int, r.1@),
+            r.1@.result == at_receiver(r.0),
+            r.0 matches Receipt::Taken(d) ==> d.runner matches Some(cpu) ==> cpu < self.cpus(),
+    {
+        let slot = self.slot(p, i);
+        let vp = Ghost(VpRef { partition: p as nat, index: i as nat });
+        let (r, _entries, _pin) = match q {
+            Route::Bus { dest, logical, pend } => {
+                let (r, entries) = slot.deliver_to(vp, dest, logical, pend);
+                (r, entries, Ghost(None))
+            },
+            Route::Pin { dest, pin } => {
+                let (lock, history) = slot.local();
+                proof {
+                    assert(vp@ == lock.pred().vp);
+                }
+                let (r, entries, actual) = crate::apic::pin::pulse_at(lock, history, dest, pin);
+                (slot.with_runner(r), entries, actual)
+            },
+        };
+        let ghost v = Visit { entries: _entries@, result: at_receiver(r), pin: _pin@ };
+        (r, Ghost(v))
+    }
+
     /// The caller keeps the finalized child's membership fixed. Each receiver matches and
     /// delivers under its own lock; only a taken receipt can kick a remote runner after release.
-    fn deliver_bus<K: Kick>(&self, p: u64, cpu: u64, q: Bus, lowest: bool, kicks: &K) -> (r: (
+    fn deliver_scan<K: Kick>(&self, p: u64, cpu: u64, q: Route, lowest: bool, kicks: &K) -> (r: (
         Outcome,
         Ghost<Trace>,
     ))
@@ -145,15 +197,14 @@ impl<R, M: Records<R>> Directory<R, M> {
             self.wf(),
             p < self.len(),
             cpu < self.cpus(),
-            (!lowest && q.pend is Nmi) || (q.pend matches Pend::Fixed { vector, .. } && vector
-                >= 16),
+            q.valid(lowest),
         ensures
             if lowest {
                 spec::arbitrated(r.1@)
             } else {
                 r.1@.visits.len() == MAX_VPS
             },
-            self.bus_scan(p, q.dest, q.logical, q.pend, r.1@.visits, r.0),
+            self.scan(p, q, r.1@.visits, r.0),
     {
         let mut out = Outcome { wake: empty_wake(), empty_destination: true };
         let ghost mut visits = Seq::<Visit>::empty();
@@ -164,18 +215,15 @@ impl<R, M: Records<R>> Directory<R, M> {
                 self.wf(),
                 p < self.len(),
                 cpu < self.cpus(),
-                (!lowest && q.pend is Nmi) || (q.pend matches Pend::Fixed { vector, .. } && vector
-                    >= 16),
+                q.valid(lowest),
                 i <= MAX_VPS,
                 visits.len() == i,
-                self.bus_scan(p, q.dest, q.logical, q.pend, visits, out),
+                self.scan(p, q, visits, out),
                 lowest ==> spec::fallback(visits, fallback),
             decreases MAX_VPS - i,
         {
-            let vp = Ghost(VpRef { partition: p as nat, index: i as nat });
-            let (r, _entries) = self.slot(p, i).deliver_to(vp, q.dest, q.logical, q.pend);
+            let (r, Ghost(visit)) = self.receive(p, i, q);
             let ghost before = out;
-            let ghost visit = Visit { entries: _entries@, result: at_receiver(r) };
             if !matches!(r, Receipt::NotNamed) {
                 out.empty_destination = false;
             }
@@ -183,7 +231,7 @@ impl<R, M: Records<R>> Directory<R, M> {
                 mark_wake(&mut out.wake, i);
             }
             proof {
-                proofs::lemma_visit(self, p, q.dest, q.logical, q.pend, visits, visit, before, out);
+                proofs::lemma_visit(self, p, q, visits, visit, before, out);
                 if lowest {
                     proofs::lemma_candidate(visits, fallback, visit);
                     if fallback is None && visit.result is Dropped {
