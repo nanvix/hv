@@ -4,6 +4,7 @@
 //! Destination-based VMM interrupt requests and results, and the VP port's setup delivery contract.
 
 use hv_abi_verus::vp::WakeSet;
+pub use hv_hypercall::call::event::{Kind, Request};
 #[cfg(verus_only)]
 use hv_spec::hypercall::interrupt::input_valid;
 use hv_spec::prim::VpIndex;
@@ -18,39 +19,6 @@ use super::spec::stage_b;
 pub mod spec;
 
 verus! {
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Fixed,
-    LowestPriority,
-    Nmi,
-    Lint0,
-    Lint1,
-}
-
-/// The request after wire fields such as the type and VTL have been decoded. Keep the full
-/// vector until it has been checked; NMI and LINT ignore it rather than narrowing it.
-#[derive(Clone, Copy)]
-pub struct Request {
-    pub kind: Kind,
-    pub dest: u64,
-    pub logical: bool,
-    pub vector: u32,
-    pub level: bool,
-}
-
-impl Request {
-    pub fn valid(self) -> (ok: bool)
-        ensures
-            ok == input_valid(self@.kind, self.logical, self.vector as nat),
-    {
-        match self.kind {
-            Kind::Fixed | Kind::LowestPriority => self.vector >= 16 && self.vector <= 255,
-            Kind::Nmi => true,
-            Kind::Lint0 | Kind::Lint1 => !self.logical,
-        }
-    }
-}
 
 pub struct Outcome {
     pub wake: WakeSet,

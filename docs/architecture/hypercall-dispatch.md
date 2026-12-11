@@ -98,6 +98,11 @@ flowchart TD
 - **Handlers by class:** the partition table handles the partition and memory calls with typed arguments, and checks
   the state's preconditions. The VP, event, and policy calls decode their own inputs, since some come from a VP's
   own pages, such as its run page. The diagnostics calls, `LogRead` and `Stats`, are the dispatcher's own.
+  For `AssertVirtualInterrupt`, the input-page reader and both VP delivery paths share one request type.
+  The table checks the request and its child before touching a receiver. In setup it writes the
+  delivery's 32 wake bytes to the dispatcher's output buffer, leaving the rest alone. Refusals write
+  nothing. A finalized child hands its checked operands to the [ordered receiver scan](vlapic.md)
+  without writing output. The control-word decoder still rejects `0303h` until the scan and return are wired.
 - **One write out:** at the end of the execution, hv writes the call's outputs once. A simple call writes all of
   them, such as the new partition's ID or the log records; a rep call writes only the output elements of the reps
   that this execution completed, so an earlier execution's elements stay. For an output page, hv re-checks the

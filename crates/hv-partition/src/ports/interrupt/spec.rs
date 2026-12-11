@@ -2,37 +2,15 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::vp::WakeSet;
-use hv_hwspec::lapic::local::Pin;
 use hv_spec::hypercall::interrupt::{delivered, named, proofs::flags, results, woken};
-use hv_spec::hypercall::{InterruptKind, InterruptRequest};
 use hv_spec::prim::VpIndex;
 use hv_spec::state::{Partition, Vp};
 use vstd::prelude::*;
 
-use super::{Kind, Outcome, Receipts, Request, Vps};
+use super::{Outcome, Receipts, Request, Vps};
 use crate::ports::vps::MAX_VPS;
 
 verus! {
-
-impl View for Request {
-    type V = InterruptRequest;
-
-    open spec fn view(&self) -> InterruptRequest {
-        InterruptRequest {
-            kind: match self.kind {
-                Kind::Fixed => InterruptKind::Fixed,
-                Kind::LowestPriority => InterruptKind::LowestPriority,
-                Kind::Nmi => InterruptKind::Nmi,
-                Kind::Lint0 => InterruptKind::Lint { pin: Pin::Lint0 },
-                Kind::Lint1 => InterruptKind::Lint { pin: Pin::Lint1 },
-            },
-            dest: self.dest,
-            logical: self.logical,
-            vector: self.vector as nat,
-            level: self.level,
-        }
-    }
-}
 
 /// Bit `i % 8` of byte `i / 8` names VP `i` in a wake set.
 pub open spec fn bits(wake: WakeSet) -> Seq<bool> {

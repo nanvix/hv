@@ -13,6 +13,7 @@ use crate::partition::{Partitions, Phase};
 use crate::ports::interrupt::{Outcome, Request, SetupInterrupts};
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown};
 
+pub mod input;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -51,7 +52,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: SetupInterrupts> Pa
             final(self).refines(r.1@),
             crate::partition::o1::call::kept(*final(self), *old(self)),
             !(r.0 is Delivered) ==> *final(self) == *old(self),
-            spec::setup_ran(pre@, p as nat, q, r.0, r.1@, r.2@),
+            spec::setup_ran(pre@, p as nat, q@, r.0, r.1@, r.2@),
     {
         let ghost before = *self;
         let ghost part = pre@.partitions[p as nat];

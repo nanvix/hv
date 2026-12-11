@@ -5,12 +5,55 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::event::call_code::*;
-use hv_abi_verus::event::{interrupt_type, translate_flags};
+use hv_abi_verus::event::{interrupt_control, interrupt_type, translate_flags};
+use hv_hwspec::lapic::local::Pin;
 
 use super::vp::{dirty_wf, has_run_page, vp_dirty};
 use super::*;
+use crate::hypercall::{InterruptKind, InterruptRequest};
 
 verus! {
+
+pub open spec fn interrupt_kind(t: u32) -> Option<InterruptKind> {
+    if t == interrupt_type::FIXED.0 {
+        Some(InterruptKind::Fixed)
+    } else if t == interrupt_type::LOWEST_PRIORITY.0 {
+        Some(InterruptKind::LowestPriority)
+    } else if t == interrupt_type::NMI.0 {
+        Some(InterruptKind::Nmi)
+    } else if t == interrupt_type::LOCAL_INT0.0 {
+        Some(InterruptKind::Lint { pin: Pin::Lint0 })
+    } else if t == interrupt_type::LOCAL_INT1.0 {
+        Some(InterruptKind::Lint { pin: Pin::Lint1 })
+    } else {
+        None
+    }
+}
+
+/// The `0303h` input page, independently of whether that call code is enabled. Unknown types,
+/// reserved bits and a nonzero VTL are malformed; `input_valid` checks a recognized request.
+pub open spec fn virtual_interrupt(p: Seq<u8>) -> Option<(PartitionId, InterruptRequest)> {
+    let c = le_u64(p, 8);
+    if c & interrupt_control::RESERVED != 0 || le_u32(p, 28) != 0 {
+        None
+    } else {
+        match interrupt_kind((c & interrupt_control::TYPE) as u32) {
+            None => None,
+            Some(kind) => Some(
+                (
+                    le_u64(p, 0) as nat,
+                    InterruptRequest {
+                        kind,
+                        dest: le_u64(p, 16),
+                        logical: c & interrupt_control::LOGICAL_DESTINATION != 0,
+                        vector: le_u32(p, 24) as nat,
+                        level: c & interrupt_control::LEVEL_TRIGGERED != 0,
+                    },
+                ),
+            ),
+        }
+    }
+}
 
 /// The form of translation or event call `code`, or `None` if no such call has that code.
 pub open spec fn form(code: nat) -> Option<Form> {
@@ -66,7 +109,9 @@ pub open spec fn decode(s: State, i: Inputs) -> Hypercall {
 
 const _: () = {
     use core::mem::offset_of;
-    use hv_abi_verus::event::{AssertInterruptInput, TranslateGvaInput};
+    use hv_abi_verus::event::{
+        AssertInterruptInput, AssertVirtualInterruptInput, TranslateGvaInput,
+    };
 
     assert!(offset_of!(TranslateGvaInput, vp) == 8);
     assert!(offset_of!(TranslateGvaInput, reserved) == 12);
@@ -76,4 +121,10 @@ const _: () = {
     assert!(offset_of!(AssertInterruptInput, kind) == 12);
     assert!(offset_of!(AssertInterruptInput, vector) == 16);
     assert!(offset_of!(AssertInterruptInput, reserved) == 20);
+    assert!(offset_of!(AssertVirtualInterruptInput, partition) == 0);
+    assert!(offset_of!(AssertVirtualInterruptInput, control) == 8);
+    assert!(offset_of!(AssertVirtualInterruptInput, destination) == 16);
+    assert!(offset_of!(AssertVirtualInterruptInput, vector) == 24);
+    assert!(offset_of!(AssertVirtualInterruptInput, vtl) == 28);
+    assert!(offset_of!(AssertVirtualInterruptInput, reserved) == 29);
 };

@@ -9,11 +9,9 @@ use hv_spec::hypercall::interrupt::{named, proofs::flags, takes, woken};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource, Partition, Receipt, Vp};
 use hv_virt::block::ControlBlock;
-use hv_vlapic::local::Pin;
 use vstd::prelude::*;
 
 use super::{Blocks, Children, Delivery, Kind, Receipts, Record, Records, Request};
-use crate::apic::send::Pend;
 use crate::directory::interrupt::{Route, Trace, spec::arbitrated};
 use crate::directory::{MAX_VPS, interrupt::Outcome, ipi::spec::bits};
 
@@ -28,17 +26,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         t: Trace,
         out: Outcome,
     ) -> bool {
-        let route = match q.kind {
-            Kind::Fixed | Kind::LowestPriority => Route::Bus {
-                dest: q.dest,
-                logical: q.logical,
-                pend: Pend::Fixed { vector: q.vector as u8, level: q.level },
-            },
-            Kind::Nmi => Route::Bus { dest: q.dest, logical: q.logical, pend: Pend::Nmi },
-            Kind::Lint0 => Route::Pin { dest: q.dest, pin: Pin::Lint0 },
-            Kind::Lint1 => Route::Pin { dest: q.dest, pin: Pin::Lint1 },
-        };
-        &&& self.directory.scan(p as u64, route, t.visits, out)
+        &&& self.directory.scan(p as u64, Route::of(q), t.visits, out)
         &&& if q.kind is LowestPriority {
             arbitrated(t)
         } else {
