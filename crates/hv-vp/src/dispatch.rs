@@ -343,7 +343,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 /// Dispatches the VP that APIC bus `bus` names, in the slot of its directory that the bus selects
 /// (`ApicBus::slot`), on `cpu`, the CPU that `binding` describes and that the bus names too, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
-/// before each entry. Every hold of a stage B VP's APIC side, the dispatch's and its run's, takes
+/// before each entry. Every hold of the VP's own APIC side, the dispatch's and its run's, takes
 /// that slot's side, on the bus, which the dispatch hands its run checked (`child::HeldBus`), and
 /// the VP's ICRs send on it, to the VPs of the bus's partition, the VP's own.
 /// It holds the VP while it takes the VMM's inputs for the dispatch and checks
