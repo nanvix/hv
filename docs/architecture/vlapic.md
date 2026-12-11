@@ -78,7 +78,9 @@ flowchart LR
   drop it, all in that hold. Lowest priority stops in the first matching software-enabled VP's hold. If there
   was none, the first disabled match is the receiver: its legal vector was dropped in its original hold, so hv
   need not revisit it. Only a scan with no match counts as an empty destination. This rule is for the VMM's
-  destination-based call, not a change to guest IPIs or the VP-addressed `AssertInterrupt`.
+  destination-based call, not a change to guest IPIs or the VP-addressed `AssertInterrupt`. In the
+  [T7 model](../theorem-coverage.md#t7-hypercall-correctness), the return reports the visits' wake set;
+  it neither resamples the VPs nor applies their receipts again.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts

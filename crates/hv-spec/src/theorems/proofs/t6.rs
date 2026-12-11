@@ -357,6 +357,22 @@ pub proof fn lemma_t6_env(s1: State, s2: State, p: PartitionId, step: Step, t1: 
         Step::Ipi { cpu, target, kind, receipt } => {
             lemma_agree_received(s1, s2, p, target, ipi_event(s1.running(cpu), kind), receipt);
         },
+        Step::InterruptVisit { vp, take, .. } => {
+            if let Some((vector, receipt)) = take {
+                lemma_agree_received(
+                    s1,
+                    s2,
+                    p,
+                    vp,
+                    Event { source: IrqSource::Vmm, vector },
+                    receipt,
+                );
+            }
+        },
+        Step::InterruptReturn { cpu, .. } => {
+            let r = VpRef { partition: ROOT, index: cpu };
+            lemma_agree_regs(s1, s2, p, r, t1.vp(r).regs, t2.vp(r).regs);
+        },
         Step::Expire { vp, apic, deadline } => {
             lemma_agree_vp(s1, s2, p, vp);
             lemma_agree_with_vp(

@@ -154,13 +154,14 @@ that stays unproven; see each path's "Nothing checks".
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
   read of the side. The run completes the instruction or raises #GP once it released the lock; until then the
   completion stays pending, unobservable, since only the dispatch reaches a running VP's registers.
-- **A finalized child's AssertVirtualInterrupt** has one observation per visited VP, ordered by VP index
-  (hv-spec's `hypercall::interrupt::scan`). Each observation has its own before and after in one APIC hold.
+- **A finalized child's AssertVirtualInterrupt** in hv-spec has one `InterruptVisit` step per visited VP,
+  ordered by VP index (`hypercall::interrupt::scan`). Each step has its own before and after in one APIC hold.
   Other CPUs may act between holds; neither the wake set nor the empty-destination count requires sampling a
   VP again. A lowest-priority scan may end early and observes nothing about the remaining VPs. On stable
   inputs `lemma_stable_results` and `lemma_stable_effect` relate these observations to the single-state call,
   even with an unvisited suffix. They do not prove that a concurrent run had a partition-wide observation
-  point. Connecting the finalized runtime and its per-VP histories to these observations remains part of #2049.
+  point. T7 relates these steps and their intervening `runs_settle` intervals to one `InterruptReturn`, which
+  updates only the caller's registers. Connecting the finalized runtime and its per-VP histories remains part of #2049.
   In setup only the VP port reaches the sides, and the single-state call still applies.
 - **A hypercall** other than DispatchVp or the finalized call above is one transition, from its VMCALL exit to
   the return to the root: its hypercall step and its pool moves (a run of PoolTake and PoolRelease steps,

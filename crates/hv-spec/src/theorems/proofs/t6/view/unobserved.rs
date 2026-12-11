@@ -32,12 +32,14 @@ pub proof fn lemma_unobserved_env(s: State, step: Step, t: State, p: PartitionId
             route.target,
             t.vp(route.target),
         ),
-        Step::PlatformNmi { cpu } => {
+        Step::PlatformNmi { cpu } | Step::InterruptReturn { cpu, .. } => {
             let r = VpRef { partition: ROOT, index: cpu };
             lemma_keeps_view_vp(s, p, r, t.vp(r));
         },
         Step::Ipi { target, .. } => lemma_keeps_view_vp(s, p, target, t.vp(target)),
-        Step::Expire { vp, .. } => lemma_keeps_view_vp(s, p, vp, t.vp(vp)),
+        Step::Expire { vp, .. } | Step::InterruptVisit { vp, .. } => {
+            lemma_keeps_view_vp(s, p, vp, t.vp(vp));
+        },
         Step::Invalidate { partition } => lemma_keeps_view_shrunk(
             s,
             p,
