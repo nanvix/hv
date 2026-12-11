@@ -1,11 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::abi::apic::{apic_of, base, x2apic};
+use hv_spec::abi::apic::{apic_of, base, software_enabled, x2apic};
 use hv_spec::env::received;
 use hv_spec::exit::NMI_VECTOR;
 use hv_spec::hypercall::InterruptKind;
-use hv_spec::hypercall::interrupt::{addressed, fits, proofs::lemma_icr, scan::Request};
+use hv_spec::hypercall::interrupt::proofs::{lemma_icr, lemma_least};
+use hv_spec::hypercall::interrupt::scan::{Hold, Request};
+use hv_spec::hypercall::interrupt::{addressed, fits, least};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, Vp};
 use hv_virt::event::spec::pic_alone;
@@ -13,7 +15,9 @@ use hv_vlapic::local::Pin;
 use hv_vlapic::vlapic::Destination;
 
 use super::spec::{arbitrated, fallback};
-use super::{Activity, Directory, MAX_VPS, Outcome, Pend, Receipt, Records, Route, Trace, Visit};
+use super::{
+    Activity, Directory, Fixed, MAX_VPS, Outcome, Pend, Receipt, Records, Route, Trace, Visit,
+};
 use crate::apic::pin::{proofs as pin_proofs, spec::vmm};
 use crate::apic::send::proofs::lemma_owned_fixed;
 use crate::directory::ipi::spec::bits;
@@ -99,6 +103,157 @@ impl<R, M: Records<R>> Directory<R, M> {
             let t = v.bus_take(pend)->Some_0;
             let y = received(x, vp, vmm(t.0), t.1);
             assert(y.events.filter(|e: Event| e.source is Pic) =~= pics);
+        }
+    }
+
+    /// A legal lowest-priority vector is taken exactly at a named, software-enabled APIC.
+    proof fn lemma_lowest_match(&self, p: u64, f: Fixed, i: int, v: Visit, x: Vp)
+        requires
+            f.vector >= 16,
+            self.fixed_visit(p, f, i, v),
+            v.starts_at(x),
+        ensures
+            !(v.result is NotNamed) == addressed(x, f.dest, f.logical),
+            (v.result is Taken) == (addressed(x, f.dest, f.logical) && software_enabled(x.regs)),
+    {
+        lemma_bus_destination(x, f.dest, f.logical);
+        let svr = apic_of(x).ints.svr;
+        assert((svr & 0x100u32 == 0) == ((svr as u64) & (1u64 << 8) == 0)) by (bit_vector);
+    }
+
+    /// A winning hold supplies its fixed receipt. A disabled fallback supplies `Dropped` from its
+    /// original hold; all other disabled candidates stutter without supplying a model receipt.
+    pub proof fn lemma_lowest_observation(
+        &self,
+        p: u64,
+        f: Fixed,
+        t: Trace,
+        out: Outcome,
+        i: int,
+        x: Vp,
+        pic: Option<u8>,
+    )
+        requires
+            f.vector >= 16,
+            self.fixed_scan(p, f, t.visits, out),
+            arbitrated(t),
+            0 <= i < t.visits.len(),
+            t.visits[i].starts_at(x),
+            pic_alone(x.events, pic),
+        ensures
+            ({
+                let take = t.lowest_take(f, i as nat);
+                &&& f.lowest_request().allows(x, take)
+                &&& take is Some <==> t.receiver == Some(i as nat)
+                &&& t.visits[i].local_effect(
+                    x,
+                    VpRef { partition: p as nat, index: i as nat },
+                    take,
+                    bits(out.wake)[i],
+                    pic,
+                )
+            }),
+    {
+        let q = f.lowest_request();
+        let pend = Pend::Fixed { vector: f.vector, level: f.level };
+        let v = t.visits[i];
+        self.lemma_bus_observation(
+            p,
+            pend,
+            Request { kind: InterruptKind::Fixed, ..q },
+            t.visits,
+            out,
+            i,
+            x,
+            pic,
+        );
+        assert(self.route_visit(p, Route::Bus { dest: f.dest, logical: f.logical, pend }, i, v));
+        self.lemma_lowest_match(p, f, i, v, x);
+        reveal(Request::allows);
+        if v.result is Taken {
+            assert(i == t.visits.len() - 1);
+        } else if t.receiver == Some(i as nat) {
+            assert(v.result is Dropped);
+        }
+    }
+
+    /// The model selects the same VP as the concrete prefix, using only the APIC observed at
+    /// each present slot. Empty slots have no model hold, and an early stop observes no suffix.
+    pub proof fn lemma_lowest_receivers(
+        &self,
+        p: u64,
+        f: Fixed,
+        t: Trace,
+        out: Outcome,
+        holds: Map<nat, Hold>,
+    )
+        requires
+            f.vector >= 16,
+            self.fixed_scan(p, f, t.visits, out),
+            arbitrated(t),
+            forall|i: nat| #[trigger]
+                holds.contains_key(i) == (i < t.visits.len()
+                    && t.visits[i as int].entries.0.value() is Some),
+            forall|i: nat| #[trigger]
+                holds.contains_key(i) ==> t.visits[i as int].starts_at(holds[i].before),
+        ensures
+            f.lowest_request().stop(holds) == (if t.visits.last().result is Taken {
+                t.receiver
+            } else {
+                None
+            }),
+            f.lowest_request().receivers(holds) == match t.receiver {
+                Some(i) => set![i],
+                None => Set::empty(),
+            },
+            f.lowest_request().empty_destination(holds) == out.empty_destination,
+    {
+        let q = f.lowest_request();
+        let (named, enabled) = (q.named(holds), q.enabled(holds));
+        let n = t.visits.len();
+        assert forall|i: nat|
+            #![trigger named.contains(i)]
+            #![trigger enabled.contains(i)]
+            {
+                &&& named.contains(i) == (i < n && !(t.visits[i as int].result is NotNamed))
+                &&& enabled.contains(i) == (i < n && t.visits[i as int].result is Taken)
+            } by {
+            if i < n {
+                let v = t.visits[i as int];
+                let pend = Pend::Fixed { vector: f.vector, level: f.level };
+                assert(self.route_visit(
+                    p,
+                    Route::Bus { dest: f.dest, logical: f.logical, pend },
+                    i as int,
+                    v,
+                ));
+                if holds.contains_key(i) {
+                    self.lemma_lowest_match(p, f, i as int, v, holds[i].before);
+                }
+            }
+        }
+        lemma_least(named);
+        lemma_least(enabled);
+        if t.visits.last().result is Taken {
+            let w = (n - 1) as nat;
+            assert(enabled.contains(w));
+            let m = least(enabled)->Some_0;
+            assert(enabled.contains(m) && m <= w);
+            assert(m == w);
+        } else {
+            assert(enabled =~= Set::<nat>::empty());
+            if let Some(w) = t.receiver {
+                assert(named.contains(w));
+                let m = least(named)->Some_0;
+                assert(named.contains(m) && m <= w);
+                assert(m == w);
+            } else {
+                assert(named =~= Set::<nat>::empty());
+            }
+        }
+        if !out.empty_destination {
+            let i = choose|i: int| 0 <= i < n && !((#[trigger] t.visits[i]).result is NotNamed);
+            assert(named.contains(i as nat));
         }
     }
 
