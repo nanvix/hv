@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_spec::hypercall::InterruptRequest;
 use hv_spec::hypercall::interrupt::{delivered, named, proofs::flags, receivers, results, woken};
 use hv_spec::state::{Partition, Receipt, Vp};
 use vstd::prelude::*;
@@ -10,6 +11,18 @@ use super::{Delivery, Receipts};
 use crate::directory::{MAX_VPS, interrupt::Outcome, ipi::spec::bits};
 
 verus! {
+
+/// Outside lowest-priority arbitration, every named VP has a receipt, including named drops.
+pub(super) proof fn lemma_all_named(part: Partition, q: InterruptRequest, took: Receipts)
+    requires
+        !(q.kind is LowestPriority),
+        results(part, q.kind, q.vector, q.level, q.logical, q.dest, took),
+    ensures
+        took.dom() == named(part, q.kind, q.dest, q.logical),
+{
+    reveal(results);
+    reveal(receivers);
+}
 
 pub(super) proof fn lemma_record(
     part: Partition,

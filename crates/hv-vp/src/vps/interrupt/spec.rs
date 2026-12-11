@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_partition::ports::vps::Vps;
+pub use hv_partition::ports::interrupt::spec::framed;
 use hv_spec::env::received;
 use hv_spec::exit::NMI_VECTOR;
 use hv_spec::hypercall::InterruptKind;
@@ -14,20 +14,6 @@ use super::{Delivery, Receipts};
 use crate::directory::{MAX_VPS, interrupt::Outcome, ipi::spec::bits};
 
 verus! {
-
-/// Only this child's VP views may change; its metadata, phase and claims stay put.
-pub open spec fn framed<V: Vps>(before: &V, after: &V, p: nat) -> bool {
-    &&& after.cpus() == before.cpus()
-    &&& after.enterable() == before.enterable()
-    &&& after.held() == before.held()
-    &&& forall|q: nat| q != p ==> #[trigger] after.vps(q) == before.vps(q)
-    &&& forall|q: nat| #[trigger] after.phase(q) == before.phase(q)
-    &&& forall|q: nat| #[trigger] after.metadata(q) == before.metadata(q)
-    &&& forall|q: nat| #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
-    &&& forall|q: nat| #[trigger] after.hypercall_page(q) == before.hypercall_page(q)
-    &&& forall|q: nat| #[trigger] after.msrs(q) == before.msrs(q)
-    &&& forall|q: nat, j: nat| #[trigger] after.parked_shut(q, j) == before.parked_shut(q, j)
-}
 
 impl Delivery {
     pub(super) open spec fn kind(self) -> InterruptKind {

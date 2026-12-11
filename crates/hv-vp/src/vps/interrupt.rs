@@ -3,6 +3,8 @@
 
 //! Destination-based interrupts while the VP port still owns the child's APIC sides.
 
+pub use hv_partition::ports::interrupt::Receipts;
+use hv_partition::ports::interrupt::{Kind, Request, SetupInterrupts};
 #[cfg(verus_only)]
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::Vps;
@@ -12,7 +14,6 @@ use hv_spec::hypercall::InterruptKind;
 use hv_spec::hypercall::interrupt::{
     delivered, lint_receipt, named, proofs::flags, results, woken,
 };
-use hv_spec::prim::VpIndex;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
@@ -40,14 +41,45 @@ pub mod spec;
 
 verus! {
 
-/// Model output on the matched VPs: each event's vector and receipt.
-pub type Receipts = Map<VpIndex, (nat, Receipt)>;
-
 #[derive(Clone, Copy)]
 enum Delivery {
     Fixed { vector: u8, level: bool },
     Nmi,
     Pin(Pin),
+}
+
+impl<
+    B: ControlBlock + 'static,
+    M: Records<Record<B>> + Blocks<B> + 'static,
+> SetupInterrupts for Children<B, M> {
+    fn deliver_setup_interrupt(&mut self, p: u16, q: Request, part: Ghost<Partition>) -> Option<
+        (Outcome, Ghost<Receipts>),
+    > {
+        if !q.valid() {
+            return None;
+        }
+        let r = match q.kind {
+            Kind::Fixed | Kind::LowestPriority => {
+                let fixed = Fixed {
+                    dest: q.dest,
+                    logical: q.logical,
+                    vector: q.vector as u8,
+                    level: q.level,
+                };
+                if matches!(q.kind, Kind::LowestPriority) {
+                    return Some(self.deliver_setup_lowest(p, fixed, part));
+                }
+                self.deliver_setup_fixed(p, fixed, part)
+            },
+            Kind::Nmi => self.deliver_setup_nmi(p, q.dest, q.logical, part),
+            Kind::Lint0 => self.deliver_setup_pin(p, q.dest, Pin::Lint0, part),
+            Kind::Lint1 => self.deliver_setup_pin(p, q.dest, Pin::Lint1, part),
+        };
+        proof {
+            proofs::lemma_all_named(part@, q@, r.1@);
+        }
+        Some(r)
+    }
 }
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {

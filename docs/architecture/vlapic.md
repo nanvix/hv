@@ -76,7 +76,11 @@ flowchart LR
   partition's own VMM can make the call: `hvdrv` makes it only for a partition that the caller created, as for
   every call.
 
-  In setup the VP port owns the APIC sides. It matches fixed interrupts, NMIs, and physical LINT pulses
+  In setup the VP port owns the APIC sides. Its destination-based request checks the full vector for
+  fixed and lowest-priority interrupts before narrowing it and rejects logical LINT pulses before delivery.
+  The port returns the wake bitmap and the receipts from delivery against that one setup state. Its caller
+  neither reapplies the receipts nor counts the empty destination a second time.
+  The port matches fixed interrupts, NMIs, and physical LINT pulses
   against the claimed records in the incoming partition state. A matched NMI pends even with the SVR
   disabled. A matched fixed interrupt keeps its trigger mode on acceptance; a disabled receiver drops it
   without making the destination empty. Each pin match uses its own LVT or off-bus pin behavior. An INIT

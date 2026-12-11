@@ -20,16 +20,15 @@ use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::mem::DirectMem;
+use hv_partition::ports::interrupt::{Kind, Outcome, Request, SetupInterrupts};
 use hv_partition::ports::vps::{ApicRegs, Running};
 use hv_partition::ports::{HostRam, NoMemory, Vps};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::guest::{Activity, Reg};
-use hv_vlapic::local::Pin::{Lint0, Lint1};
 use hv_vlapic::registers::Effect;
 use hv_vlapic::regs::VERSION;
 use hv_vp::apic::Local;
-use hv_vp::directory::interrupt::Fixed;
 use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Phase, Records};
 use hv_vp::exits::MsrRules;
@@ -639,12 +638,72 @@ fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
     on_side(directory, 1, |l| assert!(l.nmi));
 }
 
+fn setup_interrupt(port: &mut impl SetupInterrupts, q: Request) -> Option<Outcome> {
+    port.deliver_setup_interrupt(P, q, Ghost::assume_new())
+        .map(|(out, _)| out)
+}
+
+#[test]
+fn invalid_setup_requests_neither_deliver_nor_count_a_miss() {
+    let (mut port, _, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    let mut before = port.get_apic_state(P, 1);
+    before[4] |= 0x100;
+    assert!(port.set_apic_state(P, 1, &before, true).0);
+    let base = Request {
+        kind: Kind::Fixed,
+        dest: 1,
+        logical: false,
+        vector: 16,
+        level: false,
+    };
+    for dest in [1, 7] {
+        for kind in [Kind::Fixed, Kind::LowestPriority] {
+            for vector in [15, 256, 0x151] {
+                let q = Request {
+                    kind,
+                    dest,
+                    vector,
+                    ..base
+                };
+                assert!(setup_interrupt(&mut port, q).is_none());
+            }
+        }
+        for kind in [Kind::Lint0, Kind::Lint1] {
+            let q = Request {
+                kind,
+                dest,
+                logical: true,
+                ..base
+            };
+            assert!(setup_interrupt(&mut port, q).is_none());
+        }
+    }
+    assert_eq!(port.get_apic_state(P, 1), before);
+    assert_eq!(port.empty_destinations(P), 0);
+    for vector in [16, 255] {
+        let out = setup_interrupt(&mut port, Request { vector, ..base }).unwrap();
+        assert!(!out.empty_destination);
+    }
+    let after = port.get_apic_state(P, 1);
+    assert_eq!((after[21], after[28]), (1 << 16, 1 << 31));
+}
+
 #[test]
 fn setup_bus_nmis_match_claimed_records_before_their_slots_have_sides() {
     let (mut port, directory, mut frames) = port(1..=16);
     let send = |port: &mut Port, dest, logical| {
-        port.deliver_setup_nmi(P, dest, logical, Ghost::assume_new())
-            .0
+        setup_interrupt(
+            port,
+            Request {
+                kind: Kind::Nmi,
+                dest,
+                logical,
+                vector: u32::MAX,
+                level: true,
+            },
+        )
+        .unwrap()
     };
     assert!(send(&mut port, 0xff, false).empty_destination);
     port.open(2);
@@ -743,13 +802,14 @@ fn setup_fixed_delivery_distinguishes_named_drops_and_keeps_the_trigger_mode() {
         }
     }
     let send = |port: &mut Port, dest, logical, level| {
-        let q = Fixed {
+        let q = Request {
+            kind: Kind::Fixed,
             dest,
             logical,
             vector: 0x51,
             level,
         };
-        port.deliver_setup_fixed(P, q, Ghost::assume_new()).0
+        setup_interrupt(port, q).unwrap()
     };
     let drop = send(&mut port, 3, false, true);
     assert!(!drop.empty_destination);
@@ -802,13 +862,14 @@ fn setup_lowest_delivers_to_one_enabled_match_or_drops_at_the_disabled_fallback(
         );
     }
     let send = |port: &mut Port, dest, level| {
-        let q = Fixed {
+        let q = Request {
+            kind: Kind::LowestPriority,
             dest,
             logical: true,
             vector: 0x51,
             level,
         };
-        port.deliver_setup_lowest(P, q, Ghost::assume_new()).0
+        setup_interrupt(port, q).unwrap()
     };
     let names = (1 << 3) | (1 << 6) | (1 << 9);
     assert!(send(&mut port, 1 << 7, false).empty_destination);
@@ -1048,22 +1109,27 @@ fn setup_lint_matches_the_full_pin_id_even_off_the_apic_bus() {
             .0
         );
     }
+    let pulse = |port: &mut Port, dest, kind| {
+        setup_interrupt(
+            port,
+            Request {
+                kind,
+                dest,
+                logical: false,
+                vector: u32::MAX,
+                level: true,
+            },
+        )
+        .unwrap()
+    };
     for dest in [7, 0x1_0000_0107] {
-        assert!(
-            port.deliver_setup_pin(P, dest, Lint1, Ghost::assume_new())
-                .0
-                .empty_destination
-        );
+        assert!(pulse(&mut port, dest, Kind::Lint1).empty_destination);
     }
-    let pic = port
-        .deliver_setup_pin(P, 0x107, Lint0, Ghost::assume_new())
-        .0;
+    let pic = pulse(&mut port, 0x107, Kind::Lint0);
     assert!(!pic.empty_destination);
     assert_eq!(pic.wake.0, [0; 32]);
     assert_eq!(port.get_apic_state(P, 7)[21] & 4, 0);
-    let nmi = port
-        .deliver_setup_pin(P, 0x107, Lint1, Ghost::assume_new())
-        .0;
+    let nmi = pulse(&mut port, 0x107, Kind::Lint1);
     assert!(!nmi.empty_destination);
     let mut wake = [0; 32];
     wake[1] = 1 << 2;
@@ -1108,9 +1174,23 @@ fn setup_lint_uses_each_receivers_lvt_and_preserves_a_latched_init_through_final
         assert!(port.set_apic_state(P, i, &s, true).0);
     }
     let mut wake = [0; 32];
-    for (pin, bits) in [(Lint0, 0x18), (Lint0, 0x18), (Lint1, 0x08)] {
+    for (kind, bits) in [
+        (Kind::Lint0, 0x18),
+        (Kind::Lint0, 0x18),
+        (Kind::Lint1, 0x08),
+    ] {
         wake[0] = bits;
-        let out = port.deliver_setup_pin(P, 3, pin, Ghost::assume_new()).0;
+        let out = setup_interrupt(
+            &mut port,
+            Request {
+                kind,
+                dest: 3,
+                logical: false,
+                vector: 0,
+                level: false,
+            },
+        )
+        .unwrap();
         assert!(!out.empty_destination);
         assert_eq!(out.wake.0, wake);
     }
