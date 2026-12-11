@@ -99,3 +99,62 @@ fn fixed_delivery_uses_each_receivers_own_hold_in_index_order() {
         h.release_write(cell);
     }
 }
+
+#[test]
+fn a_bus_nmi_needs_a_destination_match_but_not_software_enablement() {
+    let d = directory();
+    d.set_phase(1, Phase::Finalized);
+    for (p, i, activity) in [
+        (1, 7, Activity::Halted),
+        (1, 8, Activity::WaitForSipi),
+        (1, 9, Activity::Halted),
+        (1, 10, Activity::Halted),
+        (2, 7, Activity::Halted),
+    ] {
+        install(&d, p, i, activity, false);
+    }
+    let (mut cell, h) = d.slot(1, 9).local().0.acquire_write();
+    assert!(
+        cell.local
+            .as_mut()
+            .unwrap()
+            .vlapic
+            .set_apic_base(0xfee0_0000, 39)
+    );
+    h.release_write(cell);
+    let (miss, _) = d.deliver_nmi(1, 0, 9, false, &OnKick(|_| panic!("off the APIC bus")));
+    assert!(miss.empty_destination);
+    assert_eq!(miss.wake.0, [0; 32]);
+
+    let slot = d.slot(1, 8);
+    let running = slot.run(slot.hold(1).ok().unwrap(), 1);
+    let kicks = core::cell::Cell::new(0);
+    let kick = OnKick(|cpu| {
+        assert_eq!(cpu, 1);
+        kicks.set(kicks.get() + 1);
+    });
+    let dest = (1 << 7) | (1 << 8) | (1 << 9);
+    let mut wake = [0; 32];
+    wake[0] = 0x80;
+    for _ in 0..2 {
+        let (out, _) = d.deliver_nmi(1, 0, dest, true, &kick);
+        assert!(!out.empty_destination);
+        assert_eq!(
+            out.wake.0, wake,
+            "only the named halted VP wakes, even on a repeat"
+        );
+    }
+    slot.park(running);
+    assert_eq!(kicks.get(), 2);
+    for (p, i, nmi) in [
+        (1, 7, true),
+        (1, 8, true),
+        (1, 9, false),
+        (1, 10, false),
+        (2, 7, false),
+    ] {
+        let h = d.slot(p, i).local().0.acquire_read();
+        assert_eq!(h.borrow().local.as_ref().unwrap().nmi, nmi);
+        h.release_read();
+    }
+}

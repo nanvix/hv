@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Activity, Directory, Fixed, MAX_VPS, Outcome, Receipt, Records, Visit};
+use super::{Activity, Directory, MAX_VPS, Outcome, Pend, Receipt, Records, Visit};
 use crate::directory::ipi::spec::bits;
 use vstd::prelude::*;
 
@@ -11,7 +11,9 @@ verus! {
 pub(super) proof fn lemma_visit<R, M: Records<R>>(
     d: &Directory<R, M>,
     p: u64,
-    q: Fixed,
+    dest: u64,
+    logical: bool,
+    pend: Pend,
     visits: Seq<Visit>,
     v: Visit,
     before: Outcome,
@@ -19,8 +21,8 @@ pub(super) proof fn lemma_visit<R, M: Records<R>>(
 )
     requires
         visits.len() < MAX_VPS,
-        d.fixed_scan(p, q, visits, before),
-        d.fixed_visit(p, q, visits.len() as int, v),
+        d.bus_scan(p, dest, logical, pend, visits, before),
+        d.bus_visit(p, dest, logical, pend, visits.len() as int, v),
         after.empty_destination == (before.empty_destination && v.result is NotNamed),
         bits(after.wake) == if v.result matches Receipt::Taken(Activity::Halted) {
             bits(before.wake).update(visits.len() as int, true)
@@ -28,7 +30,7 @@ pub(super) proof fn lemma_visit<R, M: Records<R>>(
             bits(before.wake)
         },
     ensures
-        d.fixed_scan(p, q, visits.push(v), after),
+        d.bus_scan(p, dest, logical, pend, visits.push(v), after),
 {
     let n = visits.len() as int;
     let next = visits.push(v);
