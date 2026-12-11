@@ -137,10 +137,10 @@ that stays unproven; see each path's "Nothing checks".
   hv-spec permits at a child's VP: its VMM, or a VP of its partition. A dispatch's holds of its VP's own side are all
   of the side of the slot that it holds, and the VP's IPIs reach only VPs of that slot's partition, whose sides a send
   holds only to find its targets and deliver to them (hv-vp's `Directory::send_ipi`): the dispatch holds the slot that
-  its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`), from
-  which the run's steps take the side and the bus that the ICRs send on, by their code, which is reviewed but not
-  proven (#2302). So the glue's bus decides only which VP the call dispatches (#2195). Before each entry, the
-  dispatch's hold (hv-vp's
+  its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`), from which
+  its own holds of the side (`latch::latch_hold`, `shown_cr8`, `run_page_deadline`) and the run's steps take the side
+  and the bus that the ICRs send on, by their code, which is reviewed but not proven (#2302). So the glue's bus
+  decides only which VP the call dispatches (#2195). Before each entry, the dispatch's hold (hv-vp's
   `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if it's due, then its take of what the entry injects
   (`Inject`), an unchanged write when it injects nothing fresh. The step linearizes at that write even when it
   injects the PIC's vector, which the run page keeps:
@@ -170,11 +170,11 @@ that stays unproven; see each path's "Nothing checks".
   only deliveries write a shut-down VP's side meanwhile, and the port's next hold finds the side clean, with the
   mark's events but a latched SIPI. A VP that its dispatch's run shut down gets there too: the run leaves the side
   dirty, but the glue parks the VP shut with a view that hasn't seen the run, and the port's first hold of it
-  refreshes the view from the side, which marks the side. The port stops hv on a dirty one, as on a slot that holds
-  no APIC side, which no dispatch reaches, by the run's code, which is reviewed but not proven (#2302): a dispatch
-  writes another VP's side only to deliver its VP's IPIs, which `grow` the side and leave it as clean as it was
-  (`LocalHistory`), and its other writes are all of the side of the slot that it holds, the one that its APIC bus
-  names (#2195). The stop stays, as a guard.
+  refreshes the view from the side, which marks the side. The port stops hv on a dirty one, as on a slot that holds no
+  APIC side. No dispatch makes a shut-down VP's side dirty, by the dispatch's and its run's code, which is reviewed
+  but not proven (#2302): a dispatch writes another VP's side only to deliver its VP's IPIs, which `grow` the side and
+  leave it as clean as it was (`LocalHistory`), and its other writes are all of the side of the slot that it holds,
+  the one that its APIC bus names (#2195). The stop stays, as a guard.
 - **A finalized child's AssertVirtualInterrupt** in hv-spec has one `InterruptVisit` step per visited VP,
   ordered by VP index (`hypercall::interrupt::scan`). Each step has its own before and after in one APIC hold.
   Other CPUs may act between holds; neither the wake set nor the empty-destination count requires sampling a
