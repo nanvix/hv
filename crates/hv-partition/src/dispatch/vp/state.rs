@@ -682,12 +682,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             ran,
                         ),
                         Error::Invalid(Reason::Buffer) => proofs::lemma_apic_set_short(input@, ran),
-                        Error::Invalid(Reason::State) => {
-                            // Dormant until S14 (#2049), which gives a VP of a stage B child in
-                            // setup its `APIC` state.
-                            self.lemma_stage_a(pre@);
-                            hv_spec::state::proofs::lemma_stage_a(pre@);
-                        },
                         _ => proofs::lemma_apic_set_failed(e, input@, ran),
                     }
                 }

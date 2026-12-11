@@ -644,9 +644,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `ApicBase`'s included (`hypercall::vp::unlatched`, `lemma_set_state_latches`, #2042). hv-partition refines the
     call in stage A, where nothing latches, and a stage B VP's SetVpRegisters, XSAVE state, and `APIC` state (#2159).
     hv's VP port drops the latches that a VP's APIC side keeps, once INIT and SIPI latch there (#2046), in those same
-    writes, under the side's lock (#2048): the internal activity state's (`Vps::set_apic`) and, for a held VP, the
-    `APIC` state's (`Vps::set_apic_state`), through which hv-partition's table writes a held VP's `APIC` state
-    (#2159); the setup restore remains in S14 (#2049).
+    writes: the internal activity state's (`Vps::set_apic`) and the `APIC` state's (`Vps::set_apic_state`).
+    They update the claimed record's side in setup (#2049) or the held VP's side under its lock (#2048, #2159).
   - hv-partition's table keeps each child's stage, dormant until S15 (#2050) turns stage B on. FinalizePartition
     refuses a stage B child whose VPs share an APIC ID, and GetVpRegisters reads the registers that a stage B VP's APIC
     side holds from there (`Vps::get_apic`): IA32_APIC_BASE and `InitialApicId`, and IA32_TSC_DEADLINE, CR8, and the
@@ -665,9 +664,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     writes it only if both pass (`Vps::set_apic_state`), so that a state that the VP can't hold fails first, as the
     model decodes it. The dispatcher's GET_VP_STATE and SET_VP_STATE hand them a stage B child's VP's `APIC` state,
     as hv-spec's `decode::vp::apic_state_call` decodes the calls, and fail with FEATURE_UNAVAILABLE for any other VP
-    (#2159). In setup GetVpState reads the claimed record's APIC registers and pending events, so the state is
-    `state_of(pre.vp(v))` without a refresh or a stage A dormancy premise. Only SetVpState still refuses a setup
-    `APIC` state until its restore path lands in S14 (#2049).
+    (#2159). In setup both calls act on the claimed record's side at the incoming state, without refreshing the
+    VP: GetVpState returns `state_of(pre.vp(v))`, and SetVpState validates against that VP and replaces its
+    APIC state and pending events only after the register page also passes (#2049).
   - Stage B AssertVirtualInterrupt (0303h): setup uses the exclusively held partition state (#2045).
     After finalization, `handles` supplies the actual receiver holds; `scan::spec::execution` pairs each with
     one system step in ascending index order. Other CPUs may run between holds. Lowest priority stops at the

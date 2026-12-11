@@ -1380,10 +1380,28 @@ fn a_stage_b_vps_apic_state_restores_through_its_apic_side_over_the_register_pag
     let mut t = child(3);
     t.children[1].as_mut().unwrap().apic = true;
     assert_eq!(create_vp(&mut t, 1, 2, [0x30, 0x31]), Ok(()));
+    let mut setup = t.vps.get_apic_state(1, 2);
+    setup[21] = 4;
     assert_eq!(
-        set_vp_apic_state(&mut t, 1, 2, 1, &[0; 44], &[]),
-        Err(Error::Invalid(Reason::State))
+        set_vp_apic_state(&mut t, 1, 2, 0, &setup, &[]),
+        Err(Error::Invalid(Reason::Buffer))
     );
+    assert_eq!(
+        set_vp_apic_state(&mut t, 1, 2, 1, &[0; 44], &[(ES, INVALID)]),
+        Err(Error::Invalid(Reason::Parameter))
+    );
+    assert_eq!(
+        set_vp_apic_state(&mut t, 1, 2, 1, &setup, &[(ES, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert!(register_page(&t, 1, 2) == page_of(&[(ES, INVALID)]));
+    assert_eq!(t.vps.get_apic_state(1, 2)[21], 0);
+    assert_eq!(
+        set_vp_apic_state(&mut t, 1, 2, 1, &setup, &[(RAX, 8)]),
+        Ok(())
+    );
+    assert_eq!(t.vps.get_apic_state(1, 2), setup);
+    assert_eq!(word_at(&register_page(&t, 1, 2), 8), 8);
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     t.vps.events.insert((1, 2), [0x30].into());
     let (r, _, first) = get_vp_apic_state(&mut t, 1, 2, 1, &[]);

@@ -141,8 +141,9 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
     below 16 never pend.
 
   The timer's count registers read 0 and take only 0. Before finalization, `GetVpState` reads the
-  APIC registers and the pending NMI from the claimed VP record, without taking a slot lock or
-  changing the VP. After finalization it reads both from the slot's APIC side in one lock hold.
+  APIC registers and the pending NMI from the claimed VP record. `SetVpState` restores that same side
+  only if both the APIC state and the register page are valid. Finalization moves the restored side
+  to the slot; subsequent reads and restores use its lock.
 - **The TLFS register names:**
   - `ApicBase`: IA32_APIC_BASE;
   - `InitialApicId`: the VP's APIC ID, set during setup and unique within the partition; the VP index by default;
