@@ -5,6 +5,8 @@
 //! (`lemma_t6_view`). A step that `p` takes part in changes `p`'s view as the step and that view
 //! say: an exit, an injection, or a run of one of its VPs, an interrupt made pending at one, or a
 //! hypercall on its behalf (`calls`); every other step keeps its view (`unobserved`).
+//! `lemma_t6_view` proves each kind of step in a lemma of its own: one query over every kind
+//! exceeds the rlimit with a solver of its own (`-V spinoff-all`).
 use vstd::prelude::*;
 
 use super::alike::*;
@@ -191,24 +193,20 @@ pub proof fn lemma_observed_exit(
     }
 }
 
-/// Every step acts alike on states that `p` can't tell apart: one that `p` takes part in changes
-/// `p`'s view as the step and that view say, and every other step keeps the view in both.
-pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: State, p: PartitionId)
+/// An exit, an injection, an event put back, or a run of the VP that a CPU runs acts alike on
+/// states that `p` can't tell apart.
+proof fn lemma_view_vp_step(s1: State, s2: State, step: Step, t1: State, t2: State, p: PartitionId)
     requires
         p != ROOT,
         inv(s1),
-        inv(s2),
-        observe(s1, p) == observe(s2, p),
+        keeps_view(s1, s2, p),
         next(s1, t1, step),
         next(s2, t2, step),
+        step is Exit || step is Inject || step is Untake || step is Run,
     ensures
-        observe(t1, p) == observe(t2, p),
+        keeps_view(t1, t2, p),
 {
-    lemma_view_keeps(s1, s2, p);
     match step {
-        Step::Hypercall { cpu, call, outcome, len } => {
-            lemma_observed_call(s1, s2, t1, t2, p, cpu, call, outcome, len);
-        },
         Step::Exit { cpu, .. }
         | Step::Inject { cpu, .. }
         | Step::Untake { cpu, .. }
@@ -236,6 +234,22 @@ pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: Stat
                 lemma_keeps_view_both(s1, s2, t1, t2, p);
             }
         },
+        _ => {},
+    }
+}
+
+/// A device interrupt acts alike on states that `p` can't tell apart.
+proof fn lemma_view_device(s1: State, s2: State, step: Step, t1: State, t2: State, p: PartitionId)
+    requires
+        p != ROOT,
+        keeps_view(s1, s2, p),
+        next(s1, t1, step),
+        next(s2, t2, step),
+        step is DeviceInterrupt,
+    ensures
+        keeps_view(t1, t2, p),
+{
+    match step {
         Step::DeviceInterrupt { route } => {
             if observed(s1, step, p) {
                 assert(s2.vp(route.target) == s1.vp(route.target));
@@ -246,6 +260,22 @@ pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: Stat
                 lemma_keeps_view_both(s1, s2, t1, t2, p);
             }
         },
+        _ => {},
+    }
+}
+
+/// An IPI acts alike on states that `p` can't tell apart.
+proof fn lemma_view_ipi(s1: State, s2: State, step: Step, t1: State, t2: State, p: PartitionId)
+    requires
+        p != ROOT,
+        keeps_view(s1, s2, p),
+        next(s1, t1, step),
+        next(s2, t2, step),
+        step is Ipi,
+    ensures
+        keeps_view(t1, t2, p),
+{
+    match step {
         Step::Ipi { cpu, target, .. } => {
             if observed(s1, step, p) {
                 assert(runs_vp_of(s1, cpu, p));
@@ -258,7 +288,23 @@ pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: Stat
                 lemma_keeps_view_both(s1, s2, t1, t2, p);
             }
         },
-        Step::Expire { vp, .. } | Step::InterruptVisit { vp, .. } => {
+        _ => {},
+    }
+}
+
+/// A stage B VP's timer expiry acts alike on states that `p` can't tell apart.
+proof fn lemma_view_expire(s1: State, s2: State, step: Step, t1: State, t2: State, p: PartitionId)
+    requires
+        p != ROOT,
+        keeps_view(s1, s2, p),
+        next(s1, t1, step),
+        next(s2, t2, step),
+        step is Expire,
+    ensures
+        keeps_view(t1, t2, p),
+{
+    match step {
+        Step::Expire { vp, .. } => {
             if observed(s1, step, p) {
                 assert(s2.vp(vp) == s1.vp(vp));
                 lemma_view_with_vp(s1, s2, p, vp, t1.vp(vp));
@@ -268,11 +314,87 @@ pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: Stat
                 lemma_keeps_view_both(s1, s2, t1, t2, p);
             }
         },
-        _ => {
-            lemma_unobserved_env(s1, step, t1, p);
-            lemma_unobserved_env(s2, step, t2, p);
-            lemma_keeps_view_both(s1, s2, t1, t2, p);
+        _ => {},
+    }
+}
+
+/// A finalized AssertVirtualInterrupt's hold of a VP acts alike on states that `p` can't tell
+/// apart: what a VP of `p` takes comes from the call, and its new state from its own.
+proof fn lemma_view_visit(s1: State, s2: State, step: Step, t1: State, t2: State, p: PartitionId)
+    requires
+        p != ROOT,
+        keeps_view(s1, s2, p),
+        next(s1, t1, step),
+        next(s2, t2, step),
+        step is InterruptVisit,
+    ensures
+        keeps_view(t1, t2, p),
+{
+    match step {
+        Step::InterruptVisit { vp, .. } => {
+            if observed(s1, step, p) {
+                assert(s2.vp(vp) == s1.vp(vp));
+                lemma_view_with_vp(s1, s2, p, vp, t1.vp(vp));
+            } else {
+                lemma_unobserved_env(s1, step, t1, p);
+                lemma_unobserved_env(s2, step, t2, p);
+                lemma_keeps_view_both(s1, s2, t1, t2, p);
+            }
         },
+        _ => {},
+    }
+}
+
+/// The other steps, which `p` doesn't take part in, keep its view in both states.
+proof fn lemma_view_other(s1: State, s2: State, step: Step, t1: State, t2: State, p: PartitionId)
+    requires
+        p != ROOT,
+        keeps_view(s1, s2, p),
+        next(s1, t1, step),
+        next(s2, t2, step),
+        !(step is Hypercall),
+        !(step is Exit),
+        !(step is Inject),
+        !(step is Untake),
+        !(step is Run),
+        !(step is DeviceInterrupt),
+        !(step is Ipi),
+        !(step is Expire),
+        !(step is InterruptVisit),
+    ensures
+        keeps_view(t1, t2, p),
+{
+    lemma_unobserved_env(s1, step, t1, p);
+    lemma_unobserved_env(s2, step, t2, p);
+    lemma_keeps_view_both(s1, s2, t1, t2, p);
+}
+
+/// Every step acts alike on states that `p` can't tell apart: one that `p` takes part in changes
+/// `p`'s view as the step and that view say, and every other step keeps the view in both.
+pub proof fn lemma_t6_view(s1: State, s2: State, step: Step, t1: State, t2: State, p: PartitionId)
+    requires
+        p != ROOT,
+        inv(s1),
+        inv(s2),
+        observe(s1, p) == observe(s2, p),
+        next(s1, t1, step),
+        next(s2, t2, step),
+    ensures
+        observe(t1, p) == observe(t2, p),
+{
+    lemma_view_keeps(s1, s2, p);
+    match step {
+        Step::Hypercall { cpu, call, outcome, len } => {
+            lemma_observed_call(s1, s2, t1, t2, p, cpu, call, outcome, len);
+        },
+        Step::Exit { .. } | Step::Inject { .. } | Step::Untake { .. } | Step::Run { .. } => {
+            lemma_view_vp_step(s1, s2, step, t1, t2, p);
+        },
+        Step::DeviceInterrupt { .. } => lemma_view_device(s1, s2, step, t1, t2, p),
+        Step::Ipi { .. } => lemma_view_ipi(s1, s2, step, t1, t2, p),
+        Step::Expire { .. } => lemma_view_expire(s1, s2, step, t1, t2, p),
+        Step::InterruptVisit { .. } => lemma_view_visit(s1, s2, step, t1, t2, p),
+        _ => lemma_view_other(s1, s2, step, t1, t2, p),
     }
     lemma_keeps_view_sym(t1, t2, p);
     lemma_keeps_view(t2, t1, p);
