@@ -109,6 +109,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         ensures
             r is Some <==> input_valid(q@.kind, q.logical, q.vector as nat),
             r matches Some((out, trace)) ==> self.finalized_scan(p, q, trace@, out),
+            r matches Some((out, trace)) ==> trace@.destinations(q@, out),
     {
         if !q.valid() {
             return None;
@@ -117,7 +118,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             Kind::Fixed | Kind::LowestPriority => {
                 let f = checked_fixed(q);
                 if matches!(q.kind, Kind::LowestPriority) {
-                    return Some(self.directory.deliver_lowest(p as u64, cpu, f, kicks));
+                    let r = self.directory.deliver_lowest(p as u64, cpu, f, kicks);
+                    proof {
+                        self.directory.lemma_destinations(p as u64, q, r.1@, r.0);
+                    }
+                    return Some(r);
                 }
                 self.directory.deliver_fixed(p as u64, cpu, f, kicks)
             },
@@ -125,7 +130,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             Kind::Lint0 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint0, kicks),
             Kind::Lint1 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint1, kicks),
         };
-        Some((out, Ghost(Trace { visits: _visits@, receiver: None })))
+        let ghost trace = Trace { visits: _visits@, receiver: None };
+        proof {
+            self.directory.lemma_destinations(p as u64, q, trace, out);
+        }
+        Some((out, Ghost(trace)))
     }
 
     /// Pulse the claimed side itself; its LVT, not the request, supplies the vector and receipt.
