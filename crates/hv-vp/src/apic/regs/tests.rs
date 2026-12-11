@@ -203,6 +203,25 @@ fn write(
     super::write(lock, instance, entries, width, Tracked::assume_new())
 }
 
+/// Sets the side's dirty bit, as a dispatch's hold or FinalizePartition's `store` leaves it.
+fn make_dirty(lock: &RwLock<LocalCell, LocalPred>) {
+    let (LocalCell { local, clock }, handle) = lock.acquire_write();
+    let mut l = local.expect("an APIC side");
+    l.dirty = true;
+    handle.release_write(LocalCell {
+        local: Some(l),
+        clock,
+    });
+}
+
+/// The side's dirty bit.
+fn is_dirty(lock: &RwLock<LocalCell, LocalPred>) -> bool {
+    let handle = lock.acquire_read();
+    let dirty = handle.borrow().local.as_ref().expect("an APIC side").dirty;
+    handle.release_read();
+    dirty
+}
+
 #[test]
 fn a_hold_reads_the_sides_registers() {
     let mut l = Local::power_up(2);
@@ -231,11 +250,15 @@ fn a_hold_writes_every_entry_or_none() {
             .expect("an APIC side")
             .0
     };
-    // The hold returns CR8, the TPR's class, as it leaves the side.
+    // The hold returns CR8, the TPR's class, as it leaves the side, and leaves the side clean, as
+    // the port's holds all do, even when it refuses the write.
+    make_dirty(&lock);
     assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 3)]), Some((false, 0)));
+    assert!(!is_dirty(&lock));
     assert_eq!((read_from().cr8, read_from().activity), (0, 0));
+    make_dirty(&lock);
     assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 2)]), Some((true, 4)));
-    // The write drops the latches, and leaves the side clean, as the port's holds all do.
+    // The write drops the latches.
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
     assert_eq!((l.init, l.sipi, l.dirty), (false, None, false));

@@ -578,8 +578,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     or drop a latched SIPI as an INIT latches, and keeps its other registers (#2159). hv-vp's VP port shows the
     events' bound through a dirty bit on the VP's APIC side, which every write but a delivery sets and the port's
     holds clear as they mark the side, and hv-partition's stage B calls show it from the port's contract (#2185).
-    The port stops hv if it finds a shut-down VP's side dirty, which only DispatchVp's glue could cause, by handing
-    a dispatch another VP's side (`Child::apic_bus`, which docs/TRUSTED.md trusts; #2195 is to verify it).
+    The port's calls that read or write a shut-down VP's side stop hv if they find it dirty, after the hold that
+    refreshed the VP's view, which marks the side without that check; only DispatchVp's glue could cause it, by
+    handing a dispatch another VP's side (`Child::apic_bus`, which docs/TRUSTED.md trusts; #2195 is to verify it).
     TranslateGva's result in the model: hv-hwspec's linear translation in the VP's paging mode, through the words
     that the child can read; a present PDPTE with a reserved bit, which MOV to CR3 refuses, fails it; and
     hv-partition's TranslateGva and the dispatcher proving their output against it, through the VP's register page
