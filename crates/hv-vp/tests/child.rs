@@ -1964,6 +1964,102 @@ fn a_stage_b_vp_starts_another_with_init_and_sipi() {
 }
 
 #[test]
+fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
+    let dir = idle(|rec| rec.apic = true);
+    add(&dir, 9, |rec| {
+        rec.apic = true;
+        signature(rec, 0x806c1);
+        rec.block.set_reg(Reg::Rip, 0x1234);
+    });
+    let (lock, history) = dir.slot(0, 0).local();
+    store(lock, history, Some(x2apic(&[])));
+    let (lock, history) = dir.slot(0, 9).local();
+    let mut local = Local::power_up(9);
+    assert!(
+        local
+            .vlapic
+            .set_apic_base(local.vlapic.apic_base() | 0x400, 39)
+    );
+    local.activity = Side::Halted;
+    store(lock, history, Some(local));
+    let latches = || {
+        let hold = lock.acquire_read();
+        let l = hold.borrow().local.as_ref().unwrap();
+        let seen = (l.init, l.sipi, l.activity);
+        hold.release_read();
+        seen
+    };
+    let mut hv = Hv {
+        bus: Some(&dir),
+        ..Hv::default()
+    };
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let write = msr_exit(0x830, true);
+    let mut wake = WakeSet::default();
+    wake.0[1] = 1 << 1; // VP 9.
+    // VP 0's INIT latches at the halted VP 9 and wakes it.
+    cpu.script([with_edx_eax((9 << 32) | 0xc500, write, 2)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(Stop::Interrupted)
+    );
+    // hvdrv dispatches VP 9 before the SIPI comes, as Linux's AP startup gives it time to: the
+    // dispatch applies the INIT, and VP 9 waits for a SIPI, so it returns halted without an entry.
+    let mut receiver = Hv {
+        bus: Some(&dir),
+        vp: 9,
+        ..Hv::default()
+    };
+    let mut other = Cpu::new(1, caps());
+    let mut other_binding = Binding { cpu: 1, last: None };
+    let (outcome, shut) = dispatch(
+        &mut other,
+        &mut other_binding,
+        dir.slot(0, 9),
+        9,
+        &mut receiver,
+        RULES,
+        Ghost::assume_new(),
+    );
+    assert_eq!((outcome, shut.is_none()), (Ok(Stop::Halted), true));
+    assert_eq!(receiver.entries, 0);
+    assert_eq!(latches(), (false, None, Side::WaitForSipi));
+    // VP 0's SIPI finds VP 9 waiting for one: it latches, and wakes VP 9 again.
+    cpu.script([with_edx_eax((9 << 32) | 0x69a, write, 2)]);
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(Stop::Interrupted)
+    );
+    assert_eq!(latches(), (false, Some(0x9a), Side::WaitForSipi));
+    assert_eq!(hv.wakes, [wake, wake]);
+    // VP 9's next dispatch starts it at the SIPI's page, and runs it.
+    other.script([Run::exit(IO, 1)]);
+    let (outcome, shut) = dispatch(
+        &mut other,
+        &mut other_binding,
+        dir.slot(0, 9),
+        9,
+        &mut receiver,
+        RULES,
+        Ghost::assume_new(),
+    );
+    assert_eq!((outcome, shut.is_none()), (Ok(exit(IO, 1)), true));
+    assert_eq!(receiver.entries, 1);
+    assert_eq!(latches(), (false, None, Side::Active));
+    let slot = dir.slot(0, 9);
+    let mut claim = slot.hold(1).expect("an idle VP");
+    let b = &claim.get_mut().block;
+    let started = (
+        b.reg(Reg::Selector(Segment::Cs)),
+        b.reg(Reg::Base(Segment::Cs)),
+        b.reg(Reg::Rip),
+    );
+    slot.park(claim);
+    assert_eq!(started, (0x9a00, 0x9_a000, 0));
+}
+
+#[test]
 fn a_stage_a_icr_still_goes_to_the_vmm_without_waking_anyone() {
     let dir = idle(|_| {});
     let mut hv = Hv::default();
