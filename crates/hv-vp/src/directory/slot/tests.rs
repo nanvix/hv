@@ -32,7 +32,11 @@ pub fn frame() -> u64 {
 }
 
 fn create(slot: &Slot<u64, Frames>, frame: u64) -> Claim<u64, Frames> {
-    slot.create(frame, Tracked::assume_new()).ok().unwrap().0
+    create_marked(slot, frame).0
+}
+
+fn create_marked(slot: &Slot<u64, Frames>, frame: u64) -> Created<u64, Frames> {
+    slot.create(frame, Tracked::assume_new()).ok().unwrap()
 }
 
 #[test]
@@ -227,6 +231,75 @@ fn a_delivery_names_the_cpu_that_runs_the_vp_once_its_hold_ended() {
     let handle = lock.acquire_read();
     assert!(handle.borrow().local.as_ref().is_some_and(|l| l.nmi));
     handle.release_read();
+}
+
+verus! {
+
+fn target() -> Ghost<VpRef> {
+    Ghost(VpRef { partition: 1, index: 0 })
+}
+
+fn addressed_fixed(
+    slot: &Slot<u64, Frames>,
+    vector: u8,
+    _mark: &mut Tracked<LocalHistory::mark>,
+) -> Option<addressed::FixedReceipt> {
+    slot.assert_fixed(target(), vector, Tracked(_mark.borrow_mut())).0
+}
+
+} // verus!
+#[test]
+fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
+    let directory = super::super::tests::directory();
+    let slot = directory.slot(1, 0);
+    let (claim, mut mark) = create_marked(slot, frame());
+    assert!(addressed_fixed(slot, 0x41, &mut mark).is_none());
+    let (lock, history) = slot.local();
+    let l = Local::power_up(0);
+    let before = l.state();
+    store(lock, history, Some(l));
+    slot.park(claim);
+    assert!(addressed_fixed(slot, 0x41, &mut mark).unwrap().was_dirty);
+    assert!(!addressed_fixed(slot, 0x41, &mut mark).unwrap().was_dirty);
+    let h = lock.acquire_read();
+    let l = h.borrow().local.as_ref().unwrap();
+    assert_eq!(l.state(), before);
+    assert!(!l.dirty);
+    h.release_read();
+}
+
+#[test]
+fn addressed_fixed_on_a_runner_takes_a_pending_vector_edge_triggered() {
+    let directory = super::super::tests::directory();
+    let slot = directory.slot(1, 0);
+    let (claim, mut mark) = create_marked(slot, frame());
+    let (lock, history) = slot.local();
+    let mut l = Local::power_up(0);
+    assert!(l.vlapic.set_apic_base(0xfee0_0d00, 39));
+    assert!(l.vlapic.wrmsr(0x80f, 0x1ff).is_some());
+    assert!(l.vlapic.wrmsr(0x808, 0x70).is_some());
+    store(lock, history, Some(l));
+    slot.park(claim);
+    let running = slot.run(slot.hold(0).ok().unwrap(), 1);
+    let sent = slot.deliver(
+        target(),
+        Sender::Vmm,
+        Pend::Fixed {
+            vector: 0x91,
+            level: true,
+        },
+    );
+    assert!(sent.0.is_some());
+    let r = addressed_fixed(slot, 0x91, &mut mark).unwrap();
+    assert_eq!(r.cached, (0, 7));
+    assert!(r.was_dirty);
+    let h = lock.acquire_read();
+    let l = h.borrow().local.as_ref().unwrap();
+    assert_eq!(l.vlapic.rdmsr(0x824), Some(1 << 17), "IRR keeps the vector");
+    assert_eq!(l.vlapic.rdmsr(0x81c), Some(0), "TMR now says edge");
+    assert!(!l.dirty);
+    h.release_read();
+    slot.park(running);
 }
 
 #[test]
