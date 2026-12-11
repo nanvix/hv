@@ -1,10 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Destination-based VMM interrupt requests and results, and the VP port's setup delivery contract.
+//! Destination-based VMM interrupt requests and the VP port's two delivery contracts.
 
 use hv_abi_verus::vp::WakeSet;
 pub use hv_hypercall::call::event::{Kind, Request};
+use hv_shootdown::partition::Kick;
 #[cfg(verus_only)]
 use hv_spec::hypercall::interrupt::input_valid;
 use hv_spec::prim::VpIndex;
@@ -55,6 +56,30 @@ pub trait SetupInterrupts: Vps {
                 took@,
                 final(self).vps(p as nat),
             ),
+    ;
+}
+
+pub trait FinalizedInterrupts: Vps {
+    type Trace;
+
+    /// The outcome and ordered receiver observations of this port, not a table snapshot.
+    spec fn observed(&self, p: u16, q: Request, t: Self::Trace, out: Outcome) -> bool;
+
+    /// The caller has validated the request and keeps membership stable through this call.
+    /// The port owns delivery, runner kicks and empty-destination accounting.
+    fn scan_interrupt<K: Kick>(&self, p: u16, cpu: u64, q: Request, kicks: &K) -> (r: (
+        Outcome,
+        Ghost<Self::Trace>,
+    ))
+        requires
+            self.wf(),
+            self.phase(p as nat) == Some(hv_spec::state::Phase::Finalized),
+            cpu < self.cpus(),
+            input_valid(q@.kind, q.logical, q.vector as nat),
+            forall|i: nat| #[trigger]
+                self.vps(p as nat).contains_key(i) ==> stage_b(self.vps(p as nat)[i]),
+        ensures
+            self.observed(p, q, r.1@, r.0),
     ;
 }
 

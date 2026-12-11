@@ -101,8 +101,10 @@ flowchart TD
   For `AssertVirtualInterrupt`, the input-page reader and both VP delivery paths share one request type.
   The table checks the request and its child before touching a receiver. In setup it writes the
   delivery's 32 wake bytes to the dispatcher's output buffer, leaving the rest alone. Refusals write
-  nothing. A finalized child hands its checked operands to the [ordered receiver scan](vlapic.md)
-  without writing output. The control-word decoder still rejects `0303h` until the scan and return are wired.
+  nothing. For a finalized child the table keeps membership stable while the VP port runs the
+  [ordered receiver scan](vlapic.md). That port owns the kicks and counts an empty destination once.
+  The table returns the scan's outcome and hold trace internally, not a single post-state or a successful
+  ABI reply. The output buffer stays untouched and `0303h` stays disabled pending the finalized return.
 - **One write out:** at the end of the execution, hv writes the call's outputs once. A simple call writes all of
   them, such as the new partition's ID or the log records; a rep call writes only the output elements of the reps
   that this execution completed, so an earlier execution's elements stay. For an output page, hv re-checks the

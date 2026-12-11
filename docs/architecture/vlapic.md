@@ -126,7 +126,8 @@ flowchart LR
   then returns the selected scan's outcome and ordered holds without rereading the VPs or counting another
   miss. Its empty-destination result depends only on the APICs observed in the visited prefix, not on
   their activity or wake bits. A named drop is still a match, even when lowest priority passes it over.
-  The `0303h` dispatcher is not yet wired to this port.
+  The table runs the selected scan before releasing its membership hold. It hands back the scan's
+  actual result internally; the finalized `0303h` ABI return is not yet wired.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts

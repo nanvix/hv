@@ -5,68 +5,78 @@
 
 use hv_abi_verus::hypercall::{Status, status};
 use hv_hypercall::page::Page;
+use hv_shootdown::partition::Kick;
 use hv_spec::hypercall::Output;
 use hv_spec::state::State;
 use vstd::prelude::*;
 
 use super::{
-    AddressSpace, Iommu, Partitions, Request, RootEpt, SetupDelivery, SetupInterrupts, Shootdown,
+    AddressSpace, Iommu, Outcome, Partitions, Request, RootEpt, SetupDelivery, SetupInterrupts,
+    Shootdown,
 };
+use crate::ports::interrupt::FinalizedInterrupts;
 
 verus! {
 
-pub enum Start {
+pub enum Start<T> {
     Refused(Status),
-    Setup { written: usize },
-    Finalized { partition: u16, request: Request },
+    Setup { written: usize, post: Ghost<State>, answer: Ghost<Output> },
+    /// The receivers have been visited. This is not a single-state completion or an ABI reply.
+    Scanned { partition: u16, request: Request, out: Outcome, trace: Ghost<T> },
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: SetupInterrupts> Partitions<
-    A,
-    S,
-    E,
-    I,
-    V,
-> {
-    /// Only setup has a delivery to write to the dispatcher's output buffer. A refusal or a
-    /// handoff to the finalized scan leaves the entire buffer alone.
-    pub fn start_virtual_interrupt(
+impl<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: SetupInterrupts + FinalizedInterrupts,
+> Partitions<A, S, E, I, V> {
+    /// Keep the table borrow through selection and delivery. Only setup has a single-state
+    /// reply; the finalized return needs the observations from this scan.
+    pub fn start_virtual_interrupt<K: Kick>(
         &mut self,
         input: &Page,
         reply: &mut Page,
+        cpu: u64,
+        kicks: &K,
         pre: Ghost<State>,
-    ) -> (r: (Start, Ghost<State>, Ghost<Output>))
+    ) -> (r: Start<V::Trace>)
         requires
             old(self).refines(pre@),
+            pre@.cpus.contains_key(cpu as nat),
         ensures
-            final(self).refines(r.1@),
+            final(self).wf(),
             crate::partition::o1::call::kept(*final(self), *old(self)),
-            !(r.0 is Setup) ==> *final(self) == *old(self),
-            super::spec::started(pre@, input@, r.0, r.1@, r.2@),
-            super::spec::wrote(r.0, r.2@, old(reply)@, final(reply)@),
+            r is Refused ==> *final(self) == *old(self),
+            r matches Start::Setup { post, .. } ==> final(self).refines(post@),
+            r matches Start::Scanned { partition, request, out, trace }
+                ==> final(self).observed_interrupt(partition, request, trace@, out),
+            super::spec::started(pre@, input@, r),
+            super::spec::wrote(r, old(reply)@, final(reply)@),
     {
         proof {
             crate::partition::o1::call::lemma_kept_refl(*self);
         }
         let (p, q) = match Request::from_page(input) {
             Some(pq) => pq,
-            None => return (Start::Refused(status::INVALID_PARAMETER), pre, Ghost(Output::None)),
+            None => return Start::Refused(status::INVALID_PARAMETER),
         };
         if !q.valid() {
-            return (Start::Refused(status::INVALID_PARAMETER), pre, Ghost(Output::None));
+            return Start::Refused(status::INVALID_PARAMETER);
         }
         let i = match self.slot(p) {
             Some(i) => i,
-            None => return (Start::Refused(status::INVALID_PARTITION_ID), pre, Ghost(Output::None)),
+            None => return Start::Refused(status::INVALID_PARTITION_ID),
         };
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
         }
         if !self.child_at(i).apic {
-            return (Start::Refused(status::FEATURE_UNAVAILABLE), pre, Ghost(Output::None));
+            return Start::Refused(status::FEATURE_UNAVAILABLE);
         }
         let (route, post, answer) = self.try_setup_interrupt(p, q, pre);
-        let start = match route {
+        match route {
             SetupDelivery::Invalid => Start::Refused(status::INVALID_PARAMETER),
             SetupDelivery::Delivered(out) => {
                 let ghost before = reply@;
@@ -74,11 +84,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: SetupInterrupts> Pa
                 proof {
                     assert(reply@.skip(written as int) =~= before.skip(written as int));
                 }
-                Start::Setup { written }
+                Start::Setup { written, post, answer }
             },
-            SetupDelivery::Finalized => Start::Finalized { partition: i as u16, request: q },
-        };
-        (start, post, answer)
+            SetupDelivery::Finalized => {
+                proof {
+                    super::proofs::lemma_child(*self, pre@, p as nat);
+                }
+                let partition = i as u16;
+                let (out, trace) = self.vps.scan_interrupt(partition, cpu, q, kicks);
+                Start::Scanned { partition, request: q, out, trace }
+            },
+        }
     }
 }
 

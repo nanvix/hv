@@ -4,7 +4,7 @@
 //! Destination-based VMM interrupts to setup records or finalized slot-owned APIC sides.
 
 pub use hv_partition::ports::interrupt::Receipts;
-use hv_partition::ports::interrupt::{Kind, Request, SetupInterrupts};
+use hv_partition::ports::interrupt::{FinalizedInterrupts, Kind, Request, SetupInterrupts};
 #[cfg(verus_only)]
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::Vps;
@@ -90,9 +90,46 @@ impl<
     }
 }
 
+impl<
+    B: ControlBlock + 'static,
+    M: Records<Record<B>> + Blocks<B> + 'static,
+> FinalizedInterrupts for Children<B, M> {
+    type Trace = Trace;
+
+    open spec fn observed(&self, p: u16, q: Request, t: Trace, out: Outcome) -> bool {
+        self.finalized_scan(p, q, t, out) && t.destinations(q@, out)
+    }
+
+    fn scan_interrupt<K: Kick>(&self, p: u16, cpu: u64, q: Request, kicks: &K) -> (
+        Outcome,
+        Ghost<Trace>,
+    ) {
+        let (out, _visits) = match q.kind {
+            Kind::Fixed | Kind::LowestPriority => {
+                let f = checked_fixed(q);
+                if matches!(q.kind, Kind::LowestPriority) {
+                    let r = self.directory.deliver_lowest(p as u64, cpu, f, kicks);
+                    proof {
+                        self.directory.lemma_destinations(p as u64, q, r.1@, r.0);
+                    }
+                    return r;
+                }
+                self.directory.deliver_fixed(p as u64, cpu, f, kicks)
+            },
+            Kind::Nmi => self.directory.deliver_nmi(p as u64, cpu, q.dest, q.logical, kicks),
+            Kind::Lint0 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint0, kicks),
+            Kind::Lint1 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint1, kicks),
+        };
+        let ghost trace = Trace { visits: _visits@, receiver: None };
+        proof {
+            self.directory.lemma_destinations(p as u64, q, trace, out);
+        }
+        (out, Ghost(trace))
+    }
+}
+
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
-    /// The table has selected a finalized APIC child and keeps its membership stable. The
-    /// directory matches against the live sides, counts misses, and kicks remote runners.
+    /// Validate a request supplied directly to the port before observing any receiver.
     pub fn deliver_finalized_interrupt<K: Kick>(
         &self,
         p: u16,
@@ -114,27 +151,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         if !q.valid() {
             return None;
         }
-        let (out, _visits) = match q.kind {
-            Kind::Fixed | Kind::LowestPriority => {
-                let f = checked_fixed(q);
-                if matches!(q.kind, Kind::LowestPriority) {
-                    let r = self.directory.deliver_lowest(p as u64, cpu, f, kicks);
-                    proof {
-                        self.directory.lemma_destinations(p as u64, q, r.1@, r.0);
-                    }
-                    return Some(r);
-                }
-                self.directory.deliver_fixed(p as u64, cpu, f, kicks)
-            },
-            Kind::Nmi => self.directory.deliver_nmi(p as u64, cpu, q.dest, q.logical, kicks),
-            Kind::Lint0 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint0, kicks),
-            Kind::Lint1 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint1, kicks),
-        };
-        let ghost trace = Trace { visits: _visits@, receiver: None };
-        proof {
-            self.directory.lemma_destinations(p as u64, q, trace, out);
-        }
-        Some((out, Ghost(trace)))
+        Some(self.scan_interrupt(p, cpu, q, kicks))
     }
 
     /// Pulse the claimed side itself; its LVT, not the request, supplies the vector and receipt.
