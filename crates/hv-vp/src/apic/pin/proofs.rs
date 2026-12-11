@@ -19,7 +19,10 @@ use super::spec::*;
 use crate::apic::history::LocalView;
 use crate::apic::proofs::*;
 use crate::apic::regs::spec::{reads_side, side_name, side_regs, tpr_class};
-use crate::apic::send::{proofs as send, spec::fixed_allows};
+use crate::apic::send::{
+    proofs as send,
+    spec::{arrival, fixed_allows},
+};
 use crate::apic::{Local, from_child, latch, lemma_sourced, sourced, tied, view_of};
 
 verus! {
@@ -142,19 +145,67 @@ pub(super) proof fn lemma_init(b: Local, a: Local, vp: VpRef)
     lemma_sourced(old, new, vp.partition);
 }
 
-/// The receiver's actual result supplies a receipt for hv-spec's finalized observation, including
-/// the same sourced pending events as `received`. Only this VP's state at the pulse matters.
+/// The same pin result applies to the complete VP's events. Its run-page PIC event is never
+/// an IRR arrival, an error interrupt, or an INIT/SIPI latch, even on a vector collision.
+pub(crate) proof fn lemma_pic_events(before: Set<Event>, vp: VpRef, post: Apic, r: PinReceipt)
+    requires
+        forall|e: Event| #[trigger] before.contains(e) && e.source is Pic ==> e.vector < 256,
+    ensures
+        ({
+            let after = events(before, vp, post, r);
+            let pic = before.filter(|e: Event| e.source is Pic);
+            &&& after == events(vlapic_events(before), vp, post, r).union(pic)
+            &&& after.filter(|e: Event| e.source is Pic) == pic
+        }),
+{
+    let side = vlapic_events(before);
+    let pic = before.filter(|e: Event| e.source is Pic);
+    let after = events(before, vp, post, r);
+    match r {
+        PinReceipt::Fixed(v) => {
+            let arrived = arrival(before, IrqSource::Vmm, v, true);
+            assert(vlapic_events(arrived) =~= arrival(side, IrqSource::Vmm, v, true));
+            assert(arrived.filter(|e: Event| e.source is Pic) =~= pic);
+            send::lemma_written_with_pic(arrived, post, vp);
+        },
+        PinReceipt::Signal(Signal::Init) => {
+            let kept = before.filter(|e: Event| !is_sipi(e));
+            let local = side.filter(|e: Event| !is_sipi(e));
+            assert(kept =~= local.union(pic));
+            assert((exists|e: Event| #[trigger] kept.contains(e) && is_init(e)) == (exists|e: Event|
+             #[trigger]
+                local.contains(e) && is_init(e))) by {
+                if exists|e: Event| #[trigger] kept.contains(e) && is_init(e) {
+                    let e = choose|e: Event| #[trigger] kept.contains(e) && is_init(e);
+                    assert(local.contains(e));
+                }
+                if exists|e: Event| #[trigger] local.contains(e) && is_init(e) {
+                    let e = choose|e: Event| #[trigger] local.contains(e) && is_init(e);
+                    assert(kept.contains(e));
+                }
+            }
+        },
+        _ => {},
+    }
+    assert(after =~= events(side, vp, post, r).union(pic));
+    assert(after.filter(|e: Event| e.source is Pic) =~= pic) by {
+        broadcast use vstd::set::Set::lemma_map_by_contains;
+
+    }
+}
+
+/// The receiver's actual result supplies hv-spec's receipt. Apply its event change to the VP's
+/// own events: those of the claimed side in setup, or those including the PIC after finalization.
 pub proof fn lemma_model(x: Vp, vp: VpRef, b: LocalView, a: LocalView, pin: Pin, r: PinReceipt)
     requires
         pulsed(b, a, vp, pin, r),
         apic_of(x) == b.apic,
         base(x.regs) == b.base,
-        x.events == b.events,
     ensures
         ({
             let t = outcome(b.apic, pin, a.apic, r);
             &&& lint_receipt(x, pin, t.0, t.1)
-            &&& received(x, vp, vmm(t.0), t.1).events == a.events
+            &&& received(x, vp, vmm(t.0), t.1).events == events(x.events, vp, a.apic, r)
             &&& t.1 is Dropped ==> a == b
         }),
 {
