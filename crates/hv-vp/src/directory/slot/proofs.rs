@@ -3,36 +3,19 @@
 
 use vstd::prelude::*;
 
-use hv_hwspec::lapic::access::Apic;
-use hv_spec::abi::apic::{apic_of, base, deadline, irr, vlapic_events, written_regs};
+use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events, written_regs};
 use hv_spec::env::{fixed_receipt, received};
-use hv_spec::exit::written_events;
 use hv_spec::prim::VpRef;
-use hv_spec::state::{Event, IrqSource, Receipt as ModelReceipt, Vp};
+use hv_spec::state::{Event, IrqSource, Vp};
 use hv_vlapic::vlapic::Destination;
 
 use super::spec::fixed_take;
-use crate::apic::send::spec::{receipt, takes_fixed};
+use crate::apic::send::proofs::lemma_owned_fixed;
+use crate::apic::send::spec::receipt;
 use crate::apic::send::{Entries, Pend, Receipt, Sender};
 use crate::apic::{Activity, activity_view};
 
 verus! {
-
-/// The IRR ignores the PIC, even when both sources have the same vector. Writing it back
-/// therefore changes only the side's events and keeps the PIC's events in the VP.
-proof fn lemma_written_with_pic(events: Set<Event>, a: Apic, vp: VpRef)
-    ensures
-        written_events(events, a, vp) == written_events(vlapic_events(events), a, vp).union(
-            events.filter(|e: Event| e.source is Pic),
-        ),
-{
-    let side = vlapic_events(events);
-    assert(vlapic_events(side) =~= side);
-    assert(irr(side) =~= irr(events));
-    assert(written_events(events, a, vp) =~= written_events(side, a, vp).union(
-        events.filter(|e: Event| e.source is Pic),
-    ));
-}
 
 /// Both `Slot::deliver` and `Slot::deliver_to` give `receipt` for the same hold that returned
 /// `r`. For a legal VMM fixed vector, reconstruct the complete `received` VP from that hold.
@@ -88,19 +71,20 @@ pub proof fn lemma_fixed_receipt(
             }
         }),
 {
-    reveal(fixed_receipt);
-    if r is Taken {
-        let b = entries.0.value()->Some_0;
-        let a = entries.1.value()->Some_0;
-        let e = Event { source: IrqSource::Vmm, vector: vector as nat };
-        assert(takes_fixed(b));
-        assert(fixed_receipt(x, vector, level, ModelReceipt::Fixed { apic: a.apic }));
-        let arrived = x.events.insert(e);
-        assert(vlapic_events(arrived) =~= b.events.insert(e));
-        assert(arrived.filter(|f: Event| f.source is Pic) =~= x.events.filter(
-            |f: Event| f.source is Pic,
-        ));
-        lemma_written_with_pic(arrived, a.apic, vp);
+    if !(r is NotNamed) {
+        let took = match r {
+            Receipt::Taken(act) => Some(act),
+            _ => None,
+        };
+        lemma_owned_fixed(
+            x,
+            vp,
+            entries.0.value()->Some_0,
+            entries.1.value()->Some_0,
+            vector,
+            level,
+            took,
+        );
     }
 }
 

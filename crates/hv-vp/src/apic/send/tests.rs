@@ -62,6 +62,32 @@ fn read<R>(lock: &RwLock<LocalCell, LocalPred>, f: impl FnOnce(&Local) -> R) -> 
     r
 }
 
+vstd::prelude::verus! {
+
+fn vmm_fixed(l: &mut Local, vector: u8, level: bool) -> Option<Activity> {
+    l.pend_fixed(
+        vector,
+        level,
+        Ghost(hv_spec::prim::VpRef { partition: 1, index: 0 }),
+        Ghost(Sender::Vmm),
+    )
+}
+
+} // verus!
+#[test]
+fn an_owned_fixed_receiver_reports_acceptance_not_an_irr_change() {
+    let mut l = x2apic();
+    l.activity = Activity::Halted;
+    assert_eq!(vmm_fixed(&mut l, 0x41, false), Some(Activity::Halted));
+    let pending = l.state();
+    assert_eq!(vmm_fixed(&mut l, 0x41, false), Some(Activity::Halted));
+    assert_eq!(l.state(), pending);
+    assert!(l.vlapic.wrmsr(0x80f, 0xff).is_some());
+    let disabled = l.state();
+    assert_eq!(vmm_fixed(&mut l, 0x41, true), None);
+    assert_eq!(l.state(), disabled, "a named drop does not set the TMR bit");
+}
+
 #[test]
 fn fixed_interrupts_pend_in_the_irr_with_their_trigger_modes() {
     let lock = lock(Some(x2apic()));
