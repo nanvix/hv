@@ -278,6 +278,44 @@ fn a_bus_fixed_receipt_distinguishes_no_match_from_a_disabled_match() {
 }
 
 #[test]
+fn pin_pulses_match_the_full_id_and_can_reach_an_apic_off_the_bus() {
+    use crate::apic::pin::pulse_at;
+    use hv_vlapic::local::Pin::{Lint0, Lint1};
+
+    let directory = super::super::tests::directory();
+    let (lock, history) = directory.slot(1, 7).local();
+    let pulse = |id, pin| pulse_at(lock, history, id, pin).0;
+    assert!(matches!(pulse(0x107, Lint1), Receipt::NotNamed));
+    let mut l = Local::power_up(0x107);
+    l.activity = Activity::Halted;
+    store(lock, history, Some(l));
+    // Neither the xAPIC low byte, either bus broadcast, nor a truncated destination is the pin ID.
+    for miss in [7, 0xff, u32::MAX.into(), 0x1_0000_0107] {
+        assert!(matches!(pulse(miss, Lint1), Receipt::NotNamed));
+    }
+    assert!(matches!(pulse(0x107, Lint1), Receipt::Dropped), "masked");
+    let (mut cell, h) = lock.acquire_write();
+    let l = cell.local.as_mut().unwrap();
+    assert!(!l.nmi);
+    assert!(l.vlapic.set_apic_base(0xfee0_0000, 39));
+    h.release_write(cell);
+    assert!(matches!(pulse(0x107, Lint0), Receipt::Dropped), "PIC input");
+    assert!(matches!(
+        pulse(0x107, Lint1),
+        Receipt::Taken(Activity::Halted)
+    ));
+    let (mut cell, h) = lock.acquire_write();
+    let l = cell.local.as_mut().unwrap();
+    assert!(l.nmi);
+    l.activity = Activity::Active;
+    h.release_write(cell);
+    assert!(matches!(
+        pulse(0x107, Lint1),
+        Receipt::Taken(Activity::Active)
+    ));
+}
+
+#[test]
 fn a_bus_nmi_requires_a_match_but_not_software_enable() {
     let s = slots::<u64, Frames>(1, Ghost::assume_new());
     let slot = &s[0];
