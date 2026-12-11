@@ -52,6 +52,8 @@ use crate::switch::area_header_ok;
 use crate::vps::regs::spec::area as area_of;
 use crate::vps::xsave::reset_keeping_xmms;
 #[cfg(verus_only)]
+use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
+#[cfg(verus_only)]
 use hv_spec::abi::xsave::{area_size, area_valid};
 
 #[cfg(test)]
@@ -240,6 +242,96 @@ fn took_inputs<B: ControlBlock, H: Host<B>>(host: &mut H, called: &mut Ghost<boo
 {
     host.took();
     *called = Ghost(true);
+}
+
+/// Ends the run of the VP of record `rec` once it stopped for `stop`, whether or not it entered the
+/// VP: `cpu` holds the VP's control block loaded, and the state that hv switches in software is
+/// still the VP's, which the host switched in from `pre` (`Host::enter`). A stage B VP's record
+/// first takes the CR8 that `leave` shows (`shown_cr8`, `Host::shown`); the host then switches the
+/// CPU back (`Host::leave`), hv checks the XSAVE area that the run wrote, and `cpu` clears the
+/// control block, so that the record parks again (`Record::parkable`). Returns the stop that the
+/// dispatch reports: `stop`, or a shutdown for an area that XRSTORS wouldn't take, unless `stop`
+/// is one that hv's fatal path takes. Its own function, so that `dispatch`'s proof doesn't carry
+/// these steps.
+fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
+    cpu: &mut P,
+    rec: &mut Record<P::Block>,
+    host: &mut H,
+    stop: Stop,
+    Ghost(pre): Ghost<Record<P::Block>>,
+) -> (r: Stop)
+    requires
+        old(rec).wf(),
+        old(rec).block.placement().cpu == Some(old(cpu).cpu()),
+        old(cpu).current() == Some(old(rec).block.placement().id),
+        old(cpu).caps().allows(old(rec).block.guest().intercepts),
+        checkable(*old(rec), old(cpu).caps()),
+        old(rec).areas::<M>(),
+        xstate_ok(pre),
+        old(rec).limits == pre.limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features),
+        features_hosted(*old(rec)),
+    ensures
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() is None,
+        final(rec).parkable::<M>(old(cpu).caps()),
+        r == stop || r is Shutdown,
+{
+    let ghost caps = cpu.caps();
+    // A stage B VP's CR8 is the class of the TPR that its APIC side holds, which the guest's and
+    // the VMM's writes of CR8 and the TPR reach rather than its record: the record takes it now,
+    // after the run, for `leave` to show (`Host::shown`).
+    let (cr8, Ghost(seen)) = shown_cr8::<P::Block, H>(host, rec);
+    rec.cr8 = cr8;
+    proof {
+        host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1 });
+    }
+    host.leave(rec);
+    // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv checks
+    // that XRSTORS takes its header and MXCSR for the VP's components. No processor writes one
+    // that it doesn't; if one did, the run ends as a shutdown, with the area in its initial
+    // configuration but for the XMM registers, which keep the values that the host's register
+    // page published as it left, so that no parked VP holds an area that hv can't load. A machine
+    // check or malformed nested tables still take hv's fatal path.
+    let ghost run_left = rec.block;
+    let e = rec.limits.features;
+    let area: &XsaveArea = ptr_ref(
+        M::exec_page::<XsaveArea>(rec.xsave),
+        Tracked(rec.xsave_perm.borrow()),
+    );
+    let lost = !area_header_ok(area, e);
+    if lost {
+        let bytes: &mut XsaveArea = ptr_mut_ref(
+            M::exec_page::<XsaveArea>(rec.xsave),
+            Tracked(rec.xsave_perm.borrow_mut()),
+        );
+        reset_keeping_xmms(bytes, e);
+        rec.block.set_activity(Activity::Shutdown);
+    }
+    proof {
+        // The run and the host's switch keep the limits, and an XCR0 that XSETBV loads for them
+        // (`child::run`, `Host::leave`), and the area is the one that passed the check or the
+        // reset one: the VP parks with an XSAVE state that the CPUs load (T7).
+        assert(area_size(e) <= area_of(pre).len());
+        assert(area_valid(e, area_of(*rec)));
+    }
+    let ghost left = rec.block;
+    cpu.clear(&mut rec.block);
+    proof {
+        assert(checkable(*rec, caps)) by {
+            assert(ready(run_left, caps));
+            assert(ready(left, caps));
+        }
+    }
+    match stop {
+        Stop::MachineCheck | Stop::Reset => stop,
+        _ => if lost {
+            Stop::Shutdown
+        } else {
+            stop
+        },
+    }
 }
 
 /// Dispatches the VP in `slot`, whose key is `key`, on `cpu`, the CPU that `binding` describes, and
@@ -483,62 +575,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             None => run(cpu, rec, host, pic),
         };
         pic = untaken;
-        // A stage B VP's CR8 is the class of the TPR that its APIC side holds, which the guest's
-        // and the VMM's writes of CR8 and the TPR reach rather than its record: the record takes it
-        // now, after the run, for `leave` to show (`Host::shown`).
-        let (cr8, Ghost(seen)) = shown_cr8::<P::Block, H>(host, rec);
-        rec.cr8 = cr8;
-        proof {
-            host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1 });
-        }
-        host.leave(rec);
-        // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv
-        // checks that XRSTORS takes its header and MXCSR for the VP's components. No processor
-        // writes one that it doesn't; if one did, the run ends as a shutdown, with the area in its
-        // initial configuration but for the XMM registers, which keep the values that the host's
-        // register page published as it left, so that no parked VP holds an area that hv can't
-        // load. A machine check or malformed nested tables still take hv's fatal path.
-        let ghost run_left = rec.block;
-        let e = rec.limits.features;
-        let area: &XsaveArea = ptr_ref(
-            M::exec_page::<XsaveArea>(rec.xsave),
-            Tracked(rec.xsave_perm.borrow()),
-        );
-        let lost = !area_header_ok(area, e);
-        if lost {
-            let bytes: &mut XsaveArea = ptr_mut_ref(
-                M::exec_page::<XsaveArea>(rec.xsave),
-                Tracked(rec.xsave_perm.borrow_mut()),
-            );
-            reset_keeping_xmms(bytes, e);
-            rec.block.set_activity(Activity::Shutdown);
-        }
-        proof {
-            // The run and the host's switch keep the limits, and an XCR0 that XSETBV loads for
-            // them (`child::run`, `Host::leave`), and the area is the one that passed the check or
-            // the reset one: the VP parks with an XSAVE state that the CPUs load (T7).
-            assert(area_size(e) <= area_of(pre).len());
-            assert(area_valid(e, area_of(*rec)));
-        }
-        let ghost left = rec.block;
-        cpu.clear(&mut rec.block);
-        proof {
-            assert(ok ==> checkable(*rec, caps)) by {
-                if ok {
-                    assert(ready(run_left, caps));
-                    assert(ready(left, caps));
-                }
-            }
-        }
+        let stop = finish_run::<P, H, M>(cpu, rec, host, stop, Ghost(pre));
         rec.last_cpu = Some(binding.cpu);
-        let stop = match stop {
-            Stop::MachineCheck | Stop::Reset => stop,
-            _ => if lost {
-                Stop::Shutdown
-            } else {
-                stop
-            },
-        };
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);
         }
