@@ -177,11 +177,11 @@ fn a_hold_reads_and_writes_the_state() {
     assert!(l.init);
     handle.release_read();
     assert_eq!(write_to(&s, true), Some((true, 5)));
-    assert_eq!(read_from().0, s);
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
-    assert_eq!((l.init, l.sipi), (false, None));
+    assert_eq!((l.init, l.sipi, l.dirty), (false, None, false));
     handle.release_read();
+    assert_eq!(read_from().0, s);
     let empty = self::lock(None);
     assert!(read(&empty, Tracked::assume_new()).0.is_none());
     assert!(write(&empty, Tracked::assume_new(), &s, true).0.is_none());

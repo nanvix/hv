@@ -235,14 +235,12 @@ fn a_hold_writes_every_entry_or_none() {
     assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 3)]), Some((false, 0)));
     assert_eq!((read_from().cr8, read_from().activity), (0, 0));
     assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 2)]), Some((true, 4)));
-    assert_eq!((read_from().cr8, read_from().activity), (4, 2));
-    // The port's holds leave the side clean, so the next one finds that only deliveries wrote it.
-    let next = write(&lock, Tracked::assume_new(), &[(CR8, 4)], 39);
-    assert_eq!(next.0.map(|(.., dirty)| dirty), Some(false));
+    // The write drops the latches, and leaves the side clean, as the port's holds all do.
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
-    assert_eq!((l.init, l.sipi), (false, None));
+    assert_eq!((l.init, l.sipi, l.dirty), (false, None, false));
     handle.release_read();
+    assert_eq!((read_from().cr8, read_from().activity), (4, 2));
     assert_eq!(
         write(&self::lock(None), Tracked::assume_new(), &[(CR8, 1)], 39).0,
         None
