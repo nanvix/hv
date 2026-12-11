@@ -5,7 +5,7 @@ extern crate std;
 
 use core::cell::Cell;
 
-use hv_abi_verus::hypercall::status;
+use hv_abi_verus::hypercall::{PAGE_SIZE, status};
 use hv_abi_verus::register::register_name;
 use hv_abi_verus::vp::WakeSet;
 use hv_hypercall::page::Page;
@@ -68,7 +68,8 @@ fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
     };
     let mut wake = [0; 32];
     wake[2] = 2;
-    let mut page = [0xa5; hv_abi_verus::hypercall::PAGE_SIZE];
+    let before = [0xa5; PAGE_SIZE];
+    let mut reply = before;
     for (dest, bitmap, empty) in [(17, wake, false), (18, [0; 32], true)] {
         let q = Request { dest, ..q };
         NEXT.set(Some((
@@ -79,15 +80,16 @@ fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
                 empty_destination: empty,
             }),
         )));
-        let SetupDelivery::Delivered(out) = t.try_setup_interrupt(2, q, Ghost::assume_new()).0
+        let page = input(2, 4 | (1 << 32), dest, q.vector, 0);
+        let Start::Setup { written } = t
+            .start_virtual_interrupt(&page, &mut reply, Ghost::assume_new())
+            .0
         else {
             panic!("a valid setup request must return the delivery");
         };
-        assert_eq!((out.wake.0, out.empty_destination), (bitmap, empty));
-        let len = out.write_wake(&mut page);
-        assert_eq!(len, 32);
-        assert_eq!(&page[..len], &bitmap);
-        assert!(page[len..].iter().all(|byte| *byte == 0xa5));
+        assert_eq!(written, bitmap.len());
+        assert_eq!(&reply[..written], &bitmap);
+        assert_eq!(&reply[written..], &before[written..]);
     }
 
     let bad = Request {
@@ -128,7 +130,7 @@ fn the_setup_route_leaves_a_finalized_child_for_its_receiver_holds() {
 }
 
 fn input(p: u64, control: u64, dest: u64, vector: u32, tail: u32) -> Page {
-    let mut page = [0; hv_abi_verus::hypercall::PAGE_SIZE];
+    let mut page = [0; PAGE_SIZE];
     page[0..8].copy_from_slice(&p.to_le_bytes());
     page[8..16].copy_from_slice(&control.to_le_bytes());
     page[16..24].copy_from_slice(&dest.to_le_bytes());
@@ -144,11 +146,14 @@ fn malformed_input_and_wrong_partitions_never_reach_a_receiver() {
         assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(p));
     }
     t.stage_b(2);
+    let before = [0x5a; PAGE_SIZE];
+    let mut reply = before;
     let mut check = |page, expected| {
         assert!(matches!(
-            t.start_virtual_interrupt(&page, Ghost::assume_new()).0,
+            t.start_virtual_interrupt(&page, &mut reply, Ghost::assume_new()).0,
             Start::Refused(st) if st == expected
         ));
+        assert_eq!(reply, before);
     };
     for (control, vector, tail) in [
         (4 | (1 << 34), 0, 0),
@@ -177,7 +182,7 @@ fn malformed_input_and_wrong_partitions_never_reach_a_receiver() {
 }
 
 #[test]
-fn the_wire_request_reaches_setup_but_only_hands_off_after_finalization() {
+fn the_wire_request_writes_in_setup_but_only_hands_off_after_finalization() {
     let mut t = table(2, 4);
     assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
     t.stage_b(1);
@@ -197,13 +202,17 @@ fn the_wire_request_reaches_setup_but_only_hands_off_after_finalization() {
             empty_destination: true,
         }),
     )));
+    let before = [0x5a; PAGE_SIZE];
+    let mut reply = before;
     let page = input(1, 4 | (3 << 32), dest, nmi.vector, 0);
     assert!(matches!(
-        t.start_virtual_interrupt(&page, Ghost::assume_new()).0,
-        Start::Setup(out) if out.empty_destination
+        t.start_virtual_interrupt(&page, &mut reply, Ghost::assume_new())
+            .0,
+        Start::Setup { written: 32 }
     ));
     assert_eq!(t.vps.empty_destinations(1), 1);
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    reply = before;
     for (ty, kind, vector, logical) in [
         (0, Kind::Fixed, 16, true),
         (1, Kind::LowestPriority, 255, false),
@@ -216,7 +225,9 @@ fn the_wire_request_reaches_setup_but_only_hands_off_after_finalization() {
         let Start::Finalized {
             partition,
             request: q,
-        } = t.start_virtual_interrupt(&page, Ghost::assume_new()).0
+        } = t
+            .start_virtual_interrupt(&page, &mut reply, Ghost::assume_new())
+            .0
         else {
             panic!("expected checked operands, not a delivery");
         };
@@ -224,6 +235,7 @@ fn the_wire_request_reaches_setup_but_only_hands_off_after_finalization() {
             (partition, q.kind, q.dest, q.vector, q.logical, q.level),
             (1, kind, dest, vector, logical, true)
         );
+        assert_eq!(reply, before);
     }
     assert_eq!(t.vps.empty_destinations(1), 1);
 }
