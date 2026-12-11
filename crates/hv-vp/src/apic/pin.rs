@@ -1,15 +1,19 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A VMM pin pulse on one exclusively held stage B APIC side. The caller does the destination
-//! match in the same hold; this operation neither acquires a lock nor reads a runner.
+//! A VMM pin pulse on one stage B APIC side. `Local::pulse` uses an exclusively owned side;
+//! `pulse_at` matches and pulses a finalized receiver in one hold of its slot's APIC lock.
 
 use vstd::prelude::*;
+use vstd::rwlock::RwLock;
 
 use hv_spec::prim::VpRef;
 use hv_vlapic::local::{Pin, PinReceipt, Signal};
+use hv_vlapic::vlapic::Destination;
 
-use super::{Activity, Local};
+use super::history::LocalHistory;
+use super::send::{Entries, Receipt};
+use super::{Activity, Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{sourced, tied, view_of};
 
@@ -76,6 +80,45 @@ impl Local {
         };
         (activity, Ghost(r))
     }
+}
+
+/// Match the full physical pin ID, including when the APIC is off. A miss or a named drop
+/// only observes the history; a taken pulse records the activity in this hold, even on a repeat.
+pub fn pulse_at(
+    lock: &RwLock<LocalCell, LocalPred>,
+    _instance: Tracked<&LocalHistory::Instance>,
+    dest: u64,
+    pin: Pin,
+) -> (r: (Receipt<Activity>, Tracked<Entries>, Ghost<Option<PinReceipt>>))
+    requires
+        lock.pred().inst == _instance@.id(),
+    ensures
+        spec::held(r.1@, _instance@.id(), lock.pred().vp, dest, pin@, r.0, r.2@),
+{
+    let (cell, handle) = lock.acquire_write();
+    let LocalCell { local: held, clock: Tracked(mut clock) } = cell;
+    let tracked first = _instance.borrow().observe(&clock);
+    let named = match &held {
+        Some(l) => l.vlapic.is_destination(Destination::Pin(dest)),
+        None => false,
+    };
+    if !named {
+        handle.release_write(LocalCell { local: held, clock: Tracked(clock) });
+        return (Receipt::NotNamed, Tracked((first, first)), Ghost(None));
+    }
+    let mut l = held.unwrap();
+    let (took, _actual) = l.pulse(pin, Ghost(lock.pred().vp));
+    let tracked last = if took is None {
+        first
+    } else {
+        _instance.borrow().write(view_of(Some(l)), &mut clock)
+    };
+    handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+    let disposition = match took {
+        Some(activity) => Receipt::Taken(activity),
+        None => Receipt::Dropped,
+    };
+    (disposition, Tracked((first, last)), Ghost(Some(_actual@)))
 }
 
 } // verus!

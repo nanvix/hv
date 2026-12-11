@@ -107,7 +107,10 @@ flowchart LR
   reserved delivery mode deliver nothing. At a globally disabled vLAPIC, LINT1 is the VP's NMI input, and LINT0 its
   INTR input, which leaves the delivery to the window too. Wake eligibility follows the receipt, not a change
   in an IRR bit: a fixed LVT vector that already pends is still received, as is an illegal LVT vector that the
-  vLAPIC records as an error. A masked pulse or one left to the PIC is not a wake.
+  vLAPIC records as an error. A masked pulse or one left to the PIC is not a wake. For a finalized receiver,
+  the pin path checks the full `InitialApicId` and pulses the pin in the same APIC hold. A miss and a named
+  drop leave the receiver's history unchanged; a taken pulse records its activity even if the event already
+  pends. This receiver operation does not enable the `0303h` dispatcher.
 
 **EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
 broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming
