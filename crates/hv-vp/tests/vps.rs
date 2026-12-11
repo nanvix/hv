@@ -25,6 +25,7 @@ use hv_partition::ports::{HostRam, NoMemory, Vps};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::guest::{Activity, Reg};
+use hv_vlapic::local::Pin::{Lint0, Lint1};
 use hv_vlapic::registers::Effect;
 use hv_vlapic::regs::VERSION;
 use hv_vp::apic::Local;
@@ -954,6 +955,113 @@ fn a_setup_apic_restore_updates_only_the_claimed_side_and_its_cached_registers()
     assert_eq!(port.hold(P, 1, ME), Ok(()));
     assert_eq!(port.get_apic_state(P, 1), restored);
     port.release();
+}
+
+#[test]
+fn setup_lint_matches_the_full_pin_id_even_off_the_apic_bus() {
+    let (mut port, directory, mut frames) = port(1..=12);
+    port.open(2);
+    for (p, i, start, activity) in [(P, 7, 0x80, 1), (P, 10, 0x82, 2), (2, 7, 0x84, 2)] {
+        assert_eq!(
+            port.create(&mut frames, p, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+        assert!(
+            port.set_apic(
+                p,
+                i,
+                &[
+                    (name::INITIAL_APIC_ID.0, 0x107),
+                    (name::APIC_BASE.0, 0xfee0_0000),
+                    (name::INTERNAL_ACTIVITY_STATE.0, activity),
+                ]
+            )
+            .0
+        );
+    }
+    for dest in [7, 0x1_0000_0107] {
+        assert!(
+            port.deliver_setup_pin(P, dest, Lint1, Ghost::assume_new())
+                .0
+                .empty_destination
+        );
+    }
+    let pic = port
+        .deliver_setup_pin(P, 0x107, Lint0, Ghost::assume_new())
+        .0;
+    assert!(!pic.empty_destination);
+    assert_eq!(pic.wake.0, [0; 32]);
+    assert_eq!(port.get_apic_state(P, 7)[21] & 4, 0);
+    let nmi = port
+        .deliver_setup_pin(P, 0x107, Lint1, Ghost::assume_new())
+        .0;
+    assert!(!nmi.empty_destination);
+    let mut wake = [0; 32];
+    wake[1] = 1 << 2;
+    assert_eq!(
+        nmi.wake.0, wake,
+        "both take the NMI, only the halted VP wakes"
+    );
+    assert_eq!(port.get_apic_state(P, 7)[21] & 4, 4);
+    assert_eq!(port.get_apic_state(P, 10)[21] & 4, 4);
+    assert_eq!(port.get_apic_state(2, 7)[21] & 4, 0);
+    assert_eq!(port.empty_destinations(P), 2);
+    assert_eq!(port.empty_destinations(2), 0);
+    assert!(!directory.slot(P.into(), 7).events().nmi);
+    port.finalize(P);
+    on_side(directory, 7, |l| assert!(l.nmi));
+    on_side(directory, 10, |l| assert!(l.nmi));
+}
+
+#[test]
+fn setup_lint_uses_each_receivers_lvt_and_preserves_a_latched_init_through_finalize() {
+    let (mut port, directory, mut frames) = port(1..=8);
+    // Both pins match ID 3. LINT0 delivers different fixed vectors; LINT1 is INIT or masked.
+    for (i, start, lint0, lint1) in [(3, 0x80, 0x8041, 0x500), (4, 0x82, 0x52, 0x10000)] {
+        assert_eq!(
+            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+        assert!(
+            port.set_apic(
+                P,
+                i,
+                &[
+                    (name::INITIAL_APIC_ID.0, 3),
+                    (name::INTERNAL_ACTIVITY_STATE.0, 2),
+                    (name::CR8.0, 5),
+                ]
+            )
+            .0
+        );
+        let mut s = port.get_apic_state(P, i);
+        (s[4], s[35], s[36]) = (0x1ff, lint0, lint1);
+        assert!(port.set_apic_state(P, i, &s, true).0);
+    }
+    let mut wake = [0; 32];
+    for (pin, bits) in [(Lint0, 0x18), (Lint0, 0x18), (Lint1, 0x08)] {
+        wake[0] = bits;
+        let out = port.deliver_setup_pin(P, 3, pin, Ghost::assume_new()).0;
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, wake);
+    }
+    let s = port.get_apic_state(P, 3);
+    assert_eq!((s[23], s[15]), (2, 2), "vector 41h in IRR and TMR word 2");
+    let other = port.get_apic_state(P, 4);
+    assert_eq!((other[23], other[15]), (1 << 18, 0), "edge vector 52h");
+    assert_eq!(page_cr8(&port, 3), 5);
+    assert_eq!(
+        port.get_apic(P, 3).activity,
+        2,
+        "a pulse latches INIT; it does not apply it"
+    );
+    assert_eq!(directory.slot(P.into(), 3).events().interrupt, None);
+    port.finalize(P);
+    on_side(directory, 3, |l| {
+        assert!(l.init);
+        assert_eq!(l.activity, hv_vp::apic::Activity::Halted);
+    });
+    on_side(directory, 4, |l| assert!(!l.init));
 }
 
 #[test]

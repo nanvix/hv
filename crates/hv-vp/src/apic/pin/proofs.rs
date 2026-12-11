@@ -10,14 +10,15 @@ use hv_spec::abi::apic::{apic_of, base, irr, nmi_pending, pending, vlapic_events
 use hv_spec::env::{fixed_receipt, received};
 use hv_spec::exit::{INIT_SIGNAL, NMI_VECTOR, is_init, is_sipi};
 use hv_spec::hypercall::interrupt::lint_receipt;
-use hv_spec::prim::VpRef;
-use hv_spec::state::{Event, IrqSource, Vp};
+use hv_spec::prim::{RegId, VpRef};
+use hv_spec::state::{Event, IrqSource, Receipt, Vp};
 use hv_vlapic::local::spec::{pin_fixed, pin_received, pulse_allows, view_signal};
 use hv_vlapic::local::{PinReceipt, Signal};
 
 use super::spec::*;
 use crate::apic::history::LocalView;
 use crate::apic::proofs::*;
+use crate::apic::regs::spec::{reads_side, side_name, side_regs, tpr_class};
 use crate::apic::send::{proofs as send, spec::fixed_allows};
 use crate::apic::{Local, from_child, latch, lemma_sourced, sourced, tied, view_of};
 
@@ -177,6 +178,69 @@ pub proof fn lemma_model(x: Vp, vp: VpRef, b: LocalView, a: LocalView, pin: Pin,
         mid,
         view_signal(r.direct()),
     ));
+}
+
+/// A setup VP can omit registers that still have their power-up values. A fixed pin receipt
+/// writes the APIC registers; a direct signal or drop keeps even that sparse representation.
+pub(crate) proof fn lemma_setup(
+    x: Vp,
+    vp: VpRef,
+    first: Local,
+    last: Local,
+    pin: Pin,
+    r: PinReceipt,
+) -> (t: (nat, Receipt))
+    requires
+        tied(first),
+        ({
+            let b = view_of(Some(first))->Some_0;
+            &&& reads_side(x.regs, b)
+            &&& x.events == b.events && x.activity == b.activity
+            &&& pulsed(b, view_of(Some(last))->Some_0, vp, pin, r)
+        }),
+    ensures
+        ({
+            let b = view_of(Some(first))->Some_0;
+            let a = view_of(Some(last))->Some_0;
+            let after = received(x, vp, vmm(t.0), t.1);
+            &&& t == outcome(b.apic, pin, a.apic, r)
+            &&& lint_receipt(x, pin, t.0, t.1)
+            &&& reads_side(after.regs, a)
+            &&& after.events == a.events && after.activity == a.activity
+            &&& tpr_class(after.regs) == tpr_class(x.regs)
+            &&& forall|id: RegId|
+                #![trigger after.regs.contains_key(id)]
+                #![trigger x.regs.contains_key(id)]
+                !side_name(id) ==> after.regs.contains_key(id) == x.regs.contains_key(id) && (
+                x.regs.contains_key(id) ==> after.regs[id] == x.regs[id])
+        }),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let b = view_of(Some(first))->Some_0;
+    let a = view_of(Some(last))->Some_0;
+    first.vlapic.lemma_wf();
+    first.vlapic.lemma_ids();
+    crate::apic::state::model::lemma_apic_of(x, b);
+    lemma_model(x, vp, b, a, pin, r);
+    let t = outcome(b.apic, pin, a.apic, r);
+    if r is Fixed {
+        let mid = choose|mid: Apic|
+            #![trigger error_allows(b.apic.ints.errors, mid, a.apic)]
+            pin_received(b.apic, apic_mode(b.base), pin, mid, r) && error_allows(
+                b.apic.ints.errors,
+                mid,
+                a.apic,
+            );
+        assert(a.apic.x2apic_id == b.apic.x2apic_id && a.apic.ints.tpr == b.apic.ints.tpr);
+        let after = received(x, vp, vmm(t.0), t.1);
+        assert(after.regs =~= side_regs(x.regs, a));
+        crate::apic::regs::fold::lemma_side_regs(x.regs, a);
+        crate::apic::state::model::lemma_holds_reads(after.regs, a);
+        crate::apic::regs::setup::lemma_reads_class(x.regs, b);
+        crate::apic::regs::setup::lemma_reads_class(after.regs, a);
+    }
+    t
 }
 
 } // verus!

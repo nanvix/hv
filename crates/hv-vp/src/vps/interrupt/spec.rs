@@ -10,7 +10,7 @@ use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource, Partition, Receipt, Vp};
 use vstd::prelude::*;
 
-use super::{Bus, Receipts};
+use super::{Delivery, Receipts};
 use crate::directory::{MAX_VPS, interrupt::Outcome, ipi::spec::bits};
 
 verus! {
@@ -29,29 +29,31 @@ pub open spec fn framed<V: Vps>(before: &V, after: &V, p: nat) -> bool {
     &&& forall|q: nat, j: nat| #[trigger] after.parked_shut(q, j) == before.parked_shut(q, j)
 }
 
-impl Bus {
+impl Delivery {
     pub(super) open spec fn kind(self) -> InterruptKind {
         match self {
-            Bus::Nmi => InterruptKind::Nmi,
-            Bus::Fixed { .. } => InterruptKind::Fixed,
+            Self::Nmi => InterruptKind::Nmi,
+            Self::Fixed { .. } => InterruptKind::Fixed,
+            Self::Pin(pin) => InterruptKind::Lint { pin: pin@ },
         }
     }
 
     pub(super) open spec fn vector(self) -> nat {
         match self {
-            Bus::Nmi => NMI_VECTOR,
-            Bus::Fixed { vector, .. } => vector as nat,
+            Self::Nmi => NMI_VECTOR,
+            Self::Fixed { vector, .. } => vector as nat,
+            Self::Pin(_) => 0,  // A pin ignores the request vector; each receipt has its own.
         }
     }
 
     pub(super) open spec fn level(self) -> bool {
-        self matches Bus::Fixed { level: true, .. }
+        self matches Self::Fixed { level: true, .. }
     }
 }
 
 pub(super) open spec fn visited(
     part: Partition,
-    msg: Bus,
+    msg: Delivery,
     dest: u64,
     logical: bool,
     end: nat,
