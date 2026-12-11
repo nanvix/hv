@@ -103,6 +103,82 @@ fn fixed_delivery_uses_each_receivers_own_hold_in_index_order() {
 }
 
 #[test]
+fn lowest_stops_at_the_first_enabled_match_even_if_it_does_not_wake() {
+    let d = directory();
+    d.set_phase(1, Phase::Finalized);
+    for (i, activity, enabled) in [
+        (6, Activity::Halted, true),
+        (7, Activity::Halted, false),
+        (8, Activity::Active, true),
+        (9, Activity::Halted, true),
+    ] {
+        install(&d, 1, i, activity, enabled);
+    }
+    let q = Fixed {
+        dest: (1 << 7) | (1 << 8) | (1 << 9),
+        logical: true,
+        vector: 0x41,
+        level: true,
+    };
+    let winner = d.slot(1, 8);
+    let running = winner.run(winner.hold(1).ok().unwrap(), 1);
+    let kicks = core::cell::Cell::new(0);
+    let kick = OnKick(|cpu| {
+        assert_eq!(cpu, 1);
+        kicks.set(kicks.get() + 1);
+    });
+    for cpu in [0, 1] {
+        let (out, _) = d.deliver_lowest(1, cpu, q, &kick);
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, [0; 32]);
+    }
+    winner.park(running);
+    assert_eq!(kicks.get(), 1, "kick only the remote runner");
+    for (i, expected) in [(6, 0), (7, 0), (8, 2), (9, 0)] {
+        let (mut cell, h) = d.slot(1, i).local().0.acquire_write();
+        let l = cell.local.as_mut().unwrap();
+        assert_eq!(l.vlapic.rdmsr(0x822), Some(expected), "IRR for VP {i}");
+        assert_eq!(l.vlapic.rdmsr(0x81a), Some(expected), "TMR for VP {i}");
+        h.release_write(cell);
+    }
+}
+
+#[test]
+fn lowest_distinguishes_a_miss_a_disabled_fallback_and_a_halted_winner() {
+    let d = directory();
+    d.set_phase(1, Phase::Finalized);
+    install(&d, 1, 1, Activity::Halted, false);
+    install(&d, 1, 3, Activity::Halted, false);
+    install(&d, 1, 255, Activity::Halted, true);
+    let no_kick = OnKick(|_| panic!("no remote runner"));
+    let q = Fixed {
+        dest: 1 << 2,
+        logical: true,
+        vector: 0x40,
+        level: false,
+    };
+    let (miss, _) = d.deliver_lowest(1, 0, q, &no_kick);
+    assert!(miss.empty_destination);
+    assert_eq!(miss.wake.0, [0; 32]);
+    let (drop, _) = d.deliver_lowest(1, 0, Fixed { dest: 0b1010, ..q }, &no_kick);
+    assert!(!drop.empty_destination);
+    assert_eq!(drop.wake, miss.wake);
+    let all = Fixed {
+        dest: u32::MAX.into(),
+        logical: false,
+        ..q
+    };
+    let mut wake = [0; 32];
+    wake[31] = 0x80;
+    for _ in 0..2 {
+        let (out, _) = d.deliver_lowest(1, 0, all, &no_kick);
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, wake, "the last VP takes even a repeated vector");
+    }
+    assert_eq!(d.empty_destinations(1), 1);
+}
+
+#[test]
 fn a_bus_nmi_needs_a_destination_match_but_not_software_enablement() {
     let d = directory();
     d.set_phase(1, Phase::Finalized);

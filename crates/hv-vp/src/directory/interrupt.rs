@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Destination-based fixed interrupts and NMIs from the VMM to a finalized child's slot-owned APIC sides.
+//! Fixed, lowest-priority, and NMI bus delivery from the VMM to a finalized child's slot-owned APIC sides.
 //! Unlike a guest IPI, the VMM's interrupt matches and delivers in the same receiver hold.
 
 use hv_abi_verus::vp::WakeSet;
@@ -35,6 +35,29 @@ pub struct Fixed {
     pub level: bool,
 }
 
+struct Bus {
+    dest: u64,
+    logical: bool,
+    pend: Pend,
+}
+
+impl Fixed {
+    fn bus(self) -> (b: Bus)
+        ensures
+            b == (Bus {
+                dest: self.dest,
+                logical: self.logical,
+                pend: Pend::Fixed { vector: self.vector, level: self.level },
+            }),
+    {
+        Bus {
+            dest: self.dest,
+            logical: self.logical,
+            pend: Pend::Fixed { vector: self.vector, level: self.level },
+        }
+    }
+}
+
 pub struct Outcome {
     pub wake: WakeSet,
     /// True only when no destination matched, not when every named receiver dropped the vector.
@@ -45,6 +68,12 @@ pub struct Outcome {
 pub ghost struct Visit {
     pub entries: Entries,
     pub result: Receipt<Activity>,
+}
+
+pub ghost struct Trace {
+    pub visits: Seq<Visit>,
+    /// For lowest priority, the winner or the first disabled fallback; neither needs a second hold.
+    pub receiver: Option<nat>,
 }
 
 impl<R, M: Records<R>> Directory<R, M> {
@@ -62,14 +91,26 @@ impl<R, M: Records<R>> Directory<R, M> {
             r.1@.len() == MAX_VPS,
             self.fixed_scan(p, q, r.1@, r.0),
     {
-        self.deliver_bus(
-            p,
-            cpu,
-            q.dest,
-            q.logical,
-            Pend::Fixed { vector: q.vector, level: q.level },
-            kicks,
-        )
+        let (out, _trace) = self.deliver_bus(p, cpu, q.bus(), false, kicks);
+        (out, Ghost(_trace@.visits))
+    }
+
+    /// Stop at the first named VP that takes the legal fixed vector, even if it did not wake.
+    /// If all matches dropped it, the first is the receiver in its original, unchanged hold.
+    pub fn deliver_lowest<K: Kick>(&self, p: u64, cpu: u64, q: Fixed, kicks: &K) -> (r: (
+        Outcome,
+        Ghost<Trace>,
+    ))
+        requires
+            self.wf(),
+            p < self.len(),
+            cpu < self.cpus(),
+            q.vector >= 16,
+        ensures
+            self.fixed_scan(p, q, r.1@.visits, r.0),
+            spec::arbitrated(r.1@),
+    {
+        self.deliver_bus(p, cpu, q.bus(), true, kicks)
     }
 
     /// A 0303h NMI ignores the vector and trigger mode. Unlike a VP-addressed NMI, it must
@@ -84,45 +125,55 @@ impl<R, M: Records<R>> Directory<R, M> {
             r.1@.len() == MAX_VPS,
             self.bus_scan(p, dest, logical, Pend::Nmi, r.1@, r.0),
     {
-        self.deliver_bus(p, cpu, dest, logical, Pend::Nmi, kicks)
+        let (out, _trace) = self.deliver_bus(
+            p,
+            cpu,
+            Bus { dest, logical, pend: Pend::Nmi },
+            false,
+            kicks,
+        );
+        (out, Ghost(_trace@.visits))
     }
 
     /// The caller keeps the finalized child's membership fixed. Each receiver matches and
     /// delivers under its own lock; only a taken receipt can kick a remote runner after release.
-    fn deliver_bus<K: Kick>(
-        &self,
-        p: u64,
-        cpu: u64,
-        dest: u64,
-        logical: bool,
-        pend: Pend,
-        kicks: &K,
-    ) -> (r: (Outcome, Ghost<Seq<Visit>>))
+    fn deliver_bus<K: Kick>(&self, p: u64, cpu: u64, q: Bus, lowest: bool, kicks: &K) -> (r: (
+        Outcome,
+        Ghost<Trace>,
+    ))
         requires
             self.wf(),
             p < self.len(),
             cpu < self.cpus(),
-            pend is Nmi || (pend matches Pend::Fixed { vector, .. } && vector >= 16),
+            (!lowest && q.pend is Nmi) || (q.pend matches Pend::Fixed { vector, .. } && vector
+                >= 16),
         ensures
-            r.1@.len() == MAX_VPS,
-            self.bus_scan(p, dest, logical, pend, r.1@, r.0),
+            if lowest {
+                spec::arbitrated(r.1@)
+            } else {
+                r.1@.visits.len() == MAX_VPS
+            },
+            self.bus_scan(p, q.dest, q.logical, q.pend, r.1@.visits, r.0),
     {
         let mut out = Outcome { wake: empty_wake(), empty_destination: true };
         let ghost mut visits = Seq::<Visit>::empty();
+        let ghost mut fallback: Option<nat> = None;
         let mut i: u64 = 0;
         while i < MAX_VPS
             invariant
                 self.wf(),
                 p < self.len(),
                 cpu < self.cpus(),
-                pend is Nmi || (pend matches Pend::Fixed { vector, .. } && vector >= 16),
+                (!lowest && q.pend is Nmi) || (q.pend matches Pend::Fixed { vector, .. } && vector
+                    >= 16),
                 i <= MAX_VPS,
                 visits.len() == i,
-                self.bus_scan(p, dest, logical, pend, visits, out),
+                self.bus_scan(p, q.dest, q.logical, q.pend, visits, out),
+                lowest ==> spec::fallback(visits, fallback),
             decreases MAX_VPS - i,
         {
             let vp = Ghost(VpRef { partition: p as nat, index: i as nat });
-            let (r, _entries) = self.slot(p, i).deliver_to(vp, dest, logical, pend);
+            let (r, _entries) = self.slot(p, i).deliver_to(vp, q.dest, q.logical, q.pend);
             let ghost before = out;
             let ghost visit = Visit { entries: _entries@, result: at_receiver(r) };
             if !matches!(r, Receipt::NotNamed) {
@@ -131,22 +182,31 @@ impl<R, M: Records<R>> Directory<R, M> {
             if r.wakes() {
                 mark_wake(&mut out.wake, i);
             }
+            proof {
+                proofs::lemma_visit(self, p, q.dest, q.logical, q.pend, visits, visit, before, out);
+                if lowest {
+                    proofs::lemma_candidate(visits, fallback, visit);
+                    if fallback is None && visit.result is Dropped {
+                        fallback = Some(i as nat);
+                    }
+                }
+                visits = visits.push(visit);
+            }
             if let Receipt::Taken(d) = r {
                 match d.runner {
                     Some(other) if other != cpu => kicks.kick(other as usize),
                     _ => {},
                 }
-            }
-            proof {
-                proofs::lemma_visit(self, p, dest, logical, pend, visits, visit, before, out);
-                visits = visits.push(visit);
+                if lowest {
+                    return (out, Ghost(Trace { visits, receiver: Some(i as nat) }));
+                }
             }
             i += 1;
         }
         if out.empty_destination {
             self.entries[p as usize].empty_destinations.add(1);
         }
-        (out, Ghost(visits))
+        (out, Ghost(Trace { visits, receiver: fallback }))
     }
 }
 
