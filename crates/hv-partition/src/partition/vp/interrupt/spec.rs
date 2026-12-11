@@ -1,13 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::hypercall::status;
+use hv_spec::abi::decode::event::virtual_interrupt;
+use hv_spec::abi::explain::vp_explains;
 use hv_spec::hypercall::interrupt::proofs::flags;
-use hv_spec::hypercall::{Call, Output, effect, output, valid};
+use hv_spec::hypercall::{InterruptRequest, Output, effect, output, valid};
 use hv_spec::prim::PartitionId;
 use hv_spec::state::State;
 use vstd::prelude::*;
 
-use super::{Request, SetupDelivery};
+use super::{SetupDelivery, input::Start};
 use crate::ports::interrupt::spec::bits;
 use crate::ports::vps::MAX_VPS;
 
@@ -18,19 +21,12 @@ verus! {
 pub open spec fn setup_ran(
     pre: State,
     p: PartitionId,
-    q: Request,
+    q: InterruptRequest,
     route: SetupDelivery,
     post: State,
     answer: Output,
 ) -> bool {
-    let call = Call::AssertVirtualInterrupt {
-        partition: p,
-        kind: q@.kind,
-        level: q.level,
-        logical: q.logical,
-        destination: q.dest,
-        vector: q.vector as nat,
-    };
+    let call = q.call(p);
     match route {
         SetupDelivery::Finalized => pre.partitions[p].phase is Finalized && post == pre
             && answer is None,
@@ -43,6 +39,34 @@ pub open spec fn setup_ran(
             &&& bits(out.wake) == flags(answer->wake, MAX_VPS as nat)
             &&& out.empty_destination == answer->empty_destination
         },
+    }
+}
+
+/// A finalized operand is a handoff, not a successful ABI return: it has not observed any VP.
+pub open spec fn started(
+    pre: State,
+    page: Seq<u8>,
+    start: Start,
+    post: State,
+    answer: Output,
+) -> bool {
+    match (virtual_interrupt(page), start) {
+        (None, Start::Refused(st)) => st == status::INVALID_PARAMETER && post == pre
+            && answer is None,
+        (Some((p, q)), Start::Refused(st)) => {
+            &&& !valid(pre, q.call(p))
+            &&& vp_explains(pre, q.call(p), st.0 as nat)
+            &&& post == pre && answer is None
+        },
+        (Some((p, q)), Start::Finalized { partition, request }) => {
+            &&& partition == p && request@ == q
+            &&& valid(pre, q.call(p)) && pre.partitions[p].phase is Finalized
+            &&& post == pre && answer is None
+        },
+        (Some((p, q)), Start::Setup(out)) => {
+            setup_ran(pre, p, q, SetupDelivery::Delivered(out), post, answer)
+        },
+        _ => false,
     }
 }
 
