@@ -468,7 +468,7 @@ pub proof fn lemma_setup_state_set(v: Vp, l: LocalView, s: Seq<u32>)
         let after = apic_written(v, w, v.activity);
         lemma_side_regs(v.regs, m);
         lemma_holds_reads(side_regs(v.regs, m), m);
-        lemma_alike_union(v.regs, full.regs, kept(w), kept(w));
+        lemma_alike_union(v.regs, full.regs, kept(w));
         lemma_alike(side_regs(v.regs, m), after.regs, m);
         assert forall|id: RegId| #[trigger] kept(w).contains_key(id) implies side_name(id) by {
             broadcast use vstd::set_lib::range_set_properties;

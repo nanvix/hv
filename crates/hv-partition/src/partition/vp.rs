@@ -1115,6 +1115,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             proofs::lemma_page_values(vp, call->regs);
             assert(page_regs_valid(lin.partitions[p as nat], call->regs));
+            proofs::lemma_written_unmarked::<V>(lin, v, pairs@, changed@);
+            assert(!stage_b(before.vps.vps(p as nat)[index as nat])) by {
+                reveal(Partitions::refines);
+                reveal(Partitions::wf);
+            }
         }
         regs::write(&mut self.vps, slot, index, pairs, changed, state);
         if lookup(pairs, INTERNAL_ACTIVITY_STATE).is_some() {
@@ -1142,7 +1147,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost post = model::set_state(lin, v, call->regs, call->activity, out.1->value);
         proof {
             proofs::lemma_set_call(lin, v, call->regs, call->activity, out.1);
-            proofs::lemma_written_unmarked::<V>(lin, v, pairs@, changed@);
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
                 index as nat,
@@ -1164,9 +1168,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// AssertInterrupt: an interrupt with vector `vector`, or an NMI if it's 2, becomes pending for
-    /// VP `index` of child `p`, from the VMM, whatever the VP does. It bypasses the VMM's model of
-    /// the VP's APIC: the VP's next entry injects the event once the VP can take it. The decoding
-    /// gives only the vectors of external interrupts, 16 to 255, and the NMI's.
+    /// VP `index` of child `p`, from the VMM. Stage A uses the slot's event words; a stage B VP in
+    /// setup takes an NMI on its record's APIC side. The decoding gives only the vectors of
+    /// external interrupts, 16 to 255, and the NMI's.
     pub fn assert_interrupt(&mut self, p: u64, index: u32, vector: u32, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -1213,10 +1217,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             return (Err(Error::Invalid(Reason::VpIndex)), pre);
         }
         let ghost before = *self;
+        proof {
+            // Setup NMIs are independent of APIC enablement. Stage B fixed receipts and
+            // delivery through a finalized VP's slot are separate S14 paths.
+            if vector != 2 || self.vps.phase(p as nat) != Some(hv_spec::state::Phase::Setup) {
+                self.lemma_child_stage_a(pre@, p as nat);
+            }
+            assert(stage_b(self.vps.vps(p as nat)[index as nat]) == self.child(p as nat).apic);
+        }
         self.vps.assert(slot, index, vector);
         proof {
-            // Dormant until S14 (#2049): a stage B child's event goes to its VP's APIC side.
-            before.lemma_child_stage_a(pre@, p as nat);
             assert(pre@.vp(v) == before.vps.vps(p as nat)[index as nat]);
             proofs::lemma_vp_changed(before, *self, pre@, v, self.vps.vps(p as nat)[index as nat]);
         }

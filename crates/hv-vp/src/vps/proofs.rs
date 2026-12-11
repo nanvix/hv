@@ -286,24 +286,6 @@ pub proof fn lemma_view_disarmed(regs: Regs, activity: hv_spec::state::Activity,
     setup::lemma_reads_disarmed(regs, view_of(Some(l))->Some_0);
 }
 
-/// A stage B VP's view in setup keeps holding its record's APIC side `l` once both are active
-/// (`Vps::activate`).
-pub proof fn lemma_view_activated(
-    regs: Regs,
-    activity: hv_spec::state::Activity,
-    l: Local,
-    m: Local,
-)
-    requires
-        side_view(regs, activity, Some(l)),
-        m.vlapic@ == l.vlapic@,
-        m.activity is Active,
-    ensures
-        side_view(regs, hv_spec::state::Activity::Active, Some(m)),
-{
-    reveal(side_view);
-}
-
 /// Events from sources that hv-spec permits at a VP of partition `p` (`apic::from_child`) come
 /// from the sources that hv-partition's port names (`ports::vps::from_child`), the same ones.
 pub proof fn lemma_from_child(events: Set<Event>, p: nat)

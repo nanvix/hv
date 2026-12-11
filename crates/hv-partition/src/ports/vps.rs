@@ -1214,12 +1214,13 @@ pub trait Vps: Sized {
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
-    /// Makes VP `i` of child `p`, which is still, active, as writing its internal activity state
-    /// does: a halted VP or one that waits for a SIPI runs from where it is.
+    /// Makes a still stage A VP active. Stage B writes the internal activity state through
+    /// `set_apic`, which also drops any latched INIT or SIPI.
     fn activate(&mut self, p: u16, i: u32)
         requires
             old(self).wf(),
             old(self).vps(p as nat).contains_key(i as nat),
+            !stage_b(old(self).vps(p as nat)[i as nat]),
             old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
                 VpRef { partition: p as nat, index: i as nat },
             ),
@@ -1285,13 +1286,15 @@ pub trait Vps: Sized {
     ;
 
     /// Asserts an interrupt with vector `vector`, or an NMI if it's 2, for VP `i` of child `p`,
-    /// whatever the VP does: the event is pending, from the VMM, and the VP's next entry injects it
-    /// once the VP can take it. A dispatch that runs the VP sees it at its next entry.
+    /// on the stage A slot, or a VP-addressed NMI on a stage B VP's APIC side in setup. These
+    /// always pend; a stage B fixed interrupt instead needs the vLAPIC's receipt.
     fn assert(&mut self, p: u16, i: u32, vector: u32)
         requires
             old(self).wf(),
             old(self).vps(p as nat).contains_key(i as nat),
             vector == 2 || 16 <= vector <= 255,
+            stage_b(old(self).vps(p as nat)[i as nat]) ==> vector == 2 && old(self).phase(p as nat)
+                == Some(Phase::Setup),
         ensures
             final(self).cpus() == old(self).cpus(),
             final(self).enterable() == old(self).enterable(),

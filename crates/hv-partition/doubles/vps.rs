@@ -680,6 +680,7 @@ impl Vps for Directory {
 
     fn activate(&mut self, p: u16, i: u32) {
         assert!(self.exists(p, i));
+        assert!(!self.regs.get(&(p, i)).is_some_and(stage_b));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         self.halted.remove(&(p, i));
         self.shut.remove(&(p, i));
@@ -707,6 +708,9 @@ impl Vps for Directory {
 
     fn assert(&mut self, p: u16, i: u32, vector: u32) {
         assert!(self.exists(p, i) && (vector == 2 || (16..=255).contains(&vector)));
+        if self.regs.get(&(p, i)).is_some_and(stage_b) {
+            assert!(vector == 2 && self.phases.get(&p) == Some(&Phase::Setup));
+        }
         self.events.entry((p, i)).or_default().insert(vector);
     }
 
