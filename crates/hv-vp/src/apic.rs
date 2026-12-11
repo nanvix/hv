@@ -45,7 +45,8 @@
 //! A sender's delivery only adds pending events, or drops a latched SIPI as an INIT latches, so it
 //! writes the side's history with a `grow` (`history::grown`). Every other write, the VP's own
 //! dispatch's, the port's, FinalizePartition's, and DeleteVp's, may drop events: it marks the side
-//! dirty (`Local::dirty`) as it takes the side, even if it then writes nothing, so the bit is an
+//! dirty (`Local::dirty`), the dispatch's holds as they take the side, and `store` and the port's
+//! writes just before they release it. Some holds mark it and then write nothing, so the bit is an
 //! upper bound. While the side isn't dirty, its events keep those of the VP port's mark, but a
 //! latched SIPI (`history::LocalHistory::kept`).
 //!
@@ -132,10 +133,14 @@ pub struct Local {
     pub events: Ghost<Set<Event>>,
     /// Set if a write of the side that may have dropped pending events, more than a latched SIPI,
     /// came since the VP port last marked it (`history::Clock::dirty`, which the lock's invariant
-    /// ties it to, one way): every hold that may write the side but a sender's delivery sets it as
-    /// it takes the side, even one that then writes nothing, such as a vLAPIC read or a faulting
-    /// access, and a new side has it set. So it's an upper bound, and only the port's mark clears
-    /// it (`history::LocalHistory::clean`).
+    /// ties it to, one way). The dispatch's holds that may write the side set it as they take the
+    /// side: its plans, halts, give-backs, latches, and vLAPIC write accesses. `store`, the port's
+    /// SetVpRegisters write that the side takes, and its SetVpState write or check set it just
+    /// before they release the side. A new side has it set, and some holds set it and then write
+    /// nothing: a write access that faults, a dispatch whose checks refuse its latches while its
+    /// timer isn't due, and SetVpState's check alone or of a state that the side refuses. So it's
+    /// an upper bound. A hold that only reads, a sender's delivery, and a refused SetVpRegisters
+    /// leave it, and only the port's mark clears it (`history::LocalHistory::clean`).
     pub dirty: bool,
 }
 
