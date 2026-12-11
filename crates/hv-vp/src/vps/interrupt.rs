@@ -1,23 +1,24 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Destination-based interrupts while the VP port still owns the child's APIC sides.
+//! Destination-based VMM interrupts to setup records or finalized slot-owned APIC sides.
 
 pub use hv_partition::ports::interrupt::Receipts;
 use hv_partition::ports::interrupt::{Kind, Request, SetupInterrupts};
 #[cfg(verus_only)]
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::Vps;
+use hv_shootdown::partition::Kick;
 #[cfg(verus_only)]
 use hv_spec::hypercall::InterruptKind;
 #[cfg(verus_only)]
 use hv_spec::hypercall::interrupt::{
-    delivered, lint_receipt, named, proofs::flags, results, woken,
+    delivered, input_valid, lint_receipt, named, proofs::flags, results, woken,
 };
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
-use hv_spec::state::Phase::Setup;
+use hv_spec::state::Phase::{Finalized, Setup};
 use hv_spec::state::{Partition, Receipt};
 use hv_virt::block::ControlBlock;
 use hv_vlapic::local::Pin;
@@ -28,7 +29,7 @@ use super::{Blocks, Children, Record, Records};
 use crate::apic::Activity;
 #[cfg(verus_only)]
 use crate::apic::{activity_view, view_of};
-use crate::directory::interrupt::{Fixed, Outcome};
+use crate::directory::interrupt::{Fixed, Outcome, Trace};
 use crate::directory::ipi::{empty_wake, mark_wake};
 #[cfg(verus_only)]
 use crate::directory::{MAX_VPS, ipi::spec::bits};
@@ -48,6 +49,18 @@ enum Delivery {
     Pin(Pin),
 }
 
+fn checked_fixed(q: Request) -> (f: Fixed)
+    requires
+        16 <= q.vector <= 255,
+    ensures
+        f.dest == q.dest,
+        f.logical == q.logical,
+        f.vector == q.vector,
+        f.level == q.level,
+{
+    Fixed { dest: q.dest, logical: q.logical, vector: q.vector as u8, level: q.level }
+}
+
 impl<
     B: ControlBlock + 'static,
     M: Records<Record<B>> + Blocks<B> + 'static,
@@ -60,12 +73,7 @@ impl<
         }
         let r = match q.kind {
             Kind::Fixed | Kind::LowestPriority => {
-                let fixed = Fixed {
-                    dest: q.dest,
-                    logical: q.logical,
-                    vector: q.vector as u8,
-                    level: q.level,
-                };
+                let fixed = checked_fixed(q);
                 if matches!(q.kind, Kind::LowestPriority) {
                     return Some(self.deliver_setup_lowest(p, fixed, part));
                 }
@@ -83,6 +91,43 @@ impl<
 }
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
+    /// The table has selected a finalized APIC child and keeps its membership stable. The
+    /// directory matches against the live sides, counts misses, and kicks remote runners.
+    pub fn deliver_finalized_interrupt<K: Kick>(
+        &self,
+        p: u16,
+        cpu: u64,
+        q: Request,
+        kicks: &K,
+    ) -> (r: Option<(Outcome, Ghost<Trace>)>)
+        requires
+            self.wf(),
+            self.phase(p as nat) == Some(Finalized),
+            cpu < self.cpus(),
+            forall|i: nat| #[trigger]
+                self.vps(p as nat).contains_key(i) ==> stage_b(self.vps(p as nat)[i]),
+        ensures
+            r is Some <==> input_valid(q@.kind, q.logical, q.vector as nat),
+            r matches Some((out, trace)) ==> self.finalized_scan(p, q, trace@, out),
+    {
+        if !q.valid() {
+            return None;
+        }
+        let (out, _visits) = match q.kind {
+            Kind::Fixed | Kind::LowestPriority => {
+                let f = checked_fixed(q);
+                if matches!(q.kind, Kind::LowestPriority) {
+                    return Some(self.directory.deliver_lowest(p as u64, cpu, f, kicks));
+                }
+                self.directory.deliver_fixed(p as u64, cpu, f, kicks)
+            },
+            Kind::Nmi => self.directory.deliver_nmi(p as u64, cpu, q.dest, q.logical, kicks),
+            Kind::Lint0 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint0, kicks),
+            Kind::Lint1 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint1, kicks),
+        };
+        Some((out, Ghost(Trace { visits: _visits@, receiver: None })))
+    }
+
     /// Pulse the claimed side itself; its LVT, not the request, supplies the vector and receipt.
     fn receive_setup_pin(&mut self, p: u16, i: u32, pin: Pin) -> (r: (
         Option<Activity>,

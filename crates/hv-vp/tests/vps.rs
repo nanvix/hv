@@ -426,15 +426,16 @@ fn a_call_that_activates_a_shut_down_vp_lets_dispatches_take_it() {
     slot.park(claim);
 }
 
+struct NoKick;
+
+impl hv_shootdown::partition::Kick for NoKick {
+    fn kick(&self, _: usize) {
+        panic!("no remote VP should be running");
+    }
+}
+
 #[test]
 fn empty_destinations_belong_to_one_lifetime_of_one_child() {
-    struct NoKick;
-    impl hv_shootdown::partition::Kick for NoKick {
-        fn kick(&self, _: usize) {
-            panic!("an empty partition has no runner");
-        }
-    }
-
     let (mut port, directory, _) = port([]);
     let other = P + 1;
     port.open(other);
@@ -641,6 +642,127 @@ fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
 fn setup_interrupt(port: &mut impl SetupInterrupts, q: Request) -> Option<Outcome> {
     port.deliver_setup_interrupt(P, q, Ghost::assume_new())
         .map(|(out, _)| out)
+}
+
+#[test]
+fn invalid_finalized_requests_neither_touch_a_side_nor_count_a_miss() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0c00)]).0);
+    let mut state = port.get_apic_state(P, 1);
+    state[4] |= 0x100;
+    assert!(port.set_apic_state(P, 1, &state, true).0);
+    port.finalize(P);
+    let base = Request {
+        kind: Kind::Fixed,
+        dest: 1,
+        logical: false,
+        vector: 0x51,
+        level: true,
+    };
+    for dest in [1, 7] {
+        for kind in [Kind::Fixed, Kind::LowestPriority] {
+            for vector in [15, 256, 0x151] {
+                let q = Request {
+                    kind,
+                    dest,
+                    vector,
+                    ..base
+                };
+                assert!(port.deliver_finalized_interrupt(P, 0, q, &NoKick).is_none());
+            }
+        }
+        for kind in [Kind::Lint0, Kind::Lint1] {
+            let q = Request {
+                kind,
+                dest,
+                logical: true,
+                ..base
+            };
+            assert!(port.deliver_finalized_interrupt(P, 0, q, &NoKick).is_none());
+        }
+    }
+    on_side(directory, 1, |l| {
+        assert_eq!(
+            l.vlapic.rdmsr(0x822),
+            Some(0),
+            "the truncated vector did not pend"
+        );
+        assert!(!l.nmi);
+    });
+    assert_eq!(port.empty_destinations(P), 0);
+    let q = Request { dest: 7, ..base };
+    let (out, _) = port.deliver_finalized_interrupt(P, 0, q, &NoKick).unwrap();
+    assert!(out.empty_destination);
+    assert_eq!(out.wake.0, [0; 32]);
+    assert_eq!(port.empty_destinations(P), 1);
+}
+
+#[test]
+fn finalized_port_routes_bus_requests_and_physical_pins_to_their_own_scans() {
+    let (mut port, directory, mut frames) = port(1..=12);
+    for (i, start) in [(7, 0x80), (8, 0x82), (9, 0x84)] {
+        assert_eq!(
+            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+        let base = if i == 9 { 0xfee0_0000 } else { 0xfee0_0c00 };
+        assert!(
+            port.set_apic(
+                P,
+                i,
+                &[
+                    (name::APIC_BASE.0, base),
+                    (name::INTERNAL_ACTIVITY_STATE.0, 2)
+                ]
+            )
+            .0
+        );
+        if i != 9 {
+            let mut s = port.get_apic_state(P, i);
+            s[4] |= 0x100;
+            assert!(port.set_apic_state(P, i, &s, true).0);
+        }
+    }
+    port.finalize(P);
+    let send = |kind, dest, logical, vector| {
+        let q = Request {
+            kind,
+            dest,
+            logical,
+            vector,
+            level: true,
+        };
+        let (out, _) = port
+            .deliver_finalized_interrupt(P, CPU, q, &NoKick)
+            .unwrap();
+        assert!(!out.empty_destination);
+        out.wake.0
+    };
+    let both = (1 << 7) | (1 << 8);
+    let mut wake = [0; 32];
+    wake[0] = 0x80;
+    assert_eq!(send(Kind::LowestPriority, both, true, 0x51), wake);
+    wake[1] = 1;
+    assert_eq!(send(Kind::Fixed, both, true, 0x52), wake);
+    for (i, bits) in [(7, 0x6_0000), (8, 0x4_0000)] {
+        on_side(directory, i, |l| {
+            assert_eq!(l.vlapic.rdmsr(0x822), Some(bits), "IRR");
+            assert_eq!(l.vlapic.rdmsr(0x81a), Some(bits), "TMR");
+        });
+    }
+    wake[0] = 0;
+    let slot = directory.slot(P.into(), 8);
+    let running = slot.run(slot.hold(CPU).unwrap(), CPU);
+    assert_eq!(send(Kind::Nmi, 8, false, u32::MAX), wake);
+    slot.park(running);
+    on_side(directory, 8, |l| assert!(l.nmi));
+    assert_eq!(send(Kind::Lint0, 9, false, u32::MAX), [0; 32]);
+    on_side(directory, 9, |l| assert!(!l.nmi));
+    wake[1] = 2;
+    assert_eq!(send(Kind::Lint1, 9, false, u32::MAX), wake);
+    on_side(directory, 9, |l| assert!(l.nmi));
+    assert_eq!(port.empty_destinations(P), 0);
 }
 
 #[test]
