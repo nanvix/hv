@@ -96,7 +96,9 @@ flowchart LR
   need not revisit it. Only a scan with no match counts as an empty destination. This rule is for the VMM's
   destination-based call, not a change to guest IPIs or the VP-addressed `AssertInterrupt`. In the
   [T7 model](../theorem-coverage.md#t7-hypercall-correctness), the return reports the visits' wake set;
-  it neither resamples the VPs nor applies their receipts again.
+  it neither resamples the VPs nor applies their receipts again. In both phases, only the 32 bytes of
+  the delivery's wake bitmap go on the output page. The receipt data and empty-destination flag are
+  not part of that output.
 
   During setup no VP can change its APIC between selection and delivery. For lowest priority the port picks
   the first software-enabled match by VP index, or the first match if all are disabled, then delivers once

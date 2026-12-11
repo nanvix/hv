@@ -76,6 +76,7 @@ use crate::ports::spec::cpuid_of;
 use crate::ports::vps::CpuidEntry;
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 
+mod interrupt;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 mod registers;

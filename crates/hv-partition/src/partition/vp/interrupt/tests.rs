@@ -66,6 +66,7 @@ fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
     };
     let mut wake = [0; 32];
     wake[2] = 2;
+    let mut page = [0xa5; hv_abi_verus::hypercall::PAGE_SIZE];
     for (dest, bitmap, empty) in [(17, wake, false), (18, [0; 32], true)] {
         let q = Request { dest, ..q };
         NEXT.set(Some((
@@ -81,6 +82,10 @@ fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
             panic!("a valid setup request must return the delivery");
         };
         assert_eq!((out.wake.0, out.empty_destination), (bitmap, empty));
+        let len = out.write_wake(&mut page);
+        assert_eq!(len, 32);
+        assert_eq!(&page[..len], &bitmap);
+        assert!(page[len..].iter().all(|byte| *byte == 0xa5));
     }
 
     let bad = Request {
