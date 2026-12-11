@@ -124,6 +124,7 @@ impl Local {
         ensures
             tied(*final(self)),
             sourced(final(self).events@, vp.partition),
+            final(self).dirty == old(self).dirty,
             r is None ==> *final(self) == *old(self),
             r is Some ==> r == Some(old(self).activity),
             spec::owned_fixed(

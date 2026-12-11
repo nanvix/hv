@@ -187,6 +187,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
             return (Some(Some(Halt::Interrupt)), false, Tracked((found, found, found)));
         },
     };
+    l.dirty = true;
     let ghost (first, start) = (l, view_of(Some(l))->Some_0);
     proof {
         lemma_tied_view(first);

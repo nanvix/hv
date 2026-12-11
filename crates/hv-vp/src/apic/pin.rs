@@ -39,6 +39,7 @@ impl Local {
         ensures
             tied(*final(self)),
             sourced(final(self).events@, vp.partition),
+            final(self).dirty == old(self).dirty,
             ({
                 let before = view_of(Some(*old(self)))->Some_0;
                 let after = view_of(Some(*final(self)))->Some_0;

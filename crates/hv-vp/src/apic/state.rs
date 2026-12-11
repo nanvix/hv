@@ -256,6 +256,7 @@ pub fn write(
     } else {
         found
     };
+    l.dirty = true;
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (Some((ok, d)), Tracked((found, after)))
 }
