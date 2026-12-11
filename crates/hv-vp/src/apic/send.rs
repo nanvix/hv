@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! A sender's delivery to a stage B VP's APIC side (docs/architecture/vlapic.md, "IPIs and
-//! kicks"): an interrupt or an NMI, through another VP's IPI or from the VMM, in one hold of the
+//! kicks"): an interrupt or an NMI, through another VP's IPI or from the VMM, or an IPI's INIT or
+//! SIPI, which latches for the receiver's next dispatch ("INIT and SIPI"), in one hold of the
 //! receiver's lock. A destination-based VMM request matches in that hold; a miss or a named drop
 //! only observes the receiver's history. A sender reads where the receiver runs, to kick its CPU,
 //! only once the hold ended (`directory::slot::Slot::deliver` and `deliver_to`).
@@ -11,7 +12,9 @@ use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 #[cfg(verus_only)]
-use hv_spec::exit::written_events;
+use hv_spec::env::latch;
+#[cfg(verus_only)]
+use hv_spec::exit::{INIT_SIGNAL, SIPI_SIGNAL, written_events};
 use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
 use hv_spec::state::Event;
@@ -43,6 +46,11 @@ pub enum Pend {
     Fixed { vector: u8, level: bool },
     /// An NMI, through the APIC bus for an IPI, or directly from the VMM.
     Nmi,
+    /// An INIT, which latches until the receiver's next dispatch applies it (hv-spec's
+    /// `env::latch`).
+    Init,
+    /// A SIPI with `vector`, which latches as an INIT does.
+    Sipi { vector: u8 },
 }
 
 /// Where a delivery came from. A VP-addressed VMM NMI bypasses the APIC bus; a 0303h NMI must
@@ -61,7 +69,12 @@ pub enum Receipt<A> {
     Taken(A),
 }
 
-/// The fixed interrupt or NMI of an ICR write. INIT and SIPI use separate latches.
+/// What each receiver of an ICR write takes (`spec::decoded`): a fixed or lowest-priority IPI's
+/// interrupt, an NMI, an INIT, or a SIPI with the ICR's vector. An SMI and a reserved delivery
+/// mode deliver nothing. Neither does an INIT level de-assert (level 0, trigger mode level), which
+/// Linux sends right after each INIT: Pentium 4 and later processors send it as one more INIT,
+/// which changes nothing at a CPU that an INIT has just reset, and hv ignores it, as KVM and Xen do
+/// and as the root's ICR emulation has it (`icr::spec::init_deassert`).
 pub fn decode(icr: u64, x2apic: bool) -> (p: Option<Pend>)
     ensures
         p == decoded(icr, x2apic),
@@ -74,6 +87,17 @@ pub fn decode(icr: u64, x2apic: bool) -> (p: Option<Pend>)
             Some(Pend::Fixed { vector: icr as u8, level: false })
         },
         Some(Delivery::Nmi) => Some(Pend::Nmi),
+        Some(Delivery::Init) => if icr & 0xc000 == 0x8000 {
+            None
+        } else {
+            Some(Pend::Init)
+        },
+        Some(Delivery::StartUp) => {
+            proof {
+                proofs::lemma_vector(icr);
+            }
+            Some(Pend::Sipi { vector: icr as u8 })
+        },
         _ => None,
     }
 }
@@ -167,6 +191,7 @@ pub(crate) fn pend_at(
         Pend::Nmi => matches!(sender, Sender::Vmm) || l.vlapic.on_bus(),
         Pend::Fixed { vector, .. } => l.vlapic.on_bus() && (vector < 16
             || l.vlapic.registers().dest().enabled),
+        Pend::Init | Pend::Sipi { .. } => true,
     };
     if !accepts {
         let tracked written = if destination is Some {
@@ -214,6 +239,7 @@ pub(crate) fn pend_at(
                     level,
                     takes_fixed(before),
                 );
+                super::proofs::lemma_tied_kept(first, l);
             }
         },
         Pend::Nmi => {
@@ -227,13 +253,32 @@ pub(crate) fn pend_at(
                 );
                 super::proofs::lemma_vector_latches(before.events, Event { source, vector: 2 });
                 proofs::lemma_nmi_tied(before, source);
+                super::proofs::lemma_tied_kept(first, l);
+            }
+        },
+        // An INIT drops a latched SIPI, which it would overtake, and latches unless one is.
+        Pend::Init => {
+            l.events = Ghost(latch(l.events@, Event { source, vector: INIT_SIGNAL }));
+            l.init = true;
+            l.sipi = None;
+            proof {
+                proofs::lemma_init_latched(first, l, source, vp.partition);
+            }
+        },
+        // A SIPI latches unless one is, which would have started the VP first.
+        Pend::Sipi { vector } => {
+            l.events = Ghost(
+                latch(l.events@, Event { source, vector: SIPI_SIGNAL + vector as nat }),
+            );
+            if l.sipi.is_none() {
+                l.sipi = Some(vector);
+            }
+            proof {
+                proofs::lemma_sipi_latched(first, l, source, vector, vp.partition);
             }
         },
     }
     let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
-    proof {
-        super::proofs::lemma_tied_kept(first, l);
-    }
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (Receipt::Taken(activity), Tracked((found, written)))
 }

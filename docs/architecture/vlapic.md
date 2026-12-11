@@ -352,9 +352,10 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
 
 ### IPIs and kicks
 
-After a completed x2APIC ICR write, DispatchVp delivers its fixed, lowest-priority or NMI interrupt through
-the sender's directory. It returns immediately only when there are sleeping receivers to wake. A final shutdown
-does not discard their wake set; delivery to active receivers alone leaves the sender running.
+After a completed x2APIC ICR write, DispatchVp delivers its fixed, lowest-priority or NMI interrupt, or its INIT or
+SIPI ([below](#init-and-sipi)), through the sender's directory. An INIT level de-assert delivers nothing, as for the
+root. It returns immediately only when there are sleeping receivers to wake. A final shutdown does not discard their
+wake set; delivery to active receivers alone leaves the sender running.
 
 - **Receipt.** A fixed or lowest-priority IPI is edge-triggered at the receiver regardless of the ICR's trigger bit:
   accepting a legal vector sets its IRR bit and clears its TMR bit. A globally disabled vLAPIC ignores fixed and NMI IPIs; the VMM's
@@ -385,10 +386,11 @@ does not discard their wake set; delivery to active receivers alone leaves the s
 - **Later, once the return's cost is measured,** hv may inject on the kick's exit without the return to the root. The
   run then needs to know that the NMI was only hv's, its kicks' and the shootdown's, so that it can plan and enter
   again, under the bound of 64 exits that hv handles in a row.
-- **A halted receiver,** or one that waits for a SIPI, joins the sender's wake set ([above](#halts-and-wakes)).
+- **A halted receiver,** or one that waits for a SIPI, joins the sender's wake set ([above](#halts-and-wakes)),
+  for an INIT or a SIPI as for an interrupt, so that `hvdrv` dispatches it and the dispatch applies the latch.
   The directory returns the run-page bitmap only if at least one such VP accepted delivery. Bit `i % 8` of byte
   `i / 8` names VP `i` of the sender's partition; a kick names a physical CPU instead.
-- **A receiver between runs** takes the vector at its next entry.
+- **A receiver between runs** takes the vector at its next entry, and a latch at its next dispatch.
 
 ### INIT and SIPI
 
@@ -398,8 +400,10 @@ hv applies a child's INIT and SIPI as it applies the root's
   value but the APIC ID, and IA32_APIC_BASE, and so the mode, unchanged. The VP then waits for a SIPI, and hv never
   enters it: DispatchVp returns **halted** for it, so neither backend needs a wait-for-SIPI state.
 - **SIPI** starts a VP that waits for one, in real mode at the vector's page. A SIPI to any other VP is lost.
-- **Both latch,** and the receiver's next dispatch applies them, INIT first, once it took the VMM's register-page
-  fields and its checks passed, in the hold of the VP's vLAPIC lock in which it decides
+- **Both latch** at the receiver, as a processor would take them in order: an INIT drops a latched SIPI, which it
+  would overtake, and latches unless one is, and a SIPI latches unless one is, since the first would have started the
+  VP (hv-spec's `env::latch`). The receiver's next dispatch applies them, INIT first, once it took the VMM's
+  register-page fields and its checks passed, in the hold of the VP's vLAPIC lock in which it decides
   ([above](#halts-and-wakes)). So an INIT discards the completion of the exit that it interrupted, as on a processor.
   The state that they give must pass the entry checks too: if it doesn't, DispatchVp fails with
   INVALID_REGISTER_VALUE and changes nothing, the latches included, which wait for the next dispatch. A receiver that
@@ -556,7 +560,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- Routing the ICR's INIT and SIPI to their receivers' latches remains #2046. Stage B remains disabled until #2050.
+- Stage B remains disabled until #2050.
 - The xAPIC page, which waits for the MOV decoder's encoding model and the owner's approval of it (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,

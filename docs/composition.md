@@ -146,7 +146,9 @@ that stays unproven; see each path's "Nothing checks".
   model records the receiver's result in the step, not on the wire. An accepted fixed vector pends from the sender,
   with its trigger mode in TMR (always edge for an IPI). A globally disabled receiver drops it; a software-disabled
   receiver drops legal fixed vectors but still records an illegal vector if globally enabled. A new vector from the
-  error LVT pends from the receiver itself. The VMM's NMI always pends; an IPI's NMI requires global enable. The
+  error LVT pends from the receiver itself. The VMM's NMI always pends; an IPI's NMI requires global enable. An IPI's
+  INIT or SIPI latches (hv-spec's `env::latch`): an INIT drops a latched SIPI and latches unless one is, and a SIPI
+  latches unless one is; an INIT level de-assert makes no step. The
   stage B runtime paths must realize these receipts when wired. A stage B VP's access to its vLAPIC (hv-vp's
   `apic::access::apply`) is its exit step (`Apic`), which
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's

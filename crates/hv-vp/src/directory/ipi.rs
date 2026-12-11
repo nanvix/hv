@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Resolving an ICR within its sender's partition and notifying its fixed and NMI receivers.
+//! Resolving an ICR within its sender's partition and notifying its receivers: of a fixed or
+//! lowest-priority interrupt, an NMI, an INIT, or a SIPI.
 
 use hv_abi_verus::vp::WakeSet;
 use hv_shootdown::partition::Kick;
@@ -100,9 +101,10 @@ impl<R, M: Records<R>> Directory<R, M> {
         (targets, Ghost(Scan { slots, addressed: _addressed@, targets: targets@ }))
     }
 
-    /// Send the completed ICR's fixed interrupt or NMI. Return a run-page bitmap only for VPs
-    /// in this partition that received it while halted or waiting for a SIPI, or `None` if there
-    /// are no such VPs. Ask `kicks` to interrupt remote runners after releasing the receiver lock.
+    /// Send the completed ICR's fixed interrupt, NMI, INIT or SIPI. Return a run-page bitmap only
+    /// for VPs in this partition that received it while halted or waiting for a SIPI, or `None` if
+    /// there are no such VPs. Ask `kicks` to interrupt remote runners after releasing the receiver
+    /// lock.
     pub fn send_ipi<K: Kick>(
         &self,
         p: u64,
