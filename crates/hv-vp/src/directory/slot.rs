@@ -50,6 +50,8 @@ use crate::child::Events;
 use spec::{below, decode, valid};
 
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 pub(super) mod tests;
@@ -804,26 +806,14 @@ impl<R, M: Records<R>> Slot<R, M> {
             sender.valid(vp@, p),
         ensures
             r.0 matches Some(d) ==> d.runner matches Some(cpu) ==> cpu < self.cpus(),
-            r.1@.0.instance_id() == self.apic_id(),
-            r.1@.1.instance_id() == self.apic_id(),
-            r.1@.1.key() == r.1@.0.key() + 1,
-            r.1@.0.value() is None <==> r.1@.1.value() is None,
-            send::spec::observed(
-                r.1@.0.value(),
+            send::spec::receipt(
+                r.1@,
+                self.apic_id(),
+                vp@,
                 sender,
                 p,
-                match r.0 {
-                    Some(d) => Some(d.activity),
-                    None => None,
-                },
-            ),
-            r.0 is None ==> r.1@.1.value() == r.1@.0.value(),
-            r.0 is Some ==> send::spec::pends(
-                r.1@.0.value()->Some_0,
-                r.1@.1.value()->Some_0,
-                vp@,
-                sender.source(),
-                p,
+                None,
+                spec::vp_receipt(r.1@, r.0),
             ),
     {
         let (lock, instance) = self.local();
