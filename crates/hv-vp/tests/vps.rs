@@ -781,6 +781,75 @@ fn setup_fixed_delivery_distinguishes_named_drops_and_keeps_the_trigger_mode() {
 }
 
 #[test]
+fn setup_lowest_delivers_to_one_enabled_match_or_drops_at_the_disabled_fallback() {
+    let (mut port, directory, mut frames) = port(1..=12);
+    for (i, start) in [(9, 0x80), (6, 0x82), (3, 0x84)] {
+        assert_eq!(
+            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+        let activity = if i == 6 { 0 } else { 2 };
+        assert!(
+            port.set_apic(
+                P,
+                i,
+                &[
+                    (name::APIC_BASE.0, 0xfee0_0c00),
+                    (name::INTERNAL_ACTIVITY_STATE.0, activity),
+                ]
+            )
+            .0
+        );
+    }
+    let send = |port: &mut Port, dest, level| {
+        let q = Fixed {
+            dest,
+            logical: true,
+            vector: 0x51,
+            level,
+        };
+        port.deliver_setup_lowest(P, q, Ghost::assume_new()).0
+    };
+    let names = (1 << 3) | (1 << 6) | (1 << 9);
+    assert!(send(&mut port, 1 << 7, false).empty_destination);
+    let fallback = send(&mut port, names, true);
+    assert!(!fallback.empty_destination);
+    assert_eq!(fallback.wake.0, [0; 32]);
+    for i in [3, 6, 9] {
+        let mut s = port.get_apic_state(P, i);
+        assert_eq!((s[23], s[15]), (0, 0));
+        if i != 3 {
+            s[4] |= 0x100;
+            assert!(port.set_apic_state(P, i, &s, true).0);
+        }
+    }
+    let active = send(&mut port, names, true);
+    assert!(!active.empty_destination);
+    assert_eq!(
+        active.wake.0, [0; 32],
+        "active VP 6 wins before halted VP 9"
+    );
+    for (i, expected) in [(3, 0), (6, 1 << 17), (9, 0)] {
+        let s = port.get_apic_state(P, i);
+        assert_eq!((s[23], s[15]), (expected, expected));
+    }
+    let mut wake = [0; 32];
+    wake[1] = 1 << 1;
+    for _ in 0..2 {
+        let out = send(&mut port, (1 << 3) | (1 << 9), false);
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, wake, "VP 9 takes even a repeated vector");
+    }
+    assert_eq!(port.empty_destinations(P), 1);
+    assert_eq!(directory.slot(P.into(), 9).events().interrupt, None);
+    port.finalize(P);
+    assert_eq!(port.hold(P, 9, ME), Ok(()));
+    let s = port.get_apic_state(P, 9);
+    assert_eq!((s[23], s[15]), (1 << 17, 0));
+    port.release();
+}
+
+#[test]
 fn a_held_stage_b_vp_reads_its_slots_apic_side_as_the_hold_finds_it() {
     let (mut port, directory, mut frames) = port(1..=4);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));

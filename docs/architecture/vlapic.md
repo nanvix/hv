@@ -92,7 +92,12 @@ flowchart LR
   [T7 model](../theorem-coverage.md#t7-hypercall-correctness), the return reports the visits' wake set;
   it neither resamples the VPs nor applies their receipts again.
 
-  The directory implements this scan for fixed, lowest-priority, NMI, and LINT delivery to a finalized child's slots.
+  During setup no VP can change its APIC between selection and delivery. For lowest priority the port picks
+  the first software-enabled match by VP index, or the first match if all are disabled, then delivers once
+  on that record. A disabled fallback drops the vector without incrementing the empty-destination counter.
+
+  For finalized children, the directory delivers fixed interrupts, lowest-priority interrupts, NMIs, and
+  LINT pulses to the slot-owned APIC sides.
   A bus NMI needs a destination match, even though a VP-addressed NMI does not. Every match takes the NMI,
   even with the SVR disabled. Lowest priority stops on acceptance, not on a wake: an active receiver wins too.
   A LINT scan uses the actual pin result, including a named drop that leaves delivery to the PIC.
