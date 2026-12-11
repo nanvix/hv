@@ -98,6 +98,9 @@ flowchart TD
 - **Handlers by class:** the partition table handles the partition and memory calls with typed arguments, and checks
   the state's preconditions. The VP, event, and policy calls decode their own inputs, since some come from a VP's
   own pages, such as its run page. The diagnostics calls, `LogRead` and `Stats`, are the dispatcher's own.
+  `AssertInterrupt` names one VP. The dispatcher uses the state returned by the table for that receiver's
+  model step, including its fixed-vector receipt; it writes no output bytes. Stage A and setup use the
+  table's entry state. Finalized stage B still needs to supply that state from the addressed APIC hold.
   For `AssertVirtualInterrupt`, the input-page reader and both VP delivery paths share one request type.
   The table checks the request and its child before touching a receiver. In setup it writes the
   delivery's 32 wake bytes to the dispatcher's output buffer, leaving the rest alone. Refusals write

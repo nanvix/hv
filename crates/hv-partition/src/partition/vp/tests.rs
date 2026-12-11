@@ -693,7 +693,8 @@ fn a_failed_write_leaves_the_register_page_as_the_vmm_wrote_it() {
 }
 
 fn assert_interrupt(t: &mut Table, p: u64, index: u32, vector: u32) -> Result<(), Error> {
-    t.assert_interrupt(p, index, vector, Ghost::assume_new()).0
+    t.assert_interrupt(p, index, vector, ME, Ghost::assume_new())
+        .0
 }
 
 #[test]
