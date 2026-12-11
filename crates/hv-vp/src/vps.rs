@@ -60,7 +60,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::processor::Processor;
 
 use crate::apic::Local;
-use crate::apic::history::LocalView;
+use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::regs::Cached;
 #[cfg(verus_only)]
 use crate::apic::regs::spec::{
@@ -129,7 +129,9 @@ pub const VP_FRAMES: u64 = 4;
 /// its APIC side's, as CreateVp made it or as the last hold that read the side found it, or what
 /// `set` wrote to the view since, which doesn't reach the side. Likewise, it keeps its view's CR8
 /// (`cr8`), the class of the TPR that its APIC side holds, as CreateVp made it or as the last hold
-/// that read or wrote the side left it, which the VP's register page shows (`rewrite_page`).
+/// that read or wrote the side left it, which the VP's register page shows (`rewrite_page`). And
+/// every VP's entry keeps the mark of its slot's APIC side (`mark`,
+/// `apic::history::LocalHistory::mark`), which its slot gave CreateVp and gets back from DeleteVp.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
@@ -142,6 +144,7 @@ struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     token: Tracked<Option<ShutRecord<Record<B>, M>>>,
     deadline: u64,
     cr8: u64,
+    mark: Tracked<LocalHistory::mark>,
 }
 
 /// The port.
@@ -1588,7 +1591,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         ptr_mut_write(M::exec_page::<Record<B>>(record_at), Tracked(&mut perm), record);
         let slot = self.directory.slot(p as u64, i as u64);
         match slot.create(record_at, Tracked(perm)) {
-            Ok(claim) => {
+            Ok((claim, mark)) => {
                 let k = key(p, i);
                 proof {
                     proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
@@ -1608,6 +1611,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             token: Tracked(None),
                             deadline: 0,
                             cr8: 0,
+                            mark,
                         },
                     ),
                 );
@@ -1703,6 +1707,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             token: tok,
             deadline: dl,
             cr8: c8,
+            mark: mk,
         } = e;
         let claim = match cl {
             Some(c) => c,
@@ -1729,6 +1734,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                                     token: tok,
                                     deadline: dl,
                                     cr8: c8,
+                                    mark: mk,
                                 },
                             ),
                         );
@@ -1746,7 +1752,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             },
         };
         let apic = claim.get().apic;
-        let _ = s.discard(claim);
+        let _ = s.discard(claim, mk);
         if apic {
             let (lock, history) = s.local();
             let _ = crate::apic::store(lock, history, None);
@@ -1810,6 +1816,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 token: tok,
                 deadline: mut dl,
                 cr8: mut c8,
+                mark: mk,
             } = e;
             let Tracked(opt) = tok;
             let tracked t = opt.tracked_unwrap();
@@ -1856,6 +1863,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         token: Tracked(None),
                         deadline: dl,
                         cr8: c8,
+                        mark: mk,
                     },
                 ),
             );

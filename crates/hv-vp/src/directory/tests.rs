@@ -23,6 +23,7 @@ pub(super) fn create(d: &Directory<u64, Frames>, p: u64, i: u64) -> Claim<u64, F
         .create(frame(), Tracked::assume_new())
         .ok()
         .unwrap()
+        .0
 }
 
 #[test]

@@ -15,7 +15,8 @@
 //! vector, which wait there until a dispatch injects them, whatever the VP's status, in event
 //! words with a history in logical time (`super::events`), and the VP's run counters. It also
 //! keeps, behind its lock, a stage B VP's APIC side (`crate::apic`), which every slot has room
-//! for, a stage A VP's included, whose lock holds none.
+//! for, a stage A VP's included, whose lock holds none, and, while it holds no VP, the mark of that
+//! side (`crate::apic::history::LocalHistory::mark`), which CreateVp gives the VP port.
 
 use alloc::vec::Vec;
 use hv_intrinsics::cpu::pause;
@@ -158,13 +159,18 @@ fn word(frame: u64, status: u64) -> (v: u64)
 /// A slot word's token.
 type WordToken<R, M> = RunProtocol::word<R, M>;
 
+/// What a slot word's atomic keeps beside the word: the word's token, and, while the slot holds no
+/// VP, the mark of the slot's APIC side (`crate::apic::history::LocalHistory::mark`), which CreateVp
+/// gives the VP port for as long as the VP exists, and DeleteVp gives back.
+type WordGhost<R, M> = (WordToken<R, M>, Option<LocalHistory::mark>);
+
 struct_with_invariants! {
     /// A VP slot, with the events asserted for its VP, the VP's run counters, which only its
     /// dispatches change, and the lock of a stage B VP's APIC side.
     pub struct Slot<R, M: Records<R>> {
         // The macro expands the placeholders into the invariant's predicate type.
         #[allow(clippy::type_complexity)]
-        word: AtomicU64<_, WordToken<R, M>, _>,
+        word: AtomicU64<_, WordGhost<R, M>, _>,
         /// The events asserted for the VP: word `NMI` is 1 if an NMI is, else 0, and vector `v`
         /// is bit `v % 64` of word `1 + v / 64`.
         events: EventWords,
@@ -195,12 +201,14 @@ struct_with_invariants! {
             &&& self.local.pred().vp.index < MAX_VPS as nat
         }
 
-        invariant on word with (instance, key, cpus) is (v: u64, g: WordToken<R, M>) {
-            &&& g.instance_id() == instance@.id()
-            &&& g.key() == key@
+        invariant on word with (instance, key, cpus, apic) is (v: u64, g: WordGhost<R, M>) {
+            &&& g.0.instance_id() == instance@.id()
+            &&& g.0.key() == key@
             &&& valid(v)
-            &&& g.value() == decode(v)
+            &&& g.0.value() == decode(v)
             &&& below(v, cpus@)
+            &&& decode(v).status is Empty ==> g.1 is Some
+            &&& g.1 matches Some(m) ==> m.instance_id() == apic@.id()
         }
     }
 }
@@ -215,6 +223,10 @@ pub struct Claim<R, M: Records<R>> {
     #[allow(dead_code)]
     record: Tracked<PointsTo<R>>,
 }
+
+/// What `Slot::create` gives the VP port: the claim on the new VP's record, and the mark of the
+/// slot's APIC side (`crate::apic::history::LocalHistory::mark`).
+pub type Created<R, M> = (Claim<R, M>, Tracked<LocalHistory::mark>);
 
 /// The slots with keys 0 to `n - 1`, all empty, under one run-owner protocol, for VPs that run on
 /// the CPUs below `cpus`.
@@ -262,8 +274,14 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
         let tracked token = words.remove(k as nat);
         let key = Ghost(k as nat);
         let instance = Tracked(instance.clone());
-        let word = AtomicU64::new(Ghost((instance, key, cpus)), EMPTY, Tracked(token));
-        let tracked (Tracked(apic), Tracked(clock), _, _) = LocalHistory::Instance::initialize();
+        let tracked (Tracked(history), Tracked(clock), _, Tracked(mark)) =
+            LocalHistory::Instance::initialize();
+        let apic = Tracked(history);
+        let word = AtomicU64::new(
+            Ghost((instance, key, cpus, apic)),
+            EMPTY,
+            Tracked((token, Some(mark))),
+        );
         // The slot's VP, the one whose key the slot has.
         let ghost vp = VpRef {
             partition: k as nat / MAX_VPS as nat,
@@ -275,7 +293,7 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
         }
         let local = RwLock::new(
             LocalCell { local: None, clock: Tracked(clock) },
-            Ghost(LocalPred { inst: apic.id(), vp }),
+            Ghost(LocalPred { inst: apic@.id(), vp }),
         );
         s.push(
             Slot {
@@ -286,7 +304,7 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
                 interrupted: Counter::new(),
                 hv_exits: Counter::new(),
                 local,
-                apic: Tracked(apic),
+                apic,
                 instance,
                 key,
                 cpus,
@@ -399,9 +417,10 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// Creates a VP in this slot, for a partition in setup, with its record at physical address
     /// `frame`, which `record` owns, and with no events asserted and no runs counted. The slot
     /// must be empty, or `record` comes back. The caller owns the new VP's record until it parks
-    /// it, as finalizing the partition does.
+    /// it, as finalizing the partition does, and keeps the mark of the slot's APIC side
+    /// (`crate::apic::history::LocalHistory::mark`) until it deletes the VP (`discard`).
     pub fn create(&self, frame: u64, record: Tracked<PointsTo<R>>) -> (r: Result<
-        Claim<R, M>,
+        Created<R, M>,
         Tracked<PointsTo<R>>,
     >)
         requires
@@ -411,11 +430,12 @@ impl<R, M: Records<R>> Slot<R, M> {
             record@.is_init(),
         ensures
             match r {
-                Ok(c) => {
+                Ok((c, m)) => {
                     &&& self.owns(c)
                     &&& c.frame() == frame
                     &&& c.status() is Setup
                     &&& c.record() == record@.value()
+                    &&& m@.instance_id() == self.apic_id()
                 },
                 Err(back) => back == record,
             },
@@ -426,19 +446,22 @@ impl<R, M: Records<R>> Slot<R, M> {
         }
         let new = word(frame, SETUP);
         let tracked mut holder: Option<RunProtocol::holder<R, M>> = None;
+        let tracked mut mark: Option<LocalHistory::mark> = None;
         let result =
             atomic_with_ghost!(
             &self.word => compare_exchange(EMPTY, new);
             returning result;
             ghost g => {
                 if result is Ok {
+                    let tracked (w0, m0) = g;
                     let tracked (Tracked(w), Tracked(h)) = self.instance.borrow().create(
                         self.key@,
                         frame as nat,
-                        g,
+                        w0,
                     );
-                    g = w;
+                    g = (w, None);
                     holder = Some(h);
+                    mark = m0;
                 }
             }
         );
@@ -449,7 +472,12 @@ impl<R, M: Records<R>> Slot<R, M> {
                 self.vmm_exits.clear();
                 self.interrupted.clear();
                 self.hv_exits.clear();
-                Ok(Claim { frame, holder: Tracked(holder.tracked_unwrap()), record })
+                Ok(
+                    (
+                        Claim { frame, holder: Tracked(holder.tracked_unwrap()), record },
+                        Tracked(mark.tracked_unwrap()),
+                    ),
+                )
             },
             Err(_) => Err(record),
         }
@@ -489,9 +517,10 @@ impl<R, M: Records<R>> Slot<R, M> {
                     returning result;
                     ghost g => {
                         if result is Ok {
+                            let tracked (w0, m0) = g;
                             let tracked (Tracked(w), Tracked(h), _, Tracked(perm)) =
-                                self.instance.borrow().hold(self.key@, g);
-                            g = w;
+                                self.instance.borrow().hold(self.key@, w0);
+                            g = (w, m0);
                             taken = Some((h, perm));
                         }
                     }
@@ -538,13 +567,14 @@ impl<R, M: Records<R>> Slot<R, M> {
         atomic_with_ghost!(
             &self.word => store(new);
             ghost g => {
+                let tracked (w0, m0) = g;
                 let tracked (Tracked(w), Tracked(h)) = self.instance.borrow().run(
                     self.key@,
                     cpu as nat,
-                    g,
+                    w0,
                     holder,
                 );
-                g = w;
+                g = (w, m0);
                 next = Some(h);
             }
         );
@@ -566,7 +596,8 @@ impl<R, M: Records<R>> Slot<R, M> {
         atomic_with_ghost!(
             &self.word => store(new);
             ghost g => {
-                g = self.instance.borrow().park(self.key@, record, g, holder, record);
+                let tracked (w0, m0) = g;
+                g = (self.instance.borrow().park(self.key@, record, w0, holder, record), m0);
             }
         );
     }
@@ -592,14 +623,15 @@ impl<R, M: Records<R>> Slot<R, M> {
         atomic_with_ghost!(
             &self.word => store(new);
             ghost g => {
+                let tracked (w0, m0) = g;
                 let tracked (Tracked(w), Tracked(s)) = self.instance.borrow().park_shut(
                     self.key@,
                     record,
-                    g,
+                    w0,
                     holder,
                     record,
                 );
-                g = w;
+                g = (w, m0);
                 token = Some(s);
             }
         );
@@ -649,9 +681,10 @@ impl<R, M: Records<R>> Slot<R, M> {
                 ghost g => {
                     if result is Ok {
                         let tracked s = kept.tracked_take();
+                        let tracked (w0, m0) = g;
                         let tracked (Tracked(w), Tracked(h), _, Tracked(perm)) =
-                            self.instance.borrow().hold_shut(self.key@, g, s);
-                        g = w;
+                            self.instance.borrow().hold_shut(self.key@, w0, s);
+                        g = (w, m0);
                         taken = Some((h, perm));
                     }
                 }
@@ -665,11 +698,18 @@ impl<R, M: Records<R>> Slot<R, M> {
     }
 
     /// Deletes the VP that `claim` set up or holds, and returns its record's address and the
-    /// record, whose frames the caller releases.
-    pub fn discard(&self, claim: Claim<R, M>) -> (r: (u64, Tracked<PointsTo<R>>))
+    /// record, whose frames the caller releases. The slot keeps the mark of its APIC side, `mark`,
+    /// which `create` gave the VP port, until it creates a VP again.
+    // Only ghost code reads `mark`, and plain builds erase ghost code.
+    #[allow(unused_variables)]
+    pub fn discard(&self, claim: Claim<R, M>, mark: Tracked<LocalHistory::mark>) -> (r: (
+        u64,
+        Tracked<PointsTo<R>>,
+    ))
         requires
             self.owns(claim),
             claim.status() is Setup || claim.status() is Held,
+            mark@.instance_id() == self.apic_id(),
         ensures
             r.0 == claim.frame(),
             r.1@.ptr() == M::page::<R>(claim.frame() as nat),
@@ -682,10 +722,12 @@ impl<R, M: Records<R>> Slot<R, M> {
                 & 0xfff0_0000_0000_0000u64 == 0) by (bit_vector);
         }
         let tracked holder = claim.holder.get();
+        let tracked m = mark.get();
         atomic_with_ghost!(
             &self.word => store(EMPTY);
             ghost g => {
-                g = self.instance.borrow().discard(self.key@, g, holder);
+                let tracked (w0, _m0) = g;
+                g = (self.instance.borrow().discard(self.key@, w0, holder), Some(m));
             }
         );
         (claim.frame, claim.record)
@@ -742,7 +784,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             use_type_invariant(self);
         }
         let ghost mut seen = None;
-        let v = atomic_with_ghost!(&self.word => load(); ghost g => { seen = Some(g); });
+        let v = atomic_with_ghost!(&self.word => load(); ghost g => { seen = Some(g.0); });
         let status = v & STATUS;
         let cpu = if status >= RUNNING {
             Some(status - RUNNING)

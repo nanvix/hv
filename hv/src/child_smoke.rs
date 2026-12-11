@@ -494,7 +494,7 @@ fn park<B: ControlBlock>(
     unsafe { (*record).0.write(record_of) };
     let slot = directory.slot(0, i);
     // The record's frame holds the record, and the directory owns it from now on.
-    let Ok(vp) = slot.create(physical(record as u64), Tracked::assume_new()) else {
+    let Ok((vp, _)) = slot.create(physical(record as u64), Tracked::assume_new()) else {
         stop::fatal(|| error!("child: slot {i} isn't empty"));
     };
     slot.park(vp);
