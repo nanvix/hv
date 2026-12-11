@@ -23,11 +23,13 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::apic::{Activity as Side, Local, store};
-use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows, delivery_ok, take_event};
+use hv_vp::child::{
+    ApicBus, Events, Handled, HeldBus, Host, Stop, Windows, delivery_ok, take_event,
+};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Refusal, dispatch};
+use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Dispatched, Refusal, dispatch};
 use hv_vp::exits::MsrRules;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
@@ -164,14 +166,13 @@ struct Hv<'a> {
     refuses: bool,
     /// The page's MSR writes that reached the partition table, by MSR and value.
     page_writes: Vec<(u32, u64)>,
-    /// A directory of its own, whose VP 0's slot holds the VP's APIC side.
-    own: OnceCell<Directory<Record<Block>, Heap>>,
+    /// A directory of its own, whose VP 0's slot holds the VP's APIC side, and its bus's kicks.
+    own: OnceCell<(&'static Directory<Record<Block>, Heap>, &'static Kicks)>,
     /// Use the dispatch's directory for a multi-VP run.
     bus: Option<&'a Directory<Record<Block>, Heap>>,
     /// The VP of the bus's partition whose slot the dispatch holds: VP 0 unless a test dispatches
     /// another.
     vp: u8,
-    kicked: Cell<Option<usize>>,
     /// The VP's APIC side leaves its slot at each exit, which no dispatch finds.
     drops: bool,
     /// The INIT, if set, and the SIPI, if any, that another VP latches at the VP's APIC side at each
@@ -189,19 +190,39 @@ struct Hv<'a> {
     wakes: Vec<WakeSet>,
 }
 
-impl Kick for Hv<'_> {
+/// The notification of the tests' APIC buses: the CPU that it kicked, at most once.
+#[derive(Default)]
+struct Kicks(Cell<Option<usize>>);
+
+impl Kick for Kicks {
     fn kick(&self, cpu: usize) {
-        assert!(
-            self.bus.is_some(),
-            "no remote runner in the single-VP fixture"
-        );
-        assert!(self.kicked.replace(Some(cpu)).is_none());
+        assert!(self.0.replace(Some(cpu)).is_none());
+    }
+}
+
+impl<'a> Hv<'a> {
+    /// The APIC bus of the VP that a dispatch holds, VP `vp` of partition 0, in the dispatch's
+    /// directory (`bus`) or in one of its own, on CPU 0. It borrows nothing of `self`, which the
+    /// dispatch takes as its host.
+    fn apic_bus(&self) -> ApicBus<'a, Record<Block>, Heap, Kicks> {
+        let (own, kicks) = *self.own.get_or_init(|| {
+            let directory: &'static Directory<Record<Block>, Heap> =
+                Box::leak(Box::new(Directory::new(1, 1, RULES)));
+            (directory, Box::leak(Box::new(Kicks::default())))
+        });
+        ApicBus {
+            directory: self.bus.unwrap_or(own),
+            partition: 0,
+            vp: self.vp,
+            cpu: 0,
+            kicks,
+        }
     }
 }
 
 impl Host<Block> for Hv<'_> {
     type Memory = Heap;
-    type Kicks = Self;
+    type Kicks = Kicks;
 
     fn inputs(&mut self, _: &Record<Block>) -> Option<Inputs> {
         if self.bad_inputs {
@@ -280,18 +301,6 @@ impl Host<Block> for Hv<'_> {
             }
             Injection::Interrupt { .. } => {}
             _ => panic!("hv asserts only NMIs and interrupts"),
-        }
-    }
-
-    fn apic_bus(&self) -> ApicBus<'_, Record<Block>, Heap, Self> {
-        ApicBus {
-            directory: self
-                .bus
-                .unwrap_or_else(|| self.own.get_or_init(|| Directory::new(1, 1, RULES))),
-            partition: 0,
-            vp: self.vp,
-            cpu: 0,
-            kicks: self,
         }
     }
 
@@ -391,7 +400,9 @@ fn exit(exit: Exit, insn_len: u8) -> Stop {
 
 /// `child::run` of a VP whose run page holds no PIC vector, which it leaves so.
 fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool) {
-    let (stop, handled, entered, pic, wake) = hv_vp::child::run(cpu, rec, hv, None);
+    let bus = hv.apic_bus();
+    let (stop, handled, entered, pic, wake) =
+        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus, Ghost::assume_new()), None);
     assert_eq!(pic, None);
     assert_eq!(wake, None);
     (stop, handled, entered)
@@ -730,7 +741,9 @@ fn run_b(
     hv: &mut Hv,
     pic: Option<u8>,
 ) -> (Stop, Option<u8>) {
-    let (stop, _, _, left, _) = hv_vp::child::run(cpu, rec, hv, pic);
+    let bus = hv.apic_bus();
+    let (stop, _, _, left, _) =
+        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus, Ghost::assume_new()), pic);
     (stop, left)
 }
 
@@ -1697,25 +1710,33 @@ fn go(
 }
 
 /// `go`, with `hv` as hv's side.
-fn go_with(
+fn go_with<'a>(
     cpu: &mut Cpu,
     binding: &mut Binding,
-    dir: &Directory<Record<Block>, Heap>,
-    hv: &mut Hv<'_>,
+    dir: &'a Directory<Record<Block>, Heap>,
+    hv: &mut Hv<'a>,
 ) -> Result<Stop, Refusal> {
-    let (outcome, shut) = dispatch(
-        cpu,
-        binding,
-        dir.slot(0, 0),
-        0,
-        hv,
-        RULES,
-        Ghost::assume_new(),
-    );
+    let (outcome, shut) = dispatch_in(cpu, binding, dir, hv);
     if let Some(claim) = shut {
-        let _token = dir.slot(0, 0).park_shut(claim);
+        let _token = dir.slot(0, u64::from(hv.vp)).park_shut(claim);
     }
     outcome
+}
+
+/// Dispatches VP `hv.vp` of partition 0 of `dir` on `cpu`: on an APIC bus that names `dir`, as
+/// `hv`'s bus does from then on, and the CPU that `binding` describes.
+fn dispatch_in<'a>(
+    cpu: &mut Cpu,
+    binding: &mut Binding,
+    dir: &'a Directory<Record<Block>, Heap>,
+    hv: &mut Hv<'a>,
+) -> Dispatched<Block, Heap> {
+    hv.bus = Some(dir);
+    let bus = ApicBus {
+        cpu: binding.cpu,
+        ..hv.apic_bus()
+    };
+    dispatch(cpu, binding, &bus, hv, RULES, Ghost::assume_new())
 }
 
 /// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.
@@ -1769,15 +1790,7 @@ fn a_vps_slot_counts_its_dispatches() {
         ..Hv::default()
     };
     let slot = dir.slot(0, 0);
-    let (ran, shut) = dispatch(
-        &mut cpu,
-        &mut binding,
-        slot,
-        0,
-        &mut closing,
-        RULES,
-        Ghost::assume_new(),
-    );
+    let (ran, shut) = dispatch_in(&mut cpu, &mut binding, &dir, &mut closing);
     assert_eq!((ran, shut.is_none()), (Ok(Stop::Interrupted), true));
     cpu.script([Run::exit(Exit::Gated, 0)]);
     assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(Stop::Interrupted));
@@ -1806,6 +1819,37 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
     assert_eq!(binding.last, None);
     let refusals = [&dir, &shut, &invalid].map(|d| d.slot(0, 0).stats().dispatches);
     assert_eq!(refusals, [0; 3], "a refused dispatch doesn't count");
+}
+
+#[test]
+fn a_dispatch_holds_and_serves_the_slot_that_its_apic_bus_names() {
+    // Two directories, each with a stage B VP 0 whose APIC side requests a vector of its own.
+    let vp = |rec: &mut Record<Block>| {
+        rec.apic = true;
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+    };
+    let (named, other) = (idle(vp), idle(vp));
+    for (dir, vector) in [(&named, 0x51), (&other, 0x52)] {
+        let (lock, history) = dir.slot(0, 0).local();
+        store(lock, history, Some(x2apic(&[vector])));
+    }
+    // The dispatch on a bus that names one runs that directory's VP, from its slot's side.
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    cpu.script([Run::exit(IO, 1)]);
+    let mut hv = Hv::default();
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &named, &mut hv),
+        Ok(exit(IO, 1))
+    );
+    let interrupt = Injection::Interrupt { vector: 0x51 };
+    assert_eq!(held(&named, |rec| rec.block.injected.clone()), [interrupt]);
+    assert!(held(&other, |rec| rec.block.injected.is_empty()));
+    let (lock, _) = other.slot(0, 0).local();
+    let hold = lock.acquire_read();
+    let pending = hold.borrow().local.as_ref().unwrap().vlapic.pending();
+    hold.release_read();
+    assert_eq!(pending, Some(0x52), "the other side keeps its vector");
 }
 
 #[test]
@@ -1858,7 +1902,7 @@ fn a_completed_icr_wakes_its_receivers_even_if_the_sender_shuts_down() {
         assert_eq!(l.vlapic.pending(), (!nmi).then_some(0x51));
         hold.release_read();
         assert_eq!(hv.entries, if active { 2 } else { 1 });
-        assert_eq!(hv.kicked.get(), active.then_some(1));
+        assert_eq!(hv.apic_bus().kicks.0.get(), active.then_some(1));
         let mut expected = WakeSet::default();
         if !active {
             expected.0[1] = 1 << 1; // VP 9, not CPU 1.
@@ -1944,15 +1988,7 @@ fn a_stage_b_vp_starts_another_with_init_and_sipi() {
     let mut cpu = Cpu::new(1, caps());
     let mut binding = Binding { cpu: 1, last: None };
     cpu.script([Run::exit(IO, 1)]);
-    let (outcome, shut) = dispatch(
-        &mut cpu,
-        &mut binding,
-        dir.slot(0, 9),
-        9,
-        &mut receiver,
-        RULES,
-        Ghost::assume_new(),
-    );
+    let (outcome, shut) = dispatch_in(&mut cpu, &mut binding, &dir, &mut receiver);
     assert_eq!((outcome, shut.is_none()), (Ok(exit(IO, 1)), true));
     assert_eq!(latches(), (false, None, Side::Active));
     let slot = dir.slot(0, 9);
@@ -2018,15 +2054,7 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
     };
     let mut other = Cpu::new(1, caps());
     let mut other_binding = Binding { cpu: 1, last: None };
-    let (outcome, shut) = dispatch(
-        &mut other,
-        &mut other_binding,
-        dir.slot(0, 9),
-        9,
-        &mut receiver,
-        RULES,
-        Ghost::assume_new(),
-    );
+    let (outcome, shut) = dispatch_in(&mut other, &mut other_binding, &dir, &mut receiver);
     assert_eq!((outcome, shut.is_none()), (Ok(Stop::Halted), true));
     assert_eq!(receiver.entries, 0);
     assert_eq!(latches(), (false, None, Side::WaitForSipi));
@@ -2040,15 +2068,7 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
     assert_eq!(hv.wakes, [wake, wake]);
     // VP 9's next dispatch starts it at the SIPI's page, and runs it.
     other.script([Run::exit(IO, 1)]);
-    let (outcome, shut) = dispatch(
-        &mut other,
-        &mut other_binding,
-        dir.slot(0, 9),
-        9,
-        &mut receiver,
-        RULES,
-        Ghost::assume_new(),
-    );
+    let (outcome, shut) = dispatch_in(&mut other, &mut other_binding, &dir, &mut receiver);
     assert_eq!((outcome, shut.is_none()), (Ok(exit(IO, 1)), true));
     assert_eq!(receiver.entries, 1);
     assert_eq!(latches(), (false, None, Side::Active));
@@ -2067,6 +2087,19 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
 #[test]
 fn a_stage_a_icr_still_goes_to_the_vmm_without_waking_anyone() {
     let dir = idle(|_| {});
+    // Both slots hold x2APIC sides, so VP 9 would take the ICR's vector, were it sent.
+    add(&dir, 9, |_| {});
+    let (lock, history) = dir.slot(0, 0).local();
+    store(lock, history, Some(x2apic(&[])));
+    let (lock, history) = dir.slot(0, 9).local();
+    let mut local = Local::power_up(9);
+    assert!(
+        local
+            .vlapic
+            .set_apic_base(local.vlapic.apic_base() | 0x400, 39)
+    );
+    assert!(local.vlapic.wrmsr(0x80f, 0x1ff).is_some());
+    store(lock, history, Some(local));
     let mut hv = Hv::default();
     let mut cpu = Cpu::new(0, caps());
     let mut binding = Binding { cpu: 0, last: None };
@@ -2076,7 +2109,10 @@ fn a_stage_a_icr_still_goes_to_the_vmm_without_waking_anyone() {
         go_with(&mut cpu, &mut binding, &dir, &mut hv),
         Ok(exit(write, 2))
     );
-    assert!(hv.own.get().is_none(), "stage A never opened an APIC bus");
+    let hold = lock.acquire_read();
+    let pending = hold.borrow().local.as_ref().unwrap().vlapic.pending();
+    hold.release_read();
+    assert_eq!(pending, None, "stage A's ICR reaches no APIC side");
     assert_eq!(hv.wakes, [WakeSet::default()]);
 }
 
@@ -2280,6 +2316,7 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
         });
         let mut hv = Hv {
             injection: Some(event),
+            bus: Some(&dir),
             ..Hv::default()
         };
         let (lock, history) = hv.apic_bus().local();
@@ -2337,6 +2374,7 @@ fn a_dispatch_reports_its_vps_timer_deadline_in_the_run_page() {
             tsc: 800,
             offset: 100,
             armed,
+            bus: Some(&dir),
             ..Hv::default()
         };
         let (lock, history) = hv.apic_bus().local();
@@ -2421,6 +2459,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         let mut hv = Hv {
             injection,
             windows,
+            bus: Some(&dir),
             ..Hv::default()
         };
         let (lock, history) = hv.apic_bus().local();
@@ -2449,6 +2488,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
             tsc,
             offset: 100,
             armed: 900,
+            bus: Some(&dir),
             ..Hv::default()
         };
         let mut local = timed(&[], 1000);
@@ -2476,7 +2516,10 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
             rec.block.set_reg(Reg::Cr0, 0x11);
             rec.event0 = PF_EVENT;
         });
-        let mut hv = Hv::default();
+        let mut hv = Hv {
+            bus: Some(&dir),
+            ..Hv::default()
+        };
         let mut local = x2apic(&[]);
         local.activity = activity;
         let (lock, history) = hv.apic_bus().local();
@@ -2552,6 +2595,7 @@ fn a_dispatch_applies_a_stage_b_vps_latched_init_and_sipi_before_it_decides() {
     // IA32_APIC_BASE and the ID, and the NMI and the vLAPIC's vector go with the INIT.
     let mut hv = Hv {
         injection: Some(Injection::Nmi),
+        bus: Some(&dir),
         ..Hv::default()
     };
     let mut local = x2apic(&[0x51]);
@@ -2623,7 +2667,10 @@ fn a_stage_b_vps_dispatch_shows_its_tprs_class_as_cr8() {
         rec.block.set_reg(Reg::Rflags, IF | 2);
         rec.block.set_reg(Reg::Gpr(1), 3);
     });
-    let mut hv = Hv::default();
+    let mut hv = Hv {
+        bus: Some(&dir),
+        ..Hv::default()
+    };
     let mut local = x2apic(&[]);
     local.activity = Side::Halted;
     assert!(local.vlapic.set_cr8(5));
@@ -2678,6 +2725,7 @@ fn a_dispatch_refuses_a_latched_state_that_fails_the_checks_and_changes_nothing(
     let mut hv = Hv {
         injection: Some(Injection::Nmi),
         fields: vec![(RAX, 0x42)],
+        bus: Some(&dir),
         ..Hv::default()
     };
     let mut local = x2apic(&[0x51]);
@@ -2737,6 +2785,7 @@ fn a_dispatch_refuses_a_sipi_state_that_fails_the_checks_and_keeps_both_latches(
     let before = entry_regs(&dir);
     let mut hv = Hv {
         injection: Some(Injection::Nmi),
+        bus: Some(&dir),
         ..Hv::default()
     };
     let mut local = x2apic(&[0x51]);
@@ -2775,7 +2824,10 @@ fn an_init_that_applies_flushes_the_vps_translations_on_the_cpu_that_ran_it_last
         rec.apic = true;
         signature(rec, 0x806c1);
     });
-    let mut hv = Hv::default();
+    let mut hv = Hv {
+        bus: Some(&dir),
+        ..Hv::default()
+    };
     let (lock, history) = hv.apic_bus().local();
     store(lock, history, Some(x2apic(&[])));
     // The VP runs on CPU 0, and then again there, unchanged, without a flush.
@@ -3048,16 +3100,11 @@ fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged
     let mut flushes = |c: usize, vp: u64| {
         cpus[c].script([Run::exit(Exit::Hlt, 1)]);
         cpus[c].flushes.clear();
-        let slot = dir.slot(0, vp);
-        let (outcome, shut) = dispatch(
-            &mut cpus[c],
-            &mut bindings[c],
-            slot,
-            vp,
-            &mut Hv::default(),
-            RULES,
-            Ghost::assume_new(),
-        );
+        let mut hv = Hv {
+            vp: vp as u8,
+            ..Hv::default()
+        };
+        let (outcome, shut) = dispatch_in(&mut cpus[c], &mut bindings[c], &dir, &mut hv);
         assert!(shut.is_none());
         assert_eq!(outcome, Ok(exit(Exit::Hlt, 1)));
         match cpus[c].flushes.as_slice() {
@@ -3093,15 +3140,7 @@ fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
     let mut cpu = Cpu::new(0, caps());
     let mut binding = Binding { cpu: 0, last: None };
     cpu.script([Run::exit(Exit::TripleFault, 0)]);
-    let (outcome, shut) = dispatch(
-        &mut cpu,
-        &mut binding,
-        slot,
-        0,
-        &mut Hv::default(),
-        RULES,
-        Ghost::assume_new(),
-    );
+    let (outcome, shut) = dispatch_in(&mut cpu, &mut binding, &dir, &mut Hv::default());
     assert_eq!(outcome, Ok(Stop::Shutdown));
     let claim = shut.expect("the dispatch hands the shut-down VP back");
     assert_eq!(

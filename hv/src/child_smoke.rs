@@ -257,11 +257,8 @@ impl SmokeBackend for Vmx {
 /// software (the child uses none of it), no events or windows, translations that never change,
 /// NMIs that go to hv's NMI handler, and CPUID, which hv answers with zeros. It counts, in a
 /// dispatch, the CPUIDs that it answered, the entries, and the exits that reached the processor,
-/// and keeps the kind of the last of those exits. `vp` is the VP that the dispatch holds, whose
-/// slot holds its APIC side.
+/// and keeps the kind of the last of those exits.
 struct Smoke<K> {
-    vp: u64,
-    cpu: u32,
     cpuids: u32,
     entries: u32,
     exits: u32,
@@ -270,10 +267,8 @@ struct Smoke<K> {
 }
 
 impl<K> Smoke<K> {
-    fn new(vp: u64, cpu: u32) -> Self {
+    fn new() -> Self {
         Smoke {
-            vp,
-            cpu,
             cpuids: 0,
             entries: 0,
             exits: 0,
@@ -325,16 +320,6 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     fn take(&mut self, _: Injection) {}
 
     fn assert(&mut self, _: Injection) {}
-
-    fn apic_bus(&self) -> ApicBus<'_, Record<K::Block>, Image, smp::VpKicks> {
-        ApicBus {
-            directory: directory::<K>(),
-            partition: 0,
-            vp: self.vp as u8,
-            cpu: u64::from(self.cpu),
-            kicks: &smp::VpKicks,
-        }
-    }
 
     fn refresh(&mut self) -> bool {
         true
@@ -534,12 +519,19 @@ fn go_vp<K: SmokeBackend>(
 ) -> Ran {
     let directory = directory::<K>();
     let slot = directory.slot(0, vp);
-    let mut host = Smoke::<K>::new(vp, index);
+    let mut host = Smoke::<K>::new();
+    // The child is partition 0, and `vp` one of its two VPs.
+    let bus = ApicBus {
+        directory,
+        partition: 0,
+        vp: vp as u8,
+        cpu: binding.cpu,
+        kicks: &smp::VpKicks,
+    };
     let (outcome, shut) = dispatch(
         processor,
         binding,
-        slot,
-        vp,
+        &bus,
         &mut host,
         directory.msr_rules(),
         Ghost::assume_new(),
