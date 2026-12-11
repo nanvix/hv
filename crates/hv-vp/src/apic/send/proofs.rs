@@ -133,7 +133,7 @@ pub(super) proof fn lemma_fixed_kept(
 }
 
 /// The IRR ignores the PIC, even when both sources have the same vector.
-proof fn lemma_written_with_pic(events: Set<Event>, a: Apic, vp: VpRef)
+pub(in crate::apic) proof fn lemma_written_with_pic(events: Set<Event>, a: Apic, vp: VpRef)
     ensures
         written_events(events, a, vp) == written_events(vlapic_events(events), a, vp).union(
             events.filter(|e: Event| e.source is Pic),

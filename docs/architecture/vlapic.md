@@ -101,6 +101,8 @@ flowchart LR
   A bus NMI needs a destination match, even though a VP-addressed NMI does not. Every match takes the NMI,
   even with the SVR disabled. Lowest priority stops on acceptance, not on a wake: an active receiver wins too.
   A LINT scan uses the actual pin result, including a named drop that leaves delivery to the PIC.
+  The receiver's modeled step keeps the run page's PIC event separate: even if its vector equals a
+  fixed LINT vector or an error vector, the pulse neither consumes it nor attributes it to the vLAPIC.
   All four paths return the wake bitmap and whether no destination matched. In that case the scan increments
   the child's `Stats` counter once, after the last hold. The counter starts at zero when the partition ID is
   allocated to a new child. The `0303h` dispatcher is not yet wired to these scans.

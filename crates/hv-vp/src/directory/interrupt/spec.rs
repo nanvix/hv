@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 use hv_spec::prim::VpRef;
+use hv_spec::state::Receipt as ModelReceipt;
+use hv_vlapic::local::Pin;
 use hv_vlapic::vlapic::Destination;
 use vstd::prelude::*;
 
@@ -12,6 +14,18 @@ use crate::apic::send::{Sender, spec::receipt};
 use crate::directory::ipi::spec::bits;
 
 verus! {
+
+impl Visit {
+    /// A named pulse, even a drop, has its own LVT or direct-signal result. A miss has none.
+    pub open spec fn pin_take(self, pin: Pin) -> Option<(nat, ModelReceipt)> {
+        match (self.pin, self.entries.0.value(), self.entries.1.value()) {
+            (Some(r), Some(b), Some(a)) => Some(
+                crate::apic::pin::spec::outcome(b.apic, pin@, a.apic, r),
+            ),
+            _ => None,
+        }
+    }
+}
 
 impl Route {
     pub(super) open spec fn valid(self, lowest: bool) -> bool {
