@@ -728,8 +728,8 @@ pub trait Vps: Sized {
     /// register, since the view last read the side. The record's registers keep their values, and
     /// a shut-down VP stays shut down and keeps every register but its vLAPIC's (hv-spec's
     /// `abi::apic::vlapic_names`): nothing changes its record until a call revives it. Its pending
-    /// events only grow, but for a latched SIPI that an INIT drops: only the deliveries of other
-    /// CPUs' runs reach its side meanwhile.
+    /// events only grow, but for a latched SIPI that an INIT drops: only deliveries, other CPUs'
+    /// IPIs and the VMM's interrupts, reach its side meanwhile.
     fn get_apic(&mut self, p: u16, i: u32) -> (r: ApicRegs)
         requires
             old(self).wf(),

@@ -1103,12 +1103,19 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     assert_eq!((regs.cr8, regs.activity), (3, 0));
     assert_eq!(port.get_apic_state(P, 0)[23] & 0b110, 0b110);
     port.release();
-    // Parked shut by the port, it takes another IPI, which leaves the side clean, and keeps the
-    // vectors that the view had.
+    // Parked shut by the port, it takes another IPI, which leaves the side clean, as the port's
+    // writes do, SetVpState's check alone included, and keeps the vectors that the view had.
     ipi(0x43);
     on_side(directory, 0, |l| assert!(!l.dirty));
     assert_eq!(port.hold(P, 0, ME), Ok(()));
-    assert_eq!(port.get_apic_state(P, 0)[23] & 0b1110, 0b1110);
+    let s = port.get_apic_state(P, 0);
+    assert_eq!(s[23] & 0b1110, 0b1110);
+    for take in [false, true] {
+        assert!(port.set_apic_state(P, 0, &s, take).0);
+        on_side(directory, 0, |l| assert!(!l.dirty));
+    }
+    assert!(port.set_apic(P, 0, &[(name::CR8.0, 3)]).0);
+    on_side(directory, 0, |l| assert!(!l.dirty));
     assert_eq!(port.get_apic(P, 0).cr8, 3);
     port.release();
     // DeleteVp's write of no side, then FinalizePartition's of the next VP's side in the slot, mark

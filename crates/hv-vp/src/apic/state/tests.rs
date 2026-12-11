@@ -132,7 +132,7 @@ fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
     )
 }
 
-/// The port's read hold (`super::read`), with a mark that the tests don't keep.
+/// The port's hold that reads the side (`super::read`), with a mark that the tests don't keep.
 fn read(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
@@ -140,7 +140,7 @@ fn read(
     super::read(lock, instance, Tracked::assume_new())
 }
 
-/// The port's write hold (`super::write`), with a mark that the tests don't keep.
+/// The port's hold that writes the side (`super::write`), with a mark that the tests don't keep.
 fn write(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
@@ -148,6 +148,25 @@ fn write(
     take: bool,
 ) -> (Option<(bool, Cached, bool)>, Tracked<Entries>) {
     super::write(lock, instance, s, take, Tracked::assume_new())
+}
+
+/// Sets the side's dirty bit, as a dispatch's hold or FinalizePartition's `store` leaves it.
+fn make_dirty(lock: &RwLock<LocalCell, LocalPred>) {
+    let (LocalCell { local, clock }, handle) = lock.acquire_write();
+    let mut l = local.expect("an APIC side");
+    l.dirty = true;
+    handle.release_write(LocalCell {
+        local: Some(l),
+        clock,
+    });
+}
+
+/// The side's dirty bit.
+fn is_dirty(lock: &RwLock<LocalCell, LocalPred>) -> bool {
+    let handle = lock.acquire_read();
+    let dirty = handle.borrow().local.as_ref().expect("an APIC side").dirty;
+    handle.release_read();
+    dirty
 }
 
 #[test]
@@ -164,18 +183,25 @@ fn a_hold_reads_and_writes_the_state() {
     };
     let (mut s, (deadline, cr8), _) = read_from();
     assert_eq!((s[0], deadline, cr8), (2 << 24, 0, 5));
+    // Each write leaves the side clean, as the port's holds all do, even a refused one, or a check
+    // alone.
     s[1] = 0;
+    make_dirty(&lock);
     assert_eq!(write_to(&s, true), Some((false, 5)));
+    assert!(!is_dirty(&lock));
     s[1] = VERSION;
     s[4] = 0x1ff;
     // A check alone takes nothing, and keeps the latches.
     let before = read_from().0;
+    make_dirty(&lock);
     assert_eq!(write_to(&s, false), Some((true, 5)));
+    assert!(!is_dirty(&lock));
     assert_eq!(read_from().0, before);
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
     assert!(l.init);
     handle.release_read();
+    make_dirty(&lock);
     assert_eq!(write_to(&s, true), Some((true, 5)));
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
