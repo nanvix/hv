@@ -2180,6 +2180,23 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(before.held_wf());
             proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
         }
+        if matches!(self.phases[p as usize], directory::Phase::Setup) {
+            proof {
+                reveal(side_wf);
+                reveal(side_view);
+            }
+            let l = self.record(p, i).side.as_ref().unwrap();
+            let state = l.state();
+            proof {
+                l.vlapic.lemma_wf();
+                l.vlapic.lemma_ids();
+                crate::apic::proofs::lemma_tied_view(*l);
+                crate::apic::state::model::lemma_state_of(vp, view_of(Some(*l))->Some_0, state@);
+                Self::lemma_same_view(before, p as nat, i as nat);
+                proofs::lemma_from_child(vp.events, p as nat);
+            }
+            return state;
+        }
         let ghost features = self.entry(p as nat, i as nat).limits.features;
         let ghost rec = self.entry(p as nat, i as nat).claim->Some_0.record();
         // The state and the view come from the same read hold, since IPIs may have pended events

@@ -462,14 +462,15 @@ impl Vps for Directory {
         (ok, Ghost::assume_new())
     }
 
-    /// The double keeps no APIC side: a held stage B VP's `APIC` state is the one that
+    /// The double keeps no APIC side: a stage B VP's `APIC` state is the one that
     /// SetVpState last set, or else its power-up one: the vLAPIC's version, the DFR's and the LVT's
     /// power-up values, and an SVR of FFh. Either way, the ID, the LDR and the DFR read as the mode
     /// that IA32_APIC_BASE selects reads them: in x2APIC mode, `InitialApicId`, the logical ID that
     /// it derives, and 0; in xAPIC mode, `InitialApicId` in bits 31:24, the LDR as set, and the DFR
     /// with bits 27:0 set. Its IRR words are its events', with bit 2 for a pending NMI.
     fn get_apic_state(&mut self, p: u16, i: u32) -> [u32; APIC_STATE_DWORDS] {
-        assert!(self.exists(p, i) && self.held == Some((p, i)));
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         let regs = self.regs.get(&(p, i)).expect("a stage B VP's registers");
         assert!(stage_b(regs), "a stage B VP");
         let base = regs[&name::APIC_BASE.0];
@@ -509,6 +510,7 @@ impl Vps for Directory {
         s: &[u32; APIC_STATE_DWORDS],
         take: bool,
     ) -> (bool, Ghost<Vp>) {
+        assert_eq!(self.held, Some((p, i)));
         let reported = self.get_apic_state(p, i);
         if s[..2] != reported[..2] {
             return (false, Ghost::assume_new());

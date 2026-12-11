@@ -844,23 +844,26 @@ pub trait Vps: Sized {
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
-    /// GetVpState's `APIC` state of stage B VP `i` of child `p`, which the lock holder holds
-    /// (hv-spec's `abi::apic::state::state_of`), read in one hold of the side's lock: the view
-    /// takes its APIC's registers, its activity and its pending events from the side as the hold
-    /// found it, as `get_apic` refreshes them, and the state is that view's. The record's registers
-    /// keep their values, and a shut-down VP stays shut down and keeps every register but its
-    /// vLAPIC's, as in `get_apic`. A VP of a child in setup has no such call until S14 (#2049) ties
-    /// its pending events to its record's side.
+    /// GetVpState's `APIC` state of stage B VP `i` of child `p` (hv-spec's
+    /// `abi::apic::state::state_of`). In setup the port reads the side in the claimed record; the
+    /// view already holds its registers and pending events and stays unchanged. For a held VP the
+    /// read refreshes the view from the slot's side in one lock hold, as `get_apic` does. A
+    /// shut-down VP stays shut down and keeps every register but its vLAPIC's.
     fn get_apic_state(&mut self, p: u16, i: u32) -> (r: [u32; APIC_STATE_DWORDS])
         requires
             old(self).wf(),
             old(self).vps(p as nat).contains_key(i as nat),
-            old(self).held() == Some(VpRef { partition: p as nat, index: i as nat }),
+            old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
             stage_b(old(self).vps(p as nat)[i as nat]),
         ensures
             final(self).cpus() == old(self).cpus(),
             final(self).enterable() == old(self).enterable(),
             final(self).wf(),
+            old(self).phase(p as nat) == Some(Phase::Setup) ==> final(self).vps(p as nat) == old(
+                self,
+            ).vps(p as nat),
             ({
                 let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
                 let vp = after[i as nat];
@@ -909,8 +912,8 @@ pub trait Vps: Sized {
     /// `spec::apic_written`): the IRR's vectors pend as the VMM's, IRR bit 2 is the pending NMI,
     /// and the latched INIT and SIPI are dropped. If `take` is clear, the call only checks the
     /// state, and the VP stays as the hold found it: SetVpState checks the state before the
-    /// register page's fields, but it writes nothing until both pass. A VP of a child in setup has
-    /// no such call until S14 (#2049), as `get_apic_state`.
+    /// register page's fields, but it writes nothing until both pass. A setup restore remains
+    /// separate work in S14 (#2049).
     fn set_apic_state(&mut self, p: u16, i: u32, s: &[u32; APIC_STATE_DWORDS], take: bool) -> (r: (
         bool,
         Ghost<Vp>,

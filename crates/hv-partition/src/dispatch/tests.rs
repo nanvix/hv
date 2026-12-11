@@ -1076,10 +1076,11 @@ fn a_stage_b_vps_apic_state_goes_both_ways_once_its_child_is_finalized() {
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     let apic = state_type::APIC.0;
     let mut out = [0xff; PAGE_SIZE];
-    // In setup, the table refuses a VP's `APIC` state until S14 (#2049).
+    // A setup read writes the state and reports the same size as a finalized read.
     let page = state(1, 0, apic, 1, 0, &[0x40]);
     let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
-    assert_eq!((st, length), (code::INVALID_PARTITION_STATE, 0));
+    assert_eq!((st, length), (code::SUCCESS, 8));
+    assert_eq!(out[..8], 176u64.to_le_bytes());
     let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
     assert_eq!(r, Ok(()));
     // The state's size, 176 bytes, with no pages, then the state at the start of the first page:

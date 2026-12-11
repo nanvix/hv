@@ -598,6 +598,9 @@ fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
     port.assert(P, 1, 2);
     assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0800)]).0);
     assert!(!directory.slot(P.into(), 1).events().nmi);
+    let state = port.get_apic_state(P, 1);
+    assert_eq!((state[0], state[21]), (1 << 24, 4));
+    assert_eq!(port.get_apic_state(P, 0)[21], 0);
     port.finalize(P);
     on_side(directory, 0, |l| assert!(!l.nmi));
     on_side(directory, 1, |l| assert!(l.nmi));
