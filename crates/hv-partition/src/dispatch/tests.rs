@@ -224,7 +224,7 @@ fn assert_interrupt_takes_fixed_interrupts_and_nmis_only() {
         (interrupt(1, 0, NMI.0, 0, 0), code::SUCCESS),
     ];
     for (page, status) in cases {
-        assert_eq!(t.assert_interrupt_call(pre(), &page).0, status);
+        assert_eq!(t.assert_interrupt_call(pre(), ME, &page).0, status);
     }
 }
 

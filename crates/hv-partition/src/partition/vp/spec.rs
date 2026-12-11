@@ -175,6 +175,14 @@ pub open spec fn refreshed(pre: State, lin: State, v: VpRef) -> bool {
     )
 }
 
+/// Only the addressed VP can be refreshed before AssertInterrupt takes effect. Stage A posts an
+/// event without reading a side; in setup the table already owns the receiver.
+pub open spec fn addressed_at(pre: State, lin: State, v: VpRef) -> bool {
+    let part = pre.partitions[v.partition];
+    &&& refreshed(pre, lin, v)
+    &&& (!part.apic || part.phase is Setup) ==> lin == pre
+}
+
 /// GetVpState's output for registers `ids` of VP `v` in `s`, with the register page's dirty fields
 /// `dirty`, when the VP's TSC reads as `tsc`: what hv-spec's `read_regs` reads, the hypercall
 /// page's registers included, but the TSC.
