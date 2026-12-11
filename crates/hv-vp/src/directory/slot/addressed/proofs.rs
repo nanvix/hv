@@ -1,11 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_spec::abi::apic::vlapic_events;
+use hv_spec::env::received;
 use hv_spec::prim::VpRef;
-use hv_spec::state::{IrqSource, Receipt, Vp};
+use hv_spec::state::{Event, IrqSource, Receipt, Vp};
 use vstd::prelude::*;
 
-use super::spec::{agrees, modeled, step};
+use super::spec::{agrees, modeled, nmi, step};
 use crate::apic::Activity;
 use crate::apic::history::{LocalView, grown, proofs::lemma_pends_grown};
 use crate::apic::send::proofs::lemma_owned_fixed;
@@ -41,6 +43,27 @@ pub(super) proof fn lemma_fixed(
         lemma_owned_fixed(x, vp, b, a, vector, false, took);
     }
     t
+}
+
+pub(super) proof fn lemma_nmi(vp: VpRef, b: LocalView, a: LocalView)
+    requires
+        a == (LocalView {
+            events: b.events.insert(Event { source: IrqSource::Vmm, vector: 2 }),
+            ..b
+        }),
+    ensures
+        grown(Some(b), Some(a)),
+        nmi(vp, b, a),
+{
+    let e = Event { source: IrqSource::Vmm, vector: 2 };
+    assert forall|x: Vp| vlapic_events(x.events) == b.events implies #[trigger] received(
+        x,
+        vp,
+        e,
+        Receipt::Pend,
+    ) == (Vp { events: a.events.union(x.events.filter(|f: Event| f.source is Pic)), ..x }) by {
+        assert(x.events.insert(e) =~= a.events.union(x.events.filter(|f: Event| f.source is Pic)));
+    }
 }
 
 } // verus!

@@ -1,9 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The VP port's fixed AssertInterrupt, under the addressed slot's APIC lock.
+//! The VP port's AssertInterrupt, under the addressed slot's APIC lock.
 
 use hv_spec::prim::VpRef;
+#[cfg(verus_only)]
+use hv_spec::state::IrqSource;
 use hv_spec::state::Receipt;
 use vstd::prelude::*;
 
@@ -31,7 +33,7 @@ pub mod spec;
 verus! {
 
 /// What the port takes from a present side, including one that dropped the interrupt.
-pub struct FixedReceipt {
+pub struct AddressedReceipt {
     pub cached: Cached,
     pub was_dirty: bool,
     pub receipt: Ghost<Receipt>,
@@ -41,14 +43,14 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// Only the port owns `mark`. Record the delivery and mark its result before releasing the
     /// side, even on a named drop. An absent side has neither a receipt nor a mark update.
     #[allow(unused_variables)]  // Plain builds erase the history and its mark.
-    pub fn assert_fixed(
+    pub fn assert_addressed(
         &self,
         Ghost(vp): Ghost<VpRef>,
         vector: u8,
         Tracked(mark): Tracked<&mut LocalHistory::mark>,
-    ) -> (r: (Option<FixedReceipt>, Tracked<Entries>))
+    ) -> (r: (Option<AddressedReceipt>, Tracked<Entries>))
         requires
-            vector >= 16,
+            vector == 2 || vector >= 16,
             key(vp.partition, vp.index) == self.key(),
             vp.index < MAX_VPS,
             old(mark).instance_id() == self.apic_id(),
@@ -71,7 +73,11 @@ impl<R, M: Records<R>> Slot<R, M> {
                 } else {
                     r.1@.1.key() == r.1@.0.key() + 1
                 }
-                &&& spec::modeled(vp, vector, b, a, h.receipt@)
+                &&& if vector == 2 {
+                    h.receipt@ is Pend && spec::nmi(vp, b, a)
+                } else {
+                    spec::modeled(vp, vector, b, a, h.receipt@)
+                }
             },
     {
         let (lock, instance) = self.local();
@@ -95,13 +101,24 @@ impl<R, M: Records<R>> Slot<R, M> {
             }
         }
         let ghost before = view_of(Some(l))->Some_0;
-        let took = l.pend_fixed(vector, false, Ghost(vp), Ghost(Sender::Vmm));
-        let ghost after = view_of(Some(l))->Some_0;
-        let ghost receipt = proofs::lemma_fixed(vp, vector, before, after, took);
-        let tracked last = if took is Some {
-            instance.borrow().grow(Some(after), &mut clock)
+        let ghost receipt;
+        if vector == 2 {
+            l.pend_nmi(Ghost(vp.partition), Ghost(IrqSource::Vmm));
+            proof {
+                proofs::lemma_nmi(vp, before, view_of(Some(l))->Some_0);
+                receipt = Receipt::Pend;
+            }
         } else {
+            let took = l.pend_fixed(vector, false, Ghost(vp), Ghost(Sender::Vmm));
+            proof {
+                receipt = proofs::lemma_fixed(vp, vector, before, view_of(Some(l))->Some_0, took);
+            }
+        }
+        let ghost after = view_of(Some(l))->Some_0;
+        let tracked last = if receipt is Dropped {
             found
+        } else {
+            instance.borrow().grow(Some(after), &mut clock)
         };
         proof {
             instance.borrow().clean(&mut clock, &mut *mark);
@@ -109,7 +126,10 @@ impl<R, M: Records<R>> Slot<R, M> {
         l.dirty = false;
         let cached = l.cached();
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        (Some(FixedReceipt { cached, was_dirty, receipt: Ghost(receipt) }), Tracked((found, last)))
+        (
+            Some(AddressedReceipt { cached, was_dirty, receipt: Ghost(receipt) }),
+            Tracked((found, last)),
+        )
     }
 }
 
