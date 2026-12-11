@@ -5,6 +5,7 @@
 //! outputs, into hv's copy of the output page: one module per class.
 
 pub mod diag;
+pub mod event;
 pub mod memory;
 pub mod partition;
 #[cfg(verus_keep_ghost)]
