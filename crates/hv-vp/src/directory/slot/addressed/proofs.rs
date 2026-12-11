@@ -40,7 +40,10 @@ pub(super) proof fn lemma_fixed(
         Receipt::Dropped
     };
     assert forall|x: Vp| #[trigger] agrees(x, b) implies step(x, vp, vector, a, t) by {
-        lemma_owned_fixed(x, vp, b, a, vector, false, took);
+        // The shared lemma also reports activity. Only its APIC receipt and event update
+        // matter for an addressed assertion; neither depends on the VP's activity.
+        lemma_owned_fixed(Vp { activity: b.activity, ..x }, vp, b, a, vector, false, took);
+        reveal(hv_spec::env::fixed_receipt);
     }
     t
 }
