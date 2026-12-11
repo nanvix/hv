@@ -6,7 +6,9 @@ use hv_vlapic::registers::Effect;
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
-use super::{Values, holds, read, write};
+use super::{Cached, Values, holds};
+use crate::apic::history::LocalHistory;
+use crate::apic::send::Entries;
 use crate::apic::{Activity, Local, LocalCell, LocalPred};
 
 const APIC_BASE: u32 = name::APIC_BASE.0;
@@ -183,11 +185,29 @@ fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
     )
 }
 
+/// The port's read hold (`super::read`), with a mark that the tests don't keep.
+fn read(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+) -> (Option<(Values, u64, bool)>, Tracked<LocalHistory::history>) {
+    super::read(lock, instance, Tracked::assume_new())
+}
+
+/// The port's write hold (`super::write`), with a mark that the tests don't keep.
+fn write(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    entries: &[(u32, u128)],
+    width: u64,
+) -> (Option<(bool, Cached, bool)>, Tracked<Entries>) {
+    super::write(lock, instance, entries, width, Tracked::assume_new())
+}
+
 #[test]
 fn a_hold_reads_the_sides_registers() {
     let mut l = Local::power_up(2);
     l.activity = Activity::Halted;
-    let (values, deadline) = read(&lock(Some(l)), Tracked::assume_new())
+    let (values, deadline, _) = read(&lock(Some(l)), Tracked::assume_new())
         .0
         .expect("an APIC side");
     assert_eq!(
@@ -203,7 +223,7 @@ fn a_hold_writes_every_entry_or_none() {
     let write_to = |entries: &[(u32, u128)]| {
         write(&lock, Tracked::assume_new(), entries, 39)
             .0
-            .map(|(ok, (_, cr8))| (ok, cr8))
+            .map(|(ok, (_, cr8), _)| (ok, cr8))
     };
     let read_from = || {
         read(&lock, Tracked::assume_new())
@@ -215,11 +235,12 @@ fn a_hold_writes_every_entry_or_none() {
     assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 3)]), Some((false, 0)));
     assert_eq!((read_from().cr8, read_from().activity), (0, 0));
     assert_eq!(write_to(&[(CR8, 4), (ACTIVITY, 2)]), Some((true, 4)));
-    assert_eq!((read_from().cr8, read_from().activity), (4, 2));
+    // The write drops the latches, and leaves the side clean, as the port's holds all do.
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
-    assert_eq!((l.init, l.sipi), (false, None));
+    assert_eq!((l.init, l.sipi, l.dirty), (false, None, false));
     handle.release_read();
+    assert_eq!((read_from().cr8, read_from().activity), (4, 2));
     assert_eq!(
         write(&self::lock(None), Tracked::assume_new(), &[(CR8, 1)], 39).0,
         None

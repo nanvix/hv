@@ -156,7 +156,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// unless the view is stale. A VP of a child in setup isn't shut down, and a finalized child's
     /// VP that the view shows shut down, and that the lock holder doesn't hold, is parked shut by
     /// the port, so its view isn't stale. The view's pending events come from sources that hv-spec
-    /// permits at a child's VP. The entry's mark is its slot's APIC side's.
+    /// permits at a child's VP. The entry's mark is its slot's APIC side's, and while the port holds
+    /// a finalized stage B VP, or parked it shut with a view that isn't stale, it holds the view's
+    /// pending events: every hold of the side marks it with the events that the view takes.
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -213,6 +215,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& phase == directory::Phase::Finalized && !self.holds_vp(p, i) && vp.activity is Shutdown
             ==> e.shut && !e.stale
         &&& e.mark@.instance_id() == e.slot.apic_id()
+        &&& e.apic && phase == directory::Phase::Finalized && (e.claim is Some || (e.shut
+            && !e.stale)) ==> e.mark@.value() == vp.events
     }
 
     /// Frame `f` of partition `p`'s metadata is one of its VP's frames.

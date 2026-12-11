@@ -36,6 +36,8 @@ use hv_hwspec::lapic::cr8_from_tpr;
 use hv_vlapic::vlapic::Vlapic;
 
 use super::history::LocalHistory;
+#[cfg(verus_only)]
+use super::history::grows;
 use super::send::Entries;
 use super::{Activity, Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
@@ -266,41 +268,62 @@ impl Local {
 }
 
 /// Reads the registers that a stage B VP's APIC side holds, which `lock` holds, with history
-/// `instance`, in one read hold (`Local::values`), and IA32_TSC_DEADLINE as the vLAPIC keeps it,
+/// `instance`, in one hold (`Local::values`), and IA32_TSC_DEADLINE as the vLAPIC keeps it,
 /// whatever the timer's mode: `None` for a slot that holds no APIC side. It returns the history's
 /// entry for the side that it read, whose activity is an APIC side's, never a shutdown, and whose
-/// events come from sources that hv-spec permits at the VP (`apic::sourced`). The VP port's
-/// GetVpRegisters refreshes the VP's view from that side, as does its hold of the VP.
-// Only ghost code reads `instance`, and plain builds erase ghost code.
+/// events come from sources that hv-spec permits at the VP (`apic::sourced`), and whether the
+/// side was dirty (`Local::dirty`). The VP port's GetVpRegisters refreshes the VP's view from that
+/// side, as does its hold of the VP, so the hold marks the side with the port's `mark`
+/// (`history::LocalHistory::clean`), and is a write hold for it: the mark takes the side's events,
+/// which kept the mark's, but a latched SIPI, if the side wasn't dirty.
+// Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
 #[allow(unused_variables)]
-pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory::Instance>) -> (r:
-    (Option<(Values, u64)>, Tracked<LocalHistory::history>))
+pub fn read(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    Tracked(mark): Tracked<&mut LocalHistory::mark>,
+) -> (r: (Option<(Values, u64, bool)>, Tracked<LocalHistory::history>))
     requires
         lock.pred().inst == instance@.id(),
+        old(mark).instance_id() == instance@.id(),
     ensures
         r.1@.instance_id() == instance@.id(),
+        final(mark).instance_id() == instance@.id(),
         r.0 is None <==> r.1@.value() is None,
-        r.0 matches Some((v, d)) ==> {
+        r.0 matches Some((v, d, dirty)) ==> {
             &&& d == r.1@.value()->Some_0.deadline
             &&& forall|n: nat| #[trigger]
                 held(n) ==> v.value(n) == read_value(r.1@.value()->Some_0, n)
+            &&& !dirty ==> grows(old(mark).value(), r.1@.value()->Some_0.events)
         },
         r.1@.value() matches Some(l) ==> {
             &&& !(l.activity is Shutdown)
             &&& sourced(l.events, lock.pred().vp.partition)
+            &&& final(mark).value() == l.events
         },
 {
-    let handle = lock.acquire_read();
-    let cell = handle.borrow();
-    let tracked found = instance.borrow().observe(cell.clock.borrow());
-    if let Some(l) = &cell.local {
-        let values = l.values();
-        let d = l.vlapic.deadline();
-        handle.release_read();
-        return (Some((values, d)), Tracked(found));
+    let (cell, handle) = lock.acquire_write();
+    let LocalCell { local: side, clock: Tracked(mut clock) } = cell;
+    let tracked found = instance.borrow().observe(&clock);
+    let mut l = match side {
+        Some(l) => l,
+        None => {
+            handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
+            return (None, Tracked(found));
+        },
+    };
+    let values = l.values();
+    let d = l.vlapic.deadline();
+    let dirty = l.dirty;
+    proof {
+        if !dirty {
+            instance.borrow().kept(&clock, &*mark);
+        }
+        instance.borrow().clean(&mut clock, &mut *mark);
     }
-    handle.release_read();
-    (None, Tracked(found))
+    l.dirty = false;
+    handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+    (Some((values, d, dirty)), Tracked(found))
 }
 
 /// Reads CR8, the class of the TPR, of the stage B VP's APIC side that `lock` holds, with history
@@ -361,25 +384,39 @@ pub fn cr8(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory:
 ///
 /// The history's view holds the latched INIT and SIPI as events, which a write of the internal
 /// activity state drops with the side's `init` and `sipi` fields (`spec::unlatched`).
-// Only ghost code reads `instance`, and plain builds erase ghost code.
+///
+/// It also returns whether the side was dirty as the hold found it (`Local::dirty`), and marks the
+/// side that it leaves with the VP port's `mark` (`history::LocalHistory::clean`), which then takes
+/// that side's events: the found side's kept the mark's, but a latched SIPI, if it wasn't dirty.
+// Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
     entries: &[(u32, u128)],
     width: u64,
-) -> (r: (Option<(bool, Cached)>, Tracked<Entries>))
+    Tracked(mark): Tracked<&mut LocalHistory::mark>,
+) -> (r: (Option<(bool, Cached, bool)>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
         width < 64,
+        old(mark).instance_id() == instance@.id(),
     ensures
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),
+        final(mark).instance_id() == instance@.id(),
         r.0 is None <==> r.1@.0.value() is None,
-        r.0 matches Some((true, _)) ==> r.1@.1.key() == r.1@.0.key() + 1,
-        !(r.0 matches Some((true, _))) ==> r.1@.1 == r.1@.0,
-        r.0 matches Some((_, d)) ==> d == cached(r.1@.1.value()->Some_0),
-        r.1@.1.value() matches Some(after) ==> !(after.activity is Shutdown),
+        r.0 matches Some((true, _, _)) ==> r.1@.1.key() == r.1@.0.key() + 1,
+        !(r.0 matches Some((true, _, _))) ==> r.1@.1 == r.1@.0,
+        r.0 matches Some((_, d, _)) ==> d == cached(r.1@.1.value()->Some_0),
+        r.0 matches Some((_, _, dirty)) ==> !dirty ==> grows(
+            old(mark).value(),
+            r.1@.0.value()->Some_0.events,
+        ),
+        r.1@.1.value() matches Some(after) ==> {
+            &&& !(after.activity is Shutdown)
+            &&& final(mark).value() == after.events
+        },
         r.1@.0.value() matches Some(found) ==> {
             &&& r.0->Some_0.0 == (written(found, width, entries@, entries@.len()) is Some)
             &&& r.0->Some_0.0 ==> r.1@.1.value() == written(found, width, entries@, entries@.len())
@@ -398,20 +435,33 @@ pub fn write(
             return (None, Tracked((found, found)));
         },
     };
+    let dirty = l.dirty;
+    proof {
+        if !dirty {
+            instance.borrow().kept(&clock, &*mark);
+        }
+    }
     let ghost start = view_of(Some(l))->Some_0;
     if !l.set_registers(entries, width) {
         let d = l.cached();
+        proof {
+            instance.borrow().clean(&mut clock, &mut *mark);
+        }
+        l.dirty = false;
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (Some((false, d)), Tracked((found, found)));
+        return (Some((false, d, dirty)), Tracked((found, found)));
     }
     proof {
         proofs::lemma_entries_sourced(start, width, entries@, lock.pred().vp.partition);
     }
     let d = l.cached();
     let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
-    l.dirty = true;
+    proof {
+        instance.borrow().clean(&mut clock, &mut *mark);
+    }
+    l.dirty = false;
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-    (Some((true, d)), Tracked((found, after)))
+    (Some((true, d, dirty)), Tracked((found, after)))
 }
 
 } // verus!
