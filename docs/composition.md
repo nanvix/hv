@@ -137,8 +137,9 @@ that stays unproven; see each path's "Nothing checks".
   hv-spec permits at a child's VP: its VMM, or a VP of its partition. A dispatch's holds of its VP's own side are all
   of the side of the slot that it holds, and the VP's IPIs reach only VPs of that slot's partition, whose sides a send
   holds only to find its targets and deliver to them (hv-vp's `Directory::send_ipi`): the dispatch holds the slot that
-  its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`), so the
-  glue's bus decides only which VP the call dispatches (#2195). Before each entry, the dispatch's hold (hv-vp's
+  its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`), from
+  which the run's steps take the side and the bus that the ICRs send on, by their code, which no spec checks yet. So
+  the glue's bus decides only which VP the call dispatches (#2195). Before each entry, the dispatch's hold (hv-vp's
   `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if it's due, then its take of what the entry injects
   (`Inject`), an unchanged write when it injects nothing fresh. The step linearizes at that write even when it
   injects the PIC's vector, which the run page keeps:

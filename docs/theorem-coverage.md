@@ -430,10 +430,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   2026-12-05). In the model, stage B's destination-based call, AssertVirtualInterrupt, pends the VMM's interrupt
   only at VPs of the partition that it names, its exact receivers among them, as hv-hwspec's IPI destinations and
   receivers allow, with the error interrupts that a pulse raises the receiver's own (`hypercall::interrupt`,
-  `lemma_delivered`, #2045). A dispatch holds the slot that its APIC bus names, and hands its run that bus, checked
-  against its claim on the slot (hv-vp's `child::HeldBus`): every hold of the VP's own APIC side in the dispatch is of
-  that slot's side, and the VP's ICRs reach only VPs of its partition, whose sides a send holds only to find its
-  targets and deliver to them, so the glue's bus decides only which VP the call dispatches (#2195, vlapic-hv).
+  `lemma_delivered`, #2045). A dispatch holds the slot that its APIC bus names, and only code that holds the slot's
+  claim builds the bus that it hands its run (hv-vp's `child::HeldBus`, #2195, vlapic-hv). The run's steps take the
+  VP's own APIC side, and the bus that its ICRs send on, from that bus by their code, which no spec checks yet: so
+  every hold of the VP's own side in the dispatch is of that slot's side, and the VP's ICRs reach only VPs of its
+  partition, whose sides a send holds only to find its targets and deliver to them.
 - **Open.** For the vLAPIC: integration, stage B of M6 (vlapic-hv), where hv gives the send path only the sender's
   partition's VPs, so that its receivers refine hv-spec's `ipi` step. Stage B's design is on main (#1815): hv keeps
   each VP's vLAPIC, activity, pending NMI, and latched INIT and SIPI for a partition created in stage B, and T5's
