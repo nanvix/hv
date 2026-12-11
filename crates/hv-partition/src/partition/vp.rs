@@ -50,6 +50,7 @@ use spec::{
 
 mod apic;
 pub mod cpuid;
+pub mod interrupt;
 pub mod page;
 #[cfg(verus_keep_ghost)]
 mod proofs;

@@ -78,8 +78,10 @@ flowchart LR
 
   In setup the VP port owns the APIC sides. Its destination-based request checks the full vector for
   fixed and lowest-priority interrupts before narrowing it and rejects logical LINT pulses before delivery.
-  The port returns the wake bitmap and the receipts from delivery against that one setup state. Its caller
-  neither reapplies the receipts nor counts the empty destination a second time.
+  The partition table checks the child's phase before calling the setup port. It returns the port's wake
+  bitmap and uses the port's receipts for the single-state call; it neither reapplies the receipts nor
+  counts an empty destination a second time. A finalized child is left untouched for the ordered scan,
+  not rejected as an invalid setup request.
   The port matches fixed interrupts, NMIs, and physical LINT pulses
   against the claimed records in the incoming partition state. A matched NMI pends even with the SVR
   disabled. A matched fixed interrupt keeps its trigger mode on acceptance; a disabled receiver drops it
