@@ -45,8 +45,9 @@
 //! A sender's delivery only adds pending events, or drops a latched SIPI as an INIT latches, so it
 //! writes the side's history with a `grow` (`history::grown`). Every other write, the VP's own
 //! dispatch's, the port's, FinalizePartition's, and DeleteVp's, may drop events: it marks the side
-//! dirty (`Local::dirty`) as it takes the side. While the side isn't dirty, its events keep those
-//! of the VP port's mark, but a latched SIPI (`history::LocalHistory::kept`).
+//! dirty (`Local::dirty`) as it takes the side, even if it then writes nothing, so the bit is an
+//! upper bound. While the side isn't dirty, its events keep those of the VP port's mark, but a
+//! latched SIPI (`history::LocalHistory::kept`).
 //!
 //! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
 //! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
@@ -129,10 +130,12 @@ pub struct Local {
     /// The VP's pending events that the APIC side keeps, with their sources, as hv-spec's VP has
     /// them: the vLAPIC's IRR keeps only their vectors.
     pub events: Ghost<Set<Event>>,
-    /// Whether a write of the side that may have dropped pending events, more than a latched SIPI,
+    /// Set if a write of the side that may have dropped pending events, more than a latched SIPI,
     /// came since the VP port last marked it (`history::Clock::dirty`, which the lock's invariant
-    /// ties it to): every hold that writes the side but a sender's delivery sets it as it takes
-    /// the side, and only the port's mark clears it (`history::LocalHistory::clean`).
+    /// ties it to, one way): every hold that may write the side but a sender's delivery sets it as
+    /// it takes the side, even one that then writes nothing, such as a vLAPIC read or a faulting
+    /// access, and a new side has it set. So it's an upper bound, and only the port's mark clears
+    /// it (`history::LocalHistory::clean`).
     pub dirty: bool,
 }
 
