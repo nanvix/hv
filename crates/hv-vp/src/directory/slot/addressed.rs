@@ -36,6 +36,8 @@ verus! {
 pub struct AddressedReceipt {
     pub cached: Cached,
     pub was_dirty: bool,
+    /// Runner observed after releasing the APIC hold, and only on acceptance.
+    pub runner: Option<u64>,
     pub receipt: Ghost<Receipt>,
 }
 
@@ -63,6 +65,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                 let (b, a) = (r.1@.0.value()->Some_0, r.1@.1.value()->Some_0);
                 &&& r.1@.1.value() is Some
                 &&& h.cached == cached(a)
+                &&& h.runner matches Some(cpu) ==> cpu < self.cpus() && !(h.receipt@ is Dropped)
                 &&& !(b.activity is Shutdown) && a.activity == b.activity
                 &&& !h.was_dirty ==> grows(old(mark).value(), b.events)
                 &&& grows(b.events, a.events)
@@ -102,18 +105,20 @@ impl<R, M: Records<R>> Slot<R, M> {
         }
         let ghost before = view_of(Some(l))->Some_0;
         let ghost receipt;
-        if vector == 2 {
+        let accepted = if vector == 2 {
             l.pend_nmi(Ghost(vp.partition), Ghost(IrqSource::Vmm));
             proof {
                 proofs::lemma_nmi(vp, before, view_of(Some(l))->Some_0);
                 receipt = Receipt::Pend;
             }
+            true
         } else {
             let took = l.pend_fixed(vector, false, Ghost(vp), Ghost(Sender::Vmm));
             proof {
                 receipt = proofs::lemma_fixed(vp, vector, before, view_of(Some(l))->Some_0, took);
             }
-        }
+            took.is_some()
+        };
         let ghost after = view_of(Some(l))->Some_0;
         let tracked last = if receipt is Dropped {
             found
@@ -126,8 +131,13 @@ impl<R, M: Records<R>> Slot<R, M> {
         l.dirty = false;
         let cached = l.cached();
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+        let runner = if accepted {
+            self.runner()
+        } else {
+            None
+        };
         (
-            Some(AddressedReceipt { cached, was_dirty, receipt: Ghost(receipt) }),
+            Some(AddressedReceipt { cached, was_dirty, runner, receipt: Ghost(receipt) }),
             Tracked((found, last)),
         )
     }
