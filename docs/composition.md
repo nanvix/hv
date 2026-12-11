@@ -171,10 +171,10 @@ that stays unproven; see each path's "Nothing checks".
   mark's events but a latched SIPI. A VP that its dispatch's run shut down gets there too: the run leaves the side
   dirty, but the glue parks the VP shut with a view that hasn't seen the run, and the port's first hold of it
   refreshes the view from the side, which marks the side. The port stops hv on a dirty one, as on a slot that holds no
-  APIC side. No dispatch makes a shut-down VP's side dirty, by the dispatch's and its run's code, which is reviewed
-  but not proven (#2302): a dispatch writes another VP's side only to deliver its VP's IPIs, which `grow` the side and
-  leave it as clean as it was (`LocalHistory`), and its other writes are all of the side of the slot that it holds,
-  the one that its APIC bus names (#2195). The stop stays, as a guard.
+  APIC side. While the port holds a shut-down VP or has parked it shut, no dispatch makes its side dirty, by the
+  dispatch's and its run's code, which is reviewed but not proven (#2302): a dispatch writes another VP's side only to
+  deliver its VP's IPIs, which `grow` the side and leave it as clean as it was (`LocalHistory`), and its other writes
+  are all of the side of the slot that it holds, the one that its APIC bus names (#2195). The stop stays, as a guard.
 - **A finalized child's AssertVirtualInterrupt** in hv-spec has one `InterruptVisit` step per visited VP,
   ordered by VP index (`hypercall::interrupt::scan`). Each step has its own before and after in one APIC hold.
   Other CPUs may act between holds; neither the wake set nor the empty-destination count requires sampling a
