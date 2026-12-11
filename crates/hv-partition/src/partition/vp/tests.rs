@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use alloc::vec::Vec;
+use hv_abi_verus::register::register_name as name;
 use hv_abi_verus::tlfs;
 use hv_hypercall::page::Page;
 use hv_mm::table::Owner;
@@ -707,6 +708,33 @@ fn interrupts_and_nmis_become_pending_whatever_the_vp_does() {
     assert!(t.vps.held.is_none());
     let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
     assert_eq!(pending, [2, 0x20, 255]);
+}
+
+#[test]
+fn setup_fixed_assertions_follow_the_addressed_apics_enablement() {
+    let mut t = child(6);
+    t.stage_b(1);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(create_vp(&mut t, 1, 1, [0x32, 0x33]), Ok(()));
+    // Only VP 1 has its SVR enabled; its TMR still marks vector 41h as level-triggered.
+    let mut enabled = t.vps.get_apic_state(1, 1);
+    enabled[4] |= 1 << 8;
+    enabled[15] = 2;
+    t.vps.apic_states.insert((1, 1), enabled);
+
+    for i in [0, 1, 1] {
+        assert_eq!(assert_interrupt(&mut t, 1, i, 0x41), Ok(()));
+    }
+    assert_eq!(t.vps.get_apic_state(1, 0)[23], 0);
+    let accepted = t.vps.get_apic_state(1, 1);
+    assert_eq!((accepted[15], accepted[23]), (0, 2));
+    assert!(t.vps.set_apic(1, 1, &[(name::APIC_BASE.0, 0xfee0_0000)]).0);
+    let off = t.vps.get_apic_state(1, 1);
+    assert_eq!(assert_interrupt(&mut t, 1, 1, 0x42), Ok(()));
+    assert_eq!(t.vps.get_apic_state(1, 1), off);
+    assert_eq!(assert_interrupt(&mut t, 1, 1, 2), Ok(()));
+    assert_eq!(t.vps.get_apic_state(1, 1)[21] & 4, 4);
+    assert!(t.vps.held.is_none());
 }
 
 #[test]

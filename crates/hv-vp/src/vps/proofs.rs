@@ -24,11 +24,79 @@ use super::spec::{below, distinct, frame_set, has_frame, side_view, side_wf};
 use super::xsave::spec::{lemma_table_ok, table_ok};
 use super::*;
 use crate::apic::regs::setup;
-use crate::apic::regs::spec::{reads_side, side_name};
+use crate::apic::regs::spec::{reads_side, side_name, side_regs};
+use crate::apic::send::{Sender, spec::owned_fixed};
 use crate::apic::view_of;
 use crate::directory::spec::key;
 
 verus! {
+
+/// A fixed receipt on a claimed setup side refines the VP's existing view, even when its
+/// registers still omit APIC power-up values. No PIC events live on that side.
+pub(super) proof fn lemma_setup_fixed(
+    vp: Vp,
+    target: VpRef,
+    first: Local,
+    last: Local,
+    vector: u8,
+    took: Option<crate::apic::Activity>,
+) -> (receipt: Receipt)
+    requires
+        vector >= 16,
+        crate::apic::tied(first),
+        ({
+            let b = view_of(Some(first))->Some_0;
+            &&& reads_side(vp.regs, b)
+            &&& vp.events == b.events && vp.activity == b.activity
+            &&& owned_fixed(
+                b,
+                view_of(Some(last))->Some_0,
+                target,
+                Sender::Vmm,
+                vector,
+                false,
+                took,
+            )
+        }),
+    ensures
+        hv_spec::env::fixed_receipt(vp, vector, false, receipt),
+        ({
+            let a = view_of(Some(last))->Some_0;
+            let event = Event { source: IrqSource::Vmm, vector: vector as nat };
+            let after = hv_spec::env::received(vp, target, event, receipt);
+            &&& reads_side(after.regs, a)
+            &&& after.events == a.events && after.activity == a.activity
+            &&& after.activity == vp.activity
+            &&& forall|id: RegId|
+                #![trigger after.regs.contains_key(id)]
+                #![trigger vp.regs.contains_key(id)]
+                !side_name(id) ==> after.regs.contains_key(id) == vp.regs.contains_key(id) && (
+                vp.regs.contains_key(id) ==> after.regs[id] == vp.regs[id])
+        }),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let b = view_of(Some(first))->Some_0;
+    let a = view_of(Some(last))->Some_0;
+    first.vlapic.lemma_wf();
+    first.vlapic.lemma_ids();
+    crate::apic::state::model::lemma_apic_of(vp, b);
+    assert(hv_spec::abi::apic::vlapic_events(vp.events) =~= b.events);
+    assert(vp.events.filter(|e: Event| e.source is Pic) =~= Set::<Event>::empty());
+    crate::apic::send::proofs::lemma_owned_fixed(vp, target, b, a, vector, false, took);
+    if took is Some {
+        let r = Receipt::Fixed { apic: a.apic };
+        let e = Event { source: IrqSource::Vmm, vector: vector as nat };
+        let after = hv_spec::env::received(vp, target, e, r);
+        assert(a.apic.x2apic_id == b.apic.x2apic_id);
+        assert(after.regs =~= side_regs(vp.regs, a));
+        crate::apic::regs::fold::lemma_side_regs(vp.regs, a);
+        crate::apic::state::model::lemma_holds_reads(after.regs, a);
+        r
+    } else {
+        Receipt::Dropped
+    }
+}
 
 /// The VMM destination match on one APIC side agrees with membership in hv-spec's named set.
 /// Only the addressing registers matter, not the VP's events or software enable.
