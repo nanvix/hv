@@ -5,6 +5,7 @@ use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::ipi::{addresses, receivers};
 use hv_hwspec::msr::apic_mode;
+pub use hv_partition::ports::interrupt::spec::bits;
 use hv_spec::prim::VpRef;
 use vstd::prelude::*;
 
@@ -15,11 +16,6 @@ use crate::apic::send::spec::{decoded, observed, pends};
 use crate::apic::send::{Entries, Pend, Sender};
 
 verus! {
-
-/// Bit `i % 8` of byte `i / 8` names VP `i` in the run page.
-pub open spec fn bits(wake: WakeSet) -> Seq<bool> {
-    Seq::new(256, |i: int| (wake.0@[i / 8] >> ((i % 8) as u64)) & 1 == 1)
-}
 
 pub open spec fn reported(wake: Option<WakeSet>) -> Seq<bool> {
     match wake {

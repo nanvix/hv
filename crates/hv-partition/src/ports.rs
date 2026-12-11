@@ -30,6 +30,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod fold;
+pub mod interrupt;
 pub mod ram;
 #[cfg(verus_keep_ghost)]
 pub mod spec;

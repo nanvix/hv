@@ -4,7 +4,7 @@
 //! Bus interrupts and physical LINT pulses from the VMM to a finalized child's slot-owned APIC sides.
 //! Unlike a guest IPI, the VMM's interrupt matches and delivers in the same receiver hold.
 
-use hv_abi_verus::vp::WakeSet;
+pub use hv_partition::ports::interrupt::Outcome;
 use hv_shootdown::partition::Kick;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
@@ -58,12 +58,6 @@ impl Fixed {
             pend: Pend::Fixed { vector: self.vector, level: self.level },
         }
     }
-}
-
-pub struct Outcome {
-    pub wake: WakeSet,
-    /// True only when no destination matched, not when every named receiver dropped the vector.
-    pub empty_destination: bool,
 }
 
 /// Position `i` records slot `i`'s hold, including a miss at an empty slot.
