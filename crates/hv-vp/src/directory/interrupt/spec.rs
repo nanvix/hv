@@ -4,6 +4,7 @@
 use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events, written_regs};
 use hv_spec::env::received;
 use hv_spec::exit::NMI_VECTOR;
+use hv_spec::hypercall::InterruptKind;
 use hv_spec::hypercall::interrupt::{names, scan::Request};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, Receipt as ModelReceipt, Vp};
@@ -57,13 +58,12 @@ impl Visit {
         }
     }
 
-    /// One present receiver of a request that visits every match (no lowest-priority arbitration).
-    /// Its receipt, post-state and wake all describe this hold, even if the vector already pends.
-    pub open spec fn observation(
+    /// The local effect of a selected receipt, or the unchanged hold of a VP that took nothing.
+    /// The wake bit and PIC event are accounted for at this hold, not at return.
+    pub open spec fn local_effect(
         self,
         x: Vp,
         vp: VpRef,
-        q: Request,
         take: Option<(nat, ModelReceipt)>,
         wake: bool,
         pic: Option<u8>,
@@ -71,10 +71,7 @@ impl Visit {
         let a = self.entries.1.value()->Some_0;
         let accepted = take matches Some(t) && !(t.1 is Dropped);
         &&& self.entries.1.value() is Some
-        &&& q.allows(x, take)
-        &&& take is Some <==> names(x, q.kind, q.dest, q.logical)
-        &&& take is None <==> self.result is NotNamed
-        &&& !(self.result is Taken) ==> self.entries.1 == self.entries.0
+        &&& (take is None || !(self.result is Taken)) ==> self.entries.1 == self.entries.0
         &&& wake == (x.activity is Halted && accepted)
         &&& take matches Some(t) ==> {
             let y = received(x, vp, vmm(t.0), t.1);
@@ -89,6 +86,45 @@ impl Visit {
                 activity: a.activity,
                 ..x
             }
+        }
+    }
+
+    /// Fixed, NMI and LINT deliver to every match; for them only a miss lacks a model receipt.
+    pub open spec fn observation(
+        self,
+        x: Vp,
+        vp: VpRef,
+        q: Request,
+        take: Option<(nat, ModelReceipt)>,
+        wake: bool,
+        pic: Option<u8>,
+    ) -> bool {
+        &&& q.allows(x, take)
+        &&& take is Some <==> names(x, q.kind, q.dest, q.logical)
+        &&& take is None <==> self.result is NotNamed
+        &&& self.local_effect(x, vp, take, wake, pic)
+    }
+}
+
+impl Fixed {
+    pub open spec fn lowest_request(self) -> Request {
+        Request {
+            kind: InterruptKind::LowestPriority,
+            dest: self.dest,
+            logical: self.logical,
+            vector: self.vector as nat,
+            level: self.level,
+        }
+    }
+}
+
+impl Trace {
+    /// A named drop is the call's receipt only when this VP was selected as the fallback.
+    pub open spec fn lowest_take(self, f: Fixed, i: nat) -> Option<(nat, ModelReceipt)> {
+        if i < self.visits.len() && self.receiver == Some(i) {
+            self.visits[i as int].bus_take(Pend::Fixed { vector: f.vector, level: f.level })
+        } else {
+            None
         }
     }
 }

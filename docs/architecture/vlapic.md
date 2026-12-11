@@ -109,6 +109,9 @@ flowchart LR
   vector 2 for a taken NMI, the post-delivery APIC for a taken fixed vector, and a dropped receipt for a
   named fixed drop. A miss supplies no receipt. The run-page PIC event stays separate even when its vector
   also enters the IRR. Lowest priority stops on acceptance, not on a wake: an active receiver wins too.
+  Only the selected VP supplies a model receipt. A disabled match that is passed over leaves its side
+  unchanged and supplies no receipt; if every match is disabled, the first supplies a dropped receipt.
+  Both the selection and the empty-destination flag use the APICs observed in the visited prefix.
   A LINT scan uses the actual pin result, including a named drop that leaves delivery to the PIC.
   The receiver's modeled step keeps the run page's PIC event separate: even if its vector equals a
   fixed LINT vector or an error vector, the pulse neither consumes it nor attributes it to the vLAPIC.
