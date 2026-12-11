@@ -383,6 +383,29 @@ impl<B: ControlBlock> Refused<B> {
     }
 }
 
+/// What a stage B VP's register page and exit message show as its CR8 as its dispatch returns,
+/// from what (T5), for the proofs: the VP's record as the host's `leave` takes it (`rec`), and the
+/// entry of the VP's history that the dispatch's read of the TPR's class found after the run
+/// (`seen`, `apic::regs::cr8`), with the instance of the history of the lock that it held
+/// (`inst`).
+pub struct Shown<B> {
+    pub rec: Record<B>,
+    pub seen: LocalHistory::history,
+    pub inst: vstd::tokens::InstanceId,
+}
+
+impl<B: ControlBlock> Shown<B> {
+    /// A stage B VP's record holds, as its CR8, the VP's CR8 as hv-spec derives it with the APIC
+    /// side that the read found (`Record::derived_cr8`): its TPR's class, as GetVpRegisters reads
+    /// it. A slot that holds no side leaves the record's CR8.
+    pub open spec fn ok(self) -> bool {
+        self.rec.apic ==> {
+            &&& self.seen.instance_id() == self.inst
+            &&& self.seen.value() matches Some(l) ==> self.rec.cr8 as int == self.rec.derived_cr8(l)
+        }
+    }
+}
+
 /// What hv did with an exit that it handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
@@ -591,6 +614,16 @@ pub trait Host<B: ControlBlock> {
     proof fn unchanged(&self, refused: Refused<B>)
         requires
             refused.ok(),
+    {
+    }
+
+    /// Right before `leave`, in every dispatch that runs the VP or lets it sleep, for the proofs
+    /// (T5): the VP's record, as `leave` takes it to write the register page and the exit message,
+    /// holds as its CR8 a stage B VP's TPR's class, as hv-spec derives the VP's CR8 from the APIC
+    /// side that the dispatch read after the run (`Shown::ok`). It does nothing.
+    proof fn shown(&self, shown: Shown<B>)
+        requires
+            shown.ok(),
     {
     }
 

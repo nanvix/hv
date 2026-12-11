@@ -21,6 +21,7 @@
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
+use vstd::tokens::InstanceId;
 
 use hv_abi_verus::vp::WakeSet;
 use hv_virt::block::ControlBlock;
@@ -32,10 +33,11 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 
+use crate::apic::history::LocalHistory;
 use crate::apic::timer::{armed_deadline, reported};
 use crate::child::{Host, Stop, delivery_ok, run, stop_of, take_event};
 #[cfg(verus_keep_ghost)]
-use crate::child::{LatchRefused, Refused};
+use crate::child::{LatchRefused, Refused, Shown};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
 use crate::exits::{MsrRules, msrs_loadable};
@@ -43,7 +45,7 @@ use crate::inputs::{event_ok, restore, take};
 #[cfg(verus_only)]
 use crate::inputs::{lemma_kept_idle, lemma_kept_trans, lemma_undoes_same};
 #[cfg(verus_only)]
-use crate::record::spec::{checkable, ready};
+use crate::record::spec::{checkable, lemma_derived_cr8, ready};
 use crate::record::{Record, XsaveArea};
 use crate::switch::area_header_ok;
 #[cfg(verus_only)]
@@ -193,6 +195,42 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(host: &H, apic: bool) -> u64 {
     }
 }
 
+/// The CR8 that the register page and the exit message show as a dispatch of the VP whose record
+/// is `rec`, which `host` holds, returns: a stage B VP's TPR's class, which its APIC side holds,
+/// read in one hold of its lock that only reads (`apic::regs::cr8`), with the history's entry for
+/// the side that it read and the history's instance, and otherwise, or for a slot that holds no
+/// side, the record's CR8. The record holds it once the dispatch writes it there
+/// (`Host::shown`).
+fn shown_cr8<B: ControlBlock, H: Host<B>>(host: &H, rec: &Record<B>) -> (r: (
+    u8,
+    Ghost<(LocalHistory::history, InstanceId)>,
+))
+    ensures
+        rec.cr8 < 16 ==> r.0 < 16,
+        (Shown { rec: (Record { cr8: r.0, ..*rec }), seen: r.1@.0, inst: r.1@.1 }).ok(),
+{
+    let ghost mut seen: (LocalHistory::history, InstanceId) = arbitrary();
+    let cr8 = if rec.apic {
+        let (lock, instance) = host.apic_bus().local();
+        let (class, Tracked(entry)) = crate::apic::regs::cr8(lock, instance);
+        proof {
+            seen = (entry, instance@.id());
+        }
+        match class {
+            Some(c) => c,
+            None => rec.cr8,
+        }
+    } else {
+        rec.cr8
+    };
+    proof {
+        if let Some(l) = seen.0.value() {
+            lemma_derived_cr8(Record { cr8, ..*rec }, l);
+        }
+    }
+    (cr8, Ghost(seen))
+}
+
 /// The dispatch took the VMM's inputs into the VP's record, for a run: the host clears the
 /// register page's dirty bits (`Host::took`). It sets `called`, which says to the proofs of a
 /// refusal that it did (`Host::unchanged`).
@@ -218,9 +256,11 @@ fn took_inputs<B: ControlBlock, H: Host<B>>(host: &mut H, called: &mut Ghost<boo
 /// with its latches still latched (`latch::latch_hold`). A stage B VP that's halted, or waits for a
 /// SIPI, runs only if hv then decides that it wakes, and otherwise the dispatch ends with the VMM's
 /// window exit or `Stop::Halted` without entering it, its state still switched around, so that the
-/// host's `leave` rewrites its register page and reads its registers for the exit message. If it
-/// refuses the VP once it took the VMM's fields, `inputs::restore` puts back what they replaced, so
-/// that every register of its record holds what it held before. It refuses a VP that has both a
+/// host's `leave` rewrites its register page and reads its registers for the exit message. Either
+/// way, a stage B VP's record first takes its CR8, the class of its TPR, from its APIC side, in a
+/// hold that only reads, for `leave` to show (`shown_cr8`, `Host::shown`). If it refuses the VP
+/// once it took the VMM's fields, `inputs::restore` puts back what they replaced, so that every
+/// register of its record holds what it held before. It refuses a VP that has both a
 /// pending exception event and a delivery to redo (`child::both_pending`), which the VMM's fields
 /// don't change. Once it knows that the VP runs, it takes that event into the delivery that the
 /// entry makes first (`child::take_event`); a stage B VP that sleeps keeps it pending. Either way it
@@ -443,6 +483,14 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             None => run(cpu, rec, host, pic),
         };
         pic = untaken;
+        // A stage B VP's CR8 is the class of the TPR that its APIC side holds, which the guest's
+        // and the VMM's writes of CR8 and the TPR reach rather than its record: the record takes it
+        // now, after the run, for `leave` to show (`Host::shown`).
+        let (cr8, Ghost(seen)) = shown_cr8::<P::Block, H>(host, rec);
+        rec.cr8 = cr8;
+        proof {
+            host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1 });
+        }
         host.leave(rec);
         // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv
         // checks that XRSTORS takes its header and MXCSR for the VP's components. No processor

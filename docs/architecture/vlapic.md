@@ -138,7 +138,10 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 
   A stage A partition keeps v0's rules: the first two names are unknown there, and the last two read as zero.
 - **The TPR's class is CR8.** A save and restore keeps the class, but not the TPR's sub-class, as with the Microsoft
-  hypervisor's state. Only the class decides dispatch.
+  hypervisor's state. Only the class decides dispatch. The register page's CR8 (word 47) and an exit message's show
+  the class too: hv reads it from the TPR whenever it rewrites the page, so a `DispatchVp` that returns, with or
+  without entering the VP, shows the guest's and the VMM's latest writes of CR8 and the TPR, as a processor would
+  report the guest's CR8. The VP's record keeps a copy of the class only for that, which no entry loads.
 
 ## State, inputs, and outputs
 

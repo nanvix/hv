@@ -5,9 +5,10 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
+use hv_hwspec::lapic::cr8_from_tpr;
 use hv_partition::ports::spec::cpuid_of;
 use hv_partition::ports::vps::TSC;
-use hv_spec::abi::apic::written_regs;
+use hv_spec::abi::apic::{derived, written_regs};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::xsave::XSAVE_REST;
 use hv_spec::abi::{reg, reg_value};
@@ -22,6 +23,8 @@ use hv_virt::processor::Processor;
 
 use super::*;
 use crate::apic::history::LocalView;
+use crate::apic::regs::fold::lemma_side_class;
+use crate::apic::regs::spec::side_regs;
 use crate::child::spec_delivery_ok;
 use crate::directory::Records;
 use crate::dispatch::CHILD_VP_TAG;
@@ -141,6 +144,25 @@ impl<B: ControlBlock> Record<B> {
             ..vp
         }
     }
+
+    /// The CR8 that hv-spec derives for the stage B VP that this record holds, with APIC side `l`:
+    /// its model's (`view_b`), as `abi::apic::derived` gives it, which is `l`'s TPR's class
+    /// (`lemma_derived_cr8`). It's closed, so that the dispatch, which states it
+    /// (`child::Host::shown`), doesn't unfold the VP's model.
+    pub closed spec fn derived_cr8(&self, l: LocalView) -> int {
+        derived(self.view_b(l, None))[reg(name::CR8)]
+    }
+}
+
+/// A stage B VP's model with APIC side `l` has the CR8 that `l` reads, its TPR's class, as hv-spec
+/// derives it (`Record::derived_cr8`), whatever its record's CR8.
+pub proof fn lemma_derived_cr8<B: ControlBlock>(rec: Record<B>, l: LocalView)
+    ensures
+        rec.derived_cr8(l) == cr8_from_tpr(l.apic.ints.tpr) as int,
+{
+    let regs = rec.view(l.events).regs;
+    lemma_side_class(regs, l);
+    assert(rec.view_b(l, None).regs == side_regs(regs, l));
 }
 
 /// A record's view agrees with the record as the VP port's views do (`vps::regs::spec::agrees`):
