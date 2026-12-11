@@ -26,6 +26,7 @@ use crate::directory::ipi::{empty_wake, mark_wake};
 #[cfg(verus_only)]
 use crate::directory::{MAX_VPS, ipi::spec::bits};
 
+mod lowest;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
