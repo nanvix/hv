@@ -824,12 +824,20 @@ impl<R, M: Records<R>> Slot<R, M> {
             Destination::Physical(dest)
         };
         let (receipt, entries) = send::pend_at(lock, instance, vp, Sender::Vmm, p, Some(d));
+        (self.with_runner(receipt), entries)
+    }
+
+    /// Look up the runner only after a bus delivery or pin pulse has released its APIC hold.
+    pub(super) fn with_runner(&self, receipt: Receipt<Activity>) -> (r: Receipt<Received>)
+        ensures
+            spec::at_receiver(r) == receipt,
+            r matches Receipt::Taken(d) ==> d.runner matches Some(cpu) ==> cpu < self.cpus(),
+    {
         match receipt {
-            Receipt::NotNamed => (Receipt::NotNamed, entries),
-            Receipt::Dropped => (Receipt::Dropped, entries),
-            Receipt::Taken(activity) => (
-                Receipt::Taken(Received { activity, runner: self.runner() }),
-                entries,
+            Receipt::NotNamed => Receipt::NotNamed,
+            Receipt::Dropped => Receipt::Dropped,
+            Receipt::Taken(activity) => Receipt::Taken(
+                Received { activity, runner: self.runner() },
             ),
         }
     }

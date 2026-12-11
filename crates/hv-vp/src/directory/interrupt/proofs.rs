@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::spec::{arbitrated, fallback};
-use super::{Activity, Directory, MAX_VPS, Outcome, Pend, Receipt, Records, Trace, Visit};
+use super::{Activity, Directory, MAX_VPS, Outcome, Receipt, Records, Route, Trace, Visit};
 use crate::directory::ipi::spec::bits;
 use vstd::prelude::*;
 
@@ -36,9 +36,7 @@ pub(super) proof fn lemma_candidate(visits: Seq<Visit>, first: Option<nat>, v: V
 pub(super) proof fn lemma_visit<R, M: Records<R>>(
     d: &Directory<R, M>,
     p: u64,
-    dest: u64,
-    logical: bool,
-    pend: Pend,
+    q: Route,
     visits: Seq<Visit>,
     v: Visit,
     before: Outcome,
@@ -46,8 +44,8 @@ pub(super) proof fn lemma_visit<R, M: Records<R>>(
 )
     requires
         visits.len() < MAX_VPS,
-        d.bus_scan(p, dest, logical, pend, visits, before),
-        d.bus_visit(p, dest, logical, pend, visits.len() as int, v),
+        d.scan(p, q, visits, before),
+        d.route_visit(p, q, visits.len() as int, v),
         after.empty_destination == (before.empty_destination && v.result is NotNamed),
         bits(after.wake) == if v.result matches Receipt::Taken(Activity::Halted) {
             bits(before.wake).update(visits.len() as int, true)
@@ -55,7 +53,7 @@ pub(super) proof fn lemma_visit<R, M: Records<R>>(
             bits(before.wake)
         },
     ensures
-        d.bus_scan(p, dest, logical, pend, visits.push(v), after),
+        d.scan(p, q, visits.push(v), after),
 {
     let n = visits.len() as int;
     let next = visits.push(v);
