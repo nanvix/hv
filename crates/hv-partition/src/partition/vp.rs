@@ -1172,12 +1172,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// AssertInterrupt from the VMM to VP `index` of child `p`. Stage A uses the slot's event
     /// words. In stage B setup the claimed APIC side pends an NMI (vector 2) or receives a legal
-    /// fixed vector, edge-triggered. Its fixed receipt is model output, not bytes for the VMM.
-    pub fn assert_interrupt(&mut self, p: u64, index: u32, vector: u32, pre: Ghost<State>) -> (r: (
-        Result<(), Error>,
-        Ghost<State>,
-        Ghost<Output>,
-    ))
+    /// fixed vector, edge-triggered. `r.2` is the state at which this one receiver takes the call;
+    /// stage A and setup use `pre`. A fixed receipt is model output, not bytes for the VMM.
+    pub fn assert_interrupt(
+        &mut self,
+        p: u64,
+        index: u32,
+        vector: u32,
+        _me: u32,
+        pre: Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>, Ghost<Output>))
         requires
             old(self).refines(pre@),
             inv(pre@),
@@ -1185,19 +1189,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             final(self).refines(r.1@),
             crate::partition::o1::call::kept(*final(self), *old(self)),
+            runs_settle(pre@, r.2@, _me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let call = Call::AssertInterrupt { vp: v, vector: vector as nat, level: false };
                 match r.0 {
                     Ok(()) => {
-                        &&& valid(pre@, call)
-                        &&& output(pre@, call, r.2@)
-                        &&& r.1@ == model::assert_interrupt(pre@, v, vector as nat, r.2@)
+                        &&& spec::addressed_at(pre@, r.2@, v)
+                        &&& valid(r.2@, call)
+                        &&& output(r.2@, call, r.3@)
+                        &&& r.1@ == model::assert_interrupt(r.2@, v, vector as nat, r.3@)
                     },
                     Err(e) => {
                         &&& !valid(pre@, call)
-                        &&& r.1@ == pre@
-                        &&& r.2@ is None
+                        &&& r.1@ == pre@ && r.2@ == pre@
+                        &&& r.3@ is None
                         &&& match e {
                             Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
                             Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
@@ -1209,16 +1215,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, _me as nat);
+        }
         let i = match self.slot(p) {
             Some(i) => i,
-            None => return (Err(Error::Invalid(Reason::Partition)), pre, Ghost(Output::None)),
+            None => return (Err(Error::Invalid(Reason::Partition)), pre, pre, Ghost(Output::None)),
         };
         let slot = i as u16;
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
         }
         if !self.vps.exists(slot, index) {
-            return (Err(Error::Invalid(Reason::VpIndex)), pre, Ghost(Output::None));
+            return (Err(Error::Invalid(Reason::VpIndex)), pre, pre, Ghost(Output::None));
         }
         let ghost before = *self;
         proof {
@@ -1227,6 +1236,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 self.lemma_child_stage_a(pre@, p as nat);
             }
             assert(stage_b(self.vps.vps(p as nat)[index as nat]) == self.child(p as nat).apic);
+            proofs::lemma_unrefreshed(pre@, v);
         }
         let Ghost(receipt) = self.vps.assert(slot, index, vector);
         let ghost out = if pre@.partitions[p as nat].apic && vector != 2 {
@@ -1238,7 +1248,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(pre@.vp(v) == before.vps.vps(p as nat)[index as nat]);
             proofs::lemma_vp_changed(before, *self, pre@, v, self.vps.vps(p as nat)[index as nat]);
         }
-        (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat, out)), Ghost(out))
+        (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat, out)), pre, Ghost(out))
     }
 
     /// `c` is what a dispatch kept of VP `i` of child `p`, which a triple fault shut down, in its
