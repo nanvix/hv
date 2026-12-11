@@ -37,6 +37,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
 
 pub mod events;
+pub mod interrupt;
 pub mod ipi;
 pub mod protocol;
 pub mod rearm;

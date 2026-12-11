@@ -83,6 +83,10 @@ flowchart LR
   destination-based call, not a change to guest IPIs or the VP-addressed `AssertInterrupt`. In the
   [T7 model](../theorem-coverage.md#t7-hypercall-correctness), the return reports the visits' wake set;
   it neither resamples the VPs nor applies their receipts again.
+
+  The directory implements this scan for fixed delivery to a finalized child's slot-owned APIC sides.
+  It returns both the wake bitmap and whether no destination matched. The `0303h` dispatcher and the
+  partition counter are not yet wired to it.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
