@@ -16,18 +16,22 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::register::register_name as name;
 use hv_hwspec::apic::logical_id;
+use hv_hwspec::bits::bits;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK, vector_word};
 use hv_hwspec::lapic::mode::apic_wf;
 use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
 use hv_hwspec::msr::apic_mode;
 use hv_partition::ports::spec::apic_written;
 use hv_spec::abi::apic::proofs::lemma_word;
-use hv_spec::abi::apic::state::{state_of, state_regs, state_valid as spec_valid, words};
+use hv_spec::abi::apic::state::{
+    state_of, state_regs, state_valid as spec_valid, state_value, words,
+};
 use hv_spec::abi::apic::{
     APIC_BLOB, APIC_DFR, APIC_ERRORS, APIC_ESR, APIC_ICR, APIC_IRR0, APIC_ISR0, APIC_LDR,
     APIC_LVT_TIMER, APIC_SVR, APIC_TMR0, APIC_TPR, VERSION, apic_names, apic_of, base, bit,
-    enabled, flag, irr, irr_word, kept, nmi_pending, set_irr, stored, value_of, word,
+    enabled, flag, irr, irr_word, kept, lvt_entry, nmi_pending, set_irr, stored, value_of, word,
     written_vector, x2apic,
 };
 use hv_spec::abi::reg;
@@ -257,6 +261,161 @@ proof fn lemma_valid(v: Vp, l: LocalView, s: Seq<u32>)
     }
 }
 
+/// Stored APIC register `id` is one that an `APIC` state leaves as it is, in x2APIC mode (if `x2`)
+/// or in xAPIC mode: the TPR, which the state leaves out, since it's CR8, and in x2APIC mode the
+/// LDR and the DFR, which that mode doesn't read. hv-vlapic's load of the state keeps them
+/// (`loaded`), and hv-spec's SetVpState writes the others (`abi::apic::state::state_regs`).
+spec fn unloaded(id: RegId, x2: bool) -> bool {
+    id == APIC_TPR || (x2 && (id == APIC_LDR || id == APIC_DFR))
+}
+
+/// Name `id` of the registers that hv-spec's SetVpState writes for `APIC` state `s` on a VP `v`
+/// whose APIC is enabled (`abi::apic::state::state_regs`), as `abi::apic::kept` keeps them: they
+/// hold each stored APIC register that the state doesn't leave (`unloaded`), as the state gives it
+/// (`abi::apic::state::state_value`), IA32_TSC_DEADLINE, as 0, if the state changes the LVT timer
+/// entry's mode, bits 18:17, and no other name.
+proof fn lemma_kept_at(v: Vp, s: Seq<u32>, id: RegId)
+    requires
+        enabled(v.regs),
+    ensures
+        ({
+            let w = kept(state_regs(v, s));
+            &&& w.contains_key(id) == if stored(id) {
+                !unloaded(id, x2apic(v.regs))
+            } else {
+                id == reg(name::TSC_DEADLINE) && bits(lvt_entry(v.regs, 1) as u64, 18, 17) != bits(
+                    s[32] as u64,
+                    18,
+                    17,
+                )
+            }
+            &&& w.contains_key(id) ==> w[id] == if stored(id) {
+                state_value(s, id)
+            } else {
+                0
+            }
+        }),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+}
+
+/// The value that hv-vlapic's load of `APIC` state `s` into registers `a` (`loaded`), in x2APIC
+/// mode (if `x2`) or in xAPIC mode, gives stored APIC register `id`: `a`'s if the state leaves it
+/// (`unloaded`), and otherwise the state's, as hv-spec's SetVpState writes it
+/// (`abi::apic::state::state_value`).
+proof fn lemma_loaded_value(a: Apic, x2: bool, s: Seq<u32>, id: RegId)
+    requires
+        stored(id),
+        s.len() == 44,
+    ensures
+        value_of(loaded(a, x2, s), false, id) == if unloaded(id, x2) {
+            value_of(a, false, id)
+        } else {
+            state_value(s, id)
+        },
+{
+    if APIC_ISR0 <= id < APIC_ISR0 + 8 {
+        lemma_vector_set_word(s, 5, (id - APIC_ISR0) as u8);
+    } else if APIC_TMR0 <= id < APIC_TMR0 + 8 {
+        lemma_vector_set_word(s, 13, (id - APIC_TMR0) as u8);
+    } else if id == APIC_ICR {
+        lemma_icr(s[30], s[31]);
+    } else if APIC_LVT_TIMER <= id < APIC_LVT_TIMER + 6 {
+        assert(loaded(a, x2, s).lvt[(id - APIC_LVT_TIMER + 1) as int] == s[32 + id
+            - APIC_LVT_TIMER]);
+    }
+}
+
+/// Registers `regs` with APIC side `l`'s in place of the APIC's names (`spec::side_regs`) hold the
+/// names that they hold with side `m`'s, for sides with one IA32_APIC_BASE and one x2APIC ID, with
+/// the same value for each but the stored APIC registers and IA32_TSC_DEADLINE.
+proof fn lemma_side_frame(regs: Regs, l: LocalView, m: LocalView, id: RegId)
+    requires
+        m.base == l.base,
+        m.apic.x2apic_id == l.apic.x2apic_id,
+    ensures
+        side_regs(regs, l).contains_key(id) == side_regs(regs, m).contains_key(id),
+        side_regs(regs, l).contains_key(id) && !stored(id) && id != reg(name::TSC_DEADLINE)
+            ==> side_regs(regs, l)[id] == side_regs(regs, m)[id],
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    assert(apic_names().contains(id) ==> stored(id) || irr_word(id));
+}
+
+/// `lemma_state_regs` with the APIC enabled, at name `id`: side `m` loads `s` (`loaded`), and
+/// SetVpState's registers over `side_regs(regs, l)` hold `id` as `side_regs(regs, m)` does. A
+/// stored APIC register is the state's where SetVpState writes it (`lemma_kept_at`), as the load
+/// takes it, and `l`'s elsewhere, as the load keeps it (`lemma_loaded_value`); IA32_TSC_DEADLINE
+/// is 0 if the state changes the timer's mode, as `m`'s deadline then is, and `l`'s otherwise; and
+/// any other name is as `side_regs(regs, l)` holds it (`lemma_side_frame`).
+proof fn lemma_enabled_at(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: LocalView, id: RegId)
+    requires
+        v.regs == side_regs(regs, l),
+        enabled(v.regs),
+        lvt_entry(v.regs, 1) == l.apic.lvt[1],
+        s.len() == 44,
+        m.apic == loaded(l.apic, x2apic(v.regs), s),
+        m.base == l.base,
+        m.deadline == deadline_after(l.apic, m.apic, l.deadline),
+    ensures
+        ({
+            let got = v.regs.union_prefer_right(kept(state_regs(v, s)));
+            let want = side_regs(regs, m);
+            &&& got.contains_key(id) == want.contains_key(id)
+            &&& got.contains_key(id) ==> got[id] == want[id]
+        }),
+{
+    lemma_side_regs(regs, l);
+    lemma_side_regs(regs, m);
+    lemma_kept_at(v, s, id);
+    lemma_side_frame(regs, l, m, id);
+    if stored(id) {
+        lemma_loaded_value(l.apic, x2apic(v.regs), s, id);
+    } else if id == reg(name::TSC_DEADLINE) {
+        assert(m.apic.lvt[1] == s[32]);
+    }
+}
+
+/// `lemma_state_regs` with the APIC enabled, name by name (`lemma_enabled_at`).
+proof fn lemma_enabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: LocalView)
+    requires
+        v.regs == side_regs(regs, l),
+        enabled(v.regs),
+        lvt_entry(v.regs, 1) == l.apic.lvt[1],
+        s.len() == 44,
+        m.apic == loaded(l.apic, x2apic(v.regs), s),
+        m.base == l.base,
+        m.deadline == deadline_after(l.apic, m.apic, l.deadline),
+    ensures
+        v.regs.union_prefer_right(kept(state_regs(v, s))) == side_regs(regs, m),
+{
+    let (got, want) = (v.regs.union_prefer_right(kept(state_regs(v, s))), side_regs(regs, m));
+    assert forall|id: RegId| #[trigger]
+        got.contains_key(id) == want.contains_key(id) && (got.contains_key(id) ==> got[id]
+            == want[id]) by {
+        lemma_enabled_at(v, regs, l, s, m, id);
+    }
+    assert(got =~= want);
+}
+
+/// `lemma_state_regs` with the APIC disabled: SetVpState writes no register that the VP stores,
+/// and the side keeps its registers and its deadline.
+proof fn lemma_disabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: LocalView)
+    requires
+        v.regs == side_regs(regs, l),
+        !enabled(v.regs),
+        m.apic == l.apic,
+        m.base == l.base,
+        m.deadline == l.deadline,
+    ensures
+        v.regs.union_prefer_right(kept(state_regs(v, s))) == side_regs(regs, m),
+{
+    assert(kept(state_regs(v, s)) =~= Map::empty());
+    assert(v.regs.union_prefer_right(kept(state_regs(v, s))) =~= v.regs);
+}
+
 /// The registers that hv-spec's SetVpState leaves once it writes `APIC` state `s`'s registers
 /// (`abi::apic::state::state_regs`, as `abi::apic::kept` keeps them) over a VP's `side_regs(regs,
 /// l)`, when the side takes `s`, are `side_regs` of the side that it leaves.
@@ -269,45 +428,13 @@ proof fn lemma_state_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>)
     ensures
         v.regs.union_prefer_right(kept(state_regs(v, s))) == side_regs(regs, set(l, s)->Some_0),
 {
-    broadcast use vstd::set_lib::range_set_properties;
-
     let m = set(l, s)->Some_0;
-    let w = kept(state_regs(v, s));
-    let (got, want) = (v.regs.union_prefer_right(w), side_regs(regs, m));
-    lemma_side_regs(regs, l);
-    lemma_side_regs(regs, m);
-    assert(stored(APIC_TPR) && stored(APIC_LDR) && stored(APIC_DFR));
-    assert forall|id: RegId| #[trigger] w.contains_key(id) implies v.regs.contains_key(id) by {
-        assert(stored(id) || id == reg(hv_abi_verus::register::register_name::TSC_DEADLINE));
-        assert(stored(id) ==> apic_names().contains(id));
-    }
-    assert forall|id: RegId| #[trigger] got.contains_key(id) == want.contains_key(id) by {
-        assert(stored(id) ==> apic_names().contains(id));
-        assert(apic_names().contains(id) ==> stored(id) || irr_word(id));
-    }
     if enabled(v.regs) {
-        let x2 = x2apic(v.regs);
-        assert(m.apic == loaded(l.apic, x2, s));
-        assert forall|id: RegId| #[trigger] got.contains_key(id) implies got[id] == want[id] by {
-            assert(apic_names().contains(id) ==> stored(id) || irr_word(id));
-            if w.contains_key(id) && stored(id) {
-                if APIC_ISR0 <= id < APIC_ISR0 + 8 {
-                    lemma_vector_set_word(s, 5, (id - APIC_ISR0) as u8);
-                } else if APIC_TMR0 <= id < APIC_TMR0 + 8 {
-                    lemma_vector_set_word(s, 13, (id - APIC_TMR0) as u8);
-                } else if id == APIC_ICR {
-                    lemma_icr(s[30], s[31]);
-                } else if APIC_LVT_TIMER <= id < APIC_LVT_TIMER + 6 {
-                    assert(m.apic.lvt[(id - APIC_LVT_TIMER + 1) as int] == s[32 + id
-                        - APIC_LVT_TIMER]);
-                }
-            }
-        }
+        assert(lvt_entry(v.regs, 1) == l.apic.lvt[1]);
+        lemma_enabled_regs(v, regs, l, s, m);
     } else {
-        assert(w =~= Map::empty());
-        assert(deadline_after(l.apic, l.apic, l.deadline) == l.deadline);
+        lemma_disabled_regs(v, regs, l, s, m);
     }
-    assert(got =~= want);
 }
 
 /// The pending events that hv-spec's SetVpState leaves once it writes `APIC` state `s`'s registers
