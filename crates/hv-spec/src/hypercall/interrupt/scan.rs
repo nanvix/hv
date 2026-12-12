@@ -12,6 +12,7 @@ use crate::prim::VpIndex;
 use crate::state::State;
 
 pub mod proofs;
+pub mod reads;
 pub mod spec;
 
 verus! {
