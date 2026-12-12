@@ -28,8 +28,9 @@ verus! {
 
 /// Runs the partition call of control word `rcx`, with RDX `rdx` and the input page `input`, and
 /// writes its output to the start of `output`. Returns its status, the length of its output, the
-/// state after it, and its output. Each call runs in a function of its own, so that each proof sees
-/// one call's contract: hv-spec's effects and outputs of the others stay out of it.
+/// state after it, and its output. Each kind of call runs in a function of its own, so that each
+/// proof sees only its own calls' contracts: hv-spec's effects and outputs of the others stay
+/// out of it.
 pub fn run<H: PartitionCalls>(
     h: &mut H,
     pre: Ghost<State>,
