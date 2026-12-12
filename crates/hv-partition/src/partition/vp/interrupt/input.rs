@@ -48,7 +48,7 @@ impl<
         ensures
             final(self).wf(),
             crate::partition::o1::call::kept(*final(self), *old(self)),
-            r is Refused ==> *final(self) == *old(self),
+            !(r is Setup) ==> *final(self) == *old(self),
             r matches Start::Setup { post, .. } ==> final(self).refines(post@),
             r matches Start::Scanned { partition, request, out, trace }
                 ==> final(self).observed_interrupt(partition, request, trace@, out),
