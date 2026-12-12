@@ -135,9 +135,13 @@ that stays unproven; see each path's "Nothing checks".
   FinalizePartition's write of the APIC side that the VP's record held in setup starts a VP's history, and
   DeleteVp's write of none ends it, inside those calls' transitions, under the partition table's lock. In setup, only
   the partition calls reach the record's side, inside their own transitions, and the port keeps the VP's registers
-  and activity as the side holds them (hv-vp's `vps::spec::side_view`), so the first write changes nothing of them
-  that the model sees; the VP's pending events join that tie once the VMM's interrupts reach the record's side
-  (#2049). The lock's invariant ties the vLAPIC's IRR and pending NMI to the side's pending events, from which
+  and activity as the side holds them (hv-vp's `vps::spec::side_view`), and its pending events as the side's, so the
+  first write changes nothing that the model sees. That's proven: the port keeps the first write's history entry,
+  which holds the VP's registers as the model reads them, its pending events, the NMI and the latches among them,
+  and its activity, and the table's FinalizePartition states it of each VP of a stage B child as the model has the
+  VP after the call (hv-partition's `Vps::handed`, #2294). That entry is where the composition of a finalized VP's
+  history with the model starts (#2050): each later write is one step.
+  The lock's invariant ties the vLAPIC's IRR and pending NMI to the side's pending events, from which
   the model derives both, with the PIC's vector apart, in the run page, and keeps those events from sources that
   hv-spec permits at a child's VP: its VMM, or a VP of its partition. A dispatch's holds of its VP's own side are all
   of the side of the slot that it holds, and the VP's IPIs reach only VPs of that slot's partition, whose sides a send

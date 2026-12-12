@@ -684,7 +684,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - hv-partition's table keeps each child's stage, dormant until S15 (#2050) turns stage B on. FinalizePartition
     refuses a stage B child whose VPs share an APIC ID, and GetVpRegisters reads the registers that a stage B VP's APIC
     side holds from there (`Vps::get_apic`): IA32_APIC_BASE and `InitialApicId`, and IA32_TSC_DEADLINE, CR8, and the
-    internal activity state as hv-spec derives them (#2159). The table's SetVpRegisters of a stage B VP
+    internal activity state as hv-spec derives them (#2159). FinalizePartition moves each stage B VP's APIC side from
+    its record into its slot as the model has the VP after the call: the VP port proves that its write of the side,
+    which starts the side's history, holds the VP's registers, pending events and activity, and keeps the write's entry
+    (`Vps::handed`, #2294). The table's SetVpRegisters of a stage B VP
     (`Partitions::set_apic_registers`) writes those registers there (`Vps::set_apic`), in their order, through the
     model's stage B fold, all or none, and the others to the VP's record; it takes `InitialApicId` only in setup, and
     the side's write of the internal activity state sets the VP's activity (#2159). The dispatcher's SetVpRegisters
