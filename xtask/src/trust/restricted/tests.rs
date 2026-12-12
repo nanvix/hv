@@ -163,8 +163,57 @@ fn every_word_of_an_assembly_file_is_a_use() {
         ]
     );
     assert_eq!(
-        assembly("    .INCLUDE \"vmx.s\"\n").unread,
-        [(1, ".include".to_owned())]
+        assembly(source).privileged,
+        [(2, "vmlaunch"), (3, "vmresume"), (4, "vmwrite")]
+    );
+    assert_eq!(
+        assembly(
+            "    .INCLUDE \"vmx.s\"\n#  include \"vmx.h\"\n#include_next \"vmx.h\"\n\
+             %:embed \"key.bin\"\n#Import \"vmx.h\"\n"
+        )
+        .unread,
+        [
+            (1, ".include".to_owned()),
+            (2, "include".to_owned()),
+            (3, "#include_next".to_owned()),
+            (4, "embed".to_owned()),
+            (5, "#import".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn privileged_instructions_are_words_of_assembly_and_intrinsics() {
+    let source = r#"
+fn run() {
+    asm!("mov {}, cr3", "wrmsr", out(reg) value, options(nostack));
+    core::arch::asm!("outb %al, %dx\nLGDTQ ({0})", in(reg) table, options(att_syntax));
+    naked_asm!("mov {dr7}, dr7", "cli; hlt", dr7 = sym SAVED);
+    global_asm!(".section .text.hv_cr3, \"ax\"", "inc rax", "into", "rdtsc", "iretq");
+    unsafe { core::arch::x86_64::_xsetbv(0, 7) };
+    let wrmsr = msr::write(0x48, 0);
+    // cli, then hlt
+    println!("hlt");
+}
+#[cfg(test)]
+fn probe() {
+    asm!("hlt");
+}
+"#;
+    let found = references(source, true).expect("the source tokenizes");
+    assert_eq!(
+        found.privileged,
+        [
+            (3, "cr3"),
+            (3, "wrmsr"),
+            (4, "out"),
+            (4, "lgdt"),
+            (5, "dr7"),
+            (5, "dr7"),
+            (5, "cli"),
+            (5, "hlt"),
+            (7, "xsetbv"),
+        ]
     );
 }
 
@@ -315,6 +364,210 @@ fn test_only() -> unit!{} { hv_intrinsics::vmx::vm_enter(); }
     for verified in [false, true] {
         assert_eq!(scan(source, verified), (vec![(1, "vmwrite")], vec![]));
     }
+}
+
+#[test]
+fn words_that_assembly_pastes_together_are_unread() {
+    // A word that's partly a macro's argument, a counter, a separator, or an operand is unread
+    // unless what's written of it rules out every name; one that's only such a part, as in `push
+    // \n`, is spelled out where the scan reads it.
+    let source = r#"
+global_asm!(
+    ".macro save n, a, b",
+    "mov rax, dr\\n",
+    "\\a\\()\\b",
+    "h\\()lt",
+    "exception_stub_\\n:",
+    "push \\n",
+    ".endm",
+    ".irp n, 0, 1",
+    "save \\n, wr, msr",
+    ".endr",
+);
+asm!("mov cr{n}, rax", "{a}{b}", "jmp {to}", "{{vex}} nop", n = const 3);
+asm!(".ALTMACRO", r"wr\@");
+"#;
+    let expected = [
+        (4, "dr\\n"),
+        (5, "\\a\\()\\b"),
+        (6, "h\\()lt"),
+        (14, "cr{n}"),
+        (14, "{a}{b}"),
+        (15, ".altmacro"),
+        (15, "wr\\@"),
+    ];
+    let expected: Vec<_> = (expected.into_iter())
+        .map(|(line, what)| (line, what.to_owned()))
+        .collect();
+    assert_eq!(unread(source), expected);
+    // `##` pastes in an assembly file, which the C preprocessor reads, and not in a template.
+    let file = "    mov rax, dr\\n\n#define PASTE(a, b) a ## b\n";
+    assert_eq!(
+        assembly(file).unread,
+        [(1, "dr\\n".to_owned()), (2, "##".to_owned())]
+    );
+    assert_eq!(unread(r#"asm!("nop ## a comment");"#), []);
+}
+
+#[test]
+fn unmangled_symbols_are_what_they_name() {
+    // A `sym` operand pastes a symbol's name into assembly, as the name is written when rustc
+    // doesn't mangle it.
+    let source = r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn hlt() {}
+#[cfg_attr(target_os = "none", unsafe(no_mangle))]
+static mut CR3: u64 = 0;
+#[unsafe(export_name = "wrmsr")]
+fn write() {}
+#[unsafe(export_name = "vmwriteq")]
+fn put() {}
+unsafe extern "C" {
+    #[link_name = "outb"]
+    fn port(value: u8);
+    safe fn invlpg(address: fn());
+    static mut lgdt: u8;
+}
+fn halt() {
+    hardware::hlt();
+}
+macro_rules! export {
+    ($name:ident, $symbol:literal) => {
+        #[unsafe(no_mangle)]
+        fn $name() {}
+        #[unsafe(export_name = $symbol)]
+        fn other() {}
+    };
+}
+"#;
+    let found = references(source, true).expect("the source tokenizes");
+    assert_eq!(
+        found.privileged,
+        [
+            (3, "hlt"),
+            (5, "cr3"),
+            (6, "wrmsr"),
+            (8, "vmwrite"),
+            (11, "out"),
+            (13, "invlpg"),
+            (14, "lgdt"),
+        ]
+    );
+    assert_eq!(
+        found.uses,
+        [Reference {
+            line: 8,
+            name: "vmwrite",
+            assembly: true
+        }]
+    );
+    assert_eq!(
+        found.unread,
+        [
+            (22, "fn $name".to_owned()),
+            (23, "export_name = $symbol".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn quotes_names_and_built_directives_paste_too() {
+    // LLVM drops quotes inside a macro's argument, an argument's name may hold `.`, and `.irp` or a
+    // separator can put a directive's name together; quotes around a word paste nothing.
+    let source = r#"
+global_asm!(
+    "m h\"lt\", wr\"\"msr, a=s\"ti\"",
+    ".macro m a.b",
+    "cr\\a.b",
+    "h\\(x)lt",
+    ".endm",
+    ".irp d, altmacro",
+    ".alt\\()macro",
+    ".endr",
+    ".irp d, include, INCBIN",
+    ".\\d \"payload.inc\"",
+    ".endr",
+    ".inc\\()lude \"payload.inc\"",
+    ".pushsection .note, \"a\"",
+    ".asciz \"a message\"",
+);
+"#;
+    let expected = [
+        (3, "h\"lt"),
+        (3, "wr\"\"msr"),
+        (3, "s\"ti"),
+        (5, "cr\\a.b"),
+        (6, "h\\(x)lt"),
+        (8, ".altmacro"),
+        (9, "alt\\()macro"),
+        (11, "include"),
+        (11, "incbin"),
+        (14, "inc\\()lude"),
+    ];
+    let expected: Vec<_> = (expected.into_iter())
+        .map(|(line, what)| (line, what.to_owned()))
+        .collect();
+    assert_eq!(unread(source), expected);
+    // In an assembly file, `&name&` is an argument under `.mri`, and the C preprocessor splices a
+    // line that ends with a backslash to the next.
+    let file = ".mri 1\n    h&a&lt\n    wr\\\nmsr\n";
+    let expected = [(1, ".mri"), (2, "h&a&lt"), (3, "\\ at the end of a line")];
+    let expected: Vec<_> = (expected.into_iter())
+        .map(|(line, what)| (line, what.to_owned()))
+        .collect();
+    assert_eq!(assembly(file).unread, expected);
+}
+
+#[test]
+fn macros_and_inner_attributes_cannot_hide_symbols() {
+    // An unmangled symbol's name is read wherever it's written, and what could unmangle a name or
+    // declare an extern block's item where the scan can't read it is unread; forwarding a struct's
+    // attributes is neither.
+    let source = r#"
+fn hlt() {
+    #![unsafe(no_mangle)]
+}
+fn invalidate() {
+    #![unsafe(export_name = "invd")]
+}
+attribute!(unsafe(export_name = "wrmsr"));
+tramp!(#[unsafe(no_mangle)] fn handler => hlt);
+block!(extern "C" {} { safe fn clts(); });
+unsafe extern "C" {
+    foreign! { safe fn port(); }
+}
+macro_rules! items {
+    ($abi:literal, $vis:vis, $name:ident, $item:item, $body:tt) => {
+        unsafe extern "C" { fn lgdt(); $item }
+        unsafe extern $abi { safe fn cli(); }
+        unsafe extern "C" $body
+        #[unsafe(no_mangle)]
+        $vis unsafe fn $name() {}
+        #[unsafe(no_mangle)]
+        $item
+        $(#[$doc])*
+        #[derive(Clone)]
+        pub struct $name;
+    };
+}
+"#;
+    let found = references(source, true).expect("the source tokenizes");
+    assert_eq!(found.privileged, [(6, "invd"), (8, "wrmsr"), (16, "lgdt")]);
+    let expected = [
+        (3, "#![no_mangle]"),
+        (9, "no_mangle"),
+        (10, "extern \"C\""),
+        (12, "foreign! in an extern block"),
+        (16, "$ in an extern block"),
+        (17, "extern $ abi"),
+        (18, "extern \"C\" $"),
+        (19, "#[no_mangle] $"),
+        (21, "#[no_mangle] $"),
+    ];
+    let expected: Vec<_> = (expected.into_iter())
+        .map(|(line, what)| (line, what.to_owned()))
+        .collect();
+    assert_eq!(found.unread, expected);
 }
 
 #[test]
