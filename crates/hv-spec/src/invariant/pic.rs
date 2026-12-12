@@ -100,7 +100,7 @@ pub proof fn lemma_input_pic(apic: bool, events: Set<Event>, event: Option<nat>)
 }
 
 /// `exit::untake`'s bound on the PIC's events leaves the step to them: once hv injects a VP's PIC
-/// event (`exit::inject`), which takes every PIC event of the VP's (`exit::untaken`), and so all of
+/// event (`exit::inject`), which takes the PIC events of its vector (`exit::untaken`), and so all of
 /// them, as the invariant keeps one at most, an `Untake` can put it back, as hv-vp's
 /// `Pic::handled` gives the run page's vector back when an exit displaces its injection.
 pub proof fn lemma_untake_pic(s: State, t: State, cpu: CpuId, e: Event)

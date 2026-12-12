@@ -213,7 +213,7 @@ pub open spec fn inv_interrupts(s: State) -> bool {
 }
 
 /// The VMM's PIC events (T5): every VP holds at most one, with an external interrupt's vector, from
-/// 16 to 255 (`pic_one`), so that the run page's vector stands for it alone (hv-virt's
+/// 16 to 255 (`pic_one`), so that its vector stands for it alone (hv-virt's
 /// `event::spec::pic_alone`). DispatchVp makes the run page's vector a stage B VP's only one
 /// (`hypercall::vp::input_events`), an `Untake` puts one back only as the VP's only one
 /// (`exit::untake`), and no other step adds one.
