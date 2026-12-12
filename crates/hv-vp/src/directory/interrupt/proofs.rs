@@ -3,7 +3,7 @@
 
 use hv_partition::ports::interrupt::{Kind, Request as PortRequest};
 use hv_spec::abi::apic::{apic_of, base, software_enabled, x2apic};
-use hv_spec::env::received;
+use hv_spec::env::{fixed_receipt, received};
 use hv_spec::exit::NMI_VECTOR;
 use hv_spec::hypercall::InterruptKind;
 use hv_spec::hypercall::interrupt::proofs::{lemma_icr, lemma_least};
@@ -122,8 +122,8 @@ impl<R, M: Records<R>> Directory<R, M> {
         }
     }
 
-    /// Interpret a `deliver_fixed` or `deliver_nmi` visit at this VP, even if it is running.
-    /// A named fixed drop has a model receipt; a bus miss has none.
+    /// Interpret a `deliver_fixed` or `deliver_nmi` visit at this VP, even if it is running or
+    /// parked shut. A named fixed drop has a model receipt; a bus miss has none.
     pub proof fn lemma_bus_observation(
         &self,
         p: u64,
@@ -171,7 +171,18 @@ impl<R, M: Records<R>> Directory<R, M> {
                         Receipt::Taken(act) => Some(act),
                         _ => None,
                     };
-                    lemma_owned_fixed(x, vp, b, a, vector, level, took);
+                    // The receipt reads only the VP's registers, and keeps its own activity, so
+                    // the shared lemma's VP has the side's activity, which may not be the VP's.
+                    lemma_owned_fixed(
+                        Vp { activity: b.activity, ..x },
+                        vp,
+                        b,
+                        a,
+                        vector,
+                        level,
+                        took,
+                    );
+                    reveal(fixed_receipt);
                 },
                 Pend::Nmi => {
                     assert(x.events.insert(vmm(NMI_VECTOR)) =~= a.events.union(pics));
@@ -337,7 +348,7 @@ impl<R, M: Records<R>> Directory<R, M> {
 
     /// Interpret one present VP's hold from `deliver_pin`, not a snapshot of the partition.
     /// Given the VP at the first entry, the receipt, new side and wake all come from this
-    /// visit. The VP need not be idle.
+    /// visit. The VP need not be idle, and may be parked shut.
     pub proof fn lemma_pin_observation(
         &self,
         p: u64,

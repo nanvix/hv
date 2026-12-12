@@ -13,7 +13,7 @@ use super::{Records, Slot};
 use crate::apic::LocalCell;
 use crate::apic::history::LocalHistory;
 #[cfg(verus_only)]
-use crate::apic::history::grows;
+use crate::apic::history::{grows, keeps, marks};
 use crate::apic::regs::Cached;
 #[cfg(verus_only)]
 use crate::apic::regs::spec::cached;
@@ -67,9 +67,9 @@ impl<R, M: Records<R>> Slot<R, M> {
                 &&& h.cached == cached(a)
                 &&& h.runner matches Some(cpu) ==> cpu < self.cpus() && !(h.receipt@ is Dropped)
                 &&& !(b.activity is Shutdown) && a.activity == b.activity
-                &&& !h.was_dirty ==> grows(old(mark).value(), b.events)
+                &&& !h.was_dirty ==> keeps(old(mark).value(), b)
                 &&& grows(b.events, a.events)
-                &&& final(mark).value() == a.events
+                &&& final(mark).value() == marks(a)
                 &&& sourced(b.events, vp.partition) && sourced(a.events, vp.partition)
                 &&& forall|v: Vp| #[trigger] spec::applied(v, vp, vector, b, a, h.receipt@)
                 &&& if h.receipt@ is Dropped {

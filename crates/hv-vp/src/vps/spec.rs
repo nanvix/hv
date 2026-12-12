@@ -158,7 +158,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// the port, so its view isn't stale. The view's pending events come from sources that hv-spec
     /// permits at a child's VP. The entry's mark is its slot's APIC side's, and while the port holds
     /// a finalized stage B VP, or parked it shut with a view that isn't stale, it holds the view's
-    /// pending events: every hold of the side marks it with the events that the view takes.
+    /// pending events: every hold of the side marks it with the events that the view takes. It
+    /// holds the side's activity too, which isn't halted if the view shows the VP shut down: the
+    /// hold that refreshes the view of a VP that shut down leaves its side not halted
+    /// (`apic::shut::refresh`), and the port's later holds find the side clean, keeping the mark
+    /// (`apic::history::keeps`), or stop hv (`check_clean`).
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -216,7 +220,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             ==> e.shut && !e.stale
         &&& e.mark@.instance_id() == e.slot.apic_id()
         &&& e.apic && phase == directory::Phase::Finalized && (e.claim is Some || (e.shut
-            && !e.stale)) ==> e.mark@.value() == vp.events
+            && !e.stale)) ==> {
+            &&& e.mark@.value().events == vp.events
+            &&& vp.activity is Shutdown ==> !(e.mark@.value().activity is Halted)
+        }
     }
 
     /// Frame `f` of partition `p`'s metadata is one of its VP's frames.

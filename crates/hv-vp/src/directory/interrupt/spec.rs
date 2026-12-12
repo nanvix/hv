@@ -27,12 +27,16 @@ use crate::directory::ipi::spec::bits;
 verus! {
 
 impl Visit {
-    /// The VP's view at the first entry of this hold, excluding the run-page PIC from the side.
+    /// The VP's view at the first entry of this hold, excluding the run-page PIC from the side:
+    /// with the side's activity, or shut down, which only the VP's record holds, if the side isn't
+    /// halted, as hv leaves a VP that shut down (`apic::shut`). Neither the receipt nor the
+    /// receiver's step reads the VP's activity; only its wake does.
     pub open spec fn starts_at(self, x: Vp) -> bool {
         self.entries.0.value() matches Some(b) && {
             &&& apic_of(x) == b.apic
             &&& base(x.regs) == b.base && deadline(x.regs) == b.deadline
-            &&& x.activity == b.activity && vlapic_events(x.events) == b.events
+            &&& vlapic_events(x.events) == b.events
+            &&& x.activity == b.activity || (x.activity is Shutdown && !(b.activity is Halted))
         }
     }
 
@@ -63,7 +67,8 @@ impl Visit {
     }
 
     /// The local effect of a selected receipt, or the unchanged hold of a VP that took nothing.
-    /// The wake bit and PIC event are accounted for at this hold, not at return.
+    /// The wake bit and PIC event are accounted for at this hold, not at return. The receipt
+    /// keeps the VP's own activity, as hv-spec's `received` does, even a shutdown.
     pub open spec fn local_effect(
         self,
         x: Vp,
@@ -87,7 +92,6 @@ impl Visit {
                     x.regs
                 },
                 events: a.events.union(x.events.filter(|e: Event| e.source is Pic)),
-                activity: a.activity,
                 ..x
             }
         }
