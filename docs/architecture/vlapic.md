@@ -545,7 +545,7 @@ under WHPX, and QEMU's TCG.
 | A VP's pending events, as the model has them, are its vLAPIC's IRR and its pending NMI, with the PIC's vector apart, in the run page | The VP's lock holds both, and every write under it changes them together, as the lock's invariant states | T7 |
 | A VP's pending events come from sources that hv-spec permits at a child's VP: its VMM, or a VP of its partition | Every write under the VP's lock pends only an IPI from a VP of its partition, the VP's own new vectors, or the VMM's events: its interrupts, and what hv pends again as the VMM's (a delivery that it takes back, and an NMI or IRR that a register or state write leaves) | T5 |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
-| A stage B VP's vLAPIC is in one place: its record during setup, then its slot's lock | The VP port owns the record through its claim in setup, and keeps the vLAPIC there as the lock's invariant needs it (hv-vp's `vps::spec::side_wf`); FinalizePartition moves it into the lock before it parks the record | T7 |
+| A stage B VP's vLAPIC is in one place: its record during setup, then its slot's lock | The VP port owns the record through its claim in setup, and keeps the vLAPIC there as the lock's invariant needs it (hv-vp's `vps::spec::side_wf`); FinalizePartition moves it into the lock unchanged, as the VP port proves of that write (hv-partition's `Vps::handed`), before it parks the record | T7 |
 
 The first two are T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition,
 and a VMM's interrupt only at a VP of the partition that it drives. The third makes the child see an architectural
