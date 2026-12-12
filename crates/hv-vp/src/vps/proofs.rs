@@ -20,7 +20,7 @@ use hv_vlapic::vlapic::Destination;
 
 use super::policy::Limits;
 use super::regs::spec::{agrees, lemma_agrees, value};
-use super::spec::{below, distinct, frame_set, has_frame, side_view, side_wf};
+use super::spec::{agrees_side, below, distinct, frame_set, has_frame, side_view, side_wf};
 use super::xsave::spec::{lemma_table_ok, table_ok};
 use super::*;
 use crate::apic::regs::setup;
@@ -355,6 +355,19 @@ pub proof fn lemma_view_disarmed(regs: Regs, activity: hv_spec::state::Activity,
 {
     reveal(side_view);
     setup::lemma_reads_disarmed(regs, view_of(Some(l))->Some_0);
+}
+
+/// A stage B VP's view in setup, `vp`, which holds its record's APIC side `l` (`spec::side_view`)
+/// and the side's pending events, holds the side that FinalizePartition writes into the VP's slot
+/// (`spec::agrees_side`).
+pub proof fn lemma_agrees_side(vp: Vp, l: Local)
+    requires
+        side_view(vp.regs, vp.activity, Some(l)),
+        vp.events == l.events@,
+    ensures
+        agrees_side(vp, view_of(Some(l))->Some_0),
+{
+    reveal(side_view);
 }
 
 /// Events from sources that hv-spec permits at a VP of partition `p` (`apic::from_child`) come
