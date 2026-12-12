@@ -103,12 +103,12 @@ that stays unproven; see each path's "Nothing checks".
   write under the VP's lock (hv-vp's `apic::untake`), where an NMI pends again and a vLAPIC vector leaves the ISR
   for the IRR (hv-vlapic's `undispatch`); the PIC's vector goes back to the run page instead, with no write of the
   history: the run keeps it as the run page's vector, which the dispatch writes back as it ends. Where a VMM left
-  another vector there, the displaced one is lost, with no `Untake`, which hv-spec allows. hv-spec's `Untake` puts
-  the PIC's event back only as the VP's only one, with an external interrupt's vector (`pic_lone`), as an `Untake`
-  right after the event's injection always can (`invariant::pic::lemma_untake_pic`). The run gives the vector back
-  only when the run page holds none or the same one, by `Pic::handled`'s code, which is reviewed but not proven: its
-  contract states only that the vectors are external interrupts' (`Pic::wf`). Tying the run page's one vector to the
-  VP's one PIC event in the model is S15's (#2050).
+  another vector there, the displaced one is lost, with no `Untake`, which hv-spec allows. So the run page's vector
+  changes only when the page held none, and then to the displaced one, from 16 (hv-vp's `Pic::handled` ensures it):
+  the PIC's vector goes back only as the run page's only one, as hv-spec's `Untake` puts the PIC's event back only as
+  the VP's only one, with an external interrupt's vector (`pic_lone`). An `Untake` right after the event's injection
+  always can (`invariant::pic::lemma_untake_pic`). Tying the run page's one vector to the VP's one PIC event in the
+  model is S15's (#2050).
 - **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
   and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
   delivery, an injection's take, an expiry, a halt's, an access's write, or a call's: DispatchVp's, SetVpState's), makes
