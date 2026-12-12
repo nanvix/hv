@@ -771,7 +771,9 @@ impl Pic {
     /// to the run page, never to the IRR. The run page holds one vector: if another one waits
     /// there, which only a VMM that injects without waiting for its window leaves, the PIC's vector
     /// is lost, as hardware loses an external interrupt whose delivery faults, and hv-spec forces no
-    /// `Untake`. Then the VP's delivery is the PIC's only if it's the one to redo.
+    /// `Untake`. Then the VP's delivery is the PIC's only if it's the one to redo. So the run page's
+    /// vector changes only when the page held none, and then to the one that the entry carried, from
+    /// 16 (`Pic::wf`): a vector goes back only as the page's only one.
     fn handled(
         self,
         held: Option<Injection>,
@@ -782,6 +784,7 @@ impl Pic {
             self.wf(),
         ensures
             r.wf(),
+            r.left == self.left || (self.left is None && r.left == self.carried),
     {
         if is_pic(redo, self.carried) {
             self
