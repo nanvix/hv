@@ -1067,6 +1067,51 @@ fn a_shut_down_stage_b_vp_reads_its_internal_activity_state_as_0() {
 }
 
 #[test]
+fn the_ports_refresh_of_a_shut_down_stage_b_vp_leaves_its_side_not_halted() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert!(port.set_apic(P, 0, &[(name::APIC_BASE.0, 0xfee0_0c00)]).0);
+    let mut state = port.get_apic_state(P, 0);
+    state[4] |= 0x100;
+    assert!(port.set_apic_state(P, 0, &state, true).0);
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 0);
+    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+    // A run that left the side halted, and a shutdown that only the record holds.
+    on_side(directory, 0, |l| l.activity = hv_vp::apic::Activity::Halted);
+    claim.get_mut().block.set_activity(Activity::Shutdown);
+    port.park_shut(P, 0, claim);
+    // The port's first hold refreshes its view, and leaves the side active.
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    on_side(directory, 0, |l| {
+        assert_eq!(l.activity, hv_vp::apic::Activity::Active);
+        assert!(!l.dirty);
+    });
+    port.release();
+    // Parked shut by the port, the VP takes the VMM's fixed interrupt and NMI, without a wake.
+    for (kind, vector) in [(Kind::Fixed, 0x51), (Kind::Nmi, 0)] {
+        let q = Request {
+            kind,
+            dest: 0,
+            logical: false,
+            vector,
+            level: false,
+        };
+        let (out, _) = port.deliver_finalized_interrupt(P, 0, q, &NoKick).unwrap();
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, [0; 32]);
+    }
+    on_side(directory, 0, |l| {
+        assert_eq!(l.vlapic.pending(), Some(0x51));
+        assert!(l.nmi);
+        assert!(!l.dirty, "deliveries leave the side clean");
+    });
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(port.get_apic(P, 0).activity, 0);
+    port.release();
+}
+
+#[test]
 fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     let (mut port, directory, mut frames) = port(1..=4);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));

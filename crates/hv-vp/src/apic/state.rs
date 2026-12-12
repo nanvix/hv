@@ -39,7 +39,7 @@ use hv_vlapic::registers::state::STATE_DWORDS;
 
 use super::history::LocalHistory;
 #[cfg(verus_only)]
-use super::history::grows;
+use super::history::{keeps, marks};
 #[cfg(verus_only)]
 use super::plan::spec::tied_view;
 use super::regs::Cached;
@@ -186,14 +186,14 @@ pub fn read(
         r.0 matches Some((s, d, dirty)) ==> {
             &&& reported(r.1@.value()->Some_0, s@)
             &&& d == cached(r.1@.value()->Some_0)
-            &&& !dirty ==> grows(old(mark).value(), r.1@.value()->Some_0.events)
+            &&& !dirty ==> keeps(old(mark).value(), r.1@.value()->Some_0)
         },
         r.1@.value() matches Some(found) ==> {
             &&& !(found.activity is Shutdown)
             &&& tied_view(found)
             &&& vlapic_wf(found.apic)
             &&& sourced(found.events, lock.pred().vp.partition)
-            &&& final(mark).value() == found.events
+            &&& final(mark).value() == marks(found)
         },
 {
     let (cell, handle) = lock.acquire_write();
@@ -255,14 +255,14 @@ pub fn write(
         (take && r.0 matches Some((true, _, _))) ==> r.1@.1.key() == r.1@.0.key() + 1,
         !(take && r.0 matches Some((true, _, _))) ==> r.1@.1 == r.1@.0,
         r.0 matches Some((_, d, _)) ==> d == cached(r.1@.1.value()->Some_0),
-        r.0 matches Some((_, _, dirty)) ==> !dirty ==> grows(
+        r.0 matches Some((_, _, dirty)) ==> !dirty ==> keeps(
             old(mark).value(),
-            r.1@.0.value()->Some_0.events,
+            r.1@.0.value()->Some_0,
         ),
         r.1@.1.value() matches Some(after) ==> {
             &&& !(after.activity is Shutdown)
             &&& sourced(after.events, lock.pred().vp.partition)
-            &&& final(mark).value() == after.events
+            &&& final(mark).value() == marks(after)
         },
         r.1@.0.value() matches Some(found) ==> {
             &&& r.0->Some_0.0 == (set_spec(found, s@) is Some)
