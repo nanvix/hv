@@ -6,7 +6,7 @@ use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::intercepts::RootIntercepts;
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, FrameState, Partition, Platform, Policy, State, hidden_pages};
+use hv_spec::state::{Domain, FrameState, Partition, Platform, Policy, State, Vp, hidden_pages};
 use vstd::prelude::*;
 
 use super::*;
@@ -408,6 +408,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     pub open(super) spec fn child(&self, p: PartitionId) -> Child<A> {
         self.children@[p as int]->0
+    }
+
+    /// FinalizePartition moved the APIC side of stage B VP `i` of child `p` into the VP's slot as
+    /// VP `vp` has it: the VP directory keeps the entry of that write, which starts the side's
+    /// history, and holds `vp`'s side (`Vps::handed`).
+    pub open(super) spec fn handed(&self, p: PartitionId, i: nat, vp: Vp) -> bool {
+        self.vps.handed(p, i, vp)
     }
 
     /// The pool frames that hold partition `p`'s metadata: its address space's tables, and its VPs'

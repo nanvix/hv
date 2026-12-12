@@ -432,6 +432,35 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
     }
 }
 
+/// Each VP of stage B child `p`, as state `post` that the table refines has it, had its APIC side
+/// moved into its slot as `post` has it, once the VP directory moved the side of each stage B VP of
+/// `p` as its view has it (`Vps::handed`): `post`'s VPs of `p` are the directory's views, and they're
+/// stage B ones exactly in a stage B child.
+pub(super) proof fn lemma_handed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    post: State,
+    p: PartitionId,
+)
+    requires
+        t.refines(post),
+        t.live(p),
+        forall|i: nat| #[trigger]
+            t.vps.vps(p).contains_key(i) && stage_b(t.vps.vps(p)[i]) ==> t.vps.handed(
+                p,
+                i,
+                t.vps.vps(p)[i],
+            ),
+    ensures
+        forall|i: nat| #[trigger]
+            post.partitions[p].vps.contains_key(i) && post.partitions[p].apic ==> t.handed(
+                p,
+                i,
+                post.partitions[p].vps[i],
+            ),
+{
+    assert(post.partitions[p] == t.child_view(p));
+}
+
 /// Setting the TSC offset of child `p`, which is in setup, makes the table refine the state after
 /// SetPartitionProperty.
 pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(

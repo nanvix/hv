@@ -268,6 +268,14 @@ pub trait Vps: Sized {
     /// hold, release, deletion, or `park_shut` of the VP changes it.
     spec fn parked_shut(&self, p: nat, i: nat) -> bool;
 
+    /// FinalizePartition moved the APIC side of stage B VP `i` of the child in slot `p` from the
+    /// VP's record into its slot as VP view `vp` has it (`finalize`): its write of the side, which
+    /// starts the side's history in the slot (hv-vp's `apic::history`), holds `vp`'s registers, as
+    /// hv-spec's model reads them, its pending events, the NMI and the latched INIT and SIPI among
+    /// them, and its activity. hv-vp's port keeps that write's entry of the history while the VP
+    /// exists.
+    spec fn handed(&self, p: nat, i: nat, vp: Vp) -> bool;
+
     /// The port's specs are the ABI's, as hv-spec states them: the port knows v0's register names,
     /// and its reset values, its value checks, the MSRs that hv can handle, and the CPUID results
     /// that hv accepts and can virtualize are hv-abi's.
@@ -318,7 +326,8 @@ pub trait Vps: Sized {
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
-    /// The setup of child `p` ends: its VPs can run.
+    /// The setup of child `p` ends: its VPs can run. Each stage B VP's APIC side moves from its
+    /// record into its slot as the VP's view has it (`handed`).
     fn finalize(&mut self, p: u16)
         requires
             old(self).wf(),
@@ -337,6 +346,9 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat, j: nat| #[trigger]
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+            forall|i: nat| #[trigger]
+                final(self).vps(p as nat).contains_key(i) && stage_b(final(self).vps(p as nat)[i])
+                    ==> final(self).handed(p as nat, i, final(self).vps(p as nat)[i]),
     ;
 
     /// Child `p`, which has no VPs, is gone, and its slot holds no child.

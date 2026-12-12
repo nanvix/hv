@@ -188,6 +188,11 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     /// (`record::spec::enterable`).
     #[allow(dead_code)]
     enterable: Ghost<ISet<(Regs, Activity)>>,
+    /// The entry that FinalizePartition's write of each stage B VP's APIC side into its slot made
+    /// in the side's history, by the VP's slot key: the side's start, which holds the VP's view
+    /// as setup left it (`Vps::handed`).
+    #[allow(dead_code)]
+    starts: Tracked<Map<nat, LocalHistory::history>>,
 }
 
 /// Stops hv on this CPU for good: the directory contradicts the port.
@@ -789,6 +794,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             entries.push(None);
             k += 1;
         }
+        let tracked starts = Map::tracked_empty();
         let c = Children {
             directory,
             phases,
@@ -805,6 +811,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             owners: Ghost(Map::empty()),
             msrs: Ghost(Map::empty()),
             enterable: Ghost(enterable::<P>(caps, directory.rules())),
+            starts: Tracked(starts),
         };
         proof {
             assert forall|q: nat, i: nat| !#[trigger] c.present(q, i) by {
@@ -1086,6 +1093,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.parked(p, i)
     }
 
+    /// The port keeps the entry of FinalizePartition's write of the VP's APIC side into its slot
+    /// (`starts`), which is of the slot's history, and holds `vp`'s side (`spec::agrees_side`).
+    closed spec fn handed(&self, p: nat, i: nat, vp: Vp) -> bool {
+        &&& self.present(p, i)
+        &&& self.phases@[p as int] == directory::Phase::Finalized
+        &&& self.entry(p, i).apic
+        &&& self.started(slot_key(p, i), self.entry(p, i).slot.apic_id(), vp)
+    }
+
     proof fn lemma_abi() {
     }
 
@@ -1195,6 +1211,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     j < i ==> #[trigger] self.entries@[slot_key(q, j) as int] == unclaimed(
                         before.entries@[slot_key(q, j) as int],
                     ),
+                forall|j: nat|
+                    j < i && #[trigger] before.present(q, j) && before.entry(q, j).apic
+                        ==> self.started(
+                        slot_key(q, j),
+                        before.entry(q, j).slot.apic_id(),
+                        before.vps_of(q)[j],
+                    ),
             decreases MAX_VPS - i,
         {
             proof {
@@ -1204,13 +1227,20 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     assert(before.entry_wf(q, i as nat));
                 }
             }
+            let ghost mid = *self;
             let k = key(p, i);
             let taken = self.entries[k].take();
             if let Some(mut e) = taken {
                 if let Some(mut c) = e.claim.take() {
                     let ghost rec = c.record();
-                    // The VP's APIC side moves from its record into its slot before the VP can
-                    // first be dispatched.
+                    proof {
+                        assert((rec.side is Some) == rec.apic) by {
+                            reveal(side_wf);
+                        }
+                    }
+                    // The VP's APIC side moves from its record into its slot, as the VP's view
+                    // has it, before the VP can first be dispatched: the port keeps the entry of
+                    // that write, which starts the side's history.
                     if let Some(l) = c.get_mut().take_side() {
                         let (lock, history) = e.slot.local();
                         proof {
@@ -1223,8 +1253,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             assert(crate::apic::tied(l) && crate::apic::sourced(l.events@, q)) by {
                                 reveal(side_wf);
                             }
+                            proofs::lemma_agrees_side(before.vps_of(q)[i as nat], l);
                         }
-                        let _ = crate::apic::store(lock, history, Some(l));
+                        let Tracked(start) = crate::apic::store(lock, history, Some(l));
+                        proof {
+                            self.starts.borrow_mut().tracked_insert(k as nat, start);
+                        }
                     }
                     proof {
                         proofs::lemma_side_moved::<B, M>(rec, None, M::caps());
@@ -1249,6 +1283,23 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     j,
                 ) as int] == unclaimed(before.entries@[slot_key(q, j) as int]) by {
                     proofs::lemma_key_range(q, j, before.phases@.len());
+                }
+                assert forall|j: nat|
+                    j < i + 1 && #[trigger] before.present(q, j) && before.entry(
+                        q,
+                        j,
+                    ).apic implies self.started(
+                    slot_key(q, j),
+                    before.entry(q, j).slot.apic_id(),
+                    before.vps_of(q)[j],
+                ) by {
+                    if j < i {
+                        assert(mid.started(
+                            slot_key(q, j),
+                            before.entry(q, j).slot.apic_id(),
+                            before.vps_of(q)[j],
+                        ));
+                    }
                 }
             }
             i += 1;
@@ -1340,6 +1391,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 }
             }
             Self::lemma_bounds_kept(before, *self);
+            assert forall|j: nat| #[trigger]
+                self.vps_of(q).contains_key(j) && stage_b(self.vps_of(q)[j]) implies self.handed(
+                q,
+                j,
+                self.vps_of(q)[j],
+            ) by {
+                assert(before.present(q, j));
+                assert(before.entry_wf(q, j));
+                assert(self.entries@[slot_key(q, j) as int] == unclaimed(
+                    before.entries@[slot_key(q, j) as int],
+                ));
+            }
         }
     }
 

@@ -1320,10 +1320,21 @@ fn a_setup_apic_restore_updates_only_the_claimed_side_and_its_cached_registers()
     assert_eq!(port.get(P, 1, name::TSC_DEADLINE.0), 0);
     assert_eq!(page_cr8(&port, 1), 5);
     assert_eq!(port.get_apic_state(P, 0), other);
+    // Each VP's side keeps its APIC state and the registers that it holds, its activity among
+    // them, through finalization: VP 0 waits for a SIPI, and VP 1 is active.
+    assert!(
+        port.set_apic(P, 0, &[(name::INTERNAL_ACTIVITY_STATE.0, 1)])
+            .0
+    );
+    let setup = [port.get_apic(P, 0), port.get_apic(P, 1)];
+    assert_eq!((setup[0].activity, setup[1].activity), (1, 0));
     port.finalize(P);
-    assert_eq!(port.hold(P, 1, ME), Ok(()));
-    assert_eq!(port.get_apic_state(P, 1), restored);
-    port.release();
+    for (i, state) in [(0, other), (1, restored)] {
+        assert_eq!(port.hold(P, i, ME), Ok(()));
+        assert_eq!(port.get_apic_state(P, i), state);
+        assert_eq!(port.get_apic(P, i), setup[i as usize]);
+        port.release();
+    }
 }
 
 #[test]

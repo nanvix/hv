@@ -917,7 +917,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// FinalizePartition: child `p`'s setup ends. A stage B child's VPs must have distinct APIC IDs
-    /// (docs/abi.md, "Stage B"): the call fails with INVALID_PARAMETER if two share one.
+    /// (docs/abi.md, "Stage B"): the call fails with INVALID_PARAMETER if two share one. Each VP of
+    /// a stage B child starts its APIC side's history in its slot as the state after the call has
+    /// the VP (`Vps::handed`).
     pub fn finalize_partition(&mut self, p: u64, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -932,6 +934,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 Ok(()) => {
                     &&& valid(pre@, Call::FinalizePartition { partition: p as nat })
                     &&& r.1@ == finalize(pre@, p as nat)
+                    &&& forall|i: nat| #[trigger]
+                        r.1@.partitions[p as nat].vps.contains_key(i)
+                            && r.1@.partitions[p as nat].apic ==> final(self).handed(
+                            p as nat,
+                            i,
+                            r.1@.partitions[p as nat].vps[i],
+                        )
                 },
                 Err(e) => {
                     &&& !valid(pre@, Call::FinalizePartition { partition: p as nat })
@@ -978,6 +987,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
+            proofs::lemma_handed(*self, finalize(pre@, p as nat), p as nat);
             o1::call::lemma_kept_root(before, *self);
             o1::call::lemma_kept_trans(*self, before, *old(self));
         }
