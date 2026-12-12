@@ -3,9 +3,10 @@
 
 //! What `run` writes to the current VMCS, and the VMCS that its VM entry then finds there (T8).
 //!
-//! A VMCS's contents are a map from each field's encoding to its value. `write_fields` records its
-//! writes as such a map, from `Map::empty()`, and VM entry finds the same writes over whatever the
-//! VMCS held before, which hv doesn't track (`writes`). `decode` gives the fields that VM-entry
+//! A VMCS's contents are a map from each field's encoding to its value. `write_fields` makes its
+//! writes through the VMCS's model (`hv_intrinsics::vmx::Held`), such a map, which then has them
+//! over what it had, and VM entry finds the same writes over whatever the VMCS held before
+//! (`writes`). `decode` gives the fields that VM-entry
 //! checks read (`hv_hwspec::vmx::entry::Vmcs`) from a VMCS's contents. Also what a run keeps of
 //! its shadow (`kept`).
 
@@ -129,8 +130,8 @@ pub open spec fn guest_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
     w.insert(field::GUEST_PDPTE3, g.pdpte3)
 }
 
-/// `w` with the writes that `write_fields` makes for shadow `v`, in its order: its record of them
-/// from `Map::empty()`, or the current VMCS's contents from what the VMCS held before.
+/// `w` with the writes that `write_fields` makes for shadow `v`, in its order: the VMCS's model
+/// from the model before, or the current VMCS's contents from what the VMCS held before.
 pub open spec fn writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
     let g = v.checked.guest;
     let w = guest_writes(host_writes(control_writes(w, v), v), v);

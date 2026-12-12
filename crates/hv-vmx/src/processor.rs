@@ -783,7 +783,8 @@ impl Processor for Cpu {
         let mut switch = self.switch(block.child, block.spec_ctrl);
         // SAFETY: the block's VMCS is current here, its host state is this processor's, its
         // controls confine the guest to what hv gave it, and the processor supports the
-        // mitigations that `set_mitigations` turned on.
+        // mitigations that `set_mitigations` turned on. No other block uses its region
+        // (`Block::new`), so only this block's entries write the VMCS, and its model holds.
         let ran = unsafe {
             run::run(
                 &self.caps,
