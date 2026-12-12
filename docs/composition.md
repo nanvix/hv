@@ -211,7 +211,16 @@ that stays unproven; see each path's "Nothing checks".
   `pic_alone`). That holds of every VP that a visit finds, whichever CPU runs it, parked-shut ones included:
   hv-spec's invariant keeps each VP's PIC events to one at most, with an external interrupt's vector
   (`invariant::inv_pic`), and every state between the holds meets it (`runs_settle`), so the vector of that one
-  stands for it (hv-virt's `event::proofs::lemma_pic_alone`).
+  stands for it (hv-virt's `event::proofs::lemma_pic_alone`). A VP that was parked shut when the call began gains no
+  PIC event while other CPUs run (`env::shut_run`), so its visit finds the PIC event, if any, that it had then. In the
+  model, no DispatchVp takes a shut-down VP's inputs (`hypercall::valid`), an `Untake` reaches only the VP that a CPU
+  runs, and an IPI pends its sender's event (`env::proofs::lemma_ipi_shut_run`); in hv, the VP port's views hold no
+  PIC event, since the side's lock keeps its events from the VMM or the partition's VPs (hv-vp's `apic::sourced`),
+  and hv-partition's `lemma_shut_read` and `lemma_settles` show the clause from them. hv-vp's dispatch refuses a
+  shut-down VP before it reads the run page, by its code, which is reviewed but not proven. The VMM may write another
+  vector to a parked-shut VP's run page meanwhile, which no dispatch takes until the VP is revived: S15 (#2050) is to
+  take an idle VP's PIC event from the vector that its last dispatch left in the run page, not from the page's current
+  one.
   Connecting the finalized runtime and its per-VP histories remains part of #2049.
   In setup only the VP port reaches the sides, and the single-state call still applies.
 - **A hypercall** other than DispatchVp or the finalized call above is one transition, from its VMCALL exit to

@@ -527,7 +527,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost lin2 = pre.with_vp(v, found);
         proof {
             proofs::lemma_found(pre, v, mid, found);
-            super::proofs::lemma_shut_read(pre.vp(v), mid, found);
+            super::proofs::lemma_shut_read(pre.vp(v), mid, found, v.partition);
             super::proofs::lemma_settles(pre, lin2, v, me as nat);
             super::proofs::lemma_taken_written::<V>(found, d, state, Map::empty());
             proofs::lemma_taken_unfolded(changed, state);

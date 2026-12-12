@@ -614,8 +614,9 @@ proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
 /// An IPI changes the VP that it reaches only as `vps_run` lets other CPUs' runs change an idle VP
 /// that a triple fault shut down (`shut_run`): in a stage A partition, it pends an event, and in a
 /// stage B one, its receipt writes only the vLAPIC's registers (`abi::apic::written_regs`), and
-/// keeps every pending event but a latched SIPI that an INIT's latch drops. A fixed receipt keeps
-/// the IRR's bits (`lemma_fixed_irr`), so the events that they hold stay (`exit::written_events`).
+/// keeps every pending event but a latched SIPI that an INIT's latch drops, adding none of the PIC's.
+/// A fixed receipt keeps the IRR's bits (`lemma_fixed_irr`), so the events that they hold stay
+/// (`exit::written_events`).
 pub proof fn lemma_ipi_shut_run(
     pre: State,
     post: State,
@@ -631,6 +632,15 @@ pub proof fn lemma_ipi_shut_run(
 {
     let x = pre.vp(target);
     let y = post.vp(target);
+    let e = ipi_event(pre.running(cpu), kind);
+    // The IPI's event is its sender's, and a receipt's new vectors are the VP's own: neither is the
+    // PIC's.
+    assert forall|f: Event| #[trigger]
+        y.events.contains(f) && f.source is Pic implies x.events.contains(f) by {
+        if f != e && !x.events.contains(f) {
+            assert(f.source == IrqSource::Vp { from: target });
+        }
+    }
     if let Receipt::Fixed { apic } = receipt {
         // The receipt writes the APIC's names but the IRR's, IA32_APIC_BASE and IA32_TSC_DEADLINE.
         let w = crate::abi::apic::regs_of(apic, false).remove_keys(

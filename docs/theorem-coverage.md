@@ -604,6 +604,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     or drop a latched SIPI as an INIT latches, and keeps its other registers (#2159). hv-vp's VP port shows the
     events' bound through a dirty bit on the VP's APIC side, which every write but a delivery sets and the port's
     holds clear as they mark the side, and hv-partition's stage B calls show it from the port's contract (#2185).
+    The clause gives such a VP no new PIC event, as an IPI adds none, and hv-partition shows it from the port's
+    views, whose events come from the VMM or the partition's VPs (`from_child`, #2278).
     The port's calls that read or write a shut-down VP's side stop hv if they find it dirty, after the hold that
     refreshed the VP's view, which marks the side without that check; no dispatch causes it, by the dispatch's and its
     run's code, which is reviewed but not proven (#2302), since a dispatch writes another VP's side only to deliver
