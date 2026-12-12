@@ -216,8 +216,9 @@ const OPERANDS: [&str; 10] = [
     "sym",
 ];
 
-/// The assembler directives that bring in a file, in any case.
-const INCLUDES: [&str; 3] = [".include", "#include", ".incbin"];
+/// The names of the directives that bring in a file, in any case: the assembler's `.include` and
+/// `.incbin`, and the C preprocessor's `#include`, `#include_next`, `#import`, and `#embed`.
+const INCLUDES: [&str; 5] = ["include", "incbin", "include_next", "import", "embed"];
 
 /// The attributes that rustc defines, whose names no macro can take: the item under one reaches
 /// rustc as written. An `unsafe(...)` holds one of them. The prelude's `derive`, `test`, and
@@ -315,8 +316,8 @@ pub fn theorem(name: &str) -> &'static str {
 ///   through which `include!` reads a file; the keyword `mod` anywhere but among a module's items,
 ///   such as in a function or a macro, where the trust report's walk doesn't follow a declaration
 ///   to its file; an assembly macro renamed with `as`; in an assembly macro's arguments, a
-///   template that isn't a string literal ([`templates`]), a directive that includes a file
-///   ([`INCLUDES`]), and what pastes a word together ([`pastes`]); a symbol's name that a
+///   template that isn't a string literal ([`templates`]), a directive that includes a file, or its
+///   name ([`includes`]), and what pastes a word together ([`pastes`]); a symbol's name that a
 ///   metavariable gives, or that `export_name` or `link_name` gives other than as a string literal
 ///   ([`declared`], [`unmangled`]); `no_mangle` in a macro's arguments, where the macro decides
 ///   what it unmangles ([`Place::arguments`]), outside an attribute, on what the scan can't read
@@ -357,9 +358,9 @@ pub fn references(source: &str, verified: bool) -> Result<Found> {
 
 /// What `source`, an assembly file, holds, comments included: each word that is a restricted
 /// name, and each that is a privileged instruction, in any case, and each line with a directive
-/// that includes a file ([`INCLUDES`]), with what pastes a word together ([`pastes`]), or that
-/// ends with a backslash, which the C preprocessor splices to the next line, joining what ends one
-/// to what starts the other.
+/// that includes a file, or its name ([`includes`]), with what pastes a word together
+/// ([`pastes`]), or that ends with a backslash, which the C preprocessor splices to the next line,
+/// joining what ends one to what starts the other.
 pub fn assembly(source: &str) -> Found {
     let mut found = Found::default();
     for (index, line) in source.lines().enumerate() {
@@ -778,12 +779,23 @@ fn restricted(name: &str) -> Option<&'static str> {
         .find(|&restricted| restricted == name)
 }
 
-/// The directives in `text`, assembly, that include a file ([`INCLUDES`]), in any case.
-fn includes(text: &str) -> impl Iterator<Item = String> + '_ {
-    let text = text.to_ascii_lowercase();
-    (INCLUDES.into_iter())
-        .filter(move |directive| text.contains(directive))
-        .map(str::to_owned)
+/// The directives in `text`, assembly, that include a file: each word that names one
+/// ([`INCLUDES`]), in any case, with the `.` or `#` before it, if any, as in `.include`, and alone
+/// otherwise, as in `# include` or `.irp d, include`, which makes `.\d` one. One put together from
+/// parts is what [`pastes`] reports, as in `.inc\()lude`.
+fn includes(text: &str) -> impl Iterator<Item = String> {
+    let letter = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut found = Vec::new();
+    let mut before = None;
+    for piece in text.split_inclusive(|c: char| !letter(c)) {
+        let word = (piece.trim_end_matches(|c: char| !letter(c))).to_ascii_lowercase();
+        if INCLUDES.contains(&word.as_str()) {
+            let sign = before.filter(|&c| matches!(c, '.' | '#'));
+            found.push(sign.map_or(String::new(), String::from) + &word);
+        }
+        before = piece.chars().next_back();
+    }
+    found.into_iter()
 }
 
 /// What in `text`, assembly, pastes a word together, each as written:
@@ -795,10 +807,10 @@ fn includes(text: &str) -> impl Iterator<Item = String> + '_ {
 ///   hold `.` and `$`, and in an assembly file, `&name` or `&name&`), a counter (`\@`, `\+`), a
 ///   separator (`\()`, or any `\(text)`), quotes inside a word, which LLVM drops from a macro's
 ///   arguments, as in `h"lt"`, or if `operands`, as in an assembly macro's templates, an operand
-///   (`{}`), as in `dr\n`, `\a\()\b`, or `cr{n}`, unless what's written of it rules out every
-///   restricted name and privileged instruction: no two of those parts are next to each other, and
-///   no run of what's written between them is part of a name ([`could_paste`]), as in
-///   `exception_stub_\vector`.
+///   (`{}`), as in `dr\n`, `\a\()\b`, `cr{n}`, or `inc\()lude`, unless what's written of it rules
+///   out every restricted name, privileged instruction, and directive that this or [`includes`]
+///   reports: no two of those parts are next to each other, and no run of what's written between
+///   them is part of a name ([`could_paste`]), as in `exception_stub_\vector`.
 ///
 /// A part on its own, as in `push \register`, is a word that the macro's arguments or the operand
 /// spell out, which the scan reads where they're written, a word that it reports here among them,
@@ -881,11 +893,12 @@ fn pastes(text: &str, operands: bool) -> Vec<String> {
 
 /// Whether `run`, letters, digits, and underscores written in a word that's partly pasted
 /// ([`pastes`]), could be part of a restricted name, a privileged instruction, or a directive that
-/// [`pastes`] reports, in any case and with any AT&T size suffix.
+/// [`pastes`] or [`includes`] reports, in any case and with any AT&T size suffix.
 fn could_paste(run: &str) -> bool {
     let run = run.to_ascii_lowercase();
     let names = (RESTRICTED.iter().map(|&(name, _)| name))
         .chain(PRIVILEGED.iter().copied())
+        .chain(INCLUDES)
         .chain(["altmacro", "mri"]);
     (names.flat_map(|name| ["", "b", "w", "l", "q"].map(|suffix| format!("{name}{suffix}"))))
         .any(|name| name.contains(&run))

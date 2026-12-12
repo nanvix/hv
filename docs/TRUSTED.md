@@ -76,21 +76,22 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   report doesn't read: `include!` (the identifier `include`, raw or not), a module declared outside a module's
   items, such as in a function or a macro, an assembly macro renamed with `as`, and in an assembly macro's
   arguments, a template that isn't a string literal (what `concat!`, `include_str!`, or a metavariable gives), or a
-  directive that includes a file (`.include`, `#include`, `.incbin`), which also counts in an assembly file; a word
-  that assembly pastes together from parts that the report can't read, a macro's argument (`\n`, whose name may hold
-  `.` and `$`, or in an assembly file, `&n` or `&n&`), a counter (`\@`, `\+`), a separator (`\()`, or any
-  `\(text)`), quotes inside a word, which LLVM drops from a macro's arguments (`h"lt"`), or an operand (`{n}`), as
-  in `dr\n` or `cr{n}`, unless what's written of it rules out every restricted name and privileged instruction, as
-  in `exception_stub_\vector`; the word `altmacro` or `mri`, written out or put together, as in `.irp d, altmacro`,
-  for the directives `.altmacro` and `.mri`, under which a macro names its arguments without a backslash; in an
-  assembly file, `##`, with which the C preprocessor pastes, and a line that ends with a backslash, which it splices
-  to the next; a symbol's name that a metavariable gives, or that `export_name` or `link_name` gives other than as a
-  string literal; `no_mangle` in a macro's arguments, where the macro decides what it unmangles, outside an
-  attribute, on what the report can't read as a function or a static, such as a macro's invocation or a
-  metavariable, or inside its item (`#![no_mangle]`); an `extern` in a macro's arguments, where the macro decides
-  what it goes before, or before neither `crate` nor a function or a block of items after any ABI that a literal
-  gives, as in `extern $abi { ... }`; and a macro's invocation, a metavariable, or a repetition among an extern
-  block's items.
+  directive that includes a file (`.include`, `.incbin`, `#include`, `#include_next`, `#import`, `#embed`), or its
+  name, written out, as `.irp d, include` lists it for `.\d`, or put together, as in `.inc\()lude`, which also
+  counts in an assembly file; a word that assembly pastes together from parts that the report can't read, a macro's
+  argument (`\n`, whose name may hold `.` and `$`, or in an assembly file, `&n` or `&n&`), a counter (`\@`, `\+`), a
+  separator (`\()`, or any `\(text)`), quotes inside a word, which LLVM drops from a macro's arguments (`h"lt"`), or
+  an operand (`{n}`), as in `dr\n` or `cr{n}`, unless what's written of it rules out every restricted name and
+  privileged instruction, as in `exception_stub_\vector`; the word `altmacro` or `mri`, written out or put together,
+  as in `.irp d, altmacro`, for the directives `.altmacro` and `.mri`, under which a macro names its arguments
+  without a backslash; in an assembly file, `##`, with which the C preprocessor pastes, and a line that ends with a
+  backslash, which it splices to the next; a symbol's name that a metavariable gives, or that `export_name` or
+  `link_name` gives other than as a string literal; `no_mangle` in a macro's arguments, where the macro decides what
+  it unmangles, outside an attribute, on what the report can't read as a function or a static, such as a macro's
+  invocation or a metavariable, or inside its item (`#![no_mangle]`); an `extern` in a macro's arguments, where the
+  macro decides what it goes before, or before neither `crate` nor a function or a block of items after any ABI that
+  a literal gives, as in `extern $abi { ... }`; and a macro's invocation, a metavariable, or a repetition among an
+  extern block's items.
   Listing a file is a trusted-base change, which needs the orchestrator's approval. A listed
   file mustn't open another way in, such as a public `write_field` that executes VMWRITE: a function there that
   executes or calls a restricted name, directly or through the file's other functions, is restricted itself, so

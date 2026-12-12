@@ -167,8 +167,18 @@ fn every_word_of_an_assembly_file_is_a_use() {
         [(2, "vmlaunch"), (3, "vmresume"), (4, "vmwrite")]
     );
     assert_eq!(
-        assembly("    .INCLUDE \"vmx.s\"\n").unread,
-        [(1, ".include".to_owned())]
+        assembly(
+            "    .INCLUDE \"vmx.s\"\n#  include \"vmx.h\"\n#include_next \"vmx.h\"\n\
+             %:embed \"key.bin\"\n#Import \"vmx.h\"\n"
+        )
+        .unread,
+        [
+            (1, ".include".to_owned()),
+            (2, "include".to_owned()),
+            (3, "#include_next".to_owned()),
+            (4, "embed".to_owned()),
+            (5, "#import".to_owned())
+        ]
     );
 }
 
@@ -474,6 +484,10 @@ global_asm!(
     ".irp d, altmacro",
     ".alt\\()macro",
     ".endr",
+    ".irp d, include, INCBIN",
+    ".\\d \"payload.inc\"",
+    ".endr",
+    ".inc\\()lude \"payload.inc\"",
     ".pushsection .note, \"a\"",
     ".asciz \"a message\"",
 );
@@ -486,6 +500,9 @@ global_asm!(
         (6, "h\\(x)lt"),
         (8, ".altmacro"),
         (9, "alt\\()macro"),
+        (11, "include"),
+        (11, "incbin"),
+        (14, "inc\\()lude"),
     ];
     let expected: Vec<_> = (expected.into_iter())
         .map(|(line, what)| (line, what.to_owned()))
