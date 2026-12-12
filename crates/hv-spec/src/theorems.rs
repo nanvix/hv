@@ -305,7 +305,8 @@ pub open spec fn erase_foreign_regs(s: State, p: PartitionId) -> State {
 ///   choices may depend on anything, other partitions' registers included, without `p` seeing.
 /// - What hv returns for a call on `p`'s behalf doesn't depend on other partitions' registers
 ///   (`t6_returned`), and what a finalized AssertVirtualInterrupt's return carries depends only on
-///   `p`'s VPs, as its visits hold them, one at a time (`t6_scan_returned`).
+///   `p`'s membership when the scan starts, and on its VPs as its visits hold them, one at a time
+///   (`t6_scan_returned`).
 ///
 /// Together: two runs from states that `p` can't tell apart, which take the same steps that `p`
 /// takes part in, end in states that `p` can't tell apart, whatever other partitions do

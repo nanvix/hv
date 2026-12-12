@@ -510,7 +510,7 @@ under WHPX, and QEMU's TCG.
 - **T6:** a child's view gains its VPs' APIC state and activity. hv's choices in its steps depend only on that view
   and the step's inputs: the lowest-priority receiver, and the timer's expiry against the platform's clock. The wake
   sets and EOI messages that the VMM gets name only the child's own VPs. Which VPs a finalized call visits, where a
-  lowest-priority one stops, and its wake set and empty-destination count follow from the child's membership and its
+  lowest-priority one stops, and its wake set and empty-destination flag follow from the child's membership and its
   VPs as the holds found them, one VP at a time, whatever other partitions hold.
 - **T7:**
   - The stage B flag, the destination-based call, the APIC state type, the registers, the halted outcome, and the

@@ -523,9 +523,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   visits its partition's members in ascending index order and skips none below the last that it visits, so which VPs
   it visits follows from the membership, and where a lowest-priority scan stops from the VPs as its visits found them.
   Each hold is the visited VP as its visit found it, a receiver's drop follows from the receiver alone, and T7's
-  `execution` returns what its scan gives (`interrupt::scan::reads`). Two scans of an NMI to two VPs, one of them
-  halted, from states that differ only in other partitions' registers, meet the clause's premises and wake that VP
-  (`lemma_t6_scan_two_vps`). The new clause awaits the owner's review with T1–T10's statements (#2100).
+  `execution` returns what its scan gives (`interrupt::scan::reads`). `lemma_t6_scan_two_vps` shows that the clause
+  applies: for any two states that meet the lemma's premises, which it assumes rather than builds (hv's invariant,
+  the root calling, a valid NMI that names both of a finalized child's VPs, 0 and 1, VP 0 halted, and states that
+  differ only in other partitions' registers), it gives two scans that meet the clause's premises and wake VP 0. The
+  new clause awaits the owner's review with T1–T10's statements (#2100).
 - **Open.**
   - The other exits that hv handles itself, refined to the model's `exit::handled_effect` after DispatchVp's T7
     (world-switch).

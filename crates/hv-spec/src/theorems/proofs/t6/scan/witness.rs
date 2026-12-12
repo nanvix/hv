@@ -3,7 +3,9 @@
 
 //! `t6_scan_returned` isn't vacuous (`lemma_t6_scan_two_vps`): two scans of the VMM's NMI to two VPs
 //! of a finalized partition, from states that differ only in other partitions' registers, meet its
-//! premises, and both wake the first VP, which is halted.
+//! premises, and both wake the first VP, which is halted. This holds for any states that meet the
+//! lemma's premises, which it assumes rather than builds, as `lemma_empty_execution` does
+//! (`interrupt::scan::proofs`).
 use vstd::prelude::*;
 
 use super::*;
@@ -103,7 +105,8 @@ proof fn lemma_two_visits(q: InterruptRequest, s: State, cpu: CpuId, p: Partitio
 /// `t6_scan_returned` isn't vacuous: the VMM's NMI to VPs 0 and 1 of finalized partition `p`,
 /// which its destination names, with VP 0 halted, scans both VPs from `s1` and from `s2`, states
 /// that differ only in other partitions' registers. The scans start in states that `p` can't tell
-/// apart, their visits find its view alike, and both wake VP 0.
+/// apart, their visits find its view alike, and both wake VP 0. The states are any that meet the
+/// premises, which are assumed, not built.
 pub proof fn lemma_t6_scan_two_vps(
     q: InterruptRequest,
     s1: State,
