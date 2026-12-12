@@ -679,6 +679,15 @@ impl Processor {
             _ => None,
         }
     }
+
+    /// Whether it runs an SVM guest with nested paging, whose paging registers, IA32_PAT among
+    /// them, are the guest's own copies (APM §15.25.2).
+    pub open spec fn svm_nested(self) -> bool {
+        match self.activity {
+            Activity::SvmGuest { controls, .. } => controls.nested,
+            _ => false,
+        }
+    }
 }
 
 impl Vmcs {
@@ -883,14 +892,21 @@ impl State {
         n < 4 && self.sets(post, c, Processor { dr: p.dr.update(n as int, value), ..p })
     }
 
-    /// MOV to DR6 of `value` (`write_dr6`).
+    /// MOV to DR6 of `value` (`write_dr6`): DR6 holds what's written in the bits that every
+    /// processor keeps ([`DR6_HELD`]), and the model leaves the others open: the processor fixes
+    /// them, or with some features keeps some of them.
     pub open spec fn write_dr6(self, post: State, c: CpuId, value: u64) -> bool {
-        self.sets(post, c, Processor { dr6: value, ..self.cpus[c] })
+        let (p, q) = (self.cpus[c], post.cpus[c]);
+        &&& q.dr6 & DR6_HELD == value & DR6_HELD
+        &&& self.sets(post, c, Processor { dr6: q.dr6, ..p })
     }
 
-    /// MOV to DR7 of `value` (`write_dr7`).
+    /// MOV to DR7 of `value` (`write_dr7`): DR7 holds what's written in the bits that every
+    /// processor keeps ([`DR7_HELD`]), and the model leaves the others open, as for DR6.
     pub open spec fn write_dr7(self, post: State, c: CpuId, value: u64) -> bool {
-        self.sets(post, c, Processor { dr7: value, ..self.cpus[c] })
+        let (p, q) = (self.cpus[c], post.cpus[c]);
+        &&& q.dr7 & DR7_HELD == value & DR7_HELD
+        &&& self.sets(post, c, Processor { dr7: q.dr7, ..p })
     }
 
     /// The general-detect #DB that a MOV to or from a debug register on processor `c` raises
@@ -1352,7 +1368,8 @@ impl State {
     /// the host state that VMRUN saved and writes the VMCB, the trampoline saves the guest's
     /// VMLOAD state in the VMCB and loads the host's, which sets TR, clears RFLAGS.IF, and sets
     /// GIF. The guest may have left CR2, the debug registers, DR7.GD included (`general_detect`),
-    /// and, unless XSETBV is intercepted, XCR0 changed.
+    /// and, unless XSETBV is intercepted, XCR0 changed. IA32_PAT stays as it is: the guest's if it
+    /// wrote it without nested paging, and otherwise the host's (`guest_msr_write`).
     pub open spec fn svm_exit(self, post: State, c: CpuId) -> bool {
         let (p, q) = (self.cpus[c], post.cpus[c]);
         &&& self.cpus.contains_key(c)
@@ -1419,12 +1436,16 @@ impl State {
 
     /// A guest's WRMSR of `value` to `msr` on processor `c` that doesn't exit, which changes the
     /// processor's MSRs as hv's would, until a VM exit or #VMEXIT loads them, and sends the IPI of
-    /// a write to the x2APIC ICR.
+    /// a write to the x2APIC ICR. Under nested paging, an SVM guest writes IA32_PAT's guest copy,
+    /// G_PAT, which #VMEXIT writes to the VMCB, and the host's PAT keeps its value (APM §15.25.2,
+    /// §15.25.4).
     pub open spec fn guest_msr_write(self, post: State, c: CpuId, msr: u32, value: u64) -> bool {
         &&& self.cpus.contains_key(c)
         &&& self.guest_writes_msr(c, msr)
         &&& if msr == MSR_X2APIC_ICR {
             self.sends(post, c, value)
+        } else if msr == MSR_PAT && self.cpus[c].svm_nested() {
+            post == self
         } else {
             post == self.with_cpu(c, msr_written(self.cpus[c], msr, value))
         }
@@ -1822,7 +1843,15 @@ pub fn read_dr6() -> (value: u64)
     value
 }
 
-/// Writes `value` to DR6, whose bits 63:32 are reserved: setting one raises #GP.
+/// The bits of DR6 that every processor keeps as a MOV to DR6 writes them: B0 to B3 (bits 0 to 3),
+/// BD (bit 13), BS (bit 14), and BT (bit 15). Of the others, bits 4 to 10 and 17 to 31 read as 1,
+/// and bit 12 and bits 63:32 as 0; BLD (bit 11) and RTM (bit 16) are kept with OS bus-lock
+/// detection and RTM, and otherwise read as 1 (SDM Vol. 3B §20.2.3). So on a processor with
+/// neither, writing 0 reads back as 0xffff_0ff0.
+pub const DR6_HELD: u64 = 0xe00f;
+
+/// Writes `value` to DR6, whose bits 63:32 are reserved: setting one raises #GP. DR6 keeps only
+/// some of the bits as written ([`DR6_HELD`]).
 ///
 /// Modeled by `State::write_dr6`, after `State::general_detect` if DR7.GD is set.
 #[verifier::external_body]
@@ -1843,8 +1872,15 @@ pub const DR7_GD: u64 = 0x2000;
 /// DR7's value at reset, which enables no breakpoint (SDM Vol. 3B §20.2.4).
 pub const DR7_RESET: u64 = 0x400;
 
-/// Writes `value` to DR7, whose bits 63:32 are reserved: setting one raises #GP. hv sets no
-/// breakpoint of its own, so it writes DR7 only to test its #DB handler, and to reset DR7 after.
+/// The bits of DR7 that every processor keeps as a MOV to DR7 writes them: L0 to G3, LE, and GE
+/// (bits 0 to 9), GD (bit 13), and R/W0 to LEN3 (bits 16 to 31). Of the others, bit 10 reads as
+/// 1, and bit 12, bits 14 and 15, and bits 63:32 as 0; RTM (bit 11) is kept with RTM, and
+/// otherwise reads as 0 (SDM Vol. 3B §20.2.4).
+pub const DR7_HELD: u64 = 0xffff_23ff;
+
+/// Writes `value` to DR7, whose bits 63:32 are reserved: setting one raises #GP. DR7 keeps only
+/// some of the bits as written ([`DR7_HELD`]). hv sets no breakpoint of its own, so it writes DR7
+/// only to test its #DB handler, and to reset DR7 after.
 ///
 /// Modeled by `State::write_dr7`, after `State::general_detect` if DR7.GD is set.
 ///
