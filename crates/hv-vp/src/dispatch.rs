@@ -37,7 +37,7 @@ use crate::apic::history::LocalHistory;
 use crate::apic::timer::{armed_deadline, reported};
 use crate::child::{ApicBus, HeldBus, Host, Stop, delivery_ok, run, stop_of, take_event};
 #[cfg(verus_keep_ghost)]
-use crate::child::{LatchRefused, Refused, Shown};
+use crate::child::{LatchRefused, Refused, Shown, Unhalted};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed};
 use crate::exits::{MsrRules, msrs_loadable};
@@ -252,11 +252,12 @@ fn took_inputs<B: ControlBlock, H: Host<B>>(host: &mut H, called: &mut Ghost<boo
 /// VP: `cpu` holds the VP's control block loaded, and the state that hv switches in software is
 /// still the VP's, which the host switched in from `pre` (`Host::enter`). A stage B VP's record
 /// first takes the CR8 that `leave` shows (`shown_cr8`, `Host::shown`); the host then switches the
-/// CPU back (`Host::leave`), hv checks the XSAVE area that the run wrote, and `cpu` clears the
-/// control block, so that the record parks again (`Record::parkable`). Returns the stop that the
-/// dispatch reports: `stop`, or a shutdown for an area that XRSTORS wouldn't take, unless `stop`
-/// is one that hv's fatal path takes. Its own function, so that `dispatch`'s proof doesn't carry
-/// these steps.
+/// CPU back (`Host::leave`), hv checks the XSAVE area that the run wrote, a stage B VP that shut
+/// down has its APIC side left not halted (`apic::shut::unhalt`, `Host::unhalted`), and `cpu`
+/// clears the control block, so that the record parks again (`Record::parkable`). Returns the stop
+/// that the dispatch reports: `stop`, or a shutdown for an area that XRSTORS wouldn't take, unless
+/// `stop` is one that hv's fatal path takes. Its own function, so that `dispatch`'s proof doesn't
+/// carry these steps.
 fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
@@ -313,6 +314,23 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         );
         reset_keeping_xmms(bytes, e);
         rec.block.set_activity(Activity::Shutdown);
+    }
+    let ghost mut wrote: Option<(LocalHistory::history, LocalHistory::history)> = None;
+    let ghost mut inst: InstanceId = arbitrary();
+    // A stage B VP that shut down, in the run or just now, isn't halted, though its APIC side may
+    // still say so, from a halt before the shutdown, which only the record holds: the side becomes
+    // active, so that no destination-based interrupt wakes the VP (`apic::shut`). Any other VP's
+    // side stays as the run left it.
+    if rec.apic && matches!(rec.block.activity(), Activity::Shutdown) {
+        let (lock, instance) = bus.bus().local();
+        let Tracked(entries) = crate::apic::shut::unhalt(lock, instance);
+        proof {
+            wrote = Some((entries.0, entries.1));
+            inst = instance@.id();
+        }
+    }
+    proof {
+        host.unhalted(Unhalted { rec: *rec, wrote, inst });
     }
     proof {
         // The run and the host's switch keep the limits, and an XCR0 that XSETBV loads for them
@@ -373,7 +391,8 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 /// changes if it was shut down before; so does one whose XSAVE area, after the run, has a header or
 /// MXCSR that XRSTORS wouldn't take (`switch::area_header_ok`), which no processor's XSAVEC writes.
 /// Its area is then always reset but for its XMM registers, and the run ends as a shutdown, unless
-/// its stop is one that hv's fatal path takes (a machine check or a reset), which stays. The caller
+/// its stop is one that hv's fatal path takes (a machine check or a reset), which stays. A stage B
+/// VP that shut down either way leaves its APIC side not halted (`finish_run`). The caller
 /// parks either VP shut (`Slot::park_shut`) and keeps its token, and until then a partition call
 /// finds it running rather than waiting for it. A slot whose VP is parked shut refuses the dispatch
 /// with nothing to return. It counts the runs that entered the VP in the slot. The directory keeps

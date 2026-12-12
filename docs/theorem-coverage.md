@@ -433,8 +433,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   `lemma_delivered`, #2045). A dispatch holds the slot that its APIC bus names, and the bus that it hands its run is
   checked against its claim on the slot (hv-vp's `child::HeldBus`, #2195, vlapic-hv), though not kept from outliving
   the claim (#2301). The dispatch's own holds of the VP's APIC side (`latch::latch_hold`, `shown_cr8`,
-  `run_page_deadline`) and the run's steps take the side, and the bus that its ICRs send on, from that bus by their
-  code, which is reviewed but not proven (#2302): so every hold of the VP's own side in the dispatch is of that slot's
+  `run_page_deadline`, and `finish_run`'s `apic::shut::unhalt`) and the run's steps take the side, and the bus that
+  its ICRs send on, from that bus by their code, which is reviewed but not proven (#2302): so every hold of the VP's
+  own side in the dispatch is of that slot's
   side, and the VP's ICRs reach only VPs of its partition, whose sides a send holds only to find its targets and
   deliver to them.
 - **Open.** For the vLAPIC: integration, stage B of M6 (vlapic-hv), where hv gives the send path only the sender's
