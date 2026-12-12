@@ -433,11 +433,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   `lemma_delivered`, #2045). The model keeps each VP's PIC events to one at most, with an external interrupt's
   vector (`invariant::inv_pic`, #2278): DispatchVp's input makes the run page's vector a stage B VP's only one, an
   `Untake` puts it back only as the only one, and no other step adds one. hv's run gives the vector back only to a run
-  page that holds none or the same one, by `Pic::handled`'s code, which is reviewed but not proven, and the tie of the
-  run page's vector to the model's event is S15's (#2050). So the run page's vector stands for a VP's
-  PIC event alone in every state that the model reaches (hv-virt's `lemma_pic_alone`), as the finalized scan's step
-  at each receiver needs. A dispatch holds the slot that its APIC bus names, and the bus that it hands its run is
-  checked against its claim on the slot (hv-vp's `child::HeldBus`, #2195, vlapic-hv), though not kept from outliving
+  page that holds none or the same one, by `Pic::handled`'s code, which is reviewed but not proven. So in every state
+  that the model reaches, the vector of a VP's one PIC event, if any, stands for it alone (hv-virt's `lemma_pic_alone`,
+  with `pic_vector`), as the finalized scan's step at each receiver needs. Which run-page vector stands for that event,
+  for an idle VP the one that its last dispatch left there, is S15's (#2050). A dispatch holds the slot that its APIC
+  bus names, and the bus that it hands its run is checked against its claim on the slot (hv-vp's
+  `child::HeldBus`, #2195, vlapic-hv), though not kept from outliving
   the claim (#2301). The dispatch's own holds of the VP's APIC side (`latch::latch_hold`, `shown_cr8`,
   `run_page_deadline`, and `finish_run`'s `apic::shut::unhalt`) and the run's steps take the side, and the bus that
   its ICRs send on, from that bus by their code, which is reviewed but not proven (#2302): so every hold of the VP's

@@ -207,7 +207,7 @@ that stays unproven; see each path's "Nothing checks".
   activity, a shutdown, which only its record holds. Its side is then never halted (hv-vp's `apic::shut`), so the
   scan's wake bit for it is clear, and the scan's wake bitmap is T7's `wakes` of its holds and receipts (hv-vp's
   `Directory::lemma_wakes`), which `write_wake` encodes on the output page.
-  Each visited VP's step keeps its PIC event apart, as the one that the run page's vector stands for (hv-virt's
+  Each visited VP's step keeps its PIC event apart, as the one that its vector stands for (hv-virt's
   `pic_alone`). That holds of every VP that a visit finds, whichever CPU runs it, parked-shut ones included:
   hv-spec's invariant keeps each VP's PIC events to one at most, with an external interrupt's vector
   (`invariant::inv_pic`), and every state between the holds meets it (`runs_settle`), so the vector of that one
