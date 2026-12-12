@@ -430,7 +430,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   2026-12-05). In the model, stage B's destination-based call, AssertVirtualInterrupt, pends the VMM's interrupt
   only at VPs of the partition that it names, its exact receivers among them, as hv-hwspec's IPI destinations and
   receivers allow, with the error interrupts that a pulse raises the receiver's own (`hypercall::interrupt`,
-  `lemma_delivered`, #2045).
+  `lemma_delivered`, #2045). A dispatch holds the slot that its APIC bus names, and the bus that it hands its run is
+  checked against its claim on the slot (hv-vp's `child::HeldBus`, #2195, vlapic-hv), though not kept from outliving
+  the claim (#2301). The dispatch's own holds of the VP's APIC side (`latch::latch_hold`, `shown_cr8`,
+  `run_page_deadline`) and the run's steps take the side, and the bus that its ICRs send on, from that bus by their
+  code, which is reviewed but not proven (#2302): so every hold of the VP's own side in the dispatch is of that slot's
+  side, and the VP's ICRs reach only VPs of its partition, whose sides a send holds only to find its targets and
+  deliver to them.
 - **Open.** For the vLAPIC: integration, stage B of M6 (vlapic-hv), where hv gives the send path only the sender's
   partition's VPs, so that its receivers refine hv-spec's `ipi` step. Stage B's design is on main (#1815): hv keeps
   each VP's vLAPIC, activity, pending NMI, and latched INIT and SIPI for a partition created in stage B, and T5's
@@ -579,8 +585,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     events' bound through a dirty bit on the VP's APIC side, which every write but a delivery sets and the port's
     holds clear as they mark the side, and hv-partition's stage B calls show it from the port's contract (#2185).
     The port's calls that read or write a shut-down VP's side stop hv if they find it dirty, after the hold that
-    refreshed the VP's view, which marks the side without that check; only DispatchVp's glue could cause it, by
-    handing a dispatch another VP's side (`Child::apic_bus`, which docs/TRUSTED.md trusts; #2195 is to verify it).
+    refreshed the VP's view, which marks the side without that check; no dispatch causes it, by the dispatch's and its
+    run's code, which is reviewed but not proven (#2302), since a dispatch writes another VP's side only to deliver
+    its VP's IPIs, which leave the side as clean as it was, and its other writes are all of the side of the slot that
+    it holds, the one that its APIC bus names (#2195).
     TranslateGva's result in the model: hv-hwspec's linear translation in the VP's paging mode, through the words
     that the child can read; a present PDPTE with a reserved bit, which MOV to CR3 refuses, fails it; and
     hv-partition's TranslateGva and the dispatcher proving their output against it, through the VP's register page
