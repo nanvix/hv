@@ -138,8 +138,9 @@ that stays unproven; see each path's "Nothing checks".
   of the side of the slot that it holds, and the VP's IPIs reach only VPs of that slot's partition, whose sides a send
   holds only to find its targets and deliver to them (hv-vp's `Directory::send_ipi`): the dispatch holds the slot that
   its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`), from which
-  its own holds of the side (`latch::latch_hold`, `shown_cr8`, `run_page_deadline`) and the run's steps take the side
-  and the bus that the ICRs send on, by their code, which is reviewed but not proven (#2302). So the glue's bus
+  its own holds of the side (`latch::latch_hold`, `shown_cr8`, `run_page_deadline`, and `finish_run`'s
+  `apic::shut::unhalt`) and the run's steps take the side and the bus that the ICRs send on, by their code, which is
+  reviewed but not proven (#2302). So the glue's bus
   decides only which VP the call dispatches (#2195). Before each entry, the dispatch's hold (hv-vp's
   `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if it's due, then its take of what the entry injects
   (`Inject`), an unchanged write when it injects nothing fresh. The step linearizes at that write even when it
@@ -175,6 +176,10 @@ that stays unproven; see each path's "Nothing checks".
   dispatch's and its run's code, which is reviewed but not proven (#2302): a dispatch writes another VP's side only to
   deliver its VP's IPIs, which `grow` the side and leave it as clean as it was (`LocalHistory`), and its other writes
   are all of the side of the slot that it holds, the one that its APIC bus names (#2195). The stop stays, as a guard.
+  Before a dispatch hands back a VP that shut down, it writes the VP's side once more: a halted side becomes active
+  (hv-vp's `apic::shut::unhalt`, `child::Host::unhalted`), so that no destination-based call's wake set names a
+  shut-down VP. Only the record holds the shutdown, which the model's VP takes as its activity either way, so that
+  write is a stutter; it marks the side dirty, as the run's writes do, and the port's first hold of the VP cleans it.
 - **A finalized child's AssertVirtualInterrupt** in hv-spec has one `InterruptVisit` step per visited VP,
   ordered by VP index (`hypercall::interrupt::scan`). Each step has its own before and after in one APIC hold.
   Other CPUs may act between holds; neither the wake set nor the empty-destination count requires sampling a
@@ -182,7 +187,14 @@ that stays unproven; see each path's "Nothing checks".
   inputs `lemma_stable_results` and `lemma_stable_effect` relate these observations to the single-state call,
   even with an unvisited suffix. They do not prove that a concurrent run had a partition-wide observation
   point. T7 relates these steps and their intervening `runs_settle` intervals to one `InterruptReturn`, which
-  updates only the caller's registers. Connecting the finalized runtime and its per-VP histories remains part of #2049.
+  updates only the caller's registers. T6 states what that return carries over the scan (`t6_scan_returned`): which
+  VPs a scan visits follows from the partition's membership, where a lowest-priority scan stops and the wake set and
+  the empty-destination flag from the holds, each the visited VP as its visit found it. So two runs that start the
+  call in states that the child can't tell apart, and whose visits find its view alike, return alike. Once S15
+  (#2050) maps hv's finalized return to T7's `execution`, with the holds that hv actually took, that clause is T6 for
+  it. Through the scan the partition table keeps its fields and its view of the VPs unchanged (#2303); the
+  receivers' APIC sides change under their own locks, and the VP port keeps its own empty-destination counter.
+  Connecting the finalized runtime and its per-VP histories remains part of #2049.
   In setup only the VP port reaches the sides, and the single-state call still applies.
 - **A hypercall** other than DispatchVp or the finalized call above is one transition, from its VMCALL exit to
   the return to the root: its hypercall step and its pool moves (a run of PoolTake and PoolRelease steps,

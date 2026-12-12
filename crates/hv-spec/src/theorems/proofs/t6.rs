@@ -4,7 +4,8 @@
 //! T6 over the model. What child `p` observes is its view (`observe`): every step keeps two
 //! states that `p` can't tell apart so (`view::observed::lemma_t6_view`), every step that `p`
 //! doesn't take part in keeps its view (`view::unobserved::lemma_unobserved`), and what hv returns
-//! for a call on `p`'s behalf reads no other partition's registers (`returned`). Beneath them, the
+//! for a call on `p`'s behalf reads no other partition's registers (`returned`), nor does what a
+//! finalized AssertVirtualInterrupt's scan of `p`'s VPs returns (`scan`). Beneath them, the
 //! model's transitions keep other partitions' registers where they are (`lemma_regs_kept`): two
 //! states that differ only in the registers of VPs outside `p`, which is what
 //! `erase_foreign_regs` forgets, still do after the same step, for the steps outside hv's
@@ -21,6 +22,7 @@ pub mod calls;
 pub mod exits;
 pub mod reps;
 pub mod returned;
+pub mod scan;
 pub mod view;
 
 verus! {

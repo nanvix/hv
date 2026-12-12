@@ -27,6 +27,7 @@ use hv_vp::child::{
     ApicBus, Events, Handled, HeldBus, Host, Stop, Windows, delivery_ok, take_event,
 };
 use hv_vp::directory::events::Entry;
+use hv_vp::directory::interrupt::Fixed;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Dispatched, Refusal, dispatch};
@@ -178,6 +179,9 @@ struct Hv<'a> {
     /// The INIT, if set, and the SIPI, if any, that another VP latches at the VP's APIC side at each
     /// exit.
     latches: Option<(bool, Option<u8>)>,
+    /// The VP's APIC side says halted at each exit, as if a halt earlier in the run had left it so,
+    /// which hv's halt hold never does to a VP that it enters.
+    halts: bool,
     /// The event that the run page asks hv to inject.
     injection: Option<Injection>,
     /// The PIC's vector that each dispatch left in the run page.
@@ -334,6 +338,13 @@ impl Host<Block> for Hv<'_> {
             let (mut cell, handle) = self.apic_bus().local().0.acquire_write();
             if let Some(l) = cell.local.as_mut() {
                 (l.init, l.sipi) = (init, sipi);
+            }
+            handle.release_write(cell);
+        }
+        if self.halts {
+            let (mut cell, handle) = self.apic_bus().local().0.acquire_write();
+            if let Some(l) = cell.local.as_mut() {
+                l.activity = Side::Halted;
             }
             handle.release_write(cell);
         }
@@ -2114,6 +2125,60 @@ fn a_stage_a_icr_still_goes_to_the_vmm_without_waking_anyone() {
     hold.release_read();
     assert_eq!(pending, None, "stage A's ICR reaches no APIC side");
     assert_eq!(hv.wakes, [WakeSet::default()]);
+}
+
+#[test]
+fn a_stage_b_vp_that_shut_down_takes_the_vmms_interrupts_without_a_wake() {
+    // A HLT with interrupts disabled and nothing to take halts the VP, whose side then says so, and
+    // the XSAVE area's check after the run shuts it down. A shutdown in the run, such as a triple
+    // fault, finds the side active, since the hold that wakes a halted VP makes it so before the run
+    // enters it: the harness makes the side say halted at the exit (`halts`), so that both cases
+    // need the dispatch's write.
+    for (exit, garbles, halts) in [(Exit::Hlt, true, false), (Exit::TripleFault, false, true)] {
+        let dir = idle(|rec| rec.apic = true);
+        let (lock, history) = dir.slot(0, 0).local();
+        store(lock, history, Some(x2apic(&[])));
+        let mut hv = Hv {
+            garbles,
+            halts,
+            ..Hv::default()
+        };
+        let mut cpu = Cpu::new(0, caps());
+        let mut binding = Binding { cpu: 0, last: None };
+        cpu.script([Run::exit(exit, 1)]);
+        assert_eq!(
+            go_with(&mut cpu, &mut binding, &dir, &mut hv),
+            Ok(Stop::Shutdown)
+        );
+        assert_eq!(read(&hv, |l| l.activity), Side::Active, "not halted");
+        // Parked shut, the VP takes the VMM's fixed interrupt and NMI, which name it, but neither
+        // puts it in the call's wake set.
+        let fixed = Fixed {
+            dest: 0,
+            logical: false,
+            vector: 0x51,
+            level: false,
+        };
+        let (out, _) = dir.deliver_fixed(0, 0, fixed, &Kicks::default());
+        assert_eq!(
+            (out.wake, out.empty_destination),
+            (WakeSet::default(), false)
+        );
+        let (out, _) = dir.deliver_nmi(0, 0, 0, false, &Kicks::default());
+        assert_eq!(
+            (out.wake, out.empty_destination),
+            (WakeSet::default(), false)
+        );
+        read(&hv, |l| {
+            assert_eq!(l.vlapic.pending(), Some(0x51));
+            assert!(l.nmi);
+        });
+        assert_eq!(
+            dir.slot(0, 0).hold(0).err(),
+            Some(Observed::Shutdown),
+            "the VP is parked shut"
+        );
+    }
 }
 
 #[test]
