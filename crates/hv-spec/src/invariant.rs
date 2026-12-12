@@ -9,6 +9,8 @@ use crate::intercepts::confines;
 use crate::prim::*;
 use crate::state::*;
 
+pub mod pic;
+
 verus! {
 
 /// The global invariant. Its first conjunct is the boot preconditions that this state records:
@@ -26,6 +28,7 @@ pub open spec fn inv(s: State) -> bool {
     &&& inv_domains(s)
     &&& inv_vps(s)
     &&& inv_interrupts(s)
+    &&& inv_pic(s)
     &&& inv_tlbs(s)
 }
 
@@ -207,6 +210,26 @@ pub open spec fn inv_interrupts(s: State) -> bool {
         }
     &&& forall|v: VpRef, e: Event|
         s.has_vp(v) && #[trigger] s.vp(v).events.contains(e) ==> s.permitted_source(v, e.source)
+}
+
+/// The VMM's PIC events (T5): every VP holds at most one, with an external interrupt's vector, from
+/// 16 to 255 (`pic_one`), so that the run page's vector stands for it alone (hv-virt's
+/// `event::spec::pic_alone`). DispatchVp makes the run page's vector a stage B VP's only one
+/// (`hypercall::vp::input_events`), an `Untake` puts one back only as the VP's only one
+/// (`exit::untake`), and no other step adds one.
+pub open spec fn inv_pic(s: State) -> bool {
+    pics_alone(s.partitions)
+}
+
+/// Every VP of `partitions` holds at most one PIC event (`pic_one`). It's opaque, so that proofs
+/// about other parts of the state carry it over unexamined (`pic::lemma_pic_kept`).
+#[verifier::opaque]
+pub open spec fn pics_alone(partitions: Map<PartitionId, Partition>) -> bool {
+    forall|p: PartitionId, i: VpIndex|
+        #![trigger partitions[p].vps[i]]
+        partitions.contains_key(p) && partitions[p].vps.contains_key(i) ==> pic_one(
+            partitions[p].vps[i].events,
+        )
 }
 
 /// Invalidation (§4.5): no partition has, and no CPU has flushed, a generation newer than the

@@ -313,7 +313,7 @@ pub(super) proof fn lemma_found(pre: State, v: VpRef, mid: Vp, found: Vp)
     assert forall|e: Event| #[trigger] found.events.contains(e) implies pre.permitted_source(
         v,
         e.source,
-    ) by {
+    ) && !(e.source is Pic) by {
         reveal(from_child);
     }
     lemma_vp_update(pre, v, found);

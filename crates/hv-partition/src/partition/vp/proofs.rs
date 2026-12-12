@@ -967,7 +967,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
     assert forall|e: Event| #[trigger] vp.events.contains(e) implies pre.permitted_source(
         v,
         e.source,
-    ) by {
+    ) && !(e.source is Pic) by {
         reveal(from_child);
     }
     lemma_vp_update(pre, v, vp);
@@ -1056,7 +1056,7 @@ pub(super) proof fn lemma_held<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     assert forall|e: Event| #[trigger] vp.events.contains(e) implies pre.permitted_source(
         v,
         e.source,
-    ) by {
+    ) && !(e.source is Pic) by {
         reveal(from_child);
     }
     lemma_vp_update(pre, v, vp);

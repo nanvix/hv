@@ -33,6 +33,9 @@ pub proof fn lemma_init(s: State)
     assert(inv_vps(s));
     // There are no routes and no pending events.
     assert(inv_interrupts(s));
+    assert(inv_pic(s)) by {
+        reveal(pics_alone);
+    }
     // Nothing is cached or flushed yet.
     assert(inv_tlbs(s));
 }
