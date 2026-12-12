@@ -7,16 +7,24 @@
 //! interrupt that the VP takes would put it in the call's wake set (`directory::slot::Received`),
 //! which hv-spec's leaves a shut-down VP out of (`hypercall::interrupt::scan::spec::wakes`). The
 //! dispatch whose VP shut down leaves the side not halted, in one hold of the VP's lock, as one
-//! write of its APIC history (`unhalt`).
+//! write of its APIC history (`unhalt`). The VP port's first hold of the VP, which refreshes its
+//! view from the side and marks the side, leaves it not halted too (`refresh`), so the mark that
+//! the port keeps for a VP that it holds shut down, or parked shut, isn't halted, and nor is the
+//! side while it keeps the mark (`history::keeps`).
 
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 use super::history::LocalHistory;
-use super::send::Entries;
 #[cfg(verus_only)]
-use super::view_of;
+use super::history::marks;
+use super::regs::Cached;
+#[cfg(verus_only)]
+use super::regs::spec::cached;
+use super::send::Entries;
 use super::{Activity, LocalCell, LocalPred};
+#[cfg(verus_only)]
+use super::{sourced, view_of};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -66,6 +74,66 @@ pub fn unhalt(
     let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     Tracked((found, written))
+}
+
+/// The VP port's hold of the APIC side of a stage B VP that shut down, which `lock` holds, with
+/// history `instance`, as the port refreshes its view of the VP from the side: as `unhalt` does, it
+/// leaves the side not halted (`spec::unhalted`), with a write that a side that isn't halted needs
+/// none of, and then it marks the side with the VP port's `mark` (`history::LocalHistory::clean`),
+/// without checking the dirty bit, which the VP's run left set. It returns `None` for a slot that
+/// holds no APIC side, which it leaves as it is, and otherwise IA32_TSC_DEADLINE and CR8 as the
+/// port keeps them (`regs::Cached`), and the history's entries for the side that it found, whose
+/// activity is never a shutdown and whose events come from sources that hv-spec permits at the VP,
+/// and for the side that it left, which the mark takes.
+// Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub fn refresh(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    Tracked(mark): Tracked<&mut LocalHistory::mark>,
+) -> (r: (Option<Cached>, Tracked<Entries>))
+    requires
+        lock.pred().inst == instance@.id(),
+        old(mark).instance_id() == instance@.id(),
+    ensures
+        r.1@.0.instance_id() == instance@.id(),
+        r.1@.1.instance_id() == instance@.id(),
+        final(mark).instance_id() == instance@.id(),
+        r.0 is None <==> r.1@.0.value() is None,
+        r.1@.0.value() is None ==> r.1@.1 == r.1@.0,
+        r.1@.0.value() matches Some(b) ==> {
+            &&& r.1@.1.value() == Some(unhalted(b))
+            &&& r.0 == Some(cached(unhalted(b)))
+            &&& !(b.activity is Shutdown)
+            &&& sourced(b.events, lock.pred().vp.partition)
+            &&& final(mark).value() == marks(unhalted(b))
+        },
+{
+    let (cell, handle) = lock.acquire_write();
+    let LocalCell { local: side, clock: Tracked(mut clock) } = cell;
+    let tracked found = instance.borrow().observe(&clock);
+    let mut l = match side {
+        Some(l) => l,
+        None => {
+            handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
+            return (None, Tracked((found, found)));
+        },
+    };
+    let tracked mut left = found;
+    if let Activity::Halted = l.activity {
+        l.activity = Activity::Active;
+        l.dirty = true;
+        proof {
+            left = instance.borrow().write(view_of(Some(l)), &mut clock);
+        }
+    }
+    proof {
+        instance.borrow().clean(&mut clock, &mut *mark);
+    }
+    l.dirty = false;
+    let cached = l.cached();
+    handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+    (Some(cached), Tracked((found, left)))
 }
 
 } // verus!

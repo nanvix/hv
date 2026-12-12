@@ -166,10 +166,11 @@ that stays unproven; see each path's "Nothing checks".
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
   read of the side. The run completes the instruction or raises #GP once it released the lock; until then the
   completion stays pending, unobservable, since only the dispatch reaches a running VP's registers. The VP port
-  marks a stage B VP's side with the pending events that its view takes, at each of its holds of the side, and keeps
-  the mark while the VP exists (`LocalHistory::mark`). No dispatch runs a VP that the port holds, or parked shut, so
-  only deliveries write a shut-down VP's side meanwhile, and the port's next hold finds the side clean, with the
-  mark's events but a latched SIPI. A VP that its dispatch's run shut down gets there too: the run leaves the side
+  marks a stage B VP's side with the pending events that its view takes, and the side's activity, at each of its
+  holds of the side, and keeps the mark while the VP exists (`LocalHistory::mark`). No dispatch runs a VP that the
+  port holds, or parked shut, so only deliveries write a shut-down VP's side meanwhile, which keep its activity, and
+  the port's next hold finds the side clean, with the mark's events but a latched SIPI, and the mark's activity
+  (`LocalHistory::kept`). A VP that its dispatch's run shut down gets there too: the run leaves the side
   dirty, but the glue parks the VP shut with a view that hasn't seen the run, and the port's first hold of it
   refreshes the view from the side, which marks the side. The port stops hv on a dirty one, as on a slot that holds no
   APIC side. While the port holds a shut-down VP or has parked it shut, no dispatch makes its side dirty, by the
@@ -180,6 +181,9 @@ that stays unproven; see each path's "Nothing checks".
   (hv-vp's `apic::shut::unhalt`, `child::Host::unhalted`), so that no destination-based call's wake set names a
   shut-down VP. Only the record holds the shutdown, which the model's VP takes as its activity either way, so that
   write is a stutter; it marks the side dirty, as the run's writes do, and the port's first hold of the VP cleans it.
+  That hold leaves the side not halted too, before it marks it (`apic::shut::refresh`), since the port can't tell
+  which write came last: so the mark that the port keeps for a VP that it holds shut down, or parked shut, isn't
+  halted (hv-vp's `vps::spec::entry_wf`), and nor is the side, while it keeps the mark.
 - **A finalized child's AssertVirtualInterrupt** in hv-spec has one `InterruptVisit` step per visited VP,
   ordered by VP index (`hypercall::interrupt::scan`). Each step has its own before and after in one APIC hold.
   Other CPUs may act between holds; neither the wake set nor the empty-destination count requires sampling a

@@ -37,7 +37,7 @@ use hv_vlapic::vlapic::Vlapic;
 
 use super::history::LocalHistory;
 #[cfg(verus_only)]
-use super::history::grows;
+use super::history::{keeps, marks};
 use super::send::Entries;
 use super::{Activity, Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
@@ -274,8 +274,8 @@ impl Local {
 /// events come from sources that hv-spec permits at the VP (`apic::sourced`), and whether the
 /// side was dirty (`Local::dirty`). The VP port's GetVpRegisters refreshes the VP's view from that
 /// side, as does its hold of the VP, so the hold marks the side with the port's `mark`
-/// (`history::LocalHistory::clean`), and is a write hold for it: the mark takes the side's events,
-/// which kept the mark's, but a latched SIPI, if the side wasn't dirty.
+/// (`history::LocalHistory::clean`), and is a write hold for it: the mark takes the side's events
+/// and activity, which kept the mark (`history::keeps`) if the side wasn't dirty.
 // Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn read(
@@ -294,12 +294,12 @@ pub fn read(
             &&& d == r.1@.value()->Some_0.deadline
             &&& forall|n: nat| #[trigger]
                 held(n) ==> v.value(n) == read_value(r.1@.value()->Some_0, n)
-            &&& !dirty ==> grows(old(mark).value(), r.1@.value()->Some_0.events)
+            &&& !dirty ==> keeps(old(mark).value(), r.1@.value()->Some_0)
         },
         r.1@.value() matches Some(l) ==> {
             &&& !(l.activity is Shutdown)
             &&& sourced(l.events, lock.pred().vp.partition)
-            &&& final(mark).value() == l.events
+            &&& final(mark).value() == marks(l)
         },
 {
     let (cell, handle) = lock.acquire_write();
@@ -387,7 +387,8 @@ pub fn cr8(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory:
 ///
 /// It also returns whether the side was dirty as the hold found it (`Local::dirty`), and marks the
 /// side that it leaves with the VP port's `mark` (`history::LocalHistory::clean`), which then takes
-/// that side's events: the found side's kept the mark's, but a latched SIPI, if it wasn't dirty.
+/// that side's events and activity: the found side kept the mark (`history::keeps`) if it wasn't
+/// dirty.
 // Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(
@@ -409,13 +410,13 @@ pub fn write(
         r.0 matches Some((true, _, _)) ==> r.1@.1.key() == r.1@.0.key() + 1,
         !(r.0 matches Some((true, _, _))) ==> r.1@.1 == r.1@.0,
         r.0 matches Some((_, d, _)) ==> d == cached(r.1@.1.value()->Some_0),
-        r.0 matches Some((_, _, dirty)) ==> !dirty ==> grows(
+        r.0 matches Some((_, _, dirty)) ==> !dirty ==> keeps(
             old(mark).value(),
-            r.1@.0.value()->Some_0.events,
+            r.1@.0.value()->Some_0,
         ),
         r.1@.1.value() matches Some(after) ==> {
             &&& !(after.activity is Shutdown)
-            &&& final(mark).value() == after.events
+            &&& final(mark).value() == marks(after)
         },
         r.1@.0.value() matches Some(found) ==> {
             &&& r.0->Some_0.0 == (written(found, width, entries@, entries@.len()) is Some)

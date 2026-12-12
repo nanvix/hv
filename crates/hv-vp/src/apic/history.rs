@@ -13,14 +13,15 @@
 //!
 //! A write is one of two steps:
 //! - a sender's delivery, another VP's IPI or the VMM's interrupt or pin pulse, is a `grow`: it
-//!   keeps every pending event of the side, but a latched SIPI that an INIT drops (`grown`), as
-//!   hv-spec's `env::shut_run` lets other CPUs' runs change a shut-down VP's;
+//!   keeps every pending event of the side, but a latched SIPI that an INIT drops, and the side's
+//!   activity (`grown`), as hv-spec's `env::shut_run` lets other CPUs' runs change a shut-down VP's;
 //! - every other write is a `write`, which may drop events, such as the VP's own dispatch's take of
 //!   the event that it injects: it marks the side dirty (`Clock::dirty`).
 //!
 //! The VP port marks a stage B VP's side at its holds of the side (`clean`), and keeps the side's
-//! `mark`, the pending events that it found there. While the side isn't dirty, only `grow`s came
-//! since, so the side's events keep the mark's, but a latched SIPI (`kept`).
+//! `mark`, the pending events and the activity that it found there. While the side isn't dirty,
+//! only `grow`s came since, so the side keeps the mark (`kept`): its events keep the mark's, but a
+//! latched SIPI, and its activity is the mark's.
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]
@@ -65,13 +66,31 @@ pub open spec fn grows(before: Set<Event>, after: Set<Event>) -> bool {
 }
 
 /// APIC side `after` is `before` once a write that only adds pending events, but drops a latched
-/// SIPI as an INIT latches (`grows`), took it: both are sides, or neither is.
+/// SIPI as an INIT latches (`grows`), took it, and kept its activity: both are sides, or neither is.
 pub open spec fn grown(before: Option<LocalView>, after: Option<LocalView>) -> bool {
     match (before, after) {
-        (Some(b), Some(a)) => grows(b.events, a.events),
+        (Some(b), Some(a)) => grows(b.events, a.events) && a.activity == b.activity,
         (None, None) => true,
         _ => false,
     }
+}
+
+/// What the VP port marks a stage B VP's APIC side with as it holds the side
+/// (`LocalHistory::clean`): the side's pending events and its activity.
+pub struct Mark {
+    pub events: Set<Event>,
+    pub activity: Activity,
+}
+
+/// The mark of APIC side `v`: its pending events and its activity.
+pub open spec fn marks(v: LocalView) -> Mark {
+    Mark { events: v.events, activity: v.activity }
+}
+
+/// APIC side `v` keeps mark `m`, as one that only `grow`s wrote since the VP port marked it does:
+/// its pending events keep `m`'s, but a latched SIPI (`grows`), and its activity is `m`'s.
+pub open spec fn keeps(m: Mark, v: LocalView) -> bool {
+    grows(m.events, v.events) && v.activity == m.activity
 }
 
 } // verus!
@@ -87,16 +106,16 @@ tokenized_state_machine! {
             #[sharding(persistent_map)]
             pub history: Map<nat, Option<LocalView>>,
 
-            /// The side's pending events as the VP port last marked the side.
+            /// The side's pending events and activity as the VP port last marked the side.
             #[sharding(variable)]
-            pub mark: Set<Event>,
+            pub mark: Mark,
         }
 
         init! {
             initialize() {
                 init clock = Clock { time: 0, now: None, dirty: true };
                 init history = Map::empty().insert(0, None);
-                init mark = Set::empty();
+                init mark = Mark { events: Set::empty(), activity: Activity::Active };
             }
         }
 
@@ -110,7 +129,8 @@ tokenized_state_machine! {
         }
 
         // A sender's write under the lock makes the APIC side `v`, which keeps the side's pending
-        // events but a latched SIPI (`grown`), and leaves the side as dirty as it was.
+        // events but a latched SIPI, and its activity (`grown`), and leaves the side as dirty as it
+        // was.
         transition! {
             grow(v: Option<LocalView>) {
                 require grown(pre.clock.now, v);
@@ -126,13 +146,13 @@ tokenized_state_machine! {
             }
         }
 
-        // The VP port marks the side under the lock: the mark takes the side's pending events now,
-        // and the side isn't dirty.
+        // The VP port marks the side under the lock: the mark takes the side's pending events and
+        // activity now, and the side isn't dirty.
         transition! {
             clean() {
                 require pre.clock.now is Some;
                 update clock = Clock { dirty: false, ..pre.clock };
-                update mark = pre.clock.now->Some_0.events;
+                update mark = marks(pre.clock.now->Some_0);
             }
         }
 
@@ -145,12 +165,12 @@ tokenized_state_machine! {
             }
         }
 
-        // While only `grow`s came since the port marked the side, the side's pending events keep
-        // the mark's, but a latched SIPI.
+        // While only `grow`s came since the port marked the side, the side keeps the mark: its
+        // pending events keep the mark's, but a latched SIPI, and its activity is the mark's.
         property! {
             kept() {
                 require !pre.clock.dirty;
-                assert pre.clock.now matches Some(n) && grows(pre.mark, n.events);
+                assert pre.clock.now matches Some(n) && keeps(pre.mark, n);
             }
         }
 
@@ -161,10 +181,11 @@ tokenized_state_machine! {
             &&& self.history[self.clock.time] == self.clock.now
         }
 
-        /// While the side isn't dirty, its pending events keep the mark's, but a latched SIPI.
+        /// While the side isn't dirty, it keeps the mark: its pending events keep the mark's, but a
+        /// latched SIPI, and its activity is the mark's.
         #[invariant]
         pub fn marked(&self) -> bool {
-            !self.clock.dirty ==> (self.clock.now matches Some(n) && grows(self.mark, n.events))
+            !self.clock.dirty ==> (self.clock.now matches Some(n) && keeps(self.mark, n))
         }
 
         #[inductive(initialize)]
@@ -191,9 +212,8 @@ tokenized_state_machine! {
             }
             if !pre.clock.dirty {
                 let (n, w) = (pre.clock.now->Some_0.events, v->Some_0.events);
-                assert forall|e: Event| #[trigger] pre.mark.contains(e) && !is_sipi(e) implies w.contains(
-                    e,
-                ) by {
+                assert forall|e: Event| #[trigger]
+                    pre.mark.events.contains(e) && !is_sipi(e) implies w.contains(e) by {
                     assert(n.contains(e));
                 }
             }
