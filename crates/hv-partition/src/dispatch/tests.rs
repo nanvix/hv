@@ -229,6 +229,38 @@ fn assert_interrupt_takes_fixed_interrupts_and_nmis_only() {
 }
 
 #[test]
+fn finalized_addressed_interrupts_return_success_without_writing_output() {
+    for enabled in [false, true] {
+        let mut t = table(2);
+        assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+        t.stage_b(1);
+        let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+        assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+        if enabled {
+            let mut s = t.directory().get_apic_state(1, 0);
+            s[4] |= 1 << 8;
+            t.directory().apic_states.insert((1, 0), s);
+        }
+        assert_eq!(
+            PartitionCalls::finalize_partition(&mut t, pre(), 1).0,
+            Ok(())
+        );
+        t.directory().running.insert((1, 0), 3);
+        let mut out = [0xff; PAGE_SIZE];
+        for (kind, vector) in [(FIXED.0, 0x51), (NMI.0, 0)] {
+            let page = interrupt(1, 0, kind, vector, 0);
+            let regs = vmcall(ASSERT_INTERRUPT.0, false, 0, 0);
+            let (st, len, ..) = t.vp_call(pre(), ME, regs, &page, &mut out);
+            assert_eq!((st, len), (code::SUCCESS, 0));
+        }
+        assert_eq!(out, [0xff; PAGE_SIZE]);
+        let events = &t.directory().events[&(1, 0)];
+        assert!(events.contains(&2));
+        assert_eq!(events.contains(&0x51), enabled);
+    }
+}
+
+#[test]
 fn set_msr_policy_reads_as_many_ranges_as_its_count_says() {
     let mut t = table(2);
     assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));

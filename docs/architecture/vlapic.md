@@ -57,9 +57,11 @@ flowchart LR
   An addressed NMI adds the VMM event even off the APIC bus; it neither changes the VP's activity nor uses
   the stage A event words. Even a fixed drop refreshes the mark; an absent side returns no receipt and
   leaves the mark alone. Only after an accepted delivery releases the lock does the slot read the
-  runner to kick, so a dispatch that missed the delivery during entry can be interrupted. The port
-  still has to connect the receipt and kick to the finalized call. hv1's SINTs and synthetic timers
-  use the call without auto-EOI, as in stage A.
+  runner to kick, so a dispatch that missed the delivery during entry can be interrupted. The
+  finalized call uses that hold's receiver and receipt, refreshes the cached deadline and CR8 on
+  acceptance or drop, and kicks only a remote runner. It does not claim the VP's record or change
+  a parked VP's shutdown state. hv1's SINTs and synthetic timers use the call without auto-EOI,
+  as in stage A.
 - **A destination-based call** serves the IOAPIC's routes and MSIs. It takes the input of the TLFS's
   `HvCallAssertVirtualInterrupt`:
   - the type: fixed, lowest priority, NMI, or one VP's LINT0 or LINT1;

@@ -1343,7 +1343,7 @@ fn a_stage_b_vps_apic_state_reads_from_its_apic_side_into_the_first_page() {
     let (r, n, first) = get_vp_apic_state(&mut t, 1, 2, 0, &[]);
     assert_eq!((r, n), (Err(Error::Invalid(Reason::Buffer)), 176));
     assert_eq!(first, [0; 4096]);
-    t.vps.assert(1, 2, 2);
+    t.vps.assert(1, 2, 2, ME);
     let (r, n, first) = get_vp_apic_state(&mut t, 1, 2, 1, &[]);
     let s = apic_state(&first);
     assert_eq!((r, n, s[0], s[21]), (Ok(()), 176, 2 << 24, 4));

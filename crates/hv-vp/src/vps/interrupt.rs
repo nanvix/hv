@@ -414,8 +414,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             if let Some(activity) = receiver {
                 let (accepted, Ghost(t)) = match msg {
                     Delivery::Nmi => {
-                        let Ghost(receipt) = self.assert(p, i, 2);
-                        (Some(activity), Ghost((msg.vector(), receipt)))
+                        // In setup the receiver has no runner to kick.
+                        let Ghost(hit) = self.assert(p, i, 2, 0);
+                        (Some(activity), Ghost((msg.vector(), hit.1)))
                     },
                     Delivery::Fixed { vector, level } => {
                         let (a, Ghost(receipt)) = self.receive_setup_fixed(p, i, vector, level);

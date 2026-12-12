@@ -1315,29 +1315,39 @@ pub trait Vps: Sized {
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
-    /// Asserts `vector` for VP `i` of child `p`. Stage A vectors and VP-addressed NMIs pend
-    /// directly. A stage B fixed vector takes its receipt from the setup record's APIC side.
-    fn assert(&mut self, p: u16, i: u32, vector: u32) -> (receipt: Ghost<Receipt>)
+    /// Asserts `vector` for one VP. Setup and stage A use the incoming view. For finalized
+    /// stage B the receiver and receipt come from the same APIC hold, even for a fixed drop.
+    fn assert(&mut self, p: u16, i: u32, vector: u32, me: u32) -> (r: Ghost<(Vp, Receipt)>)
         requires
             old(self).wf(),
             old(self).vps(p as nat).contains_key(i as nat),
             vector == 2 || 16 <= vector <= 255,
-            stage_b(old(self).vps(p as nat)[i as nat]) ==> old(self).phase(p as nat) == Some(
-                Phase::Setup,
-            ),
+            stage_b(old(self).vps(p as nat)[i as nat]) && old(self).phase(p as nat) == Some(
+                Phase::Finalized,
+            ) ==> old(self).held() is None,
         ensures
             final(self).cpus() == old(self).cpus(),
             final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             ({
-                let vp = old(self).vps(p as nat)[i as nat];
+                let prior = old(self).vps(p as nat)[i as nat];
+                let (vp, receipt) = r@;
                 let v = VpRef { partition: p as nat, index: i as nat };
                 let e = Event { source: IrqSource::Vmm, vector: vector as nat };
-                let after = hv_spec::env::received(vp, v, e, receipt@);
-                &&& if stage_b(vp) && vector != 2 {
-                    hv_spec::env::fixed_receipt(vp, vector as u8, false, receipt@)
+                let after = hv_spec::env::received(vp, v, e, receipt);
+                &&& if stage_b(prior) && old(self).phase(p as nat) == Some(Phase::Finalized) {
+                    &&& vp == Vp { regs: vp.regs, events: vp.events, ..prior }
+                    &&& forall|f: Event| #[trigger]
+                        vp.events.contains(f) ==> from_child(f, p as nat)
+                    &&& prior.activity is Shutdown ==> hv_spec::env::shut_run(true, prior, vp)
                 } else {
-                    receipt@ is Pend
+                    vp == prior
+                }
+                &&& stage_b(vp) == stage_b(prior)
+                &&& if stage_b(vp) && vector != 2 {
+                    hv_spec::env::fixed_receipt(vp, vector as u8, false, receipt)
+                } else {
+                    receipt is Pend
                 }
                 &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(i as nat, after)
                 &&& stage_b(after) == stage_b(vp)

@@ -151,6 +151,10 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
         read_tsc()
     }
 
+    fn kick_runner(cpu: usize) {
+        hv_shootdown::partition::Kick::kick(&crate::smp::VpKicks, cpu);
+    }
+
     fn defer_tsc_rearms(words: &[u64], _: RearmCpus) {
         crate::hypercall::defer_tsc_rearms(words);
     }
