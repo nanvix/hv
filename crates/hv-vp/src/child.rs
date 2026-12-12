@@ -63,6 +63,8 @@ use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::plan::plan_take;
 #[cfg(verus_keep_ghost)]
 use crate::apic::plan::spec::plans;
+#[cfg(verus_keep_ghost)]
+use crate::apic::shut::spec::unhalted;
 use crate::apic::timer::{rearms, reported};
 use crate::apic::untake::untake;
 use crate::apic::{LocalCell, LocalPred};
@@ -411,6 +413,36 @@ impl<B: ControlBlock> Shown<B> {
     }
 }
 
+/// What a dispatch left of its VP's APIC side once the VP's run ended (T5), for the proofs: the
+/// VP's record once hv checked the XSAVE area that the run wrote (`rec`), and the entries of the
+/// VP's history that the dispatch's hold of the side found and wrote (`wrote`,
+/// `apic::shut::unhalt`), if it held the side then, with the instance of the history of the lock
+/// that it held (`inst`).
+pub struct Unhalted<B> {
+    pub rec: Record<B>,
+    pub wrote: Option<(LocalHistory::history, LocalHistory::history)>,
+    pub inst: vstd::tokens::InstanceId,
+}
+
+impl<B: ControlBlock> Unhalted<B> {
+    /// The dispatch writes a stage B VP's APIC side once its run ended exactly when the VP shut
+    /// down, which only its record holds, so that it isn't halted: the write leaves the side as it
+    /// found it but for its activity, which a halted side's becomes active
+    /// (`apic::shut::spec::unhalted`). A VP that halted, and didn't shut down, stays halted.
+    /// hv-spec's model of a VP whose record shut down is shut down whatever its side's activity
+    /// (`vps::regs::spec::refreshed_b`), so the write changes nothing that the model sees.
+    pub open spec fn ok(self) -> bool {
+        &&& self.wrote is Some <==> (self.rec.apic && self.rec.block.guest().activity@ is Shutdown)
+        &&& self.wrote matches Some((found, left)) ==> {
+            &&& found.instance_id() == self.inst
+            &&& left.instance_id() == self.inst
+            &&& left.key() == found.key() + 1
+            &&& found.value() is None <==> left.value() is None
+            &&& found.value() matches Some(b) ==> left.value() == Some(unhalted(b))
+        }
+    }
+}
+
 /// What hv did with an exit that it handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
@@ -647,6 +679,16 @@ pub trait Host<B: ControlBlock> {
     proof fn shown(&self, shown: Shown<B>)
         requires
             shown.ok(),
+    {
+    }
+
+    /// Right after `leave`, in every dispatch that runs the VP or lets it sleep, for the proofs
+    /// (T5): the dispatch wrote a stage B VP's APIC side then exactly when the VP shut down, in the
+    /// run or at the XSAVE area's check after it, so that the VP isn't halted (`Unhalted::ok`). It
+    /// does nothing.
+    proof fn unhalted(&self, unhalted: Unhalted<B>)
+        requires
+            unhalted.ok(),
     {
     }
 

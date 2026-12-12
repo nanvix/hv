@@ -138,8 +138,9 @@ that stays unproven; see each path's "Nothing checks".
   of the side of the slot that it holds, and the VP's IPIs reach only VPs of that slot's partition, whose sides a send
   holds only to find its targets and deliver to them (hv-vp's `Directory::send_ipi`): the dispatch holds the slot that
   its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`), from which
-  its own holds of the side (`latch::latch_hold`, `shown_cr8`, `run_page_deadline`) and the run's steps take the side
-  and the bus that the ICRs send on, by their code, which is reviewed but not proven (#2302). So the glue's bus
+  its own holds of the side (`latch::latch_hold`, `shown_cr8`, `run_page_deadline`, and `finish_run`'s
+  `apic::shut::unhalt`) and the run's steps take the side and the bus that the ICRs send on, by their code, which is
+  reviewed but not proven (#2302). So the glue's bus
   decides only which VP the call dispatches (#2195). Before each entry, the dispatch's hold (hv-vp's
   `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if it's due, then its take of what the entry injects
   (`Inject`), an unchanged write when it injects nothing fresh. The step linearizes at that write even when it
@@ -175,6 +176,10 @@ that stays unproven; see each path's "Nothing checks".
   dispatch's and its run's code, which is reviewed but not proven (#2302): a dispatch writes another VP's side only to
   deliver its VP's IPIs, which `grow` the side and leave it as clean as it was (`LocalHistory`), and its other writes
   are all of the side of the slot that it holds, the one that its APIC bus names (#2195). The stop stays, as a guard.
+  Before a dispatch hands back a VP that shut down, it writes the VP's side once more: a halted side becomes active
+  (hv-vp's `apic::shut::unhalt`, `child::Host::unhalted`), so that no destination-based call's wake set names a
+  shut-down VP. Only the record holds the shutdown, which the model's VP takes as its activity either way, so that
+  write is a stutter; it marks the side dirty, as the run's writes do, and the port's first hold of the VP cleans it.
 - **A finalized child's AssertVirtualInterrupt** in hv-spec has one `InterruptVisit` step per visited VP,
   ordered by VP index (`hypercall::interrupt::scan`). Each step has its own before and after in one APIC hold.
   Other CPUs may act between holds; neither the wake set nor the empty-destination count requires sampling a

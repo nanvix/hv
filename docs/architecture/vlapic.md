@@ -76,11 +76,11 @@ flowchart LR
   level-triggered one. The call's output names the halted VPs that took the interrupt, a pulse's INIT included, so
   that `hvdrv` wakes their threads ([below](#halts-and-wakes)) and each one's next dispatch takes what it got. It
   never names a VP that already waits for a SIPI, unlike an IPI's wake set: nothing that this call delivers starts
-  such a VP, so waking it would only cost a dispatch that returns **halted** again. A destination that names no VP
-  drops the interrupt, and hv counts it. Any other type, or a vector below 16 for a fixed or lowest-priority
-  interrupt, fails the call with `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the
-  partition's own VMM can make the call: `hvdrv` makes it only for a partition that the caller created, as for
-  every call.
+  such a VP, so waking it would only cost a dispatch that returns **halted** again. Nor does it name a VP that shut
+  down, which hv never leaves halted ([below](#halts-and-wakes)). A destination that names no VP drops the
+  interrupt, and hv counts it. Any other type, or a vector below 16 for a fixed or lowest-priority interrupt, fails
+  the call with `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the partition's own VMM can make
+  the call: `hvdrv` makes it only for a partition that the caller created, as for every call.
 
   In setup the VP port owns the APIC sides. Its destination-based request checks the full vector for
   fixed and lowest-priority interrupts before narrowing it and rejects logical LINT pulses before delivery.
@@ -355,6 +355,13 @@ that hold, if it's due, so that its vector can wake the VP. A VP that wakes at i
 injects what woke it; one that doesn't ends the run with the window's exit or **halted**, and one with a latch ends it
 **interrupted**. A VP that doesn't wake at its dispatch isn't entered: the dispatch returns the window's exit or
 **halted** at once.
+
+A VP that shuts down in its run, at a triple fault, an exception that it can't take or an exit that hv doesn't
+support, or at the XSAVE area's check after it, isn't halted, even if it halted earlier in that dispatch: only its
+record holds the shutdown, so the dispatch leaves its vLAPIC side active before it hands the VP back to be parked
+shut. A destination-based call still reaches a parked-shut VP: it may match it, and the VP's vLAPIC takes the
+interrupt, which stays pending, but the call's wake set never names the VP, whose dispatch hv refuses until the VMM
+revives it.
 
 ```mermaid
 sequenceDiagram

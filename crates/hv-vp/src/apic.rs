@@ -73,6 +73,7 @@ pub mod plan;
 pub(crate) mod proofs;
 pub mod regs;
 pub mod send;
+pub mod shut;
 pub mod state;
 pub mod timer;
 pub mod untake;
