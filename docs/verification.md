@@ -282,6 +282,15 @@ selects: erased for plain builds, and through the Verus driver for verification,
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
   passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
   builds on it.
+- **Hiding a definition costs a query its budget:** a function-level `hide(f)` makes Verus state the fuel of
+  the function's whole query with an axiom of its own, in place of its default fact, and Z3 instantiates that
+  axiom once for each spec function in the query's context, and again after each backtrack. A `reveal(f)`
+  doesn't: Verus states it as a fact local to its proof. In hv-hypercall, whose queries hold about 800 spec
+  functions, the axiom made 379,875 of the 451,283 quantifier instances of `vmcall::simple`'s query, which
+  took 98.97% of rlimit 10; stated as ground facts, the same fuel took it 0.90%, and with only `inv` hidden it
+  still took 101.6% (#2312). So keep a crate's own definitions out of its proofs with `#[verifier::opaque]` on
+  the definition, and `reveal(f)` in the proofs that use its body. A `hide` of another crate's definition
+  costs the same: measure the query with and without it.
 
 ## Unsafe code
 
