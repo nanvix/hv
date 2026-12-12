@@ -195,7 +195,9 @@ stateDiagram-v2
   registers and add pending events, and an INIT that latches drops a latched SIPI. hv-spec's model bounds such a
   VP's pending events the same way (`env::shut_run`): the VP port marks the side with the events as it holds it,
   which leaves the side clean, and every other write but a delivery marks it dirty, so the port's next hold of the
-  shut-down VP finds those events still pending, but a latched SIPI, and maybe more (#2185).
+  shut-down VP finds those events still pending, but a latched SIPI, and maybe more (#2185). None of them is the
+  VMM's PIC's: the side never holds one, and the model's only source of one is DispatchVp's injection from the run
+  page, which a shut-down VP doesn't get (#2278).
 - `AssertInterrupt` needs no owner, so it works whatever the VP's state ([ABI](../abi.md#calls)): a VP's pending
   events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
   injects it at a later entry, once the VP can take it. Before each entry, the CPU that runs the VP reads the
