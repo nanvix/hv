@@ -223,7 +223,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 super::super::proofs::lemma_unrefreshed(pre@, v);
             }
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(index as nat, found));
-            super::super::proofs::lemma_shut_read(pre@.vp(v), mid, found);
+            super::super::proofs::lemma_shut_read(pre@.vp(v), mid, found, v.partition);
             super::super::proofs::lemma_refreshed(before, *self, pre@, v);
             super::super::proofs::lemma_settles(pre@, lin, v, me as nat);
             proofs::lemma_state_out(lin, v, dirty(page@));
@@ -381,7 +381,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 super::super::proofs::lemma_unrefreshed(pre@, v);
             }
             super::proofs::lemma_found(pre@, v, mid, found);
-            super::super::proofs::lemma_shut_read(pre@.vp(v), mid, found);
+            super::super::proofs::lemma_shut_read(pre@.vp(v), mid, found, v.partition);
             super::super::proofs::lemma_settles(pre@, lin, v, me as nat);
             super::super::proofs::lemma_taken_written::<V>(
                 found,

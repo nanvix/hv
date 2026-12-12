@@ -266,9 +266,10 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
 /// `pre`, only the VP's registers, activity, and pending events changed, which other CPUs'
 /// dispatches may do while the call runs on CPU `me`. A VP of a child in setup doesn't run, so
 /// its call doesn't refresh it, and a VP that a triple fault shut down doesn't run either, so its
-/// refresh only adds pending events, or, once a stage B VP's read of its APIC side refreshed it,
-/// changes only what `shut_run` lets IPIs change there: its vLAPIC's registers, and its pending
-/// events, which keep all but a latched SIPI.
+/// refresh only adds pending events, from the sources that the view holds (`from_child`), none of
+/// them the PIC, or, once a stage B VP's read of its APIC side refreshed it, changes only what
+/// `shut_run` lets IPIs change there: its vLAPIC's registers, and its pending events, which keep all
+/// but a latched SIPI and gain none of the PIC's.
 pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
     requires
         inv(pre),
@@ -281,6 +282,8 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
             ||| {
                 &&& lin.vp(v) == (Vp { events: lin.vp(v).events, ..pre.vp(v) })
                 &&& pre.vp(v).events.subset_of(lin.vp(v).events)
+                &&& lin.vp(v).events == pre.vp(v).events || forall|e: Event| #[trigger]
+                    lin.vp(v).events.contains(e) ==> from_child(e, v.partition)
             }
             ||| shut_run(pre.partitions[v.partition].apic, pre.vp(v), lin.vp(v))
         },
@@ -308,6 +311,7 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
             #![trigger b.vps[i]]
             b.vps.contains_key(i) && a.vps[i].run is Idle
                 && a.vps[i].activity is Shutdown implies shut_run(a.apic, a.vps[i], b.vps[i]) by {
+            reveal(from_child);
             if p != v.partition || i != v.index {
                 assert(b.vps[i] == a.vps[i]);
             }
@@ -323,8 +327,9 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
 /// other CPUs' runs change it (`shut_run`) once its hold, which found it as `m`, and a read of its
 /// APIC side, which refreshed it to `y`, took it: the hold kept its view but for its pending
 /// events, which only grew, and the read changed only its vLAPIC's registers and its pending
-/// events, which kept all but a latched SIPI.
-pub(super) proof fn lemma_shut_read(x: Vp, m: Vp, y: Vp)
+/// events, which kept all but a latched SIPI, and which come from the sources that the view of a VP
+/// of child `p` holds (`from_child`), none of them the PIC.
+pub(super) proof fn lemma_shut_read(x: Vp, m: Vp, y: Vp, p: nat)
     requires
         x.activity is Shutdown ==> m == (Vp { events: m.events, ..x }),
         x.activity is Shutdown ==> x.events.subset_of(m.events),
@@ -335,9 +340,11 @@ pub(super) proof fn lemma_shut_read(x: Vp, m: Vp, y: Vp)
         ),
         m.activity is Shutdown ==> forall|e: Event| #[trigger]
             m.events.contains(e) && !is_sipi(e) ==> y.events.contains(e),
+        forall|e: Event| #[trigger] y.events.contains(e) ==> from_child(e, p),
     ensures
         x.activity is Shutdown ==> shut_run(true, x, y),
 {
+    reveal(from_child);
     if x.activity is Shutdown {
         assert forall|e: Event| #[trigger]
             x.events.contains(e) && !is_sipi(e) implies y.events.contains(e) by {

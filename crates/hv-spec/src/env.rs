@@ -354,12 +354,15 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
 /// registers (`abi::apic::vlapic_names`) they may change, while its other registers stay. They
 /// add pending events there too, since a receipt sets IRR bits and clears none
 /// (`proofs::lemma_fixed_irr`), and one event may go: an INIT that latches drops a latched SIPI,
-/// which it would have overtaken (`latch`).
+/// which it would have overtaken (`latch`). None that they add is the PIC's: only DispatchVp's input
+/// makes one pending, which a shut-down VP doesn't take (`hypercall::vp::input_events`).
 pub open spec fn shut_run(apic: bool, x: Vp, y: Vp) -> bool {
     if apic {
         &&& y == Vp { regs: y.regs, events: y.events, ..x }
         &&& y.regs.remove_keys(vlapic_names()) == x.regs.remove_keys(vlapic_names())
         &&& forall|e: Event| #[trigger] x.events.contains(e) && !is_sipi(e) ==> y.events.contains(e)
+        &&& forall|e: Event| #[trigger]
+            y.events.contains(e) && e.source is Pic ==> x.events.contains(e)
     } else {
         &&& y == Vp { events: y.events, ..x }
         &&& x.events.subset_of(y.events)

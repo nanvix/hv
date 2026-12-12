@@ -575,7 +575,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     vp,
                 ));
                 if held {
-                    proofs::lemma_shut_read(pre@.vp(v), found, vp);
+                    proofs::lemma_shut_read(pre@.vp(v), found, vp, v.partition);
                 }
             }
             if held || apic is Some {
