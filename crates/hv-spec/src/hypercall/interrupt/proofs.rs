@@ -247,10 +247,8 @@ pub proof fn lemma_delivered(s: State, p: PartitionId, took: Map<VpIndex, (nat, 
         assert(s.partitions[q].large.contains(b));
     }
     assert forall|w: VpRef, e: Event|
-        t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
-        w,
-        e.source,
-    ) by {
+        t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(w, e.source)
+        && (e.source is Pic ==> s.vp(w).events.contains(e)) by {
         if w.partition == p && took.contains_key(w.index) {
             assert(w == VpRef { partition: p, index: w.index });
             let event = Event { source: IrqSource::Vmm, vector: took[w.index].0 };
@@ -261,6 +259,9 @@ pub proof fn lemma_delivered(s: State, p: PartitionId, took: Map<VpIndex, (nat, 
         }
     }
     assert(inv_interrupts(t));
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
+    }
 }
 
 } // verus!

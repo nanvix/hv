@@ -104,12 +104,13 @@ pub proof fn lemma_iotlb_evict(pre: State, post: State, e: IotlbEntry)
 {
 }
 
-/// A new pending event with a permitted source preserves the invariant.
+/// A new pending event with a permitted source, not the PIC's, preserves the invariant.
 proof fn lemma_pend(s: State, v: VpRef, e: Event)
     requires
         inv(s),
         s.has_vp(v),
         s.permitted_source(v, e.source),
+        !(e.source is Pic),
     ensures
         inv(pend(s, v, e)),
 {
@@ -255,12 +256,14 @@ pub proof fn lemma_ipi(
     lemma_received(pre, target, ipi_event(pre.running(cpu), kind), receipt);
 }
 
-/// Every newly pending event is either the sender's or the receiver's own error interrupt.
+/// Every newly pending event is either the sender's, which isn't the PIC's, or the receiver's own
+/// error interrupt.
 pub proof fn lemma_received(s: State, v: VpRef, e: Event, receipt: Receipt)
     requires
         inv(s),
         s.has_vp(v),
         s.permitted_source(v, e.source),
+        !(e.source is Pic),
     ensures
         inv(s.with_vp(v, received(s.vp(v), v, e, receipt))),
 {
@@ -268,7 +271,7 @@ pub proof fn lemma_received(s: State, v: VpRef, e: Event, receipt: Receipt)
     assert forall|f: Event| #[trigger] after.events.contains(f) implies s.permitted_source(
         v,
         f.source,
-    ) by {
+    ) && (f.source is Pic ==> s.vp(v).events.contains(f)) by {
         if f != e && !s.vp(v).events.contains(f) {
             assert(f.source == IrqSource::Vp { from: v });
         }
@@ -312,6 +315,9 @@ pub proof fn lemma_invalidate(pre: State, post: State, p: PartitionId)
     assert(post.frames == pre.frames && post.domains == pre.domains && post.devices == pre.devices);
     lemma_shared_kept(pre, post);
     crate::hypercall::memory::proofs::lemma_children_kept(pre, post);
+    assert(inv_pic(post)) by {
+        crate::invariant::pic::lemma_pic_vps(pre, post);
+    }
     // The VPs are unchanged, and so are their run pages and pending events.
     assert forall|v: VpRef, f: Frame|
         post.has_vp(v) && #[trigger] post.vp(v).run_page.contains(

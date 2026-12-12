@@ -142,8 +142,10 @@ flowchart LR
   ([below](#halts-and-wakes)). The VMM then acknowledges its PIC, and injects the vector through the run page as an
   external interrupt that bypasses the vLAPIC's IRR and ISR, so it sets no ISR bit, and the guest's EOI goes to the
   PIC. hv injects that vector only while the vLAPIC accepts the PIC's interrupts, which the guest can change in
-  between: otherwise the vector stays in the run page, untaken, as KVM leaves it in the PIC. Linux masks LINT0 on its
-  APs, and on its BSP once the IOAPIC takes over.
+  between: otherwise the vector stays in the run page, untaken, as KVM leaves it in the PIC. The run page holds one
+  vector, so a VP has one PIC interrupt pending at most, and the model keeps it so: an injection that an exit
+  displaces gives the vector back to the run page only where that holds none or the same one. Linux masks LINT0 on
+  its APs, and on its BSP once the IOAPIC takes over.
 - **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, a fixed
   LINT1 entry always edge-triggered ([below](#choices-where-the-sdm-leaves-room)), an INIT entry latches an INIT as an
   IPI's does, and an ExtINT entry leaves the delivery to the window; an SMI entry, since children have no SMM, and a

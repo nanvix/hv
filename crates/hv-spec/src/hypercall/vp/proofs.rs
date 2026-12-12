@@ -21,6 +21,9 @@ pub proof fn lemma_create(s: State, v: VpRef, run_page: Set<Frame>)
     let t = create(s, v, run_page);
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
+    }
     // The new VP has no events, and the others keep theirs.
     assert forall|w: VpRef, e: Event|
         t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
@@ -53,6 +56,9 @@ pub proof fn lemma_delete(s: State, v: VpRef)
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
     lemma_events_kept(s, t);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
+    }
 }
 
 pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef, len: nat)
@@ -87,6 +93,9 @@ pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
     lemma_events_kept(s, t);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
+    }
     assert forall|c: CpuId, q: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(q) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(q) <= s.last_gen);
@@ -109,6 +118,7 @@ pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<na
     requires
         inv(s),
         idle_child_vp(s, v),
+        event matches Some(vector) ==> vector == 2 || 16 <= vector <= 255,
     ensures
         inv(take_inputs(s, v, dirty, event, window)),
         idle_child_vp(take_inputs(s, v, dirty, event, window), v),
@@ -117,6 +127,7 @@ pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<na
         take_inputs(s, v, dirty, event, window).cpus == s.cpus,
 {
     let events = input_events(s.partitions[v.partition].apic, s.vp(v).events, event);
+    crate::invariant::pic::lemma_input_pic(s.partitions[v.partition].apic, s.vp(v).events, event);
     lemma_vp_update(
         s,
         v,
@@ -233,6 +244,9 @@ pub proof fn lemma_props_update(s: State, p: PartitionId, props: Map<nat, int>)
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
     lemma_events_kept(s, t);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
 }
 
@@ -260,11 +274,9 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
         events,
         ..s.vp(v)
     };
-    // The VMM's events are a child's own (T5), and the others were the VP's.
-    assert forall|e: Event| #[trigger] vp.events.contains(e) implies s.permitted_source(
-        v,
-        e.source,
-    ) by {
+    // The VMM's events are a child's own (T5), and the others were the VP's, the PIC's among them.
+    assert forall|e: Event| #[trigger] vp.events.contains(e) implies s.permitted_source(v, e.source)
+        && (e.source is Pic ==> s.vp(v).events.contains(e)) by {
         broadcast use vstd::set::Set::lemma_map_by_contains;
 
         if !s.vp(v).events.contains(e) {

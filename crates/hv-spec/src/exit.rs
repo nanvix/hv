@@ -1374,11 +1374,16 @@ pub open spec fn untaken(events: Set<Event>, e: Event) -> Set<Event> {
 /// requests, as an IRR bit coalesces them, and the guest, which got none for the first, sees at
 /// least one.
 /// The step changes no register but the vLAPIC's ISR (`untaken_regs`): the VP's pending
-/// interruption is the exit's to set (`saved`, `handled_effect`).
+/// interruption is the exit's to set (`saved`, `handled_effect`). The PIC's event goes back only as
+/// the VP's only one, with an external interrupt's vector (`pic_lone`), as DispatchVp's input leaves
+/// it (`hypercall::vp::input_events`): a stage B VP's run gives the PIC's vector back to the run
+/// page, which holds one vector, only when that holds none or the same one (hv-vp's
+/// `Pic::handled`).
 pub open spec fn untake(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     &&& pre.cpus.contains_key(cpu)
     &&& pre.permitted_source(v, e.source)
+    &&& e.source is Pic ==> pic_lone(pre.vp(v).events.insert(e), e)
     &&& post == pre.with_vp(
         v,
         Vp {

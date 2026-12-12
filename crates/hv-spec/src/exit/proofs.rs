@@ -112,6 +112,9 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
     ) by {
         assert(s.vp(w).events.contains(e));
     }
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
+    }
 }
 
 /// A stage B VP's stop as `vp` preserves the invariant, as `lemma_to_root`'s return does: the VP
@@ -179,6 +182,9 @@ proof fn lemma_halt_stop(s: State, cpu: CpuId, vp: Vp, root: Regs)
         e.source,
     ) by {
         assert(s.vp(w).events.contains(e));
+    }
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
     }
 }
 
@@ -249,7 +255,7 @@ proof fn lemma_apic(
         assert forall|ev: Event| #[trigger] after.events.contains(ev) implies s.permitted_source(
             v,
             ev.source,
-        ) by {
+        ) && (ev.source is Pic ==> vp.events.contains(ev)) by {
             if !vp.events.contains(ev) {
                 // Only `written_events` adds events, each from the VP itself.
                 assert(ev == Event { source: IrqSource::Vp { from: v }, vector: ev.vector });
@@ -369,6 +375,9 @@ pub proof fn lemma_part_update(s: State, q: PartitionId, part: Partition)
         w,
     ) by {}
     assert(inv_vps(t));
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
 }
 
 /// A child VP's access to the hypercall page's MSRs preserves the invariant: it changes only the
@@ -681,7 +690,7 @@ pub proof fn lemma_expire(pre: State, post: State, vp: VpRef, apic: Apic, after:
     assert forall|ev: Event| #[trigger] y.events.contains(ev) implies pre.permitted_source(
         vp,
         ev.source,
-    ) by {
+    ) && (ev.source is Pic ==> x.events.contains(ev)) by {
         if !x.events.contains(ev) {
             // Only `written_events` adds events, each from the VP itself.
             assert(ev == Event { source: IrqSource::Vp { from: vp }, vector: ev.vector });

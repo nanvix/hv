@@ -73,6 +73,17 @@ pub proof fn lemma_create(s: State, id: PartitionId, apic: bool)
     lemma_default_msrs();
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    // The new child has no large pages; the others keep theirs.
+    assert forall|q: PartitionId, b: Gfn|
+        t.is_child(q) && #[trigger] t.partitions[q].large.contains(b) implies large_mapped(
+        t.aspace(q),
+        b,
+    ) by {
+        assert(s.partitions[q].large.contains(b));
+    }
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
+    }
     assert forall|c: CpuId| #[trigger] s.cpus.contains_key(c) implies s.running(c).partition
         != id by {
         lemma_running(s, c);
@@ -93,6 +104,9 @@ pub proof fn lemma_delete(s: State, p: PartitionId)
     assert(t.frames.dom() =~= s.frames.dom());
     lemma_root_kept(s, t.frames);
     lemma_run_pages_kept(s, t);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     assert forall|g: Gfn| !#[trigger] s.aspace(p).contains_key(g) by {
         assert(!s.aspace(p).dom().contains(g));
     }
@@ -184,6 +198,10 @@ pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
 }
 
 } // verus!

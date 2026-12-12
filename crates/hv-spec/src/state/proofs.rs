@@ -303,7 +303,8 @@ pub proof fn lemma_run_pages_outside(s: State, t: State)
 }
 
 /// Changing a VP's registers, activity, pending events, or CPUID table, but not its run state or
-/// run page, preserves the invariant, as long as its pending events keep permitted sources.
+/// run page, preserves the invariant, as long as its pending events keep permitted sources, and its
+/// PIC events are the ones that it had, or one alone (`pic_from`).
 pub proof fn lemma_vp_update(s: State, v: VpRef, vp: Vp)
     requires
         inv(s),
@@ -311,6 +312,7 @@ pub proof fn lemma_vp_update(s: State, v: VpRef, vp: Vp)
         vp.run == s.vp(v).run,
         vp.run_page == s.vp(v).run_page,
         forall|e: Event| #[trigger] vp.events.contains(e) ==> s.permitted_source(v, e.source),
+        pic_from(s.vp(v).events, vp.events),
     ensures
         inv(s.with_vp(v, vp)),
 {
@@ -325,6 +327,9 @@ pub proof fn lemma_vp_update(s: State, v: VpRef, vp: Vp)
         &&& t.vp(w).run == s.vp(w).run
         &&& w != v ==> t.vp(w) == s.vp(w)
     } by {}
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
+    }
     assert(t.aspace(ROOT) == s.aspace(ROOT));
     assert(inv_vps(t));
     // Every partition keeps its large pages and its address space.

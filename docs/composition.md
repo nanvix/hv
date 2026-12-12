@@ -104,9 +104,11 @@ that stays unproven; see each path's "Nothing checks".
   for the IRR (hv-vlapic's `undispatch`); the PIC's vector goes back to the run page instead, with no write of the
   history: the run keeps it as the run page's vector, which the dispatch writes back as it ends. Where a VMM left
   another vector there, the displaced one is lost, with no `Untake`, which hv-spec allows. So the run page's vector
-  changes only when the page held none, and then to the displaced one, from 16 (hv-vp's `Pic::handled` ensures it):
-  the PIC's vector goes back only as the run page's only one. Tying the run page's vector to the VP's PIC event in the
-  model is S15's (#2050).
+  changes only when the page held none, and then to the vector that the entry carried, from 16 (hv-vp's
+  `Pic::handled` ensures it): the PIC's vector goes back only as the run page's only one, as hv-spec's `Untake` puts
+  the PIC's event back only as the VP's only one, with an external interrupt's vector (`pic_lone`). An `Untake` right
+  after the event's injection can always put it back (`invariant::pic::lemma_untake_pic`). Tying the run page's one
+  vector to the VP's one PIC event in the model is S15's (#2050).
 - **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
   and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
   delivery, an injection's take, an expiry, a halt's, an access's write, or a call's: DispatchVp's, SetVpState's), makes
@@ -125,7 +127,7 @@ that stays unproven; see each path's "Nothing checks".
   to the side, INIT's reset of the vLAPIC and its wait for a SIPI, then a SIPI's start; and the halt decision for a VP
   that's halted or waits for a SIPI, which leaves the VP active if it wakes. That write is a stutter when it changes
   nothing. A VP that doesn't wake isn't entered: the dispatch returns the decision's window exit or `halted`
-  (`halt_now`). The run page's PIC vector stays in the run page, which the model's DispatchVp makes the VP's
+  (`halt_now`). The run page's PIC vector stays in the run page, which the model's DispatchVp makes the VP's only
   PIC event. A stage B VP's HLT is one step too (`StageBHlt`), in a hold of the same kind, once hv completed the
   instruction: the expiry first if it's due, then the HLT's write, its halt and decision, which leaves the VP active
   if it wakes, so that the run's next plan injects what woke it; otherwise the run ends with the decision's window
@@ -205,6 +207,11 @@ that stays unproven; see each path's "Nothing checks".
   activity, a shutdown, which only its record holds. Its side is then never halted (hv-vp's `apic::shut`), so the
   scan's wake bit for it is clear, and the scan's wake bitmap is T7's `wakes` of its holds and receipts (hv-vp's
   `Directory::lemma_wakes`), which `write_wake` encodes on the output page.
+  Each visited VP's step keeps its PIC event apart, as the one that its vector stands for (hv-virt's
+  `pic_alone`). That holds of every VP that a visit finds, whichever CPU runs it, parked-shut ones included:
+  hv-spec's invariant keeps each VP's PIC events to one at most, with an external interrupt's vector
+  (`invariant::inv_pic`), and every state between the holds meets it (`runs_settle`), so the vector of that one
+  stands for it (hv-virt's `event::proofs::lemma_pic_alone`).
   Connecting the finalized runtime and its per-VP histories remains part of #2049.
   In setup only the VP port reaches the sides, and the single-state call still applies.
 - **A hypercall** other than DispatchVp or the finalized call above is one transition, from its VMCALL exit to
