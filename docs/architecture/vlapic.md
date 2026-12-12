@@ -123,6 +123,9 @@ flowchart LR
   A LINT scan uses the actual pin result, including a named drop that leaves delivery to the PIC.
   The receiver's modeled step keeps the run page's PIC event separate: even if its vector equals a
   fixed LINT vector or an error vector, the pulse neither consumes it nor attributes it to the vLAPIC.
+  The scan visits a parked-shut VP like any other: the receipt reads only its APIC, and its step keeps
+  its own activity, a shutdown, which only its record holds. Its APIC side is never halted then
+  ([below](#halts-and-wakes)), so its wake bit is clear, as the model's wake set leaves it out.
   All four paths return the wake bitmap and whether no destination matched. In that case the scan increments
   the child's `Stats` counter once, after the last hold. The counter starts at zero when the partition ID is
   allocated to a new child. The finalized VP port validates the full request before touching a receiver,
