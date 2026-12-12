@@ -194,6 +194,10 @@ that stays unproven; see each path's "Nothing checks".
   (#2050) maps hv's finalized return to T7's `execution`, with the holds that hv actually took, that clause is T6 for
   it. Through the scan the partition table keeps its fields and its view of the VPs unchanged (#2303); the
   receivers' APIC sides change under their own locks, and the VP port keeps its own empty-destination counter.
+  A visited VP that is parked shut has a step too: its receipt reads only its APIC, and the step keeps its own
+  activity, a shutdown, which only its record holds. Its side is then never halted (hv-vp's `apic::shut`), so the
+  scan's wake bit for it is clear, and the scan's wake bitmap is T7's `wakes` of its holds and receipts (hv-vp's
+  `Directory::lemma_wakes`), which `write_wake` encodes on the output page.
   Connecting the finalized runtime and its per-VP histories remains part of #2049.
   In setup only the VP port reaches the sides, and the single-state call still applies.
 - **A hypercall** other than DispatchVp or the finalized call above is one transition, from its VMCALL exit to
