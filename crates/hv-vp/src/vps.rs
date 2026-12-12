@@ -260,16 +260,17 @@ fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     }
 }
 
-/// Stops hv if the APIC side of a shut-down VP (`shut`), which a hold of it found dirty
-/// (`dirty`), took a write since the port last marked it that wasn't a delivery. While the port
-/// holds the VP, or parked it shut, only a dispatch would make one, and none runs the VP: a
-/// dispatch makes those only in the side of the slot that it holds, the one that its APIC bus names
-/// (`child::ApicBus::slot`). So that contradicts the port, as a slot that holds no side does. A
-/// VP that its dispatch's run shut down doesn't reach it: the run's writes mark the side dirty,
-/// but the glue parks the VP shut with a stale view (`park_shut`), and the port's first hold of it
-/// refreshes the view from the side (`side`), whose hold marks the side before any check. Nor do
-/// FinalizePartition's and DeleteVp's writes: no VP in setup is shut down, FinalizePartition parks
-/// every VP idle, whose next hold marks the side too, and DeleteVp's VP is gone.
+/// Stops hv if the APIC side of a shut-down VP (`shut`), which a hold of it found dirty (`dirty`),
+/// took a write since the port last marked it that wasn't a delivery. While the port holds the VP,
+/// or parked it shut, only a dispatch would make one, and none runs the VP: a dispatch makes those,
+/// by the dispatch's and its run's code, which is reviewed but not proven (#2302), only in the side
+/// of the slot that it holds, the one that its APIC bus names (`child::ApicBus::slot`). So that
+/// contradicts the port, as a slot that holds no side does. A VP that its dispatch's run shut down
+/// doesn't reach it: the run's writes mark the side dirty, but the glue parks the VP shut with a
+/// stale view (`park_shut`), and the port's first hold of it refreshes the view from the side
+/// (`side`), whose hold marks the side before any check. Nor do FinalizePartition's and DeleteVp's
+/// writes: no VP in setup is shut down, FinalizePartition parks every VP idle, whose next hold
+/// marks the side too, and DeleteVp's VP is gone.
 fn check_clean(shut: bool, dirty: bool)
     ensures
         !(shut && dirty),
