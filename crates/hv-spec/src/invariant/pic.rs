@@ -99,4 +99,37 @@ pub proof fn lemma_input_pic(apic: bool, events: Set<Event>, event: Option<nat>)
 {
 }
 
+/// `exit::untake`'s bound on the PIC's events leaves the step to them: once hv injects a VP's PIC
+/// event (`exit::inject`), which takes every PIC event of the VP's (`exit::untaken`), and so all of
+/// them, as the invariant keeps one at most, an `Untake` can put it back, as hv-vp's
+/// `Pic::handled` gives the run page's vector back when an exit displaces its injection.
+pub proof fn lemma_untake_pic(s: State, t: State, cpu: CpuId, e: Event)
+    requires
+        inv(s),
+        crate::exit::inject(s, t, cpu, e),
+        e.source is Pic,
+    ensures
+        exists|post: State| crate::exit::untake(t, post, cpu, e),
+{
+    let v = s.running(cpu);
+    crate::state::proofs::lemma_running(s, cpu);
+    lemma_pic_one(s, v);
+    assert(pic_lone(s.vp(v).events, e));
+    assert forall|f: Event| #[trigger]
+        t.vp(v).events.insert(e).contains(f) && f.source is Pic implies f == e by {
+        if f != e {
+            assert(s.vp(v).events.contains(f));
+        }
+    }
+    let post = t.with_vp(
+        v,
+        Vp {
+            regs: crate::exit::untaken_regs(t.partitions[v.partition].apic, t.vp(v), e),
+            events: t.vp(v).events.insert(e),
+            ..t.vp(v)
+        },
+    );
+    assert(crate::exit::untake(t, post, cpu, e));
+}
+
 } // verus!
