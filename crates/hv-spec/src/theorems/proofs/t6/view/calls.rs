@@ -218,8 +218,10 @@ proof fn lemma_view_latches(s1: State, s2: State, p: PartitionId, v: VpRef)
 }
 
 /// DispatchVp of a VP of `p` acts alike on states that `p` can't tell apart: it takes the VMM's
-/// inputs into the VP and applies its latches, and then hands `cpu` to the VP, or returns at once,
-/// changing only the VP's window request and the root VP, outside `p`.
+/// inputs into the VP and applies its latches, and then hands `cpu` to the VP
+/// (`lemma_observed_enter`), or returns at once (`lemma_observed_return`). It takes only the facts
+/// that it uses of the call's validity, which it would otherwise unfold, and each end has a lemma of
+/// its own, so that each proof stays small.
 proof fn lemma_observed_dispatch(
     s1: State,
     s2: State,
@@ -232,14 +234,12 @@ proof fn lemma_observed_dispatch(
     requires
         p != ROOT,
         keeps_view(s1, s2, p),
-        valid(s1, call),
-        valid(s2, call),
+        s1.partitions.contains_key(p),
         call is DispatchVp,
-        names(call, p),
+        call->DispatchVp_vp.partition == p,
     ensures
         keeps_view(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
 {
-    let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
     match call {
         Call::DispatchVp { vp, dirty, event, window, .. } => {
             let (x1, x2) = (
@@ -254,16 +254,7 @@ proof fn lemma_observed_dispatch(
             );
             lemma_view_latches(x1, x2, p, vp);
             if out is Halt && !(out->decision is Wake) {
-                // The call returns at once: the VP's window request clears, and the root VP,
-                // outside `p`, gets the outcome.
-                let r = VpRef { partition: ROOT, index: cpu };
-                lemma_view_with_vp(i1, i2, p, vp, t1.vp(vp));
-                let (k1, k2) = (i1.with_vp(vp, t1.vp(vp)), i2.with_vp(vp, t2.vp(vp)));
-                lemma_keeps_view_vp(k1, p, r, t1.vp(r));
-                lemma_keeps_view_vp(k2, p, r, t2.vp(r));
-                assert(t1 == k1.with_vp(r, t1.vp(r)));
-                assert(t2 == k2.with_vp(r, t2.vp(r)));
-                lemma_keeps_view_both(k1, k2, t1, t2, p);
+                lemma_observed_return(i1, i2, p, cpu, vp, out->decision, len);
             } else {
                 // The call enters the VP, active if it slept.
                 let (e1, e2) = if out is Halt {
@@ -277,22 +268,79 @@ proof fn lemma_observed_dispatch(
                 if out is Halt {
                     lemma_view_with_vp(i1, i2, p, vp, e1.vp(vp));
                 }
-                let (f1, f2) = (
-                    crate::exit::flush::fresh(e1, vp),
-                    crate::exit::flush::fresh(e2, vp),
-                );
-                crate::exit::proofs::lemma_fresh_shape(e1, vp);
-                crate::exit::proofs::lemma_fresh_shape(e2, vp);
-                lemma_view_with_partition(e1, e2, p, f1.partitions[p], f2.partitions[p]);
-                let (r1, r2) = (f1.with_vp(vp, t1.vp(vp)), f2.with_vp(vp, t2.vp(vp)));
-                lemma_view_with_vp(f1, f2, p, vp, t1.vp(vp));
-                lemma_view_cpu(r1, r2, p, cpu, t1.cpus[cpu], t2.cpus[cpu]);
-                assert(t1 == State { cpus: r1.cpus.insert(cpu, t1.cpus[cpu]), ..r1 });
-                assert(t2 == State { cpus: r2.cpus.insert(cpu, t2.cpus[cpu]), ..r2 });
+                lemma_observed_enter(e1, e2, p, cpu, vp, len);
             }
         },
         _ => {},
     }
+}
+
+/// DispatchVp's return at once, without entering VP `v` of `p`, acts alike on states that `p` can't
+/// tell apart: the VP's window request clears, and the root VP, outside `p`, gets the outcome.
+proof fn lemma_observed_return(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    cpu: CpuId,
+    v: VpRef,
+    decision: crate::exit::Halt,
+    len: nat,
+)
+    requires
+        p != ROOT,
+        keeps_view(s1, s2, p),
+        s1.partitions.contains_key(p),
+        v.partition == p,
+        !(decision is Wake),
+    ensures
+        keeps_view(
+            crate::hypercall::vp::halt_now(s1, cpu, v, decision, len),
+            crate::hypercall::vp::halt_now(s2, cpu, v, decision, len),
+            p,
+        ),
+{
+    let (t1, t2) = (
+        crate::hypercall::vp::halt_now(s1, cpu, v, decision, len),
+        crate::hypercall::vp::halt_now(s2, cpu, v, decision, len),
+    );
+    let r = VpRef { partition: ROOT, index: cpu };
+    lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
+    let (k1, k2) = (s1.with_vp(v, t1.vp(v)), s2.with_vp(v, t2.vp(v)));
+    lemma_keeps_view_vp(k1, p, r, t1.vp(r));
+    lemma_keeps_view_vp(k2, p, r, t2.vp(r));
+    assert(t1 == k1.with_vp(r, t1.vp(r)));
+    assert(t2 == k2.with_vp(r, t2.vp(r)));
+    lemma_keeps_view_both(k1, k2, t1, t2, p);
+}
+
+/// DispatchVp's entry into VP `v` of `p` acts alike on states that `p` can't tell apart: the CPU
+/// drops the VP's stale translations, and runs the VP, which `p`'s view holds.
+proof fn lemma_observed_enter(s1: State, s2: State, p: PartitionId, cpu: CpuId, v: VpRef, len: nat)
+    requires
+        p != ROOT,
+        keeps_view(s1, s2, p),
+        s1.partitions.contains_key(p),
+        v.partition == p,
+    ensures
+        keeps_view(
+            crate::hypercall::vp::dispatch(s1, cpu, v, len),
+            crate::hypercall::vp::dispatch(s2, cpu, v, len),
+            p,
+        ),
+{
+    let (t1, t2) = (
+        crate::hypercall::vp::dispatch(s1, cpu, v, len),
+        crate::hypercall::vp::dispatch(s2, cpu, v, len),
+    );
+    let (f1, f2) = (crate::exit::flush::fresh(s1, v), crate::exit::flush::fresh(s2, v));
+    crate::exit::proofs::lemma_fresh_shape(s1, v);
+    crate::exit::proofs::lemma_fresh_shape(s2, v);
+    lemma_view_with_partition(s1, s2, p, f1.partitions[p], f2.partitions[p]);
+    let (r1, r2) = (f1.with_vp(v, t1.vp(v)), f2.with_vp(v, t2.vp(v)));
+    lemma_view_with_vp(f1, f2, p, v, t1.vp(v));
+    lemma_view_cpu(r1, r2, p, cpu, t1.cpus[cpu], t2.cpus[cpu]);
+    assert(t1 == State { cpus: r1.cpus.insert(cpu, t1.cpus[cpu]), ..r1 });
+    assert(t2 == State { cpus: r2.cpus.insert(cpu, t2.cpus[cpu]), ..r2 });
 }
 
 /// AssertVirtualInterrupt in `p` acts alike on states that `p` can't tell apart: what it delivers
