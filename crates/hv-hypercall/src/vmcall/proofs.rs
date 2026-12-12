@@ -57,6 +57,7 @@ pub proof fn lemma_hypercall(
         hypercall(pre, returned(mid, cpu, outcome, len), cpu, hc, outcome, len),
         pool_moves(returned(mid, cpu, outcome, len), returned(post, cpu, outcome, len)),
 {
+    reveal(ran);
     if let Hypercall::Simple { call } = hc {
         if outcome.status == Some(Status::Success) {
             assert(effect(pre, 0, call, outcome.out[0], 0) == effect(
@@ -103,6 +104,8 @@ pub proof fn lemma_t7(
                 &&& encodes(ret, regs.rcx, outcome)
             },
 {
+    reveal(handled);
+    reveal(handled_in);
     let (lin, after) = choose|lin: State, after: State|
         {
             &&& runs_settle(pre, lin, cpu)
@@ -209,9 +212,7 @@ pub(super) proof fn lemma_handled(
     ensures
         handled_in(s, post, regs, i.page, out_page, ret),
 {
-    hide(decode);
-    hide(ran);
-    hide(wrote);
+    reveal(handled_in);
 }
 
 /// A VMCALL from CPU `cpu` that was handled in the state `lin` that it found, which other CPUs'
@@ -235,8 +236,7 @@ pub(super) proof fn lemma_settled(
     ensures
         handled(pre, post, cpu, regs, page, out_page, ret),
 {
-    hide(runs_settle);
-    hide(handled_in);
+    reveal(handled);
 }
 
 /// A VMCALL from CPU `cpu` that was handled in `pre` itself, as the calls that read no VP are,
@@ -310,6 +310,8 @@ pub(super) proof fn lemma_simple(
         pool_moves(simple_mid(pre, hc, s, out), post),
         wrote(pre, i, hc, simple_outcome(s, out), page),
 {
+    reveal(ran);
+    reveal(simple_mid);
     if hc is Malformed {
         lemma_pool_moves_refl(pre);
     }
@@ -327,6 +329,7 @@ pub(super) proof fn lemma_malformed(pre: State, i: Inputs, s: AbiStatus, reps: u
         pool_moves(pre, pre),
         decode(pre, i) is Malformed,
 {
+    reveal(ran);
     lemma_pool_moves_refl(pre);
 }
 
@@ -342,6 +345,7 @@ pub(super) proof fn lemma_invalid_header(pre: State, i: Inputs, reps: u16)
         pool_moves(pre, pre),
         decode(pre, i) is Malformed,
 {
+    reveal(ran);
     lemma_pool_moves_refl(pre);
 }
 
@@ -374,6 +378,7 @@ pub(super) proof fn lemma_reps(
         pool_moves(rep::spec::reached(pre, call, input, outs, end as nat), post),
         forall|i: Inputs| wrote(pre, i, hc, rep_outcome(end, status, outs), pages.1),
 {
+    reveal(ran);
 }
 
 /// Once a VMCALL passes the generic checks, it decodes as its class decodes it; and a call's
