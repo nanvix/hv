@@ -182,7 +182,14 @@ that stays unproven; see each path's "Nothing checks".
   inputs `lemma_stable_results` and `lemma_stable_effect` relate these observations to the single-state call,
   even with an unvisited suffix. They do not prove that a concurrent run had a partition-wide observation
   point. T7 relates these steps and their intervening `runs_settle` intervals to one `InterruptReturn`, which
-  updates only the caller's registers. Connecting the finalized runtime and its per-VP histories remains part of #2049.
+  updates only the caller's registers. T6 states what that return carries over the scan (`t6_scan_returned`): which
+  VPs a scan visits follows from the partition's membership, where a lowest-priority scan stops and the wake set and
+  the empty-destination flag from the holds, each the visited VP as its visit found it. So two runs that start the
+  call in states that the child can't tell apart, and whose visits find its view alike, return alike. Once S15
+  (#2050) maps hv's finalized return to T7's `execution`, with the holds that hv actually took, that clause is T6 for
+  it. Through the scan the partition table keeps its fields and its view of the VPs unchanged (#2303); the
+  receivers' APIC sides change under their own locks, and the VP port keeps its own empty-destination counter.
+  Connecting the finalized runtime and its per-VP histories remains part of #2049.
   In setup only the VP port reaches the sides, and the single-state call still applies.
 - **A hypercall** other than DispatchVp or the finalized call above is one transition, from its VMCALL exit to
   the return to the root: its hypercall step and its pool moves (a run of PoolTake and PoolRelease steps,

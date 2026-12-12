@@ -509,7 +509,9 @@ under WHPX, and QEMU's TCG.
     its VMM, its partition's VPs and its own vLAPIC. The decision of what to inject stays in the verified vLAPIC.
 - **T6:** a child's view gains its VPs' APIC state and activity. hv's choices in its steps depend only on that view
   and the step's inputs: the lowest-priority receiver, and the timer's expiry against the platform's clock. The wake
-  sets and EOI messages that the VMM gets name only the child's own VPs.
+  sets and EOI messages that the VMM gets name only the child's own VPs. Which VPs a finalized call visits, where a
+  lowest-priority one stops, and its wake set and empty-destination flag follow from the child's membership and its
+  VPs as the holds found them, one VP at a time, whatever other partitions hold.
 - **T7:**
   - The stage B flag, the destination-based call, the APIC state type, the registers, the halted outcome, and the
     run page's new fields join hv-spec's ABI model, with their refinements.
