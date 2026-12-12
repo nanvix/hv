@@ -68,6 +68,9 @@ use vstd::raw_ptr::Provenance;
 #[cfg(verus_only)]
 use vstd::set_lib::set_int_range;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
 /// The memory operand of `lgdt` and `lidt` (SDM Vol. 3A §3.5.1).
 #[repr(C, packed)]
 struct TableRegister {
@@ -321,8 +324,8 @@ pub spec const EFER_LME: u64 = 0x100;
 pub spec const EFER_LMA: u64 = 0x400;
 
 /// The VMCS fields that the model reads, by encoding (SDM Vol. 3C Appendix B): the VM-execution,
-/// VM-exit, and VM-entry controls; the VM-instruction error; and the host-state fields that a VM
-/// exit loads.
+/// VM-exit, and VM-entry controls; the VM-instruction error and the exit reason; and the
+/// host-state fields that a VM exit loads.
 pub spec const FIELD_VPID: u32 = 0x0000;
 
 pub spec const FIELD_IO_BITMAP_A: u32 = 0x2000;
@@ -360,6 +363,8 @@ pub spec const FIELD_ENTRY_INSTRUCTION_LENGTH: u32 = 0x401a;
 pub spec const FIELD_PROC2: u32 = 0x401e;
 
 pub spec const FIELD_INSTRUCTION_ERROR: u32 = 0x4400;
+
+pub spec const FIELD_EXIT_REASON: u32 = 0x4402;
 
 pub spec const FIELD_HOST_TR: u32 = 0x0c0c;
 
@@ -454,14 +459,23 @@ pub open spec fn field_mask(e: u32) -> u64 {
     }
 }
 
-/// Whether a VM exit took the fields of a VMCS from `f` to `g`: it kept the controls and the host
-/// state, but cleared the valid bit of the VM-entry interruption-information field (SDM Vol. 3C
-/// §27.8.3), and may have written the VM-exit information and the guest state.
+/// Whether a VM exit took the fields of a VMCS from `f` to `g` (SDM Vol. 3C §30.2): it kept the
+/// controls and the host state, but cleared the valid bit of the VM-entry interruption-information
+/// field, unless bit 31 of the exit reason says that it ends a VM entry that failed, which leaves
+/// the bit (§29.8), and may have stored the guest's IA32_EFER.LMA, which the model doesn't track,
+/// in the "IA-32e mode guest" VM-entry control (bit 9), as a processor with IA32_VMX_MISC[5] does.
+/// It may also have written the VM-exit information and the guest state.
 pub open spec fn exit_fields(f: spec_fn(u32) -> u64, g: spec_fn(u32) -> u64) -> bool {
-    &&& g(FIELD_ENTRY_INTERRUPTION) == f(FIELD_ENTRY_INTERRUPTION) & 0x7fff_ffff
+    &&& g(FIELD_ENTRY_INTERRUPTION) == if bit(g(FIELD_EXIT_REASON), 31) {
+        f(FIELD_ENTRY_INTERRUPTION)
+    } else {
+        f(FIELD_ENTRY_INTERRUPTION) & 0x7fff_ffff
+    }
+    &&& g(FIELD_ENTRY) & !0x200u64 == f(FIELD_ENTRY) & !0x200u64
     &&& forall|e: u32|
-        e != FIELD_ENTRY_INTERRUPTION && (field_type(e) == 0 || field_type(e) == 3)
-            ==> #[trigger] g(e) == f(e)
+        e != FIELD_ENTRY_INTERRUPTION && e != FIELD_ENTRY ==> {
+            field_type(e) == 0 || field_type(e) == 3 ==> #[trigger] g(e) == f(e)
+        }
 }
 
 /// The tags of the mappings that a guest with VM-execution controls `c` uses: its EPTP, and its
@@ -879,16 +893,16 @@ impl State {
         self.sets(post, c, Processor { dr7: value, ..self.cpus[c] })
     }
 
-    /// A MOV of DR0 with DR7.GD set, which raises a general-detect #DB that hv's handler resumes,
-    /// after it clears GD and resets DR6, so that the MOV completes: a write of `value`, with
-    /// `write`, or a read (`general_detect_write_dr0`, `general_detect_read_dr0`).
-    pub open spec fn general_detect(self, post: State, c: CpuId, write: Option<u64>) -> bool {
+    /// The general-detect #DB that a MOV to or from a debug register on processor `c` raises
+    /// before it executes, while DR7.GD is set (SDM Vol. 3B §20.2.4), with hv's #DB handler, which
+    /// resumes the MOV (`exception::general_detect` in hv): delivering the #DB sets DR6.BD and
+    /// clears GD, so that the handler and then the MOV can access the debug registers, and the
+    /// handler resets DR6. hv sets GD only to test its handler (`general_detect_write_dr0`,
+    /// `general_detect_read_dr0`), but a guest's GD survives #VMEXIT (`svm_exit`).
+    pub open spec fn general_detect(self, post: State, c: CpuId) -> bool {
         let (p, q) = (self.cpus[c], post.cpus[c]);
-        let dr = match write {
-            Some(value) => p.dr.update(0, value),
-            None => p.dr,
-        };
-        self.sets(post, c, Processor { dr, dr6: q.dr6, dr7: q.dr7, ..p })
+        &&& p.dr7 & DR7_GD != 0
+        &&& self.sets(post, c, Processor { dr6: q.dr6, dr7: p.dr7 & !DR7_GD, ..p })
     }
 
     /// XSETBV of `value` to XCR0 (`xsetbv`).
@@ -1246,8 +1260,8 @@ impl State {
     /// processor loads its host state from the current VMCS, and the guest may have left CR2, DR0
     /// to DR3, and DR6 changed, and IA32_EFER and IA32_PAT, unless the VMCS loads them, with
     /// controls within the model, which use no MSR-load list. The VM exit writes the VMCS's
-    /// VM-exit information and guest state, and the trampoline writes IA32_SPEC_CTRL, which the
-    /// model doesn't track.
+    /// VM-exit information, its guest state, and two VM-entry controls (`exit_fields`), and the
+    /// trampoline writes IA32_SPEC_CTRL, which the model doesn't track.
     pub open spec fn vmx_exit(self, post: State, c: CpuId) -> bool {
         let (p, q) = (self.cpus[c], post.cpus[c]);
         &&& self.cpus.contains_key(c)
@@ -1337,8 +1351,8 @@ impl State {
     /// A #VMEXIT on processor `c`, back to hv through `svm_enter` (APM §15.6): the processor loads
     /// the host state that VMRUN saved and writes the VMCB, the trampoline saves the guest's
     /// VMLOAD state in the VMCB and loads the host's, which sets TR, clears RFLAGS.IF, and sets
-    /// GIF. The guest may have left CR2, the debug registers, and, unless XSETBV is intercepted,
-    /// XCR0 changed.
+    /// GIF. The guest may have left CR2, the debug registers, DR7.GD included (`general_detect`),
+    /// and, unless XSETBV is intercepted, XCR0 changed.
     pub open spec fn svm_exit(self, post: State, c: CpuId) -> bool {
         let (p, q) = (self.cpus[c], post.cpus[c]);
         &&& self.cpus.contains_key(c)
@@ -1748,7 +1762,7 @@ pub unsafe fn write_cr4(value: u64)
 // The debug registers (`dr`).
 /// Reads debug-address register DR`n`.
 ///
-/// Modeled by `State::unchanged`.
+/// Modeled by `State::unchanged`, after `State::general_detect` if DR7.GD is set.
 #[verifier::external_body]
 pub fn read_dr(n: u8) -> u64
     requires
@@ -1772,7 +1786,7 @@ pub fn read_dr(n: u8) -> u64
 /// Writes `value` to debug-address register DR`n`. Any 64-bit value goes: the processor doesn't
 /// check that it's canonical, and a breakpoint at an address that isn't never matches.
 ///
-/// Modeled by `State::write_dr`.
+/// Modeled by `State::write_dr`, after `State::general_detect` if DR7.GD is set.
 #[verifier::external_body]
 pub fn write_dr(n: u8, value: u64)
     requires
@@ -1794,7 +1808,7 @@ pub fn write_dr(n: u8, value: u64)
 
 /// Reads DR6. Its bits 63:32 are reserved and read as 0.
 ///
-/// Modeled by `State::unchanged`.
+/// Modeled by `State::unchanged`, after `State::general_detect` if DR7.GD is set.
 #[verifier::external_body]
 pub fn read_dr6() -> (value: u64)
     ensures
@@ -1810,7 +1824,7 @@ pub fn read_dr6() -> (value: u64)
 
 /// Writes `value` to DR6, whose bits 63:32 are reserved: setting one raises #GP.
 ///
-/// Modeled by `State::write_dr6`.
+/// Modeled by `State::write_dr6`, after `State::general_detect` if DR7.GD is set.
 #[verifier::external_body]
 pub fn write_dr6(value: u64)
     requires
@@ -1824,7 +1838,7 @@ pub fn write_dr6(value: u64)
 
 /// DR7's GD (bit 13), with which an access of a debug register raises a general-detect #DB (SDM
 /// Vol. 3B §20.2.4).
-pub const DR7_GD: u64 = 1 << 13;
+pub const DR7_GD: u64 = 0x2000;
 
 /// DR7's value at reset, which enables no breakpoint (SDM Vol. 3B §20.2.4).
 pub const DR7_RESET: u64 = 0x400;
@@ -1832,7 +1846,7 @@ pub const DR7_RESET: u64 = 0x400;
 /// Writes `value` to DR7, whose bits 63:32 are reserved: setting one raises #GP. hv sets no
 /// breakpoint of its own, so it writes DR7 only to test its #DB handler, and to reset DR7 after.
 ///
-/// Modeled by `State::write_dr7`.
+/// Modeled by `State::write_dr7`, after `State::general_detect` if DR7.GD is set.
 ///
 /// # Safety
 ///
@@ -1853,8 +1867,8 @@ pub unsafe fn write_dr7(value: u64)
 /// address, and what DR7 and DR6 read. With GD, the MOV raises a general-detect #DB, whose
 /// delivery clears GD, and which hv's #DB handler resumes at the MOV, so that it completes.
 ///
-/// Modeled by `State::write_dr7`, `State::general_detect` with `Some(value)`, and
-/// `State::unchanged`, in turn.
+/// Modeled by `State::write_dr7`, `State::general_detect`, `State::write_dr` with `n` 0, and
+/// `State::unchanged`, in turn, after `State::general_detect` if DR7.GD is set to begin with.
 ///
 /// # Safety
 ///
@@ -1910,8 +1924,8 @@ pub unsafe fn general_detect_write_dr0(value: u64, rex: bool) -> (u64, u64, u64)
 /// and DR6 read, and what DR0 read. With GD, the MOV raises a general-detect #DB, as for
 /// [`general_detect_write_dr0`].
 ///
-/// Modeled by `State::write_dr7`, `State::general_detect` with `None`, and `State::unchanged`, in
-/// turn.
+/// Modeled by `State::write_dr7`, `State::general_detect`, and `State::unchanged`, in turn, after
+/// `State::general_detect` if DR7.GD is set to begin with.
 ///
 /// # Safety
 ///
