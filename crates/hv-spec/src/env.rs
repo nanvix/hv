@@ -355,7 +355,8 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
 /// add pending events there too, since a receipt sets IRR bits and clears none
 /// (`proofs::lemma_fixed_irr`), and one event may go: an INIT that latches drops a latched SIPI,
 /// which it would have overtaken (`latch`). None that they add is the PIC's: only DispatchVp's input
-/// makes one pending, which a shut-down VP doesn't take (`hypercall::vp::input_events`).
+/// makes one pending, which a shut-down VP doesn't take (`hypercall::vp::input_events`), and only
+/// an `Untake` puts one back, at the VP that a CPU runs (`exit::untake`), which an idle VP isn't.
 pub open spec fn shut_run(apic: bool, x: Vp, y: Vp) -> bool {
     if apic {
         &&& y == Vp { regs: y.regs, events: y.events, ..x }
