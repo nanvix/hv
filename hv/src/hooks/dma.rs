@@ -13,6 +13,7 @@ use hv_mm::table::{FrameTable, Owner};
 
 use crate::log::{error, info};
 use crate::ports::iommu::AmdVi;
+use crate::stop;
 use crate::vtd::{self, Vtd};
 
 /// The PCI configuration space (ECAM) that OVMF sets up on QEMU's q35 machine.
@@ -93,10 +94,14 @@ pub fn remap(amdvi: &mut AmdVi) {
         Ok(()) => {
             info!("DMA probe: AMD-Vi invalidated the edu's device table entry, {device:#06x}")
         }
-        Err(failed) => error!(
-            "DMA probe: AMD-Vi's invalidation of {device:#06x} failed on IOMMU {} ({:?})",
-            failed.iommu, failed.error
-        ),
+        // A failed request may not have invalidated, and leaves AMD-Vi without its invariant
+        // (`AmdVi::wf`), which hv's later calls need: hv stops, as after a failed drain.
+        Err(failed) => stop::fatal(|| {
+            error!(
+                "DMA probe: AMD-Vi's invalidation of {device:#06x} failed on IOMMU {} ({:?})",
+                failed.iommu, failed.error
+            )
+        }),
     }
 }
 
