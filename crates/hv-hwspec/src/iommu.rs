@@ -3,9 +3,11 @@
 
 //! The hardware's steps that hv-partition's IOMMU port names, over a vendor's model of an IOMMU
 //! (docs/architecture/verification.md, "The IOMMU port over the vendors"). This module models no
-//! hardware: its relations have no bodies. Each vendor's instance, which hv-iommu verifies, gives
-//! them the vendor's model's relations: `vtd` and `iotlb`'s for VT-d, and `amdvi` and
-//! `amdvi::cache`'s for AMD-Vi.
+//! hardware: its relations have no bodies. Each vendor's instance in hv-iommu binds them to
+//! relations of the vendor's model: `vtd` and `iotlb`'s for VT-d, and `amdvi` and `amdvi::cache`'s
+//! for AMD-Vi. Verus checks the instances against the lemmas stated over them, which rejects a
+//! relation too weak for those lemmas, but not which relation stands for each step: that's a
+//! trusted assumption (docs/TRUSTED.md).
 
 #[cfg(verus_only)]
 use crate::addr::{PhysAddr, PhysMem};

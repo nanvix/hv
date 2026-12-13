@@ -7,7 +7,9 @@
 //! capabilities and the root table's address) and hv-hwspec's `iotlb`. An eviction is `iotlb`'s
 //! `vtd_evicts`. VT-d's model (`VtdModel`), hv-hwspec's `IommuModel` for VT-d, takes each of them
 //! as the relation of the same name, and `Iommu`'s lemmas that the port forwards are stated over
-//! it.
+//! it. Verus checks those lemmas, so a relation too weak for them fails, but not that each relation
+//! is the hardware's step: one stronger than it, such as `false`, still verifies. Which relation
+//! stands for each step is a trusted assumption (docs/TRUSTED.md).
 
 use hv_hwspec::addr::PhysAddr;
 use hv_hwspec::iommu::IommuModel;

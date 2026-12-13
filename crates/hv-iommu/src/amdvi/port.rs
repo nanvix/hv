@@ -4,7 +4,10 @@
 //! AMD-Vi's hardware steps, as hv-partition's `Iommu` port names them: AMD-Vi's model
 //! (`AmdViModel`), hv-hwspec's `IommuModel` over what hv-hwspec's `amdvi` reads of an IOMMU's
 //! registers (`AmdVi::hw`) and `amdvi::cache`'s caches, with `amdvi::cache`'s relations at those
-//! registers. `AmdVi`'s lemmas that the port forwards are stated over it.
+//! registers. `AmdVi`'s lemmas that the port forwards are stated over it. Verus checks those
+//! lemmas, so a relation too weak for them fails, but not that each relation is the hardware's
+//! step: one stronger than it, such as `false`, still verifies. Which relation stands for each step
+//! is a trusted assumption (docs/TRUSTED.md).
 
 use hv_hwspec::amdvi::AmdViRegs;
 use hv_hwspec::amdvi::cache::AmdViCache;
