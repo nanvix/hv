@@ -56,6 +56,9 @@ const LOG_READS: usize = 32;
 const LOG_BYTES: usize = 24;
 /// The longest line that the case looks for in hv's log.
 const LINE_MAX: usize = 128;
+/// How many LogRead calls `settled_end` makes at most: an AMD IOMMU's event log, as hv sets it
+/// up, holds 255 faults, which hv logs 64 at a time.
+const SETTLE_READS: usize = 16;
 
 #[repr(C, align(4096))]
 struct Page([u64; WORDS]);
@@ -238,7 +241,7 @@ pub fn run(h: &mut Harness) {
     if !withdrawn {
         return;
     }
-    let start = log_end();
+    let start = settled_end();
     h.check(
         "edu copies to the page again once the root has it back, and the IOMMU records no fault",
         edu.copy() && start.and_then(|start| logged(start, &any_fault)) == Some(false),
@@ -311,6 +314,21 @@ impl Display for Line {
 /// The end of hv's log, which LogRead returns for a position past it.
 fn log_end() -> Option<u64> {
     read_log(u64::MAX).map(|(after, _)| after)
+}
+
+/// The end of hv's log once hv has logged the faults that the IOMMUs still held. hv logs up to 64
+/// after each LogRead, and QEMU's AMD IOMMU logs a fault for each 4-byte access, so a refused page
+/// leaves hundreds in its event log: the case reads the end until a read has logged nothing.
+fn settled_end() -> Option<u64> {
+    let mut end = log_end()?;
+    for _ in 0..SETTLE_READS {
+        let next = log_end()?;
+        if next == end {
+            break;
+        }
+        end = next;
+    }
+    Some(end)
 }
 
 /// LogRead from `position`: the position after the bytes that it returned, and their number.
