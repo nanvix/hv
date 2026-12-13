@@ -128,8 +128,10 @@ impl Log {
     /// hv's, and the only writer of it is the IOMMU whose event log base register names it, which
     /// writes it coherently (§2.5). This is the IOMMU's only `Log`. Its head pointer register
     /// points at the log's first entry when hv first reads the log, as a write of the base register
-    /// leaves it, and nothing writes the register from then on but `Regs::set_evt_head` with this
-    /// log: otherwise the IOMMU could write an entry that hv reads.
+    /// leaves it, and from then on nothing writes the register, or clears it with another write of
+    /// the base register, but `Regs::set_evt_head` with this log: otherwise the IOMMU could write an
+    /// entry that hv reads. hv writes the base register once, in `start::unit`, before it first
+    /// reads the log.
     pub unsafe fn new(va: usize, addr: u64) -> (log: Log)
         ensures
             log.spec_addr() == addr,
