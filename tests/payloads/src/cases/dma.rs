@@ -192,7 +192,7 @@ pub fn run(h: &mut Harness) {
         Line::new(format_args!("by {id:#06x} faulted")),
         Line::new(format_args!("by {id:#06x}: ")),
     ];
-    let start = log_end();
+    let start = settled_end();
     h.check(
         "edu copies a page of the root's RAM to another by DMA, through its buffer",
         edu.copy(),
@@ -215,8 +215,8 @@ pub fn run(h: &mut Harness) {
     for (read, reason) in [(true, READ_FAULT), (false, WRITE_FAULT)] {
         let access = if read { "read" } else { "write" };
         // VT-d's report, with the access and its reason, or AMD-Vi's IO_PAGE_FAULT, whose request
-        // QEMU's AMD IOMMU doesn't report as a read or a write, and whose address QEMU 10.2 writes
-        // as 0 (docs/testing.md).
+        // QEMU's AMD IOMMU doesn't report as a read or a write, and whose address QEMU before 11.2
+        // can write as 0 (docs/testing.md).
         let fault = [
             Line::new(format_args!(
                 "DMA {access} of page {target:#x} by {id:#06x} faulted, reason {reason:#x}"
@@ -224,7 +224,7 @@ pub fn run(h: &mut Harness) {
             Line::new(format_args!("IO_PAGE_FAULT at {target:#x} by {id:#06x}: ")),
             Line::new(format_args!("IO_PAGE_FAULT at 0x0 by {id:#06x}: ")),
         ];
-        let position = log_end();
+        let position = settled_end();
         let ended = edu.dma(target, !read);
         h.check(
             format_args!(
@@ -318,7 +318,8 @@ fn log_end() -> Option<u64> {
 
 /// The end of hv's log once hv has logged the faults that the IOMMUs still held. hv logs up to 64
 /// after each LogRead, and QEMU's AMD IOMMU logs a fault for each 4-byte access, so a refused page
-/// leaves hundreds in its event log: the case reads the end until a read has logged nothing.
+/// leaves hundreds in its event log: the case reads the end until a read has logged nothing. Each
+/// transfer's check starts there, so it finds only the faults of its own transfer.
 fn settled_end() -> Option<u64> {
     let mut end = log_end()?;
     for _ in 0..SETTLE_READS {
