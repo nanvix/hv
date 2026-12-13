@@ -157,8 +157,9 @@ pub open spec fn cpuid_step(g: Guest, len: u8, p: Policy, o: Observed) -> (Guest
 
 /// The root's RDMSR, or WRMSR if `write`, of MSR `m`, by the root's MSR policy. A WRMSR to
 /// IA32_DEBUGCTL retires before hv writes the MSR, so the single-step trap after it goes by BTF as
-/// it was: the state at an instruction's start decides its single step (SDM Vol. 3B §18.3.1.4),
-/// as hv-svm's completion of a guest's write has it too.
+/// it was, as hv-svm's completion of a guest's write has it: the state at an instruction's start
+/// decides its single step, as the SDM says of TF (Vol. 3B §18.3.1.4). Which BTF the hardware uses
+/// is one of #2073's checks.
 pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: Observed) -> (
     Guest,
     Next,

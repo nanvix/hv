@@ -9,8 +9,9 @@
 //!   EBX, ECX, and EDX, and RDMSR's in EDX:EAX, zero-extended; IN's in AL or AX, or zero-extended
 //!   in EAX. hv moves RIP past the instruction, wrapping at 32 bits outside 64-bit mode, ends the
 //!   STI or MOV SS blocking, makes the single-step trap pending under RFLAGS.TF without
-//!   IA32_DEBUGCTL.BTF, both as they were before the instruction, so a WRMSR to IA32_DEBUGCTL
-//!   steps by the BTF that it replaces (SDM Vol. 3B §18.3.1.4), and clears RFLAGS.RF;
+//!   IA32_DEBUGCTL.BTF, and clears RFLAGS.RF. TF and BTF count as they were before the
+//!   instruction, as the SDM says of TF (Vol. 3B §18.3.1.4), so a WRMSR to IA32_DEBUGCTL steps by
+//!   the BTF that it replaces; which BTF the hardware uses is one of #2073's checks;
 //! - CPUID takes EAX and ECX, XSETBV ECX and EDX:EAX, WRMSR EDX:EAX, and OUT AL, AX, or EAX;
 //! - a fault leaves RIP on the instruction and sets RFLAGS.RF: #GP with error code 0, or none in
 //!   real mode, and #UD;
