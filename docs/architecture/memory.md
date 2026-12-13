@@ -153,7 +153,10 @@ A child's VP tells whether an EPT violation is spurious, because a call widened 
 of the EPT that takes no lock and loads one entry per level. It answers as the EPT
 stood at its last load, for three reasons. Each entry changes in one store. A table is linked once it's cleared or
 filled, and unlinked only once it's empty. And the walking CPU withholds its shootdown refresh, so no call that
-unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends.
+unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends. The same walk
+picks the exit message of a violation that isn't spurious: `GPA_INTERCEPT` if it found a page whose rights deny the
+access, and `UNMAPPED_GPA` if it found none. A second walk could see the EPT at another moment, such as a page that a
+map added after the first walk found none, and so report a denial that the EPT never made.
 
 ## The frame ownership table
 

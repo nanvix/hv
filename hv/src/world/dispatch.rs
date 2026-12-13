@@ -881,31 +881,27 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             write: access.write,
             execute: access.execute,
         };
-        const ANY: ept::Rights = ept::Rights {
-            read: false,
-            write: false,
-            execute: false,
-        };
         // The CPU holds its shootdown refresh back while it walks (`shootdown::withheld`): it acks
-        // no unmap before the walks end, so no table that they reach leaves the pool meanwhile.
+        // no unmap before the walk ends, so no table that it reaches leaves the pool meanwhile.
         let root = self.nested_root;
-        let mapped = shootdown::withheld(|| {
-            // SAFETY: the walks read only the child's nested tables, from their root, and end
+        let fault = shootdown::withheld(|| {
+            // SAFETY: the walk reads only the child's nested tables, from their root, and ends
             // within `withheld`, before the CPU refreshes its shootdown generation.
             let load = unsafe { space::direct_load() };
             // The tables are in the backend's nested format (EPT under VMX, NPT under SVM), whose
             // rights the walk reads as that format has them: NPT's NX bit and U/S bit aren't EPT's
-            // execute bit.
-            if ept::allows_in::<K::Nested, _>(&load, root, gpa, access) {
-                None
-            } else {
-                Some(ept::allows_in::<K::Nested, _>(&load, root, gpa, ANY))
-            }
+            // execute bit. One walk decides both whether the fault is spurious and whether the
+            // page is mapped, so that the message says what the tables held at one moment.
+            ept::fault_in::<K::Nested, _>(&load, root, gpa, access)
         });
-        match mapped {
-            None => true,
-            Some(mapped) => {
-                self.mapped = mapped;
+        match fault {
+            ept::Fault::Allowed => true,
+            ept::Fault::Denied => {
+                self.mapped = true;
+                false
+            }
+            ept::Fault::Unmapped => {
+                self.mapped = false;
                 false
             }
         }
