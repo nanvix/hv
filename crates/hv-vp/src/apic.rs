@@ -39,14 +39,19 @@
 //! history and that the side that it wrote is the VP's view as setup left it, the registers as
 //! hv-spec's model reads them, the pending events, the NMI and the latches among them, and the
 //! activity, so the slot's side right after that write is the model's VP; it keeps the write's
-//! entry (`vps::Children`'s `starts`, hv-partition's `Vps::handed`). That no write of the side came
-//! between CreateVp and that one is the protocol's, below, and isn't proven. A sender before the
-//! first write finds no VP: none of the partition's VPs runs yet to send an IPI, and the VMM's
-//! interrupts belong in the record's side. One between DeleteVp's discard of the record and its
-//! write of none writes the APIC side before the VP goes. A dispatch always finds the side:
-//! FinalizePartition writes it before the VP's first park, and DeleteVp writes none only once it
-//! discarded the VP, which it held idle. The proofs don't see that, so a dispatch that finds none
-//! ends its run as hv's own return (`plan::plan_take`).
+//! entry (`vps::Children`'s `starts`, hv-partition's `Vps::handed`). That no other write of the
+//! side comes between CreateVp and the child's phase change in the directory, at the end of the
+//! port's FinalizePartition (hv-partition's `Vps::finalize`), is the protocol's, and isn't proven:
+//! no VP of a child in setup runs to send an IPI, since a dispatch refuses a child that the
+//! directory shows in setup, and the port changes that phase only after its last write, and the
+//! VMM's interrupts belong in the record's side, under the partition table's lock. So a sender
+//! before the first write finds no VP. The composition takes the side from that phase change on: a
+//! dispatch that races FinalizePartition may run the VP after it, before the call returns. A
+//! sender between DeleteVp's discard of the record and its write of none writes the APIC side
+//! before the VP goes. A dispatch always finds the side: FinalizePartition writes it before the
+//! VP's first park, and DeleteVp writes none only once it discarded the VP, which it held idle.
+//! The proofs don't see that, so a dispatch that finds none ends its run as hv's own return
+//! (`plan::plan_take`).
 //!
 //! A sender's delivery only adds pending events, or drops a latched SIPI as an INIT latches, so it
 //! writes the side's history with a `grow` (`history::grown`). Every other write, the VP's own

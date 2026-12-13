@@ -686,9 +686,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     side holds from there (`Vps::get_apic`): IA32_APIC_BASE and `InitialApicId`, and IA32_TSC_DEADLINE, CR8, and the
     internal activity state as hv-spec derives them (#2159). FinalizePartition moves each stage B VP's APIC side from
     its record into its slot as the model has the VP after the call: the VP port proves that its write of the side is
-    in the slot's history and holds the VP's registers, pending events and activity, and keeps the write's entry
-    (`Vps::handed`, #2294); that no write of the side came before it since CreateVp is by protocol, not proven. The
-    table's SetVpRegisters of a stage B VP
+    in the slot's history and holds the VP's registers as the model reads them, its pending events and its activity,
+    and keeps the write's entry (`Vps::handed`, #2294); that no other write of the side comes between CreateVp and the
+    child's phase change in the VP directory, at the end of the port's part of FinalizePartition, is by protocol, not
+    proven. The table's SetVpRegisters of a stage B VP
     (`Partitions::set_apic_registers`) writes those registers there (`Vps::set_apic`), in their order, through the
     model's stage B fold, all or none, and the others to the VP's record; it takes `InitialApicId` only in setup, and
     the side's write of the internal activity state sets the VP's activity (#2159). The dispatcher's SetVpRegisters

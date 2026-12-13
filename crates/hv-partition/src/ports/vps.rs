@@ -273,7 +273,7 @@ pub trait Vps: Sized {
     /// the slot's history (hv-vp's `apic::history`), and holds `vp`'s registers, as hv-spec's model
     /// reads them, its pending events, the NMI and the latched INIT and SIPI among them, and its
     /// activity, so the slot's side right after that write is `vp`'s. hv-vp's port keeps that
-    /// write's entry of the history while the VP exists.
+    /// write's entry of the history (by its code; only `finalize` ensures `handed`).
     spec fn handed(&self, p: nat, i: nat, vp: Vp) -> bool;
 
     /// The port's specs are the ABI's, as hv-spec states them: the port knows v0's register names,

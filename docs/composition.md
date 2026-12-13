@@ -140,10 +140,13 @@ that stays unproven; see each path's "Nothing checks".
   history and that the side that it wrote holds the VP's registers as the model reads them, its pending events, the
   NMI and the latches among them, and its activity, so the slot's side right after that write is the model's VP: the
   port keeps the write's entry, and the table's FinalizePartition states it of each VP of a stage B child as the
-  model has the VP after the call (hv-partition's `Vps::handed`, #2294). That no write of the side came between
-  CreateVp and that one is by the protocol, not proven: no VP of a child in setup runs to send an IPI, and the
-  VMM's interrupts go to the record's side. That entry is where the composition of a finalized VP's history with
-  the model starts (#2050): each later write is one step.
+  model has the VP after the call (hv-partition's `Vps::handed`, #2294). That no other write of the side comes
+  between CreateVp and the child's phase change in the VP directory, at the end of the VP port's part of
+  FinalizePartition, is by the protocol, not proven: no VP of a child in setup runs to send an IPI, since DispatchVp
+  refuses a child that the directory shows in setup, and the port changes that phase only after its last write, and
+  the VMM's interrupts go to the record's side, under the table's lock. With it, that entry is where the composition
+  of a finalized VP's history with the model starts (#2050), at that phase change: a DispatchVp that races
+  FinalizePartition may run a VP after it, before the call returns. Each later write is one step.
   The lock's invariant ties the vLAPIC's IRR and pending NMI to the side's pending events, from which
   the model derives both, with the PIC's vector apart, in the run page, and keeps those events from sources that
   hv-spec permits at a child's VP: its VMM, or a VP of its partition. A dispatch's holds of its VP's own side are all
