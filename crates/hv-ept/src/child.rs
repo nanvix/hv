@@ -1226,59 +1226,58 @@ impl<F: Nested, M: TableMem> Child<F, M> {
     }
 }
 
-/// Whether the child's EPT, whose root table is at `root`, lets it access `gpa` with every right in
-/// `access`: [`allows_in`] on EPT.
-pub fn allows<L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> bool {
-    allows_in::<Ept, L>(mem, root, gpa, access)
+/// What a child's tables make of the access that a nested page fault (VMX: an EPT violation)
+/// reported, as one walk of them found it ([`fault_in`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// A page maps the address and allows the access, so the fault was spurious.
+    Allowed,
+    /// A page maps the address, but its rights deny the access.
+    Denied,
+    /// No page maps the address.
+    Unmapped,
 }
 
-/// Whether the child's tables, of format `F`, whose root table is at `root`, let it access `gpa`
-/// with every right in `access`: whether the walk of `gpa` ends in a page whose rights include
-/// them. It loads one entry per level from `mem` and takes no lock, for the child's VP to tell
-/// whether a nested page fault (VMX: an EPT violation) is spurious while other processors change
-/// the tables.
-///
-/// The answer is what the tables said when the walk loaded its last entry. That holds because:
-/// - each entry of a child's tables changes in one store;
-/// - a table is linked once it's cleared or filled, and unlinked only once it's empty, so every
-///   table on the walk's path still holds the next link or the page then;
-/// - the caller keeps the pool from handing out an unlinked table again before the walk ends
-///   ([`hv_paging::mem::DirectMem::loads`]).
-pub fn allows_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> bool {
-    if gpa >= GPA_END {
-        return false;
-    }
-    let mut table = root;
-    let mut level: u64 = 4;
-    loop
-        invariant
-            1 <= level <= 4,
-        decreases level,
-    {
-        match F::decode(mem.load(table, index(gpa, level)), level) {
-            Entry::Page { attrs, .. } => {
-                let rights = F::rights_of(attrs);
-                return (rights.read || !access.read) && (rights.write || !access.write) && (
-                rights.execute || !access.execute);
-            },
-            Entry::Absent => return false,
-            Entry::Table { addr } => {
-                if level == 1 {
-                    return false;
-                }
-                table = addr;
-                level -= 1;
-            },
-        }
+/// What the child's tables, of format `F`, whose root table is at `root`, make of an access to
+/// `gpa` that needs every right in `access`: whether the page that the walk of `gpa` ends in allows
+/// the access or denies it, or the walk ends without a page. The child's VP asks, while other
+/// processors change the tables, whether a nested page fault is spurious, and if it isn't, whether
+/// it hit a page. The answer comes from one walk ([`lookup_in`]), so it's what the tables said at
+/// one moment during that walk: two walks could each find another state, such as no page and then
+/// the page that a map added in between.
+pub fn fault_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> Fault {
+    match lookup_in::<F, L>(mem, root, gpa) {
+        Some((_, attrs)) => {
+            let rights = F::rights_of(attrs);
+            if (rights.read || !access.read) && (rights.write || !access.write) && (rights.execute
+                || !access.execute) {
+                Fault::Allowed
+            } else {
+                Fault::Denied
+            }
+        },
+        None => Fault::Unmapped,
     }
 }
 
 /// Where the child's tables, of format `F`, whose root table is at `root`, translate `gpa`: the
 /// address that `gpa` maps to in the page that the walk of `gpa` ends in, and the page's
 /// attributes, or `None` if the walk ends without a page. It loads one entry per level from `mem`
-/// and takes no lock, as [`allows_in`] does, and its answer holds for the same reasons, for a
-/// reader that needs the frame and its memory type, such as one that reads a guest's bytes through
-/// hv's direct map.
+/// and takes no lock, for readers that run while other processors change the tables: the child's
+/// VP that tells what a nested page fault hit ([`fault_in`]), and a reader that needs the frame
+/// and its memory type, such as one that reads a guest's bytes through hv's direct map.
+///
+/// The answer is what the tables said at one moment during the walk. That holds because:
+/// - each entry of a child's tables changes in one store;
+/// - a table is linked once it's cleared or filled, and unlinked only once it's empty;
+/// - the caller keeps the pool from handing out an unlinked table again before the walk ends
+///   ([`hv_paging::mem::DirectMem::loads`]), so nothing writes it meanwhile.
+///
+/// So a page that the walk finds is in the tables at its last load: the table that holds it isn't
+/// empty, so it's still linked, and so are the tables that link to it. A walk that finds no page
+/// reads that from a table that's linked at its last load, or from one that an unmap emptied and
+/// unlinked after the walk loaded the link to it, and the tables said no page right before that
+/// unlink.
 pub fn lookup_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64) -> Option<(u64, F::Attrs)> {
     if gpa >= GPA_END {
         return None;

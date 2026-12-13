@@ -151,9 +151,15 @@ invalidates what processors cache: the partition's generation and the shootdown 
 
 A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with a walk
 of the EPT that takes no lock and loads one entry per level. It answers as the EPT
-stood at its last load, for three reasons. Each entry changes in one store. A table is linked once it's cleared or
-filled, and unlinked only once it's empty. And the walking CPU withholds its shootdown refresh, so no call that
-unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends.
+stood at one moment during the walk, for three reasons. Each entry changes in one store. A table is linked once it's
+cleared or filled, and unlinked only once it's empty. And the walking CPU withholds its shootdown refresh, so no call
+that unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends. So a page
+that the walk finds was in the EPT at its last load, since the tables that lead to it aren't empty and stay linked.
+No page was the EPT's answer at the walk's last load too, unless an unmap emptied and unlinked a table after the walk
+loaded the link to it: the walk then reads that table, and the EPT said no page right before the unlink. The same
+walk picks the exit message of a violation that isn't spurious: `GPA_INTERCEPT` if it found a page whose rights deny
+the access, and `UNMAPPED_GPA` if it found none. A second walk could see the EPT at another moment, such as a page
+that a map added after the first walk found none, and so report a denial that the EPT never made.
 
 ## The frame ownership table
 
