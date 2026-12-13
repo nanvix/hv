@@ -372,8 +372,9 @@ registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #
     the domain maps or hid since the last drain, through hides, reveals, and drains (A8b), for every value of the
     registers that hv doesn't program; and the partition table's IOMMU port is generic over the vendor, so that
     T4's device side covers AMD-Vi ([verification](verification.md#the-iommu-port-over-the-vendors), A8c). The port
-    takes each vendor's hardware steps from a verified model, an instance of `hv-hwspec`'s IOMMU model trait in
-    `hv-iommu`, rather than from the glue's trusted rows.
+    takes each vendor's hardware steps from the vendor's model, an instance of `hv-hwspec`'s IOMMU model trait in
+    `hv-iommu`, which states once the bindings that the glue's trusted rows listed; the choice of relation for each
+    step stays trusted, in the model's entry in docs/TRUSTED.md.
   - hv's boot picks AMD-Vi for an IVRS without a DMAR, and the root runs over it, with the IOMMUs' functions hidden
     from it (A8d). The amdvi-boot scenario runs hv's root test guest over QEMU's AMD IOMMU under TCG, in CI, where
     the guest checks that it can't reach the IOMMU's function.

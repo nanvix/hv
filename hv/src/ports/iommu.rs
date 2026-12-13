@@ -5,8 +5,9 @@
 //! at boot, VT-d's units (hv-iommu's `Iommu`, `vtd::start`) or AMD-Vi's IOMMUs (hv-iommu's
 //! `AmdVi`), whichever the ACPI tables list. The adapters only forward: the drivers' verified
 //! contracts are the port's (docs/TRUSTED.md, "hv's root identity domain" and "hv's root identity
-//! domain over AMD-Vi"), and each port relation is the relation of the vendor's verified model that
-//! its adapter names (hv-iommu's `VtdModel` and `AmdViModel`).
+//! domain over AMD-Vi"), and each port relation is the relation of the vendor's model that its
+//! adapter names (hv-iommu's `VtdModel` and `AmdViModel`, whose bindings docs/TRUSTED.md lists
+//! among the hardware models).
 
 use core::ops::Range;
 

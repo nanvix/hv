@@ -300,7 +300,7 @@ flowchart TB
     PORT -- "takes the hardware's steps from" --> MT
     subgraph VTD["VT-d"]
         VG["hv's glue: the root domain<br/>over VT-d (trusted)"]
-        VX["hv-iommu: VT-d's model (verified)"]
+        VX["hv-iommu: VT-d's model<br/>(its choice of relations trusted)"]
         VI["hv-iommu: VT-d's cache invariant<br/>and its step lemmas (verified)"]
         VM["hv-hwspec: vtd and iotlb (trusted models)"]
         VG -- "forwards" --> VI
@@ -310,7 +310,7 @@ flowchart TB
     end
     subgraph AMD["AMD-Vi"]
         AG["hv's glue: the root domain<br/>over AMD-Vi (trusted)"]
-        AX["hv-iommu: AMD-Vi's model (verified)"]
+        AX["hv-iommu: AMD-Vi's model<br/>(its choice of relations trusted)"]
         AI["hv-iommu: AMD-Vi's cache invariant, its step lemmas,<br/>and its ghost registers (verified)"]
         AM["hv-hwspec: amdvi and its caches (trusted models)"]
         AG -- "forwards" --> AI
@@ -334,7 +334,7 @@ flowchart TB
   The bound on each IOMMU's caches (`dma_ok`) is stated over them. VT-d's root table is part of its registers, and
   its domain-id part of its drain, which the generic proofs never read.
 - **The hardware's steps are the vendor's model's.** The port takes each from the vendor's model, an instance of
-  `hv-hwspec`'s IOMMU model trait that `hv-iommu` verifies, and the run loop's statements are written over them:
+  `hv-hwspec`'s IOMMU model trait in `hv-iommu`, and the run loop's statements are written over them:
   - DMA that may reach a frame, for some request;
   - a fill from the tables that memory holds, and evictions;
   - the drain's invalidation: VT-d's domain-selective IOTLB invalidation, and AMD-Vi's INVALIDATE_IOMMU_PAGES over the
@@ -342,7 +342,10 @@ flowchart TB
   - boot's takeover (below).
 
   For VT-d, each relation is the `iotlb` relation that the run loop's statements named before the port was generic,
-  so they say what they said.
+  so they say what they said. Verus checks the port's use of the model's relations, and that the model names
+  existing relations of the vendor's hardware model, over which `hv-iommu`'s lemmas hold; that rejects a relation too
+  weak for those lemmas. It doesn't check which relation stands for each step, since one stronger than the step, such
+  as `false`, still verifies: that choice is trusted, and docs/TRUSTED.md lists each model with it.
 - **The lemmas are forwarded:** DMA through caches within the bound reaches only frames that the domain translates to
   themselves, or stale ones; and writes that miss the tables, fills, evictions, the drain's and the takeover's
   invalidations, hides, reveals, and fault reads keep the bound. Each vendor proves them in `hv-iommu`, over its
@@ -370,9 +373,9 @@ included, with no trusted assumption about the two (virt-arch, 2026-12-07).
 - Per vendor, in `hv-iommu`: the vendor's model, which names the hardware model's relations as the port's steps;
   each IOMMU's cache invariant and what keeps it, write by write; where DMA reaches; the tables' frames; and the
   takeover's window.
-- Per vendor and trusted: the hardware models in `hv-hwspec`, and hv's glue, which forwards hides, reveals, drains,
-  and fault reads, with its rows: that the vendor's contracts give the port's, and that each IOMMU's steps through a
-  hold are the port's.
+- Per vendor and trusted: the hardware models in `hv-hwspec`; which of their relations each vendor's model takes for
+  each of the port's steps; and hv's glue, which forwards hides, reveals, drains, and fault reads, with its rows: that
+  the vendor's contracts give the port's, and that each IOMMU's steps through a hold are the port's.
 
 **Reveals and the drain.** A reveal needs no invalidation for isolation, on either vendor. A VT-d unit caches no
 absent translation (CAP.CM clear, which hv requires). An AMD IOMMU may cache the walk that faulted on a hidden frame
@@ -387,9 +390,11 @@ the design (#2012), AMD-Vi's ghost registers (#2013), VT-d's side of the port in
 over the vendor (#2015), and the reveals that drain (#2016). hv's glue implements it for both vendors (A8d): hv holds a
 partition table over each vendor's root domain under each backend, and boot starts the one over the platform's IOMMUs.
 AMD-Vi's glue binds the port to `amdvi`: `Caps` is the ghost registers, the relations are AMD-Vi's model's, and reveals
-drain. The model trait in `hv-hwspec`, which `hv-iommu` and `hv-partition` both see, binds the relations in verified
-code instead of in the glue's rows (#2057, as virt-arch suggested on 2026-12-07): each vendor's instance in `hv-iommu`
-names the vendor's relations, its lemmas are stated over them, and the glue names the instance as the port's model.
+drain. Since #2057, as virt-arch suggested on 2026-12-07, the bindings are stated once, in the vendors' models: each
+instance in `hv-iommu` of the model trait in `hv-hwspec`, which `hv-iommu` and `hv-partition` both see, names the
+vendor's relations, `hv-iommu`'s lemmas are stated over them, and the glue names the instance as the port's model.
+docs/TRUSTED.md lists the two models in place of the bindings that the glue's rows listed: the trusted content is
+unchanged.
 
 ## What the proofs don't cover
 
