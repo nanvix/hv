@@ -152,6 +152,8 @@ pub const HYPERCALL: RegisterName = RegisterName(0x0009_0001);
 
 pub const GUEST_OS_ID: RegisterName = RegisterName(0x0009_0002);
 
+pub const REFERENCE_TSC: RegisterName = RegisterName(0x0009_0017);
+
 } // verus!
 
 const _: () = {
@@ -227,4 +229,5 @@ const _: () = {
     assert!(TSC_DEADLINE.0 == RegisterName::TSC_DEADLINE.0);
     assert!(HYPERCALL.0 == RegisterName::HYPERCALL.0);
     assert!(GUEST_OS_ID.0 == RegisterName::GUEST_OS_ID.0);
+    assert!(REFERENCE_TSC.0 == RegisterName::REFERENCE_TSC.0);
 };

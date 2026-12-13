@@ -8,16 +8,18 @@ use super::*;
 
 verus! {
 
-/// Fast path `f`, which needs another, isn't fast path 0, which needs none, so it has no MSRs.
+/// Fast path `f`, which needs another, isn't one of those with MSRs, fast paths 0, 3, and 4, which
+/// need none, so it has no MSRs.
 proof fn lemma_needing(f: nat, g: nat)
     requires
         needs(f, g),
     ensures
-        f != 0,
+        f != 0 && f != 3 && f != 4,
         msrs(f) == Set::<nat>::empty(),
 {
     lemma_pow2_pos(g);
-    if f == 0 {
+    if f == 0 || f == 3 || f == 4 {
+        assert(FAST_PATH_NEEDS@[f as int] == 0);
         assert(0nat / pow2(g) == 0) by (nonlinear_arith)
             requires
                 pow2(g) > 0,

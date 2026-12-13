@@ -24,6 +24,12 @@
 //!   with zero reps completed;
 //! - with `INVALID_PARAMETER` for a VP set that isn't [`SPARSE_4K`] or whose banks don't match
 //!   its mask, or a [`FlushFlags::REFUSED`] flag, with its rep start index as the reps completed.
+//!
+//! Reference time (fast path 4) counts 100 ns units, [`REFERENCE_TIME_HZ`] a second, from the
+//! guest's TSC: `(tsc * scale) >> 64`, with a `scale` of `(REFERENCE_TIME_HZ << 64) / hz` for a
+//! TSC of `hz` Hz, rounded down. The reference TSC page ([`ReferenceTscPage`]) publishes that
+//! scale, with an offset of 0, so that the guest computes it without an exit, and the counter
+//! reads the same value.
 
 /// The control word's variable header size, in bits 26:17: the input's 8-byte words between its
 /// header and its reps.
@@ -144,12 +150,45 @@ impl FlushFlags {
         | Self::TARGET_VTL_0);
 }
 
+/// The reference time's units a second: it counts 100 ns.
+pub const REFERENCE_TIME_HZ: u64 = 10_000_000;
+
+/// The reference TSC page, TLFS `HV_REFERENCE_TSC_PAGE`, as hv writes it, whole: a new
+/// [`Self::sequence`], the scale, an offset of 0, and zeros. A guest reads the sequence, then the
+/// scale and the offset, then the sequence again, and computes reference time from its TSC,
+/// `((tsc * scale) >> 64) + offset`, if both reads give the same sequence other than
+/// [`Self::SEQUENCE_INVALID`]; otherwise it reads the reference counter. hv writes the invalid
+/// sequence first, then the rest of the page, and the new sequence last.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReferenceTscPage {
+    /// The page's sequence number: the partition's count of the pages that hv wrote, from 1,
+    /// wrapping past [`Self::SEQUENCE_INVALID`].
+    pub sequence: u32,
+    /// Zero.
+    pub reserved: u32,
+    /// The reference time's 100 ns units per TSC tick, a 64.64 fixed-point number.
+    pub scale: u64,
+    /// Added to the scaled TSC: 0, since the guest's TSC already holds the partition's offset.
+    pub offset: i64,
+    /// Zero.
+    pub reserved_tail: [u64; 509],
+}
+
+impl ReferenceTscPage {
+    /// The sequence that tells the guest to read the reference counter instead.
+    pub const SEQUENCE_INVALID: u32 = 0;
+}
+
 const _: () = {
     assert!(size_of::<FlushHeader>() == 24);
     assert!(core::mem::offset_of!(FlushHeader, processor_mask) == 16);
     assert!(size_of::<FlushHeaderEx>() == 32);
     assert!(core::mem::offset_of!(FlushHeaderEx, valid_banks_mask) == 24);
     assert!(size_of::<GvaRange>() == 8 && size_of::<FlushFlags>() == 8);
+    assert!(size_of::<ReferenceTscPage>() == 4096);
+    assert!(core::mem::offset_of!(ReferenceTscPage, scale) == 8);
+    assert!(core::mem::offset_of!(ReferenceTscPage, offset) == 16);
 };
 
 #[cfg(test)]

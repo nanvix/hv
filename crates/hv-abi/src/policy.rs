@@ -68,8 +68,8 @@ impl CallCode {
     /// `INVALID_PARAMETER` (reserved bits, `count` above [`MSR_POLICY_MAX`], a range that ends
     /// before it starts, or an MSR outside [`HANDLEABLE_MSRS`]), `INVALID_PARTITION_ID` (not a
     /// child), or `INVALID_PARTITION_STATE` (finalized). It also fails with `INVALID_PARAMETER` for
-    /// part of a fast path's synthetic MSRs, or for those of a fast path whose needs the partition
-    /// doesn't meet ([`FastPath`]).
+    /// part of a fast path's synthetic MSRs, or for those of a fast path that discovery doesn't
+    /// report or whose needs the partition doesn't meet ([`FastPath`]).
     pub const SET_MSR_POLICY: Self = Self(0x0403);
     /// [`HypercallPolicyHeader`], then `count` [`TlfsCallCode`]s. Replaces the hypercall policy of
     /// a child in setup with the codes: the TLFS hypercalls that hv handles for the child rather
@@ -248,6 +248,18 @@ pub const MSR_GUEST_OS_ID: u32 = 0x4000_0000;
 /// [`HypercallMsr`].
 pub const MSR_HYPERCALL: u32 = 0x4000_0001;
 
+/// `HV_X64_MSR_VP_INDEX`: the VP's index, which the guest only reads.
+pub const MSR_VP_INDEX: u32 = 0x4000_0002;
+/// `HV_X64_MSR_TIME_REF_COUNT`: the partition's reference time, in 100 ns units, which the guest
+/// only reads (docs/abi.md, "Enlightenment fast paths").
+pub const MSR_TIME_REF_COUNT: u32 = 0x4000_0020;
+/// `HV_X64_MSR_REFERENCE_TSC`: the reference TSC page's guest page, and whether it's enabled, as
+/// a [`ReferenceTscMsr`].
+pub const MSR_REFERENCE_TSC: u32 = 0x4000_0021;
+/// `HV_X64_MSR_TSC_FREQUENCY`: the TSC's frequency in Hz, which discovery reports too
+/// (`discovery::LEAF_TSC_FREQUENCY`), and which the guest only reads.
+pub const MSR_TSC_FREQUENCY: u32 = 0x4000_0022;
+
 /// A value of `HV_X64_MSR_HYPERCALL`: TLFS `HV_X64_MSR_HYPERCALL_CONTENTS`. A write that sets a
 /// [`Self::RESERVED`] bit, or any write while [`Self::LOCKED`] is set, raises #GP. A write that
 /// enables the page, or moves it, writes the page into the frame that the child maps at its guest
@@ -263,6 +275,23 @@ impl HypercallMsr {
     pub const LOCKED: u64 = 1 << 1;
     /// The bits that must be zero.
     pub const RESERVED: u64 = 0xffc;
+    /// The page's guest page number is the value shifted right by this.
+    pub const PAGE_SHIFT: u32 = 12;
+}
+
+/// A value of `HV_X64_MSR_REFERENCE_TSC`: TLFS `HV_REFERENCE_TSC_MSR`. A write that sets a
+/// [`Self::RESERVED`] bit raises #GP. A write that enables the page, or moves it, writes the page
+/// (`tlfs::ReferenceTscPage`) into the frame that the child maps at its guest page, and raises #GP
+/// without a change if the child maps none there that it can write. It has no lock bit.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReferenceTscMsr(pub u64);
+
+impl ReferenceTscMsr {
+    /// The page is enabled.
+    pub const ENABLE: u64 = 1 << 0;
+    /// The bits that must be zero.
+    pub const RESERVED: u64 = 0xffe;
     /// The page's guest page number is the value shifted right by this.
     pub const PAGE_SHIFT: u32 = 12;
 }
@@ -289,7 +318,7 @@ pub struct FastPath {
 
 /// hv's Hyper-V enlightenment fast paths, fast path `n` at index `n` (docs/abi.md, "Enlightenment
 /// fast paths"). Discovery reports the ones that hv has. The list only grows, at its end.
-pub const FAST_PATHS: [FastPath; 3] = [
+pub const FAST_PATHS: [FastPath; 5] = [
     // hv writes the hypercall page in place when the guest enables it, and raises #UD for a
     // VMCALL outside protected mode, above CPL 0, or while the page is disabled.
     FastPath {
@@ -323,6 +352,23 @@ pub const FAST_PATHS: [FastPath; 3] = [
         msrs: &[],
         needs: FastPaths::HYPERCALL_PAGE,
         needs_apic: true,
+    },
+    // A read gives the VP's index, or the TSC's frequency, and a write raises #GP.
+    FastPath {
+        bit: FastPaths::VP_INDEX,
+        hypercalls: &[],
+        msrs: &[MSR_VP_INDEX, MSR_TSC_FREQUENCY],
+        needs: FastPaths(0),
+        needs_apic: false,
+    },
+    // The counter reads the reference time, which the page that hv writes has the guest compute
+    // too: the guest's TSC in 100 ns units.
+    FastPath {
+        bit: FastPaths::REFERENCE_TIME,
+        hypercalls: &[],
+        msrs: &[MSR_TIME_REF_COUNT, MSR_REFERENCE_TSC],
+        needs: FastPaths(0),
+        needs_apic: false,
     },
 ];
 

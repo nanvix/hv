@@ -723,13 +723,17 @@ end:
 | 0 | Hypercall page | None | `4000_0000h` and `4000_0001h`: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL` | — |
 | 1 | Remote TLB flush | `0002h`, `0003h`, `0013h`, and `0014h`: `HvCallFlushVirtualAddressSpace` and `HvCallFlushVirtualAddressList`, each with its `Ex` form | None | Bit 0 |
 | 2 | IPI | `000Bh` and `0015h`: `HvCallSendSyntheticClusterIpi` and its `Ex` form | None | Bit 0, and hv's APIC (stage B) |
+| 3 | VP index | None | `4000_0002h` and `4000_0022h`: `HV_X64_MSR_VP_INDEX` and `HV_X64_MSR_TSC_FREQUENCY` | — |
+| 4 | Reference time | None | `4000_0020h` and `4000_0021h`: `HV_X64_MSR_TIME_REF_COUNT` and `HV_X64_MSR_REFERENCE_TSC` | — |
 
 - **Discovery.** Leaf `4000_0006h`'s EAX has bit n set when hv has fast path n, and such an hv reports `4000_0006h`
-  as its highest leaf.
+  as its highest leaf. hv has fast path 4 only where the TSC runs faster than 10 MHz, by leaf `4000_0005h`, so that
+  the reference TSC page's scale fits in 64 bits.
 - **The MSR policy.** `HANDLEABLE_MSRS` grows with the synthetic MSRs of the fast paths that hv has, but a new
   child's policy holds only the handleable MSRs outside the hypervisor range, `4000_0000h` to `4FFF_FFFFh`: the same
   ones as in v0. `SetMsrPolicy` also fails with `INVALID_PARAMETER` for a policy that holds part of a fast path's
-  MSRs, or those of a fast path that needs stage B in a partition without it.
+  MSRs, those of a fast path that discovery doesn't report, such as fast path 4's where the TSC is too slow, or those
+  of a fast path that needs stage B in a partition without it.
 - **The hypercall policy.** `SetHypercallPolicy` (`0404h`, simple) takes a child in setup and a list of TLFS call
   codes: a 16-byte header with the partition and the count, then up to 2040 two-byte codes. They replace the child's
   hypercall policy, empty when the partition is created. `FinalizePartition` fixes it with the MSR policy. It fails
@@ -759,7 +763,8 @@ end:
 - **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
   restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
   that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and
-  as new `GetVpState` and `SetVpState` types for state that isn't a register. The flush and IPI fast paths keep none.
+  as new `GetVpState` and `SetVpState` types for state that isn't a register. The flush, IPI, and VP index fast paths
+  keep none.
 - **The hypercall page's registers.** `HvRegisterHypercall` (0009_0001h) and `HvRegisterGuestOsId` (0009_0002h) hold
   the two MSRs' values, zero when the partition is created, for a child whose MSR policy holds the page's MSRs. For
   any other partition, and for a child once a later policy drops those MSRs, they fail with `UNKNOWN_REGISTER_NAME`,
@@ -767,6 +772,29 @@ end:
   as when it needs the guest's identity. Setting the hypercall register takes any value without a reserved bit, the
   lock bit included, so a VMM can restore or reset it. A value that enables the page, or moves it, writes the page as
   the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no frame there that it can write.
+- **The VP index.** A child's RDMSR of `HV_X64_MSR_VP_INDEX` reads its VP's index, and of `HV_X64_MSR_TSC_FREQUENCY`
+  the TSC's frequency in Hz, which leaf `4000_0005h` reports. A WRMSR to either raises #GP, as in OpenVMM's emulator.
+- **Reference time.** A partition's reference time counts 100 ns units from the guest's TSC, the host's plus the
+  partition's `TSC_OFFSET`, modulo 2^64: `(tsc × scale) >> 64`, where `scale` is `(10^7 << 64) / hz`, rounded down,
+  for a TSC of `hz` Hz, as OpenVMM's emulator computes it in step 1. A RDMSR of `HV_X64_MSR_TIME_REF_COUNT` reads it
+  at the TSC as hv handles the read, and a WRMSR raises #GP.
+- **The reference TSC page.** `HV_X64_MSR_REFERENCE_TSC` (TLFS `HV_REFERENCE_TSC_MSR`) enables the page in bit 0 and
+  names its guest page in bits 63:12. Bits 11:1 are reserved, and a write that sets one raises #GP; the MSR has no
+  lock bit. A write that enables the page, or moves it, writes it in place, as the emulator does, into the frame that
+  the child maps at the guest page: first sequence 0, which tells a guest that reads the page meanwhile to read the
+  counter instead, then the whole page in the TLFS layout (hv-abi's `tlfs::ReferenceTscPage`): the scale, an offset
+  of 0, zeros, and last a new sequence number. A partition's sequence starts at 0 when it's created, and each page
+  that hv writes takes the next one, skipping 0. The write is atomic with respect to the partition's mapping calls,
+  and if the child maps no frame there that it can write, it raises #GP and changes nothing. hv doesn't rewrite the
+  page while it stays enabled, not even when the TSC offset changes: the guest computes reference time from its own
+  TSC, which the offset moves already, so the page and the counter agree. Disabling the page leaves its bytes.
+- **The reference TSC page's register.** `HvRegisterReferenceTsc` (0009_0017h) holds the MSR's value, as
+  `HvRegisterHypercall` holds the hypercall MSR's: zero when the partition is created, for a child whose MSR policy
+  holds fast path 4's MSRs, and `UNKNOWN_REGISTER_NAME` otherwise. Setting it takes any value without a reserved bit,
+  and one that enables the page, or moves it, writes the page as the guest's write would, or fails with
+  `INVALID_REGISTER_VALUE` if the child maps no frame there that it can write. The TLFS's `HvRegisterVpIndex` and
+  `HvRegisterTimeRefCount` aren't hv's registers, and fail with `UNKNOWN_REGISTER_NAME`: neither is state, since the
+  VMM knows each VP's index, and derives reference time from the TSC offset, as its emulator does.
 - **Flushes.** hv takes the flush calls as OpenVMM's hypercall dispatcher (`hv1_hypercall`) parses them, so the
   forwarded and the fast paths agree. The space forms are simple calls whose input is the address space, the
   flags, and the processor mask, or, in the `Ex` form, a sparse VP set, with its banks in the variable header. The
