@@ -292,10 +292,10 @@ selects: erased for plain builds, and through the Verus driver for verification,
   still took 101.6% (#2312). So keep a crate's own definitions out of its proofs with `#[verifier::opaque]` on
   the definition, and `reveal(f)` in the proofs that use its body. A `hide` of another crate's definition
   costs the same: measure the query with and without it. A `hide` may stay where nothing cheaper replaces it,
-  because the query costs as much with the definition opaque and more with it visible, and the PR that keeps it
-  records those measurements (#2314). Without a `hide`, a step that fails can make Z3 unfold the visible
-  definitions until the rlimit stops it, and Verus then reports the rlimit rather than the step: to find it, hide
-  the definitions whose bodies the proof doesn't need, for that run only.
+  because the query costs more with the definition visible and, for a crate's own definition, as much with it
+  opaque, and the PR that keeps it records those measurements (#2314). Without a `hide`, a step that fails can make
+  Z3 unfold the visible definitions until the rlimit stops it, and Verus then reports the rlimit rather than the
+  step: to find it, hide the definitions whose bodies the proof doesn't need, for that run only.
 
 ## Unsafe code
 
