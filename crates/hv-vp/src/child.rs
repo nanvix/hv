@@ -1596,8 +1596,6 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
             Planning::B(b) => rec.apic && b.ok() && b.rec == *rec && b.plan == plan,
         },
 {
-    hide(Planned::ok);
-    hide(PlannedB::ok);
     let state = rec.block.interruptibility();
     let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
     if rec.apic {
@@ -1762,6 +1760,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             old(rec).limits.features,
         ),
 {
+    // These hides stay: without them this query costs nearly the whole rlimit, and with `ready`
+    // and `settled` opaque instead it costs what it does with them (docs/verification.md).
     hide(ready);
     hide(settled);
     hide(bits);
@@ -2031,15 +2031,6 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         ),
         r.3 matches Some(v) ==> 16 <= v,
 {
-    // `ready` stays opaque here, so that each path proves only what its steps change
-    // (`proofs`), and so does what a stage B VP's plan holds (`plans`), which the run only hands
-    // on (`Host::planned_b`).
-    hide(ready);
-    hide(settled);
-    hide(plans);
-    hide(Planned::ok);
-    hide(PlannedB::ok);
-    hide(bits);
     let ghost placement = rec.block.placement();
     let ghost intercepts = rec.block.guest().intercepts;
     let ghost caps = cpu.caps();
