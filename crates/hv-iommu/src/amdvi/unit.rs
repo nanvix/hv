@@ -183,9 +183,10 @@ impl<B: Bus> Regs<B> {
     /// Writes the event log's head pointer register (MMIO 2010h) for entry `i` of the event log,
     /// whose base register gives it `SLOTS` entries. hv has read the entry before `i`, which lay
     /// between the head and a tail that hv read since, so the head doesn't pass the tail, and the
-    /// IOMMU may write that entry again (§2.5). x86 orders the write after hv's reads of the entry.
-    /// Only software writes the register; the IOMMU keeps it, but for a write of the base
-    /// register, which clears it. The model's state doesn't change.
+    /// IOMMU may write that entry again (§2.5). The write, uncached, doesn't pass hv's earlier
+    /// reads of the entry (APM Vol. 2 §7.4.2, Table 7-4's rule c). Only software writes the
+    /// register; the IOMMU keeps it, but for a write of the base register, which clears it. The
+    /// model's state doesn't change.
     #[verifier::external_body]
     pub fn set_evt_head(&mut self, i: u64)
         requires

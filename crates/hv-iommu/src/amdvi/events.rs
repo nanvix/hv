@@ -120,7 +120,8 @@ impl Log {
     /// Reads entry `i` of the log, bits 63:0 then bits 127:64, with two volatile 8-byte reads. hv
     /// reads only entries between the head pointer and a tail pointer that it read before, which
     /// the IOMMU wrote in full before it moved the tail past them (§2.5), and which it doesn't
-    /// write again until hv has moved the head past them.
+    /// write again until hv has moved the head past them. The reads, write-back, don't pass hv's
+    /// earlier read of the tail pointer, uncached (APM Vol. 2 §7.4.2, Table 7-4's rule a).
     #[verifier::external_body]
     fn entry(&self, i: u64) -> (u64, u64)
         requires
