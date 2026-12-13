@@ -5,6 +5,7 @@ use super::*;
 
 extern crate std;
 use crate::tests::Observe;
+use hv_paging::format::Format;
 use hv_paging::mem::{DirectLoad, DirectMem};
 use std::alloc::{self, Layout};
 use std::boxed::Box;
@@ -84,6 +85,16 @@ impl Pool {
         // SAFETY: the memory adopts no frame, and the tests walk only the tables of children whose
         // frames come from the buffer.
         unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)).loads() }
+    }
+
+    /// Stores `entry` as entry `index` of the table at `frame`, one of the pool's frames: an entry
+    /// that hv never writes, for a walk to find.
+    fn store(&self, frame: u64, index: u64, entry: u64) {
+        assert!(frame >= BASE && frame.is_multiple_of(0x1000) && index < 512);
+        let offset = frame - BASE + index * 8;
+        assert!(offset < self.frames * 0x1000);
+        // SAFETY: the entry lies in the buffer, 8-byte aligned, since the buffer is page-aligned.
+        unsafe { self.buffer.add(offset as usize).cast::<u64>().write(entry) };
     }
 
     /// The number of frames that tables hold.
@@ -517,6 +528,30 @@ fn an_unmap_after_the_walks_last_load_leaves_the_access_allowed<F: Observe>() {
     assert_eq!(racing.count.get(), 4);
     drop(racing);
     assert_eq!(ept.lookup(5), None);
+}
+
+/// An execute-only page, which EPT can express but hv never maps, denies reads: every right that
+/// the access needs counts, read too. NPT has no such page, since a present page there is readable.
+#[test]
+fn an_execute_only_ept_page_denies_reads() {
+    let fault = fault_in::<Ept, DirectLoad>;
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child::<Ept>(true).unwrap();
+    ept.map(&mut pool, 5, 0x1234, RWX).unwrap();
+    let (loads, root) = (pool.loads(), ept.root());
+    // The table that holds page 5's entry, where the links of its walk end.
+    let mut table = root;
+    for level in [4, 3, 2] {
+        let Entry::Table { addr } = Ept::decode(loads.load(table, index(0x5000, level)), level)
+        else {
+            panic!("page 5's walk has no table at level {level}");
+        };
+        table = addr;
+    }
+    // Execute (bit 2) without read, write-back (6 in bits 5:3).
+    pool.store(table, 5, 0x123_4000 | 0x30 | 0x4);
+    assert_eq!(fault(&loads, root, 0x5000, R), Fault::Denied);
+    assert_eq!(fault(&loads, root, 0x5000, FETCH), Fault::Allowed);
 }
 
 fn lookup_finds_the_address_and_the_attributes<F: Observe>() {
