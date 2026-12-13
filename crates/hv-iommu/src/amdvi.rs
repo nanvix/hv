@@ -19,6 +19,7 @@ pub mod ivrs;
 pub mod mmio;
 pub mod pci;
 pub mod platform;
+pub mod port;
 pub mod queue;
 pub mod regs;
 #[cfg(test)]
