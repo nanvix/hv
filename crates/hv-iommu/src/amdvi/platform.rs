@@ -517,17 +517,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             decreases self.units@.len() - i,
         {
             let ghost prev = self.units@;
-            let mut unit = self.units.remove(i);
             proof {
-                assert(unit == prev[i as int]);
-                let c = unit.regs.hw().control;
+                let c = prev[i as int].regs.hw().control;
                 assert(c & 0x1407u64 == 0x1407u64 ==> c & 1u64 != 0 && c & 4u64 != 0)
                     by (bit_vector);
             }
+            // In place: a poll moves no other IOMMU's state.
+            let unit = &mut self.units[i];
             let r = events::take(&mut unit.regs, &mut unit.log);
-            self.units.insert(i, unit);
             proof {
-                assert(self.units@ =~= prev.update(i as int, unit));
+                assert(self.units@ =~= prev.update(i as int, self.units@[i as int]));
             }
             if let Some(report) = r {
                 found = Some(Fault { iommu: i, report });
