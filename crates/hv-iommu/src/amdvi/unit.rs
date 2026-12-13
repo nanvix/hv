@@ -212,7 +212,10 @@ impl<B: Bus> Regs<B> {
     /// before it clears EventLogEn, while the status register lets EventLogRun stay set with
     /// EventOverflow (MMIO 2020h); hv clears EventLogEn first, as `quiesce` does, which changes
     /// none of the event log's registers, so it carries on even if EventLogRun stays set. The
-    /// control register ends as hv wrote it, and the model's state doesn't change.
+    /// control register ends as hv wrote it, CmdBufEn set, which also restarts a command buffer
+    /// that halted (a write of 1 has no effect only while CmdBufRun is set): the IOMMU may then go
+    /// on with the commands that hv handed it, which the model's progress already allows. The
+    /// model's state doesn't change.
     #[verifier::external_body]
     pub(super) fn restart_events(&mut self)
         requires
