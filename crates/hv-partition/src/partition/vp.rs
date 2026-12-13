@@ -940,8 +940,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The rest of `set_vp_registers`, which `held_at` hands over: it decodes the register page's
-    /// copy, checks the registers, and writes them, with the hypercall page at `target` if the
-    /// pairs move it.
+    /// copy, checks the registers, and writes them (`write_held_registers`), with the hypercall page
+    /// at `target` if the pairs move it.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, what the hold found, and its ghost state")]
     #[verifier::spinoff_prover]
     fn set_held_registers(
@@ -1027,22 +1027,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
             }),
     {
-        hide(inv);
-        hide(valid_all);
-        hide(dirty);
-        hide(model::set_state);
-        hide(Partitions::refines);
-        hide(Partitions::wf);
-        hide(crate::partition::o1::call::kept);
-        hide(valid);
-        hide(output);
-        hide(regs_of);
-        hide(taken);
-        hide(spec::written);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         let ghost vp = self.vps.vps(p as nat)[index as nat];
         let slot = i as u16;
-        let hypercall = lookup(pairs, HYPERCALL);
         proof {
             proofs::lemma_register_slot(before, pre, v);
             crate::partition::o1::call::lemma_kept_refl(before);
@@ -1116,11 +1103,94 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             proofs::lemma_page_values(vp, call->regs);
             assert(page_regs_valid(lin.partitions[p as nat], call->regs));
+        }
+        let out = self.write_held_registers(
+            Ghost(p),
+            index,
+            i,
+            pairs,
+            changed,
+            state,
+            held,
+            target,
+            Ghost(pre),
+            Ghost(before),
+            Ghost(lin),
+            Ghost(call),
+        );
+        proof {
+            proofs::lemma_set_call(lin, v, call->regs, call->activity, out@);
+        }
+        (
+            Ok(()),
+            Ghost(model::set_state(lin, v, call->regs, call->activity, out@->value)),
+            Ghost(lin),
+            out,
+        )
+    }
+
+    /// The writes of `set_held_registers`, once its checks passed: `call`'s registers, which the
+    /// input's `pairs` set over the register page's dirty fields `changed` and the interrupt state
+    /// `state` that a dirty RIP takes, into VP `index` of child `p`, which `held_at` handed over,
+    /// with the hypercall page at `target` if the pairs move it. It lets the VP go, and returns the
+    /// call's output: the TSC offset, if it sets one.
+    #[allow(clippy::too_many_arguments, reason = "the call's inputs, what the hold found, and its ghost state")]
+    #[verifier::spinoff_prover]
+    fn write_held_registers(
+        &mut self,
+        Ghost(p): Ghost<u64>,
+        index: u32,
+        i: usize,
+        pairs: &[(u32, u128)],
+        changed: &[(u32, u128)],
+        state: Option<u128>,
+        held: bool,
+        target: Result<Option<u64>, ()>,
+        Ghost(pre): Ghost<State>,
+        Ghost(before): Ghost<Self>,
+        Ghost(lin): Ghost<State>,
+        Ghost(call): Ghost<hv_spec::hypercall::Call>,
+    ) -> (out: Ghost<Output>)
+        requires
+            before.held_at(*old(self), pre, lin, p as nat, index as nat, held),
+            !before.child(p as nat).apic,
+            i == p,
+            tsc_register() == TSC as nat,
+            tsc_offset_property() == TSC_OFFSET as nat,
+            lists::<V>(pairs@, changed@),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                &&& call == set_registers::<V>(lin, v, regs_of(pairs@), regs_of(changed@))
+                &&& call->regs == written(regs_of(changed@), state, regs_of(pairs@))
+                &&& valid_all::<V>(lin.vp(v).cpuid, call->regs)
+                &&& call->regs.contains_key(HYPERCALL as nat) ==> call->regs[HYPERCALL as nat]
+                    <= u64::MAX as int
+                &&& call->regs.contains_key(GUEST_OS_ID as nat) ==> call->regs[GUEST_OS_ID as nat]
+                    <= u64::MAX as int
+            }),
+            target matches Ok(Some(f)) ==> crate::ports::spec::root_page(before.frames@, f as nat),
+        ensures
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                final(self).refines(
+                    model::set_state(lin, v, call->regs, call->activity, out@->value),
+                )
+            }),
+            crate::partition::o1::call::kept(*final(self), before),
+            if call->regs.contains_key(tsc_register()) {
+                out@ is Value
+            } else {
+                out@ is None
+            },
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let ghost vp = self.vps.vps(p as nat)[index as nat];
+        let slot = i as u16;
+        proof {
+            proofs::lemma_register_slot(before, pre, v);
+            proofs::lemma_partition_registers_written::<V>(pairs@, changed@, state);
             proofs::lemma_written_unmarked::<V>(lin, v, pairs@, changed@);
-            assert(!stage_b(before.vps.vps(p as nat)[index as nat])) by {
-                reveal(Partitions::refines);
-                reveal(Partitions::wf);
-            }
+            assert(!stage_b(before.vps.vps(p as nat)[index as nat]));
         }
         regs::write(&mut self.vps, slot, index, pairs, changed, state);
         if lookup(pairs, INTERNAL_ACTIVITY_STATE).is_some() {
@@ -1139,15 +1209,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if let Ok(Some(frame)) = target {
             self.vps.write_hypercall_page(&self.frames, frame);
         }
+        let hypercall = lookup(pairs, HYPERCALL);
         let guest_os_id = lookup(pairs, GUEST_OS_ID);
         regs::write_page_regs(&mut self.vps, slot, hypercall, guest_os_id, Ghost(call->regs));
         self.vps.rewrite_page(slot, index);
         if held {
             self.vps.release();
         }
-        let ghost post = model::set_state(lin, v, call->regs, call->activity, out.1->value);
         proof {
-            proofs::lemma_set_call(lin, v, call->regs, call->activity, out.1);
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
                 index as nat,
@@ -1165,7 +1234,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 out.1->value,
             );
         }
-        (Ok(()), Ghost(post), Ghost(lin), Ghost(out.1))
+        Ghost(out.1)
     }
 
     /// AssertInterrupt from the VMM to VP `index` of child `p`. Stage A uses the slot's event
