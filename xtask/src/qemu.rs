@@ -183,12 +183,27 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     );
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
-    // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
-    let exposes_vmx = || -> Result<bool> {
+    let qemu_version = || -> Result<Option<(u32, u32, u32)>> {
         let output = process::stdout(Command::new(&program).arg("--version"))?;
-        let version = version(&String::from_utf8_lossy(&output));
-        Ok(version.is_some_and(|version| version >= (11, 2)))
+        Ok(version(&String::from_utf8_lossy(&output)))
     };
+    // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
+    let exposes_vmx =
+        || -> Result<bool> { Ok(qemu_version()?.is_some_and(|version| version >= (11, 2, 0))) };
+    // The AMD IOMMU translates the DMA of edu alone, which test-dma hands it, through hv's identity
+    // domain, whose 2 MiB and 1 GiB pages QEMU must walk as such (docs/testing.md).
+    if matches!(scenario.iommu, Iommu::Amd)
+        && scenario
+            .hv_features
+            .iter()
+            .any(|feature| feature == "test-dma")
+    {
+        ensure!(
+            qemu_version()?.is_some_and(walks_large_pages),
+            "{name} needs QEMU 10.2.4, 11.0.2, 11.1, or later: before them, the AMD IOMMU walks \
+             hv's 2 MiB pages as 4 KiB ones (docs/testing.md)"
+        );
+    }
     let (accel, cpu) = match (args.accel, scenario.vmx, scenario.svm) {
         (Accel::Tcg, false, false) => ("tcg", "max"),
         // TCG runs SVM with nested paging, without next-RIP saving, decode assists, flush-by-ASID,
@@ -1212,22 +1227,31 @@ fn check_exit(code: Option<i32>, expected: Exit) -> Result<()> {
     }
 }
 
-/// The major and minor version in `qemu --version` output. A release candidate, numbered x.y.90
-/// and up, counts as the release it precedes.
-fn version(output: &str) -> Option<(u32, u32)> {
+/// The major, minor, and micro version in `qemu --version` output. A release candidate, numbered
+/// x.y.90 and up, counts as the release it precedes.
+fn version(output: &str) -> Option<(u32, u32, u32)> {
     let words = output.split_whitespace();
     let version = words.skip_while(|&word| word != "version").nth(1)?;
     let mut numbers = version.split('.').map(str::parse::<u32>);
     let (major, minor) = (numbers.next()?.ok()?, numbers.next()?.ok()?);
-    let candidate = numbers
-        .next()
-        .and_then(Result::ok)
-        .is_some_and(|micro| micro >= 90);
-    Some(if candidate {
-        (major, minor + 1)
+    let micro = numbers.next().and_then(Result::ok).unwrap_or(0);
+    Some(if micro >= 90 {
+        (major, minor + 1, 0)
     } else {
-        (major, minor)
+        (major, minor, micro)
     })
+}
+
+/// Whether the AMD IOMMU of QEMU `version` walks an entry that maps a 2 MiB or 1 GiB page with Next
+/// Level 0, as hv writes them, as that page. QEMU 10.2.0 to 10.2.3, 11.0.0, and 11.0.1 walk it as
+/// a 4 KiB page, so a DMA into the large page reaches its first 4 KiB, without a fault, until QEMU
+/// commit 786550e2d3. Before 10.2, the AMD IOMMU has no dma-remap.
+fn walks_large_pages((major, minor, micro): (u32, u32, u32)) -> bool {
+    match (major, minor) {
+        (10, 2) => micro >= 4,
+        (11, 0) => micro >= 2,
+        _ => (major, minor) >= (11, 1),
+    }
 }
 
 #[cfg(test)]
