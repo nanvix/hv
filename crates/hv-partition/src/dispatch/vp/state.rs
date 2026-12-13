@@ -204,13 +204,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             got(input@, final(output)@, r),
     {
-        hide(decode::vp::decode);
-        hide(xsave_call);
-        // Each outcome's lemma proves its run, and the callees' contracts give the invariant and
-        // the runs' settling whole.
-        hide(got);
-        hide(runs_settle);
-        hide(inv);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -353,11 +346,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             set_ran(input@, r),
     {
-        hide(decode::vp::decode);
-        hide(xsave_call);
-        hide(set_ran);
-        hide(runs_settle);
-        hide(inv);
         let (mut page, mut state) = ([0u8;4096], [0u8;4096]);
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -476,10 +464,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             got(input@, final(output)@, r),
     {
-        hide(decode::vp::decode);
-        hide(got);
-        hide(runs_settle);
-        hide(inv);
         let mut page = [0u8;4096];
         proof {
             vp_proofs::lemma_zero_page(page@);
@@ -614,10 +598,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             set_ran(input@, r),
     {
-        hide(decode::vp::decode);
-        hide(set_ran);
-        hide(runs_settle);
-        hide(inv);
         let (mut page, mut state) = ([0u8;4096], [0u8;4096]);
         proof {
             vp_proofs::lemma_zero_page(page@);

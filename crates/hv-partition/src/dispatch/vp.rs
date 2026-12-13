@@ -695,13 +695,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     )
                 },
     {
-        hide(decode::event::decode);
-        // The table's contract gives the invariant and the runs' settling whole, and each
-        // outcome's lemma proves its run.
-        hide(runs_settle);
-        hide(inv);
-        hide(simple_ran);
-        hide(simple_wrote);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -878,15 +871,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        hide(inv);
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
@@ -944,15 +928,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        hide(inv);
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
@@ -1064,15 +1039,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        hide(inv);
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
@@ -1091,20 +1057,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let r = self.get_vp_registers_call(pre, cpu, input, output);
         proof {
-            let w = Inputs { registers: r.6@, ..w };
-            let hc = decode::vp::decode(r.4@, w);
-            proofs::lemma_vp_ran(
-                pre@,
-                r.4@,
-                r.5@,
-                cpu as nat,
-                w,
-                hc,
-                r.0,
-                r.3@,
-                output@,
-                r.1 as nat,
-            );
+            proofs::lemma_registers_ran(pre@, cpu as nat, regs, input@, output@, r);
         }
         (r.0, r.1, r.2, r.3, r.4, r.5)
     }
@@ -1134,15 +1087,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        hide(inv);
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
@@ -1230,14 +1174,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
         let code = control::code(regs.rcx);
         let ghost w = Inputs {
             rcx: regs.rcx as nat,
@@ -1255,28 +1191,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if code == TRANSLATE_GVA.0 {
             let r = self.translate_gva_call(pre, cpu, input, output);
             proof {
-                let w = Inputs { registers: r.6@, guest: r.7@, ..w };
-                let hc = decode::event::decode(r.4@, w);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    r.4@,
-                    r.5@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    r.0,
-                    r.3@,
-                    output@,
-                    r.1 as nat,
-                );
+                proofs::lemma_translate_ran(pre@, cpu as nat, regs, input@, output@, r);
             }
             (r.0, r.1, r.2, r.3, r.4, r.5)
         } else {
             let (st, post, lin, out) = self.assert_interrupt_call(pre, cpu, input);
             proof {
-                let hc = decode::event::decode(lin@, w);
-                proofs::lemma_no_output(lin@, w, st, out@, output@);
-                proofs::lemma_vp_ran(pre@, lin@, post@, cpu as nat, w, hc, st, out@, output@, 0);
+                proofs::lemma_interrupt_ran(
+                    pre@,
+                    cpu as nat,
+                    regs,
+                    input@,
+                    output@,
+                    st,
+                    post@,
+                    lin@,
+                    out@,
+                );
             }
             (st, 0, post, out, lin, post)
         }
@@ -1307,14 +1238,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, _cpu@, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
         proof {
             lemma_runs_settle_refl(pre@, _cpu@);
         }
