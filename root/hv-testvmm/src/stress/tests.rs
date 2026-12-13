@@ -1,9 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use std::hint;
 use std::io;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libhv::Hv;
 use libhv::hv_abi::message::{
@@ -179,15 +180,16 @@ fn reads_whether_the_rounds_were_done_when_the_payload_exits() {
     assert!(window.state().done);
 }
 
-/// Waits until a report keeps page `page` unmapped.
-fn await_held(window: &Window, page: usize) {
-    for _ in 0..10_000 {
-        if window.state().held == Some(page) {
-            return;
+/// Waits up to 10 s for `what`, and says whether it came.
+fn awaits(what: impl Fn() -> bool) -> bool {
+    let start = Instant::now();
+    while !what() {
+        if start.elapsed() > Duration::from_secs(10) {
+            return false;
         }
         thread::sleep(Duration::from_millis(1));
     }
-    panic!("no report kept page {page} unmapped");
+    true
 }
 
 #[test]
@@ -200,7 +202,7 @@ fn keeps_a_flagged_page_unmapped_until_the_report_lets_it_go() {
     thread::scope(|scope| {
         let churned = scope.spawn(move || churn(mapper, watch, 1, flag));
         // Round 0 unmapped page 0, which the payload flagged, and keeps it unmapped.
-        await_held(&window, 0);
+        assert!(awaits(|| window.state().held == Some(0)));
         assert!(!mapped_gpas(&fake, &partition).contains(&WINDOW));
         window.release();
         assert_eq!(churned.join().unwrap().unwrap(), 1);
@@ -217,10 +219,40 @@ fn lets_a_flagged_page_go_once_the_payloads_access_to_it_exits() {
     let (watch, mapper) = (&window, &partition);
     thread::scope(|scope| {
         let churned = scope.spawn(move || churn(mapper, watch, 1, flag));
-        await_held(&window, 0);
+        assert!(awaits(|| window.state().held == Some(0)));
         // The VP's thread, which waits for the page, lets it go, and the round maps it again.
         assert!(window.await_mapped(0));
         assert_eq!(churned.join().unwrap().unwrap(), 1);
+    });
+}
+
+#[test]
+fn holds_no_flagged_page_that_the_vps_thread_already_waits_for() {
+    let (window, partition, _fake) = window();
+    let mut flag = 1;
+    let flag = shared(&mut flag);
+    window.start();
+    let (watch, mapper) = (&window, &partition);
+    thread::scope(|scope| {
+        // The payload flagged page 0, and its next access to the page exited before the flag
+        // reached round 0, which unmapped it: the VP's thread waits for the page first.
+        let waiter = scope.spawn(move || {
+            let start = Instant::now();
+            while watch.state().mapped[0] && start.elapsed() < Duration::from_secs(10) {
+                hint::spin_loop();
+            }
+            watch.await_mapped(0)
+        });
+        let churned = scope.spawn(move || churn(mapper, watch, 1, flag));
+        let done = awaits(|| churned.is_finished());
+        if !done {
+            // The round waits for the report to let the page go, and the VP's thread for the
+            // round: only the stress's end lets them go.
+            window.end();
+        }
+        assert!(done, "the round and the VP's thread waited for each other");
+        assert_eq!(churned.join().unwrap().unwrap(), 1);
+        assert!(waiter.join().unwrap());
     });
 }
 

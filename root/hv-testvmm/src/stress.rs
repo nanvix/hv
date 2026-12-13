@@ -88,7 +88,8 @@ struct State {
     ended: bool,
     /// The unmapped page that a stale read's report keeps unmapped.
     held: Option<usize>,
-    /// The unmapped page whose round checks it and maps it again.
+    /// The unmapped page that goes back without a hold: its round checks it and maps it again, or
+    /// the VP's thread waits for it.
     restoring: Option<usize>,
 }
 
@@ -172,8 +173,8 @@ impl Window {
         Ok(())
     }
 
-    /// Keeps unmapped page `page` unmapped for a stale read's report, unless its round is
-    /// mapping it again already, and says whether it does.
+    /// Keeps unmapped page `page` unmapped for a stale read's report, unless it goes back already
+    /// (`State::restoring`), and says whether it does.
     fn hold(&self, page: usize) -> bool {
         let mut state = self.state();
         let unmapped = page < WINDOW_PAGES && !state.mapped[page];
@@ -239,12 +240,17 @@ impl Window {
     }
 
     /// Waits until page `page` is mapped, and says whether it is: it isn't if the stress ended
-    /// first. A report that keeps the page unmapped lets it go: the VP's access exited.
+    /// first. A report that keeps the page unmapped lets it go: the VP's access exited. Nor may a
+    /// report hold the page from now on, since its round would then wait for the VP's thread, which
+    /// waits for the round.
     fn await_mapped(&self, page: usize) -> bool {
         let mut state = self.state();
         if state.held == Some(page) {
             state.held = None;
             self.changed.notify_all();
+        }
+        if !state.mapped[page] {
+            state.restoring = Some(page);
         }
         while !state.mapped[page] && !state.ended {
             state = (self.changed.wait(state)).unwrap_or_else(PoisonError::into_inner);
