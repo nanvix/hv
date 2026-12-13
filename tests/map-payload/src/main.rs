@@ -11,13 +11,14 @@
 //! with status 2. Once the VMM sets the stop word, the payload exits with status 0.
 //!
 //! Before it says so, it probes the stale read (docs/testing.md, "Stale reads in map-stress"): it
-//! flags the page in its memory at once, so that the VMM keeps the page unmapped, rereads the word
-//! for about half a millisecond, again after INVLPG of the page and after a CR3 reload, which drop
-//! only what the processor caches of its own linear translations, and then reports the page to a
-//! VMM that answers reports. That VMM unmaps another page from the VP's thread, so that hv flushes
-//! the VP's CPU for that unmap (INVEPT under VMX) before the VP runs again. A read that still finds
-//! the sentinel then used a translation that outlived hv's flush on the VP's CPU: that flush didn't
-//! take, or what's below hv kept the translation, which the verdict alone can't tell apart.
+//! flags the sentinel's round in its memory at once, so that the VMM keeps the page unmapped,
+//! rereads the word for about half a millisecond, again after INVLPG of the page and after a CR3
+//! reload, which drop only what the processor caches of its own linear translations, and then
+//! reports the read to a VMM that answers reports. That VMM unmaps another page from the VP's
+//! thread, so that hv flushes the VP's CPU for that unmap (INVEPT under VMX) before the VP runs
+//! again. A read that still finds the sentinel then used a translation that outlived hv's flush on
+//! the VP's CPU: that flush didn't take, or what's below hv kept the translation, which the
+//! verdict alone can't tell apart.
 //!
 //! hv-testvmm runs it as it runs child-payload (tests/child-payload): from its first byte, at
 //! 1 MiB, in 64-bit mode with interrupts off, with every GiB that memory reaches identity-mapped,
@@ -37,8 +38,8 @@ const CONSOLE: u16 = 0xe9;
 const EXIT: u16 = 0xf4;
 /// The port that says that the payload has touched every page (hv-testvmm's `READY_PORT`).
 const READY: u16 = 0xf5;
-/// The port at which the payload reports a stale read, with the page in its byte (hv-testvmm's
-/// `STALE_PORT`).
+/// The port at which the payload reports the stale read that it flagged in [`STALE_FLAG`]
+/// (hv-testvmm's `STALE_PORT`).
 const STALE: u16 = 0xf6;
 /// The window: its first page's address, its pages, and their size (hv-testvmm's `stress`).
 const WINDOW: u64 = 0x200_0000;
@@ -47,15 +48,16 @@ const PAGE_SIZE: u64 = 0x1000;
 /// The stop word, which the VMM sets once its rounds are done.
 const STOP: u64 = 0x8000;
 /// Where the VMM answers a stale read's report (hv-testvmm's `STALE_ANSWER`): [`ASKED`] from the
-/// start if it answers reports, then [`HELD`] if it kept the page unmapped and had hv flush the
-/// VP's CPU, or another value if its round had mapped the page again.
+/// start if it answers reports, then [`HELD`] if the flagged round still kept its page unmapped
+/// and the VMM had hv flush the VP's CPU, or another value if the round had mapped its page again.
 const STALE_ANSWER: u64 = 0x8008;
 const ASKED: u64 = 1;
 const HELD: u64 = 2;
-/// Where the payload flags a stale read at once, with the page plus 1 (hv-testvmm's
-/// `STALE_FLAG`), so that the page's round keeps it unmapped until the report.
+/// Where the payload flags a stale read at once, with the sentinel's round plus 1 (hv-testvmm's
+/// `STALE_FLAG`), so that the round keeps its page unmapped until the report.
 const STALE_FLAG: u64 = 0x8010;
-/// The bits that mark a sentinel, which the payload's own counts never reach.
+/// The bits that mark a sentinel, which the payload's own counts never reach; the others are the
+/// round that wrote it.
 const SENTINEL_MASK: u64 = 0xffff_ff00_0000_0000;
 const SENTINEL_TAG: u64 = 0x5e57_1e00_0000_0000;
 /// How long the payload rereads a stale word, in TSC ticks: about half a millisecond at 2 GHz.
@@ -129,7 +131,7 @@ fn tsc() -> u64 {
 fn stale(page: u64, seen: u64) -> ! {
     let word = word(page);
     // SAFETY: the flag is in the payload's memory, which hv-testvmm identity-maps.
-    unsafe { (STALE_FLAG as *mut u64).write_volatile(page + 1) };
+    unsafe { (STALE_FLAG as *mut u64).write_volatile((seen & !SENTINEL_MASK) + 1) };
     let at = tsc();
     // The rereads that still find a sentinel, of those made, until another value or `PERSIST`.
     let (mut reads, mut hits, mut lasted) = (0u64, 0u64, 0u64);
@@ -159,7 +161,7 @@ fn stale(page: u64, seen: u64) -> ! {
         )
     };
     let cr3 = read(word);
-    let verdict = verdict(page, word);
+    let verdict = verdict(word);
     let _ = writeln!(
         Console,
         "map-payload: read sentinel {seen:#x} from page {page} after its unmap"
@@ -173,15 +175,15 @@ fn stale(page: u64, seen: u64) -> ! {
     exit(2)
 }
 
-/// Reports the stale read of page `page`, whose first word is `word`, to a VMM that answers
-/// reports, which keeps the page unmapped and has hv flush the VP's CPU before the VP runs again,
-/// and says whether the read that follows still finds the sentinel.
-fn verdict(page: u64, word: *mut u64) -> &'static str {
+/// Reports the stale read that the payload flagged, of the page whose first word is `word`, to a
+/// VMM that answers reports, which keeps the page unmapped and has hv flush the VP's CPU before the
+/// VP runs again, and says whether the read that follows still finds the sentinel.
+fn verdict(word: *mut u64) -> &'static str {
     let answer = STALE_ANSWER as *const u64;
     if read(answer) != ASKED {
         return "unchecked: the VMM doesn't answer reports";
     }
-    out(STALE, page as u8);
+    out(STALE, 0);
     if read(answer) != HELD {
         return "unchecked: the VMM had mapped the page again";
     }

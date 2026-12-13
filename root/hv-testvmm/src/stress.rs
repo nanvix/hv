@@ -12,12 +12,12 @@
 //! again, so map-payload, which checks what it reads, would see the sentinel only through a read
 //! that used the translation after the unmap.
 //!
-//! A payload that reads a sentinel flags the page in the VM's memory, and the page's round keeps it
-//! unmapped until the payload's report ([`STALE_PORT`]). The VMM then unmaps and maps back the
-//! flush page, from the VP's thread, so that hv flushes the VP's CPU for that unmap (INVEPT under
-//! VMX) before the VP runs again there, and answers whether it kept the page unmapped: a read that
-//! still finds the sentinel used a translation that outlived hv's flush on the VP's CPU
-//! (docs/testing.md, "Stale reads in map-stress").
+//! A payload that reads a sentinel flags the sentinel's round in the VM's memory, and the round
+//! keeps its page unmapped until the payload's report ([`STALE_PORT`]). The VMM then unmaps and
+//! maps back the flush page, from the VP's thread, so that hv flushes the VP's CPU for that unmap
+//! (INVEPT under VMX) before the VP runs again there, and answers whether that round still kept
+//! the page unmapped: a read that still finds the sentinel used a translation that outlived hv's
+//! flush on the VP's CPU (docs/testing.md, "Stale reads in map-stress").
 
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,19 +44,20 @@ pub const FLUSH_GPA: u64 = WINDOW + (2 << 20);
 /// the payload: the VMM sets it to 1 once its rounds are done.
 pub const STOP: u64 = 0x8000;
 /// Where the VMM answers a stale read's report, in the VM's memory: [`ASKED`] from the start, then
-/// [`HELD`] if it kept the page unmapped and had hv flush the VP's CPU, or [`LATE`] if the page's
-/// round had mapped it again (map-payload's `STALE_ANSWER`).
+/// [`HELD`] if the flagged round still kept its page unmapped and the VMM had hv flush the VP's
+/// CPU, or [`LATE`] if the round had mapped its page again (map-payload's `STALE_ANSWER`).
 pub const STALE_ANSWER: u64 = 0x8008;
 pub const ASKED: u64 = 1;
 pub const HELD: u64 = 2;
 pub const LATE: u64 = 3;
-/// Where map-payload flags a stale read at once, in the VM's memory, with the page plus 1, so that
-/// the page's round keeps it unmapped until the report (map-payload's `STALE_FLAG`).
+/// Where map-payload flags a stale read at once, in the VM's memory, with the sentinel's round
+/// plus 1, so that the round keeps its page unmapped until the report (map-payload's
+/// `STALE_FLAG`). A later round of the same page isn't the flagged one.
 pub const STALE_FLAG: u64 = 0x8010;
 /// The port that the payload writes once it has read and written every page of the window, so
 /// that their translations are in use: the rounds start then.
 pub const READY_PORT: u16 = 0xf5;
-/// The port at which the payload reports a stale read, with the page in its byte.
+/// The port at which the payload reports the stale read that it flagged in [`STALE_FLAG`].
 pub const STALE_PORT: u16 = 0xf6;
 const PAGE_SIZE: usize = 0x1000;
 const WORDS: usize = PAGE_SIZE / size_of::<u64>();
@@ -86,6 +87,8 @@ struct State {
     done: bool,
     /// The stress has ended: no page will be mapped again.
     ended: bool,
+    /// The round whose page is unmapped, from its unmap until it maps the page again.
+    round: Option<u32>,
     /// The unmapped page that a stale read's report keeps unmapped.
     held: Option<usize>,
     /// The unmapped page that goes back without a hold: its round checks it and maps it again, or
@@ -104,6 +107,7 @@ impl Window {
                 mapped: [true; WINDOW_PAGES],
                 done: false,
                 ended: false,
+                round: None,
                 held: None,
                 restoring: None,
             }),
@@ -153,12 +157,17 @@ impl Window {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Unmaps page `page`. It counts as unmapped before the call, so that the VP's thread waits
-    /// at any exit that the unmap causes.
-    fn unmap(&self, partition: &Partition, page: usize) -> Result<()> {
-        self.state().mapped[page] = false;
+    /// Unmaps round `round`'s page, and returns the page. It counts as unmapped before the call, so
+    /// that the VP's thread waits at any exit that the unmap causes.
+    fn unmap(&self, partition: &Partition, round: u32) -> Result<usize> {
+        let page = round as usize % WINDOW_PAGES;
+        {
+            let mut state = self.state();
+            state.mapped[page] = false;
+            state.round = Some(round);
+        }
         partition.unmap_gpa_range(Self::gpa(page), PAGE_SIZE as u64)?;
-        Ok(())
+        Ok(page)
     }
 
     /// Maps page `page` again, and wakes the VP's thread if it waits for it.
@@ -167,18 +176,22 @@ impl Window {
         {
             let mut state = self.state();
             state.mapped[page] = true;
+            state.round = None;
             state.restoring = None;
         }
         self.changed.notify_all();
         Ok(())
     }
 
-    /// Keeps unmapped page `page` unmapped for a stale read's report, unless it goes back already
-    /// (`State::restoring`), and says whether it does.
-    fn hold(&self, page: usize) -> bool {
+    /// Keeps round `round`'s page unmapped for a stale read's report, if that round still has it
+    /// unmapped and it doesn't go back already (`State::restoring`), and says whether it does.
+    fn hold(&self, round: u32) -> bool {
+        let page = round as usize % WINDOW_PAGES;
         let mut state = self.state();
-        let unmapped = page < WINDOW_PAGES && !state.mapped[page];
-        if state.held != Some(page) && unmapped && state.restoring != Some(page) {
+        if state.round != Some(round) {
+            return false;
+        }
+        if state.held != Some(page) && state.restoring != Some(page) {
             state.held = Some(page);
         }
         state.held == Some(page)
@@ -288,8 +301,8 @@ impl Window {
 }
 
 /// A word of the VM's memory that the VMM and the payload share: the stop word, which the stress's
-/// thread sets, the stale-read flag, which the payload sets and the stress's thread reads, or the
-/// report's answer, which the VP's thread sets. The VMM accesses it atomically, with release
+/// thread sets, the stale-read flag, which the payload sets and both of the VMM's threads read, or
+/// the report's answer, which the VP's thread sets. The VMM accesses it atomically, with release
 /// stores, so that a VMM thread that reads it, as a test's fake run does, sees the work before it.
 #[derive(Clone, Copy)]
 struct Shared(*mut u64);
@@ -310,9 +323,11 @@ impl Shared {
         unsafe { AtomicU64::from_ptr(self.0) }.store(value, Ordering::Release);
     }
 
-    /// The page that the payload flagged, if this is the stale-read flag.
-    fn flagged(self) -> Option<usize> {
-        self.get().checked_sub(1).map(|page| page as usize)
+    /// The round that the payload flagged, if this is the stale-read flag.
+    fn flagged(self) -> Option<u32> {
+        self.get()
+            .checked_sub(1)
+            .and_then(|round| u32::try_from(round).ok())
     }
 }
 
@@ -348,7 +363,7 @@ impl TestVm {
                 window.end();
                 churned
             });
-            let ran = run(vp, partition, window, answer, console);
+            let ran = run(vp, partition, window, answer, flag, console);
             // The payload has exited, or the run failed: the stress has nothing left to check.
             window.end();
             (ran, churn.join())
@@ -370,8 +385,8 @@ impl TestVm {
 
 /// The stress's rounds, from when the payload is ready until `rounds` or the end of the stress:
 /// each unmaps a page of the window, fills it with a sentinel, checks after [`SETTLE`] that no
-/// write changed it, puts its contents back, and maps it again. A page that the payload flagged in
-/// `flag` stays unmapped until the report lets it go. Returns the rounds that it did.
+/// write changed it, puts its contents back, and maps it again. A round that the payload flagged
+/// in `flag` keeps its page unmapped until the report lets it go. Returns the rounds that it did.
 fn churn(partition: &Partition, window: &Window, rounds: u32, flag: Shared) -> Result<u32> {
     if !window.await_ready() {
         return Ok(0);
@@ -381,13 +396,12 @@ fn churn(partition: &Partition, window: &Window, rounds: u32, flag: Shared) -> R
         if window.state().ended {
             return Ok(round);
         }
-        let page = round as usize % WINDOW_PAGES;
-        window.unmap(partition, page)?;
+        let page = window.unmap(partition, round)?;
         let sentinel = SENTINEL_TAG | u64::from(round);
         window.fill(page, &mut saved, sentinel);
         thread::sleep(SETTLE);
-        if flag.flagged() == Some(page) {
-            window.hold(page);
+        if flag.flagged() == Some(round) {
+            window.hold(round);
         }
         window.await_released(page);
         if let Some(word) = window.changed(page, sentinel) {
@@ -406,14 +420,16 @@ fn churn(partition: &Partition, window: &Window, rounds: u32, flag: Shared) -> R
 /// page of the window, whether the stress had done all its rounds when the payload exited, and the
 /// CPUs that the VP's thread ran on. Such an exit waits until the page is mapped again, and moves
 /// the VP's thread to the next CPU; the payload's write to [`READY_PORT`] starts the rounds. Its
-/// write to [`STALE_PORT`] reports a stale read: the page stays unmapped if it still is, until the
-/// payload's next exit, and hv flushes the VP's CPU, through an unmap in `partition`, before the VP
-/// runs again; `answer` says which.
+/// write to [`STALE_PORT`] reports the stale read of the round that it flagged in `flag`: that
+/// round's page stays unmapped if the round still has it unmapped, until the payload's next exit,
+/// and hv flushes the VP's CPU, through an unmap in `partition`, before the VP runs again;
+/// `answer` says which.
 fn run(
     vp: &mut Vp,
     partition: &Partition,
     window: &Window,
     answer: Shared,
+    flag: Shared,
     console: &mut impl Write,
 ) -> Result<(u8, u64, bool, usize)> {
     let mut cpus = Cpus::new()?;
@@ -437,7 +453,7 @@ fn run(
             Err(io) if io.port == STALE_PORT && io.header.access_type == AccessType::WRITE => {
                 // The VP's thread stays on its CPU, where the flush page's unmap gives the
                 // partition the next generation, for which hv flushes the CPU before the VP's run.
-                let held = window.hold(io.rax as u8 as usize);
+                let held = flag.flagged().is_some_and(|round| window.hold(round));
                 if held {
                     window.flush(partition)?;
                 }

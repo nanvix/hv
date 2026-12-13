@@ -3,6 +3,7 @@
 
 use std::hint;
 use std::io;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,8 +41,7 @@ fn shared(word: &mut u64) -> Shared {
 #[test]
 fn sees_a_write_to_an_unmapped_page_and_puts_its_contents_back() {
     let (window, partition, fake) = window();
-    let page = 3;
-    window.unmap(&partition, page).unwrap();
+    let page = window.unmap(&partition, 3).unwrap();
     assert!(!mapped_gpas(&fake, &partition).contains(&(WINDOW + 3 * 0x1000)));
     // SAFETY: The page is unmapped, and only raw pointers reach the window.
     unsafe { window.page(page).wrapping_add(9).write_volatile(42) };
@@ -166,12 +166,13 @@ fn reads_whether_the_rounds_were_done_when_the_payload_exits() {
     let mut vp = partition.create_vp(0).unwrap();
     partition.finalize().unwrap();
     fake.on_run(partition.id().0, 0, |run| *run.message = exit());
-    let mut answer = ASKED;
+    let (mut answer, mut flag) = (ASKED, 0);
     let ran = run(
         &mut vp,
         &partition,
         &window,
         shared(&mut answer),
+        shared(&mut flag),
         &mut Finishing(&window),
     )
     .unwrap();
@@ -201,7 +202,7 @@ fn keeps_a_flagged_page_unmapped_until_the_report_lets_it_go() {
     let (watch, mapper) = (&window, &partition);
     thread::scope(|scope| {
         let churned = scope.spawn(move || churn(mapper, watch, 1, flag));
-        // Round 0 unmapped page 0, which the payload flagged, and keeps it unmapped.
+        // Round 0, which the payload flagged, keeps page 0 unmapped.
         assert!(awaits(|| window.state().held == Some(0)));
         assert!(!mapped_gpas(&fake, &partition).contains(&WINDOW));
         window.release();
@@ -234,8 +235,8 @@ fn holds_no_flagged_page_that_the_vps_thread_already_waits_for() {
     window.start();
     let (watch, mapper) = (&window, &partition);
     thread::scope(|scope| {
-        // The payload flagged page 0, and its next access to the page exited before the flag
-        // reached round 0, which unmapped it: the VP's thread waits for the page first.
+        // The payload flagged round 0, and its next access to page 0 exited before the flag
+        // reached the round, which unmapped the page: the VP's thread waits for the page first.
         let waiter = scope.spawn(move || {
             let start = Instant::now();
             while watch.state().mapped[0] && start.elapsed() < Duration::from_secs(10) {
@@ -257,45 +258,70 @@ fn holds_no_flagged_page_that_the_vps_thread_already_waits_for() {
 }
 
 #[test]
-fn holds_only_an_unmapped_page_that_its_round_isnt_mapping_again() {
+fn holds_a_page_only_for_the_round_that_unmapped_it() {
     let (window, partition, _fake) = window();
     assert!(!window.hold(5));
-    window.unmap(&partition, 5).unwrap();
-    assert!(window.hold(5) && window.hold(5));
+    // Round 21 unmaps page 5, which round 5 mapped again: a report of round 5 comes late.
+    assert_eq!(window.unmap(&partition, 21).unwrap(), 5);
+    assert!(!window.hold(5));
+    assert!(window.hold(21) && window.hold(21));
     window.release();
     window.state().restoring = Some(5);
-    assert!(!window.hold(5));
+    assert!(!window.hold(21));
 }
 
-/// Runs the VP, whose runs end with `messages`, with page 5 unmapped, and returns the report's
-/// answer and the page that a report holds once the payload has exited.
-fn report(messages: [Message; 2], unmapped: bool) -> (u64, Option<usize>) {
+/// Runs the VP, whose first run reports a stale read of round 5, which the payload flagged, and
+/// whose second ends the payload, with `round`'s page unmapped if any. Returns the report's answer,
+/// the page that a report holds once the payload has exited, and how many times the flush page was
+/// unmapped before the VP's second run, which finds it mapped.
+fn report(round: Option<u32>) -> (u64, Option<usize>, usize) {
     let (window, partition, fake) = window();
     let mut vp = partition.create_vp(0).unwrap();
     partition.finalize().unwrap();
-    if unmapped {
-        window.unmap(&partition, 5).unwrap();
+    if let Some(round) = round {
+        window.unmap(&partition, round).unwrap();
     }
-    for message in messages {
-        fake.on_run(partition.id().0, 0, move |run| *run.message = message);
-    }
-    let mut answer = ASKED;
+    let id = partition.id().0;
+    fake.on_run(id, 0, |run| *run.message = out(STALE_PORT, 0));
+    let flushes = Arc::new(Mutex::new(None));
+    let (seen, watch) = (Arc::clone(&flushes), fake.clone());
+    fake.on_run(id, 0, move |run| {
+        let unmaps = watch
+            .unmaps(id)
+            .iter()
+            .filter(|(gpa, _)| *gpa == FLUSH_GPA)
+            .count();
+        let mapped = watch.mappings(id).iter().any(|m| m.gpa == FLUSH_GPA);
+        *seen.lock().unwrap() = Some((unmaps, mapped));
+        *run.message = exit();
+    });
+    let (mut answer, mut flag) = (ASKED, 6);
     let answer = shared(&mut answer);
-    let ran = run(&mut vp, &partition, &window, answer, &mut Vec::new());
+    let ran = run(
+        &mut vp,
+        &partition,
+        &window,
+        answer,
+        shared(&mut flag),
+        &mut Vec::new(),
+    );
     assert_eq!(ran.unwrap().0, 0);
-    // The flush page's unmap and map, which give the partition its next generation, leave it
-    // mapped.
-    assert!(mapped_gpas(&fake, &partition).contains(&FLUSH_GPA));
+    let (unmaps, mapped) = flushes.lock().unwrap().take().unwrap();
+    assert!(mapped, "the VP ran again with the flush page unmapped");
     let held = window.state().held;
-    (answer.get(), held)
+    (answer.get(), held, unmaps)
 }
 
 #[test]
-fn keeps_a_reported_page_unmapped_until_the_payloads_next_exit() {
-    assert_eq!(report([out(STALE_PORT, 5), exit()], true), (HELD, None));
+fn keeps_a_reported_page_unmapped_and_flushes_before_the_vps_next_run() {
+    // The flush page's unmap and map came before the VP's next run, and the hold ended at the
+    // payload's next exit.
+    assert_eq!(report(Some(5)), (HELD, None, 1));
 }
 
 #[test]
-fn answers_late_for_a_reported_page_that_is_mapped_again() {
-    assert_eq!(report([out(STALE_PORT, 5), exit()], false), (LATE, None));
+fn answers_late_without_a_flush_for_a_round_that_mapped_its_page_again() {
+    assert_eq!(report(None), (LATE, None, 0));
+    // A later round of the same page isn't the flagged one.
+    assert_eq!(report(Some(21)), (LATE, None, 0));
 }
