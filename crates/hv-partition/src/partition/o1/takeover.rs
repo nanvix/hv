@@ -12,13 +12,13 @@
 //! the IOMMU may cache anything that firmware's tables gave it. From the first to the last, its
 //! caches stay ready for the last (the model's `ready`: VT-d's context-cache holds only entries
 //! that it reads from hv's tables), through fills, evictions, and writes that keep the tables
-//! (`window`, `lemma_unit_window`). After
-//! the last, its caches are within the bound of the domain that boot built
-//! (`lemma_unit_takeover`, through the port's `lemma_dma_global`). From then on, its steps keep
-//! them within the bound of the domain as it sees it, as through a hold (`hold::units`), up to the
-//! run loop's start. With such a takeover of each IOMMU (`Takeover`), every IOMMU's caches are
-//! within bounds at the run loop's start (`lemma_units_start`), and the table that `new` built has
-//! `memory_ok` if physical memory holds every table then (`Partitions::lemma_memory_start`).
+//! (`window`, `lemma_unit_window`). After the last, its caches are within the bound of the domain
+//! that boot built (`lemma_unit_takeover`, through the port's `lemma_dma_global`). From then on,
+//! its steps keep them within the bound of the domain as it sees it, as through a hold
+//! (`hold::units`), up to the run loop's start. With such a takeover of each IOMMU (`Takeover`),
+//! every IOMMU's caches are within bounds at the run loop's start (`lemma_units_start`), and the
+//! table that `new` built has `memory_ok` if physical memory holds every table then
+//! (`Partitions::lemma_memory_start`).
 
 use hv_hwspec::addr::PhysMem;
 use hv_paging::table::spec::agrees;
