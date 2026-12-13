@@ -374,9 +374,13 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
-    // AMD-Vi's IOMMUs record faults in their event logs, which hv doesn't read yet.
-    if let Drivers::Vtd(vtd) = &mut drivers {
-        vtd::log_faults(vtd);
+    match &mut drivers {
+        Drivers::Vtd(vtd) => {
+            vtd::log_faults(vtd);
+        }
+        Drivers::AmdVi(amdvi) => {
+            amdvi::log_faults(amdvi);
+        }
     }
     // With the APs online, the panic must stop them too.
     #[cfg(feature = "test-crash")]

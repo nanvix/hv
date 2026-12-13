@@ -16,17 +16,21 @@ const HATS_RESERVED: u64 = 3 << 10;
 const HT_RANGE_IGNORE: u64 = 1 << 11;
 
 /// Brings up `sim`'s IOMMU, with a 16-KByte window in its IVHD, with HATDis if `hat_dis`, with its
-/// device table at 0x40_0000, and its command buffer in a page of its own, whose
-/// COMPLETION_WAITs store to `word`.
+/// device table at 0x40_0000, its command buffer in a page of its own, whose COMPLETION_WAITs
+/// store to `word`, and its event log in another.
 fn start<'a>(sim: &'a Sim, word: &Word, hat_dis: bool) -> Result<Unit<&'a Sim, Pages>, Refusal> {
     let (pages, frame) = Pages::one();
+    let (log_page, log_frame) = Pages::one();
+    core::mem::forget(log_page);
     let res = Resources {
         regs: Regs::new(sim, true),
         window: 0x4000,
         hat_dis,
         mem: pages,
         frame,
-        evt_log: 0x61_0000,
+        // SAFETY: the page is host memory that the test leaks, so it stays mapped, and only the
+        // simulated IOMMU writes it.
+        log: unsafe { Log::new(log_frame as usize, log_frame) },
         store: word.store(),
     };
     // SAFETY: each test gives a fresh word to one IOMMU. The simulated IOMMU reads the page only

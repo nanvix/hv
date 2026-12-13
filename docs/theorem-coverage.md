@@ -1079,7 +1079,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     generic over the table format (#1833), vtd-iommu; its 32-bit completion data's limit is documented (#1777), with
     its restart an open point (#1782, #1783). The identity domain's AMD-Vi instance and the frames that it leaves out
     (#1834, #1838) and the bring-up's glue (A7) are on main, and so, since A8d (#2037), is the root over AMD-Vi in
-    production; the event log is next (A6, #2056). hv-acpi parses the IVRS and each IVHD's device entries in
+    production, and hv reads each IOMMU's event log, whose entries hv-hwspec's `amdvi::event` models (A6, #2056).
+    hv-acpi parses the IVRS and each IVHD's device entries in
     verified code, with a fuzz target (#1700, #1708, #1719,
     acpi-root-view). hv-hwspec models an AMD IOMMU's DMA translation, caches, and invalidations (#1637, #1638, #1639,
     with SysMgt 10b decided in #1699), and proves when its caches are fresh for a domain (#1653, #1660, #1722), that

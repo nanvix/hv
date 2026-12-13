@@ -645,7 +645,8 @@ implements over `Partitions::census`. So is DispatchVp (#774).
      `vtd::bound` takes the root's identity-domain bound from the frame table through hv-mm's verified
      `FrameTable::domain_bound`, then `frames::start` sizes the deposit pool with hv-mm's verified `frames::pool_size`
      (#1367), takes the table and returns the run-time frames.
-  2. After the APs are online and `vmx::share`, before `root::share`: `vtd::log_faults`, then `hypercall::start`.
+  2. After the APs are online and `vmx::share`, before `root::share`: `vtd::log_faults` or `amdvi::log_faults`,
+     then `hypercall::start`.
      That checks that the boot pool covers the partition cap (whose per-partition budget counts the VP port's entries,
      #1374), starts the shootdown generations, the children's world switch and the VP directory, and
      builds `Partitions` under the PARTITIONS ticket lock, stopping hv (`stop::fatal`) if `Partitions::new` refuses

@@ -6,7 +6,10 @@
 //! it takes the entry at the head pointer while the tail pointer, which the IOMMU moves, is
 //! elsewhere, decodes it as hv-hwspec's `amdvi::event` says, and moves the head pointer past it.
 //! Once it has read every entry, it reports an overflow of the log, which made the IOMMU drop
-//! events, and restarts logging (§2.5.1). hv logs what it reads as it logs VT-d's faults.
+//! events, and restarts logging (§2.5.1). hv logs what it reads as it logs VT-d's faults, with the
+//! line that `Report`'s `Display` gives.
+
+use core::fmt;
 
 use vstd::prelude::*;
 
@@ -125,8 +128,10 @@ impl Log {
     /// hv's, and the only writer of it is the IOMMU whose event log base register names it, which
     /// writes it coherently (§2.5). This is the IOMMU's only `Log`. Its head pointer register
     /// points at the log's first entry when hv first reads the log, as a write of the base register
-    /// leaves it, and nothing writes the register from then on but `Regs::set_evt_head` with this
-    /// log: otherwise the IOMMU could write an entry that hv reads.
+    /// leaves it, and from then on nothing writes the register, or clears it with another write of
+    /// the base register, but `Regs::set_evt_head` with this log: otherwise the IOMMU could write an
+    /// entry that hv reads. hv writes the base register once, in `start::unit`, before it first
+    /// reads the log.
     pub unsafe fn new(va: usize, addr: u64) -> (log: Log)
         ensures
             log.spec_addr() == addr,
@@ -282,6 +287,75 @@ pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
         return Some(Report::Lost);
     }
     None
+}
+
+/// The line that hv logs for a report, after "AMD-Vi IOMMU <i>: ": an event's name, as Table 42
+/// gives it, its address and device, the request, and the reason; any other entry as it is; or
+/// that the IOMMU dropped events. Verus has no model of `core::fmt`, so it skips this
+/// (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let request = |access: Access|
+            match access {
+                Access::Translation => "a translation request",
+                Access::Interrupt => "an interrupt request",
+                Access::Memory(Some(false)) => "a read",
+                Access::Memory(Some(true)) => "a write",
+                Access::Memory(None) => "a memory request",
+            };
+        // The failure that a hardware error's Type names (Table 58); 00b arises only with SNP.
+        let failure = |kind: u8|
+            ["an error of type 0", "a master abort", "a target abort", "a data error"][kind as usize
+                & 3];
+        let Report::Logged(event) = *self else {
+            return f.write_str("dropped events: its event log was full, and hv restarted it");
+        };
+        match event {
+            Event::IllegalDte { device, addr, access, reserved } => {
+                let entry = if reserved {
+                    "sets a reserved bit"
+                } else {
+                    "holds an invalid encoding"
+                };
+                let access = request(access);
+                write!(f, "ILLEGAL_DEV_TABLE_ENTRY at {addr:#x} by {device:#06x}: {access}, its \
+                    device table entry {entry}")
+            },
+            Event::PageFault { device, addr, access, present, permission, reserved } => {
+                let cause = match (present, permission, reserved) {
+                    (false, _, _) => "not present",
+                    (true, true, _) => "without permission",
+                    (true, false, true) => "a reserved bit set",
+                    (true, false, false) => "an invalid level",
+                };
+                let access = request(access);
+                write!(f, "IO_PAGE_FAULT at {addr:#x} by {device:#06x}: {access}, {cause}")
+            },
+            Event::DevTabError { device, addr, access, kind } => {
+                let (access, failure) = (request(access), failure(kind));
+                write!(f, "DEV_TAB_HARDWARE_ERROR by {device:#06x}: {access}, {failure} reading \
+                    the device table at {addr:#x}")
+            },
+            Event::PageTabError { device, addr, access, kind } => {
+                let (access, failure) = (request(access), failure(kind));
+                write!(f, "PAGE_TAB_HARDWARE_ERROR by {device:#06x}: {access}, {failure} \
+                    accessing the page table entry at {addr:#x}")
+            },
+            Event::InvalidRequest { device, addr, translation, kind } => {
+                let access = if translation {
+                    "a translation request"
+                } else {
+                    "a request"
+                };
+                write!(f, "INVALID_DEVICE_REQUEST at {addr:#x} by {device:#06x}: {access}, type \
+                    {kind:#x}")
+            },
+            Event::Other { code, lo, hi } => {
+                write!(f, "event code {code:#x}: {lo:#018x} {hi:#018x}")
+            },
+        }
+    }
 }
 
 } // verus!
