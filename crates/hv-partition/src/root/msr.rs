@@ -436,7 +436,7 @@ pub enum Outcome {
     Value(u64),
     /// WRMSR completes and changes nothing.
     Done,
-    /// WRMSR completes once hv writes this value to the guest's IA32_DEBUGCTL.
+    /// WRMSR completes, then hv writes this value to the guest's IA32_DEBUGCTL.
     DebugCtl(u64),
     /// WRMSR completes once hv writes this value to the MSR. If the CPU refuses that write with
     /// #GP, as for a bit that it doesn't let software change, the root gets the #GP.
