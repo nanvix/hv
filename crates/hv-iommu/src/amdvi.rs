@@ -12,6 +12,7 @@
 pub mod cache;
 pub mod command;
 pub mod dte;
+pub mod events;
 pub mod identity;
 pub mod io_table;
 pub mod ivrs;
