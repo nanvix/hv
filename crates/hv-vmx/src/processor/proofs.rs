@@ -508,6 +508,7 @@ pub(crate) proof fn lemma_valid_splits(caps: VmxCaps, host: VmcsHost, b: Block)
             ) == (controls_pass(caps, plain(a), host) && accepts(caps, b.guest().state()))
         }),
 {
+    reveal(accepts);
     lemma_bit_masks();
     let c = b.vmcs.checked.controls;
     let g = b.vmcs.checked.guest;
