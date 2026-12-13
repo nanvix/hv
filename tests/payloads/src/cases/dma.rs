@@ -212,19 +212,20 @@ pub fn run(h: &mut Harness) {
     for (read, reason) in [(true, READ_FAULT), (false, WRITE_FAULT)] {
         let access = if read { "read" } else { "write" };
         // VT-d's report, with the access and its reason, or AMD-Vi's IO_PAGE_FAULT, whose request
-        // QEMU's AMD IOMMU doesn't report as a read or a write (docs/testing.md).
+        // QEMU's AMD IOMMU doesn't report as a read or a write, and whose address QEMU 10.2 writes
+        // as 0 (docs/testing.md).
         let fault = [
             Line::new(format_args!(
                 "DMA {access} of page {target:#x} by {id:#06x} faulted, reason {reason:#x}"
             )),
             Line::new(format_args!("IO_PAGE_FAULT at {target:#x} by {id:#06x}: ")),
+            Line::new(format_args!("IO_PAGE_FAULT at 0x0 by {id:#06x}: ")),
         ];
         let position = log_end();
         let ended = edu.dma(target, !read);
         h.check(
             format_args!(
-                "a DMA {access} of the page in hv's pool faults, and hv logs the fault at \
-                 {target:#x} by {id:#06x}"
+                "a DMA {access} of the page in hv's pool faults, and hv logs the fault by {id:#06x}"
             ),
             ended && position.and_then(|position| logged(position, &fault)) == Some(true),
         );

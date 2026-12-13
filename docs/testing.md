@@ -60,6 +60,8 @@ bring-up covers every entry, so it sends one only with test-dma, for edu (`hooks
 hv's:
 - its IO_PAGE_FAULT sets I (bit 51), so hv reports the request as an interrupt request, and it puts the access's
   read or write permission in bits 48 and 49, where 48882 has GN and NX;
+- QEMU 10.2, which CI and the KVM lane run, writes every event's address as 0, so hv's lines there read
+  `IO_PAGE_FAULT at 0x0`; QEMU 11.2 writes the address;
 - it names the device by its devfn alone, which is its DeviceID only on bus 0;
 - it sets EventOverflow only with EventIntEn, which hv leaves clear, so hv never reports an overflow there.
 

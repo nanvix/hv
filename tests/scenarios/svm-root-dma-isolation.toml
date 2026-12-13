@@ -11,8 +11,9 @@
 #
 # QEMU's AMD IOMMU translates edu's DMA only with dma-remap, which xtask sets, and once edu's device
 # table entry has been invalidated, which hv does with test-dma alone (docs/testing.md). Its
-# IO_PAGE_FAULT sets I, so hv reports an interrupt request, whatever the access. It runs under WHPX
-# on an AMD host, or KVM, as svm-root-payloads does: the payloads' world case runs a child.
+# IO_PAGE_FAULT sets I, so hv reports an interrupt request, whatever the access, and QEMU 10.2 writes
+# its address as 0. It runs under WHPX on an AMD host, or KVM, as svm-root-payloads does: the
+# payloads' world case runs a child.
 timeout-secs = 300
 debug-exit = 0x20
 svm = true
