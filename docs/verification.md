@@ -158,7 +158,7 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 
 | Task | Command |
 |---|---|
-| Verify a crate, alone, under its budget | `cargo verus focus -p <crate> --check-toolchain --target x86_64-unknown-none -- --expand-errors --rlimit <budget>` |
+| Verify a crate, alone, under its budget | `cargo verus focus -p <crate> --all-features --check-toolchain --target x86_64-unknown-none -- --expand-errors --rlimit <budget>` |
 | Verify a crate and its verified dependencies | `cargo verus verify -p <crate> --check-toolchain --target x86_64-unknown-none` |
 | Verify one module | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-module <module>` |
 | Verify one function | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-only-module <module> --verify-function <name>` |
@@ -231,8 +231,9 @@ Both pass with WHPX and with `-accel tcg`, and print
 
 **Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
 PR passes: `cargo xtask verify`.** It runs one `cargo verus focus` per verified crate, under that crate's
-budget ([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal
-targets, but hv doesn't use it.
+budget ([Budgets](#budgets-and-proof-stability)), with all of the crate's features, so that code that a
+feature gates is verified too (hv-iommu's `test-dma`, which only hv's test builds turn on). `cargo verus
+build` works too, for both bare-metal targets, but hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,

@@ -37,7 +37,7 @@ com2 = [
     "payloads: booted through the Linux boot protocol",
     "env hv",
     "PASS: dma: edu copies a page of the root's RAM to another by DMA",
-    "PASS: dma: VT-d records no fault for the copy",
+    "PASS: dma: the IOMMU records no fault for the copy",
     "PASS: dma: DepositMemory moves the copy's target page to an empty pool",
     "PASS: dma: a DMA read of the page in hv's pool faults",
     "PASS: dma: a DMA write of the page in hv's pool faults",

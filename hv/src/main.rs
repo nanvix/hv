@@ -253,8 +253,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-root")]
     root::smoke::reserve(&table, hiding);
     #[cfg(feature = "test-dma")]
-    if let Drivers::Vtd(vtd) = &mut drivers {
-        hooks::dma::probe(vtd, &table, layout.pool);
+    match &mut drivers {
+        Drivers::Vtd(vtd) => hooks::dma::probe(vtd, &table, layout.pool),
+        Drivers::AmdVi(amdvi) => hooks::dma::remap(amdvi),
     }
     // The loader writes the root's RAM on the entry identity map, and only if hv runs a root: where
     // it built the root's identity tables, in either format. The hv-ctl device's frames come from

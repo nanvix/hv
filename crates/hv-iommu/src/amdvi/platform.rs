@@ -52,7 +52,7 @@ mod tests;
 
 #[cfg(verus_only)]
 use proofs::{
-    lemma_drained_up, lemma_like_drained, lemma_like_refl, lemma_like_update, lemma_programmed,
+    lemma_like_refl, lemma_like_requeued, lemma_like_update, lemma_programmed, lemma_requeued_up,
 };
 #[cfg(verus_only)]
 use spec::{programmed, regs_of};
@@ -129,6 +129,14 @@ pub open spec fn takes<B: Bus, M: TableMem>(res: Resources<B, M>) -> bool {
     &&& res.log.wf()
     &&& res.store.spec_addr() & 7 == 0
     &&& res.store.spec_addr() < 0x10_0000_0000_0000
+}
+
+/// Whether IOMMU `post` is `pre` with more commands handed to it, some of which it may have
+/// finished (`queue::spec::kept`), its command buffer still in order, and its event log as it was.
+pub open spec fn requeued<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>) -> bool {
+    &&& hw_kept(pre.regs.hw(), post.regs.hw())
+    &&& post.queue.wf(post.regs.hw())
+    &&& post.log == pre.log
 }
 
 /// Whether IOMMU `post` is `pre` drained (`AmdVi::drain`): hv handed it INVALIDATE_IOMMU_PAGES
@@ -433,7 +441,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             }
             if let Err(error) = r {
                 proof {
-                    lemma_like_drained(old(self).units@, prev, i as int);
+                    lemma_like_requeued(old(self).units@, prev, i as int);
                     lemma_like_update(old(self).units@, prev, i as int, unit);
                 }
                 return Err(Failed { iommu: i, error });
@@ -450,12 +458,12 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             i += 1;
         }
         proof {
-            lemma_like_drained(old(self).units@, self.units@, self.units@.len() as int);
+            lemma_like_requeued(old(self).units@, self.units@, self.units@.len() as int);
             assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] up(
                 self.units@[j],
                 self.dev_tab.spec_base(),
             ) by {
-                lemma_drained_up(old(self).units@[j], self.units@[j], self.dev_tab.spec_base());
+                lemma_requeued_up(old(self).units@[j], self.units@[j], self.dev_tab.spec_base());
             }
             // A drain changes only what `regs_of` doesn't read of each IOMMU.
             assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] regs_of(
@@ -550,6 +558,100 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             }
         }
         found
+    }
+}
+
+#[cfg(feature = "test-dma")]
+impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
+    /// Test only (`test-dma`): has every IOMMU invalidate the device table entry of DeviceID
+    /// `device`, with INVALIDATE_DEVTAB_ENTRY and then a COMPLETION_WAIT (§2.4.2), and waits until
+    /// each has. On hardware, hv needs none: its device table never changes after `start`, whose
+    /// INVALIDATE_IOMMU_ALL covered every entry. QEMU's AMD IOMMU, though, translates an emulated
+    /// device's DMA only once the device's entry has been invalidated (`dma-remap`,
+    /// docs/testing.md). A failed request names the IOMMU. Either way, it keeps the tables, the
+    /// domain, the device table, and what the IOMMUs' caches' bounds read of them.
+    pub fn invalidate_entry(&mut self, device: u16) -> (r: Result<(), Failed>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).mapped() == old(self).mapped(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).stale() == old(self).stale(),
+            final(self).drains() == old(self).drains(),
+            final(self).memory() == old(self).memory(),
+            final(self).dev_tab_base() == old(self).dev_tab_base(),
+            final(self).units().len() == old(self).units().len(),
+            final(self).hw() == old(self).hw(),
+            old(self).kept_by(final(self)),
+            r is Ok ==> final(self).wf(),
+            r matches Err(failed) ==> failed.iommu < old(self).units().len(),
+    {
+        proof {
+            self.domain.lemma_kept_self();
+        }
+        let cmds = [command::devtab(device)];
+        let mut i: usize = 0;
+        while i < self.units.len()
+            invariant
+                self.domain == old(self).domain,
+                self.dev_tab == old(self).dev_tab,
+                self.sysmgt == old(self).sysmgt,
+                self.stale == old(self).stale,
+                self.drains == old(self).drains,
+                self.hw == old(self).hw,
+                self.units@.len() == old(self).units@.len(),
+                i <= self.units@.len(),
+                old(self).wf(),
+                old(self).domain.kept_by(&old(self).domain),
+                cmds@.len() == 1,
+                decode(cmds@[0]) == Some(Cmd::Inv(AmdViInvalidation::DevTab { device_id: device })),
+                forall|j: int|
+                    0 <= j < i ==> requeued(old(self).units@[j], #[trigger] self.units@[j]),
+                forall|j: int|
+                    i <= j < self.units@.len() ==> #[trigger] self.units@[j] == old(self).units@[j],
+            decreases self.units@.len() - i,
+        {
+            let ghost prev = self.units@;
+            let mut unit = self.units.remove(i);
+            proof {
+                assert(unit == prev[i as int]);
+                assert(up(prev[i as int], self.dev_tab.spec_base()));
+            }
+            // SAFETY: `start::unit` started the IOMMU's queue with these registers, its own.
+            let r = unsafe { queue::invalidate(&mut unit.regs, &mut unit.queue, &cmds) };
+            self.units.insert(i, unit);
+            proof {
+                assert(self.units@ =~= prev.update(i as int, unit));
+            }
+            if let Err(error) = r {
+                proof {
+                    lemma_like_requeued(old(self).units@, prev, i as int);
+                    lemma_like_update(old(self).units@, prev, i as int, unit);
+                }
+                return Err(Failed { iommu: i, error });
+            }
+            proof {
+                assert(old(self).units@[i as int] == prev[i as int]);
+            }
+            i += 1;
+        }
+        proof {
+            lemma_like_requeued(old(self).units@, self.units@, self.units@.len() as int);
+            assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] up(
+                self.units@[j],
+                self.dev_tab.spec_base(),
+            ) by {
+                lemma_requeued_up(old(self).units@[j], self.units@[j], self.dev_tab.spec_base());
+            }
+            assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] regs_of(
+                self.units@[j],
+                self.hw@[j],
+            ) by {
+                assert(regs_of(old(self).units@[j], self.hw@[j]));
+                assert(requeued(old(self).units@[j], self.units@[j]));
+            }
+        }
+        Ok(())
     }
 }
 

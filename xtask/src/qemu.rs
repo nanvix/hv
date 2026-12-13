@@ -222,12 +222,14 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     command.args(["-accel", accel, "-machine", "q35", "-cpu", &cpu]);
     command.args(["-smp", &scenario.smp.unwrap_or(1).to_string()]);
     command.args(["-m", &format!("{}M", scenario.memory_mib.unwrap_or(512))]);
-    // The IOMMU must come before the other PCI devices. hv remaps no interrupts.
+    // The IOMMU must come before the other PCI devices. hv remaps no interrupts. Since QEMU 10.2,
+    // the AMD IOMMU translates an emulated device's DMA only with dma-remap, and then only once
+    // the device's entry has been invalidated, which hv does for edu with test-dma alone.
     command.args([
         "-device",
         match scenario.iommu {
             Iommu::Intel => "intel-iommu,intremap=off",
-            Iommu::Amd => "amd-iommu,intremap=off",
+            Iommu::Amd => "amd-iommu,intremap=off,dma-remap=on",
         },
     ]);
     match &scenario.kernel {

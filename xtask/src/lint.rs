@@ -1,6 +1,6 @@
 //! `cargo xtask lint`: rustfmt, clippy for every package on its own target (and verified crates on
-//! hv's), with the feature sets that a package's `lint-features` adds, verusfmt for the verified
-//! crates, rustfmt and clippy for fuzz/, and actionlint for the workflows.
+//! hv's, with all their features), with the feature sets that a package's `lint-features` adds,
+//! verusfmt for the verified crates, rustfmt and clippy for fuzz/, and actionlint for the workflows.
 
 use std::env::consts::EXE_SUFFIX;
 use std::fs::{self, File};
@@ -38,6 +38,7 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         let verusfmt =
             tools::dir(workspace, "verusfmt", None)?.join(format!("verusfmt{EXE_SUFFIX}"));
         for package in verified {
+            // Every feature, as `cargo xtask verify` has them: the code that one gates is linted.
             let mut clippy = workspace.cargo();
             clippy.args([
                 "clippy",
@@ -45,6 +46,7 @@ pub fn run(workspace: &Workspace) -> Result<()> {
                 &package.name,
                 "--target",
                 VERIFIED_TARGET,
+                "--all-features",
             ]);
             clippy.args(["--", "-D", "warnings"]);
             let mut check = Command::new(&verusfmt);
