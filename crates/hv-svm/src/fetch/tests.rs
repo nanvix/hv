@@ -23,11 +23,12 @@ use crate::vmcb::Vmcb;
 /// The nested root of the tests' partition.
 const ROOT: u64 = 0x7000_0000;
 
-/// A processor with a 48-bit physical-address width.
+/// A processor with a 48-bit physical-address width, whose paging is AMD's.
 const FEATURES: Features = Features {
     maxphyaddr: 48,
     page_1g: true,
     pse36: true,
+    amd: true,
 };
 
 /// CR0's PE (bit 0), ET (4), and PG (31).

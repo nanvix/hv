@@ -129,7 +129,7 @@ proof fn lemma_walk_below(
                 if n.perms.allows(AccessKind::Write) {
                     let entry = mem(npt_phys_addr(n, gpa));
                     let rights2 = rights.and(entry_rights(entry));
-                    if bit(entry, 0) && !guest_reserved(mode, entry, level) {
+                    if bit(entry, 0) && !reserved_bit_set(mode, entry, level) {
                         if is_leaf(entry, level) {
                             lemma_entry_below(entry, w, PageSize::from_level(level).shift());
                         } else {

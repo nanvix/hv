@@ -12,6 +12,7 @@ const FEATURES: Features = Features {
     maxphyaddr: 46,
     page_1g: true,
     pse36: true,
+    amd: false,
 };
 /// An instruction that starts 8 bytes before the end of its 4-KByte page.
 const LA: u64 = 0x0000_7f00_0040_0ff8;
