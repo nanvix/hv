@@ -1243,8 +1243,8 @@ pub enum Fault {
 /// the access or denies it, or the walk ends without a page. The child's VP asks, while other
 /// processors change the tables, whether a nested page fault is spurious, and if it isn't, whether
 /// it hit a page. The answer comes from one walk ([`lookup_in`]), so it's what the tables said at
-/// that walk's last load: two walks could each find another state, such as no page and then the
-/// page that a map added in between.
+/// one moment during that walk: two walks could each find another state, such as no page and then
+/// the page that a map added in between.
 pub fn fault_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> Fault {
     match lookup_in::<F, L>(mem, root, gpa) {
         Some((_, attrs)) => {
@@ -1267,12 +1267,17 @@ pub fn fault_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights
 /// VP that tells what a nested page fault hit ([`fault_in`]), and a reader that needs the frame
 /// and its memory type, such as one that reads a guest's bytes through hv's direct map.
 ///
-/// The answer is what the tables said when the walk loaded its last entry. That holds because:
+/// The answer is what the tables said at one moment during the walk. That holds because:
 /// - each entry of a child's tables changes in one store;
-/// - a table is linked once it's cleared or filled, and unlinked only once it's empty, so every
-///   table on the walk's path still holds the next link or the page then;
+/// - a table is linked once it's cleared or filled, and unlinked only once it's empty;
 /// - the caller keeps the pool from handing out an unlinked table again before the walk ends
-///   ([`hv_paging::mem::DirectMem::loads`]).
+///   ([`hv_paging::mem::DirectMem::loads`]), so nothing writes it meanwhile.
+///
+/// So a page that the walk finds is in the tables at its last load: the table that holds it isn't
+/// empty, so it's still linked, and so are the tables that link to it. A walk that finds no page
+/// reads that from a table that's linked at its last load, or from one that an unmap emptied and
+/// unlinked after the walk loaded the link to it, and the tables said no page right before that
+/// unlink.
 pub fn lookup_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64) -> Option<(u64, F::Attrs)> {
     if gpa >= GPA_END {
         return None;

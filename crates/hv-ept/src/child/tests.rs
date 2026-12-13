@@ -146,6 +146,7 @@ macro_rules! cases {
             fault_walks_both_forms_of_a_large_page,
             a_map_after_the_walks_last_load_leaves_the_page_unmapped,
             an_unmap_after_the_walks_last_load_leaves_the_access_allowed,
+            an_unmap_that_prunes_the_walks_table_leaves_the_page_unmapped,
             lookup_finds_the_address_and_the_attributes,
             lookup_walks_both_forms_of_a_large_page,
         );
@@ -528,6 +529,23 @@ fn an_unmap_after_the_walks_last_load_leaves_the_access_allowed<F: Observe>() {
     assert_eq!(racing.count.get(), 4);
     drop(racing);
     assert_eq!(ept.lookup(5), None);
+}
+
+/// An unmap that empties and unlinks the table that holds page 5's entry right after the walk
+/// loaded the link to it, at its 3rd load, leaves the answer at no page: the walk then reads the
+/// unlinked table, empty, and the tables said no page right before the unlink.
+fn an_unmap_that_prunes_the_walks_table_leaves_the_page_unmapped<F: Observe>() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child::<F>(true).unwrap();
+    ept.map(&mut pool, 5, 0x1234, RW).unwrap();
+    let (loads, root) = (pool.loads(), ept.root());
+    let racing = Racing::new(loads, 3, || {
+        ept.unmap(&mut pool, 5).unwrap();
+    });
+    assert_eq!(fault_in::<F, _>(&racing, root, 0x5000, R), Fault::Unmapped);
+    assert_eq!(racing.count.get(), 4);
+    drop(racing);
+    assert_eq!((ept.lookup(5), pool.used()), (None, 1));
 }
 
 /// An execute-only page, which EPT can express but hv never maps, denies reads: every right that
