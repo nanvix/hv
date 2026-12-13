@@ -30,7 +30,10 @@ pub use bench::{BENCH_MMIO, BENCH_PORT, RoundTrips, report};
 pub use map_bench::{MAP_ROUNDS, bench_map};
 pub use probe::{ANSWER, PROBES, probes};
 pub use setup::PAYLOAD;
-pub use stress::{READY_PORT, STOP, WINDOW, WINDOW_PAGES};
+pub use stress::{
+    ASKED, FLUSH_GPA, HELD, LATE, READY_PORT, STALE_ANSWER, STALE_FLAG, STALE_PORT, STOP, WINDOW,
+    WINDOW_PAGES,
+};
 
 /// The console port: the payload prints the bytes that it writes to it.
 pub const CONSOLE_PORT: u16 = 0xe9;

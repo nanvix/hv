@@ -27,6 +27,8 @@ pub(crate) struct Partition {
     /// The TLFS hypercalls that hv handles for the child: none when it's created.
     pub(crate) hypercall_policy: Vec<TlfsCallCode>,
     pub(crate) mappings: Vec<Mapping>,
+    /// The ranges that `UNMAP_GPA` unmapped, in order: guest-physical address and size.
+    pub(crate) unmaps: Vec<(u64, u64)>,
     pub(crate) vps: BTreeMap<u32, Vp>,
     /// Stage B: the interrupts that `ASSERT_VIRTUAL_INTERRUPT` took, in order.
     pub(crate) virtual_interrupts: Vec<VirtualInterruptCall>,
@@ -62,6 +64,7 @@ impl Default for Partition {
             msr_policy: plain.map(msr).collect(),
             hypercall_policy: Vec::new(),
             mappings: Vec::new(),
+            unmaps: Vec::new(),
             vps: BTreeMap::new(),
             virtual_interrupts: Vec::new(),
             wake: None,
@@ -164,6 +167,7 @@ impl Partition {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.mappings.retain(|m| !inside(m));
+        self.unmaps.push((gpa, arg.size));
         Ok(())
     }
 

@@ -119,6 +119,12 @@ impl FakeHv {
         self.state().partitions[&partition].mappings.clone()
     }
 
+    /// The ranges that the partition's `UNMAP_GPA` calls unmapped, in order: guest-physical
+    /// address and size.
+    pub fn unmaps(&self, partition: u64) -> Vec<(u64, u64)> {
+        self.state().partitions[&partition].unmaps.clone()
+    }
+
     /// The partition's VPs.
     pub fn vps(&self, partition: u64) -> Vec<u32> {
         self.state().partitions[&partition]
