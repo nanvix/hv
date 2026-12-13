@@ -33,7 +33,6 @@ use hv_hwspec::vtd::{DmaRequest, dma_outcome};
 #[cfg(verus_only)]
 use hv_paging::table::spec::agrees;
 
-#[cfg(verus_keep_ghost)]
 pub mod port;
 #[cfg(verus_keep_ghost)]
 pub(crate) mod proofs;

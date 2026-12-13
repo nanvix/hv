@@ -5,10 +5,12 @@
 //! DMA may reach through a unit's caches. What hv-partition's `Iommu` port reads of a unit: its
 //! registers, and whether its caches are ready for the last invalidation of hv's takeover of it.
 
+use super::port::VtdModel;
 use super::*;
 use crate::cache::cache_ok;
 use hv_hwspec::addr::PhysAddr;
-use hv_hwspec::iotlb::{ContextCached, VtdCache, context_may_cache};
+use hv_hwspec::iommu::IommuModel;
+use hv_hwspec::iotlb::VtdCache;
 use hv_hwspec::vtd::VtdCaps;
 
 verus! {
@@ -27,18 +29,10 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         (self.units()[i].spec_caps()@, self.spec_root())
     }
 
-    /// Unit `i`'s caches `cache` are ready for the last invalidation of hv's takeover of it
-    /// (`port::global`): its context-cache holds only context entries that it read from the tables,
-    /// each its requester's entry in some memory that holds them.
+    /// Unit `i`'s caches `cache` are ready for the last invalidation of hv's takeover of it, as
+    /// VT-d's model has it (`port::ready`), with the unit's registers and the tables' memory.
     pub open spec fn ready(&self, i: int, cache: VtdCache) -> bool {
-        forall|c: ContextCached| #[trigger]
-            cache.context.contains(c) ==> exists|pn: PhysMem|
-                agrees(pn, self.memory()) && #[trigger] context_may_cache(
-                    pn,
-                    self.units()[i].spec_caps()@,
-                    self.spec_root(),
-                    c,
-                )
+        VtdModel::ready(self.unit_caps(i), self.memory(), cache)
     }
 
     /// Unit `i`'s caches `cache`, through which it reads physical memory `pm`, hold only what hv

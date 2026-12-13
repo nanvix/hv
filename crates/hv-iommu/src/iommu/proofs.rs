@@ -5,6 +5,7 @@
 //! it, and how hides and reveals keep the invariant. hv's takeover of a unit readies its caches
 //! for the invariant (`takeover`).
 
+use super::port::VtdModel;
 use super::*;
 use crate::cache::{
     cache_ok, lemma_access, lemma_drain, lemma_evict, lemma_fill, lemma_global, lemma_widen,
@@ -14,10 +15,11 @@ use crate::context::proofs::lemma_context_entry_valid;
 use crate::context::spec::{as_context, spec_context_entry};
 use hv_hwspec::addr::{DmaAddr, Perms, PhysAddr, frame_number};
 use hv_hwspec::bits::mask;
+use hv_hwspec::iommu::IommuModel;
 use hv_hwspec::iotlb::proofs::same_second_stage;
 use hv_hwspec::iotlb::{
     ContextCached, SsCached, VtdCache, accesses_frame, context_may_cache, context_may_use,
-    dma_may_access, ss_may_cache, ss_usable_for, ss_walk_from_reaches, ss_walk_reaches, vtd_evicts,
+    dma_may_access, ss_may_cache, ss_usable_for, ss_walk_from_reaches, ss_walk_reaches,
 };
 use hv_hwspec::vtd::{ContextEntry, context_aw, context_did, context_entry, context_tt};
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod;
@@ -284,7 +286,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             0 <= i < self.units().len(),
             agrees(pm, self.memory()),
             self.dma_ok(pm, i, cache),
-            port::dma_reaches(pm, self.unit_caps(i), cache, pa),
+            VtdModel::dma_reaches(pm, self.unit_caps(i), cache, pa),
         ensures
             self.mapped().contains(frame_number(pa) as nat) || self.stale().contains(
                 frame_number(pa) as nat,
@@ -347,7 +349,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             0 <= i < self.units().len(),
             agrees(pm, self.memory()),
             self.dma_ok(pm, i, pre),
-            port::fill(pm, self.unit_caps(i), pre, post),
+            VtdModel::fill(pm, self.unit_caps(i), pre, post),
         ensures
             self.dma_ok(pm, i, post),
     {
@@ -362,7 +364,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         requires
             0 <= i < self.units().len(),
             self.dma_ok(pm, i, pre),
-            vtd_evicts(pre, post),
+            VtdModel::evicts(pre, post),
         ensures
             self.dma_ok(pm, i, post),
     {
@@ -390,7 +392,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             0 <= i < self.units().len(),
             agrees(pm, self.memory()),
             self.ready(i, pre),
-            port::global(self.unit_caps(i), pre, post),
+            VtdModel::global(self.unit_caps(i), pre, post),
         ensures
             self.dma_ok(pm, i, post),
     {
@@ -427,7 +429,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             0 <= i < self.units().len(),
             0 <= i < new.units().len(),
             self.dma_ok(pm, i, pre),
-            port::drained(self.unit_caps(i), pre, post),
+            VtdModel::drained(self.unit_caps(i), pre, post),
             new.unit_caps(i) == self.unit_caps(i),
         ensures
             new.dma_ok(pm, i, post),
