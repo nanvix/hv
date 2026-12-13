@@ -561,15 +561,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     }
 }
 
-#[cfg(feature = "test-dma")]
+#[cfg(any(test, feature = "test-dma"))]
 impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
-    /// Test only (`test-dma`): has every IOMMU invalidate the device table entry of DeviceID
-    /// `device`, with INVALIDATE_DEVTAB_ENTRY and then a COMPLETION_WAIT (§2.4.2), and waits until
-    /// each has. On hardware, hv needs none: its device table never changes after `start`, whose
-    /// INVALIDATE_IOMMU_ALL covered every entry. QEMU's AMD IOMMU, though, translates an emulated
-    /// device's DMA only once the device's entry has been invalidated (`dma-remap`,
-    /// docs/testing.md). A failed request names the IOMMU. Either way, it keeps the tables, the
-    /// domain, the device table, and what the IOMMUs' caches' bounds read of them.
+    /// Test only (`test-dma`, and hv-iommu's own tests): has every IOMMU invalidate the device
+    /// table entry of DeviceID `device`, with INVALIDATE_DEVTAB_ENTRY and then a COMPLETION_WAIT
+    /// (§2.4.2), and waits until each has. On hardware, hv needs none: its device table never
+    /// changes after `start`, whose INVALIDATE_IOMMU_ALL covered every entry. QEMU's AMD IOMMU,
+    /// though, translates an emulated device's DMA only once the device's entry has been
+    /// invalidated (`dma-remap`, docs/testing.md). A failed request names the IOMMU. Either way, it
+    /// keeps the tables, the domain, the device table, and what the IOMMUs' caches' bounds read of
+    /// them.
     pub fn invalidate_entry(&mut self, device: u16) -> (r: Result<(), Failed>)
         requires
             old(self).wf(),
