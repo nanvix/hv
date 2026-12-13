@@ -160,8 +160,8 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 |---|---|
 | Verify a crate, alone, under its budget | `cargo verus focus -p <crate> --all-features --check-toolchain --target x86_64-unknown-none -- --expand-errors --rlimit <budget>` |
 | Verify a crate and its verified dependencies | `cargo verus verify -p <crate> --check-toolchain --target x86_64-unknown-none` |
-| Verify one module | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-module <module>` |
-| Verify one function | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-only-module <module> --verify-function <name>` |
+| Verify one module | `cargo verus focus -p <crate> --all-features --target x86_64-unknown-none -- --verify-module <module>` |
+| Verify one function | `cargo verus focus -p <crate> --all-features --target x86_64-unknown-none -- --verify-only-module <module> --verify-function <name>` |
 | Build | `cargo build -p <package> --target <target>`: plain cargo |
 | Test | `cargo test -p <crate>`: plain cargo, on the host |
 | Lint | `cargo clippy -p <crate> --all-targets -- -D warnings` on the host, and `cargo clippy -p <crate> --target x86_64-unknown-none -- -D warnings` (no `--all-targets`: that target has no `test` crate) |
