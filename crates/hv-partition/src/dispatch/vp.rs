@@ -1194,20 +1194,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        hide(inv);
-        // The lemmas take the calls' runs whole.
-        hide(state::got);
-        hide(state::set_ran);
-        hide(vp_checked);
-        hide(vp_ran);
         let code = control::code(regs.rcx);
         if code == GET_VP_STATE.0 {
             let r = self.get_vp_state_call(pre, cpu, input, output);

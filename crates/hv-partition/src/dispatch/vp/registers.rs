@@ -386,13 +386,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     )
                 },
     {
-        hide(decode::vp::decode);
-        // The callees' contracts give the invariant and the runs' settling whole, and each
-        // outcome's lemma proves its run.
-        hide(runs_settle);
-        hide(inv);
-        hide(simple_ran);
-        hide(simple_wrote);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
