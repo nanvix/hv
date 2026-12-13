@@ -243,6 +243,11 @@ fn says_what_each_report_means() {
              0x400300",
         ),
         (
+            logged(4 << 60 | 3 << 57 | 1 << 53 | 0x18, 0x7f_e008),
+            "PAGE_TAB_HARDWARE_ERROR by 0x0018: a write, a data error accessing the page table \
+             entry at 0x7fe008",
+        ),
+        (
             logged(8 << 60 | 4 << 57 | 0x18, 0xfdf9_1000),
             "INVALID_DEVICE_REQUEST at 0xfdf91000 by 0x0018: a request, type 0x4",
         ),

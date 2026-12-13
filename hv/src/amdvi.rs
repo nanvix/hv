@@ -299,7 +299,9 @@ pub fn start(
             frame,
             // SAFETY: the frame comes from the boot pool, identity-mapped write-back for good, and
             // only this IOMMU, whose event log base register `platform::start` points at it, writes
-            // it.
+            // it. This is the IOMMU's only `Log`: `start::unit`'s write of the base register, the
+            // only one, puts the head pointer at the first entry before hv first reads the log, and
+            // only the log's `take` writes the head pointer from then on.
             log: unsafe { Log::new(evt_log as usize, evt_log) },
             // SAFETY: the boot pool is identity-mapped for good, as for `mem`, so `word` maps the
             // word, which is hv's memory for good. Only this IOMMU's COMPLETION_WAITs name it.
