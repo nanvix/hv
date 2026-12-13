@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! An AMD IOMMU's bring-up registers and its command buffer, and the trusted model of how the IOMMU
-//! responds to hv's accesses to them (docs/architecture/boot.md, "AMD-Vi first").
+//! An AMD IOMMU's bring-up registers, its command buffer, and its event log's pointers, and the
+//! trusted model of how the IOMMU responds to hv's accesses to them (docs/architecture/boot.md,
+//! "AMD-Vi first").
 //!
 //! Every access is a trusted wrapper (`external_body`), whose specification says how it changes
 //! [`Hw`], the state of the IOMMU that hv's proofs track. The order that §2.3.1 and the control
@@ -10,7 +11,9 @@
 //! points the IOMMU at its device table, command buffer, and event log, while the IOMMU is off,
 //! and only then turns it on. Once it's on, hv hands it commands through the command buffer's tail
 //! pointer, and learns that they have completed from the word that a COMPLETION_WAIT stores
-//! ([`Store`], §2.4.1).
+//! ([`Store`], §2.4.1). It reads the events that the IOMMU logs up to the event log's tail pointer,
+//! moves the head pointer past them, and restarts the log after an overflow (`events`), none of
+//! which changes [`Hw`].
 
 use hv_paging::mem::TableMem;
 use vstd::prelude::*;
@@ -18,9 +21,13 @@ use vstd::prelude::*;
 use super::command::Command;
 use super::mmio::Bus;
 use super::regs::{
-    CMD_BUF, CMD_TAIL, CONTROL, DEV_TAB, EFR, EFR2, EVENT_LOG_INT, EVENT_OVERFLOW, EVT_LOG,
-    EXCL_BASE, EXCL_LIMIT, Features, PERF_OPT, PERF_OPT_EN, STATUS, control_on, features, pointer,
+    CMD_BUF, CMD_TAIL, CONTROL, DEV_TAB, EFR, EFR2, EVENT_LOG_EN, EVENT_LOG_INT, EVENT_LOG_RUN,
+    EVENT_OVERFLOW, EVT_HEAD, EVT_LOG, EVT_TAIL, EXCL_BASE, EXCL_LIMIT, Features, PERF_OPT,
+    PERF_OPT_EN, STATUS, control_on, features, index, pointer,
 };
+
+#[cfg(verus_only)]
+use super::regs::IOMMU_EN;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -38,6 +45,9 @@ pub const RUNS: u64 = 0x18;
 
 /// How many times `Regs::quiesce` reads the status register before it gives up.
 pub const QUIESCE_POLLS: u32 = 1 << 20;
+
+/// How many times `Regs::restart_events` reads the status register for EventLogRun to clear.
+pub const RESTART_POLLS: u32 = 1 << 10;
 
 /// The number of commands in a command buffer of one 4-KByte frame, and the base register's
 /// length field for it: 2^8 entries of 16 bytes, the fewest that the field allows (MMIO 0008h).
@@ -155,6 +165,64 @@ impl<B: Bus> Regs<B> {
     #[verifier::external_body]
     pub fn status(&self) -> u64 {
         self.bus.read64(STATUS)
+    }
+
+    /// Reads the event log's tail pointer register (MMIO 2018h): the entry that the IOMMU writes
+    /// next, from EventTailPtr (bits 18:4). The IOMMU moves it on its own, past each event that it
+    /// has written, rolling over at the end of the log, and never onto the head pointer: the log
+    /// is full with every entry but one unread (§2.5). The read has no side effect and leaves the
+    /// model's state alone.
+    #[verifier::external_body]
+    pub fn evt_tail(&self) -> (i: u64)
+        ensures
+            i < 0x8000,
+    {
+        index(self.bus.read64(EVT_TAIL))
+    }
+
+    /// Writes the event log's head pointer register (MMIO 2010h) for entry `i` of the event log,
+    /// whose base register gives it `SLOTS` entries. hv has read the entry before `i`, which lay
+    /// between the head and a tail that hv read since, so the head doesn't pass the tail, and the
+    /// IOMMU may write that entry again (§2.5). x86 orders the write after hv's reads of the entry.
+    /// Only software writes the register; the IOMMU keeps it, but for a write of the base
+    /// register, which clears it. The model's state doesn't change.
+    #[verifier::external_body]
+    pub fn set_evt_head(&mut self, i: u64)
+        requires
+            i < SLOTS,
+            old(self).hw().evt_log matches Some(r) && super::regs::spec::log_len(r) == SLOTS_LOG,
+        ensures
+            final(self).hw() == old(self).hw(),
+    {
+        self.bus.write64(EVT_HEAD, pointer(i))
+    }
+
+    /// Restarts the event log after it overflowed (§2.5.1): writes the control register with
+    /// EventLogEn clear and its other bits as hv wrote them, reads the status register until
+    /// EventLogRun is clear, at most `RESTART_POLLS` times, clears EventOverflow (write 1 to
+    /// clear), and writes the control register back, with EventLogEn set, which, with IommuEn set,
+    /// clears EventOverflow and sets EventLogRun (MMIO 0018h): the IOMMU logs events again, into
+    /// the entries that hv has read. *Reading:* §2.5.1 has software wait for EventLogRun to clear
+    /// before it clears EventLogEn, while the status register lets EventLogRun stay set with
+    /// EventOverflow (MMIO 2020h); hv clears EventLogEn first, as `quiesce` does, which changes
+    /// none of the event log's registers, so it carries on even if EventLogRun stays set. The
+    /// control register ends as hv wrote it, and the model's state doesn't change.
+    #[verifier::external_body]
+    pub fn restart_events(&mut self)
+        requires
+            old(self).hw().control & IOMMU_EN != 0,
+            old(self).hw().control & EVENT_LOG_EN != 0,
+        ensures
+            final(self).hw() == old(self).hw(),
+    {
+        let control = self.bus.read64(CONTROL);
+        self.bus.write64(CONTROL, control & !EVENT_LOG_EN);
+        let mut polls = 0;
+        while polls < RESTART_POLLS && self.bus.read64(STATUS) & EVENT_LOG_RUN != 0 {
+            polls += 1;
+        }
+        self.bus.write64(STATUS, EVENT_OVERFLOW);
+        self.bus.write64(CONTROL, control)
     }
 
     /// Quiesces an IOMMU that isn't on, as §2.4's and §2.5's restart procedures do: writes the

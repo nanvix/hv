@@ -2,6 +2,39 @@
 // Licensed under the MIT License.
 
 use super::*;
+use crate::amdvi::regs::{self, CONTROL, EVT_HEAD, EVT_TAIL, STATUS};
+use crate::amdvi::sim::Sim;
+use crate::amdvi::unit::SLOTS_LOG;
+use crate::regs::sim::Pages;
+
+/// The IOMMU that `sim` simulates, turned on with its event log in a page of its own, and hv's
+/// view of that log. The page must outlive the log.
+fn on(sim: &Sim) -> (Regs<&Sim>, Log, Pages) {
+    let (pages, frame) = Pages::one();
+    let mut regs = Regs::new(sim, false);
+    regs.set_evt_log(regs::log_base(frame, SLOTS_LOG));
+    regs.turn_on();
+    // SAFETY: the page is host memory that the test owns, and only the simulated IOMMU writes it.
+    let log = unsafe { Log::new(frame as usize, frame) };
+    (regs, log, pages)
+}
+
+/// An IO_PAGE_FAULT at a page that isn't present, by DeviceID `device`, as hardware logs it.
+fn not_present(device: u64) -> u64 {
+    2 << 60 | device
+}
+
+/// What `not_present(device)` at `addr` reports.
+fn fault(device: u16, addr: u64) -> Option<Report> {
+    Some(Report::Logged(Event::PageFault {
+        device,
+        addr,
+        access: Access::Memory(None),
+        present: false,
+        permission: false,
+        reserved: false,
+    }))
+}
 
 #[test]
 fn decodes_the_events_that_a_devices_request_causes() {
@@ -93,4 +126,80 @@ fn takes_any_other_entry_as_it_is() {
     assert_eq!(decode(lo, hi), Event::Other { code: 5, lo, hi });
     let lo = 8 << 60 | 1 << 55 | 0x18;
     assert_eq!(decode(lo, 0), Event::Other { code: 8, lo, hi: 0 });
+}
+
+#[test]
+fn takes_each_logged_event_once_and_moves_the_head_past_it() {
+    let sim = Sim::default();
+    let (mut regs, mut log, _pages) = on(&sim);
+    assert_eq!(take(&mut regs, &mut log), None);
+    sim.log_event(not_present(0x18), 0x1000);
+    sim.log_event(not_present(0x20), 0x2000);
+    assert_eq!(take(&mut regs, &mut log), fault(0x18, 0x1000));
+    assert_eq!(sim.reg(EVT_HEAD), 1 << 4);
+    assert_eq!(take(&mut regs, &mut log), fault(0x20, 0x2000));
+    assert_eq!(sim.reg(EVT_HEAD), 2 << 4);
+    assert_eq!(take(&mut regs, &mut log), None);
+}
+
+#[test]
+fn reads_around_the_end_of_the_log() {
+    let sim = Sim::default();
+    let (mut regs, mut log, _pages) = on(&sim);
+    // 300 events, 100 at a time, go around the log's 256 entries.
+    for round in 0..3 {
+        for device in round * 100..(round + 1) * 100 {
+            sim.log_event(not_present(device), device << 12);
+        }
+        for device in round * 100..(round + 1) * 100 {
+            assert_eq!(
+                take(&mut regs, &mut log),
+                fault(device as u16, device << 12)
+            );
+        }
+    }
+    assert_eq!(sim.reg(EVT_HEAD), (300 % SLOTS) << 4);
+    assert_eq!(take(&mut regs, &mut log), None);
+}
+
+#[test]
+fn reports_an_overflow_once_it_has_read_every_event_then_logs_again() {
+    let sim = Sim::default();
+    let (mut regs, mut log, _pages) = on(&sim);
+    // With 255 events unread, the log is full: the IOMMU drops the next one.
+    for device in 0..SLOTS {
+        sim.log_event(not_present(device), 0);
+    }
+    assert_ne!(sim.reg(STATUS) & EVENT_OVERFLOW, 0);
+    for device in 0..SLOTS - 1 {
+        assert_eq!(take(&mut regs, &mut log), fault(device as u16, 0));
+    }
+    let control = sim.reg(CONTROL);
+    assert_eq!(take(&mut regs, &mut log), Some(Report::Lost));
+    assert_eq!(sim.reg(STATUS) & EVENT_OVERFLOW, 0);
+    assert_eq!(sim.reg(CONTROL), control);
+    sim.log_event(not_present(0x18), 0x7e000);
+    assert_eq!(take(&mut regs, &mut log), fault(0x18, 0x7e000));
+    assert_eq!(take(&mut regs, &mut log), None);
+}
+
+#[test]
+fn restarts_the_log_even_if_event_log_run_stays_set() {
+    let sim = Sim::default();
+    let (mut regs, mut log, _pages) = on(&sim);
+    sim.evt_run_stuck.set(true);
+    sim.set_status(EVENT_OVERFLOW);
+    let control = sim.reg(CONTROL);
+    assert_eq!(take(&mut regs, &mut log), Some(Report::Lost));
+    assert_eq!(sim.reg(STATUS) & EVENT_OVERFLOW, 0);
+    assert_eq!(sim.reg(CONTROL), control);
+}
+
+#[test]
+fn ignores_a_tail_beyond_the_log() {
+    let sim = Sim::default();
+    let (mut regs, mut log, _pages) = on(&sim);
+    (&sim).write64(EVT_TAIL, regs::pointer(SLOTS));
+    assert_eq!(take(&mut regs, &mut log), None);
+    assert_eq!(sim.reg(EVT_HEAD), 0);
 }
