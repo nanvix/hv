@@ -1243,9 +1243,10 @@ fn version(output: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// Whether the AMD IOMMU of QEMU `version` walks an entry that maps a 2 MiB or 1 GiB page with Next
-/// Level 0, as hv writes them, as that page. QEMU 10.2.0 to 10.2.3, 11.0.0, and 11.0.1 walk it as
-/// a 4 KiB page, so a DMA into the large page reaches its first 4 KiB, without a fault, until QEMU
-/// commit 786550e2d3. Before 10.2, the AMD IOMMU has no dma-remap.
+/// Level 0, as hv writes them, as that page. QEMU 10.2.0 to 10.2.3, 11.0.0, and 11.0.1 walk it as a
+/// page of the level below, 4 KiB or 2 MiB, so a DMA into the large page reaches its first 4 KiB or
+/// 2 MiB, without a fault, until QEMU commit 786550e2d3. Before 10.2, the AMD IOMMU has no
+/// dma-remap.
 fn walks_large_pages((major, minor, micro): (u32, u32, u32)) -> bool {
     match (major, minor) {
         (10, 2) => micro >= 4,
