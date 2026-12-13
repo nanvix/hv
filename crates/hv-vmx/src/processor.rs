@@ -345,8 +345,6 @@ impl Cpu {
             }),
             self.spec_valid(final(block)),
     {
-        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
-        hide(spec::accepts);
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
         block.vmcs.checked.controls.entry_instruction_length = 0;
@@ -402,14 +400,6 @@ impl Cpu {
             spec::concluded(prepared, *final(block), info),
             self.spec_valid(final(block)),
     {
-        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
-        hide(spec::accepts);
-        hide(spec::controls_pass);
-        hide(spec::host_ok);
-        hide(run::spec::ran);
-        hide(vmcs::spec::adopted);
-        hide(view::spec::in_mode);
-        hide(crate::caps::spec::requirements_met);
         // A machine check failed the entry (basic reason 41 with bit 31): the guest didn't run,
         // the VMCS keeps its launch state, and what the exit saved is stale but for the exit
         // reason (§29.8).
@@ -473,14 +463,6 @@ impl Cpu {
             spec::concluded(prepared, *final(block), info),
             self.spec_valid(final(block)),
     {
-        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
-        hide(spec::accepts);
-        hide(spec::controls_pass);
-        hide(spec::host_ok);
-        hide(run::spec::ran);
-        hide(vmcs::spec::adopted);
-        hide(view::spec::in_mode);
-        hide(crate::caps::spec::requirements_met);
         let ghost entered = *block;
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
@@ -556,14 +538,6 @@ impl Cpu {
             spec::concluded(prepared, *final(block), info),
             self.spec_valid(final(block)),
     {
-        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
-        hide(spec::accepts);
-        hide(spec::controls_pass);
-        hide(spec::host_ok);
-        hide(run::spec::ran);
-        hide(vmcs::spec::adopted);
-        hide(view::spec::in_mode);
-        hide(crate::caps::spec::requirements_met);
         block.vmcs.checked.guest = saved.guest;
         block.vmcs.gprs = saved.gprs;
         block.vmcs.unchecked.rsp = saved.rsp;
@@ -609,13 +583,6 @@ impl Cpu {
                 &&& info.reason == raw.reason
             },
     {
-        // `valid` comes from `passes`, without the checks' own definitions.
-        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
-        hide(spec::accepts);
-        hide(spec::host_ok);
-        hide(vmcs::spec::adopted);
-        hide(view::spec::in_mode);
-        hide(crate::caps::spec::requirements_met);
         let info = exits::decode(raw, block);
         let ghost decoded = *block;
         if crate::block::canonicalize(&mut block.vmcs.checked.guest) && self.passes(block) {
@@ -754,17 +721,6 @@ impl Processor for Cpu {
 
     #[verifier::spinoff_prover]
     fn enter(&mut self, block: &mut Block) -> (info: ExitInfo) {
-        // Each path takes `valid` and `controls_ok` from `passes` and `lemma_adopted_again`, and
-        // the adopted controls' view from `ready`, without their definitions.
-        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
-        hide(spec::accepts);
-        hide(spec::controls_pass);
-        hide(spec::host_ok);
-        hide(spec::plain);
-        hide(run::spec::ran);
-        hide(vmcs::spec::adopted);
-        hide(view::spec::in_mode);
-        hide(crate::caps::spec::requirements_met);
         proof {
             use_type_invariant(&*self);
         }

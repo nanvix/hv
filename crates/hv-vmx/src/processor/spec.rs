@@ -193,7 +193,9 @@ pub open spec fn controls(s: GuestState) -> VmcsControls {
 }
 
 /// The VM-entry checks on the guest state accept view `s` on a processor with capabilities
-/// `caps` (`Processor::accepts`).
+/// `caps` (`Processor::accepts`). It's opaque, so that the proofs that don't read the checks, the
+/// entry's among them, carry it over unexamined.
+#[verifier::opaque]
 pub open spec fn accepts(caps: VmxCaps, s: GuestState) -> bool {
     guest_modeled(guest(s)) && guest_state_ok(caps, controls(s), guest(s))
 }
