@@ -20,6 +20,7 @@ use crate::amdvi::cache::{confined, tables_ok};
 use crate::amdvi::dte::proofs::lemma_entry;
 use crate::amdvi::dte::{self, DOMAIN};
 use crate::amdvi::mmio::Bus;
+use crate::amdvi::port::AmdViModel;
 use crate::amdvi::queue::spec::kept;
 use crate::amdvi::regs;
 use crate::amdvi::start::Unit;
@@ -37,6 +38,7 @@ use hv_hwspec::amdvi::{
     outcome,
 };
 use hv_hwspec::bits::bit;
+use hv_hwspec::iommu::IommuModel;
 use hv_paging::mem::{FrameAlloc, TableMem};
 use hv_paging::table::spec::agrees;
 
@@ -255,15 +257,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// DMA that IOMMU `i`, with registers `regs`, admits through caches `cache` that hold only what
     /// hv allows (`dma_ok`) reaches only the frames that the domain maps, each at itself, and those
     /// hidden since the last drain, when physical memory `pm` holds the tables that the IOMMUs
-    /// walk: whatever HtAtsResv and `msi_as_memory` are, and with a PASID TLP prefix or without.
+    /// walk: for every request and DomainID (`AmdViModel::dma_reaches`), whatever HtAtsResv and
+    /// `msi_as_memory` are, and with a PASID TLP prefix or without.
     pub proof fn lemma_dma_reach(
         &self,
         pm: PhysMem,
         i: int,
         regs: AmdViRegs,
         cache: AmdViCache,
-        req: AmdDmaRequest,
-        domain: u64,
         pa: PhysAddr,
     )
         requires
@@ -272,13 +273,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             regs_of(self.units()[i], regs),
             agrees(pm, self.memory()),
             self.dma_ok(pm, regs, cache),
-            dma_may_access(pm, regs, cache, req, domain, pa),
+            AmdViModel::dma_reaches(pm, regs, cache, pa),
         ensures
             self.mapped().contains(frame_number(pa) as nat) || self.stale().contains(
                 frame_number(pa) as nat,
             ),
     {
         let allowed = self.mapped() + self.stale();
+        let (req, domain) = choose|req: AmdDmaRequest, domain: u64|
+            dma_may_access(pm, regs, cache, req, domain, pa);
         self.lemma_memory(pm, i, regs, allowed);
         lemma_access(pm, regs, cache, allowed, req, domain, pa);
     }

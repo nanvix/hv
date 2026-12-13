@@ -4,9 +4,10 @@
 //! The root's identity device domain: hv-partition's `Iommu` port over the IOMMUs that hv started
 //! at boot, VT-d's units (hv-iommu's `Iommu`, `vtd::start`) or AMD-Vi's IOMMUs (hv-iommu's
 //! `AmdVi`), whichever the ACPI tables list. The adapters only forward: the drivers' verified
-//! contracts are the port's, and each port relation is the vendor's model's relation that its
-//! adapter names (docs/TRUSTED.md, "hv's root identity domain" and "hv's root identity domain over
-//! AMD-Vi").
+//! contracts are the port's (docs/TRUSTED.md, "hv's root identity domain" and "hv's root identity
+//! domain over AMD-Vi"), and each port relation is the relation of the vendor's model that its
+//! adapter names (hv-iommu's `VtdModel` and `AmdViModel`, whose bindings docs/TRUSTED.md lists
+//! among the hardware models).
 
 use core::ops::Range;
 
@@ -18,7 +19,9 @@ use hv_hwspec::vtd::VtdCaps;
 use hv_iommu::amdvi::identity::{HT_END, HT_START};
 use hv_iommu::amdvi::mmio::Mmio;
 use hv_iommu::amdvi::platform;
+use hv_iommu::amdvi::port::AmdViModel;
 use hv_iommu::iommu::DmaFault;
+use hv_iommu::iommu::port::VtdModel;
 use hv_iommu::mem::VtdMem;
 use hv_partition::ports::{Iommu, NoMemory, Timeout};
 use hv_smp::lock::{TicketLock, Unconstrained};
@@ -115,6 +118,9 @@ impl Iommu for VtdDomain {
     /// What a unit caches, as hv-hwspec's `iotlb` models it.
     type Cache = VtdCache;
 
+    /// VT-d's model, whose relations are hv-iommu's `iommu::port`'s.
+    type Model = VtdModel;
+
     /// hv's units cache no absent translation (`CAP_REG.CM` = 0, which `vtd::start` requires), so
     /// a revealed frame leaves no cached fault behind, and reveals don't drain.
     const REVEAL_DRAINS: bool = false;
@@ -167,6 +173,9 @@ impl Iommu for AmdViDomain {
 
     /// What an IOMMU caches, as hv-hwspec's `amdvi::cache` models it.
     type Cache = AmdViCache;
+
+    /// AMD-Vi's model, whose relations are hv-hwspec's `amdvi::cache`'s at an IOMMU's registers.
+    type Model = AmdViModel;
 
     /// An IOMMU may cache the walk that faulted on a hidden frame (§2.1.3), and fault a device's
     /// DMA to it until its next invalidation, so the calls that reveal frames drain.
