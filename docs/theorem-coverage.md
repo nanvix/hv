@@ -308,9 +308,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     fills, evictions, drains, hides, reveals, and fault reads keep that bound (#1095, #1176), vtd-iommu. The port is
     generic over the IOMMU's vendor (#2015): each IOMMU's registers and caches are the vendor's, and the hardware's
     steps that these statements name, DMA's reach, fills, evictions, the drain's invalidation, and boot's takeover,
-    are the port's relations, which hv's glue binds to hv-iommu's VT-d ones (#2014), so the statements say what they
-    said for VT-d; AMD-Vi keeps the registers that its model reads as ghost state (#2013), and its glue comes with
-    A8d, iommu-port.
+    are the port's relations, which the port takes from the vendor's model, an instance of hv-hwspec's IOMMU model
+    trait that hv-iommu verifies for each vendor (#2014 stated VT-d's, and #2057 made them the model's rather than
+    the glue's), so the statements say what they said for VT-d; AMD-Vi keeps the registers that its model reads as
+    ghost state (#2013), and its glue comes with A8d, iommu-port.
   - The run loop's induction, ept-manager: `system_ok`, an invariant of the machine between calls, which every
     hardware step between calls keeps (#1188), relaxed for a CPU that is between two partitions (#1199), and kept by
     the run loop's protocol steps (#1206), by purges, and by the calls that change no EPT (#1207). hv-hypercall's

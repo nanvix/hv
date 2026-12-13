@@ -296,22 +296,32 @@ flowchart TB
         PORT["The identity domain's port:<br/>each IOMMU's registers and caches, the bound,<br/>the hardware's steps, the forwarded lemmas"]
         O1 -- "reads the IOMMUs only through" --> PORT
     end
+    MT["hv-hwspec: the IOMMU model trait<br/>(the hardware's steps, without bodies)"]
+    PORT -- "takes the hardware's steps from" --> MT
     subgraph VTD["VT-d"]
         VG["hv's glue: the root domain<br/>over VT-d (trusted)"]
+        VX["hv-iommu: VT-d's model (verified)"]
         VI["hv-iommu: VT-d's cache invariant<br/>and its step lemmas (verified)"]
         VM["hv-hwspec: vtd and iotlb (trusted models)"]
         VG -- "forwards" --> VI
-        VI -- "stated over" --> VM
+        VG -- "names as the port's model" --> VX
+        VI -- "stated over" --> VX
+        VX -- "binds the steps to" --> VM
     end
     subgraph AMD["AMD-Vi"]
         AG["hv's glue: the root domain<br/>over AMD-Vi (trusted)"]
+        AX["hv-iommu: AMD-Vi's model (verified)"]
         AI["hv-iommu: AMD-Vi's cache invariant, its step lemmas,<br/>and its ghost registers (verified)"]
         AM["hv-hwspec: amdvi and its caches (trusted models)"]
         AG -- "forwards" --> AI
-        AI -- "stated over" --> AM
+        AG -- "names as the port's model" --> AX
+        AI -- "stated over" --> AX
+        AX -- "binds the steps to" --> AM
     end
     PORT -- "implemented for VT-d by" --> VG
     PORT -- "implemented for AMD-Vi by" --> AG
+    VX -- "implements" --> MT
+    AX -- "implements" --> MT
 ```
 
 - **Registers and caches are the vendor's.** The port names what the vendor's model reads of IOMMU `i`'s registers,
@@ -323,8 +333,8 @@ flowchart TB
 
   The bound on each IOMMU's caches (`dma_ok`) is stated over them. VT-d's root table is part of its registers, and
   its domain-id part of its drain, which the generic proofs never read.
-- **The hardware's steps are the port's.** Each is a relation that the vendor's model gives, and the run loop's
-  statements are written over them:
+- **The hardware's steps are the vendor's model's.** The port takes each from the vendor's model, an instance of
+  `hv-hwspec`'s IOMMU model trait that `hv-iommu` verifies, and the run loop's statements are written over them:
   - DMA that may reach a frame, for some request;
   - a fill from the tables that memory holds, and evictions;
   - the drain's invalidation: VT-d's domain-selective IOTLB invalidation, and AMD-Vi's INVALIDATE_IOMMU_PAGES over the
@@ -335,9 +345,8 @@ flowchart TB
   so they say what they said.
 - **The lemmas are forwarded:** DMA through caches within the bound reaches only frames that the domain translates to
   themselves, or stale ones; and writes that miss the tables, fills, evictions, the drain's and the takeover's
-  invalidations, hides, reveals, and fault reads keep the bound. Each vendor proves them in `hv-iommu`, and hv's glue
-  forwards them, under a trusted row per vendor that binds each of the port's relations to the vendor's relation of
-  the same name, one line each.
+  invalidations, hides, reveals, and fault reads keep the bound. Each vendor proves them in `hv-iommu`, over its
+  model's relations, and hv's glue forwards them, under a trusted row per vendor.
 - **Boot's takeover** is a vendor's invalidations, which the IOMMU completes in order. VT-d's begins with the
   context-cache's global invalidation. Through the window up to the IOTLB's global invalidation, the unit fills and
   evicts, and its context-cache holds only entries that hv's tables give. AMD-Vi's INVALIDATE_IOMMU_ALL empties every
@@ -358,8 +367,9 @@ included, with no trusted assumption about the two (virt-arch, 2026-12-07).
 - Generic, in `hv-partition`: the bound that the run loop carries, and what keeps it: hardware's writes between
   calls, the IOMMUs' own steps, each hold's per-IOMMU traces, and the takeover's traces; `kept`'s clause on the
   domain; and where the calls drain.
-- Per vendor, in `hv-iommu`: each IOMMU's cache invariant and what keeps it, write by write; where DMA reaches; the
-  tables' frames; and the takeover's window.
+- Per vendor, in `hv-iommu`: the vendor's model, which names the hardware model's relations as the port's steps;
+  each IOMMU's cache invariant and what keeps it, write by write; where DMA reaches; the tables' frames; and the
+  takeover's window.
 - Per vendor and trusted: the hardware models in `hv-hwspec`, and hv's glue, which forwards hides, reveals, drains,
   and fault reads, with its rows: that the vendor's contracts give the port's, and that each IOMMU's steps through a
   hold are the port's.
@@ -376,9 +386,10 @@ iommu-port built the port in five steps, with paging-ept and hypercall-core revi
 the design (#2012), AMD-Vi's ghost registers (#2013), VT-d's side of the port in `hv-iommu` (#2014), the port generic
 over the vendor (#2015), and the reveals that drain (#2016). hv's glue implements it for both vendors (A8d): hv holds a
 partition table over each vendor's root domain under each backend, and boot starts the one over the platform's IOMMUs.
-AMD-Vi's glue and its rows bind the port to `amdvi`: `Caps` is the ghost registers, each relation is `amdvi`'s, and
-reveals drain. A verified model trait in `hv-hwspec`, which `hv-iommu` and `hv-partition` both see, could later bind
-the relations in code instead of in the glue's rows (virt-arch, 2026-12-07).
+AMD-Vi's glue binds the port to `amdvi`: `Caps` is the ghost registers, the relations are AMD-Vi's model's, and reveals
+drain. The model trait in `hv-hwspec`, which `hv-iommu` and `hv-partition` both see, binds the relations in verified
+code instead of in the glue's rows (#2057, as virt-arch suggested on 2026-12-07): each vendor's instance in `hv-iommu`
+names the vendor's relations, its lemmas are stated over them, and the glue names the instance as the port's model.
 
 ## What the proofs don't cover
 

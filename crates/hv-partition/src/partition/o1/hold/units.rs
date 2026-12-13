@@ -72,9 +72,9 @@ pub open spec fn unit_step<I: Iommu>(
             &&& d2 == d
             &&& pm2 == pm
             &&& agrees(pm, d.memory())
-            &&& I::fill(pm, d.unit_caps(i), pre, post)
+            &&& I::Model::fill(pm, d.unit_caps(i), pre, post)
         },
-        UnitStep::Evict => d2 == d && pm2 == pm && I::evicts(pre, post),
+        UnitStep::Evict => d2 == d && pm2 == pm && I::Model::evicts(pre, post),
         UnitStep::Write => {
             &&& d2 == d
             &&& post == pre
@@ -94,7 +94,7 @@ pub open spec fn unit_step<I: Iommu>(
             &&& pm2 == pm
             &&& d2.wf()
             &&& same_units(&d, &d2)
-            &&& I::drained(d.unit_caps(i), pre, post)
+            &&& I::Model::drained(d.unit_caps(i), pre, post)
         },
     }
 }

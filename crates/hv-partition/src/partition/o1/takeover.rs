@@ -6,12 +6,13 @@
 //!
 //! Boot takes each IOMMU over in turn (hv-iommu's `Unit::start` for VT-d, `start::unit` for
 //! AMD-Vi): it points the IOMMU at hv's tables, then has it complete the takeover's
-//! invalidations, which the IOMMU completes in order: the port's first one (`begins`: VT-d's global
-//! context-cache invalidation; AMD-Vi has none) and its last, a global one (`global`: VT-d's global
-//! IOTLB invalidation, AMD-Vi's INVALIDATE_IOMMU_ALL). Until the first, the IOMMU may cache anything
-//! that firmware's tables gave it. From the first to the last, its caches stay ready for the last
-//! (the port's `ready`: VT-d's context-cache holds only entries that it reads from hv's tables),
-//! through fills, evictions, and writes that keep the tables (`window`, `lemma_unit_window`). After
+//! invalidations, which the IOMMU completes in order: the first one (the vendor's model's
+//! `begins`: VT-d's global context-cache invalidation; AMD-Vi has none) and its last, a global one
+//! (`global`: VT-d's global IOTLB invalidation, AMD-Vi's INVALIDATE_IOMMU_ALL). Until the first,
+//! the IOMMU may cache anything that firmware's tables gave it. From the first to the last, its
+//! caches stay ready for the last (the model's `ready`: VT-d's context-cache holds only entries
+//! that it reads from hv's tables), through fills, evictions, and writes that keep the tables
+//! (`window`, `lemma_unit_window`). After
 //! the last, its caches are within the bound of the domain that boot built
 //! (`lemma_unit_takeover`, through the port's `lemma_dma_global`). From then on, its steps keep
 //! them within the bound of the domain as it sees it, as through a hold (`hold::units`), up to the
@@ -46,11 +47,11 @@ pub proof fn lemma_unit_window<I: Iommu>(w: UnitTrace<I>, d: I, i: nat, j: int)
         w.ok(i),
         window(w, d),
         i < d.units(),
-        d.ready(i, (w.caches)(0)),
+        I::Model::ready(d.unit_caps(i), d.memory(), (w.caches)(0)),
         0 <= j <= w.len,
     ensures
         (w.doms)(j) == d,
-        d.ready(i, (w.caches)(j)),
+        I::Model::ready(d.unit_caps(i), d.memory(), (w.caches)(j)),
     decreases j,
 {
     if j > 0 {
@@ -77,11 +78,11 @@ pub proof fn lemma_unit_takeover<I: Iommu>(
     requires
         d.wf(),
         i < d.units(),
-        I::begins(pre, (w.caches)(0)),
+        I::Model::begins(pre, (w.caches)(0)),
         w.ok(i),
         window(w, d),
         agrees((w.pm)(w.len), d.memory()),
-        I::global(d.unit_caps(i), (w.caches)(w.len), post),
+        I::Model::global(d.unit_caps(i), (w.caches)(w.len), post),
     ensures
         unit_ok(d, i, (w.pm)(w.len), post),
 {
@@ -105,11 +106,11 @@ impl<I: Iommu> Takeover<I> {
     pub open spec fn ok(self, i: nat, d: I, d2: I, pm2: PhysMem, cache2: I::Cache) -> bool {
         let w = self.window;
         let r = self.run;
-        &&& I::begins(self.pre, (w.caches)(0))
+        &&& I::Model::begins(self.pre, (w.caches)(0))
         &&& w.ok(i)
         &&& window(w, d)
         &&& agrees((w.pm)(w.len), d.memory())
-        &&& I::global(d.unit_caps(i), (w.caches)(w.len), (r.caches)(0))
+        &&& I::Model::global(d.unit_caps(i), (w.caches)(w.len), (r.caches)(0))
         &&& r.ok(i)
         &&& (r.doms)(0) == d
         &&& (r.pm)(0) == (w.pm)(w.len)
