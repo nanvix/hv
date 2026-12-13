@@ -187,8 +187,9 @@ fn reports_an_overflow_once_it_has_read_every_event_then_logs_again() {
 fn reads_what_arrived_with_an_overflow_before_it_restarts_the_log() {
     let sim = Sim::default();
     let (mut regs, mut log, _pages) = on(&sim);
-    // The log is empty when hv looks, but just before hv reads the status register, the IOMMU
-    // fills it and drops one more event.
+    // Just before hv's first read of the status register, the IOMMU fills the log and drops one
+    // more event. hv sees EventOverflow, then a tail that counts every entry, and reads them all
+    // before it reports the overflow.
     let burst = (0..SLOTS).map(|device| (not_present(device), 0)).collect();
     sim.before_status.replace(burst);
     for device in 0..SLOTS - 1 {

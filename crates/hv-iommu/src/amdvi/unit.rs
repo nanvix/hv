@@ -19,6 +19,7 @@ use hv_paging::mem::TableMem;
 use vstd::prelude::*;
 
 use super::command::Command;
+use super::events::Log;
 use super::mmio::Bus;
 use super::regs::{
     CMD_BUF, CMD_TAIL, CONTROL, DEV_TAB, EFR, EFR2, EVENT_LOG_EN, EVENT_LOG_INT, EVENT_LOG_RUN,
@@ -180,22 +181,26 @@ impl<B: Bus> Regs<B> {
         index(self.bus.read64(EVT_TAIL))
     }
 
-    /// Writes the event log's head pointer register (MMIO 2010h) for entry `i` of the event log,
-    /// whose base register gives it `SLOTS` entries. hv has read the entry before `i`, which lay
-    /// between the head and a tail that hv read since, so the head doesn't pass the tail, and the
-    /// IOMMU may write that entry again (§2.5). The write, uncached, doesn't pass hv's earlier
-    /// reads of the entry (APM Vol. 2 §7.4.2, Table 7-4's rule c). Only software writes the
-    /// register; the IOMMU keeps it, but for a write of the base register, which clears it. The
-    /// model's state doesn't change.
+    /// Writes the event log's head pointer register (MMIO 2010h) with the head that `log` tracks:
+    /// an entry of the log, whose base register gives it `SLOTS` entries, one past the entry that
+    /// hv read last, while the tail that it had read was elsewhere (`Log::moved`). The IOMMU moves
+    /// the tail only forward and never onto the head, so the head doesn't pass the tail, and the
+    /// IOMMU may write the entry that hv read again (§2.5). Only `events::take` moves a log's
+    /// head, and `Log::new`'s caller vouches that nothing else writes the register. The write,
+    /// uncached, doesn't pass hv's earlier reads of the entry (APM Vol. 2 §7.4.2, Table 7-4's rule
+    /// c). Only software writes the register; the IOMMU keeps it, but for a write of the base
+    /// register, which clears it. The model's state doesn't change.
     #[verifier::external_body]
-    pub fn set_evt_head(&mut self, i: u64)
+    pub(super) fn set_evt_head(&mut self, log: &Log)
         requires
-            i < SLOTS,
-            old(self).hw().evt_log matches Some(r) && super::regs::spec::log_len(r) == SLOTS_LOG,
+            log.wf(),
+            log.moved(),
+            old(self).hw().evt_log matches Some(r) && super::regs::spec::log_len(r) == SLOTS_LOG
+                && super::regs::spec::log_base_of(r) == log.spec_addr(),
         ensures
             final(self).hw() == old(self).hw(),
     {
-        self.bus.write64(EVT_HEAD, pointer(i))
+        self.bus.write64(EVT_HEAD, pointer(log.head()))
     }
 
     /// Restarts the event log after it overflowed (§2.5.1): writes the control register with
@@ -209,7 +214,7 @@ impl<B: Bus> Regs<B> {
     /// none of the event log's registers, so it carries on even if EventLogRun stays set. The
     /// control register ends as hv wrote it, and the model's state doesn't change.
     #[verifier::external_body]
-    pub fn restart_events(&mut self)
+    pub(super) fn restart_events(&mut self)
         requires
             old(self).hw().control & IOMMU_EN != 0,
             old(self).hw().control & EVENT_LOG_EN != 0,

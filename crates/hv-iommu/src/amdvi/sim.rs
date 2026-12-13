@@ -5,7 +5,8 @@
 //! for the status register, whose bits hv writes 1 to clear, but for the read-only CmdBufRun,
 //! which is set while IommuEn and CmdBufEn are, until the IOMMU halts, and EventLogRun, set while
 //! IommuEn and EventLogEn are, until the event log overflows; and PerfOptEn, which a test may make
-//! stick. Its command buffer, event log, and completion stores are host memory: a "physical
+//! stick. EventLogEn's change from 0 to 1 restarts the event log, but leaves EventOverflow for hv
+//! to clear. Its command buffer, event log, and completion stores are host memory: a "physical
 //! address" is a host address. It finishes the commands up to the tail pointer as soon as hv
 //! writes it, unless it's stuck, and halts at a command that hv never sends. A test logs events,
 //! which the IOMMU writes at the event log's tail, at once or just before hv next reads the status
@@ -36,7 +37,8 @@ pub struct Sim {
     pub perf_opt_stuck: Cell<bool>,
     /// The commands that the IOMMU fetched, in order.
     pub fetched: RefCell<Vec<Command>>,
-    /// The event log overflowed, and logs nothing until EventLogEn turns on again (§2.5.1).
+    /// The event log overflowed, and logs nothing until EventLogEn turns on again, and
+    /// EventOverflow is clear (§2.5.1).
     pub evt_stopped: Cell<bool>,
     /// EventLogRun stays set whatever hv writes.
     pub evt_run_stuck: Cell<bool>,
@@ -153,13 +155,12 @@ impl Bus for &Sim {
             CONTROL => {
                 let before = self.reg(CONTROL);
                 self.regs.borrow_mut().insert(CONTROL, value);
-                // EventLogEn turning on, with IommuEn, clears EventOverflow and restarts the log
-                // (MMIO 0018h).
+                // EventLogEn turning on, with IommuEn, restarts the log (MMIO 0018h). The
+                // simulator leaves EventOverflow for software to clear, as §2.5.1's procedure
+                // does, where hardware clears it too: a restart without the clear shows.
                 let on = IOMMU_EN | EVENT_LOG_EN;
                 if value & on == on && before & EVENT_LOG_EN == 0 {
                     self.evt_stopped.set(false);
-                    let status = self.reg(STATUS) & !EVENT_OVERFLOW;
-                    self.regs.borrow_mut().insert(STATUS, status);
                 }
             }
             _ => {
