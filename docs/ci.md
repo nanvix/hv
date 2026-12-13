@@ -224,9 +224,10 @@ Intel job, so a run without one is dispatched again:
 `gh workflow run kvm-lane.yml -f vmx='<scenarios>' -f svm='<scenarios>' -f images='<scenarios>' -f svm-images='<scenarios>'`
 (an empty list takes the lane's own, and `none` runs none of it). Each
 job's summary names its CPU, the hypervisor below the runner, as its kernel log names it (so far Microsoft Hyper-V
-below the Xeon Platinum 8573C and 6973P-C runners, and KVM below the Xeon 6975P-C ones), and the firmware, and each
-scenario's result and firmware retries. Under Hyper-V, `map-stress` fails now and then on a stale read, which a trace
-of the runner's KVM placed below hv ([testing](testing.md), "Stale reads in map-stress"). Its artifact holds each
+below the Xeon Platinum 8573C and 6973P-C runners and the AMD EPYC ones, and KVM below the Xeon 6975P-C ones), and
+the firmware, and each scenario's result and firmware retries. On the 8573C runners, `map-stress` fails now and then
+on a stale read, which a trace of the runner's KVM placed below hv ([testing](testing.md), "Stale reads in
+map-stress"). Its artifact holds each
 scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
 reads. The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
 organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where

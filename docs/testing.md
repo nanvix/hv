@@ -54,22 +54,25 @@ hv's writes don't reach; Linux reads its TPR only to write it. On bare metal the
 
 **Stale reads in map-stress.** When map-stress's payload reads a page's sentinel after the page's unmap (a stale
 translation, T4), it probes the read before it fails: it flags the sentinel's round, so that hv-testvmm keeps the
-page unmapped, rereads the page for about half a millisecond, after INVLPG and after a CR3 reload, and reports the
-read. hv-testvmm then unmaps and maps back a page of its own, in another of hv's tables, from the VP's thread, which
-stays on its CPU, so that hv flushes that CPU for the unmap (INVEPT under VMX) before the VP runs again, and the
-payload reads the page once more. The driver fails with the verdict, which says only which of two things happened.
-A translation that outlived hv's flush on the VP's CPU means that the flush didn't take there ("hv's EPT
+page unmapped if that round still has it unmapped, rereads the page for about half a millisecond, after INVLPG and
+after a CR3 reload, and reports the read. If the round still has the page, hv-testvmm then unmaps and maps back a
+page of its own, in another of hv's tables, from the VP's thread, which stays on its CPU, so that hv flushes that CPU
+for the unmap (INVEPT under VMX) before the VP runs again, and the payload reads the page once more. The driver
+fails with the payload's verdict, which says only which of two things happened. A translation that outlived hv's
+flush on the VP's CPU, whose read still finds the same sentinel, means that the flush didn't take there ("hv's EPT
 invalidation glue", [TRUSTED.md](TRUSTED.md)), or that the processor or the hypervisor below kept the translation;
 the verdict can't tell those apart. One that's gone after the flush outlived the page's unmap on that CPU, and was
 dropped by then: by hv's flush, by the processor, which may drop a cached translation at any time, or, nested, by
 the hypervisor below. It points to hv's shootdown at the page's unmap having missed that CPU, but doesn't show it.
-On the KVM lane, stale reads come only on runners whose KVM runs under Hyper-V (each job's summary names the
-hypervisor below the runner): about one run in 30 on Xeon Platinum 8573C runners, and none in over a hundred runs on
-runners whose KVM runs under KVM, with the same hv ([#2317](https://github.com/nanvix/hv/issues/2317)). There, a
-trace of KVM's MMU through a read that outlived hv's flush shows the stack below hv keeping the translation: hv's
-writes to an EPT table that KVM had just started to shadow didn't fault into KVM for 78 ms, so KVM didn't resync its
-shadow at hv's INVEPTs. Such a run still fails, since a stale translation would let a child reach a page that its
-unmap gave away. The same stress on a VT-x machine without nesting, where the verdict must never fire, is owed
+The verdict is `unchecked` if the VMM doesn't answer reports, as an hv-testvmm older than the probe doesn't, or if
+the round had mapped the page again by the report. On the KVM lane, stale reads come only on Xeon Platinum 8573C
+runners, whose KVM runs under Hyper-V (each job's summary names the hypervisor below the runner): about one run in
+30 there, none in 48 on Xeon 6973P-C runners, which run under Hyper-V too, and none in over 250 on runners whose KVM
+runs under KVM, with the same hv ([#2317](https://github.com/nanvix/hv/issues/2317)). There, a trace of KVM's MMU
+through a read that outlived hv's flush shows the stack below hv keeping the translation: hv's writes to an EPT
+table that KVM had just started to shadow didn't fault into KVM for 78 ms, so KVM didn't resync its shadow at hv's
+INVEPTs. Such a run still fails, since a stale translation would let a child reach a page that its unmap gave away.
+The same stress on a VT-x machine without nesting, where the verdict must never fire, is owed
 ([#2111](https://github.com/nanvix/hv/issues/2111)).
 
 | Scenario | Introduced by | Passes when |
