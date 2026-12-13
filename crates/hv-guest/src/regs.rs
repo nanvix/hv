@@ -25,6 +25,9 @@ pub struct Features {
     pub page_1g: bool,
     /// Whether 32-bit paging supports PSE-36 (CPUID.01H:EDX\[17\]).
     pub pse36: bool,
+    /// The processor is AMD's or Hygon's, whose 4-level and 5-level paging reserves bit 8 of a
+    /// PML5E and of a PML4E (APM Vol. 2 §5.4.1), which Intel's ignores.
+    pub amd: bool,
 }
 
 /// The guest registers that translation depends on, as the VMCS guest-state area holds them.
@@ -45,8 +48,8 @@ pub struct Regs {
 }
 
 /// The controls of 4-level and 5-level paging (SDM Vol. 3A §5.1.3): CR4.LA57, IA32_EFER.NXE,
-/// CR0.WP, CR4.SMEP, and CR4.SMAP, with the processor's MAXPHYADDR and support for 1-GByte pages.
-/// The last four controls also determine access rights in 32-bit and PAE paging.
+/// CR0.WP, CR4.SMEP, and CR4.SMAP, with the processor's MAXPHYADDR, support for 1-GByte pages, and
+/// vendor. The last four controls also determine access rights in 32-bit and PAE paging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Controls {
     pub la57: bool,
@@ -56,6 +59,8 @@ pub struct Controls {
     pub smap: bool,
     pub maxphyaddr: u64,
     pub page_1g: bool,
+    /// AMD's paging, which reserves bit 8 of a PML5E and of a PML4E (`Features::amd`).
+    pub amd: bool,
 }
 
 impl Controls {
@@ -75,6 +80,7 @@ impl Controls {
             smap: bit(regs.cr4, 21),
             maxphyaddr: features.maxphyaddr as u64,
             page_1g: features.page_1g,
+            amd: features.amd,
         }
     }
 }

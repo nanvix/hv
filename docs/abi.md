@@ -243,7 +243,8 @@ the VP's state left it out.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
-page; a failed walk is a successful call. It uses the paging features of hv's CPUs, as the processor does. In PAE
+page; a failed walk is a successful call. It uses the paging features of hv's CPUs, as the processor does, with their
+vendor's reserved bits: AMD's and Hygon's CPUs reserve bit 8 of a PML5E and of a PML4E, which Intel's ignore. In PAE
 mode, the walk reads the four PDPTEs at CR3 again, as `MOV` to CR3 would, so a present one that sets a reserved
 bit, which `MOV` to CR3 refuses, ends it with `INVALID_PAGE_TABLE_FLAGS`. A paging structure that the child's
 memory doesn't map, or doesn't let it read, ends the walk with `GPA_UNMAPPED` or `GPA_NO_READ_ACCESS`, and a

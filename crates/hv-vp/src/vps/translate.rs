@@ -105,8 +105,10 @@ impl Paging {
     }
 
     /// The paging features of this CPU, which hv's CPUs share: MAXPHYADDR (CPUID.80000008H:EAX
-    /// bits 7:0), 1-GByte pages (CPUID.80000001H:EDX bit 26), and PSE-36 (CPUID.01H:EDX bit 17).
+    /// bits 7:0), 1-GByte pages (CPUID.80000001H:EDX bit 26), PSE-36 (CPUID.01H:EDX bit 17), and
+    /// AMD's paging where CPUID.0's vendor is AMD's or Hygon's.
     pub fn new<B: ControlBlock, M: Blocks<B>>() -> (p: Paging) {
+        let vendor = M::cpuid(0, 0);
         let widths = M::cpuid(0x8000_0008, 0);
         let extended = M::cpuid(0x8000_0001, 0);
         let basic = M::cpuid(1, 0);
@@ -119,9 +121,10 @@ impl Paging {
             },
             page_1g: extended[3] & 0x0400_0000 != 0,
             pse36: basic[3] & 0x0002_0000 != 0,
+            amd: amd_vendor(vendor[1], vendor[3], vendor[2]),
         };
         proof {
-            proofs::lemma_features(widths[0], extended[3], basic[3], features);
+            proofs::lemma_features(vendor, widths[0], extended[3], basic[3], features);
         }
         Paging { features }
     }
@@ -137,6 +140,16 @@ impl Paging {
         }
         &self.features
     }
+}
+
+/// Whether CPUID.0's vendor, in EBX, EDX, and ECX, is "AuthenticAMD" or "HygonGenuine" (hv-spec's
+/// `translate::amd_vendor`).
+fn amd_vendor(ebx: u32, edx: u32, ecx: u32) -> (amd: bool)
+    ensures
+        amd == translate::amd_vendor(ebx as nat, edx as nat, ecx as nat),
+{
+    (ebx == 0x6874_7541 && edx == 0x6974_6e65 && ecx == 0x444d_4163) || (ebx == 0x6f67_7948 && edx
+        == 0x6e65_476e && ecx == 0x656e_6975)
 }
 
 /// A VP's registers that a walk of its page tables depends on.

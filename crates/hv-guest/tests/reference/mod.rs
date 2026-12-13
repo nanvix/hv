@@ -2,9 +2,10 @@
 // Licensed under the MIT License.
 
 //! A straightforward reference model of linear-address translation and instruction fetches,
-//! written from the SDM (Vol. 3A §3.4 and chapter 5) independently of hv-guest's verified code,
-//! for differential tests and fuzzing. It favors directness over speed: masks are spelled out per
-//! paging mode, and every instruction byte is translated on its own.
+//! written from the SDM (Vol. 3A §3.4 and chapter 5), and the APM for AMD's reserved bit 8 of
+//! PML5Es and PML4Es (Vol. 2 §5.4.1), independently of hv-guest's verified code, for differential
+//! tests and fuzzing. It favors directness over speed: masks are spelled out per paging mode, and
+//! every instruction byte is translated on its own.
 
 use hv_guest::access::{Access, AccessKind};
 use hv_guest::fetch::CodeSegment;
@@ -166,7 +167,8 @@ impl Guest<'_> {
         ))
     }
 
-    /// 4-level and 5-level paging (§5.5).
+    /// 4-level and 5-level paging (§5.5). AMD's processors also reserve bit 8 of a PML5E and of a
+    /// PML4E (APM Vol. 2 Figures 5-19 and 5-20).
     fn walk_long(&self, la: u64) -> Result<Leaf, Outcome> {
         let (width, levels) = if self.regs.cr4 & LA57 != 0 {
             (57, 5)
@@ -177,6 +179,7 @@ impl Guest<'_> {
             return Err(Outcome::NonCanonical);
         }
         let above = (self.above_maxphyaddr() & ((1 << 52) - 1)) | self.xd_reserved();
+        let top = if self.features.amd { 0x180 } else { 0x80 };
         let (mut rights, mut execute_disable) = (6, false);
         let mut table = self.regs.cr3 & ADDRESS;
         for level in (1..=levels).rev() {
@@ -188,7 +191,7 @@ impl Guest<'_> {
             let ps = entry & 0x80 != 0;
             let reserved = above
                 | match (level, ps) {
-                    (4.., _) => 0x80,
+                    (4.., _) => top,
                     (3, true) if !self.features.page_1g => 0x80,
                     (3, true) => 0x3fff_e000,
                     (2, true) => 0x1f_e000,

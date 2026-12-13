@@ -419,16 +419,16 @@ fn leaf(leaf: u32, subleaf: u32, max: u32) -> (u32, u32, u32, u32) {
 }
 
 /// This processor's paging features, through which a guest's instruction fetch translates
-/// (`fetch::fetch`), well formed as hv-guest's walker takes them.
+/// (`fetch::fetch`), well formed as hv-guest's walker takes them, and AMD's.
 pub struct Paging {
     features: Features,
 }
 
 impl Paging {
-    /// The features are well formed: MAXPHYADDR is at most 52.
+    /// The features are well formed, MAXPHYADDR at most 52, and AMD's.
     #[verifier::type_invariant]
     closed spec fn inv(&self) -> bool {
-        self.features.wf()
+        self.features.wf() && self.features.amd
     }
 
     /// This processor's paging features (`features`).
@@ -436,10 +436,11 @@ impl Paging {
         Paging { features: features() }
     }
 
-    /// The features, which are well formed.
+    /// The features, which are well formed, and AMD's.
     pub fn features(&self) -> (f: &Features)
         ensures
             f.wf(),
+            f.amd,
     {
         proof {
             use_type_invariant(self);
@@ -449,11 +450,12 @@ impl Paging {
 }
 
 /// The paging features of this processor, as hv-guest's walker takes them: MAXPHYADDR
-/// (Fn8000_0008_EAX[7:0]), at most 52, 1-GByte pages (Fn8000_0001_EDX[26]), and PSE-36
-/// (CPUID.01H:EDX[17]).
+/// (Fn8000_0008_EAX[7:0]), at most 52, 1-GByte pages (Fn8000_0001_EDX[26]), PSE-36
+/// (CPUID.01H:EDX[17]), and AMD's paging, since SVM runs only on AMD's and Hygon's processors.
 fn features() -> (f: Features)
     ensures
         f.wf(),
+        f.amd,
 {
     let max_extended = cpuid(0x8000_0000, 0).eax;
     let (widths, _, _, _) = leaf(0x8000_0008, 0, max_extended);
@@ -468,6 +470,7 @@ fn features() -> (f: Features)
         },
         page_1g: extended & 0x0400_0000 != 0,
         pse36: basic & 0x0002_0000 != 0,
+        amd: true,
     }
 }
 

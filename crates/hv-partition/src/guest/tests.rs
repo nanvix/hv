@@ -91,6 +91,7 @@ fn the_walker_reads_a_childs_page_tables_through_its_space() {
         maxphyaddr: 39,
         page_1g: true,
         pse36: true,
+        amd: false,
     };
     let regs = Regs {
         cr0: (1 << 31) | 1,

@@ -68,8 +68,9 @@ pub open spec fn guest_paging_modeled(s: Save) -> bool {
 /// The paging mode of a guest in long mode with state-save area `s`, whose CR0, CR4, and EFER are
 /// the guest's own copies (§15.25.2), on a processor whose maximum guest-physical address size is
 /// `width` and that supports 1-GByte pages if `page_1g`: 5-level paging with CR4.LA57 (bit 12), NX
-/// with EFER.NXE (bit 11), CR0.WP (bit 16), CR4.SMEP (bit 20), CR4.SMAP (bit 21), and MAXPHYADDR
-/// `width`, the model's reading.
+/// with EFER.NXE (bit 11), CR0.WP (bit 16), CR4.SMEP (bit 20), CR4.SMAP (bit 21), MAXPHYADDR
+/// `width`, the model's reading, and AMD's reserved bits, with bit 8 of a PML5E or PML4E (§5.4.1,
+/// Figures 5-19 and 5-20).
 pub open spec fn guest_mode(s: Save, width: u64, page_1g: bool) -> PagingMode {
     PagingMode {
         la57: bit(s.cr4, 12),
@@ -79,6 +80,7 @@ pub open spec fn guest_mode(s: Save, width: u64, page_1g: bool) -> PagingMode {
         smap: bit(s.cr4, 21),
         maxphyaddr: width,
         page_1g,
+        amd: true,
     }
 }
 
@@ -91,19 +93,12 @@ pub open spec fn guest_paging(s: Save, width: u64, page_1g: bool) -> Option<Pagi
     }
 }
 
-/// Whether a present entry of the guest's tables at `level` sets a reserved bit, for a guest in
-/// paging mode `mode`: those of `paging::reserved_bit_set`, and bit 8 of a PML5E or PML4E, which
-/// AMD reserves (§5.4.1, Figures 5-19 and 5-20).
-pub open spec fn guest_reserved(mode: PagingMode, entry: u64, level: nat) -> bool {
-    reserved_bit_set(mode, entry, level) || (level >= 4 && bit(entry, 8))
-}
-
 /// The guest's translation of `la` that continues in the guest table at guest-physical address
 /// `table`, at `level`, with the rights `rights` of the entries above it, under the nested tables
 /// that `ncr3` locates on a host with features `ncaps` (§15.25.5, §15.25.7). It's `Err(gpa)` if
 /// the nested walk of the guest-physical address `gpa` of the entry that it reads doesn't permit a
 /// write; otherwise it reads that entry at the system-physical address that the nested walk gives,
-/// and continues as `paging::walk_from` does, with `guest_reserved`'s reserved bits.
+/// and continues as `paging::walk_from` does.
 pub open spec fn guest_walk_from(
     mem: PhysMem,
     ncaps: NptCaps,
@@ -128,7 +123,7 @@ pub open spec fn guest_walk_from(
                 let rights = rights.and(entry_rights(entry));
                 if !bit(entry, 0) {
                     Ok(WalkResult::NotPresent)
-                } else if guest_reserved(mode, entry, level) {
+                } else if reserved_bit_set(mode, entry, level) {
                     Ok(WalkResult::ReservedBit)
                 } else if is_leaf(entry, level) {
                     Ok(WalkResult::Translated(leaf_translation(entry, level, rights)))
@@ -242,7 +237,7 @@ pub open spec fn guest_walk_reads(
                 let a = npt_phys_addr(n, gpa);
                 let entry = mem(a);
                 &&& n.perms.allows(AccessKind::Write)
-                &&& (a == addr && at == level) || (bit(entry, 0) && !guest_reserved(
+                &&& (a == addr && at == level) || (bit(entry, 0) && !reserved_bit_set(
                     mode,
                     entry,
                     level,

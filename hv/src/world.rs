@@ -491,20 +491,21 @@ fn compacted(components: u64) -> u64 {
 /// (hv-spec's `xsave::MAX_COMPONENT`): bit 63 of XCR0 and IA32_XSS is reserved.
 const MAX_COMPONENT: u32 = 62;
 
-/// The CPUID leaves and subleaves whose results the children's CPUID support starts from
-/// (hv-spec's `host_cpuid`): leaf 1, leaf 7's subleaves 0 to 2, leaf 0Dh's subleaves 0 to
-/// `MAX_COMPONENT`, so that every component's subleaf is the CPU's layout (hv-spec's
-/// `xsave::layout`), and leaves 8000_0001h, 8000_0007h, and 8000_0008h. Leaves 1 and 8000_000xh
-/// take no subleaf.
-const HOST_LEAVES: [(u32, u32); MAX_COMPONENT as usize + 8] = {
-    let mut leaves = [(0, 0); MAX_COMPONENT as usize + 8];
-    leaves[0] = (1, 0);
-    leaves[1] = (7, 0);
-    leaves[2] = (7, 1);
-    leaves[3] = (7, 2);
+/// The CPUID leaves and subleaves whose results the children's CPUID support and TranslateGva's
+/// walk start from (hv-spec's `host_cpuid`): leaf 0, whose vendor tells AMD's paging from Intel's,
+/// leaf 1, leaf 7's subleaves 0 to 2, leaf 0Dh's subleaves 0 to `MAX_COMPONENT`, so that every
+/// component's subleaf is the CPU's layout (hv-spec's `xsave::layout`), and leaves 8000_0001h,
+/// 8000_0007h, and 8000_0008h. Leaves 0, 1, and 8000_000xh take no subleaf.
+const HOST_LEAVES: [(u32, u32); MAX_COMPONENT as usize + 9] = {
+    let mut leaves = [(0, 0); MAX_COMPONENT as usize + 9];
+    leaves[0] = (0, 0);
+    leaves[1] = (1, 0);
+    leaves[2] = (7, 0);
+    leaves[3] = (7, 1);
+    leaves[4] = (7, 2);
     let mut component = 0;
     while component <= MAX_COMPONENT {
-        leaves[4 + component as usize] = (0xd, component);
+        leaves[5 + component as usize] = (0xd, component);
         component += 1;
     }
     let n = leaves.len();
@@ -553,7 +554,7 @@ fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
         }
     });
     // Leaves 1, 7.0, 0Dh.0, 0Dh.1, 8000_0001h, and 8000_0008h.
-    let [one, seven, _, _, d0, d1, .., ext1, _, ext8] = &mut results;
+    let [_, one, seven, _, _, d0, d1, .., ext1, _, ext8] = &mut results;
     one[0] = 0;
     one[1] = 0;
     d0[1] = 0;
