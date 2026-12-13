@@ -10,7 +10,9 @@
 # payload exits with 0 only if no read did. The summary must show all the rounds, exits for an
 # unmapped page, and more than one CPU for the VP's thread. Once the partition is gone, hv must hold
 # as many children as before. It ends the run through isa-debug-exit: 0x30 once all of that holds,
-# and 0x31 after a line that says what failed. The bare-metal stick runs it too, as its test
+# and 0x31 after a line that says what failed: for a read of an unmapped page, after the payload's
+# probe, whether the stale translation outlived hv's flush on the VP's CPU or that flush dropped
+# it (docs/testing.md, "Stale reads in map-stress"). The bare-metal stick runs it too, as its test
 # map-stress (lib/hv-test.sh).
 #
 # Usage: driver.sh map-stress
@@ -63,6 +65,39 @@ back() {
     [[ $(children) == "$before" ]]
 }
 
+# stale: for a stress that failed on a read of an unmapped page, logs the payload's probe, and
+# fails with its verdict.
+stale() {
+    local out line verdict
+    # The journal may take in the stress's last lines, the payload's probe and the VMM's summary,
+    # after the unit has stopped.
+    for _ in {1..50}; do
+        out=$(output stress)
+        [[ $out == *"hv-testvmm: map stress: "* ]] && break
+        sleep 0.1
+    done
+    [[ $out == *"map-payload: read sentinel"* ]] || return 0
+    while IFS= read -r line; do
+        say "$line"
+    done < <(grep -F 'map-payload: ' <<<"$out")
+    line=$(grep -F -m1 'map-payload: read sentinel' <<<"$out")
+    verdict=$(grep -F 'map-payload: stale: ' <<<"$out" | tail -n 1)
+    verdict=${verdict#*map-payload: stale: }
+    case $verdict in
+    "it outlived hv's flush on the VP's CPU")
+        fail "${line#*map-payload: }, through a translation that outlived hv's flush on the VP's" \
+            "CPU: that flush didn't take, or the processor or the hypervisor below kept the" \
+            "translation (docs/testing.md, \"Stale reads in map-stress\")"
+        ;;
+    "hv's flush on the VP's CPU dropped it")
+        fail "${line#*map-payload: }, through a translation that hv's flush on the VP's CPU" \
+            "dropped: hv's shootdown missed that CPU (T4), or the hypervisor below dropped it" \
+            "late (docs/testing.md, \"Stale reads in map-stress\")"
+        ;;
+    *) fail "${line#*map-payload: } ($verdict)" ;;
+    esac
+}
+
 root_booted
 command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
 [[ -r $esp/map-payload.bin ]] || fail "no map-payload.bin on hv's ESP"
@@ -80,6 +115,7 @@ for ((waited = 0; waited < budget; waited++)); do
     sleep 1
 done
 is stopped || is failed || fail "the stress is $(status stress) after $budget s: $(last stress)"
+is stopped || stale
 is stopped || fail "the stress failed: $(last stress)"
 # The journal may take in the VMM's last lines after the unit has stopped.
 retry "the stress's summary" printed "hv-testvmm: map stress: "

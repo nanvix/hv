@@ -219,9 +219,13 @@ jobs:
           if [[ $images == none || $IMAGES_JOB == skipped ]]; then images=; fi
           run=false
           if [[ -n $list || -n $images ]]; then run=true; fi
+          # The hypervisor below the runner, which its kernel log names: a nested run's results
+          # can depend on it (docs/testing.md, "Stale reads in map-stress").
+          below=$(sudo dmesg 2>/dev/null | sed -n 's/.*Hypervisor detected: //p' | head -n 1 || true)
           {
             echo "vendor=$vendor"
             echo "model=$model"
+            echo "below=${below:-none named}"
             echo "list=$list"
             echo "images=$images"
             echo "run=$run"
@@ -362,8 +366,8 @@ jobs:
         if: always()
         run: rm -rf target/images target/qemu
 
-      # Each job's summary names its CPU and firmware, and each scenario's result and firmware
-      # retries.
+      # Each job's summary names its CPU, the hypervisor below the runner, and the firmware, and each
+      # scenario's result and firmware retries.
       - name: Summary
         if: ${{ !cancelled() }}
         env:
@@ -372,9 +376,10 @@ jobs:
           MODEL: ${{ steps.cpu.outputs.model }}
           RUN: ${{ steps.cpu.outputs.run }}
           FIRMWARE: ${{ steps.qemu.outputs.firmware }}
+          BELOW: ${{ steps.cpu.outputs.below }}
         run: |
           {
-            echo "### Job $JOB: $MODEL ($VENDOR)"
+            echo "### Job $JOB: $MODEL ($VENDOR), under $BELOW"
             if [[ $RUN != true ]]; then
               echo "No scenarios for this job."
             else
