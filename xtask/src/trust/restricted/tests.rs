@@ -412,7 +412,8 @@ asm!(".ALTMACRO", r"wr\@");
 #[test]
 fn unmangled_symbols_are_what_they_name() {
     // A `sym` operand pastes a symbol's name into assembly, as the name is written when rustc
-    // doesn't mangle it.
+    // doesn't mangle it, so the name can be a directive that includes a file, as here for `{d}`,
+    // paste a word together, or make `.{s}` a directive.
     let source = r#"
 #[unsafe(no_mangle)]
 pub extern "C" fn hlt() {}
@@ -439,6 +440,15 @@ macro_rules! export {
         fn other() {}
     };
 }
+unsafe extern "C" {
+    #[link_name = ".include"]
+    static directive: u8;
+    #[link_name = "h\\()lt"]
+    fn halted();
+}
+#[unsafe(no_mangle)]
+static mri: u8 = 0;
+global_asm!("{d} \"payload.inc\"", d = sym directive);
 "#;
     let found = references(source, true).expect("the source tokenizes");
     assert_eq!(
@@ -465,7 +475,10 @@ macro_rules! export {
         found.unread,
         [
             (22, "fn $name".to_owned()),
-            (23, "export_name = $symbol".to_owned())
+            (23, "export_name = $symbol".to_owned()),
+            (28, ".include".to_owned()),
+            (30, "h\\()lt".to_owned()),
+            (34, ".mri".to_owned())
         ]
     );
 }

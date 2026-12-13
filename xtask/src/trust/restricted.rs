@@ -317,16 +317,16 @@ pub fn theorem(name: &str) -> &'static str {
 ///   such as in a function or a macro, where the trust report's walk doesn't follow a declaration
 ///   to its file; an assembly macro renamed with `as`; in an assembly macro's arguments, a
 ///   template that isn't a string literal ([`templates`]), a directive that includes a file, or its
-///   name ([`includes`]), and what pastes a word together ([`pastes`]); a symbol's name that a
-///   metavariable gives, or that `export_name` or `link_name` gives other than as a string literal
-///   ([`declared`], [`unmangled`]); `no_mangle` in a macro's arguments, where the macro decides
-///   what it unmangles ([`Place::arguments`]), outside an attribute, on what the scan can't read
-///   as a function or a static ([`attributed`]), or in an inner attribute; an `extern` in a
-///   macro's arguments, or whose items the scan can't read as an extern block's ([`read_extern`]);
-///   and a macro's invocation, a
-///   metavariable, or a repetition among an extern block's items. A module's items are a file's, an
-///   inline module's among them, and an outermost Verus `verus!`'s among them, as in
-///   `blind_spots`.
+///   name ([`includes`]), and what pastes a word together ([`pastes`]), which count in an unmangled
+///   symbol's name too ([`symbol`]); a symbol's name that a metavariable gives, or that
+///   `export_name` or `link_name` gives other than as a string literal ([`declared`],
+///   [`unmangled`]); `no_mangle` in a macro's arguments, where the macro decides what it unmangles
+///   ([`Place::arguments`]), outside an attribute, on what the scan can't read as a function or a
+///   static ([`attributed`]), or in an inner attribute; an `extern` in a macro's arguments, or
+///   whose items the scan can't read as an extern block's ([`read_extern`]); and a macro's
+///   invocation, a metavariable, or a repetition among an extern block's items. A module's items
+///   are a file's, an inline module's among them, and an outermost Verus `verus!`'s among them, as
+///   in `blind_spots`.
 ///
 /// Tests are the modules and blocks whose inner attributes hold `#![cfg(test)]`, and the items
 /// under `#[cfg(test)]` ([`marked_item`]), outside another macro's input ([`Place::opaque`]).
@@ -1041,7 +1041,9 @@ fn declared(tokens: &[TokenTree], k: usize, found: &mut Found) {
 /// Records `name`, the name at `line` of a symbol that rustc doesn't mangle, which a `sym` operand
 /// pastes into assembly as it's written: as each privileged instruction that it is, and each
 /// restricted name, in any case and with any AT&T size suffix ([`instructions`], [`words`]), but
-/// for the restricted name that an `identifier` is, which is a use already.
+/// for the restricted name that an `identifier` is, which is a use already; and as unread, as in a
+/// template, each directive in it that includes a file ([`includes`]), such as `.include`, and what
+/// in it pastes a word together ([`pastes`]), such as `h\()lt` or `mri`.
 fn symbol(name: &str, line: usize, identifier: bool, found: &mut Found) {
     (found.privileged).extend(instructions(name).map(|instruction| (line, instruction)));
     if !(identifier && restricted(name).is_some()) {
@@ -1051,6 +1053,7 @@ fn symbol(name: &str, line: usize, identifier: bool, found: &mut Found) {
             assembly: true,
         }));
     }
+    (found.unread).extend((includes(name).chain(pastes(name, true))).map(|what| (line, what)));
 }
 
 /// The text of `literal`, a literal as written, if it's a string: plain, raw, byte, or C, with its

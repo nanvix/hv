@@ -91,7 +91,8 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   invocation or a metavariable, or inside its item (`#![no_mangle]`); an `extern` in a macro's arguments, where the
   macro decides what it goes before, or before neither `crate` nor a function or a block of items after any ABI that
   a literal gives, as in `extern $abi { ... }`; and a macro's invocation, a metavariable, or a repetition among an
-  extern block's items.
+  extern block's items. A directive that includes a file, a word that assembly pastes together, and `altmacro` or
+  `mri` count in the name of a symbol that rustc doesn't mangle too, as in `link_name = ".include"`.
   Listing a file is a trusted-base change, which needs the orchestrator's approval. A listed
   file mustn't open another way in, such as a public `write_field` that executes VMWRITE: a function there that
   executes or calls a restricted name, directly or through the file's other functions, is restricted itself, so

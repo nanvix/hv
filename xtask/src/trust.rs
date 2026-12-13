@@ -290,10 +290,11 @@ pub fn run(workspace: &Workspace) -> Result<()> {
          module, declare each UNREAD module among a module's items, use each UNREAD assembly \
          macro under its own name, write out as string literals the assembly that each UNREAD \
          template or directive brings in, write out each UNREAD word that assembly pastes \
-         together, without .altmacro, .mri, ##, or a line that ends with a backslash, write out \
-         each UNREAD symbol's name, the item that it names, and each UNREAD extern block rather \
-         than have a macro or a metavariable give them, and move each UNREAD #![no_mangle] out \
-         of its item, and each UNREAD no_mangle out of a macro's arguments"
+         together, without .altmacro, .mri, ##, or a line that ends with a backslash, rename each \
+         symbol that rustc doesn't mangle whose name holds an UNREAD directive or such a word, \
+         write out each UNREAD symbol's name, the item that it names, and each UNREAD extern block \
+         rather than have a macro or a metavariable give them, and move each UNREAD #![no_mangle] \
+         out of its item, and each UNREAD no_mangle out of a macro's arguments"
     );
     ensure!(
         unlisted_instructions == 0 && unexecuted.is_empty() && repeated_executors.is_empty(),
