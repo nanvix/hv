@@ -269,6 +269,9 @@ fn holds_a_page_only_for_the_round_that_unmapped_it() {
     // Once the round checks its page, it maps the page again: no report holds it from then on.
     window.await_released(5);
     assert!(!window.hold(21));
+    // Nor once the round has mapped the page again.
+    window.remap(&partition, 5).unwrap();
+    assert!(!window.hold(21));
 }
 
 /// Runs the VP, whose first run reports a stale read of round 5, which the payload flagged, and
