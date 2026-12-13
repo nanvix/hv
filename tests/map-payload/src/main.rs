@@ -190,7 +190,7 @@ fn verdict(word: *mut u64) -> &'static str {
     if is_sentinel(read(word)) {
         "it outlived hv's flush on the VP's CPU"
     } else {
-        "hv's flush on the VP's CPU dropped it"
+        "it was gone after hv's flush on the VP's CPU"
     }
 }
 

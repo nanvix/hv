@@ -266,7 +266,8 @@ fn holds_a_page_only_for_the_round_that_unmapped_it() {
     assert!(!window.hold(5));
     assert!(window.hold(21) && window.hold(21));
     window.release();
-    window.state().restoring = Some(5);
+    // Once the round checks its page, it maps the page again: no report holds it from then on.
+    window.await_released(5);
     assert!(!window.hold(21));
 }
 
