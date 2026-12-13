@@ -184,6 +184,21 @@ fn reports_an_overflow_once_it_has_read_every_event_then_logs_again() {
 }
 
 #[test]
+fn reads_what_arrived_with_an_overflow_before_it_restarts_the_log() {
+    let sim = Sim::default();
+    let (mut regs, mut log, _pages) = on(&sim);
+    // The log is empty when hv looks, but just before hv reads the status register, the IOMMU
+    // fills it and drops one more event.
+    let burst = (0..SLOTS).map(|device| (not_present(device), 0)).collect();
+    sim.before_status.replace(burst);
+    for device in 0..SLOTS - 1 {
+        assert_eq!(take(&mut regs, &mut log), fault(device as u16, 0));
+    }
+    assert_eq!(take(&mut regs, &mut log), Some(Report::Lost));
+    assert_eq!(take(&mut regs, &mut log), None);
+}
+
+#[test]
 fn restarts_the_log_even_if_event_log_run_stays_set() {
     let sim = Sim::default();
     let (mut regs, mut log, _pages) = on(&sim);

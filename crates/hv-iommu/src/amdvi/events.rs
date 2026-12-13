@@ -207,8 +207,11 @@ pub fn decode(lo: u64, hi: u64) -> (e: Event)
 /// Takes what the IOMMU whose registers are `regs` reports through its event log `log` next: the
 /// event at the head, if the tail that it reads is elsewhere, after which it moves the head pointer
 /// past it; or, once hv has read every event, whether the log overflowed (EventOverflow, MMIO
-/// 2020h), in which case it restarts logging (`Regs::restart_events`). A tail beyond the log, which
-/// the IOMMU never writes, gives nothing. It takes one event at a time, and a device that keeps
+/// 2020h), in which case it restarts logging (`Regs::restart_events`). It reads EventOverflow
+/// before the tail: the IOMMU writes no entry while the bit is set, so if it's set, the tail that
+/// hv reads next counts every entry that the IOMMU wrote, and the log restarts only once hv has
+/// read them all, even if they arrived between the two reads. A tail beyond the log, which the
+/// IOMMU never writes, gives nothing. It takes one event at a time, and a device that keeps
 /// faulting keeps the log busy, so callers bound how many they take at a time.
 pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
     requires
@@ -223,6 +226,7 @@ pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
         final(log).wf(),
         final(log).spec_addr() == old(log).spec_addr(),
 {
+    let overflowed = regs.status() & EVENT_OVERFLOW != 0;
     let tail = regs.evt_tail();
     if tail >= SLOTS {
         return None;
@@ -238,7 +242,7 @@ pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
         log.head = next;
         return Some(Report::Logged(decode(lo, hi)));
     }
-    if regs.status() & EVENT_OVERFLOW != 0 {
+    if overflowed {
         regs.restart_events();
         return Some(Report::Lost);
     }
