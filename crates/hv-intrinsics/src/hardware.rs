@@ -277,8 +277,12 @@ pub ghost enum Purpose {
     /// 5 and 6, and bits 8 and 9 (SDM Vol. 3A §5.8; Vol. 3C §31.3).
     Table,
     /// Memory that the processor only reads: an MSR or I/O bitmap or permission map, an IDT, a
-    /// TSS, a host VMCB, or the AP trampoline's page, for instance.
+    /// TSS, or a host VMCB, for instance.
     Read,
+    /// The AP trampoline's page, which the processor only reads, and only while it runs the
+    /// trampoline (`Activity::Starting`), so that hv may take the page back between starts to
+    /// write the next AP's parameters.
+    Trampoline,
     /// A GDT, whose descriptors' accessed and busy flags the processor sets: bits 40 and 41.
     Descriptors,
     /// A VMXON region, a VMCS's region, a host save area, or a guest's VMCB, which the processor
@@ -682,6 +686,14 @@ impl Processor {
         }
     }
 
+    /// The physical address of the AP trampoline's page, if it runs the trampoline.
+    pub open spec fn trampoline_page(self) -> Option<PhysAddr> {
+        match self.activity {
+            Activity::Starting { vector } => Some((vector as u64 * PAGE) as u64),
+            _ => None,
+        }
+    }
+
     /// Whether it runs an SVM guest with nested paging, whose paging registers, IA32_PAT among
     /// them, are the guest's own copies (APM §15.25.2).
     pub open spec fn svm_nested(self) -> bool {
@@ -736,9 +748,11 @@ impl State {
     }
 
     /// Whether the hardware uses the region that it owns at `base` as the structure that its
-    /// purpose names, so that it may write the region.
+    /// purpose names, so that it may write the region, or, for the AP trampoline's page, read it.
     pub open spec fn in_use(self, base: PhysAddr) -> bool {
         match self.owned[base].purpose {
+            Purpose::Trampoline => exists|c: CpuId| #[trigger]
+                self.cpus.contains_key(c) && self.cpus[c].trampoline_page() == Some(base),
             Purpose::Vmxon => exists|c: CpuId| #[trigger]
                 self.cpus.contains_key(c) && self.cpus[c].vmxon_region() == Some(base),
             Purpose::Vmcs => self.vmcss.contains_key(base) && self.vmcss[base].active is Some,
@@ -758,7 +772,7 @@ impl State {
         let (v, w) = ((self.mem)(a), (post.mem)(a));
         match self.owned[base].purpose {
             Purpose::Table => w == v | (w & 0x360),
-            Purpose::Read => false,
+            Purpose::Read | Purpose::Trampoline => false,
             Purpose::Descriptors => w == v | (w & 0x300_0000_0000),
             _ => self.in_use(base) || post.in_use(base),
         }
@@ -1509,8 +1523,9 @@ impl State {
     }
 
     /// Whether the region that the hardware owns at `base` may go back to hv: the hardware no
-    /// longer uses it, or, for a VMCS, it's inactive. Tables, GDTs, and regions that the hardware
-    /// only reads don't go back yet.
+    /// longer uses it, as the AP trampoline's page between starts, or, for a VMCS, it's inactive.
+    /// Tables, GDTs, and the other regions that the hardware only reads (`Purpose::Read`) don't go
+    /// back yet.
     pub open spec fn reclaimable(self, base: PhysAddr) -> bool {
         match self.owned[base].purpose {
             Purpose::Table | Purpose::Read | Purpose::Descriptors => false,
@@ -1593,16 +1608,12 @@ impl State {
     }
 
     /// Whether the hardware owns the page of the AP trampoline that each starting processor runs,
-    /// as memory that it only reads.
+    /// for one (`Purpose::Trampoline`).
     pub open spec fn owns_trampolines(self) -> bool {
         forall|c: CpuId| #[trigger]
-            self.cpus.contains_key(c) ==> match self.cpus[c].activity {
-                Activity::Starting { vector } => self.owns(
-                    (vector as u64 * PAGE) as u64,
-                    Purpose::Read,
-                    PAGE,
-                ),
-                _ => true,
+            self.cpus.contains_key(c) ==> match self.cpus[c].trampoline_page() {
+                Some(page) => self.owns(page, Purpose::Trampoline, PAGE),
+                None => true,
             }
     }
 }
