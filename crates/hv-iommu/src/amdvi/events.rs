@@ -76,11 +76,16 @@ pub enum Report {
 
 /// An IOMMU's event log, as hv reads it: the frame at physical address `addr`, which hv reaches at
 /// `va`, holding `SLOTS` entries of 16 bytes that the IOMMU writes (§2.5), and the entry that hv
-/// reads next, which the head pointer register points at, and which only hv moves (MMIO 2010h).
+/// reads next, which the head pointer register points at, and which only hv moves (MMIO 2010h):
+/// only `take` moves the head, past an entry that it read, and `Regs::set_evt_head` writes the
+/// register with the head that a log tracks.
 pub struct Log {
     va: usize,
     addr: u64,
     head: u64,
+    /// The entry that `take` read last, and the tail that it had read before it, once it has read
+    /// one.
+    last: Ghost<Option<(u64, u64)>>,
 }
 
 impl Log {
@@ -88,9 +93,26 @@ impl Log {
         self.addr
     }
 
+    /// The entry that hv reads next.
+    pub closed spec fn spec_head(&self) -> u64 {
+        self.head
+    }
+
     /// The entry that hv reads next lies in the log.
     pub closed spec fn wf(&self) -> bool {
         self.head < SLOTS
+    }
+
+    /// The head is one past the entry that `take` read last, which it read while the tail that it
+    /// had read was elsewhere: the head doesn't pass that tail (§2.5).
+    pub closed spec fn moved(&self) -> bool {
+        &&& self.last@ matches Some((read, tail))
+        &&& read < SLOTS && tail < SLOTS && read != tail
+        &&& self.head == if read + 1 == SLOTS {
+            0
+        } else {
+            read + 1
+        }
     }
 
     /// The event log in the frame at physical address `addr`, which `va` maps. hv reads it from
@@ -101,13 +123,16 @@ impl Log {
     ///
     /// `va` maps the 4 KBytes at `addr`, write-back, for as long as the log is used. The frame is
     /// hv's, and the only writer of it is the IOMMU whose event log base register names it, which
-    /// writes it coherently (§2.5).
+    /// writes it coherently (§2.5). This is the IOMMU's only `Log`. Its head pointer register
+    /// points at the log's first entry when hv first reads the log, as a write of the base register
+    /// leaves it, and nothing writes the register from then on but `Regs::set_evt_head` with this
+    /// log: otherwise the IOMMU could write an entry that hv reads.
     pub unsafe fn new(va: usize, addr: u64) -> (log: Log)
         ensures
             log.spec_addr() == addr,
             log.wf(),
     {
-        Log { va, addr, head: 0 }
+        Log { va, addr, head: 0, last: Ghost(None) }
     }
 
     pub fn addr(&self) -> (addr: u64)
@@ -115,6 +140,14 @@ impl Log {
             addr == self.spec_addr(),
     {
         self.addr
+    }
+
+    /// The entry that hv reads next.
+    pub(crate) fn head(&self) -> (head: u64)
+        ensures
+            head == self.spec_head(),
+    {
+        self.head
     }
 
     /// Reads entry `i` of the log, bits 63:0 then bits 127:64, with two volatile 8-byte reads. hv
@@ -208,11 +241,12 @@ pub fn decode(lo: u64, hi: u64) -> (e: Event)
 /// event at the head, if the tail that it reads is elsewhere, after which it moves the head pointer
 /// past it; or, once hv has read every event, whether the log overflowed (EventOverflow, MMIO
 /// 2020h), in which case it restarts logging (`Regs::restart_events`). It reads EventOverflow
-/// before the tail: the IOMMU writes no entry while the bit is set, so if it's set, the tail that
-/// hv reads next counts every entry that the IOMMU wrote, and the log restarts only once hv has
-/// read them all, even if they arrived between the two reads. A tail beyond the log, which the
-/// IOMMU never writes, gives nothing. It takes one event at a time, and a device that keeps
-/// faulting keeps the log busy, so callers bound how many they take at a time.
+/// before the tail, and the tail's read, uncached, doesn't pass the status register's (APM Vol. 2
+/// §7.4.2, Table 7-4's rule f): the IOMMU writes no entry while the bit is set, so if it's set,
+/// the tail that hv reads next counts every entry that the IOMMU wrote, and the log restarts only
+/// once hv has read them all, even if they arrived between the two reads. A tail beyond the log,
+/// which the IOMMU never writes, gives nothing. It takes one event at a time, and a device that
+/// keeps faulting keeps the log busy, so callers bound how many they take at a time.
 pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
     requires
         old(log).wf(),
@@ -238,8 +272,9 @@ pub fn take<B: Bus>(regs: &mut Regs<B>, log: &mut Log) -> (r: Option<Report>)
         } else {
             log.head + 1
         };
-        regs.set_evt_head(next);
+        log.last = Ghost(Some((log.head, tail)));
         log.head = next;
+        regs.set_evt_head(log);
         return Some(Report::Logged(decode(lo, hi)));
     }
     if overflowed {
