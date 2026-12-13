@@ -74,4 +74,18 @@ pub proof fn lemma_svm_guest_pat(s: State, mid: State, post: State, c: CpuId, va
 {
 }
 
+/// The state that hv starts in has the invariant on what the hardware owns
+/// (`Hardware::ownership_inv`): there are no VMCSs, the bootstrap processor runs hv outside VMX
+/// operation, and the others run the firmware.
+pub proof fn lemma_booted_ownership(s: State, bsp: CpuId, tables: PhysAddr, size: nat)
+    requires
+        s.booted(bsp, tables, size),
+    ensures
+        s.owns_vmcss(),
+        s.owns_vmx_structures(),
+        s.owns_svm_structures(),
+        s.owns_trampolines(),
+{
+}
+
 } // verus!

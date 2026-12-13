@@ -58,6 +58,8 @@ use hv_hwspec::svm::tlb::{
     SvmTlbContext, npt_walk_may_write, svm_may_access, svm_tlb_evicts, svm_tlb_fill, vmrun_tlb,
 };
 #[cfg(verus_only)]
+use hv_hwspec::svm::vmrun::MSRPM_SIZE;
+#[cfg(verus_only)]
 use hv_hwspec::tlb::{self, TlbContext, may_access, tlb_evicts, tlb_fill, vmx_transition};
 #[cfg(verus_only)]
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled};
@@ -274,13 +276,13 @@ pub ghost enum Purpose {
     /// Paging or EPT structures, whose entries' accessed and dirty flags the processor sets: bits
     /// 5 and 6, and bits 8 and 9 (SDM Vol. 3A §5.8; Vol. 3C §31.3).
     Table,
-    /// Memory that the processor only reads: an MSR or I/O bitmap or permission map, an IDT, or a
-    /// TSS, for instance.
+    /// Memory that the processor only reads: an MSR or I/O bitmap or permission map, an IDT, a
+    /// TSS, a host VMCB, or the AP trampoline's page, for instance.
     Read,
     /// A GDT, whose descriptors' accessed and busy flags the processor sets: bits 40 and 41.
     Descriptors,
-    /// A VMXON region, a VMCS's region, a host save area, or a VMCB, which the processor may
-    /// write while it uses it as one.
+    /// A VMXON region, a VMCS's region, a host save area, or a guest's VMCB, which the processor
+    /// may write while it uses it as one.
     Vmxon,
     Vmcs,
     HostSave,
@@ -1535,6 +1537,74 @@ impl State {
         &&& self.vmcss.is_empty()
         &&& self.owned == Map::empty().insert(tables, Region { purpose: Purpose::Table, size })
     }
+
+    /// Whether the hardware owns the region at `base`, of `size` bytes or more, for `purpose`.
+    pub open spec fn owns(self, base: PhysAddr, purpose: Purpose, size: u64) -> bool {
+        &&& self.owned.contains_key(base)
+        &&& self.owned[base].purpose == purpose
+        &&& self.owned[base].size >= size
+    }
+
+    /// Whether the hardware owns each VMCS's region, for a VMCS.
+    pub open spec fn owns_vmcss(self) -> bool {
+        forall|v: PhysAddr| #[trigger]
+            self.vmcss.contains_key(v) ==> self.owns(v, Purpose::Vmcs, PAGE)
+    }
+
+    /// Whether, for each processor in VMX operation, the hardware owns its VMXON region, for one;
+    /// its current VMCS, if it has one, is a VMCS that's active on it (SDM Vol. 3C §27.1); and,
+    /// while it runs a guest whose controls use an MSR bitmap, the hardware owns the bitmap, as
+    /// memory that it only reads, since software mustn't change it then (§27.11.4). The
+    /// firmware's processors are left out: the model leaves their state open (`booted`), and INIT
+    /// resets it before hv starts them (`receives`).
+    pub open spec fn owns_vmx_structures(self) -> bool {
+        forall|c: CpuId| #[trigger]
+            self.cpus.contains_key(c) && !(self.cpus[c].activity is Firmware) ==> {
+                let p = self.cpus[c];
+                &&& p.vmxon_region() matches Some(r) ==> self.owns(r, Purpose::Vmxon, PAGE)
+                &&& p.current_vmcs() matches Some(v) ==> {
+                    let controls = self.vmcss[v].controls();
+                    &&& self.vmcss.contains_key(v)
+                    &&& self.vmcss[v].active == Some(c)
+                    &&& p.activity is Guest && controls.msr_bitmaps() ==> self.owns(
+                        controls.msr_bitmap,
+                        Purpose::Read,
+                        PAGE,
+                    )
+                }
+            }
+    }
+
+    /// Whether, for each processor that runs an SVM guest, the hardware owns the guest's VMCB, for
+    /// one; the host VMCB, from which the trampoline loads hv's state at #VMEXIT, and the guest's
+    /// MSR permission map, if it applies (APM §15.11), as memory that it only reads; and the
+    /// processor's host save area, for one (§15.30.4).
+    pub open spec fn owns_svm_structures(self) -> bool {
+        forall|c: CpuId| #[trigger]
+            self.cpus.contains_key(c) ==> match self.cpus[c].activity {
+                Activity::SvmGuest { vmcb, host, controls, .. } => {
+                    &&& self.owns(vmcb, Purpose::Vmcb, PAGE)
+                    &&& self.owns(host, Purpose::Read, PAGE)
+                    &&& controls.msr_prot ==> self.owns(controls.msrpm, Purpose::Read, MSRPM_SIZE)
+                    &&& self.owns(self.cpus[c].hsave_pa, Purpose::HostSave, PAGE)
+                },
+                _ => true,
+            }
+    }
+
+    /// Whether the hardware owns the page of the AP trampoline that each starting processor runs,
+    /// as memory that it only reads.
+    pub open spec fn owns_trampolines(self) -> bool {
+        forall|c: CpuId| #[trigger]
+            self.cpus.contains_key(c) ==> match self.cpus[c].activity {
+                Activity::Starting { vector } => self.owns(
+                    (vector as u64 * PAGE) as u64,
+                    Purpose::Read,
+                    PAGE,
+                ),
+                _ => true,
+            }
+    }
 }
 
 /// The hardware: its state, and the permissions to the regions of memory that it owns, by their
@@ -1567,6 +1637,30 @@ impl Hardware {
             }
     }
 
+    /// Whether the hardware owns, for what it is, each structure that it keeps or reads at a
+    /// physical address that hv chose, so that hv changes it only through the token: each VMCS's
+    /// region (`State::owns_vmcss`); each VMXON region, and each running VMX guest's MSR bitmap
+    /// (`State::owns_vmx_structures`); each running SVM guest's VMCB and MSR permission map, its
+    /// processor's host save area, and the host VMCB that the trampoline loads at #VMEXIT
+    /// (`State::owns_svm_structures`); and the AP trampoline's page while a processor runs it
+    /// (`State::owns_trampolines`). It leaves the paging structures that EPTPs and nested CR3s
+    /// locate to invariants on what they map, since a walk may resume from an entry that a TLB
+    /// caches rather than from the root; and it leaves out the structures that the model doesn't
+    /// read: hv's own paging structures, descriptor tables, and TSSs, and the I/O bitmaps and
+    /// permission maps.
+    ///
+    /// hv starts in a state that has it (`proofs::lemma_booted_ownership`), and `give` and
+    /// `reclaim` keep it, but the wrappers don't require it yet. VMXON, VMCLEAR, VMPTRLD,
+    /// VMLAUNCH, VMRESUME, and VMRUN may give the hardware a structure that it doesn't own, and so
+    /// may the IPIs that hv or a guest sends, and an SVM guest's write to VM_HSAVE_PA; and the
+    /// model leaves open what VMCLEAR and VMPTRLD of a VMCS that's active on another processor do.
+    pub open spec fn ownership_inv(self) -> bool {
+        &&& self@.owns_vmcss()
+        &&& self@.owns_vmx_structures()
+        &&& self@.owns_svm_structures()
+        &&& self@.owns_trampolines()
+    }
+
     /// Gives the hardware the region `region` of memory at `base`, which `perm` covers. What the
     /// region holds becomes unknown to the model, since `perm` doesn't track what hv wrote there.
     pub proof fn give(tracked &mut self, base: PhysAddr, region: Region, tracked perm: PointsToRaw)
@@ -1584,6 +1678,7 @@ impl Hardware {
             }),
             forall|a: PhysAddr| #[trigger]
                 (final(self)@.mem)(a) != (old(self)@.mem)(a) ==> base <= a < base + region.size,
+            old(self).ownership_inv() ==> final(self).ownership_inv(),
     {
         self.memory.tracked_insert(base, perm);
         self.state = State { owned: self.state.owned.insert(base, region), ..self.state };
@@ -1605,6 +1700,7 @@ impl Hardware {
             }),
             perm.is_range(base as int, old(self)@.owned[base].size as int),
             perm.provenance() == physical(),
+            old(self).ownership_inv() ==> final(self).ownership_inv(),
     {
         let tracked perm = self.memory.tracked_remove(base);
         self.state = State {
