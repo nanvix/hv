@@ -4,7 +4,7 @@
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 
 use super::*;
-use crate::amdvi::command::{all, completion_wait, domain_pages};
+use crate::amdvi::command::{all, completion_wait, devtab, domain_pages};
 use crate::amdvi::events::{Access, Event, Log};
 use crate::amdvi::regs::{self, CONTROL, DEV_TAB, EFR, EVENT_OVERFLOW};
 use crate::amdvi::sim::{Sim, Word};
@@ -213,6 +213,41 @@ fn hides_reveals_and_drains_every_iommu() {
         })
     );
     assert_eq!(sims[0].fetched.borrow().len(), 6);
+}
+
+#[test]
+fn invalidates_the_entry_on_every_iommu() {
+    let sims = [sim(IA_SUP), sim(IA_SUP)];
+    let words = [Word::alloc(), Word::alloc()];
+    let table = Table::alloc();
+    let sysmgt = vec![0u8; dte::ENTRIES as usize];
+    let (started, _frames) = bring_up(&sims, &words, &table, 0, &sysmgt);
+    let mut amdvi = started.unwrap();
+    assert_eq!(amdvi.invalidate_entry(0x0020), Ok(()));
+    for (sim, word) in sims.iter().zip(&words) {
+        assert_eq!(
+            *sim.fetched.borrow(),
+            [
+                all(),
+                completion_wait(word.addr(), 1),
+                devtab(0x0020),
+                completion_wait(word.addr(), 2),
+            ]
+        );
+    }
+    // A request that fails names its IOMMU, after the ones before it completed theirs.
+    sims[1].halted.set(true);
+    assert_eq!(
+        amdvi.invalidate_entry(0x0018),
+        Err(Failed {
+            iommu: 1,
+            error: queue::Error::Halted,
+        })
+    );
+    assert_eq!(
+        sims[0].fetched.borrow()[4..],
+        [devtab(0x0018), completion_wait(words[0].addr(), 3)]
+    );
 }
 
 #[test]

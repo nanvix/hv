@@ -52,6 +52,27 @@ So under another hypervisor but KVM, hv makes the root's TPR writes for it under
 build there too (`svm-root-azurelinux`). The root's native TPR reads under WHPX return a TPR of WHPX's own, which
 hv's writes don't reach; Linux reads its TPR only to write it. On bare metal the root writes its TPR natively.
 
+**QEMU's AMD IOMMU.** Since QEMU 10.2, `amd-iommu` translates an emulated device's DMA only with `dma-remap=on`, which
+xtask sets, and only once software has invalidated the device's device table entry (INVALIDATE_DEVTAB_ENTRY), which an
+INVALIDATE_IOMMU_ALL doesn't do there. Earlier QEMUs have no `dma-remap`, so every scenario with an AMD IOMMU needs
+10.2 or later. hv needs no such invalidation on hardware, where the INVALIDATE_IOMMU_ALL of its bring-up covers every
+entry, so it sends one only with test-dma, for edu (`hooks::dma::remap`, hv-iommu's `AmdVi::invalidate_entry`). The
+translation then needs a QEMU that walks hv's large pages. QEMU 10.2.0 to 10.2.3, 11.0.0, and 11.0.1 walk an entry
+that maps a 2 MiB page with Next Level 0, as hv's identity domain writes them, as a 4 KiB page, and one that maps a
+1 GiB page as a 2 MiB page, so a DMA into the large page reaches its first 4 KiB or 2 MiB, without a fault, until QEMU
+commit 786550e2d3 (in 10.2.4, 11.0.2, and 11.1).
+There, the dma case's first copy fails whenever the payloads' layout leaves its pages in a 2 MiB page that no earlier
+deposit has split. So xtask refuses a scenario with an AMD IOMMU and test-dma on those QEMUs, among them Ubuntu
+26.04's 10.2.1, which the KVM lane runs. QEMU's event log also differs from 48882's in ways that hv's log shows but
+that aren't hv's:
+- its IO_PAGE_FAULT sets I (bit 51), so hv reports the request as an interrupt request, and it puts the access's
+  read or write permission in bits 48 and 49, where 48882 has GN and NX;
+- before 11.2 (commit 4adfb431c0), it builds the mask of an event's address field with a shift by 64, which C leaves
+  undefined: Ubuntu 26.04's 10.2.1 writes every event's address as 0, so hv's lines there read
+  `IO_PAGE_FAULT at 0x0`;
+- it names the device by its devfn alone, which is its DeviceID only on bus 0;
+- it sets EventOverflow only with EventIntEn, which hv leaves clear, so hv never reports an overflow there.
+
 **Stale reads in map-stress.** When map-stress's payload reads a page's sentinel after the page's unmap (a stale
 translation, T4), it probes the read before it fails: it flags the sentinel's round, so that hv-testvmm keeps the
 page unmapped if that round still has it unmapped, rereads the page for about half a millisecond, after INVLPG and
@@ -96,6 +117,7 @@ The same stress on a VT-x machine without nesting, where the verdict must never 
 | `root-azurelinux` | `linux-direct-boot`, `root-linux-boot` | Azure Linux 4 boots from its NVMe disk, on q35 with `intel-iommu`, to `multi-user.target` with no failed unit, and a script from hv's ESP finds: every CPU online; no DMAR and no ACPI table with a bad checksum; the virtio and e1000e NICs getting DHCP addresses, the virtio disk reading; hv's pool reserved, and three quarters of the free RAM writable; each CPU taken offline and brought back. From M4 on, `hvdrv` also loads |
 | `svm-root-azurelinux` | `svm-backend` | As `root-azurelinux`, with the root under SVM through the `svm-root` switch alone, hv's production build there: Azure Linux 4 boots to `multi-user.target` on four CPUs, and the same script's checks pass. Under WHPX on an AMD host, where hv makes the root's TPR writes (above); the KVM lane's AMD jobs run it when a dispatch names it ([CI](ci.md#the-kvm-lane)) |
 | `root-dma-isolation` | `root-linux-boot` | A device DMA aimed at an hv frame is blocked and reported by hv's VT-d fault handler |
+| `svm-root-dma-isolation` | `svm-backend` | As `root-dma-isolation`, with the root under SVM through the `svm-root` switch, over QEMU's AMD IOMMU (`iommu = "amd"`), and test-dma's invalidation of edu's device table entry (below): edu copies the root's pages by DMA, and a DMA read and a DMA write of a page in hv's pool fault. The IOMMU logs IO_PAGE_FAULTs in its event log, which hv reports in its log (`AMD-Vi IOMMU 0: IO_PAGE_FAULT at … by 0x0020: …`, edu in slot 4, since the IOMMU's function and the ESP's disk take slots 2 and 3), and the payloads' dma case finds them there. Under WHPX on an AMD host, as `svm-root-payloads`. It needs a QEMU whose AMD IOMMU walks hv's large pages (below), so xtask refuses it under the KVM lane's QEMU, Ubuntu's 10.2.1, until #2335 gives the lane one |
 | `root-poweroff` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then powers off: Linux enters S5, which hv lets through, and QEMU exits by itself |
 | `root-reboot` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots: the machine resets, the firmware boots hv again, and the root boots to `multi-user.target` a second time |
 | `root-triple-fault` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots by triple-faulting (`reboot=t`): hv logs the triple fault and takes its fatal path, which resets the platform, and under QEMU ends the run with 0x11 |

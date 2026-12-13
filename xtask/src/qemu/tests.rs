@@ -9,7 +9,7 @@ use super::{
     FirmwareHang, boot_dir, boot_entries, check_boot, check_exit, check_map, check_markers,
     check_outcome, check_record, check_results, check_watchdog, first_missing, hv_toml,
     hvloader_started, local_image, nesting_on, printable, root_boot_files, systemd_timed_out,
-    version,
+    version, walks_large_pages,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
@@ -737,16 +737,34 @@ fn markers_must_appear_in_order() {
 #[test]
 fn release_candidates_count_as_their_release() {
     let release = "QEMU emulator version 11.1.0 (v11.1.0-12130-ge470268ff4)\nCopyright";
-    assert_eq!(version(release), Some((11, 1)));
+    assert_eq!(version(release), Some((11, 1, 0)));
     assert_eq!(
         version("QEMU emulator version 11.1.90 (v11.2.0-rc0)"),
-        Some((11, 2))
+        Some((11, 2, 0))
     );
     assert_eq!(
         version("QEMU emulator version 10.2.1 (Debian 1:10.2.1+ds-1)"),
-        Some((10, 2))
+        Some((10, 2, 1))
     );
+    assert_eq!(version("QEMU emulator version 11.1"), Some((11, 1, 0)));
     assert_eq!(version("qemu: unknown option"), None);
+}
+
+#[test]
+fn only_fixed_amd_iommus_walk_large_pages() {
+    for old in [(10, 1, 2), (10, 2, 1), (10, 2, 3), (11, 0, 0), (11, 0, 1)] {
+        assert!(!walks_large_pages(old), "{old:?}");
+    }
+    for fixed in [
+        (10, 2, 4),
+        (11, 0, 2),
+        (11, 0, 5),
+        (11, 1, 0),
+        (11, 2, 0),
+        (12, 0, 0),
+    ] {
+        assert!(walks_large_pages(fixed), "{fixed:?}");
+    }
 }
 
 #[test]
