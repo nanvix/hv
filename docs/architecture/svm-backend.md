@@ -379,8 +379,11 @@ registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #
     FEE0_0000h to FEEF_FFFFh as interrupts, which QEMU's does. The specification leaves that to the implementation,
     and `amdvi` models both readings, under each of which the root's DMA stays isolated: it's the root's
     availability, not isolation, that relies on it ([boot](boot.md#amd-vi-first)).
-- **Waiting:** the event log's polling of faults (A6), and a verified model trait for the port's per-vendor
-  relations, which would replace the glue's rows that bind them.
+  - The event log (A6): hv reads each IOMMU's event log as it reads VT-d's fault records, and logs each event with
+    its device, address, request, and reason, and each overflow, after which it restarts the log. hv-hwspec's
+    `amdvi::event` models the entries, and `hv-iommu` decodes them against it ([boot](boot.md#amd-vi-first)).
+- **Waiting:** a verified model trait for the port's per-vendor relations, which would replace the glue's rows that
+  bind them.
 - The other SVM scenarios run under QEMU with Intel's IOMMU and a dev-only override, as VMX's QEMU scenarios do
   without a catch-all VT-d unit.
 

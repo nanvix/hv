@@ -7,7 +7,8 @@
 //! register windows, enables the windows that firmware left off and brings every IOMMU up with the
 //! root identity domain (`start`). The root then runs over the IOMMUs, which hide their PCI
 //! functions from it (`Iommus::hiding`). hv-iommu's verified `ivrs`, `pci`, and `platform` decide;
-//! this module reads and writes what they decide over.
+//! this module reads and writes what they decide over. It also logs what the IOMMUs' event logs
+//! report (`log`, `log_faults`).
 
 use alloc::vec::Vec;
 
@@ -16,6 +17,7 @@ use hv_acpi::mcfg::{Mcfg, McfgAllocation};
 use hv_boot::locks::{CONFIG_ADDRESS, CONFIG_DATA};
 use hv_intrinsics::port;
 use hv_iommu::amdvi::dte;
+use hv_iommu::amdvi::events::{Log, Report};
 use hv_iommu::amdvi::ivrs::{self, Ivrs};
 use hv_iommu::amdvi::mmio::Mmio;
 use hv_iommu::amdvi::pci::{self, Block, Found};
@@ -37,6 +39,10 @@ use crate::ports::iommu::AmdVi;
 use crate::root::Hiding;
 use crate::vtd::PoolFrames;
 use crate::{memory, stop};
+
+/// The most reports that `log_faults` takes at a time: a device that keeps faulting keeps the
+/// IOMMUs logging.
+const MAX_REPORTS: usize = 64;
 
 /// Runs of contiguous frames from the boot pool, for AMD-Vi's device table: the pool hands each
 /// run out once, 4-KByte-aligned, and never takes it back, as it does VT-d's frames.
@@ -291,7 +297,10 @@ pub fn start(
             hat_dis: iommu.hat_dis,
             mem,
             frame,
-            evt_log,
+            // SAFETY: the frame comes from the boot pool, identity-mapped write-back for good, and
+            // only this IOMMU, whose event log base register `platform::start` points at it, writes
+            // it.
+            log: unsafe { Log::new(evt_log as usize, evt_log) },
             // SAFETY: the boot pool is identity-mapped for good, as for `mem`, so `word` maps the
             // word, which is hv's memory for good. Only this IOMMU's COMPLETION_WAITs name it.
             store: unsafe { Store::new(word as usize, word) },
@@ -352,6 +361,27 @@ pub fn start(
         }
         Err(error) => stop::fatal(|| error!("hv refuses to start: AMD-Vi: {error:?}")),
     }
+}
+
+/// Logs a report from an IOMMU's event log (`AmdVi::next_fault`).
+pub fn log(fault: platform::Fault) {
+    error!("AMD-Vi IOMMU {}: {}", fault.iommu, fault.report);
+}
+
+/// Logs the reports of the IOMMUs' event logs, at most `MAX_REPORTS`, moving past each, and
+/// returns how many of them were events rather than overflows.
+pub fn log_faults(amdvi: &mut AmdVi) -> usize {
+    let mut logged = 0;
+    for _ in 0..MAX_REPORTS {
+        let Some(fault) = amdvi.next_fault() else {
+            break;
+        };
+        if matches!(fault.report, Report::Logged(_)) {
+            logged += 1;
+        }
+        log(fault);
+    }
+    logged
 }
 
 /// Logs `refusal` and stops hv.

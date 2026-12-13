@@ -8,7 +8,6 @@
 //! adapter names (docs/TRUSTED.md, "hv's root identity domain" and "hv's root identity domain over
 //! AMD-Vi").
 
-use core::convert::Infallible;
 use core::ops::Range;
 
 use hv_hwspec::addr::PhysAddr;
@@ -27,8 +26,8 @@ use hv_smp::lock::{TicketLock, Unconstrained};
 use crate::backend::RootBackend;
 use crate::hypercall::{PartitionTable, Tables};
 use crate::log::error;
-use crate::memory;
 use crate::vtd::{self, PoolFrames, Vtd};
+use crate::{amdvi, memory};
 
 /// hv's AMD IOMMUs, translating with the root identity domain.
 pub type AmdVi = platform::AmdVi<Mmio, VtdMem, PoolFrames>;
@@ -101,8 +100,8 @@ impl VendorDomain for AmdViDomain {
         &tables.amdvi
     }
 
-    fn log(fault: Infallible) {
-        match fault {}
+    fn log(fault: platform::Fault) {
+        amdvi::log(fault);
     }
 }
 
@@ -158,8 +157,9 @@ impl AmdViDomain {
 }
 
 impl Iommu for AmdViDomain {
-    /// hv reads no fault from the IOMMUs' event logs yet (A6), so none comes.
-    type Fault = Infallible;
+    /// A report from an IOMMU's event log: an event that it logged, or that it dropped events
+    /// (hv-iommu's `platform::Fault`).
+    type Fault = platform::Fault;
 
     /// An IOMMU's registers, as hv-hwspec's `amdvi` reads them: AMD-Vi's ghost registers
     /// (hv-iommu's `AmdVi::hw`), which pin what hv programs and leave the rest free.
@@ -203,7 +203,7 @@ impl Iommu for AmdViDomain {
         })
     }
 
-    fn next_fault(&mut self) -> Option<Infallible> {
-        None
+    fn next_fault(&mut self) -> Option<Self::Fault> {
+        self.driver.next_fault()
     }
 }

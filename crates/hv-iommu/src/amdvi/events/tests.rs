@@ -218,3 +218,43 @@ fn ignores_a_tail_beyond_the_log() {
     assert_eq!(take(&mut regs, &mut log), None);
     assert_eq!(sim.reg(EVT_HEAD), 0);
 }
+
+#[test]
+fn says_what_each_report_means() {
+    let logged = |lo, hi| Report::Logged(decode(lo, hi));
+    let lines = [
+        (
+            logged(0x2009_0000_0000_0018, 0x7e000),
+            "IO_PAGE_FAULT at 0x7e000 by 0x0018: an interrupt request, not present",
+        ),
+        (
+            logged(2 << 60 | 1 << 54 | 1 << 53 | 1 << 52 | 0x18, 0x1234_5000),
+            "IO_PAGE_FAULT at 0x12345000 by 0x0018: a write, without permission",
+        ),
+        (
+            logged(1 << 60 | 0x18, 0x1000),
+            "ILLEGAL_DEV_TABLE_ENTRY at 0x1000 by 0x0018: a read, its device table entry holds an \
+             invalid encoding",
+        ),
+        (
+            logged(3 << 60 | 1 << 57 | 0x18, 0x40_0300),
+            "DEV_TAB_HARDWARE_ERROR by 0x0018: a read, a master abort reading the device table at \
+             0x400300",
+        ),
+        (
+            logged(8 << 60 | 4 << 57 | 0x18, 0xfdf9_1000),
+            "INVALID_DEVICE_REQUEST at 0xfdf91000 by 0x0018: a request, type 0x4",
+        ),
+        (
+            logged(5 << 60, 0x61_0010),
+            "event code 0x5: 0x5000000000000000 0x0000000000610010",
+        ),
+        (
+            Report::Lost,
+            "dropped events: its event log was full, and hv restarted it",
+        ),
+    ];
+    for (report, line) in lines {
+        assert_eq!(report.to_string(), line);
+    }
+}

@@ -305,6 +305,12 @@ with one (`Iommu::REVEAL_DRAINS`). A failed request may not have invalidated, so
 halt, a time-out, or used-up data: COMPLETION_WAITs store fresh data below 2^32, so 2^32 - 2 requests per IOMMU, over
 a year at 100 a second.
 
+**The event log.** hv reads each IOMMU's event log when it reads VT-d's fault records: at the end of boot, and after
+the root's LogRead and Stats calls, at most 64 reports a call. It takes the entries between its head and the tail
+pointer, moves the head pointer past each (§2.5, §3.4.15), and logs each event as it logs VT-d's faults: the device,
+the address, the request, and the reason, as hv-hwspec's `amdvi::event` reads them. It reads EventOverflow before the
+tail, so it reports an overflow, and restarts the log (§2.5.1), only once it has read every entry.
+
 **The IOMMUs' PCI functions.** Each IOMMU is also a PCI function, at the IVHD's DeviceID on segment 0. Its
 configuration space holds its capability block, its command register, its MSI capability, and registers that the
 specification leaves to the implementation. hv keeps all of it from the root, as it keeps the register windows, so
