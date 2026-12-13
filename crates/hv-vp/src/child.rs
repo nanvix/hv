@@ -1761,7 +1761,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         ),
 {
     // These hides stay: without them this query costs nearly the whole rlimit, and with `ready`
-    // and `settled` opaque instead it costs what it does with them (docs/verification.md).
+    // and `settled` opaque instead it costs about what it does with them (#2314,
+    // docs/verification.md).
     hide(ready);
     hide(settled);
     hide(bits);
