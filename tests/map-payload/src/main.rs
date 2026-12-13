@@ -161,7 +161,7 @@ fn stale(page: u64, seen: u64) -> ! {
         )
     };
     let cr3 = read(word);
-    let verdict = verdict(word);
+    let verdict = verdict(word, seen);
     let _ = writeln!(
         Console,
         "map-payload: read sentinel {seen:#x} from page {page} after its unmap"
@@ -175,10 +175,12 @@ fn stale(page: u64, seen: u64) -> ! {
     exit(2)
 }
 
-/// Reports the stale read that the payload flagged, of the page whose first word is `word`, to a
-/// VMM that answers reports, which keeps the page unmapped and has hv flush the VP's CPU before the
-/// VP runs again, and says whether the read that follows still finds the sentinel.
-fn verdict(word: *mut u64) -> &'static str {
+/// Reports the stale read of sentinel `seen` that the payload flagged, of the page whose first word
+/// is `word`, to a VMM that answers reports, which keeps the page unmapped and has hv flush the VP's
+/// CPU before the VP runs again, and says whether the read that follows still finds that sentinel.
+/// A read that exits reads the page again once it's mapped, perhaps much later, and perhaps on
+/// another CPU, so another round's sentinel then doesn't count.
+fn verdict(word: *mut u64, seen: u64) -> &'static str {
     let answer = STALE_ANSWER as *const u64;
     if read(answer) != ASKED {
         return "unchecked: the VMM doesn't answer reports";
@@ -187,7 +189,7 @@ fn verdict(word: *mut u64) -> &'static str {
     if read(answer) != HELD {
         return "unchecked: the VMM had mapped the page again";
     }
-    if is_sentinel(read(word)) {
+    if read(word) == seen {
         "it outlived hv's flush on the VP's CPU"
     } else {
         "it was gone after hv's flush on the VP's CPU"
