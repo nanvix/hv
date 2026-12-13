@@ -297,11 +297,18 @@ pub fn start(
             hat_dis: iommu.hat_dis,
             mem,
             frame,
-            // SAFETY: the frame comes from the boot pool, identity-mapped write-back for good, and
-            // only this IOMMU, whose event log base register `platform::start` points at it, writes
-            // it. This is the IOMMU's only `Log`: `start::unit`'s write of the base register, the
-            // only one, puts the head pointer at the first entry before hv first reads the log, and
-            // only the log's `take` writes the head pointer from then on.
+            // SAFETY: `Log::new`'s four conditions hold.
+            // - Write-back: the frame comes from the boot pool, identity-mapped write-back for good.
+            // - Its only writer is this IOMMU: the pool hands each frame out once and never takes
+            //   it back, `start::unit` points each IOMMU's event log base register at its own log's
+            //   frame, and the identity domain leaves hv's frames out, so no device's DMA writes it.
+            // - This is the IOMMU's only `Log`: this loop makes one per IOMMU, `Log` isn't `Clone`,
+            //   and the IOMMU's `Unit` keeps it.
+            // - The head: `start::unit`'s write of the base register puts the head pointer at the
+            //   first entry, before hv first reads the log at the end of boot. That write is hv's
+            //   only one (`Regs::set_evt_log` requires the IOMMU off), so nothing clears the head
+            //   later, and only the log's `take` writes the head pointer, through
+            //   `Regs::set_evt_head`, which is private to the driver.
             log: unsafe { Log::new(evt_log as usize, evt_log) },
             // SAFETY: the boot pool is identity-mapped for good, as for `mem`, so `word` maps the
             // word, which is hv's memory for good. Only this IOMMU's COMPLETION_WAITs name it.
