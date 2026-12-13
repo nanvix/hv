@@ -31,6 +31,11 @@ fn mapped_gpas(fake: &FakeHv, partition: &Partition) -> Vec<u64> {
     mappings.iter().map(|mapping| mapping.gpa).collect()
 }
 
+/// A word of the test's own, which stands for one of the VM's shared words.
+fn shared(word: &mut u64) -> Shared {
+    Shared(word)
+}
+
 #[test]
 fn sees_a_write_to_an_unmapped_page_and_puts_its_contents_back() {
     let (window, partition, fake) = window();
@@ -54,7 +59,8 @@ fn sees_a_write_to_an_unmapped_page_and_puts_its_contents_back() {
     let cleared = unsafe { window.page(page).wrapping_add(500).read_volatile() };
     assert_eq!((kept, cleared), (42, 0));
     window.remap(&partition, page).unwrap();
-    assert_eq!(mapped_gpas(&fake, &partition).len(), WINDOW_PAGES);
+    // The window's pages, and the flush page.
+    assert_eq!(mapped_gpas(&fake, &partition).len(), WINDOW_PAGES + 1);
 }
 
 #[test]
@@ -82,27 +88,31 @@ fn waits_for_a_page_until_it_is_back_or_the_stress_ends() {
 #[test]
 fn churns_once_the_payload_is_ready_and_stops_once_the_stress_ends() {
     let (window, partition, fake) = window();
+    let mut flag = 0;
+    let flag = shared(&mut flag);
     window.start();
-    assert_eq!(churn(&partition, &window, 3).unwrap(), 3);
-    assert_eq!(mapped_gpas(&fake, &partition).len(), WINDOW_PAGES);
+    assert_eq!(churn(&partition, &window, 3, flag).unwrap(), 3);
+    assert_eq!(mapped_gpas(&fake, &partition).len(), WINDOW_PAGES + 1);
     window.end();
-    assert_eq!(churn(&partition, &window, 3).unwrap(), 0);
+    assert_eq!(churn(&partition, &window, 3, flag).unwrap(), 0);
 }
 
 #[test]
 fn does_not_churn_before_the_payload_is_ready() {
     let (window, partition, _fake) = window();
+    let mut flag = 0;
+    let flag = shared(&mut flag);
     thread::scope(|scope| {
         scope.spawn(|| {
             thread::sleep(Duration::from_millis(20));
             window.end();
         });
-        assert_eq!(churn(&partition, &window, 3).unwrap(), 0);
+        assert_eq!(churn(&partition, &window, 3, flag).unwrap(), 0);
     });
 }
 
-/// The payload's exit with status 0: `OUT` of 0 to the exit port.
-fn exit() -> Message {
+/// The payload's write of `rax` to port `port`, with `OUT`.
+fn out(port: u16, rax: u64) -> Message {
     let header = InterceptHeader {
         vp: VpIndex(0),
         instruction_length_and_cr8: 1,
@@ -114,11 +124,11 @@ fn exit() -> Message {
     };
     let io = IoPortIntercept {
         header,
-        port: EXIT_PORT,
+        port,
         access_info: 1,
         instruction_byte_count: 0,
         reserved: 0,
-        rax: 0,
+        rax,
         instruction_bytes: [0; 16],
         ds: SegmentRegister::default(),
         es: SegmentRegister::default(),
@@ -127,6 +137,11 @@ fn exit() -> Message {
         rdi: 0,
     };
     message(MessageType::X64_IO_PORT_INTERCEPT, io)
+}
+
+/// The payload's exit with status 0: `OUT` of 0 to the exit port.
+fn exit() -> Message {
+    out(EXIT_PORT, 0)
 }
 
 /// A console whose flush, which the payload's exit brings, sees the stress's rounds done, as a
@@ -150,8 +165,105 @@ fn reads_whether_the_rounds_were_done_when_the_payload_exits() {
     let mut vp = partition.create_vp(0).unwrap();
     partition.finalize().unwrap();
     fake.on_run(partition.id().0, 0, |run| *run.message = exit());
-    let ran = run(&mut vp, &window, &mut Finishing(&window)).unwrap();
+    let mut answer = ASKED;
+    let ran = run(
+        &mut vp,
+        &partition,
+        &window,
+        shared(&mut answer),
+        &mut Finishing(&window),
+    )
+    .unwrap();
     // The rounds were done only after the exit came; the VP's thread ran on its first CPU.
     assert_eq!(ran, (0, 0, false, 1));
     assert!(window.state().done);
+}
+
+/// Waits until a report keeps page `page` unmapped.
+fn await_held(window: &Window, page: usize) {
+    for _ in 0..10_000 {
+        if window.state().held == Some(page) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    panic!("no report kept page {page} unmapped");
+}
+
+#[test]
+fn keeps_a_flagged_page_unmapped_until_the_report_lets_it_go() {
+    let (window, partition, fake) = window();
+    let mut flag = 1;
+    let flag = shared(&mut flag);
+    window.start();
+    let (watch, mapper) = (&window, &partition);
+    thread::scope(|scope| {
+        let churned = scope.spawn(move || churn(mapper, watch, 1, flag));
+        // Round 0 unmapped page 0, which the payload flagged, and keeps it unmapped.
+        await_held(&window, 0);
+        assert!(!mapped_gpas(&fake, &partition).contains(&WINDOW));
+        window.release();
+        assert_eq!(churned.join().unwrap().unwrap(), 1);
+    });
+    assert!(mapped_gpas(&fake, &partition).contains(&WINDOW));
+}
+
+#[test]
+fn lets_a_flagged_page_go_once_the_payloads_access_to_it_exits() {
+    let (window, partition, _fake) = window();
+    let mut flag = 1;
+    let flag = shared(&mut flag);
+    window.start();
+    let (watch, mapper) = (&window, &partition);
+    thread::scope(|scope| {
+        let churned = scope.spawn(move || churn(mapper, watch, 1, flag));
+        await_held(&window, 0);
+        // The VP's thread, which waits for the page, lets it go, and the round maps it again.
+        assert!(window.await_mapped(0));
+        assert_eq!(churned.join().unwrap().unwrap(), 1);
+    });
+}
+
+#[test]
+fn holds_only_an_unmapped_page_that_its_round_isnt_mapping_again() {
+    let (window, partition, _fake) = window();
+    assert!(!window.hold(5));
+    window.unmap(&partition, 5).unwrap();
+    assert!(window.hold(5) && window.hold(5));
+    window.release();
+    window.state().restoring = Some(5);
+    assert!(!window.hold(5));
+}
+
+/// Runs the VP, whose runs end with `messages`, with page 5 unmapped, and returns the report's
+/// answer and the page that a report holds once the payload has exited.
+fn report(messages: [Message; 2], unmapped: bool) -> (u64, Option<usize>) {
+    let (window, partition, fake) = window();
+    let mut vp = partition.create_vp(0).unwrap();
+    partition.finalize().unwrap();
+    if unmapped {
+        window.unmap(&partition, 5).unwrap();
+    }
+    for message in messages {
+        fake.on_run(partition.id().0, 0, move |run| *run.message = message);
+    }
+    let mut answer = ASKED;
+    let answer = shared(&mut answer);
+    let ran = run(&mut vp, &partition, &window, answer, &mut Vec::new());
+    assert_eq!(ran.unwrap().0, 0);
+    // The flush page's unmap and map, which give the partition its next generation, leave it
+    // mapped.
+    assert!(mapped_gpas(&fake, &partition).contains(&FLUSH_GPA));
+    let held = window.state().held;
+    (answer.get(), held)
+}
+
+#[test]
+fn keeps_a_reported_page_unmapped_until_the_payloads_next_exit() {
+    assert_eq!(report([out(STALE_PORT, 5), exit()], true), (HELD, None));
+}
+
+#[test]
+fn answers_late_for_a_reported_page_that_is_mapped_again() {
+    assert_eq!(report([out(STALE_PORT, 5), exit()], false), (LATE, None));
 }

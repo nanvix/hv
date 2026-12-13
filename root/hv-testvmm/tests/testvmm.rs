@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use hv_testvmm::{ANSWER, PAYLOAD, READY_PORT, STOP, TestVm, WINDOW, WINDOW_PAGES, probes};
+use hv_testvmm::{
+    ANSWER, FLUSH_GPA, PAYLOAD, READY_PORT, STOP, TestVm, WINDOW, WINDOW_PAGES, probes,
+};
 use libhv::Hv;
 use libhv::hv_abi::message::{
     AccessType, ExecutionState, InterceptHeader, IoPortIntercept, MemoryIntercept, Message,
@@ -207,11 +209,17 @@ fn maps_the_window_page_by_page() {
     let fake = fake();
     let (_vm, id) = stress_vm(&fake);
     let mappings = fake.mappings(id);
-    assert_eq!(mappings.len(), 1 + WINDOW_PAGES);
-    for (page, mapping) in (0..).zip(&mappings[1..]) {
+    // The VM's memory, the window's pages, and the flush page.
+    assert_eq!(mappings.len(), 2 + WINDOW_PAGES);
+    for (page, mapping) in (0..).zip(&mappings[1..=WINDOW_PAGES]) {
         let expected = (WINDOW + page * 0x1000, 0x1000, 0b011);
         assert_eq!((mapping.gpa, mapping.size, mapping.access), expected);
     }
+    let flush = &mappings[1 + WINDOW_PAGES];
+    assert_eq!(
+        (flush.gpa, flush.size, flush.access),
+        (FLUSH_GPA, 0x1000, 0b011)
+    );
     let error = TestVm::with_window(&Hv::with_device(fake.clone()), 64, &[0xf4; 100])
         .err()
         .unwrap()
@@ -274,7 +282,7 @@ fn runs_the_map_stress_until_the_payload_stops() {
     // if it has another (hv-testvmm's unit tests check the moves).
     assert!((1..=1 + exits).contains(&cpus), "{console}");
     // The stress mapped every page back.
-    assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+    assert_eq!(fake.mappings(id).len(), 2 + WINDOW_PAGES);
 }
 
 #[test]
@@ -285,7 +293,7 @@ fn ends_the_map_stress_when_the_payload_exits() {
     fake.on_run(id, 0, |run| *run.message = out(0xf4, 2, PAYLOAD));
     let mut console = Vec::new();
     assert_eq!(vm.run_map_stress(u32::MAX, &mut console).unwrap(), 2);
-    assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+    assert_eq!(fake.mappings(id).len(), 2 + WINDOW_PAGES);
 }
 
 #[test]
@@ -318,7 +326,7 @@ fn fails_the_map_stress_when_the_payload_stops_before_its_rounds() {
         });
         let error = vm.run_map_stress(u32::MAX, &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains(early), "{error}");
-        assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+        assert_eq!(fake.mappings(id).len(), 2 + WINDOW_PAGES);
     }
 }
 
