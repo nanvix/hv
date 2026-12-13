@@ -17,6 +17,7 @@ use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
 use super::*;
+use crate::mitigation::tests::vendor;
 
 /// A child's memory that holds the words written to it and 0 elsewhere, in the guest frames that
 /// its address space maps, some of which it may not read.
@@ -231,6 +232,18 @@ fn amds_cpus_reserve_bit_8_of_the_pml4e_and_the_pml5e() {
     m.write(0x5000, 0x1000 | P | RW | US | G);
     assert_eq!(translate_gva(&AMD, &m, &five_level, PAGE, 0), invalid);
     assert_eq!(translate_gva(&FEATURES, &m, &five_level, PAGE, 0), success);
+}
+
+#[test]
+fn amds_and_hygons_vendor_strings_select_amds_paging() {
+    for (name, amd) in [
+        (b"AuthenticAMD", true),
+        (b"HygonGenuine", true),
+        (b"GenuineIntel", false),
+    ] {
+        let [ebx, edx, ecx] = vendor(name);
+        assert_eq!(amd_vendor(ebx, edx, ecx), amd, "{}", name.escape_ascii());
+    }
 }
 
 #[test]

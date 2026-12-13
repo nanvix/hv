@@ -54,7 +54,7 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
   processors have, include bit 8 of a PML4E or PML5E, which Intel's ignore (APM §5.4.1). So the fetch stops at such
   an entry, where the guest's own fetch takes #PF. The same walk serves the TranslateVirtualAddress hypercall, which
   takes the vendor from CPUID: on AMD's processors it reports such an entry's invalid page-table flags, as AMD's own
-  walk faults with RSVD, and on Intel's it translates through the entry.
+  walk faults with RSV, and on Intel's it translates through the entry.
 
 The interface's instruction length is therefore the length of the instruction at the guest's RIP when the backend
 fetches it, which is the one that exited unless the guest rewrote it meanwhile, and hv's handlers complete

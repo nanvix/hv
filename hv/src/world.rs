@@ -498,6 +498,7 @@ const MAX_COMPONENT: u32 = 62;
 /// 8000_0007h, and 8000_0008h. Leaves 0, 1, and 8000_000xh take no subleaf.
 const HOST_LEAVES: [(u32, u32); MAX_COMPONENT as usize + 9] = {
     let mut leaves = [(0, 0); MAX_COMPONENT as usize + 9];
+    leaves[0] = (0, 0);
     leaves[1] = (1, 0);
     leaves[2] = (7, 0);
     leaves[3] = (7, 1);
