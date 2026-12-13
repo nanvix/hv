@@ -11,8 +11,8 @@
 # unmapped page, and more than one CPU for the VP's thread. Once the partition is gone, hv must hold
 # as many children as before. It ends the run through isa-debug-exit: 0x30 once all of that holds,
 # and 0x31 after a line that says what failed: for a read of an unmapped page, after the payload's
-# probe, whether the stale translation outlived hv's flush on the VP's CPU or that flush dropped
-# it (docs/testing.md, "Stale reads in map-stress"). The bare-metal stick runs it too, as its test
+# probe, whether the stale translation outlived hv's flush on the VP's CPU or was gone after it
+# (docs/testing.md, "Stale reads in map-stress"). The bare-metal stick runs it too, as its test
 # map-stress (lib/hv-test.sh).
 #
 # Usage: driver.sh map-stress
@@ -89,10 +89,11 @@ stale() {
             "CPU: that flush didn't take, or the processor or the hypervisor below kept the" \
             "translation (docs/testing.md, \"Stale reads in map-stress\")"
         ;;
-    "hv's flush on the VP's CPU dropped it")
-        fail "${line#*map-payload: }, through a translation that hv's flush on the VP's CPU" \
-            "dropped: hv's shootdown missed that CPU (T4), or the hypervisor below dropped it" \
-            "late (docs/testing.md, \"Stale reads in map-stress\")"
+    "it was gone after hv's flush on the VP's CPU")
+        fail "${line#*map-payload: }, through a translation that was gone after hv's flush on the" \
+            "VP's CPU: it outlived the page's unmap there, which points to hv's shootdown having" \
+            "missed that CPU (T4) but doesn't show it (docs/testing.md, \"Stale reads in" \
+            "map-stress\")"
         ;;
     *) fail "${line#*map-payload: } ($verdict)" ;;
     esac
