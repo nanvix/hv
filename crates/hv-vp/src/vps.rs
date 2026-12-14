@@ -1029,9 +1029,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             HypercallPage {
                 guest_os_id: self.pages[p as int].0 as nat,
                 msr: self.pages[p as int].1 as nat,
+                reference_tsc: 0,
             }
         } else {
-            HypercallPage { guest_os_id: 0, msr: 0 }
+            HypercallPage { guest_os_id: 0, msr: 0, reference_tsc: 0 }
         }
     }
 

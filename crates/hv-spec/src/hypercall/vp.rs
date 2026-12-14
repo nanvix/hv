@@ -475,7 +475,8 @@ pub open spec fn page_regs_valid(part: Partition, regs: Regs) -> bool {
     regs.contains_key(h) ==> crate::exit::page_mapped(part, regs[h] as nat)
 }
 
-/// Hypercall page `page` once SetVpState writes the page's registers of `regs`.
+/// Hypercall page `page` once SetVpState writes the page's registers of `regs`. The reference TSC
+/// page's MSR, which `page` holds too, stays.
 pub open spec fn set_page(page: HypercallPage, regs: Regs) -> HypercallPage {
     let h = crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL);
     let g = crate::abi::reg(hv_abi_verus::register::register_name::GUEST_OS_ID);
@@ -490,6 +491,7 @@ pub open spec fn set_page(page: HypercallPage, regs: Regs) -> HypercallPage {
         } else {
             page.msr
         },
+        ..page
     }
 }
 

@@ -150,8 +150,8 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 ## Step 2: verified fast paths
 
 Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec.
-hv-abi defines the next, the VP index and reference time, too. hv implements the hypercall page, fast path 0, and not
-yet the others ([ABI](../abi.md#enlightenment-fast-paths)).
+So is the next, the VP index and reference time. hv implements the hypercall page, fast path 0, and not yet the
+others ([ABI](../abi.md#enlightenment-fast-paths)).
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -286,8 +286,9 @@ sequenceDiagram
 
 - **The offset moves the guest's TSC, not the page.** When the VMM changes the TSC offset, the guest's TSC jumps, and
   reference time with it, on the page and in the counter alike, so hv never rewrites the page while it stays
-  enabled. The counter agrees with the page's formula, and never goes backward while the offset stays, as a fact
-  about the guest's TSC: reference time is monotone in it. The model needs no assumption about the hardware's TSC.
+  enabled. hv-spec proves that the counter agrees with the page's formula, and never goes backward while the offset
+  stays, as a fact about the guest's TSC: reference time is monotone in it. The model takes the host's TSC as an
+  input at each read, so it needs no assumption about the hardware's TSC.
 - **A fast enough TSC.** The scale fits in 64 bits only for a TSC faster than 10 MHz, so hv has fast path 4 only on
   such a platform. Processors with hardware virtualization run their TSCs far faster, but hv checks rather than
   assumes it, and fails closed: elsewhere, discovery doesn't report the fast path, and the VMM keeps reference time.

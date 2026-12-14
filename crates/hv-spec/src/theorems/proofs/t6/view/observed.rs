@@ -91,6 +91,41 @@ pub proof fn lemma_view_page_access(
     lemma_view_with_partition(s1, s2, p, t1.partitions[p], t2.partitions[p]);
 }
 
+/// A VP of `p` that accesses the VP index's or reference time's MSRs keeps states that `p` can't
+/// tell apart so: the access reads `p`'s VP, its partition, and the platform, and writes only the
+/// VP's registers and `p`'s reference TSC MSR.
+pub proof fn lemma_view_time_access(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    v: VpRef,
+    msr: nat,
+    write: bool,
+    tsc: nat,
+    info: crate::exit::ExitInfo,
+)
+    requires
+        keeps_view(s1, s2, p),
+        v.partition == p,
+        s1.has_vp(v),
+    ensures
+        keeps_view(
+            crate::exit::time::time_access(s1, v, msr, write, tsc, info),
+            crate::exit::time::time_access(s2, v, msr, write, tsc, info),
+            p,
+        ),
+{
+    let (t1, t2) = (
+        crate::exit::time::time_access(s1, v, msr, write, tsc, info),
+        crate::exit::time::time_access(s2, v, msr, write, tsc, info),
+    );
+    let (a, b) = (s1.partitions[p], s2.partitions[p]);
+    assert(b == Partition { ept_gen: b.ept_gen, ..a });
+    assert(t1.partitions =~= s1.partitions.insert(p, t1.partitions[p]));
+    assert(t2.partitions =~= s2.partitions.insert(p, t2.partitions[p]));
+    lemma_view_with_partition(s1, s2, p, t1.partitions[p], t2.partitions[p]);
+}
+
 /// An exit, an injection, or an event put back at a VP of `p` acts alike on states that `p` can't
 /// tell apart: the VP's new state comes from its own, from what the step says, and from its
 /// partition's MSR policy and address space.
@@ -167,8 +202,15 @@ pub proof fn lemma_observed_exit(
                 lemma_view_with_partition(s1, s2, p, a2, b2);
             } else if crate::exit::page_exit(v, exit) {
                 match exit {
-                    crate::exit::Exit::Msr { msr, write } => {
+                    crate::exit::Exit::Msr { msr, write, .. } => {
                         lemma_view_page_access(s1, s2, p, v, msr, write, info);
+                    },
+                    _ => {},
+                }
+            } else if crate::exit::time::time_exit(v, exit) {
+                match exit {
+                    crate::exit::Exit::Msr { msr, write, tsc } => {
+                        lemma_view_time_access(s1, s2, p, v, msr, write, tsc, info);
                     },
                     _ => {},
                 }

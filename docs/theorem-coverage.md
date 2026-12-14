@@ -471,7 +471,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   space, phase, properties, MSR and hypercall policies, hypercall page, and remote flushes (#1162, #1163, #1164);
   the CPUs that run its VPs; its device domains and their devices; the interrupt routes to its VPs; and the
   platform. The proofs over that view (#983, #985, #988, #993), which cover the hypercall page's and the remote
-  flushes' steps too (#1163, #1164). hv's own
+  flushes' steps too (#1163, #1164), and the VP index's and reference time's (#2348). hv's own
   choices as functions of the child's view, the step's inputs, and the resource channels below, spec-model: a new
   partition's identifier, from the identifiers in use, and a refused map's reason, which also reads the frame table
   and the VPs' run pages (#979); the Stats counts, the mapped pages being the child's address space and the pool
@@ -628,7 +628,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (#1166, hv-abi-v0), and the decoding of the page's register names for a child whose page hv keeps (#1190,
     hv-abi-v0). Every child's MSR policy is one that hv can handle, an invariant of the model (#1223, spec-model).
     SetHypercallPolicy decoded and served, taking no code while hv has no fast path with hypercalls (#1165, with
-    #1208), and the decoding of a child's remote flushes and fast returns (#1187), hv-abi-v0 and hypercall-core.
+    #1208), and the decoding of a child's remote flushes and fast returns (#1187), hv-abi-v0 and hypercall-core. The
+    VP index and reference time, fast paths 3 and 4 (#2058): hv-abi's four MSRs, the reference TSC page's MSR,
+    layout, and register, and the fast paths' bits (#2347); in the model, a child's accesses to the four MSRs, whose
+    exit carries the host's TSC as an input, the TSC page's MSR among the partition's synthetic MSRs, the lemmas that
+    the counter agrees with the page's formula and never goes backward while the TSC offset stays, monotone in the
+    guest's TSC, and that the scale fits in 64 bits wherever hv has fast path 4, which needs a TSC faster than
+    10 MHz (`inv_platform`, `exit::time::proofs`, #2348), spec-model.
   - The glue's pieces: the root VMCALL glue, which hands a root VMCALL to the verified dispatcher and applies the
     result (#679), and the adapters for children's EPTs and the root's identity domain
     (#678), hypercall-core; the root EPT's adapter (#680), root-vmx; and the VP records' state, the slots' events, and
@@ -727,9 +733,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
-    (#1959). The refinement's first stages, on the map from a parked VP's record to the model's VP (#912): #980 relates
-    a dispatch's inputs to the model's VP view, which covers the rest of the chain: a refused DispatchVp changes no VP
-    state (#943, #980), and what a run starts from (#980).
+    (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC
+    that the exit carries (#2348). The refinement's first stages, on the map from a parked VP's record to the model's
+    VP (#912): #980 relates a dispatch's inputs to the model's VP view, which covers the rest of the chain: a refused
+    DispatchVp changes no VP state (#943, #980), and what a run starts from (#980).
   - The model's refusal of DispatchVp on a CPU that can't run children: DispatchVp runs a VP only on the CPUs in
     `Platform::child_cpus`, and fails with FEATURE_UNAVAILABLE on the others (`hypercall::unavailable`, #1499),
     spec-model, as the orchestrator decided on 2026-12-05. The model reads DispatchVp's run-page inputs where hv

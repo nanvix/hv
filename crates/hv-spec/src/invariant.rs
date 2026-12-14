@@ -39,8 +39,10 @@ pub open spec fn inv(s: State) -> bool {
 /// The root's intercepts confine it (T3), and a platform where hv hides PCI functions has the ECAM
 /// window through which it hides their pages, and the frame of all ones that the root reads there,
 /// so that its PCI scan finds no device at them rather than a fault (`root_space`). The fast paths
-/// that hv has are among hv-abi's, so discovery's fast-path leaf sets no other bit. No step changes
-/// the platform, so these hold from boot on.
+/// that hv has are among hv-abi's, so discovery's fast-path leaf sets no other bit, and hv has
+/// reference time, fast path 4, only where the TSC runs faster than 10 MHz, so that the reference
+/// TSC page's scale fits in 64 bits (`exit::time::proofs::lemma_scale_fits`). No step changes the
+/// platform, so these hold from boot on.
 pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.locked
     &&& s.platform.cores.dom() == s.cpus.dom()
@@ -54,6 +56,7 @@ pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.root_intercepts.hidden.len() > 0 ==> s.platform.ecam is Some
         && s.platform.ones is Some
     &&& s.platform.fast_paths < vstd::arithmetic::power2::pow2(crate::hypercall::fast_path::count())
+    &&& crate::hypercall::fast_path::has(s.platform, 4) ==> 10_000_000 < s.platform.tsc_frequency
 }
 
 /// The root exists, is finalized, and is stage A: hv keeps no APIC of the root's, whose APICs are
