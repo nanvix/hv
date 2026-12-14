@@ -856,6 +856,26 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         c
     }
 
+    /// Kicks the CPUs that run partition `p`'s VPs, once it's finalized, to rearm their timers by
+    /// its new TSC offset, which the directory holds, once the table unlocks.
+    fn rearm_tsc(&mut self, p: u16)
+        requires
+            old(self).wf(),
+            old(self).phase(p as nat) is Some,
+        ensures
+            *final(self) == (Self { rearm_words: final(self).rearm_words, ..*old(self) }),
+    {
+        if matches!(self.phases[p as usize], directory::Phase::Finalized) {
+            let top = self.tops[p as usize];
+            let _scan = self.directory.rearm_targets(p as u64, top, &mut self.rearm_words);
+            let ghost cpus;
+            proof {
+                cpus = self.directory.rearm_cpus(p as u64, top, _scan@);
+            }
+            M::defer_tsc_rearms(self.rearm_words.as_slice(), Ghost(cpus));
+        }
+    }
+
     /// The XSAVE components of VP `i` of partition `p`, which exists.
     fn features(&self, p: u16, i: u32) -> (f: u64)
         requires
@@ -1149,9 +1169,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.pages.set(p as usize, NO_PAGE_MSRS);
         self.keeps.set(p as usize, false);
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
-        self.directory.set_tsc_offset(p as u64, 0);
-        self.directory.set_page_msrs(p as u64, 0, 0);
-        self.directory.set_reference_tsc(p as u64, 0);
+        self.directory.set_words(p as u64, Some(0), Some((0, 0)), Some(0));
         self.directory.set_msrs(p as u64, policy::default());
         self.directory.set_phase(p as u64, directory::Phase::Setup);
         proof {
@@ -2724,16 +2742,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             return;
         }
         let ghost before = *self;
-        self.directory.set_tsc_offset(p as u64, offset);
-        if matches!(self.phases[p as usize], directory::Phase::Finalized) {
-            let top = self.tops[p as usize];
-            let _scan = self.directory.rearm_targets(p as u64, top, &mut self.rearm_words);
-            let ghost cpus;
-            proof {
-                cpus = self.directory.rearm_cpus(p as u64, top, _scan@);
-            }
-            M::defer_tsc_rearms(self.rearm_words.as_slice(), Ghost(cpus));
-        }
+        self.directory.set_words(p as u64, Some(offset), None, None);
+        self.rearm_tsc(p);
         self.offsets.set(p as usize, offset);
         proof {
             Self::lemma_unchanged(before, *self);
@@ -2749,11 +2759,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.keeps[p as usize]
     }
 
-    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
+    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64, offset: Option<u64>) {
         let ghost before = *self;
+        self.directory.set_words(p as u64, offset, Some((guest_os_id, msr)), None);
+        match offset {
+            Some(offset) if self.offsets[p as usize] != offset => {
+                self.rearm_tsc(p);
+                self.offsets.set(p as usize, offset);
+            },
+            _ => {},
+        }
         let msrs = PageMsrs { guest_os_id, hypercall: msr, ..self.pages[p as usize] };
         self.pages.set(p as usize, msrs);
-        self.directory.set_page_msrs(p as u64, guest_os_id, msr);
         proof {
             Self::lemma_unchanged(before, *self);
         }
@@ -2774,7 +2791,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         msrs.reference_tsc = msr;
         self.pages.set(p as usize, msrs);
-        self.directory.set_reference_tsc(p as u64, msr);
+        self.directory.set_words(p as u64, None, None, Some(msr));
         proof {
             Self::lemma_unchanged(before, *self);
         }

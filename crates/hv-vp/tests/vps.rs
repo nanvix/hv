@@ -390,6 +390,13 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
     b6.park(c6);
     port.set_tsc_offset(P, 0);
     assert_eq!(REARMS.take(), [1 << 1, 0]);
+    // SetVpRegisters' offset, which comes with the hypercall page's MSRs in one write, rearms
+    // them the same way, and an unchanged one rearms none.
+    port.set_page_msrs(P, 0x8100_0000_0000_0000, 0x1001, Some(300));
+    assert_eq!(directory.tsc_offset(P.into()), 300);
+    assert_eq!(REARMS.take(), [1 << 1, 0]);
+    port.set_page_msrs(P, 0x8100_0000_0000_0000, 0x1001, Some(300));
+    assert_eq!(REARMS.take(), [0, 0]);
     b0.park(c0);
     a.park(ca);
     peer.park(cp);
@@ -496,7 +503,7 @@ fn empty_destinations_belong_to_one_lifetime_of_one_child() {
 fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
     let (mut port, directory, _frames) = port([]);
     assert_eq!(port.page_msrs(P), (0, 0));
-    port.set_page_msrs(P, 0x8100_0000_0000_0000, 0x1001);
+    port.set_page_msrs(P, 0x8100_0000_0000_0000, 0x1001, None);
     assert_eq!(port.page_msrs(P), (0x8100_0000_0000_0000, 0x1001));
     // DispatchVp reads the directory's copy without the lock.
     let mirror = |d: &VpDirectory| (d.guest_os_id(P.into()), d.hypercall_msr(P.into()));

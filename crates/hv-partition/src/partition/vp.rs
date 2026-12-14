@@ -1197,13 +1197,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.vps.activate(slot, index);
         }
         let ghost mut out: (Option<u64>, Output) = (None, Output::None);
+        let mut offset = None;
         if let Some(value) = lookup(pairs, TSC) {
-            let offset = (value as u64).wrapping_sub(self.vps.tsc());
+            let o = (value as u64).wrapping_sub(self.vps.tsc());
             let child = self.children[i].take().unwrap();
-            self.children[i] = Some(Child { tsc_offset: Some(offset), ..child });
-            self.vps.set_tsc_offset(slot, offset);
+            self.children[i] = Some(Child { tsc_offset: Some(o), ..child });
+            offset = Some(o);
             proof {
-                out = (Some(offset), Output::Value { value: offset as int });
+                out = (Some(o), Output::Value { value: o as int });
             }
         }
         if let Ok(Some(frame)) = target {
@@ -1211,7 +1212,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let hypercall = lookup(pairs, HYPERCALL);
         let guest_os_id = lookup(pairs, GUEST_OS_ID);
-        regs::write_page_regs(&mut self.vps, slot, hypercall, guest_os_id, Ghost(call->regs));
+        regs::write_page_regs(
+            &mut self.vps,
+            slot,
+            hypercall,
+            guest_os_id,
+            offset,
+            Ghost(call->regs),
+        );
         self.vps.rewrite_page(slot, index);
         if held {
             self.vps.release();

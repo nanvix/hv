@@ -173,9 +173,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let ghost before = *self;
         if msr == MSR_GUEST_OS_ID {
-            self.vps.set_page_msrs(slot, value, old);
+            self.vps.set_page_msrs(slot, value, old, None);
         } else {
-            self.vps.set_page_msrs(slot, guest_os_id, value);
+            self.vps.set_page_msrs(slot, guest_os_id, value, None);
         }
         let ghost page = self.vps.hypercall_page(p as nat);
         proof {
