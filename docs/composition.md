@@ -254,7 +254,10 @@ that stays unproven; see each path's "Nothing checks".
      SetVpRegisters' included. A lock-free read of the mirror retries while the count is odd or changes, so it sees
      no write half done, and the VP's completion stays pending, unobservable, until the run applies it. Other CPUs'
      runs may then see the page change between a view and the actual state, as T7's `vps_run` allows for a partition
-     that keeps its page. A read of the MSRs that the guest only reads, the VP index's, the TSC frequency's, and the
+     that keeps its page. A WRMSR of the reference TSC MSR takes PARTITIONS the same way, for the partition's part of
+     `exit::time::time_access`, linearized at the store of the MSR's mirror, one word, after the reference TSC page,
+     as `vps_run` allows for a partition that keeps that page; a lock-free read of the mirror is linearized at its
+     load. A read of the MSRs that the guest only reads, the VP index's, the TSC frequency's, and the
      reference counter's (`exit::time::time_access`), takes no lock: the counter's read loads the partition's TSC
      offset from the VP directory, as each entry does, and is linearized at that load, with the host's TSC that the
      run reads as the step's input, which the model leaves free. One exception stays open: a SetVpRegisters that

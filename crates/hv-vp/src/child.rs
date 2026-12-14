@@ -35,7 +35,8 @@ use vstd::prelude::*;
 
 use hv_abi_verus::policy::hypercall_msr::ENABLE;
 use hv_abi_verus::policy::{
-    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY, MSR_VP_INDEX,
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY,
+    MSR_VP_INDEX,
 };
 use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::cr::CrState;
@@ -718,22 +719,23 @@ pub trait Host<B: ControlBlock> {
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM.
     fn covered(&self, msr: u32) -> bool;
 
-    /// The value of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`, of the
-    /// VP's partition, as the VP directory's mirror holds it, which the run reads without the
-    /// partition table's lock. A write stores the mirror last of its locked steps (`page_msr`),
-    /// after the page's code, and a read retries while a write stores it (hv-vp's `Directory`),
-    /// so it sees the MSRs as one write left them: the old values, or the new ones with the page
-    /// written.
+    /// The value of the synthetic MSR `msr` that places a page, `MSR_GUEST_OS_ID`,
+    /// `MSR_HYPERCALL`, or `MSR_REFERENCE_TSC`, of the VP's partition, as the VP directory's mirror
+    /// holds it, which the run reads without the partition table's lock. A write stores the mirror
+    /// last of its locked steps (`page_msr`), after the page, and a read of the hypercall page's
+    /// MSRs retries while a write stores them (hv-vp's `Directory`), so it sees the MSRs as one
+    /// write left them: the old values, or the new ones with the page written. The reference TSC
+    /// MSR is one word, which a read takes at once.
     fn page_read(&self, msr: u32) -> u64;
 
-    /// A WRMSR of `value` to the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`,
-    /// by the VP, whose partition's MSR policy covers it: whether the partition takes `value`, as
-    /// the partition table decides under its lock (hv-partition's `Partitions::write_page_msr`),
-    /// which writes the page's code, then the partition's MSRs, and their mirror last, before it
-    /// releases the lock. The run calls it only from its handling of that WRMSR's exit
-    /// (`page_access`): outside `shootdown::withheld`, holding no other lock, with NMIs
-    /// deliverable: under VMX after the exit, and, once SVM's wiring comes, under SVM after STGI.
-    /// It changes nothing of the VP's.
+    /// A WRMSR of `value` to the synthetic MSR `msr` that places a page, `MSR_GUEST_OS_ID`,
+    /// `MSR_HYPERCALL`, or `MSR_REFERENCE_TSC`, by the VP, whose partition's MSR policy covers it:
+    /// whether the partition takes `value`, as the partition table decides under its lock
+    /// (hv-partition's `Partitions::write_page_msr`), which writes the page, then the partition's
+    /// MSRs, and their mirror last, before it releases the lock. The run calls it only from its
+    /// handling of that WRMSR's exit (`page_access`): outside `shootdown::withheld`, holding no
+    /// other lock, with NMIs deliverable: under VMX after the exit, and, once SVM's wiring comes,
+    /// under SVM after STGI. It changes nothing of the VP's.
     fn page_msr(&mut self, msr: u32, value: u64) -> bool;
 
     /// The partition's nested tables now allow an access with rights `access` at `gpa`, which
@@ -990,9 +992,10 @@ fn write_debugctl<B: ControlBlock>(block: &mut B, len: u8) -> (h: Handled)
     }
 }
 
-/// Handles a child's RDMSR or WRMSR of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or
-/// `MSR_HYPERCALL`, which the partition's MSR policy covers (hv-spec's `exit::page_access`, whose
-/// registers' part it is): an RDMSR of `len` bytes completes with the partition's value in
+/// Handles a child's RDMSR or WRMSR of the synthetic MSR `msr` that places a page,
+/// `MSR_GUEST_OS_ID`, `MSR_HYPERCALL`, or `MSR_REFERENCE_TSC`, which the partition's MSR policy
+/// covers (hv-spec's `exit::page_access`, or `exit::time::time_access` for the reference TSC MSR,
+/// whose registers' part it is): an RDMSR of `len` bytes completes with the partition's value in
 /// EDX:EAX, from the host's mirror (`msr_read`); a WRMSR of EDX:EAX goes to the host's
 /// `page_msr`, and completes if the partition takes the value (`msr_written`), or raises #GP and
 /// changes nothing (`msr_refused`). A ready block stays ready.
@@ -1126,15 +1129,15 @@ fn read_only_access<B: ControlBlock, H: Host<B>>(
 }
 
 /// The synthetic MSR that exit `exit` accesses, and whether it writes it, if hv answers it in the
-/// run once the partition's MSR policy covers it: the hypercall page's (`page_access`), or one that
-/// the guest only reads (`read_only_access`).
+/// run once the partition's MSR policy covers it: one that places a page (`page_access`), or one
+/// that the guest only reads (`read_only_access`).
 fn synthetic(exit: Exit) -> (r: Option<(u32, bool)>)
     ensures
         r matches Some((msr, write)) ==> exit == (Exit::Msr { msr, write }),
 {
     match exit {
-        Exit::Msr { msr, write } => if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr
-            == MSR_VP_INDEX || msr == MSR_TSC_FREQUENCY || msr == MSR_TIME_REF_COUNT {
+        Exit::Msr { msr, write } => if places_page(msr) || msr == MSR_VP_INDEX || msr
+            == MSR_TSC_FREQUENCY || msr == MSR_TIME_REF_COUNT {
             Some((msr, write))
         } else {
             None
@@ -1143,8 +1146,13 @@ fn synthetic(exit: Exit) -> (r: Option<(u32, bool)>)
     }
 }
 
+/// `msr` is a synthetic MSR that places a page: the hypercall page's, or the reference TSC page's.
+fn places_page(msr: u32) -> bool {
+    msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC
+}
+
 /// Handles a child's RDMSR or WRMSR of the synthetic MSR `msr`, which the partition's MSR policy
-/// covers (`synthetic`): the hypercall page's (`page_access`), or one that the guest only reads,
+/// covers (`synthetic`): one that places a page (`page_access`), or one that the guest only reads,
 /// of the VP of `bus`, which its dispatch holds, or of its partition (`read_only_access`), at the
 /// host's TSC and with the partition's TSC offset as it reads them now (`Host::tsc`,
 /// `Host::tsc_offset`). A ready block stays ready.
@@ -1170,7 +1178,7 @@ fn synthetic_access<B: ControlBlock, H: Host<B>>(
         },
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
-    if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL {
+    if places_page(msr) {
         page_access::<B, H>(block, host, msr, write, len)
     } else {
         let (tsc, offset) = (host.tsc(), host.tsc_offset());
@@ -1959,7 +1967,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 Exit::Msr { msr, write } => (write && msr == IA32_DEBUGCTL, msr == IA32_SPEC_CTRL),
                 _ => (false, false),
             };
-            // The synthetic MSRs that hv answers in the run: the hypercall page's, which the
+            // The synthetic MSRs that hv answers in the run: those that place a page, which the
             // partition holds for all its VPs, and those that the guest only reads.
             let page = synthetic(info.exit);
             // A stage B VP's accesses to its vLAPIC, which hv serves whatever the policy holds.

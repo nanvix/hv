@@ -22,7 +22,7 @@ use hv_abi::message::{
     InterruptionDeliverable, InvalidVpRegister, IoPortIntercept, MemoryIntercept, Message,
     MessageHeader, MessageType, MsrIntercept, PAYLOAD_SIZE,
 };
-use hv_abi::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID};
+use hv_abi::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_REFERENCE_TSC};
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
@@ -241,12 +241,12 @@ fn park_shut_in<K: RootBackend, D: VendorDomain>(
     guard.unlock();
 }
 
-/// Backend `K`'s `Backend::page_msr`: a WRMSR of `value` to the hypercall page's MSR `msr` by a VP
-/// of child `partition`, which `K`'s partition table decides under its lock. The table stores the
-/// page's code, then the MSRs and their mirror, all before the lock is released, so the mirror
-/// equals the table's MSRs whenever the lock is free. The calling CPU spins for the lock with its
-/// shootdown domain entered, and its NMI handler, which never takes this lock, acks a holder's
-/// shootdown meanwhile.
+/// Backend `K`'s `Backend::page_msr`: a WRMSR of `value` to the synthetic MSR `msr` that places a
+/// page, the hypercall page's or the reference TSC page's, by a VP of child `partition`, which
+/// `K`'s partition table decides under its lock. The table stores the page, then the MSRs and
+/// their mirror, all before the lock is released, so the mirror equals the table's MSRs whenever
+/// the lock is free. The calling CPU spins for the lock with its shootdown domain entered, and its
+/// NMI handler, which never takes this lock, acks a holder's shootdown meanwhile.
 pub(crate) fn page_msr<K: RootBackend>(partition: u64, msr: u32, value: u64) -> bool {
     if hypercall::amdvi() {
         page_msr_in(hypercall::table::<K, AmdViDomain>(), partition, msr, value)
@@ -870,6 +870,8 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         let partition = u64::from(self.partition);
         if msr == MSR_GUEST_OS_ID {
             self.vps.guest_os_id(partition)
+        } else if msr == MSR_REFERENCE_TSC {
+            self.vps.reference_tsc(partition)
         } else {
             self.vps.hypercall_msr(partition)
         }

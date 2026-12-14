@@ -736,7 +736,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     policy holds them, in verified code (#2349): the value is `child::read_only_value` of the VP's index and of the
     host's TSC, the partition's offset and the TSC's frequency as the run reads them, which is hv-spec's
     `time::time_value` where those are the model's. That they are rests on DispatchVp's glue: `Host::tsc`,
-    `Host::tsc_offset`, and `Host::frequency`, the `ensures` of `tsc_frequency`.
+    `Host::tsc_offset`, and `Host::frequency`, the `ensures` of `tsc_frequency`. It also answers a child's RDMSR and
+    WRMSR of the reference TSC MSR, whose write the partition table takes under its lock as hv-spec's
+    `time::tsc_page_write_valid` says, after the port writes the reference TSC page (#2350, #2351).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
     (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC
