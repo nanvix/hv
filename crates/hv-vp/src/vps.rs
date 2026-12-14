@@ -32,8 +32,8 @@ use hv_mm::table::PARTITIONS;
 use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
 use hv_partition::ports::spec::{
-    apic_fold, apic_held, apic_read, apic_written, cpuid_of, keeps_page_of, msr_set, pool_of,
-    retabled, stage_b,
+    apic_fold, apic_held, apic_read, apic_written, cpuid_of, keeps_page_of, keeps_tsc_page_of,
+    msr_set, pool_of, retabled, stage_b,
 };
 use hv_partition::ports::vps::{APIC_STATE_DWORDS, ApicRegs, CpuidEntry, Running, Vps};
 use hv_partition::ports::{AddressSpace, NoMemory};
@@ -93,7 +93,7 @@ use regs::spec::{
     lemma_refreshed_side, new_vp, refreshed, refreshed_b, refreshed_side, side_base,
 };
 #[cfg(verus_only)]
-use spec::{distinct, frame_set, side_view, side_wf, unclaimed, with_frames};
+use spec::{distinct, frame_set, keeps_of, side_view, side_wf, unclaimed, with_frames};
 #[cfg(verus_only)]
 use xsave::spec::{features_ok, lemma_limits_features};
 
@@ -183,9 +183,9 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     pages: Vec<PageMsrs>,
     /// Scratch for a changed TSC offset's target mask, reserved once, under the table lock.
     rearm_words: Vec<u64>,
-    /// Each partition slot's flag of whether hv keeps its hypercall page: whether its MSR policy
-    /// holds the page's MSRs.
-    keeps: Vec<bool>,
+    /// Each partition slot's flags of whether hv keeps its hypercall page and its reference TSC
+    /// page: whether its MSR policy holds the page's MSRs, and reference time's.
+    keeps: Vec<(bool, bool)>,
     /// The VPs, by their slot's key.
     entries: Vec<Option<Entry<B, M>>>,
     /// Each partition slot's VP high-water mark: its VPs' indices are below it.
@@ -773,7 +773,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         let mut phases: Vec<directory::Phase> = Vec::with_capacity(n);
         let mut offsets: Vec<u64> = Vec::with_capacity(n);
         let mut pages: Vec<PageMsrs> = Vec::with_capacity(n);
-        let mut keeps: Vec<bool> = Vec::with_capacity(n);
+        let mut keeps: Vec<(bool, bool)> = Vec::with_capacity(n);
         let mut tops: Vec<u32> = Vec::with_capacity(n);
         let mut p: usize = 0;
         while p < n
@@ -785,14 +785,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 keeps@.len() == p,
                 tops@.len() == p,
                 forall|q: int| 0 <= q < p ==> #[trigger] phases@[q] == directory::Phase::None,
-                forall|q: int| 0 <= q < p ==> !#[trigger] keeps@[q],
+                forall|q: int| 0 <= q < p ==> #[trigger] keeps@[q] == (false, false),
                 forall|q: int| 0 <= q < p ==> #[trigger] tops@[q] == 0,
             decreases n - p,
         {
             phases.push(directory::Phase::None);
             offsets.push(0);
             pages.push(NO_PAGE_MSRS);
-            keeps.push(false);
+            keeps.push((false, false));
             tops.push(0);
             p += 1;
         }
@@ -850,8 +850,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 assert(c.metadata(q) =~= Set::empty());
             }
             proofs::lemma_default_keeps_no_page();
+            proofs::lemma_default_keeps_no_tsc_page();
             assert forall|q: int| 0 <= q < c.keeps@.len() implies #[trigger] c.keeps@[q]
-                == keeps_page_of(c.policy_of(q as nat)) by {}
+                == keeps_of(c.policy_of(q as nat)) by {}
         }
         c
     }
@@ -1167,7 +1168,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.phases.set(p as usize, directory::Phase::Setup);
         self.offsets.set(p as usize, 0);
         self.pages.set(p as usize, NO_PAGE_MSRS);
-        self.keeps.set(p as usize, false);
+        self.keeps.set(p as usize, (false, false));
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
         self.directory.set_words(p as u64, Some(0), Some((0, 0)), Some(0));
         self.directory.set_msrs(p as u64, policy::default());
@@ -1210,10 +1211,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             ) by {}
             Self::lemma_bounds_kept(before, *self);
             proofs::lemma_default_keeps_no_page();
+            proofs::lemma_default_keeps_no_tsc_page();
             assert forall|q2: int| 0 <= q2 < self.keeps@.len() implies #[trigger] self.keeps@[q2]
-                == keeps_page_of(self.policy_of(q2 as nat)) by {
+                == keeps_of(self.policy_of(q2 as nat)) by {
                 if q2 != p {
-                    assert(before.keeps@[q2] == keeps_page_of(before.policy_of(q2 as nat)));
+                    assert(before.keeps@[q2] == keeps_of(before.policy_of(q2 as nat)));
                 }
             }
         }
@@ -2756,12 +2758,31 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     fn keeps_page(&self, p: u16) -> (r: bool) {
-        self.keeps[p as usize]
+        self.keeps[p as usize].0
     }
 
-    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64, offset: Option<u64>) {
+    fn keeps_tsc_page(&self, p: u16) -> (r: bool) {
+        self.keeps[p as usize].1
+    }
+
+    fn set_page_msrs(
+        &mut self,
+        frames: &Frames,
+        p: u16,
+        page: (u64, u64),
+        reference_tsc: u64,
+        tsc_page: Option<u64>,
+        offset: Option<u64>,
+    ) {
         let ghost before = *self;
-        self.directory.set_words(p as u64, offset, Some((guest_os_id, msr)), None);
+        let mut msrs = self.pages[p as usize];
+        if let Some(tsc_page) = tsc_page {
+            let _ = frames;
+            msrs.sequence = time::next_sequence(msrs.sequence);
+            // SAFETY: the partition table checked that `tsc_page` is the root's RAM.
+            unsafe { M::write_tsc_page(tsc_page, msrs.sequence, time::scale(M::tsc_frequency())) }
+        }
+        self.directory.set_words(p as u64, offset, Some(page), Some(reference_tsc));
         match offset {
             Some(offset) if self.offsets[p as usize] != offset => {
                 self.rearm_tsc(p);
@@ -2769,7 +2790,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             },
             _ => {},
         }
-        let msrs = PageMsrs { guest_os_id, hypercall: msr, ..self.pages[p as usize] };
+        msrs.guest_os_id = page.0;
+        msrs.hypercall = page.1;
+        msrs.reference_tsc = reference_tsc;
         self.pages.set(p as usize, msrs);
         proof {
             Self::lemma_unchanged(before, *self);
@@ -2778,23 +2801,6 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
     fn tsc_page_msr(&self, p: u16) -> (r: u64) {
         self.pages[p as usize].reference_tsc
-    }
-
-    fn set_tsc_page_msr(&mut self, frames: &Frames, p: u16, msr: u64, page: Option<u64>) {
-        let ghost before = *self;
-        let mut msrs = self.pages[p as usize];
-        if let Some(page) = page {
-            let _ = frames;
-            msrs.sequence = time::next_sequence(msrs.sequence);
-            // SAFETY: the partition table checked that `page` is the root's RAM.
-            unsafe { M::write_tsc_page(page, msrs.sequence, time::scale(M::tsc_frequency())) }
-        }
-        msrs.reference_tsc = msr;
-        self.pages.set(p as usize, msrs);
-        self.directory.set_words(p as u64, None, None, Some(msr));
-        proof {
-            Self::lemma_unchanged(before, *self);
-        }
     }
 
     fn check(&self, p: u16, i: u32, n: u32, value: u128) -> (ok: bool) {
@@ -2966,16 +2972,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     fn set_msr_policy(&mut self, p: u16, ranges: &[(u32, u32)]) {
         let ghost before = *self;
         let bits = policy::bits(ranges);
-        let keeps = policy::keeps_page(ranges);
+        let keeps = (policy::keeps_page(ranges), policy::keeps_tsc_page(ranges));
         self.keeps.set(p as usize, keeps);
         self.msrs = Ghost(self.msrs@.insert(p as nat, Some(msr_set(ranges@))));
         self.directory.set_msrs(p as u64, bits);
         proof {
             Self::lemma_unchanged(before, *self);
             assert forall|q: int| 0 <= q < self.keeps@.len() implies #[trigger] self.keeps@[q]
-                == keeps_page_of(self.policy_of(q as nat)) by {
+                == keeps_of(self.policy_of(q as nat)) by {
                 if q != p {
-                    assert(before.keeps@[q] == keeps_page_of(before.policy_of(q as nat)));
+                    assert(before.keeps@[q] == keeps_of(before.policy_of(q as nat)));
                 }
             }
         }

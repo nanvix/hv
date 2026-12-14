@@ -14,6 +14,7 @@ use super::lookup;
 use super::spec::{last, lists, only_vps, pairs_valid, regs_of, still, valid_all, written};
 use crate::ports::Vps;
 use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, TSC};
+use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{page_registers, set_page};
 #[cfg(verus_only)]
@@ -460,10 +461,12 @@ pub fn write<V: Vps>(
 
 /// Sets the hypercall page's MSRs of child `p` that SetVpRegisters' pairs set, to `hypercall`
 /// and `guest_os_id`, the values that `regs`, the call's registers, gives them, and keeps the
-/// other: hv-spec's `set_page`; and its TSC offset to `offset`, if the call sets the TSC, in the
-/// same write, which the child's dispatches see whole. A call that sets none of them keeps them.
+/// other, and the reference TSC MSR: hv-spec's `set_page`; and its TSC offset to `offset`, if the
+/// call sets the TSC, in the same write, which the child's dispatches see whole. A call that sets
+/// none of them keeps them.
 pub fn write_page_regs<V: Vps>(
     vps: &mut V,
+    frames: &Frames,
     p: u16,
     hypercall: Option<u128>,
     guest_os_id: Option<u128>,
@@ -513,7 +516,8 @@ pub fn write_page_regs<V: Vps>(
         Some(value) => value as u64,
         None => msr,
     };
-    vps.set_page_msrs(p, id, msr, offset);
+    let reference_tsc = vps.tsc_page_msr(p);
+    vps.set_page_msrs(frames, p, (id, msr), reference_tsc, None, offset);
 }
 
 } // verus!

@@ -8,10 +8,12 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::{HANDLEABLE_MSRS, HYPERVISOR_MSRS};
-use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, hypercall_msr};
+use hv_abi_verus::policy::{
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, hypercall_msr,
+};
 use hv_abi_verus::register::register_name as name;
 #[cfg(verus_only)]
-use hv_partition::ports::spec::{keeps_page_of, msr_set};
+use hv_partition::ports::spec::{keeps_page_of, keeps_tsc_page_of, msr_set};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -464,6 +466,19 @@ pub fn keeps_page(ranges: &[(u32, u32)]) -> (r: bool)
         super::proofs::lemma_page_msrs();
     }
     holds(ranges, MSR_GUEST_OS_ID) && holds(ranges, MSR_HYPERCALL)
+}
+
+/// Whether hv keeps the reference TSC page of a child whose MSR policy is `ranges`, each from its
+/// first MSR to its last: whether they hold reference time's MSRs (hv-partition's
+/// `keeps_tsc_page_of`).
+pub fn keeps_tsc_page(ranges: &[(u32, u32)]) -> (r: bool)
+    ensures
+        r == keeps_tsc_page_of(Some(msr_set(ranges@))),
+{
+    proof {
+        super::proofs::lemma_tsc_page_msrs();
+    }
+    holds(ranges, MSR_TIME_REF_COUNT) && holds(ranges, MSR_REFERENCE_TSC)
 }
 
 /// Whether a range of `ranges` holds MSR `m`.

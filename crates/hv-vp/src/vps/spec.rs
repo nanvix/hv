@@ -92,6 +92,12 @@ pub open spec fn agrees_side(vp: Vp, l: LocalView) -> bool {
     &&& vp.activity == l.activity
 }
 
+/// Whether hv keeps a partition's hypercall page and its reference TSC page, by its MSR policy
+/// `msrs`, if its VMM set one.
+pub open spec fn keeps_of(msrs: Option<Set<nat>>) -> (bool, bool) {
+    (keeps_page_of(msrs), keeps_tsc_page_of(msrs))
+}
+
 /// Entry `o` without its claim.
 pub(super) open spec fn unclaimed<B: 'static, M: Records<Record<B>> + 'static>(
     o: Option<Entry<B, M>>,
@@ -290,11 +296,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         }
     }
 
-    /// Each partition slot's flag says whether hv keeps its hypercall page, by its MSR policy.
+    /// Each partition slot's flags say whether hv keeps its hypercall page and its reference TSC
+    /// page, by its MSR policy.
     pub(super) open spec fn keeps_wf(&self) -> bool {
         &&& self.keeps@.len() == self.phases@.len()
         &&& forall|p: int|
-            0 <= p < self.keeps@.len() ==> #[trigger] self.keeps@[p] == keeps_page_of(
+            0 <= p < self.keeps@.len() ==> #[trigger] self.keeps@[p] == keeps_of(
                 self.policy_of(p as nat),
             )
     }

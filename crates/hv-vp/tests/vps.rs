@@ -289,12 +289,28 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
     let (mut port, directory, frames) = port(0..0);
     let scale = u64::MAX / 100;
     // A page at root page 5, a write that disables it, which writes no page, and one at 6.
-    port.set_tsc_page_msr(&frames, P, 0x5001, Some(5));
-    port.set_tsc_page_msr(&frames, P, 0x5000, None);
-    port.set_tsc_page_msr(&frames, P, 0x6001, Some(6));
+    port.set_page_msrs(&frames, P, (0, 0), 0x5001, Some(5), None);
+    port.set_page_msrs(&frames, P, (0, 0), 0x5000, None, None);
+    port.set_page_msrs(&frames, P, (0, 0), 0x6001, Some(6), None);
     assert_eq!(TSC_PAGES.take(), [(5, 1, scale), (6, 2, scale)]);
     assert_eq!(port.tsc_page_msr(P), 0x6001);
     assert_eq!(directory.reference_tsc(P.into()), 0x6001);
+    // A write of the hypercall page's MSRs passes the reference TSC MSR that the port holds and no
+    // page, as the partition table's callers do: the MSR and its mirror stay, no page is written,
+    // and the next page takes the next sequence number.
+    let page = (0x8100_0000_0000_0000, 0x1001);
+    port.set_page_msrs(&frames, P, page, port.tsc_page_msr(P), None, None);
+    assert!(TSC_PAGES.take().is_empty());
+    assert_eq!(
+        (
+            port.page_msrs(P),
+            port.tsc_page_msr(P),
+            directory.reference_tsc(P.into())
+        ),
+        (page, 0x6001, 0x6001)
+    );
+    port.set_page_msrs(&frames, P, page, 0x6001, Some(6), None);
+    assert_eq!(TSC_PAGES.take(), [(6, 3, scale)]);
     // A new child in the slot starts over.
     port.close(P);
     port.open(P);
@@ -302,7 +318,7 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         (port.tsc_page_msr(P), directory.reference_tsc(P.into())),
         (0, 0)
     );
-    port.set_tsc_page_msr(&frames, P, 0x7001, Some(7));
+    port.set_page_msrs(&frames, P, (0, 0), 0x7001, Some(7), None);
     assert_eq!(TSC_PAGES.take(), [(7, 1, scale)]);
 }
 
@@ -392,10 +408,24 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
     assert_eq!(REARMS.take(), [1 << 1, 0]);
     // SetVpRegisters' offset, which comes with the hypercall page's MSRs in one write, rearms
     // them the same way, and an unchanged one rearms none.
-    port.set_page_msrs(P, 0x8100_0000_0000_0000, 0x1001, Some(300));
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0x8100_0000_0000_0000, 0x1001),
+        0,
+        None,
+        Some(300),
+    );
     assert_eq!(directory.tsc_offset(P.into()), 300);
     assert_eq!(REARMS.take(), [1 << 1, 0]);
-    port.set_page_msrs(P, 0x8100_0000_0000_0000, 0x1001, Some(300));
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0x8100_0000_0000_0000, 0x1001),
+        0,
+        None,
+        Some(300),
+    );
     assert_eq!(REARMS.take(), [0, 0]);
     b0.park(c0);
     a.park(ca);
@@ -501,9 +531,9 @@ fn empty_destinations_belong_to_one_lifetime_of_one_child() {
 
 #[test]
 fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
-    let (mut port, directory, _frames) = port([]);
+    let (mut port, directory, frames) = port([]);
     assert_eq!(port.page_msrs(P), (0, 0));
-    port.set_page_msrs(P, 0x8100_0000_0000_0000, 0x1001, None);
+    port.set_page_msrs(&frames, P, (0x8100_0000_0000_0000, 0x1001), 0, None, None);
     assert_eq!(port.page_msrs(P), (0x8100_0000_0000_0000, 0x1001));
     // DispatchVp reads the directory's copy without the lock.
     let mirror = |d: &VpDirectory| (d.guest_os_id(P.into()), d.hypercall_msr(P.into()));
@@ -515,27 +545,39 @@ fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
 }
 
 #[test]
-fn hv_keeps_a_childs_hypercall_page_only_when_its_msr_policy_holds_both_of_the_pages_msrs() {
+fn hv_keeps_a_childs_pages_only_when_its_msr_policy_holds_all_of_a_pages_msrs() {
     let (mut port, _directory, _frames) = port([]);
     // The default policy holds none of the hypervisor range's MSRs.
-    assert!(!port.keeps_page(P));
+    assert!(!port.keeps_page(P) && !port.keeps_tsc_page(P));
+    // The hypercall page's MSRs are 4000_0000h and 4000_0001h, and reference time's 4000_0020h
+    // and 4000_0021h.
     for (ranges, keeps) in [
-        (&[(0x4000_0000, 0x4000_0001)][..], true),
+        (&[(0x4000_0000, 0x4000_0001)][..], (true, false)),
         (
             &[(0x4000_0001, 0x4000_0001), (0x4000_0000, 0x4000_0000)][..],
-            true,
+            (true, false),
         ),
-        (&[(0x4000_0001, 0x4000_0001)][..], false),
-        (&[(0x174, 0x176)][..], false),
+        (&[(0x4000_0001, 0x4000_0001)][..], (false, false)),
+        (&[(0x4000_0020, 0x4000_0021)][..], (false, true)),
+        (
+            &[(0x4000_0021, 0x4000_0021), (0x4000_0000, 0x4000_0020)][..],
+            (true, true),
+        ),
+        (&[(0x4000_0021, 0x4000_0021)][..], (false, false)),
+        (&[(0x174, 0x176)][..], (false, false)),
     ] {
         port.set_msr_policy(P, ranges);
-        assert_eq!(port.keeps_page(P), keeps, "{ranges:x?}");
+        assert_eq!(
+            (port.keeps_page(P), port.keeps_tsc_page(P)),
+            keeps,
+            "{ranges:x?}"
+        );
     }
     // A child that takes the slot next starts with the default policy again.
-    port.set_msr_policy(P, &[(0x4000_0000, 0x4000_0001)]);
+    port.set_msr_policy(P, &[(0x4000_0000, 0x4000_0021)]);
     port.close(P);
     port.open(P);
-    assert!(!port.keeps_page(P));
+    assert!(!port.keeps_page(P) && !port.keeps_tsc_page(P));
 }
 
 /// The bytes that a VP directory and its port allocate for `ids` partition identifiers.

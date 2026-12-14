@@ -547,7 +547,9 @@ fn get_vp_registers_names_the_hypercall_pages_registers_only_while_hv_keeps_the_
     directory
         .msr_policies
         .insert(1, [(0x4000_0000, 0x4000_0001)].into());
-    directory.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001, None);
+    directory
+        .page_msrs
+        .insert(1, (0x8100_0000_0000_0000, 0x1001));
     let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::SUCCESS, 32));
     assert_eq!(out[..16], 0x8100_0000_0000_0000u128.to_le_bytes());
@@ -696,7 +698,7 @@ fn set_vp_registers_writes_the_tsc_offset_in_one_write_with_the_hypercall_pages_
         assert_eq!(
             t.directory().word_writes,
             [
-                (1, Some(500), Some((0x8100_0000_0000_0000, 0))),
+                (1, Some(500), Some((0x8100_0000_0000_0000, 0, 0))),
                 (1, Some(700), None)
             ]
         );
