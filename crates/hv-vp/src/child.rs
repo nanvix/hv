@@ -620,8 +620,15 @@ pub trait Host<B: ControlBlock> {
     fn tsc(&self) -> u64;
 
     /// The TSC's frequency in Hz, which hv calibrated at boot and its discovery leaf 4000_0005h
-    /// reports (hv-spec's `Platform::tsc_frequency`), at which every VP's TSC counts too.
-    fn tsc_frequency(&self) -> u64;
+    /// reports (hv-spec's `Platform::tsc_frequency`), at which every VP's TSC counts too. It never
+    /// changes once hv runs partitions.
+    spec fn frequency(&self) -> u64;
+
+    /// The TSC's frequency, `frequency`.
+    fn tsc_frequency(&self) -> (hz: u64)
+        ensures
+            hz == self.frequency(),
+    ;
 
     /// For a stage B VP: the run page's `armed`, as `inputs` read it, once per dispatch: the root's
     /// TSC at which hvdrv's timer for the VP is armed, 0 for none, and `u64::MAX` for a deadline
@@ -1036,18 +1043,38 @@ fn page_access<B: ControlBlock, H: Host<B>>(
     Handled::Done
 }
 
+/// The value of `msr`, a synthetic MSR that the guest only reads, for VP `vp` of a partition whose
+/// TSC offset is `offset`, at host TSC `tsc`, on a TSC of `hz` Hz: the VP's index; the frequency;
+/// or reference time at the guest's TSC, the host's plus the offset, modulo 2^64. That's hv-spec's
+/// `exit::time::time_value` where the model's VP index, offset and frequency are these.
+pub open spec fn read_only_value(msr: u32, vp: u8, tsc: u64, offset: u64, hz: u64) -> u64 {
+    if msr == MSR_VP_INDEX {
+        vp as u64
+    } else if msr == MSR_TSC_FREQUENCY {
+        hz
+    } else {
+        hv_spec::exit::time::scaled(
+            (tsc as nat + offset as nat) % 0x1_0000_0000_0000_0000,
+            hv_spec::exit::time::scale(hz as nat),
+        ) as u64
+    }
+}
+
 /// Handles a child's RDMSR or WRMSR of a synthetic MSR that the guest only reads, `msr`:
 /// `MSR_VP_INDEX`, `MSR_TSC_FREQUENCY`, or `MSR_TIME_REF_COUNT`, which the partition's MSR policy
-/// covers (hv-spec's `exit::time::time_access`, whose registers' part it is). An RDMSR of `len`
-/// bytes completes with its value in EDX:EAX (`msr_read`): the index of the VP, `vp`; the TSC's
-/// frequency; or the partition's reference time at the VP's TSC, the host's plus the partition's
-/// offset, scaled to 100 ns units as the reference TSC page has the guest scale it
-/// (`time::scaled`). A WRMSR raises #GP and changes nothing (`msr_refused`). A ready block stays
-/// ready.
+/// covers (hv-spec's `exit::time::time_access`, whose registers' part it is), at host TSC `tsc`,
+/// with the partition's TSC offset `offset`. An RDMSR of `len` bytes completes with its value in
+/// EDX:EAX (`msr_read`): `read_only_value` for VP `vp` and the host's frequency, which is the index
+/// of the VP; the TSC's frequency; or the partition's reference time at the VP's TSC, scaled to
+/// 100 ns units as the reference TSC page has the guest scale it (`time::scaled`). A WRMSR raises
+/// #GP and changes nothing (`msr_refused`). A ready block stays ready.
+#[allow(clippy::too_many_arguments, reason = "the access, the VP, and the host's TSC and offset")]
 fn read_only_access<B: ControlBlock, H: Host<B>>(
     block: &mut B,
     host: &H,
     vp: u8,
+    tsc: u64,
+    offset: u64,
     msr: u32,
     write: bool,
     len: u8,
@@ -1062,8 +1089,11 @@ fn read_only_access<B: ControlBlock, H: Host<B>>(
                 block,
             )
         },
-        !write && msr == MSR_VP_INDEX ==> final(block).guest() == completed(
-            with_edx_eax(old(block).guest(), vp as u64),
+        !write ==> final(block).guest() == completed(
+            with_edx_eax(
+                old(block).guest(),
+                read_only_value(msr, vp, tsc, offset, host.frequency()),
+            ),
             len,
         ),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
@@ -1077,9 +1107,9 @@ fn read_only_access<B: ControlBlock, H: Host<B>>(
     } else if msr == MSR_TSC_FREQUENCY {
         host.tsc_frequency()
     } else {
-        let tsc = host.tsc().wrapping_add(host.tsc_offset());
-        time::scaled(tsc, time::scale(host.tsc_frequency()))
+        time::scaled(tsc.wrapping_add(offset), time::scale(host.tsc_frequency()))
     };
+    assert(v == read_only_value(msr, vp, tsc, offset, host.frequency()));
     block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
     block.set_reg(Reg::Gpr(2), v >> 32);
     proof {
@@ -1115,8 +1145,9 @@ fn synthetic(exit: Exit) -> (r: Option<(u32, bool)>)
 
 /// Handles a child's RDMSR or WRMSR of the synthetic MSR `msr`, which the partition's MSR policy
 /// covers (`synthetic`): the hypercall page's (`page_access`), or one that the guest only reads,
-/// of the VP of `bus`, which its dispatch holds, or of its partition (`read_only_access`). A ready
-/// block stays ready.
+/// of the VP of `bus`, which its dispatch holds, or of its partition (`read_only_access`), at the
+/// host's TSC and with the partition's TSC offset as it reads them now (`Host::tsc`,
+/// `Host::tsc_offset`). A ready block stays ready.
 fn synthetic_access<B: ControlBlock, H: Host<B>>(
     block: &mut B,
     host: &mut H,
@@ -1142,7 +1173,8 @@ fn synthetic_access<B: ControlBlock, H: Host<B>>(
     if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL {
         page_access::<B, H>(block, host, msr, write, len)
     } else {
-        read_only_access::<B, H>(block, host, bus.bus().vp, msr, write, len)
+        let (tsc, offset) = (host.tsc(), host.tsc_offset());
+        read_only_access::<B, H>(block, host, bus.bus().vp, tsc, offset, msr, write, len)
     }
 }
 
