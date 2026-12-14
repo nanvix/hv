@@ -690,20 +690,31 @@ fn get_and_set_vp_registers_name_the_reference_tsc_msr_only_while_hv_keeps_its_p
     let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
     assert_eq!((st, length), (code::SUCCESS, 16));
     assert_eq!(out[..16], 0x5001u128.to_le_bytes());
-    // SetVpRegisters takes no value of it yet.
+    assert_eq!(t.set_vp_registers_call(pre(), ME, &set).0, code::SUCCESS);
+    assert_eq!(t.directory().tsc_page_msrs[&1], 0x5000);
+    // Bits 11:1 are reserved.
+    let set = set_registers(1, 0, 1, &[(reference_tsc, 0x5800, 0)]);
     let st = t.set_vp_registers_call(pre(), ME, &set).0;
     assert_eq!(st, code::INVALID_REGISTER_VALUE);
-    assert_eq!(t.directory().tsc_page_msrs[&1], 0x5001);
+    assert_eq!(t.directory().tsc_page_msrs[&1], 0x5000);
 }
 
 #[test]
-fn set_vp_registers_writes_the_tsc_offset_in_one_write_with_the_hypercall_pages_msrs() {
-    let (tsc, guest_os_id) = (register_name::TSC.0, register_name::GUEST_OS_ID.0);
+fn set_vp_registers_writes_the_tsc_offset_in_one_write_with_the_synthetic_msrs() {
+    let (tsc, guest_os_id, reference_tsc) = (
+        register_name::TSC.0,
+        register_name::GUEST_OS_ID.0,
+        register_name::REFERENCE_TSC.0,
+    );
     let both = set_registers(
         1,
         0,
-        2,
-        &[(tsc, 1500, 0), (guest_os_id, 0x8100_0000_0000_0000, 0)],
+        3,
+        &[
+            (tsc, 1500, 0),
+            (guest_os_id, 0x8100_0000_0000_0000, 0),
+            (reference_tsc, 0x5000, 0),
+        ],
     );
     let alone = set_registers(1, 0, 1, &[(tsc, 1700, 0)]);
     for stage_b in [false, true] {
@@ -716,9 +727,8 @@ fn set_vp_registers_writes_the_tsc_offset_in_one_write_with_the_hypercall_pages_
         assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
         let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
         assert_eq!(r, Ok(()));
-        t.directory()
-            .msr_policies
-            .insert(1, [(0x4000_0000, 0x4000_0001)].into());
+        let ranges = [(0x4000_0000, 0x4000_0001), (0x4000_0020, 0x4000_0021)];
+        t.directory().msr_policies.insert(1, ranges.into());
         t.directory().tsc = 1000;
         t.directory().word_writes.clear();
         assert_eq!(t.set_vp_registers_call(pre(), ME, &both).0, code::SUCCESS);
@@ -727,7 +737,7 @@ fn set_vp_registers_writes_the_tsc_offset_in_one_write_with_the_hypercall_pages_
         assert_eq!(
             t.directory().word_writes,
             [
-                (1, Some(500), Some((0x8100_0000_0000_0000, 0, 0))),
+                (1, Some(500), Some((0x8100_0000_0000_0000, 0, 0x5000))),
                 (1, Some(700), None)
             ]
         );

@@ -15,7 +15,7 @@ use std::vec::Vec;
 use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::policy::{
     MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, XSAVE_COMPONENTS,
-    hypercall_msr,
+    hypercall_msr, reference_tsc_msr,
 };
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
@@ -731,8 +731,9 @@ impl Vps for Directory {
                 value <= u64::MAX.into() && value & u128::from(hypercall_msr::RESERVED) == 0
             }
             GUEST_OS_ID => value <= u64::MAX.into(),
-            // hv-spec's `abi::value_valid` has no rule for the reference TSC MSR yet.
-            REFERENCE_TSC => false,
+            REFERENCE_TSC => {
+                value <= u64::MAX.into() && value & u128::from(reference_tsc_msr::RESERVED) == 0
+            }
             _ => value != INVALID,
         }
     }

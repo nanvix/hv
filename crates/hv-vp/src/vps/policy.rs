@@ -10,6 +10,7 @@ use vstd::prelude::*;
 use hv_abi_verus::policy::{HANDLEABLE_MSRS, HYPERVISOR_MSRS};
 use hv_abi_verus::policy::{
     MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, hypercall_msr,
+    reference_tsc_msr,
 };
 use hv_abi_verus::register::register_name as name;
 #[cfg(verus_only)]
@@ -111,9 +112,8 @@ impl Limits {
 }
 
 /// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`: one of
-/// v0's registers, or of the partition's synthetic MSRs'. The hypercall page's take any 64-bit value
-/// but the hypercall MSR's reserved bits, and the reference TSC MSR none yet (hv-spec's
-/// `abi::value_valid`).
+/// v0's registers, or of the partition's synthetic MSRs', which take any 64-bit value but the
+/// hypercall MSR's and the reference TSC MSR's reserved bits.
 pub fn check(
     limits: &Limits,
     n: u32,
@@ -143,7 +143,7 @@ pub fn check(
         proof {
             reveal(abi::register_value_valid);
         }
-        return false;
+        return value <= u64::MAX as u128 && value as u64 & reference_tsc_msr::RESERVED == 0;
     }
     if n < name::XMM0.0 {
         check_events(n, value, Ghost(cpuid))

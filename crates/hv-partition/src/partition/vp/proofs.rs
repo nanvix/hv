@@ -5,6 +5,7 @@ use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, vlapic_names};
 use hv_spec::abi::{reg, register_value_valid, value_valid};
 use hv_spec::env::{runs_settle, shut_run, vps_run};
+use hv_spec::exit::time::tsc_page_mapped;
 use hv_spec::exit::{is_sipi, page_mapped};
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::proofs::lemma_dispatch;
@@ -133,7 +134,7 @@ pub(super) proof fn lemma_name_read<V: Vps>(
     }
 }
 
-/// The hypercall page's registers of `regs`, which a VP may hold (hv-spec's `values_valid`), hold
+/// The synthetic MSRs' registers of `regs`, which a VP may hold (hv-spec's `values_valid`), hold
 /// 64-bit values: hv-spec's `registers::valid` takes any for them, but the hypercall MSR's with a
 /// reserved bit.
 pub(super) proof fn lemma_page_values(vp: Vp, regs: Regs)
@@ -142,6 +143,8 @@ pub(super) proof fn lemma_page_values(vp: Vp, regs: Regs)
     ensures
         regs.contains_key(HYPERCALL as nat) ==> 0 <= regs[HYPERCALL as nat] <= u64::MAX as int,
         regs.contains_key(GUEST_OS_ID as nat) ==> 0 <= regs[GUEST_OS_ID as nat] <= u64::MAX as int,
+        regs.contains_key(REFERENCE_TSC as nat) ==> 0 <= regs[REFERENCE_TSC as nat]
+            <= u64::MAX as int,
 {
     reveal(values_valid);
     reveal(register_value_valid);
@@ -150,6 +153,9 @@ pub(super) proof fn lemma_page_values(vp: Vp, regs: Regs)
     }
     if regs.contains_key(GUEST_OS_ID as nat) {
         assert(value_valid(vp, GUEST_OS_ID as nat, regs[GUEST_OS_ID as nat]));
+    }
+    if regs.contains_key(REFERENCE_TSC as nat) {
+        assert(value_valid(vp, REFERENCE_TSC as nat, regs[REFERENCE_TSC as nat]));
     }
 }
 
@@ -191,24 +197,37 @@ pub(super) proof fn lemma_partition_registers_written<V: Vps>(
             &&& pr.contains_key(HYPERCALL as nat) ==> w[HYPERCALL as nat] == pr[HYPERCALL as nat]
             &&& pr.contains_key(GUEST_OS_ID as nat) ==> w[GUEST_OS_ID as nat]
                 == pr[GUEST_OS_ID as nat]
+            &&& w.contains_key(REFERENCE_TSC as nat) == pr.contains_key(REFERENCE_TSC as nat)
+            &&& pr.contains_key(REFERENCE_TSC as nat) ==> w[REFERENCE_TSC as nat]
+                == pr[REFERENCE_TSC as nat]
         }),
 {
     V::lemma_known_pages();
     assert(page_registers().contains(HYPERCALL as nat));
     assert(page_registers().contains(GUEST_OS_ID as nat));
+    assert(page_registers().contains(REFERENCE_TSC as nat));
     lemma_regs_of_absent(dirty, TSC as nat);
     lemma_regs_of_absent(dirty, HYPERCALL as nat);
     lemma_regs_of_absent(dirty, GUEST_OS_ID as nat);
+    lemma_regs_of_absent(dirty, REFERENCE_TSC as nat);
 }
 
-/// Whether VP `v`'s partition takes the hypercall page's registers of `regs` (hv-spec's
+/// Whether VP `v`'s partition takes the synthetic MSRs' registers of `regs` (hv-spec's
 /// `page_regs_valid`) doesn't depend on the partition's VPs: a hold that finds the VP as `vp`
 /// keeps it.
 pub(super) proof fn lemma_page_regs_valid(pre: State, v: VpRef, vp: Vp, regs: Regs)
     ensures
-        page_regs_valid(pre.with_vp(v, vp).partitions[v.partition], regs) == (regs.contains_key(
-            HYPERCALL as nat,
-        ) ==> page_mapped(pre.partitions[v.partition], regs[HYPERCALL as nat] as nat)),
+        page_regs_valid(pre.with_vp(v, vp).partitions[v.partition], regs) == ({
+            let part = pre.partitions[v.partition];
+            &&& regs.contains_key(HYPERCALL as nat) ==> page_mapped(
+                part,
+                regs[HYPERCALL as nat] as nat,
+            )
+            &&& regs.contains_key(REFERENCE_TSC as nat) ==> tsc_page_mapped(
+                part,
+                regs[REFERENCE_TSC as nat] as nat,
+            )
+        }),
 {
 }
 
@@ -1220,9 +1239,10 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     assert(pre.partitions[p] == before.child_view(p));
     assert(before.vps.hypercall_page(p) == lin.partitions[p].hypercall_page);
     if regs.dom().disjoint(page_registers()) {
-        // A write of none of the page's registers keeps the page.
+        // A write of none of the synthetic MSRs' registers keeps them.
         assert(page_registers().contains(HYPERCALL as nat));
         assert(page_registers().contains(GUEST_OS_ID as nat));
+        assert(page_registers().contains(REFERENCE_TSC as nat));
         assert(set_page(before.vps.hypercall_page(p), regs) == before.vps.hypercall_page(p));
     }
     assert(lin.vp(v) == vp);

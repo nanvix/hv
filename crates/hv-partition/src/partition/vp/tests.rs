@@ -415,10 +415,11 @@ const fn enabled(gfn: u128) -> u128 {
     (gfn << 12) | 1
 }
 
-/// A table with child 1 in setup and its VPs 0 and 1, where the child maps guest frame 0x10 to
-/// root frame 0x20 with write access, and 0x11 to 0x21 without.
-fn mapped_vps() -> Table {
+/// A table with child 1 in setup, in stage B if `stage_b`, and its VPs 0 and 1, where the child
+/// maps guest frame 0x10 to root frame 0x20 with write access, and 0x11 to 0x21 without.
+fn mapped_vps(stage_b: bool) -> Table {
     let mut t = child(12);
+    t.children[1].as_mut().unwrap().apic = stage_b;
     for index in [0, 1] {
         let run_page = [0x30 + 2 * u64::from(index), 0x31 + 2 * u64::from(index)];
         assert_eq!(create_vp(&mut t, 1, index, run_page), Ok(()));
@@ -439,7 +440,7 @@ fn mapped_vps() -> Table {
 
 #[test]
 fn the_hypercall_pages_registers_set_the_childs_page_through_any_of_its_vps() {
-    let mut t = mapped_vps();
+    let mut t = mapped_vps(false);
     let pairs = [
         (RAX, 5),
         (GUEST_OS_ID, 0x8100_0000_0000_0000),
@@ -469,7 +470,7 @@ fn the_hypercall_pages_registers_set_the_childs_page_through_any_of_its_vps() {
 
 #[test]
 fn a_hypercall_msr_that_the_child_cant_take_fails_the_write_whole() {
-    let mut t = mapped_vps();
+    let mut t = mapped_vps(false);
     let invalid = Err(Error::Invalid(Reason::RegisterValue));
     // A reserved bit, a value past 64 bits, and a page that the child maps read-only or not at
     // all.
@@ -487,6 +488,41 @@ fn a_hypercall_msr_that_the_child_cant_take_fails_the_write_whole() {
     assert_eq!(set_vp_registers(&mut t, 1, 0, &pairs, &[]), Ok(()));
     assert_eq!(t.vps.page_msrs[&1], (0, 0x12002));
     assert!(t.vps.root.borrow().is_empty());
+}
+
+#[test]
+fn the_reference_tsc_msr_sets_the_childs_page_through_any_of_its_vps_in_either_stage() {
+    let invalid = Err(Error::Invalid(Reason::RegisterValue));
+    for stage_b in [false, true] {
+        let mut t = mapped_vps(stage_b);
+        t.vps
+            .msr_policies
+            .insert(1, [(0x4000_0020, 0x4000_0021)].into());
+        let set = |t: &mut Table, pairs: &[(u32, u128)]| {
+            if stage_b {
+                set_apic_registers(t, 1, 0, pairs, &[])
+            } else {
+                set_vp_registers(t, 1, 0, pairs, &[])
+            }
+        };
+        let read = |t: &mut Table, index| get_vp_registers(t, 1, index, &[RAX, REFERENCE_TSC], &[]);
+        // A reserved bit, a value past 64 bits, and a page that the child maps read-only or not at
+        // all.
+        for msr in [enabled(0x10) | 2, 1 << 64, enabled(0x11), enabled(0x12)] {
+            assert_eq!(set(&mut t, &[(RAX, 1), (REFERENCE_TSC, msr)]), invalid);
+        }
+        assert_eq!(read(&mut t, 0), Ok([0, 0].to_vec()));
+        // A disabled page may name any guest frame.
+        assert_eq!(set(&mut t, &[(REFERENCE_TSC, 0x12 << 12)]), Ok(()));
+        assert!(t.vps.root.borrow().is_empty());
+        // hv writes an enabled page into the frame that the child maps there, and the MSR is the
+        // child's, not the VP's.
+        let pairs = [(RAX, 5), (REFERENCE_TSC, enabled(0x10))];
+        assert_eq!(set(&mut t, &pairs), Ok(()));
+        assert_eq!(t.vps.root.borrow()[&0x20][0], 1);
+        assert_eq!(read(&mut t, 1), Ok([0, enabled(0x10)].to_vec()));
+        assert!(!t.vps.regs[&(1, 0)].contains_key(&REFERENCE_TSC));
+    }
 }
 
 #[test]

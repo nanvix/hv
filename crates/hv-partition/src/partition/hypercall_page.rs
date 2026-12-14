@@ -16,7 +16,7 @@ use hv_abi_verus::policy::hypercall_msr::{ENABLE, LOCKED, PAGE_SHIFT, RESERVED};
 use hv_abi_verus::policy::reference_tsc_msr;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC};
 #[cfg(verus_only)]
-use hv_spec::exit::time::tsc_page_write_valid;
+use hv_spec::exit::time::{tsc_page_mapped, tsc_page_write_valid};
 #[cfg(verus_only)]
 use hv_spec::exit::{page_mapped, page_write_valid};
 #[cfg(verus_only)]
@@ -94,6 +94,29 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
             None => Err(()),
         }
+    }
+
+    /// Where child `p`'s reference TSC page goes when its reference TSC MSR changes from `old`, the
+    /// child's value, to `msr`, as `page_target` decides for the hypercall page, since the MSRs
+    /// place their pages by the same bits: `Err(())` when the child doesn't take `msr`, whose page
+    /// it doesn't map with write access (hv-spec's `time::tsc_page_mapped`).
+    pub(super) fn tsc_target(&self, p: u64, old: u64, msr: u64, _pre: Ghost<State>) -> (r: Result<
+        Option<u64>,
+        (),
+    >)
+        requires
+            self.refines(_pre@),
+            inv(_pre@),
+            _pre@.is_child(p as nat),
+            old as nat == _pre@.partitions[p as nat].hypercall_page.reference_tsc,
+        ensures
+            r is Ok == tsc_page_mapped(_pre@.partitions[p as nat], msr as nat),
+            r matches Ok(Some(page)) ==> root_page(self.frames@, page as nat),
+    {
+        proof {
+            proofs::lemma_tsc_target(_pre@.partitions[p as nat], old as nat, msr as nat);
+        }
+        self.page_target(p, old, msr, _pre)
     }
 
     /// A WRMSR of the synthetic MSR `msr` that places a page, `MSR_GUEST_OS_ID`, `MSR_HYPERCALL`, or
@@ -241,10 +264,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if value & reference_tsc_msr::RESERVED != 0 {
             return (false, pre);
         }
-        proof {
-            proofs::lemma_tsc_target(pre@.partitions[p as nat], old as nat, value as nat);
-        }
-        let page = match self.page_target(p, old, value, pre) {
+        let page = match self.tsc_target(p, old, value, pre) {
             Ok(page) => page,
             Err(()) => return (false, pre),
         };
