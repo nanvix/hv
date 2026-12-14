@@ -317,7 +317,11 @@ pub trait Vps: Sized {
             final(self).tsc_offset(p as nat) == 0,
             forall|q: nat|
                 q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
-            final(self).hypercall_page(p as nat) == (HypercallPage { guest_os_id: 0, msr: 0 }),
+            final(self).hypercall_page(p as nat) == (HypercallPage {
+                guest_os_id: 0,
+                msr: 0,
+                reference_tsc: 0,
+            }),
             forall|q: nat|
                 q != p ==> #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             final(self).msrs(p as nat) is None,
@@ -1176,7 +1180,8 @@ pub trait Vps: Sized {
     ;
 
     /// Sets the hypercall page's MSRs of child `p`, which its VPs' dispatches read from then on:
-    /// the guest OS ID to `guest_os_id`, and the hypercall MSR to `msr`.
+    /// the guest OS ID to `guest_os_id`, and the hypercall MSR to `msr`. The reference TSC page's
+    /// MSR stays.
     fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64)
         requires
             old(self).wf(),
@@ -1188,6 +1193,7 @@ pub trait Vps: Sized {
             final(self).hypercall_page(p as nat) == (HypercallPage {
                 guest_os_id: guest_os_id as nat,
                 msr: msr as nat,
+                ..old(self).hypercall_page(p as nat)
             }),
             forall|q: nat|
                 q != p ==> #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),

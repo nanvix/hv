@@ -28,7 +28,8 @@ verus! {
 /// stage B child's HLT, which is hv-spec's decision for the VP that the HLT leaves
 /// (`halt_decision` of `hlt_vp`), and None elsewhere. The root has no vLAPIC (`inv_root`), and a
 /// stage B access carries the result that the VP's vLAPIC allows. A child's access to the hypercall
-/// page's MSRs that its policy covers is hv's (`served`), whether or not hv keeps the page.
+/// page's MSRs that its policy covers is hv's (`served`), whether or not hv keeps the page, and so
+/// is its access to the VP index's or reference time's MSRs, at any host TSC `tsc`.
 pub proof fn lemma_route(
     s: State,
     cpu: CpuId,
@@ -41,6 +42,7 @@ pub proof fn lemma_route(
     refused: bool,
     halt: Option<model::Halt>,
     result: model::ApicResult,
+    tsc: nat,
     info: ModelInfo,
 )
     requires
@@ -74,7 +76,19 @@ pub proof fn lemma_route(
                 s,
                 cpu,
                 route(e, root, covered, vmm_window, refused, vlapic),
-                model_exit(e, g, root, covered, vmm_window, vlapic, insn, refused, halt, result),
+                model_exit(
+                    e,
+                    g,
+                    root,
+                    covered,
+                    vmm_window,
+                    vlapic,
+                    insn,
+                    refused,
+                    halt,
+                    result,
+                    tsc,
+                ),
                 info,
             )
         }),

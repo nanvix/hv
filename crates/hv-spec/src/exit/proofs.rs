@@ -23,12 +23,13 @@ pub proof fn lemma_apic_exclusive(
     cpu: CpuId,
     msr: nat,
     write: bool,
+    tsc: nat,
     info: ExitInfo,
 )
     requires
         pre.partitions[pre.running(cpu).partition].apic,
     ensures
-        apic_msr(msr) ==> !exit(pre, post, cpu, Exit::Msr { msr, write }, info),
+        apic_msr(msr) ==> !exit(pre, post, cpu, Exit::Msr { msr, write, tsc }, info),
         apic_msr(msr) ==> !exit(pre, post, cpu, Exit::UnknownMsr { msr }, info),
         !exit(pre, post, cpu, Exit::CrAccess { cr: 8 }, info),
 {
@@ -633,9 +634,11 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
                 lemma_to_root(pre, cpu, e, info);
             }
         },
-        Exit::Msr { msr, write } => {
+        Exit::Msr { msr, write, tsc } => {
             if page_exit(v, e) {
                 lemma_page_access(pre, v, msr, write, info);
+            } else if time::time_exit(v, e) {
+                time::proofs::lemma_time_access(pre, v, msr, write, tsc, info);
             } else {
                 let policy = pre.partitions[v.partition].policy;
                 let regs = handled_effect(e, info, pre.vp(v).regs, cpuid_view(pre, v), policy);

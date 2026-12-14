@@ -73,6 +73,13 @@ pub proof fn lemma_create(s: State, id: PartitionId, apic: bool)
     lemma_default_msrs();
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    // The new child maps nothing; the others keep their address spaces and frames.
+    assert forall|q: PartitionId, g: Gfn|
+        #![trigger t.aspace(q)[g]]
+        t.is_child(q) && t.aspace(q).contains_key(g) implies s.is_child(q) && t.aspace(q)[g]
+        == s.aspace(q)[g] by {
+        assert(q != id);
+    }
     // The new child has no large pages; the others keep theirs.
     assert forall|q: PartitionId, b: Gfn|
         t.is_child(q) && #[trigger] t.partitions[q].large.contains(b) implies large_mapped(

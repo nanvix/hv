@@ -45,6 +45,8 @@ use crate::state::*;
 pub mod flush;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod time;
 
 verus! {
 
@@ -87,8 +89,12 @@ pub enum Exit {
     /// MOV from or to CR8 is `Apic` instead.
     CrAccess { cr: nat },
     /// An access to an MSR that the partition's policy covers: a WRMSR, of EDX:EAX, if `write`,
-    /// else a RDMSR. A stage B VP's APIC MSRs are `Apic` even if they are in its policy.
-    Msr { msr: nat, write: bool },
+    /// else a RDMSR. `tsc` is the host's TSC as hv handles the access, an input that the model
+    /// leaves free, as it leaves memory's contents (`FastCall`): only a read of the reference
+    /// counter depends on it (`time::time_access`), and the model says nothing of how it moves
+    /// from one access to the next. A stage B VP's APIC MSRs are `Apic` even if they are in its
+    /// policy.
+    Msr { msr: nat, write: bool, tsc: nat },
     /// A VMX instruction, or under SVM one of INVLPGB, RDPRU, and the SVM instructions other than
     /// VMMCALL: hv injects #UD.
     VmxInstruction,
@@ -658,11 +664,13 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
                 Vp { regs: cpuid_return(pre.vp(v).regs, result, info), ..pre.vp(v) },
             )
         },
-        Exit::Msr { msr, write } => {
+        Exit::Msr { msr, write, tsc } => {
             &&& part.policy.msrs.contains(msr)
             &&& !(part.apic && apic_msr(msr))
             &&& post == if page_exit(v, exit) {
                 page_access(pre, v, msr, write, info)
+            } else if time::time_exit(v, exit) {
+                time::time_access(pre, v, msr, write, tsc, info)
             } else {
                 handled(pre, v, exit, info)
             }

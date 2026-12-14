@@ -66,7 +66,7 @@ pub proof fn lemma_init_exists()
         props: crate::hypercall::partition::default_props(),
         policy: Policy { msrs: Set::empty() },
         hypercall_policy: Set::empty(),
-        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0, reference_tsc: 0 },
         stale: Set::empty(),
         flushes: Map::empty(),
         aspace: root_identity(frames, Perms::all()),
