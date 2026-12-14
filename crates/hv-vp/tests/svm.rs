@@ -183,12 +183,20 @@ impl Blocks<SvmBlock> for Host {
         unreachable!()
     }
 
+    unsafe fn write_tsc_page(_: u64, _: u32, _: u64) {
+        unreachable!()
+    }
+
     fn cpuid(_: u32, _: u32) -> [u32; 4] {
         [0; 4]
     }
 
     fn tsc() -> u64 {
         0
+    }
+
+    fn tsc_frequency() -> u64 {
+        unreachable!()
     }
 
     fn defer_tsc_rearms(words: &[u64], _: hv_vp::directory::rearm::RearmCpus) {

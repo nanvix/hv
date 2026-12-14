@@ -4,7 +4,8 @@
 //! Reference time's arithmetic, for the enlightenments' fast path 4 (docs/abi.md, "Enlightenment
 //! fast paths"): the reference TSC page's scale for the TSC's frequency, and reference time at a
 //! TSC, as hv-spec's `exit::time` defines them and OpenVMM's emulator computes them, in 128 bits
-//! where a product needs them, so that the fast path and the forwarded one agree to the unit.
+//! where a product needs them, so that the fast path and the forwarded one agree to the unit; and
+//! the page's sequence numbers.
 
 use vstd::prelude::*;
 
@@ -46,6 +47,19 @@ pub fn scaled(tsc: u64, scale: u64) -> (t: u64)
         proofs::lemma_product(tsc, scale);
     }
     (tsc as u128 * scale as u128 / TWO_64) as u64
+}
+
+/// The reference TSC page's sequence number after `sequence`: the next one, skipping the invalid
+/// one, 0 (hv-abi's `tlfs::ReferenceTscPage::SEQUENCE_INVALID`), as OpenVMM's emulator does.
+pub fn next_sequence(sequence: u32) -> (n: u32)
+    ensures
+        n != 0,
+{
+    if sequence == u32::MAX {
+        1
+    } else {
+        sequence + 1
+    }
 }
 
 } // verus!

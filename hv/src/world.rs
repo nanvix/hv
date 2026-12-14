@@ -52,7 +52,7 @@ pub use self::dispatch::dispatch_vp;
 pub(crate) use self::dispatch::{page_msr, park_shut};
 use crate::backend::{Backend, Svm, Vmx};
 use crate::log::error;
-use crate::{memory, mitigation, percpu, stop, vmx};
+use crate::{memory, mitigation, percpu, stop, tsc, vmx};
 
 /// The directory of the children's VPs, with backend `K`'s control blocks.
 pub type Vps<K> = Directory<Record<<K as Backend>::Block>, Frames<K>>;
@@ -134,6 +134,25 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
         }
     }
 
+    unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64) {
+        // hv-abi's `tlfs::ReferenceTscPage`, whose layout hv-abi checks at compile time: the
+        // sequence and a reserved word in its first 8 bytes, the scale in the next 8, the offset in
+        // the next 8, and zeros to the end.
+        let target = memory::virt(page << 12).cast::<u64>();
+        let invalid = u64::from(tlfs::ReferenceTscPage::SEQUENCE_INVALID);
+        // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps, at a
+        // page-aligned address. The child's VPs may read the page meanwhile, so each word is stored
+        // once, the invalid sequence first and the new one last, which x86's store order keeps.
+        unsafe {
+            target.write_volatile(invalid);
+            target.add(1).write_volatile(scale);
+            for i in 2..PAGE_BYTES / 8 {
+                target.add(i).write_volatile(0);
+            }
+            target.write_volatile(u64::from(sequence));
+        }
+    }
+
     fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4] {
         if !GLOBAL.recorded.load(Ordering::Acquire) {
             stop::fatal(|| error!("world: CPUID {leaf:#x}.{subleaf} before the directory starts"));
@@ -149,6 +168,12 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
 
     fn tsc() -> u64 {
         read_tsc()
+    }
+
+    fn tsc_frequency() -> u64 {
+        // The frequency that boot calibrated, which never changes afterwards, and which discovery's
+        // leaf 4000_0005h reports (`root::Facts::tsc_hz`).
+        tsc::hz()
     }
 
     fn defer_tsc_rearms(words: &[u64], _: RearmCpus) {

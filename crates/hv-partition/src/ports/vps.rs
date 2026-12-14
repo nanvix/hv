@@ -203,10 +203,11 @@ pub trait Vps: Sized {
     /// what the VPs read as their TSC, less the host's.
     spec fn tsc_offset(&self, p: nat) -> u64;
 
-    /// The hypercall page's MSRs of the child in slot `p` (TLFS: `HV_X64_MSR_GUEST_OS_ID` and
-    /// `HV_X64_MSR_HYPERCALL`), which the TLFS defines for the partition as a whole: hv-spec's
+    /// The synthetic MSRs of the child in slot `p` that place its pages: the hypercall page's
+    /// (TLFS: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL`), and the reference TSC page's
+    /// (`HV_X64_MSR_REFERENCE_TSC`), which the TLFS defines for the partition as a whole: hv-spec's
     /// `Partition::hypercall_page`, which hv keeps for a child whose MSR policy holds them (the
-    /// enlightenments' fast path 0). Only the lock holder writes them, and the child's VPs'
+    /// enlightenments' fast paths 0 and 4). Only the lock holder writes them, and the child's VPs'
     /// dispatches read them without the lock. Zero when the child is created.
     spec fn hypercall_page(&self, p: nat) -> HypercallPage;
 
@@ -1193,6 +1194,45 @@ pub trait Vps: Sized {
             final(self).hypercall_page(p as nat) == (HypercallPage {
                 guest_os_id: guest_os_id as nat,
                 msr: msr as nat,
+                ..old(self).hypercall_page(p as nat)
+            }),
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+    ;
+
+    /// The reference TSC MSR of child `p` (TLFS: `HV_X64_MSR_REFERENCE_TSC`).
+    fn tsc_page_msr(&self, p: u16) -> (r: u64)
+        requires
+            self.wf(),
+            self.phase(p as nat) is Some,
+        ensures
+            r as nat == self.hypercall_page(p as nat).reference_tsc,
+    ;
+
+    /// Sets the reference TSC MSR of child `p` to `msr`, which its VPs' dispatches read from then
+    /// on, once it writes the reference TSC page over root page `page`, by page number, if any,
+    /// which is the root's RAM: the partition's next sequence number, the scale for the TSC's
+    /// frequency, and an offset of 0 (hv-abi's `tlfs::ReferenceTscPage`). The model leaves memory
+    /// contents out. The hypercall page's MSRs stay.
+    fn set_tsc_page_msr(&mut self, frames: &Frames, p: u16, msr: u64, page: Option<u64>)
+        requires
+            old(self).wf(),
+            old(self).phase(p as nat) is Some,
+            page matches Some(f) ==> root_page(frames@, f as nat),
+        ensures
+            final(self).cpus() == old(self).cpus(),
+            final(self).enterable() == old(self).enterable(),
+            final(self).wf(),
+            final(self).hypercall_page(p as nat) == (HypercallPage {
+                reference_tsc: msr as nat,
                 ..old(self).hypercall_page(p as nat)
             }),
             forall|q: nat|

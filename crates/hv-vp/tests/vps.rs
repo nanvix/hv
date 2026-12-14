@@ -59,6 +59,8 @@ const EPT: u64 = 0x10_0000;
 const RUN_PAGE: [u64; 2] = [0x80, 0x81];
 /// The RAM frames of the tests' physical memory, from frame 0.
 const FRAMES: u64 = 0x20;
+/// The TSC's frequency, 1 GHz, at which the reference TSC page's scale is 100 ns a tick.
+const GHZ: u64 = 1_000_000_000;
 /// What hv-abi's `PARTITION_BYTES` leaves for each partition beyond its VP slots and port: its
 /// state in the EPT invalidation protocol, with a flushed generation for each of hv's at most 64
 /// CPUs (512 bytes), and its slot in the partition table.
@@ -73,6 +75,8 @@ thread_local! {
     static REARMS: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
     /// The bytes that the port last wrote to the root's RAM: a VP's register page.
     static WRITTEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// The reference TSC pages that the port wrote: their root page, sequence, and scale.
+    static TSC_PAGES: RefCell<Vec<(u64, u32, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The system's allocator, which counts the bytes that it hands out on each thread.
@@ -142,12 +146,20 @@ impl Blocks<Block> for Host {
         unreachable!()
     }
 
+    unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64) {
+        TSC_PAGES.with_borrow_mut(|pages| pages.push((page, sequence, scale)));
+    }
+
     fn cpuid(_: u32, _: u32) -> [u32; 4] {
         [0; 4]
     }
 
     fn tsc() -> u64 {
         0
+    }
+
+    fn tsc_frequency() -> u64 {
+        GHZ
     }
 
     fn defer_tsc_rearms(words: &[u64], _: hv_vp::directory::rearm::RearmCpus) {
@@ -270,6 +282,28 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     assert_eq!(slot.hold(CPU).err(), Some(Observed::Empty));
     port.close(P);
     assert_eq!(directory.phase(P.into()), Phase::None);
+}
+
+#[test]
+fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
+    let (mut port, directory, frames) = port(0..0);
+    let scale = u64::MAX / 100;
+    // A page at root page 5, a write that disables it, which writes no page, and one at 6.
+    port.set_tsc_page_msr(&frames, P, 0x5001, Some(5));
+    port.set_tsc_page_msr(&frames, P, 0x5000, None);
+    port.set_tsc_page_msr(&frames, P, 0x6001, Some(6));
+    assert_eq!(TSC_PAGES.take(), [(5, 1, scale), (6, 2, scale)]);
+    assert_eq!(port.tsc_page_msr(P), 0x6001);
+    assert_eq!(directory.reference_tsc(P.into()), 0x6001);
+    // A new child in the slot starts over.
+    port.close(P);
+    port.open(P);
+    assert_eq!(
+        (port.tsc_page_msr(P), directory.reference_tsc(P.into())),
+        (0, 0)
+    );
+    port.set_tsc_page_msr(&frames, P, 0x7001, Some(7));
+    assert_eq!(TSC_PAGES.take(), [(7, 1, scale)]);
 }
 
 /// IA32_APIC_BASE of the APIC side that VP `i` of `P`'s slot holds, if it holds one.

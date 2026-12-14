@@ -28,3 +28,10 @@ fn reference_time_counts_100_ns_units_rounded_down() {
     assert_eq!(scaled(GHZ, scale), 9_999_999);
     assert_eq!(scaled(u64::MAX, u64::MAX), u64::MAX - 1);
 }
+
+#[test]
+fn the_page_sequence_skips_the_invalid_one() {
+    assert_eq!(next_sequence(0), 1);
+    assert_eq!(next_sequence(1), 2);
+    assert_eq!(next_sequence(u32::MAX), 1);
+}

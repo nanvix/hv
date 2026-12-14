@@ -71,6 +71,8 @@ pub struct Directory {
     pub tsc_offsets: BTreeMap<u16, u64>,
     /// The children's hypercall page's MSRs: the guest OS ID, and the hypercall MSR.
     pub page_msrs: BTreeMap<u16, (u64, u64)>,
+    /// The children's reference TSC MSRs.
+    pub tsc_page_msrs: BTreeMap<u16, u64>,
     /// The MSR ranges of the children whose VMM set an MSR policy.
     pub msr_policies: BTreeMap<u16, Vec<(u32, u32)>>,
     /// The VPs' CPUID tables.
@@ -182,6 +184,7 @@ impl Vps for Directory {
         self.empty_destinations.insert(p, 0);
         self.tsc_offsets.insert(p, 0);
         self.page_msrs.insert(p, (0, 0));
+        self.tsc_page_msrs.insert(p, 0);
         self.msr_policies.remove(&p);
     }
 
@@ -675,6 +678,23 @@ impl Vps for Directory {
     fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
         assert!(self.phases.contains_key(&p));
         self.page_msrs.insert(p, (guest_os_id, msr));
+    }
+
+    fn tsc_page_msr(&self, p: u16) -> u64 {
+        assert!(self.phases.contains_key(&p));
+        self.tsc_page_msrs.get(&p).copied().unwrap_or(0)
+    }
+
+    fn set_tsc_page_msr(&mut self, _frames: &Frames, p: u16, msr: u64, page: Option<u64>) {
+        assert!(self.phases.contains_key(&p));
+        if let Some(page) = page {
+            // hv-vp's port numbers the pages and computes the scale; the double writes a first
+            // page's sequence, 1, and zeros.
+            let mut bytes = [0; 4096];
+            bytes[0] = 1;
+            self.root.borrow_mut().insert(page, bytes);
+        }
+        self.tsc_page_msrs.insert(p, msr);
     }
 
     fn check(&self, p: u16, i: u32, name: u32, value: u128) -> bool {
