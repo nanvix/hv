@@ -45,6 +45,18 @@ pub open spec fn keeps_page_of(msrs: Option<Set<nat>>) -> bool {
     )
 }
 
+/// hv keeps the reference TSC page of a child whose VMM set MSR policy `msrs`, if any (hv-spec's
+/// `exit::time::keeps_tsc_page`): the policy, or the default one if the VMM set none, holds
+/// reference time's MSRs, fast path 4's.
+pub open spec fn keeps_tsc_page_of(msrs: Option<Set<nat>>) -> bool {
+    hv_spec::hypercall::fast_path::msrs(4).subset_of(
+        match msrs {
+            Some(m) => m,
+            None => hv_spec::hypercall::partition::default_msrs(),
+        },
+    )
+}
+
 /// The MSRs of the MSR ranges `ranges`, each from its first MSR to its last (hv-spec's
 /// `decode::policy::msr_ranges`).
 pub open spec fn msr_set(ranges: Seq<(u32, u32)>) -> Set<nat>

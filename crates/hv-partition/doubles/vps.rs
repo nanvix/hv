@@ -13,7 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
-use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, XSAVE_COMPONENTS, hypercall_msr};
+use hv_abi_verus::policy::{
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, XSAVE_COMPONENTS,
+    hypercall_msr,
+};
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
 use hv_abi_verus::tlfs;
@@ -34,8 +37,9 @@ pub struct Record {
 }
 
 /// A write of the words that a child's dispatches read without the lock: the child, the TSC offset
-/// that it sets, and the hypercall page's MSRs that it sets, the guest OS ID and the hypercall MSR.
-pub type WordWrite = (u16, Option<u64>, Option<(u64, u64)>);
+/// that it sets, and the synthetic MSRs that it sets, the guest OS ID, the hypercall MSR and the
+/// reference TSC MSR.
+pub type WordWrite = (u16, Option<u64>, Option<(u64, u64, u64)>);
 
 #[derive(Default)]
 pub struct Directory {
@@ -181,6 +185,15 @@ impl Directory {
         self.apic_states
             .get(&(p, i))
             .is_some_and(|s| (s[32] >> 17) & 3 == 2)
+    }
+
+    /// Whether child `p`'s MSR policy holds MSR `msr`.
+    fn holds(&self, p: u16, msr: u32) -> bool {
+        self.msr_policies.get(&p).is_some_and(|ranges| {
+            ranges
+                .iter()
+                .any(|&(first, last)| first <= msr && msr <= last)
+        })
     }
 }
 
@@ -672,40 +685,43 @@ impl Vps for Directory {
 
     fn keeps_page(&self, p: u16) -> bool {
         assert!(self.phases.contains_key(&p));
-        let holds = |msr: u32| {
-            self.msr_policies.get(&p).is_some_and(|ranges| {
-                ranges
-                    .iter()
-                    .any(|&(first, last)| first <= msr && msr <= last)
-            })
-        };
-        holds(MSR_GUEST_OS_ID) && holds(MSR_HYPERCALL)
+        self.holds(p, MSR_GUEST_OS_ID) && self.holds(p, MSR_HYPERCALL)
     }
 
-    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64, offset: Option<u64>) {
+    fn keeps_tsc_page(&self, p: u16) -> bool {
         assert!(self.phases.contains_key(&p));
-        self.page_msrs.insert(p, (guest_os_id, msr));
+        self.holds(p, MSR_TIME_REF_COUNT) && self.holds(p, MSR_REFERENCE_TSC)
+    }
+
+    fn set_page_msrs(
+        &mut self,
+        _frames: &Frames,
+        p: u16,
+        page: (u64, u64),
+        reference_tsc: u64,
+        tsc_page: Option<u64>,
+        offset: Option<u64>,
+    ) {
+        assert!(self.phases.contains_key(&p));
+        if let Some(tsc_page) = tsc_page {
+            // hv-vp's port numbers the pages and computes the scale; the double writes a first
+            // page's sequence, 1, and zeros.
+            let mut bytes = [0; 4096];
+            bytes[0] = 1;
+            self.root.borrow_mut().insert(tsc_page, bytes);
+        }
+        self.page_msrs.insert(p, page);
+        self.tsc_page_msrs.insert(p, reference_tsc);
         if let Some(offset) = offset {
             self.tsc_offsets.insert(p, offset);
         }
-        self.word_writes.push((p, offset, Some((guest_os_id, msr))));
+        self.word_writes
+            .push((p, offset, Some((page.0, page.1, reference_tsc))));
     }
 
     fn tsc_page_msr(&self, p: u16) -> u64 {
         assert!(self.phases.contains_key(&p));
         self.tsc_page_msrs.get(&p).copied().unwrap_or(0)
-    }
-
-    fn set_tsc_page_msr(&mut self, _frames: &Frames, p: u16, msr: u64, page: Option<u64>) {
-        assert!(self.phases.contains_key(&p));
-        if let Some(page) = page {
-            // hv-vp's port numbers the pages and computes the scale; the double writes a first
-            // page's sequence, 1, and zeros.
-            let mut bytes = [0; 4096];
-            bytes[0] = 1;
-            self.root.borrow_mut().insert(page, bytes);
-        }
-        self.tsc_page_msrs.insert(p, msr);
     }
 
     fn check(&self, p: u16, i: u32, name: u32, value: u128) -> bool {

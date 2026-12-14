@@ -708,7 +708,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let hypercall = lookup(rec, HYPERCALL);
         let guest_os_id = lookup(rec, GUEST_OS_ID);
-        regs::write_page_regs(&mut self.vps, slot, hypercall, guest_os_id, offset, Ghost(regs));
+        regs::write_page_regs(
+            &mut self.vps,
+            &self.frames,
+            slot,
+            hypercall,
+            guest_os_id,
+            offset,
+            Ghost(regs),
+        );
         self.vps.rewrite_page(slot, index);
         if held {
             self.vps.release();

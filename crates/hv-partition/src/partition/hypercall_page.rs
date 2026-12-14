@@ -171,11 +171,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 Err(()) => return (false, pre),
             }
         }
+        let reference_tsc = self.vps.tsc_page_msr(slot);
         let ghost before = *self;
         if msr == MSR_GUEST_OS_ID {
-            self.vps.set_page_msrs(slot, value, old, None);
+            self.vps.set_page_msrs(&self.frames, slot, (value, old), reference_tsc, None, None);
         } else {
-            self.vps.set_page_msrs(slot, guest_os_id, value, None);
+            self.vps.set_page_msrs(
+                &self.frames,
+                slot,
+                (guest_os_id, value),
+                reference_tsc,
+                None,
+                None,
+            );
         }
         let ghost page = self.vps.hypercall_page(p as nat);
         proof {
@@ -240,8 +248,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Ok(page) => page,
             Err(()) => return (false, pre),
         };
+        let msrs = self.vps.page_msrs(slot);
         let ghost before = *self;
-        self.vps.set_tsc_page_msr(&self.frames, slot, value, page);
+        self.vps.set_page_msrs(&self.frames, slot, msrs, value, page, None);
         let ghost page = self.vps.hypercall_page(p as nat);
         proof {
             proofs::lemma_page_set(before, *self, pre@, p as nat, page);

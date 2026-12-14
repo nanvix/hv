@@ -55,7 +55,9 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use super::spec::{apic_fold, apic_held, apic_read, apic_written, page_reads, stage_b};
 #[cfg(verus_only)]
-use super::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled, root_page};
+use super::spec::{
+    cpuid_of, keeps_page_of, keeps_tsc_page_of, msr_set, pool_of, retabled, root_page,
+};
 use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
 use crate::partition::vp::page::shows;
@@ -1180,22 +1182,34 @@ pub trait Vps: Sized {
             r.1 as nat == self.hypercall_page(p as nat).msr,
     ;
 
-    /// Sets the hypercall page's MSRs of child `p`, which its VPs' dispatches read from then on:
-    /// the guest OS ID to `guest_os_id`, and the hypercall MSR to `msr`; and its TSC offset to
-    /// `offset`, if given, in the same write, which the dispatches see whole. The reference TSC
-    /// page's MSR stays.
-    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64, offset: Option<u64>)
+    /// Sets child `p`'s synthetic MSRs, which its VPs' dispatches read from then on: the hypercall
+    /// page's, `page`, the guest OS ID and the hypercall MSR, and the reference TSC MSR,
+    /// `reference_tsc`; and its TSC offset to `offset`, if given. It first writes the reference TSC
+    /// page over root page `tsc_page`, by page number, if any, which is the root's RAM: the
+    /// partition's next sequence number, the scale for the TSC's frequency, and an offset of 0
+    /// (hv-abi's `tlfs::ReferenceTscPage`). Then one write, which the dispatches see whole, stores
+    /// the MSRs and the offset. The model leaves memory contents out.
+    fn set_page_msrs(
+        &mut self,
+        frames: &Frames,
+        p: u16,
+        page: (u64, u64),
+        reference_tsc: u64,
+        tsc_page: Option<u64>,
+        offset: Option<u64>,
+    )
         requires
             old(self).wf(),
             old(self).phase(p as nat) is Some,
+            tsc_page matches Some(f) ==> root_page(frames@, f as nat),
         ensures
             final(self).cpus() == old(self).cpus(),
             final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(self).hypercall_page(p as nat) == (HypercallPage {
-                guest_os_id: guest_os_id as nat,
-                msr: msr as nat,
-                ..old(self).hypercall_page(p as nat)
+                guest_os_id: page.0 as nat,
+                msr: page.1 as nat,
+                reference_tsc: reference_tsc as nat,
             }),
             forall|q: nat|
                 q != p ==> #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
@@ -1222,36 +1236,6 @@ pub trait Vps: Sized {
             r as nat == self.hypercall_page(p as nat).reference_tsc,
     ;
 
-    /// Sets the reference TSC MSR of child `p` to `msr`, which its VPs' dispatches read from then
-    /// on, once it writes the reference TSC page over root page `page`, by page number, if any,
-    /// which is the root's RAM: the partition's next sequence number, the scale for the TSC's
-    /// frequency, and an offset of 0 (hv-abi's `tlfs::ReferenceTscPage`). The model leaves memory
-    /// contents out. The hypercall page's MSRs stay.
-    fn set_tsc_page_msr(&mut self, frames: &Frames, p: u16, msr: u64, page: Option<u64>)
-        requires
-            old(self).wf(),
-            old(self).phase(p as nat) is Some,
-            page matches Some(f) ==> root_page(frames@, f as nat),
-        ensures
-            final(self).cpus() == old(self).cpus(),
-            final(self).enterable() == old(self).enterable(),
-            final(self).wf(),
-            final(self).hypercall_page(p as nat) == (HypercallPage {
-                reference_tsc: msr as nat,
-                ..old(self).hypercall_page(p as nat)
-            }),
-            forall|q: nat|
-                q != p ==> #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
-            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
-            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
-            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
-            forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
-            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
-            final(self).held() == old(self).held(),
-            forall|q: nat, j: nat| #[trigger]
-                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
-    ;
-
     /// Whether hv keeps the hypercall page of child `p` (hv-spec's `exit::keeps_page`): its MSR
     /// policy holds the page's MSRs.
     fn keeps_page(&self, p: u16) -> (r: bool)
@@ -1260,6 +1244,16 @@ pub trait Vps: Sized {
             self.phase(p as nat) is Some,
         ensures
             r == keeps_page_of(self.msrs(p as nat)),
+    ;
+
+    /// Whether hv keeps the reference TSC page of child `p` (hv-spec's
+    /// `exit::time::keeps_tsc_page`): its MSR policy holds reference time's MSRs.
+    fn keeps_tsc_page(&self, p: u16) -> (r: bool)
+        requires
+            self.wf(),
+            self.phase(p as nat) is Some,
+        ensures
+            r == keeps_tsc_page_of(self.msrs(p as nat)),
     ;
 
     /// Whether register `name` of VP `i` of child `p`, one of v0's or of the hypercall page's,

@@ -1214,6 +1214,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let guest_os_id = lookup(pairs, GUEST_OS_ID);
         regs::write_page_regs(
             &mut self.vps,
+            &self.frames,
             slot,
             hypercall,
             guest_os_id,
