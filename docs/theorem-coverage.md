@@ -738,7 +738,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `time::time_value` where those are the model's. That they are rests on DispatchVp's glue: `Host::tsc`,
     `Host::tsc_offset`, and `Host::frequency`, the `ensures` of `tsc_frequency`. It also answers a child's RDMSR and
     WRMSR of the reference TSC MSR, whose write the partition table takes under its lock as hv-spec's
-    `time::tsc_page_write_valid` says, after the port writes the reference TSC page (#2350, #2351).
+    `time::tsc_page_write_valid` says, after the port writes the reference TSC page (#2350, #2351), and
+    GetVpRegisters and SetVpRegisters name, read and set its register, `HvRegisterReferenceTsc`, for a child
+    whose MSR policy holds reference time's MSRs, in both stages, as hv-spec's `vp::kept_register`, `page_regs`
+    and `page_regs_valid` say (#2360, #2361).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
     (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC
@@ -804,6 +807,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     in the VP calls, and discovery's fast-path leaf, 4000_0006h's EAX, with the highest leaf reaching it once hv has
     a fast path (hypercall-core); a child's VMCALLs, page MSRs, and remote flushes in its run loop (world-switch);
     and the IPI fast path, which needs hv's own APICs (stage B).
+  - The pages that hv writes for the fast paths, the hypercall page and the reference TSC page: hv-spec leaves
+    memory contents out, so their contents are tested, not proved (hv-partition's tests, through the VP directory's
+    double, and hv-vp's tests of the port's sequence and scale), and a writer that dropped a page's write would still
+    verify; that hv writes the frame that the child maps at the MSR's guest page is tested too, and #2341 is to
+    prove it.
 
 ## T8: VM-entry validity
 

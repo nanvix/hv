@@ -20,8 +20,9 @@ use super::super::super::spec::*;
 use super::super::page::dirty_name;
 use super::super::proofs::{lemma_regs_of_present, lemma_regs_of_take};
 use super::super::spec::{
-    apic_checks, apic_lists, apic_registers, dirty_list, lists, page_taken, pairs_valid,
-    record_entries, records_regs, refreshed, regs_of, taken, valid_all, written,
+    apic_checks, apic_lists, apic_registers, dirty_list, lists, page_taken, pages_mapped,
+    pairs_valid, record_entries, record_regs_agree, records_regs, refreshed, regs_of, taken,
+    valid_all, written,
 };
 use super::*;
 use crate::ports::fold::{lemma_apic_fold_names, lemma_record_regs, lemma_set_state};
@@ -360,7 +361,8 @@ pub(super) proof fn lemma_apic_refused<V: Vps>(
 /// hv-spec's validity says (`spec::apic_checks`): one of the input's `pairs` that names a record's
 /// register, `rec`, or one of the register page's fields `dirty`, with the interrupt state
 /// `state` that a dirty RIP takes, holds a value that the VP can't, or the pairs move the
-/// hypercall page where the child can't write it (`target`, as the hold found it).
+/// hypercall page or the reference TSC page where the child can't write it (`target`,
+/// `tsc_target`, as the hold found them).
 pub(super) proof fn lemma_apic_unchecked<V: Vps>(
     pre: State,
     s: State,
@@ -370,6 +372,7 @@ pub(super) proof fn lemma_apic_unchecked<V: Vps>(
     state: Option<u128>,
     rec: &[(u32, u128)],
     target: Result<Option<u64>, ()>,
+    tsc_target: Result<Option<u64>, ()>,
 )
     requires
         s == pre.with_vp(v, s.vp(v)),
@@ -391,11 +394,12 @@ pub(super) proof fn lemma_apic_unchecked<V: Vps>(
                 target matches Ok(None)
             }
         }),
+        tsc_target_of(pre.partitions[v.partition], regs_of(pairs@), tsc_target),
         !(pairs_valid::<V>(s.vp(v).cpuid, rec@) && valid_all::<V>(
             s.vp(v).cpuid,
             written(regs_of(dirty@), state, Map::empty()),
         ) && valid_all::<V>(s.vp(v).cpuid, written(regs_of(dirty@), state, regs_of(rec@)))
-            && target is Ok),
+            && target is Ok && tsc_target is Ok),
     ensures
         ({
             let call = apic_registers::<V>(s, v, pairs@, regs_of(dirty@));
@@ -413,8 +417,9 @@ pub(super) proof fn lemma_apic_unchecked<V: Vps>(
         lemma_apic_fold_names(s.vp(v), pairs, pairs.len());
         lemma_checked(low, w, rr);
         assert(written(regs_of(dirty), state, rr) =~= low.union_prefer_right(rr));
-        let h = HYPERCALL as nat;
+        let (h, t) = (HYPERCALL as nat, REFERENCE_TSC as nat);
         assert(!folded_name(h) && !apic_held(h) && page_registers().contains(h));
+        assert(!folded_name(t) && !apic_held(t) && page_registers().contains(t));
         if values_valid(s.vp(v), checked(true, call->regs)) && page_regs_valid(
             s.partitions[v.partition],
             call->regs,
@@ -424,6 +429,10 @@ pub(super) proof fn lemma_apic_unchecked<V: Vps>(
             assert(call->regs.contains_key(h) == rr.contains_key(h));
             if rr.contains_key(h) {
                 assert(call->regs[h] == rr[h]);
+            }
+            assert(call->regs.contains_key(t) == rr.contains_key(t));
+            if rr.contains_key(t) {
+                assert(call->regs[t] == rr[t]);
             }
         }
     }
@@ -460,14 +469,7 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
         written(regs_of(dirty@), state, Map::empty()) == taken::<V>(regs_of(dirty@), s.vp(v)),
         valid_all::<V>(s.vp(v).cpuid, written(regs_of(dirty@), state, Map::empty())),
         valid_all::<V>(s.vp(v).cpuid, written(regs_of(dirty@), state, regs_of(rec@))),
-        ({
-            let pr = regs_of(pairs@);
-            let h = HYPERCALL as nat;
-            pr.contains_key(h) && pr[h] <= u64::MAX as int ==> hv_spec::exit::page_mapped(
-                pre.partitions[v.partition],
-                pr[h] as nat,
-            )
-        }),
+        pages_mapped(pre.partitions[v.partition], regs_of(pairs@)),
     ensures
         ({
             let call = apic_registers::<V>(s, v, pairs@, regs_of(dirty@));
@@ -483,13 +485,7 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
                     out is None
                 }) ==> #[trigger] output(s, call, out)
             &&& call->activity == act
-            &&& call->regs.contains_key(TSC as nat) == rr.contains_key(TSC as nat)
-            &&& call->regs.contains_key(HYPERCALL as nat) == rr.contains_key(HYPERCALL as nat)
-            &&& rr.contains_key(HYPERCALL as nat) ==> call->regs[HYPERCALL as nat]
-                == rr[HYPERCALL as nat] && 0 <= rr[HYPERCALL as nat] <= u64::MAX as int
-            &&& call->regs.contains_key(GUEST_OS_ID as nat) == rr.contains_key(GUEST_OS_ID as nat)
-            &&& rr.contains_key(GUEST_OS_ID as nat) ==> call->regs[GUEST_OS_ID as nat]
-                == rr[GUEST_OS_ID as nat] && 0 <= rr[GUEST_OS_ID as nat] <= u64::MAX as int
+            &&& record_regs_agree(call->regs, rr)
             &&& Vp {
                 regs: y.regs.union_prefer_right(
                     written(regs_of(dirty@), state, rr).remove(TSC as nat).remove_keys(
@@ -507,6 +503,8 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
             }
         }),
 {
+    reveal(record_regs_agree);
+    reveal(pages_mapped);
     let (pairs, dirty) = (pairs@, dirty@);
     let (low, rr) = (written(regs_of(dirty), state, Map::empty()), record_regs(pairs, pairs.len()));
     let (w, act) = apic_fold(s.vp(v), pairs, pairs.len())->Some_0;
@@ -522,9 +520,14 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
         && page_registers().contains(HYPERCALL as nat));
     assert(!folded_name(GUEST_OS_ID as nat) && !apic_held(GUEST_OS_ID as nat)
         && page_registers().contains(GUEST_OS_ID as nat));
-    let h = HYPERCALL as nat;
+    assert(!folded_name(REFERENCE_TSC as nat) && !apic_held(REFERENCE_TSC as nat)
+        && page_registers().contains(REFERENCE_TSC as nat));
+    let (h, t) = (HYPERCALL as nat, REFERENCE_TSC as nat);
     if rr.contains_key(h) {
         assert(regs_of(pairs).contains_key(h) && regs_of(pairs)[h] == rr[h]);
+    }
+    if rr.contains_key(t) {
+        assert(regs_of(pairs).contains_key(t) && regs_of(pairs)[t] == rr[t]);
     }
 }
 
@@ -620,9 +623,10 @@ pub(super) proof fn lemma_apic_written<A: AddressSpace, S: Shootdown, E: RootEpt
     assert(pre.partitions[p] == before.child_view(p));
     assert(before.vps.hypercall_page(p) == lin.partitions[p].hypercall_page);
     if regs.dom().disjoint(page_registers()) {
-        // A write of none of the page's registers keeps the page.
+        // A write of none of the synthetic MSRs' registers keeps them.
         assert(page_registers().contains(HYPERCALL as nat));
         assert(page_registers().contains(GUEST_OS_ID as nat));
+        assert(page_registers().contains(REFERENCE_TSC as nat));
         assert(set_page(before.vps.hypercall_page(p), regs) == before.vps.hypercall_page(p));
     }
     assert(lin.vp(v) == vp);

@@ -420,8 +420,7 @@ pub open spec fn unlatched(events: Set<Event>, regs: Regs) -> Set<Event> {
 /// and `HvRegisterReferenceTsc`): the hypercall page's two MSRs and the reference TSC MSR, which a
 /// VMM reads and writes through any VP of a child whose page hv keeps (`kept_register`), for the
 /// partition as a whole (docs/abi.md, "The hypercall page's registers"). Which calls may name them
-/// is the decoding's. SetVpRegisters takes no value of the reference TSC MSR yet: `abi::value_valid`
-/// has no rule for it.
+/// is the decoding's.
 pub open spec fn page_registers() -> Set<RegId> {
     set![
         crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL),
@@ -481,21 +480,25 @@ pub open spec fn read_regs(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs) -> 
     }
 }
 
-/// Partition `part` takes the hypercall page's registers of `regs`: a hypercall MSR that enables
+/// Partition `part` takes the synthetic MSRs' registers of `regs`: a hypercall MSR that enables
 /// the page, or moves an enabled one, names a guest page that the child maps with write access,
-/// where hv writes the page as the guest's write would (`exit::page_mapped`). The VMM may set any
-/// value without a reserved bit (`abi::value_valid`), the lock bit included, so that it can restore
-/// or reset the page.
+/// where hv writes the page as the guest's write would (`exit::page_mapped`), and a reference TSC
+/// MSR likewise (`exit::time::tsc_page_mapped`), as the guest's WRMSR of it would. The VMM may set
+/// any value without a reserved bit (`abi::value_valid`), the hypercall MSR's lock bit included,
+/// so that it can restore or reset the pages.
 pub open spec fn page_regs_valid(part: Partition, regs: Regs) -> bool {
     let h = crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL);
-    regs.contains_key(h) ==> crate::exit::page_mapped(part, regs[h] as nat)
+    let t = crate::abi::reg(hv_abi_verus::register::register_name::REFERENCE_TSC);
+    &&& regs.contains_key(h) ==> crate::exit::page_mapped(part, regs[h] as nat)
+    &&& regs.contains_key(t) ==> crate::exit::time::tsc_page_mapped(part, regs[t] as nat)
 }
 
-/// Hypercall page `page` once SetVpState writes the page's registers of `regs`. The reference TSC
-/// page's MSR, which `page` holds too, stays.
+/// Hypercall page `page`, which holds the partition's synthetic MSRs, once SetVpState writes
+/// their registers of `regs`.
 pub open spec fn set_page(page: HypercallPage, regs: Regs) -> HypercallPage {
     let h = crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL);
     let g = crate::abi::reg(hv_abi_verus::register::register_name::GUEST_OS_ID);
+    let t = crate::abi::reg(hv_abi_verus::register::register_name::REFERENCE_TSC);
     HypercallPage {
         guest_os_id: if regs.contains_key(g) {
             regs[g] as nat
@@ -507,7 +510,11 @@ pub open spec fn set_page(page: HypercallPage, regs: Regs) -> HypercallPage {
         } else {
             page.msr
         },
-        ..page
+        reference_tsc: if regs.contains_key(t) {
+            regs[t] as nat
+        } else {
+            page.reference_tsc
+        },
     }
 }
 
