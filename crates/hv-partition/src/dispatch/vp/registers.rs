@@ -479,22 +479,86 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let all: &[u32] = &names;
         let names = &all[..count as usize];
-        let mut values = [0u128;GET_REGISTERS_MAX as usize];
         proof {
             assert(names@ == all@.take(count as int));
-            vp_proofs::lemma_names(input@, all@, count as nat);
-            reveal(tsc_register);
-        }
-        let (p, index) = (read_u64(input, 0), read_u32(input, 8));
-        proof {
             assert forall|j: int| 0 <= j < names@.len() implies named::<V>(
                 pre@,
-                p as nat,
+                decode::header_vp(input@).partition,
                 #[trigger] names@[j] as nat,
             ) by {
                 assert(names@[j] == le_u32(input@, 16 + 4 * j));
             }
         }
+        self.get_registers_named(pre, me, input, output, names)
+    }
+
+    /// GET_VP_REGISTERS from input page `input`, from CPU `me`, into `output`, once its decoding
+    /// found `names`, the page's register names, each a register of the VP that the header names:
+    /// the table's read of them, and their values in the output, 16 bytes each, in order. It
+    /// returns what `get_vp_registers_call` does. The decoding and the read are apart, each in a
+    /// query of its own, as #2316 split the partition calls: together, the read's contract, the
+    /// decoding's refusals, and their loop made one query that ran past the rlimit under some of
+    /// Z3's seeds once #2347 grew the fast paths.
+    #[verifier::spinoff_prover]
+    fn get_registers_named(
+        &mut self,
+        pre: Ghost<State>,
+        me: u32,
+        input: &Page,
+        output: &mut Page,
+        names: &[u32],
+    ) -> (r: Ran)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+            names@.len() == le_u32(input@, 12) <= GET_REGISTERS_MAX,
+            forall|j: int|
+                0 <= j < names@.len() ==> #[trigger] names@[j] == le_u32(input@, 16 + 4 * j),
+            forall|j: int|
+                0 <= j < names@.len() ==> vp_register(
+                    pre@,
+                    decode::header_vp(input@),
+                    #[trigger] le_u32(input@, 16 + 4 * j) as nat,
+                ),
+            forall|j: int|
+                0 <= j < names@.len() ==> named::<V>(
+                    pre@,
+                    decode::header_vp(input@).partition,
+                    #[trigger] names@[j] as nat,
+                ),
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            r.1 <= PAGE_SIZE,
+            runs_settle(pre@, r.4@, me as nat),
+            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            forall|i: Inputs|
+                i.page == input@ && i.registers == r.6@ && call_code(i.rcx) == value(
+                    GET_VP_REGISTERS,
+                ) ==> {
+                    &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
+                    &&& simple_wrote(
+                        r.4@,
+                        i,
+                        decode::vp::decode(r.4@, i),
+                        r.0,
+                        r.3@,
+                        final(output)@,
+                        r.1 as nat,
+                    )
+                },
+    {
+        let count = names.len() as u32;
+        let mut page = [0u8;4096];
+        let mut values = [0u128;GET_REGISTERS_MAX as usize];
+        proof {
+            vp_proofs::lemma_zero_page(page@);
+            assert(names@.take(count as int) =~= names@);
+            vp_proofs::lemma_names(input@, names@, count as nat);
+            reveal(tsc_register);
+        }
+        let (p, index) = (read_u64(input, 0), read_u32(input, 8));
         let (r, post, lin, _out) = self.get_vp_registers(
             p,
             index,
