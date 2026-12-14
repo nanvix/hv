@@ -100,11 +100,11 @@ fn a_read_of_the_offset_and_the_synthetic_msrs_waits_out_a_write_in_progress() {
             scope.spawn(|| d.reference_tsc(1)),
         ];
         std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(
-            readers.iter().all(|r| !r.is_finished()),
-            "no read returns during a write"
-        );
+        // Release the write before asserting, so that a reader that doesn't wait fails the test
+        // rather than leaving the others spinning.
+        let waited = readers.iter().all(|r| !r.is_finished());
         d.set_count(1, 4);
+        assert!(waited, "no read returns during a write");
         assert_eq!(
             readers.map(|r| r.join().unwrap()),
             [5, 0x8100_0000_0000_0000, 0x1001, 0x2001]
