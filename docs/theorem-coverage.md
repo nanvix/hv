@@ -730,7 +730,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     refused (#976); hv emulates a child's MOV to CR0 that switches paging (#1025), answers a child's CPUID in
     verified code (#1083), gives a memory message the guest-linear address behind the fault (#1224), and handles a
     child's IA32_DEBUGCTL writes where its MSR policy holds the register (#1249), which `lemma_route`'s premise,
-    `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283).
+    `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283). It
+    answers a child's RDMSR of the VP index's, the TSC frequency's and the reference counter's MSRs where its MSR
+    policy holds them, with hv-spec's arithmetic for reference time, in verified code (#2349).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
     (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC
