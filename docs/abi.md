@@ -803,9 +803,10 @@ end:
 - **Reference time.** A partition's reference time counts 100 ns units from the guest's TSC, the host's plus the
   partition's `TSC_OFFSET`, modulo 2^64: `(tsc × scale) >> 64`, where `scale` is `(10^7 << 64) / hz`, rounded down,
   for a TSC of `hz` Hz, as OpenVMM's emulator computes it in step 1. A RDMSR of `HV_X64_MSR_TIME_REF_COUNT` reads it
-  at the TSC as hv handles the read, and a WRMSR raises #GP. The counter is monotone in the guest's TSC: it never
-  goes backward while the offset stays the same, except when the guest's TSC wraps at 2^64, and only as far as the
-  guest's TSC itself doesn't go backward.
+  at the TSC as hv handles the read, and a WRMSR raises #GP. A change of the partition's `TSC_OFFSET` reaches the
+  counter at its next read, and a running VP's own RDTSC at its next entry, as on the forwarded path. The counter is
+  monotone in the guest's TSC: it never goes backward while the offset stays the same, except when the guest's TSC
+  wraps at 2^64, and only as far as the guest's TSC itself doesn't go backward.
 - **The reference TSC page.** `HV_X64_MSR_REFERENCE_TSC` (TLFS `HV_REFERENCE_TSC_MSR`) enables the page in bit 0 and
   names its guest page in bits 63:12. Bits 11:1 are reserved, and a write that sets one raises #GP; the MSR has no
   lock bit. A write that enables the page, or moves it, writes it in place into the frame that the child maps at the
