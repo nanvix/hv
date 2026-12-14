@@ -772,29 +772,6 @@ end:
   as when it needs the guest's identity. Setting the hypercall register takes any value without a reserved bit, the
   lock bit included, so a VMM can restore or reset it. A value that enables the page, or moves it, writes the page as
   the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no frame there that it can write.
-- **The VP index.** A child's RDMSR of `HV_X64_MSR_VP_INDEX` reads its VP's index, and of `HV_X64_MSR_TSC_FREQUENCY`
-  the TSC's frequency in Hz, which leaf `4000_0005h` reports. A WRMSR to either raises #GP, as in OpenVMM's emulator.
-- **Reference time.** A partition's reference time counts 100 ns units from the guest's TSC, the host's plus the
-  partition's `TSC_OFFSET`, modulo 2^64: `(tsc × scale) >> 64`, where `scale` is `(10^7 << 64) / hz`, rounded down,
-  for a TSC of `hz` Hz, as OpenVMM's emulator computes it in step 1. A RDMSR of `HV_X64_MSR_TIME_REF_COUNT` reads it
-  at the TSC as hv handles the read, and a WRMSR raises #GP.
-- **The reference TSC page.** `HV_X64_MSR_REFERENCE_TSC` (TLFS `HV_REFERENCE_TSC_MSR`) enables the page in bit 0 and
-  names its guest page in bits 63:12. Bits 11:1 are reserved, and a write that sets one raises #GP; the MSR has no
-  lock bit. A write that enables the page, or moves it, writes it in place, as the emulator does, into the frame that
-  the child maps at the guest page: first sequence 0, which tells a guest that reads the page meanwhile to read the
-  counter instead, then the whole page in the TLFS layout (hv-abi's `tlfs::ReferenceTscPage`): the scale, an offset
-  of 0, zeros, and last a new sequence number. A partition's sequence starts at 0 when it's created, and each page
-  that hv writes takes the next one, skipping 0. The write is atomic with respect to the partition's mapping calls,
-  and if the child maps no frame there that it can write, it raises #GP and changes nothing. hv doesn't rewrite the
-  page while it stays enabled, not even when the TSC offset changes: the guest computes reference time from its own
-  TSC, which the offset moves already, so the page and the counter agree. Disabling the page leaves its bytes.
-- **The reference TSC page's register.** `HvRegisterReferenceTsc` (0009_0017h) holds the MSR's value, as
-  `HvRegisterHypercall` holds the hypercall MSR's: zero when the partition is created, for a child whose MSR policy
-  holds fast path 4's MSRs, and `UNKNOWN_REGISTER_NAME` otherwise. Setting it takes any value without a reserved bit,
-  and one that enables the page, or moves it, writes the page as the guest's write would, or fails with
-  `INVALID_REGISTER_VALUE` if the child maps no frame there that it can write. The TLFS's `HvRegisterVpIndex` and
-  `HvRegisterTimeRefCount` aren't hv's registers, and fail with `UNKNOWN_REGISTER_NAME`: neither is state, since the
-  VMM knows each VP's index, and derives reference time from the TSC offset, as its emulator does.
 - **Flushes.** hv takes the flush calls as OpenVMM's hypercall dispatcher (`hv1_hypercall`) parses them, so the
   forwarded and the fast paths agree. The space forms are simple calls whose input is the address space, the
   flags, and the processor mask, or, in the `Ex` form, a sparse VP set, with its banks in the variable header. The
@@ -813,6 +790,42 @@ end:
     reserved flag, or a target VTL other than 0.
 - **IPIs.** Each target's APIC accepts a fixed interrupt with the call's vector, from 16 to 255, as from an x2APIC
   ICR write in physical destination mode. The call's target VTL must be 0, the only VTL that children have.
+
+### The VP index and reference time
+
+> **Status: designed, and switched off: hv-abi defines fast paths 3 and 4, and discovery reports neither bit yet.
+> Their bits, 3 and 4, and their one register, `HvRegisterReferenceTsc`, are approved provisionally on 2026-12-06 and
+> 2026-12-14 (the orchestrator, for the owner's review). ABI: v0, additive.** hv answers these synthetic MSRs itself
+> for a child whose MSR policy holds them ([enlightenments](architecture/enlightenments.md)).
+
+- **The VP index.** A child's RDMSR of `HV_X64_MSR_VP_INDEX` reads its VP's index, and of `HV_X64_MSR_TSC_FREQUENCY`
+  the TSC's frequency in Hz, which leaf `4000_0005h` reports. A WRMSR to either raises #GP, as in OpenVMM's emulator.
+- **Reference time.** A partition's reference time counts 100 ns units from the guest's TSC, the host's plus the
+  partition's `TSC_OFFSET`, modulo 2^64: `(tsc × scale) >> 64`, where `scale` is `(10^7 << 64) / hz`, rounded down,
+  for a TSC of `hz` Hz, as OpenVMM's emulator computes it in step 1. A RDMSR of `HV_X64_MSR_TIME_REF_COUNT` reads it
+  at the TSC as hv handles the read, and a WRMSR raises #GP. The counter is monotone in the guest's TSC: it never
+  goes backward while the offset stays the same, except when the guest's TSC wraps at 2^64, and only as far as the
+  guest's TSC itself doesn't go backward.
+- **The reference TSC page.** `HV_X64_MSR_REFERENCE_TSC` (TLFS `HV_REFERENCE_TSC_MSR`) enables the page in bit 0 and
+  names its guest page in bits 63:12. Bits 11:1 are reserved, and a write that sets one raises #GP; the MSR has no
+  lock bit. A write that enables the page, or moves it, writes it in place into the frame that the child maps at the
+  guest page, and leaves the bytes that OpenVMM's emulator leaves, the whole page in the TLFS layout (hv-abi's
+  `tlfs::ReferenceTscPage`): a new sequence number, the scale, an offset of 0, and zeros. hv writes sequence 0 first,
+  then the rest of the page, and the new sequence last. The emulator writes sequence 0 first too, then copies the
+  whole page at once, the new sequence included. A guest that reads sequence 0 reads the counter instead, and one
+  whose two reads of the sequence differ reads the page again. A partition's sequence starts at 0 when it's created,
+  and each page that hv writes takes the next one, skipping 0. The write is atomic with respect to the partition's
+  mapping calls, and if the child maps no frame there that it can write, it raises #GP and changes nothing. hv
+  doesn't rewrite the page while it stays enabled, not even when the TSC offset changes: the guest computes
+  reference time from its own TSC, which the offset moves already, so the page and the counter agree. Disabling the
+  page leaves its bytes.
+- **The reference TSC page's register.** `HvRegisterReferenceTsc` (0009_0017h) holds the MSR's value, as
+  `HvRegisterHypercall` holds the hypercall MSR's: zero when the partition is created, for a child whose MSR policy
+  holds fast path 4's MSRs, and `UNKNOWN_REGISTER_NAME` otherwise. Setting it takes any value without a reserved bit,
+  and one that enables the page, or moves it, writes the page as the guest's write would, or fails with
+  `INVALID_REGISTER_VALUE` if the child maps no frame there that it can write. The TLFS's `HvRegisterVpIndex` and
+  `HvRegisterTimeRefCount` aren't hv's registers, and fail with `UNKNOWN_REGISTER_NAME`: neither is state, since the
+  VMM knows each VP's index, and derives reference time from the TSC offset, as its emulator does.
 
 ## The boot protocol
 
