@@ -5,10 +5,11 @@
 //! partition calls hold (docs/architecture/partitions-and-world-switch.md, "VP run ownership").
 //!
 //! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
-//! partition's phase, its TSC offset, its MSR policy, and its hypercall page's MSRs, a slot per VP
-//! index (`slot`), and the rules by which its CPUs take the values of the MSRs that hv switches
-//! (`exits::MsrRules`), which DispatchVp checks every VP's values by. A slot's word holds the
-//! physical address of the VP's record, a frame from hv's pool, and the VP's run-owner status:
+//! partition's phase, its TSC offset, its MSR policy, its hypercall page's MSRs, and its reference
+//! TSC MSR, a slot per VP index (`slot`), and the rules by which its CPUs take the values of the
+//! MSRs that hv switches (`exits::MsrRules`), which DispatchVp checks every VP's values by. A
+//! slot's word holds the physical address of the VP's record, a frame from hv's pool, and the VP's
+//! run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
@@ -157,6 +158,7 @@ struct_with_invariants! {
         guest_os_id: AtomicU64<_, (), _>,
         hypercall_msr: AtomicU64<_, (), _>,
         page_count: AtomicU64<_, (), _>,
+        reference_tsc: AtomicU64<_, (), _>,
         empty_destinations: Counter,
     }
 
@@ -183,6 +185,10 @@ struct_with_invariants! {
         }
 
         invariant on page_count is (v: u64, g: ()) {
+            true
+        }
+
+        invariant on reference_tsc is (v: u64, g: ()) {
             true
         }
     }
@@ -276,6 +282,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             let guest_os_id = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let hypercall_msr = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let page_count = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            let reference_tsc = AtomicU64::new(Ghost(()), 0, Tracked(()));
             entries.push(
                 Entry {
                     phase,
@@ -284,6 +291,7 @@ impl<R, M: Records<R>> Directory<R, M> {
                     guest_os_id,
                     hypercall_msr,
                     page_count,
+                    reference_tsc,
                     empty_destinations: Counter::new(),
                 },
             );
@@ -511,6 +519,34 @@ impl<R, M: Records<R>> Directory<R, M> {
             count + 1
         };
         atomic_with_ghost!(&entry.page_count => store(even); ghost g => {});
+    }
+
+    /// Partition `p`'s reference TSC MSR (TLFS: `HV_X64_MSR_REFERENCE_TSC`), which DispatchVp
+    /// reads without the lock. It's one word, so a read sees it as one write left it, and is
+    /// linearized at its load.
+    pub fn reference_tsc(&self, p: u64) -> u64
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.reference_tsc => load(); ghost g => {})
+    }
+
+    /// Sets partition `p`'s reference TSC MSR to `msr`. The table stores it under its lock, last
+    /// of a write's steps, after the page, so the mirror equals the table's MSR whenever the lock
+    /// is free. A write is linearized at this store.
+    pub fn set_reference_tsc(&self, p: u64, msr: u64)
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.reference_tsc => store(msr); ghost g => {});
     }
 
     /// Sets partition `p`'s count to `count`: odd as a write of the page's MSRs leaves it partway,

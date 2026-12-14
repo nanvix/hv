@@ -4,12 +4,13 @@
 //! The partition table's port to the children's VPs (hv-partition's `Vps`), over the directory
 //! that DispatchVp reads without the table's lock (`directory`).
 //!
-//! The port keeps, under the table's lock, each partition slot's phase, TSC offset, and MSR
-//! policy, which it also publishes in the directory for DispatchVp, and each VP's slot, frames,
-//! and run page. A VP's record, in pool frames that CreateVp takes from its partition's deposits,
-//! holds its control block, the registers that hv switches beside it, its XSAVE area, and its
-//! CPUID table. The port owns a VP's record while the VP's partition is in setup, and while a call
-//! holds the VP: FinalizePartition parks every record in its slot, where DispatchVp takes it.
+//! The port keeps, under the table's lock, each partition slot's phase, TSC offset, MSR policy,
+//! and synthetic MSRs, which it also publishes in the directory for DispatchVp, and each VP's slot,
+//! frames, and run page. A VP's record, in pool frames that CreateVp takes from its partition's
+//! deposits, holds its control block, the registers that hv switches beside it, its XSAVE area,
+//! and its CPUID table. The port owns a VP's record while the VP's partition is in setup, and
+//! while a call holds the VP: FinalizePartition parks every record in its slot, where DispatchVp
+//! takes it.
 //!
 //! The VPs' view is the lock holder's (hv-partition's `ports::vps`): the port refreshes a VP's
 //! registers and activity from its record when it holds the VP. The proofs (`spec`, `proofs`)
@@ -83,6 +84,7 @@ use crate::directory::{self, Directory, MAX_VPS, Records};
 #[cfg(verus_only)]
 use crate::record::spec::enterable;
 use crate::record::{CpuidTable, Record, XsaveArea};
+use crate::time;
 #[cfg(verus_only)]
 use policy::spec::{lemma_limits_reset, limits_ok};
 #[cfg(verus_only)]
@@ -152,14 +154,33 @@ struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     mark: Tracked<LocalHistory::mark>,
 }
 
+/// A partition slot's synthetic MSRs, which the directory mirrors for DispatchVp: the hypercall
+/// page's guest OS ID and hypercall MSR, and the reference TSC MSR, with the sequence number of the
+/// reference TSC page that hv last wrote for the partition, 0 for none.
+#[derive(Clone, Copy)]
+struct PageMsrs {
+    guest_os_id: u64,
+    hypercall: u64,
+    reference_tsc: u64,
+    sequence: u32,
+}
+
+/// A new partition's synthetic MSRs.
+const NO_PAGE_MSRS: PageMsrs = PageMsrs {
+    guest_os_id: 0,
+    hypercall: 0,
+    reference_tsc: 0,
+    sequence: 0,
+};
+
 /// The port.
 pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> {
     directory: &'static Directory<Record<B>, M>,
-    /// Each partition slot's phase, TSC offset, and hypercall page's MSRs (the guest OS ID, and
-    /// the hypercall MSR), which the directory mirrors for DispatchVp.
+    /// Each partition slot's phase, TSC offset, and synthetic MSRs, which the directory mirrors
+    /// for DispatchVp.
     phases: Vec<directory::Phase>,
     offsets: Vec<u64>,
-    pages: Vec<(u64, u64)>,
+    pages: Vec<PageMsrs>,
     /// Scratch for a changed TSC offset's target mask, reserved once, under the table lock.
     rearm_words: Vec<u64>,
     /// Each partition slot's flag of whether hv keeps its hypercall page: whether its MSR policy
@@ -751,7 +772,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         let n = capacity as usize;
         let mut phases: Vec<directory::Phase> = Vec::with_capacity(n);
         let mut offsets: Vec<u64> = Vec::with_capacity(n);
-        let mut pages: Vec<(u64, u64)> = Vec::with_capacity(n);
+        let mut pages: Vec<PageMsrs> = Vec::with_capacity(n);
         let mut keeps: Vec<bool> = Vec::with_capacity(n);
         let mut tops: Vec<u32> = Vec::with_capacity(n);
         let mut p: usize = 0;
@@ -770,7 +791,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         {
             phases.push(directory::Phase::None);
             offsets.push(0);
-            pages.push((0, 0));
+            pages.push(NO_PAGE_MSRS);
             keeps.push(false);
             tops.push(0);
             p += 1;
@@ -1027,9 +1048,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     closed spec fn hypercall_page(&self, p: nat) -> HypercallPage {
         if p < self.pages.len() {
             HypercallPage {
-                guest_os_id: self.pages[p as int].0 as nat,
-                msr: self.pages[p as int].1 as nat,
-                reference_tsc: 0,
+                guest_os_id: self.pages[p as int].guest_os_id as nat,
+                msr: self.pages[p as int].hypercall as nat,
+                reference_tsc: self.pages[p as int].reference_tsc as nat,
             }
         } else {
             HypercallPage { guest_os_id: 0, msr: 0, reference_tsc: 0 }
@@ -1125,11 +1146,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let ghost before = *self;
         self.phases.set(p as usize, directory::Phase::Setup);
         self.offsets.set(p as usize, 0);
-        self.pages.set(p as usize, (0, 0));
+        self.pages.set(p as usize, NO_PAGE_MSRS);
         self.keeps.set(p as usize, false);
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
         self.directory.set_tsc_offset(p as u64, 0);
         self.directory.set_page_msrs(p as u64, 0, 0);
+        self.directory.set_reference_tsc(p as u64, 0);
         self.directory.set_msrs(p as u64, policy::default());
         self.directory.set_phase(p as u64, directory::Phase::Setup);
         proof {
@@ -2719,7 +2741,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     fn page_msrs(&self, p: u16) -> (r: (u64, u64)) {
-        self.pages[p as usize]
+        let msrs = self.pages[p as usize];
+        (msrs.guest_os_id, msrs.hypercall)
     }
 
     fn keeps_page(&self, p: u16) -> (r: bool) {
@@ -2728,8 +2751,30 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
     fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
         let ghost before = *self;
-        self.pages.set(p as usize, (guest_os_id, msr));
+        let msrs = PageMsrs { guest_os_id, hypercall: msr, ..self.pages[p as usize] };
+        self.pages.set(p as usize, msrs);
         self.directory.set_page_msrs(p as u64, guest_os_id, msr);
+        proof {
+            Self::lemma_unchanged(before, *self);
+        }
+    }
+
+    fn tsc_page_msr(&self, p: u16) -> (r: u64) {
+        self.pages[p as usize].reference_tsc
+    }
+
+    fn set_tsc_page_msr(&mut self, frames: &Frames, p: u16, msr: u64, page: Option<u64>) {
+        let ghost before = *self;
+        let mut msrs = self.pages[p as usize];
+        if let Some(page) = page {
+            let _ = frames;
+            msrs.sequence = time::next_sequence(msrs.sequence);
+            // SAFETY: the partition table checked that `page` is the root's RAM.
+            unsafe { M::write_tsc_page(page, msrs.sequence, time::scale(M::tsc_frequency())) }
+        }
+        msrs.reference_tsc = msr;
+        self.pages.set(p as usize, msrs);
+        self.directory.set_reference_tsc(p as u64, msr);
         proof {
             Self::lemma_unchanged(before, *self);
         }
