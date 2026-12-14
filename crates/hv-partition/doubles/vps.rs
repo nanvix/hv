@@ -33,6 +33,10 @@ pub struct Record {
     pub nested_root: u64,
 }
 
+/// A write of the words that a child's dispatches read without the lock: the child, the TSC offset
+/// that it sets, and the hypercall page's MSRs that it sets, the guest OS ID and the hypercall MSR.
+pub type WordWrite = (u16, Option<u64>, Option<(u64, u64)>);
+
 #[derive(Default)]
 pub struct Directory {
     pub phases: BTreeMap<u16, Phase>,
@@ -73,6 +77,8 @@ pub struct Directory {
     pub page_msrs: BTreeMap<u16, (u64, u64)>,
     /// The children's reference TSC MSRs.
     pub tsc_page_msrs: BTreeMap<u16, u64>,
+    /// The writes, in order, of the words that the children's dispatches read without the lock.
+    pub word_writes: Vec<WordWrite>,
     /// The MSR ranges of the children whose VMM set an MSR policy.
     pub msr_policies: BTreeMap<u16, Vec<(u32, u32)>>,
     /// The VPs' CPUID tables.
@@ -656,6 +662,7 @@ impl Vps for Directory {
     fn set_tsc_offset(&mut self, p: u16, offset: u64) {
         assert!(self.phases.contains_key(&p));
         self.tsc_offsets.insert(p, offset);
+        self.word_writes.push((p, Some(offset), None));
     }
 
     fn page_msrs(&self, p: u16) -> (u64, u64) {
@@ -675,9 +682,13 @@ impl Vps for Directory {
         holds(MSR_GUEST_OS_ID) && holds(MSR_HYPERCALL)
     }
 
-    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
+    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64, offset: Option<u64>) {
         assert!(self.phases.contains_key(&p));
         self.page_msrs.insert(p, (guest_os_id, msr));
+        if let Some(offset) = offset {
+            self.tsc_offsets.insert(p, offset);
+        }
+        self.word_writes.push((p, offset, Some((guest_os_id, msr))));
     }
 
     fn tsc_page_msr(&self, p: u16) -> u64 {

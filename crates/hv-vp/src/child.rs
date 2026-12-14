@@ -722,10 +722,9 @@ pub trait Host<B: ControlBlock> {
     /// The value of the synthetic MSR `msr` that places a page, `MSR_GUEST_OS_ID`,
     /// `MSR_HYPERCALL`, or `MSR_REFERENCE_TSC`, of the VP's partition, as the VP directory's mirror
     /// holds it, which the run reads without the partition table's lock. A write stores the mirror
-    /// last of its locked steps (`page_msr`), after the page, and a read of the hypercall page's
-    /// MSRs retries while a write stores them (hv-vp's `Directory`), so it sees the MSRs as one
-    /// write left them: the old values, or the new ones with the page written. The reference TSC
-    /// MSR is one word, which a read takes at once.
+    /// last of its locked steps (`page_msr`), after the page, and a read retries while a write
+    /// stores the partition's words (hv-vp's `Directory`), so it sees the MSRs as one write left
+    /// them: the old values, or the new ones with the page written.
     fn page_read(&self, msr: u32) -> u64;
 
     /// A WRMSR of `value` to the synthetic MSR `msr` that places a page, `MSR_GUEST_OS_ID`,

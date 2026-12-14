@@ -460,12 +460,14 @@ pub fn write<V: Vps>(
 
 /// Sets the hypercall page's MSRs of child `p` that SetVpRegisters' pairs set, to `hypercall`
 /// and `guest_os_id`, the values that `regs`, the call's registers, gives them, and keeps the
-/// other: hv-spec's `set_page`. A call that sets neither keeps the page.
+/// other: hv-spec's `set_page`; and its TSC offset to `offset`, if the call sets the TSC, in the
+/// same write, which the child's dispatches see whole. A call that sets none of them keeps them.
 pub fn write_page_regs<V: Vps>(
     vps: &mut V,
     p: u16,
     hypercall: Option<u128>,
     guest_os_id: Option<u128>,
+    offset: Option<u64>,
     Ghost(regs): Ghost<Regs>,
 )
     requires
@@ -485,7 +487,10 @@ pub fn write_page_regs<V: Vps>(
         final(vps).hypercall_page(p as nat) == set_page(old(vps).hypercall_page(p as nat), regs),
         forall|q: nat|
             q != p ==> #[trigger] final(vps).hypercall_page(q) == old(vps).hypercall_page(q),
-        forall|q: nat| #[trigger] final(vps).tsc_offset(q) == old(vps).tsc_offset(q),
+        offset is None ==> forall|q: nat| #[trigger]
+            final(vps).tsc_offset(q) == old(vps).tsc_offset(q),
+        offset matches Some(o) ==> final(vps).tsc_offset(p as nat) == o,
+        forall|q: nat| q != p ==> #[trigger] final(vps).tsc_offset(q) == old(vps).tsc_offset(q),
         forall|q: nat| #[trigger] final(vps).msrs(q) == old(vps).msrs(q),
         forall|q: nat| #[trigger] final(vps).phase(q) == old(vps).phase(q),
         forall|q: nat| #[trigger] final(vps).vps(q) == old(vps).vps(q),
@@ -494,6 +499,9 @@ pub fn write_page_regs<V: Vps>(
             final(vps).parked_shut(q, j) == old(vps).parked_shut(q, j),
 {
     if hypercall.is_none() && guest_os_id.is_none() {
+        if let Some(o) = offset {
+            vps.set_tsc_offset(p, o);
+        }
         return;
     }
     let (id, msr) = vps.page_msrs(p);
@@ -505,7 +513,7 @@ pub fn write_page_regs<V: Vps>(
         Some(value) => value as u64,
         None => msr,
     };
-    vps.set_page_msrs(p, id, msr);
+    vps.set_page_msrs(p, id, msr, offset);
 }
 
 } // verus!

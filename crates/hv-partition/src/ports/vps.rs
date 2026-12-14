@@ -1181,9 +1181,10 @@ pub trait Vps: Sized {
     ;
 
     /// Sets the hypercall page's MSRs of child `p`, which its VPs' dispatches read from then on:
-    /// the guest OS ID to `guest_os_id`, and the hypercall MSR to `msr`. The reference TSC page's
-    /// MSR stays.
-    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64)
+    /// the guest OS ID to `guest_os_id`, and the hypercall MSR to `msr`; and its TSC offset to
+    /// `offset`, if given, in the same write, which the dispatches see whole. The reference TSC
+    /// page's MSR stays.
+    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64, offset: Option<u64>)
         requires
             old(self).wf(),
             old(self).phase(p as nat) is Some,
@@ -1198,7 +1199,11 @@ pub trait Vps: Sized {
             }),
             forall|q: nat|
                 q != p ==> #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
-            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            offset is None ==> forall|q: nat| #[trigger]
+                final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            offset matches Some(o) ==> final(self).tsc_offset(p as nat) == o,
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),

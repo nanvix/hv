@@ -292,7 +292,7 @@ fn the_hypercall_pages_registers_read_as_the_childs_page_through_any_of_its_vps(
     t.vps
         .msr_policies
         .insert(1, [(0x4000_0000, 0x4000_0001)].into());
-    t.vps.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001);
+    t.vps.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001, None);
     for index in [0, 1] {
         assert_eq!(
             get_vp_registers(&mut t, 1, index, &[HYPERCALL, RIP, GUEST_OS_ID], &[]),
