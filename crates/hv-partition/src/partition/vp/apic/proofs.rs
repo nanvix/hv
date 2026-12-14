@@ -433,8 +433,9 @@ pub(super) proof fn lemma_apic_unchecked<V: Vps>(
 /// fold of the input's `pairs` (`ports::spec::apic_fold`): its registers, the register page's
 /// fields `dirty` with the interrupt state `state` that a dirty RIP takes, below the fold's writes
 /// and the record's registers, `rec`'s, give the TSC and the hypercall page's registers as `rec`
-/// does, and the call is valid in `s`, with output `out`. The VP that the side's write and then
-/// the record's writes leave is hv-spec's SetVpState of them (`ports::fold::lemma_set_state`).
+/// does, and the call is valid in `s`, with any output that sets a TSC offset exactly when `rec`
+/// sets the TSC. The VP that the side's write and then the record's writes leave is hv-spec's
+/// SetVpState of them (`ports::fold::lemma_set_state`).
 pub(super) proof fn lemma_apic_set<V: Vps>(
     pre: State,
     s: State,
@@ -443,7 +444,6 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
     dirty: &[(u32, u128)],
     state: Option<u128>,
     rec: &[(u32, u128)],
-    out: Output,
 )
     requires
         s == pre.with_vp(v, s.vp(v)),
@@ -468,11 +468,6 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
                 pr[h] as nat,
             )
         }),
-        if regs_of(rec@).contains_key(TSC as nat) {
-            out is Value
-        } else {
-            out is None
-        },
     ensures
         ({
             let call = apic_registers::<V>(s, v, pairs@, regs_of(dirty@));
@@ -481,7 +476,12 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
             let rr = regs_of(rec@);
             &&& apic_checks::<V>(s, v, pairs@, regs_of(dirty@))
             &&& valid(s, call)
-            &&& output(s, call, out)
+            &&& forall|out: Output|
+                (if rr.contains_key(TSC as nat) {
+                    out is Value
+                } else {
+                    out is None
+                }) ==> #[trigger] output(s, call, out)
             &&& call->activity == act
             &&& call->regs.contains_key(TSC as nat) == rr.contains_key(TSC as nat)
             &&& call->regs.contains_key(HYPERCALL as nat) == rr.contains_key(HYPERCALL as nat)
