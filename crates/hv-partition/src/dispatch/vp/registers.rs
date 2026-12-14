@@ -22,7 +22,9 @@ use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::vp::{assoc_reserved_zero, assocs, known_register, vp_register};
+use hv_spec::abi::decode::vp::{
+    assoc_reserved_zero, assocs, dirty_wf, known_register, vp_register,
+};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, value};
 #[cfg(verus_only)]
@@ -489,16 +491,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(names@[j] == le_u32(input@, 16 + 4 * j));
             }
         }
-        self.get_registers_named(pre, me, input, output, names)
+        self.get_registers_named(pre, me, input, output, names, &mut page)
     }
 
     /// GET_VP_REGISTERS from input page `input`, from CPU `me`, into `output`, once its decoding
     /// found `names`, the page's register names, each a register of the VP that the header names:
-    /// the table's read of them, and their values in the output, 16 bytes each, in order. It
-    /// returns what `get_vp_registers_call` does. The decoding and the read are apart, each in a
-    /// query of its own, as #2316 split the partition calls: together, the read's contract, the
-    /// decoding's refusals, and their loop made one query that ran past the rlimit under some of
-    /// Z3's seeds once #2347 grew the fast paths.
+    /// the table's read of them, and their values in the output, 16 bytes each, in order, with
+    /// `page`, a page that sets no reserved dirty bit, for the table's copy of the VP's register
+    /// page. It returns what `get_vp_registers_call` does. The decoding and the read are apart,
+    /// each in a query of its own, as #2316 split the partition calls: together, the read's
+    /// contract, the decoding's refusals, and their loop made one query that ran past the rlimit
+    /// under some of Z3's seeds once #2347 grew the fast paths.
     #[verifier::spinoff_prover]
     fn get_registers_named(
         &mut self,
@@ -507,12 +510,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         input: &Page,
         output: &mut Page,
         names: &[u32],
+        page: &mut Page,
     ) -> (r: Ran)
         requires
             old(self).refines(pre@),
             inv(pre@),
             forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
             names@.len() == le_u32(input@, 12) <= GET_REGISTERS_MAX,
+            dirty_wf(old(page)@),
             forall|j: int|
                 0 <= j < names@.len() ==> #[trigger] names@[j] == le_u32(input@, 16 + 4 * j),
             forall|j: int|
@@ -550,10 +555,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
     {
         let count = names.len() as u32;
-        let mut page = [0u8;4096];
         let mut values = [0u128;GET_REGISTERS_MAX as usize];
         proof {
-            vp_proofs::lemma_zero_page(page@);
             assert(names@.take(count as int) =~= names@);
             vp_proofs::lemma_names(input@, names@, count as nat);
             reveal(tsc_register);
@@ -563,7 +566,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             p,
             index,
             names,
-            &mut page,
+            page,
             &mut values,
             me,
             pre,
