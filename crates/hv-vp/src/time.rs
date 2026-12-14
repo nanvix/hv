@@ -1,0 +1,51 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Reference time's arithmetic, for the enlightenments' fast path 4 (docs/abi.md, "Enlightenment
+//! fast paths"): the reference TSC page's scale for the TSC's frequency, and reference time at a
+//! TSC, as hv-spec's `exit::time` defines them and OpenVMM's emulator computes them, in 128 bits
+//! where a product needs them, so that the fast path and the forwarded one agree to the unit.
+
+use vstd::prelude::*;
+
+use hv_abi_verus::tlfs::REFERENCE_TIME_HZ;
+#[cfg(verus_only)]
+use hv_spec::exit::time::{scale as spec_scale, scaled as spec_scaled};
+
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// 2^64, by which a 64.64 fixed-point product is shifted down.
+const TWO_64: u128 = 0x1_0000_0000_0000_0000;
+
+/// The reference TSC page's scale for a TSC of `hz` Hz (hv-spec's `exit::time::scale`): the
+/// reference time's 100 ns units per TSC tick, `(10^7 << 64) / hz` rounded down, cut to 64 bits as
+/// OpenVMM's emulator cuts it, and 0 for no frequency.
+pub fn scale(hz: u64) -> (s: u64)
+    ensures
+        s as nat == spec_scale(hz as nat),
+{
+    if hz == 0 {
+        return 0;
+    }
+    let units = REFERENCE_TIME_HZ as u128 * TWO_64;
+    (units / hz as u128 % TWO_64) as u64
+}
+
+/// Reference time at TSC `tsc`, with scale `scale` (hv-spec's `exit::time::scaled`):
+/// `(tsc * scale) >> 64`, which fits in 64 bits.
+pub fn scaled(tsc: u64, scale: u64) -> (t: u64)
+    ensures
+        t as nat == spec_scaled(tsc as nat, scale as nat),
+{
+    proof {
+        proofs::lemma_product(tsc, scale);
+    }
+    (tsc as u128 * scale as u128 / TWO_64) as u64
+}
+
+} // verus!

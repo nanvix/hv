@@ -34,7 +34,9 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::hypercall_msr::ENABLE;
-use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
+use hv_abi_verus::policy::{
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY, MSR_VP_INDEX,
+};
 use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::cr::CrState;
 use hv_shootdown::partition::Kick;
@@ -99,6 +101,7 @@ use crate::switch::inject::lemma_record_agrees;
 use crate::switch::spec::apic_msr as spec_apic_msr;
 #[cfg(verus_keep_ghost)]
 use crate::switch::stage_b::lemma_record_agrees_b;
+use crate::time;
 #[cfg(verus_only)]
 use crate::vps::regs::Loc;
 #[cfg(verus_only)]
@@ -616,6 +619,10 @@ pub trait Host<B: ControlBlock> {
     /// timer expires at the VP's TSC, and the run page reports its deadline in the root's.
     fn tsc(&self) -> u64;
 
+    /// The TSC's frequency in Hz, which hv calibrated at boot and its discovery leaf 4000_0005h
+    /// reports (hv-spec's `Platform::tsc_frequency`), at which every VP's TSC counts too.
+    fn tsc_frequency(&self) -> u64;
+
     /// For a stage B VP: the run page's `armed`, as `inputs` read it, once per dispatch: the root's
     /// TSC at which hvdrv's timer for the VP is armed, 0 for none, and `u64::MAX` for a deadline
     /// beyond the TSC's reach, which hvdrv takes as armed with no timer.
@@ -1027,6 +1034,112 @@ fn page_access<B: ControlBlock, H: Host<B>>(
         }
     }
     Handled::Done
+}
+
+/// Handles a child's RDMSR or WRMSR of a synthetic MSR that the guest only reads, `msr`:
+/// `MSR_VP_INDEX`, `MSR_TSC_FREQUENCY`, or `MSR_TIME_REF_COUNT`, which the partition's MSR policy
+/// covers (hv-spec's `exit::time::time_access`, whose registers' part it is). An RDMSR of `len`
+/// bytes completes with its value in EDX:EAX (`msr_read`): the index of the VP, `vp`; the TSC's
+/// frequency; or the partition's reference time at the VP's TSC, the host's plus the partition's
+/// offset, scaled to 100 ns units as the reference TSC page has the guest scale it
+/// (`time::scaled`). A WRMSR raises #GP and changes nothing (`msr_refused`). A ready block stays
+/// ready.
+fn read_only_access<B: ControlBlock, H: Host<B>>(
+    block: &mut B,
+    host: &H,
+    vp: u8,
+    msr: u32,
+    write: bool,
+    len: u8,
+) -> (h: Handled)
+    ensures
+        final(block).placement() == old(block).placement(),
+        if !write {
+            h == Handled::Done && exists|v: u64|
+                final(block).guest() == completed(with_edx_eax(old(block).guest(), v), len)
+        } else {
+            h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(block) == *old(
+                block,
+            )
+        },
+        !write && msr == MSR_VP_INDEX ==> final(block).guest() == completed(
+            with_edx_eax(old(block).guest(), vp as u64),
+            len,
+        ),
+        forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
+{
+    if write {
+        return Handled::Raise { vector: 13, error_code: Some(0) };
+    }
+    let ghost before = *block;
+    let v = if msr == MSR_VP_INDEX {
+        vp as u64
+    } else if msr == MSR_TSC_FREQUENCY {
+        host.tsc_frequency()
+    } else {
+        let tsc = host.tsc().wrapping_add(host.tsc_offset());
+        time::scaled(tsc, time::scale(host.tsc_frequency()))
+    };
+    block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
+    block.set_reg(Reg::Gpr(2), v >> 32);
+    proof {
+        assert(block.guest() == with_edx_eax(before.guest(), v));
+    }
+    complete(block, len);
+    proof {
+        assert(block.guest() == completed(with_edx_eax(before.guest(), v), len));
+        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(*block, caps) by {
+            proofs::lemma_kept(before, *block, caps);
+        }
+    }
+    Handled::Done
+}
+
+/// The synthetic MSR that exit `exit` accesses, and whether it writes it, if hv answers it in the
+/// run once the partition's MSR policy covers it: the hypercall page's (`page_access`), or one that
+/// the guest only reads (`read_only_access`).
+fn synthetic(exit: Exit) -> Option<(u32, bool)> {
+    match exit {
+        Exit::Msr { msr, write } => if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr
+            == MSR_VP_INDEX || msr == MSR_TSC_FREQUENCY || msr == MSR_TIME_REF_COUNT {
+            Some((msr, write))
+        } else {
+            None
+        },
+        _ => None,
+    }
+}
+
+/// Handles a child's RDMSR or WRMSR of the synthetic MSR `msr`, which the partition's MSR policy
+/// covers (`synthetic`): the hypercall page's (`page_access`), or one that the guest only reads,
+/// of VP `vp` or its partition (`read_only_access`). A ready block stays ready.
+fn synthetic_access<B: ControlBlock, H: Host<B>>(
+    block: &mut B,
+    host: &mut H,
+    vp: u8,
+    msr: u32,
+    write: bool,
+    len: u8,
+) -> (h: Handled)
+    ensures
+        final(block).placement() == old(block).placement(),
+        if !write {
+            h == Handled::Done && exists|v: u64|
+                final(block).guest() == completed(with_edx_eax(old(block).guest(), v), len)
+        } else if h == Handled::Done {
+            final(block).guest() == completed(old(block).guest(), len)
+        } else {
+            h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(block) == *old(
+                block,
+            )
+        },
+        forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
+{
+    if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL {
+        page_access::<B, H>(block, host, msr, write, len)
+    } else {
+        read_only_access::<B, H>(block, host, vp, msr, write, len)
+    }
 }
 
 /// Whether the TLFS refuses the child's VMCALL with #UD, for a partition whose hypercall page hv
@@ -1810,15 +1923,9 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 Exit::Msr { msr, write } => (write && msr == IA32_DEBUGCTL, msr == IA32_SPEC_CTRL),
                 _ => (false, false),
             };
-            // The hypercall page's MSRs, which the partition holds for all its VPs.
-            let page = match info.exit {
-                Exit::Msr { msr, write } => if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL {
-                    Some((msr, write))
-                } else {
-                    None
-                },
-                _ => None,
-            };
+            // The synthetic MSRs that hv answers in the run: the hypercall page's, which the
+            // partition holds for all its VPs, and those that the guest only reads.
+            let page = synthetic(info.exit);
             // A stage B VP's accesses to its vLAPIC, which hv serves whatever the policy holds.
             let apic = if rec.apic {
                 vlapic_op(info.exit)
@@ -1863,7 +1970,14 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 // where it is.
                 Handled::Raise { vector: 6, error_code: None }
             } else if let Some((msr, write)) = page {
-                page_access::<P::Block, H>(&mut rec.block, host, msr, write, info.insn_len)
+                synthetic_access::<P::Block, H>(
+                    &mut rec.block,
+                    host,
+                    bus.bus().vp,
+                    msr,
+                    write,
+                    info.insn_len,
+                )
             } else if let Exit::CrAccess { cr, op } = info.exit {
                 cr_access(rec, cr, op, info.insn_len)
             } else {
