@@ -632,8 +632,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     VP index and reference time, fast paths 3 and 4 (#2058): hv-abi's four MSRs, the reference TSC page's MSR,
     layout, and register, and the fast paths' bits (#2347); in the model, a child's accesses to the four MSRs, whose
     exit carries the host's TSC as an input, the TSC page's MSR among the partition's synthetic MSRs, the lemmas that
-    the counter agrees with the page's formula and never goes backward while the TSC offset stays, monotone in the
-    guest's TSC, and that the scale fits in 64 bits wherever hv has fast path 4, which needs a TSC faster than
+    the counter agrees with the page's formula and is monotone in the guest's TSC, never going backward while the
+    offset stays the same, except when the guest's TSC wraps at 2^64, and only as far as the guest's TSC itself
+    doesn't go backward, and that the scale fits in 64 bits wherever hv has fast path 4, which needs a TSC faster than
     10 MHz (`inv_platform`, `exit::time::proofs`, #2348), spec-model.
   - The glue's pieces: the root VMCALL glue, which hands a root VMCALL to the verified dispatcher and applies the
     result (#679), and the adapters for children's EPTs and the root's identity domain

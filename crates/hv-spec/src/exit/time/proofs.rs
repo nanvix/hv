@@ -23,9 +23,10 @@ pub proof fn lemma_page_agrees(part: Partition, tsc: nat, hz: nat)
 {
 }
 
-/// Reference time never goes backward while the TSC offset stays: in a partition, a read at a
-/// guest TSC no earlier than another's reads no less. It's a fact about the guest's TSC alone,
-/// whatever the TSC's frequency.
+/// The counter is monotone in the guest's TSC: it never goes backward while the offset stays the
+/// same, except when the guest's TSC wraps at 2^64, and only as far as the guest's TSC itself
+/// doesn't go backward. In a partition, a read at a guest TSC no earlier than another's reads no
+/// less, whatever the TSC's frequency.
 pub proof fn lemma_monotonic(part: Partition, tsc1: nat, tsc2: nat, hz: nat)
     requires
         guest_tsc(part, tsc1) <= guest_tsc(part, tsc2),
