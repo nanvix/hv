@@ -60,7 +60,7 @@ use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::ports::space;
-use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, watchdog};
+use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, tsc, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
 /// binding per CPU, which only that CPU uses, for all of its dispatches, as `dispatch`'s flush
@@ -821,6 +821,12 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
 
     fn tsc(&self) -> u64 {
         cpu::read_tsc()
+    }
+
+    fn tsc_frequency(&self) -> u64 {
+        // The frequency that boot calibrated, which never changes afterwards, and which discovery's
+        // leaf 4000_0005h reports (`root::Facts::tsc_hz`).
+        tsc::hz()
     }
 
     fn armed(&self) -> u64 {

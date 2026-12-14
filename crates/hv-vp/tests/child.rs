@@ -161,6 +161,11 @@ struct Hv<'a> {
     spec_ctrl: bool,
     /// The partition's MSR policy holds the hypercall page's MSRs.
     page: bool,
+    /// The partition's MSR policy holds the VP index's and reference time's MSRs that the guest
+    /// only reads.
+    read_only: bool,
+    /// The TSC's frequency, in Hz.
+    hz: u64,
     /// The partition's guest OS ID and hypercall MSR, as the VP directory's mirror holds them.
     page_msrs: (u64, u64),
     /// The partition table refuses the page's MSR writes.
@@ -320,6 +325,10 @@ impl Host<Block> for Hv<'_> {
         self.tsc
     }
 
+    fn tsc_frequency(&self) -> u64 {
+        self.hz
+    }
+
     fn armed(&self) -> u64 {
         self.armed
     }
@@ -359,6 +368,7 @@ impl Host<Block> for Hv<'_> {
             || (msr == 0x1d9 && self.debugctl)
             || (msr == 0x48 && self.spec_ctrl)
             || (msr >> 1 == GUEST_OS_ID >> 1 && self.page)
+            || (READ_ONLY.contains(&msr) && self.read_only)
     }
 
     fn page_read(&self, msr: u32) -> u64 {
@@ -1422,6 +1432,68 @@ fn hv_completes_a_page_msr_write_that_the_partition_takes_and_raises_gp_otherwis
         (exit(page(HYPERCALL, true), 2), 0, true)
     );
     assert!(hv.page_writes.is_empty());
+}
+
+/// The synthetic MSRs that the guest only reads: the VP index, the reference counter, and the TSC
+/// frequency.
+const VP_INDEX: u32 = 0x4000_0002;
+const TIME_REF_COUNT: u32 = 0x4000_0020;
+const TSC_FREQUENCY: u32 = 0x4000_0022;
+const READ_ONLY: [u32; 3] = [VP_INDEX, TIME_REF_COUNT, TSC_FREQUENCY];
+
+#[test]
+fn hv_answers_the_vp_index_the_tsc_frequency_and_reference_time() {
+    // The guest's TSC is the host's, 3 * 10^9, plus an offset of -10^9, wrapping: 2 * 10^9 ticks of
+    // a 1 GHz TSC, a hair under 2 * 10^7 units of 100 ns, since the scale rounds down.
+    let cases = [
+        (VP_INDEX, 5),
+        (TSC_FREQUENCY, 1_000_000_000),
+        (TIME_REF_COUNT, 19_999_999),
+    ];
+    for (msr, value) in cases {
+        let (mut cpu, mut rec) = child([Run::exit(page(msr, false), 2), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), u64::MAX);
+        rec.block.set_reg(Reg::Gpr(2), u64::MAX);
+        let mut hv = Hv {
+            read_only: true,
+            vp: 5,
+            hz: 1_000_000_000,
+            tsc: 3_000_000_000,
+            offset: 1_000_000_000u64.wrapping_neg(),
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        let regs = [0, 2].map(|n| rec.block.reg(Reg::Gpr(n)));
+        assert_eq!(regs, [value & 0xffff_ffff, value >> 32], "MSR {msr:#x}");
+        assert_eq!(rec.block.reg(Reg::Rip), 2);
+        assert!(rec.block.injected.is_empty());
+    }
+}
+
+#[test]
+fn hv_raises_gp_for_a_write_to_an_msr_that_the_guest_only_reads() {
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    for msr in READ_ONLY {
+        let (mut cpu, mut rec) = child([Run::exit(page(msr, true), 2), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        let mut hv = Hv {
+            read_only: true,
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        assert_eq!(rec.block.injected, [gp], "MSR {msr:#x}");
+        assert_eq!(rec.block.reg(Reg::Rip), 0);
+        // Without them in the policy, the VMM gets the access.
+        let (mut cpu, mut rec) = child([Run::exit(page(msr, false), 2)]);
+        let mut hv = Hv::default();
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv),
+            (exit(page(msr, false), 2), 0, true)
+        );
+    }
 }
 
 #[test]

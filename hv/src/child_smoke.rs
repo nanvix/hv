@@ -334,6 +334,11 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         0
     }
 
+    // The smoke test's partition covers no MSR, so its run never reads the frequency either.
+    fn tsc_frequency(&self) -> u64 {
+        0
+    }
+
     fn armed(&self) -> u64 {
         0
     }

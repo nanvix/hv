@@ -254,7 +254,13 @@ that stays unproven; see each path's "Nothing checks".
      SetVpRegisters' included. A lock-free read of the mirror retries while the count is odd or changes, so it sees
      no write half done, and the VP's completion stays pending, unobservable, until the run applies it. Other CPUs'
      runs may then see the page change between a view and the actual state, as T7's `vps_run` allows for a partition
-     that keeps its page;
+     that keeps its page. A read of the MSRs that the guest only reads, the VP index's, the TSC frequency's, and the
+     reference counter's (`exit::time::time_access`), takes no lock: the counter's read loads the partition's TSC
+     offset from the VP directory, as each entry does, and is linearized at that load, with the host's TSC that the
+     run reads as the step's input, which the model leaves free. One exception stays open: a SetVpRegisters that
+     sets the TSC with either of the page's MSRs stores the offset before the mirror's odd count, at whose end the
+     call is linearized, so a counter read whose load falls between them reads the new offset early. No counter read
+     takes this path while fast path 4 is off, and #2058 closes it before fast path 4 turns on;
   4. the exit that returns the CPU to the root, with the exit message.
 
   No T7 refinement of this sequence exists yet. #912, on main, maps a parked VP's record to hv-spec's model of the

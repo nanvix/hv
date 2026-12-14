@@ -731,7 +731,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     refused (#976); hv emulates a child's MOV to CR0 that switches paging (#1025), answers a child's CPUID in
     verified code (#1083), gives a memory message the guest-linear address behind the fault (#1224), and handles a
     child's IA32_DEBUGCTL writes where its MSR policy holds the register (#1249), which `lemma_route`'s premise,
-    `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283).
+    `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283). It
+    answers a child's RDMSR of the VP index's, the TSC frequency's and the reference counter's MSRs where its MSR
+    policy holds them, in verified code (#2349): the value is `child::read_only_value` of the VP's index and of the
+    host's TSC, the partition's offset and the TSC's frequency as the run reads them, which is hv-spec's
+    `time::time_value` where those are the model's. That they are rests on DispatchVp's glue: `Host::tsc`,
+    `Host::tsc_offset`, and `Host::frequency`, the `ensures` of `tsc_frequency`.
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
     (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC
@@ -797,6 +802,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     in the VP calls, and discovery's fast-path leaf, 4000_0006h's EAX, with the highest leaf reaching it once hv has
     a fast path (hypercall-core); a child's VMCALLs, page MSRs, and remote flushes in its run loop (world-switch);
     and the IPI fast path, which needs hv's own APICs (stage B).
+  - Reference time's counter against a SetVpRegisters that sets the TSC with either of the hypercall page's MSRs:
+    the call stores the partition's offset before the page MSRs' count window, at whose last store it's linearized,
+    so a counter read that loads the offset in between reads the new offset early (#2349's DispatchVp row). No
+    counter read takes this path while fast path 4 is off. #2058 closes it before fast path 4 turns on, with one
+    window for the offset, the reference TSC MSR and the page's MSRs, which the counter's and the MSR's reads take
+    under the count.
 
 ## T8: VM-entry validity
 
