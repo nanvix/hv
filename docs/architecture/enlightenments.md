@@ -286,8 +286,10 @@ sequenceDiagram
 
 - **The offset moves the guest's TSC, not the page.** When the VMM changes the TSC offset, the guest's TSC jumps, and
   reference time with it, on the page and in the counter alike, so hv never rewrites the page while it stays
-  enabled. The counter agrees with the page's formula, and never goes backward while the offset stays, as a fact
-  about the guest's TSC: reference time is monotone in it. The model needs no assumption about the hardware's TSC.
+  enabled. The counter agrees with the page's formula. The counter is monotone in the guest's TSC: it never goes
+  backward while the offset stays the same, except when the guest's TSC wraps at 2^64, and only as far as the guest's
+  TSC itself doesn't go backward. That's a fact about the guest's TSC, so the model needs no assumption about the
+  hardware's.
 - **A fast enough TSC.** The scale fits in 64 bits only for a TSC faster than 10 MHz, so hv has fast path 4 only on
   such a platform. Processors with hardware virtualization run their TSCs far faster, but hv checks rather than
   assumes it, and fails closed: elsewhere, discovery doesn't report the fast path, and the VMM keeps reference time.

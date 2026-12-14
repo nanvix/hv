@@ -111,8 +111,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(ranges@.take(ranges@.len() as int) =~= ranges@);
         }
-        // The hypercall page's MSRs, fast path 0's and the only fast path's that has any, whole or
-        // not at all, and only where hv has the fast path (hv-spec's `fast_path::msr_policy_valid`).
+        // The hypercall page's MSRs, fast path 0's, whole or not at all, and only where hv has the
+        // fast path (hv-spec's `fast_path::msr_policy_valid`). No policy holds fast paths 3 and 4's
+        // MSRs, which aren't among those that hv can handle yet (`lemma_time_msrs_unhandled`).
         let id = holds(ranges, MSR_GUEST_OS_ID);
         let page = holds(ranges, MSR_HYPERCALL);
         proof {

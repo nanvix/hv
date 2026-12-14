@@ -29,7 +29,9 @@
 //! guest's TSC: `(tsc * scale) >> 64`, with a `scale` of `(REFERENCE_TIME_HZ << 64) / hz` for a
 //! TSC of `hz` Hz, rounded down. The reference TSC page ([`ReferenceTscPage`]) publishes that
 //! scale, with an offset of 0, so that the guest computes it without an exit, and the counter
-//! reads the same value.
+//! reads the same value. The counter is monotone in the guest's TSC: it never goes backward while
+//! the offset stays the same, except when the guest's TSC wraps at 2^64, and only as far as the
+//! guest's TSC itself doesn't go backward.
 
 /// The control word's variable header size, in bits 26:17: the input's 8-byte words between its
 /// header and its reps.
@@ -155,10 +157,11 @@ pub const REFERENCE_TIME_HZ: u64 = 10_000_000;
 
 /// The reference TSC page, TLFS `HV_REFERENCE_TSC_PAGE`, as hv writes it, whole: a new
 /// [`Self::sequence`], the scale, an offset of 0, and zeros. A guest reads the sequence, then the
-/// scale and the offset, then the sequence again, and computes reference time from its TSC,
-/// `((tsc * scale) >> 64) + offset`, if both reads give the same sequence other than
-/// [`Self::SEQUENCE_INVALID`]; otherwise it reads the reference counter. hv writes the invalid
-/// sequence first, then the rest of the page, and the new sequence last.
+/// scale and the offset, then the sequence again (the TLFS, and Linux's `hv_read_tsc_page`). If
+/// the first read gives [`Self::SEQUENCE_INVALID`], it reads the reference counter instead; if the
+/// two reads differ, it reads the page again; otherwise it computes reference time from its TSC,
+/// `((tsc * scale) >> 64) + offset`. hv writes the invalid sequence first, then the rest of the
+/// page, and the new sequence last.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReferenceTscPage {
