@@ -804,6 +804,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     in the VP calls, and discovery's fast-path leaf, 4000_0006h's EAX, with the highest leaf reaching it once hv has
     a fast path (hypercall-core); a child's VMCALLs, page MSRs, and remote flushes in its run loop (world-switch);
     and the IPI fast path, which needs hv's own APICs (stage B).
+  - Reference time's counter against a SetVpRegisters that sets the TSC with the hypercall page's MSRs: the call
+    stores the partition's offset before the page MSRs' count window, at whose last store it's linearized, so a
+    counter read that loads the offset in between reads the new offset early (#2349's DispatchVp row). No counter
+    read takes this path while fast path 4 is off. #2058 closes it before fast path 4 turns on, with one window for
+    the offset, the reference TSC MSR and the page's MSRs, which the counter's and the MSR's reads take under the
+    count.
 
 ## T8: VM-entry validity
 
