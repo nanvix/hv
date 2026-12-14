@@ -84,6 +84,12 @@ impl FastPaths {
     pub const REMOTE_FLUSH: Self = Self(1 << 1);
     /// The synthetic cluster IPI hypercalls, into hv's own local APICs ([`Features::APIC`]).
     pub const IPI: Self = Self(1 << 2);
+    /// The VP index and the TSC's frequency: hv answers both MSRs, which the guest only reads.
+    pub const VP_INDEX: Self = Self(1 << 3);
+    /// Reference time: hv answers the reference counter and keeps the reference TSC page, which it
+    /// writes in place. An hv has it only where the TSC runs faster than 10 MHz
+    /// ([`LEAF_TSC_FREQUENCY`]), so that the page's scale fits in 64 bits.
+    pub const REFERENCE_TIME: Self = Self(1 << 4);
 }
 
 /// The call classes that a partition may use: bit `n` for class `n` ([`CallCode::class`]).

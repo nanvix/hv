@@ -2,12 +2,16 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::policy::{
-    FAST_PATH_NEEDS_APIC, HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL,
+    FAST_PATH_NEEDS_APIC, HANDLEABLE_MSRS, HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL,
+    REFERENCE_TIME_MSRS, VP_INDEX_MSRS,
 };
 use hv_spec::hypercall::fast_path::{
     calls, count, has, hypercall_policy_valid, msr_policy_valid, msrs, needs_apic,
 };
-use hv_spec::hypercall::partition::{in_setup, set_hypercall_policy, set_msr_policy};
+use hv_spec::hypercall::partition::proofs::lemma_handleable_msrs;
+use hv_spec::hypercall::partition::{
+    handleable_msrs, in_setup, set_hypercall_policy, set_msr_policy,
+};
 use hv_spec::hypercall::{Call, valid};
 use hv_spec::prim::*;
 use hv_spec::state::{Partition, Policy, State};
@@ -152,15 +156,42 @@ pub(super) proof fn lemma_has_page(s: State)
         has(s.platform, 0) == (FAST_PATHS & 1 != 0),
 {
     lemma2_to64();
-    assert(count() == 3);
+    assert(count() == 5);
     let x = FAST_PATHS;
     assert((x & 1 != 0) == (x % 2 == 1)) by (bit_vector);
 }
 
-/// MSR policy `set` is valid as far as fast paths go exactly when it holds the hypercall page's two
-/// MSRs together or neither, and holds them only where hv has fast path 0: no other fast path has
-/// MSRs, and the hypercall page needs no APIC.
+/// The VP index's and reference time's MSRs, fast paths 3 and 4's, aren't among those that hv can
+/// handle yet, so a set of MSRs that it can handle holds none of them.
+proof fn lemma_time_msrs_unhandled(set: Set<nat>)
+    requires
+        set.subset_of(handleable_msrs()),
+    ensures
+        msrs(3).disjoint(set),
+        msrs(4).disjoint(set),
+{
+    VP_INDEX_MSRS@.map_values(|m: u32| m as nat).to_set_ensures();
+    REFERENCE_TIME_MSRS@.map_values(|m: u32| m as nat).to_set_ensures();
+    assert forall|m: nat|
+        msrs(3).contains(m) || msrs(4).contains(m) implies !#[trigger] set.contains(m) by {
+        lemma_handleable_msrs(m);
+        if set.contains(m) {
+            let i = choose|i: int|
+                0 <= i < HANDLEABLE_MSRS@.len() && #[trigger] HANDLEABLE_MSRS@[i] as nat == m;
+            assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i
+                == 8 || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15
+                || i == 16 || i == 17 || i == 18);
+        }
+    }
+}
+
+/// MSR policy `set`, of MSRs that hv can handle, is valid as far as fast paths go exactly when it
+/// holds the hypercall page's two MSRs together or neither, and holds them only where hv has fast
+/// path 0: the other fast paths with MSRs have none that hv can handle yet, and the hypercall page
+/// needs no APIC.
 pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<nat>)
+    requires
+        set.subset_of(handleable_msrs()),
     ensures
         msr_policy_valid(s, p, set) == ({
             let id = set.contains(MSR_GUEST_OS_ID as nat);
@@ -178,7 +209,8 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
             assert(i == 0 || i == 1);
         }
     }
-    assert(count() == 3);
+    lemma_time_msrs_unhandled(set);
+    assert(count() == 5);
     assert(!needs_apic(0)) by {
         assert(!FAST_PATH_NEEDS_APIC@[0]);
     }

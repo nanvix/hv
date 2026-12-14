@@ -9,6 +9,7 @@ pub use hv_abi::policy::*;
 pub mod call_code;
 pub mod cpuid_entry;
 pub mod hypercall_msr;
+pub mod reference_tsc_msr;
 #[cfg(verus_keep_ghost)]
 mod spec;
 pub mod tlfs_call_code;
@@ -79,6 +80,14 @@ pub const MSR_GUEST_OS_ID: u32 = 0x4000_0000;
 
 pub const MSR_HYPERCALL: u32 = 0x4000_0001;
 
+pub const MSR_VP_INDEX: u32 = 0x4000_0002;
+
+pub const MSR_TIME_REF_COUNT: u32 = 0x4000_0020;
+
+pub const MSR_REFERENCE_TSC: u32 = 0x4000_0021;
+
+pub const MSR_TSC_FREQUENCY: u32 = 0x4000_0022;
+
 /// `FAST_PATHS[0].msrs`, the hypercall page's. It has no hypercalls.
 pub const HYPERCALL_PAGE_MSRS: [u32; 2] = [0x4000_0000, 0x4000_0001];
 
@@ -88,11 +97,18 @@ pub const REMOTE_FLUSH_HYPERCALLS: [u16; 4] = [0x0002, 0x0003, 0x0013, 0x0014];
 /// `FAST_PATHS[2].hypercalls`, the IPI's TLFS codes. It has no MSRs.
 pub const IPI_HYPERCALLS: [u16; 2] = [0x000b, 0x0015];
 
+/// `FAST_PATHS[3].msrs`, the VP index's and the TSC frequency's. It has no hypercalls.
+pub const VP_INDEX_MSRS: [u32; 2] = [0x4000_0002, 0x4000_0022];
+
+/// `FAST_PATHS[4].msrs`, the reference counter's and the reference TSC page's. It has no
+/// hypercalls.
+pub const REFERENCE_TIME_MSRS: [u32; 2] = [0x4000_0020, 0x4000_0021];
+
 /// Each fast path's `needs`, as its bits.
-pub const FAST_PATH_NEEDS: [u32; 3] = [0, 1, 1];
+pub const FAST_PATH_NEEDS: [u32; 5] = [0, 1, 1, 0, 0];
 
 /// Each fast path's `needs_apic`.
-pub const FAST_PATH_NEEDS_APIC: [bool; 3] = [false, false, true];
+pub const FAST_PATH_NEEDS_APIC: [bool; 5] = [false, false, true, false, false];
 
 } // verus!
 
@@ -155,6 +171,10 @@ const _: () = {
     assert!(HYPERVISOR_MSRS.last == hv_abi::policy::HYPERVISOR_MSRS.last);
     assert!(MSR_GUEST_OS_ID == hv_abi::policy::MSR_GUEST_OS_ID);
     assert!(MSR_HYPERCALL == hv_abi::policy::MSR_HYPERCALL);
+    assert!(MSR_VP_INDEX == hv_abi::policy::MSR_VP_INDEX);
+    assert!(MSR_TIME_REF_COUNT == hv_abi::policy::MSR_TIME_REF_COUNT);
+    assert!(MSR_REFERENCE_TSC == hv_abi::policy::MSR_REFERENCE_TSC);
+    assert!(MSR_TSC_FREQUENCY == hv_abi::policy::MSR_TSC_FREQUENCY);
     let paths = hv_abi::policy::FAST_PATHS;
     assert!(paths.len() == FAST_PATH_NEEDS.len() && paths.len() == FAST_PATH_NEEDS_APIC.len());
     let mut n = 0;
@@ -180,5 +200,17 @@ const _: () = {
     while i < IPI_HYPERCALLS.len() {
         assert!(paths[2].hypercalls[i].0 == IPI_HYPERCALLS[i]);
         i += 1;
+    }
+    let msr_paths = [(3, VP_INDEX_MSRS), (4, REFERENCE_TIME_MSRS)];
+    let mut k = 0;
+    while k < msr_paths.len() {
+        let (n, msrs) = msr_paths[k];
+        assert!(paths[n].hypercalls.is_empty() && paths[n].msrs.len() == msrs.len());
+        let mut i = 0;
+        while i < msrs.len() {
+            assert!(paths[n].msrs[i] == msrs[i]);
+            i += 1;
+        }
+        k += 1;
     }
 };
