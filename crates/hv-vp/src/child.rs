@@ -1098,7 +1098,10 @@ fn read_only_access<B: ControlBlock, H: Host<B>>(
 /// The synthetic MSR that exit `exit` accesses, and whether it writes it, if hv answers it in the
 /// run once the partition's MSR policy covers it: the hypercall page's (`page_access`), or one that
 /// the guest only reads (`read_only_access`).
-fn synthetic(exit: Exit) -> Option<(u32, bool)> {
+fn synthetic(exit: Exit) -> (r: Option<(u32, bool)>)
+    ensures
+        r matches Some((msr, write)) ==> exit == (Exit::Msr { msr, write }),
+{
     match exit {
         Exit::Msr { msr, write } => if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr
             == MSR_VP_INDEX || msr == MSR_TSC_FREQUENCY || msr == MSR_TIME_REF_COUNT {
@@ -1112,11 +1115,12 @@ fn synthetic(exit: Exit) -> Option<(u32, bool)> {
 
 /// Handles a child's RDMSR or WRMSR of the synthetic MSR `msr`, which the partition's MSR policy
 /// covers (`synthetic`): the hypercall page's (`page_access`), or one that the guest only reads,
-/// of VP `vp` or its partition (`read_only_access`). A ready block stays ready.
+/// of the VP of `bus`, which its dispatch holds, or of its partition (`read_only_access`). A ready
+/// block stays ready.
 fn synthetic_access<B: ControlBlock, H: Host<B>>(
     block: &mut B,
     host: &mut H,
-    vp: u8,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     msr: u32,
     write: bool,
     len: u8,
@@ -1138,7 +1142,7 @@ fn synthetic_access<B: ControlBlock, H: Host<B>>(
     if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL {
         page_access::<B, H>(block, host, msr, write, len)
     } else {
-        read_only_access::<B, H>(block, host, vp, msr, write, len)
+        read_only_access::<B, H>(block, host, bus.bus().vp, msr, write, len)
     }
 }
 
@@ -1970,10 +1974,12 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 // where it is.
                 Handled::Raise { vector: 6, error_code: None }
             } else if let Some((msr, write)) = page {
+                // The VP's index comes from `bus` in `synthetic_access`, which keeps the bus's
+                // invariant out of this query.
                 synthetic_access::<P::Block, H>(
                     &mut rec.block,
                     host,
-                    bus.bus().vp,
+                    bus,
                     msr,
                     write,
                     info.insn_len,
