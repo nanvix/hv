@@ -81,8 +81,8 @@ pub(super) proof fn lemma_set_call(s: State, v: VpRef, regs: Regs, activity: Act
 }
 
 /// What GetVpState's output in `s`, `state_out(s, v, ids, dirty, tsc)`, holds for a name `n` of
-/// `ids` that's v0's, one of the hypercall page's, or, for a stage B VP, IA32_APIC_BASE or
-/// `InitialApicId`: the TSC as `tsc`, the page's registers as the partition's page, a register
+/// `ids` that's v0's, one of the synthetic MSRs', or, for a stage B VP, IA32_APIC_BASE or
+/// `InitialApicId`: the TSC as `tsc`, the synthetic MSRs as the partition's, a register
 /// that a stage B VP's APIC side holds as hv-spec derives it (`ports::spec::apic_read`), and any
 /// other register as the VP's, with the register page's dirty fields over them. Those fields hold
 /// neither IA32_APIC_BASE nor `InitialApicId`, and a stage B VP's reads derive its others.
@@ -111,6 +111,8 @@ pub(super) proof fn lemma_name_read<V: Vps>(
                 page.msr as int
             } else if n == GUEST_OS_ID as nat {
                 page.guest_os_id as int
+            } else if n == REFERENCE_TSC as nat {
+                page.reference_tsc as int
             } else if s.partitions[v.partition].apic && apic_held(n) {
                 apic_read(s.vp(v), n)
             } else {

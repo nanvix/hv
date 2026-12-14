@@ -416,27 +416,43 @@ pub open spec fn unlatched(events: Set<Event>, regs: Regs) -> Set<Event> {
     }
 }
 
-/// The hypercall page's registers (TLFS `HvRegisterHypercall` and `HvRegisterGuestOsId`): its two
-/// MSRs, which a VMM reads and writes through any VP of a child whose page hv keeps, for the
+/// The partition's synthetic MSRs' registers (TLFS `HvRegisterHypercall`, `HvRegisterGuestOsId`
+/// and `HvRegisterReferenceTsc`): the hypercall page's two MSRs and the reference TSC MSR, which a
+/// VMM reads and writes through any VP of a child whose page hv keeps (`kept_register`), for the
 /// partition as a whole (docs/abi.md, "The hypercall page's registers"). Which calls may name them
-/// is the decoding's.
+/// is the decoding's. SetVpRegisters takes no value of the reference TSC MSR yet: `abi::value_valid`
+/// has no rule for it.
 pub open spec fn page_registers() -> Set<RegId> {
     set![
         crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL),
-        crate::abi::reg(hv_abi_verus::register::register_name::GUEST_OS_ID)
+        crate::abi::reg(hv_abi_verus::register::register_name::GUEST_OS_ID),
+        crate::abi::reg(hv_abi_verus::register::register_name::REFERENCE_TSC)
     ]
 }
 
-/// The hypercall page's registers of partition `part`, with its values.
+/// `n` is a register of `page_registers` whose page hv keeps for partition `part`: the hypercall
+/// page's while hv keeps that page (`exit::keeps_page`), and the reference TSC MSR's while it
+/// keeps the reference TSC page (`exit::time::keeps_tsc_page`).
+pub open spec fn kept_register(part: Partition, n: RegId) -> bool {
+    &&& page_registers().contains(n)
+    &&& if n == crate::abi::reg(hv_abi_verus::register::register_name::REFERENCE_TSC) {
+        crate::exit::time::keeps_tsc_page(part)
+    } else {
+        crate::exit::keeps_page(part)
+    }
+}
+
+/// The registers of `page_registers` of partition `part`, with its values.
 pub open spec fn page_regs(part: Partition) -> Regs {
     map![
         crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL) => part.hypercall_page.msr as int,
-        crate::abi::reg(hv_abi_verus::register::register_name::GUEST_OS_ID) => part.hypercall_page.guest_os_id as int
+        crate::abi::reg(hv_abi_verus::register::register_name::GUEST_OS_ID) => part.hypercall_page.guest_os_id as int,
+        crate::abi::reg(hv_abi_verus::register::register_name::REFERENCE_TSC) => part.hypercall_page.reference_tsc as int
     ]
 }
 
-/// The registers of `regs` that a VP keeps itself: all but the hypercall page's. A write of none of
-/// the page's registers keeps them all.
+/// The registers of `regs` that a VP keeps itself: all but the partition's synthetic MSRs'. A
+/// write of none of those keeps them all.
 pub open spec fn own_regs(regs: Regs) -> Regs {
     if regs.dom().disjoint(page_registers()) {
         regs
@@ -446,10 +462,10 @@ pub open spec fn own_regs(regs: Regs) -> Regs {
 }
 
 /// What GetVpState reads of registers `ids` of VP `v`, with the register page's dirty fields
-/// `dirty` over the VP's own: the VP's registers, and the hypercall page's from its partition. A
-/// read of none of the page's registers reads the VP's alone. In a stage B partition, CR8,
-/// IA32_TSC_DEADLINE, and the internal activity state read as the VP's APIC and activity give
-/// them (`abi::apic::derived`).
+/// `dirty` over the VP's own: the VP's registers, and the synthetic MSRs' from its partition. A
+/// read of none of those reads the VP's alone. In a stage B partition, CR8, IA32_TSC_DEADLINE,
+/// and the internal activity state read as the VP's APIC and activity give them
+/// (`abi::apic::derived`).
 pub open spec fn read_regs(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs) -> Regs {
     let own = if s.partitions[v.partition].apic {
         s.vp(v).regs.union_prefer_right(dirty).union_prefer_right(

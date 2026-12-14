@@ -13,7 +13,7 @@ use super::lookup;
 #[cfg(verus_only)]
 use super::spec::{last, lists, only_vps, pairs_valid, regs_of, still, valid_all, written};
 use crate::ports::Vps;
-use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, TSC};
+use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, REFERENCE_TSC, TSC};
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{page_registers, set_page};
@@ -412,7 +412,7 @@ pub fn write<V: Vps>(
             proof {
                 super::proofs::lemma_regs_of_absent(pairs@.skip(k + 1), name as nat);
             }
-            if name != TSC && name != HYPERCALL && name != GUEST_OS_ID {
+            if name != TSC && name != HYPERCALL && name != GUEST_OS_ID && name != REFERENCE_TSC {
                 proof {
                     super::proofs::lemma_regs_of_last(pairs@, k as int, name as nat);
                     assert(w.contains_key(name as nat));
@@ -453,6 +453,7 @@ pub fn write<V: Vps>(
         V::lemma_known_pages();
         super::proofs::lemma_regs_of_absent(dirty@, HYPERCALL as nat);
         super::proofs::lemma_regs_of_absent(dirty@, GUEST_OS_ID as nat);
+        super::proofs::lemma_regs_of_absent(dirty@, REFERENCE_TSC as nat);
         assert(regs =~= vp.regs.union_prefer_right(
             w.remove(TSC as nat).remove_keys(page_registers()),
         ));

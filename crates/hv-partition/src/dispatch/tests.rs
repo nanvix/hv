@@ -668,6 +668,35 @@ fn set_vp_registers_names_the_hypercall_pages_registers_only_while_hv_keeps_the_
 }
 
 #[test]
+fn get_and_set_vp_registers_name_the_reference_tsc_msr_only_while_hv_keeps_its_page() {
+    let mut t = child_with_vp(true);
+    let reference_tsc = register_name::REFERENCE_TSC.0;
+    let get = get_registers(1, 0, 1, &[reference_tsc]);
+    let set = set_registers(1, 0, 1, &[(reference_tsc, 0x5000, 0)]);
+    let mut out = [0xff; PAGE_SIZE];
+    // The hypercall page's MSRs don't keep the page, nor does the reference TSC MSR alone.
+    for ranges in [[(0x4000_0000, 0x4000_0001)], [(0x4000_0021, 0x4000_0021)]] {
+        t.directory().msr_policies.insert(1, ranges.into());
+        let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+        assert_eq!((st, length), (code::UNKNOWN_REGISTER_NAME, 0));
+        let st = t.set_vp_registers_call(pre(), ME, &set).0;
+        assert_eq!(st, code::UNKNOWN_REGISTER_NAME);
+    }
+    let directory = t.directory();
+    directory
+        .msr_policies
+        .insert(1, [(0x4000_0020, 0x4000_0021)].into());
+    directory.tsc_page_msrs.insert(1, 0x5001);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 16));
+    assert_eq!(out[..16], 0x5001u128.to_le_bytes());
+    // SetVpRegisters takes no value of it yet.
+    let st = t.set_vp_registers_call(pre(), ME, &set).0;
+    assert_eq!(st, code::INVALID_REGISTER_VALUE);
+    assert_eq!(t.directory().tsc_page_msrs[&1], 0x5001);
+}
+
+#[test]
 fn set_vp_registers_writes_the_tsc_offset_in_one_write_with_the_hypercall_pages_msrs() {
     let (tsc, guest_os_id) = (register_name::TSC.0, register_name::GUEST_OS_ID.0);
     let both = set_registers(

@@ -731,6 +731,8 @@ impl Vps for Directory {
                 value <= u64::MAX.into() && value & u128::from(hypercall_msr::RESERVED) == 0
             }
             GUEST_OS_ID => value <= u64::MAX.into(),
+            // hv-spec's `abi::value_valid` has no rule for the reference TSC MSR yet.
+            REFERENCE_TSC => false,
             _ => value != INVALID,
         }
     }
