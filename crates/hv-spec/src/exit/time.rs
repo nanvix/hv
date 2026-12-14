@@ -7,9 +7,11 @@
 //! lets it compute from its own TSC without an exit. hv answers them for a child whose MSR policy
 //! holds them. Reference time follows the guest's TSC, the host's plus the partition's TSC offset,
 //! in 100 ns units, as OpenVMM's emulator computes it, and the page publishes the same scale, so the
-//! counter agrees with the page (`proofs::lemma_page_agrees`), and never goes backward while the
-//! offset stays (`proofs::lemma_monotonic`). That's arithmetic in the guest's TSC: the model takes
-//! any host TSC at each read (`Exit::Msr`), and assumes nothing of how the hardware's moves.
+//! counter agrees with the page (`proofs::lemma_page_agrees`). The counter is monotone in the
+//! guest's TSC: it never goes backward while the offset stays the same, except when the guest's TSC
+//! wraps at 2^64, and only as far as the guest's TSC itself doesn't go backward
+//! (`proofs::lemma_monotonic`). That's arithmetic in the guest's TSC: the model takes any host TSC
+//! at each read (`Exit::Msr`), and assumes nothing of how the hardware's moves.
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::reference_tsc_msr;
