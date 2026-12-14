@@ -3,9 +3,10 @@
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::env::runs_settle;
-use hv_spec::exit::keeps_page;
 use hv_spec::hypercall::Call;
-use hv_spec::hypercall::vp::{cpuid_allowed, page_registers, read_regs, tsc_register};
+use hv_spec::hypercall::vp::{
+    cpuid_allowed, kept_register, page_registers, read_regs, tsc_register,
+};
 use hv_spec::prim::{CpuId, Frame, RegId, Regs, VpRef};
 use hv_spec::state::{Activity, CpuidKey, FrameState, Phase, State, Vp};
 use vstd::prelude::*;
@@ -14,7 +15,9 @@ use super::page::dirty_name;
 use crate::partition::Reason;
 use crate::ports::Vps;
 use crate::ports::spec::{apic_fold, apic_held, record_regs, record_valid};
-use crate::ports::vps::{CpuidEntry, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP, TSC};
+use crate::ports::vps::{
+    CpuidEntry, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, REFERENCE_TSC, RIP, TSC,
+};
 use hv_spec::abi::apic::folded_name;
 
 verus! {
@@ -125,8 +128,8 @@ pub open spec fn names_of(names: Seq<u32>) -> Set<RegId>
 }
 
 /// Name `n` names a register of the VPs of child `p` in `s` (hv-spec's `decode::vp::vp_register`):
-/// one of v0's; for a stage B child, IA32_APIC_BASE or `InitialApicId`; or, while hv keeps the
-/// child's hypercall page, one of the page's.
+/// one of v0's; for a stage B child, IA32_APIC_BASE or `InitialApicId`; or one of the child's
+/// synthetic MSRs' while hv keeps their page (hv-spec's `vp::kept_register`).
 pub open spec fn named<V: Vps>(s: State, p: nat, n: nat) -> bool {
     ||| V::known(n)
     ||| {
@@ -134,10 +137,18 @@ pub open spec fn named<V: Vps>(s: State, p: nat, n: nat) -> bool {
         &&& s.is_child(p)
         &&& s.partitions[p].apic
     }
-    ||| {
-        &&& page_registers().contains(n)
-        &&& s.is_child(p)
-        &&& keeps_page(s.partitions[p])
+    ||| s.is_child(p) && kept_register(s.partitions[p], n)
+}
+
+/// Name `n` is one of the synthetic MSRs' registers whose page hv keeps, as `kept` says of the
+/// hypercall page (`kept.0`) and the reference TSC page (`kept.1`): hv-spec's
+/// `vp::kept_register` of a partition whose pages `kept` describes.
+pub open spec fn page_named(kept: (bool, bool), n: nat) -> bool {
+    &&& page_registers().contains(n)
+    &&& if n == REFERENCE_TSC as nat {
+        kept.1
+    } else {
+        kept.0
     }
 }
 

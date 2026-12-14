@@ -37,11 +37,13 @@ use hv_spec::env::proofs::lemma_runs_settle_refl;
 use hv_spec::env::runs_settle;
 #[cfg(verus_only)]
 use hv_spec::exit::keeps_page;
+#[cfg(verus_only)]
+use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::tsc_offset_property;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{page_registers, tsc_register, values_valid};
+use hv_spec::hypercall::vp::{tsc_register, values_valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
 #[cfg(verus_only)]
@@ -63,7 +65,7 @@ use crate::partition::TSC_OFFSET;
 use crate::partition::vp::page::dirty_name;
 use crate::partition::vp::page::read_u128;
 #[cfg(verus_only)]
-use crate::partition::vp::spec::{apic_lists, named, regs_of, valid_all};
+use crate::partition::vp::spec::{apic_lists, named, page_named, regs_of, valid_all};
 #[cfg(verus_only)]
 use crate::partition::{Error, Reason};
 #[cfg(verus_only)]
@@ -118,12 +120,17 @@ fn known(n: u32) -> (r: bool)
         == name::TSC_DEADLINE.0
 }
 
-/// `n` is one of the hypercall page's register names (hv-spec's `vp::page_registers`).
-fn page_register(n: u32) -> (r: bool)
+/// `n` is the name of one of the synthetic MSRs' registers whose page hv keeps, as `kept` says of
+/// the hypercall page and the reference TSC page (`page_named`).
+fn page_register(n: u32, kept: (bool, bool)) -> (r: bool)
     ensures
-        r == page_registers().contains(n as nat),
+        r == page_named(kept, n as nat),
 {
-    n == name::HYPERCALL.0 || n == name::GUEST_OS_ID.0
+    if n == name::REFERENCE_TSC.0 {
+        kept.1
+    } else {
+        kept.0 && (n == name::HYPERCALL.0 || n == name::GUEST_OS_ID.0)
+    }
 }
 
 /// Writes `v`, little-endian, to `page[off..off + 16]`.
@@ -147,20 +154,24 @@ fn write_u128(page: &mut Page, off: usize, v: u128)
 /// SET_VP_REGISTERS' entries from input page `input`, into `pairs`: as many `RegisterAssoc`s after
 /// the header as the count at 12 says, up to `SET_REGISTERS_MAX`, each with zero reserved fields
 /// and a name of the VP's: v0's; for a stage B child (`apic`), IA32_APIC_BASE or `InitialApicId`;
-/// or, while hv keeps the child's page (`kept`), the hypercall page's. It returns the count, or
-/// the status with which hv-spec's decoding in `_pre` refuses the input.
+/// or one of the child's synthetic MSRs' while hv keeps their page (`kept`). It returns the count,
+/// or the status with which hv-spec's decoding in `_pre` refuses the input.
 fn set_registers_pairs(
     input: &Page,
     pairs: &mut [(u32, u128); SET_REGISTERS_MAX as usize],
-    kept: bool,
+    kept: (bool, bool),
     apic: bool,
     _pre: Ghost<State>,
 ) -> (r: Result<u32, Status>)
     requires
         inv(_pre@),
-        kept == (_pre@.is_child(decode::header_vp(input@).partition) && keeps_page(
-            _pre@.partitions[decode::header_vp(input@).partition],
-        )),
+        ({
+            let v = decode::header_vp(input@);
+            kept == (
+                _pre@.is_child(v.partition) && keeps_page(_pre@.partitions[v.partition]),
+                _pre@.is_child(v.partition) && keeps_tsc_page(_pre@.partitions[v.partition]),
+            )
+        }),
         apic == (_pre@.is_child(decode::header_vp(input@).partition)
             && _pre@.partitions[decode::header_vp(input@).partition].apic),
     ensures
@@ -250,14 +261,13 @@ fn set_registers_pairs(
                 ),
             forall|n: nat| #[trigger]
                 vp_register(_pre@, decode::header_vp(input@), n) == (known_register(n) || (apic && (
-                n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)) || (kept
-                    && page_registers().contains(n))),
+                n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)) || page_named(kept, n)),
         decreases count - k,
     {
         let off = 16 + 32 * k;
         let n = read_u32(input, off);
-        if !known(n) && !(apic && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)) && !(
-        kept && page_register(n)) {
+        if !known(n) && !(apic && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0))
+            && !page_register(n, kept) {
             proof {
                 assert(!vp_register(
                     _pre@,
@@ -436,13 +446,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     ),
                 forall|n: nat| #[trigger]
                     vp_register(pre@, decode::header_vp(input@), n) == (known_register(n) || (apic
-                        && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)) || (kept
-                        && page_registers().contains(n))),
+                        && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)) || page_named(
+                        kept,
+                        n,
+                    )),
             decreases count - k,
         {
             let n = read_u32(input, 16 + 4 * k);
             if !known(n) && !(apic && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0))
-                && !(kept && page_register(n)) {
+                && !page_register(n, kept) {
                 proof {
                     assert(!vp_register(
                         pre@,

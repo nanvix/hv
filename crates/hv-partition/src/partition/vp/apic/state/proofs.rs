@@ -19,7 +19,7 @@ use super::super::super::spec::{dirty_list, lists, page_taken};
 use crate::ports::Vps;
 use crate::ports::fold::{lemma_set_state, lemma_state_folded};
 use crate::ports::spec::apic_written;
-use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, TSC};
+use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, REFERENCE_TSC, TSC};
 
 verus! {
 
@@ -147,10 +147,11 @@ pub(super) proof fn lemma_state_set(lin: State, v: VpRef, s: Seq<u32>, t: Regs)
     assert(w.union_prefer_right(Map::empty()) =~= w);
     assert(t.union_prefer_right(Map::empty()) =~= t);
     assert(checked(true, regs) =~= t);
-    // Neither the TSC nor the hypercall page's registers are names that the decoding folds.
+    // Neither the TSC nor the synthetic MSRs' registers are names that the decoding folds.
     assert(!folded_name(TSC as nat));
     assert(!folded_name(HYPERCALL as nat) && page_registers().contains(HYPERCALL as nat));
     assert(!folded_name(GUEST_OS_ID as nat) && page_registers().contains(GUEST_OS_ID as nat));
+    assert(!folded_name(REFERENCE_TSC as nat) && page_registers().contains(REFERENCE_TSC as nat));
 }
 
 } // verus!

@@ -13,8 +13,8 @@ use crate::ports::spec::{apic_held, apic_read, stage_b};
 #[cfg(verus_only)]
 use crate::ports::vps::from_child;
 use crate::ports::vps::{
-    ApicRegs, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP,
-    Running, TSC,
+    ApicRegs, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS,
+    REFERENCE_TSC, RIP, Running, TSC,
 };
 use hv_hypercall::page::Page;
 #[cfg(verus_only)]
@@ -25,6 +25,8 @@ use hv_spec::env::proofs::lemma_runs_settle_refl;
 use hv_spec::env::runs_settle;
 #[cfg(verus_only)]
 use hv_spec::exit::keeps_page;
+#[cfg(verus_only)]
+use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::tsc_offset_property;
@@ -293,23 +295,27 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
-    /// Whether hv keeps the hypercall page of partition `p` in `pre`, which the table refines: a
-    /// child whose MSR policy holds the page's MSRs (hv-spec's `exit::keeps_page`). False for
-    /// any other partition.
-    pub fn page_kept(&self, p: u64, _pre: Ghost<State>) -> (r: bool)
+    /// Whether hv keeps the pages of partition `p` in `pre`, which the table refines: the hypercall
+    /// page, for a child whose MSR policy holds the page's MSRs (hv-spec's `exit::keeps_page`),
+    /// and the reference TSC page, for one whose policy holds reference time's
+    /// (`exit::time::keeps_tsc_page`). Neither for any other partition.
+    pub fn page_kept(&self, p: u64, _pre: Ghost<State>) -> (r: (bool, bool))
         requires
             self.refines(_pre@),
         ensures
-            r == (_pre@.is_child(p as nat) && keeps_page(_pre@.partitions[p as nat])),
+            r == (
+                _pre@.is_child(p as nat) && keeps_page(_pre@.partitions[p as nat]),
+                _pre@.is_child(p as nat) && keeps_tsc_page(_pre@.partitions[p as nat]),
+            ),
     {
         match self.slot(p) {
             Some(i) => {
                 proof {
                     assert(_pre@.partitions[p as nat] == self.child_view(p as nat));
                 }
-                self.vps.keeps_page(i as u16)
+                (self.vps.keeps_page(i as u16), self.vps.keeps_tsc_page(i as u16))
             },
-            None => false,
+            None => (false, false),
         }
     }
 
@@ -503,6 +509,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost vp = self.vps.vps(p as nat)[index as nat];
         let ghost d = regs_of(changed@);
         let page = self.vps.page_msrs(slot);
+        let reference_tsc = self.vps.tsc_page_msr(slot);
         proof {
             assert(changed@ == all@.take(n as int));
         }
@@ -537,6 +544,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         page.1 as int
                     } else if names@[j] == GUEST_OS_ID {
                         page.0 as int
+                    } else if names@[j] == REFERENCE_TSC {
+                        reference_tsc as int
                     } else if apic is Some && apic_held(names@[j] as nat) {
                         apic_read(vp, names@[j] as nat)
                     } else {
@@ -551,12 +560,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 page.1 as u128
             } else if name == GUEST_OS_ID {
                 page.0 as u128
-            } else if apic.is_some() && ApicRegs::holds(name) {
-                apic.unwrap().get(name) as u128
+            } else if name == REFERENCE_TSC {
+                reference_tsc as u128
             } else {
-                match lookup(changed, name) {
-                    Some(value) => value,
-                    None => self.vps.get(slot, index, name),
+                match apic {
+                    Some(a) if ApicRegs::holds(name) => a.get(name) as u128,
+                    _ => match lookup(changed, name) {
+                        Some(value) => value,
+                        None => self.vps.get(slot, index, name),
+                    },
                 }
             };
             values[k] = value;

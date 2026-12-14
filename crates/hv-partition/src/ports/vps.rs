@@ -93,6 +93,10 @@ pub const HYPERCALL: u32 = 0x0009_0001;
 /// other register.
 pub const GUEST_OS_ID: u32 = 0x0009_0002;
 
+/// The reference TSC MSR's register name (hv-abi's `RegisterName::REFERENCE_TSC`), the reference
+/// TSC page's register, which a child's VPs share too.
+pub const REFERENCE_TSC: u32 = 0x0009_0017;
+
 /// The dwords of a stage B VP's `APIC` state (hv-abi's `InterruptControllerState`, hv-spec's
 /// `abi::apic::state::DWORDS`), which `Vps::get_apic_state` and `Vps::set_apic_state` take.
 pub const APIC_STATE_DWORDS: usize = 44;

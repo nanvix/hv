@@ -111,8 +111,9 @@ impl Limits {
 }
 
 /// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`: one of
-/// v0's registers, or of the hypercall page's, which take any 64-bit value but the hypercall MSR's
-/// reserved bits.
+/// v0's registers, or of the partition's synthetic MSRs'. The hypercall page's take any 64-bit value
+/// but the hypercall MSR's reserved bits, and the reference TSC MSR none yet (hv-spec's
+/// `abi::value_valid`).
 pub fn check(
     limits: &Limits,
     n: u32,
@@ -138,6 +139,11 @@ pub fn check(
             reveal(abi::register_value_valid);
         }
         return value <= u64::MAX as u128;
+    } else if n == name::REFERENCE_TSC.0 {
+        proof {
+            reveal(abi::register_value_valid);
+        }
+        return false;
     }
     if n < name::XMM0.0 {
         check_events(n, value, Ghost(cpuid))

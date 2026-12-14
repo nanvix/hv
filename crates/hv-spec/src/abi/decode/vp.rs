@@ -62,17 +62,16 @@ pub open spec fn known_register(n: nat) -> bool {
 }
 
 /// `n` names a register of VP `v` in state `s`: one of v0's (`known_register`); in a stage B
-/// partition (`apic_partition`), IA32_APIC_BASE or `InitialApicId`; or, for a child whose
-/// hypercall page hv keeps (`exit::keeps_page`), one of the page's, which the partition holds for
-/// all its VPs (docs/abi.md, "The hypercall page's registers").
+/// partition (`apic_partition`), IA32_APIC_BASE or `InitialApicId`; or, for a child, one of its
+/// synthetic MSRs' whose page hv keeps (`vp::kept_register`), which the partition holds for all its
+/// VPs (docs/abi.md, "The hypercall page's registers").
 pub open spec fn vp_register(s: State, v: VpRef, n: nat) -> bool {
     ||| known_register(n)
     ||| apic_partition(s, v) && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)
     ||| {
         &&& v.partition != crate::prim::ROOT
         &&& s.partitions.contains_key(v.partition)
-        &&& crate::exit::keeps_page(s.partitions[v.partition])
-        &&& crate::hypercall::vp::page_registers().contains(n)
+        &&& crate::hypercall::vp::kept_register(s.partitions[v.partition], n)
     }
 }
 
@@ -558,7 +557,7 @@ pub open spec fn ill_formed(v: VpRef) -> Call {
 }
 
 /// `GET_VP_REGISTERS` and `SET_VP_REGISTERS`, which name the VP's registers (`vp_register`): v0's,
-/// and a child's hypercall page's while hv keeps the page. Writing the internal activity state,
+/// and a child's synthetic MSRs' while hv keeps their page. Writing the internal activity state,
 /// which takes only zero, makes the VP active.
 pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
