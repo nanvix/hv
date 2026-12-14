@@ -260,8 +260,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-root")]
     root::smoke::reserve(&table, hiding);
     #[cfg(feature = "test-dma")]
-    if let Drivers::Vtd(vtd) = &mut drivers {
-        hooks::dma::probe(vtd, &table, layout.pool);
+    match &mut drivers {
+        Drivers::Vtd(vtd) => hooks::dma::probe(vtd, &table, layout.pool),
+        Drivers::AmdVi(amdvi) => hooks::dma::remap(amdvi),
     }
     // The loader writes the root's RAM on the entry identity map, and only if hv runs a root: where
     // it built the root's identity tables, in either format. The hv-ctl device's frames come from
@@ -381,9 +382,13 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
-    // AMD-Vi's IOMMUs record faults in their event logs, which hv doesn't read yet.
-    if let Drivers::Vtd(vtd) = &mut drivers {
-        vtd::log_faults(vtd);
+    match &mut drivers {
+        Drivers::Vtd(vtd) => {
+            vtd::log_faults(vtd);
+        }
+        Drivers::AmdVi(amdvi) => {
+            amdvi::log_faults(amdvi);
+        }
     }
     // With the APs online, the panic must stop them too.
     #[cfg(feature = "test-crash")]

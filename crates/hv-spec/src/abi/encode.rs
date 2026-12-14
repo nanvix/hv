@@ -129,9 +129,7 @@ pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Se
         (Call::GetSupportedCpuid { .. }, Output::Cpuid { results }) => cpuid_results(results),
         (Call::TranslateGva { .. }, Output::Translation { result, page }) => le_bytes(result, 4)
             + le_bytes(0, 4) + le_bytes(page, 8),
-        (Call::AssertVirtualInterrupt { partition, .. }, Output::Interrupts { took }) => wake_set(
-            crate::hypercall::interrupt::woken(s.partitions[partition], took),
-        ),
+        (Call::AssertVirtualInterrupt { .. }, Output::Interrupts { wake, .. }) => wake_set(wake),
         _ => Seq::empty(),
     }
 }

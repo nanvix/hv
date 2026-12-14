@@ -139,8 +139,9 @@ from the root's calls.
 
 - **Exits:** taking the exits, writing their messages, and taking their completion through the register page.
 - **CPUID:** answering the hypervisor leaves from the VMM's table, without an exit.
-- **Time:** keeping the partition's TSC offset and reporting the TSC frequency. The VMM derives reference time and
-  the TSC page from them, and publishes a new page whenever the offset changes.
+- **Time:** keeping the partition's TSC offset and reporting the TSC frequency. The VMM derives reference time from
+  them: the guest's TSC, the root's plus the offset, in 100 ns units, which the reference TSC page has the guest
+  compute too, so the page stays as it is when the offset changes.
 - **Interrupts:** injection, windows, and kicks in stage A; the vLAPIC and `AssertInterrupt` in stage B.
 
 **Isolation.** Forwarding gives the VMM nothing it didn't have, since it already controls the child's registers and
@@ -149,8 +150,8 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 ## Step 2: verified fast paths
 
 Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec.
-hv implements the hypercall page, fast path 0, and not yet the remote flush
-([ABI](../abi.md#enlightenment-fast-paths)).
+So is the next, the VP index and reference time. hv implements the hypercall page, fast path 0, and not yet the
+others ([ABI](../abi.md#enlightenment-fast-paths)).
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -255,15 +256,54 @@ each target's vLAPIC accepts the interrupt as from an x2APIC ICR write in physic
 wakes the target as for the vLAPIC's own IPIs ([vLAPIC](vlapic.md)). The set names only the partition's own VPs, so
 T5 holds as for ICR writes. In stage A, the APIC is the VMM's, so hv has nothing to deliver into.
 
+### The VP index and reference time
+
+Two fast paths take the synthetic MSRs that a guest reads for its identity and its clock. They have no hypercalls, so
+they need no hypercall page ([ABI](../abi.md#enlightenment-fast-paths)):
+- **The VP index (fast path 3):** `VP_INDEX` reads the index of the VP that runs, and `TSC_FREQUENCY` the frequency
+  that hv calibrated at boot and reports in its discovery leaves. Neither keeps state, and a write raises #GP.
+- **Reference time (fast path 4):** the reference counter, `TIME_REF_COUNT`, and the reference TSC page. Reference
+  time follows the guest's TSC, the host's plus the partition's offset, in 100 ns units, as OpenVMM's emulator
+  computes it in step 1 (decided 2026-12-06), so the two paths agree. The page publishes the scale from TSC ticks to
+  those units, with an offset of 0, so a guest that reads the page computes the counter's value from its own TSC,
+  without an exit. hv keeps the page's MSR for the partition, and writes the page in place when the guest enables it
+  or moves it, as it writes the hypercall page: only into a frame that the child maps writable, under the lock that
+  serializes the partition's mapping calls.
+
+```mermaid
+sequenceDiagram
+    participant C as Child VP
+    participant H as hv
+    C->>H: WRMSR to REFERENCE_TSC, which enables the page at a guest page
+    H->>H: under the lock, find the frame that the child maps there writable
+    H->>H: write sequence 0, then the scale, an offset of 0, and zeros, then the next sequence
+    H->>C: re-enter, with no exit to the VMM
+    Note over C: reference time from the page and its TSC: (TSC x scale) >> 64, plus 0
+    C->>H: RDMSR of TIME_REF_COUNT
+    H->>H: the host's TSC, plus the offset, scaled
+    H->>C: re-enter, with the same reference time
+```
+
+- **The offset moves the guest's TSC, not the page.** When the VMM changes the TSC offset, the guest's TSC jumps, and
+  reference time with it, on the page and in the counter alike, so hv never rewrites the page while it stays
+  enabled. hv-spec proves that the counter agrees with the page's formula, and that the counter is monotone in the
+  guest's TSC: it never goes backward while the offset stays the same, except when the guest's TSC wraps at 2^64,
+  and only as far as the guest's TSC itself doesn't go backward. The model takes the host's TSC as an input at each
+  read, so it needs no assumption about the hardware's TSC.
+- **A fast enough TSC.** The scale fits in 64 bits only for a TSC faster than 10 MHz, so hv has fast path 4 only on
+  such a platform. Processors with hardware virtualization run their TSCs far faster, but hv checks rather than
+  assumes it, and fails closed: elsewhere, discovery doesn't report the fast path, and the VMM keeps reference time.
+- **Saving it.** The page's MSR is the partition's state, which a register saves and restores, and a restore that
+  enables the page writes it again. Neither the VP index nor reference time is state: the VMM knows its VPs' indexes,
+  and derives reference time from the TSC offset.
+
 ### The other fast paths
 
 They come one at a time, each with its own design:
 
 | Fast path | Synthetic MSRs | State that moves into hv | Depends on |
 |---|---|---|---|
-| VP index, and the TSC and APIC frequencies | `VP_INDEX`, `TSC_FREQUENCY`, `APIC_FREQUENCY` | None: hv keeps these values | `vlapic-hv`, for the APIC timer's frequency |
-| Reference counter and reference TSC page | `TIME_REF_COUNT`, `REFERENCE_TSC` | The page's address and the reference time's offset, for the partition | — |
-| APIC EOI, ICR, and TPR MSRs, and the VP assist page's lazy EOI | `EOI`, `ICR`, `TPR`, `VP_ASSIST_PAGE` | The assist page's address | `vlapic-hv` |
+| APIC EOI, ICR, and TPR MSRs, the APIC timer's frequency, and the VP assist page's lazy EOI | `EOI`, `ICR`, `TPR`, `APIC_FREQUENCY`, `VP_ASSIST_PAGE` | The assist page's address | `vlapic-hv` |
 | Synthetic timers and the SynIC | `SCONTROL` to `EOM`, `SINT0` to `SINT15`, and the timers' | The SynIC's registers and the timers' state | `vlapic-hv` |
 
 Once the SynIC's message slots are hv's, the VMM can't write VMBus's messages into them itself: it posts them, and
@@ -317,8 +357,7 @@ signals its events, through new root calls, as `virt_mshv` does with the Microso
 
 ## Open points
 
-- The designs of the later fast paths: reference time across changes of the TSC offset, and the SynIC's root calls
-  (`hyperv-enlightenments`, step 2).
+- The designs of the later fast paths: the SynIC's root calls (`hyperv-enlightenments`, step 2).
 - The stage B contract between hv and `virt_hv` ([vLAPIC](vlapic.md#open-points)), which the APIC, IPI, and SynIC
   fast paths build on (`vlapic-hv`).
 

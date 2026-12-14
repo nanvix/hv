@@ -20,6 +20,8 @@ pub const FAST_PAIRS_32: usize = 1;
 
 pub const SPARSE_4K: u64 = 0;
 
+pub const REFERENCE_TIME_HZ: u64 = 10_000_000;
+
 } // verus!
 
 const _: () = {
@@ -28,4 +30,5 @@ const _: () = {
     assert!(FAST_PAIRS == hv_abi::tlfs::FAST_PAIRS);
     assert!(FAST_PAIRS_32 == hv_abi::tlfs::FAST_PAIRS_32);
     assert!(SPARSE_4K == hv_abi::tlfs::SPARSE_4K);
+    assert!(REFERENCE_TIME_HZ == hv_abi::tlfs::REFERENCE_TIME_HZ);
 };

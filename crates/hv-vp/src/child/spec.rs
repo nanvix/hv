@@ -23,6 +23,8 @@ use crate::apic::access::{Access, Outcome};
 use crate::directory::Records;
 use crate::directory::ipi::Trace;
 use crate::directory::ipi::spec::reported;
+use crate::directory::slot::Claim;
+use crate::directory::spec::key;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
 use crate::root::spec::{completed, cr_state, long_mode, with_edx_eax};
@@ -34,6 +36,18 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
     pub open spec fn wf(&self) -> bool {
         self.directory.wf() && self.partition < self.directory.len() && self.cpu
             < self.directory.cpus()
+    }
+
+    /// The key of the slot of the bus's VP (`ApicBus::slot`).
+    pub open spec fn key(&self) -> nat {
+        key(self.partition as nat, self.vp as nat)
+    }
+
+    /// `claim` is the bus's VP's, in its slot (`ApicBus::slot`).
+    pub open spec fn holds(&self, claim: Claim<R, M>) -> bool {
+        &&& claim.wf()
+        &&& claim.instance_id() == self.directory.run_id(self.partition as nat, self.vp as nat)
+        &&& claim.key() == self.key()
     }
 
     /// Only a completed ICR sends. Its bitmap describes the receipts in this sender's directory,

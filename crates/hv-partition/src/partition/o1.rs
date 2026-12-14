@@ -17,6 +17,7 @@
 //! are its nested tables and the pointer that names their root, EPT's or NPT's.
 
 use hv_hwspec::addr::{PhysMem, frame_number};
+use hv_hwspec::iommu::IommuModel;
 use hv_paging::cache::CacheModel;
 use hv_paging::format::{Format, MAX_PHYS};
 use hv_paging::nested::Rights;

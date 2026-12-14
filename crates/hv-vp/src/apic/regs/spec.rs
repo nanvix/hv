@@ -15,8 +15,8 @@ use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
 use hv_spec::abi::U64_RANGE;
 use hv_spec::abi::apic::{
-    APIC_DFR, APIC_LVT_TIMER, APIC_SVR, base_change, nmi_pending, stored, value_of, value_or,
-    written_regs,
+    APIC_DFR, APIC_LVT_TIMER, APIC_SVR, APIC_TPR, base_change, nmi_pending, stored, value_of,
+    value_or, written_regs,
 };
 use hv_spec::abi::reg;
 use hv_spec::exit::{is_init, is_sipi};
@@ -68,6 +68,18 @@ pub open spec fn read(l: LocalView, n: nat) -> int {
     } else {
         activity_state(l.activity)
     }
+}
+
+/// The class of the TPR that a stage B VP's registers `regs` hold, as its CR8 reads it (hv-spec's
+/// `abi::apic::derived`): 0 where `regs` holds no TPR, as at power-up.
+pub open spec fn tpr_class(regs: Regs) -> int {
+    value_or(regs, APIC_TPR, 0) / 16
+}
+
+/// What the VP port keeps of APIC side `l` beside a held stage B VP's view: IA32_TSC_DEADLINE as the
+/// vLAPIC keeps it, whatever the timer's mode, and CR8, the TPR's class (`read`).
+pub open spec fn cached(l: LocalView) -> (u64, u64) {
+    (l.deadline, cr8_from_tpr(l.apic.ints.tpr))
 }
 
 /// A write of IA32_APIC_BASE from `from` to `to` changes the mode to or from the disabled state,

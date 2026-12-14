@@ -3,6 +3,8 @@
 
 use vstd::prelude::*;
 
+use hv_spec::state::Receipt as ModelReceipt;
+
 use super::super::protocol::{Status, Word};
 use super::*;
 
@@ -14,6 +16,28 @@ pub open spec fn at_receiver(r: Receipt<Received>) -> Receipt<Activity> {
         Receipt::NotNamed => Receipt::NotNamed,
         Receipt::Dropped => Receipt::Dropped,
         Receipt::Taken(d) => Receipt::Taken(d.activity),
+    }
+}
+
+/// An unfiltered delivery names any present APIC side, even one that drops the interrupt.
+pub open spec fn vp_receipt(entries: send::Entries, r: Option<Received>) -> Receipt<Activity> {
+    match r {
+        Some(d) => Receipt::Taken(d.activity),
+        None => if entries.0.value() is Some {
+            Receipt::Dropped
+        } else {
+            Receipt::NotNamed
+        },
+    }
+}
+
+/// A miss contributes no model receipt. A named drop contributes `Dropped`, and an acceptance
+/// carries the APIC that this hold wrote, not one sampled after looking up the runner.
+pub open spec fn fixed_take(entries: send::Entries, r: Receipt<Activity>) -> Option<ModelReceipt> {
+    match (entries.1.value(), r) {
+        (Some(a), Receipt::Taken(_)) => Some(ModelReceipt::Fixed { apic: a.apic }),
+        (Some(_), Receipt::Dropped) => Some(ModelReceipt::Dropped),
+        _ => None,
     }
 }
 

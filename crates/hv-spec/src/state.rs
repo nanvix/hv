@@ -134,16 +134,20 @@ pub struct Vp {
     pub window: bool,
 }
 
-/// The hypercall page's MSRs (TLFS: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL`), which
-/// the TLFS defines for the partition as a whole, as the guest last wrote them. hv keeps them for a
-/// child whose MSR policy holds them, the enlightenments' fast path 0 (docs/abi.md, "Enlightenment
-/// fast paths"); otherwise the VMM keeps them, and they stay zero here.
+/// The synthetic MSRs that the TLFS defines for the partition as a whole, as the guest last wrote
+/// them: the hypercall page's (TLFS `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL`), and the
+/// reference TSC page's (`HV_X64_MSR_REFERENCE_TSC`). hv keeps a fast path's for a child whose MSR
+/// policy holds them: the hypercall page's with fast path 0, and the TSC page's with fast path 4
+/// (docs/abi.md, "Enlightenment fast paths"); otherwise the VMM keeps them, and they stay zero here.
 pub struct HypercallPage {
     /// The guest OS ID, which the guest sets to identify itself.
     pub guest_os_id: nat,
     /// The hypercall MSR, in the TLFS layout: the page is enabled (bit 0), locked (bit 1), at
     /// guest page bits 63:12.
     pub msr: nat,
+    /// The reference TSC page's MSR, in the TLFS layout: the page is enabled (bit 0), at guest page
+    /// bits 63:12.
+    pub reference_tsc: nat,
 }
 
 /// A remote TLB flush in progress (the enlightenments' fast path 1): the VPs that the calling VP

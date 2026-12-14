@@ -13,7 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
-use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, XSAVE_COMPONENTS, hypercall_msr};
+use hv_abi_verus::policy::{
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, XSAVE_COMPONENTS,
+    hypercall_msr, reference_tsc_msr,
+};
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
 use hv_abi_verus::tlfs;
@@ -22,7 +25,7 @@ use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
 use hv_partition::ports::vps::*;
 use hv_partition::ports::{AddressSpace, NoMemory};
-use hv_spec::state::Vp;
+use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
@@ -33,9 +36,15 @@ pub struct Record {
     pub nested_root: u64,
 }
 
+/// A write of the words that a child's dispatches read without the lock: the child, the TSC offset
+/// that it sets, and the synthetic MSRs that it sets, the guest OS ID, the hypercall MSR and the
+/// reference TSC MSR.
+pub type WordWrite = (u16, Option<u64>, Option<(u64, u64, u64)>);
+
 #[derive(Default)]
 pub struct Directory {
     pub phases: BTreeMap<u16, Phase>,
+    pub empty_destinations: BTreeMap<u16, u64>,
     pub run_pages: BTreeMap<(u16, u32), [u64; 2]>,
     pub records: BTreeMap<(u16, u32), Record>,
     /// The VPs that a dispatch runs, and their CPUs.
@@ -51,8 +60,8 @@ pub struct Directory {
     /// inactive too, and their internal activity state reads 1 (`get_apic`).
     pub sipi: BTreeSet<(u16, u32)>,
     /// The task priority that a stage B VP's APIC side holds, 0 unless set, whose class its CR8
-    /// reads (`get_apic`), as hv-spec derives CR8 from the TPR: a write of CR8 to the record
-    /// (`set`) doesn't reach it.
+    /// reads (`get_apic`), and its register page shows (`rewrite_page`), as hv-spec derives CR8
+    /// from the TPR: a write of CR8 to the record (`set`) doesn't reach it.
     pub tpr: BTreeMap<(u16, u32), u64>,
     /// The `APIC` states that SetVpState last set of the stage B VPs, whose IRR words the VPs'
     /// events give instead (`get_apic_state`).
@@ -70,6 +79,10 @@ pub struct Directory {
     pub tsc_offsets: BTreeMap<u16, u64>,
     /// The children's hypercall page's MSRs: the guest OS ID, and the hypercall MSR.
     pub page_msrs: BTreeMap<u16, (u64, u64)>,
+    /// The children's reference TSC MSRs.
+    pub tsc_page_msrs: BTreeMap<u16, u64>,
+    /// The writes, in order, of the words that the children's dispatches read without the lock.
+    pub word_writes: Vec<WordWrite>,
     /// The MSR ranges of the children whose VMM set an MSR policy.
     pub msr_policies: BTreeMap<u16, Vec<(u32, u32)>>,
     /// The VPs' CPUID tables.
@@ -173,13 +186,24 @@ impl Directory {
             .get(&(p, i))
             .is_some_and(|s| (s[32] >> 17) & 3 == 2)
     }
+
+    /// Whether child `p`'s MSR policy holds MSR `msr`.
+    fn holds(&self, p: u16, msr: u32) -> bool {
+        self.msr_policies.get(&p).is_some_and(|ranges| {
+            ranges
+                .iter()
+                .any(|&(first, last)| first <= msr && msr <= last)
+        })
+    }
 }
 
 impl Vps for Directory {
     fn open(&mut self, p: u16) {
         assert!(self.phases.insert(p, Phase::Setup).is_none());
+        self.empty_destinations.insert(p, 0);
         self.tsc_offsets.insert(p, 0);
         self.page_msrs.insert(p, (0, 0));
+        self.tsc_page_msrs.insert(p, 0);
         self.msr_policies.remove(&p);
     }
 
@@ -202,6 +226,10 @@ impl Vps for Directory {
 
     fn vp_count(&self, p: u16) -> u32 {
         self.run_pages.keys().filter(|&&(q, _)| q == p).count() as u32
+    }
+
+    fn empty_destinations(&self, p: u16) -> u64 {
+        self.empty_destinations[&p]
     }
 
     fn vp_frames(&self, p: u16) -> u64 {
@@ -329,7 +357,16 @@ impl Vps for Directory {
     fn rewrite_page(&self, p: u16, i: u32) -> Ghost<Seq<u8>> {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
-        let get = |name: RegisterName| self.get(p, i, name.0);
+        // A stage B VP's CR8 reads as its TPR's class, as GetVpRegisters reads it (`get_apic`).
+        let tpr = self
+            .regs
+            .get(&(p, i))
+            .is_some_and(stage_b)
+            .then(|| self.tpr.get(&(p, i)).copied().unwrap_or(0));
+        let get = |n: RegisterName| match tpr {
+            Some(tpr) if n.0 == name::CR8.0 => u128::from(tpr >> 4),
+            _ => self.get(p, i, n.0),
+        };
         let mut page = [0; 4096];
         let mut put =
             |off: usize, bytes: &[u8]| page[off..off + bytes.len()].copy_from_slice(bytes);
@@ -462,14 +499,15 @@ impl Vps for Directory {
         (ok, Ghost::assume_new())
     }
 
-    /// The double keeps no APIC side: a held stage B VP's `APIC` state is the one that
+    /// The double keeps no APIC side: a stage B VP's `APIC` state is the one that
     /// SetVpState last set, or else its power-up one: the vLAPIC's version, the DFR's and the LVT's
     /// power-up values, and an SVR of FFh. Either way, the ID, the LDR and the DFR read as the mode
     /// that IA32_APIC_BASE selects reads them: in x2APIC mode, `InitialApicId`, the logical ID that
     /// it derives, and 0; in xAPIC mode, `InitialApicId` in bits 31:24, the LDR as set, and the DFR
     /// with bits 27:0 set. Its IRR words are its events', with bit 2 for a pending NMI.
     fn get_apic_state(&mut self, p: u16, i: u32) -> [u32; APIC_STATE_DWORDS] {
-        assert!(self.exists(p, i) && self.held == Some((p, i)));
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         let regs = self.regs.get(&(p, i)).expect("a stage B VP's registers");
         assert!(stage_b(regs), "a stage B VP");
         let base = regs[&name::APIC_BASE.0];
@@ -637,6 +675,7 @@ impl Vps for Directory {
     fn set_tsc_offset(&mut self, p: u16, offset: u64) {
         assert!(self.phases.contains_key(&p));
         self.tsc_offsets.insert(p, offset);
+        self.word_writes.push((p, Some(offset), None));
     }
 
     fn page_msrs(&self, p: u16) -> (u64, u64) {
@@ -646,19 +685,43 @@ impl Vps for Directory {
 
     fn keeps_page(&self, p: u16) -> bool {
         assert!(self.phases.contains_key(&p));
-        let holds = |msr: u32| {
-            self.msr_policies.get(&p).is_some_and(|ranges| {
-                ranges
-                    .iter()
-                    .any(|&(first, last)| first <= msr && msr <= last)
-            })
-        };
-        holds(MSR_GUEST_OS_ID) && holds(MSR_HYPERCALL)
+        self.holds(p, MSR_GUEST_OS_ID) && self.holds(p, MSR_HYPERCALL)
     }
 
-    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
+    fn keeps_tsc_page(&self, p: u16) -> bool {
         assert!(self.phases.contains_key(&p));
-        self.page_msrs.insert(p, (guest_os_id, msr));
+        self.holds(p, MSR_TIME_REF_COUNT) && self.holds(p, MSR_REFERENCE_TSC)
+    }
+
+    fn set_page_msrs(
+        &mut self,
+        _frames: &Frames,
+        p: u16,
+        page: (u64, u64),
+        reference_tsc: u64,
+        tsc_page: Option<u64>,
+        offset: Option<u64>,
+    ) {
+        assert!(self.phases.contains_key(&p));
+        if let Some(tsc_page) = tsc_page {
+            // hv-vp's port numbers the pages and computes the scale; the double writes a first
+            // page's sequence, 1, and zeros.
+            let mut bytes = [0; 4096];
+            bytes[0] = 1;
+            self.root.borrow_mut().insert(tsc_page, bytes);
+        }
+        self.page_msrs.insert(p, page);
+        self.tsc_page_msrs.insert(p, reference_tsc);
+        if let Some(offset) = offset {
+            self.tsc_offsets.insert(p, offset);
+        }
+        self.word_writes
+            .push((p, offset, Some((page.0, page.1, reference_tsc))));
+    }
+
+    fn tsc_page_msr(&self, p: u16) -> u64 {
+        assert!(self.phases.contains_key(&p));
+        self.tsc_page_msrs.get(&p).copied().unwrap_or(0)
     }
 
     fn check(&self, p: u16, i: u32, name: u32, value: u128) -> bool {
@@ -668,6 +731,9 @@ impl Vps for Directory {
                 value <= u64::MAX.into() && value & u128::from(hypercall_msr::RESERVED) == 0
             }
             GUEST_OS_ID => value <= u64::MAX.into(),
+            REFERENCE_TSC => {
+                value <= u64::MAX.into() && value & u128::from(reference_tsc_msr::RESERVED) == 0
+            }
             _ => value != INVALID,
         }
     }
@@ -680,6 +746,7 @@ impl Vps for Directory {
 
     fn activate(&mut self, p: u16, i: u32) {
         assert!(self.exists(p, i));
+        assert!(!self.regs.get(&(p, i)).is_some_and(stage_b));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         self.halted.remove(&(p, i));
         self.shut.remove(&(p, i));
@@ -705,9 +772,24 @@ impl Vps for Directory {
         self.states.insert((p, i), kept);
     }
 
-    fn assert(&mut self, p: u16, i: u32, vector: u32) {
+    fn assert(&mut self, p: u16, i: u32, vector: u32) -> Ghost<Receipt> {
         assert!(self.exists(p, i) && (vector == 2 || (16..=255).contains(&vector)));
+        if let Some(regs) = self.regs.get(&(p, i)).filter(|r| stage_b(r)) {
+            assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+            if vector != 2 {
+                let Some(state) = self
+                    .apic_states
+                    .get_mut(&(p, i))
+                    .filter(|s| regs[&name::APIC_BASE.0] & (1 << 11) != 0 && s[4] & (1 << 8) != 0)
+                else {
+                    return Ghost::assume_new();
+                };
+                // An accepted VP-addressed fixed vector is edge-triggered.
+                state[13 + vector as usize / 32] &= !(1 << (vector % 32));
+            }
+        }
         self.events.entry((p, i)).or_default().insert(vector);
+        Ghost::assume_new()
     }
 
     fn handles(&self, first: u32, last: u32) -> bool {

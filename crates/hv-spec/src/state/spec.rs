@@ -235,4 +235,26 @@ impl State {
     }
 }
 
+/// Pending events `events` hold at most one of the VMM's PIC's (`IrqSource::Pic`), with an
+/// external interrupt's vector, from 16 to 255: the run page holds one vector, which DispatchVp
+/// makes a stage B VP's PIC event (`hypercall::vp::input_events`).
+pub open spec fn pic_one(events: Set<Event>) -> bool {
+    forall|e: Event| #[trigger] events.contains(e) && e.source is Pic ==> pic_lone(events, e)
+}
+
+/// PIC event `e` is the only one that pending events `events` hold, and its vector is an external
+/// interrupt's, from 16 to 255.
+pub open spec fn pic_lone(events: Set<Event>, e: Event) -> bool {
+    &&& 16 <= e.vector < 256
+    &&& forall|f: Event| #[trigger] events.contains(f) && f.source is Pic ==> f == e
+}
+
+/// The PIC events of pending events `after` are `before`'s, or one alone (`pic_lone`), as a step
+/// leaves them that drops events, adds events from other sources, or makes the run page's vector
+/// the VP's only PIC event.
+pub open spec fn pic_from(before: Set<Event>, after: Set<Event>) -> bool {
+    forall|e: Event| #[trigger]
+        after.contains(e) && e.source is Pic ==> before.contains(e) || pic_lone(after, e)
+}
+
 } // verus!

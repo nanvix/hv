@@ -104,6 +104,16 @@ pub trait Blocks<B: ControlBlock> {
     /// `page` is the root's RAM, which the partition table checks against its frame table.
     unsafe fn write_hypercall_page(page: u64);
 
+    /// Writes a reference TSC page over the root's page `page`, by page number, for a child's
+    /// guest (hv-abi's `tlfs::ReferenceTscPage`): sequence number `sequence`, scale `scale`, an
+    /// offset of 0, and zeros in the rest of the page. It stores the invalid sequence number, 0,
+    /// first and `sequence` last, so that a guest that reads the page meanwhile retries.
+    ///
+    /// # Safety
+    ///
+    /// `page` is the root's RAM, which the partition table checks against its frame table.
+    unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64);
+
     /// CPUID leaf `leaf`, subleaf `subleaf`, as hv's CPUs give it to a child before hv's own
     /// choices (hv-spec's `abi::host_cpuid`): EAX, EBX, ECX, and EDX. hv's CPUs report the same
     /// features and XSAVE layout, so the subleaf of an XSAVE component in leaf 0Dh is its layout
@@ -123,6 +133,10 @@ pub trait Blocks<B: ControlBlock> {
 
     /// The host's TSC, now.
     fn tsc() -> u64;
+
+    /// The TSC's frequency in Hz, which hv calibrated at boot and its discovery leaf 4000_0005h
+    /// reports (hv-spec's `Platform::tsc_frequency`).
+    fn tsc_frequency() -> u64;
 
     /// Adds the mask to the kicks deferred until the table unlocks. Bit `b` of word `w` names
     /// directory CPU `64*w + b`. The offset is published and no APIC lock is held.

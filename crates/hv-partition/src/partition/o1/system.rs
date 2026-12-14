@@ -304,7 +304,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         requires
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             i < self.domain().units(),
-            I::fill(pm, self.domain().unit_caps(i), caches(i), cache),
+            I::Model::fill(pm, self.domain().unit_caps(i), caches(i), cache),
         ensures
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, with_unit(caches, i, cache), caps, eptp),
     {
@@ -328,7 +328,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         requires
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             i < self.domain().units(),
-            I::evicts(caches(i), cache),
+            I::Model::evicts(caches(i), cache),
         ensures
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, with_unit(caches, i, cache), caps, eptp),
     {

@@ -9,6 +9,8 @@ use crate::intercepts::confines;
 use crate::prim::*;
 use crate::state::*;
 
+pub mod pic;
+
 verus! {
 
 /// The global invariant. Its first conjunct is the boot preconditions that this state records:
@@ -26,6 +28,7 @@ pub open spec fn inv(s: State) -> bool {
     &&& inv_domains(s)
     &&& inv_vps(s)
     &&& inv_interrupts(s)
+    &&& inv_pic(s)
     &&& inv_tlbs(s)
 }
 
@@ -36,8 +39,10 @@ pub open spec fn inv(s: State) -> bool {
 /// The root's intercepts confine it (T3), and a platform where hv hides PCI functions has the ECAM
 /// window through which it hides their pages, and the frame of all ones that the root reads there,
 /// so that its PCI scan finds no device at them rather than a fault (`root_space`). The fast paths
-/// that hv has are among hv-abi's, so discovery's fast-path leaf sets no other bit. No step changes
-/// the platform, so these hold from boot on.
+/// that hv has are among hv-abi's, so discovery's fast-path leaf sets no other bit, and hv has
+/// reference time, fast path 4, only where the TSC runs faster than 10 MHz, so that the reference
+/// TSC page's scale fits in 64 bits (`exit::time::proofs::lemma_scale_fits`). No step changes the
+/// platform, so these hold from boot on.
 pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.locked
     &&& s.platform.cores.dom() == s.cpus.dom()
@@ -51,6 +56,7 @@ pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.root_intercepts.hidden.len() > 0 ==> s.platform.ecam is Some
         && s.platform.ones is Some
     &&& s.platform.fast_paths < vstd::arithmetic::power2::pow2(crate::hypercall::fast_path::count())
+    &&& crate::hypercall::fast_path::has(s.platform, 4) ==> 10_000_000 < s.platform.tsc_frequency
 }
 
 /// The root exists, is finalized, and is stage A: hv keeps no APIC of the root's, whose APICs are
@@ -207,6 +213,26 @@ pub open spec fn inv_interrupts(s: State) -> bool {
         }
     &&& forall|v: VpRef, e: Event|
         s.has_vp(v) && #[trigger] s.vp(v).events.contains(e) ==> s.permitted_source(v, e.source)
+}
+
+/// The VMM's PIC events (T5): every VP holds at most one, with an external interrupt's vector, from
+/// 16 to 255 (`pic_one`), so that its vector stands for it alone (hv-virt's
+/// `event::spec::pic_alone`). DispatchVp makes the run page's vector a stage B VP's only one
+/// (`hypercall::vp::input_events`), an `Untake` puts one back only as the VP's only one
+/// (`exit::untake`), and no other step adds one.
+pub open spec fn inv_pic(s: State) -> bool {
+    pics_alone(s.partitions)
+}
+
+/// Every VP of `partitions` holds at most one PIC event (`pic_one`). It's opaque, so that proofs
+/// about other parts of the state carry it over unexamined (`pic::lemma_pic_kept`).
+#[verifier::opaque]
+pub open spec fn pics_alone(partitions: Map<PartitionId, Partition>) -> bool {
+    forall|p: PartitionId, i: VpIndex|
+        #![trigger partitions[p].vps[i]]
+        partitions.contains_key(p) && partitions[p].vps.contains_key(i) ==> pic_one(
+            partitions[p].vps[i].events,
+        )
 }
 
 /// Invalidation (§4.5): no partition has, and no CPU has flushed, a generation newer than the

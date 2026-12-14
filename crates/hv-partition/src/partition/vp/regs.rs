@@ -11,9 +11,12 @@ use vstd::prelude::*;
 
 use super::lookup;
 #[cfg(verus_only)]
-use super::spec::{last, lists, only_vps, pairs_valid, regs_of, still, valid_all, written};
+use super::spec::{
+    last, lists, only_vps, pairs_valid, regs_of, still, targets_rooted, valid_all, written,
+};
 use crate::ports::Vps;
-use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, TSC};
+use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, REFERENCE_TSC, TSC};
+use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{page_registers, set_page};
 #[cfg(verus_only)]
@@ -411,7 +414,7 @@ pub fn write<V: Vps>(
             proof {
                 super::proofs::lemma_regs_of_absent(pairs@.skip(k + 1), name as nat);
             }
-            if name != TSC && name != HYPERCALL && name != GUEST_OS_ID {
+            if name != TSC && name != HYPERCALL && name != GUEST_OS_ID && name != REFERENCE_TSC {
                 proof {
                     super::proofs::lemma_regs_of_last(pairs@, k as int, name as nat);
                     assert(w.contains_key(name as nat));
@@ -452,31 +455,44 @@ pub fn write<V: Vps>(
         V::lemma_known_pages();
         super::proofs::lemma_regs_of_absent(dirty@, HYPERCALL as nat);
         super::proofs::lemma_regs_of_absent(dirty@, GUEST_OS_ID as nat);
+        super::proofs::lemma_regs_of_absent(dirty@, REFERENCE_TSC as nat);
         assert(regs =~= vp.regs.union_prefer_right(
             w.remove(TSC as nat).remove_keys(page_registers()),
         ));
     }
 }
 
-/// Sets the hypercall page's MSRs of child `p` that SetVpRegisters' pairs set, to `hypercall`
-/// and `guest_os_id`, the values that `regs`, the call's registers, gives them, and keeps the
-/// other: hv-spec's `set_page`. A call that sets neither keeps the page.
+/// Sets the synthetic MSRs of child `p` that SetVpRegisters' pairs set, `set`, the hypercall MSR,
+/// the guest OS ID and the reference TSC MSR, to the values that `regs`, the call's registers,
+/// gives them, and keeps the others: hv-spec's `set_page`. The hypercall page goes over root page
+/// `target`, and the reference TSC page over root page `tsc_target`, if the pairs move them
+/// (`Ok(Some(_))`), first. The TSC offset goes to `offset`, if the call sets the TSC, in the same
+/// write as the MSRs, which the child's dispatches see whole. A call that sets none of them keeps
+/// them. Both stages' writers call it, so that the pages' cases are a query of their own (#2354).
+#[allow(clippy::too_many_arguments, reason = "the pairs' MSRs, both pages' targets, and the TSC offset")]
 pub fn write_page_regs<V: Vps>(
     vps: &mut V,
+    frames: &Frames,
     p: u16,
-    hypercall: Option<u128>,
-    guest_os_id: Option<u128>,
+    set: (Option<u128>, Option<u128>, Option<u128>),
+    target: Result<Option<u64>, ()>,
+    tsc_target: Result<Option<u64>, ()>,
+    offset: Option<u64>,
     Ghost(regs): Ghost<Regs>,
 )
     requires
         old(vps).wf(),
         old(vps).phase(p as nat) is Some,
-        regs.contains_key(HYPERCALL as nat) == hypercall is Some,
-        regs.contains_key(GUEST_OS_ID as nat) == guest_os_id is Some,
-        hypercall matches Some(value) ==> regs[HYPERCALL as nat] == value as int && value
+        regs.contains_key(HYPERCALL as nat) == set.0 is Some,
+        regs.contains_key(GUEST_OS_ID as nat) == set.1 is Some,
+        regs.contains_key(REFERENCE_TSC as nat) == set.2 is Some,
+        set.0 matches Some(value) ==> regs[HYPERCALL as nat] == value as int && value
             <= u64::MAX as u128,
-        guest_os_id matches Some(value) ==> regs[GUEST_OS_ID as nat] == value as int && value
+        set.1 matches Some(value) ==> regs[GUEST_OS_ID as nat] == value as int && value
             <= u64::MAX as u128,
+        set.2 matches Some(value) ==> regs[REFERENCE_TSC as nat] == value as int && value
+            <= u64::MAX as u128,
+        targets_rooted(frames@, target, tsc_target),
     ensures
         final(vps).wf(),
         final(vps).cpus() == old(vps).cpus(),
@@ -485,7 +501,10 @@ pub fn write_page_regs<V: Vps>(
         final(vps).hypercall_page(p as nat) == set_page(old(vps).hypercall_page(p as nat), regs),
         forall|q: nat|
             q != p ==> #[trigger] final(vps).hypercall_page(q) == old(vps).hypercall_page(q),
-        forall|q: nat| #[trigger] final(vps).tsc_offset(q) == old(vps).tsc_offset(q),
+        offset is None ==> forall|q: nat| #[trigger]
+            final(vps).tsc_offset(q) == old(vps).tsc_offset(q),
+        offset matches Some(o) ==> final(vps).tsc_offset(p as nat) == o,
+        forall|q: nat| q != p ==> #[trigger] final(vps).tsc_offset(q) == old(vps).tsc_offset(q),
         forall|q: nat| #[trigger] final(vps).msrs(q) == old(vps).msrs(q),
         forall|q: nat| #[trigger] final(vps).phase(q) == old(vps).phase(q),
         forall|q: nat| #[trigger] final(vps).vps(q) == old(vps).vps(q),
@@ -493,19 +512,36 @@ pub fn write_page_regs<V: Vps>(
         forall|q: nat, j: nat| #[trigger]
             final(vps).parked_shut(q, j) == old(vps).parked_shut(q, j),
 {
-    if hypercall.is_none() && guest_os_id.is_none() {
+    proof {
+        reveal(targets_rooted);
+    }
+    if let Ok(Some(frame)) = target {
+        vps.write_hypercall_page(frames, frame);
+    }
+    let tsc_page = match tsc_target {
+        Ok(Some(page)) => Some(page),
+        _ => None,
+    };
+    if set.0.is_none() && set.1.is_none() && set.2.is_none() {
+        if let Some(o) = offset {
+            vps.set_tsc_offset(p, o);
+        }
         return;
     }
     let (id, msr) = vps.page_msrs(p);
-    let id = match guest_os_id {
+    let id = match set.1 {
         Some(value) => value as u64,
         None => id,
     };
-    let msr = match hypercall {
+    let msr = match set.0 {
         Some(value) => value as u64,
         None => msr,
     };
-    vps.set_page_msrs(p, id, msr);
+    let reference_tsc = match set.2 {
+        Some(value) => value as u64,
+        None => vps.tsc_page_msr(p),
+    };
+    vps.set_page_msrs(frames, p, (id, msr), reference_tsc, tsc_page, offset);
 }
 
 } // verus!

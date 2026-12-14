@@ -105,11 +105,6 @@ pub fn handle<H, C: Clock>(
         ),
         r.0 is Continue ==> final(clock).passed(),
 {
-    hide(decode);
-    hide(generic_failure);
-    hide(hv_spec::abi::decode::form);
-    hide(spec::handled);
-    hide(spec::handled_in);
     proof {
         h.lemma_kept_refl();
     }
@@ -206,24 +201,6 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
         r.0 is Complete,
         spec::handled(pre@, r.1@, cpu as nat, regs, input@, final(output)@, r.0),
 {
-    hide(decode);
-    hide(generic_failure);
-    hide(hv_spec::abi::decode::form);
-    hide(hv_spec::abi::decode::partition::decode);
-    hide(hv_spec::abi::decode::diag::decode);
-    hide(spec::handled);
-    hide(spec::handled_in);
-    // The calls' contracts give what they ran and wrote whole, for `lemma_simple`, which gives
-    // what `lemma_handled` takes whole; and the invariant and the runs' settling whole, for
-    // `lemma_settled`.
-    hide(crate::call::spec::simple_ran);
-    hide(crate::call::spec::simple_wrote);
-    hide(spec::ran);
-    hide(spec::wrote);
-    // A successful call's effect on the state, which `lemma_simple` gives whole to `lemma_handled`.
-    hide(spec::simple_mid);
-    hide(runs_settle);
-    hide(inv);
     let ghost i = spec::inputs(regs, input@);
     let ghost start = *h;
     proof {
@@ -325,11 +302,6 @@ fn run_reps<H: MemoryCalls + RootPages, C: Clock>(
         spec::handled_in(pre@, r.1@, regs, input@, final(output)@, r.0),
         r.0 is Continue ==> final(clock).passed(),
 {
-    hide(decode);
-    hide(generic_failure);
-    hide(hv_spec::abi::decode::form);
-    hide(hv_spec::abi::decode::memory::decode);
-    hide(spec::handled_in);
     let ghost i = spec::inputs(regs, input@);
     let ghost start = *h;
     proof {

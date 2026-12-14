@@ -294,6 +294,7 @@ impl DiagCalls for Hv {
                 vps: 1,
                 mapped_pages: 2,
                 pool_frames: 3,
+                empty_destinations: 4,
             }),
             _ => Err(Status::INVALID_PARTITION_ID),
         }
@@ -588,7 +589,16 @@ fn reads_the_log_and_the_counters() {
         completes(Status::SUCCESS, 0)
     );
     assert_eq!(read_u64(&hv.ram[2], 24), LOG.len() as u64);
-    // A child's counters, then a scope that doesn't exist.
+    // The child's three original words keep their offsets; the fourth counts empty destinations.
+    hv.ram[2] = [0xee; PAGE_SIZE];
+    hv.write(1, &[CHILD, 1 << 32]);
+    assert_eq!(
+        vmcall(&mut hv, &mut never(), stats, P, 2 * P),
+        completes(Status::SUCCESS, 0)
+    );
+    let out = &hv.ram[2];
+    assert_eq!(core::array::from_fn(|i| read_u64(out, i * 8)), [1, 2, 3, 4]);
+    assert!(out[32..].iter().all(|&b| b == 0xee));
     hv.write(1, &[CHILD + 1, 1 << 32]);
     let r = vmcall(&mut hv, &mut never(), stats, P, 2 * P);
     assert_eq!(r, completes(Status::INVALID_PARTITION_ID, 0));

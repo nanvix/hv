@@ -6,7 +6,7 @@
 //! keeps `dma_ok`, for IOMMU `i` and every register value that hv-hwspec's `amdvi` may read of it
 //! (`regs_of`): writes that miss the tables, fills, evictions, the bring-up's
 //! INVALIDATE_IOMMU_ALL, the drain's INVALIDATE_IOMMU_PAGES, hides and reveals, and calls that
-//! allow every frame allowed before.
+//! allow every frame allowed before. The hardware's steps are AMD-Vi's model's (`AmdViModel`).
 
 use vstd::arithmetic::div_mod::{lemma_fundamental_div_mod, lemma_mod_multiples_vanish};
 use vstd::prelude::*;
@@ -14,16 +14,15 @@ use vstd::prelude::*;
 use crate::amdvi::cache::proofs::{
     lemma_drain, lemma_evict, lemma_fill, lemma_global, lemma_widen,
 };
-use crate::amdvi::dte::{self, DOMAIN};
+use crate::amdvi::dte;
 use crate::amdvi::mmio::Bus;
 use crate::amdvi::platform::AmdVi;
 use crate::amdvi::platform::spec::regs_of;
+use crate::amdvi::port::AmdViModel;
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::amdvi::AmdViRegs;
-use hv_hwspec::amdvi::cache::proofs::whole_domain;
-use hv_hwspec::amdvi::cache::{
-    AmdViCache, AmdViInvalidation, amdvi_evicts, amdvi_fill, amdvi_invalidate,
-};
+use hv_hwspec::amdvi::cache::AmdViCache;
+use hv_hwspec::iommu::IommuModel;
 use hv_paging::mem::{FrameAlloc, TableMem};
 use hv_paging::table::spec::agrees;
 
@@ -115,7 +114,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             regs_of(self.units()[i], regs),
             agrees(pm, self.memory()),
             self.dma_ok(pm, regs, pre),
-            amdvi_fill(pm, regs, pre, post),
+            AmdViModel::fill(pm, regs, pre, post),
         ensures
             self.dma_ok(pm, regs, post),
     {
@@ -137,7 +136,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         requires
             0 <= i < self.units().len(),
             self.dma_ok(pm, regs, pre),
-            amdvi_evicts(pre, post),
+            AmdViModel::evicts(pre, post),
         ensures
             self.dma_ok(pm, regs, post),
     {
@@ -160,7 +159,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         requires
             0 <= i < self.units().len(),
             regs_of(self.units()[i], regs),
-            amdvi_invalidate(pre, post, AmdViInvalidation::All),
+            AmdViModel::global(regs, pre, post),
         ensures
             self.dma_ok(pm, regs, post),
     {
@@ -185,7 +184,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             0 <= i < self.units().len(),
             regs_of(self.units()[i], regs),
             self.dma_ok(pm, regs, pre),
-            amdvi_invalidate(pre, post, whole_domain(DOMAIN as u64)),
+            AmdViModel::drained(regs, pre, post),
         ensures
             new.dma_ok(pm, regs, post),
     {

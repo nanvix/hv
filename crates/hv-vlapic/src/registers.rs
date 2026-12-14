@@ -9,7 +9,7 @@ use vstd::prelude::*;
 
 use crate::fixed::Fixed;
 use crate::ipi::{Delivery, Dest, delivery_mode};
-use crate::local::{Pin, Signal};
+use crate::local::{Pin, PinReceipt, Signal};
 use crate::regs::{Lvt, Reg, VERSION};
 
 #[cfg(verus_only)]
@@ -19,7 +19,7 @@ use crate::fixed::spec::undispatch;
 #[cfg(verus_only)]
 use crate::ipi::spec::dest_matches;
 #[cfg(verus_only)]
-use crate::local::spec::{lint_delivers, view_signal};
+use crate::local::spec::{lint_delivers, pin_received, view_signal};
 #[cfg(verus_only)]
 use crate::regs::spec::word_in_range;
 #[cfg(verus_only)]
@@ -251,6 +251,33 @@ impl Registers {
                     view_signal(r),
                 ),
     {
+        let r = self.pulse(pin);
+        assert forall|mode: ApicMode|
+            mode is XApic || mode is X2Apic implies #[trigger] lint_delivers(
+            old(self)@,
+            mode,
+            pin@,
+            self@,
+            view_signal(r.direct()),
+        ) by {
+            assert(pin_received(old(self)@, mode, pin@, self@, r));
+        }
+        r.signal()
+    }
+
+    /// Deliver the pulse and retain the distinction between an accepted fixed vector and no signal.
+    pub(crate) fn pulse(&mut self, pin: Pin) -> (r: PinReceipt)
+        ensures
+            forall|mode: ApicMode|
+                (mode is XApic || mode is X2Apic) ==> #[trigger] pin_received(
+                    old(self)@,
+                    mode,
+                    pin@,
+                    final(self)@,
+                    r,
+                ),
+            !(r is Fixed) ==> final(self)@ == old(self)@,
+    {
         let entry = match pin {
             Pin::Lint0 => self.lvt[3],
             Pin::Lint1 => self.lvt[4],
@@ -259,20 +286,24 @@ impl Registers {
             lemma_lint_entry(entry);
         }
         if entry & 0x1_0000 != 0 {
-            return None;
+            return PinReceipt::Dropped;
         }
         let mode = (entry >> 8u32) & 7;
         match mode {
             0 => {
+                let vector = (entry & 0xff) as u8;
+                if vector >= 16 && !self.fixed.software_enabled() {
+                    return PinReceipt::Dropped;
+                }
                 let level = matches!(pin, Pin::Lint0) && entry & 0x8000 != 0;
-                self.fixed.receive((entry & 0xff) as u8, level);
-                None
+                self.fixed.receive(vector, level);
+                PinReceipt::Fixed(vector)
             },
-            2 => Some(Signal::Smi),
-            4 => Some(Signal::Nmi),
-            5 => Some(Signal::Init),
-            7 => Some(Signal::ExtInt),
-            _ => None,
+            2 => PinReceipt::Signal(Signal::Smi),
+            4 => PinReceipt::Signal(Signal::Nmi),
+            5 => PinReceipt::Signal(Signal::Init),
+            7 => PinReceipt::Signal(Signal::ExtInt),
+            _ => PinReceipt::Dropped,
         }
     }
 
@@ -282,6 +313,8 @@ impl Registers {
     pub fn raise_error(&mut self, before: u32)
         ensures
             error_allows(before, old(self)@, final(self)@),
+            !software_enabled(old(self)@.ints) ==> final(self)@.ints.irr == old(self)@.ints.irr
+                && final(self)@.ints.tmr == old(self)@.ints.tmr,
     {
         let entry = self.lvt[5];
         if before == 0 && self.fixed.errors() != 0 && entry & 0x1_0000 == 0 {

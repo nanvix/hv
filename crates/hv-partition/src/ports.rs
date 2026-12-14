@@ -30,11 +30,13 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod fold;
+pub mod interrupt;
 pub mod ram;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 pub mod vps;
 
+pub use hv_hwspec::iommu::IommuModel;
 pub use ram::HostRam;
 pub use vps::Vps;
 
@@ -1014,21 +1016,26 @@ pub trait RootEpt: Sized {
 /// and only hiding needs memory. The IOMMUs' caches may keep a hidden frame's translation until a
 /// drain. The IOMMUs record the DMA that the domain refuses, which hv collects as faults.
 ///
-/// The port names each IOMMU's registers and caches, and the hardware's steps over them, as the
-/// vendor's hardware model has them (docs/architecture/verification.md, "The IOMMU port over the
-/// vendors"), so that what the partition table proves of the IOMMUs holds for either vendor.
+/// The port takes each IOMMU's registers and caches, and the hardware's steps over them, from the
+/// vendor's model (`Model`, hv-hwspec's `IommuModel`, which hv-iommu implements for each vendor;
+/// docs/architecture/verification.md, "The IOMMU port over the vendors"), so that what the
+/// partition table proves of the IOMMUs holds for either vendor.
 pub trait Iommu: Sized {
     /// A DMA that an IOMMU refused, as it recorded it.
     type Fault;
 
-    /// What the vendor's hardware model reads of an IOMMU's registers: a VT-d unit's capabilities,
-    /// with the address of the root table that it translates with, or an AMD IOMMU's registers.
+    /// What the vendor's model reads of an IOMMU's registers: a VT-d unit's capabilities, with the
+    /// address of the root table that it translates with, or an AMD IOMMU's registers.
     type Caps;
 
-    /// What an IOMMU caches, as the vendor's hardware model has it: VT-d's context-cache, IOTLB,
-    /// and paging-structure caches, or AMD-Vi's caches of device table entries, page directory
+    /// What an IOMMU caches, as the vendor's model has it: VT-d's context-cache, IOTLB, and
+    /// paging-structure caches, or AMD-Vi's caches of device table entries, page directory
     /// entries, and translations.
     type Cache;
+
+    /// The vendor's model, whose relations are the hardware's steps that the port names: DMA's
+    /// reach, fills, evictions, the drain's invalidation, and boot's takeover.
+    type Model: IommuModel<Caps = Self::Caps, Cache = Self::Cache>;
 
     /// Whether a call that reveals frames drains before it returns. Isolation needs no drain after
     /// a reveal, but an AMD IOMMU may hold the walk that faulted on a hidden frame, and fault a
@@ -1059,44 +1066,12 @@ pub trait Iommu: Sized {
     /// The number of IOMMUs.
     spec fn units(&self) -> nat;
 
-    /// IOMMU `i`'s registers, as the vendor's hardware model reads them.
+    /// IOMMU `i`'s registers, as the vendor's model reads them.
     spec fn unit_caps(&self, i: nat) -> Self::Caps;
 
     /// What IOMMU `i` caches, `cache`, lets DMA reach, with physical memory `pm`, only frames that
     /// the domain translates or that are stale: hv-iommu's invariant for the IOMMU's caches.
     spec fn dma_ok(&self, pm: PhysMem, i: nat, cache: Self::Cache) -> bool;
-
-    /// Whether DMA through an IOMMU with registers `caps` and caches `cache`, which reads its tables
-    /// from physical memory `pm`, may reach the frame that holds `pa`, for some request.
-    spec fn dma_reaches(pm: PhysMem, caps: Self::Caps, cache: Self::Cache, pa: PhysAddr) -> bool;
-
-    /// Whether `post` is `pre` with one entry added that an IOMMU with registers `caps` may fill
-    /// from the tables that physical memory `pm` holds, which it may do at any time.
-    spec fn fill(pm: PhysMem, caps: Self::Caps, pre: Self::Cache, post: Self::Cache) -> bool;
-
-    /// Whether `post` keeps only entries that `pre` holds: an IOMMU may evict any entry at any
-    /// time.
-    spec fn evicts(pre: Self::Cache, post: Self::Cache) -> bool;
-
-    /// Whether `post` can follow `pre` once an IOMMU with registers `caps` completes the drain's
-    /// invalidation of the domain's entries: VT-d's domain-selective IOTLB invalidation, or AMD-Vi's
-    /// INVALIDATE_IOMMU_PAGES over the whole domain.
-    spec fn drained(caps: Self::Caps, pre: Self::Cache, post: Self::Cache) -> bool;
-
-    /// Whether `post` can follow `pre` once an IOMMU completes the first invalidation of boot's
-    /// takeover of it: VT-d's global context-cache invalidation. AMD-Vi's takeover has only its
-    /// last invalidation, so for AMD-Vi this holds of any `pre` and `post`.
-    spec fn begins(pre: Self::Cache, post: Self::Cache) -> bool;
-
-    /// IOMMU `i`'s caches `cache` are ready for the last invalidation of boot's takeover of it
-    /// (`global`): VT-d's context-cache holds only entries that this domain's tables give.
-    /// AMD-Vi's last invalidation empties every cache, so for AMD-Vi this always holds.
-    spec fn ready(&self, i: nat, cache: Self::Cache) -> bool;
-
-    /// Whether `post` can follow `pre` once an IOMMU with registers `caps` completes the last
-    /// invalidation of boot's takeover of it, a global one: VT-d's global IOTLB invalidation, or
-    /// AMD-Vi's INVALIDATE_IOMMU_ALL.
-    spec fn global(caps: Self::Caps, pre: Self::Cache, post: Self::Cache) -> bool;
 
     /// `new` keeps what this domain had (hv-iommu's `kept_by`):
     /// - as many IOMMUs, each with the same registers (`unit_caps`), and nothing more of them:
@@ -1154,7 +1129,7 @@ pub trait Iommu: Sized {
             i < self.units(),
             agrees(pm, self.memory()),
             self.dma_ok(pm, i, cache),
-            Self::dma_reaches(pm, self.unit_caps(i), cache, pa),
+            Self::Model::dma_reaches(pm, self.unit_caps(i), cache, pa),
         ensures
             ({
                 let f = frame_number(pa) as nat;
@@ -1184,7 +1159,7 @@ pub trait Iommu: Sized {
             i < self.units(),
             agrees(pm, self.memory()),
             self.dma_ok(pm, i, pre),
-            Self::fill(pm, self.unit_caps(i), pre, post),
+            Self::Model::fill(pm, self.unit_caps(i), pre, post),
         ensures
             self.dma_ok(pm, i, post),
     ;
@@ -1194,19 +1169,19 @@ pub trait Iommu: Sized {
         requires
             i < self.units(),
             self.dma_ok(pm, i, pre),
-            Self::evicts(pre, post),
+            Self::Model::evicts(pre, post),
         ensures
             self.dma_ok(pm, i, post),
     ;
 
     /// Once IOMMU `i` completes the first invalidation of boot's takeover of it, its caches are
-    /// ready for the last (hv-iommu's `lemma_ready_begins`).
+    /// ready for the last (hv-iommu's `lemma_ready_begins`), with the tables that it walks.
     proof fn lemma_ready_begins(&self, i: nat, pre: Self::Cache, post: Self::Cache)
         requires
             i < self.units(),
-            Self::begins(pre, post),
+            Self::Model::begins(pre, post),
         ensures
-            self.ready(i, post),
+            Self::Model::ready(self.unit_caps(i), self.memory(), post),
     ;
 
     /// A fill of IOMMU `i`'s caches from the tables that physical memory `pm` holds, or evictions
@@ -1215,11 +1190,11 @@ pub trait Iommu: Sized {
     proof fn lemma_ready_step(&self, i: nat, pm: PhysMem, pre: Self::Cache, post: Self::Cache)
         requires
             i < self.units(),
-            self.ready(i, pre),
-            (agrees(pm, self.memory()) && Self::fill(pm, self.unit_caps(i), pre, post))
-                || Self::evicts(pre, post),
+            Self::Model::ready(self.unit_caps(i), self.memory(), pre),
+            (agrees(pm, self.memory()) && Self::Model::fill(pm, self.unit_caps(i), pre, post))
+                || Self::Model::evicts(pre, post),
         ensures
-            self.ready(i, post),
+            Self::Model::ready(self.unit_caps(i), self.memory(), post),
     ;
 
     /// Once IOMMU `i` completes the last invalidation of boot's takeover of it, a global one, its
@@ -1230,8 +1205,8 @@ pub trait Iommu: Sized {
             self.wf(),
             i < self.units(),
             agrees(pm, self.memory()),
-            self.ready(i, pre),
-            Self::global(self.unit_caps(i), pre, post),
+            Self::Model::ready(self.unit_caps(i), self.memory(), pre),
+            Self::Model::global(self.unit_caps(i), pre, post),
         ensures
             self.dma_ok(pm, i, post),
     ;
@@ -1253,7 +1228,7 @@ pub trait Iommu: Sized {
             i < self.units(),
             i < new.units(),
             self.dma_ok(pm, i, pre),
-            Self::drained(self.unit_caps(i), pre, post),
+            Self::Model::drained(self.unit_caps(i), pre, post),
             new.unit_caps(i) == self.unit_caps(i),
         ensures
             new.dma_ok(pm, i, post),

@@ -61,10 +61,11 @@ flowchart TB
   partition table's counts with the log's size; its exits scope adds up each CPU's counts of its VM exits, and its
   frames scope is the frame table's census of its frames by owner. For a child or one of its VPs, `Stats` comes from
   the table, which fails it if that child or VP doesn't exist. After either call, the glue logs the DMA faults that
-  VT-d recorded since (an owner decision: hv collects run-time DMA faults whenever the root asks for stats or reads
-  the log). It takes them through the partition table's root identity domain, under the same hold of the lock, which
-  the table's refinement survives, and at most 64 a call: a device that keeps faulting refills the records as hv
-  clears them, and the rest wait for the next call. The next read of the log returns them.
+  the IOMMUs recorded since, in VT-d's fault-recording registers or AMD-Vi's event logs (an owner decision: hv
+  collects run-time DMA faults whenever the root asks for stats or reads the log). It takes them through the
+  partition table's root identity domain, under the same hold of the lock, which the table's refinement survives,
+  and at most 64 a call: a device that keeps faulting refills the records as hv clears them, and the rest wait for
+  the next call. The next read of the log returns them.
 - **`DispatchVp`:** the dispatcher checks its control word, as any call's, but leaves the call itself to the glue,
   which hands it to the world switch without the lock. The world switch reads its arguments, and completes the
   VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).
@@ -98,6 +99,16 @@ flowchart TD
 - **Handlers by class:** the partition table handles the partition and memory calls with typed arguments, and checks
   the state's preconditions. The VP, event, and policy calls decode their own inputs, since some come from a VP's
   own pages, such as its run page. The diagnostics calls, `LogRead` and `Stats`, are the dispatcher's own.
+  `AssertInterrupt` names one VP. The dispatcher uses the state returned by the table for that receiver's
+  model step, including its fixed-vector receipt; it writes no output bytes. Stage A and setup use the
+  table's entry state. Finalized stage B still needs to supply that state from the addressed APIC hold.
+  For `AssertVirtualInterrupt`, the input-page reader and both VP delivery paths share one request type.
+  The table checks the request and its child before touching a receiver. In setup it writes the
+  delivery's 32 wake bytes to the dispatcher's output buffer, leaving the rest alone. Refusals write
+  nothing. For a finalized child the table keeps membership stable, and its own state unchanged, while the VP
+  port runs the [ordered receiver scan](vlapic.md). That port owns the kicks and counts an empty destination once.
+  The table returns the scan's outcome and hold trace internally, not a single post-state or a successful
+  ABI reply. The output buffer stays untouched and `0303h` stays disabled pending the finalized return.
 - **One write out:** at the end of the execution, hv writes the call's outputs once. A simple call writes all of
   them, such as the new partition's ID or the log records; a rep call writes only the output elements of the reps
   that this execution completed, so an earlier execution's elements stay. For an output page, hv re-checks the

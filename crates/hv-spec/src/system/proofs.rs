@@ -33,6 +33,9 @@ pub proof fn lemma_init(s: State)
     assert(inv_vps(s));
     // There are no routes and no pending events.
     assert(inv_interrupts(s));
+    assert(inv_pic(s)) by {
+        reveal(pics_alone);
+    }
     // Nothing is cached or flushed yet.
     assert(inv_tlbs(s));
 }
@@ -63,7 +66,7 @@ pub proof fn lemma_init_exists()
         props: crate::hypercall::partition::default_props(),
         policy: Policy { msrs: Set::empty() },
         hypercall_policy: Set::empty(),
-        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0, reference_tsc: 0 },
         stale: Set::empty(),
         flushes: Map::empty(),
         aspace: root_identity(frames, Perms::all()),
@@ -147,6 +150,19 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
             outcome,
             len,
         ),
+        Step::InterruptVisit { vp, take, .. } => {
+            if let Some((vector, receipt)) = take {
+                env::proofs::lemma_received(
+                    pre,
+                    vp,
+                    Event { source: IrqSource::Vmm, vector },
+                    receipt,
+                );
+            }
+        },
+        Step::InterruptReturn { cpu, outcome, len, .. } => {
+            hypercall::proofs::lemma_returned(pre, cpu, outcome, len);
+        },
         Step::Exit { cpu, exit, info } => exit::proofs::lemma_exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::proofs::lemma_inject(pre, post, cpu, event),
         Step::Expire { vp, apic, deadline } => exit::proofs::lemma_expire(

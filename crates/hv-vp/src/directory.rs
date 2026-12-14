@@ -5,10 +5,11 @@
 //! partition calls hold (docs/architecture/partitions-and-world-switch.md, "VP run ownership").
 //!
 //! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
-//! partition's phase, its TSC offset, its MSR policy, and its hypercall page's MSRs, a slot per VP
-//! index (`slot`), and the rules by which its CPUs take the values of the MSRs that hv switches
-//! (`exits::MsrRules`), which DispatchVp checks every VP's values by. A slot's word holds the
-//! physical address of the VP's record, a frame from hv's pool, and the VP's run-owner status:
+//! partition's phase, its TSC offset, its MSR policy, its hypercall page's MSRs, and its reference
+//! TSC MSR, a slot per VP index (`slot`), and the rules by which its CPUs take the values of the
+//! MSRs that hv switches (`exits::MsrRules`), which DispatchVp checks every VP's values by. A
+//! slot's word holds the physical address of the VP's record, a frame from hv's pool, and the VP's
+//! run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
@@ -37,6 +38,7 @@ use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
 
 pub mod events;
+pub mod interrupt;
 pub mod ipi;
 pub mod protocol;
 pub mod rearm;
@@ -105,6 +107,58 @@ pub enum Phase {
     Finalized,
 }
 
+/// A word of a partition's entry that DispatchVp reads without the lock, under the entry's count
+/// (`Directory::word`).
+#[derive(Clone, Copy)]
+enum Word {
+    TscOffset,
+    GuestOsId,
+    HypercallMsr,
+    ReferenceTsc,
+}
+
+struct_with_invariants! {
+    /// A diagnostic count that any CPU reads and changes, which no proof reads.
+    struct Counter {
+        value: AtomicU64<_, (), _>,
+    }
+
+    #[verifier::type_invariant]
+    spec fn wf(&self) -> bool {
+        invariant on value is (v: u64, g: ()) {
+            true
+        }
+    }
+}
+
+impl Counter {
+    fn new() -> Self {
+        Counter { value: AtomicU64::new(Ghost(()), 0, Tracked(())) }
+    }
+
+    fn get(&self) -> u64 {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => load(); ghost g => {})
+    }
+
+    /// Adds `n`, wrapping around.
+    fn add(&self, n: u64) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => fetch_add_wrapping(n); ghost g => {});
+    }
+
+    fn clear(&self) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => store(0); ghost g => {});
+    }
+}
+
 struct_with_invariants! {
     /// The entry of a partition identifier.
     pub struct Entry {
@@ -113,7 +167,9 @@ struct_with_invariants! {
         msrs: AtomicU64<_, (), _>,
         guest_os_id: AtomicU64<_, (), _>,
         hypercall_msr: AtomicU64<_, (), _>,
-        page_count: AtomicU64<_, (), _>,
+        count: AtomicU64<_, (), _>,
+        reference_tsc: AtomicU64<_, (), _>,
+        empty_destinations: Counter,
     }
 
     #[verifier::type_invariant]
@@ -138,7 +194,11 @@ struct_with_invariants! {
             true
         }
 
-        invariant on page_count is (v: u64, g: ()) {
+        invariant on count is (v: u64, g: ()) {
+            true
+        }
+
+        invariant on reference_tsc is (v: u64, g: ()) {
             true
         }
     }
@@ -231,8 +291,20 @@ impl<R, M: Records<R>> Directory<R, M> {
             let msrs = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let guest_os_id = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let hypercall_msr = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            let page_count = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            entries.push(Entry { phase, tsc_offset, msrs, guest_os_id, hypercall_msr, page_count });
+            let count = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            let reference_tsc = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            entries.push(
+                Entry {
+                    phase,
+                    tsc_offset,
+                    msrs,
+                    guest_os_id,
+                    hypercall_msr,
+                    count,
+                    reference_tsc,
+                    empty_destinations: Counter::new(),
+                },
+            );
             p += 1;
         }
         Directory { entries, slots, cpus, rules }
@@ -260,6 +332,25 @@ impl<R, M: Records<R>> Directory<R, M> {
         &self.slots[(p * MAX_VPS + i) as usize]
     }
 
+    /// The key of the slot of VP `i` of partition `p` (`slot`).
+    pub fn key(&self, p: u64, i: u64) -> (k: u64)
+        requires
+            self.wf(),
+            p < self.len(),
+            i < MAX_VPS,
+        ensures
+            k == key(p as nat, i as nat),
+    {
+        proof {
+            assert(p * MAX_VPS + i < self.entries.len() * MAX_VPS) by (nonlinear_arith)
+                requires
+                    p < self.entries.len(),
+                    i < MAX_VPS,
+            ;
+        }
+        p * MAX_VPS + i
+    }
+
     /// Partition `p`'s phase.
     pub fn phase(&self, p: u64) -> Phase
         requires
@@ -279,7 +370,7 @@ impl<R, M: Records<R>> Directory<R, M> {
         }
     }
 
-    /// Sets partition `p`'s phase.
+    /// Sets partition `p`'s phase. Setup starts a new child's counters even when it reuses an ID.
     pub fn set_phase(&self, p: u64, phase: Phase)
         requires
             p < self.len(),
@@ -290,34 +381,37 @@ impl<R, M: Records<R>> Directory<R, M> {
         }
         let v = match phase {
             Phase::None => PHASE_NONE,
-            Phase::Setup => PHASE_SETUP,
+            Phase::Setup => {
+                entry.empty_destinations.clear();
+                PHASE_SETUP
+            },
             Phase::Finalized => PHASE_FINALIZED,
         };
         atomic_with_ghost!(&entry.phase => store(v); ghost g => {});
     }
 
-    /// Partition `p`'s TSC offset, which every entry of its VPs writes to their control blocks.
+    /// The VMM interrupts whose destination named no VP of this child.
+    pub(crate) fn empty_destinations(&self, p: u64) -> u64
+        requires
+            p < self.len(),
+    {
+        self.entries[p as usize].empty_destinations.get()
+    }
+
+    pub(crate) fn count_empty_destination(&self, p: u64)
+        requires
+            p < self.len(),
+    {
+        self.entries[p as usize].empty_destinations.add(1);
+    }
+
+    /// Partition `p`'s TSC offset, which every entry of its VPs writes to their control blocks,
+    /// and which reference time adds to the host's TSC, read without the lock (`word`).
     pub fn tsc_offset(&self, p: u64) -> u64
         requires
             p < self.len(),
     {
-        let entry = &self.entries[p as usize];
-        proof {
-            use_type_invariant(entry);
-        }
-        atomic_with_ghost!(&entry.tsc_offset => load(); ghost g => {})
-    }
-
-    /// Sets partition `p`'s TSC offset.
-    pub fn set_tsc_offset(&self, p: u64, offset: u64)
-        requires
-            p < self.len(),
-    {
-        let entry = &self.entries[p as usize];
-        proof {
-            use_type_invariant(entry);
-        }
-        atomic_with_ghost!(&entry.tsc_offset => store(offset); ghost g => {});
+        self.word(p, Word::TscOffset)
     }
 
     /// Partition `p`'s MSR policy, which DispatchVp reads without the lock: the MSRs that hv
@@ -347,12 +441,12 @@ impl<R, M: Records<R>> Directory<R, M> {
     }
 
     /// Partition `p`'s guest OS ID (TLFS: `HV_X64_MSR_GUEST_OS_ID`), one of its hypercall page's
-    /// MSRs, which DispatchVp reads without the lock (`page_msr`).
+    /// MSRs, which DispatchVp reads without the lock (`word`).
     pub fn guest_os_id(&self, p: u64) -> u64
         requires
             p < self.len(),
     {
-        self.page_msr(p, false)
+        self.word(p, Word::GuestOsId)
     }
 
     /// Partition `p`'s hypercall MSR (TLFS: `HV_X64_MSR_HYPERCALL`), the other MSR of its
@@ -361,16 +455,25 @@ impl<R, M: Records<R>> Directory<R, M> {
         requires
             p < self.len(),
     {
-        self.page_msr(p, true)
+        self.word(p, Word::HypercallMsr)
     }
 
-    /// One of partition `p`'s hypercall page's MSRs, the hypercall MSR if `hypercall` and the
-    /// guest OS ID otherwise, without the lock. Only the lock's holders write the page's MSRs
-    /// (`set_page_msrs`), with the entry's count odd while they store them, so the read retries
-    /// until it finds the same even count before and after its load of the MSR. It then gets the
-    /// MSR as a write left both of them, never between a write's two stores.
+    /// Partition `p`'s reference TSC MSR (TLFS: `HV_X64_MSR_REFERENCE_TSC`), which DispatchVp
+    /// reads without the lock, as the hypercall page's MSRs.
+    pub fn reference_tsc(&self, p: u64) -> u64
+        requires
+            p < self.len(),
+    {
+        self.word(p, Word::ReferenceTsc)
+    }
+
+    /// One of partition `p`'s words that DispatchVp reads without the lock: its TSC offset or one
+    /// of its synthetic MSRs. Only the lock's holders write them (`set_words`), with the entry's
+    /// count odd while they store them, so the read retries until it finds the same even count
+    /// before and after its load of the word. It then gets the word as a write left all of them,
+    /// never partway through a write.
     #[verifier::exec_allows_no_decreases_clause]
-    fn page_msr(&self, p: u64, hypercall: bool) -> u64
+    fn word(&self, p: u64, which: Word) -> u64
         requires
             p < self.len(),
     {
@@ -379,13 +482,18 @@ impl<R, M: Records<R>> Directory<R, M> {
             proof {
                 use_type_invariant(entry);
             }
-            let before = atomic_with_ghost!(&entry.page_count => load(); ghost g => {});
-            let value = if hypercall {
-                atomic_with_ghost!(&entry.hypercall_msr => load(); ghost g => {})
-            } else {
-                atomic_with_ghost!(&entry.guest_os_id => load(); ghost g => {})
+            let before = atomic_with_ghost!(&entry.count => load(); ghost g => {});
+            let value = match which {
+                Word::TscOffset => atomic_with_ghost!(&entry.tsc_offset => load(); ghost g => {}),
+                Word::GuestOsId => atomic_with_ghost!(&entry.guest_os_id => load(); ghost g => {}),
+                Word::HypercallMsr => {
+                    atomic_with_ghost!(&entry.hypercall_msr => load(); ghost g => {})
+                },
+                Word::ReferenceTsc => {
+                    atomic_with_ghost!(&entry.reference_tsc => load(); ghost g => {})
+                },
             };
-            let after = atomic_with_ghost!(&entry.page_count => load(); ghost g => {});
+            let after = atomic_with_ghost!(&entry.count => load(); ghost g => {});
             if before & 1 == 0 && before == after {
                 return value;
             }
@@ -393,16 +501,23 @@ impl<R, M: Records<R>> Directory<R, M> {
         }
     }
 
-    /// Sets partition `p`'s hypercall page's MSRs: the guest OS ID to `guest_os_id`, and the
-    /// hypercall MSR to `hypercall_msr`. The table stores them under its lock, last of a write's
-    /// steps, after the page's code, so the mirror equals the table's MSRs whenever the lock is
+    /// Sets those of partition `p`'s words that are given: its TSC offset to `offset`, its
+    /// hypercall page's MSRs to `page`, the guest OS ID and the hypercall MSR, and its reference
+    /// TSC MSR to `reference_tsc`. The table stores them under its lock, last of a write's steps,
+    /// after any page that the write places, so the words equal the table's whenever the lock is
     /// free. The lock's holders write one at a time, and each makes the entry's count odd before
-    /// its two stores and even again after them, so a reader without the lock, which retries
-    /// while the count is odd or changes (`page_msr`), sees both MSRs as one write left them. A
-    /// write is linearized at its count's last store, and a read at its load of the MSR: a VP
-    /// that reads one MSR and then the other can't see one MSR's new value with the other's old
-    /// one, as it could while SetVpRegisters sets both.
-    pub fn set_page_msrs(&self, p: u64, guest_os_id: u64, hypercall_msr: u64)
+    /// its stores and even again after them, so a reader without the lock, which retries while the
+    /// count is odd or changes (`word`), sees every word as one write left them all. A write is
+    /// linearized at its count's last store, and a read at its load of the word: a VP that reads
+    /// one word and then another can't see one's new value with the other's old one, as it could
+    /// while SetVpRegisters sets the TSC and the hypercall page's MSRs.
+    pub fn set_words(
+        &self,
+        p: u64,
+        offset: Option<u64>,
+        page: Option<(u64, u64)>,
+        reference_tsc: Option<u64>,
+    )
         requires
             p < self.len(),
     {
@@ -410,22 +525,30 @@ impl<R, M: Records<R>> Directory<R, M> {
         proof {
             use_type_invariant(entry);
         }
-        let count = atomic_with_ghost!(&entry.page_count => load(); ghost g => {}) | 1;
-        atomic_with_ghost!(&entry.page_count => store(count); ghost g => {});
-        atomic_with_ghost!(&entry.guest_os_id => store(guest_os_id); ghost g => {});
-        atomic_with_ghost!(&entry.hypercall_msr => store(hypercall_msr); ghost g => {});
+        let count = atomic_with_ghost!(&entry.count => load(); ghost g => {}) | 1;
+        atomic_with_ghost!(&entry.count => store(count); ghost g => {});
+        if let Some(offset) = offset {
+            atomic_with_ghost!(&entry.tsc_offset => store(offset); ghost g => {});
+        }
+        if let Some((guest_os_id, hypercall_msr)) = page {
+            atomic_with_ghost!(&entry.guest_os_id => store(guest_os_id); ghost g => {});
+            atomic_with_ghost!(&entry.hypercall_msr => store(hypercall_msr); ghost g => {});
+        }
+        if let Some(msr) = reference_tsc {
+            atomic_with_ghost!(&entry.reference_tsc => store(msr); ghost g => {});
+        }
         let even = if count == u64::MAX {
             0
         } else {
             count + 1
         };
-        atomic_with_ghost!(&entry.page_count => store(even); ghost g => {});
+        atomic_with_ghost!(&entry.count => store(even); ghost g => {});
     }
 
-    /// Sets partition `p`'s count to `count`: odd as a write of the page's MSRs leaves it partway,
-    /// or even once the write is done, for the tests of `page_msr`.
+    /// Sets partition `p`'s count to `count`: odd as a write of its words leaves it partway, or
+    /// even once the write is done, for the tests of `word`.
     #[cfg(test)]
-    fn set_page_count(&self, p: u64, count: u64)
+    fn set_count(&self, p: u64, count: u64)
         requires
             p < self.len(),
     {
@@ -433,7 +556,7 @@ impl<R, M: Records<R>> Directory<R, M> {
         proof {
             use_type_invariant(entry);
         }
-        atomic_with_ghost!(&entry.page_count => store(count); ghost g => {});
+        atomic_with_ghost!(&entry.count => store(count); ghost g => {});
     }
 }
 

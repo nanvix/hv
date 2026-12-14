@@ -13,8 +13,8 @@ use crate::ports::spec::{apic_held, apic_read, stage_b};
 #[cfg(verus_only)]
 use crate::ports::vps::from_child;
 use crate::ports::vps::{
-    ApicRegs, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP,
-    Running, TSC,
+    ApicRegs, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS,
+    REFERENCE_TSC, RIP, Running, TSC,
 };
 use hv_hypercall::page::Page;
 #[cfg(verus_only)]
@@ -25,6 +25,8 @@ use hv_spec::env::proofs::lemma_runs_settle_refl;
 use hv_spec::env::runs_settle;
 #[cfg(verus_only)]
 use hv_spec::exit::keeps_page;
+#[cfg(verus_only)]
+use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::tsc_offset_property;
@@ -45,11 +47,12 @@ use page::{DIRTY_MAX, dirty_fields};
 #[cfg(verus_only)]
 use spec::{
     hold_failed, in_use, lists, named, names_of, pairs_valid, refreshed, reg_value, regs_of,
-    set_registers, state_out, taken, valid_all, written,
+    set_registers, state_out, taken, targets_rooted, tsc_target_of, valid_all, written,
 };
 
 mod apic;
 pub mod cpuid;
+pub mod interrupt;
 pub mod page;
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -292,23 +295,27 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
-    /// Whether hv keeps the hypercall page of partition `p` in `pre`, which the table refines: a
-    /// child whose MSR policy holds the page's MSRs (hv-spec's `exit::keeps_page`). False for
-    /// any other partition.
-    pub fn page_kept(&self, p: u64, _pre: Ghost<State>) -> (r: bool)
+    /// Whether hv keeps the pages of partition `p` in `pre`, which the table refines: the hypercall
+    /// page, for a child whose MSR policy holds the page's MSRs (hv-spec's `exit::keeps_page`),
+    /// and the reference TSC page, for one whose policy holds reference time's
+    /// (`exit::time::keeps_tsc_page`). Neither for any other partition.
+    pub fn page_kept(&self, p: u64, _pre: Ghost<State>) -> (r: (bool, bool))
         requires
             self.refines(_pre@),
         ensures
-            r == (_pre@.is_child(p as nat) && keeps_page(_pre@.partitions[p as nat])),
+            r == (
+                _pre@.is_child(p as nat) && keeps_page(_pre@.partitions[p as nat]),
+                _pre@.is_child(p as nat) && keeps_tsc_page(_pre@.partitions[p as nat]),
+            ),
     {
         match self.slot(p) {
             Some(i) => {
                 proof {
                     assert(_pre@.partitions[p as nat] == self.child_view(p as nat));
                 }
-                self.vps.keeps_page(i as u16)
+                (self.vps.keeps_page(i as u16), self.vps.keeps_tsc_page(i as u16))
             },
-            None => false,
+            None => (false, false),
         }
     }
 
@@ -502,6 +509,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost vp = self.vps.vps(p as nat)[index as nat];
         let ghost d = regs_of(changed@);
         let page = self.vps.page_msrs(slot);
+        let reference_tsc = self.vps.tsc_page_msr(slot);
         proof {
             assert(changed@ == all@.take(n as int));
         }
@@ -536,6 +544,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         page.1 as int
                     } else if names@[j] == GUEST_OS_ID {
                         page.0 as int
+                    } else if names@[j] == REFERENCE_TSC {
+                        reference_tsc as int
                     } else if apic is Some && apic_held(names@[j] as nat) {
                         apic_read(vp, names@[j] as nat)
                     } else {
@@ -550,12 +560,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 page.1 as u128
             } else if name == GUEST_OS_ID {
                 page.0 as u128
-            } else if apic.is_some() && ApicRegs::holds(name) {
-                apic.unwrap().get(name) as u128
+            } else if name == REFERENCE_TSC {
+                reference_tsc as u128
             } else {
-                match lookup(changed, name) {
-                    Some(value) => value,
-                    None => self.vps.get(slot, index, name),
+                match apic {
+                    Some(a) if ApicRegs::holds(name) => a.get(name) as u128,
+                    _ => match lookup(changed, name) {
+                        Some(value) => value,
+                        None => self.vps.get(slot, index, name),
+                    },
                 }
             };
             values[k] = value;
@@ -574,7 +587,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     vp,
                 ));
                 if held {
-                    proofs::lemma_shut_read(pre@.vp(v), found, vp);
+                    proofs::lemma_shut_read(pre@.vp(v), found, vp, v.partition);
                 }
             }
             if held || apic is Some {
@@ -696,7 +709,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         match self.set_hold(p, index, pairs, me, pre) {
-            Ok((i, held, target, before, lin)) => {
+            Ok((i, held, (target, tsc_target), before, lin)) => {
                 proof {
                     assert(pre@.partitions[p as nat] == before@.child_view(p as nat));
                 }
@@ -708,6 +721,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     page,
                     held,
                     target,
+                    tsc_target,
                     Ghost(pre@),
                     before,
                     lin,
@@ -729,7 +743,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         me: u32,
         pre: Ghost<State>,
     ) -> (r: Result<
-        (usize, bool, Result<Option<u64>, ()>, Ghost<Self>, Ghost<State>),
+        (
+            usize,
+            bool,
+            (Result<Option<u64>, ()>, Result<Option<u64>, ()>),
+            Ghost<Self>,
+            Ghost<State>,
+        ),
         (Error, Ghost<State>),
     >)
         requires
@@ -739,7 +759,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 match r {
-                    Ok((i, held, target, before, lin)) => {
+                    Ok((i, held, (target, tsc_target), before, lin)) => {
                         &&& before@ == *old(self)
                         &&& i == p
                         &&& before@.held_at(*final(self), pre@, lin@, p as nat, index as nat, held)
@@ -760,6 +780,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             before@.frames@,
                             f as nat,
                         )
+                        &&& tsc_target_of(pre@.partitions[p as nat], regs_of(pairs@), tsc_target)
+                        &&& tsc_target matches Ok(Some(f)) ==> crate::ports::spec::root_page(
+                            before@.frames@,
+                            f as nat,
+                        )
                     },
                     Err((e, lin)) => {
                         &&& final(self).refines(pre@)
@@ -772,7 +797,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             Error::Invalid(Reason::VpIndex) => lin@ == pre@ && pre@.is_child(
                                 p as nat,
                             ) && !pre@.has_vp(v),
-                            Error::Invalid(Reason::VpState) => hold_failed(
+                            Error::Invalid(
+                                Reason::VpState,
+                            ) => pre@.partitions[p as nat].phase is Finalized && hold_failed(
                                 pre@,
                                 lin@,
                                 v,
@@ -784,8 +811,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
             }),
     {
-        hide(runs_settle);
-        hide(hv_spec::hypercall::vp::take_inputs);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -801,16 +826,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !self.vps.exists(slot, index) {
             return Err((Error::Invalid(Reason::VpIndex), pre));
         }
-        // Where a hypercall MSR that the pairs set puts the hypercall page, which the child's VPs
-        // share: the call writes the page there once every check passes. Only calls that hold the
-        // lock that this one holds write the page's MSRs (`set_page_msrs`), a guest's WRMSR of them
-        // included, so they stay as `page_msrs` reads them here until then.
+        // Where a hypercall MSR or a reference TSC MSR that the pairs set puts its page, which the
+        // child's VPs share: the call writes the page there once every check passes. Only calls
+        // that hold the lock that this one holds write the synthetic MSRs (`set_page_msrs`), a
+        // guest's WRMSR of them included, so they stay as `page_msrs` and `tsc_page_msr` read them
+        // here until then.
 
         let hypercall = lookup(pairs, HYPERCALL);
         let target = match hypercall {
             Some(value) if value <= u64::MAX as u128 => {
                 let current = self.vps.page_msrs(slot);
                 self.page_target(p, current.1, value as u64, pre)
+            },
+            _ => Ok(None),
+        };
+        let tsc_target = match lookup(pairs, REFERENCE_TSC) {
+            Some(value) if value <= u64::MAX as u128 => {
+                let current = self.vps.tsc_page_msr(slot);
+                self.tsc_target(p, current, value as u64, pre)
             },
             _ => Ok(None),
         };
@@ -845,7 +878,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
             proofs::lemma_settles(pre@, lin, v, me as nat);
         }
-        Ok((i, held, target, Ghost(before), Ghost(lin)))
+        Ok((i, held, (target, tsc_target), Ghost(before), Ghost(lin)))
     }
 
     /// What `set_vp_registers` found once it holds VP `index` of child `p`, from table `self`, now
@@ -939,8 +972,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The rest of `set_vp_registers`, which `held_at` hands over: it decodes the register page's
-    /// copy, checks the registers, and writes them, with the hypercall page at `target` if the
-    /// pairs move it.
+    /// copy, checks the registers, and writes them (`write_held_registers`), with the hypercall page
+    /// at `target` and the reference TSC page at `tsc_target` if the pairs move them.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, what the hold found, and its ghost state")]
     #[verifier::spinoff_prover]
     fn set_held_registers(
@@ -952,6 +985,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         page: &mut Page,
         held: bool,
         target: Result<Option<u64>, ()>,
+        tsc_target: Result<Option<u64>, ()>,
         Ghost(pre): Ghost<State>,
         Ghost(before): Ghost<Self>,
         Ghost(lin): Ghost<State>,
@@ -978,6 +1012,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
             }),
             target matches Ok(Some(f)) ==> crate::ports::spec::root_page(before.frames@, f as nat),
+            tsc_target_of(pre.partitions[p as nat], regs_of(pairs@), tsc_target),
+            tsc_target matches Ok(Some(f)) ==> crate::ports::spec::root_page(
+                before.frames@,
+                f as nat,
+            ),
         ensures
             final(self).refines(r.1@),
             crate::partition::o1::call::kept(*final(self), before),
@@ -1026,22 +1065,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
             }),
     {
-        hide(inv);
-        hide(valid_all);
-        hide(dirty);
-        hide(model::set_state);
-        hide(Partitions::refines);
-        hide(Partitions::wf);
-        hide(crate::partition::o1::call::kept);
-        hide(valid);
-        hide(output);
-        hide(regs_of);
-        hide(taken);
-        hide(spec::written);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         let ghost vp = self.vps.vps(p as nat)[index as nat];
         let slot = i as u16;
-        let hypercall = lookup(pairs, HYPERCALL);
         proof {
             proofs::lemma_register_slot(before, pre, v);
             crate::partition::o1::call::lemma_kept_refl(before);
@@ -1098,7 +1124,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             index,
             changed,
             state,
-        ) || !regs::values_ok(&self.vps, slot, index, pairs, changed, state) || target.is_err() {
+        ) || !regs::values_ok(&self.vps, slot, index, pairs, changed, state) || target.is_err()
+            || tsc_target.is_err() {
             if held {
                 self.vps.release();
                 proof {
@@ -1116,33 +1143,142 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_page_values(vp, call->regs);
             assert(page_regs_valid(lin.partitions[p as nat], call->regs));
         }
+        let out = self.write_held_registers(
+            Ghost(p),
+            index,
+            i,
+            pairs,
+            changed,
+            state,
+            held,
+            target,
+            tsc_target,
+            Ghost(pre),
+            Ghost(before),
+            Ghost(lin),
+            Ghost(call),
+        );
+        proof {
+            proofs::lemma_set_call(lin, v, call->regs, call->activity, out@);
+        }
+        (
+            Ok(()),
+            Ghost(model::set_state(lin, v, call->regs, call->activity, out@->value)),
+            Ghost(lin),
+            out,
+        )
+    }
+
+    /// The writes of `set_held_registers`, once its checks passed: `call`'s registers, which the
+    /// input's `pairs` set over the register page's dirty fields `changed` and the interrupt state
+    /// `state` that a dirty RIP takes, into VP `index` of child `p`, which `held_at` handed over,
+    /// with the hypercall page at `target` and the reference TSC page at `tsc_target` if the pairs
+    /// move them. It lets the VP go, and returns the call's output: the TSC offset, if it sets one.
+    #[allow(clippy::too_many_arguments, reason = "the call's inputs, what the hold found, and its ghost state")]
+    #[verifier::spinoff_prover]
+    fn write_held_registers(
+        &mut self,
+        Ghost(p): Ghost<u64>,
+        index: u32,
+        i: usize,
+        pairs: &[(u32, u128)],
+        changed: &[(u32, u128)],
+        state: Option<u128>,
+        held: bool,
+        target: Result<Option<u64>, ()>,
+        tsc_target: Result<Option<u64>, ()>,
+        Ghost(pre): Ghost<State>,
+        Ghost(before): Ghost<Self>,
+        Ghost(lin): Ghost<State>,
+        Ghost(call): Ghost<hv_spec::hypercall::Call>,
+    ) -> (out: Ghost<Output>)
+        requires
+            before.held_at(*old(self), pre, lin, p as nat, index as nat, held),
+            !before.child(p as nat).apic,
+            i == p,
+            tsc_register() == TSC as nat,
+            tsc_offset_property() == TSC_OFFSET as nat,
+            lists::<V>(pairs@, changed@),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                &&& call == set_registers::<V>(lin, v, regs_of(pairs@), regs_of(changed@))
+                &&& call->regs == written(regs_of(changed@), state, regs_of(pairs@))
+                &&& valid_all::<V>(lin.vp(v).cpuid, call->regs)
+                &&& call->regs.contains_key(HYPERCALL as nat) ==> call->regs[HYPERCALL as nat]
+                    <= u64::MAX as int
+                &&& call->regs.contains_key(GUEST_OS_ID as nat) ==> call->regs[GUEST_OS_ID as nat]
+                    <= u64::MAX as int
+                &&& call->regs.contains_key(REFERENCE_TSC as nat)
+                    ==> call->regs[REFERENCE_TSC as nat] <= u64::MAX as int
+            }),
+            target matches Ok(Some(f)) ==> crate::ports::spec::root_page(before.frames@, f as nat),
+            tsc_target matches Ok(Some(f)) ==> crate::ports::spec::root_page(
+                before.frames@,
+                f as nat,
+            ),
+        ensures
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                final(self).refines(
+                    model::set_state(lin, v, call->regs, call->activity, out@->value),
+                )
+            }),
+            crate::partition::o1::call::kept(*final(self), before),
+            if call->regs.contains_key(tsc_register()) {
+                out@ is Value
+            } else {
+                out@ is None
+            },
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
+        let ghost vp = self.vps.vps(p as nat)[index as nat];
+        let slot = i as u16;
+        proof {
+            proofs::lemma_register_slot(before, pre, v);
+            proofs::lemma_partition_registers_written::<V>(pairs@, changed@, state);
+            proofs::lemma_written_unmarked::<V>(lin, v, pairs@, changed@);
+            assert(!stage_b(before.vps.vps(p as nat)[index as nat]));
+        }
         regs::write(&mut self.vps, slot, index, pairs, changed, state);
         if lookup(pairs, INTERNAL_ACTIVITY_STATE).is_some() {
             self.vps.activate(slot, index);
         }
         let ghost mut out: (Option<u64>, Output) = (None, Output::None);
+        let mut offset = None;
         if let Some(value) = lookup(pairs, TSC) {
-            let offset = (value as u64).wrapping_sub(self.vps.tsc());
+            let o = (value as u64).wrapping_sub(self.vps.tsc());
             let child = self.children[i].take().unwrap();
-            self.children[i] = Some(Child { tsc_offset: Some(offset), ..child });
-            self.vps.set_tsc_offset(slot, offset);
+            self.children[i] = Some(Child { tsc_offset: Some(o), ..child });
+            offset = Some(o);
             proof {
-                out = (Some(offset), Output::Value { value: offset as int });
+                out = (Some(o), Output::Value { value: o as int });
             }
         }
-        if let Ok(Some(frame)) = target {
-            self.vps.write_hypercall_page(&self.frames, frame);
+        proof {
+            assert(targets_rooted(self.frames@, target, tsc_target)) by {
+                reveal(targets_rooted);
+            }
         }
-        let guest_os_id = lookup(pairs, GUEST_OS_ID);
-        regs::write_page_regs(&mut self.vps, slot, hypercall, guest_os_id, Ghost(call->regs));
+        let set = (
+            lookup(pairs, HYPERCALL),
+            lookup(pairs, GUEST_OS_ID),
+            lookup(pairs, REFERENCE_TSC),
+        );
+        regs::write_page_regs(
+            &mut self.vps,
+            &self.frames,
+            slot,
+            set,
+            target,
+            tsc_target,
+            offset,
+            Ghost(call->regs),
+        );
         self.vps.rewrite_page(slot, index);
         if held {
             self.vps.release();
         }
-        let ghost post = model::set_state(lin, v, call->regs, call->activity, out.1->value);
         proof {
-            proofs::lemma_set_call(lin, v, call->regs, call->activity, out.1);
-            proofs::lemma_written_unmarked::<V>(lin, v, pairs@, changed@);
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
                 index as nat,
@@ -1160,17 +1296,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 out.1->value,
             );
         }
-        (Ok(()), Ghost(post), Ghost(lin), Ghost(out.1))
+        Ghost(out.1)
     }
 
-    /// AssertInterrupt: an interrupt with vector `vector`, or an NMI if it's 2, becomes pending for
-    /// VP `index` of child `p`, from the VMM, whatever the VP does. It bypasses the VMM's model of
-    /// the VP's APIC: the VP's next entry injects the event once the VP can take it. The decoding
-    /// gives only the vectors of external interrupts, 16 to 255, and the NMI's.
-    pub fn assert_interrupt(&mut self, p: u64, index: u32, vector: u32, pre: Ghost<State>) -> (r: (
-        Result<(), Error>,
-        Ghost<State>,
-    ))
+    /// AssertInterrupt from the VMM to VP `index` of child `p`. Stage A uses the slot's event
+    /// words. In stage B setup the claimed APIC side pends an NMI (vector 2) or receives a legal
+    /// fixed vector, edge-triggered. `r.2` is the state at which this one receiver takes the call;
+    /// stage A and setup use `pre`. A fixed receipt is model output, not bytes for the VMM.
+    pub fn assert_interrupt(
+        &mut self,
+        p: u64,
+        index: u32,
+        vector: u32,
+        _me: u32,
+        pre: Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>, Ghost<State>, Ghost<Output>))
         requires
             old(self).refines(pre@),
             inv(pre@),
@@ -1178,18 +1318,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             final(self).refines(r.1@),
             crate::partition::o1::call::kept(*final(self), *old(self)),
+            runs_settle(pre@, r.2@, _me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let call = Call::AssertInterrupt { vp: v, vector: vector as nat, level: false };
                 match r.0 {
                     Ok(()) => {
-                        &&& valid(pre@, call)
-                        &&& output(pre@, call, Output::None)
-                        &&& r.1@ == model::assert_interrupt(pre@, v, vector as nat, Output::None)
+                        &&& spec::addressed_at(pre@, r.2@, v)
+                        &&& valid(r.2@, call)
+                        &&& output(r.2@, call, r.3@)
+                        &&& r.1@ == model::assert_interrupt(r.2@, v, vector as nat, r.3@)
                     },
                     Err(e) => {
                         &&& !valid(pre@, call)
-                        &&& r.1@ == pre@
+                        &&& r.1@ == pre@ && r.2@ == pre@
+                        &&& r.3@ is None
                         &&& match e {
                             Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
                             Error::Invalid(Reason::VpIndex) => pre@.is_child(p as nat)
@@ -1201,26 +1344,40 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }),
     {
         let ghost v = VpRef { partition: p as nat, index: index as nat };
+        proof {
+            lemma_runs_settle_refl(pre@, _me as nat);
+        }
         let i = match self.slot(p) {
             Some(i) => i,
-            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+            None => return (Err(Error::Invalid(Reason::Partition)), pre, pre, Ghost(Output::None)),
         };
         let slot = i as u16;
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
         }
         if !self.vps.exists(slot, index) {
-            return (Err(Error::Invalid(Reason::VpIndex)), pre);
+            return (Err(Error::Invalid(Reason::VpIndex)), pre, pre, Ghost(Output::None));
         }
         let ghost before = *self;
-        self.vps.assert(slot, index, vector);
         proof {
-            // Dormant until S14 (#2049): a stage B child's event goes to its VP's APIC side.
-            before.lemma_child_stage_a(pre@, p as nat);
+            // Finalized stage B delivery still needs the view from the receiver's slot hold.
+            if self.vps.phase(p as nat) != Some(hv_spec::state::Phase::Setup) {
+                self.lemma_child_stage_a(pre@, p as nat);
+            }
+            assert(stage_b(self.vps.vps(p as nat)[index as nat]) == self.child(p as nat).apic);
+            proofs::lemma_unrefreshed(pre@, v);
+        }
+        let Ghost(receipt) = self.vps.assert(slot, index, vector);
+        let ghost out = if pre@.partitions[p as nat].apic && vector != 2 {
+            Output::Interrupt { receipt }
+        } else {
+            Output::None
+        };
+        proof {
             assert(pre@.vp(v) == before.vps.vps(p as nat)[index as nat]);
             proofs::lemma_vp_changed(before, *self, pre@, v, self.vps.vps(p as nat)[index as nat]);
         }
-        (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat, Output::None)))
+        (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat, out)), pre, Ghost(out))
     }
 
     /// `c` is what a dispatch kept of VP `i` of child `p`, which a triple fault shut down, in its

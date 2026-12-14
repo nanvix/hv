@@ -4,7 +4,7 @@
 //! Lemmas about nested walks: a walk depends only on the entries that it reads, and it writes
 //! nothing to tables whose entries already set the accessed and dirty bits that it would set; the
 //! bits of EXITINFO1 that the model describes; and a nested walk is x64 paging's walk
-//! (`crate::paging`) for a user access, wherever the top two levels leave bit 8 clear.
+//! (`crate::paging`) on AMD's processors for a user access.
 
 use vstd::prelude::*;
 
@@ -142,8 +142,8 @@ pub proof fn lemma_npt_preset_unwritten(
 }
 
 /// The x64 paging mode whose walk a nested walk follows: the host's, with its 5-level paging,
-/// EFER.NXE, physical address width, and 1-GByte pages. The controls of supervisor accesses don't
-/// matter, since every nested access is a user access.
+/// EFER.NXE, physical address width, and 1-GByte pages, on AMD's processors. The controls of
+/// supervisor accesses don't matter, since every nested access is a user access.
 pub open spec fn npt_paging_mode(caps: NptCaps) -> PagingMode {
     PagingMode {
         la57: caps.la57,
@@ -153,6 +153,7 @@ pub open spec fn npt_paging_mode(caps: NptCaps) -> PagingMode {
         smap: false,
         maxphyaddr: caps.phys_width,
         page_1g: caps.page_1g,
+        amd: true,
     }
 }
 
@@ -184,8 +185,8 @@ pub open spec fn npt_follows(nxe: bool, n: NptResult, w: WalkResult) -> bool {
 }
 
 /// A nested walk from the table at `t`, at `lvl`, follows x64 paging's walk from there with the
-/// host's mode, for a user access, if no PML5E or PML4E that it reads sets bit 8: AMD's long mode
-/// reserves that bit there (APM Vol. 2 Figures 5-19 and 5-20), and the SDM's ignores it.
+/// host's mode, AMD's, for a user access: `npt_reserved`'s bits 8:7 of a PML5E or PML4E are bit 7,
+/// which the SDM reserves too, and bit 8, which AMD's mode adds (APM Vol. 2 Figures 5-19 and 5-20).
 pub proof fn lemma_npt_walk_from_paging(
     mem: PhysMem,
     caps: NptCaps,
@@ -197,8 +198,6 @@ pub proof fn lemma_npt_walk_from_paging(
 )
     requires
         p == user_perms(caps.nxe, r),
-        forall|a: PhysAddr, at: nat| #[trigger]
-            npt_walk_reads(mem, caps, gpa, lvl, t, a, at) && at >= 4 ==> !bit(mem(a), 8),
     ensures
         npt_follows(
             caps.nxe,
@@ -213,36 +212,21 @@ pub proof fn lemma_npt_walk_from_paging(
     let r2 = r.and(entry_rights(e));
     assert(p2 == user_perms(caps.nxe, r2));
     if lvl > 0 {
-        assert(npt_walk_reads(mem, caps, gpa, lvl, t, a, lvl));
         assert(mask(8, 7) == (u64::MAX >> 55u64) & (u64::MAX << 7u64));
-        assert(e & (1u64 << 8u64) == 0 ==> (e & ((u64::MAX >> 55u64) & (u64::MAX << 7u64)) != 0)
-            == (e & (1u64 << 7u64) != 0)) by (bit_vector);
+        assert((e & ((u64::MAX >> 55u64) & (u64::MAX << 7u64)) != 0) == (e & (1u64 << 7u64) != 0
+            || e & (1u64 << 8u64) != 0)) by (bit_vector);
         assert(npt_reserved(caps, e, lvl) == reserved_bit_set(npt_paging_mode(caps), e, lvl));
         if npt_present(e) && !npt_reserved(caps, e, lvl) && !npt_is_leaf(e, lvl) {
-            let (below, next) = ((lvl - 1) as nat, e & mask(51, 12));
-            assert forall|b: PhysAddr, at: nat| #[trigger]
-                npt_walk_reads(mem, caps, gpa, below, next, b, at) && at >= 4 implies !bit(
-                mem(b),
-                8,
-            ) by {
-                assert(npt_walk_reads(mem, caps, gpa, lvl, t, b, at));
-            }
-            lemma_npt_walk_from_paging(mem, caps, gpa, below, next, p2, r2);
+            lemma_npt_walk_from_paging(mem, caps, gpa, (lvl - 1) as nat, e & mask(51, 12), p2, r2);
         }
     }
 }
 
 /// The nested walk of `gpa` through the tables that N_CR3 `ncr3` locates follows x64 paging's walk
-/// from CR3 = `ncr3` with the host's mode, for a user access, if no PML5E or PML4E that it reads
-/// sets bit 8. x64 paging's `walk` also checks that a linear address is canonical, which a
-/// guest-physical address needn't be, so this follows its `walk_from`.
+/// from CR3 = `ncr3` with the host's mode, AMD's, for a user access. x64 paging's `walk` also
+/// checks that a linear address is canonical, which a guest-physical address needn't be, so this
+/// follows its `walk_from`.
 pub proof fn lemma_npt_walk_paging(mem: PhysMem, caps: NptCaps, ncr3: u64, gpa: GuestPhysAddr)
-    requires
-        forall|a: PhysAddr, at: nat| #[trigger]
-            npt_walk_reads(mem, caps, gpa, npt_levels(caps), ncr3, a, at) && at >= 4 ==> !bit(
-                mem(a),
-                8,
-            ),
     ensures
         npt_follows(
             caps.nxe,

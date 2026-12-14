@@ -155,6 +155,11 @@ pub open spec fn cpuid_step(g: Guest, len: u8, p: Policy, o: Observed) -> (Guest
     done(g, len)
 }
 
+/// The root's RDMSR, or WRMSR if `write`, of MSR `m`, by the root's MSR policy. A WRMSR to
+/// IA32_DEBUGCTL retires before hv writes the MSR, so the single-step trap after it goes by BTF as
+/// it was, as hv-svm's completion of a guest's write has it: the state at an instruction's start
+/// decides its single step, as the SDM says of TF (Vol. 3B §18.3.1.4). Which BTF the hardware uses
+/// is one of #2073's checks.
 pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: Observed) -> (
     Guest,
     Next,
@@ -170,9 +175,9 @@ pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: 
         match msr::handle(m, value, p.msr, p.msr_config) {
             hv_partition::root::msr::Outcome::Value(v) => done(with_edx_eax(g, v), len),
             hv_partition::root::msr::Outcome::Done => done(g, len),
-            hv_partition::root::msr::Outcome::DebugCtl(v) => done(
-                g.with_reg(Reg::DebugCtl, v),
-                len,
+            hv_partition::root::msr::Outcome::DebugCtl(v) => (
+                completed(g, len).with_reg(Reg::DebugCtl, v),
+                Next::Enter { raise: None },
             ),
             hv_partition::root::msr::Outcome::WriteMsr(_) => if o.taken {
                 done(g, len)

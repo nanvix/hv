@@ -243,7 +243,8 @@ the VP's state left it out.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
-page; a failed walk is a successful call. It uses the paging features of hv's CPUs, as the processor does. In PAE
+page; a failed walk is a successful call. It uses the paging features of hv's CPUs, as the processor does, with their
+vendor's reserved bits: AMD's and Hygon's CPUs reserve bit 8 of a PML5E and of a PML4E, which Intel's ignore. In PAE
 mode, the walk reads the four PDPTEs at CR3 again, as `MOV` to CR3 would, so a present one that sets a reserved
 bit, which `MOV` to CR3 refuses, ends it with `INVALID_PAGE_TABLE_FLAGS`. A paging structure that the child's
 memory doesn't map, or doesn't let it read, ends the walk with `GPA_UNMAPPED` or `GPA_NO_READ_ACCESS`, and a
@@ -325,9 +326,10 @@ own, so a reader finds them in this boot's log. Each keeps the level that the pr
 `previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line breaks and
 replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of this boot.
 `Stats` returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's
-(VPs, mapped guest pages, pool frames that hold its metadata), a VP's (dispatches, exits for the VMM, interrupted
-dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason below 128 (SDM
-Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the children's, and then,
+(VPs, mapped guest pages, pool frames that hold its metadata, interrupts whose destination named no VP), a VP's
+(dispatches, exits for the VMM, interrupted dispatches, exits that hv handled), and hv's VM exits since it started:
+for each VMX basic exit reason below 128 (SDM Vol. 3D, Appendix C), at 16 times the reason, the exits from the
+root's VPs and then from the children's, and then,
 at index 128, those of a kind that VMX has no basic reason for. A VM-entry failure counts under its basic reason.
 Under SVM, hv counts each exit that its backend reports at the basic reason that VMX gives the same kind of exit, and
 one with no such kind at index 128; the #VMEXITs that the backend completes by itself, which VMX doesn't take, aren't
@@ -445,7 +447,8 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
 at every exit and whenever a call changes the VP's state. The VMM may change the general registers, RIP, RFLAGS,
 XMM0 to XMM5, and the six segments, each group with its dirty bit; CR0, CR3, CR4, CR8, EFER, DR7, the pending
-interruption, and the interrupt state are read only there. The calls that read registers or state, and
+interruption, and the interrupt state are read only there. In a [stage B](#stage-b-hvs-apic-for-children) partition,
+CR8 (word 47) is the class of the vLAPIC's TPR, as a read gives it. The calls that read registers or state, and
 `TranslateGva`, see the dirty fields in place of hv's copy and leave them dirty. The calls that set registers or
 state, and `DispatchVp`, take the dirty fields as values to set, below the ones that the call names, and clear the
 dirty bits when they succeed. The VMM sets RIP when it completes the instruction that exited, so taking a dirty RIP
@@ -663,7 +666,9 @@ no kick call.
     them: the dispatch then fails with `INVALID_REGISTER_VALUE`.
   - CR8: a write sets the vLAPIC's TPR to the value shifted left by 4, with the sub-class clear, as MOV to CR8 does;
     a read gives the TPR's bits 7:4. It does so whatever `ApicBase`'s EN flag says, since the vLAPIC keeps its TPR
-    while globally disabled.
+    while globally disabled. The register page's CR8 and an exit message's show the same class: hv takes it from the
+    TPR whenever it rewrites the page, so a `DispatchVp` that returns, with or without entering the VP, shows the
+    guest's and the VMM's latest writes of CR8 and the TPR.
 - **The `APIC` state type** (2): the TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords (176 bytes), in this order:
   - the APIC ID, as the ID register reads in the VP's mode;
   - the version, the LDR, the DFR, and the spurious-interrupt vector register;
@@ -718,13 +723,17 @@ end:
 | 0 | Hypercall page | None | `4000_0000h` and `4000_0001h`: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL` | — |
 | 1 | Remote TLB flush | `0002h`, `0003h`, `0013h`, and `0014h`: `HvCallFlushVirtualAddressSpace` and `HvCallFlushVirtualAddressList`, each with its `Ex` form | None | Bit 0 |
 | 2 | IPI | `000Bh` and `0015h`: `HvCallSendSyntheticClusterIpi` and its `Ex` form | None | Bit 0, and hv's APIC (stage B) |
+| 3 | VP index | None | `4000_0002h` and `4000_0022h`: `HV_X64_MSR_VP_INDEX` and `HV_X64_MSR_TSC_FREQUENCY` | — |
+| 4 | Reference time | None | `4000_0020h` and `4000_0021h`: `HV_X64_MSR_TIME_REF_COUNT` and `HV_X64_MSR_REFERENCE_TSC` | — |
 
 - **Discovery.** Leaf `4000_0006h`'s EAX has bit n set when hv has fast path n, and such an hv reports `4000_0006h`
-  as its highest leaf.
+  as its highest leaf. hv has fast path 4 only where the TSC runs faster than 10 MHz, by leaf `4000_0005h`, so that
+  the reference TSC page's scale fits in 64 bits.
 - **The MSR policy.** `HANDLEABLE_MSRS` grows with the synthetic MSRs of the fast paths that hv has, but a new
   child's policy holds only the handleable MSRs outside the hypervisor range, `4000_0000h` to `4FFF_FFFFh`: the same
   ones as in v0. `SetMsrPolicy` also fails with `INVALID_PARAMETER` for a policy that holds part of a fast path's
-  MSRs, or those of a fast path that needs stage B in a partition without it.
+  MSRs, those of a fast path that discovery doesn't report, such as fast path 4's where the TSC is too slow, or those
+  of a fast path that needs stage B in a partition without it.
 - **The hypercall policy.** `SetHypercallPolicy` (`0404h`, simple) takes a child in setup and a list of TLFS call
   codes: a 16-byte header with the partition and the count, then up to 2040 two-byte codes. They replace the child's
   hypercall policy, empty when the partition is created. `FinalizePartition` fixes it with the MSR policy. It fails
@@ -754,7 +763,8 @@ end:
 - **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
   restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
   that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and
-  as new `GetVpState` and `SetVpState` types for state that isn't a register. The flush and IPI fast paths keep none.
+  as new `GetVpState` and `SetVpState` types for state that isn't a register. The flush, IPI, and VP index fast paths
+  keep none.
 - **The hypercall page's registers.** `HvRegisterHypercall` (0009_0001h) and `HvRegisterGuestOsId` (0009_0002h) hold
   the two MSRs' values, zero when the partition is created, for a child whose MSR policy holds the page's MSRs. For
   any other partition, and for a child once a later policy drops those MSRs, they fail with `UNKNOWN_REGISTER_NAME`,
@@ -780,6 +790,43 @@ end:
     reserved flag, or a target VTL other than 0.
 - **IPIs.** Each target's APIC accepts a fixed interrupt with the call's vector, from 16 to 255, as from an x2APIC
   ICR write in physical destination mode. The call's target VTL must be 0, the only VTL that children have.
+
+### The VP index and reference time
+
+> **Status: designed, and switched off: hv-abi defines fast paths 3 and 4, and discovery reports neither bit yet.
+> Their bits, 3 and 4, and their one register, `HvRegisterReferenceTsc`, are approved provisionally on 2026-12-06 and
+> 2026-12-14 (the orchestrator, for the owner's review). ABI: v0, additive.** hv answers these synthetic MSRs itself
+> for a child whose MSR policy holds them ([enlightenments](architecture/enlightenments.md)).
+
+- **The VP index.** A child's RDMSR of `HV_X64_MSR_VP_INDEX` reads its VP's index, and of `HV_X64_MSR_TSC_FREQUENCY`
+  the TSC's frequency in Hz, which leaf `4000_0005h` reports. A WRMSR to either raises #GP, as in OpenVMM's emulator.
+- **Reference time.** A partition's reference time counts 100 ns units from the guest's TSC, the host's plus the
+  partition's `TSC_OFFSET`, modulo 2^64: `(tsc × scale) >> 64`, where `scale` is `(10^7 << 64) / hz`, rounded down,
+  for a TSC of `hz` Hz, as OpenVMM's emulator computes it in step 1. A RDMSR of `HV_X64_MSR_TIME_REF_COUNT` reads it
+  at the TSC as hv handles the read, and a WRMSR raises #GP. A change of the partition's `TSC_OFFSET` reaches the
+  counter at its next read, and a running VP's own RDTSC at its next entry, as on the forwarded path. The counter is
+  monotone in the guest's TSC: it never goes backward while the offset stays the same, except when the guest's TSC
+  wraps at 2^64, and only as far as the guest's TSC itself doesn't go backward.
+- **The reference TSC page.** `HV_X64_MSR_REFERENCE_TSC` (TLFS `HV_REFERENCE_TSC_MSR`) enables the page in bit 0 and
+  names its guest page in bits 63:12. Bits 11:1 are reserved, and a write that sets one raises #GP; the MSR has no
+  lock bit. A write that enables the page, or moves it, writes it in place into the frame that the child maps at the
+  guest page, and leaves the bytes that OpenVMM's emulator leaves, the whole page in the TLFS layout (hv-abi's
+  `tlfs::ReferenceTscPage`): a new sequence number, the scale, an offset of 0, and zeros. hv writes sequence 0 first,
+  then the rest of the page, and the new sequence last. The emulator writes sequence 0 first too, then copies the
+  whole page at once, the new sequence included. A guest that reads sequence 0 reads the counter instead, and one
+  whose two reads of the sequence differ reads the page again. A partition's sequence starts at 0 when it's created,
+  and each page that hv writes takes the next one, skipping 0. The write is atomic with respect to the partition's
+  mapping calls, and if the child maps no frame there that it can write, it raises #GP and changes nothing. hv
+  doesn't rewrite the page while it stays enabled, not even when the TSC offset changes: the guest computes
+  reference time from its own TSC, which the offset moves already, so the page and the counter agree. Disabling the
+  page leaves its bytes.
+- **The reference TSC page's register.** `HvRegisterReferenceTsc` (0009_0017h) holds the MSR's value, as
+  `HvRegisterHypercall` holds the hypercall MSR's: zero when the partition is created, for a child whose MSR policy
+  holds fast path 4's MSRs, and `UNKNOWN_REGISTER_NAME` otherwise. Setting it takes any value without a reserved bit,
+  and one that enables the page, or moves it, writes the page as the guest's write would, or fails with
+  `INVALID_REGISTER_VALUE` if the child maps no frame there that it can write. The TLFS's `HvRegisterVpIndex` and
+  `HvRegisterTimeRefCount` aren't hv's registers, and fail with `UNKNOWN_REGISTER_NAME`: neither is state, since the
+  VMM knows each VP's index, and derives reference time from the TSC offset, as its emulator does.
 
 ## The boot protocol
 

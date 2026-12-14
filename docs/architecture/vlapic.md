@@ -49,7 +49,17 @@ flowchart LR
 
 **Interrupts from the VMM:**
 - **`AssertInterrupt` names one VP.** In stage B its fixed interrupt goes into the VP's vLAPIC, edge-triggered, and
-  its NMI becomes the VP's pending NMI. hv1's SINTs and synthetic timers use it, without auto-EOI, as in stage A.
+  its NMI becomes the VP's pending NMI. In setup both go to the claimed record's APIC side, never to the stage A
+  slot words. A globally or software-disabled vLAPIC drops a fixed vector; an NMI still pends. A drop is a
+  successful call, just like acceptance: the receipt is part of the proof, not a wire output. The setup view's
+  pending events are the side's, and finalization moves that same side into the slot. The finalized slot's
+  addressed-receipt operation marks the resulting pending events under the same APIC lock as the delivery.
+  An addressed NMI adds the VMM event even off the APIC bus; it neither changes the VP's activity nor uses
+  the stage A event words. Even a fixed drop refreshes the mark; an absent side returns no receipt and
+  leaves the mark alone. Only after an accepted delivery releases the lock does the slot read the
+  runner to kick, so a dispatch that missed the delivery during entry can be interrupted. The port
+  still has to connect the receipt and kick to the finalized call. hv1's SINTs and synthetic timers
+  use the call without auto-EOI, as in stage A.
 - **A destination-based call** serves the IOAPIC's routes and MSIs. It takes the input of the TLFS's
   `HvCallAssertVirtualInterrupt`:
   - the type: fixed, lowest priority, NMI, or one VP's LINT0 or LINT1;
@@ -66,19 +76,64 @@ flowchart LR
   level-triggered one. The call's output names the halted VPs that took the interrupt, a pulse's INIT included, so
   that `hvdrv` wakes their threads ([below](#halts-and-wakes)) and each one's next dispatch takes what it got. It
   never names a VP that already waits for a SIPI, unlike an IPI's wake set: nothing that this call delivers starts
-  such a VP, so waking it would only cost a dispatch that returns **halted** again. A destination that names no VP
-  drops the interrupt, and hv counts it. Any other type, or a vector below 16 for a fixed or lowest-priority
-  interrupt, fails the call with `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the
-  partition's own VMM can make the call: `hvdrv` makes it only for a partition that the caller created, as for
-  every call.
+  such a VP, so waking it would only cost a dispatch that returns **halted** again. Nor does it name a VP that shut
+  down, which hv never leaves halted ([below](#halts-and-wakes)). A destination that names no VP drops the
+  interrupt, and hv counts it. Any other type, or a vector below 16 for a fixed or lowest-priority interrupt, fails
+  the call with `INVALID_PARAMETER`; an NMI or a LINT pulse ignores the vector. Only the partition's own VMM can make
+  the call: `hvdrv` makes it only for a partition that the caller created, as for every call.
 
-  In setup the VP port owns the APIC sides. Once the partition is finalized, the table lock keeps its membership
+  In setup the VP port owns the APIC sides. Its destination-based request checks the full vector for
+  fixed and lowest-priority interrupts before narrowing it and rejects logical LINT pulses before delivery.
+  The partition table checks the child's phase before calling the setup port. It returns the port's wake
+  bitmap and uses the port's receipts for the single-state call; it neither reapplies the receipts nor
+  counts an empty destination a second time. A finalized child is left untouched for the ordered scan,
+  not rejected as an invalid setup request.
+  The port matches fixed interrupts, NMIs, and physical LINT pulses
+  against the claimed records in the incoming partition state. A matched NMI pends even with the SVR
+  disabled. A matched fixed interrupt keeps its trigger mode on acceptance; a disabled receiver drops it
+  without making the destination empty. Each pin match uses its own LVT or off-bus pin behavior. An INIT
+  latches on that record and survives finalization; it does not change the VP's activity at the pulse.
+  Only halted VPs that accepted the interrupt need waking, even on a repeat. No setup VP has a runner to
+  kick. After finalization, the table lock keeps membership
   fixed, not the state of running VPs. hv visits those VPs in ascending index, taking only one APIC lock at a
   time. It matches the destination, applies the receipt and records a wake for a halted receiver that didn't
   drop it, all in that hold. Lowest priority stops in the first matching software-enabled VP's hold. If there
   was none, the first disabled match is the receiver: its legal vector was dropped in its original hold, so hv
   need not revisit it. Only a scan with no match counts as an empty destination. This rule is for the VMM's
-  destination-based call, not a change to guest IPIs or the VP-addressed `AssertInterrupt`.
+  destination-based call, not a change to guest IPIs or the VP-addressed `AssertInterrupt`. In the
+  [T7 model](../theorem-coverage.md#t7-hypercall-correctness), the return reports the visits' wake set;
+  it neither resamples the VPs nor applies their receipts again. In both phases, only the 32 bytes of
+  the delivery's wake bitmap go on the output page. The receipt data and empty-destination flag are
+  not part of that output.
+
+  During setup no VP can change its APIC between selection and delivery. For lowest priority the port picks
+  the first software-enabled match by VP index, or the first match if all are disabled, then delivers once
+  on that record. A disabled fallback drops the vector without incrementing the empty-destination counter.
+
+  For finalized children, the directory delivers fixed interrupts, lowest-priority interrupts, NMIs, and
+  LINT pulses to the slot-owned APIC sides.
+  A bus NMI needs a destination match, even though a VP-addressed NMI does not. Every match takes the NMI,
+  even with the SVR disabled. For NMI and fixed delivery, the receiver's hold supplies the model receipt:
+  vector 2 for a taken NMI, the post-delivery APIC for a taken fixed vector, and a dropped receipt for a
+  named fixed drop. A miss supplies no receipt. The run-page PIC event stays separate even when its vector
+  also enters the IRR. Lowest priority stops on acceptance, not on a wake: an active receiver wins too.
+  Only the selected VP supplies a model receipt. A disabled match that is passed over leaves its side
+  unchanged and supplies no receipt; if every match is disabled, the first supplies a dropped receipt.
+  Both the selection and the empty-destination flag use the APICs observed in the visited prefix.
+  A LINT scan uses the actual pin result, including a named drop that leaves delivery to the PIC.
+  The receiver's modeled step keeps the run page's PIC event separate: even if its vector equals a
+  fixed LINT vector or an error vector, the pulse neither consumes it nor attributes it to the vLAPIC.
+  The scan visits a parked-shut VP like any other: the receipt reads only its APIC, and its step keeps
+  its own activity, a shutdown, which only its record holds. Its APIC side is never halted then
+  ([below](#halts-and-wakes)), so its wake bit is clear, as the model's wake set leaves it out.
+  All four paths return the wake bitmap and whether no destination matched. In that case the scan increments
+  the child's `Stats` counter once, after the last hold. The counter starts at zero when the partition ID is
+  allocated to a new child. The finalized VP port validates the full request before touching a receiver,
+  then returns the selected scan's outcome and ordered holds without rereading the VPs or counting another
+  miss. Its empty-destination result depends only on the APICs observed in the visited prefix, not on
+  their activity or wake bits. A named drop is still a match, even when lowest priority passes it over.
+  The table runs the selected scan before releasing its membership hold. It hands back the scan's
+  actual result internally; the finalized `0303h` ABI return is not yet wired.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
@@ -87,13 +142,20 @@ flowchart LR
   ([below](#halts-and-wakes)). The VMM then acknowledges its PIC, and injects the vector through the run page as an
   external interrupt that bypasses the vLAPIC's IRR and ISR, so it sets no ISR bit, and the guest's EOI goes to the
   PIC. hv injects that vector only while the vLAPIC accepts the PIC's interrupts, which the guest can change in
-  between: otherwise the vector stays in the run page, untaken, as KVM leaves it in the PIC. Linux masks LINT0 on its
-  APs, and on its BSP once the IOAPIC takes over.
+  between: otherwise the vector stays in the run page, untaken, as KVM leaves it in the PIC. The run page holds one
+  vector, so a VP has one PIC interrupt pending at most, and the model keeps it so: an injection that an exit
+  displaces gives the vector back to the run page only where that holds none or the same one. Linux masks LINT0 on
+  its APs, and on its BSP once the IOAPIC takes over.
 - **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, a fixed
   LINT1 entry always edge-triggered ([below](#choices-where-the-sdm-leaves-room)), an INIT entry latches an INIT as an
   IPI's does, and an ExtINT entry leaves the delivery to the window; an SMI entry, since children have no SMM, and a
   reserved delivery mode deliver nothing. At a globally disabled vLAPIC, LINT1 is the VP's NMI input, and LINT0 its
-  INTR input, which leaves the delivery to the window too.
+  INTR input, which leaves the delivery to the window too. Wake eligibility follows the receipt, not a change
+  in an IRR bit: a fixed LVT vector that already pends is still received, as is an illegal LVT vector that the
+  vLAPIC records as an error. A masked pulse or one left to the PIC is not a wake. For a finalized receiver,
+  the pin path checks the full `InitialApicId` and pulses the pin in the same APIC hold. A miss and a named
+  drop leave the receiver's history unchanged; a taken pulse records its activity even if the event already
+  pends. This receiver operation does not enable the `0303h` dispatcher.
 
 **EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
 broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming
@@ -123,7 +185,10 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
   - a pending NMI, as IRR bit 2. That's the Microsoft hypervisor's convention, and the bit is free, since vectors
     below 16 never pend.
 
-  The timer's count registers read 0 and take only 0.
+  The timer's count registers read 0 and take only 0. Before finalization, `GetVpState` reads the
+  APIC registers and the pending NMI from the claimed VP record. `SetVpState` restores that same side
+  only if both the APIC state and the register page are valid. Finalization moves the restored side
+  to the slot; subsequent reads and restores use its lock.
 - **The TLFS register names:**
   - `ApicBase`: IA32_APIC_BASE;
   - `InitialApicId`: the VP's APIC ID, set during setup and unique within the partition; the VP index by default;
@@ -132,7 +197,10 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
 
   A stage A partition keeps v0's rules: the first two names are unknown there, and the last two read as zero.
 - **The TPR's class is CR8.** A save and restore keeps the class, but not the TPR's sub-class, as with the Microsoft
-  hypervisor's state. Only the class decides dispatch.
+  hypervisor's state. Only the class decides dispatch. The register page's CR8 (word 47) and an exit message's show
+  the class too: hv reads it from the TPR whenever it rewrites the page, so a `DispatchVp` that returns, with or
+  without entering the VP, shows the guest's and the VMM's latest writes of CR8 and the TPR, as a processor would
+  report the guest's CR8. The VP's record keeps a copy of the class only for that, which no entry loads.
 
 ## State, inputs, and outputs
 
@@ -293,6 +361,13 @@ injects what woke it; one that doesn't ends the run with the window's exit or **
 **interrupted**. A VP that doesn't wake at its dispatch isn't entered: the dispatch returns the window's exit or
 **halted** at once.
 
+A VP that shuts down in its run, at a triple fault, an exception that it can't take or an exit that hv doesn't
+support, or at the XSAVE area's check after it, isn't halted, even if it halted earlier in that dispatch: only its
+record holds the shutdown, so the dispatch leaves its vLAPIC side active before it hands the VP back to be parked
+shut. A destination-based call still reaches a parked-shut VP: it may match it, and the VP's vLAPIC takes the
+interrupt, which stays pending, but the call's wake set never names the VP, whose dispatch hv refuses until the VMM
+revives it.
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -350,9 +425,10 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
 
 ### IPIs and kicks
 
-After a completed x2APIC ICR write, DispatchVp delivers its fixed, lowest-priority or NMI interrupt through
-the sender's directory. It returns immediately only when there are sleeping receivers to wake. A final shutdown
-does not discard their wake set; delivery to active receivers alone leaves the sender running.
+After a completed x2APIC ICR write, DispatchVp delivers its fixed, lowest-priority or NMI interrupt, or its INIT or
+SIPI ([below](#init-and-sipi)), through the sender's directory. An INIT level de-assert delivers nothing, as for the
+root. It returns immediately only when there are sleeping receivers to wake. A final shutdown does not discard their
+wake set; delivery to active receivers alone leaves the sender running.
 
 - **Receipt.** A fixed or lowest-priority IPI is edge-triggered at the receiver regardless of the ICR's trigger bit:
   accepting a legal vector sets its IRR bit and clears its TMR bit. A globally disabled vLAPIC ignores fixed and NMI IPIs; the VMM's
@@ -383,10 +459,11 @@ does not discard their wake set; delivery to active receivers alone leaves the s
 - **Later, once the return's cost is measured,** hv may inject on the kick's exit without the return to the root. The
   run then needs to know that the NMI was only hv's, its kicks' and the shootdown's, so that it can plan and enter
   again, under the bound of 64 exits that hv handles in a row.
-- **A halted receiver,** or one that waits for a SIPI, joins the sender's wake set ([above](#halts-and-wakes)).
+- **A halted receiver,** or one that waits for a SIPI, joins the sender's wake set ([above](#halts-and-wakes)),
+  for an INIT or a SIPI as for an interrupt, so that `hvdrv` dispatches it and the dispatch applies the latch.
   The directory returns the run-page bitmap only if at least one such VP accepted delivery. Bit `i % 8` of byte
   `i / 8` names VP `i` of the sender's partition; a kick names a physical CPU instead.
-- **A receiver between runs** takes the vector at its next entry.
+- **A receiver between runs** takes the vector at its next entry, and a latch at its next dispatch.
 
 ### INIT and SIPI
 
@@ -396,8 +473,10 @@ hv applies a child's INIT and SIPI as it applies the root's
   value but the APIC ID, and IA32_APIC_BASE, and so the mode, unchanged. The VP then waits for a SIPI, and hv never
   enters it: DispatchVp returns **halted** for it, so neither backend needs a wait-for-SIPI state.
 - **SIPI** starts a VP that waits for one, in real mode at the vector's page. A SIPI to any other VP is lost.
-- **Both latch,** and the receiver's next dispatch applies them, INIT first, once it took the VMM's register-page
-  fields and its checks passed, in the hold of the VP's vLAPIC lock in which it decides
+- **Both latch** at the receiver, as a processor would take them in order: an INIT drops a latched SIPI, which it
+  would overtake, and latches unless one is, and a SIPI latches unless one is, since the first would have started the
+  VP (hv-spec's `env::latch`). The receiver's next dispatch applies them, INIT first, once it took the VMM's
+  register-page fields and its checks passed, in the hold of the VP's vLAPIC lock in which it decides
   ([above](#halts-and-wakes)). So an INIT discards the completion of the exit that it interrupted, as on a processor.
   The state that they give must pass the entry checks too: if it doesn't, DispatchVp fails with
   INVALID_REGISTER_VALUE and changes nothing, the latches included, which wait for the next dispatch. A receiver that
@@ -442,7 +521,9 @@ under WHPX, and QEMU's TCG.
     its VMM, its partition's VPs and its own vLAPIC. The decision of what to inject stays in the verified vLAPIC.
 - **T6:** a child's view gains its VPs' APIC state and activity. hv's choices in its steps depend only on that view
   and the step's inputs: the lowest-priority receiver, and the timer's expiry against the platform's clock. The wake
-  sets and EOI messages that the VMM gets name only the child's own VPs.
+  sets and EOI messages that the VMM gets name only the child's own VPs. Which VPs a finalized call visits, where a
+  lowest-priority one stops, and its wake set and empty-destination flag follow from the child's membership and its
+  VPs as the holds found them, one VP at a time, whatever other partitions hold.
 - **T7:**
   - The stage B flag, the destination-based call, the APIC state type, the registers, the halted outcome, and the
     run page's new fields join hv-spec's ABI model, with their refinements.
@@ -464,7 +545,7 @@ under WHPX, and QEMU's TCG.
 | A VP's pending events, as the model has them, are its vLAPIC's IRR and its pending NMI, with the PIC's vector apart, in the run page | The VP's lock holds both, and every write under it changes them together, as the lock's invariant states | T7 |
 | A VP's pending events come from sources that hv-spec permits at a child's VP: its VMM, or a VP of its partition | Every write under the VP's lock pends only an IPI from a VP of its partition, the VP's own new vectors, or the VMM's events: its interrupts, and what hv pends again as the VMM's (a delivery that it takes back, and an NMI or IRR that a register or state write leaves) | T5 |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
-| A stage B VP's vLAPIC is in one place: its record during setup, then its slot's lock | The VP port owns the record through its claim in setup, and keeps the vLAPIC there as the lock's invariant needs it (hv-vp's `vps::spec::side_wf`); FinalizePartition moves it into the lock before it parks the record | T7 |
+| A stage B VP's vLAPIC is in one place: its record during setup, then its slot's lock | The VP port owns the record through its claim in setup, and keeps the vLAPIC there as the lock's invariant needs it (hv-vp's `vps::spec::side_wf`); FinalizePartition moves it into the lock unchanged as the model reads it, as the VP port proves of that write (hv-partition's `Vps::handed`), before it parks the record | T7 |
 
 The first two are T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition,
 and a VMM's interrupt only at a VP of the partition that it drives. The third makes the child see an architectural
@@ -554,7 +635,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- Routing the ICR's INIT and SIPI to their receivers' latches remains #2046. Stage B remains disabled until #2050.
+- Stage B remains disabled until #2050.
 - The xAPIC page, which waits for the MOV decoder's encoding model and the owner's approval of it (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,

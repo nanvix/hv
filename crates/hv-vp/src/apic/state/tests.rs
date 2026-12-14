@@ -7,7 +7,9 @@ use hv_vlapic::regs::VERSION;
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
-use super::{read, write};
+use super::{Cached, StateRead};
+use crate::apic::history::LocalHistory;
+use crate::apic::send::Entries;
 use crate::apic::{Local, LocalCell, LocalPred};
 
 /// VP `index`'s APIC side at power-up, with an INIT and a SIPI latched.
@@ -130,35 +132,82 @@ fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
     )
 }
 
+/// The port's hold that reads the side (`super::read`), with a mark that the tests don't keep.
+fn read(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+) -> (Option<StateRead>, Tracked<LocalHistory::history>) {
+    super::read(lock, instance, Tracked::assume_new())
+}
+
+/// The port's hold that writes the side (`super::write`), with a mark that the tests don't keep.
+fn write(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    s: &[u32; STATE_DWORDS],
+    take: bool,
+) -> (Option<(bool, Cached, bool)>, Tracked<Entries>) {
+    super::write(lock, instance, s, take, Tracked::assume_new())
+}
+
+/// Sets the side's dirty bit, as a dispatch's hold or FinalizePartition's `store` leaves it.
+fn make_dirty(lock: &RwLock<LocalCell, LocalPred>) {
+    let (LocalCell { local, clock }, handle) = lock.acquire_write();
+    let mut l = local.expect("an APIC side");
+    l.dirty = true;
+    handle.release_write(LocalCell {
+        local: Some(l),
+        clock,
+    });
+}
+
+/// The side's dirty bit.
+fn is_dirty(lock: &RwLock<LocalCell, LocalPred>) -> bool {
+    let handle = lock.acquire_read();
+    let dirty = handle.borrow().local.as_ref().expect("an APIC side").dirty;
+    handle.release_read();
+    dirty
+}
+
 #[test]
 fn a_hold_reads_and_writes_the_state() {
-    let lock = lock(Some(latched(2)));
+    // The TPR at class 5, which the state doesn't hold: each hold returns it as CR8.
+    let mut side = latched(2);
+    assert!(side.vlapic.set_cr8(5));
+    let lock = lock(Some(side));
     let read_from = || read(&lock, Tracked::assume_new()).0.expect("an APIC side");
     let write_to = |s: &[u32; STATE_DWORDS], take: bool| {
         write(&lock, Tracked::assume_new(), s, take)
             .0
-            .map(|(ok, _)| ok)
+            .map(|(ok, (_, cr8), _)| (ok, cr8))
     };
-    let (mut s, deadline) = read_from();
-    assert_eq!((s[0], deadline), (2 << 24, 0));
+    let (mut s, (deadline, cr8), _) = read_from();
+    assert_eq!((s[0], deadline, cr8), (2 << 24, 0, 5));
+    // Each write leaves the side clean, as the port's holds all do, even a refused one, or a check
+    // alone.
     s[1] = 0;
-    assert_eq!(write_to(&s, true), Some(false));
+    make_dirty(&lock);
+    assert_eq!(write_to(&s, true), Some((false, 5)));
+    assert!(!is_dirty(&lock));
     s[1] = VERSION;
     s[4] = 0x1ff;
     // A check alone takes nothing, and keeps the latches.
     let before = read_from().0;
-    assert_eq!(write_to(&s, false), Some(true));
+    make_dirty(&lock);
+    assert_eq!(write_to(&s, false), Some((true, 5)));
+    assert!(!is_dirty(&lock));
     assert_eq!(read_from().0, before);
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
     assert!(l.init);
     handle.release_read();
-    assert_eq!(write_to(&s, true), Some(true));
-    assert_eq!(read_from().0, s);
+    make_dirty(&lock);
+    assert_eq!(write_to(&s, true), Some((true, 5)));
     let handle = lock.acquire_read();
     let l = handle.borrow().local.as_ref().expect("an APIC side");
-    assert_eq!((l.init, l.sipi), (false, None));
+    assert_eq!((l.init, l.sipi, l.dirty), (false, None, false));
     handle.release_read();
+    assert_eq!(read_from().0, s);
     let empty = self::lock(None);
     assert!(read(&empty, Tracked::assume_new()).0.is_none());
     assert!(write(&empty, Tracked::assume_new(), &s, true).0.is_none());

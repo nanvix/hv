@@ -103,12 +103,20 @@ that stays unproven; see each path's "Nothing checks".
   write under the VP's lock (hv-vp's `apic::untake`), where an NMI pends again and a vLAPIC vector leaves the ISR
   for the IRR (hv-vlapic's `undispatch`); the PIC's vector goes back to the run page instead, with no write of the
   history: the run keeps it as the run page's vector, which the dispatch writes back as it ends. Where a VMM left
-  another vector there, the displaced one is lost, with no `Untake`, which hv-spec allows.
+  another vector there, the displaced one is lost, with no `Untake`, which hv-spec allows. So the run page's vector
+  changes only when the page held none, and then to the vector that the entry carried, from 16 (hv-vp's
+  `Pic::handled` ensures it): the PIC's vector goes back only as the run page's only one, as hv-spec's `Untake` puts
+  the PIC's event back only as the VP's only one, with an external interrupt's vector (`pic_lone`). An `Untake` right
+  after the event's injection can always put it back (`invariant::pic::lemma_untake_pic`). Tying the run page's one
+  vector to the VP's one PIC event in the model is S15's (#2050).
 - **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
   and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
   delivery, an injection's take, an expiry, a halt's, an access's write, or a call's: DispatchVp's, SetVpState's), makes
   exactly one write of the history, at the step's linearization point, even when it changes nothing, which is then
-  a stutter. A hold that only reads, an access that faults, and an access that finds no APIC side make none. No model
+  a stutter. A delivery's write is a `grow`, which keeps every pending event of the side but a latched SIPI that an
+  INIT drops; every other write may drop events, and marks the side dirty (`Clock::dirty`), which only the VP port's
+  mark clears (`LocalHistory::clean`, #2185). A hold that only reads, an access that faults, and an access that finds
+  no APIC side make none. No model
   step spans two holds: DispatchVp is one hv-spec step, so its take of the run page's inputs, its latches and its halt
   decision share a hold (hv-vp's `dispatch::latch::latch_hold`), which every stage B dispatch makes. It expires the
   timer first if it's due (`Expire`), then applies the latches to the VP's record, which the dispatch holds and no
@@ -119,7 +127,7 @@ that stays unproven; see each path's "Nothing checks".
   to the side, INIT's reset of the vLAPIC and its wait for a SIPI, then a SIPI's start; and the halt decision for a VP
   that's halted or waits for a SIPI, which leaves the VP active if it wakes. That write is a stutter when it changes
   nothing. A VP that doesn't wake isn't entered: the dispatch returns the decision's window exit or `halted`
-  (`halt_now`). The run page's PIC vector stays in the run page, which the model's DispatchVp makes the VP's
+  (`halt_now`). The run page's PIC vector stays in the run page, which the model's DispatchVp makes the VP's only
   PIC event. A stage B VP's HLT is one step too (`StageBHlt`), in a hold of the same kind, once hv completed the
   instruction: the expiry first if it's due, then the HLT's write, its halt and decision, which leaves the VP active
   if it wakes, so that the run's next plan injects what woke it; otherwise the run ends with the decision's window
@@ -127,11 +135,28 @@ that stays unproven; see each path's "Nothing checks".
   FinalizePartition's write of the APIC side that the VP's record held in setup starts a VP's history, and
   DeleteVp's write of none ends it, inside those calls' transitions, under the partition table's lock. In setup, only
   the partition calls reach the record's side, inside their own transitions, and the port keeps the VP's registers
-  and activity as the side holds them (hv-vp's `vps::spec::side_view`), so the first write changes nothing of them
-  that the model sees; the VP's pending events join that tie once the VMM's interrupts reach the record's side
-  (#2049). The lock's invariant ties the vLAPIC's IRR and pending NMI to the side's pending events, from which
+  and activity as the side holds them (hv-vp's `vps::spec::side_view`), and its pending events as the side's, so the
+  first write changes nothing that the model sees. What's proven is that FinalizePartition's write is in the slot's
+  history and that the side that it wrote holds the VP's registers as the model reads them, its pending events, the
+  NMI and the latches among them, and its activity, so the slot's side right after that write is the model's VP: the
+  port keeps the write's entry, and the table's FinalizePartition states it of each VP of a stage B child as the
+  model has the VP after the call (hv-partition's `Vps::handed`, #2294). That no other write of the side comes
+  between CreateVp and the child's phase change in the VP directory, at the end of the VP port's part of
+  FinalizePartition, is by the protocol, not proven: no VP of a child in setup runs to send an IPI, since DispatchVp
+  refuses a child that the directory shows in setup, and the port changes that phase only after its last write, and
+  the VMM's interrupts go to the record's side, under the table's lock. With it, that entry is where the composition
+  of a finalized VP's history with the model starts (#2050), at that phase change: a DispatchVp that races
+  FinalizePartition may run a VP after it, before the call returns. Each later write is one step.
+  The lock's invariant ties the vLAPIC's IRR and pending NMI to the side's pending events, from which
   the model derives both, with the PIC's vector apart, in the run page, and keeps those events from sources that
-  hv-spec permits at a child's VP: its VMM, or a VP of its partition. Before each entry, the dispatch's hold (hv-vp's
+  hv-spec permits at a child's VP: its VMM, or a VP of its partition. A dispatch's holds of its VP's own side are all
+  of the side of the slot that it holds, and the VP's IPIs reach only VPs of that slot's partition, whose sides a send
+  holds only to find its targets and deliver to them (hv-vp's `Directory::send_ipi`): the dispatch holds the slot that
+  its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`), from which
+  its own holds of the side (`latch::latch_hold`, `shown_cr8`, `run_page_deadline`, and `finish_run`'s
+  `apic::shut::unhalt`) and the run's steps take the side and the bus that the ICRs send on, by their code, which is
+  reviewed but not proven (#2302). So the glue's bus
+  decides only which VP the call dispatches (#2195). Before each entry, the dispatch's hold (hv-vp's
   `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if it's due, then its take of what the entry injects
   (`Inject`), an unchanged write when it injects nothing fresh. The step linearizes at that write even when it
   injects the PIC's vector, which the run page keeps:
@@ -140,25 +165,73 @@ that stays unproven; see each path's "Nothing checks".
   decision that it wakes), or a latched INIT or SIPI, which the VP's next dispatch applies, writes the side back
   unchanged, a stutter, and the run ends as hv's own return (`Yield`),
   as for an entry that the gate held back. A timer's deadline that `hvdrv`'s timer would miss ends the run the same
-  way, after the hold's take, whose delivery waits in the record as the one to redo. The dispatch's read of the
-  deadline as it returns is a hold that only reads. A sender's delivery (hv-vp's `apic::send::pend`) is one write too,
+  way, after the hold's take, whose delivery waits in the record as the one to redo. The dispatch's reads as it
+  returns, of the TPR's class, which the VP's record takes for the register page and the exit message (hv-vp's
+  `apic::regs::cr8`), and of the deadline, are holds that only read. A sender's delivery (hv-vp's
+  `apic::send::pend`) is one write too,
   where the receiver's part of another VP's IPI (`Ipi`) or of its VMM's interrupt (`AssertInterrupt`) linearizes: the
   model records the receiver's result in the step, not on the wire. An accepted fixed vector pends from the sender,
   with its trigger mode in TMR (always edge for an IPI). A globally disabled receiver drops it; a software-disabled
   receiver drops legal fixed vectors but still records an illegal vector if globally enabled. A new vector from the
-  error LVT pends from the receiver itself. The VMM's NMI always pends; an IPI's NMI requires global enable. The
+  error LVT pends from the receiver itself. The VMM's NMI always pends; an IPI's NMI requires global enable. An IPI's
+  INIT or SIPI latches (hv-spec's `env::latch`): an INIT drops a latched SIPI and latches unless one is, and a SIPI
+  latches unless one is; an INIT level de-assert makes no step. The
   stage B runtime paths must realize these receipts when wired. A stage B VP's access to its vLAPIC (hv-vp's
   `apic::access::apply`) is its exit step (`Apic`), which
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
   read of the side. The run completes the instruction or raises #GP once it released the lock; until then the
-  completion stays pending, unobservable, since only the dispatch reaches a running VP's registers.
-- **A finalized child's AssertVirtualInterrupt** has one observation per visited VP, ordered by VP index
-  (hv-spec's `hypercall::interrupt::scan`). Each observation has its own before and after in one APIC hold.
+  completion stays pending, unobservable, since only the dispatch reaches a running VP's registers. The VP port
+  marks a stage B VP's side with the pending events that its view takes, and the side's activity, at each of its
+  holds of the side, and keeps the mark while the VP exists (`LocalHistory::mark`). No dispatch runs a VP that the
+  port holds, or parked shut, so only deliveries write a shut-down VP's side meanwhile, which keep its activity, and
+  the port's next hold finds the side clean, with the mark's events but a latched SIPI, and the mark's activity
+  (`LocalHistory::kept`). A VP that its dispatch's run shut down gets there too: the run leaves the side
+  dirty, but the glue parks the VP shut with a view that hasn't seen the run, and the port's first hold of it
+  refreshes the view from the side, which marks the side. The port stops hv on a dirty one, as on a slot that holds no
+  APIC side. While the port holds a shut-down VP or has parked it shut, no dispatch makes its side dirty, by the
+  dispatch's and its run's code, which is reviewed but not proven (#2302): a dispatch writes another VP's side only to
+  deliver its VP's IPIs, which `grow` the side and leave it as clean as it was (`LocalHistory`), and its other writes
+  are all of the side of the slot that it holds, the one that its APIC bus names (#2195). The stop stays, as a guard.
+  Before a dispatch hands back a VP that shut down, it writes the VP's side once more: a halted side becomes active
+  (hv-vp's `apic::shut::unhalt`, `child::Host::unhalted`), so that no destination-based call's wake set names a
+  shut-down VP. Only the record holds the shutdown, which the model's VP takes as its activity either way, so that
+  write is a stutter; it marks the side dirty, as the run's writes do, and the port's first hold of the VP cleans it.
+  That hold leaves the side not halted too, before it marks it (`apic::shut::refresh`), since the port can't tell
+  which write came last: so the mark that the port keeps for a VP that it holds shut down, or parked shut, isn't
+  halted (hv-vp's `vps::spec::entry_wf`), and nor is the side, while it keeps the mark.
+- **A finalized child's AssertVirtualInterrupt** in hv-spec has one `InterruptVisit` step per visited VP,
+  ordered by VP index (`hypercall::interrupt::scan`). Each step has its own before and after in one APIC hold.
   Other CPUs may act between holds; neither the wake set nor the empty-destination count requires sampling a
   VP again. A lowest-priority scan may end early and observes nothing about the remaining VPs. On stable
   inputs `lemma_stable_results` and `lemma_stable_effect` relate these observations to the single-state call,
   even with an unvisited suffix. They do not prove that a concurrent run had a partition-wide observation
-  point. Connecting the finalized runtime and its per-VP histories to these observations remains part of #2049.
+  point. T7 relates these steps and their intervening `runs_settle` intervals to one `InterruptReturn`, which
+  updates only the caller's registers. T6 states what that return carries over the scan (`t6_scan_returned`): which
+  VPs a scan visits follows from the partition's membership, where a lowest-priority scan stops and the wake set and
+  the empty-destination flag from the holds, each the visited VP as its visit found it. So two runs that start the
+  call in states that the child can't tell apart, and whose visits find its view alike, return alike. Once S15
+  (#2050) maps hv's finalized return to T7's `execution`, with the holds that hv actually took, that clause is T6 for
+  it. Through the scan the partition table keeps its fields and its view of the VPs unchanged (#2303); the
+  receivers' APIC sides change under their own locks, and the VP port keeps its own empty-destination counter.
+  A visited VP that is parked shut has a step too: its receipt reads only its APIC, and the step keeps its own
+  activity, a shutdown, which only its record holds. Its side is then never halted (hv-vp's `apic::shut`), so the
+  scan's wake bit for it is clear, and the scan's wake bitmap is T7's `wakes` of its holds and receipts (hv-vp's
+  `Directory::lemma_wakes`), which `write_wake` encodes on the output page.
+  Each visited VP's step keeps its PIC event apart, as the one that its vector stands for (hv-virt's
+  `pic_alone`). That holds of every VP that a visit finds, whichever CPU runs it, parked-shut ones included:
+  hv-spec's invariant keeps each VP's PIC events to one at most, with an external interrupt's vector
+  (`invariant::inv_pic`), and every state between the holds meets it (`runs_settle`), so the vector of that one
+  stands for it (hv-virt's `event::proofs::lemma_pic_alone`). A VP that was parked shut when the call began gains no
+  PIC event while other CPUs run (`env::shut_run`), so its visit finds the PIC event, if any, that it had then. In the
+  model, no DispatchVp takes a shut-down VP's inputs (`hypercall::valid`), an `Untake` reaches only the VP that a CPU
+  runs, and an IPI pends its sender's event (`env::proofs::lemma_ipi_shut_run`); in hv, the VP port's views hold no
+  PIC event, since the side's lock keeps its events from the VMM or the partition's VPs (hv-vp's `apic::sourced`),
+  and hv-partition's `lemma_shut_read` and `lemma_settles` show the clause from them. hv-vp's dispatch refuses a
+  shut-down VP before it reads the run page, by its code, which is reviewed but not proven. The VMM may write another
+  vector to a parked-shut VP's run page meanwhile, which no dispatch takes until the VP is revived: S15 (#2050) is to
+  take an idle VP's PIC event from the vector that its last dispatch left in the run page, not from the page's current
+  one.
+  Connecting the finalized runtime and its per-VP histories remains part of #2049.
   In setup only the VP port reaches the sides, and the single-state call still applies.
 - **A hypercall** other than DispatchVp or the finalized call above is one transition, from its VMCALL exit to
   the return to the root: its hypercall step and its pool moves (a run of PoolTake and PoolRelease steps,
@@ -177,11 +250,18 @@ that stays unproven; see each path's "Nothing checks".
   3. each child exit that hv handles, with any event that it displaces (`Untake`) and its injection, up to the next
      entry. A WRMSR of the hypercall page's MSRs takes PARTITIONS for its table step (`Host::page_msr`): the
      partition's part of `exit::page_access` is linearized at the last of the locked writes, the store that ends the
-     mirror's odd count, after the page's code and both MSRs, as is every locked write of the page's MSRs,
-     SetVpRegisters' included. A lock-free read of the mirror retries while the count is odd or changes, so it sees
-     no write half done, and the VP's completion stays pending, unobservable, until the run applies it. Other CPUs'
-     runs may then see the page change between a view and the actual state, as T7's `vps_run` allows for a partition
-     that keeps its page;
+     mirror's odd count, after the page's code and both MSRs, as is every locked write of the words that the count
+     covers, the page's MSRs, the reference TSC MSR and the partition's TSC offset, SetVpRegisters' included, which
+     stores the offset in the same write as the MSRs that it sets. A lock-free read of any of them retries while the
+     count is odd or changes, so it sees no write half done, and the VP's completion stays pending, unobservable,
+     until the run applies it. Other CPUs' runs may then see the page change between a view and the actual state, as
+     T7's `vps_run` allows for a partition that keeps its page. A WRMSR of the reference TSC MSR takes PARTITIONS the
+     same way, for the partition's part of `exit::time::time_access`, linearized at the store that ends the count,
+     after the reference TSC page, as `vps_run` allows for a partition that keeps that page. A read of the MSRs that
+     the guest only reads, the VP index's, the TSC frequency's, and the reference counter's
+     (`exit::time::time_access`), takes no lock: the counter's read loads the partition's TSC offset from the VP
+     directory under the count, as each entry does, and is linearized at that load, with the host's TSC that the run
+     reads as the step's input, which the model leaves free;
   4. the exit that returns the CPU to the root, with the exit message.
 
   No T7 refinement of this sequence exists yet. #912, on main, maps a parked VP's record to hv-spec's model of the
@@ -534,7 +614,7 @@ that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that s
 | The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
 | An NMI exit reaches hv's handler before anything unblocks NMIs: under VMX, the backend's `take_nmi` raises vector 2 (#1713); under SVM, #VMEXIT leaves the NMI pending and STGI delivers it, so `take_nmi` is to do nothing | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
-| A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified: the both-pending refusal (#881) comes before `Host::inputs` reads the run page; the refusals of 32-bit PAE paging, of the entry checks, and of a first delivery that VM entry would reject come before `take_event` takes the pending event, and `restore` puts back what `inputs::take` replaced (#943); and a refused DispatchVp leaves the VP's view unchanged (#980). For a stage B VP's latched state that fails the checks, `latch::latch_hold` and `inputs::restore` prove it, and the dispatch's tests pin it, until the refusal hook (#2239) |
+| A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified: the both-pending refusal (#881) comes before `Host::inputs` reads the run page; the refusals of 32-bit PAE paging, of the entry checks, and of a first delivery that VM entry would reject come before `take_event` takes the pending event, and `restore` puts back what `inputs::take` replaced (#943); and a refused DispatchVp leaves the VP's view unchanged (#980). A stage B VP's latched state that fails the checks is refused the same way, after the latch hold put the record back and wrote nothing of the VP's history after the timer's expiry (`latch::latch_hold`); each refusal once the dispatch holds the VP, all but a shut-down VP's, hands the T5 hook `Host::unchanged` the record as the dispatch found it and as it parks it, which `Refused::ok` requires to agree in every place, with `redo_pic`, and a latch hold's refusal to be `Invalid` with no such write (#2239). That the VMM's inputs stay untaken is proven only for `dispatch::took_inputs`, the dispatch's one call of `Host::took`: review, and the refusal tests, cover a direct call |
 | The dispatching CPU clears a slot's event bits only in `take`, never while it reads them, and creation clears only an empty slot; a slot's events are the model VP's pending events | TRUSTED: the DispatchVp glue's row, on main (#774), with the premise on clearing the event bits (#1202, on main), and the link to the model VP's events, which the snapshot's call site in `child::run` uses: before each entry, the run proves that it planned the entry from the snapshot of the slot's events, whose words stand for the slot's ghost events and show them if no write cleared bits meanwhile, with blocking that agrees with hv-spec's of the record's view with those events, and that its injection is `plan`'s choice from them (`Host::planned`, `Planned::ok`): `lemma_plan_injects_first`'s premises at the VP's level. With the row's link, a fresh injection is the model's injection of the VP's first pending event that it can take, and there's none while the entry delivers the record's pending debug exception first (world-switch); review |
 
 Nothing checks:
@@ -572,7 +652,8 @@ implements over `Partitions::census`. So is DispatchVp (#774).
      `vtd::bound` takes the root's identity-domain bound from the frame table through hv-mm's verified
      `FrameTable::domain_bound`, then `frames::start` sizes the deposit pool with hv-mm's verified `frames::pool_size`
      (#1367), takes the table and returns the run-time frames.
-  2. After the APs are online and `vmx::share`, before `root::share`: `vtd::log_faults`, then `hypercall::start`.
+  2. After the APs are online and `vmx::share`, before `root::share`: `vtd::log_faults` or `amdvi::log_faults`,
+     then `hypercall::start`.
      That checks that the boot pool covers the partition cap (whose per-partition budget counts the VP port's entries,
      #1374), starts the shootdown generations, the children's world switch and the VP directory, and
      builds `Partitions` under the PARTITIONS ticket lock, stopping hv (`stop::fatal`) if `Partitions::new` refuses

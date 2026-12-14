@@ -34,7 +34,12 @@ pub open spec fn devices_wrote<I: Iommu>(
 ) -> bool {
     forall|a: PhysAddr| #[trigger]
         pm2(a) != pm(a) ==> exists|i: nat|
-            i < iommu.units() && #[trigger] I::dma_reaches(pm, iommu.unit_caps(i), caches(i), a)
+            i < iommu.units() && #[trigger] I::Model::dma_reaches(
+                pm,
+                iommu.unit_caps(i),
+                caches(i),
+                a,
+            )
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
@@ -72,7 +77,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             agrees(pm, self.domain().memory()),
             i < self.domain().units(),
             self.domain().dma_ok(pm, i, cache),
-            I::dma_reaches(pm, self.domain().unit_caps(i), cache, a),
+            I::Model::dma_reaches(pm, self.domain().unit_caps(i), cache, a),
         ensures
             !st.hv_owned(frame_number(a) as nat),
     {
@@ -113,7 +118,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             frame_number(a) as nat,
         ) by {
             let i = choose|i: nat|
-                i < self.domain().units() && #[trigger] I::dma_reaches(
+                i < self.domain().units() && #[trigger] I::Model::dma_reaches(
                     pm,
                     self.domain().unit_caps(i),
                     caches(i),

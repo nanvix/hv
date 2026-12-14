@@ -12,7 +12,8 @@ use hv_hwspec::lapic::ipi::{Delivery, delivery};
 use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::{receive_fixed, software_enabled};
 use hv_hwspec::msr::apic_mode;
-use hv_spec::exit::written_events;
+use hv_spec::env::latch;
+use hv_spec::exit::{INIT_SIGNAL, SIPI_SIGNAL, written_events};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
 use hv_vlapic::vlapic::Destination;
@@ -38,19 +39,30 @@ impl Sender {
     }
 }
 
+/// What each receiver of an ICR write with value `icr` takes, in x2APIC mode (if `x2apic`) or in
+/// xAPIC mode (`super::decode`). An INIT level de-assert, level 0 (bit 14) with the level trigger
+/// mode (bit 15), takes nothing, as the root's (`icr::spec::init_deassert`). hv-spec has no
+/// decoding of its own: each receiver's IPI is a step of its environment (`env::ipi`), of the kind
+/// that the step names, and a de-assert makes none.
 pub open spec fn decoded(icr: u64, x2apic: bool) -> Option<Pend> {
     match delivery(icr, x2apic) {
         Some(Delivery::Fixed) | Some(Delivery::LowestPriority) => Some(
             Pend::Fixed { vector: icr_vector(icr) as u8, level: false },
         ),
         Some(Delivery::Nmi) => Some(Pend::Nmi),
+        Some(Delivery::Init) => if icr & 0xc000 == 0x8000 {
+            None
+        } else {
+            Some(Pend::Init)
+        },
+        Some(Delivery::StartUp) => Some(Pend::Sipi { vector: icr_vector(icr) as u8 }),
         _ => None,
     }
 }
 
 /// The activity returned at the receiver's linearization point. An illegal fixed vector still
 /// reaches the error register when software-disabled, but neither kind of IPI reaches a target
-/// off the APIC bus.
+/// off the APIC bus. An INIT or a SIPI always latches (hv-spec's `env::ipi`).
 pub open spec fn observed(
     before: Option<LocalView>,
     sender: Sender,
@@ -64,6 +76,7 @@ pub open spec fn observed(
             let accepts = match p {
                 Pend::Nmi => sender is Vmm || bus,
                 Pend::Fixed { vector, .. } => bus && (vector < 16 || software_enabled(v.apic.ints)),
+                Pend::Init | Pend::Sipi { .. } => true,
             };
             if accepts {
                 a matches Some(a) && activity_view(a) == v.activity
@@ -103,6 +116,26 @@ pub open spec fn receipt(
     &&& named ==> observed(before, sender, p, activity)
     &&& if r is Taken {
         pends(before->Some_0, after->Some_0, vp, sender.source(), p)
+    } else {
+        after == before
+    }
+}
+
+/// A fixed delivery to a side already named by the caller: it either takes the vector at its
+/// observed activity or drops it unchanged. No directory observation is needed in setup.
+pub open spec fn owned_fixed(
+    before: LocalView,
+    after: LocalView,
+    vp: VpRef,
+    sender: Sender,
+    vector: u8,
+    level: bool,
+    took: Option<Activity>,
+) -> bool {
+    let p = Pend::Fixed { vector, level };
+    &&& observed(Some(before), sender, p, took)
+    &&& if took is Some {
+        pends(before, after, vp, sender.source(), p)
     } else {
         after == before
     }
@@ -154,7 +187,8 @@ pub open spec fn fixed_allows(base: u64, pre: Apic, vector: u8, level: bool, pos
 /// tied: a fixed interrupt changes only the vLAPIC's registers, as `fixed_allows` says, and the
 /// events, which keep the IRR (`exit::written_events`), with the sender's event for the vector if
 /// the vLAPIC takes fixed interrupts (`takes_fixed`), and the VP's own for an error interrupt; an
-/// NMI adds the sender's event of vector 2.
+/// NMI adds the sender's event of vector 2; an INIT or a SIPI latches the sender's event
+/// (hv-spec's `env::latch`), and changes nothing else.
 pub open spec fn pends(
     before: LocalView,
     after: LocalView,
@@ -179,6 +213,14 @@ pub open spec fn pends(
         },
         Pend::Nmi => after == LocalView {
             events: before.events.insert(Event { source, vector: 2 }),
+            ..before
+        },
+        Pend::Init => after == LocalView {
+            events: latch(before.events, Event { source, vector: INIT_SIGNAL }),
+            ..before
+        },
+        Pend::Sipi { vector } => after == LocalView {
+            events: latch(before.events, Event { source, vector: SIPI_SIGNAL + vector as nat }),
             ..before
         },
     }

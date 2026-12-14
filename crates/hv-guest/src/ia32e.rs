@@ -48,7 +48,8 @@ pub(crate) fn is_leaf(entry: u64, level: u64) -> (leaf: bool)
     level == 1 || ((level == 2 || level == 3) && bit(entry, 7))
 }
 
-/// Whether a present entry at `level` sets a reserved bit.
+/// Whether a present entry at `level` sets a reserved bit, which in a PML5E or PML4E includes bit
+/// 8 on AMD's processors.
 fn reserved_bit_set(c: &Controls, entry: u64, level: u64) -> (reserved: bool)
     requires
         1 <= level <= 5,
@@ -63,7 +64,8 @@ fn reserved_bit_set(c: &Controls, entry: u64, level: u64) -> (reserved: bool)
     } else {
         level == 2 && entry & mask(20, 13) != 0
     };
-    above_maxphyaddr || execute_disable || (bit(entry, 7) && (level >= 4 || large_page))
+    let top_level = level >= 4 && (bit(entry, 7) || (c.amd && bit(entry, 8)));
+    above_maxphyaddr || execute_disable || top_level || (bit(entry, 7) && large_page)
 }
 
 /// Translates `la` through the paging structures that `cr3` locates, with 4-level or 5-level

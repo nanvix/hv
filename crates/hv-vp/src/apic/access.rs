@@ -243,6 +243,7 @@ pub fn apply(
             return (Outcome::Gone, Tracked((found, found)));
         },
     };
+    l.dirty = true;
     let ghost (first, before) = (l, view_of(Some(l))->Some_0);
     let o = serve(&mut l.vlapic, access, operand, width);
     if let Outcome::Written(_) = o {

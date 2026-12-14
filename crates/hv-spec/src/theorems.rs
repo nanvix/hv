@@ -255,7 +255,7 @@ pub open spec fn observed(s: State, step: Step, p: PartitionId) -> bool {
         Step::Hypercall { call, outcome, .. } => on_behalf(call, outcome, p),
         Step::Exit { cpu, .. } => s.running(cpu).partition == p,
         Step::Inject { cpu, .. } => s.running(cpu).partition == p,
-        Step::Expire { vp, .. } => vp.partition == p,
+        Step::Expire { vp, .. } | Step::InterruptVisit { vp, .. } => vp.partition == p,
         Step::Untake { cpu, .. } => s.running(cpu).partition == p,
         Step::Run { cpu, .. } => s.running(cpu).partition == p,
         Step::DeviceInterrupt { route } => route.target.partition == p,
@@ -264,13 +264,13 @@ pub open spec fn observed(s: State, step: Step, p: PartitionId) -> bool {
     }
 }
 
-/// Partition `part` with its registers erased: its VPs', the hypercall page's MSRs, which the TLFS
-/// keeps for the partition as a whole, and the remote flushes' marks and waits, which its VPs'
-/// calls set from their registers.
+/// Partition `part` with its registers erased: its VPs', the synthetic MSRs that the TLFS keeps for
+/// the partition as a whole (`HypercallPage`), and the remote flushes' marks and waits, which its
+/// VPs' calls set from their registers.
 pub open spec fn erase_regs(part: Partition) -> Partition {
     Partition {
         vps: Map::new(part.vps.dom(), |i: VpIndex| Vp { regs: Map::empty(), ..part.vps[i] }),
-        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0, reference_tsc: 0 },
         stale: Set::empty(),
         flushes: Map::empty(),
         ..part
@@ -297,14 +297,16 @@ pub open spec fn erase_foreign_regs(s: State, p: PartitionId) -> State {
 /// world switches or otherwise. What child `p` observes is its view (`observe`): its VPs'
 /// architectural state, activities, run states, and pending events, the frames that it reaches,
 /// the CPUs that run its VPs, and its interrupt routes; and its VMM, the root, gets what hv
-/// returns for calls on its behalf (`t6_returned`). Three facts make up T6.
+/// returns for calls on its behalf (`t6_returned`, `t6_scan_returned`). Three facts make up T6.
 /// - Every step acts alike on states that `p` can't tell apart: from two states with the same
 ///   view, the same step leads to states with the same view (this predicate).
 /// - Every step that `p` doesn't take part in keeps its view (`t6_unobserved`, `observed`): the
 ///   steps of other partitions' VPs, the root's calls on their behalf, and the caches'. Their
 ///   choices may depend on anything, other partitions' registers included, without `p` seeing.
 /// - What hv returns for a call on `p`'s behalf doesn't depend on other partitions' registers
-///   (`t6_returned`).
+///   (`t6_returned`), and what a finalized AssertVirtualInterrupt's return carries depends only on
+///   `p`'s membership when the scan starts, and on its VPs as its visits hold them, one at a time
+///   (`t6_scan_returned`).
 ///
 /// Together: two runs from states that `p` can't tell apart, which take the same steps that `p`
 /// takes part in, end in states that `p` can't tell apart, whatever other partitions do
@@ -363,7 +365,8 @@ pub open spec fn rep_returns_alike(s1: State, s2: State, r: Rep) -> bool {
 /// T6, for what hv returns to child `p`'s VMM: in states that differ only in other partitions'
 /// registers (`erase_foreign_regs`), a simple call that names `p` or one of its VPs, or creates a
 /// partition, returns alike, and so does every rep that names `p`. The root's registers carry only
-/// the call itself.
+/// the call itself. A finalized AssertVirtualInterrupt returns no single state's `output`; its
+/// return is `t6_scan_returned`'s.
 pub open spec fn t6_returned(p: PartitionId, s1: State, s2: State) -> bool {
     p != ROOT && erase_foreign_regs(s1, p) == erase_foreign_regs(s2, p) ==> {
         &&& forall|call: Call| #[trigger]
@@ -372,14 +375,73 @@ pub open spec fn t6_returned(p: PartitionId, s1: State, s2: State) -> bool {
     }
 }
 
+/// Visits `v1` and `v2` of two scans of a finalized AssertVirtualInterrupt (`interrupt::scan`)
+/// find child `p`'s view alike, position by position, as far as both run.
+pub open spec fn visits_alike(
+    v1: Seq<interrupt::scan::Visit>,
+    v2: Seq<interrupt::scan::Visit>,
+    p: PartitionId,
+) -> bool {
+    forall|k: int|
+        #![trigger v1[k], v2[k]]
+        0 <= k < v1.len() && k < v2.len() ==> observe(v1[k].before, p) == observe(v2[k].before, p)
+}
+
+/// T6, for what hv returns to child `p`'s VMM for a finalized AssertVirtualInterrupt `q` on its
+/// behalf. That call is a scan of `p`'s VPs rather than one step (`interrupt::scan`): its visits
+/// each hold one VP, in index order, and may give it a receipt (`Request::steps`), and its return
+/// carries what the holds and receipts give (`Request::outcome`): the wake set, which the output
+/// page encodes, and whether hv counts an empty destination. T7's `execution` returns just that
+/// (`interrupt::scan::reads::lemma_execution_scan`). Two scans that start in states that `p`
+/// can't tell apart, and whose visits find `p`'s view alike as far as both run (`visits_alike`),
+/// visit the same VPs in the same order and equally far, hold them alike, and return the same wake
+/// set and empty-destination flag, whatever receipts each took. So which VPs the call visits, where
+/// a lowest-priority call stops, and what it returns depend only on `p`'s view, as the scan's start
+/// and its visits find it, never on other partitions' registers. Two runs that take the same steps
+/// of `p`'s from states that it can't tell apart, which keep it so (`t6_cpu_state_isolation`,
+/// `t6_unobserved`), get the same return.
+pub open spec fn t6_scan_returned(p: PartitionId, q: InterruptRequest) -> bool {
+    p != ROOT ==> forall|
+        c1: CpuId,
+        s1: State,
+        e1: State,
+        v1: Seq<interrupt::scan::Visit>,
+        h1: Map<VpIndex, interrupt::scan::Hold>,
+        t1: Map<VpIndex, (nat, Receipt)>,
+        c2: CpuId,
+        s2: State,
+        e2: State,
+        v2: Seq<interrupt::scan::Visit>,
+        h2: Map<VpIndex, interrupt::scan::Hold>,
+        t2: Map<VpIndex, (nat, Receipt)>,
+    |
+        #![trigger q.steps(s1, e1, c1, p, v1, h1, t1), q.steps(s2, e2, c2, p, v2, h2, t2)]
+        q.steps(s1, e1, c1, p, v1, h1, t1) && q.steps(s2, e2, c2, p, v2, h2, t2) && observe(s1, p)
+            == observe(s2, p) && visits_alike(v1, v2, p) ==> {
+            let (o1, o2) = (q.outcome(h1, t1).out[0], q.outcome(h2, t2).out[0]);
+            &&& v1.len() == v2.len()
+            &&& forall|k: int|
+                #![trigger v1[k], v2[k]]
+                0 <= k < v1.len() ==> v1[k].index == v2[k].index
+            &&& h1.dom() == h2.dom()
+            &&& forall|i: VpIndex| #[trigger] h1.contains_key(i) ==> h1[i].before == h2[i].before
+            &&& o1->wake == o2->wake
+            &&& o1->empty_destination == o2->empty_destination
+        }
+}
+
 /// T7, hypercall functional correctness: hv's hypercall handlers implement `hypercall`, the
 /// semantics of the ABI (hv-abi-v0 adds its encoding as the `abi` module), up to the pool frames
 /// that they take for metadata and return while they run, and up to what the other CPUs do
 /// meanwhile. hypercall-core proves it by refinement: with `abs` mapping hv's concrete state to
 /// this model, every VMCALL that hv handles (`handles`: on `cpu`, from concrete state `c1` to
 /// `c2`, with `outcome`, for a VMCALL instruction `len` bytes long, as the VM exit reports) is a
-/// `hypercall` transition, one execution of a simple call or of a prefix of a rep call. It goes
-/// from the state `lin` at its linearization point, followed by
+/// `hypercall` transition, except for a successful finalized AssertVirtualInterrupt. That call
+/// instead has one `InterruptVisit` per observed VP, in index order, with `runs_settle` between
+/// holds, and an `InterruptReturn` with their accumulated wake set. For that call `handles` supplies
+/// the actual receiver observations (`holds`), not ones chosen to explain the output. Calls on
+/// the single-step path have an empty scan history. `lin` is the scan's start, not a common
+/// observation point. Both forms are followed by
 /// pool moves (a run of PoolTake and PoolRelease steps, `env::proofs::lemma_pool_moves_run`).
 /// Before and after it, the other CPUs run (`env::runs_settle`): they dispatch, run, and stop
 /// child VPs, their root VPs run, and the caches settle, while the call's lock keeps the
@@ -395,10 +457,26 @@ pub open spec fn t6_returned(p: PartitionId, s1: State, s2: State) -> bool {
 /// where only the caches change).
 pub open spec fn t7_hypercall_correctness<C>(
     abs: spec_fn(C) -> State,
-    handles: spec_fn(C, CpuId, Hypercall, Outcome, nat, C) -> bool,
+    handles: spec_fn(
+        C,
+        CpuId,
+        Hypercall,
+        Outcome,
+        nat,
+        Map<VpIndex, interrupt::scan::Hold>,
+        C,
+    ) -> bool,
 ) -> bool {
-    forall|c1: C, cpu: CpuId, call: Hypercall, outcome: Outcome, len: nat, c2: C| #[trigger]
-        handles(c1, cpu, call, outcome, len, c2) && inv(abs(c1)) ==> exists|
+    forall|
+        c1: C,
+        cpu: CpuId,
+        call: Hypercall,
+        outcome: Outcome,
+        len: nat,
+        holds: Map<VpIndex, interrupt::scan::Hold>,
+        c2: C,
+    | #[trigger]
+        handles(c1, cpu, call, outcome, len, holds, c2) && inv(abs(c1)) ==> exists|
             lin: State,
             mid: State,
             settled: State,
@@ -406,7 +484,10 @@ pub open spec fn t7_hypercall_correctness<C>(
             #![trigger runs_settle(abs(c1), lin, cpu), pool_moves(mid, settled)]
             {
                 &&& runs_settle(abs(c1), lin, cpu)
-                &&& hypercall(lin, mid, cpu, call, outcome, len)
+                &&& {
+                    ||| holds.dom().is_empty() && hypercall(lin, mid, cpu, call, outcome, len)
+                    ||| interrupt::scan::spec::execution(lin, mid, cpu, call, outcome, len, holds)
+                }
                 &&& pool_moves(mid, settled)
                 &&& runs_settle(settled, abs(c2), cpu)
             }

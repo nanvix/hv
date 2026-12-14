@@ -3,18 +3,24 @@
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::env::runs_settle;
-use hv_spec::exit::keeps_page;
+use hv_spec::exit::page_mapped;
+use hv_spec::exit::time::tsc_page_mapped;
 use hv_spec::hypercall::Call;
-use hv_spec::hypercall::vp::{cpuid_allowed, page_registers, read_regs, tsc_register};
+use hv_spec::hypercall::vp::{
+    cpuid_allowed, kept_register, page_registers, read_regs, tsc_register,
+};
 use hv_spec::prim::{CpuId, Frame, RegId, Regs, VpRef};
-use hv_spec::state::{Activity, CpuidKey, FrameState, Phase, State, Vp};
+use hv_spec::state::{Activity, CpuidKey, FrameState, Partition, Phase, State, Vp};
 use vstd::prelude::*;
 
 use super::page::dirty_name;
 use crate::partition::Reason;
 use crate::ports::Vps;
-use crate::ports::spec::{apic_fold, apic_held, record_regs, record_valid};
-use crate::ports::vps::{CpuidEntry, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS, RIP, TSC};
+use crate::ports::spec::{apic_fold, apic_held, record_regs, record_valid, root_page};
+use crate::ports::vps::{
+    CpuidEntry, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS,
+    REFERENCE_TSC, RIP, TSC,
+};
 use hv_spec::abi::apic::folded_name;
 
 verus! {
@@ -125,8 +131,8 @@ pub open spec fn names_of(names: Seq<u32>) -> Set<RegId>
 }
 
 /// Name `n` names a register of the VPs of child `p` in `s` (hv-spec's `decode::vp::vp_register`):
-/// one of v0's; for a stage B child, IA32_APIC_BASE or `InitialApicId`; or, while hv keeps the
-/// child's hypercall page, one of the page's.
+/// one of v0's; for a stage B child, IA32_APIC_BASE or `InitialApicId`; or one of the child's
+/// synthetic MSRs' while hv keeps their page (hv-spec's `vp::kept_register`).
 pub open spec fn named<V: Vps>(s: State, p: nat, n: nat) -> bool {
     ||| V::known(n)
     ||| {
@@ -134,11 +140,74 @@ pub open spec fn named<V: Vps>(s: State, p: nat, n: nat) -> bool {
         &&& s.is_child(p)
         &&& s.partitions[p].apic
     }
-    ||| {
-        &&& page_registers().contains(n)
-        &&& s.is_child(p)
-        &&& keeps_page(s.partitions[p])
+    ||| s.is_child(p) && kept_register(s.partitions[p], n)
+}
+
+/// Name `n` is one of the synthetic MSRs' registers whose page hv keeps, as `kept` says of the
+/// hypercall page (`kept.0`) and the reference TSC page (`kept.1`): hv-spec's
+/// `vp::kept_register` of a partition whose pages `kept` describes.
+pub open spec fn page_named(kept: (bool, bool), n: nat) -> bool {
+    &&& page_registers().contains(n)
+    &&& if n == REFERENCE_TSC as nat {
+        kept.1
+    } else {
+        kept.0
     }
+}
+
+/// `target` says where SetVpRegisters' pairs, whose registers are `pr`, put child `part`'s
+/// reference TSC page, as `set_hold` finds it: `Err` when the child doesn't take the reference TSC
+/// MSR's value (hv-spec's `exit::time::tsc_page_mapped`), and `Ok(None)` when the pairs don't set
+/// the MSR to a 64-bit value.
+pub open spec fn tsc_target_of(part: Partition, pr: Regs, target: Result<Option<u64>, ()>) -> bool {
+    let t = REFERENCE_TSC as nat;
+    if pr.contains_key(t) && pr[t] <= u64::MAX as int {
+        target is Ok == tsc_page_mapped(part, pr[t] as nat)
+    } else {
+        target matches Ok(None)
+    }
+}
+
+/// Registers `regs`, which a stage B VP's SetVpRegisters sets, hold the TSC and the synthetic MSRs
+/// exactly where `rr`, its record's pairs' registers, do, and the MSRs at their values there,
+/// which fit in 64 bits. Opaque, so that `write_apic_registers` passes it from `lemma_apic_set` to
+/// `write_record` whole, outside its own query.
+#[verifier::opaque]
+pub open spec fn record_regs_agree(regs: Regs, rr: Regs) -> bool {
+    let (h, g, t) = (HYPERCALL as nat, GUEST_OS_ID as nat, REFERENCE_TSC as nat);
+    &&& regs.contains_key(TSC as nat) == rr.contains_key(TSC as nat)
+    &&& regs.contains_key(h) == rr.contains_key(h)
+    &&& rr.contains_key(h) ==> regs[h] == rr[h] && 0 <= rr[h] <= u64::MAX as int
+    &&& regs.contains_key(g) == rr.contains_key(g)
+    &&& rr.contains_key(g) ==> regs[g] == rr[g] && 0 <= rr[g] <= u64::MAX as int
+    &&& regs.contains_key(t) == rr.contains_key(t)
+    &&& rr.contains_key(t) ==> regs[t] == rr[t] && 0 <= rr[t] <= u64::MAX as int
+}
+
+/// Partition `part` takes the pages that the registers `pr`, which a call's pairs set, name: a
+/// hypercall MSR, or a reference TSC MSR, that fits in 64 bits and enables its page, or moves an
+/// enabled one, names a guest page that the child maps with write access (`exit::page_mapped`,
+/// `exit::time::tsc_page_mapped`). Opaque, so that `write_apic_registers` hands its premise to
+/// `lemma_apic_set` as one fact, outside its own query (#2354).
+#[verifier::opaque]
+pub open spec fn pages_mapped(part: Partition, pr: Regs) -> bool {
+    let (h, t) = (HYPERCALL as nat, REFERENCE_TSC as nat);
+    &&& pr.contains_key(h) && pr[h] <= u64::MAX as int ==> page_mapped(part, pr[h] as nat)
+    &&& pr.contains_key(t) && pr[t] <= u64::MAX as int ==> tsc_page_mapped(part, pr[t] as nat)
+}
+
+/// The pages' targets `target` and `tsc_target`, where a call's pairs put the hypercall page and
+/// the reference TSC page if they move them (`Ok(Some(_))`), are root pages of `frames`, the root's
+/// RAM (`ports::spec::root_page`). Opaque, so that the writers of both stages hand it to
+/// `regs::write_page_regs` as one fact, outside their own queries (#2354).
+#[verifier::opaque]
+pub open spec fn targets_rooted(
+    frames: Map<Frame, FrameState>,
+    target: Result<Option<u64>, ()>,
+    tsc_target: Result<Option<u64>, ()>,
+) -> bool {
+    &&& target matches Ok(Some(f)) ==> root_page(frames, f as nat)
+    &&& tsc_target matches Ok(Some(f)) ==> root_page(frames, f as nat)
 }
 
 /// The registers that `pairs` give, by name and value: a later pair for a name replaces an earlier
@@ -173,6 +242,14 @@ pub open spec fn refreshed(pre: State, lin: State, v: VpRef) -> bool {
         v,
         Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..pre.vp(v) },
     )
+}
+
+/// Only the addressed VP can be refreshed before AssertInterrupt takes effect. Stage A posts an
+/// event without reading a side; in setup the table already owns the receiver.
+pub open spec fn addressed_at(pre: State, lin: State, v: VpRef) -> bool {
+    let part = pre.partitions[v.partition];
+    &&& refreshed(pre, lin, v)
+    &&& (!part.apic || part.phase is Setup) ==> lin == pre
 }
 
 /// GetVpState's output for registers `ids` of VP `v` in `s`, with the register page's dirty fields

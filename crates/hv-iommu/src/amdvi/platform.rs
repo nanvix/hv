@@ -5,9 +5,12 @@
 //! hv checks every IOMMU before it writes any register, builds the identity domain over every
 //! frame below a bound except those that it keeps (`identity::keep`), then the device table that
 //! the IOMMUs share, which sends every DeviceID there, and then brings every IOMMU up with them.
+//! Then `AmdVi` hides, reveals, and drains for the root's identity domain, and reads the IOMMUs'
+//! event logs (`AmdVi::next_fault`).
 
 use crate::amdvi::command;
 use crate::amdvi::dte::{self, DevTab};
+use crate::amdvi::events::{self, Report};
 use crate::amdvi::identity;
 use crate::amdvi::io_table::AmdIo;
 use crate::amdvi::mmio::Bus;
@@ -31,6 +34,8 @@ use crate::amdvi::regs;
 #[cfg(verus_only)]
 use crate::amdvi::regs::spec::page_base;
 #[cfg(verus_only)]
+use crate::amdvi::unit::SLOTS_LOG;
+#[cfg(verus_only)]
 use crate::amdvi::unit::spec::holds_queue;
 #[cfg(verus_only)]
 use crate::boot::kept;
@@ -47,7 +52,7 @@ mod tests;
 
 #[cfg(verus_only)]
 use proofs::{
-    lemma_drained_up, lemma_like_drained, lemma_like_refl, lemma_like_update, lemma_programmed,
+    lemma_like_refl, lemma_like_requeued, lemma_like_update, lemma_programmed, lemma_requeued_up,
 };
 #[cfg(verus_only)]
 use spec::{programmed, regs_of};
@@ -79,12 +84,21 @@ pub struct Failed {
     pub error: queue::Error,
 }
 
+/// What the IOMMU at this index reported through its event log (`events::take`): an event that it
+/// logged, or that it dropped events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fault {
+    pub iommu: usize,
+    pub report: Report,
+}
+
 /// Whether IOMMU `u` is up, translating through the device table at `dev_tab` (`start::unit`):
 /// its command buffer runs, it walks the identity domain's 4 levels with HTRangeIgnore clear, its
 /// exclusion range is off, so is PerfOptEn where it has the register (PerfOptSup), which would let
 /// privileged integrated devices bypass it (§3.4.9), the control register's features that hv
-/// doesn't use are off, and the first commands that hv handed it, INVALIDATE_IOMMU_ALL and a
-/// COMPLETION_WAIT, have finished.
+/// doesn't use are off, the first commands that hv handed it, INVALIDATE_IOMMU_ALL and a
+/// COMPLETION_WAIT, have finished, and hv reads its event log, whose base register names the log's
+/// frame, with 2^8 entries.
 pub open spec fn up<B: Bus, M: TableMem>(u: Unit<B, M>, dev_tab: u64) -> bool {
     &&& u.queue.wf(u.regs.hw())
     &&& (u.regs.hw().features.hats_levels matches Some(levels) && levels >= start::LEVELS)
@@ -99,28 +113,41 @@ pub open spec fn up<B: Bus, M: TableMem>(u: Unit<B, M>, dev_tab: u64) -> bool {
     &&& decode(u.regs.hw().submitted[0]) == Some(Cmd::Inv(AmdViInvalidation::All))
     &&& decode(u.regs.hw().submitted[1]) matches Some(Cmd::Wait { .. })
     &&& u.regs.hw().finished.contains(1)
+    &&& u.log.wf()
+    &&& u.regs.hw().evt_log matches Some(r) && regs::spec::log_len(r) == SLOTS_LOG
+        && regs::spec::log_base_of(r) == u.log.spec_addr()
 }
 
 /// Whether `res` is what `start::unit` takes: hv hasn't handed the IOMMU a command, its memory
-/// holds its command buffer's frame, and that frame, its event log's, and its completion store
-/// are aligned below 2^52.
+/// holds its command buffer's frame, that frame, its event log's, and its completion store are
+/// aligned below 2^52, and hv reads its event log from an entry of it.
 pub open spec fn takes<B: Bus, M: TableMem>(res: Resources<B, M>) -> bool {
     &&& res.regs.hw().submitted.len() == 0
     &&& holds_queue(&res.mem, res.frame)
     &&& page_base(res.frame)
-    &&& page_base(res.evt_log)
+    &&& page_base(res.log.spec_addr())
+    &&& res.log.wf()
     &&& res.store.spec_addr() & 7 == 0
     &&& res.store.spec_addr() < 0x10_0000_0000_0000
+}
+
+/// Whether IOMMU `post` is `pre` with more commands handed to it, some of which it may have
+/// finished (`queue::spec::kept`), its command buffer still in order, and its event log as it was.
+pub open spec fn requeued<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>) -> bool {
+    &&& hw_kept(pre.regs.hw(), post.regs.hw())
+    &&& post.queue.wf(post.regs.hw())
+    &&& post.log == pre.log
 }
 
 /// Whether IOMMU `post` is `pre` drained (`AmdVi::drain`): hv handed it INVALIDATE_IOMMU_PAGES
 /// for all of the identity domain, with S and PDE set, then a COMPLETION_WAIT, which has finished,
 /// so that it no longer caches what the domain no longer maps (hwspec's `lemma_whole_domain`), and
-/// the rest of it is as it was (`queue::spec::kept`).
+/// the rest of it is as it was (`queue::spec::kept`), its event log too.
 pub open spec fn drained<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>) -> bool {
     let n = pre.regs.hw().submitted.len() as int;
     &&& hw_kept(pre.regs.hw(), post.regs.hw())
     &&& post.queue.wf(post.regs.hw())
+    &&& post.log == pre.log
     &&& post.regs.hw().submitted.len() == n + 2
     &&& decode(post.regs.hw().submitted[n]) == Some(
         Cmd::Inv(
@@ -414,7 +441,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             }
             if let Err(error) = r {
                 proof {
-                    lemma_like_drained(old(self).units@, prev, i as int);
+                    lemma_like_requeued(old(self).units@, prev, i as int);
                     lemma_like_update(old(self).units@, prev, i as int, unit);
                 }
                 return Err(Failed { iommu: i, error });
@@ -431,12 +458,12 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             i += 1;
         }
         proof {
-            lemma_like_drained(old(self).units@, self.units@, self.units@.len() as int);
+            lemma_like_requeued(old(self).units@, self.units@, self.units@.len() as int);
             assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] up(
                 self.units@[j],
                 self.dev_tab.spec_base(),
             ) by {
-                lemma_drained_up(old(self).units@[j], self.units@[j], self.dev_tab.spec_base());
+                lemma_requeued_up(old(self).units@[j], self.units@[j], self.dev_tab.spec_base());
             }
             // A drain changes only what `regs_of` doesn't read of each IOMMU.
             assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] regs_of(
@@ -449,6 +476,182 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         }
         self.stale = Ghost(Set::empty());
         self.drains = Ghost(self.drains@ + 1);
+        Ok(())
+    }
+
+    /// Takes the first report that the IOMMUs' event logs have, in IOMMU order (`events::take`):
+    /// an event that an IOMMU logged, past which hv moves its head pointer, or, once hv has read
+    /// every entry of an IOMMU's log, that the log overflowed, after which hv restarts it. One call
+    /// goes through the IOMMUs once, but a device that keeps faulting refills their logs: callers
+    /// bound how many reports they take at a time. It changes none of what the isolation rests on:
+    /// the domain, the device table, the registers that hv-hwspec reads, and what the IOMMUs'
+    /// caches' bounds read of them.
+    pub fn next_fault(&mut self) -> (r: Option<Fault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).mapped() == old(self).mapped(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).stale() == old(self).stale(),
+            final(self).drains() == old(self).drains(),
+            final(self).memory() == old(self).memory(),
+            final(self).dev_tab_base() == old(self).dev_tab_base(),
+            final(self).units().len() == old(self).units().len(),
+            final(self).hw() == old(self).hw(),
+            old(self).kept_by(final(self)),
+            r matches Some(f) ==> f.iommu < old(self).units().len(),
+    {
+        let mut found: Option<Fault> = None;
+        let mut i: usize = 0;
+        while i < self.units.len() && found.is_none()
+            invariant
+                self.domain == old(self).domain,
+                self.dev_tab == old(self).dev_tab,
+                self.sysmgt == old(self).sysmgt,
+                self.stale == old(self).stale,
+                self.drains == old(self).drains,
+                self.hw == old(self).hw,
+                self.units@.len() == old(self).units@.len(),
+                i <= self.units@.len(),
+                old(self).wf(),
+                found matches Some(f) ==> f.iommu < self.units@.len(),
+                forall|j: int|
+                    #![trigger self.units@[j]]
+                    0 <= j < self.units@.len() ==> {
+                        &&& self.units@[j].regs.hw() == old(self).units@[j].regs.hw()
+                        &&& up(self.units@[j], self.dev_tab.spec_base())
+                    },
+            decreases self.units@.len() - i,
+        {
+            let ghost prev = self.units@;
+            proof {
+                let c = prev[i as int].regs.hw().control;
+                assert(c & 0x1407u64 == 0x1407u64 ==> c & 1u64 != 0 && c & 4u64 != 0)
+                    by (bit_vector);
+            }
+            // In place: a poll moves no other IOMMU's state.
+            let unit = &mut self.units[i];
+            let r = events::take(&mut unit.regs, &mut unit.log);
+            proof {
+                assert(self.units@ =~= prev.update(i as int, self.units@[i as int]));
+            }
+            if let Some(report) = r {
+                found = Some(Fault { iommu: i, report });
+            }
+            i += 1;
+        }
+        proof {
+            self.domain.lemma_kept_self();
+            lemma_like_refl(old(self).units@);
+            assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] regs_of(
+                self.units@[j],
+                self.hw@[j],
+            ) by {
+                assert(regs_of(old(self).units@[j], self.hw@[j]));
+            }
+            assert forall|j: int| 0 <= j < old(self).units@.len() implies hw_kept(
+                #[trigger] old(self).units@[j].regs.hw(),
+                self.units@[j].regs.hw(),
+            ) by {
+                assert(self.units@[j].regs.hw() == old(self).units@[j].regs.hw());
+            }
+        }
+        found
+    }
+}
+
+#[cfg(any(test, feature = "test-dma"))]
+impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
+    /// Test only (`test-dma`, and hv-iommu's own tests): has every IOMMU invalidate the device
+    /// table entry of DeviceID `device`, with INVALIDATE_DEVTAB_ENTRY and then a COMPLETION_WAIT
+    /// (§2.4.2), and waits until each has. On hardware, hv needs none: its device table never
+    /// changes after `start`, whose INVALIDATE_IOMMU_ALL covered every entry. QEMU's AMD IOMMU,
+    /// though, translates an emulated device's DMA only once the device's entry has been
+    /// invalidated (`dma-remap`, docs/testing.md). A failed request names the IOMMU. Either way, it
+    /// keeps the tables, the domain, the device table, and what the IOMMUs' caches' bounds read of
+    /// them.
+    pub fn invalidate_entry(&mut self, device: u16) -> (r: Result<(), Failed>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).mapped() == old(self).mapped(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).stale() == old(self).stale(),
+            final(self).drains() == old(self).drains(),
+            final(self).memory() == old(self).memory(),
+            final(self).dev_tab_base() == old(self).dev_tab_base(),
+            final(self).units().len() == old(self).units().len(),
+            final(self).hw() == old(self).hw(),
+            old(self).kept_by(final(self)),
+            r is Ok ==> final(self).wf(),
+            r matches Err(failed) ==> failed.iommu < old(self).units().len(),
+    {
+        proof {
+            self.domain.lemma_kept_self();
+        }
+        let cmds = [command::devtab(device)];
+        let mut i: usize = 0;
+        while i < self.units.len()
+            invariant
+                self.domain == old(self).domain,
+                self.dev_tab == old(self).dev_tab,
+                self.sysmgt == old(self).sysmgt,
+                self.stale == old(self).stale,
+                self.drains == old(self).drains,
+                self.hw == old(self).hw,
+                self.units@.len() == old(self).units@.len(),
+                i <= self.units@.len(),
+                old(self).wf(),
+                old(self).domain.kept_by(&old(self).domain),
+                cmds@.len() == 1,
+                decode(cmds@[0]) == Some(Cmd::Inv(AmdViInvalidation::DevTab { device_id: device })),
+                forall|j: int|
+                    0 <= j < i ==> requeued(old(self).units@[j], #[trigger] self.units@[j]),
+                forall|j: int|
+                    i <= j < self.units@.len() ==> #[trigger] self.units@[j] == old(self).units@[j],
+            decreases self.units@.len() - i,
+        {
+            let ghost prev = self.units@;
+            let mut unit = self.units.remove(i);
+            proof {
+                assert(unit == prev[i as int]);
+                assert(up(prev[i as int], self.dev_tab.spec_base()));
+            }
+            // SAFETY: `start::unit` started the IOMMU's queue with these registers, its own.
+            let r = unsafe { queue::invalidate(&mut unit.regs, &mut unit.queue, &cmds) };
+            self.units.insert(i, unit);
+            proof {
+                assert(self.units@ =~= prev.update(i as int, unit));
+            }
+            if let Err(error) = r {
+                proof {
+                    lemma_like_requeued(old(self).units@, prev, i as int);
+                    lemma_like_update(old(self).units@, prev, i as int, unit);
+                }
+                return Err(Failed { iommu: i, error });
+            }
+            proof {
+                assert(old(self).units@[i as int] == prev[i as int]);
+            }
+            i += 1;
+        }
+        proof {
+            lemma_like_requeued(old(self).units@, self.units@, self.units@.len() as int);
+            assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] up(
+                self.units@[j],
+                self.dev_tab.spec_base(),
+            ) by {
+                lemma_requeued_up(old(self).units@[j], self.units@[j], self.dev_tab.spec_base());
+            }
+            assert forall|j: int| 0 <= j < self.units@.len() implies #[trigger] regs_of(
+                self.units@[j],
+                self.hw@[j],
+            ) by {
+                assert(regs_of(old(self).units@[j], self.hw@[j]));
+                assert(requeued(old(self).units@[j], self.units@[j]));
+            }
+        }
         Ok(())
     }
 }
@@ -511,6 +714,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
             0 <= i < iommus@.len() ==> {
                 &&& iommus@[i].regs.hw().submitted.len() == 0
                 &&& holds_queue(&iommus@[i].mem, iommus@[i].frame)
+                &&& iommus@[i].log.wf()
             },
     ensures
         r matches Ok(amdvi) ==> {
@@ -549,6 +753,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
                 0 <= j < n ==> {
                     &&& iommus@[j].regs.hw().submitted.len() == 0
                     &&& holds_queue(&iommus@[j].mem, iommus@[j].frame)
+                    &&& iommus@[j].log.wf()
                 },
             forall|j: int| 0 <= j < i ==> #[trigger] takes(iommus@[j]),
         decreases n - i,
@@ -558,8 +763,8 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
             Ok(()) => {},
             Err(refusal) => return Err(Error::Iommu(i, refusal)),
         }
-        if !page(res.frame) || !page(res.evt_log) || res.store.addr() & 7 != 0 || res.store.addr()
-            >= 0x10_0000_0000_0000 {
+        if !page(res.frame) || !page(res.log.addr()) || res.store.addr() & 7 != 0
+            || res.store.addr() >= 0x10_0000_0000_0000 {
             return Err(Error::Resources);
         }
         i += 1;
@@ -664,6 +869,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
         amdvi.units.push(u);
         amdvi.hw = Ghost(amdvi.hw@.push(unit_regs));
         proof {
+            regs::spec::lemma_log_base(all[i as int].log.spec_addr(), SLOTS_LOG);
             lemma_programmed(amdvi.units@[i as int], dev_base, regs@[i as int]);
             assert forall|j: int| 0 <= j < amdvi.units@.len() implies #[trigger] up(
                 amdvi.units@[j],

@@ -14,7 +14,7 @@ use vstd::prelude::*;
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::mode::init;
 use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
-use hv_hwspec::lapic::tpr_from_cr8;
+use hv_hwspec::lapic::{cr8_from_tpr, tpr_from_cr8};
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
 use hv_partition::ports::spec::{apic_fold, apic_held, apic_read, apic_written};
 use hv_spec::abi::apic::{
@@ -31,8 +31,8 @@ use hv_vlapic::registers::proofs::lemma_timer_mode;
 
 use super::proofs::lemma_reset_events;
 use super::spec::{
-    activity_state, clears, entry, held, holds_side, read, reset_events, side_regs, unlatched,
-    written,
+    activity_state, clears, entry, held, holds_side, read, reset_events, side_regs, tpr_class,
+    unlatched, written,
 };
 use crate::apic::history::LocalView;
 
@@ -212,6 +212,17 @@ pub proof fn lemma_side_regs(regs: Regs, l: LocalView)
     ) by {
         lemma_apic_names(id);
     }
+}
+
+/// The TPR's class that the registers `side_regs` gives hold is side `l`'s CR8 (`spec::read`).
+pub proof fn lemma_side_class(regs: Regs, l: LocalView)
+    ensures
+        tpr_class(side_regs(regs, l)) == cr8_from_tpr(l.apic.ints.tpr) as int,
+{
+    lemma_side_regs(regs, l);
+    assert(stored(APIC_TPR));
+    let tpr = l.apic.ints.tpr;
+    assert(tpr >> 4u8 == tpr / 16u8) by (bit_vector);
 }
 
 /// An entry for IA32_APIC_BASE that changes no mode keeps `folds`.

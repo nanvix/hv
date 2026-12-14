@@ -821,6 +821,37 @@ fn a_completed_instruction_raises_the_single_step_trap_unless_btf_is_set() {
     assert_eq!(block.reg(Reg::PendingDebug), 0);
 }
 
+/// The root's WRMSR of `value` to IA32_DEBUGCTL, which holds `old`, under RFLAGS.TF, by Intel's
+/// table and by AMD's, which VMX and SVM run the root with: IA32_DEBUGCTL and the pending debug
+/// exceptions after it.
+fn debugctl_write_under_tf(old: u64, value: u64) -> [(u64, u64); 2] {
+    [msr::Vendor::Intel, msr::Vendor::Amd].map(|vendor| {
+        let mut policy = policy();
+        policy.msr_config.vendor = vendor;
+        let mut block = root();
+        block.set_reg(Reg::Rflags, 0x346);
+        block.set_reg(Reg::DebugCtl, old);
+        block.set_reg(Reg::Gpr(0), value);
+        let exit = msr_exit(0x1d9, true);
+        let next = run_with(&mut block, exit, 2, &policy, &mut Cpu::default());
+        assert_eq!(next, ENTER, "{vendor:?}");
+        (block.reg(Reg::DebugCtl), block.reg(Reg::PendingDebug))
+    })
+}
+
+#[test]
+fn a_debugctl_write_that_sets_btf_still_raises_the_single_step_trap() {
+    // The WRMSR retires with BTF as it was, clear, so it traps; BTF holds from the next
+    // instruction on.
+    assert_eq!(debugctl_write_under_tf(0, 0x2), [(0x2, 0x10); 2]);
+}
+
+#[test]
+fn a_debugctl_write_that_clears_btf_raises_no_single_step_trap() {
+    // The WRMSR retires with BTF as it was, set, which keeps single steps for branches.
+    assert_eq!(debugctl_write_under_tf(0x2, 0), [(0, 0); 2]);
+}
+
 #[test]
 fn a_completed_instruction_clears_rf() {
     // `complete` clears RF whatever the exit saved: an EPT violation outside event delivery saves

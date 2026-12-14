@@ -19,6 +19,12 @@ hv-mm = { path = "../hv-mm" }
 hv-paging = { path = "../hv-paging" }
 vstd = { workspace = true, features = ["alloc"] }
 
+[features]
+# Test only: `AmdVi::invalidate_entry`, which hv's DMA test hook needs on QEMU's AMD IOMMU
+# (docs/testing.md), and which hv-iommu's own tests compile without it. `cargo xtask verify` and
+# `lint` take every feature, so they cover it; hv's production builds leave it out.
+test-dma = []
+
 [package.metadata.verus]
 verify = true
 

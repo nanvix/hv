@@ -321,7 +321,11 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         rephased(before.vps, after.vps, id, Some(hv_spec::state::Phase::Setup)),
         after.vps.tsc_offset(id) == 0,
         after.vps.msrs(id) is None,
-        after.vps.hypercall_page(id) == (HypercallPage { guest_os_id: 0, msr: 0 }),
+        after.vps.hypercall_page(id) == (HypercallPage {
+            guest_os_id: 0,
+            msr: 0,
+            reference_tsc: 0,
+        }),
     ensures
         output(pre, Call::CreatePartition { apic: false }, Output::Partition { id }),
         pool_moves(

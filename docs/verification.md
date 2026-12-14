@@ -158,10 +158,10 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 
 | Task | Command |
 |---|---|
-| Verify a crate, alone, under its budget | `cargo verus focus -p <crate> --check-toolchain --target x86_64-unknown-none -- --expand-errors --rlimit <budget>` |
+| Verify a crate, alone, under its budget | `cargo verus focus -p <crate> --all-features --check-toolchain --target x86_64-unknown-none -- --expand-errors --rlimit <budget>` |
 | Verify a crate and its verified dependencies | `cargo verus verify -p <crate> --check-toolchain --target x86_64-unknown-none` |
-| Verify one module | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-module <module>` |
-| Verify one function | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-only-module <module> --verify-function <name>` |
+| Verify one module | `cargo verus focus -p <crate> --all-features --target x86_64-unknown-none -- --verify-module <module>` |
+| Verify one function | `cargo verus focus -p <crate> --all-features --target x86_64-unknown-none -- --verify-only-module <module> --verify-function <name>` |
 | Build | `cargo build -p <package> --target <target>`: plain cargo |
 | Test | `cargo test -p <crate>`: plain cargo, on the host |
 | Lint | `cargo clippy -p <crate> --all-targets -- -D warnings` on the host, and `cargo clippy -p <crate> --target x86_64-unknown-none -- -D warnings` (no `--all-targets`: that target has no `test` crate) |
@@ -231,8 +231,9 @@ Both pass with WHPX and with `-accel tcg`, and print
 
 **Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
 PR passes: `cargo xtask verify`.** It runs one `cargo verus focus` per verified crate, under that crate's
-budget ([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal
-targets, but hv doesn't use it.
+budget ([Budgets](#budgets-and-proof-stability)), with all of the crate's features, so that code that a
+feature gates is verified too (hv-iommu's `test-dma`, which only hv's test builds turn on). `cargo verus
+build` works too, for both bare-metal targets, but hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
@@ -282,6 +283,19 @@ selects: erased for plain builds, and through the Verus driver for verification,
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
   passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
   builds on it.
+- **Hiding a definition costs a query its budget:** a function-level `hide(f)` makes Verus state the fuel of
+  the function's whole query with an axiom of its own, in place of its default fact, and Z3 instantiates that
+  axiom once for each spec function in the query's context, and again after each backtrack. A `reveal(f)`
+  doesn't: Verus states it as a fact local to its proof. In hv-hypercall, whose queries hold about 800 spec
+  functions, the axiom made 379,875 of the 451,283 quantifier instances of `vmcall::simple`'s query, which
+  took 98.97% of rlimit 10; stated as ground facts, the same fuel took it 0.90%, and with only `inv` hidden it
+  still took 101.6% (#2312). So keep a crate's own definitions out of its proofs with `#[verifier::opaque]` on
+  the definition, and `reveal(f)` in the proofs that use its body. A `hide` of another crate's definition
+  costs the same: measure the query with and without it. A `hide` may stay where nothing cheaper replaces it,
+  because the query costs more with the definition visible and, for a crate's own definition, as much with it
+  opaque, and the PR that keeps it records those measurements (#2314). Without a `hide`, a step that fails can make
+  Z3 unfold the visible definitions until the rlimit stops it, and Verus then reports the rlimit rather than the
+  step: to find it, hide the definitions whose bodies the proof doesn't need, for that run only.
 
 ## Unsafe code
 

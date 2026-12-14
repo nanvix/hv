@@ -82,10 +82,12 @@ pub const CONTROL_ON: u64 = 0x1407;
 pub const CONTROL_OFF: u64 = 0xe3be_e59f_fe03_e018;
 
 /// Control register bits (MMIO 0018h): IommuEn (bit 0), and CmdBufEn (bit 12), with both of which
-/// the IOMMU fetches commands.
+/// the IOMMU fetches commands, and EventLogEn (bit 2), with which, and IommuEn, it logs events.
 pub const IOMMU_EN: u64 = 0x1;
 
 pub const CMD_BUF_EN: u64 = 0x1000;
+
+pub const EVENT_LOG_EN: u64 = 0x4;
 
 /// Status register bits (MMIO 2020h): the event log overflowed (bit 0), an event was logged (bit
 /// 1), a COMPLETION_WAIT completed (bit 2), and the event log and the command buffer run (bits 3

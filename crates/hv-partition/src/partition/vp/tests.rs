@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use alloc::vec::Vec;
+use hv_abi_verus::register::register_name as name;
 use hv_abi_verus::tlfs;
 use hv_hypercall::page::Page;
 use hv_mm::table::Owner;
@@ -291,7 +292,7 @@ fn the_hypercall_pages_registers_read_as_the_childs_page_through_any_of_its_vps(
     t.vps
         .msr_policies
         .insert(1, [(0x4000_0000, 0x4000_0001)].into());
-    t.vps.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001);
+    t.vps.page_msrs.insert(1, (0x8100_0000_0000_0000, 0x1001));
     for index in [0, 1] {
         assert_eq!(
             get_vp_registers(&mut t, 1, index, &[HYPERCALL, RIP, GUEST_OS_ID], &[]),
@@ -414,10 +415,11 @@ const fn enabled(gfn: u128) -> u128 {
     (gfn << 12) | 1
 }
 
-/// A table with child 1 in setup and its VPs 0 and 1, where the child maps guest frame 0x10 to
-/// root frame 0x20 with write access, and 0x11 to 0x21 without.
-fn mapped_vps() -> Table {
+/// A table with child 1 in setup, in stage B if `stage_b`, and its VPs 0 and 1, where the child
+/// maps guest frame 0x10 to root frame 0x20 with write access, and 0x11 to 0x21 without.
+fn mapped_vps(stage_b: bool) -> Table {
     let mut t = child(12);
+    t.children[1].as_mut().unwrap().apic = stage_b;
     for index in [0, 1] {
         let run_page = [0x30 + 2 * u64::from(index), 0x31 + 2 * u64::from(index)];
         assert_eq!(create_vp(&mut t, 1, index, run_page), Ok(()));
@@ -438,7 +440,7 @@ fn mapped_vps() -> Table {
 
 #[test]
 fn the_hypercall_pages_registers_set_the_childs_page_through_any_of_its_vps() {
-    let mut t = mapped_vps();
+    let mut t = mapped_vps(false);
     let pairs = [
         (RAX, 5),
         (GUEST_OS_ID, 0x8100_0000_0000_0000),
@@ -468,7 +470,7 @@ fn the_hypercall_pages_registers_set_the_childs_page_through_any_of_its_vps() {
 
 #[test]
 fn a_hypercall_msr_that_the_child_cant_take_fails_the_write_whole() {
-    let mut t = mapped_vps();
+    let mut t = mapped_vps(false);
     let invalid = Err(Error::Invalid(Reason::RegisterValue));
     // A reserved bit, a value past 64 bits, and a page that the child maps read-only or not at
     // all.
@@ -486,6 +488,41 @@ fn a_hypercall_msr_that_the_child_cant_take_fails_the_write_whole() {
     assert_eq!(set_vp_registers(&mut t, 1, 0, &pairs, &[]), Ok(()));
     assert_eq!(t.vps.page_msrs[&1], (0, 0x12002));
     assert!(t.vps.root.borrow().is_empty());
+}
+
+#[test]
+fn the_reference_tsc_msr_sets_the_childs_page_through_any_of_its_vps_in_either_stage() {
+    let invalid = Err(Error::Invalid(Reason::RegisterValue));
+    for stage_b in [false, true] {
+        let mut t = mapped_vps(stage_b);
+        t.vps
+            .msr_policies
+            .insert(1, [(0x4000_0020, 0x4000_0021)].into());
+        let set = |t: &mut Table, pairs: &[(u32, u128)]| {
+            if stage_b {
+                set_apic_registers(t, 1, 0, pairs, &[])
+            } else {
+                set_vp_registers(t, 1, 0, pairs, &[])
+            }
+        };
+        let read = |t: &mut Table, index| get_vp_registers(t, 1, index, &[RAX, REFERENCE_TSC], &[]);
+        // A reserved bit, a value past 64 bits, and a page that the child maps read-only or not at
+        // all.
+        for msr in [enabled(0x10) | 2, 1 << 64, enabled(0x11), enabled(0x12)] {
+            assert_eq!(set(&mut t, &[(RAX, 1), (REFERENCE_TSC, msr)]), invalid);
+        }
+        assert_eq!(read(&mut t, 0), Ok([0, 0].to_vec()));
+        // A disabled page may name any guest frame.
+        assert_eq!(set(&mut t, &[(REFERENCE_TSC, 0x12 << 12)]), Ok(()));
+        assert!(t.vps.root.borrow().is_empty());
+        // hv writes an enabled page into the frame that the child maps there, and the MSR is the
+        // child's, not the VP's.
+        let pairs = [(RAX, 5), (REFERENCE_TSC, enabled(0x10))];
+        assert_eq!(set(&mut t, &pairs), Ok(()));
+        assert_eq!(t.vps.root.borrow()[&0x20][0], 1);
+        assert_eq!(read(&mut t, 1), Ok([0, enabled(0x10)].to_vec()));
+        assert!(!t.vps.regs[&(1, 0)].contains_key(&REFERENCE_TSC));
+    }
 }
 
 #[test]
@@ -692,7 +729,8 @@ fn a_failed_write_leaves_the_register_page_as_the_vmm_wrote_it() {
 }
 
 fn assert_interrupt(t: &mut Table, p: u64, index: u32, vector: u32) -> Result<(), Error> {
-    t.assert_interrupt(p, index, vector, Ghost::assume_new()).0
+    t.assert_interrupt(p, index, vector, ME, Ghost::assume_new())
+        .0
 }
 
 #[test]
@@ -707,6 +745,33 @@ fn interrupts_and_nmis_become_pending_whatever_the_vp_does() {
     assert!(t.vps.held.is_none());
     let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
     assert_eq!(pending, [2, 0x20, 255]);
+}
+
+#[test]
+fn setup_fixed_assertions_follow_the_addressed_apics_enablement() {
+    let mut t = child(6);
+    t.stage_b(1);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(create_vp(&mut t, 1, 1, [0x32, 0x33]), Ok(()));
+    // Only VP 1 has its SVR enabled; its TMR still marks vector 41h as level-triggered.
+    let mut enabled = t.vps.get_apic_state(1, 1);
+    enabled[4] |= 1 << 8;
+    enabled[15] = 2;
+    t.vps.apic_states.insert((1, 1), enabled);
+
+    for i in [0, 1, 1] {
+        assert_eq!(assert_interrupt(&mut t, 1, i, 0x41), Ok(()));
+    }
+    assert_eq!(t.vps.get_apic_state(1, 0)[23], 0);
+    let accepted = t.vps.get_apic_state(1, 1);
+    assert_eq!((accepted[15], accepted[23]), (0, 2));
+    assert!(t.vps.set_apic(1, 1, &[(name::APIC_BASE.0, 0xfee0_0000)]).0);
+    let off = t.vps.get_apic_state(1, 1);
+    assert_eq!(assert_interrupt(&mut t, 1, 1, 0x42), Ok(()));
+    assert_eq!(t.vps.get_apic_state(1, 1), off);
+    assert_eq!(assert_interrupt(&mut t, 1, 1, 2), Ok(()));
+    assert_eq!(t.vps.get_apic_state(1, 1)[21] & 4, 4);
+    assert!(t.vps.held.is_none());
 }
 
 #[test]
@@ -1195,6 +1260,8 @@ fn a_stage_b_vp_writes_its_apic_registers_to_its_apic_side_all_or_none() {
         set_apic_registers(&mut t, 1, 0, &pairs, &[(RCX, 2)]),
         Ok(())
     );
+    // The call rewrites the register page, which shows CR8 as the read does: the TPR's class.
+    assert_eq!(word_at(&register_page(&t, 1, 0), 376), 5);
     let names = [CR8.0, ACTIVITY.0, RAX, RCX, RBX];
     assert_eq!(
         get_vp_registers(&mut t, 1, 0, &names, &[]),
@@ -1308,14 +1375,15 @@ fn a_stage_b_vps_apic_state_reads_from_its_apic_side_into_the_first_page() {
     let mut t = child(3);
     t.children[1].as_mut().unwrap().apic = true;
     assert_eq!(create_vp(&mut t, 1, 2, [0x30, 0x31]), Ok(()));
-    // In setup, the VP's record holds its APIC side: the call refuses it until S14 (#2049).
-    let refused = Err(Error::Invalid(Reason::State));
-    assert_eq!(get_vp_apic_state(&mut t, 1, 2, 1, &[]).0, refused);
-    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
-    // A VMM asks for the size with no pages.
+    // A VMM can size and read the state before finalization, including an asserted NMI.
     let (r, n, first) = get_vp_apic_state(&mut t, 1, 2, 0, &[]);
     assert_eq!((r, n), (Err(Error::Invalid(Reason::Buffer)), 176));
     assert_eq!(first, [0; 4096]);
+    t.vps.assert(1, 2, 2);
+    let (r, n, first) = get_vp_apic_state(&mut t, 1, 2, 1, &[]);
+    let s = apic_state(&first);
+    assert_eq!((r, n, s[0], s[21]), (Ok(()), 176, 2 << 24, 4));
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     // The NMI and vector 30h pend. The state's dwords start the first page, in xAPIC mode with the
     // VP's index as its ID, and the page's other bytes stay as the root left them.
     t.vps.events.insert((1, 2), [2, 0x30].into());
@@ -1349,10 +1417,28 @@ fn a_stage_b_vps_apic_state_restores_through_its_apic_side_over_the_register_pag
     let mut t = child(3);
     t.children[1].as_mut().unwrap().apic = true;
     assert_eq!(create_vp(&mut t, 1, 2, [0x30, 0x31]), Ok(()));
+    let mut setup = t.vps.get_apic_state(1, 2);
+    setup[21] = 4;
     assert_eq!(
-        set_vp_apic_state(&mut t, 1, 2, 1, &[0; 44], &[]),
-        Err(Error::Invalid(Reason::State))
+        set_vp_apic_state(&mut t, 1, 2, 0, &setup, &[]),
+        Err(Error::Invalid(Reason::Buffer))
     );
+    assert_eq!(
+        set_vp_apic_state(&mut t, 1, 2, 1, &[0; 44], &[(ES, INVALID)]),
+        Err(Error::Invalid(Reason::Parameter))
+    );
+    assert_eq!(
+        set_vp_apic_state(&mut t, 1, 2, 1, &setup, &[(ES, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert!(register_page(&t, 1, 2) == page_of(&[(ES, INVALID)]));
+    assert_eq!(t.vps.get_apic_state(1, 2)[21], 0);
+    assert_eq!(
+        set_vp_apic_state(&mut t, 1, 2, 1, &setup, &[(RAX, 8)]),
+        Ok(())
+    );
+    assert_eq!(t.vps.get_apic_state(1, 2), setup);
+    assert_eq!(word_at(&register_page(&t, 1, 2), 8), 8);
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     t.vps.events.insert((1, 2), [0x30].into());
     let (r, _, first) = get_vp_apic_state(&mut t, 1, 2, 1, &[]);

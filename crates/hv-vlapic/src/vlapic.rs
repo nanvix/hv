@@ -12,14 +12,14 @@
 
 use vstd::prelude::*;
 
-use crate::local::{Pin, Signal};
+use crate::local::{Pin, PinReceipt, Signal};
 use crate::registers::state::{STATE_DWORDS, same_state};
 use crate::registers::{Effect, Registers};
 
 #[cfg(verus_only)]
 use crate::fixed::spec::undispatch;
 #[cfg(verus_only)]
-use crate::local::spec::{lint_delivers, view_signal};
+use crate::local::spec::{lint_delivers, pin_received, pulse_allows, view_signal};
 #[cfg(verus_only)]
 use crate::registers::proofs::{lemma_lint_entry, lemma_registers_ids, lemma_registers_wf};
 #[cfg(verus_only)]
@@ -640,29 +640,40 @@ impl Vlapic {
                 lint_delivers(old(self)@.1, apic_mode(old(self)@.0), pin@, mid, view_signal(r))
                     && error_allows(old(self)@.1.ints.errors, mid, final(self)@.1),
     {
+        self.pulse(pin).signal()
+    }
+
+    /// Deliver a pin pulse and report the fixed vector, direct signal, or drop at this receiver.
+    /// Deciding this from the IRR afterwards would miss an already pending vector or an error.
+    pub fn pulse(&mut self, pin: Pin) -> (r: PinReceipt)
+        ensures
+            final(self)@.0 == old(self)@.0,
+            final(self)@.2 == old(self)@.2,
+            pulse_allows(old(self)@.1, apic_mode(old(self)@.0), pin@, final(self)@.1, r),
+    {
         proof {
             lemma_apic_mode(self.base);
         }
         if self.base & EN == 0 {
-            let r = match pin {
-                Pin::Lint0 => Some(Signal::ExtInt),
-                Pin::Lint1 => Some(Signal::Nmi),
-            };
-            assert(lint_delivers(
-                old(self)@.1,
-                apic_mode(old(self)@.0),
-                pin@,
-                old(self)@.1,
-                view_signal(r),
-            ) && error_allows(old(self)@.1.ints.errors, old(self)@.1, self@.1));
+            let r = PinReceipt::Signal(
+                match pin {
+                    Pin::Lint0 => Signal::ExtInt,
+                    Pin::Lint1 => Signal::Nmi,
+                },
+            );
+            assert(pin_received(old(self)@.1, apic_mode(old(self)@.0), pin@, old(self)@.1, r)
+                && error_allows(old(self)@.1.ints.errors, old(self)@.1, self@.1));
             return r;
         }
         let errors = self.regs.errors();
-        let r = self.regs.lint(pin);
+        let r = self.regs.pulse(pin);
         let ghost mid = self.regs@;
         self.regs.raise_error(errors);
-        assert(lint_delivers(old(self)@.1, apic_mode(old(self)@.0), pin@, mid, view_signal(r))
-            && error_allows(old(self)@.1.ints.errors, mid, self@.1));
+        assert(pin_received(old(self)@.1, apic_mode(old(self)@.0), pin@, mid, r) && error_allows(
+            old(self)@.1.ints.errors,
+            mid,
+            self@.1,
+        ));
         r
     }
 

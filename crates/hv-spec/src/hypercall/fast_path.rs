@@ -6,12 +6,12 @@
 //! for a child whose VMM opts in during setup. The hypercall policy names the fast paths' calls,
 //! and the MSR policy their MSRs. Both are fixed at finalization, and each fast path that they
 //! use must have what it needs. hv-abi lists the fast paths, by bit: 0 the hypercall page, 1 the
-//! remote TLB flush, and 2 the IPI.
+//! remote TLB flush, 2 the IPI, 3 the VP index, and 4 reference time.
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::{
     FAST_PATH_NEEDS, FAST_PATH_NEEDS_APIC, HYPERCALL_PAGE_MSRS, IPI_HYPERCALLS,
-    REMOTE_FLUSH_HYPERCALLS,
+    REFERENCE_TIME_MSRS, REMOTE_FLUSH_HYPERCALLS, VP_INDEX_MSRS,
 };
 
 use crate::abi::field;
@@ -42,6 +42,10 @@ pub open spec fn calls(f: nat) -> Set<nat> {
 pub open spec fn msrs(f: nat) -> Set<nat> {
     if f == 0 {
         HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat).to_set()
+    } else if f == 3 {
+        VP_INDEX_MSRS@.map_values(|m: u32| m as nat).to_set()
+    } else if f == 4 {
+        REFERENCE_TIME_MSRS@.map_values(|m: u32| m as nat).to_set()
     } else {
         Set::empty()
     }

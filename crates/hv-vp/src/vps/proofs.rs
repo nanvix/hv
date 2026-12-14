@@ -3,13 +3,16 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::policy::{HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL};
+use hv_abi_verus::policy::{
+    HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT,
+    REFERENCE_TIME_MSRS,
+};
 use hv_hwspec::lapic::mode::power_up;
-use hv_partition::ports::spec::keeps_page_of;
+use hv_partition::ports::spec::{keeps_page_of, keeps_tsc_page_of};
 use hv_spec::abi::apic::{APIC_DFR, APIC_LDR, defaults, stored, x2apic};
 use hv_spec::abi::reg;
 use hv_spec::hypercall::InterruptKind;
-use hv_spec::hypercall::fast_path::page_msrs;
+use hv_spec::hypercall::fast_path::{msrs as fast_path_msrs, page_msrs};
 use hv_spec::hypercall::interrupt::{addressed, fits, named};
 use hv_spec::hypercall::partition::default_msrs;
 use hv_spec::prim::{Frame, RegId, VpIndex};
@@ -20,15 +23,86 @@ use hv_vlapic::vlapic::Destination;
 
 use super::policy::Limits;
 use super::regs::spec::{agrees, lemma_agrees, value};
-use super::spec::{below, distinct, frame_set, has_frame, side_view, side_wf};
+use super::spec::{agrees_side, below, distinct, frame_set, has_frame, side_view, side_wf};
 use super::xsave::spec::{lemma_table_ok, table_ok};
 use super::*;
 use crate::apic::regs::setup;
-use crate::apic::regs::spec::{reads_side, side_name};
+use crate::apic::regs::spec::{reads_side, side_name, side_regs};
+use crate::apic::send::{Sender, spec::owned_fixed};
 use crate::apic::view_of;
 use crate::directory::spec::key;
 
 verus! {
+
+/// A fixed receipt on a claimed setup side refines the VP's existing view, even when its
+/// registers still omit APIC power-up values. No PIC events live on that side.
+pub(super) proof fn lemma_setup_fixed(
+    vp: Vp,
+    target: VpRef,
+    first: Local,
+    last: Local,
+    vector: u8,
+    level: bool,
+    took: Option<crate::apic::Activity>,
+) -> (receipt: Receipt)
+    requires
+        vector >= 16,
+        crate::apic::tied(first),
+        ({
+            let b = view_of(Some(first))->Some_0;
+            &&& reads_side(vp.regs, b)
+            &&& vp.events == b.events && vp.activity == b.activity
+            &&& owned_fixed(
+                b,
+                view_of(Some(last))->Some_0,
+                target,
+                Sender::Vmm,
+                vector,
+                level,
+                took,
+            )
+        }),
+    ensures
+        hv_spec::env::fixed_receipt(vp, vector, level, receipt),
+        (took is None) == (receipt is Dropped),
+        took matches Some(a) ==> crate::apic::activity_view(a) == vp.activity,
+        ({
+            let a = view_of(Some(last))->Some_0;
+            let event = Event { source: IrqSource::Vmm, vector: vector as nat };
+            let after = hv_spec::env::received(vp, target, event, receipt);
+            &&& reads_side(after.regs, a)
+            &&& after.events == a.events && after.activity == a.activity
+            &&& after.activity == vp.activity
+            &&& forall|id: RegId|
+                #![trigger after.regs.contains_key(id)]
+                #![trigger vp.regs.contains_key(id)]
+                !side_name(id) ==> after.regs.contains_key(id) == vp.regs.contains_key(id) && (
+                vp.regs.contains_key(id) ==> after.regs[id] == vp.regs[id])
+        }),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let b = view_of(Some(first))->Some_0;
+    let a = view_of(Some(last))->Some_0;
+    first.vlapic.lemma_wf();
+    first.vlapic.lemma_ids();
+    crate::apic::state::model::lemma_apic_of(vp, b);
+    assert(hv_spec::abi::apic::vlapic_events(vp.events) =~= b.events);
+    assert(vp.events.filter(|e: Event| e.source is Pic) =~= Set::<Event>::empty());
+    crate::apic::send::proofs::lemma_owned_fixed(vp, target, b, a, vector, level, took);
+    if took is Some {
+        let r = Receipt::Fixed { apic: a.apic };
+        let e = Event { source: IrqSource::Vmm, vector: vector as nat };
+        let after = hv_spec::env::received(vp, target, e, r);
+        assert(a.apic.x2apic_id == b.apic.x2apic_id);
+        assert(after.regs =~= side_regs(vp.regs, a));
+        crate::apic::regs::fold::lemma_side_regs(vp.regs, a);
+        crate::apic::state::model::lemma_holds_reads(after.regs, a);
+        r
+    } else {
+        Receipt::Dropped
+    }
+}
 
 /// The VMM destination match on one APIC side agrees with membership in hv-spec's named set.
 /// Only the addressing registers matter, not the VP's events or software enable.
@@ -145,6 +219,35 @@ pub proof fn lemma_default_keeps_no_page()
     lemma_page_msrs();
     assert(page_msrs().contains(MSR_GUEST_OS_ID as nat));
     assert(!default_msrs().contains(MSR_GUEST_OS_ID as nat));
+}
+
+/// Reference time's MSRs, fast path 4's (hv-spec's `fast_path::msrs`): the reference counter and
+/// the reference TSC MSR.
+pub proof fn lemma_tsc_page_msrs()
+    ensures
+        fast_path_msrs(4) == set![MSR_TIME_REF_COUNT as nat, MSR_REFERENCE_TSC as nat],
+{
+    let time = REFERENCE_TIME_MSRS@.map_values(|m: u32| m as nat);
+    time.to_set_ensures();
+    assert(time[0] == MSR_TIME_REF_COUNT as nat && time[1] == MSR_REFERENCE_TSC as nat);
+    assert forall|m: nat| fast_path_msrs(4).contains(m) implies m == MSR_TIME_REF_COUNT as nat || m
+        == MSR_REFERENCE_TSC as nat by {
+        let i = choose|i: int| 0 <= i < time.len() && time[i] == m;
+        assert(i == 0 || i == 1);
+    }
+    assert(fast_path_msrs(4) =~= set![MSR_TIME_REF_COUNT as nat, MSR_REFERENCE_TSC as nat]);
+}
+
+/// hv doesn't keep the reference TSC page of a child whose VMM set no MSR policy: the default
+/// policy holds none of the hypervisor range's MSRs.
+pub proof fn lemma_default_keeps_no_tsc_page()
+    ensures
+        !keeps_tsc_page_of(None),
+{
+    reveal(default_msrs);
+    lemma_tsc_page_msrs();
+    assert(fast_path_msrs(4).contains(MSR_TIME_REF_COUNT as nat));
+    assert(!default_msrs().contains(MSR_TIME_REF_COUNT as nat));
 }
 
 /// `agrees` and `table_ok` don't read a record's limits, which the invariant ties to its entry's
@@ -286,20 +389,15 @@ pub proof fn lemma_view_disarmed(regs: Regs, activity: hv_spec::state::Activity,
     setup::lemma_reads_disarmed(regs, view_of(Some(l))->Some_0);
 }
 
-/// A stage B VP's view in setup keeps holding its record's APIC side `l` once both are active
-/// (`Vps::activate`).
-pub proof fn lemma_view_activated(
-    regs: Regs,
-    activity: hv_spec::state::Activity,
-    l: Local,
-    m: Local,
-)
+/// A stage B VP's view in setup, `vp`, which holds its record's APIC side `l` (`spec::side_view`)
+/// and the side's pending events, holds the side that FinalizePartition writes into the VP's slot
+/// (`spec::agrees_side`).
+pub proof fn lemma_agrees_side(vp: Vp, l: Local)
     requires
-        side_view(regs, activity, Some(l)),
-        m.vlapic@ == l.vlapic@,
-        m.activity is Active,
+        side_view(vp.regs, vp.activity, Some(l)),
+        vp.events == l.events@,
     ensures
-        side_view(regs, hv_spec::state::Activity::Active, Some(m)),
+        agrees_side(vp, view_of(Some(l))->Some_0),
 {
     reveal(side_view);
 }

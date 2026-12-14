@@ -204,13 +204,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             got(input@, final(output)@, r),
     {
-        hide(decode::vp::decode);
-        hide(xsave_call);
-        // Each outcome's lemma proves its run, and the callees' contracts give the invariant and
-        // the runs' settling whole.
-        hide(got);
-        hide(runs_settle);
-        hide(inv);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -353,11 +346,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             set_ran(input@, r),
     {
-        hide(decode::vp::decode);
-        hide(xsave_call);
-        hide(set_ran);
-        hide(runs_settle);
-        hide(inv);
         let (mut page, mut state) = ([0u8;4096], [0u8;4096]);
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -476,10 +464,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             got(input@, final(output)@, r),
     {
-        hide(decode::vp::decode);
-        hide(got);
-        hide(runs_settle);
-        hide(inv);
         let mut page = [0u8;4096];
         proof {
             vp_proofs::lemma_zero_page(page@);
@@ -560,24 +544,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Ghost(Seq::empty()),
                 );
                 proof {
-                    if e == Error::Invalid(Reason::State) {
-                        // Dormant until S14 (#2049), which gives a VP of a stage B child in setup
-                        // its `APIC` state.
-                        self.lemma_stage_a(pre@);
-                        hv_spec::state::proofs::lemma_stage_a(pre@);
-                    } else {
-                        proofs::lemma_apic_got_failed(
-                            pre@,
-                            lin@,
-                            post@,
-                            me as nat,
-                            e,
-                            input@,
-                            page@,
-                            output@,
-                            ran,
-                        );
-                    }
+                    proofs::lemma_apic_got_failed(
+                        pre@,
+                        lin@,
+                        post@,
+                        me as nat,
+                        e,
+                        input@,
+                        page@,
+                        output@,
+                        ran,
+                    );
                 }
                 ran
             },
@@ -621,10 +598,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             set_ran(input@, r),
     {
-        hide(decode::vp::decode);
-        hide(set_ran);
-        hide(runs_settle);
-        hide(inv);
         let (mut page, mut state) = ([0u8;4096], [0u8;4096]);
         proof {
             vp_proofs::lemma_zero_page(page@);
@@ -689,12 +662,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             ran,
                         ),
                         Error::Invalid(Reason::Buffer) => proofs::lemma_apic_set_short(input@, ran),
-                        Error::Invalid(Reason::State) => {
-                            // Dormant until S14 (#2049), which gives a VP of a stage B child in
-                            // setup its `APIC` state.
-                            self.lemma_stage_a(pre@);
-                            hv_spec::state::proofs::lemma_stage_a(pre@);
-                        },
                         _ => proofs::lemma_apic_set_failed(e, input@, ran),
                     }
                 }

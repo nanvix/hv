@@ -11,6 +11,7 @@ use hv_spec::state::*;
 use vstd::prelude::*;
 
 use super::*;
+use crate::partition::vp::page::reads;
 
 verus! {
 
@@ -37,6 +38,18 @@ pub open spec fn root_page(m: Map<Frame, FrameState>, f: Frame) -> bool {
 /// `exit::keeps_page`): the policy, or the default one if the VMM set none, holds the page's MSRs.
 pub open spec fn keeps_page_of(msrs: Option<Set<nat>>) -> bool {
     hv_spec::hypercall::fast_path::page_msrs().subset_of(
+        match msrs {
+            Some(m) => m,
+            None => hv_spec::hypercall::partition::default_msrs(),
+        },
+    )
+}
+
+/// hv keeps the reference TSC page of a child whose VMM set MSR policy `msrs`, if any (hv-spec's
+/// `exit::time::keeps_tsc_page`): the policy, or the default one if the VMM set none, holds
+/// reference time's MSRs, fast path 4's.
+pub open spec fn keeps_tsc_page_of(msrs: Option<Set<nat>>) -> bool {
+    hv_spec::hypercall::fast_path::msrs(4).subset_of(
         match msrs {
             Some(m) => m,
             None => hv_spec::hypercall::partition::default_msrs(),
@@ -159,6 +172,21 @@ pub open spec fn stage_b(vp: Vp) -> bool {
 /// from its APIC and its activity (`abi::apic::derived`).
 pub open spec fn apic_read(vp: Vp, n: nat) -> int {
     vp.regs.union_prefer_right(derived(vp))[n]
+}
+
+/// The registers of VP `vp`, by name, as GetVpRegisters reads them (hv-spec's
+/// `hypercall::vp::read_regs`) and its register page shows them (`partition::vp::page::shows`):
+/// a stage B VP's (`stage_b`) CR8 as its TPR's class, as hv-spec derives it with IA32_TSC_DEADLINE
+/// and the internal activity state, which the page doesn't show (`abi::apic::derived`), and every
+/// other register as its view holds it (`partition::vp::page::reads`). It's opaque, so that the
+/// calls that rewrite a VP's page don't unfold it.
+#[verifier::opaque]
+pub open spec fn page_reads(vp: Vp) -> spec_fn(nat) -> int {
+    if stage_b(vp) {
+        reads(vp.regs.union_prefer_right(derived(vp)))
+    } else {
+        reads(vp.regs)
+    }
 }
 
 /// The first `k` of SetVpRegisters' `entries`, by name and value, applied to stage B VP `v` as

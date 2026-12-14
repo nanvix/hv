@@ -104,12 +104,13 @@ pub proof fn lemma_iotlb_evict(pre: State, post: State, e: IotlbEntry)
 {
 }
 
-/// A new pending event with a permitted source preserves the invariant.
+/// A new pending event with a permitted source, not the PIC's, preserves the invariant.
 proof fn lemma_pend(s: State, v: VpRef, e: Event)
     requires
         inv(s),
         s.has_vp(v),
         s.permitted_source(v, e.source),
+        !(e.source is Pic),
     ensures
         inv(pend(s, v, e)),
 {
@@ -255,12 +256,14 @@ pub proof fn lemma_ipi(
     lemma_received(pre, target, ipi_event(pre.running(cpu), kind), receipt);
 }
 
-/// Every newly pending event is either the sender's or the receiver's own error interrupt.
+/// Every newly pending event is either the sender's, which isn't the PIC's, or the receiver's own
+/// error interrupt.
 pub proof fn lemma_received(s: State, v: VpRef, e: Event, receipt: Receipt)
     requires
         inv(s),
         s.has_vp(v),
         s.permitted_source(v, e.source),
+        !(e.source is Pic),
     ensures
         inv(s.with_vp(v, received(s.vp(v), v, e, receipt))),
 {
@@ -268,7 +271,7 @@ pub proof fn lemma_received(s: State, v: VpRef, e: Event, receipt: Receipt)
     assert forall|f: Event| #[trigger] after.events.contains(f) implies s.permitted_source(
         v,
         f.source,
-    ) by {
+    ) && (f.source is Pic ==> s.vp(v).events.contains(f)) by {
         if f != e && !s.vp(v).events.contains(f) {
             assert(f.source == IrqSource::Vp { from: v });
         }
@@ -312,6 +315,9 @@ pub proof fn lemma_invalidate(pre: State, post: State, p: PartitionId)
     assert(post.frames == pre.frames && post.domains == pre.domains && post.devices == pre.devices);
     lemma_shared_kept(pre, post);
     crate::hypercall::memory::proofs::lemma_children_kept(pre, post);
+    assert(inv_pic(post)) by {
+        crate::invariant::pic::lemma_pic_vps(pre, post);
+    }
     // The VPs are unchanged, and so are their run pages and pending events.
     assert forall|v: VpRef, f: Frame|
         post.has_vp(v) && #[trigger] post.vp(v).run_page.contains(
@@ -607,7 +613,10 @@ proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
 
 /// An IPI changes the VP that it reaches only as `vps_run` lets other CPUs' runs change an idle VP
 /// that a triple fault shut down (`shut_run`): in a stage A partition, it pends an event, and in a
-/// stage B one, its receipt writes only the vLAPIC's registers (`abi::apic::written_regs`).
+/// stage B one, its receipt writes only the vLAPIC's registers (`abi::apic::written_regs`), and
+/// keeps every pending event but a latched SIPI that an INIT's latch drops, adding none of the PIC's.
+/// A fixed receipt keeps the IRR's bits (`lemma_fixed_irr`), so the events that they hold stay
+/// (`exit::written_events`).
 pub proof fn lemma_ipi_shut_run(
     pre: State,
     post: State,
@@ -623,6 +632,15 @@ pub proof fn lemma_ipi_shut_run(
 {
     let x = pre.vp(target);
     let y = post.vp(target);
+    let e = ipi_event(pre.running(cpu), kind);
+    // The IPI's event is its sender's, and a receipt's new vectors are the VP's own: neither is the
+    // PIC's.
+    assert forall|f: Event| #[trigger]
+        y.events.contains(f) && f.source is Pic implies x.events.contains(f) by {
+        if f != e && !x.events.contains(f) {
+            assert(f.source == IrqSource::Vp { from: target });
+        }
+    }
     if let Receipt::Fixed { apic } = receipt {
         // The receipt writes the APIC's names but the IRR's, IA32_APIC_BASE and IA32_TSC_DEADLINE.
         let w = crate::abi::apic::regs_of(apic, false).remove_keys(
@@ -630,13 +648,23 @@ pub proof fn lemma_ipi_shut_run(
         );
         assert forall|n: nat| #[trigger] w.contains_key(n) implies vlapic_names().contains(n) by {}
         assert(y.regs.remove_keys(vlapic_names()) =~= x.regs.remove_keys(vlapic_names()));
+        if let IpiKind::Fixed { vector } = kind {
+            lemma_fixed_irr(x, vector, false, apic);
+            assert forall|f: Event| #[trigger]
+                x.events.contains(f) && !is_sipi(f) implies y.events.contains(f) by {
+                if !(f.source is Pic) && 16 <= f.vector < 256 {
+                    assert(crate::abi::apic::vlapic_events(x.events).contains(f));
+                    assert(apic_of(x).ints.irr[f.vector as int]);
+                }
+            }
+        }
     }
 }
 
 /// A fixed receipt at VP `x` keeps each bit of its IRR: the receipt (hv-hwspec's `receive_fixed`)
 /// and the error interrupt that it may raise (`error_allows`) set IRR bits and clear none. So an
-/// IPI keeps a VP's pending events that the IRR holds (`exit::written_events`), as #2185's bound
-/// on a shut-down stage B VP's events needs.
+/// IPI keeps a VP's pending events that the IRR holds (`exit::written_events`), as `shut_run`'s
+/// bound on a shut-down stage B VP's events needs.
 pub proof fn lemma_fixed_irr(x: Vp, vector: u8, level: bool, apic: Apic)
     requires
         fixed_receipt(x, vector, level, Receipt::Fixed { apic }),

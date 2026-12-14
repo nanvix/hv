@@ -695,7 +695,7 @@ pub(super) proof fn lemma_apic_got_short(
 }
 
 /// GET_VP_STATE of the `APIC` state from input page `input`, whose table call failed with `e`, as
-/// that call says (`Partitions::get_vp_apic_state`'s other `Err` arms but the setup one), in `lin`,
+/// that call says (`Partitions::get_vp_apic_state`'s non-buffer `Err` arms), in `lin`,
 /// from `pre`, on CPU `me`, with register page `page`, ending in `post`, ran as `r` says (`got`): a
 /// VP that a dispatch runs fails in `lin`, a malformed register page fails the decoding, and a VP
 /// that doesn't exist fails in `pre`.

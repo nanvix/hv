@@ -78,6 +78,7 @@ fn reads_the_counters() {
         vps: 1,
         mapped_pages: 2,
         pool_frames: 0,
+        empty_destinations: 0,
     };
     assert_eq!(partition.stats().unwrap(), partition_stats);
     let vp_stats = VpStats {

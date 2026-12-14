@@ -173,6 +173,7 @@ pub fn hold(
             return (None, Tracked((start, start, after)));
         },
     };
+    l.dirty = true;
     let ghost (first, found) = (l, view_of(Some(l))->Some_0);
     let tracked mut before = start;
     if l.vlapic.expire(tsc) {

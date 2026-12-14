@@ -14,6 +14,7 @@ const FEATURES: Features = Features {
     maxphyaddr: 46,
     page_1g: true,
     pse36: true,
+    amd: false,
 };
 const W: u8 = 1;
 const U: u8 = 2;

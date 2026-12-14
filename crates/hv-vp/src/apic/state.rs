@@ -4,12 +4,13 @@
 //! A stage B VP's `APIC` state, as GetVpState and SetVpState read and write it (docs/abi.md, "The
 //! `APIC` state type"): TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords, each of the vLAPIC's
 //! registers as its mode reads them, with IRR bit 2 for the VP's pending NMI (hv-vlapic's
-//! `Vlapic::state` and `Vlapic::set_state`). GetVpState reads the vLAPIC and the pending NMI in one
-//! hold of the VP's lock, its one linearization point.
+//! `Vlapic::state` and `Vlapic::set_state`). GetVpState reads the vLAPIC and the pending NMI from
+//! the same side: the claimed record's in setup, or the slot's in one lock hold after finalization.
 //!
 //! SetVpState takes a state that the vLAPIC can hold in its mode, or, while IA32_APIC_BASE's EN is
 //! clear, the state that the VP reports then, with IRR bit 2 either way, and changes nothing
-//! otherwise. In one write hold, which writes the side's history once, the vLAPIC loads the state,
+//! otherwise. The claimed setup side is restored directly; a finalized restore writes the side's
+//! history once in one lock hold. In either case the vLAPIC loads the state,
 //! IRR bit 2 assigns the pending NMI, so that a state without it drops the one pending, and the
 //! IRR's vectors pend as the VMM's events, as hv-spec's `abi::apic::set_irr` takes the IRR's words.
 //! The write also drops the VP's latched INIT and SIPI, as hv-spec's `hypercall::vp::set_state`
@@ -38,7 +39,12 @@ use hv_vlapic::registers::state::STATE_DWORDS;
 
 use super::history::LocalHistory;
 #[cfg(verus_only)]
+use super::history::{keeps, marks};
+#[cfg(verus_only)]
 use super::plan::spec::tied_view;
+use super::regs::Cached;
+#[cfg(verus_only)]
+use super::regs::spec::cached;
 use super::send::Entries;
 use super::{Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
@@ -104,47 +110,116 @@ impl Local {
     {
         self.vlapic.takes_state(s)
     }
+
+    /// Validate without writing when the register page was rejected. Both ownership paths apply
+    /// the same restore and keep every pending event sourced to this child.
+    pub(crate) fn restore_state(
+        &mut self,
+        s: &[u32; STATE_DWORDS],
+        take: bool,
+        Ghost(p): Ghost<nat>,
+    ) -> (ok: bool)
+        requires
+            tied(*old(self)),
+            sourced(old(self).events@, p),
+        ensures
+            tied(*final(self)),
+            sourced(final(self).events@, p),
+            ({
+                let b = view_of(Some(*old(self)))->Some_0;
+                &&& tied_view(b)
+                &&& vlapic_wf(b.apic)
+                &&& ok == set_spec(b, s@) is Some
+                &&& view_of(Some(*final(self))) == if take && ok {
+                    set_spec(b, s@)
+                } else {
+                    Some(b)
+                }
+            }),
+    {
+        let ghost start = self.events@;
+        proof {
+            self.vlapic.lemma_wf();
+            self.vlapic.lemma_ids();
+            super::proofs::lemma_tied_view(*self);
+        }
+        if !take {
+            return self.takes_state(s);
+        }
+        let ok = self.set_state(s);
+        proof {
+            if ok {
+                proofs::lemma_state_sources(start, self.vlapic@.1, nmi_of(s@));
+                super::lemma_sourced(start, self.events@, p);
+            }
+        }
+        ok
+    }
 }
 
+/// What a hold that reads the `APIC` state gives: the state, the deadline and CR8 as the VP port
+/// keeps them (`regs::Cached`), and whether the side was dirty (`Local::dirty`).
+pub type StateRead = ([u32; STATE_DWORDS], Cached, bool);
+
 /// Reads the `APIC` state of the stage B VP's APIC side that `lock` holds, with history
-/// `instance`, in one read hold (`Local::state`), with IA32_TSC_DEADLINE as the vLAPIC keeps it:
+/// `instance`, in one hold (`Local::state`), with IA32_TSC_DEADLINE as the vLAPIC keeps it:
 /// `None` for a slot that holds no APIC side. It returns the history's entry for the side that it
 /// read, whose activity is never a shutdown, whose events are tied to its vLAPIC, whose registers
 /// are as hv-vlapic's always are (`model::vlapic_wf`), and whose events come from sources that
-/// hv-spec permits at the VP.
-// Only ghost code reads `instance`, and plain builds erase ghost code.
+/// hv-spec permits at the VP, and whether the side was dirty (`Local::dirty`). The deadline comes
+/// with CR8, the TPR's class, as the VP port keeps both (`regs::Cached`). As `regs::read` does,
+/// the hold marks the side with the VP port's `mark`, and is a write hold for it.
+// Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
 #[allow(unused_variables)]
-pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory::Instance>) -> (r:
-    (Option<([u32; STATE_DWORDS], u64)>, Tracked<LocalHistory::history>))
+pub fn read(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    Tracked(mark): Tracked<&mut LocalHistory::mark>,
+) -> (r: (Option<StateRead>, Tracked<LocalHistory::history>))
     requires
         lock.pred().inst == instance@.id(),
+        old(mark).instance_id() == instance@.id(),
     ensures
         r.1@.instance_id() == instance@.id(),
+        final(mark).instance_id() == instance@.id(),
         r.0 is None <==> r.1@.value() is None,
-        r.0 matches Some((s, d)) ==> reported(r.1@.value()->Some_0, s@) && d
-            == r.1@.value()->Some_0.deadline,
+        r.0 matches Some((s, d, dirty)) ==> {
+            &&& reported(r.1@.value()->Some_0, s@)
+            &&& d == cached(r.1@.value()->Some_0)
+            &&& !dirty ==> keeps(old(mark).value(), r.1@.value()->Some_0)
+        },
         r.1@.value() matches Some(found) ==> {
             &&& !(found.activity is Shutdown)
             &&& tied_view(found)
             &&& vlapic_wf(found.apic)
             &&& sourced(found.events, lock.pred().vp.partition)
+            &&& final(mark).value() == marks(found)
         },
 {
-    let handle = lock.acquire_read();
-    let cell = handle.borrow();
-    let tracked found = instance.borrow().observe(cell.clock.borrow());
-    if let Some(l) = &cell.local {
-        let s = l.state();
-        let d = l.vlapic.deadline();
-        proof {
-            l.vlapic.lemma_wf();
-            l.vlapic.lemma_ids();
+    let (cell, handle) = lock.acquire_write();
+    let LocalCell { local: side, clock: Tracked(mut clock) } = cell;
+    let tracked found = instance.borrow().observe(&clock);
+    let mut l = match side {
+        Some(l) => l,
+        None => {
+            handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
+            return (None, Tracked(found));
+        },
+    };
+    let s = l.state();
+    let d = l.cached();
+    let dirty = l.dirty;
+    proof {
+        l.vlapic.lemma_wf();
+        l.vlapic.lemma_ids();
+        if !dirty {
+            instance.borrow().kept(&clock, &*mark);
         }
-        handle.release_read();
-        return (Some((s, d)), Tracked(found));
+        instance.borrow().clean(&mut clock, &mut *mark);
     }
-    handle.release_read();
-    (None, Tracked(found))
+    l.dirty = false;
+    handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
+    (Some((s, d, dirty)), Tracked(found))
 }
 
 /// Writes `APIC` state `s` to the stage B VP's APIC side that `lock` holds, with history
@@ -157,26 +232,37 @@ pub fn read(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory
 /// registers are as hv-vlapic's always are (`model::vlapic_wf`), and for the one that it left: one
 /// write if the side took it, and none if it didn't. The history's view holds the latched INIT
 /// and SIPI as events, which a state that the side takes drops with its `init` and `sipi` fields.
-// Only ghost code reads `instance`, and plain builds erase ghost code.
+/// The deadline comes with CR8, the TPR's class, as the VP port keeps both (`regs::Cached`). As
+/// `regs::write` does, it also returns whether the side was dirty as the hold found it, and marks
+/// the side that it leaves with the VP port's `mark`.
+// Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
     s: &[u32; STATE_DWORDS],
     take: bool,
-) -> (r: (Option<(bool, u64)>, Tracked<Entries>))
+    Tracked(mark): Tracked<&mut LocalHistory::mark>,
+) -> (r: (Option<(bool, Cached, bool)>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
+        old(mark).instance_id() == instance@.id(),
     ensures
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),
+        final(mark).instance_id() == instance@.id(),
         r.0 is None <==> r.1@.0.value() is None,
-        (take && r.0 matches Some((true, _))) ==> r.1@.1.key() == r.1@.0.key() + 1,
-        !(take && r.0 matches Some((true, _))) ==> r.1@.1 == r.1@.0,
-        r.0 matches Some((_, d)) ==> d == r.1@.1.value()->Some_0.deadline,
+        (take && r.0 matches Some((true, _, _))) ==> r.1@.1.key() == r.1@.0.key() + 1,
+        !(take && r.0 matches Some((true, _, _))) ==> r.1@.1 == r.1@.0,
+        r.0 matches Some((_, d, _)) ==> d == cached(r.1@.1.value()->Some_0),
+        r.0 matches Some((_, _, dirty)) ==> !dirty ==> keeps(
+            old(mark).value(),
+            r.1@.0.value()->Some_0,
+        ),
         r.1@.1.value() matches Some(after) ==> {
             &&& !(after.activity is Shutdown)
             &&& sourced(after.events, lock.pred().vp.partition)
+            &&& final(mark).value() == marks(after)
         },
         r.1@.0.value() matches Some(found) ==> {
             &&& r.0->Some_0.0 == (set_spec(found, s@) is Some)
@@ -197,30 +283,25 @@ pub fn write(
             return (None, Tracked((found, found)));
         },
     };
-    let ghost start = view_of(Some(l))->Some_0;
+    let dirty = l.dirty;
     proof {
-        l.vlapic.lemma_wf();
-        l.vlapic.lemma_ids();
+        if !dirty {
+            instance.borrow().kept(&clock, &*mark);
+        }
     }
-    if !take {
-        let ok = l.takes_state(s);
-        let d = l.vlapic.deadline();
-        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (Some((ok, d)), Tracked((found, found)));
-    }
-    if !l.set_state(s) {
-        let d = l.vlapic.deadline();
-        handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-        return (Some((false, d)), Tracked((found, found)));
-    }
+    let ok = l.restore_state(s, take, Ghost(lock.pred().vp.partition));
+    let d = l.cached();
+    let tracked after = if take && ok {
+        instance.borrow().write(view_of(Some(l)), &mut clock)
+    } else {
+        found
+    };
     proof {
-        proofs::lemma_state_sources(start.events, l.vlapic@.1, nmi_of(s@));
-        super::lemma_sourced(start.events, l.events@, lock.pred().vp.partition);
+        instance.borrow().clean(&mut clock, &mut *mark);
     }
-    let d = l.vlapic.deadline();
-    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+    l.dirty = false;
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-    (Some((true, d)), Tracked((found, after)))
+    (Some((ok, d, dirty)), Tracked((found, after)))
 }
 
 } // verus!

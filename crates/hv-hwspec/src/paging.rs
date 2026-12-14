@@ -4,7 +4,9 @@
 //! 4-level and 5-level paging (SDM Vol. 3A §5.5–§5.8).
 //!
 //! The model is ordinary paging; HLAT paging, shadow-stack accesses, and linear-address
-//! pre-processing (§4) are not modeled. `pkeys` models protection keys.
+//! pre-processing (§4) are not modeled. `pkeys` models protection keys. On AMD's and Hygon's
+//! processors, whose long mode also reserves bit 8 of a PML5E and of a PML4E (APM Vol. 2
+//! §5.4.1), `PagingMode::amd` adds that bit to the reserved ones.
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -36,6 +38,10 @@ pub struct PagingMode {
     pub maxphyaddr: u64,
     /// Whether 1-GByte pages are supported (CPUID.80000001H:EDX.Page1GB\[bit 26\]).
     pub page_1g: bool,
+    /// The processor is AMD's or Hygon's: bit 8 of a PML5E and of a PML4E is reserved, as their
+    /// long mode reserves it (APM Vol. 2 §5.4.1, Figures 5-19 and 5-20), where Intel's processors
+    /// ignore it (Tables 5-14 and 5-15).
+    pub amd: bool,
 }
 
 /// The access rights that the entries used by a translation determine (§5.6.1).
@@ -132,11 +138,13 @@ pub open spec fn is_leaf(entry: u64, level: nat) -> bool {
     level == 1 || ((level == 2 || level == 3) && bit(entry, 7))
 }
 
-/// Whether a present entry at `level` sets a reserved bit (§5.5.4).
+/// Whether a present entry at `level` sets a reserved bit (§5.5.4): on AMD's processors, bit 8 of
+/// a PML5E or PML4E too (`PagingMode::amd`).
 pub open spec fn reserved_bit_set(mode: PagingMode, entry: u64, level: nat) -> bool {
     ||| mode.maxphyaddr < 52 && entry & mask(51, mode.maxphyaddr) != 0
     ||| !mode.nxe && bit(entry, 63)
     ||| level >= 4 && bit(entry, 7)
+    ||| mode.amd && level >= 4 && bit(entry, 8)
     ||| level == 3 && bit(entry, 7) && (!mode.page_1g || entry & mask(29, 13) != 0)
     ||| level == 2 && bit(entry, 7) && entry & mask(20, 13) != 0
 }

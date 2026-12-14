@@ -224,7 +224,7 @@ fn assert_interrupt_takes_fixed_interrupts_and_nmis_only() {
         (interrupt(1, 0, NMI.0, 0, 0), code::SUCCESS),
     ];
     for (page, status) in cases {
-        assert_eq!(t.assert_interrupt_call(pre(), &page).0, status);
+        assert_eq!(t.assert_interrupt_call(pre(), ME, &page).0, status);
     }
 }
 
@@ -547,7 +547,9 @@ fn get_vp_registers_names_the_hypercall_pages_registers_only_while_hv_keeps_the_
     directory
         .msr_policies
         .insert(1, [(0x4000_0000, 0x4000_0001)].into());
-    directory.set_page_msrs(1, 0x8100_0000_0000_0000, 0x1001);
+    directory
+        .page_msrs
+        .insert(1, (0x8100_0000_0000_0000, 0x1001));
     let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::SUCCESS, 32));
     assert_eq!(out[..16], 0x8100_0000_0000_0000u128.to_le_bytes());
@@ -663,6 +665,83 @@ fn set_vp_registers_names_the_hypercall_pages_registers_only_while_hv_keeps_the_
         code::INVALID_REGISTER_VALUE
     );
     assert_eq!(t.directory().page_msrs[&1], (0x8100_0000_0000_0000, 0x1000));
+}
+
+#[test]
+fn get_and_set_vp_registers_name_the_reference_tsc_msr_only_while_hv_keeps_its_page() {
+    let mut t = child_with_vp(true);
+    let reference_tsc = register_name::REFERENCE_TSC.0;
+    let get = get_registers(1, 0, 1, &[reference_tsc]);
+    let set = set_registers(1, 0, 1, &[(reference_tsc, 0x5000, 0)]);
+    let mut out = [0xff; PAGE_SIZE];
+    // The hypercall page's MSRs don't keep the page, nor does the reference TSC MSR alone.
+    for ranges in [[(0x4000_0000, 0x4000_0001)], [(0x4000_0021, 0x4000_0021)]] {
+        t.directory().msr_policies.insert(1, ranges.into());
+        let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+        assert_eq!((st, length), (code::UNKNOWN_REGISTER_NAME, 0));
+        let st = t.set_vp_registers_call(pre(), ME, &set).0;
+        assert_eq!(st, code::UNKNOWN_REGISTER_NAME);
+    }
+    let directory = t.directory();
+    directory
+        .msr_policies
+        .insert(1, [(0x4000_0020, 0x4000_0021)].into());
+    directory.tsc_page_msrs.insert(1, 0x5001);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 16));
+    assert_eq!(out[..16], 0x5001u128.to_le_bytes());
+    assert_eq!(t.set_vp_registers_call(pre(), ME, &set).0, code::SUCCESS);
+    assert_eq!(t.directory().tsc_page_msrs[&1], 0x5000);
+    // Bits 11:1 are reserved.
+    let set = set_registers(1, 0, 1, &[(reference_tsc, 0x5800, 0)]);
+    let st = t.set_vp_registers_call(pre(), ME, &set).0;
+    assert_eq!(st, code::INVALID_REGISTER_VALUE);
+    assert_eq!(t.directory().tsc_page_msrs[&1], 0x5000);
+}
+
+#[test]
+fn set_vp_registers_writes_the_tsc_offset_in_one_write_with_the_synthetic_msrs() {
+    let (tsc, guest_os_id, reference_tsc) = (
+        register_name::TSC.0,
+        register_name::GUEST_OS_ID.0,
+        register_name::REFERENCE_TSC.0,
+    );
+    let both = set_registers(
+        1,
+        0,
+        3,
+        &[
+            (tsc, 1500, 0),
+            (guest_os_id, 0x8100_0000_0000_0000, 0),
+            (reference_tsc, 0x5000, 0),
+        ],
+    );
+    let alone = set_registers(1, 0, 1, &[(tsc, 1700, 0)]);
+    for stage_b in [false, true] {
+        let mut t = table(2);
+        assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+        if stage_b {
+            t.stage_b(1);
+        }
+        let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+        assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+        let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
+        assert_eq!(r, Ok(()));
+        let ranges = [(0x4000_0000, 0x4000_0001), (0x4000_0020, 0x4000_0021)];
+        t.directory().msr_policies.insert(1, ranges.into());
+        t.directory().tsc = 1000;
+        t.directory().word_writes.clear();
+        assert_eq!(t.set_vp_registers_call(pre(), ME, &both).0, code::SUCCESS);
+        assert_eq!(t.set_vp_registers_call(pre(), ME, &alone).0, code::SUCCESS);
+        // The dispatches read them without the lock, so the offset goes in the MSRs' write.
+        assert_eq!(
+            t.directory().word_writes,
+            [
+                (1, Some(500), Some((0x8100_0000_0000_0000, 0, 0x5000))),
+                (1, Some(700), None)
+            ]
+        );
+    }
 }
 
 #[test]
@@ -1068,7 +1147,7 @@ fn a_stage_b_vps_xsave_state_goes_both_ways_as_a_stage_a_vps() {
 }
 
 #[test]
-fn a_stage_b_vps_apic_state_goes_both_ways_once_its_child_is_finalized() {
+fn a_stage_b_vps_apic_state_goes_both_ways_in_setup_and_after_finalization() {
     let mut t = table(2);
     assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
     t.stage_b(1);
@@ -1076,10 +1155,14 @@ fn a_stage_b_vps_apic_state_goes_both_ways_once_its_child_is_finalized() {
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     let apic = state_type::APIC.0;
     let mut out = [0xff; PAGE_SIZE];
-    // In setup, the table refuses a VP's `APIC` state until S14 (#2049).
+    // A setup read writes the state and reports the same size as a finalized read.
     let page = state(1, 0, apic, 1, 0, &[0x40]);
     let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
-    assert_eq!((st, length), (code::INVALID_PARTITION_STATE, 0));
+    assert_eq!((st, length), (code::SUCCESS, 8));
+    assert_eq!(out[..8], 176u64.to_le_bytes());
+    // Restore a pending NMI in setup. Finalize must publish that same state.
+    t.directory().root.borrow_mut().get_mut(&0x40).unwrap()[84] = 4;
+    assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, code::SUCCESS);
     let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
     assert_eq!(r, Ok(()));
     // The state's size, 176 bytes, with no pages, then the state at the start of the first page:
@@ -1095,9 +1178,10 @@ fn a_stage_b_vps_apic_state_goes_both_ways_once_its_child_is_finalized() {
     assert_eq!(out[..8], size);
     let mut first = t.directory().root.borrow()[&0x40];
     assert_eq!(first[..8], [0, 0, 0, 0, 0x14, 0, 5, 0]);
+    assert_eq!(first[84], 4);
     // The VMM restores the state with vector 40h pending, its IRR's word 2's bit 0; a state with
     // another ID fails, and so do pages outside the root's RAM.
-    first[92] = 1;
+    (first[84], first[92]) = (0, 1);
     t.directory().root.borrow_mut().insert(0x41, first);
     let page = state(1, 0, apic, 1, 0, &[0x41]);
     assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, code::SUCCESS);
@@ -1127,6 +1211,7 @@ fn reports_the_counters_or_why_there_are_none() {
     MemoryCalls::end_reps(&mut t, pre());
     // Stats reports the table's own counters: one mapped page, and the pool frames that hold the
     // child's tables.
+    t.directory().empty_destinations.insert(1, 7);
     let counts = t.partition_counts(1).unwrap();
     assert_eq!(counts.mapped_pages, 1);
     assert!(counts.pool_frames > 0);
@@ -1134,6 +1219,7 @@ fn reports_the_counters_or_why_there_are_none() {
         vps: counts.vps as u64,
         mapped_pages: counts.mapped_pages,
         pool_frames: counts.pool_frames,
+        empty_destinations: 7,
     };
     assert_eq!(t.partition_stats(pre(), 1), Ok(stats));
     assert_eq!(t.partition_stats(pre(), 2), Err(code::INVALID_PARTITION_ID));

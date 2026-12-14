@@ -74,7 +74,12 @@ pub open spec fn hardware_wrote<C: CacheModel, I: Iommu>(
                     pm2(a),
                 )
             ||| exists|i: nat|
-                i < iommu.units() && #[trigger] I::dma_reaches(pm, iommu.unit_caps(i), caches(i), a)
+                i < iommu.units() && #[trigger] I::Model::dma_reaches(
+                    pm,
+                    iommu.unit_caps(i),
+                    caches(i),
+                    a,
+                )
         }
 }
 
@@ -202,7 +207,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                 );
             } else {
                 let i = choose|i: nat|
-                    i < self.domain().units() && #[trigger] I::dma_reaches(
+                    i < self.domain().units() && #[trigger] I::Model::dma_reaches(
                         pm,
                         self.domain().unit_caps(i),
                         caches(i),

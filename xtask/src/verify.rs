@@ -79,8 +79,16 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         // re-verifies everything on every run.
         cargo.env("PATH", &path).env("VERUS_Z3_PATH", &z3);
         // focus verifies this crate alone, with these options: it builds the dependencies without
-        // verifying them, and each verified one has its own run, under its own budget.
-        cargo.args(["verus", "focus", "--package", &package.name]);
+        // verifying them, and each verified one has its own run, under its own budget. Every
+        // feature of the crate's is on, so that the code that a feature gates, a test hook's
+        // among it, is verified too.
+        cargo.args([
+            "verus",
+            "focus",
+            "--package",
+            &package.name,
+            "--all-features",
+        ]);
         cargo.args(["--check-toolchain", "--target", VERIFIED_TARGET, "--"]);
         cargo.args(verus_args(args, package.rlimit, threads, no_cheating));
         commands.push(cargo);

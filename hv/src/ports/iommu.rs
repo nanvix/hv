@@ -4,11 +4,11 @@
 //! The root's identity device domain: hv-partition's `Iommu` port over the IOMMUs that hv started
 //! at boot, VT-d's units (hv-iommu's `Iommu`, `vtd::start`) or AMD-Vi's IOMMUs (hv-iommu's
 //! `AmdVi`), whichever the ACPI tables list. The adapters only forward: the drivers' verified
-//! contracts are the port's, and each port relation is the vendor's model's relation that its
-//! adapter names (docs/TRUSTED.md, "hv's root identity domain" and "hv's root identity domain over
-//! AMD-Vi").
+//! contracts are the port's (docs/TRUSTED.md, "hv's root identity domain" and "hv's root identity
+//! domain over AMD-Vi"), and each port relation is the relation of the vendor's model that its
+//! adapter names (hv-iommu's `VtdModel` and `AmdViModel`, whose bindings docs/TRUSTED.md lists
+//! among the hardware models).
 
-use core::convert::Infallible;
 use core::ops::Range;
 
 use hv_hwspec::addr::PhysAddr;
@@ -19,7 +19,9 @@ use hv_hwspec::vtd::VtdCaps;
 use hv_iommu::amdvi::identity::{HT_END, HT_START};
 use hv_iommu::amdvi::mmio::Mmio;
 use hv_iommu::amdvi::platform;
+use hv_iommu::amdvi::port::AmdViModel;
 use hv_iommu::iommu::DmaFault;
+use hv_iommu::iommu::port::VtdModel;
 use hv_iommu::mem::VtdMem;
 use hv_partition::ports::{Iommu, NoMemory, Timeout};
 use hv_smp::lock::{TicketLock, Unconstrained};
@@ -27,8 +29,8 @@ use hv_smp::lock::{TicketLock, Unconstrained};
 use crate::backend::RootBackend;
 use crate::hypercall::{PartitionTable, Tables};
 use crate::log::error;
-use crate::memory;
 use crate::vtd::{self, PoolFrames, Vtd};
+use crate::{amdvi, memory};
 
 /// hv's AMD IOMMUs, translating with the root identity domain.
 pub type AmdVi = platform::AmdVi<Mmio, VtdMem, PoolFrames>;
@@ -101,8 +103,8 @@ impl VendorDomain for AmdViDomain {
         &tables.amdvi
     }
 
-    fn log(fault: Infallible) {
-        match fault {}
+    fn log(fault: platform::Fault) {
+        amdvi::log(fault);
     }
 }
 
@@ -115,6 +117,9 @@ impl Iommu for VtdDomain {
 
     /// What a unit caches, as hv-hwspec's `iotlb` models it.
     type Cache = VtdCache;
+
+    /// VT-d's model, whose relations are hv-iommu's `iommu::port`'s.
+    type Model = VtdModel;
 
     /// hv's units cache no absent translation (`CAP_REG.CM` = 0, which `vtd::start` requires), so
     /// a revealed frame leaves no cached fault behind, and reveals don't drain.
@@ -158,8 +163,9 @@ impl AmdViDomain {
 }
 
 impl Iommu for AmdViDomain {
-    /// hv reads no fault from the IOMMUs' event logs yet (A6), so none comes.
-    type Fault = Infallible;
+    /// A report from an IOMMU's event log: an event that it logged, or that it dropped events
+    /// (hv-iommu's `platform::Fault`).
+    type Fault = platform::Fault;
 
     /// An IOMMU's registers, as hv-hwspec's `amdvi` reads them: AMD-Vi's ghost registers
     /// (hv-iommu's `AmdVi::hw`), which pin what hv programs and leave the rest free.
@@ -167,6 +173,9 @@ impl Iommu for AmdViDomain {
 
     /// What an IOMMU caches, as hv-hwspec's `amdvi::cache` models it.
     type Cache = AmdViCache;
+
+    /// AMD-Vi's model, whose relations are hv-hwspec's `amdvi::cache`'s at an IOMMU's registers.
+    type Model = AmdViModel;
 
     /// An IOMMU may cache the walk that faulted on a hidden frame (§2.1.3), and fault a device's
     /// DMA to it until its next invalidation, so the calls that reveal frames drain.
@@ -203,7 +212,7 @@ impl Iommu for AmdViDomain {
         })
     }
 
-    fn next_fault(&mut self) -> Option<Infallible> {
-        None
+    fn next_fault(&mut self) -> Option<Self::Fault> {
+        self.driver.next_fault()
     }
 }

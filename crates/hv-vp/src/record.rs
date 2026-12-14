@@ -50,6 +50,12 @@ pub struct Record<B> {
     /// it: the ABI's pending event 0, in its TLFS format (`PendingException`), or 0 if none.
     pub event0: u128,
     /// The VP's task priority (CR8), from 0 to 15: virtual, since the root owns the physical one.
+    /// A stage B VP's CR8 is the class of the TPR that its APIC side holds, which the guest's and
+    /// the VMM's writes of CR8 and the TPR change (hv-spec's `abi::apic::derived`): for one, this
+    /// is only a copy of that class, which each dispatch that runs the VP or lets it sleep takes
+    /// from the side as it returns, for the VP's register page and exit message
+    /// (`child::Host::shown`). No entry loads it, and GetVpRegisters and the guest's MOV from CR8
+    /// read the TPR's class from the side instead, as hv-spec's reads do.
     pub cr8: u8,
     /// The CPU that ran the VP last, while the translations that it may hold for the VP under the
     /// children's VP tag stay current: none once the VP's registers or state are set from outside,

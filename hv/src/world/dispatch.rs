@@ -22,7 +22,7 @@ use hv_abi::message::{
     InterruptionDeliverable, InvalidVpRegister, IoPortIntercept, MemoryIntercept, Message,
     MessageHeader, MessageType, MsrIntercept, PAYLOAD_SIZE,
 };
-use hv_abi::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID};
+use hv_abi::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_REFERENCE_TSC};
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
@@ -60,7 +60,7 @@ use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::ports::space;
-use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, watchdog};
+use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, tsc, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
 /// binding per CPU, which only that CPU uses, for all of its dispatches, as `dispatch`'s flush
@@ -165,7 +165,16 @@ fn run<K: RootBackend>(
     // SAFETY: only this CPU's run loop uses its binding, one dispatch at a time.
     let binding = unsafe { &mut *BINDINGS.0[index].get() };
     binding.cpu = u64::from(cpu.index);
-    let key = partition * MAX_VPS + vp;
+    // The dispatch holds the slot that the bus names, and the VP's APIC side and IPIs go through
+    // it. Its CPU is the binding's: this one. `vp` is below `MAX_VPS`, which a `u8` holds.
+    const _: () = assert!(MAX_VPS <= 256);
+    let bus = ApicBus {
+        directory: vps,
+        partition,
+        vp: vp as u8,
+        cpu: binding.cpu,
+        kicks: &smp::VpKicks,
+    };
     // What the processor does by itself during the run, between the run loop's calls, is for the
     // child's partition until the dispatch ends (under SVM, its instruction fetch's memory and its
     // reentries' `shootdown::enter`), and then for the root's again.
@@ -175,8 +184,7 @@ fn run<K: RootBackend>(
     let (outcome, shut) = dispatch(
         processor,
         binding,
-        slot,
-        key,
+        &bus,
         &mut host,
         vps.msr_rules(),
         Ghost::assume_new(),
@@ -233,12 +241,12 @@ fn park_shut_in<K: RootBackend, D: VendorDomain>(
     guard.unlock();
 }
 
-/// Backend `K`'s `Backend::page_msr`: a WRMSR of `value` to the hypercall page's MSR `msr` by a VP
-/// of child `partition`, which `K`'s partition table decides under its lock. The table stores the
-/// page's code, then the MSRs and their mirror, all before the lock is released, so the mirror
-/// equals the table's MSRs whenever the lock is free. The calling CPU spins for the lock with its
-/// shootdown domain entered, and its NMI handler, which never takes this lock, acks a holder's
-/// shootdown meanwhile.
+/// Backend `K`'s `Backend::page_msr`: a WRMSR of `value` to the synthetic MSR `msr` that places a
+/// page, the hypercall page's or the reference TSC page's, by a VP of child `partition`, which
+/// `K`'s partition table decides under its lock. The table stores the page, then the MSRs and
+/// their mirror, all before the lock is released, so the mirror equals the table's MSRs whenever
+/// the lock is free. The calling CPU spins for the lock with its shootdown domain entered, and its
+/// NMI handler, which never takes this lock, acks a holder's shootdown meanwhile.
 pub(crate) fn page_msr<K: RootBackend>(partition: u64, msr: u32, value: u64) -> bool {
     if hypercall::amdvi() {
         page_msr_in(hypercall::table::<K, AmdViDomain>(), partition, msr, value)
@@ -803,16 +811,6 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         }
     }
 
-    fn apic_bus(&self) -> ApicBus<'_, Record<K::Block>, Frames<K>, smp::VpKicks> {
-        ApicBus {
-            directory: self.vps,
-            partition: u64::from(self.partition),
-            vp: self.vp as u8,
-            cpu: self.cpu as u64,
-            kicks: &smp::VpKicks,
-        }
-    }
-
     fn refresh(&mut self) -> bool {
         shootdown::enter(self.partition)
     }
@@ -823,6 +821,12 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
 
     fn tsc(&self) -> u64 {
         cpu::read_tsc()
+    }
+
+    fn tsc_frequency(&self) -> u64 {
+        // The frequency that boot calibrated, which never changes afterwards, and which discovery's
+        // leaf 4000_0005h reports (`root::Facts::tsc_hz`).
+        tsc::hz()
     }
 
     fn armed(&self) -> u64 {
@@ -866,6 +870,8 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         let partition = u64::from(self.partition);
         if msr == MSR_GUEST_OS_ID {
             self.vps.guest_os_id(partition)
+        } else if msr == MSR_REFERENCE_TSC {
+            self.vps.reference_tsc(partition)
         } else {
             self.vps.hypercall_msr(partition)
         }
@@ -883,31 +889,27 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             write: access.write,
             execute: access.execute,
         };
-        const ANY: ept::Rights = ept::Rights {
-            read: false,
-            write: false,
-            execute: false,
-        };
         // The CPU holds its shootdown refresh back while it walks (`shootdown::withheld`): it acks
-        // no unmap before the walks end, so no table that they reach leaves the pool meanwhile.
+        // no unmap before the walk ends, so no table that it reaches leaves the pool meanwhile.
         let root = self.nested_root;
-        let mapped = shootdown::withheld(|| {
-            // SAFETY: the walks read only the child's nested tables, from their root, and end
+        let fault = shootdown::withheld(|| {
+            // SAFETY: the walk reads only the child's nested tables, from their root, and ends
             // within `withheld`, before the CPU refreshes its shootdown generation.
             let load = unsafe { space::direct_load() };
             // The tables are in the backend's nested format (EPT under VMX, NPT under SVM), whose
             // rights the walk reads as that format has them: NPT's NX bit and U/S bit aren't EPT's
-            // execute bit.
-            if ept::allows_in::<K::Nested, _>(&load, root, gpa, access) {
-                None
-            } else {
-                Some(ept::allows_in::<K::Nested, _>(&load, root, gpa, ANY))
-            }
+            // execute bit. One walk decides both whether the fault is spurious and whether the
+            // page is mapped, so that the message says what the tables held at one moment.
+            ept::fault_in::<K::Nested, _>(&load, root, gpa, access)
         });
-        match mapped {
-            None => true,
-            Some(mapped) => {
-                self.mapped = mapped;
+        match fault {
+            ept::Fault::Allowed => true,
+            ept::Fault::Denied => {
+                self.mapped = true;
+                false
+            }
+            ept::Fault::Unmapped => {
+                self.mapped = false;
                 false
             }
         }

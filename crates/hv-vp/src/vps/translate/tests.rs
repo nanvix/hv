@@ -17,6 +17,7 @@ use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
 use super::*;
+use crate::mitigation::tests::vendor;
 
 /// A child's memory that holds the words written to it and 0 elsewhere, in the guest frames that
 /// its address space maps, some of which it may not read.
@@ -63,6 +64,13 @@ const FEATURES: Features = Features {
     maxphyaddr: 46,
     page_1g: true,
     pse36: true,
+    amd: false,
+};
+
+/// The features of `FEATURES` on AMD's CPUs.
+const AMD: Features = Features {
+    amd: true,
+    ..FEATURES
 };
 
 /// Paging-structure entries' present, writable, user, and execute-disable flags.
@@ -192,6 +200,50 @@ fn a_reserved_bit_fails_the_walk() {
     let m = tables(P | RW | US | (1 << 50));
     let r = translate_gva(&FEATURES, &m, &long_mode(0), PAGE, 0);
     assert_eq!(r, (code::INVALID_PAGE_TABLE_FLAGS.0, 0));
+}
+
+#[test]
+fn amds_cpus_reserve_bit_8_of_the_pml4e_and_the_pml5e() {
+    const G: u64 = 1 << 8;
+    let success = (code::SUCCESS.0, 0xabc);
+    let invalid = (code::INVALID_PAGE_TABLE_FLAGS.0, 0);
+    // `tables`' PML4E for `PAGE`, and the PDPTE and the PDE below it, each with bit 8 set.
+    let entry = |table: u64, level: u64| table + 8 * ((PAGE >> (9 * level)) & 0x1ff);
+    for (at, next, on_amd) in [
+        (entry(0x1000, 3), 0x2000, invalid),
+        (entry(0x2000, 2), 0x3000, success),
+        (entry(0x3000, 1), 0x4000, success),
+    ] {
+        let mut m = tables(P | RW | US);
+        m.write(at, next | P | RW | US | G);
+        assert_eq!(translate_gva(&AMD, &m, &long_mode(0), PAGE, 0), on_amd);
+        assert_eq!(
+            translate_gva(&FEATURES, &m, &long_mode(0), PAGE, 0),
+            success
+        );
+    }
+    // With CR4.LA57, a PML5E at CR3's 0x5000 above those tables.
+    let five_level = VpRegs {
+        cr3: 0x5000,
+        cr4: (1 << 5) | (1 << 12),
+        ..long_mode(0)
+    };
+    let mut m = tables(P | RW | US);
+    m.write(0x5000, 0x1000 | P | RW | US | G);
+    assert_eq!(translate_gva(&AMD, &m, &five_level, PAGE, 0), invalid);
+    assert_eq!(translate_gva(&FEATURES, &m, &five_level, PAGE, 0), success);
+}
+
+#[test]
+fn amds_and_hygons_vendor_strings_select_amds_paging() {
+    for (name, amd) in [
+        (b"AuthenticAMD", true),
+        (b"HygonGenuine", true),
+        (b"GenuineIntel", false),
+    ] {
+        let [ebx, edx, ecx] = vendor(name);
+        assert_eq!(amd_vendor(ebx, edx, ecx), amd, "{}", name.escape_ascii());
+    }
 }
 
 #[test]

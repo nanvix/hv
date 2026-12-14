@@ -103,7 +103,7 @@ fn the_page_shows_each_register_as_a_read_gives_it_with_nothing_dirty() {
         assert_eq!(read(n), value, "register {n:#x}");
     }
     let mut page: Page = [0xa5; 4096];
-    encode::<Block, Heap>(&rec, &mut page);
+    encode::<Block, Heap>(&rec, u64::from(rec.cr8), &mut page);
     let u64_at = |off: usize| u64::from_le_bytes(page[off..off + 8].try_into().unwrap());
     let u128_at = |off: usize| u128::from_le_bytes(page[off..off + 16].try_into().unwrap());
     let version = u16::from_le_bytes(page[..2].try_into().unwrap());
@@ -148,4 +148,12 @@ fn the_page_shows_each_register_as_a_read_gives_it_with_nothing_dirty() {
     // The page's other bytes are as they were.
     let end = offset_of!(RegisterPage, reserved_end);
     assert!(page[end..].iter().all(|&b| b == 0xa5));
+    // The CR8 that the page shows is the one that it's given: a stage B VP's TPR's class, which its
+    // APIC side holds rather than its record. The other registers stay the record's.
+    let before = page;
+    encode::<Block, Heap>(&rec, 9, &mut page);
+    let cr8 = offset_of!(RegisterPage, cr8);
+    assert_eq!(page[cr8..cr8 + 8], 9u64.to_le_bytes());
+    assert_eq!(page[..cr8], before[..cr8]);
+    assert_eq!(page[cr8 + 8..], before[cr8 + 8..]);
 }

@@ -32,12 +32,14 @@ pub proof fn lemma_unobserved_env(s: State, step: Step, t: State, p: PartitionId
             route.target,
             t.vp(route.target),
         ),
-        Step::PlatformNmi { cpu } => {
+        Step::PlatformNmi { cpu } | Step::InterruptReturn { cpu, .. } => {
             let r = VpRef { partition: ROOT, index: cpu };
             lemma_keeps_view_vp(s, p, r, t.vp(r));
         },
         Step::Ipi { target, .. } => lemma_keeps_view_vp(s, p, target, t.vp(target)),
-        Step::Expire { vp, .. } => lemma_keeps_view_vp(s, p, vp, t.vp(vp)),
+        Step::Expire { vp, .. } | Step::InterruptVisit { vp, .. } => {
+            lemma_keeps_view_vp(s, p, vp, t.vp(vp));
+        },
         Step::Invalidate { partition } => lemma_keeps_view_shrunk(
             s,
             p,
@@ -78,7 +80,8 @@ pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionI
                 lemma_keeps_view_trans(s, stopped, resumed, p);
                 lemma_keeps_view_cpu(resumed, p, cpu, t.cpus[cpu]);
                 lemma_keeps_view_trans(s, resumed, t, p);
-            } else if crate::exit::page_exit(v, exit) || exit is FastCall || exit is FlushDone {
+            } else if crate::exit::page_exit(v, exit) || crate::exit::time::time_exit(v, exit)
+                || exit is FastCall || exit is FlushDone {
                 assert(t.partitions =~= s.partitions.insert(
                     v.partition,
                     t.partitions[v.partition],

@@ -200,12 +200,14 @@ fn write_hv(output: &mut Page, stats: &HvStats) -> (length: usize)
 /// their length.
 fn write_partition(output: &mut Page, stats: &PartitionStats) -> (length: usize)
     ensures
-        length == 24,
+        length == 32,
+        hv_spec::abi::decode::le_u64(final(output)@, 24) == stats.empty_destinations,
 {
     page::write_u64(output, 0, stats.vps);
     page::write_u64(output, 8, stats.mapped_pages);
     page::write_u64(output, 16, stats.pool_frames);
-    24
+    page::write_u64(output, 24, stats.empty_destinations);
+    32
 }
 
 /// Writes a VP's counters to the start of `output`, in `VpStats`' order, and returns their

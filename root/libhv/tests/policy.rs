@@ -471,6 +471,18 @@ fn asserts_destination_based_interrupts_in_stage_b() {
         },
     ];
     assert_eq!(fake.virtual_interrupts(id), taken);
+    fake.set_wake_set(id, WakeSet::default());
+    assert_eq!(
+        partition.assert_virtual_interrupt(msi).unwrap(),
+        WakeSet::default()
+    );
+    assert_eq!(partition.stats().unwrap().empty_destinations, 0);
+    fake.set_wake_set(id, None);
+    assert_eq!(
+        partition.assert_virtual_interrupt(msi).unwrap(),
+        WakeSet::default()
+    );
+    assert_eq!(partition.stats().unwrap().empty_destinations, 1);
     // A vector below 16, and a logical LINT0, which hv refuses.
     let refused = [
         VirtualInterrupt { vector: 2, ..msi },
@@ -488,6 +500,8 @@ fn asserts_destination_based_interrupts_in_stage_b() {
     let stage_a = hv.create_partition().unwrap();
     let error = stage_a.assert_virtual_interrupt(msi).unwrap_err();
     assert_eq!(error.status(), Some(Status::FEATURE_UNAVAILABLE));
+    assert_eq!(partition.stats().unwrap().empty_destinations, 1);
+    assert_eq!(stage_a.stats().unwrap().empty_destinations, 0);
 }
 
 #[test]

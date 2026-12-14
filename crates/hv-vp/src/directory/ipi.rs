@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Resolving an ICR within its sender's partition and notifying its fixed and NMI receivers.
+//! Resolving an ICR within its sender's partition and notifying its receivers: of a fixed or
+//! lowest-priority interrupt, an NMI, an INIT, or a SIPI.
 
 use hv_abi_verus::vp::WakeSet;
 use hv_shootdown::partition::Kick;
@@ -39,6 +40,32 @@ pub ghost struct Scan {
 pub ghost struct Trace {
     pub scan: Option<Scan>,
     pub receipts: Map<int, Entries>,
+}
+
+pub(crate) fn empty_wake() -> (w: WakeSet)
+    ensures
+        bits(w) == reported(None),
+{
+    let w = WakeSet([0;32]);
+    proof {
+        proofs::lemma_empty(w);
+    }
+    w
+}
+
+pub(crate) fn mark_wake(w: &mut WakeSet, i: u64)
+    requires
+        i < MAX_VPS,
+    ensures
+        bits(*final(w)) == bits(*old(w)).update(i as int, true),
+        bits(*final(w)).contains(true),
+{
+    let ghost before = *w;
+    let k = (i / 8) as usize;
+    w.0[k] |= 1u8 << (i % 8);
+    proof {
+        proofs::lemma_insert(before, *w, i);
+    }
 }
 
 impl<R, M: Records<R>> Directory<R, M> {
@@ -100,9 +127,10 @@ impl<R, M: Records<R>> Directory<R, M> {
         (targets, Ghost(Scan { slots, addressed: _addressed@, targets: targets@ }))
     }
 
-    /// Send the completed ICR's fixed interrupt or NMI. Return a run-page bitmap only for VPs
-    /// in this partition that received it while halted or waiting for a SIPI, or `None` if there
-    /// are no such VPs. Ask `kicks` to interrupt remote runners after releasing the receiver lock.
+    /// Send the completed ICR's fixed interrupt, NMI, INIT or SIPI. Return a run-page bitmap only
+    /// for VPs in this partition that received it while halted or waiting for a SIPI, or `None` if
+    /// there are no such VPs. Ask `kicks` to interrupt remote runners after releasing the receiver
+    /// lock.
     pub fn send_ipi<K: Kick>(
         &self,
         p: u64,
@@ -120,11 +148,8 @@ impl<R, M: Records<R>> Directory<R, M> {
             self.sent(p, s, icr, x2apic, reported(r.0), r.1@),
             r.0 is Some <==> reported(r.0).contains(true),
     {
-        let mut wake = WakeSet([0;32]);
+        let mut wake = empty_wake();
         let mut any = false;
-        proof {
-            proofs::lemma_empty(wake);
-        }
         let ghost mut receipts: Map<int, Entries> = Map::empty();
         let Some(pend) = decode(icr, x2apic) else {
             return (None, Ghost(Trace { scan: None, receipts }));
@@ -153,12 +178,7 @@ impl<R, M: Records<R>> Directory<R, M> {
                 }
                 if let Some(d) = d {
                     if !matches!(d.activity, Activity::Active) {
-                        let ghost before = wake;
-                        let k = (i / 8) as usize;
-                        wake.0[k] |= 1u8 << (i % 8);
-                        proof {
-                            proofs::lemma_insert(before, wake, i);
-                        }
+                        mark_wake(&mut wake, i);
                         any = true;
                     }
                     match d.runner {

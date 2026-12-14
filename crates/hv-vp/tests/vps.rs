@@ -11,7 +11,7 @@
 mod mock;
 
 use std::alloc::{GlobalAlloc, Layout, System, alloc_zeroed};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use hv_abi_verus::boot::PARTITION_BYTES;
 use hv_abi_verus::register::register_name as name;
@@ -20,6 +20,7 @@ use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::mem::DirectMem;
+use hv_partition::ports::interrupt::{Kind, Outcome, Request, SetupInterrupts};
 use hv_partition::ports::vps::{ApicRegs, Running};
 use hv_partition::ports::{HostRam, NoMemory, Vps};
 use hv_virt::block::ControlBlock;
@@ -28,6 +29,8 @@ use hv_virt::guest::{Activity, Reg};
 use hv_vlapic::registers::Effect;
 use hv_vlapic::regs::VERSION;
 use hv_vp::apic::Local;
+use hv_vp::apic::access::{self, Access, apply};
+use hv_vp::apic::send::{Pend, Sender};
 use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Phase, Records};
 use hv_vp::exits::MsrRules;
@@ -56,6 +59,8 @@ const EPT: u64 = 0x10_0000;
 const RUN_PAGE: [u64; 2] = [0x80, 0x81];
 /// The RAM frames of the tests' physical memory, from frame 0.
 const FRAMES: u64 = 0x20;
+/// The TSC's frequency, 1 GHz, at which the reference TSC page's scale is 100 ns a tick.
+const GHZ: u64 = 1_000_000_000;
 /// What hv-abi's `PARTITION_BYTES` leaves for each partition beyond its VP slots and port: its
 /// state in the EPT invalidation protocol, with a flushed generation for each of hv's at most 64
 /// CPUs (512 bytes), and its slot in the partition table.
@@ -68,6 +73,10 @@ thread_local! {
     static ALLOCATED: Cell<usize> = const { Cell::new(0) };
     /// The CPUs for which the port requested a timer rearm during this call.
     static REARMS: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
+    /// The bytes that the port last wrote to the root's RAM: a VP's register page.
+    static WRITTEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// The reference TSC pages that the port wrote: their root page, sequence, and scale.
+    static TSC_PAGES: RefCell<Vec<(u64, u32, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The system's allocator, which counts the bytes that it hands out on each thread.
@@ -129,12 +138,16 @@ impl Blocks<Block> for Host {
         unreachable!()
     }
 
-    unsafe fn write_root(_: u64, _: &[u8]) {
-        unreachable!()
+    unsafe fn write_root(_: u64, bytes: &[u8]) {
+        WRITTEN.with(|written| *written.borrow_mut() = bytes.to_vec());
     }
 
     unsafe fn write_hypercall_page(_: u64) {
         unreachable!()
+    }
+
+    unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64) {
+        TSC_PAGES.with_borrow_mut(|pages| pages.push((page, sequence, scale)));
     }
 
     fn cpuid(_: u32, _: u32) -> [u32; 4] {
@@ -143,6 +156,10 @@ impl Blocks<Block> for Host {
 
     fn tsc() -> u64 {
         0
+    }
+
+    fn tsc_frequency() -> u64 {
+        GHZ
     }
 
     fn defer_tsc_rearms(words: &[u64], _: hv_vp::directory::rearm::RearmCpus) {
@@ -267,6 +284,44 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     assert_eq!(directory.phase(P.into()), Phase::None);
 }
 
+#[test]
+fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
+    let (mut port, directory, frames) = port(0..0);
+    let scale = u64::MAX / 100;
+    // A page at root page 5, a write that disables it, which writes no page, and one at 6.
+    port.set_page_msrs(&frames, P, (0, 0), 0x5001, Some(5), None);
+    port.set_page_msrs(&frames, P, (0, 0), 0x5000, None, None);
+    port.set_page_msrs(&frames, P, (0, 0), 0x6001, Some(6), None);
+    assert_eq!(TSC_PAGES.take(), [(5, 1, scale), (6, 2, scale)]);
+    assert_eq!(port.tsc_page_msr(P), 0x6001);
+    assert_eq!(directory.reference_tsc(P.into()), 0x6001);
+    // A write of the hypercall page's MSRs passes the reference TSC MSR that the port holds and no
+    // page, as the partition table's callers do: the MSR and its mirror stay, no page is written,
+    // and the next page takes the next sequence number.
+    let page = (0x8100_0000_0000_0000, 0x1001);
+    port.set_page_msrs(&frames, P, page, port.tsc_page_msr(P), None, None);
+    assert!(TSC_PAGES.take().is_empty());
+    assert_eq!(
+        (
+            port.page_msrs(P),
+            port.tsc_page_msr(P),
+            directory.reference_tsc(P.into())
+        ),
+        (page, 0x6001, 0x6001)
+    );
+    port.set_page_msrs(&frames, P, page, 0x6001, Some(6), None);
+    assert_eq!(TSC_PAGES.take(), [(6, 3, scale)]);
+    // A new child in the slot starts over.
+    port.close(P);
+    port.open(P);
+    assert_eq!(
+        (port.tsc_page_msr(P), directory.reference_tsc(P.into())),
+        (0, 0)
+    );
+    port.set_page_msrs(&frames, P, (0, 0), 0x7001, Some(7), None);
+    assert_eq!(TSC_PAGES.take(), [(7, 1, scale)]);
+}
+
 /// IA32_APIC_BASE of the APIC side that VP `i` of `P`'s slot holds, if it holds one.
 fn apic_base(directory: &VpDirectory, i: u64) -> Option<u64> {
     let (lock, _) = directory.slot(P.into(), i).local();
@@ -351,6 +406,27 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
     b6.park(c6);
     port.set_tsc_offset(P, 0);
     assert_eq!(REARMS.take(), [1 << 1, 0]);
+    // SetVpRegisters' offset, which comes with the hypercall page's MSRs in one write, rearms
+    // them the same way, and an unchanged one rearms none.
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0x8100_0000_0000_0000, 0x1001),
+        0,
+        None,
+        Some(300),
+    );
+    assert_eq!(directory.tsc_offset(P.into()), 300);
+    assert_eq!(REARMS.take(), [1 << 1, 0]);
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0x8100_0000_0000_0000, 0x1001),
+        0,
+        None,
+        Some(300),
+    );
+    assert_eq!(REARMS.take(), [0, 0]);
     b0.park(c0);
     a.park(ca);
     peer.park(cp);
@@ -423,11 +499,41 @@ fn a_call_that_activates_a_shut_down_vp_lets_dispatches_take_it() {
     slot.park(claim);
 }
 
+struct NoKick;
+
+impl hv_shootdown::partition::Kick for NoKick {
+    fn kick(&self, _: usize) {
+        panic!("no remote VP should be running");
+    }
+}
+
+#[test]
+fn empty_destinations_belong_to_one_lifetime_of_one_child() {
+    let (mut port, directory, _) = port([]);
+    let other = P + 1;
+    port.open(other);
+    port.finalize(P);
+    port.finalize(other);
+    for p in [P, other, P] {
+        directory.deliver_nmi(p.into(), 0, 0, false, &NoKick);
+    }
+    assert_eq!(
+        (port.empty_destinations(P), port.empty_destinations(other)),
+        (2, 1)
+    );
+    port.close(P);
+    port.open(P);
+    assert_eq!(
+        (port.empty_destinations(P), port.empty_destinations(other)),
+        (0, 1)
+    );
+}
+
 #[test]
 fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
-    let (mut port, directory, _frames) = port([]);
+    let (mut port, directory, frames) = port([]);
     assert_eq!(port.page_msrs(P), (0, 0));
-    port.set_page_msrs(P, 0x8100_0000_0000_0000, 0x1001);
+    port.set_page_msrs(&frames, P, (0x8100_0000_0000_0000, 0x1001), 0, None, None);
     assert_eq!(port.page_msrs(P), (0x8100_0000_0000_0000, 0x1001));
     // DispatchVp reads the directory's copy without the lock.
     let mirror = |d: &VpDirectory| (d.guest_os_id(P.into()), d.hypercall_msr(P.into()));
@@ -439,27 +545,39 @@ fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
 }
 
 #[test]
-fn hv_keeps_a_childs_hypercall_page_only_when_its_msr_policy_holds_both_of_the_pages_msrs() {
+fn hv_keeps_a_childs_pages_only_when_its_msr_policy_holds_all_of_a_pages_msrs() {
     let (mut port, _directory, _frames) = port([]);
     // The default policy holds none of the hypervisor range's MSRs.
-    assert!(!port.keeps_page(P));
+    assert!(!port.keeps_page(P) && !port.keeps_tsc_page(P));
+    // The hypercall page's MSRs are 4000_0000h and 4000_0001h, and reference time's 4000_0020h
+    // and 4000_0021h.
     for (ranges, keeps) in [
-        (&[(0x4000_0000, 0x4000_0001)][..], true),
+        (&[(0x4000_0000, 0x4000_0001)][..], (true, false)),
         (
             &[(0x4000_0001, 0x4000_0001), (0x4000_0000, 0x4000_0000)][..],
-            true,
+            (true, false),
         ),
-        (&[(0x4000_0001, 0x4000_0001)][..], false),
-        (&[(0x174, 0x176)][..], false),
+        (&[(0x4000_0001, 0x4000_0001)][..], (false, false)),
+        (&[(0x4000_0020, 0x4000_0021)][..], (false, true)),
+        (
+            &[(0x4000_0021, 0x4000_0021), (0x4000_0000, 0x4000_0020)][..],
+            (true, true),
+        ),
+        (&[(0x4000_0021, 0x4000_0021)][..], (false, false)),
+        (&[(0x174, 0x176)][..], (false, false)),
     ] {
         port.set_msr_policy(P, ranges);
-        assert_eq!(port.keeps_page(P), keeps, "{ranges:x?}");
+        assert_eq!(
+            (port.keeps_page(P), port.keeps_tsc_page(P)),
+            keeps,
+            "{ranges:x?}"
+        );
     }
     // A child that takes the slot next starts with the default policy again.
-    port.set_msr_policy(P, &[(0x4000_0000, 0x4000_0001)]);
+    port.set_msr_policy(P, &[(0x4000_0000, 0x4000_0021)]);
     port.close(P);
     port.open(P);
-    assert!(!port.keeps_page(P));
+    assert!(!port.keeps_page(P) && !port.keeps_tsc_page(P));
 }
 
 /// The bytes that a VP directory and its port allocate for `ids` partition identifiers.
@@ -585,6 +703,421 @@ fn a_stage_b_vp_in_setup_reads_its_records_apic_side() {
 }
 
 #[test]
+fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
+    let (mut port, directory, mut frames) = port(1..=8);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], true),
+        Ok(())
+    );
+    // A VP-addressed NMI bypasses even the globally disabled APIC. Re-enabling it resets
+    // the IRR, not the NMI; the stage A slot word must never receive a copy.
+    assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0000)]).0);
+    port.assert(P, 1, 2);
+    assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0800)]).0);
+    assert!(!directory.slot(P.into(), 1).events().nmi);
+    let state = port.get_apic_state(P, 1);
+    assert_eq!((state[0], state[21]), (1 << 24, 4));
+    assert_eq!(port.get_apic_state(P, 0)[21], 0);
+    port.finalize(P);
+    on_side(directory, 0, |l| assert!(!l.nmi));
+    on_side(directory, 1, |l| assert!(l.nmi));
+}
+
+fn setup_interrupt(port: &mut impl SetupInterrupts, q: Request) -> Option<Outcome> {
+    port.deliver_setup_interrupt(P, q, Ghost::assume_new())
+        .map(|(out, _)| out)
+}
+
+#[test]
+fn invalid_finalized_requests_neither_touch_a_side_nor_count_a_miss() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0c00)]).0);
+    let mut state = port.get_apic_state(P, 1);
+    state[4] |= 0x100;
+    assert!(port.set_apic_state(P, 1, &state, true).0);
+    port.finalize(P);
+    let base = Request {
+        kind: Kind::Fixed,
+        dest: 1,
+        logical: false,
+        vector: 0x51,
+        level: true,
+    };
+    for dest in [1, 7] {
+        for kind in [Kind::Fixed, Kind::LowestPriority] {
+            for vector in [15, 256, 0x151] {
+                let q = Request {
+                    kind,
+                    dest,
+                    vector,
+                    ..base
+                };
+                assert!(port.deliver_finalized_interrupt(P, 0, q, &NoKick).is_none());
+            }
+        }
+        for kind in [Kind::Lint0, Kind::Lint1] {
+            let q = Request {
+                kind,
+                dest,
+                logical: true,
+                ..base
+            };
+            assert!(port.deliver_finalized_interrupt(P, 0, q, &NoKick).is_none());
+        }
+    }
+    on_side(directory, 1, |l| {
+        assert_eq!(
+            l.vlapic.rdmsr(0x822),
+            Some(0),
+            "the truncated vector did not pend"
+        );
+        assert!(!l.nmi);
+    });
+    assert_eq!(port.empty_destinations(P), 0);
+    let q = Request { dest: 7, ..base };
+    let (out, _) = port.deliver_finalized_interrupt(P, 0, q, &NoKick).unwrap();
+    assert!(out.empty_destination);
+    assert_eq!(out.wake.0, [0; 32]);
+    assert_eq!(port.empty_destinations(P), 1);
+}
+
+#[test]
+fn finalized_port_routes_bus_requests_and_physical_pins_to_their_own_scans() {
+    let (mut port, directory, mut frames) = port(1..=12);
+    for (i, start) in [(7, 0x80), (8, 0x82), (9, 0x84)] {
+        assert_eq!(
+            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+        let base = if i == 9 { 0xfee0_0000 } else { 0xfee0_0c00 };
+        assert!(
+            port.set_apic(
+                P,
+                i,
+                &[
+                    (name::APIC_BASE.0, base),
+                    (name::INTERNAL_ACTIVITY_STATE.0, 2)
+                ]
+            )
+            .0
+        );
+        if i != 9 {
+            let mut s = port.get_apic_state(P, i);
+            s[4] |= 0x100;
+            assert!(port.set_apic_state(P, i, &s, true).0);
+        }
+    }
+    port.finalize(P);
+    let send = |kind, dest, logical, vector| {
+        let q = Request {
+            kind,
+            dest,
+            logical,
+            vector,
+            level: true,
+        };
+        let (out, _) = port
+            .deliver_finalized_interrupt(P, CPU, q, &NoKick)
+            .unwrap();
+        assert!(!out.empty_destination);
+        out.wake.0
+    };
+    let both = (1 << 7) | (1 << 8);
+    let mut wake = [0; 32];
+    wake[0] = 0x80;
+    assert_eq!(send(Kind::LowestPriority, both, true, 0x51), wake);
+    wake[1] = 1;
+    assert_eq!(send(Kind::Fixed, both, true, 0x52), wake);
+    for (i, bits) in [(7, 0x6_0000), (8, 0x4_0000)] {
+        on_side(directory, i, |l| {
+            assert_eq!(l.vlapic.rdmsr(0x822), Some(bits), "IRR");
+            assert_eq!(l.vlapic.rdmsr(0x81a), Some(bits), "TMR");
+        });
+    }
+    wake[0] = 0;
+    let slot = directory.slot(P.into(), 8);
+    let running = slot.run(slot.hold(CPU).unwrap(), CPU);
+    assert_eq!(send(Kind::Nmi, 8, false, u32::MAX), wake);
+    slot.park(running);
+    on_side(directory, 8, |l| assert!(l.nmi));
+    assert_eq!(send(Kind::Lint0, 9, false, u32::MAX), [0; 32]);
+    on_side(directory, 9, |l| assert!(!l.nmi));
+    wake[1] = 2;
+    assert_eq!(send(Kind::Lint1, 9, false, u32::MAX), wake);
+    on_side(directory, 9, |l| assert!(l.nmi));
+    assert_eq!(port.empty_destinations(P), 0);
+}
+
+#[test]
+fn invalid_setup_requests_neither_deliver_nor_count_a_miss() {
+    let (mut port, _, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    let mut before = port.get_apic_state(P, 1);
+    before[4] |= 0x100;
+    assert!(port.set_apic_state(P, 1, &before, true).0);
+    let base = Request {
+        kind: Kind::Fixed,
+        dest: 1,
+        logical: false,
+        vector: 16,
+        level: false,
+    };
+    for dest in [1, 7] {
+        for kind in [Kind::Fixed, Kind::LowestPriority] {
+            for vector in [15, 256, 0x151] {
+                let q = Request {
+                    kind,
+                    dest,
+                    vector,
+                    ..base
+                };
+                assert!(setup_interrupt(&mut port, q).is_none());
+            }
+        }
+        for kind in [Kind::Lint0, Kind::Lint1] {
+            let q = Request {
+                kind,
+                dest,
+                logical: true,
+                ..base
+            };
+            assert!(setup_interrupt(&mut port, q).is_none());
+        }
+    }
+    assert_eq!(port.get_apic_state(P, 1), before);
+    assert_eq!(port.empty_destinations(P), 0);
+    for vector in [16, 255] {
+        let out = setup_interrupt(&mut port, Request { vector, ..base }).unwrap();
+        assert!(!out.empty_destination);
+    }
+    let after = port.get_apic_state(P, 1);
+    assert_eq!((after[21], after[28]), (1 << 16, 1 << 31));
+}
+
+#[test]
+fn setup_bus_nmis_match_claimed_records_before_their_slots_have_sides() {
+    let (mut port, directory, mut frames) = port(1..=16);
+    let send = |port: &mut Port, dest, logical| {
+        setup_interrupt(
+            port,
+            Request {
+                kind: Kind::Nmi,
+                dest,
+                logical,
+                vector: u32::MAX,
+                level: true,
+            },
+        )
+        .unwrap()
+    };
+    assert!(send(&mut port, 0xff, false).empty_destination);
+    port.open(2);
+    for (p, i, start) in [(P, 7, 0x80), (P, 8, 0x82), (P, 255, 0x84), (2, 7, 0x86)] {
+        assert_eq!(
+            port.create(&mut frames, p, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+    }
+    let base = name::APIC_BASE.0;
+    let activity = name::INTERNAL_ACTIVITY_STATE.0;
+    for (p, i, id, state) in [(P, 7, 9, 2), (P, 8, 8, 1), (2, 7, 9, 2)] {
+        assert!(
+            port.set_apic(
+                p,
+                i,
+                &[
+                    (name::INITIAL_APIC_ID.0, id),
+                    (base, 0xfee0_0c00),
+                    (activity, state)
+                ]
+            )
+            .0
+        );
+    }
+    assert!(port.set_apic(P, 255, &[(base, 0xfee0_0000)]).0);
+
+    let miss = send(&mut port, 255, false);
+    assert!(miss.empty_destination);
+    assert_eq!(miss.wake.0, [0; 32]);
+    let mut wake = [0; 32];
+    wake[0] = 0x80;
+    let physical = send(&mut port, 9, false);
+    assert_eq!(
+        physical.wake.0, wake,
+        "the APIC ID need not be the VP index"
+    );
+    assert_eq!(port.get_apic_state(P, 8)[21] & 4, 0);
+    for _ in 0..2 {
+        let out = send(&mut port, (1 << 9) | (1 << 8), true);
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, wake, "only the halted VP, even on a repeat");
+    }
+    assert_eq!(port.empty_destinations(P), 2);
+    assert_eq!(port.empty_destinations(2), 0);
+    for i in [7, 8] {
+        assert_eq!(port.get_apic_state(P, i)[21] & 4, 4);
+        assert!(!directory.slot(P.into(), i.into()).events().nmi);
+    }
+    assert_eq!(port.get_apic_state(2, 7)[21] & 4, 0);
+    port.finalize(P);
+    for (i, pending) in [(7, true), (8, true), (255, false)] {
+        on_side(directory, i, |l| assert_eq!(l.nmi, pending));
+    }
+}
+
+#[test]
+fn a_setup_fixed_interrupt_never_reaches_the_stage_a_slot() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    port.assert(P, 1, 2);
+    let before = port.get_apic_state(P, 1);
+    assert_eq!((before[4], before[21]), (0xff, 4));
+    port.assert(P, 1, 0x30);
+    assert_eq!(
+        port.get_apic_state(P, 1),
+        before,
+        "the disabled SVR drops it"
+    );
+    let slot = directory.slot(P.into(), 1);
+    assert_eq!(slot.events().interrupt, None);
+    port.finalize(P);
+    assert_eq!(slot.events().interrupt, None);
+    on_side(directory, 1, |l| assert!(l.nmi));
+}
+
+#[test]
+fn setup_fixed_delivery_distinguishes_named_drops_and_keeps_the_trigger_mode() {
+    let (mut port, directory, mut frames) = port(1..=12);
+    for (i, start) in [(3, 0x80), (6, 0x82), (9, 0x84)] {
+        assert_eq!(
+            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+        assert!(port.set_apic(P, i, &[(name::APIC_BASE.0, 0xfee0_0c00)]).0);
+        if i != 3 {
+            let mut s = port.get_apic_state(P, i);
+            s[4] |= 0x100;
+            assert!(port.set_apic_state(P, i, &s, true).0);
+        }
+        if i != 9 {
+            assert!(
+                port.set_apic(P, i, &[(name::INTERNAL_ACTIVITY_STATE.0, 2)])
+                    .0
+            );
+        }
+    }
+    let send = |port: &mut Port, dest, logical, level| {
+        let q = Request {
+            kind: Kind::Fixed,
+            dest,
+            logical,
+            vector: 0x51,
+            level,
+        };
+        setup_interrupt(port, q).unwrap()
+    };
+    let drop = send(&mut port, 3, false, true);
+    assert!(!drop.empty_destination);
+    assert_eq!(drop.wake.0, [0; 32]);
+    assert_eq!(port.empty_destinations(P), 0);
+    assert!(send(&mut port, 4, false, true).empty_destination);
+    let mut wake = [0; 32];
+    wake[0] = 1 << 6;
+    for _ in 0..2 {
+        let out = send(&mut port, (1 << 3) | (1 << 6) | (1 << 9), true, true);
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, wake, "a repeat still reaches the halted VP");
+    }
+    // Vector 51h is bit 17 of IRR and TMR word 2. A later edge clears only its receiver's TMR bit.
+    for (i, bit) in [(3, 0), (6, 1 << 17), (9, 1 << 17)] {
+        let s = port.get_apic_state(P, i);
+        assert_eq!((s[23], s[15]), (bit, bit));
+        assert_eq!(directory.slot(P.into(), i.into()).events().interrupt, None);
+    }
+    assert_eq!(send(&mut port, 6, false, false).wake.0, wake);
+    assert_eq!(port.empty_destinations(P), 1);
+    port.finalize(P);
+    for (i, tmr) in [(6, 0), (9, 1 << 17)] {
+        assert_eq!(port.hold(P, i, ME), Ok(()));
+        let s = port.get_apic_state(P, i);
+        assert_eq!((s[23], s[15]), (1 << 17, tmr));
+        port.release();
+    }
+}
+
+#[test]
+fn setup_lowest_delivers_to_one_enabled_match_or_drops_at_the_disabled_fallback() {
+    let (mut port, directory, mut frames) = port(1..=12);
+    for (i, start) in [(9, 0x80), (6, 0x82), (3, 0x84)] {
+        assert_eq!(
+            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+        let activity = if i == 6 { 0 } else { 2 };
+        assert!(
+            port.set_apic(
+                P,
+                i,
+                &[
+                    (name::APIC_BASE.0, 0xfee0_0c00),
+                    (name::INTERNAL_ACTIVITY_STATE.0, activity),
+                ]
+            )
+            .0
+        );
+    }
+    let send = |port: &mut Port, dest, level| {
+        let q = Request {
+            kind: Kind::LowestPriority,
+            dest,
+            logical: true,
+            vector: 0x51,
+            level,
+        };
+        setup_interrupt(port, q).unwrap()
+    };
+    let names = (1 << 3) | (1 << 6) | (1 << 9);
+    assert!(send(&mut port, 1 << 7, false).empty_destination);
+    let fallback = send(&mut port, names, true);
+    assert!(!fallback.empty_destination);
+    assert_eq!(fallback.wake.0, [0; 32]);
+    for i in [3, 6, 9] {
+        let mut s = port.get_apic_state(P, i);
+        assert_eq!((s[23], s[15]), (0, 0));
+        if i != 3 {
+            s[4] |= 0x100;
+            assert!(port.set_apic_state(P, i, &s, true).0);
+        }
+    }
+    let active = send(&mut port, names, true);
+    assert!(!active.empty_destination);
+    assert_eq!(
+        active.wake.0, [0; 32],
+        "active VP 6 wins before halted VP 9"
+    );
+    for (i, expected) in [(3, 0), (6, 1 << 17), (9, 0)] {
+        let s = port.get_apic_state(P, i);
+        assert_eq!((s[23], s[15]), (expected, expected));
+    }
+    let mut wake = [0; 32];
+    wake[1] = 1 << 1;
+    for _ in 0..2 {
+        let out = send(&mut port, (1 << 3) | (1 << 9), false);
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, wake, "VP 9 takes even a repeated vector");
+    }
+    assert_eq!(port.empty_destinations(P), 1);
+    assert_eq!(directory.slot(P.into(), 9).events().interrupt, None);
+    port.finalize(P);
+    assert_eq!(port.hold(P, 9, ME), Ok(()));
+    let s = port.get_apic_state(P, 9);
+    assert_eq!((s[23], s[15]), (1 << 17, 0));
+    port.release();
+}
+
+#[test]
 fn a_held_stage_b_vp_reads_its_slots_apic_side_as_the_hold_finds_it() {
     let (mut port, directory, mut frames) = port(1..=4);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
@@ -613,6 +1146,121 @@ fn a_shut_down_stage_b_vp_reads_its_internal_activity_state_as_0() {
     port.park_shut(P, 0, claim);
     assert_eq!(port.hold(P, 0, ME), Ok(()));
     assert_eq!(port.get_apic(P, 0).activity, 0);
+    port.release();
+}
+
+#[test]
+fn the_ports_refresh_of_a_shut_down_stage_b_vp_leaves_its_side_not_halted() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert!(port.set_apic(P, 0, &[(name::APIC_BASE.0, 0xfee0_0c00)]).0);
+    let mut state = port.get_apic_state(P, 0);
+    state[4] |= 0x100;
+    assert!(port.set_apic_state(P, 0, &state, true).0);
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 0);
+    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+    // A run that left the side halted, and a shutdown that only the record holds.
+    on_side(directory, 0, |l| l.activity = hv_vp::apic::Activity::Halted);
+    claim.get_mut().block.set_activity(Activity::Shutdown);
+    port.park_shut(P, 0, claim);
+    // The port's first hold refreshes its view, and leaves the side active.
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    on_side(directory, 0, |l| {
+        assert_eq!(l.activity, hv_vp::apic::Activity::Active);
+        assert!(!l.dirty);
+    });
+    port.release();
+    // Parked shut by the port, the VP takes the VMM's fixed interrupt and NMI, without a wake.
+    for (kind, vector) in [(Kind::Fixed, 0x51), (Kind::Nmi, 0)] {
+        let q = Request {
+            kind,
+            dest: 0,
+            logical: false,
+            vector,
+            level: false,
+        };
+        let (out, _) = port.deliver_finalized_interrupt(P, 0, q, &NoKick).unwrap();
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, [0; 32]);
+    }
+    on_side(directory, 0, |l| {
+        assert_eq!(l.vlapic.pending(), Some(0x51));
+        assert!(l.nmi);
+        assert!(!l.dirty, "deliveries leave the side clean");
+    });
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(port.get_apic(P, 0).activity, 0);
+    port.release();
+}
+
+#[test]
+fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    // The vLAPIC is software-enabled, so that fixed IPIs pend.
+    let mut s = port.get_apic_state(P, 0);
+    s[4] = 0x1ff;
+    assert!(port.set_apic_state(P, 0, &s, true).0);
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 0);
+    let (lock, history) = slot.local();
+    let ipi = |vector| {
+        let fixed = Pend::Fixed {
+            vector,
+            level: false,
+        };
+        let sender = Sender::Ipi(Ghost::assume_new());
+        assert!(slot.deliver(Ghost::assume_new(), sender, fixed).0.is_some());
+    };
+    // The run's MOV to CR8 writes the side, which marks it dirty, and an IPI pends a vector. Then a
+    // triple fault shuts the VP down, and hv's glue parks it shut.
+    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+    let (wrote, _) = apply(lock, history, Ghost::assume_new(), Access::Cr8Write, 3, 39);
+    assert!(matches!(wrote, access::Outcome::Written(_)));
+    ipi(0x41);
+    claim.get_mut().block.set_activity(Activity::Shutdown);
+    port.park_shut(P, 0, claim);
+    on_side(directory, 0, |l| assert!(l.dirty));
+    // Parked shut, the VP still takes IPIs. The first hold refreshes its view from the side, and
+    // marks the side, so the calls that check it read it.
+    ipi(0x42);
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    on_side(directory, 0, |l| assert!(!l.dirty));
+    let regs = port.get_apic(P, 0);
+    assert_eq!((regs.cr8, regs.activity), (3, 0));
+    assert_eq!(port.get_apic_state(P, 0)[23] & 0b110, 0b110);
+    port.release();
+    // Parked shut by the port, it takes another IPI, which leaves the side clean, as the port's
+    // writes do, SetVpState's check alone included, and keeps the vectors that the view had.
+    ipi(0x43);
+    on_side(directory, 0, |l| assert!(!l.dirty));
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    let s = port.get_apic_state(P, 0);
+    assert_eq!(s[23] & 0b1110, 0b1110);
+    for take in [false, true] {
+        assert!(port.set_apic_state(P, 0, &s, take).0);
+        on_side(directory, 0, |l| assert!(!l.dirty));
+    }
+    assert!(port.set_apic(P, 0, &[(name::CR8.0, 3)]).0);
+    on_side(directory, 0, |l| assert!(!l.dirty));
+    assert_eq!(port.get_apic(P, 0).cr8, 3);
+    port.release();
+    // DeleteVp's write of no side, then FinalizePartition's of the next VP's side in the slot, mark
+    // it dirty too. A run that only shuts that VP down leaves it so, and again the first hold marks
+    // the side before the calls that check it.
+    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
+    port.close(P);
+    port.open(P);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    port.finalize(P);
+    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+    claim.get_mut().block.set_activity(Activity::Shutdown);
+    port.park_shut(P, 0, claim);
+    on_side(directory, 0, |l| assert!(l.dirty));
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    on_side(directory, 0, |l| assert!(!l.dirty));
+    assert_eq!(port.get_apic(P, 0), apic_regs(0xfee0_0900, 0, 0, 0, 0));
     port.release();
 }
 
@@ -662,6 +1310,40 @@ fn a_held_stage_b_vp_writes_its_slots_side_and_only_an_activity_write_drops_the_
     });
 }
 
+/// The CR8 that VP `i` of `P`'s register page shows once the port rewrites it: its word 47.
+fn page_cr8(port: &Port, i: u32) -> u64 {
+    let _ = port.rewrite_page(P, i);
+    let page = WRITTEN.with(RefCell::take);
+    u64::from_le_bytes(page[8 * 47..8 * 48].try_into().unwrap())
+}
+
+#[test]
+fn a_stage_b_vps_register_page_shows_its_tprs_class_as_cr8() {
+    let (mut port, directory, mut frames) = port(1..=8);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], false),
+        Ok(())
+    );
+    // A stage A VP's page shows its record's CR8.
+    port.set(P, 1, name::CR8.0, 4);
+    assert_eq!(page_cr8(&port, 1), 4);
+    // A stage B VP's shows the class of its side's TPR, which its record's CR8 doesn't reach: 0 at
+    // power-up, then what the side's write of CR8 left.
+    port.set(P, 0, name::CR8.0, 9);
+    assert_eq!(page_cr8(&port, 0), 0);
+    assert!(port.set_apic(P, 0, &[(name::CR8.0, 5)]).0);
+    assert_eq!(page_cr8(&port, 0), 5);
+    port.finalize(P);
+    // A run sets the TPR's class to 3, which the next hold reads from the side.
+    on_side(directory, 0, |l| assert!(l.vlapic.set_cr8(3)));
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(page_cr8(&port, 0), 3);
+    assert!(port.set_apic(P, 0, &[(name::CR8.0, 6)]).0);
+    assert_eq!(page_cr8(&port, 0), 6);
+    port.release();
+}
+
 #[test]
 fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
     let (mut port, directory, mut frames) = port(1..=4);
@@ -692,6 +1374,176 @@ fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
         slot.park(claim);
         on_side(directory, 0, |l| assert_eq!(l.activity, side));
     }
+}
+
+#[test]
+fn a_setup_apic_restore_updates_only_the_claimed_side_and_its_cached_registers() {
+    let (mut port, _, mut frames) = port(1..=8);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    assert_eq!(
+        port.create(&mut frames, P, 1, EPT, [0x82, 0x83], true),
+        Ok(())
+    );
+    let other = port.get_apic_state(P, 0);
+    port.assert(P, 1, 2);
+    let mut armed = port.get_apic_state(P, 1);
+    (armed[4], armed[32]) = (0x1ff, 0x4_0040); // Enabled, in TSC-deadline mode.
+    assert!(port.set_apic_state(P, 1, &armed, true).0);
+    assert!(
+        port.set_apic(P, 1, &[(name::TSC_DEADLINE.0, 1000), (name::CR8.0, 5)])
+            .0
+    );
+    let mut restored = armed;
+    (restored[21], restored[23], restored[32]) = (0, 1, 0x40);
+    assert!(!port.set_apic_state(P, 1, &other, true).0, "wrong APIC ID");
+    assert!(port.set_apic_state(P, 1, &restored, false).0);
+    assert_eq!(port.get_apic_state(P, 1), armed);
+    assert_eq!(port.get(P, 1, name::TSC_DEADLINE.0), 1000);
+    assert!(port.set_apic_state(P, 1, &restored, true).0);
+    assert_eq!(port.get(P, 1, name::TSC_DEADLINE.0), 0);
+    assert_eq!(page_cr8(&port, 1), 5);
+    assert_eq!(port.get_apic_state(P, 0), other);
+    // Each VP's side keeps its APIC state and the registers that it holds, its activity among
+    // them, through finalization: VP 0 waits for a SIPI, and VP 1 is active.
+    assert!(
+        port.set_apic(P, 0, &[(name::INTERNAL_ACTIVITY_STATE.0, 1)])
+            .0
+    );
+    let setup = [port.get_apic(P, 0), port.get_apic(P, 1)];
+    assert_eq!((setup[0].activity, setup[1].activity), (1, 0));
+    port.finalize(P);
+    for (i, state) in [(0, other), (1, restored)] {
+        assert_eq!(port.hold(P, i, ME), Ok(()));
+        assert_eq!(port.get_apic_state(P, i), state);
+        assert_eq!(port.get_apic(P, i), setup[i as usize]);
+        port.release();
+    }
+}
+
+#[test]
+fn setup_lint_matches_the_full_pin_id_even_off_the_apic_bus() {
+    let (mut port, directory, mut frames) = port(1..=12);
+    port.open(2);
+    for (p, i, start, activity) in [(P, 7, 0x80, 1), (P, 10, 0x82, 2), (2, 7, 0x84, 2)] {
+        assert_eq!(
+            port.create(&mut frames, p, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+        assert!(
+            port.set_apic(
+                p,
+                i,
+                &[
+                    (name::INITIAL_APIC_ID.0, 0x107),
+                    (name::APIC_BASE.0, 0xfee0_0000),
+                    (name::INTERNAL_ACTIVITY_STATE.0, activity),
+                ]
+            )
+            .0
+        );
+    }
+    let pulse = |port: &mut Port, dest, kind| {
+        setup_interrupt(
+            port,
+            Request {
+                kind,
+                dest,
+                logical: false,
+                vector: u32::MAX,
+                level: true,
+            },
+        )
+        .unwrap()
+    };
+    for dest in [7, 0x1_0000_0107] {
+        assert!(pulse(&mut port, dest, Kind::Lint1).empty_destination);
+    }
+    let pic = pulse(&mut port, 0x107, Kind::Lint0);
+    assert!(!pic.empty_destination);
+    assert_eq!(pic.wake.0, [0; 32]);
+    assert_eq!(port.get_apic_state(P, 7)[21] & 4, 0);
+    let nmi = pulse(&mut port, 0x107, Kind::Lint1);
+    assert!(!nmi.empty_destination);
+    let mut wake = [0; 32];
+    wake[1] = 1 << 2;
+    assert_eq!(
+        nmi.wake.0, wake,
+        "both take the NMI, only the halted VP wakes"
+    );
+    assert_eq!(port.get_apic_state(P, 7)[21] & 4, 4);
+    assert_eq!(port.get_apic_state(P, 10)[21] & 4, 4);
+    assert_eq!(port.get_apic_state(2, 7)[21] & 4, 0);
+    assert_eq!(port.empty_destinations(P), 2);
+    assert_eq!(port.empty_destinations(2), 0);
+    assert!(!directory.slot(P.into(), 7).events().nmi);
+    port.finalize(P);
+    on_side(directory, 7, |l| assert!(l.nmi));
+    on_side(directory, 10, |l| assert!(l.nmi));
+}
+
+#[test]
+fn setup_lint_uses_each_receivers_lvt_and_preserves_a_latched_init_through_finalize() {
+    let (mut port, directory, mut frames) = port(1..=8);
+    // Both pins match ID 3. LINT0 delivers different fixed vectors; LINT1 is INIT or masked.
+    for (i, start, lint0, lint1) in [(3, 0x80, 0x8041, 0x500), (4, 0x82, 0x52, 0x10000)] {
+        assert_eq!(
+            port.create(&mut frames, P, i, EPT, [start, start + 1], true),
+            Ok(())
+        );
+        assert!(
+            port.set_apic(
+                P,
+                i,
+                &[
+                    (name::INITIAL_APIC_ID.0, 3),
+                    (name::INTERNAL_ACTIVITY_STATE.0, 2),
+                    (name::CR8.0, 5),
+                ]
+            )
+            .0
+        );
+        let mut s = port.get_apic_state(P, i);
+        (s[4], s[35], s[36]) = (0x1ff, lint0, lint1);
+        assert!(port.set_apic_state(P, i, &s, true).0);
+    }
+    let mut wake = [0; 32];
+    for (kind, bits) in [
+        (Kind::Lint0, 0x18),
+        (Kind::Lint0, 0x18),
+        (Kind::Lint1, 0x08),
+    ] {
+        wake[0] = bits;
+        let out = setup_interrupt(
+            &mut port,
+            Request {
+                kind,
+                dest: 3,
+                logical: false,
+                vector: 0,
+                level: false,
+            },
+        )
+        .unwrap();
+        assert!(!out.empty_destination);
+        assert_eq!(out.wake.0, wake);
+    }
+    let s = port.get_apic_state(P, 3);
+    assert_eq!((s[23], s[15]), (2, 2), "vector 41h in IRR and TMR word 2");
+    let other = port.get_apic_state(P, 4);
+    assert_eq!((other[23], other[15]), (1 << 18, 0), "edge vector 52h");
+    assert_eq!(page_cr8(&port, 3), 5);
+    assert_eq!(
+        port.get_apic(P, 3).activity,
+        2,
+        "a pulse latches INIT; it does not apply it"
+    );
+    assert_eq!(directory.slot(P.into(), 3).events().interrupt, None);
+    port.finalize(P);
+    on_side(directory, 3, |l| {
+        assert!(l.init);
+        assert_eq!(l.activity, hv_vp::apic::Activity::Halted);
+    });
+    on_side(directory, 4, |l| assert!(!l.init));
 }
 
 #[test]

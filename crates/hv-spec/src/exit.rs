@@ -45,6 +45,8 @@ use crate::state::*;
 pub mod flush;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod time;
 
 verus! {
 
@@ -87,8 +89,12 @@ pub enum Exit {
     /// MOV from or to CR8 is `Apic` instead.
     CrAccess { cr: nat },
     /// An access to an MSR that the partition's policy covers: a WRMSR, of EDX:EAX, if `write`,
-    /// else a RDMSR. A stage B VP's APIC MSRs are `Apic` even if they are in its policy.
-    Msr { msr: nat, write: bool },
+    /// else a RDMSR. `tsc` is the host's TSC as hv handles the access, an input that the model
+    /// leaves free, as it leaves memory's contents (`FastCall`): only a read of the reference
+    /// counter depends on it (`time::time_access`), and the model says nothing of how it moves
+    /// from one access to the next. A stage B VP's APIC MSRs are `Apic` even if they are in its
+    /// policy.
+    Msr { msr: nat, write: bool, tsc: nat },
     /// A VMX instruction, or under SVM one of INVLPGB, RDPRU, and the SVM instructions other than
     /// VMMCALL: hv injects #UD.
     VmxInstruction,
@@ -658,11 +664,13 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
                 Vp { regs: cpuid_return(pre.vp(v).regs, result, info), ..pre.vp(v) },
             )
         },
-        Exit::Msr { msr, write } => {
+        Exit::Msr { msr, write, tsc } => {
             &&& part.policy.msrs.contains(msr)
             &&& !(part.apic && apic_msr(msr))
             &&& post == if page_exit(v, exit) {
                 page_access(pre, v, msr, write, info)
+            } else if time::time_exit(v, exit) {
+                time::time_access(pre, v, msr, write, tsc, info)
             } else {
                 handled(pre, v, exit, info)
             }
@@ -1374,11 +1382,16 @@ pub open spec fn untaken(events: Set<Event>, e: Event) -> Set<Event> {
 /// requests, as an IRR bit coalesces them, and the guest, which got none for the first, sees at
 /// least one.
 /// The step changes no register but the vLAPIC's ISR (`untaken_regs`): the VP's pending
-/// interruption is the exit's to set (`saved`, `handled_effect`).
+/// interruption is the exit's to set (`saved`, `handled_effect`). The PIC's event goes back only as
+/// the VP's only one, with an external interrupt's vector (`pic_lone`), as DispatchVp's input leaves
+/// it (`hypercall::vp::input_events`): a stage B VP's run gives the PIC's vector back to the run
+/// page, which holds one vector, only when that holds none or the same one (hv-vp's
+/// `Pic::handled`).
 pub open spec fn untake(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     &&& pre.cpus.contains_key(cpu)
     &&& pre.permitted_source(v, e.source)
+    &&& e.source is Pic ==> pic_lone(pre.vp(v).events.insert(e), e)
     &&& post == pre.with_vp(
         v,
         Vp {

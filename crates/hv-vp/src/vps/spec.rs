@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use vstd::prelude::*;
+use vstd::tokens::InstanceId;
 
 use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::spec::stage_b;
@@ -13,7 +14,7 @@ use super::policy::spec::limits_ok;
 use super::regs::spec::agrees;
 use super::xsave::spec::table_ok;
 use super::*;
-use crate::apic::regs::spec::reads_side;
+use crate::apic::regs::spec::{reads_side, tpr_class};
 use crate::apic::{activity_view, from_child, sourced, tied, view_of};
 use crate::directory::protocol::Status;
 use crate::directory::slot::MAX_CPUS;
@@ -70,15 +71,31 @@ pub open spec fn side_wf(side: Option<Local>, apic: bool, p: nat) -> bool {
 /// The view of a stage B VP whose partition is in setup, with registers `regs` and activity
 /// `activity`, holds the APIC side that its record holds, `side`: its registers hold the side as
 /// hv-spec's model reads them (`apic::regs::spec::reads_side`), and its activity is the side's.
-/// Its pending events aren't tied to the side's in setup, where the VMM's interrupts still pend
-/// through the slot's event words (`Vps::assert`). It's opaque, so that the proofs that keep the
-/// view's registers and activity keep it without unfolding it.
+/// `entry_wf` ties its events to the same side separately. Keeping this predicate opaque lets
+/// changes to the events preserve the register and activity view without unfolding it.
 #[verifier::opaque]
 pub open spec fn side_view(regs: Regs, activity: Activity, side: Option<Local>) -> bool {
     side matches Some(l) ==> {
         &&& reads_side(regs, view_of(Some(l))->Some_0)
         &&& activity == activity_view(l.activity)
     }
+}
+
+/// APIC side `l` is VP view `vp`'s: `vp`'s registers hold `l`'s as hv-spec's model reads them
+/// (`apic::regs::spec::reads_side`), and `vp`'s pending events, the NMI and the latched INIT and
+/// SIPI among them, and its activity are `l`'s. A stage B VP's view in setup holds its record's
+/// side so (`side_view`, and `Children::entry_wf`'s events), and FinalizePartition writes the side
+/// into the VP's slot so (`Vps::handed`).
+pub open spec fn agrees_side(vp: Vp, l: LocalView) -> bool {
+    &&& reads_side(vp.regs, l)
+    &&& vp.events == l.events
+    &&& vp.activity == l.activity
+}
+
+/// Whether hv keeps a partition's hypercall page and its reference TSC page, by its MSR policy
+/// `msrs`, if its VMM set one.
+pub open spec fn keeps_of(msrs: Option<Set<nat>>) -> (bool, bool) {
+    (keeps_page_of(msrs), keeps_tsc_page_of(msrs))
 }
 
 /// Entry `o` without its claim.
@@ -97,6 +114,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& p < self.phases@.len()
         &&& i < MAX_VPS
         &&& self.entries@[key(p, i) as int] is Some
+    }
+
+    /// The port keeps a history entry under slot key `k` (`starts`), which is of the history whose
+    /// instance is `inst`, and holds VP view `vp`'s APIC side (`agrees_side`).
+    pub(super) open spec fn started(&self, k: nat, inst: InstanceId, vp: Vp) -> bool {
+        &&& self.starts@.contains_key(k)
+        &&& self.starts@[k].instance_id() == inst
+        &&& self.starts@[k].value() matches Some(l) && agrees_side(vp, l)
     }
 
     /// The entry of VP `i` of partition `p`, which exists.
@@ -147,15 +172,23 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// VP's, its run page and frames are the view's, and it holds a claim on its record while
     /// the port owns the record, which can then be parked, agrees with the view, and has the
     /// entry's limits. A stage B VP's entry then also holds its view's IA32_TSC_DEADLINE, which
-    /// its record doesn't (`regs::spec::holds`), and in setup, its record holds its APIC side
-    /// (`side_wf`), which the view holds (`side_view`). The view marks a stage B VP
+    /// its record doesn't (`regs::spec::holds`), and its view's CR8, the TPR's class
+    /// (`apic::regs::spec::tpr_class`), and in setup, its record holds its APIC side
+    /// (`side_wf`), whose registers and activity the view holds (`side_view`) and whose pending
+    /// events are exactly the view's. The view marks a stage B VP
     /// (`ports::spec::stage_b`) exactly when the entry's stage (`apic`) says so, which is the
     /// record's while the port owns the record. While the VP is parked shut, the entry holds the
     /// slot's token for the parked record, which agrees with the view, and has the entry's stage,
     /// unless the view is stale. A VP of a child in setup isn't shut down, and a finalized child's
     /// VP that the view shows shut down, and that the lock holder doesn't hold, is parked shut by
     /// the port, so its view isn't stale. The view's pending events come from sources that hv-spec
-    /// permits at a child's VP.
+    /// permits at a child's VP. The entry's mark is its slot's APIC side's, and while the port holds
+    /// a finalized stage B VP, or parked it shut with a view that isn't stale, it holds the view's
+    /// pending events: every hold of the side marks it with the events that the view takes. It
+    /// holds the side's activity too, which isn't halted if the view shows the VP shut down: the
+    /// hold that refreshes the view of a VP that shut down leaves its side not halted
+    /// (`apic::shut::refresh`), and the port's later holds find the side clean, keeping the mark
+    /// (`apic::history::keeps`), or stop hv (`check_clean`).
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -183,8 +216,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 vp.activity,
                 c.record().side,
             )
+            &&& phase == directory::Phase::Setup ==> (c.record().side matches Some(l) ==> vp.events
+                == l.events@)
             &&& c.record().apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int
+            &&& c.record().apic ==> tpr_class(vp.regs) == e.cr8 as int
             &&& c.record().apic == e.apic
         })
         &&& limits_ok(vp.cpuid, e.limits)
@@ -202,11 +238,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             &&& !e.stale ==> agrees(vp, e.limits.features, t.value().1)
             &&& !e.stale && t.value().1.apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int
+            &&& !e.stale && t.value().1.apic ==> tpr_class(vp.regs) == e.cr8 as int
             &&& !e.stale ==> t.value().1.apic == e.apic
         })
         &&& phase == directory::Phase::Setup ==> !(vp.activity is Shutdown)
         &&& phase == directory::Phase::Finalized && !self.holds_vp(p, i) && vp.activity is Shutdown
             ==> e.shut && !e.stale
+        &&& e.mark@.instance_id() == e.slot.apic_id()
+        &&& e.apic && phase == directory::Phase::Finalized && (e.claim is Some || (e.shut
+            && !e.stale)) ==> {
+            &&& e.mark@.value().events == vp.events
+            &&& vp.activity is Shutdown ==> !(e.mark@.value().activity is Halted)
+        }
     }
 
     /// Frame `f` of partition `p`'s metadata is one of its VP's frames.
@@ -253,11 +296,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         }
     }
 
-    /// Each partition slot's flag says whether hv keeps its hypercall page, by its MSR policy.
+    /// Each partition slot's flags say whether hv keeps its hypercall page and its reference TSC
+    /// page, by its MSR policy.
     pub(super) open spec fn keeps_wf(&self) -> bool {
         &&& self.keeps@.len() == self.phases@.len()
         &&& forall|p: int|
-            0 <= p < self.keeps@.len() ==> #[trigger] self.keeps@[p] == keeps_page_of(
+            0 <= p < self.keeps@.len() ==> #[trigger] self.keeps@[p] == keeps_of(
                 self.policy_of(p as nat),
             )
     }
