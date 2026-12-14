@@ -164,10 +164,14 @@ struct Hv<'a> {
     /// The partition's MSR policy holds the VP index's and reference time's MSRs that the guest
     /// only reads.
     read_only: bool,
+    /// The partition's MSR policy holds the reference TSC MSR.
+    tsc_page: bool,
     /// The TSC's frequency, in Hz.
     hz: u64,
     /// The partition's guest OS ID and hypercall MSR, as the VP directory's mirror holds them.
     page_msrs: (u64, u64),
+    /// The partition's reference TSC MSR, as the VP directory's mirror holds it.
+    reference_tsc: u64,
     /// The partition table refuses the page's MSR writes.
     refuses: bool,
     /// The page's MSR writes that reached the partition table, by MSR and value.
@@ -369,13 +373,14 @@ impl Host<Block> for Hv<'_> {
             || (msr == 0x48 && self.spec_ctrl)
             || (msr >> 1 == GUEST_OS_ID >> 1 && self.page)
             || (READ_ONLY.contains(&msr) && self.read_only)
+            || (msr == REFERENCE_TSC && self.tsc_page)
     }
 
     fn page_read(&self, msr: u32) -> u64 {
-        if msr == GUEST_OS_ID {
-            self.page_msrs.0
-        } else {
-            self.page_msrs.1
+        match msr {
+            GUEST_OS_ID => self.page_msrs.0,
+            REFERENCE_TSC => self.reference_tsc,
+            _ => self.page_msrs.1,
         }
     }
 
@@ -384,10 +389,10 @@ impl Host<Block> for Hv<'_> {
         if self.refuses {
             return false;
         }
-        if msr == GUEST_OS_ID {
-            self.page_msrs.0 = value;
-        } else {
-            self.page_msrs.1 = value;
+        match msr {
+            GUEST_OS_ID => self.page_msrs.0 = value,
+            REFERENCE_TSC => self.reference_tsc = value,
+            _ => self.page_msrs.1 = value,
         }
         true
     }
@@ -1494,6 +1499,48 @@ fn hv_raises_gp_for_a_write_to_an_msr_that_the_guest_only_reads() {
             (exit(page(msr, false), 2), 0, true)
         );
     }
+}
+
+/// The reference TSC MSR, which places the reference TSC page.
+const REFERENCE_TSC: u32 = 0x4000_0021;
+
+#[test]
+fn hv_reads_the_reference_tsc_msr_from_the_mirror_and_writes_it_through_the_partition_table() {
+    let (mut cpu, mut rec) = child([Run::exit(page(REFERENCE_TSC, false), 2), Run::exit(IO, 1)]);
+    let mut hv = Hv {
+        tsc_page: true,
+        reference_tsc: 0x5_6789_a001,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    let regs = [0, 2].map(|n| rec.block.reg(Reg::Gpr(n)));
+    assert_eq!(regs, [0x6789_a001, 0x5]);
+    assert_eq!(rec.block.reg(Reg::Rip), 2);
+    // A WRMSR that the partition table takes completes.
+    let (mut cpu, mut rec) = child([Run::exit(page(REFERENCE_TSC, true), 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Gpr(0), 0x1001);
+    let mut hv = Hv {
+        tsc_page: true,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!(hv.page_writes, [(REFERENCE_TSC, 0x1001)]);
+    assert_eq!((hv.reference_tsc, rec.block.reg(Reg::Rip)), (0x1001, 2));
+    // One that it refuses raises #GP, and the WRMSR doesn't complete.
+    let (mut cpu, mut rec) = child([Run::exit(page(REFERENCE_TSC, true), 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    let mut hv = Hv {
+        tsc_page: true,
+        refuses: true,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    assert_eq!(rec.block.injected, [gp]);
+    assert_eq!(rec.block.reg(Reg::Rip), 0);
 }
 
 #[test]

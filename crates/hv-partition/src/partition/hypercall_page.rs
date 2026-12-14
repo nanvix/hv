@@ -1,18 +1,22 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A child's hypercall page (an enlightenment fast path; docs/abi.md, "The hypercall page"). hv
-//! writes the page's code in place, into the frame that the child maps at the guest page that its
-//! hypercall MSR names, when the MSR enables the page or moves it. The write happens under the lock
-//! that serializes the partition, memory, and VP calls, so it's atomic with respect to the child's
-//! mapping calls. hv writes only into a frame that the child maps with write access, so it writes
-//! only bytes that the child could write itself.
+//! A child's hypercall page and reference TSC page (enlightenment fast paths; docs/abi.md, "The
+//! hypercall page" and "The reference TSC page"). hv writes a page in place, into the frame that
+//! the child maps at the guest page that the page's MSR names, when the MSR enables the page or
+//! moves it: the hypercall page's code, or the reference TSC page's scale. The write happens under
+//! the lock that serializes the partition, memory, and VP calls, so it's atomic with respect to
+//! the child's mapping calls. hv writes only into a frame that the child maps with write access,
+//! so it writes only bytes that the child could write itself.
 
 use super::*;
 #[cfg(verus_only)]
 use crate::ports::spec::root_page;
 use hv_abi_verus::policy::hypercall_msr::{ENABLE, LOCKED, PAGE_SHIFT, RESERVED};
-use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
+use hv_abi_verus::policy::reference_tsc_msr;
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC};
+#[cfg(verus_only)]
+use hv_spec::exit::time::tsc_page_write_valid;
 #[cfg(verus_only)]
 use hv_spec::exit::{page_mapped, page_write_valid};
 #[cfg(verus_only)]
@@ -31,7 +35,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// the guest page where `old` enables it; `Ok(Some(page))` when hv writes it over root page
     /// `page`, by page number, the frame that the child maps with write access at the guest page
     /// that `msr` names; and `Err(())` when the child doesn't map that guest page with write access,
-    /// so that it doesn't take `msr` (hv-spec's `page_mapped`).
+    /// so that it doesn't take `msr` (hv-spec's `page_mapped`). The reference TSC MSR places its
+    /// page by the same bits, so its page goes where this says too (`write_tsc_msr`).
     pub(super) fn page_target(&self, p: u64, old: u64, msr: u64, _pre: Ghost<State>) -> (r: Result<
         Option<u64>,
         (),
@@ -91,16 +96,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
     }
 
-    /// A WRMSR of the hypercall page's MSR `msr`, `MSR_GUEST_OS_ID` or `MSR_HYPERCALL`, with
-    /// `value`, by a VP of child `p` whose MSR policy holds `msr`: the partition's part of
-    /// hv-spec's `exit::page_access`, which DispatchVp's glue makes under the lock that serializes
-    /// the partition, memory, and VP calls. As in hv-spec's model of the exit, it doesn't ask
-    /// whether hv keeps the page, which the run can't tell from the one MSR that the policy covers.
-    /// The guest OS ID takes any value. The hypercall MSR takes a value that sets no reserved bit,
+    /// A WRMSR of the synthetic MSR `msr` that places a page, `MSR_GUEST_OS_ID`, `MSR_HYPERCALL`, or
+    /// `MSR_REFERENCE_TSC`, with `value`, by a VP of child `p` whose MSR policy holds `msr`: the
+    /// partition's part of hv-spec's `exit::page_access`, or of `exit::time::time_access` for the
+    /// reference TSC MSR, which DispatchVp's glue makes under the lock that serializes the
+    /// partition, memory, and VP calls. As in hv-spec's model of the exit, it doesn't ask whether
+    /// hv keeps the page, which the run can't tell from the one MSR that the policy covers. The
+    /// guest OS ID takes any value. The hypercall MSR takes a value that sets no reserved bit,
     /// while it isn't locked, and whose page, if it enables the page or moves it, the child maps
-    /// with write access, where hv writes the page's code (`page_write_valid`). It returns whether
-    /// the child takes `value`, and the state after the write, where only the page changed. The
-    /// VP's completion, or its #GP, is the run's.
+    /// with write access, where hv writes the page's code (`page_write_valid`). The reference TSC
+    /// MSR takes one likewise, which has no lock bit (`time::tsc_page_write_valid`). It returns
+    /// whether the child takes `value`, and the state after the write, where only the page
+    /// changed. The VP's completion, or its #GP, is the run's.
     pub fn write_page_msr(&mut self, p: u64, msr: u32, value: u64, pre: Ghost<State>) -> (r: (
         bool,
         Ghost<State>,
@@ -109,22 +116,30 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).refines(pre@),
             inv(pre@),
             pre@.is_child(p as nat),
-            msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL,
+            msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC,
         ensures
             final(self).refines(r.1@),
             o1::call::kept(*final(self), *old(self)),
             ({
                 let part = pre@.partitions[p as nat];
                 let page = part.hypercall_page;
-                &&& r.0 == (msr == MSR_GUEST_OS_ID || page_write_valid(part, value as nat))
+                &&& r.0 == if msr == MSR_GUEST_OS_ID {
+                    true
+                } else if msr == MSR_HYPERCALL {
+                    page_write_valid(part, value as nat)
+                } else {
+                    tsc_page_write_valid(part, value as nat)
+                }
                 &&& r.1@ == if r.0 {
                     pre@.with_partition(
                         p as nat,
                         Partition {
                             hypercall_page: if msr == MSR_GUEST_OS_ID {
                                 HypercallPage { guest_os_id: value as nat, ..page }
-                            } else {
+                            } else if msr == MSR_HYPERCALL {
                                 HypercallPage { msr: value as nat, ..page }
+                            } else {
+                                HypercallPage { reference_tsc: value as nat, ..page }
                             },
                             ..part
                         },
@@ -141,6 +156,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let slot = i as u16;
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+        }
+        if msr == MSR_REFERENCE_TSC {
+            return self.write_tsc_msr(p, slot, value, pre);
         }
         let (guest_os_id, old) = self.vps.page_msrs(slot);
         if msr == MSR_HYPERCALL {
@@ -159,6 +177,71 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         } else {
             self.vps.set_page_msrs(slot, guest_os_id, value);
         }
+        let ghost page = self.vps.hypercall_page(p as nat);
+        proof {
+            proofs::lemma_page_set(before, *self, pre@, p as nat, page);
+        }
+        (
+            true,
+            Ghost(
+                pre@.with_partition(
+                    p as nat,
+                    Partition { hypercall_page: page, ..pre@.partitions[p as nat] },
+                ),
+            ),
+        )
+    }
+
+    /// `write_page_msr`'s WRMSR of the reference TSC MSR with `value`, by a VP of child `p`, in
+    /// slot `slot`: the child takes `value` if it sets no reserved bit, and if its page, when it
+    /// enables the page or moves it, is one that the child maps with write access, where hv writes
+    /// the reference TSC page first (`time::tsc_page_write_valid`).
+    fn write_tsc_msr(&mut self, p: u64, slot: u16, value: u64, pre: Ghost<State>) -> (r: (
+        bool,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            pre@.is_child(p as nat),
+            old(self).live(p as nat),
+            slot as u64 == p,
+            pre@.partitions[p as nat] == old(self).child_view(p as nat),
+        ensures
+            final(self).refines(r.1@),
+            o1::call::kept(*final(self), *old(self)),
+            ({
+                let part = pre@.partitions[p as nat];
+                &&& r.0 == tsc_page_write_valid(part, value as nat)
+                &&& r.1@ == if r.0 {
+                    pre@.with_partition(
+                        p as nat,
+                        Partition {
+                            hypercall_page: HypercallPage {
+                                reference_tsc: value as nat,
+                                ..part.hypercall_page
+                            },
+                            ..part
+                        },
+                    )
+                } else {
+                    pre@
+                }
+            }),
+    {
+        let old = self.vps.tsc_page_msr(slot);
+        if value & reference_tsc_msr::RESERVED != 0 {
+            return (false, pre);
+        }
+        proof {
+            proofs::lemma_tsc_target(pre@.partitions[p as nat], old as nat, value as nat);
+        }
+        let page = match self.page_target(p, old, value, pre) {
+            Ok(page) => page,
+            Err(()) => return (false, pre),
+        };
+        let ghost before = *self;
+        self.vps.set_tsc_page_msr(&self.frames, slot, value, page);
         let ghost page = self.vps.hypercall_page(p as nat);
         proof {
             proofs::lemma_page_set(before, *self, pre@, p as nat, page);

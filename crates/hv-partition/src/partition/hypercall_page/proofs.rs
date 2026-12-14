@@ -1,6 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::policy::{hypercall_msr, reference_tsc_msr};
+use hv_spec::exit::page_mapped;
+use hv_spec::exit::time::tsc_page_mapped;
 use hv_spec::prim::*;
 use hv_spec::state::{HypercallPage, Partition, State};
 use vstd::prelude::*;
@@ -11,6 +14,22 @@ use crate::ports::spec::pool_of;
 use crate::ports::vps::MAX_VPS;
 
 verus! {
+
+/// The reference TSC MSR places its page by the hypercall MSR's bits: what `page_target` decides
+/// for `msr` as partition `part`'s hypercall MSR, from `old`, its reference TSC MSR, is what hv-spec
+/// decides for `msr` as its reference TSC MSR (`time::tsc_page_mapped`).
+pub(super) proof fn lemma_tsc_target(part: Partition, old: nat, msr: nat)
+    requires
+        old == part.hypercall_page.reference_tsc,
+    ensures
+        page_mapped(
+            Partition { hypercall_page: HypercallPage { msr: old, ..part.hypercall_page }, ..part },
+            msr,
+        ) == tsc_page_mapped(part, msr),
+{
+    assert(reference_tsc_msr::ENABLE == hypercall_msr::ENABLE);
+    assert(reference_tsc_msr::PAGE_SHIFT == hypercall_msr::PAGE_SHIFT);
+}
 
 /// A table whose VP directory changed only child `p`'s hypercall page, to `page`, refines `pre`
 /// with that page.
