@@ -63,6 +63,26 @@ fn policies_take_the_hypercall_pages_msrs_together() {
 }
 
 #[test]
+fn policies_take_the_vp_index_and_reference_time_only_where_hv_has_them() {
+    let mut t = child();
+    // hv has neither fast path yet: their MSRs are refused, whole or in part.
+    let index = [(0x4000_0002, 0x4000_0002), (0x4000_0022, 0x4000_0022)];
+    let time = [(0x4000_0020, 0x4000_0021)];
+    for ranges in [
+        &index[..],
+        &index[1..],
+        &time[..],
+        &[(0x4000_0021, 0x4000_0021)][..],
+    ] {
+        assert_eq!(
+            set_msr_policy(&mut t, 1, ranges),
+            Err(Error::Invalid(Reason::Parameter))
+        );
+    }
+    assert!(!t.vps.msr_policies.contains_key(&1));
+}
+
+#[test]
 fn policies_are_set_while_a_child_is_in_setup() {
     let mut t = child();
     for p in [0, 2, u64::MAX] {

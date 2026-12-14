@@ -74,6 +74,7 @@ fn table(capacity: usize) -> Table {
         None,
         None,
         &[],
+        2_000_000_000,
     )
     .unwrap()
 }

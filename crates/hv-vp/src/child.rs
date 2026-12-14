@@ -2345,7 +2345,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // Every other VMCALL goes to the VMM, which hv-spec's child `Exit::Vmcall` allows, while hv
         // keeps the page, only for a call outside the partition's hypercall policy. That holds
         // while hypercall policies are empty, as `fast_path::hypercall_policy_valid` keeps them
-        // while hv has no fast path with hypercalls (`platform.fast_paths < 2`). The fast calls'
+        // while no fast path that hv has takes a hypercall (bits 1 and 2 clear). The fast calls'
         // item lifts it, by handing the policy's calls to hv. `route` sends a refused VMCALL to
         // hv, and hv-virt's `lemma_route` takes both facts as its premises.
         let refused = match info.exit {
