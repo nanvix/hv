@@ -302,7 +302,7 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 | PAUSE, under another hypervisor | [The LAPIC contract](#the-lapic-contract): there, the root's interrupts may wait for its vCPU's next exit | hv re-enters the root past the PAUSE |
 | x2APIC TPR writes, under SVM and another hypervisor but KVM | WHPX's nested SVM never completes the root's own: its vCPU stays on the WRMSR, and no exit reaches hv ([testing](../testing.md)). KVM's completes it, so the test is PAUSE's. An owner decision (2026-12-01) intercepts only the ICR; this deviation under nesting alone is provisional (orchestrator, 2026-12-08) | hv writes the root's value to the TPR on the same CPU, as it writes AMD's forwarded MSRs, and the CPU's #GP goes to the root. Linux writes its TPR as each CPU starts, so that costs one exit each time |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
-| EPT violations, and nested page faults under SVM | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers; or it wrote the read-only page of all ones at an IOMMU function's ECAM page | A root failure: hv panics and resets the platform explicitly. Once `vlapic-hv` builds the [hv-ctl device](hv-ctl.md), hv first checks the device's two ranges, hv frames that hold its segment's ECAM range and its register window: there it emulates the access, or raises #GP for one that the emulation refuses |
+| EPT violations, and nested page faults under SVM | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers; or it wrote the read-only page of all ones at an IOMMU function's ECAM page | A root failure: hv panics and resets the platform explicitly. Once the [hv-ctl device](hv-ctl.md)'s glue lands (its verified model is on `main`), hv first checks the device's two ranges, hv frames that hold its segment's ECAM range and its register window: there it emulates the access, or raises #GP for one that the emulation refuses |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
 | Machine checks at VM entry | The root handles its own machine checks, as on bare metal ([crash diagnostics](crash-diagnostics.md#machine-checks)) | An entry that a machine check fails (exit reason 41) gets #MC, without an error code, ahead of the event that it would have delivered: an NMI or an external interrupt follows the #MC, and an exception or a software event is discarded, as the processor discards one that a machine check outranks. A machine check while the root takes another machine check would shut a processor down: hv resets the platform |
 
@@ -332,10 +332,11 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 - **Hidden IOMMU functions on AMD** (virt-arch, 2026-12-05). They're hidden rather than read-only: a visible function
   would take the writes of the root's PCI enumeration, which hv would then have to emulate, and a nested page fault
   saves no next RIP (APM Vol. 2 §15.7.1), so emulating a write to ECAM means decoding its instruction. ECAM maps a
-  read-only page of all ones rather than trapping. Trapping would need that decoder, which waits for hv-ctl's
-  virtual PCI device. Dropping the IOMMU's bus from the root's MCFG would cost the root the extended configuration
-  space of that bus's root ports (AER, ACS). CONFIG_ADDRESS is one value for all root vCPUs, as on the chipset,
-  under the lock that orders hv's CF8 and CFC accesses.
+  read-only page of all ones rather than trapping. Trapping would need that decoder, which is on `main`, and the glue
+  that routes the root's faults to an emulation, which comes with hv-ctl's virtual PCI device. Dropping the IOMMU's
+  bus from the root's MCFG would cost the root the extended configuration space of that bus's root ports (AER, ACS).
+  CONFIG_ADDRESS is one value for all root vCPUs, as on the chipset, under the lock that orders hv's CF8 and CFC
+  accesses.
 
 ## Open points
 

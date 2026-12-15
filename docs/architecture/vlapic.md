@@ -494,16 +494,20 @@ The verified fallback comes first, since it runs on every lane that hv tests: In
 under WHPX, and QEMU's TCG.
 1. **x2APIC,** through MSR exits. It needs no decoder and no new model. Children start in x2APIC mode where their
    topology has it, as `virt_hv` sets them up today, so Linux children need nothing more.
-2. **The xAPIC page,** through the verified MOV decoder.
+2. **The xAPIC page,** through the verified MOV decoder, which is on `main`; the page's own exits come later
+   ([#2066](https://github.com/nanvix/hv/issues/2066)).
    - The page stays unmapped in the child's nested tables, so an access to it faults: an EPT violation, or a nested
      page fault.
-   - hv fetches the instruction through the verified walker, and the decoder reads a load or a store from it. The
-     vLAPIC completes a 4-byte access at an offset that's a multiple of 16: the access that the SDM has software use,
-     and that hv-hwspec models. Any other access, a MOV of another size or alignment included, stops the VP, as an
-     unsupported exit.
-   - The decoder's instruction-encoding model is a hardware model that VMX code uses, so the owner approves it, in an
-     early PR of its own.
-   - The [hv-ctl device](hv-ctl.md) uses the same decoder for the root's accesses.
+   - hv fetches the instruction through the verified walker, and the decoder reads a load or a store from it, between
+     memory and a general-purpose register or an immediate, and its length, exactly as hv-hwspec's model of MOV's
+     memory forms relates them. The address is the exit's, and the partition's other VPs may change the bytes after
+     the exit, so what hv completes is a MOV that the guest could have run itself. The vLAPIC completes a 4-byte
+     access at an offset that's a multiple of 16: the access that the SDM has software use, and that hv-hwspec
+     models. Any other access, a MOV of another size or alignment included, stops the VP, as an unsupported exit.
+   - The decoder's instruction-encoding model is a hardware model, which VMX code uses too: the orchestrator approved
+     it provisionally on 2026-12-06, for both backends, pending the owner's review.
+   - The decoder sits beside the walker and serves the root and children alike: the
+     [hv-ctl device](hv-ctl.md) is to use it for the root's accesses.
 3. **APICv and posted interrupts** (VMX), and **AVIC** (SVM), on hardware that has them. Neither nested VMX under
    WHPX nor TCG offers them. Their VMX models, like the preemption timer's, are the owner's to approve. An AMD-only
    model takes the provisional route instead.
@@ -562,11 +566,12 @@ DeleteVp ([where the vLAPIC lives](#running-a-stage-b-vp)).
   lowest-priority delivery, the registers across power-up, INIT, and mode switches, the TSC-deadline timer, and the
   local interrupts of the LINT0 and LINT1 pins and of errors. The owner approved them on 2026-12-03 and, for the
   local interrupts, on 2026-12-04. They describe a processor with TSC-deadline mode, as the vLAPIC is. Stage B's
-  first slice needs no other model. The xAPIC page's MOV decoder needs an instruction-encoding model, which goes to
-  the owner.
+  first slice needs no other model. The xAPIC page's MOV decoder rests on an instruction-encoding model of MOV's
+  memory forms, which the orchestrator approved provisionally on 2026-12-06, pending the owner's review.
 - **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code. Stage B
   adds, in verified code: the routing, injection planning from the vLAPIC, the resolution of IPIs and of the VMM's
-  interrupts among the partition's VPs, INIT and SIPI, halts, and the MOV decoder.
+  interrupts among the partition's VPs, INIT and SIPI, halts, and the MOV decoder, which is on `main`, beside the
+  guest page-table walker.
 - **Trusted code:** the glue that holds each vLAPIC's lock and sends kicks, and the DispatchVp glue row's clause on
   where a VP's events come from. These are routine, since what to inject stays the vLAPIC's decision. Each item gets
   its row when it lands.
@@ -636,11 +641,13 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 ## Open points
 
 - Stage B remains disabled until #2050.
-- The xAPIC page, which waits for the MOV decoder's encoding model and the owner's approval of it (`vlapic-hv`).
+- The xAPIC page ([#2066](https://github.com/nanvix/hv/issues/2066)), after #2050: the MOV decoder and its encoding
+  model are on `main`, the model pending the owner's review (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
   `vlapic-hv`).
-- The [hv-ctl device](hv-ctl.md), after stage B's first cut.
+- The [hv-ctl device](hv-ctl.md)'s ACPI view and glue ([#2067](https://github.com/nanvix/hv/issues/2067),
+  [#2068](https://github.com/nanvix/hv/issues/2068)), after stage B's first cut; its verified model is on `main`.
 - The one-shot and periodic timer modes, when a child first needs them: a model for the owner, and a timer frequency
   per partition that the VMM sets when it creates the partition (provisional, orchestrator, 2026-12-04;
   `vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that

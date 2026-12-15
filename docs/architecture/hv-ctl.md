@@ -3,9 +3,13 @@
 Plan: §4.6 ("Child interrupts, stage B") and the `vlapic-hv` entry in §9.4: "hv → root notifications through a
 virtual hv-ctl PCI device with MSI-X".
 
-**Status:** designed, and approved provisionally on 2026-12-06 (the orchestrator, for the owner's review). It comes
-after stage B's first cut, in which a halted VP wakes when the sending VP's DispatchVp returns "interrupted"; hv-ctl
-then spares the sender that return.
+**Status:** designed, and approved provisionally on 2026-12-06 (the orchestrator, for the owner's review). On `main`:
+the device's verified model, which takes the root's reads and writes, raises entries, and sends what waits once its
+gates open; the rule for what hv sends; the MOV decoder that the glue is to use; and the device's frames, which hv
+takes at boot and the root's e820 map accounts for ([below](#verified-trusted-and-t3)). hv presents no device yet:
+the root's ACPI view of it and the glue that routes the root's accesses to the model come after stage B's first cut,
+in which a halted VP wakes when the sending VP's DispatchVp returns "interrupted"; hv-ctl then spares the sender that
+return.
 
 **hv-ctl** is a virtual PCI function that hv presents to the root. It has no DMA and no registers but its
 configuration space and an MSI-X table, and it exists for one purpose: so that hv can interrupt the root with
@@ -120,13 +124,42 @@ instruction:
    qualification and SVM's EXITINFO1 each tell that apart from a fault on a page-table walk or on an instruction
    fetch, as hv's exit decoding already does, and such a fault at these ranges stays a root failure, as at any of
    hv's frames.
-2. The vLAPIC's verified MOV decoder decodes it, from the bytes and the root's CPU mode: a load or a store of 1, 2,
-   4, or 8 bytes, its general-purpose register or immediate, its zero or sign extension, and its length. The
-   address is the exit's, not the decoder's. hv raises #GP in the root for an instruction that the decoder can't
+2. hv's verified MOV decoder, which the vLAPIC's xAPIC page is to use too ([vLAPIC](vlapic.md#the-assists-in-order)),
+   decodes it, from the bytes and the root's CPU mode: a load or a store of 1, 2, 4, or 8 bytes, between memory and
+   a general-purpose register or an immediate, and its length. The address is the exit's, not the decoder's. The
+   root's other vCPUs may change the bytes after the exit, so what hv completes is a MOV that the root could have
+   run itself, at the address that faulted. hv raises #GP in the root for an instruction that the decoder can't
    decode, or whose direction, load or store, isn't the exit's.
 3. The verified device model completes the access, under the device's lock: the configuration space for an ECAM
    address, BAR0's registers for one in the window. A load's value goes into the register as the decoder says,
-   and RIP moves past the instruction.
+   and RIP moves past the instruction. After a store, the model sends what the store let out
+   ([delivery](#delivery)).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant R as A root vCPU
+    participant G as hv's glue
+    participant M as The MOV decoder
+    participant D as The device model
+    participant T as The root vCPU that an entry names
+    R->>G: a MOV at the ECAM range or the register window,<br/>an EPT violation or a nested page fault
+    G->>M: the instruction's bytes, from the root's code, and its CPU mode
+    M-->>G: a load or a store, its size, its operand, and its length
+    alt no MOV, a direction that isn't the exit's, or a size or alignment that the range refuses
+        G->>R: #GP
+    else a load
+        G->>D: read, under the device's lock
+        D-->>G: the bytes, or all ones where nothing decodes the address
+        G->>R: the value in the MOV's register, and RIP past the MOV
+    else a store
+        G->>D: write, under the device's lock
+        Note over D: the new state, then each pending entry that<br/>nothing masks any more, in order, read now
+        D-->>G: each message that may now go
+        G->>T: a fixed IPI through the x2APIC ICR,<br/>or nothing, for a message that the rule refuses
+        G->>R: RIP past the MOV
+    end
+```
 
 **How this fits with root failures.** hv checks the faulting address against the device's two ranges first, the
 segment's ECAM range and the register window. Inside them, it emulates the access, or raises #GP in the root for one
@@ -145,6 +178,18 @@ was legal before, and an access to any other hv frame is as fatal as ever.
   while another stays closed sends nothing.
 - Messages are edge-triggered, so raising k while its interrupt is still pending in the target's LAPIC coalesces
   with it. The root's handler must look for all the news on k, not for one item.
+
+Each entry's pending bit follows these rules, with the four conditions as its gates:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Clear: reset
+    Clear --> Clear: a raise with every gate open, which sends the message now
+    Clear --> Pending: a raise with a gate closed, which sets the bit
+    Pending --> Pending: a raise, or a write that leaves a gate closed
+    Pending --> Clear: a write that opens the last gate, which sends the message, read then
+```
 
 **A message is an IPI from hv, never an injected event.** The root uses the physical LAPIC
 ([root partition](root-partition.md#the-lapic-contract)), and an event injected at VM entry would bypass the LAPIC's
@@ -184,19 +229,21 @@ When hv raises which entry is the [vLAPIC](vlapic.md)'s contract with `hvdrv`, w
 
 ## Verified, trusted, and T3
 
-- **Verified:**
-  - the device model: the configuration space, BAR0's decoding, the MSI-X table and PBA, and `raise` with the
-    unmasking rule, each read and write proven against a specification of this page's tables;
+- **Verified,** all on `main` but the ACPI view ([#2067](https://github.com/nanvix/hv/issues/2067)):
+  - the device model: the configuration space, BAR0's decoding, the MSI-X table and PBA, `raise` with the unmasking
+    rule, and the sending of what waits after each write, each read and write proven against a specification of
+    this page's tables;
   - that a message that hv sends is a fixed IPI, with the entry's vector, to a root vCPU that the entry names, and
     that hv sends nothing while the entry is masked;
   - the root's ACPI view: its MCFG entry and its SSDT, built from a byte-level specification like the rest of the
     view (hv-acpi);
   - the root's e820 map: the ECAM range reserved and the window left out (hv-boot);
-  - the MOV decoder ([vLAPIC](vlapic.md)).
-- **Trusted,** as routine glue and thin wrappers: the glue that routes the root's faults at the device's addresses to
-  the model, fetches the instruction, writes the loaded value back, and advances RIP; the device's lock; and the ICR
-  write that sends an IPI, which hv's kicks already use. What to send, and whether, stays the verified model's
-  decision. Each item gets its row in `docs/TRUSTED.md` when it lands.
+  - the MOV decoder, beside the guest page-table walker (hv-guest), against hv-hwspec's model of MOV's memory forms,
+    which the orchestrator approved provisionally on 2026-12-06, pending the owner's review.
+- **Trusted,** once the glue lands, as routine glue and thin wrappers: the glue that routes the root's faults at the
+  device's addresses to the model, fetches the instruction, writes the loaded value back, and advances RIP; the
+  device's lock; and the ICR write that sends an IPI, which hv's kicks already use. What to send, and whether, stays
+  the verified model's decision. Each item gets its row in `docs/TRUSTED.md` when it lands.
 - **T3:** the root's NPT and EPT don't change: the device's addresses are hv's frames, which T2 already keeps out
   of the root's reach. What the root gains is an emulated device whose only effect outside its own state is an
   interrupt that the root could send itself. The proposal is that T3's statement gains no conjunct, and its
@@ -211,15 +258,17 @@ The device uses no configuration port, so it changes nothing in the root's port 
 
 ## Open points
 
-- The vendor and device IDs, provisional until the owner allocates them.
-- The parts, once stage B's first cut is in, each line building its own:
-  - the verified device model, the root's ACPI view's MCFG entry and SSDT, and the glue (`acpi-root-view`);
-  - the frames from hv's boot pool, below 4 GBytes for the ECAM range, hvloader's reserve, and the step that omits
-    the register window from the e820 map and its EFI mirror (`frame-ownership`, with `linux-direct-boot`
-    reviewing the e820 map);
-  - routing the root's faults at the device's ranges, and fetching the instruction (`root-vmx`);
-  - the MOV decoder (`vlapic-hv`);
+- The vendor and device IDs, provisional until the owner allocates them
+  ([#2097](https://github.com/nanvix/hv/issues/2097)).
+- The parts still to come, once stage B's first cut is in
+  ([#2050](https://github.com/nanvix/hv/issues/2050)):
+  - the root's ACPI view's MCFG entry and SSDT ([#2067](https://github.com/nanvix/hv/issues/2067));
+  - the glue: routing the root's faults at the device's ranges to the model, fetching and decoding the instruction,
+    the delivery's ICR writes, and wiring the raises and the frames ([#2068](https://github.com/nanvix/hv/issues/2068));
   - `hvdrv`'s driver: BAR0 mapped in place, Bus Master Enable set (`pci_set_master`), without which every message
     stays pending, and N MSI-X vectors that Linux doesn't manage, entry k aimed at root CPU k (`hvdrv-module`);
   - T3's documentation (`spec-model`).
+
+  The verified device model, the frames from hv's boot pool with hvloader's reserve and the step that omits the
+  register window from the e820 map and its EFI mirror, and the MOV decoder are on `main`.
 - The stage B rules for when hv raises which entry (`vlapic-hv`).
