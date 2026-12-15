@@ -86,6 +86,10 @@ virtualization. A reading of the code suggests where the time goes:
   deposit's rep updates the root's EPT and IOMMU tables, which a hypervisor below hv may trap, so an execution may
   complete few reps: a child's start would then take about one round per deposited frame, a few hundred in all.
 
+On the KVM lane's Intel runners now, the minimal child's VM, its 256 MiB of RAM mapped, is built 0.37 to 0.62 s
+after its VMM starts, and its kernel's first line comes 2.7 to 4.6 s after its service starts (below), so there the
+start's deposits and their rounds come within that build.
+
 The fixes, in order:
 
 1. A rep call's bound of 1 ms when hv runs under a hypervisor, and about 50 µs on bare metal (`hypercall-core`,
@@ -105,29 +109,48 @@ on bare metal:
 - One round's cost: `--bench-map`'s `map-large-first` against `map-large`, the same map once hv's pool holds its
   tables, divided by the rounds between the two.
 
-**Fix 2 on the KVM lane (measured, 2026-12-15).** The lane's Intel runners run hv nested under KVM, itself in a VM
-([ci](ci.md) names the hypervisor below each runner model). There, child-linux's minimal child was timed from the
-root's log: T0 is `minimal: Starting hv-partition@minimal.service`, T1 the child's first console line
-(`minimal: [`), and T2 `minimal: HV_MINIMAL_SHELL_READY`. "Before" comes from main's nightly lane runs before #2375,
-which run the whole lane, and "after" from runs of child-linux alone on main at #2375's merge (dfd7384da). T1−T0
-and T2−T0, in seconds, per job, with each job's run:
+**Fix 2 on the KVM lane (measured, 2026-12-15).** The lane's Intel runners run hv nested under KVM, itself in a VM:
+[ci](ci.md) names the hypervisor below the other runner models, and the 8370C runners' jobs name Microsoft Hyper-V.
+There, child-linux's minimal child was timed from the root's log:
 
-| Runner's CPU | Before fix 2 | After fix 2 |
-|---|---|---|
-| Xeon 6975P-C | 4.39, 37.39 (49417709454) | 4.76, 30.64 and 4.52, 32.77 (49599085049) |
-| Xeon Platinum 8573C | 3.19, 16.69 and 3.60, 22.32 (48888015100); 3.39, 21.90 (49025563115); 3.38, 18.88 (49158556412) | 3.88, 24.69 (49599085049); 3.31, 17.53 (49599184540) |
-| Xeon 6973P-C | 3.78, 26.13 (49025563115); 3.90, 22.65 (49417709454) | 3.72, 24.93 (49599184540) |
-| Xeon Platinum 8370C | 5.57, 45.26 (49158556412); 4.54, 58.80 (49417709454) | none: no job landed on one |
+- T0 is `minimal: Starting hv-partition@minimal.service`.
+- T1 is the child's first console line, at the first `minimal: [`, which can follow the root's shell prompt on its
+  line.
+- T2 is `minimal: HV_MINIMAL_SHELL_READY`.
 
-- **No gain beyond the noise.** On the 8573C, with four jobs before and two after, the ranges overlap: T1−T0 3.2 to
-  3.6 s before and 3.3 to 3.9 s after, and T2−T0 16.7 to 22.3 s before and 17.5 to 24.7 s after. The 6973P-C's one
-  job after is in line with its two before. On the 6975P-C, T2−T0 came out lower after, 30.6 and 32.8 s against
-  37.4 s, but against a single job before, and T1−T0 came out higher, 4.5 and 4.8 s against 4.4 s.
-- **What that says.** On these runners, INVEPT of every context doesn't dominate the cost of a child's start's flush
-  rounds: fix 3, a deposit's one round per call, is the remaining lever.
+"Before" comes from main's nightly lane runs before #2375, which run the whole lane. "After" comes from #2375's own
+whole-lane run, at a8d708528, whose code runs as dfd7384da's, and from runs of child-linux alone on main at #2375's
+merge (dfd7384da). Each run counts every attempt whose child-linux passed, a re-run job's first attempt included.
+T1−T0 and T2−T0, in seconds, per job, with each job's run:
+
+| Runner's CPU | Before fix 2, whole lane | After, whole lane | After, child-linux alone |
+|---|---|---|---|
+| Xeon 6975P-C | 3.82, 37.39 (49417709454) | 3.75, 35.86 (49547559001) | 3.98, 30.64 and 3.80, 32.77 (49599085049) |
+| Xeon Platinum 8573C | 3.09, 24.11 (48385006020); 2.91, 16.69 and 3.09, 22.32 (48888015100); 2.77, 17.02 and 3.10, 21.90 (49025563115); 3.02, 18.88 (49158556412); 2.81, 17.67 (49417709454) | 2.74, 18.13 (49547559001) | 3.36, 24.69 (49599085049); 2.80, 17.53 (49599184540) |
+| Xeon 6973P-C | 3.27, 26.13 (49025563115); 3.41, 22.65 (49417709454) | none | 3.21, 24.93 (49599184540) |
+| Xeon Platinum 8370C | 4.57, 45.26 (49158556412); 3.91, 58.80 (49417709454) | none | none |
+
+- **No gain beyond the noise.** On the 8573C, with seven jobs before and three after, the ranges overlap: T1−T0 2.8
+  to 3.1 s before and 2.7 to 3.4 s after, and T2−T0 16.7 to 24.1 s before and 17.5 to 24.7 s after. On the
+  6975P-C, the whole-lane job after, 3.75 and 35.86 s, is close to the one before, 3.82 and 37.39 s. Runs of
+  child-linux alone may finish faster than whole-lane ones, so like-for-like comparisons take whole-lane runs: the
+  6975P-C's lower T2−T0 alone, 30.6 and 32.8 s, needn't be fix 2's. The 6973P-C's one job after is in line with its
+  two before.
+- **What that says.** Fix 2 didn't shorten a child's start beyond the noise. On these runners, the start's flush
+  rounds come with the mapping of the child's RAM as the VMM builds the VM, which OpenVMM's log puts 0.37 to 0.62 s
+  after its start in every job here, and most of the start is the child's own boot under nesting. So the lane can't
+  size INVEPT's share of a round, nor what fix 3, a deposit's one round per call, would save. Fix 3 stays deferred
+  until a measurement isolates the rounds' cost, such as each round's own time, on bare metal or on a host whose
+  exits are slow.
+- **What else changed.** Between the last run before (e806d96c3) and dfd7384da, main's other merges touch only what
+  HV#1 children use, OpenVMM's new pin among them, and child-linux's driver, which only gained child-linux-hv1. None
+  is on the minimal child's path.
 - **What it can't say.** The lane validates rather than measures (PLAN §7.6): its runners vary from run to run, and
   a few jobs per model show only large effects. The plan's runs on bare metal, and its measures per call, remain.
-  Lane trial 47647149539, before fix 2, had T1−T0 3.6 s and T2−T0 26.3 s on one Intel runner: history.
+- **History.** Lane trial 47647149539, on an 8573C runner before fix 2, had T1−T0 3.31 s and T2−T0 26.32 s. #2060's
+  3.6 s for it took the first line that starts with `minimal: [`, the child's second. The 33 s that "Under nesting"
+  gives below is the driver's span in the same run, from its "started minimal" to its "minimal is up, and powered
+  off", which adds the child's power-off and the driver's polls.
 
 **A child's round trip to the root under nesting (counted, 2026-12-06).**
 - **What an exit costs.** hv-vmx's `run` writes every VMCS field at each entry, 103 of them, or 104 where the
