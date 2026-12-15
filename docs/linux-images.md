@@ -98,10 +98,28 @@ is logged in automatically. Once the boot has finished, a unit of the image,
 The minimal child has no disk: a VMM boots its `vmlinuz` and `initramfs.img` directly, with
 `console=ttyS0 earlycon=uart8250,io,0x3f8` on the command line. Its init prints
 `hv-minimal: kernel <release>, cpus <online CPUs>` on the console, then `HV_MINIMAL_SHELL_READY`,
-and then starts a shell. Two words on the command line change that:
+and then starts a shell. Three words on the command line change that:
 
 - `hv_minimal.cpus=N`: the marker needs N CPUs online. Otherwise init prints
   `HV_MINIMAL_FAIL: <reason>` instead, on one line.
+- `hv_minimal.hv1`, for a child with the HV#1 interface (OpenVMM's `--hv`): before the marker,
+  init reports, as `hv-minimal: hv1:` lines, what the child sees of the interface, and checks it:
+  - each CPU's VP index (`HV_X64_MSR_VP_INDEX`, through the msr driver), which must be the CPU's
+    number;
+  - that the TSC's frequency (`HV_X64_MSR_TSC_FREQUENCY`) isn't 0; init never prints the frequency;
+  - the clocksources and the clockevent device;
+  - a sleep of 5 s with the TSC as the clocksource, and one with the reference TSC page, each as the
+    uptime and the reference counter (`HV_X64_MSR_TIME_REF_COUNT`) measure it, which must agree to
+    within 2%, and within the counter's uncertainty: init reads the uptime between two reads of the
+    counter, whose gap a loaded host can widen;
+  - the synthetic timers' interrupts during the sleeps;
+  - what a read of the reference counter, of the VP index, and of the SynIC's `SCONTROL`, which the
+    VMM answers, costs, in nanoseconds, with the other CPUs taken offline, so that no read waits for
+    an IPI to CPU 0;
+  - the kernel's lines about Hyper-V and its clocksource, but none that gives a frequency;
+  - and, over the whole run, no kernel line about an unstable or skewed clock.
+
+  The first check that fails prints `HV_MINIMAL_FAIL: hv1: <reason>` in place of the marker.
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
   instead of starting a shell, so that the VMM exits.
 

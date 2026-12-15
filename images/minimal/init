@@ -7,6 +7,9 @@
 # on the console. Words on the kernel command line change that:
 #   hv_minimal.cpus=N    the marker needs N CPUs online; otherwise init prints
 #                        HV_MINIMAL_FAIL and the reason instead
+#   hv_minimal.hv1       the child has the HV#1 interface: before the marker,
+#                        init reports what it sees of the interface's VP index
+#                        and clocks, and checks them (hv1 below)
 #   hv_minimal.poweroff  power off after the marker, or the failure, instead
 #                        of running a shell, so that the VMM exits
 /bin/busybox --install -s /bin
@@ -17,18 +20,146 @@ online=$(cat /sys/devices/system/cpu/online)
 echo "hv-minimal: kernel $(uname -r), cpus $online"
 
 cpus=
+hv1=
 poweroff=
 for word in $(cat /proc/cmdline); do
     case $word in
     hv_minimal.cpus=*) cpus=${word#*=} ;;
+    hv_minimal.hv1) hv1=1 ;;
     hv_minimal.poweroff) poweroff=1 ;;
     esac
 done
 
+# The HV#1 interface's MSRs that hv1 reads.
+VP_INDEX=0x40000002
+TIME_REF_COUNT=0x40000020
+TSC_FREQUENCY=0x40000022
+SCONTROL=0x40000080
+
+# msr <cpu> <msr> [<n>]: n reads of the MSR on the CPU, one by default, in one
+# read of the CPU's msr device: each value in decimal, on a line of its own.
+msr() {
+    dd if="/dev/cpu/$1/msr" bs=$((8 * ${3:-1})) count=1 iflag=skip_bytes skip=$(($2)) 2>/dev/null |
+        od -An -v -w8 -tu8 | tr -d ' '
+}
+
+# hundredths: the uptime, in hundredths of a second.
+hundredths() {
+    read -r up _ </proc/uptime
+    echo $((${up%.*} * 100 + 1${up#*.} - 100))
+}
+
+# now: the uptime, read between two reads of the reference counter, and the
+# counter at their midpoint, both in hundredths of a second, with the counter's
+# uncertainty: half of the time between its two reads, which can grow when a
+# loaded host delays the child.
+now() {
+    a=$(msr 0 $TIME_REF_COUNT)
+    u=$(hundredths)
+    b=$(msr 0 $TIME_REF_COUNT)
+    echo "$u $(((a + b) / 200000)) $(((b - a) / 200000 + 1))"
+}
+
+# timed <clocksource>: sleeps 5 s on the clocksource, and reports the sleep as
+# the uptime measured it and as the reference counter did, which must agree to
+# within 2% and the counter's uncertainty.
+timed() {
+    echo "$1" >/sys/devices/system/clocksource/clocksource0/current_clocksource || return 1
+    read -r u0 r0 e0 <<EOF
+$(now)
+EOF
+    sleep 5
+    read -r u1 r1 e1 <<EOF
+$(now)
+EOF
+    up=$((u1 - u0))
+    ref=$((r1 - r0))
+    error=$((e0 + e1))
+    echo "hv-minimal: hv1: sleep 5 on $1: $up hundredths of a second of uptime," \
+        "$ref of reference time (within $error)"
+    off=$((up - ref))
+    [ "$off" -lt 0 ] && off=$((-off))
+    [ "$up" -ge 500 ] && [ $((off * 50)) -le $((ref + error * 50)) ]
+}
+
+# stimer: the synthetic timers' interrupts, on every CPU.
+stimer() {
+    # shellcheck disable=SC2046 # The line's fields.
+    set -- $(grep 'HVS:' /proc/interrupts)
+    n=0
+    [ $# -gt 0 ] && shift
+    while [ $# -gt 0 ] && [ "$1" -eq "$1" ] 2>/dev/null; do
+        n=$((n + $1))
+        shift
+    done
+    echo "$n"
+}
+
+# cost <msr>: what a read of the MSR on CPU 0 costs, in nanoseconds: 2000 reads
+# in a row, timed on the reference counter around them.
+cost() {
+    r0=$(msr 0 $TIME_REF_COUNT)
+    msr 0 "$1" 2000 >/dev/null
+    r1=$(msr 0 $TIME_REF_COUNT)
+    echo $(((r1 - r0) / 20))
+}
+
+# hv1: what the child sees of the HV#1 interface: each CPU's VP index, which
+# must be its number, since the VMM creates its VPs in order and Linux numbers
+# them so; that the TSC's frequency isn't 0, never the frequency itself; the
+# clocksources and the clockevent device; a sleep on the TSC and one on the
+# reference TSC page, each as the reference counter measures it too; the
+# synthetic timers' interrupts meanwhile; what a read of the counter, of the
+# VP index, and of SCONTROL, which the VMM answers, costs, with the other CPUs
+# then offline; the kernel's lines about Hyper-V and its clocksource; and, over
+# the whole run, no line about an unstable or skewed clock. It prints
+# HV_MINIMAL_FAIL and why at the first check that fails.
+hv1() {
+    [ -e /dev/cpu/0/msr ] || { echo "HV_MINIMAL_FAIL: hv1: no /dev/cpu/0/msr"; return 1; }
+    indexes=
+    for dir in /dev/cpu/[0-9]*; do
+        cpu=${dir##*/}
+        index=$(msr "$cpu" $VP_INDEX)
+        indexes="$indexes cpu$cpu $index"
+        [ "$index" = "$cpu" ] || wrong="cpu$cpu reads VP index ${index:-none}"
+    done
+    echo "hv-minimal: hv1: VP index:$indexes"
+    [ -z "$wrong" ] || { echo "HV_MINIMAL_FAIL: hv1: $wrong"; return 1; }
+    [ "$(msr 0 $TSC_FREQUENCY)" -gt 0 ] 2>/dev/null ||
+        { echo "HV_MINIMAL_FAIL: hv1: the TSC's frequency reads 0"; return 1; }
+    echo "hv-minimal: hv1: TSC frequency: nonzero"
+    sysfs=/sys/devices/system
+    echo "hv-minimal: hv1: clocksources: $(cat $sysfs/clocksource/clocksource0/available_clocksource)"
+    echo "hv-minimal: hv1: clockevent: $(cat $sysfs/clockevents/clockevent0/current_device)"
+    s0=$(stimer)
+    for clocksource in tsc hyperv_clocksource_tsc_page; do
+        timed $clocksource ||
+            { echo "HV_MINIMAL_FAIL: hv1: the sleep on $clocksource"; return 1; }
+    done
+    echo "hv-minimal: hv1: synthetic timer interrupts during the sleeps: $(($(stimer) - s0))"
+    # The reads below are of CPU 0's MSRs, by processes that then run on CPU 0 too:
+    # with the other CPUs offline, no read waits for an IPI. The counter's reads
+    # time themselves: the first and the last of 2000.
+    for online in /sys/devices/system/cpu/cpu[1-9]*/online; do
+        echo 0 >"$online"
+    done
+    # shellcheck disable=SC2046 # The first and the last read.
+    set -- $(msr 0 $TIME_REF_COUNT 2000 | sed -n '1p;$p')
+    echo "hv-minimal: hv1: a read, in ns: TIME_REF_COUNT $((($2 - $1) * 100 / 1999))," \
+        "VP_INDEX $(cost $VP_INDEX), SCONTROL $(cost $SCONTROL)"
+    # Never a line with a frequency, or a clocksource's cycles, which give one.
+    dmesg | grep -e Hyper-V -e 'Switched to clocksource' |
+        grep -v -i -e hz -e frequency -e cycles | sed 's/^/hv-minimal: hv1: kernel: /'
+    unstable=$(dmesg | grep -i -e unstable -e skew -e 'tsc warp' -e 'clocksource watchdog')
+    [ -z "$unstable" ] ||
+        { echo "HV_MINIMAL_FAIL: hv1: $(echo "$unstable" | head -n 1)"; return 1; }
+    echo "hv-minimal: hv1: no unstable or skewed clock"
+}
+
 count=$(grep -c '^processor' /proc/cpuinfo)
 if [ -n "$cpus" ] && [ "$count" != "$cpus" ]; then
     echo "HV_MINIMAL_FAIL: $count CPUs online ($online), expected $cpus"
-else
+elif [ -z "$hv1" ] || hv1; then
     echo HV_MINIMAL_SHELL_READY
 fi
 if [ -n "$poweroff" ]; then
