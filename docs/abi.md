@@ -487,8 +487,9 @@ register page, as the TLFS returns:
 A rep call that the VMM stops early keeps RIP on the VMCALL, with its new start index in the control word, as hv's
 own calls do: in RCX, or in EDX:EAX in the 32-bit form.
 Unless the child's MSR policy holds the hypercall page's MSRs ([enlightenment fast paths](#enlightenment-fast-paths)),
-hv enforces none of the TLFS's hypercall rules: the #UD for a call from CPL above 0, or before the guest enables its
-hypercall page, is the VMM's to inject, as pending event 0. Where it holds them, hv raises that #UD itself.
+hv enforces none of the TLFS's hypercall rules: the #UD for a call outside protected mode, from CPL above 0, or while
+the guest's hypercall page is disabled, is the VMM's to inject, as pending event 0. Where it holds them, hv raises that
+#UD itself.
 
 hv handles CPUID (from the VP's CPUID table), XSETBV, control-register accesses, the MSRs in the policy, external
 interrupts, its own injection windows, VMX instructions (#UD), MONITOR and MWAIT, which the VP's CPUID hides
