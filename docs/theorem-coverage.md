@@ -823,12 +823,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     through the table's verified fault drain.
   - The fast paths that hv doesn't have yet: the remote flushes, fast path 1, which the model has (above), in a
     child's run loop (#2346, with the fork's opt-in in #2369), and the IPI fast path, fast path 2, which needs hv's own
-    APICs (stage B, #2025). Fast paths 0, 3, and 4 are hv's (above).
+    APICs (stage B, #2025; #2385). Fast paths 0, 3, and 4 are hv's (above).
   - The pages that hv writes for the fast paths, the hypercall page and the reference TSC page: hv-spec leaves
     memory contents out, so their contents are tested, not proved (hv-partition's tests, through the VP directory's
     double, and hv-vp's tests of the port's sequence and scale), and a writer that dropped a page's write would still
-    verify. Which frame each page goes to is proved (above), up to its use by the WRMSR's handling and its hand-off to
-    the VP port's writers, which review and the tests check (#2370).
+    verify (#2388). Which frame each page goes to is proved (above), up to its use by the WRMSR's handling and its
+    hand-off to the VP port's writers, which review and the tests check (#2370).
 
 ## T8: VM-entry validity
 
@@ -921,7 +921,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - That the states after the root's CR0 mode switches pass the checks (root-vmx). Composing hv-vp's generic
     building and signaling of blocks with hv-vmx's bridge stays in hv's glue until hv-virt's traits carry the state
     beyond the view (virt-arch-abstraction). The check gate keeps T8 regardless, and root-smoke tests the states
-    (root-vmx).
+    (root-vmx; #2389).
   - hv-vmx's path reaches the hardware through trusted wrappers and stubs, each with an approved TRUSTED.md row:
     VMWRITE stores the field, VMLAUNCH and VMRESUME enter with the current VMCS, the entry and exit trampolines,
     and the reads of the capability MSRs that the checks use (vmx-enable).
@@ -978,8 +978,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   verified code builds the root's EPT, its identity domain, and its VMCSs, but no statement ties hv's whole state at
   boot, with the root's VPs, the CPUs, and
   the platform facts that the invariant records (the lock bits, SMT, the TSC frequency, the partition cap, the VP
-  states that the CPUs can enter, and the root's intercepts), to one of the model's initial states. It's part of the
-  composition above.
+  states that the CPUs can enter, and the root's intercepts), to one of the model's initial states (#2390). It's part
+  of the composition above.
 - **Liveness and timing** are out of scope: lock fairness, the end of a shootdown's wait, and whether the INIT and
   SIPI states and the root's CR0 mode switches pass the checks.
 - **Validation on hardware.** On real nested VT-x (an Intel host, 2026-12-04 and 2026-12-05): Linux, Linux SMP, Azure
