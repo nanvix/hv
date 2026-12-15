@@ -82,7 +82,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   memory type, use of the guest's PAT, and mark (`hv_paging::nested`, #1344, svm-backend); AMD's NPT is the other
   (#1357). hv-ept's children's address spaces are generic over that trait, with EPT's instance (`ChildEpt`) and its
   contract unchanged (#1350), and so are the root's identity tables (#1354), svm-backend, so that AMD's NPT reuses
-  them (M8, [across the theorems](#across-the-theorems)).
+  them (M8, [across the theorems](#across-the-theorems)). It does: hv's adapter for the children's address spaces
+  takes both formats (`Space<F: ChildFormat>`, #1606, with NPT's instance in #1859), and under SVM the partition
+  table holds the children's NPTs (#1916) and children (#1972), so the calls above carry the same proofs there.
 - **Open.** Stale translations are T4's. T1 and T10 quantify over children only, and a partition's DMA reaches
   only through domains that it owns, so their DMA sides concern children's devices, which v0 doesn't give: in v0
   they hold vacuously. The root's devices may reach child RAM by design (owner decision); T2 keeps them from hv's
@@ -123,13 +125,21 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   copies the units, their registers, and the RMRRs out of the DMAR that hv-acpi's parser accepted, checks the units,
   takes at most 1024, and checks that each unit's registers lie on the entry identity map, so hv's glue only logs
   its refusal (`dmar::take`, #1448), which the bare-metal replay runs too; and `boot::start`'s checks of the units
-  before the takeover run over their decoded capabilities, for the replay to run (#1474), vtd-iommu.
-- **Open.** hv-iommu's mapped frames are tied to the model's frame states by hv's root-domain adapter, which is
-  trusted wiring, on main since #678 (hypercall-core). The boot inputs come from trusted wiring (hv-early, vtd-iommu),
-  which now only reads the raw fields: the memory map's descriptors in BootInfo, the DMAR's bytes, which hv-acpi
-  parses and hv-iommu takes (#1448), and CPUID 80000008H:EAX, capped at the root EPT's width by the glue (#680),
-  plus the glue's call. hv checks the chipset's lock bits at boot, which keep the root from changing how memory
-  decodes, and refuses a host bridge that its table doesn't list (T3).
+  before the takeover run over their decoded capabilities, for the replay to run (#1474), vtd-iommu. On AMD's
+  platforms, the identity domain, generic over the IOMMU's table format (#1833), has an AMD-Vi instance that leaves
+  out hv's frames, the page of all ones, and the HyperTransport range (#1834, #1838); hv-iommu takes the IOMMUs from
+  the IVRS that hv-acpi's verified parser accepted (`ivrs::take`, #1848) and brings them up over that domain
+  (`platform::start`, #1861, #1870), and the root runs over it in production since A8d (#2037), vtd-iommu
+  ([across the theorems](#across-the-theorems)).
+- **Open.** hv-iommu's mapped frames are tied to the model's frame states by hv's root-domain adapters, which are
+  trusted wiring: VT-d's, on main since #678 (hypercall-core), and AMD-Vi's, since A8d (#2037), whose row also rests
+  on the bring-up handing the domain exactly the frame table's runs of hv's frames below the bound that it hands the
+  adapter, which only the bring-up's code keeps today (#2336). The boot inputs come from trusted wiring (hv-early,
+  vtd-iommu), which now only reads the raw fields: the memory map's descriptors in BootInfo, the DMAR's bytes, which
+  hv-acpi parses and hv-iommu takes (#1448), the IVRS's on AMD's platforms, which hv-acpi parses and hv-iommu takes
+  too (`ivrs::take`), and CPUID 80000008H:EAX, capped at the root EPT's width by the glue (#680), plus the glue's call.
+  hv checks the chipset's lock bits at boot, which keep the root from changing how memory decodes, and refuses a
+  host bridge that its table doesn't list (T3).
 
 ## T3: root confinement
 
@@ -160,7 +170,16 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   EFER.SVME and CR4.CET kept hv's (CR4.CET's since #1643, acpi-root-view, with spec-model's conjunct) and the SVM
   instructions and INVLPGB refused in place of VMX's and SMX's, while the sealed MSRs include AMD's that place SMRAM,
   decide what is DRAM or MMIO, belong to SVM, SEV, or SNP, or load microcode, and the root changes no bit that hv pins
-  in IA32_MISC_ENABLE, HWCR, or AMD's speculation controls. hv-partition's root policies
+  in IA32_MISC_ENABLE, HWCR, or AMD's speculation controls. hv-svm keeps EFER.SVME hv's: the MSRPM intercepts every
+  access to IA32_EFER whatever the policy says (`filter::spec::guarded`), and hv-svm completes those that the policy
+  lets run natively against the guest's own EFER, whose SVME is clear while the VMCB's stays set, faulting where
+  hv-hwspec's `svm::efer` model says (`exits::msr::complete`, #1592, #1619), so the root sees its own bit. root-smoke's
+  guest checks that under SVM, with the SVM instructions and INVLPGB raising #UD (#1621, acpi-root-view). The
+  root's NPT takes AMD's TOP_MEM2 write-back default into the types of the root's memory (hv-hwspec's SVM-only
+  `svm::mtrr`, #1540, in hv-ept's MTRR map, #1543, from SYSCFG and TOP_MEM2 as boot reads them, #1876), and hv
+  refuses to start only where firmware asks for that default in a way that hv-ept's map can't type: with TOP_MEM2
+  disabled, which leaves the memory's type undefined, or unreadable (`npt::tom2_undefined`), root-vmx.
+  hv-partition's root policies
   described in those terms, with proofs that the description meets them and that the MSR and port policies answer
   as each handling says (#1104), acpi-root-view. That proof covers every platform that hv starts on: hv refuses to
   start where a sleep register isn't a PM1 control register in I/O space (`pm1_only`, which #608's boot check gives),
@@ -206,30 +225,26 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 - **Open.**
   - v0's bare metal supports only the families with IA_UNTRUSTED (owner, 2026-12-04): no 6th to 10th generation, so
     the root policy that would deny the root's writes to their VT-d windows, MCHBAR, and PCIEXBAR isn't needed. The
-    test machine isn't named yet; the plan for it tests the lock bits there
+    test machine isn't named yet (#2053); the plan for it tests the lock bits there
     ([validation on hardware](#across-the-theorems)).
   - The root EPT's runs come from boot glue that is trusted (#607), and the adapter from hv-partition's root port to
     hv-ept is trusted glue too (#680, on main).
   - The hardware's side of T3's statement over translations: every write that the processor makes for a guest, its
     walks' A/D updates included, lands only on a frame that the guest's translations let it write. hv-partition
-    assumes it today (`guests_wrote`); hv-hwspec states it for EPT (`guest_writes`, #1472, which awaits the owner) and
-    for NPT (#1441, with its walks' writes in #1454, both on main, and the nested walks over hv's NPTs writing nothing
-    in #1427), under the orchestrator's provisional approval (see the hardware models under the assumptions). Walks
+    assumes it today (`guests_wrote`, over the cache model's `may_write`). hv-hwspec states it for EPT
+    (`guest_writes`, #1472) and for NPT (#1441, with its walks' writes in #1454, and the nested walks over hv's NPTs
+    writing nothing in #1427), all on main under the orchestrator's provisional approval, pending the owner's review
+    (see the hardware models under the assumptions); no lemma derives `guests_wrote` from them yet (#2384). Walks
     that resume below cached entries are `svm::tlb`'s: a cached guest entry is a `LinearCached` mapping, which
-    `svm_may_access` gates (#1454's scope), and the nested walks' writes, resumed ones included, are #1826's (approved
-    provisionally, in review). On VMX it holds while Intel PT doesn't trace a guest, and hv keeps PT from guests: the
-    root's PT MSRs are sealed and its IA32_XSS keeps PT's state clear, and children never see PT.
-  - Under SVM, the root's EFER.SVME stays hv's (`efer_owned`) only if hv-svm's completion of the root's EFER
-    accesses keeps the VMCB's SVME set while the root sees its own bit. hv-svm proves that every such access exits
-    (`filter::spec::guarded`). hv-svm completes the root's IA32_EFER accesses that the policy lets run natively
-    against the guest's own EFER (`Reg::Efer`, whose SVME is the guest's, clear, while the block keeps the VMCB's set,
-    V7e), faulting where hv-hwspec's `svm::efer` model says (#1592), so the root sees its own bit (V8c, #1619,
-    hypercall-dispatch, in review).
-  - Under SVM, hv-ept's MTRR map doesn't model AMD's TOP_MEM2 write-back override (SYSCFG's Tom2ForceMemTypeWB), so
-    hv's build of the root's identity NPT refuses to start where the override and MTRRdefType.E are set and either
-    MtrrTom2En is clear or the override would change a type (#1523), which never happens under QEMU or
-    WHPX. Modeling it, in hv-hwspec's MTRR model (#1540, hwspec, which awaits the owner) and then in hv-ept's map
-    (#1543, root-vmx, on #1540), comes before AMD's bare-metal runs (#1539, design).
+    `svm_may_access` gates (#1454's scope), and the nested walks' writes, resumed ones included, are #1826's
+    (`npt_walk_may_write`), on main too. On VMX, `guest_writes` holds while Intel PT doesn't trace a guest, neither BTS
+    nor PEBS runs, and the guest can't program the hardware feedback interface. hv keeps all of them from guests: the
+    root's MSRs for them are sealed (above) and its IA32_XSS keeps PT's state clear; a child never sees PT, reaches
+    natively only the MSRs that a world switch switches, and keeps its IA32_DEBUGCTL at 0 (T6).
+  - Under SVM, a run on AMD's hardware. What T3's SVM side asks of hv is on main (above): EFER.SVME kept hv's, which
+    svm-root-smoke checks under TCG in CI and under nested SVM in the KVM lane, and the root's memory types under
+    AMD's TOP_MEM2 default, whose override never applies under QEMU or WHPX. Both wait for a run on an AMD machine,
+    with the checks that only bare-metal AMD can make (#2073).
   - On AMD's platforms, the IOMMUs' own PCI functions. T3's statement requires that hv hide them, and hv-partition's
     decision for the configuration ports, the root's dispatcher's path to it, and hv's glue for them are on main
     (above). Their ECAM pages map, in the root's space, to one read-only page of all ones, a frame of hv's boot
@@ -241,7 +256,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     ports, reads all ones at its ECAM page, and faults on a write there (#2123). Under QEMU, the root could still
     move ECAM off that page through q35's PCIEXBAR, which the ports reach and nothing locks: hv accepts that only
     under the development-only `unsafe_unlocked_platform` override, which the QEMU scenarios that run a root set.
-    What stays open is a run on an AMD machine ([validation on hardware](#across-the-theorems)).
+    What stays open is a run on an AMD machine ([validation on hardware](#across-the-theorems)); a run-time check that
+    hv drops the root's configuration writes to an IOMMU's function, which only the verified port policy shows today
+    (`lemma_config_hidden`, #2138); and the virtualized IOMMU's two MMIO regions, which hv leaves in the root's
+    tables under an assumption of the "hv's AMD IOMMUs through a hold" row (#2125).
   - The ACPI view doesn't enforce T3. The firmware ranges are the frame table's reserved frames, taken from the
     DMAR and the memory map (#544, vtd-iommu), and the view's copying is proved relative to a trusted memory
     accessor. hv refuses to boot on an invalid firmware table (owner decision, ACPI strict).
