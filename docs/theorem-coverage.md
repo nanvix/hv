@@ -686,7 +686,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     hypercall-core. Where children can't run on the platform at all, the table holds the root's slot alone and
     discovery reports a cap of 1, so CreatePartition fails with NO_RESOURCES (#1435), hypercall-core.
   - SetVpCpuid refuses a table that would report protection keys without XSAVE's PKRU component (`pkru_saved`, #1610),
-    hypercall-core.
+    hypercall-core. The root payloads' `world` case checks the refusal under hv, and that a VP whose table has them
+    keeps its PKRU across dispatches, with XCR0[9] set and clear, where the CPUs have protection keys: on the KVM
+    lane's Xeon 6975P-C runners (child-tests).
   - In a stage B partition, the model's SetVpState drops a VP's latched INIT and SIPI when it writes the VP's internal
     activity state, even to its current activity, or its `APIC` state, and keeps them through every other write,
     `ApicBase`'s included (`hypercall::vp::unlatched`, `lemma_set_state_latches`, #2042). hv-partition refines the
