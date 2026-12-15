@@ -400,11 +400,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (#1273). #2233 tracks these three: the running clause's VP switches, the CPU sets, and the holds outside VMCALLs.
     What other CPUs' fills read during a call needs no software walk of a child's EPT by hv to span an acknowledgment
     of an unmap's wait, which the walk's shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical
-    memory changes only by the writes that a model allows. Two cases outside the joint invariant, devices' writes and
-    the IOMMUs' fills while a hide or reveal is midway, and DMA admitted before a hide's drain, rest on hv-iommu's
-    lemmas and the order of hv's steps. The IOMMUs' caches at takeover rest on boot's traces, the units' in-order
-    completion of the queue's descriptors, `Regs::new`'s handover assumption, and the threat model's boot-time DMA
-    assumption until every unit translates with hv's tables ([composition](composition.md#tlb-fills)).
+    memory changes only by the writes that a model allows; for guests' writes and their walks', hv-partition still
+    takes that as a premise (#2384). Two cases outside the joint invariant, devices' writes and the IOMMUs' fills while
+    a hide or reveal is midway, and DMA admitted before a hide's drain, rest on hv-iommu's lemmas and the order of
+    hv's steps (#2387). The IOMMUs' caches at takeover rest on boot's traces, the units' in-order completion of the
+    queue's descriptors, `Regs::new`'s handover assumption, and the threat model's boot-time DMA assumption until
+    every unit translates with hv's tables ([composition](composition.md#tlb-fills)).
   - VPIDs: the model has no guest-linear translations, so the rule for flushing within the VPID that children
     share is unverified. hv-vp's dispatch flushes it where another VP ran on the CPU last, the VP ran elsewhere since,
     or its registers were set (`Binding::stale`), and also where a stage B VP's latched INIT applied, even on the same
@@ -412,7 +413,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     That case is proven only against hv-vp's own `Binding::stale` (`inited ==> stale` in `dispatch`), since hv-spec's
     `init_applied` doesn't mark the VP stale. Reusing that VPID's tag is safe trivially, since it never changes owner.
     A mistake in the flush rule could confuse only one partition's own VPs, since the EPT root keeps partitions apart
-    (world-switch).
+    (world-switch; #2386).
   - That a shootdown's wait ends rests on NMI delivery and trusted kick glue; liveness is out of scope.
 
 ## T5: interrupt isolation
