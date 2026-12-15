@@ -2,9 +2,10 @@
 
 This document states what hv protects, against whom, under which assumptions, and how each defense maps to the
 verification theorems (T1–T10, [architecture: verification](architecture/verification.md)). It covers hv v0: Intel
-VT-x and VT-d, root-dispatched children, and Linux and Windows children. AMD's SVM backend (M8) runs only hv's own
-test guests until its gate opens ([the SVM backend](architecture/svm-backend.md#open-points)), and its defenses join
-this model as they land. It follows PLAN.md §1, §2, §4.3, §6, and §10.
+VT-x and VT-d, root-dispatched children, and Linux and Windows children. AMD's SVM backend (M8) has run the root and
+children, in hv's builds with the `svm-root` switch, since its gate, hv's speculation mitigations for AMD, landed
+([the SVM backend](architecture/svm-backend.md#open-points)), and its defenses join this model as they land. It
+follows PLAN.md §1, §2, §4.3, §6, and §10.
 The owner reviews it, and every change to hv's trust boundaries updates it.
 
 ## System summary
@@ -20,7 +21,7 @@ flowchart LR
     HV["hv"]
     VMM["The child's VMM, in the root"]
     UARCH["Shared microarchitecture:<br/>predictors, buffers, caches, SMT"]
-    IOMMU["VT-d"]
+    IOMMU["VT-d or AMD-Vi"]
     MEM[("Memory")]
     MC -- "VM exits" --> HV
     MC -- "forwarded exits" --> VMM
@@ -72,6 +73,11 @@ flowchart LR
 
 - The CPU, chipset, and IOMMU behave as Intel and AMD specify and as `hv-hwspec` models them. Firmware, SMM, and
   microcode are trustworthy.
+- No device sends an AMD IOMMU a request with a PASID TLP prefix behind another TLP prefix. AMD's IOMMU specification
+  leaves undefined what the IOMMU does with one (48882 §2.2.7.7), so `hv-hwspec`'s `amdvi` model leaves such requests
+  out, and AMD-Vi's DMA isolation (T2, T3, and T4 on AMD's IOMMUs) assumes that no device sends one. A request whose
+  first TLP prefix is a PASID TLP prefix is in the model: with guest translation off, as hv keeps it, the IOMMU aborts
+  it, whatever its address ([boot](architecture/boot.md#amd-vi-first)).
 - The microcode is current. Some of hv's speculation mitigations need what only microcode gives, such as IBPB and a
   VERW that clears the CPU's buffers. On a CPU that lacks it, hv still runs children, and warns at boot of what each
   CPU lacks ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations); decided
@@ -106,7 +112,7 @@ flowchart LR
 |---|---|---|
 | A child reaches another child's memory | No frame is shared with two children; child-to-child sharing is excluded, now and later | T1 |
 | A child reaches the root's private memory | A child's EPT maps only frames it owns or shares with the root | T10 |
-| A child, the root, or a device reaches hv's memory | No EPT or VT-d mapping of hv frames; VT-d first at boot, on every unit that the DMAR lists, and hv refuses to start where it can't drive them all, such as a DMAR without units, a unit outside PCI segment 0, or unusable register bases ([boot](architecture/boot.md#vt-d-first)); a catch-all unit on bare metal, without which hv refuses to start, so that no device bypasses VT-d; AMD-Vi first at boot, on every IOMMU that the IVRS lists, and hv refuses to start where it can't drive them all, with every IOMMU's bypasses off: the exclusion range, MARC's memory address routing (in the control register's `CONTROL_OFF`), and PerfOptEn, with which privileged integrated devices would reach memory without the IOMMU ([boot](architecture/boot.md#amd-vi-first)); ATS, PRI, and PASID off; IOTLB drain on deposit; a root access to hv's frames or the IOMMU's registers resets the platform | T2, T3; `root-dma-isolation` |
+| A child, the root, or a device reaches hv's memory | No EPT, NPT, VT-d, or AMD-Vi mapping of hv frames; VT-d first at boot, on every unit that the DMAR lists, and hv refuses to start where it can't drive them all, such as a DMAR without units, a unit outside PCI segment 0, or unusable register bases ([boot](architecture/boot.md#vt-d-first)); a catch-all unit on bare metal, without which hv refuses to start, so that no device bypasses VT-d; AMD-Vi first at boot, on every IOMMU that the IVRS lists, and hv refuses to start where it can't drive them all, with every IOMMU's bypasses off: the exclusion range, MARC's memory address routing (in the control register's `CONTROL_OFF`), and PerfOptEn, with which privileged integrated devices would reach memory without the IOMMU ([boot](architecture/boot.md#amd-vi-first)); ATS, PRI, and PASID off; IOTLB drain on deposit; a root access to hv's frames or the IOMMU's registers resets the platform | T2, T3; `root-dma-isolation` |
 | The root points the CPU at hv's memory, or a child's, through an MSR that takes an address, such as Processor Trace's output, the debug store, or the hardware-feedback table | Default-deny MSR policy: an MSR outside the table that hv reviewed gets #GP, and the root's CPUID hides the features that need one | T3's share for the root's intercepts, which the root's MSR and port policies are proven to meet on every platform that hv starts on ([root partition](architecture/root-partition.md#intercepts)); verified exit handlers |
 | The root reprograms the chipset to remap memory or move the IOMMU | hv refuses to start unless firmware closed the host bridge's registers, which it checks on the Intel Core lines that its table of host bridges lists ([boot](architecture/boot.md#vt-d-first)): MSR_BIOS_DONE's IA_UNTRUSTED on every thread, which keeps every host-bridge register read-only outside SMM, the IOMMU's register windows, MCHBAR, and PCIEXBAR included; SMRR valid over a range that covers TSEG, the same on every CPU; and the lock bits that those lines still have. It refuses every other host bridge ([residual risks](#residual-risks-and-known-limitations)). On AMD platforms, which hv starts on only with `unsafe_unlocked_platform`, AMD-Vi's design (M8, in progress) hides each IOMMU's PCI function from the root, through the configuration ports and ECAM, and locks the function's capability block, so that the root can't move or reprogram an IOMMU through its configuration space ([boot](architecture/boot.md#amd-vi-first)) | Boot check; verified port policy |
 | A stale translation is used after an unmap returns | EPT generations, acknowledged NMI kicks, INVEPT before re-entry, IOTLB drain; EPT and VPID tags reused only after every CPU has invalidated them; each partition's cached translations carry its EPT root, so the VPID that all children share never mixes partitions | T4 |
