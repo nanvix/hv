@@ -177,7 +177,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   guest checks that under SVM, with the SVM instructions and INVLPGB raising #UD (#1621, acpi-root-view). The
   root's NPT takes AMD's TOP_MEM2 write-back default into the types of the root's memory (hv-hwspec's SVM-only
   `svm::mtrr`, #1540, in hv-ept's MTRR map, #1543, from SYSCFG and TOP_MEM2 as boot reads them, #1876), and hv
-  refuses to start only where firmware leaves that memory's type undefined (`npt::tom2_undefined`), root-vmx.
+  refuses to start only where firmware asks for that default in a way that hv-ept's map can't type: with TOP_MEM2
+  disabled, which leaves the memory's type undefined, or unreadable (`npt::tom2_undefined`), root-vmx.
   hv-partition's root policies
   described in those terms, with proofs that the description meets them and that the MSR and port policies answer
   as each handling says (#1104), acpi-root-view. That proof covers every platform that hv starts on: hv refuses to
