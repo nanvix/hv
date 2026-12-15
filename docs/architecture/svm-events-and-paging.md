@@ -407,10 +407,13 @@ processor model, and `o1` takes them from a cache model generic over the backend
     dropped table's entries aren't present, so those writes change nothing (`npt::cache::lemma_walk_write`).
   - EPT's walks write nothing, since hv leaves EPT's accessed and dirty flags off (EPTP bit 6, hv-hwspec's `ept`).
 
-The invalidation protocol's steps keep their meaning. hv keeps no CPU's nested roots at hand, so each of the protocol's
-flushes, a CPU's own before it enters a partition and a purge, which another CPU asks for by NMI, flushes every
-partition that the CPU caches (`shootdown`'s `OwnTlb`):
-- **VMX:** INVEPT all-context, in hv or in the NMI.
+The invalidation protocol's steps keep their meaning. Each CPU's part of the protocol keeps the nested root that it
+took for each partition, the root of the block that it enters the partition with, under which its proofs show the
+processor caches the partition's translations alone. A CPU's own flush of a partition before it enters it names
+that root, and a purge, which another CPU asks for by NMI, flushes every partition that the CPU caches
+(`shootdown`'s `OwnTlb`):
+- **VMX:** INVEPT single-context with that root's pointer for a partition's flush, or all-context where the processor
+  refuses that, and all-context for a purge, in hv or in the NMI.
 - **SVM:** a store of a request for a flush of every ASID in the CPU's flush cell (#1828), since the NMI can't touch
   the pool, which hv may be using when it comes. Only the CPU itself stores its own request. Before each VMRUN, a
   re-entry's included, the CPU takes the request with GIF clear, before its `assign` (`Cpu::take_flush_request`,

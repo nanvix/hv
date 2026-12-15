@@ -321,7 +321,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn assert(&mut self, _: Injection) {}
 
-    fn refresh(&mut self) -> bool {
+    fn refresh(&mut self, _: u64, _: Ghost<K::Block>) -> bool {
         true
     }
 
