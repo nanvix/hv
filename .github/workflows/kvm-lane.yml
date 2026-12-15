@@ -70,8 +70,9 @@ env:
   # their first clean day on main makes them count (docs/ci.md records the date).
   NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux
   # child-linux, child-linux-smp, child-linux-hv1, and child-linux-concurrent boot minimal Linux
-  # children, and wait longer under KVM (kvm-timeout-secs). child-azurelinux, whose UEFI
-  # firmware the hosted runners' nesting slows past its watchdog (docs/ci.md), stays out: a
+  # children, and wait longer under KVM (kvm-timeout-secs). child-linux-hv1 stays non-blocking while
+  # one runner model's slow exits keep its child from coming up (docs/ci.md). child-azurelinux, whose
+  # UEFI firmware the hosted runners' nesting slows past its watchdog (docs/ci.md), stays out: a
   # dispatch can name it.
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent child-restart' }}
   # The AMD jobs' image list, empty until the Linux root under SVM, svm-root-azurelinux, boots under

@@ -287,7 +287,11 @@ rate ([Linux images](linux-images.md)): trial run 47647149539 then had `child-li
 Both are in the lane's image list, and under KVM they still wait longer
 (`kvm-timeout-secs`, and their driver's `timeouts-kvm.sh`, 4 times as long). So does `child-linux-concurrent`, whose
 three minimal children were up in 51 to 72 s on three Intel jobs of trial run 47657544003, and so does
-`child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface instead. `child-azurelinux` stays out
+`child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface instead. On the 6975P-C runners, that
+child isn't up in time, whether hv or OpenVMM's emulator answers its VP index and reference time (runs 49518040771
+and 49526445484): each tick of its synthetic timers, which the root's OpenVMM emulates, costs it several exits to
+the root, which are slowest there, and leaves its CPUs little time for anything else. It stays non-blocking while
+that lasts, with the 8573C runners' passes as its signal. `child-azurelinux` stays out
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). The lane is for
 VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own validation is under SVM on an AMD
