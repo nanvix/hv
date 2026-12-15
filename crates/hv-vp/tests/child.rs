@@ -319,7 +319,7 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn refresh(&mut self, root: u64) -> bool {
+    fn refresh(&mut self, root: u64, _: Ghost<Block>) -> bool {
         self.roots.push(root);
         !self.closing
     }

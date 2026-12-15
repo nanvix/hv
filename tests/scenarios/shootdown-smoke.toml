@@ -8,7 +8,8 @@
 # handlers, and it serves itself. Each of those CPUs' processors takes INVEPT of the root's context
 # alone, as their flushes of the root ask. Then it creates a partition and retires it, and the
 # purge round reaches every CPU, the parked SMT siblings included. QEMU gives the guest four cores
-# of two threads each. INVEPT needs VT-x, so it runs only on WHPX.
+# of two threads each. INVEPT needs VT-x, so it runs under WHPX or KVM on an Intel host, as on the
+# KVM lane's Intel jobs, and not under TCG.
 timeout-secs = 120
 debug-exit = 0x10
 vmx = true

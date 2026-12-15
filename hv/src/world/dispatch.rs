@@ -811,7 +811,7 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         }
     }
 
-    fn refresh(&mut self, root: u64) -> bool {
+    fn refresh(&mut self, root: u64, _: Ghost<K::Block>) -> bool {
         // hv-vp's run hands the nested root of the VP's block, which it enters next.
         shootdown::enter(self.partition, root)
     }

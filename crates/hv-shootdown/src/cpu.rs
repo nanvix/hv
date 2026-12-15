@@ -344,7 +344,7 @@ impl Dispatcher {
         }
         if self.flushed[p as usize] < g {
             tlb.flush(self.roots[p as usize]);
-            self.flush(words, p, g);
+            self.flush(words, p, g, &*tlb);
         }
         let tracked local = self.token.borrow_mut().tracked_take();
         let tracked local = self.instance.borrow().enter(c, p as nat, g as nat, local);
@@ -451,8 +451,9 @@ impl Dispatcher {
     }
 
     /// Flushes partition `p`'s translations at generation `g`, which the CPU read, once the
-    /// processor has, and shows `g` in the CPU's word.
-    fn flush(&mut self, words: &Words, p: u16, g: u64)
+    /// processor has dropped them all (`tlb` holds none of them), and shows `g` in the CPU's word.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    fn flush(&mut self, words: &Words, p: u16, g: u64, tlb: &impl Tlb)
         requires
             old(self).wf(),
             (p as nat) < old(self).ids(),
@@ -460,6 +461,7 @@ impl Dispatcher {
             g <= MAX_GENERATION,
             words.cpu() == old(self).cpu(),
             words.instance_id() == old(self).instance_id(),
+            forall|r: u64| !tlb.cached().contains((p as nat, r)),
         ensures
             final(self).wf(),
             final(self).cpu() == old(self).cpu(),
