@@ -74,9 +74,9 @@ on bare metal. Each set of results names its host, whether hv ran nested, and hv
 
 ## Known costs
 
-**A child's start under nested virtualization (suspected, unmeasured).** Starting a Linux child took about 15
-seconds before its kernel loaded, and mapping 1 GiB of guest RAM about 30 seconds, under nested virtualization. A
-reading of the code suggests where the time goes:
+**A child's start under nested virtualization (suspected; fix 2 measured on the KVM lane).** Starting a Linux
+child took about 15 seconds before its kernel loaded, and mapping 1 GiB of guest RAM about 30 seconds, under nested
+virtualization. A reading of the code suggests where the time goes:
 
 - `MapGpaPages` waits for no CPU. Its tables come from hv's pool, which hvdrv's deposits fill, and each deposit
   takes frames from the root: hv removes them from the root's EPT, and every CPU that runs the root must flush its
@@ -90,7 +90,8 @@ The fixes, in order:
 
 1. A rep call's bound of 1 ms when hv runs under a hypervisor, and about 50 µs on bare metal (`hypercall-core`,
    #679 and #749).
-2. INVEPT of the flushed partition's EPT alone, rather than of every context (`world-switch`).
+2. INVEPT of the flushed partition's EPT alone, rather than of every context (`world-switch`). Done (#2375): on the
+   KVM lane's Intel runners, a child's start didn't change beyond the noise (below).
 3. Deferred until measured: a deposit's root round that waits for its call's last execution, with the deposited
    frames unused until then.
 
@@ -103,6 +104,30 @@ on bare metal:
   VMM's `MAP_GPA` and hvdrv's deposit calls give the executions per call, and `hvctl stats` the frames deposited.
 - One round's cost: `--bench-map`'s `map-large-first` against `map-large`, the same map once hv's pool holds its
   tables, divided by the rounds between the two.
+
+**Fix 2 on the KVM lane (measured, 2026-12-15).** The lane's Intel runners run hv nested under KVM, itself in a VM
+([ci](ci.md) names the hypervisor below each runner model). There, child-linux's minimal child was timed from the
+root's log: T0 is `minimal: Starting hv-partition@minimal.service`, T1 the child's first console line
+(`minimal: [`), and T2 `minimal: HV_MINIMAL_SHELL_READY`. "Before" comes from main's nightly lane runs before #2375,
+which run the whole lane, and "after" from runs of child-linux alone on main at #2375's merge (dfd7384da). T1−T0
+and T2−T0, in seconds, per job, with each job's run:
+
+| Runner's CPU | Before fix 2 | After fix 2 |
+|---|---|---|
+| Xeon 6975P-C | 4.39, 37.39 (49417709454) | 4.76, 30.64 and 4.52, 32.77 (49599085049) |
+| Xeon Platinum 8573C | 3.19, 16.69 and 3.60, 22.32 (48888015100); 3.39, 21.90 (49025563115); 3.38, 18.88 (49158556412) | 3.88, 24.69 (49599085049); 3.31, 17.53 (49599184540) |
+| Xeon 6973P-C | 3.78, 26.13 (49025563115); 3.90, 22.65 (49417709454) | 3.72, 24.93 (49599184540) |
+| Xeon Platinum 8370C | 5.57, 45.26 (49158556412); 4.54, 58.80 (49417709454) | none: no job landed on one |
+
+- **No gain beyond the noise.** On the 8573C, with four jobs before and two after, the ranges overlap: T1−T0 3.2 to
+  3.6 s before and 3.3 to 3.9 s after, and T2−T0 16.7 to 22.3 s before and 17.5 to 24.7 s after. The 6973P-C's one
+  job after is in line with its two before. On the 6975P-C, T2−T0 came out lower after, 30.6 and 32.8 s against
+  37.4 s, but against a single job before, and T1−T0 came out higher, 4.5 and 4.8 s against 4.4 s.
+- **What that says.** On these runners, INVEPT of every context doesn't dominate the cost of a child's start's flush
+  rounds: fix 3, a deposit's one round per call, is the remaining lever.
+- **What it can't say.** The lane validates rather than measures (PLAN §7.6): its runners vary from run to run, and
+  a few jobs per model show only large effects. The plan's runs on bare metal, and its measures per call, remain.
+  Lane trial 47647149539, before fix 2, had T1−T0 3.6 s and T2−T0 26.3 s on one Intel runner: history.
 
 **A child's round trip to the root under nesting (counted, 2026-12-06).**
 - **What an exit costs.** hv-vmx's `run` writes every VMCS field at each entry, 103 of them, or 104 where the
