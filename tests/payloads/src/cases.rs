@@ -21,6 +21,7 @@ mod mtrr;
 mod nmi;
 mod partitions;
 mod pio;
+mod reference_time;
 mod sipi;
 mod sleep;
 mod smp;
@@ -62,6 +63,7 @@ pub const BSP: [&[Case]; 3] = [
         ("isolation", isolation::run),
         ("world", world::run),
         ("hypercall_page", hypercall_page::run),
+        ("reference_time", reference_time::run),
         ("dma", dma::run),
         ("sleep", sleep::run),
     ],
