@@ -504,8 +504,8 @@ under WHPX, and QEMU's TCG.
      the exit, so what hv completes is a MOV that the guest could have run itself. The vLAPIC completes a 4-byte
      access at an offset that's a multiple of 16: the access that the SDM has software use, and that hv-hwspec
      models. Any other access, a MOV of another size or alignment included, stops the VP, as an unsupported exit.
-   - The decoder's instruction-encoding model is a hardware model, which VMX code uses too: the orchestrator approved
-     it provisionally on 2026-12-06, for both backends, pending the owner's review.
+   - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
+     approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the
      [hv-ctl device](hv-ctl.md) is to use it for the root's accesses.
 3. **APICv and posted interrupts** (VMX), and **AVIC** (SVM), on hardware that has them. Neither nested VMX under
