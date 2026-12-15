@@ -17,7 +17,7 @@ flowchart TD
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
     K -- "NMI" --> NM["hv serves the cross-CPU requests that its kicks carry; an NMI that none<br/>explains becomes a virtual NMI pending for the root"]
     NM --> RN["return to the root"]
-    K -- "port I/O, MMIO to an unmapped GPA, an access that<br/>a page's rights deny, an MSR outside the policy,<br/>any other VMCALL, HLT, a window the VMM asked for" --> FW["exit message in the run page"]
+    K -- "port I/O, MMIO to an unmapped GPA, an access that<br/>a page's rights deny, an MSR that neither the policy<br/>nor a stage B vLAPIC covers, any other VMCALL, HLT,<br/>a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
     K -- "EPT misconfiguration" --> RS["platform reset: hv's own tables are wrong,<br/>which the proofs rule out"]
     H --> RES["re-enter the child, or return to the root<br/>after 64 exits in a row that hv handled"]
@@ -74,8 +74,8 @@ registers that an emulated instruction changes and RIP ([ABI](../abi.md#exit-mes
   yet, [below](#the-mmio-emulation-path)). In stage A, the APIC page stays unmapped, so APIC accesses arrive this way;
 - an access that a mapped page's rights deny, such as a write to a page that the VMM protected, with the same
   details as MMIO;
-- MSRs outside the partition's MSR policy, including every Hyper-V synthetic MSR but those of the fast paths that it
-  opted into, and in stage A `IA32_APIC_BASE` and the x2APIC MSRs;
+- MSRs that neither the partition's MSR policy nor, in stage B, its vLAPIC covers, including every Hyper-V synthetic
+  MSR but those of the fast paths that the partition opted into, and in stage A `IA32_APIC_BASE` and the x2APIC MSRs;
 - VMCALL: Hyper-V hypercalls, which OpenVMM's `hv1` emulator handles, but those that hv refuses itself;
 - HLT, which hv completes before it exits, so the VMM only has to wait for the VP's next event. In stage B, a halted
   VP sleeps in `hvdrv` instead, and the VMM never sees it ([vLAPIC](vlapic.md#halts-and-wakes));
