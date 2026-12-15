@@ -628,14 +628,21 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (#1166, hv-abi-v0), and the decoding of the page's register names for a child whose page hv keeps (#1190,
     hv-abi-v0). Every child's MSR policy is one that hv can handle, an invariant of the model (#1223, spec-model).
     SetHypercallPolicy decoded and served, taking no code while hv has no fast path with hypercalls (#1165, with
-    #1208), and the decoding of a child's remote flushes and fast returns (#1187), hv-abi-v0 and hypercall-core. The
-    VP index and reference time, fast paths 3 and 4 (#2058): hv-abi's four MSRs, the reference TSC page's MSR,
+    #1208), and the decoding of a child's remote flushes and fast returns (#1187), hv-abi-v0 and hypercall-core. hv
+    has fast path 0, the hypercall page (#1991): SetMsrPolicy takes its MSRs whole (#1962), discovery's leaves reach
+    the fast-path leaf (#1969), GetVpRegisters and SetVpRegisters name, read, and set the page's registers (#1853,
+    #1883, #1886), the partition table takes a child's WRMSR of its MSRs (#1894), and DispatchVp's run handles a
+    child's accesses to them (#1898) and raises #UD for a VMCALL that the TLFS refuses (#1902), hyperv-enlightenments.
+    The VP index and reference time, fast paths 3 and 4 (#2058): hv-abi's four MSRs, the reference TSC page's MSR,
     layout, and register, and the fast paths' bits (#2347); in the model, a child's accesses to the four MSRs, whose
     exit carries the host's TSC as an input, the TSC page's MSR among the partition's synthetic MSRs, the lemmas that
     the counter agrees with the page's formula and is monotone in the guest's TSC, never going backward while the
     offset stays the same, except when the guest's TSC wraps at 2^64, and only as far as the guest's TSC itself
     doesn't go backward, and that the scale fits in 64 bits wherever hv has fast path 4, which needs a TSC faster than
-    10 MHz (`inv_platform`, `exit::time::proofs`, #2348), spec-model.
+    10 MHz (`inv_platform`, `exit::time::proofs`, #2348), spec-model. hv has both since #2363, fast path 4 where the
+    TSC runs faster than 10 MHz: SetMsrPolicy takes each one's MSRs whole, and only where hv has it (#2362), the
+    table writes the TSC offset and the synthetic MSRs in one window of the VP directory's count (#2357, #2359), and
+    the root payloads' `reference_time` case runs a child with both under hv (#2364), hyperv-enlightenments.
   - The glue's pieces: the root VMCALL glue, which hands a root VMCALL to the verified dispatcher and applies the
     result (#679), and the adapters for children's EPTs and the root's identity domain
     (#678), hypercall-core; the root EPT's adapter (#680), root-vmx; and the VP records' state, the slots' events, and
@@ -733,12 +740,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     Stats counter are open in #2049; the scoped T7 statement awaits the owner's review on #2100.
   - DispatchVp's chain, world-switch: a child resumes after a spurious EPT violation (#929); a dispatch takes the
     register page's fields only for a run, and puts back what they replaced when it refuses (`inputs::take`,
-    `restore`, #943); a GPA intercept is told from an unmapped GPA (#959); a VP in 32-bit PAE paging mode is
-    refused (#976); hv emulates a child's MOV to CR0 that switches paging (#1025), answers a child's CPUID in
-    verified code (#1083), gives a memory message the guest-linear address behind the fault (#1224), and handles a
-    child's IA32_DEBUGCTL writes where its MSR policy holds the register (#1249), which `lemma_route`'s premise,
-    `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283). It
-    answers a child's RDMSR of the VP index's, the TSC frequency's and the reference counter's MSRs where its MSR
+    `restore`, #943); a GPA intercept is told from an unmapped GPA (#959), from one walk of the child's tables since
+    #2325 (hv-ept's `child::fault_in`, whose answer the glue takes, and which Verus checks for termination alone); a VP
+    in 32-bit PAE paging mode is refused (#976); hv emulates a child's MOV to CR0 that switches paging (#1025), answers
+    a child's CPUID in verified code (#1083), gives a memory message the guest-linear address behind the fault (#1224),
+    and handles a child's IA32_DEBUGCTL writes where its MSR policy holds the register (#1249), which `lemma_route`'s
+    premise, `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283).
+    It answers a child's RDMSR of the VP index's, the TSC frequency's and the reference counter's MSRs where its MSR
     policy holds them, in verified code (#2349): the value is `child::read_only_value` of the VP's index and of the
     host's TSC, the partition's offset and the TSC's frequency as the run reads them, which is hv-spec's
     `time::time_value` where those are the model's. That they are rests on DispatchVp's glue: `Host::tsc`,
@@ -798,13 +806,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`lemma_refused`). That the entry capabilities are the children's shared ones stays a premise of the hypercall
     glue's trusted row.
 - **Open.**
-  - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, world-switch.
+  - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, world-switch (#2231,
+    after S15, #2050).
   - DispatchVp's refusal on a CPU that can't run children: the glue (#774) refuses with FEATURE_UNAVAILABLE where
     the calling CPU's IA32_SPEC_CTRL controls, or its enumeration of the state that hv switches for children,
     aren't the boot CPU's (`mitigation::runs_children`, `world::xsave_same`). The model has that refusal
-    (above); that hv's per-CPU checks give exactly its set of CPUs is part of DispatchVp's refinement. The glue's
-    other refusal, where hv has no XSAVE switch for children (`world::xsave`), meets no child: the table holds the
-    root's slot alone there (#1435, on main), so DispatchVp answers INVALID_PARTITION_ID before it reaches that
+    (above); that hv's per-CPU checks give exactly its set of CPUs is part of DispatchVp's refinement (#2231). The
+    glue's other refusal, where hv has no XSAVE switch for children (`world::xsave`), meets no child: the table holds
+    the root's slot alone there (#1435, on main), so DispatchVp answers INVALID_PARTITION_ID before it reaches that
     refusal, which stays as defense in depth.
   - The boundary: the calling CPU is a model CPU in root mode at CPL 0. CPL is proved; the rest comes from the
     root run loop's trusted glue (root-vmx). The hypercall glue is trusted (approved): it holds the lock from the
@@ -812,15 +821,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     reads each input once, applies the result as the verified return says, starts the table once, and takes the
     table's refined state as the ghost pre-state; and after LogRead and Stats, it logs up to 64 recorded DMA faults
     through the table's verified fault drain.
-  - The fast paths in hv, which follow the model: finalization's new check in the dispatcher, the page's registers
-    in the VP calls, and discovery's fast-path leaf, 4000_0006h's EAX, with the highest leaf reaching it once hv has
-    a fast path (hypercall-core); a child's VMCALLs, page MSRs, and remote flushes in its run loop (world-switch);
-    and the IPI fast path, which needs hv's own APICs (stage B).
+  - The fast paths that hv doesn't have yet: the remote flushes, fast path 1, which the model has (above), in a
+    child's run loop (#2346, with the fork's opt-in in #2369), and the IPI fast path, fast path 2, which needs hv's own
+    APICs (stage B, #2025). Fast paths 0, 3, and 4 are hv's (above).
   - The pages that hv writes for the fast paths, the hypercall page and the reference TSC page: hv-spec leaves
     memory contents out, so their contents are tested, not proved (hv-partition's tests, through the VP directory's
     double, and hv-vp's tests of the port's sequence and scale), and a writer that dropped a page's write would still
     verify. Which frame each page goes to is proved (above), up to its use by the WRMSR's handling and its hand-off to
-    the VP port's writers, which review and the tests check.
+    the VP port's writers, which review and the tests check (#2370).
 
 ## T8: VM-entry validity
 
