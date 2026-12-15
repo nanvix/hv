@@ -60,11 +60,16 @@ now() {
     echo "$u $(((a + b) / 200000)) $(((b - a) / 200000 + 1))"
 }
 
-# timed <clocksource>: sleeps 5 s on the clocksource, and reports the sleep as
-# the uptime measured it and as the reference counter did, which must agree to
-# within 2% and the counter's uncertainty.
+# timed <clocksource>: switches the kernel to the clocksource, sleeps 5 s on it,
+# and reports the sleep as the uptime measured it and as the reference counter
+# did, which must agree to within 2% and the counter's uncertainty. The kernel
+# takes any name and keeps its clocksource when it can't switch, so timed reads
+# the current one back before the sleep.
 timed() {
-    echo "$1" >/sys/devices/system/clocksource/clocksource0/current_clocksource || return 1
+    current=/sys/devices/system/clocksource/clocksource0/current_clocksource
+    echo "$1" >$current
+    [ "$(cat $current)" = "$1" ] ||
+        { echo "HV_MINIMAL_FAIL: hv1: the clocksource is $(cat $current), not $1"; return 1; }
     read -r u0 r0 e0 <<EOF
 $(now)
 EOF
@@ -79,7 +84,8 @@ EOF
         "$ref of reference time (within $error)"
     off=$((up - ref))
     [ "$off" -lt 0 ] && off=$((-off))
-    [ "$up" -ge 500 ] && [ $((off * 50)) -le $((ref + error * 50)) ]
+    [ "$up" -ge 500 ] && [ $((off * 50)) -le $((ref + error * 50)) ] ||
+        { echo "HV_MINIMAL_FAIL: hv1: the sleep on $1"; return 1; }
 }
 
 # stimer: the synthetic timers' interrupts, on every CPU.
@@ -133,8 +139,7 @@ hv1() {
     echo "hv-minimal: hv1: clockevent: $(cat $sysfs/clockevents/clockevent0/current_device)"
     s0=$(stimer)
     for clocksource in tsc hyperv_clocksource_tsc_page; do
-        timed $clocksource ||
-            { echo "HV_MINIMAL_FAIL: hv1: the sleep on $clocksource"; return 1; }
+        timed $clocksource || return 1
     done
     echo "hv-minimal: hv1: synthetic timer interrupts during the sleeps: $(($(stimer) - s0))"
     # The reads below are of CPU 0's MSRs, by processes that then run on CPU 0 too:
