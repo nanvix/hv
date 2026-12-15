@@ -33,7 +33,10 @@
 //!   sets STAR's bits 31:0, which AMD's processors take as legacy mode's SYSCALL target, runs again
 //!   (`syscall`);
 //! - one VP runs on two CPUs in turn, as the VMM dispatches it on each, and goes on where it
-//!   stopped on the other (`migration`).
+//!   stopped on the other (`migration`);
+//! - where the CPUs have protection keys, a second VP, whose CPUID table reports them, keeps its
+//!   PKRU across dispatches, with XCR0[9] set and clear, no VP reads the root's PKRU or another
+//!   VP's, and GetVpState and SetVpState carry the second VP's PKRU in its XSAVE state (`pkru`).
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -50,10 +53,11 @@ use crate::hypercall::{self, Frames, Regs};
 use crate::{apic, catch, irq, time, x86};
 
 mod migration;
+mod pkru;
 mod syscall;
 
 /// The pages that the case deposits in hv's pool, for the child's metadata: its EPT tables, and
-/// its VP's control block, XSAVE area, and CPUID table.
+/// its VPs' control blocks, XSAVE areas, and CPUID tables.
 static POOL: Frames<32> = Frames::new();
 
 #[repr(C, align(4096))]
@@ -61,14 +65,15 @@ struct Page([u8; PAGE_SIZE]);
 
 /// The root pages that the case shares with hv and the child: the VP's run page, then the child's
 /// low page, its reset page, a page that it may only read, its page directory, and a page that it
-/// may read and write, but not execute.
-struct Shared(UnsafeCell<[Page; 7]>);
+/// may read and write, but not execute, then the second VP's run page and a page for its XSAVE
+/// state (`pkru`).
+struct Shared(UnsafeCell<[Page; 10]>);
 
 // SAFETY: only the BSP's cases use the pages, one call at a time, or an AP's call while the BSP
 // waits for it.
 unsafe impl Sync for Shared {}
 
-static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 7]));
+static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 10]));
 
 /// The pages of [`SHARED`].
 const CONTROL: usize = 0;
@@ -78,6 +83,9 @@ const RESET: usize = 3;
 const READ_ONLY: usize = 4;
 const DIRECTORY: usize = 5;
 const NO_EXECUTE: usize = 6;
+const VP1_CONTROL: usize = 7;
+const VP1_REGISTERS: usize = 8;
+const XSAVE_STATE: usize = 9;
 
 /// The guest pages of the low page, which holds the real-mode IVT and the stack, of the reset
 /// page, which holds the code, of the page that the child may only read, of its page directory,
@@ -346,7 +354,7 @@ pub fn run(h: &mut Harness) {
     if !hypercall::ready(h, "the world switch") {
         return;
     }
-    let (child, built) = setup(h);
+    let (child, built, vp1) = setup(h);
     if let Some(child) = child.filter(|_| built) {
         exit_to_vmm(h, child);
         interrupt(h, child);
@@ -364,15 +372,17 @@ pub fn run(h: &mut Harness) {
         no_execute(h, child);
         syscall::run(h, child);
         migration::run(h, child);
+        pkru::run(h, child, vp1);
     }
     if let Some(child) = child {
-        teardown(h, child);
+        teardown(h, child, vp1);
     }
 }
 
-/// Builds the child: deposits [`POOL`], creates the child and its VP 0, writes and maps its two
-/// pages, and finalizes it. Returns the child, if it exists, and whether every step succeeded.
-fn setup(h: &mut Harness) -> (Option<u64>, bool) {
+/// Builds the child: deposits [`POOL`], creates the child and its VP 0, and its VP 1 where the CPUs
+/// have protection keys (`pkru`), writes and maps its pages, and finalizes it. Returns the child,
+/// if it exists, whether every step but VP 1's succeeded, and what became of VP 1.
+fn setup(h: &mut Harness) -> (Option<u64>, bool, pkru::Vp1) {
     let frames: [u64; 32] = core::array::from_fn(|i| POOL.frame(i));
     // SAFETY: the payload never touches POOL's pages.
     let (deposited, _) = unsafe { hypercall::deposit(0, &frames) };
@@ -383,7 +393,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let child = hypercall::create(0);
     h.check("CreatePartition creates a child", child.is_ok());
     let Ok(child) = child else {
-        return (None, false);
+        return (None, false, pkru::Vp1::Absent);
     };
     write(LOW, DB_ENTRY);
     write(LOW, HANDLER);
@@ -403,6 +413,8 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(RESET, syscall::OWN_CODE);
     write(RESET, syscall::STAR_CODE);
     write(RESET, migration::COUNT_CODE);
+    write(RESET, pkru::VP1_CODE);
+    write(RESET, pkru::VP0_CODE);
     write(RESET, RESET_VECTOR);
     write(DIRECTORY, LOW_PDE);
     write(DIRECTORY, RESET_PDE);
@@ -415,6 +427,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         "CreateVp creates VP 0 in its reset state, with its run page",
         created == Status::SUCCESS,
     );
+    let vp1 = pkru::setup(h, child);
     let all = Access::READ.0 | Access::WRITE.0 | Access::EXECUTE.0;
     let mapped = [
         (LOW_PAGE, LOW, all),
@@ -443,7 +456,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         && created == Status::SUCCESS
         && mapped
         && finalized == Status::SUCCESS;
-    (Some(child), built)
+    (Some(child), built, vp1)
 }
 
 /// The port write ends the dispatch with an exit for the VMM, whose message describes it.
@@ -1365,10 +1378,11 @@ fn no_execute(h: &mut Harness, child: u64) {
     }
 }
 
-/// Deletes the VP, unmaps the child's pages, deletes the child, and withdraws the pool's pages.
-fn teardown(h: &mut Harness, child: u64) {
+/// Deletes the VPs, unmaps the child's pages, deletes the child, and withdraws the pool's pages.
+fn teardown(h: &mut Harness, child: u64, vp1: pkru::Vp1) {
     let deleted = status(fast(CallCode::DELETE_VP, child, 0));
     h.check("DeleteVp deletes the idle VP", deleted == Status::SUCCESS);
+    pkru::teardown(h, child, vp1);
     let unmapped = [
         LOW_PAGE,
         RESET_PAGE,
