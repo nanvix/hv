@@ -146,7 +146,11 @@ sequenceDiagram
     R->>G: a MOV at the ECAM range or the register window,<br/>an EPT violation or a nested page fault
     G->>M: the instruction's bytes, from the root's code, and its CPU mode
     M-->>G: a load or a store, its size, its operand, and its length
-    alt no MOV, a direction that isn't the exit's, or a size or alignment that the range refuses
+    alt no MOV, or a direction that isn't the exit's
+        G->>R: #GP
+    else a size or alignment that the range doesn't take
+        G->>D: the access, under the device's lock
+        D-->>G: refused, with nothing changed
         G->>R: #GP
     else a load
         G->>D: read, under the device's lock
