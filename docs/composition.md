@@ -29,8 +29,9 @@ that stays unproven; see each path's "Nothing checks".
 - **The start** is the state in which boot has handed every root CPU that runs guests to its root VP (#607, #608,
   and #610, on main):
   - the bootstrap processor is about to enter the root;
-  - each AP with the root role (`Role::Root`) that runs guests (`vmx::runs_guests`), as `sipi::root_cpus` counts
-    them, runs its root VP, parked in wait-for-SIPI, and any other AP, such as an SMT sibling, halts in `ap::park`;
+  - each AP with the root role (`Role::Root`) that runs guests (the backend's `runs_guests`: `vmx::runs_guests`, or
+    `svm::runs_guests` under SVM), as `sipi::root_cpus` counts them, runs its root VP, parked in wait-for-SIPI, and
+    any other AP, such as an SMT sibling, halts in `ap::park`;
   - nothing is cached yet: no TLB or IOTLB entries, and no flushed generations.
 
   That state abstracts to `init`: one running root VP per root CPU that runs guests, which are the model's CPUs,
@@ -58,10 +59,12 @@ that stays unproven; see each path's "Nothing checks".
     functions, `confines` also needs each of them among the functions that hv hides, whose configuration accesses the
     port policy answers (#1740). Boot's wiring fills both lists from the IVRS (A8d): the port policy's hidden
     functions and the platform's `root_intercepts` are the IOMMUs' DeviceIDs (`amdvi::Iommus::hiding`);
-  - the backend (`backend`) is VMX, which hv's boot enters on every CPU that runs guests, so `confines` takes VMX's
-    conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, the root can't set CR4.CET, whose state
-    v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD, beside the sealed and pinned MSRs, which
-    list both vendors'. hv-partition's proof covers both, each backend with its vendor's table (`lemma_confines`);
+  - the backend (`backend`) is the one that hv's boot enters on every CPU that runs guests: VMX, where `confines`
+    takes VMX's conjuncts, or SVM, which a build with `svm-root` picks on a processor that has it (`backend::pick`, M8;
+    default builds don't pick it yet, #2143), where it takes AMD's instead: EFER.SVME stays hv's, the root can't set
+    CR4.CET, whose state v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD, beside the sealed and
+    pinned MSRs, which list both vendors'. hv-partition's proof covers both, each backend with its vendor's table
+    (`lemma_confines`);
   - the CPUs that can run children (`child_cpus`), on which alone DispatchVp runs a VP (`hypercall::unavailable`):
     those that hv-vp's verified `Enumerated::runs_children` lets run children when the CPU applies its mitigations
     (`mitigation::runs_children`): their IA32_SPEC_CTRL controls, and the facts about speculation that a child's CPUID
@@ -264,8 +267,8 @@ that stays unproven; see each path's "Nothing checks".
      reads as the step's input, which the model leaves free;
   4. the exit that returns the CPU to the root, with the exit message.
 
-  No T7 refinement of this sequence exists yet. #912, on main, maps a parked VP's record to hv-spec's model of the
-  VP, which it needs.
+  No T7 refinement of this sequence exists yet (#2231). #912, on main, maps a parked VP's record to hv-spec's model of
+  the VP, which it needs.
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
@@ -381,15 +384,15 @@ sequenceDiagram
     B->>V: hv-boot: validate BootInfo, the memory map, and the command line
     B->>V: hv-boot's bump allocator under hv-smp's ticket lock: the boot pool
     B->>V: hv-boot: check the host bridge's locks
-    B->>V: hv-acpi: RSDP, MADT, FADT, HPET, DMAR, on the entry identity map
+    B->>V: hv-acpi: RSDP, MADT, FADT, HPET, and the DMAR, or the IVRS and the MCFG, on the entry identity map
     B->>V: hv-smp: CPU roles (topology), TSC calibration
     B->>V: hv-boot and hv-acpi: the root kernel's boot setup, on the entry identity map (#742)
     B->>V: hv-paging: build hv's page tables
     B->>B: load CR3, move to its own stacks, x2APIC on
-    B->>V: hv-vmx: discover the capabilities, VMXON (cpu::enter)
+    B->>V: hv-vmx: discover the capabilities, VMXON (cpu::enter), or hv-svm: enable SVM (cpu::enable)
     B->>A: INIT, SIPI, SIPI, through the trampoline
     A->>A: hv's page tables, own stacks, IDT, GS base
-    A->>V: hv-vmx: VMXON (cpu::enter)
+    A->>V: hv-vmx: VMXON (cpu::enter), or hv-svm: enable SVM (cpu::enable)
     A-->>B: online
     B->>V: hv-smp's mailbox: an NMI kick round trip with each CPU
     B->>B: root::share, then enter the root at its kernel's 64-bit entry (#742), or stop without a kernel
@@ -404,11 +407,12 @@ sequenceDiagram
 | BootInfo | `hv_boot::info`, `hv_boot::regions`, `hv_boot::map` | Reads only inside the entry identity map; passes the physical-address limit from CPUID and hv's extent from the linker script; stops hv on an invalid record | TRUSTED: BootInfo validation glue; boot-smoke |
 | Boot memory | `hv_boot::bump`, `hv_smp::lock` | The pool is the validated layout's; frames come only from it; nothing is freed | TRUSTED: boot memory; review |
 | Platform locks | `hv_boot::locks::config_address`, `hv_boot::locks::first_open`, the table's `known` (#1264), and `smrr_range` and `smrr_covers` (#1265) | Only the bootstrap processor runs, after the boot pool is up, since the readings go into a heap vector; reads the host bridge's IDs and locks through CONFIG_ADDRESS and CONFIG_DATA and `msr::try_read`, where an absent MSR counts as open; refuses to start while a lock is open or the host bridge is unknown, unless the development-only override is set | TRUSTED: hv's platform lock check; platform-locks, boot-smoke |
-| ACPI | `hv_acpi`'s lookup and its RSDP, MADT, FADT, HPET and DMAR parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
+| ACPI | `hv_acpi`'s lookup and its RSDP, MADT, FADT, HPET, DMAR, IVRS and MCFG parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
 | CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc`, and `hv_acpi`'s `Fadt::pm_timer` and `Hpet::registers` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |
 | hv's address space | `hv_paging::hv`'s builder | Describes hv's image by parts at its link addresses, each with its own rights and the page below the boot stack left out; the boot pool, the persistent log and the framebuffer at their identity addresses; and RAM and the ACPI tables in the direct map, which leaves out the image, so nothing maps hv's code writable. Maps the CPUs' stacks above guard pages. Each CPU, the APs included, writes hv's PAT as it loads CR3 (`enter`): entries 0 to 3 keep their power-up types, and entries 4 and 5 hold WC and WP for NPT's leaves (#1343); hv's own mappings use only entries 0 and 3 | TRUSTED: page-table glue, stacks; boot-smoke, the page-fault scenario; hv-paging's test that hv's mappings use only PAT entries 0 and 3, and exception-gp, which reads the PAT back |
 | x2APIC | `hv_smp::x2apic`'s ICR encodings | x2APIC mode before the first IPI | TRUSTED: x2APIC driver; boot-smoke |
 | VMX bring-up | `hv_vmx::cpu::enter`: discovery against hv-hwspec's capabilities, IA32_FEATURE_CONTROL, the CR0 and CR4 fixed bits, VMXON | On hv's page tables, which each CPU keeps, so its host state holds their CR3; the bootstrap processor before the APs; each CPU's own VMXON region, set before the CPU comes online | TRUSTED: VMX bring-up; vmx-smoke |
+| SVM bring-up | `hv_svm::cpu::enable`: discovery against hv-hwspec's SVM capabilities, VM_CR.R_INIT, read back, EFER.SVME, and VM_HSAVE_PA | In VMX's place, on each CPU whose CPUID enumerates SVM: the bootstrap processor before the APs, each with a host save area of its own; a CPU where R_INIT doesn't stick is unusable unless a hypervisor runs it | TRUSTED: SVM bring-up; svm-smoke |
 | APs | `hv_smp::x2apic` | INIT and two SIPIs at the SDM's delays; one AP at a time on the trampoline; `online` published with Release and read with Acquire | TRUSTED: AP startup; smp-smoke, and svm-smoke in CI, which boots four CPUs with AMD-V under TCG (#1345) |
 | Cross-CPU check | `hv_smp::mailbox` | At most one kick in flight per CPU (its kick flag); the NMI handler never waits | TRUSTED: cross-CPU requests, NMI handler; smp-smoke, svm-smoke |
 
@@ -432,22 +436,23 @@ On `main`, after the kick round trips, the bootstrap processor has:
 - checked the platform's locks (#1257, #1262);
 - published, once the APs are online, the capabilities that the CPUs that run guests share (`hv_vmx::offer::meet`):
   those online then whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`); any other CPU,
-  such as a late AP, gets none and runs no guests (#508);
-- built the frame table and started VT-d (#544, #1235), with the identity domain's bound from hv-mm's verified
+  such as a late AP, gets none and runs no guests (#508); under SVM, `svm::share` does the same for SVM's (#1599);
+- built the frame table and started VT-d (#544, #1235), or, where the firmware lists an IVRS and no DMAR, AMD-Vi
+  (A7, and in production since A8d, #2037), with the identity domain's bound from hv-mm's verified
   `FrameTable::domain_bound`, and the run-time frames, with the deposit pool that hv.toml sizes (#549), through
   hv-mm's verified `frames::pool_size` (#1367);
 - built the root's EPT, with the root's MTRRs, at boot, over that frame table, once `vtd::start` has used it (#607),
-  and published the root's policies and intercept filter (#608), in the record that the root's vCPUs share
-  (`root::share`);
+  or, under SVM, the root's NPT (`root::build_npt`, #1523, #1904), and published the root's policies and intercept
+  filter (#608), in the record that the root's vCPUs share (`root::share`);
 - loaded the root kernel at boot, on the entry identity map, after the root's EPT and before hv moves to its own
   page tables: hv-boot's verified Linux boot protocol places the kernel, the initrd, and the boot parameters in the
   root's RAM, with hv-acpi's root view (#742).
 
 It then runs its root vCPU from the kernel's 64-bit entry point (#742), and each AP with the root role that runs
 guests runs its root vCPU, parked until the root's SIPI (#610). Right before the root's first entry, it hands the
-screen to the root (`log::hand_over_screen`). With no root EPT, or a kernel that hv can't boot, which it logs, there's
-no kernel, and the bootstrap processor stops (`stop::done`), as it does where hv runs no root; test-root builds run
-the test guest instead. `stop::fatal` reports and resets once, with the first caller winning (#866, #906).
+screen to the root (`log::hand_over_screen`). With no root EPT or NPT, or a kernel that hv can't boot, which it logs,
+there's no kernel, and the bootstrap processor stops (`stop::done`), as it does where hv runs no root; test-root
+builds run the test guest instead. `stop::fatal` reports and resets once, with the first caller winning (#866, #906).
 
 ## NMIs and VM exits
 
@@ -472,15 +477,20 @@ which reads the exit and the guest state back.
     interrupted NMI delivery (#785, which superseded #802);
   - the run loops' entry gate (#572) and the speculative-execution mitigations (#665; vmx-smoke checks them, from
     the guest's side too, #1251) come with it.
-- In review, VMCS option B, which the owner approved on 2026-12-04: hv-intrinsics' wrappers carry a trusted model of
-  what a VMCS holds across VMWRITEs and entries (#1332; its VMCLEAR and VMPTRLD rows await the owner's approval), over
-  which `run` skips the host-state and stable control writes that wouldn't change the VMCS (#1349, #1352). Its
-  obligation on the wiring: since the shadow was made, only `run`, with that shadow, has written the VMCS. VMCLEAR and
-  VMPTRLD keep its fields, under VMPTRLD's condition that the CPU that last had the VMCS active cleared it first. For
-  children's blocks, hv-vp's verified dispatch meets hv-virt's `Processor::load`, whose placement hv-vmx's
-  `Cpu::load` and `Cpu::clear` track; the root's run loop and vmx-smoke load each of their VMCSs on one CPU only.
-  Option A (drafts #1393 to #1437, gated on an Intel-host run) threads the same model through `run`'s VMREADs too,
-  under the same obligation.
+- Parked as drafts since 2026-12-05, VMCS option B, which the owner approved on 2026-12-04: hv-intrinsics' wrappers
+  would carry a trusted model of what a VMCS holds across VMWRITEs and entries (#1332; its VMCLEAR and VMPTRLD rows
+  await the owner's approval), over which `run` would skip the host-state and stable control writes that wouldn't
+  change the VMCS (#1349, #1352); they wait for a measurement on an Intel host (#2084). Its obligation on the wiring:
+  since the shadow was made, only `run`, with that shadow, has written the VMCS. VMCLEAR and VMPTRLD keep its fields,
+  under VMPTRLD's condition that the CPU that last had the VMCS active cleared it first. For children's blocks, hv-vp's
+  verified dispatch meets hv-virt's `Processor::load`, whose placement hv-vmx's `Cpu::load` and `Cpu::clear` track;
+  the root's run loop and vmx-smoke load each of their VMCSs on one CPU only. Option A (#1393 to #1437), which
+  threaded the same model through `run`'s VMREADs too, under the same obligation, was closed on 2026-12-05, after it
+  failed its gate on an Intel host.
+- Under SVM (M8), hv-svm's runner takes `run`'s place (`Runner::enter_once`, #1786, #1788 to #1791): it enters only
+  a block whose VMCB passes hv-hwspec's VMRUN checks (`block::entry::spec::valid`, T8), through the VMRUN trampoline
+  and VMSAVE in hv-intrinsics (#1398), and TRUSTED.md's rows for hv's SVM bring-up, processors, wiring, and root state
+  what it takes of the wiring.
 - Obligations of the wiring:
   - the VMCS is current on this CPU (`load`), and only this CPU uses it;
   - its host state is this CPU's (`cpu::host_state`): hv's page tables, the exit path, and this CPU's stack;
@@ -503,7 +513,10 @@ which reads the exit and the guest state back.
 `hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607, #608, and #610, on main, with INIT
 and SIPI from the #398 line, the re-INIT round (#624), the latch's taker (#759), CR0's mode switches (#684, #685),
 the root kernel's entry (#742), and the MTRR arm (#758), all on main. The root APs that run guests run the loop, and
-the bootstrap processor enters the root at its kernel's entry.
+the bootstrap processor enters the root at its kernel's entry. The loop is generic over the backend (`RootBackend`,
+#1814): what follows describes VMX's instance, and under SVM (R2 and R3, #1832, #1904) each CPU's block is its own
+root VMCB, the identity tables are the root's NPT (`root::build_npt`), `svm::runs_guests` says which CPUs run guests,
+and hv-svm's runner enters the block, as TRUSTED.md's rows for hv's SVM root and processors say.
 
 - **Boot, on the bootstrap processor.** `root::build` builds the root's identity EPT over the frame table, typed by
   the root's MTRRs, which it keeps for the partition table (#607, #758). It takes the table as `frames::table` built
@@ -569,7 +582,9 @@ event's delivery, #881), the records' state (#1298), the exits that reach past a
 #1304), and the rest of DispatchVp's chain (#929, #943, #959, #976, #980, #1025, #1083, #1224, #1249, #1283), all on
 main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557, #1659), with the switched
 MSRs' check and the XSAVE header's check after each run in verified code (#1694, #1707), and the records' invariant
-that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that stage's next step is open (T7).
+that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that stage's next step is open (T7, #2231).
+Children run under SVM too, since svm-children (#1923, #1932, #1958, #1972), through the backend's `Backend` trait,
+whose SVM instance switches a child's SYSCALL MSRs through its VMCB and gives hv-svm's fetch the child's memory.
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
@@ -611,8 +626,8 @@ that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that s
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
 | The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |
 | The switched MSRs' values that an entry loads are ones that the CPUs take; a run leaves an XSAVE area that XRSTORS takes, or ends as a shutdown; and every parked VP's XCR0 and XSAVE area are ones that the CPUs load, as `Host::enter` requires | Verified: hv-vp's dispatch checks the first two (`exits::msrs_loadable`, #1694; the header's check after each run, #1707), under the rules that the glue passes: 5-level paging as the bootstrap processor reports it, and STAR's bits 31:0 reserved under VMX (TRUSTED: the DispatchVp glue); and it keeps the third as the records' invariant (`Record::parkable`, #1741), which the VP port's writers keep too (#1728) |
-| The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
-| An NMI exit reaches hv's handler before anything unblocks NMIs: under VMX, the backend's `take_nmi` raises vector 2 (#1713); under SVM, #VMEXIT leaves the NMI pending and STGI delivers it, so `take_nmi` is to do nothing | Review |
+| The shootdown's `enter` runs before every entry, with the nested root of the block that the run then enters | The protocol is verified (#691); hv-vp's run proves the root that it hands `Host::refresh` its block's (#2375); shootdown-smoke |
+| An NMI exit reaches hv's handler before anything unblocks NMIs: under VMX, the backend's `take_nmi` raises vector 2 (#1713); under SVM, #VMEXIT leaves the NMI pending and STGI delivers it, so `take_nmi` does nothing | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
 | A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified: the both-pending refusal (#881) comes before `Host::inputs` reads the run page; the refusals of 32-bit PAE paging, of the entry checks, and of a first delivery that VM entry would reject come before `take_event` takes the pending event, and `restore` puts back what `inputs::take` replaced (#943); and a refused DispatchVp leaves the VP's view unchanged (#980). A stage B VP's latched state that fails the checks is refused the same way, after the latch hold put the record back and wrote nothing of the VP's history after the timer's expiry (`latch::latch_hold`); each refusal once the dispatch holds the VP, all but a shut-down VP's, hands the T5 hook `Host::unchanged` the record as the dispatch found it and as it parks it, which `Refused::ok` requires to agree in every place, with `redo_pic`, and a latch hold's refusal to be `Invalid` with no such write (#2239). That the VMM's inputs stay untaken is proven only for `dispatch::took_inputs`, the dispatch's one call of `Host::took`: review, and the refusal tests, cover a direct call |
 | The dispatching CPU clears a slot's event bits only in `take`, never while it reads them, and creation clears only an empty slot; a slot's events are the model VP's pending events | TRUSTED: the DispatchVp glue's row, on main (#774), with the premise on clearing the event bits (#1202, on main), and the link to the model VP's events, which the snapshot's call site in `child::run` uses: before each entry, the run proves that it planned the entry from the snapshot of the slot's events, whose words stand for the slot's ghost events and show them if no write cleared bits meanwhile, with blocking that agrees with hv-spec's of the record's view with those events, and that its injection is `plan`'s choice from them (`Host::planned`, `Planned::ok`): `lemma_plan_injects_first`'s premises at the VP's level. With the row's link, a fresh injection is the model's injection of the VP's first pending event that it can take, and there's none while the entry delivers the record's pending debug exception first (world-switch); review |
@@ -628,7 +643,7 @@ Nothing checks:
 - the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
-- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, which builds on #912's mapping too.
+- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, which builds on #912's mapping too (#2231).
 
 ## Hypercall entry
 
@@ -648,12 +663,12 @@ scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census
 implements over `Partitions::census`. So is DispatchVp (#774).
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
-  1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
-     `vtd::bound` takes the root's identity-domain bound from the frame table through hv-mm's verified
-     `FrameTable::domain_bound`, then `frames::start` sizes the deposit pool with hv-mm's verified `frames::pool_size`
-     (#1367), takes the table and returns the run-time frames.
-  2. After the APs are online and `vmx::share`, before `root::share`: `vtd::log_faults` or `amdvi::log_faults`,
-     then `hypercall::start`.
+  1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` or `amdvi::start`, and
+     `root::build` or `root::build_npt`: `vtd::bound` or `amdvi::bound` takes the root's identity-domain bound from
+     the frame table through hv-mm's verified `FrameTable::domain_bound`, then `frames::start` sizes the deposit pool
+     with hv-mm's verified `frames::pool_size` (#1367), takes the table and returns the run-time frames.
+  2. After the APs are online and `vmx::share` or `svm::share`, before `root::share`: `vtd::log_faults` or
+     `amdvi::log_faults`, then `hypercall::start`.
      That checks that the boot pool covers the partition cap (whose per-partition budget counts the VP port's entries,
      #1374), starts the shootdown generations, the children's world switch and the VP directory, and
      builds `Partitions` under the PARTITIONS ticket lock, stopping hv (`stop::fatal`) if `Partitions::new` refuses
