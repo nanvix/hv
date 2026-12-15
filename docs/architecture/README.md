@@ -103,9 +103,9 @@ verified, except those marked trusted (see [verification](verification.md)).
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit | `hv-vmx` |
 | SVM backend (M8, in progress) | SVM's capabilities, discovered, and SVM enabled on every CPU; the VMCB's layout, the permission maps, the intercept vectors, each CPU's ASIDs, and the mitigations around guest runs; next, hv-virt's control blocks run with VMRUN, as `hv-vmx` | `hv-svm` |
 | VPs and world switch | VP state, run ownership, state switching, mitigations | `hv-vp` |
-| Guest access | Guest page-table walker; guest-memory access | `hv-guest` |
+| Guest access | Guest page-table walker; guest-memory access; the MOV decoder for the accesses that hv emulates | `hv-guest` |
 | vLAPIC (stage B) | hv-resident virtual LAPIC ([vLAPIC](vlapic.md)) | `hv-vlapic` |
-| Partitions | Partition lifecycle and per-partition policies | `hv-partition` |
+| Partitions | Partition lifecycle and per-partition policies; the root's policies; the [hv-ctl device](hv-ctl.md)'s model | `hv-partition` |
 | Hypercalls | Dispatcher, privilege checks, input and output copies | `hv-hypercall` |
 | SMP | Locks, per-CPU mailboxes, IPIs (NMI kicks, AP start-up); the CPUs that hv runs on, and which of them run root vCPUs; TSC calibration | `hv-smp` |
 | Consoles | Serial and GOP output (trusted, output-only); the log ring | `hv-console` |
