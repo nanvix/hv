@@ -531,8 +531,9 @@ flowchart LR
   (Table 112), and devices may use every page that it touches. It also reserves the pages of the view and the
   firmware's ACPI regions. An IVMD whose range runs into the address space's last page leaves hv running without a
   root.
-- **The hv-ctl device.** Once hv has the [hv-ctl device](hv-ctl.md#where-it-appears), the view also gains an MCFG
-  entry and an SSDT for its segment, and the e820 map reserves its ECAM range and leaves its register window out.
+- **The hv-ctl device.** Where hv takes the [hv-ctl device](hv-ctl.md#where-it-appears)'s frames at boot, the e820
+  map reserves its ECAM range and leaves its register window out. Once hv presents the device, the view also gains
+  an MCFG entry and an SSDT for its segment ([#2067](https://github.com/nanvix/hv/issues/2067)).
 
 The construction is verified against a byte-level specification of these rules, and host tests rebuild the view
 from QEMU's tables and parse it back with hv's ACPI parsers.
