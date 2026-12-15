@@ -246,7 +246,9 @@ the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Test
 restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, non-blocking in `ci.yml` too, joined
 the SVM list on 2026-12-07, and so did `svm-child-smoke`, whose AMD runners run its #DB delivery loop, which TCG
 skips. `svm-root-azurelinux`, the Azure Linux root under SVM, is new to the lane too, but no list names it until it
-boots under KVM's nesting (#2144).
+boots under KVM's nesting (#2144). `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface, whose VP index
+and reference time hv answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's opt-ins for them;
+`svm-child-linux-hv1` waits for #2144 too.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
@@ -284,7 +286,12 @@ rate ([Linux images](linux-images.md)): trial run 47647149539 then had `child-li
 `child-linux-smp` in 71 s, and trial run 47652000911 had them up in 49 s and in 130 to 158 s on two more Intel jobs.
 Both are in the lane's image list, and under KVM they still wait longer
 (`kvm-timeout-secs`, and their driver's `timeouts-kvm.sh`, 4 times as long). So does `child-linux-concurrent`, whose
-three minimal children were up in 51 to 72 s on three Intel jobs of trial run 47657544003. `child-azurelinux` stays out
+three minimal children were up in 51 to 72 s on three Intel jobs of trial run 47657544003, and so does
+`child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface instead. On the 6975P-C runners, that
+child isn't up in time, whether hv or OpenVMM's emulator answers its VP index and reference time (runs 49518040771
+and 49526445484): each tick of its synthetic timers, which the root's OpenVMM emulates, costs it several exits to
+the root, which are slowest there, and leaves its CPUs little time for anything else. It stays non-blocking while
+that lasts, with the 8573C runners' passes as its signal. `child-azurelinux` stays out
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). The lane is for
 VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own validation is under SVM on an AMD
