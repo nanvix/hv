@@ -3,8 +3,8 @@
 # Licensed under the MIT License.
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
-# child-linux-concurrent.toml, child-azurelinux.toml, and windows-server.toml; docs/PLAN.md section
-# 9.4, `linux-child` and `windows-child`).
+# child-linux-hv1.toml, child-linux-concurrent.toml, child-azurelinux.toml, and windows-server.toml;
+# docs/PLAN.md section 9.4, `linux-child` and `windows-child`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -14,7 +14,7 @@
 # every child is up and, if it powers off, OpenVMM has exited, or else `hvctl stop` has stopped
 # it; "f" (0x66) after a line that says what failed.
 #
-# Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp,
+# Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
 # child-linux-concurrent, child-azurelinux, or windows-server
 set -uo pipefail
 
@@ -48,6 +48,9 @@ child-linux)
 child-linux-smp)
     children=(minimal-smp) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
     ;;
+child-linux-hv1)
+    children=(minimal-hv1) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    ;;
 child-linux-concurrent)
     children=(minimal-1 minimal-2 minimal-3) shared=concurrent
     up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off= timeout=300
@@ -65,7 +68,7 @@ windows-server)
     powers_off= timeout=1800
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-concurrent|child-azurelinux|windows-server"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|child-azurelinux|windows-server"
     ;;
 esac
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
