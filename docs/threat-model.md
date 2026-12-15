@@ -3,7 +3,7 @@
 This document states what hv protects, against whom, under which assumptions, and how each defense maps to the
 verification theorems (T1–T10, [architecture: verification](architecture/verification.md)). It covers hv v0: Intel
 VT-x and VT-d, root-dispatched children, and Linux and Windows children. AMD's SVM backend (M8) has run the root and
-children, in hv's builds with its `svm-root` switch, since its gate, hv's speculation mitigations for AMD, landed
+children, in hv's builds with the `svm-root` switch, since its gate, hv's speculation mitigations for AMD, landed
 ([the SVM backend](architecture/svm-backend.md#open-points)), and its defenses join this model as they land. It
 follows PLAN.md §1, §2, §4.3, §6, and §10.
 The owner reviews it, and every change to hv's trust boundaries updates it.
