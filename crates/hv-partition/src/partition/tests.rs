@@ -15,6 +15,9 @@ pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 /// A table whose identity domain's reveals drain, as AMD-Vi's do.
 pub(super) type DrainingTable = Partitions<Space, Cpus, RootMap, Domain<true>, Directory>;
 
+/// The TSC's frequency on the tests' platform, at which hv has every fast path that it can have.
+const TSC_HZ: u64 = 2_000_000_000;
+
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and 0x400..0x800 and hv's memory at
 /// 0x100..0x200, the rest reserved, whose pool holds the root's deposits of frames 0x80.. up to
 /// `pool` of them, which the root's identity maps hid. The root's EPT root table is hv's frame
@@ -94,6 +97,7 @@ fn build_with<const R: bool>(
         ones,
         ecam,
         hidden,
+        TSC_HZ,
     )
 }
 
@@ -173,6 +177,7 @@ fn reserving(root: u64, more: u64, domain: (u64, u64)) -> Option<Table> {
         None,
         None,
         &[],
+        TSC_HZ,
     )
 }
 

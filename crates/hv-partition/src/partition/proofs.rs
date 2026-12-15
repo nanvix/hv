@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_mm::table::PARTITIONS;
+use hv_spec::hypercall::fast_path::{count, has};
 use hv_spec::hypercall::partition::{create, delete, finalize, property_valid, set_property};
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
@@ -10,6 +11,7 @@ use hv_spec::state::{
     FrameState, HypercallPage, Platform, State, hidden_pages, root_domain, root_space,
 };
 use hv_spec::system::init;
+use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
 
 use super::spec::*;
@@ -17,6 +19,21 @@ use super::*;
 use crate::ports::spec::{pool_of, retabled, stage_b};
 
 verus! {
+
+/// A platform with the fast paths that hv has at its TSC's frequency (`fast_paths_at`) meets
+/// hv-spec's `inv_platform` for them: they're among hv-abi's, and hv has reference time only where
+/// the TSC runs faster than 10 MHz. So hv-spec's initial states include the composition's, which
+/// takes the frequency that boot calibrated, as discovery's leaf 4000_0005h reports it.
+pub proof fn lemma_fast_paths_platform(platform: Platform)
+    requires
+        platform.fast_paths == fast_paths_at(platform.tsc_frequency),
+    ensures
+        platform.fast_paths < pow2(count()),
+        has(platform, 4) ==> 10_000_000 < platform.tsc_frequency,
+{
+    lemma2_to64();
+    assert(count() == 5);
+}
 
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames,
 /// the root's space and identity domain on their platform as its EPT and identity domain, and its
@@ -51,7 +68,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         forall|i: int| 0 <= i < t.children@.len() ==> t.children@[i] is None,
         t.caches_safe(),
         s.platform.partition_cap == t.children@.len(),
-        s.platform.fast_paths == FAST_PATHS as nat,
+        s.platform.fast_paths == fast_paths_at(t.tsc_hz as nat),
         !s.platform.apic,
         s.platform.enterable == t.vps.enterable(),
         t.vps.wf(),
@@ -319,6 +336,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         retabled(before.frames@, after.frames@, id, Set::empty(), after.child(id).space.tables()),
         after.caches_safe(),
         rephased(before.vps, after.vps, id, Some(hv_spec::state::Phase::Setup)),
+        after.tsc_hz == before.tsc_hz,
         after.vps.tsc_offset(id) == 0,
         after.vps.msrs(id) is None,
         after.vps.hypercall_page(id) == (HypercallPage {
@@ -400,6 +418,7 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         hv_spec::abi::apic::ids_unique(pre.partitions[p]),
         after.caches_safe(),
         rephased(before.vps, after.vps, p, Some(hv_spec::state::Phase::Finalized)),
+        after.tsc_hz == before.tsc_hz,
         after.vps.tsc_offset(p) == before.vps.tsc_offset(p),
         after.vps.msrs(p) == before.vps.msrs(p),
         after.vps.hypercall_page(p) == before.vps.hypercall_page(p),
@@ -464,6 +483,7 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.vps.wf(),
         after.vps.cpus() == before.vps.cpus(),
         after.vps.enterable() == before.vps.enterable(),
+        after.tsc_hz == before.tsc_hz,
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -536,6 +556,7 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         retabled(before.frames@, after.frames@, p, child.space.tables(), Set::empty()),
         after.caches_safe(),
         rephased(before.vps, after.vps, p, None),
+        after.tsc_hz == before.tsc_hz,
         before.vps.vps(p).is_empty(),
     ensures
         valid(pre, Call::DeletePartition { partition: p }),
@@ -768,6 +789,7 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.children == before.children,
         after.root == before.root,
         after.vps == before.vps,
+        after.tsc_hz == before.tsc_hz,
         after.pending is None,
         after.cpus.last() == before.cpus.last(),
         forall|q: nat| #[trigger] after.cpus.generation(q) == before.cpus.generation(q),

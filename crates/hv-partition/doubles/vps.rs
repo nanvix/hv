@@ -112,8 +112,20 @@ pub fn reset_state() -> Vec<u8> {
 /// A VP's CPUID table, by leaf and subleaf, if it's significant.
 pub type CpuidTable = BTreeMap<(u32, Option<u32>), [u32; 4]>;
 
-/// The MSRs that the double can handle: the SYSENTER MSRs, EFER, and the hypercall page's.
-pub const HANDLEABLE: [u32; 6] = [0x174, 0x175, 0x176, 0xc000_0080, 0x4000_0000, 0x4000_0001];
+/// The MSRs that the double can handle: the SYSENTER MSRs, EFER, and the fast paths' synthetic MSRs:
+/// the hypercall page's, the VP index's, and reference time's.
+pub const HANDLEABLE: [u32; 10] = [
+    0x174,
+    0x175,
+    0x176,
+    0xc000_0080,
+    0x4000_0000,
+    0x4000_0001,
+    0x4000_0002,
+    0x4000_0022,
+    0x4000_0020,
+    0x4000_0021,
+];
 
 /// The leaf that the double refuses in a CPUID table, Intel PT's.
 pub const HIDDEN_LEAF: u32 = 0x14;

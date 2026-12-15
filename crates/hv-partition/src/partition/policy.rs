@@ -6,14 +6,17 @@
 //! directory holds them for the VPs' dispatches, which don't take the lock. A fast path's synthetic
 //! MSRs are held whole or not at all, and only where hv has the fast path. The hypercall policy,
 //! the TLFS hypercalls that hv handles for a child through the enlightenments' fast paths, stays
-//! empty: hv has none of the fast paths with hypercalls yet.
+//! empty: none of the fast paths that hv has takes a hypercall yet.
 
 #[cfg(verus_only)]
 use super::spec::code_set;
 use super::*;
 #[cfg(verus_only)]
 use crate::ports::spec::msr_set;
-use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL};
+use hv_abi_verus::policy::{
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY,
+    MSR_VP_INDEX,
+};
 #[cfg(verus_only)]
 use hv_spec::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid};
 #[cfg(verus_only)]
@@ -111,16 +114,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(ranges@.take(ranges@.len() as int) =~= ranges@);
         }
-        // The hypercall page's MSRs, fast path 0's, whole or not at all, and only where hv has the
-        // fast path (hv-spec's `fast_path::msr_policy_valid`). No policy holds fast paths 3 and 4's
-        // MSRs, which aren't among those that hv can handle yet (`lemma_time_msrs_unhandled`).
-        let id = holds(ranges, MSR_GUEST_OS_ID);
-        let page = holds(ranges, MSR_HYPERCALL);
+        // Each fast path's synthetic MSRs whole or not at all, and only where hv has the fast path,
+        // by its bit (hv-spec's `fast_path::msr_policy_valid`): the hypercall page's (0), the VP
+        // index's (3), and reference time's (4).
+        let (id, page) = (holds(ranges, MSR_GUEST_OS_ID), holds(ranges, MSR_HYPERCALL));
+        let (index, frequency) = (holds(ranges, MSR_VP_INDEX), holds(ranges, MSR_TSC_FREQUENCY));
+        let (count, tsc) = (holds(ranges, MSR_TIME_REF_COUNT), holds(ranges, MSR_REFERENCE_TSC));
+        let paths = fast_paths(self.tsc_hz);
         proof {
             proofs::lemma_msr_policy_valid(pre@, p as nat, msr_set(ranges@));
-            proofs::lemma_has_page(pre@);
+            proofs::lemma_has_bits(pre@, paths);
         }
-        if id != page || id && FAST_PATHS & 1 == 0 {
+        if id != page || index != frequency || count != tsc || id && paths & 1 == 0 || index
+            && paths & 8 == 0 || count && paths & 0x10 == 0 {
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
         let ghost before = *self;
@@ -132,8 +138,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// SetHypercallPolicy: child `p`, which is in setup, has hv handle the TLFS hypercalls of
-    /// `codes` for its VPs, the calls of fast paths that hv has, each fast path's whole. hv has
-    /// none of the fast paths with hypercalls yet, so it refuses every code, and a child keeps the
+    /// `codes` for its VPs, the calls of fast paths that hv has, each fast path's whole. None of the
+    /// fast paths that hv has takes a hypercall yet, so it refuses every code, and a child keeps the
     /// empty policy that it starts with.
     pub fn set_hypercall_policy(&mut self, p: u64, codes: &[u16], pre: Ghost<State>) -> (r: (
         Result<(), Error>,
@@ -181,7 +187,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         if !codes.is_empty() {
             proof {
-                proofs::lemma_no_fast_paths(pre@, p as nat, codes@);
+                proofs::lemma_no_fast_paths(pre@, p as nat, codes@, self.tsc_hz as nat);
             }
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
