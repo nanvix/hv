@@ -404,7 +404,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the IOMMUs' fills while a hide or reveal is midway, and DMA admitted before a hide's drain, rest on hv-iommu's
     lemmas and the order of hv's steps. The IOMMUs' caches at takeover rest on boot's traces, the units' in-order
     completion of the queue's descriptors, `Regs::new`'s handover assumption, and the threat model's boot-time DMA
-    assumption until every unit translates with hv's tables ([composition](composition.md#tlb-fills-in-review)).
+    assumption until every unit translates with hv's tables ([composition](composition.md#tlb-fills)).
   - VPIDs: the model has no guest-linear translations, so the rule for flushing within the VPID that children
     share is unverified. hv-vp's dispatch flushes it where another VP ran on the CPU last, the VP ran elsewhere since,
     or its registers were set (`Binding::stale`), and also where a stage B VP's latched INIT applied, even on the same
