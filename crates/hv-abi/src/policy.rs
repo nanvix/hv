@@ -212,7 +212,7 @@ pub const HYPERCALL_POLICY_MAX: u32 =
 /// raise #GP, as do all its accesses on a CPU without IBPB. A new child's MSR policy holds all of
 /// them outside [`HYPERVISOR_MSRS`], and `SET_MSR_POLICY` takes only these. The list only grows,
 /// at its end, with the synthetic MSRs of the fast paths that hv has among the additions.
-pub const HANDLEABLE_MSRS: [u32; 19] = [
+pub const HANDLEABLE_MSRS: [u32; 23] = [
     0x174,       // IA32_SYSENTER_CS
     0x175,       // IA32_SYSENTER_ESP
     0x176,       // IA32_SYSENTER_EIP
@@ -232,6 +232,10 @@ pub const HANDLEABLE_MSRS: [u32; 19] = [
     0x49,        // IA32_PRED_CMD
     0x4000_0000, // HV_X64_MSR_GUEST_OS_ID, the hypercall page's (fast path 0)
     0x4000_0001, // HV_X64_MSR_HYPERCALL, the hypercall page's (fast path 0)
+    0x4000_0002, // HV_X64_MSR_VP_INDEX, the VP index's (fast path 3)
+    0x4000_0022, // HV_X64_MSR_TSC_FREQUENCY, the VP index's (fast path 3)
+    0x4000_0020, // HV_X64_MSR_TIME_REF_COUNT, reference time's (fast path 4)
+    0x4000_0021, // HV_X64_MSR_REFERENCE_TSC, reference time's (fast path 4)
 ];
 
 /// The hypervisor range of MSRs, where the Hyper-V interface's synthetic MSRs are. A new child's

@@ -153,7 +153,7 @@ impl ChildFilter {
     /// Some access of a child's to MSR `msr` exits, so that the partition's MSR policy decides
     /// whether hv handles it or the VMM (hv-virt's `route`): of the MSRs that a policy can hold,
     /// IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, IA32_SPEC_CTRL where hv doesn't
-    /// switch it, and the hypercall page's MSRs (`proofs::lemma_policy_exits`).
+    /// switch it, and the fast paths' synthetic MSRs (`proofs::lemma_policy_exits`).
     pub open spec fn exits(self, msr: u32) -> bool {
         !self.native(msr, false) || !self.native(msr, true)
     }

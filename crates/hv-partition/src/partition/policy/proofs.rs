@@ -5,6 +5,7 @@ use hv_abi_verus::policy::{
     FAST_PATH_NEEDS_APIC, HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC,
     MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY, MSR_VP_INDEX, REFERENCE_TIME_MSRS, VP_INDEX_MSRS,
 };
+use hv_abi_verus::tlfs::REFERENCE_TIME_HZ;
 use hv_spec::hypercall::fast_path::{
     calls, count, has, hypercall_policy_valid, msr_policy_valid, msrs, needs_apic, supported,
 };
@@ -136,12 +137,13 @@ pub(super) proof fn lemma_no_fast_paths(s: State, p: PartitionId, codes: Seq<u16
 }
 
 /// hv has fast path `f` on a platform with the fast paths of a TSC of `hz` Hz (`fast_paths_at`)
-/// exactly when `f` is the hypercall page, 0.
+/// exactly when `f` is the hypercall page, 0, the VP index, 3, or reference time, 4, where the TSC
+/// runs faster than 10 MHz.
 pub(super) proof fn lemma_has(s: State, hz: nat, f: nat)
     requires
         s.platform.fast_paths == fast_paths_at(hz),
     ensures
-        has(s.platform, f) == (f == 0),
+        has(s.platform, f) == (f == 0 || f == 3 || f == 4 && hz > REFERENCE_TIME_HZ as nat),
 {
     lemma2_to64();
     assert(count() == 5);
@@ -150,10 +152,12 @@ pub(super) proof fn lemma_has(s: State, hz: nat, f: nat)
         assert(x / 2 % 2 == 0);
     } else if f == 2 {
         assert(x / 4 % 2 == 0);
-    } else if f == 3 {
-        assert(x / 8 % 2 == 0);
     } else if f == 4 {
-        assert(x / 16 % 2 == 0);
+        assert(x / 16 % 2 == if hz > REFERENCE_TIME_HZ as nat {
+            1nat
+        } else {
+            0
+        });
     }
 }
 

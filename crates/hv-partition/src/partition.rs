@@ -22,6 +22,7 @@
 //! root's decisions, never register state, and they lie outside T6, like timing.
 
 use alloc::vec::Vec;
+use hv_abi_verus::tlfs::REFERENCE_TIME_HZ;
 use hv_mm::frames::Frames;
 use hv_mm::table::Owner;
 use vstd::prelude::*;
@@ -90,20 +91,30 @@ pub const TSC_OFFSET: u32 = 1;
 
 /// The enlightenments' fast paths that hv has on a platform whose TSC runs at `hz` Hz, by bit
 /// (hv-abi's `discovery::FastPaths`, and hv-spec's `Platform::fast_paths`): fast path 0, the
-/// hypercall page, whose MSRs are among hv-abi's handleable ones, and which takes no hypercall.
-/// The VP index and reference time, 3 and 4, wait until hv can handle their MSRs.
+/// hypercall page; 3, the VP index; and 4, reference time, only where the TSC runs faster than
+/// reference time's 10 MHz (hv-abi's `tlfs::REFERENCE_TIME_HZ`), so that the reference TSC page's
+/// scale fits in 64 bits (hv-spec's `inv_platform`). Their MSRs are among hv-abi's handleable
+/// ones, and none of them takes a hypercall.
 pub open spec fn fast_paths_at(hz: nat) -> nat {
-    1
+    if hz > REFERENCE_TIME_HZ as nat {
+        0x19
+    } else {
+        0x9
+    }
 }
 
 /// `fast_paths_at` for a TSC of `hz` Hz, which hv's discovery reports and `Partitions::new`
 /// keeps.
-pub fn fast_paths(_hz: u64) -> (r: u64)
+pub fn fast_paths(hz: u64) -> (r: u64)
     ensures
-        r as nat == fast_paths_at(_hz as nat),
+        r as nat == fast_paths_at(hz as nat),
         r < 0x20,
 {
-    1
+    if hz > REFERENCE_TIME_HZ {
+        0x19
+    } else {
+        0x9
+    }
 }
 
 /// The precondition of a call that the state doesn't meet.
