@@ -429,7 +429,29 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   with hv-spec's of the record's view, and that its injection is `plan`'s choice from them (`Host::planned`,
   `Planned::ok`), `lemma_plan_injects_first`'s premises at the VP's level. The DispatchVp glue row links the slot's
   events to the model VP's, which AssertInterrupt and DispatchVp's injection add as the VMM's (approved on
-  2026-12-05). In the model, stage B's destination-based call, AssertVirtualInterrupt, pends the VMM's interrupt
+  2026-12-05).
+  Stage B, in which hv keeps each child VP's local APIC itself (M6, under #2025), vlapic-hv and spec-model: its
+  design, ABI, and hv-abi's encodings are on main (#1815, #1819, #1837), and so is its model in hv-spec, a stage B
+  VP's APIC registers and state (S2a, #1856, #1872, #1895, #1896), its events, injection, halts, latched INIT and
+  SIPI, and deliveries (S2b, #1852, #1862, #1877, #1887, #1897, #1901, #1911, #1938), the routing of its exits (S5,
+  #1933, #2117), its own accesses to its vLAPIC (S8b-0, #1975, #1989), its timer's expiry (S9-0, #1996), and an
+  event that an exit displaces pending again (S6, #1970). hv-vlapic says whether the vLAPIC accepts the PIC's
+  interrupts (`accepts_pic`, #1842), and reports and restores its APIC state (#1847, #1854, #1875, #1892). In hv-vp,
+  a stage B VP's APIC side sits behind a lock in its slot, with the history of its writes (`apic::history`, S7b,
+  #1953, #1987), its vLAPIC tied to its pending events (`tied`, #2004), which come only from its VMM or its
+  partition's VPs (`sourced`, #2162); a child's accesses to the local APIC's MSRs always exit, and the CPU
+  virtualizes none of its APIC (S8a, #1922, #1928, #1929). A dispatch plans the VP's entry from its side and takes
+  what the plan injects in one hold (`apic::plan::plan_take`, #2005, #2006), from what hv-spec's model of the VP
+  holds (`switch::stage_b`, `Record::view_b`), which gives hv-virt's `lemma_plan_injects_first_b` its premises
+  (#2007). A sender delivers under the receiver's lock (`apic::send::pend`, #2008, #2009), a displaced injection goes
+  back to the side (`apic::untake`, #2010), and the run reaches its VP's side through its APIC bus (`ApicBus::local`,
+  #1995, #2011). On main too, all through the side's lock: the VP's accesses to its vLAPIC's MSRs and CR8
+  (`apic::access::apply`, S8b, #1957, #2020, #2021); injection and the timer (S9, #2023, #2101, #2103); halts, whose
+  decision is hv-spec's (`exit::halt_decision`, S10, #2107, #2114, #2115, #2118); IPIs, resolved within the sender's
+  partition, with their receipts and kicks (`Directory::send_ipi`, S11, #2126, #2131, #2145, #2146, #2186 to #2188,
+  #2190); INIT and SIPI, latched and applied at the VP's next dispatch (`dispatch::latch::latch_hold`, S12, #2220 to
+  #2241); and the VP calls for a stage B VP's APIC (S13, #2158 to #2177, and S13c, #2159). In the model, stage B's
+  destination-based call, AssertVirtualInterrupt, pends the VMM's interrupt
   only at VPs of the partition that it names, its exact receivers among them, as hv-hwspec's IPI destinations and
   receivers allow, with the error interrupts that a pulse raises the receiver's own (`hypercall::interrupt`,
   `lemma_delivered`, #2045). The model keeps each VP's PIC events to one at most, with an external interrupt's
@@ -447,13 +469,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   own side in the dispatch is of that slot's
   side, and the VP's ICRs reach only VPs of its partition, whose sides a send holds only to find its targets and
   deliver to them.
-- **Open.** For the vLAPIC: integration, stage B of M6 (vlapic-hv), where hv gives the send path only the sender's
-  partition's VPs, so that its receivers refine hv-spec's `ipi` step. Stage B's design is on main (#1815): hv keeps
-  each VP's vLAPIC, activity, pending NMI, and latched INIT and SIPI for a partition created in stage B, and T5's
-  sources stay within the partition, its VMM, and its devices, with the timer's and the error's interrupts the VP's
-  own, and the LINT pins' the VMM's. Its ABI (#1819), hv-abi's encodings (#1837), and hv-vlapic's decision of
-  whether the vLAPIC accepts the PIC's interrupts (`accepts_pic`, #1842) are in review, and hv-spec's model of it
-  (stage B's registers and per-VP events, vp-regs and spec-model) is next.
+- **Open.** For the vLAPIC: the rest of stage B (M6, under #2025). Children still run in stage A: the partition table
+  keeps each child's stage, dormant (#2183), until S15's glue turns stage B on and maps the run's planned entry and
+  the VP's accesses to the model's steps (#2050). S15 follows S14's AssertInterrupt and AssertVirtualInterrupt for a
+  finalized stage B child, whose finalized form stays disabled until its scan and its return are connected and
+  proven end to end (#2049). Then come the stage B scenarios (S20, #2051) and stage B as the fork's default (S18d,
+  #2052). The run's steps reach APIC sides only through the dispatch's `HeldBus` by their code, which is reviewed but
+  not proven (#2302), and nothing keeps a `HeldBus` from outliving its claim on the slot (#2301).
 
 ## T6: CPU-state isolation
 
@@ -523,8 +545,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   verified code: a child's CPUID, answered as the model's `exit::cpuid_result` from the VP's table and the bits that
   follow its registers (#1083), and its control-register accesses, MOVs to and from CR0, CR4, and CR8, which hv-vp's
   run handles as hv-hwspec's model of the instructions says, with #1025's emulation of paging switches (#1283),
-  world-switch. In the model, AssertVirtualInterrupt's choices, its receivers with their lowest-priority pick, what
-  each takes, and its wake set, read only the VPs of the partition that it names, and its effect follows its output
+  world-switch, and its reads of the VP index's, the TSC frequency's, and the reference counter's MSRs, answered as
+  hv-spec's `time::time_value` where the run's inputs are the model's (`child::read_only_value`, #2349), and its
+  accesses to the reference TSC MSR, whose write the partition table takes as `time::tsc_page_write_valid` says
+  (#2350, #2351), hyperv-enlightenments. In the model, AssertVirtualInterrupt's choices, its receivers with their
+  lowest-priority pick, what each takes, and its wake set, read only the VPs of the partition that it names, and its
+  effect follows its output
   (`lemma_observed_interrupts`, `lemma_agree_delivered`, #2045). After finalization the call is a scan of the
   partition's VPs, one hold at a time (T7), with no single state's output for `t6_returned` to compare, so T6 states
   its return over the scan (`t6_scan_returned`, #2260): two scans that start in states that the child can't tell
@@ -539,13 +565,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   differ only in other partitions' registers), it gives two scans that meet the clause's premises and wake VP 0. The
   new clause awaits the owner's review with T1–T10's statements (#2100).
 - **Open.**
-  - The other exits that hv handles itself, refined to the model's `exit::handled_effect` after DispatchVp's T7
-    (world-switch).
+  - The other exits that hv handles itself, refined to the model's `exit::handled_effect`, which is a placeholder
+    today, after DispatchVp's T7 (#2231): #2232 (world-switch).
   - Resource channels: the pool, the identifier table, the frame table, and the frames of VPs' run pages carry the
     root's decisions, never register state, and lie outside T6, like timing. Whether a call fails with
     InsufficientMemory depends on the pool and on the table frames that hv-ept needs for the child's address space;
-    that it depends on nothing else is argued for v0, and proving it from hv-ept's table-frame needs is a tracked
-    follow-up.
+    that it depends on nothing else is argued for v0, and proving it from hv-ept's table-frame needs is #2235.
   - Trusted: the DispatchVp glue's switch of XCR0, the XSAVE components, and the software-switched MSRs, with IBPB
     both ways (approved), and the speculation controls in hv-vmx's entry and exit stubs.
   - Assumed: all CPUs share 5-level paging and their CPUID features. The XSAVE layout of the state that hv switches
