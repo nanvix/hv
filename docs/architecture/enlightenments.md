@@ -152,6 +152,7 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec.
 So is the next, the VP index and reference time. hv implements the hypercall page, fast path 0, the VP index, fast
 path 3, and reference time, fast path 4, and not yet the others ([ABI](../abi.md#enlightenment-fast-paths)).
+OpenVMM opts an HV#1 child into each of those three that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)).
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -211,9 +212,10 @@ sequenceDiagram
   that isn't a register, such as the synthetic timers' state in the TLFS layout; the values that the TLFS names as
   registers, such as the SINTs or the hypercall MSR, take `GetVpRegisters` and `SetVpRegisters` under those names,
   the partition-wide ones through any of the partition's VPs, as in the TLFS. That's how `virt_mshv` reaches the
-  same state in the Microsoft hypervisor. For an hv-owned hypercall page, OpenVMM installs the MSR policy during
-  setup, then saves or restores the guest OS ID and hypercall MSRs together through the stopped BSP. The flush and
-  IPI fast paths keep no state.
+  same state in the Microsoft hypervisor. For the fast paths that it takes, OpenVMM installs the MSR policy during
+  setup, then saves or restores hv's partition-wide registers through the stopped BSP: the guest OS ID and
+  hypercall MSRs together with the hypercall page, and the reference TSC page's MSR with reference time. The flush,
+  IPI, and VP index fast paths keep no state.
 
 ### Remote TLB flushes
 
@@ -293,9 +295,14 @@ sequenceDiagram
 - **A fast enough TSC.** The scale fits in 64 bits only for a TSC faster than 10 MHz, so hv has fast path 4 only on
   such a platform. Processors with hardware virtualization run their TSCs far faster, but hv checks rather than
   assumes it, and fails closed: elsewhere, discovery doesn't report the fast path, and the VMM keeps reference time.
+- **One clock and one VP index with the VMM.** OpenVMM's emulator keeps the synthetic timers, whose due times are
+  reference times, and computes reference time from the same TSC, offset, and frequency by the same formula, so a
+  timer that a guest arms from hv's page or counter falls due on the VMM's clock. The VMM creates each of hv's VPs
+  at its own VP index, which is what hv answers for `VP_INDEX`, and what the VMM's SynIC and VMBus name the VP by.
 - **Saving it.** The page's MSR is the partition's state, which a register saves and restores, and a restore that
   enables the page writes it again. Neither the VP index nor reference time is state: the VMM knows its VPs' indexes,
-  and derives reference time from the TSC offset.
+  and derives reference time from the TSC offset. So OpenVMM saves the MSR through the stopped BSP, and restores
+  reference time by restoring each VP's TSC, which sets the offset.
 
 ### The other fast paths
 

@@ -260,11 +260,19 @@ tests create stage B partitions. For such a partition:
 
 ## The Hyper-V interface
 
-With OpenVMM's `--hv` option, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards: the VP index, the
-reference counter, the TSC's frequency, the invariant-TSC control, and the SynIC, through which VMBus passes its
-messages and events. It also handles the hypercall page unless hv advertises
-[fast path 0](enlightenments.md#step-2-verified-fast-paths); then hv owns the page and its two MSRs. The user-mode
-APIC answers its timer's frequency.
+With OpenVMM's `--hv` option, the HV#1 interface's synthetic MSRs are hv's or `hv1`'s, the emulator's, by the
+[fast paths](enlightenments.md#step-2-verified-fast-paths) that hv's discovery reports: OpenVMM opts the child into
+each of fast paths 0, 3, and 4 that hv has, in its MSR policy at setup, and `hv1` handles whatever hv forwards,
+through exits. Either way the guest sees the same values.
+
+| MSRs | Where hv reports the fast path | Elsewhere |
+|---|---|---|
+| `GUEST_OS_ID` and `HYPERCALL`, with the hypercall page | hv (fast path 0) | `hv1` |
+| `VP_INDEX` and `TSC_FREQUENCY` | hv (fast path 3) | `hv1` |
+| `TIME_REF_COUNT` and `REFERENCE_TSC`, with the reference TSC page | hv (fast path 4, where the TSC runs faster than 10 MHz) | `hv1` |
+| The SynIC's and the synthetic timers', and the invariant-TSC control | — | `hv1` |
+| `APIC_FREQUENCY` | — | The user-mode APIC |
+
 - **The SynIC:** its message and event flags pages, and its synthetic timers in direct mode. Their interrupts go to
   the VP's user-mode APIC. A VP's queue holds at most 4096 messages for each SINT, so a child that never takes its
   messages can't grow the VMM's memory without bound; a message to a full queue, to a VP that doesn't exist, or to a
@@ -274,9 +282,17 @@ APIC answers its timer's frequency.
   `HV_STATUS_INVALID_HYPERCALL_CODE`. In v0, `virt_hv` offers no monitor pages, so VMBus turns its monitored
   notifications off, and a child signals a channel with `HvSignalEvent` instead.
 - **Reference time:** hv reports the TSC frequency and applies one TSC offset per partition, which the VMM sets as a
-  partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM gives children a
-  TSC-based reference page instead of a clock MSR that exits on every read, and the page, the reference counter, and
-  the synthetic timers all follow the child's TSC.
+  partition property or by writing any of its VPs' TSC registers, as in Hyper-V. Reference time is the child's TSC,
+  in 100 ns units: hv's counter and page compute it, where hv has fast path 4, as `hv1` does elsewhere, from the
+  same TSC, offset, and frequency, and so do the synthetic timers' due times, which `hv1` keeps. The child reads it
+  from the page without an exit.
+- **One VP index:** the VMM creates each of hv's VPs at its own VP index, not at its APIC ID, so the index that the
+  guest reads, from hv or from `hv1`, names the same VP to the VMM's SynIC and to VMBus.
+- **Saving and restoring:** the hypercall page's two MSRs and the reference TSC page's MSR are the partition's
+  state in hv once it has their fast paths. The VMM reads and writes them as registers through the BSP, which must be
+  stopped, and fails rather than wait while it isn't. Reference time is the child's TSC: saving it reads the clock,
+  and restoring each VP's TSC, after the partition's state, carries it. The emulator's copies of the MSRs that hv
+  owns stay at their reset values, and nothing reads them.
 - **A floor on periodic timers, for slow hosts:** periodic synthetic timers fire at the guest's own period. Where a
   child's exits take longer than a short period, a UEFI child's timer handler nests until its stack overflows, so
   OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` holds periodic timers to at least `n` ms, and a partition's
@@ -284,7 +300,7 @@ APIC answers its timer's frequency.
   deadlines. The backend's default of 50 ms (2026-12-04) retired on 2026-12-05, once the Azure Linux child booted
   without a floor, under nested virtualization too.
 
-hv's own verified handling of parts of this interface comes later ([enlightenments](enlightenments.md)).
+The rest of the interface's fast paths come later ([enlightenments](enlightenments.md)).
 
 ## Design rationale
 
