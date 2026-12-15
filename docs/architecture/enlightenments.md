@@ -21,9 +21,11 @@ hv takes the interface on in two steps (owner decision, 2026-12-03):
 
 **hv** already forwards everything the emulator needs:
 - A child's VMCALL exits to its VMM with a `HYPERCALL_INTERCEPT` message: the registers of the TLFS calling
-  convention, and XMM0 to XMM5. It does so at any CPL, and hv never interprets a child's VMCALL.
-- Synthetic MSRs can't join a child's MSR policy, since hv can't handle them, so every access exits with
-  `MSR_INTERCEPT`.
+  convention, and XMM0 to XMM5. It does so at any CPL, and hv doesn't interpret the VMCALL, unless the VMM opts the
+  child into the hypercall page ([step 2](#the-opt-in)), with which hv raises #UD itself for the VMCALLs that the
+  TLFS refuses.
+- A new child's MSR policy holds no synthetic MSR, so every access to one exits with `MSR_INTERCEPT`, unless the VMM
+  adds a fast path's MSRs to the policy ([step 2](#step-2-verified-fast-paths)).
 - CPUID's hypervisor range is the VMM's. hv answers it from the VP's CPUID table without an exit, and the VMM sets
   the hypervisor-present bit.
 
@@ -128,8 +130,9 @@ unmaps the whole 2 MiB and maps it again in 4 KiB pages.
 
 ## Hypercall namespaces
 
-hv's dispatch rule decides what a VMCALL is, by its caller. hv treats the root kernel's VMCALL as an hv call, and
-always forwards a child's VMCALL exit to the child's VMM, which treats it as a TLFS hypercall. So hv's call codes
+hv's dispatch rule decides what a VMCALL is, by its caller. hv treats the root kernel's VMCALL as an hv call, and a
+child's as a TLFS hypercall: it forwards the exit to the child's VMM, unless it keeps the child's hypercall page and
+the TLFS refuses the call, which then gets #UD from hv ([the opt-in](#the-opt-in)). So hv's call codes
 may share numbers with TLFS hypercalls without confusion, and the [ABI](../abi.md#calling-convention) says so. The
 root's hypervisor leaves name "Nanvix hv", not Hyper-V, so the root kernel never turns on its Hyper-V support and
 never issues a TLFS hypercall. When hv takes over some of a child's hypercalls, it decodes them by TLFS code, apart
@@ -192,8 +195,8 @@ sequenceDiagram
 - **Fast paths are units.** The ABI defines each fast path: the TLFS hypercalls and synthetic MSRs that it takes
   over, and what it needs: another fast path, or the vLAPIC. Discovery reports the fast paths that hv has, so a VMM
   opts into those alone, and a newer VMM still runs on an older hv. A policy holds all of a fast path's calls or
-  MSRs, or none of them, so hv and the emulator never share a fast path's state, and hv refuses a fast path whose
-  needs the partition doesn't meet.
+  MSRs, or none of them, so hv and the emulator never share a fast path's state, and hv refuses a fast path that it
+  doesn't have, or whose needs the partition doesn't meet.
 - **The hypercall page comes first.** With it, hv handles the guest OS ID and hypercall MSRs for the partition, and
   writes the page's code in place when the guest enables it, as the emulator does in step 1. hv then applies the
   TLFS's rules to every VMCALL of the child: outside protected mode, above CPL 0, or while the page is disabled, a
@@ -204,7 +207,8 @@ sequenceDiagram
 - **What hv handles.** hv runs a child's VMCALL itself when the TLFS allows it and its call code is in the
   partition's hypercall policy. It takes the call in either TLFS form, 64-bit or 32-bit, checks its control word and
   inputs as OpenVMM's hypercall dispatcher does, so the two paths agree, and completes it as the VMM would: the
-  status and any outputs in the VP's registers, and RIP past the VMCALL. Every other allowed VMCALL still exits to
+  status and any outputs in the VP's registers, and RIP past the VMCALL, as the processor completes an instruction,
+  with RFLAGS.RF clear and, under RFLAGS.TF, a single-step trap pending. Every other allowed VMCALL still exits to
   the VMM, as in step 1. A processor set names VPs by their VP index in hv, which the VMM reports as their TLFS VP
   index too.
 - **State, and saving it.** The state that a fast path moves into hv stays readable and writable while its VP is
