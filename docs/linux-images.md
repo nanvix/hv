@@ -107,13 +107,15 @@ and then starts a shell. Three words on the command line change that:
   - each CPU's VP index (`HV_X64_MSR_VP_INDEX`, through the msr driver), which must be the CPU's
     number;
   - that the TSC's frequency (`HV_X64_MSR_TSC_FREQUENCY`) isn't 0; init never prints the frequency;
-  - the clocksources and the clockevent device;
+  - the clocksources;
+  - the clockevent device, which must be the synthetic timers' (`Hyper-V clockevent`), so that the
+    sleeps below wake on them;
   - a sleep of 5 s with the TSC as the clocksource, and one with the reference TSC page, each after
     init reads the current clocksource back, since the kernel keeps its clocksource when it can't
     switch, and each as the uptime and the reference counter (`HV_X64_MSR_TIME_REF_COUNT`) measure
     it, which must agree to within 2%, and within the counter's uncertainty: init reads the uptime
     between two reads of the counter, whose gap a loaded host can widen;
-  - the synthetic timers' interrupts during the sleeps;
+  - the synthetic timers' interrupts during the sleeps, which mustn't be 0;
   - what a read of the reference counter, of the VP index, and of the SynIC's `SCONTROL`, which the
     VMM answers, costs, in nanoseconds, with the other CPUs taken offline, so that no read waits for
     an IPI to CPU 0;

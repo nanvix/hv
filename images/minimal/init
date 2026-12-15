@@ -113,13 +113,14 @@ cost() {
 # hv1: what the child sees of the HV#1 interface: each CPU's VP index, which
 # must be its number, since the VMM creates its VPs in order and Linux numbers
 # them so; that the TSC's frequency isn't 0, never the frequency itself; the
-# clocksources and the clockevent device; a sleep on the TSC and one on the
-# reference TSC page, each as the reference counter measures it too; the
-# synthetic timers' interrupts meanwhile; what a read of the counter, of the
-# VP index, and of SCONTROL, which the VMM answers, costs, with the other CPUs
-# then offline; the kernel's lines about Hyper-V and its clocksource; and, over
-# the whole run, no line about an unstable or skewed clock. It prints
-# HV_MINIMAL_FAIL and why at the first check that fails.
+# clocksources; the clockevent device, which must be the synthetic timers'; a
+# sleep on the TSC and one on the reference TSC page, each as the reference
+# counter measures it too; the synthetic timers' interrupts meanwhile, which
+# mustn't be 0; what a read of the counter, of the VP index, and of SCONTROL,
+# which the VMM answers, costs, with the other CPUs then offline; the kernel's
+# lines about Hyper-V and its clocksource; and, over the whole run, no line
+# about an unstable or skewed clock. It prints HV_MINIMAL_FAIL and why at the
+# first check that fails.
 hv1() {
     [ -e /dev/cpu/0/msr ] || { echo "HV_MINIMAL_FAIL: hv1: no /dev/cpu/0/msr"; return 1; }
     indexes=
@@ -137,12 +138,18 @@ hv1() {
     echo "hv-minimal: hv1: TSC frequency: nonzero"
     sysfs=/sys/devices/system
     echo "hv-minimal: hv1: clocksources: $(cat $sysfs/clocksource/clocksource0/available_clocksource)"
-    echo "hv-minimal: hv1: clockevent: $(cat $sysfs/clockevents/clockevent0/current_device)"
+    clockevent=$(cat $sysfs/clockevents/clockevent0/current_device)
+    echo "hv-minimal: hv1: clockevent: $clockevent"
+    [ "$clockevent" = "Hyper-V clockevent" ] ||
+        { echo "HV_MINIMAL_FAIL: hv1: the clockevent device isn't the synthetic timers'"; return 1; }
     s0=$(stimer)
     for clocksource in tsc hyperv_clocksource_tsc_page; do
         timed $clocksource || return 1
     done
-    echo "hv-minimal: hv1: synthetic timer interrupts during the sleeps: $(($(stimer) - s0))"
+    interrupts=$(($(stimer) - s0))
+    echo "hv-minimal: hv1: synthetic timer interrupts during the sleeps: $interrupts"
+    [ "$interrupts" -gt 0 ] ||
+        { echo "HV_MINIMAL_FAIL: hv1: no synthetic timer interrupts during the sleeps"; return 1; }
     # The reads below are of CPU 0's MSRs, by processes that then run on CPU 0 too:
     # with the other CPUs offline, no read waits for an IPI. The counter's reads
     # time themselves: the first and the last of 2000.
