@@ -449,8 +449,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (`apic::access::apply`, S8b, #1957, #2020, #2021); injection and the timer (S9, #2023, #2101, #2103); halts, whose
   decision is hv-spec's (`exit::halt_decision`, S10, #2107, #2114, #2115, #2118); IPIs, resolved within the sender's
   partition, with their receipts and kicks (`Directory::send_ipi`, S11, #2126, #2131, #2145, #2146, #2186 to #2188,
-  #2190); INIT and SIPI, latched and applied at the VP's next dispatch (`dispatch::latch::latch_hold`, S12, #2220 to
-  #2241); and the VP calls for a stage B VP's APIC (S13, #2158 to #2177, and S13c, #2159). In the model, stage B's
+  #2190); INIT and SIPI, latched and applied at the VP's next dispatch (`dispatch::latch::latch_hold`, S12, #2220,
+  #2221, #2223 to #2229, #2239, #2241); and the VP calls for a stage B VP's APIC (S13, #2158, #2160 to #2163,
+  #2165 to #2168, #2170 to #2177, and S13c, #2181 to #2184, #2189, #2194, #2197, #2200 to #2209, #2211 to #2214,
+  #2216 to #2218). S14's first pieces are on main too (#2049): the vLAPIC's choices for a fixed interrupt at a local
+  pin or from the VMM (#2230), the VMM's destinations matched in each receiver's mode (`Vlapic::is_destination`,
+  #2237), its deliveries to one VP within that VP's hold (`Slot::deliver_to`, #2240), a proof of SetVpState's
+  APIC-state rule for a VP in setup (`lemma_setup_state_set`, #2236), and the finalized call's per-VP observations
+  in the model (#2238, T7). In the model, stage B's
   destination-based call, AssertVirtualInterrupt, pends the VMM's interrupt
   only at VPs of the partition that it names, its exact receivers among them, as hv-hwspec's IPI destinations and
   receivers allow, with the error interrupts that a pulse raises the receiver's own (`hypercall::interrupt`,
