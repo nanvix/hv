@@ -642,7 +642,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the partitions' MSR policy (#1298), hv's directory of the children's VPs over its pool's frames (#1299), and the
     partition table's shootdown port, verified over hv-shootdown's protocol (#691), with hv's side of the EPT
     invalidation protocol: the port's shared parts and per-CPU dispatchers, and the kicks, purges, and INVEPT that it
-    needs (#701), world-switch. The VP port's first layers: the blocks that hv's glue implements, with a child VP's
+    needs (#701), world-switch. Each CPU's dispatcher keeps the nested root of the block that it enters each
+    partition with, and its flush of a partition, INVEPT of that root's context alone, drops every translation that
+    its processor caches of the partition (`Dispatcher::covers`, #2375, perf-hardening). The VP port's first
+    layers: the blocks that hv's glue implements, with a child VP's
     control block that hv-vp builds and verifies on two trusted primitives (#821), and the policy: the MSR policy
     words, the single register values, what CPUID hv offers and accepts for a child, and the register check (#845,
     #847, #857, #858), hypercall-core. The VP port's register layers: where a VP's registers sit in its record, their
