@@ -123,6 +123,7 @@ cost() {
 hv1() {
     [ -e /dev/cpu/0/msr ] || { echo "HV_MINIMAL_FAIL: hv1: no /dev/cpu/0/msr"; return 1; }
     indexes=
+    wrong=
     for dir in /dev/cpu/[0-9]*; do
         cpu=${dir##*/}
         index=$(msr "$cpu" $VP_INDEX)
