@@ -902,7 +902,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - What a VMCS holds across VMWRITEs and entries (option B, which the owner approved on 2026-12-04): a trusted model
     of it in hv-intrinsics' VMX wrappers, which hv-vmx threads through each VMCS's writes and entries (`Held`, #1332;
     its VMCLEAR and VMPTRLD rows await the owner's approval), over which `run` skips the host-state writes (#1349) and
-    the stable control writes (#1352) that wouldn't change the VMCS, vmx-enable. They're parked as drafts since
+    the stable control writes (#1352) that wouldn't change the VMCS, vmx-enable. They've been parked since
     2026-12-05: sound, but with no gain under nested VT-x, they wait for a measurement on an Intel host (#2084), and
     until they merge, T8 doesn't rest on the model. Option A (#1393, #1400, #1418, #1429, #1437) was closed on
     2026-12-05 after it failed its before/after gate on an Intel host; its branches are kept.
@@ -996,8 +996,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#1796); the root payloads' KVM form lets vmx-root-payloads, its SMT run, and root-dma-isolation join it (#1753),
   and a run can hide the host's CPU features (`kvm-cpu-flags`, #1780), vp-calls, and PLAN records the lane (#1807).
   It boots the Linux images, which xtask builds from given RPMs and a minimal child (#1767, #1802, #1818, vp-calls),
-  from main's newest scheduled or dispatched linux-artifacts RPMs (#1781, hv-early), for child-tests' scenarios,
-  hvdrv-stress, and the minimal Linux children, which run without blocking it (#1937, #1961, #2373), but not
+  from main's newest scheduled or dispatched linux-artifacts RPMs (#1781, hv-early), for the root's Azure Linux boot
+  (root-azurelinux), child-tests' scenarios, hvdrv-stress, and the minimal Linux children, which run without blocking
+  it (#1937, #1961, #2373), but not
   child-azurelinux, whose UEFI firmware the runners' nesting slows past its watchdog (#2093; on an Intel host,
   #2070); its AMD jobs also run svm-guest, svm-root-smoke, and svm-child-smoke. The entry-check model has no
   real-CPU probe, VT-d takeover is unvalidated on bare metal, where hv refuses to start if the firmware's invalidation
@@ -1274,8 +1275,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     gives every child the root's vendor, so an AMD or Hygon root's children have VMMCALL in their hypercall page; it
     handles a memory intercept without a guest-linear address, which SVM's nested page faults don't report, and
     answers the AMD MSRs that guests read there, whose writes go nowhere but SYSCFG's and the OS-visible workarounds',
-    which raise #GP (#1712, openvmm-virt-hv). The set calls' STAR rule goes per backend, as the M8 lead decided on
-    2026-12-05: under SVM, STAR's bits 31:0 hold legacy mode's SYSCALL target, which a child's own WRMSR may set, and
+    which raise #GP (#1712, openvmm-virt-hv). The M8 lead decided on 2026-12-05 that the set calls' STAR rule goes
+    per backend: under SVM, STAR's bits 31:0 hold legacy mode's SYSCALL target, which a child's own WRMSR may set, and
     DispatchVp's loads take any 64-bit value there (`world::msr_rules`, #1972), but the set calls don't yet, in hv-spec
     or hv-vp's policy and the ABI (#2155).
   - T8: hv-hwspec's SVM models (T8, "Open"), and hv-svm's VMRUN path proved against them. The models of SVM's
@@ -1338,8 +1339,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   #832, #836, #878, #897, #933). They describe a processor with TSC-deadline mode, which a child that uses the vLAPIC
   must then see in its CPUID. On 2026-12-04 the owner approved the local APIC's local interrupts (#1156) and hv-boot's
   table of host bridges and their locks (#1264, #1265), all on main, and the model of what a VMCS holds across
-  VMWRITEs and entries (#1332, parked as a draft since 2026-12-05 until a measurement on an Intel host, #2084, whose
-  VMCLEAR and VMPTRLD rows still await the owner's approval). Option A's widening of that model to VMREADs (#1393) was
+  VMWRITEs and entries (#1332, parked since 2026-12-05 until a measurement on an Intel host, #2084; its VMCLEAR and
+  VMPTRLD rows still await the owner's approval). Option A's widening of that model to VMREADs (#1393) was
   closed on 2026-12-05, when option A failed its performance gate on the Intel host. M8's SVM and AMD-only models
   (#1330, #1338, #1342, #1351, #1359, #1361, #1363, #1376, #1385, #1388, #1389, #1406, #1431, #1441, #1449, #1454,
   #1469, #1479, #1480, #1540's `svm::mtrr`, #1552, #1592, #1596, #1637 to #1640, #1729's narrowing, #1811, #1826, and
