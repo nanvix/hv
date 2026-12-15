@@ -51,13 +51,14 @@ zero.
 ## Calling convention
 
 Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits to
-its VMM. On a processor whose CPUID.0 vendor is AuthenticAMD or HygonGenuine, where VMCALL raises #UD, the hypercall
-instruction is VMMCALL, with the same registers and the same rules, so this document's VMCALL means either. The caller
-decides what a VMCALL is: the root kernel's is always an hv call, and a child's is always a TLFS hypercall for its VMM
-([exit messages](#exit-messages)), which hv never interprets. So hv's call codes may share numbers with TLFS hypercalls
-(`0106h` is hv's `QueryGpaPages` and the TLFS's `HvCallMemoryMappedIoRead`) without confusion. The root's hypervisor
-leaves name `"Nanvix hv"`, not Hyper-V, so the root kernel never turns on its Hyper-V support and never issues a TLFS
-hypercall.
+its VMM, but where hv keeps the child's hypercall page, hv raises #UD itself for one that the TLFS refuses
+([enlightenment fast paths](#enlightenment-fast-paths)). On a processor whose CPUID.0 vendor is AuthenticAMD or
+HygonGenuine, where VMCALL raises #UD, the hypercall instruction is VMMCALL, with the same registers and the same
+rules, so this document's VMCALL means either. The caller decides what a VMCALL is: the root kernel's is always an hv
+call, and a child's is always a TLFS hypercall ([exit messages](#exit-messages)), never one of hv's calls. So hv's call
+codes may share numbers with TLFS hypercalls (`0106h` is hv's `QueryGpaPages` and the TLFS's
+`HvCallMemoryMappedIoRead`) without confusion. The root's hypervisor leaves name `"Nanvix hv"`, not Hyper-V, so the
+root kernel never turns on its Hyper-V support and never issues a TLFS hypercall.
 
 | Register | Input | Output |
 |---|---|---|
@@ -476,16 +477,18 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
 | `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks, or the VP turned on 32-bit PAE paging, which v0 doesn't run | VP index | Fix the state |
 
-A child's VMCALL is a TLFS hypercall, which hv forwards at any CPL with the registers of the TLFS calling
-convention, its 32-bit form's included. The VMM completes it through the register page, as the TLFS returns:
+A child's VMCALL is a TLFS hypercall, which hv forwards at any CPL, but for the calls that it refuses itself (below),
+with the registers of the TLFS calling convention, its 32-bit form's included. The VMM completes it through the
+register page, as the TLFS returns:
 - the status and the reps completed in RAX (EDX:EAX in the 32-bit form);
 - a fast call's outputs in RDX, R8, and XMM0 to XMM5;
 - RIP past the VMCALL, by the header's instruction length.
 
 A rep call that the VMM stops early keeps RIP on the VMCALL, with its new start index in the control word, as hv's
 own calls do: in RCX, or in EDX:EAX in the 32-bit form.
+Unless the child's MSR policy holds the hypercall page's MSRs ([enlightenment fast paths](#enlightenment-fast-paths)),
 hv enforces none of the TLFS's hypercall rules: the #UD for a call from CPL above 0, or before the guest enables its
-hypercall page, is the VMM's to inject, as pending event 0.
+hypercall page, is the VMM's to inject, as pending event 0. Where it holds them, hv raises that #UD itself.
 
 hv handles CPUID (from the VP's CPUID table), XSETBV, control-register accesses, the MSRs in the policy, external
 interrupts, its own injection windows, VMX instructions (#UD), MONITOR and MWAIT, which the VP's CPUID hides
