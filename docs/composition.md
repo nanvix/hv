@@ -81,6 +81,8 @@ that stays unproven; see each path's "Nothing checks".
     on AMD-Vi, they're what hv passes to `new` (`Hiding`), with the hidden functions those of `io::Config.hidden`;
     on VT-d, hv hides no function and has neither, so the table refines only states without them
     (`Partitions::new`, #1798). The root's QueryGpa reads the root's EPT (#1831).
+
+  No proof ties hv's whole state at boot to one `init` state yet; review ties the facts above to it (#2390).
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
