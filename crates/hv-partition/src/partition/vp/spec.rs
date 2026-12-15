@@ -3,8 +3,8 @@
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::env::runs_settle;
-use hv_spec::exit::page_mapped;
-use hv_spec::exit::time::tsc_page_mapped;
+use hv_spec::exit::time::{tsc_page_gfn, tsc_page_mapped};
+use hv_spec::exit::{page_gfn, page_mapped};
 use hv_spec::hypercall::Call;
 use hv_spec::hypercall::vp::{
     cpuid_allowed, kept_register, page_registers, read_regs, tsc_register,
@@ -15,6 +15,7 @@ use vstd::prelude::*;
 
 use super::page::dirty_name;
 use crate::partition::Reason;
+use crate::partition::spec::mapped_writable;
 use crate::ports::Vps;
 use crate::ports::spec::{apic_fold, apic_held, record_regs, record_valid, root_page};
 use crate::ports::vps::{
@@ -208,6 +209,58 @@ pub open spec fn targets_rooted(
 ) -> bool {
     &&& target matches Ok(Some(f)) ==> root_page(frames, f as nat)
     &&& tsc_target matches Ok(Some(f)) ==> root_page(frames, f as nat)
+}
+
+/// The pages' targets `target` and `tsc_target`, where a call's pairs put the hypercall page and
+/// the reference TSC page if they move them (`Ok(Some(_))`), are the frames that child `part` maps
+/// with write access at the guest pages that registers `regs` name in the hypercall MSR and the
+/// reference TSC MSR (`page_target`, `tsc_target`). Opaque, so that the calls from `set_hold` to
+/// `regs::write_page_regs` hand it on as one fact, outside their own queries (#2354).
+#[verifier::opaque]
+pub open spec fn targets_mapped(
+    part: Partition,
+    regs: Regs,
+    target: Result<Option<u64>, ()>,
+    tsc_target: Result<Option<u64>, ()>,
+) -> bool {
+    let (h, t) = (HYPERCALL as nat, REFERENCE_TSC as nat);
+    &&& target matches Ok(Some(f)) ==> regs.contains_key(h) && mapped_writable(
+        part,
+        page_gfn(regs[h] as nat),
+        f as nat,
+    )
+    &&& tsc_target matches Ok(Some(f)) ==> regs.contains_key(t) && mapped_writable(
+        part,
+        tsc_page_gfn(regs[t] as nat),
+        f as nat,
+    )
+}
+
+/// What `set_hold` finds of the pages' targets `target` and `tsc_target`, where SetVpRegisters'
+/// pairs, whose registers are `pr`, put child `part`'s hypercall page and reference TSC page: each
+/// is `Err` exactly when the child doesn't take the pairs' value of the page's MSR (hv-spec's
+/// `exit::page_mapped`, `tsc_target_of`), and `Ok(None)` if the pairs don't set the MSR to a 64-bit
+/// value; one that moves a page, `Ok(Some(f))`, is the frame that `targets_mapped` gives, a root
+/// page of `frames` (`ports::spec::root_page`). Opaque, so that the hold's other callers,
+/// SetVpState's, which pass no pairs, don't carry it (#2354): SetVpRegisters' callers reveal it.
+#[verifier::opaque]
+pub open spec fn targets_found(
+    frames: Map<Frame, FrameState>,
+    part: Partition,
+    pr: Regs,
+    target: Result<Option<u64>, ()>,
+    tsc_target: Result<Option<u64>, ()>,
+) -> bool {
+    let h = HYPERCALL as nat;
+    &&& if pr.contains_key(h) && pr[h] <= u64::MAX as int {
+        target is Ok == page_mapped(part, pr[h] as nat)
+    } else {
+        target matches Ok(None)
+    }
+    &&& target matches Ok(Some(f)) ==> root_page(frames, f as nat)
+    &&& tsc_target_of(part, pr, tsc_target)
+    &&& tsc_target matches Ok(Some(f)) ==> root_page(frames, f as nat)
+    &&& targets_mapped(part, pr, target, tsc_target)
 }
 
 /// The registers that `pairs` give, by name and value: a later pair for a name replaces an earlier

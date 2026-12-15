@@ -25,7 +25,7 @@ use super::super::spec::*;
 use super::page::dirty_name;
 use super::spec::{
     hold_failed, last, lists, names_of, only_vps, refreshed, reg_value, regs_of, set_registers,
-    state_out, written,
+    state_out, targets_mapped, written,
 };
 use super::*;
 use crate::ports::spec::{apic_held, apic_read, pool_of, retabled, stage_b};
@@ -210,6 +210,28 @@ pub(super) proof fn lemma_partition_registers_written<V: Vps>(
     lemma_regs_of_absent(dirty, HYPERCALL as nat);
     lemma_regs_of_absent(dirty, GUEST_OS_ID as nat);
     lemma_regs_of_absent(dirty, REFERENCE_TSC as nat);
+}
+
+/// The pages' targets that the input `pairs` place where child `part` maps them
+/// (`targets_mapped`) are placed so by the registers that SetVpRegisters writes too, the dirty
+/// register page's fields `dirty` and the interrupt state `state` below the pairs: only the pairs
+/// set the hypercall MSR and the reference TSC MSR (`lemma_partition_registers_written`).
+pub(super) proof fn lemma_targets_written<V: Vps>(
+    part: Partition,
+    pairs: Seq<(u32, u128)>,
+    dirty: Seq<(u32, u128)>,
+    state: Option<u128>,
+    target: Result<Option<u64>, ()>,
+    tsc_target: Result<Option<u64>, ()>,
+)
+    requires
+        lists::<V>(pairs, dirty),
+        targets_mapped(part, regs_of(pairs), target, tsc_target),
+    ensures
+        targets_mapped(part, written(regs_of(dirty), state, regs_of(pairs)), target, tsc_target),
+{
+    reveal(targets_mapped);
+    lemma_partition_registers_written::<V>(pairs, dirty, state);
 }
 
 /// Whether VP `v`'s partition takes the synthetic MSRs' registers of `regs` (hv-spec's

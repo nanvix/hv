@@ -96,6 +96,14 @@ pub open spec fn holds_metadata(frames: Map<Frame, FrameState>, f: Frame) -> boo
     frames.contains_key(f) && frames[f] is HvPool && frames[f]->user is Some
 }
 
+/// Child `part` maps guest page `gfn` to frame `f` with write access: where hv writes a page that
+/// the child's MSR places at `gfn`, the hypercall page or the reference TSC page.
+pub open spec fn mapped_writable(part: Partition, gfn: Gfn, f: Frame) -> bool {
+    &&& part.aspace.contains_key(gfn)
+    &&& part.aspace[gfn].frame == f
+    &&& part.aspace[gfn].perms.write
+}
+
 /// Frame number `f`, if any, as hv-spec numbers frames.
 pub open spec fn frame_of(f: Option<u64>) -> Option<nat> {
     match f {
