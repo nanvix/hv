@@ -165,6 +165,9 @@ sequenceDiagram
     end
 ```
 
+The diagram shows the glue as designed: it comes with [#2068](https://github.com/nanvix/hv/issues/2068), over the
+decoder and the device model that are on `main`.
+
 **How this fits with root failures.** hv checks the faulting address against the device's two ranges first, the
 segment's ECAM range and the register window. Inside them, it emulates the access, or raises #GP in the root for one
 that the emulation refuses. Outside them, an EPT violation or a nested page fault stays a root failure, as the
