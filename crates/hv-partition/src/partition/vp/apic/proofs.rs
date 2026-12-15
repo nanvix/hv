@@ -22,7 +22,7 @@ use super::super::proofs::{lemma_regs_of_present, lemma_regs_of_take};
 use super::super::spec::{
     apic_checks, apic_lists, apic_registers, dirty_list, lists, page_taken, pages_mapped,
     pairs_valid, record_entries, record_regs_agree, records_regs, refreshed, regs_of, taken,
-    valid_all, written,
+    targets_mapped, valid_all, written,
 };
 use super::*;
 use crate::ports::fold::{lemma_apic_fold_names, lemma_record_regs, lemma_set_state};
@@ -444,7 +444,9 @@ pub(super) proof fn lemma_apic_unchecked<V: Vps>(
 /// and the record's registers, `rec`'s, give the TSC and the hypercall page's registers as `rec`
 /// does, and the call is valid in `s`, with any output that sets a TSC offset exactly when `rec`
 /// sets the TSC. The VP that the side's write and then the record's writes leave is hv-spec's
-/// SetVpState of them (`ports::fold::lemma_set_state`).
+/// SetVpState of them (`ports::fold::lemma_set_state`). The pages' targets `target` and
+/// `tsc_target`, which the pairs place where the child maps them (`targets_mapped`), the call's
+/// registers place there too.
 pub(super) proof fn lemma_apic_set<V: Vps>(
     pre: State,
     s: State,
@@ -453,6 +455,8 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
     dirty: &[(u32, u128)],
     state: Option<u128>,
     rec: &[(u32, u128)],
+    target: Result<Option<u64>, ()>,
+    tsc_target: Result<Option<u64>, ()>,
 )
     requires
         s == pre.with_vp(v, s.vp(v)),
@@ -470,6 +474,7 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
         valid_all::<V>(s.vp(v).cpuid, written(regs_of(dirty@), state, Map::empty())),
         valid_all::<V>(s.vp(v).cpuid, written(regs_of(dirty@), state, regs_of(rec@))),
         pages_mapped(pre.partitions[v.partition], regs_of(pairs@)),
+        targets_mapped(pre.partitions[v.partition], regs_of(pairs@), target, tsc_target),
     ensures
         ({
             let call = apic_registers::<V>(s, v, pairs@, regs_of(dirty@));
@@ -486,6 +491,7 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
                 }) ==> #[trigger] output(s, call, out)
             &&& call->activity == act
             &&& record_regs_agree(call->regs, rr)
+            &&& targets_mapped(pre.partitions[v.partition], call->regs, target, tsc_target)
             &&& Vp {
                 regs: y.regs.union_prefer_right(
                     written(regs_of(dirty@), state, rr).remove(TSC as nat).remove_keys(
@@ -528,6 +534,15 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
     }
     if rr.contains_key(t) {
         assert(regs_of(pairs).contains_key(t) && regs_of(pairs)[t] == rr[t]);
+    }
+    assert(targets_mapped(pre.partitions[v.partition], call->regs, target, tsc_target)) by {
+        reveal(targets_mapped);
+        if regs_of(pairs).contains_key(h) {
+            assert(rr.contains_key(h));
+        }
+        if regs_of(pairs).contains_key(t) {
+            assert(rr.contains_key(t));
+        }
     }
 }
 

@@ -9,6 +9,8 @@
 //! the child's mapping calls. hv writes only into a frame that the child maps with write access,
 //! so it writes only bytes that the child could write itself.
 
+#[cfg(verus_only)]
+use super::spec::mapped_writable;
 use super::*;
 #[cfg(verus_only)]
 use crate::ports::spec::root_page;
@@ -16,9 +18,9 @@ use hv_abi_verus::policy::hypercall_msr::{ENABLE, LOCKED, PAGE_SHIFT, RESERVED};
 use hv_abi_verus::policy::reference_tsc_msr;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC};
 #[cfg(verus_only)]
-use hv_spec::exit::time::{tsc_page_mapped, tsc_page_write_valid};
+use hv_spec::exit::time::{tsc_page_gfn, tsc_page_mapped, tsc_page_write_valid};
 #[cfg(verus_only)]
-use hv_spec::exit::{page_mapped, page_write_valid};
+use hv_spec::exit::{page_gfn, page_mapped, page_write_valid};
 #[cfg(verus_only)]
 use hv_spec::state::{HypercallPage, Partition};
 
@@ -34,9 +36,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// value, to `msr`: `Ok(None)` when hv writes no page, because `msr` disables it or keeps it at
     /// the guest page where `old` enables it; `Ok(Some(page))` when hv writes it over root page
     /// `page`, by page number, the frame that the child maps with write access at the guest page
-    /// that `msr` names; and `Err(())` when the child doesn't map that guest page with write access,
-    /// so that it doesn't take `msr` (hv-spec's `page_mapped`). The reference TSC MSR places its
-    /// page by the same bits, so its page goes where this says too (`write_tsc_msr`).
+    /// that `msr` names (`spec::mapped_writable`); and `Err(())` when the child doesn't map that
+    /// guest page with write access, so that it doesn't take `msr` (hv-spec's `page_mapped`). The
+    /// reference TSC MSR places its page by the same bits, so its page goes where this says too
+    /// (`tsc_target`).
     pub(super) fn page_target(&self, p: u64, old: u64, msr: u64, _pre: Ghost<State>) -> (r: Result<
         Option<u64>,
         (),
@@ -57,6 +60,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 msr as nat,
             ),
             r matches Ok(Some(page)) ==> root_page(self.frames@, page as nat),
+            r matches Ok(Some(page)) ==> mapped_writable(
+                _pre@.partitions[p as nat],
+                page_gfn(msr as nat),
+                page as nat,
+            ),
             old as nat == _pre@.partitions[p as nat].hypercall_page.msr ==> (r is Ok == page_mapped(
                 _pre@.partitions[p as nat],
                 msr as nat,
@@ -99,7 +107,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// Where child `p`'s reference TSC page goes when its reference TSC MSR changes from `old`, the
     /// child's value, to `msr`, as `page_target` decides for the hypercall page, since the MSRs
     /// place their pages by the same bits: `Err(())` when the child doesn't take `msr`, whose page
-    /// it doesn't map with write access (hv-spec's `time::tsc_page_mapped`).
+    /// it doesn't map with write access (hv-spec's `time::tsc_page_mapped`), and `Ok(Some(page))`
+    /// when hv writes the page over `page`, the frame that the child maps with write access at the
+    /// guest page that `msr` names.
     pub(super) fn tsc_target(&self, p: u64, old: u64, msr: u64, _pre: Ghost<State>) -> (r: Result<
         Option<u64>,
         (),
@@ -112,6 +122,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             r is Ok == tsc_page_mapped(_pre@.partitions[p as nat], msr as nat),
             r matches Ok(Some(page)) ==> root_page(self.frames@, page as nat),
+            r matches Ok(Some(page)) ==> mapped_writable(
+                _pre@.partitions[p as nat],
+                tsc_page_gfn(msr as nat),
+                page as nat,
+            ),
     {
         proof {
             proofs::lemma_tsc_target(_pre@.partitions[p as nat], old as nat, msr as nat);

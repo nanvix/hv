@@ -12,7 +12,8 @@ use vstd::prelude::*;
 use super::lookup;
 #[cfg(verus_only)]
 use super::spec::{
-    last, lists, only_vps, pairs_valid, regs_of, still, targets_rooted, valid_all, written,
+    last, lists, only_vps, pairs_valid, regs_of, still, targets_mapped, targets_rooted, valid_all,
+    written,
 };
 use crate::ports::Vps;
 use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, REFERENCE_TSC, TSC};
@@ -22,6 +23,7 @@ use hv_spec::hypercall::vp::{page_registers, set_page};
 #[cfg(verus_only)]
 use hv_spec::prim::RegId;
 use hv_spec::prim::Regs;
+use hv_spec::state::Partition;
 #[cfg(verus_only)]
 use hv_spec::state::Vp;
 
@@ -466,10 +468,12 @@ pub fn write<V: Vps>(
 /// the guest OS ID and the reference TSC MSR, to the values that `regs`, the call's registers,
 /// gives them, and keeps the others: hv-spec's `set_page`. The hypercall page goes over root page
 /// `target`, and the reference TSC page over root page `tsc_target`, if the pairs move them
-/// (`Ok(Some(_))`), first. The TSC offset goes to `offset`, if the call sets the TSC, in the same
+/// (`Ok(Some(_))`), first: each the frame that the child, `part`, maps with write access at the
+/// guest page that `regs` names in the page's MSR (`targets_mapped`), which this hands to the
+/// port's writer unchanged. The TSC offset goes to `offset`, if the call sets the TSC, in the same
 /// write as the MSRs, which the child's dispatches see whole. A call that sets none of them keeps
 /// them. Both stages' writers call it, so that the pages' cases are a query of their own (#2354).
-#[allow(clippy::too_many_arguments, reason = "the pairs' MSRs, both pages' targets, and the TSC offset")]
+#[allow(clippy::too_many_arguments, reason = "the pairs' MSRs, both pages' targets and the child that maps them, and the TSC offset")]
 pub fn write_page_regs<V: Vps>(
     vps: &mut V,
     frames: &Frames,
@@ -479,6 +483,7 @@ pub fn write_page_regs<V: Vps>(
     tsc_target: Result<Option<u64>, ()>,
     offset: Option<u64>,
     Ghost(regs): Ghost<Regs>,
+    Ghost(part): Ghost<Partition>,
 )
     requires
         old(vps).wf(),
@@ -493,6 +498,7 @@ pub fn write_page_regs<V: Vps>(
         set.2 matches Some(value) ==> regs[REFERENCE_TSC as nat] == value as int && value
             <= u64::MAX as u128,
         targets_rooted(frames@, target, tsc_target),
+        targets_mapped(part, regs, target, tsc_target),
     ensures
         final(vps).wf(),
         final(vps).cpus() == old(vps).cpus(),

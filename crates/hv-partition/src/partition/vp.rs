@@ -47,7 +47,8 @@ use page::{DIRTY_MAX, dirty_fields};
 #[cfg(verus_only)]
 use spec::{
     hold_failed, in_use, lists, named, names_of, pairs_valid, refreshed, reg_value, regs_of,
-    set_registers, state_out, taken, targets_rooted, tsc_target_of, valid_all, written,
+    set_registers, state_out, taken, targets_found, targets_mapped, targets_rooted, tsc_target_of,
+    valid_all, written,
 };
 
 mod apic;
@@ -712,6 +713,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Ok((i, held, (target, tsc_target), before, lin)) => {
                 proof {
                     assert(pre@.partitions[p as nat] == before@.child_view(p as nat));
+                    reveal(targets_found);
                 }
                 self.set_held_registers(
                     Ghost(p),
@@ -732,8 +734,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// Find the VP for either write and hold it if its child is finalized, returning the call's
-    /// linearization point (`held_at`). SetVpRegisters' pairs may specify a hypercall page target;
-    /// SetVpState passes no pairs. Both calls refuse a non-child, a missing VP, or a running VP.
+    /// linearization point (`held_at`). SetVpRegisters' pairs may move the hypercall page or the
+    /// reference TSC page, whose targets are the frames that the child maps with write access at
+    /// the guest pages that the pairs name (`spec::targets_found`); SetVpState passes no pairs.
+    /// Both calls refuse a non-child, a missing VP, or a running VP.
     #[allow(clippy::type_complexity, reason = "what the hold found, or the failure, with ghost state")]
     fn set_hold(
         &mut self,
@@ -764,26 +768,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& i == p
                         &&& before@.held_at(*final(self), pre@, lin@, p as nat, index as nat, held)
                         &&& runs_settle(pre@, lin@, me as nat)
-                        &&& ({
-                            let pr = regs_of(pairs@);
-                            if pr.contains_key(HYPERCALL as nat) && pr[HYPERCALL as nat]
-                                <= u64::MAX as int {
-                                target is Ok == hv_spec::exit::page_mapped(
-                                    pre@.partitions[p as nat],
-                                    pr[HYPERCALL as nat] as nat,
-                                )
-                            } else {
-                                target matches Ok(None)
-                            }
-                        })
-                        &&& target matches Ok(Some(f)) ==> crate::ports::spec::root_page(
+                        &&& targets_found(
                             before@.frames@,
-                            f as nat,
-                        )
-                        &&& tsc_target_of(pre@.partitions[p as nat], regs_of(pairs@), tsc_target)
-                        &&& tsc_target matches Ok(Some(f)) ==> crate::ports::spec::root_page(
-                            before@.frames@,
-                            f as nat,
+                            pre@.partitions[p as nat],
+                            regs_of(pairs@),
+                            target,
+                            tsc_target,
                         )
                     },
                     Err((e, lin)) => {
@@ -848,6 +838,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             _ => Ok(None),
         };
         let ghost before = *self;
+        proof {
+            assert(targets_mapped(pre@.partitions[p as nat], regs_of(pairs@), target, tsc_target))
+                by {
+                reveal(targets_mapped);
+            }
+            assert(targets_found(
+                before.frames@,
+                pre@.partitions[p as nat],
+                regs_of(pairs@),
+                target,
+                tsc_target,
+            )) by {
+                reveal(targets_found);
+            }
+        }
         let held = match self.child_at(i).phase {
             Phase::Setup => false,
             Phase::Finalized => {
@@ -1017,6 +1022,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 before.frames@,
                 f as nat,
             ),
+            targets_mapped(pre.partitions[p as nat], regs_of(pairs@), target, tsc_target),
         ensures
             final(self).refines(r.1@),
             crate::partition::o1::call::kept(*final(self), before),
@@ -1216,6 +1222,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 before.frames@,
                 f as nat,
             ),
+            targets_mapped(pre.partitions[p as nat], regs_of(pairs@), target, tsc_target),
         ensures
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -1258,6 +1265,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(targets_rooted(self.frames@, target, tsc_target)) by {
                 reveal(targets_rooted);
             }
+            proofs::lemma_targets_written::<V>(
+                pre.partitions[p as nat],
+                pairs@,
+                changed@,
+                state,
+                target,
+                tsc_target,
+            );
         }
         let set = (
             lookup(pairs, HYPERCALL),
@@ -1273,6 +1288,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             tsc_target,
             offset,
             Ghost(call->regs),
+            Ghost(pre.partitions[p as nat]),
         );
         self.vps.rewrite_page(slot, index);
         if held {

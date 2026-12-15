@@ -18,7 +18,7 @@ use hv_spec::abi::apic::{apic_id, checked, folded_name, ids_unique};
 #[cfg(verus_only)]
 use spec::{
     apic_checks, apic_lists, apic_registers, dirty_list, page_taken, pages_mapped, record_entries,
-    record_regs_agree, records_regs, targets_rooted,
+    record_regs_agree, records_regs, targets_found, targets_mapped, targets_rooted,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -369,6 +369,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let slot = i as u16;
         proof {
             super::proofs::lemma_held_at(before@, *self, pre@, lin@, p as nat, index as nat, held);
+            reveal(targets_found);
         }
         self.vps.copy_registers(slot, index, page);
         let mut fields: [(u32, u128); DIRTY_MAX] = blank();
@@ -507,6 +508,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 before.frames@,
                 f as nat,
             ),
+            targets_mapped(pre.partitions[p as nat], regs_of(pairs@), target, tsc_target),
         ensures
             final(self).refines(r.1@),
             crate::partition::o1::call::kept(*final(self), before),
@@ -579,7 +581,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(pages_mapped(pre.partitions[v.partition], regs_of(pairs@))) by {
                 reveal(pages_mapped);
             }
-            proofs::lemma_apic_set::<V>(pre, lin2, v, pairs, changed, state, rec);
+            proofs::lemma_apic_set::<V>(
+                pre,
+                lin2,
+                v,
+                pairs,
+                changed,
+                state,
+                rec,
+                target,
+                tsc_target,
+            );
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
                 index as nat,
                 self.vps.vps(p as nat)[index as nat],
@@ -699,6 +711,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 f as nat,
             ),
             record_regs_agree(regs, regs_of(rec@)),
+            targets_mapped(pre.partitions[p as nat], regs, target, tsc_target),
         ensures
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -743,6 +756,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             tsc_target,
             offset,
             Ghost(regs),
+            Ghost(pre.partitions[p as nat]),
         );
         self.vps.rewrite_page(slot, index);
         if held {

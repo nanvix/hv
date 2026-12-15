@@ -741,7 +741,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `time::tsc_page_write_valid` says, after the port writes the reference TSC page (#2350, #2351), and
     GetVpRegisters and SetVpRegisters name, read and set its register, `HvRegisterReferenceTsc`, for a child
     whose MSR policy holds reference time's MSRs, in both stages, as hv-spec's `vp::kept_register`, `page_regs`
-    and `page_regs_valid` say (#2360, #2361).
+    and `page_regs_valid` say (#2360, #2361). hv writes each of the two pages into the frame that the child maps with
+    write access at the guest page that the page's MSR names, in the model's address space of the child:
+    `page_target` and `tsc_target` return that frame, and the WRMSR's and SetVpRegisters' paths carry it to the VP
+    port's writers (`targets_mapped`, #2341).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
     (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC
@@ -810,8 +813,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - The pages that hv writes for the fast paths, the hypercall page and the reference TSC page: hv-spec leaves
     memory contents out, so their contents are tested, not proved (hv-partition's tests, through the VP directory's
     double, and hv-vp's tests of the port's sequence and scale), and a writer that dropped a page's write would still
-    verify; that hv writes the frame that the child maps at the MSR's guest page is tested too, and #2341 is to
-    prove it.
+    verify. Which frame each page goes to is proved (above), up to the hand-off of that frame to the VP port's
+    writers, which review and the tests check.
 
 ## T8: VM-entry validity
 
