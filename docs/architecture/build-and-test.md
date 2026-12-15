@@ -163,17 +163,20 @@ flowchart LR
   ([root-side software](root-software.md#deployment)). The `image-minimal` scenario boots the minimal child under
   plain QEMU, without hv.
 - **Child scenarios** (`linux-child`): `child-linux`, `child-linux-smp`, `child-azurelinux`, and
-  `child-linux-concurrent`, which runs three minimal children at once, run under WHPX only, since a child needs hv and
-  hv needs VT-x. The root's command line starts the scenario's script as a service, which checks for `/dev/hv` and
-  OpenVMM, then creates and starts each child through `hvctl`, whose service for the partition runs OpenVMM
+  `child-linux-concurrent`, which runs three minimal children at once, need VT-x: they run under WHPX on an Intel
+  development host, and all but `child-azurelinux` in the KVM lane's image list ([CI](../ci.md#the-kvm-lane)).
+  `svm-child-linux` runs the minimal child with the root under SVM instead, under WHPX on an AMD host. The root's
+  command line starts the scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and
+  starts each child through `hvctl`, whose service for the partition runs OpenVMM
   ([partitions as services](root-software.md#partitions-as-services)). The script relays each child's console to the
   root's, after the partition's name, and ends the run through the exit device: after the children's markers, or with
   a line that says what failed. The minimal child comes from hv's ESP; the Azure Linux child's disk is attached as one
   more disk, which the root's OpenVMM gives the child as a VMBus SCSI disk. The run's memory must hold the root and
   its children.
 - **Children's isolation scenarios** (`child-tests`) are starting, with those that need no Linux child: churning
-  through partitions' lifecycles without leaking a frame, and refusing cross-partition probes, malformed calls, and
-  invalid VP state while hv stays healthy.
+  through partitions' lifecycles without leaking a frame, refusing cross-partition probes, malformed calls, and
+  invalid VP state while hv stays healthy, and restarting a partition whose guest resets, up to its manifest's limit
+  (`child-restart`, [partitions as services](root-software.md#partitions-as-services)).
 
 ## CI topology
 
