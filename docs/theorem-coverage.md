@@ -903,14 +903,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     of it in hv-intrinsics' VMX wrappers, which hv-vmx threads through each VMCS's writes and entries (`Held`, #1332;
     its VMCLEAR and VMPTRLD rows await the owner's approval), over which `run` skips the host-state writes (#1349) and
     the stable control writes (#1352) that wouldn't change the VMCS, vmx-enable. They're parked as drafts since
-    2026-12-05: sound, but with no gain under nested VT-x, they wait for a bare-metal measurement, and until they
-    merge, T8 doesn't rest on the model. Option A (#1393, #1400, #1418, #1429, #1437) was closed on 2026-12-05 after
-    it failed its before/after gate on an Intel host; its branches are kept.
+    2026-12-05: sound, but with no gain under nested VT-x, they wait for a measurement on an Intel host (#2084), and
+    until they merge, T8 doesn't rest on the model. Option A (#1393, #1400, #1418, #1429, #1437) was closed on
+    2026-12-05 after it failed its before/after gate on an Intel host; its branches are kept.
 - **Open.**
   - Review facts that connect the proofs to the hardware: the field encodings match the SDM's (vmx-enable), which
     #1110's second transcription and a cross-check against Linux's `enum vmcs_field` (2026-12-03) back, and each
-    encoding later added to `vmcs::field` needs its row in #1110's test, which has no coverage check. Review also
-    covers what the trust report can't see: instruction bytes that assembly encodes as raw bytes, and an assembly
+    encoding later added to `vmcs::field` needs its row in #1110's test, which has no coverage check (#2234). Review
+    also covers what the trust report can't see: instruction bytes that assembly encodes as raw bytes, and an assembly
     macro that a macro's metavariable names.
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
     the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
@@ -925,10 +925,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - hv-vmx's path reaches the hardware through trusted wrappers and stubs, each with an approved TRUSTED.md row:
     VMWRITE stores the field, VMLAUNCH and VMRESUME enter with the current VMCS, the entry and exit trampolines,
     and the reads of the capability MSRs that the checks use (vmx-enable).
-  - AMD's SVM, M8 ([across the theorems](#across-the-theorems)): T8 for SVM needs hv-svm's VMRUN path proved against
-    hv-hwspec's model of VMRUN's checks (#1351), which is on main with its models of SVM's capabilities, the VMCB's
+  - AMD's SVM, M8 ([across the theorems](#across-the-theorems)): hv-svm's entry checks decide hv-hwspec's model of
+    VMRUN's checks (#1351) on the VMCB that an entry composes from a block (`checks::vmrun_checks_pass`,
+    `block::entry::spec::valid`), and its runner enters only a block that passes them (`Runner::enter_once`), on main
+    (#1577 to #1581, #1692, #1703, #1786, #1788 to #1791), over hv-hwspec's models of SVM's capabilities, the VMCB's
     fields, and what enabling SVM takes (#1330, #1338, and #1342), under the orchestrator's provisional approval (see
-    the hardware models under the assumptions).
+    the hardware models under the assumptions). The path reaches the hardware through the VMRUN trampoline and VMSAVE,
+    trusted in hv-intrinsics (#1398), and no AMD processor has run it on bare metal yet (#2073).
 
 ## T9: panic and UB freedom
 
@@ -941,12 +944,17 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   verified crates, apart from what its policy allows outside Verus: test-only code, declarations, constants, type
   definitions, and a few listed macros. It limits what verified crates build on to the workspace's crates and
   Verus's, which keeps external macros out of its scan's reach. The nightly job re-verifies four times to catch
-  unstable proofs.
+  unstable proofs. Every crate's budget is rlimit 10, which every function keeps to but hv-partition's `policy_call`,
+  at 30 (#2199). Function-level `hide`s, which cost each query a fuel axiom per spec function, gave way where they
+  cost most to opaque spec functions that proofs `reveal` (for #2314: #2340, #2342, #2343, #2344; and for the
+  dispatcher, #2315), and costly functions were split into smaller ones (#2316, #2353, #2356).
 - **Open.** The trusted code (assembly entry and exit, instruction wrappers, hv's wiring, hvloader, and the console
   drivers) rests on review and the QEMU scenarios. So do the safety obligations that `unsafe` functions document for
   their callers, which Verus doesn't check even where it verifies the function, as for hv-vmx's `run` (its current
   VMCS, its host state, and what its EPT and bitmaps give the guest). Verus doesn't check allocation failure; hv
-  allocates its long-lived structures from a heap at boot. Verus, Z3, and rustc are assumed sound.
+  allocates its long-lived structures from a heap at boot. Verus, Z3, and rustc are assumed sound. The nightly job
+  fails a proof only past its budget, so it doesn't flag one that nears it (#2352); those nearest theirs are tracked
+  under #2033 (#2263, #2323, #2339, #2355, #2367).
 
 ## Across the theorems
 
@@ -960,7 +968,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 - **Boot inputs and the initial state.** The memory map, hv's ranges, the RMRRs, the DRHD windows, and the direct
   map's base come from trusted wiring (hv-early, vtd-iommu); frame-ownership has moved the decoding of the first four
   into hv-mm (#1105, #1106, #1142, #1143), and hv's wiring calls it (#1235), so only the raw reads stay trusted, and
-  the direct map's base stays trusted wiring.
+  the direct map's base stays trusted wiring. On AMD's platforms, hv-iommu takes the IOMMUs, their register windows,
+  and the IVMD ranges from the IVRS in verified code (`ivrs::take`), and hv-mm takes the IOMMUs' records in a
+  vendor-neutral form (#1605).
   From them, hv-mm's verified `FrameTable::boot` builds exactly the model's initial frame table, or refuses, and
   `FrameTable::from_platform` (#1142), through `boot_iommu` and `boot`, is the glue's entry point, which main's boot
   calls through vtd-iommu's `frames::table` (#544, #1235), and root-vmx's root EPT at boot takes its runs from the
@@ -974,24 +984,26 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   SIPI states and the root's CR0 mode switches pass the checks.
 - **Validation on hardware.** On real nested VT-x (an Intel host, 2026-12-04 and 2026-12-05): Linux, Linux SMP, Azure
   Linux and concurrent children run under hv with the DispatchVp chain on main, and so does hvdrv's stress run, now a
-  repository scenario (`hvdrv-stress`, #1747, hvdrv-module), which the KVM lane is to run; the
+  repository scenario (`hvdrv-stress`, #1747, hvdrv-module), which the KVM lane runs; the
   root's Azure Linux boot passes, with CPU offline and online; of child-tests' five scenarios, lifecycle-churn,
   child-triple-fault and map-stress pass, while root-reboot-children's driver couldn't reboot the root and
   isolation-probes expected instruction bytes that hv doesn't report, both on the tests' side, which #1603 fixes
-  (hv-early). The Intel host stopped on 2026-12-05, so later VT-x runs, these two's included, are owed, and children
-  are next validated under SVM (M8). xtask now boots scenarios under KVM with OVMF's variables read-only, as GitHub's
-  hosted runners need, whose KVM nests VT-x on Intel's CPUs and SVM on AMD's (#1744, vp-calls), and a CI lane, nightly
-  and on demand, that runs hv's VT-x scenarios that need no Linux image on Intel runners and its SVM ones (svm-probe,
-  svm-smoke) on AMD runners is on main (#1746, hv-early), and queues its runs (#1796); the root payloads' KVM form
-  lets vmx-root-payloads, its SMT run, and root-dma-isolation join it (#1753), and a run can hide the host's CPU
-  features (`kvm-cpu-flags`, #1780), vp-calls, and PLAN records the lane (#1807). Its Linux images, which xtask builds
-  from given RPMs and a minimal child (#1767, #1802, #1818, vp-calls, on main), from main's newest scheduled or
-  dispatched linux-artifacts RPMs, are in review (#1781, hv-early). Its default list leaves out child-linux,
-  child-linux-smp, and child-azurelinux, whose Linux children the runners' nesting slows past their timeouts, until
-  linux-direct-boot's follow-up. The entry-check model has no real-CPU probe, VT-d takeover is unvalidated on bare
-  metal, where hv refuses to start if the firmware's invalidation queue won't stop (#990, owner-confirmed on
-  2026-12-03), and the ACPI layouts are checked against QEMU's fixtures only. These wait for the test machine, which
-  isn't named yet. The owner approved a plan for it on 2026-12-04: a USB stick that runs each iteration's experiments
+  (hv-early). The Intel host stopped on 2026-12-05, so later VT-x runs, these two's included, go to the KVM lane
+  below, and children are validated under SVM too (M8). xtask now boots scenarios under KVM with OVMF's variables
+  read-only, as GitHub's hosted runners need, whose KVM nests VT-x on Intel's CPUs and SVM on AMD's (#1744,
+  vp-calls), and a CI lane, nightly and on demand, that runs hv's VT-x scenarios that need no Linux image on Intel
+  runners and its SVM ones (svm-probe, svm-smoke) on AMD runners is on main (#1746, hv-early), and queues its runs
+  (#1796); the root payloads' KVM form lets vmx-root-payloads, its SMT run, and root-dma-isolation join it (#1753),
+  and a run can hide the host's CPU features (`kvm-cpu-flags`, #1780), vp-calls, and PLAN records the lane (#1807).
+  It boots the Linux images, which xtask builds from given RPMs and a minimal child (#1767, #1802, #1818, vp-calls),
+  from main's newest scheduled or dispatched linux-artifacts RPMs (#1781, hv-early), for child-tests' scenarios,
+  hvdrv-stress, and the minimal Linux children, which run without blocking it (#1937, #1961, #2373), but not
+  child-azurelinux, whose UEFI firmware the runners' nesting slows past its watchdog (#2093; on an Intel host,
+  #2070); its AMD jobs also run svm-guest, svm-root-smoke, and svm-child-smoke. The entry-check model has no
+  real-CPU probe, VT-d takeover is unvalidated on bare metal, where hv refuses to start if the firmware's invalidation
+  queue won't stop (#990, owner-confirmed on 2026-12-03), and the ACPI layouts are checked against QEMU's fixtures
+  only. These wait for the test machine, which isn't named yet (#2053). The owner approved a plan for it on
+  2026-12-04: a USB stick that runs each iteration's experiments
   unattended, under one standing approval per iteration (docs/bare-metal.md's safety rules and unattended runs, #1353,
   #1360), and nothing boots real hardware until the owner approves an iteration. The plan changes no theorem's
   premises, but it is to test three of them on the machine: hv's builds there never set the development-only
@@ -1046,8 +1058,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     checks, and start refusals (#1448, #1474, #1516, #1475), hv-smp's CPU list (#1447), hv-partition's MTRR refusals
     (#1455), and the survey's lines (#1443).
 
-  In review: hvloader-core's decision of which MSRs a record reads (#1829), and the report's account of the platform
-  watchdog's evidence for a boot that hung (#1843, design-docs).
+  On main too: hvloader-core's decision of which MSRs a record reads (#1829), and the report's account of the
+  platform watchdog's evidence for a boot that hung (#1843, design-docs).
 - **AMD's SVM (M8).** The owner started M8 on 2026-12-04, in parallel with DispatchVp's chain. hv-virt's interface
   stays as it is, so an SVM backend, hv-svm, implements it as hv-vmx does, without next-RIP saves, decode assists,
   flushes by ASID, or virtual NMIs ([the SVM backend](architecture/svm-backend.md), #1329). The theorems rest on
@@ -1317,19 +1329,20 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   #832, #836, #878, #897, #933). They describe a processor with TSC-deadline mode, which a child that uses the vLAPIC
   must then see in its CPUID. On 2026-12-04 the owner approved the local APIC's local interrupts (#1156) and hv-boot's
   table of host bridges and their locks (#1264, #1265), all on main, and the model of what a VMCS holds across
-  VMWRITEs and entries (#1332, parked as a draft since 2026-12-05 until a bare-metal measurement, whose VMCLEAR and
-  VMPTRLD rows still await the owner's approval). Option A's widening of that model to VMREADs (#1393) was closed on
-  2026-12-05, when option A failed its performance gate on the Intel host. M8's SVM and AMD-only models (#1330, #1338,
-  #1342, #1351, #1359, #1361, #1363, #1376, #1385, #1388, #1389, #1406, #1431, #1441, #1449, #1454, #1469, #1479,
-  #1480, #1552, #1592, #1596, #1637 to #1640, #1729's narrowing, #1811, #1826, and #1836) merge in stack order under
-  the orchestrator's provisional approval of 2026-12-05, the owner being unavailable: each once two lines other than
-  its author have checked its claims against AMD's manuals, pending the owner's review, and no Intel-path code uses
-  them until the owner confirms them. The speculation controls join them as model 11 (#1743, #1765, design), on the
-  same route: its eight PRs (#1749, #1773, #1779, #1792, #1795, #1799, #1800, #1801, #1799 being a reading) were
-  approved provisionally on 2026-12-06. On main so far: the stack up to #1469 (#1441, #1454, #1469), #1480, and #1811,
-  and AMD-Vi's #1637 to #1639, with #1699's decision and #1729's narrowing. The EPT side of a guest's writes (#1472)
-  and AMD's TOP_MEM2 override in the MTRR model (#1540), which change models that VMX code uses, still await the
-  owner.
+  VMWRITEs and entries (#1332, parked as a draft since 2026-12-05 until a measurement on an Intel host, #2084, whose
+  VMCLEAR and VMPTRLD rows still await the owner's approval). Option A's widening of that model to VMREADs (#1393) was
+  closed on 2026-12-05, when option A failed its performance gate on the Intel host. M8's SVM and AMD-only models
+  (#1330, #1338, #1342, #1351, #1359, #1361, #1363, #1376, #1385, #1388, #1389, #1406, #1431, #1441, #1449, #1454,
+  #1469, #1479, #1480, #1540's `svm::mtrr`, #1552, #1592, #1596, #1637 to #1640, #1729's narrowing, #1811, #1826, and
+  #1836) are on main under the orchestrator's provisional approval of 2026-12-05, the owner being unavailable: each
+  once two lines other than its author had checked its claims against AMD's manuals, pending the owner's review, and
+  no Intel-path code uses them until the owner confirms them. The speculation controls joined them as model 11
+  (#1743, #1765, design), on the same route: its eight PRs (#1749, #1773, #1779, #1792, #1795, #1799, #1800, #1801,
+  #1799 being a reading) were approved provisionally on 2026-12-06. So were, later, MOV's memory forms (`insn::mov`,
+  #1931), AMD-Vi's MSI window and address translation range (#1993), its PASID-tagged requests (#2000), and its event
+  log's entries (#2330). On 2026-12-06 the orchestrator extended that route to VMX and Intel-path models, under which
+  the EPT side of a guest's writes (#1472) and AMD's reserved bit 8 in the paging models that both vendors share
+  (#2328) were approved provisionally too, pending the owner's review; all are on main.
 - **One-direction soundness** of the entry-check model (T8), within the conditions listed under T8.
 - **The platform.** All CPUs share 5-level paging and their CPUID features; a CPU whose IA32_SPEC_CTRL controls or
   XSAVE enumeration differ from the boot CPU's runs no children (T6, T7). hv checks the lock
