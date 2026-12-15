@@ -453,11 +453,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   #2221, #2223 to #2229, #2239, #2241); and the VP calls for a stage B VP's APIC (S13, #2158, #2160 to #2163,
   #2165 to #2168, #2170 to #2177, and S13c, #2181 to #2184, #2189, #2194, #2197, #2200 to #2209, #2211 to #2214,
   #2216 to #2218). S14, stage B's AssertInterrupt and AssertVirtualInterrupt, is under way on main (#2049), though
-  hv's decoder still refuses AssertVirtualInterrupt (0303h) as an unknown call. Among its pieces on main, for
-  example, the VMM's interrupts reach a VP in setup through the VP port and the partition table, and a finalized
-  child's scan runs under the table's hold, visits its receivers in index order, and delivers to each within that
-  receiver's own hold (`Slot::deliver_to`), matching the VMM's destination in the receiver's mode
-  (`Vlapic::is_destination`). In the model, stage B's
+  hv's decoder still refuses AssertVirtualInterrupt (0303h) as an unknown call. For example, the routing of the
+  VMM's interrupts to a stage B VP in setup through the VP port and the partition table (#2270, #2273), and a
+  finalized child's scan, which runs under the table's hold (#2286), visits its receivers in index order (#2248),
+  and delivers to each within that receiver's own hold (`Slot::deliver_to`, #2240), matching the VMM's destination
+  in the receiver's mode (`Vlapic::is_destination`, #2237), are on main, though no call reaches either at run time
+  yet. In the model, stage B's
   destination-based call, AssertVirtualInterrupt, pends the VMM's interrupt
   only at VPs of the partition that it names, its exact receivers among them, as hv-hwspec's IPI destinations and
   receivers allow, with the error interrupts that a pulse raises the receiver's own (`hypercall::interrupt`,
@@ -762,8 +763,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     empty-destination flag is true only when no VP matched, not when every receipt was dropped. Stable
     observations agree with the setup rule (`lemma_stable_results`, `lemma_stable_effect`). Failed calls
     and VP-addressed `AssertInterrupt` still take one step. The runtime decoder and history refinement are open in
-    #2049; the Stats block's count of the call's empty destinations is on main (#2252), though only a finalized
-    scan, which no call reaches yet, adds to it. The scoped T7 statement awaits the owner's review on #2100.
+    #2049; the Stats block's count of the call's empty destinations is on main (#2252): the call's deliveries add to
+    it, in setup and after finalization, but no call reaches them yet. The scoped T7 statement awaits the owner's
+    review on #2100.
   - DispatchVp's chain, world-switch: a child resumes after a spurious EPT violation (#929); a dispatch takes the
     register page's fields only for a run, and puts back what they replaced when it refuses (`inputs::take`,
     `restore`, #943); a GPA intercept is told from an unmapped GPA (#959); a VP in 32-bit PAE paging mode is
