@@ -704,8 +704,9 @@ no kick call.
 
 ## Enlightenment fast paths
 
-> **Status: defined in hv-abi; hv has fast path 0, the hypercall page, and serves `SetHypercallPolicy`; the other
-> fast paths aren't implemented yet. ABI: v0, additive.** These additions let a VMM have hv handle parts of the
+> **Status: defined in hv-abi; hv has fast paths 0, the hypercall page, 3, the VP index, and 4, reference time, where
+> the TSC runs faster than 10 MHz, and serves `SetHypercallPolicy`; fast paths 1 and 2 aren't implemented yet. ABI:
+> v0, additive.** These additions let a VMM have hv handle parts of the
 > Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)). A VMM that
 > doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
 > `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
@@ -793,9 +794,9 @@ end:
 
 ### The VP index and reference time
 
-> **Status: designed, and switched off: hv-abi defines fast paths 3 and 4, and discovery reports neither bit yet.
-> Their bits, 3 and 4, and their one register, `HvRegisterReferenceTsc`, are approved provisionally on 2026-12-06 and
-> 2026-12-14 (the orchestrator, for the owner's review). ABI: v0, additive.** hv answers these synthetic MSRs itself
+> **Status: available: hv has fast path 3, and fast path 4 where the TSC runs faster than 10 MHz, and discovery
+> reports them. Their bits, 3 and 4, and their one register, `HvRegisterReferenceTsc`, are approved provisionally on
+> 2026-12-06 and 2026-12-14 (the orchestrator, for the owner's review). ABI: v0, additive.** hv answers these synthetic MSRs itself
 > for a child whose MSR policy holds them ([enlightenments](architecture/enlightenments.md)).
 
 - **The VP index.** A child's RDMSR of `HV_X64_MSR_VP_INDEX` reads its VP's index, and of `HV_X64_MSR_TSC_FREQUENCY`

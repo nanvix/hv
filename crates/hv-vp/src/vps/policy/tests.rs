@@ -110,7 +110,15 @@ fn bits_are_the_handleable_msrs_of_the_ranges() {
     assert_eq!(bits(&[(0x174, 0x176), (0xc000_0100, 0xc000_0103)]), 0xf007);
     assert_eq!(bits(&[(0xda0, 0xda0), (0x10, 0x20)]), 0x40);
     assert_eq!(bits(&[(0x49, 0x49)]), 1 << 16);
-    assert_eq!(bits(&[(0x4000_0000, 0x4fff_ffff)]), 0b11 << 17);
+    // The hypervisor range holds six of the list's MSRs: the hypercall page's, the VP index's, and
+    // reference time's.
+    let hypervisor = HANDLEABLE_MSRS
+        .iter()
+        .enumerate()
+        .filter(|&(_, &msr)| (0x4000_0000..=0x4fff_ffff).contains(&msr))
+        .fold(0u64, |b, (i, _)| b | 1 << i);
+    assert_eq!(hypervisor.count_ones(), 6);
+    assert_eq!(bits(&[(0x4000_0000, 0x4fff_ffff)]), hypervisor);
     assert_eq!(bits(&[(0, u32::MAX)]), (1 << HANDLEABLE_MSRS.len()) - 1);
 }
 

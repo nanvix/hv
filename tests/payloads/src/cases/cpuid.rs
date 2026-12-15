@@ -80,10 +80,15 @@ const XCR0_COMPONENTS: u32 = 0x6_02e7;
 const XSS_COMPONENTS: u32 = 0x1_1800;
 /// hv's vendor leaf, the first of its discovery leaves (hv-abi's `discovery` module).
 const LEAF_VENDOR: u32 = 0x4000_0000;
-/// hv's fast-path leaf, its highest discovery leaf once it has a fast path, and the hypercall page's
-/// bit in the leaf's EAX (hv-abi's `discovery::FastPaths::HYPERCALL_PAGE`).
+/// hv's frequency leaf, whose EAX and EBX hold the TSC's frequency in Hz.
+const LEAF_FREQUENCY: u32 = 0x4000_0005;
+/// hv's fast-path leaf, its highest discovery leaf once it has a fast path, and the bits in the
+/// leaf's EAX of the fast paths that hv has: the hypercall page's and the VP index's, and reference
+/// time's where the TSC runs faster than 10 MHz (hv-abi's `discovery::FastPaths`).
 const LEAF_FAST_PATHS: u32 = 0x4000_0006;
 const HYPERCALL_PAGE: u32 = 1 << 0;
+const VP_INDEX: u32 = 1 << 3;
+const REFERENCE_TIME: u32 = 1 << 4;
 /// The vendor leaf's EBX, ECX, and EDX: "Nanvix hv", padded with NULs.
 const SIGNATURE: [u32; 3] = [
     u32::from_le_bytes(*b"Nanv"),
@@ -157,10 +162,14 @@ pub fn run(h: &mut Harness) {
         h.check("hv's discovery leaves are absent", !signed);
     }
     h.check_under_hv(
-        "hv's discovery leaves reach the fast-path leaf, which reports the hypercall page",
+        "hv's discovery leaves reach the fast-path leaf, which reports the hypercall page, the VP \
+         index, and reference time where the TSC runs faster than 10 MHz",
         || {
             let fast = x86::cpuid(LEAF_FAST_PATHS, 0).eax;
-            vendor.eax == LEAF_FAST_PATHS && fast & HYPERCALL_PAGE != 0
+            let frequency = x86::cpuid(LEAF_FREQUENCY, 0);
+            let hz = u64::from(frequency.eax) | u64::from(frequency.ebx) << 32;
+            let time = if hz > 10_000_000 { REFERENCE_TIME } else { 0 };
+            vendor.eax == LEAF_FAST_PATHS && fast == HYPERCALL_PAGE | VP_INDEX | time
         },
     );
     let cap = match cmdline::value(h.boot().cmdline, b"partitions") {

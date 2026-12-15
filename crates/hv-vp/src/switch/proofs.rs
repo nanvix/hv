@@ -3,7 +3,10 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL};
+use hv_abi_verus::policy::{
+    HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT,
+    MSR_TSC_FREQUENCY, MSR_VP_INDEX,
+};
 use hv_hwspec::regs::*;
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_virt::filter::FilterPolicy;
@@ -16,7 +19,7 @@ verus! {
 
 /// Of the MSRs that a partition's MSR policy can hold (hv-abi's `HANDLEABLE_MSRS`), a child's
 /// accesses exit to IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, IA32_SPEC_CTRL where hv doesn't switch
-/// it, and the hypercall page's two MSRs, and to no other. So the glue's `child::Host::covered`,
+/// it, and the fast paths' synthetic MSRs, and to no other. So the glue's `child::Host::covered`,
 /// which asks the children's filter (`ChildFilter::any_exits`) and the policy, is the policy's
 /// membership of exactly these, as hv-virt's `lemma_route` assumes.
 pub proof fn lemma_policy_exits(f: ChildFilter, i: int)
@@ -28,11 +31,13 @@ pub proof fn lemma_policy_exits(f: ChildFilter, i: int)
             ||| m == IA32_XSS || m == IA32_PRED_CMD || m == IA32_DEBUGCTL
             ||| m == IA32_SPEC_CTRL && !f.spec_ctrl
             ||| m == MSR_GUEST_OS_ID || m == MSR_HYPERCALL
+            ||| m == MSR_VP_INDEX || m == MSR_TSC_FREQUENCY
+            ||| m == MSR_TIME_REF_COUNT || m == MSR_REFERENCE_TSC
         },
 {
     assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i == 8
         || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15 || i == 16 || i
-        == 17 || i == 18);
+        == 17 || i == 18 || i == 19 || i == 20 || i == 21 || i == 22);
 }
 
 /// Under hv's child controls, every register that a child reaches without an exit is switched on
