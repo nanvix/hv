@@ -471,7 +471,7 @@ which reads the exit and the guest state back.
 
 - Verified: `run` enters only with a shadow that passes hv-hwspec's VM-entry checks, and the VMCS that the entry
   finds passes them too (T8; `hv_vmx::run::proofs::lemma_t8`, #894, #899).
-- On main too, hv-vmx's hv-virt backend (#332 to #1251) adds more:
+- On main too, hv-vmx's hv-virt backend adds more:
   - `Processor::enter` rechecks the state that an exit saved, and when a machine check fails the entry, hands the
     block back unchanged but for its injection, which it clears and returns as the interrupted event
     (`info.interrupted`), for the run loop to keep and plan again (#508);
@@ -479,16 +479,16 @@ which reads the exit and the guest state back.
     interrupted NMI delivery (#785, which superseded #802);
   - the run loops' entry gate (#572) and the speculative-execution mitigations (#665; vmx-smoke checks them, from
     the guest's side too, #1251) come with it.
-- Parked as drafts since 2026-12-05, VMCS option B, which the owner approved on 2026-12-04: hv-intrinsics' wrappers
+- Parked since 2026-12-05, VMCS option B, which the owner approved on 2026-12-04: hv-intrinsics' wrappers
   would carry a trusted model of what a VMCS holds across VMWRITEs and entries (#1332; its VMCLEAR and VMPTRLD rows
   await the owner's approval), over which `run` would skip the host-state and stable control writes that wouldn't
   change the VMCS (#1349, #1352); they wait for a measurement on an Intel host (#2084). Its obligation on the wiring:
   since the shadow was made, only `run`, with that shadow, has written the VMCS. VMCLEAR and VMPTRLD keep its fields,
   under VMPTRLD's condition that the CPU that last had the VMCS active cleared it first. For children's blocks, hv-vp's
   verified dispatch meets hv-virt's `Processor::load`, whose placement hv-vmx's `Cpu::load` and `Cpu::clear` track;
-  the root's run loop and vmx-smoke load each of their VMCSs on one CPU only. Option A (#1393 to #1437), which
-  threaded the same model through `run`'s VMREADs too, under the same obligation, was closed on 2026-12-05, after it
-  failed its gate on an Intel host.
+  the root's run loop and vmx-smoke load each of their VMCSs on one CPU only. Option A (#1393, #1400, #1418, #1429,
+  #1437), which threaded the same model through `run`'s VMREADs too, under the same obligation, was closed on
+  2026-12-05, after it failed its gate on an Intel host.
 - Under SVM (M8), hv-svm's runner takes `run`'s place (`Runner::enter_once`, #1786, #1788 to #1791): it enters only
   a block whose VMCB passes hv-hwspec's VMRUN checks (`block::entry::spec::valid`, T8), through the VMRUN trampoline
   and VMSAVE in hv-intrinsics (#1398), and TRUSTED.md's rows for hv's SVM bring-up, processors, wiring, and root state
@@ -577,16 +577,16 @@ Nothing checks:
 
 ## The child run loop: DispatchVp
 
-`hv/src/world.rs` ([partitions and the world switch](architecture/partitions-and-world-switch.md)): hv's directory
-of the children's VPs over its pool's frames (#1299) and DispatchVp (#774), with hv-vp's dispatcher (#632 to #682,
-with the shut-down token and the entry and exit hooks, #1196 and #1197, the dispatch hooks, #748, and the pending
-event's delivery, #881), the records' state (#1298), the exits that reach past a child's registers (#1296,
-#1304), and the rest of DispatchVp's chain (#929, #943, #959, #976, #980, #1025, #1083, #1224, #1249, #1283), all on
-main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557, #1659), with the switched
-MSRs' check and the XSAVE header's check after each run in verified code (#1694, #1707), and the records' invariant
-that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that stage's next step is open (T7, #2231).
-Children run under SVM too, since svm-children (#1923, #1932, #1958, #1972), through the backend's `Backend` trait,
-whose SVM instance switches a child's SYSCALL MSRs through its VMCB and gives hv-svm's fetch the child's memory.
+`hv/src/world.rs` ([partitions and the world switch](architecture/partitions-and-world-switch.md)): hv's directory of
+the children's VPs over its pool's frames (#1299) and DispatchVp (#774), with hv-vp's dispatcher (#632, #682, with the
+shut-down token and the entry and exit hooks, #1196 and #1197, the dispatch hooks, #748's, which landed with #774,
+and the pending event's delivery, #881), the records' state (#1298), the exits that reach past a child's registers
+(#1296, #1304), and the rest of DispatchVp's chain (#929, #943, #959, #976, #980, #1025, #1083, #1224, #1249, #1283),
+all on main, and so are its refinement's third stage's first steps (#1233, #1510, #1529, #1557, #1659), with the
+switched MSRs' check and the XSAVE header's check after each run in verified code (#1694, #1707), and the records'
+invariant that keeps every parked VP's XCR0 and XSAVE area loadable (#1728, #1741); that stage's next step is open (T7,
+#2231). Children run under SVM too, since svm-children (#1923, #1932, #1958, #1972), through the backend's `Backend`
+trait, whose SVM instance switches a child's SYSCALL MSRs through its VMCB and gives hv-svm's fetch the child's memory.
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
@@ -628,7 +628,7 @@ whose SVM instance switches a child's SYSCALL MSRs through its VMCB and gives hv
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
 | The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |
 | The switched MSRs' values that an entry loads are ones that the CPUs take; a run leaves an XSAVE area that XRSTORS takes, or ends as a shutdown; and every parked VP's XCR0 and XSAVE area are ones that the CPUs load, as `Host::enter` requires | Verified: hv-vp's dispatch checks the first two (`exits::msrs_loadable`, #1694; the header's check after each run, #1707), under the rules that the glue passes: 5-level paging as the bootstrap processor reports it, and STAR's bits 31:0 reserved under VMX (TRUSTED: the DispatchVp glue); and it keeps the third as the records' invariant (`Record::parkable`, #1741), which the VP port's writers keep too (#1728) |
-| The shootdown's `enter` runs before every entry, with the nested root of the block that the run then enters | The protocol is verified (#691); hv-vp's run proves the root that it hands `Host::refresh` its block's (#2375); shootdown-smoke |
+| The shootdown's `enter` runs before every entry, with the nested root of the block that the run then enters | The protocol is verified (#691); for a child's entries, hv-vp's run proves that the root that it hands `Host::refresh` is its block's (#2375); for the root's, its run loop hands its own block's root, by review (TRUSTED: hv's EPT invalidation glue); shootdown-smoke |
 | An NMI exit reaches hv's handler before anything unblocks NMIs: under VMX, the backend's `take_nmi` raises vector 2 (#1713); under SVM, #VMEXIT leaves the NMI pending and STGI delivers it, so `take_nmi` does nothing | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
 | A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified: the both-pending refusal (#881) comes before `Host::inputs` reads the run page; the refusals of 32-bit PAE paging, of the entry checks, and of a first delivery that VM entry would reject come before `take_event` takes the pending event, and `restore` puts back what `inputs::take` replaced (#943); and a refused DispatchVp leaves the VP's view unchanged (#980). A stage B VP's latched state that fails the checks is refused the same way, after the latch hold put the record back and wrote nothing of the VP's history after the timer's expiry (`latch::latch_hold`); each refusal once the dispatch holds the VP, all but a shut-down VP's, hands the T5 hook `Host::unchanged` the record as the dispatch found it and as it parks it, which `Refused::ok` requires to agree in every place, with `redo_pic`, and a latch hold's refusal to be `Invalid` with no such write (#2239). That the VMM's inputs stay untaken is proven only for `dispatch::took_inputs`, the dispatch's one call of `Host::took`: review, and the refusal tests, cover a direct call |
@@ -649,20 +649,21 @@ Nothing checks:
 
 ## Hypercall entry
 
-`hv/src/hypercall.rs`: the glue (#679) and the hookup (#749), both on main. Of the pieces it composes, the
-dispatcher (#375 to #589, and #755), the partition and memory calls' forwarders (#609, #611), and the VP calls'
-adapters (#675 to #793: #676, #683, #700, #709, #715, #791 and #792 decode the calls, and #793 implements `VpCalls`),
-with #1028 and #1085 above them, are on main, and so are the adapters for the root's EPT (#680), children's EPTs, and
-the root's identity domain (#678), the partition table's shootdown port over hv-shootdown (#691) and its glue (#701),
-the VP records' state, the slots' events, and the partitions' MSR policy (#1298), hv's directory of the children's VPs
-over its pool's frames (`hv/src/world.rs`, #1299), the children's filter (#1302), the VP port's first layers, with
-#810's control block, built and verified on two trusted primitives (#821), the policy (#845, #847, #857, #858), the
-register layers (#865 to #907), TranslateGva's walk over the child's memory, with its tests (#1290, #1294, #1297,
+`hv/src/hypercall.rs`: the glue (#679) and the hookup (#749), both on main. Of the pieces it composes, the dispatcher
+(#375 to #383, #386, #390, #408, #589, and #755), the partition and memory calls' forwarders (#609, #611), and the VP
+calls' adapters (#675 fits the forwarders and the Stats counts to them, #676, #683, #700, #709, #715, #791 and #792
+decode the calls, and #793 implements `VpCalls`), with #1028 and #1085 above them, are on main, and so are the adapters
+for the root's EPT (#680), children's EPTs, and the root's identity domain (#678), the partition table's shootdown port
+over hv-shootdown (#691) and its glue (#701), the VP records' state, the slots' events, and the partitions' MSR policy
+(#1298), hv's directory of the children's VPs over its pool's frames (`hv/src/world.rs`, #1299), the children's filter
+(#1302), the VP port's first layers, with #810's control block, built and verified on two trusted primitives (#821), the
+policy (#845, #847, #857, #858), the register layers (#865, #867, #873, #875, #882, #888, #891), the VP state's and
+CPUID's (#898, #903, #905, #907), TranslateGva's walk over the child's memory, with its tests (#1290, #1294, #1297,
 #1300, #1301), the rest of the VP port: its register page, state, frame helpers, entry readers, proofs, and
-implementation (#1310 to #1314), and the blocks glue, hv's side of its `Blocks`, which builds a child VP's control
-block on hv-vmx's verified `Block::new` (`world::Frames`, #1358), and the glue's side of Stats' exits and frames
-scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679), which #749
-implements over `Partitions::census`. So is DispatchVp (#774).
+implementation (#1310 to #1314), and the blocks glue, hv's side of its `Blocks`, which builds a child VP's control block
+on hv-vmx's verified `Block::new` (`world::Frames`, #1358), and the glue's side of Stats' exits and frames scopes, which
+the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679), which #749 implements over
+`Partitions::census`. So is DispatchVp (#774).
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` or `amdvi::start`, and
