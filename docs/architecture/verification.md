@@ -76,12 +76,14 @@ flowchart LR
   exit's handling displaces before the VP ran any of its handler, pends again at that VP, from a source that the VP
   may have, in a step of its own before the exit's.
 - **Hypercalls.** Only the root's kernel calls hv: VMCALL from the root's user mode gets #UD, and a child's VMCALL
-  goes to its VMM, unless hv keeps the child's hypercall page and the TLFS refuses the call, which then gets #UD from
-  hv. A simple call is one transition. A rep call is a sequence of single-rep transitions, each of which
-  preserves the invariant, so hv may stop after any rep to bound its time: it returns with RIP still at the VMCALL and
-  the rep start index advanced, and the root re-executes the call. The start index is the only continuation state.
-  A call or rep fails as invalid exactly when its preconditions fail, and otherwise only for lack of hv memory. Every
-  call does bounded work: a partition is deleted only once the root has unmapped its memory and deleted its VPs.
+  goes to its VMM, unless hv keeps the child's hypercall page. hv then raises #UD itself for a call that the TLFS
+  refuses, and handles itself one that the child's hypercall policy names, a policy that stays empty while hv has no
+  fast path with hypercalls. A simple call is one transition. A rep call is a sequence of single-rep transitions, each
+  of which preserves the invariant, so hv may stop after any rep to bound its time: it returns with RIP still at the
+  VMCALL and the rep start index advanced, and the root re-executes the call. The start index is the only
+  continuation state. A call or rep fails as invalid exactly when its preconditions fail, and otherwise only for lack
+  of hv memory. Every call does bounded work: a partition is deleted only once the root has unmapped its memory and
+  deleted its VPs.
 
 The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
 the boot preconditions: firmware closed the host bridge's registers, which hv checks at boot, and SMT is off unless

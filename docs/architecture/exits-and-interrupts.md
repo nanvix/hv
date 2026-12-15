@@ -161,7 +161,7 @@ flowchart TD
   where the vector leaves the ISR for the IRR again, but for the PIC's vector, which goes back to the run page unless
   the VMM left another vector there ([vLAPIC](vlapic.md#running-a-stage-b-vp)). A displaced exception or software
   event is dropped instead, since its instruction runs again. In hv-spec's model, the give-back is a step of its own,
-  right before the exit's.
+  before the exit's.
 - **A pending debug exception goes before fresh events.** A single step, or a breakpoint that DR7 enables, that the
   guest's last instruction raised is a trap that the processor takes before NMIs and interrupts (Intel SDM Vol. 3A,
   Table 7-2), such as the single-step trap that hv leaves when it completes an instruction under RFLAGS.TF. While one
