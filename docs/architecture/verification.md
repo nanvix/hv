@@ -72,9 +72,12 @@ flowchart LR
   it, and the IOTLBs drain before the call returns. Deleting a partition drops its translations on every CPU, so a
   tag is reused only after every CPU has dropped its entries.
 - **Interrupts.** Pending events carry their source, and routes deliver a device's interrupts only to its own
-  partition's VPs. hv injects an event only once the VP can take it.
+  partition's VPs. hv injects an event only once the VP can take it. An event that hv took for an entry, and that an
+  exit's handling displaces before the VP ran any of its handler, pends again at that VP, from a source that the VP
+  may have, in a step of its own before the exit's.
 - **Hypercalls.** Only the root's kernel calls hv: VMCALL from the root's user mode gets #UD, and a child's VMCALL
-  goes to its VMM. A simple call is one transition. A rep call is a sequence of single-rep transitions, each of which
+  goes to its VMM, unless hv keeps the child's hypercall page and the TLFS refuses the call, which then gets #UD from
+  hv. A simple call is one transition. A rep call is a sequence of single-rep transitions, each of which
   preserves the invariant, so hv may stop after any rep to bound its time: it returns with RIP still at the VMCALL and
   the rep start index advanced, and the root re-executes the call. The start index is the only continuation state.
   A call or rep fails as invalid exactly when its preconditions fail, and otherwise only for lack of hv memory. Every
