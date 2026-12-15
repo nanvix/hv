@@ -68,11 +68,12 @@ env:
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux
-  # child-linux, child-linux-smp, and child-linux-concurrent boot minimal Linux children, and wait
-  # longer under KVM (kvm-timeout-secs). child-azurelinux, whose UEFI firmware the hosted runners'
-  # nesting slows past its watchdog (docs/ci.md), stays out: a dispatch can name it.
-  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-concurrent child-restart' }}
+  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux
+  # child-linux, child-linux-smp, child-linux-hv1, and child-linux-concurrent boot minimal Linux
+  # children, and wait longer under KVM (kvm-timeout-secs). child-azurelinux, whose UEFI
+  # firmware the hosted runners' nesting slows past its watchdog (docs/ci.md), stays out: a
+  # dispatch can name it.
+  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent child-restart' }}
   # The AMD jobs' image list, empty until the Linux root under SVM, svm-root-azurelinux, boots under
   # KVM's nesting (#2144): a dispatch can name it.
   SVM_IMAGES: ${{ inputs.svm-images || 'none' }}
