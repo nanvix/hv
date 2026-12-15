@@ -237,12 +237,12 @@ pub open spec fn targets_mapped(
 }
 
 /// What `set_hold` finds of the pages' targets `target` and `tsc_target`, where SetVpRegisters'
-/// pairs, whose registers are `pr`, put child `part`'s hypercall page and reference TSC page:
-/// `Err` when the child doesn't take the pairs' value of the page's MSR (hv-spec's
-/// `exit::page_mapped`, `tsc_target_of`), `Ok(None)` when the pairs don't set the MSR to a 64-bit
-/// value, and the frames that `targets_mapped` gives otherwise, root pages of `frames`
-/// (`ports::spec::root_page`). Opaque, so that the hold's other callers, SetVpState's, which pass
-/// no pairs, don't carry it (#2354): SetVpRegisters' callers reveal it.
+/// pairs, whose registers are `pr`, put child `part`'s hypercall page and reference TSC page: each
+/// is `Err` exactly when the child doesn't take the pairs' value of the page's MSR (hv-spec's
+/// `exit::page_mapped`, `tsc_target_of`), and `Ok(None)` if the pairs don't set the MSR to a 64-bit
+/// value; one that moves a page, `Ok(Some(f))`, is the frame that `targets_mapped` gives, a root
+/// page of `frames` (`ports::spec::root_page`). Opaque, so that the hold's other callers,
+/// SetVpState's, which pass no pairs, don't carry it (#2354): SetVpRegisters' callers reveal it.
 #[verifier::opaque]
 pub open spec fn targets_found(
     frames: Map<Frame, FrameState>,
