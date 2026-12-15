@@ -124,6 +124,8 @@ struct Hv<'a> {
     /// The NMI exits served.
     nmis: u32,
     closing: bool,
+    /// The nested roots that the run handed the shootdown protocol before its entries.
+    roots: Vec<u64>,
     /// The nested tables now allow what faulted.
     widened: bool,
     /// The VMM's inputs for the dispatch are invalid.
@@ -317,7 +319,8 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn refresh(&mut self) -> bool {
+    fn refresh(&mut self, root: u64) -> bool {
+        self.roots.push(root);
         !self.closing
     }
 
@@ -487,6 +490,16 @@ fn a_tsc_write_on_another_cpu_reaches_the_running_vp_at_its_next_entry() {
     };
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
     assert_eq!(rec.block.tsc_offset, 0x2000);
+}
+
+#[test]
+fn each_entry_hands_the_shootdown_protocol_the_root_that_it_runs_the_vp_under() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(IO, 1)]);
+    rec.block.set_translation(0x7000, CHILD_VP_TAG);
+    let mut hv = Hv::default();
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!(hv.roots, [0x7000, 0x7000]);
+    assert_eq!(cpu.cached, [0x7000]);
 }
 
 #[test]

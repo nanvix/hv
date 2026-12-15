@@ -15,7 +15,7 @@ use super::*;
 struct NoTlb;
 
 impl Tlb for NoTlb {
-    fn flush(&mut self, _: u16) {}
+    fn flush(&mut self, _: u64) {}
 
     fn flush_all(&mut self) {}
 }

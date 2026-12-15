@@ -327,10 +327,13 @@ Process teardown follows the same path.
 - A CPU acks from hv's NMI handler too, which refreshes the partition that the CPU publishes: the root, from a
   root exit until the next entry, so a CPU that waits in hv, for the lock for example, still acks. The CPU that
   waits serves itself rather than kick itself, and an NMI that interrupts a CPU's own check before an entry
-  leaves its work to the CPU, which does it right after. In v0 a CPU that is behind invalidates all of its EPT
-  translations (INVEPT, all contexts), since hv keeps no CPU's EPT roots at hand. A purge round asks each CPU with
-  a flag and a kick, and the deleting CPU purges for a CPU that wasn't online when hv started the protocol, which
-  never runs a partition.
+  leaves its work to the CPU, which does it right after. A CPU that is behind invalidates the partition's EPT root
+  alone (INVEPT, single context): before each entry, it hands its part of the protocol the nested root of the
+  block that it enters, which keeps it as the partition's, and its proofs show that the CPU caches the
+  partition's translations under that root alone. The processor refusing a single-context INVEPT, which hv
+  requires of every CPU that runs guests, would make it invalidate every context instead. A purge round asks each
+  CPU with a flag and a kick to invalidate every context, and the deleting CPU purges for a CPU that wasn't online
+  when hv started the protocol, which never runs a partition.
 
 ## Deposits and withdrawals
 
@@ -390,7 +393,9 @@ sequenceDiagram
   So whatever takes a page for metadata initializes it.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, the root's metadata, and a fixed slot for each partition up to the cap that `hv.toml`
-  sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state.
+  sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state, which
+  holds 8 bytes on each CPU for the generation that the CPU last flushed and 8 for the root that it took, so 1 KiB
+  on hv's most CPUs, 64, beside the partition's generation word and slot.
 - The pool's free pages are a list whose capacity hv fixes at boot, plus a count of the pages in use, so the
   hypercall path never allocates, and returning a page to the pool can't fail. By default, the capacity is 1/64 of
   the root's RAM frames, and an `hv.toml` key overrides it: with 64 GiB of RAM, the pool holds up to 1 GiB. The

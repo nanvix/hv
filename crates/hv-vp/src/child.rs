@@ -607,9 +607,11 @@ pub trait Host<B: ControlBlock> {
     /// dispatch takes as AssertInterrupt would, or one that hv took and didn't deliver.
     fn assert(&mut self, e: Injection);
 
-    /// Before an entry, makes the CPU's cached translations of the VP's partition current, as the
-    /// shootdown protocol requires. False if the partition is closing.
-    fn refresh(&mut self) -> bool;
+    /// Before an entry of the VP's control block, whose nested root is `root`, makes the CPU's
+    /// cached translations of the VP's partition current, as the shootdown protocol requires: the
+    /// CPU takes `root` as the partition's, the root whose translations its flushes of the
+    /// partition drop. False if the partition is closing.
+    fn refresh(&mut self, root: u64) -> bool;
 
     /// The partition's TSC offset now: what its VPs read as their TSC, less the host's. A call may
     /// set it while the VP runs, through any of the partition's VPs, so the run loads it before
@@ -2226,7 +2228,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             pic.wf(),
         decreases HANDLED_LIMIT - handled,
     {
-        if !host.refresh() {
+        if !host.refresh(rec.block.nested_root()) {
             return (Stop::Interrupted, handled, entered, pic.left, None);
         }
         if !rec.block.activity().enterable(cpu.capabilities()) {

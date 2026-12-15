@@ -333,7 +333,7 @@ impl Backend for Svm {
 
     /// Sets the wiring's partition (`svm::Wiring::partition`), whose memory the processor's
     /// instruction fetch reads, and which the work before each VMRUN that it makes again by itself
-    /// publishes and refreshes (`shootdown::enter`).
+    /// publishes and refreshes (`shootdown::reenter`).
     unsafe fn wire(cpu: &mut Runner<Wiring>, partition: u16) {
         cpu.wiring.partition = partition;
     }

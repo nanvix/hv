@@ -62,9 +62,9 @@ const FRAMES: u64 = 0x20;
 /// The TSC's frequency, 1 GHz, at which the reference TSC page's scale is 100 ns a tick.
 const GHZ: u64 = 1_000_000_000;
 /// What hv-abi's `PARTITION_BYTES` leaves for each partition beyond its VP slots and port: its
-/// state in the EPT invalidation protocol, with a flushed generation for each of hv's at most 64
-/// CPUs (512 bytes), and its slot in the partition table.
-const REST: u64 = 1 << 10;
+/// state in the EPT invalidation protocol, with a flushed generation and a root for each of hv's at
+/// most 64 CPUs (1 KiB), and its slot in the partition table.
+const REST: u64 = 3 << 9;
 
 thread_local! {
     /// Where this thread's test keeps its physical memory: physical address `a` is at this plus `a`.

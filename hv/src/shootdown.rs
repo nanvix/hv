@@ -15,9 +15,12 @@
 //! than kick itself. A CPU that wasn't online when the protocol started takes no part: it never
 //! runs a partition, and whoever runs a purge round purges for it.
 //!
-//! Under SVM, the CPU's flushes and purges ask its processor for a flush of every guest ASID, which
-//! its next VMRUN takes with GIF clear (`Tlb`): the CPU's ASID pool, which hv may be using when the
-//! NMI comes, is the processor's alone.
+//! Under VMX, a CPU's flush of a partition invalidates the context of the partition's nested root
+//! alone, the root of the block that the CPU enters the partition with (`enter`), which its
+//! dispatcher keeps; a purge invalidates every context. Under SVM, the CPU's flushes and purges ask
+//! its processor for a flush of every guest ASID, which its next VMRUN takes with GIF clear
+//! (`Tlb`): the CPU's ASID pool, which hv may be using when the NMI comes, is the processor's
+//! alone.
 //!
 //! An NMI can interrupt the CPU's own use of its dispatcher, in `enter`, or its walk of the EPT of
 //! the partition that it publishes (`withheld`). The CPU marks itself busy meanwhile, and an NMI
@@ -144,10 +147,24 @@ pub fn admits(cpu: &PerCpu) -> bool {
     shared().is_none() || LOCALS[cpu.index as usize].member.load(Ordering::Relaxed)
 }
 
-/// Publishes that this CPU enters partition `p`, and makes what it caches of `p` current, as the
-/// protocol requires before every entry. Returns false if `p` is closing, so the CPU must not
-/// enter it. Without the protocol, before the partition table starts it, there's nothing to do.
-pub fn enter(p: u16) -> bool {
+/// Publishes that this CPU enters partition `p` with a block whose nested root is `root`, and
+/// makes what it caches of `p` current, as the protocol requires before every entry. The CPU's
+/// dispatcher takes `root` as p's, the root whose translations its flushes of `p` drop
+/// (`Dispatcher::adopt`): the caller hands the nested root of the very block that it enters next.
+/// Returns false if `p` is closing, so the CPU must not enter it. Without the protocol, before the
+/// partition table starts it, there's nothing to do.
+pub fn enter(p: u16, root: u64) -> bool {
+    enter_with(p, Some(root))
+}
+
+/// `enter`, before a VMRUN that SVM's processor makes again by itself, of the block whose root the
+/// run's `enter` handed the dispatcher, which keeps it.
+pub fn reenter(p: u16) -> bool {
+    enter_with(p, None)
+}
+
+/// `enter`, with the dispatcher taking `root` as p's if there's one.
+fn enter_with(p: u16, root: Option<u64>) -> bool {
     let Some(shared) = shared() else {
         return true;
     };
@@ -162,6 +179,9 @@ pub fn enter(p: u16) -> bool {
     local.ran.store(true, Ordering::Relaxed);
     // SAFETY: this is the CPU's own dispatcher, and the CPU is busy.
     let dispatcher = unsafe { dispatcher(local) };
+    if let Some(root) = root {
+        dispatcher.adopt(p, root, &mut OwnTlb);
+    }
     let (words, generation) = (shared.words(index), shared.generation(p));
     let published = u32::from(p) + 1;
     let entered = if local.published.load(Ordering::Relaxed) == published {
@@ -301,25 +321,24 @@ impl Cpus for Kicks {
     }
 }
 
-/// The TLB of the CPU that runs this. hv keeps no CPU's nested roots at hand, so it flushes what the
-/// CPU caches of every partition, a superset of one partition's: under VMX, it invalidates all
-/// contexts (INVEPT); under SVM, it asks the CPU's processor for a flush of every guest ASID
-/// (`percpu`'s `flush_asids`), which the processor's next VMRUN takes with GIF clear, before it
-/// takes an ASID (`hv_svm::cpu::Cpu::take_flush_request`), and makes with TLB_CONTROL 1. The CPU
-/// runs no guest from the request to that VMRUN, and an NMI that comes once it has taken the
-/// request waits for GIF, and so for the VMRUN, whose guest exits at once, before it runs a guest
-/// instruction, since every guest intercepts NMIs. That VMRUN may first deliver an injected event
-/// through the old translations, but before its #VMEXIT, and so before hv takes the NMI, stores
-/// the request, and acknowledges. So the flush takes effect at the request, which comes before the
-/// protocol's acknowledgment, in program order.
+/// The TLB of the CPU that runs this. Under VMX, a flush of a partition invalidates the context of
+/// the nested root that the CPU's dispatcher holds for it, the root of the block that the CPU
+/// enters the partition with (`enter`), with INVEPT, single context (`invept_root`), or every
+/// context where the processor refuses that, and a purge invalidates every context. Under SVM,
+/// both ask the CPU's processor for a flush of every guest ASID (`percpu`'s `flush_asids`), which
+/// the processor's next VMRUN takes with GIF clear, before it takes an ASID
+/// (`hv_svm::cpu::Cpu::take_flush_request`), and makes with TLB_CONTROL 1. The CPU runs no guest
+/// from the request to that VMRUN, and an NMI that comes once it has taken the request waits for
+/// GIF, and so for the VMRUN, whose guest exits at once, before it runs a guest instruction, since
+/// every guest intercepts NMIs. That VMRUN may first deliver an injected event through the old
+/// translations, but before its #VMEXIT, and so before hv takes the NMI, stores the request, and
+/// acknowledges. So the flush takes effect at the request, which comes before the protocol's
+/// acknowledgment, in program order.
 struct OwnTlb;
 
-impl Tlb for OwnTlb {
-    fn flush(&mut self, _: u16) {
-        self.flush_all();
-    }
-
-    fn flush_all(&mut self) {
+impl OwnTlb {
+    /// Invalidates what the CPU caches under nested root `root`, or everything if `root` is `None`.
+    fn invalidate(root: Option<u64>) {
         let cpu = percpu::current();
         // A CPU that never entered a partition caches none of a partition's translations, since
         // VMXON's INVEPT dropped the rest under VMX, and the processor runs no guest with an ASID
@@ -330,8 +349,32 @@ impl Tlb for OwnTlb {
         }
         if svm::shared().is_some() {
             cpu.flush_asids.store(true, Ordering::Release);
-        } else if invept(InveptType::AllContext, 0).is_err() {
+        } else if !root.is_some_and(invept_root) && invept(InveptType::AllContext, 0).is_err() {
             stop::fatal(|| error!("shootdown: INVEPT failed"));
         }
     }
+}
+
+impl Tlb for OwnTlb {
+    fn flush(&mut self, root: u64) {
+        Self::invalidate(Some(root));
+    }
+
+    fn flush_all(&mut self) {
+        Self::invalidate(None);
+    }
+}
+
+/// The low bits of the EPT pointers that hv's VMCSs hold (`hv_vmx`'s blocks): write-back paging
+/// structures, and a page walk of 4 levels.
+const EPT_POINTER_LOW: u64 = 0x1e;
+
+/// INVEPT, single context, of the EPT whose root table is at `root`, through the pointer that hv's
+/// VMCSs give it. The invalidation reads only the pointer's root address, and its low bits make it
+/// one that VM entry takes, as INVEPT requires. Returns whether it took: never for a root that isn't
+/// page-aligned, which no VMCS of hv's holds, and otherwise unless the processor refuses it, though
+/// hv requires the single-context type of every CPU that runs guests (IA32_VMX_EPT_VPID_CAP[25],
+/// A.10, `hv_vmx::caps::discover`).
+pub(crate) fn invept_root(root: u64) -> bool {
+    root & 0xfff == 0 && invept(InveptType::SingleContext, root | EPT_POINTER_LOW).is_ok()
 }
