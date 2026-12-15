@@ -212,7 +212,9 @@ pub(super) fn run(h: &mut Harness, child: u64, vp1: Vp1) {
     let mut ok = [false; STEPS.len()];
     let (mut own, mut held, mut given) = (true, None, None);
     for (k, &(vp, want, shows)) in STEPS.iter().enumerate() {
-        // A VP that took an exception spins in its handler, and no exit would end its next run.
+        // Each dispatch follows only one that went as expected, and VP 0's only once it's back in
+        // real mode: a VP that took an exception spins in its handler, and no exit would end its
+        // next run.
         if (vp == 0 && !reset) || (k > 0 && !ok[k - 1]) {
             break;
         }
