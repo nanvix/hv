@@ -16,8 +16,16 @@ use super::spec::{
     written,
 };
 use crate::ports::Vps;
+#[cfg(verus_only)]
+use crate::ports::spec::{origin_kept, set_regs, stage_b};
 use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, REFERENCE_TSC, TSC};
+#[cfg(verus_only)]
+use hv_abi_verus::register::register_name as name;
 use hv_mm::frames::Frames;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::vp::known_register;
+#[cfg(verus_only)]
+use hv_spec::abi::reg;
 #[cfg(verus_only)]
 use hv_spec::hypercall::vp::{page_registers, set_page};
 #[cfg(verus_only)]
@@ -278,7 +286,8 @@ pub fn values_ok<V: Vps>(
 /// Writes the registers that SetVpRegisters sets, but the TSC and the hypercall page's, which the
 /// call handles, into VP `i` of child `p`, which is still, and which may hold each of them: the
 /// input's `pairs`, over the register page's dirty fields `dirty` and the interrupt state `state`
-/// that a dirty RIP takes. Only the values that stay are written.
+/// that a dirty RIP takes. Only the values that stay are written. A pair that sets a stage B VP's
+/// pending interruption clears its PIC origin (`ports::spec::origin_kept`).
 pub fn write<V: Vps>(
     vps: &mut V,
     p: u16,
@@ -304,8 +313,12 @@ pub fn write<V: Vps>(
             final(vps).vps(p as nat) == old(vps).vps(p as nat).insert(
                 i as nat,
                 Vp {
-                    regs: vp.regs.union_prefer_right(
-                        w.remove(TSC as nat).remove_keys(page_registers()),
+                    regs: origin_kept(
+                        vp,
+                        regs_of(pairs@),
+                        vp.regs.union_prefer_right(
+                            w.remove(TSC as nat).remove_keys(page_registers()),
+                        ),
                     ),
                     ..vp
                 },
@@ -387,8 +400,21 @@ pub fn write<V: Vps>(
         }
     }
     let ghost base = regs;
+    let ghost (pi, o) = (reg(name::PENDING_INTERRUPTION), reg(name::PENDING_INTERRUPTION_ORIGIN));
+    let ghost x = base.union_prefer_right(pr.remove(TSC as nat).remove_keys(page_registers()));
     proof {
         assert(pairs@.skip(0) =~= pairs@);
+        // The pairs name v0's registers or the hypercall page's: none marks a stage B VP, and
+        // none is the PIC origin. Nor does a dirty field mark one.
+        V::lemma_known_only();
+        V::lemma_known_pages();
+        assert(!known_register(reg(name::APIC_BASE)) && !known_register(reg(name::INITIAL_APIC_ID))
+            && !known_register(o));
+        assert(!page_registers().contains(o));
+        super::proofs::lemma_regs_of_absent(pairs@, o);
+        super::proofs::lemma_regs_of_absent(dirty@, reg(name::APIC_BASE));
+        super::proofs::lemma_regs_of_absent(dirty@, reg(name::INITIAL_APIC_ID));
+        assert(stage_b(Vp { regs, ..vp }) == stage_b(vp));
     }
     let mut k: usize = 0;
     while k < pairs.len()
@@ -399,7 +425,19 @@ pub fn write<V: Vps>(
             vps.vps(p as nat) == old(vps).vps(p as nat).insert(i as nat, Vp { regs, ..vp }),
             regs.union_prefer_right(
                 regs_of(pairs@.skip(k as int)).remove(TSC as nat).remove_keys(page_registers()),
-            ) == base.union_prefer_right(pr.remove(TSC as nat).remove_keys(page_registers())),
+            ) == if stage_b(vp) && pr.contains_key(pi) && !regs_of(
+                pairs@.skip(k as int),
+            ).contains_key(pi) {
+                x.insert(o, 0)
+            } else {
+                x
+            },
+            !regs_of(pairs@.skip(k as int)).contains_key(o),
+            stage_b(Vp { regs, ..vp }) == stage_b(vp),
+            x == base.union_prefer_right(pr.remove(TSC as nat).remove_keys(page_registers())),
+            pi == reg(name::PENDING_INTERRUPTION) && o == reg(name::PENDING_INTERRUPTION_ORIGIN),
+            forall|n: nat| #[trigger] V::known(n) ==> known_register(n),
+            !known_register(reg(name::APIC_BASE)) && !known_register(reg(name::INITIAL_APIC_ID)),
             vp == old(vps).vps(p as nat)[i as nat],
             lists::<V>(pairs@, dirty@),
             pr == regs_of(pairs@),
@@ -409,6 +447,7 @@ pub fn write<V: Vps>(
     {
         let (name, value) = pairs[k];
         let ghost rest = regs_of(pairs@.skip(k + 1));
+        let ghost now = regs;
         proof {
             super::proofs::lemma_regs_of_skip(pairs@, k as int);
         }
@@ -423,7 +462,7 @@ pub fn write<V: Vps>(
                 }
                 vps.set(p, i, name, value);
                 proof {
-                    regs = regs.insert(name as nat, value as int);
+                    regs = set_regs(Vp { regs, ..vp }, name as nat, value as int);
                     assert(vps.vps(p as nat) =~= old(vps).vps(p as nat).insert(
                         i as nat,
                         Vp { regs, ..vp },
@@ -440,8 +479,16 @@ pub fn write<V: Vps>(
             }
         }
         proof {
-            assert(regs.union_prefer_right(rest.remove(TSC as nat).remove_keys(page_registers()))
-                =~= base.union_prefer_right(pr.remove(TSC as nat).remove_keys(page_registers())));
+            let r = rest.remove(TSC as nat).remove_keys(page_registers());
+            if last(pairs@, k as int) && name != TSC && name != HYPERCALL && name != GUEST_OS_ID
+                && name != REFERENCE_TSC && name as nat == pi && stage_b(vp) {
+                // The pair sets a stage B VP's pending interruption, and so clears its PIC origin.
+                assert(regs.union_prefer_right(r) =~= x.insert(o, 0));
+            } else {
+                assert(regs.union_prefer_right(r) =~= now.union_prefer_right(
+                    regs_of(pairs@.skip(k as int)).remove(TSC as nat).remove_keys(page_registers()),
+                ));
+            }
         }
         k += 1;
     }
@@ -449,18 +496,18 @@ pub fn write<V: Vps>(
         let none = Seq::<(u32, u128)>::empty();
         assert(pairs@.skip(pairs@.len() as int) =~= none);
         assert(regs_of(none) == Map::<RegId, int>::empty());
-        assert(regs =~= base.union_prefer_right(
-            pr.remove(TSC as nat).remove_keys(page_registers()),
-        ));
+        assert(regs.union_prefer_right(
+            regs_of(none).remove(TSC as nat).remove_keys(page_registers()),
+        ) =~= regs);
         super::proofs::lemma_regs_of_absent(dirty@, TSC as nat);
         super::proofs::lemma_regs_of_absent(dirty@, INTERRUPT_STATE as nat);
         V::lemma_known_pages();
         super::proofs::lemma_regs_of_absent(dirty@, HYPERCALL as nat);
         super::proofs::lemma_regs_of_absent(dirty@, GUEST_OS_ID as nat);
         super::proofs::lemma_regs_of_absent(dirty@, REFERENCE_TSC as nat);
-        assert(regs =~= vp.regs.union_prefer_right(
-            w.remove(TSC as nat).remove_keys(page_registers()),
-        ));
+        let y = vp.regs.union_prefer_right(w.remove(TSC as nat).remove_keys(page_registers()));
+        assert(x =~= y);
+        assert(regs == origin_kept(vp, pr, y));
     }
 }
 

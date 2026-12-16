@@ -166,6 +166,28 @@ pub open spec fn stage_b(vp: Vp) -> bool {
     &&& vp.regs.contains_key(reg(name::INITIAL_APIC_ID))
 }
 
+/// Registers `regs`, which a write of registers `w` leaves of VP `vp`, with the pending
+/// interruption's PIC origin (hv-abi's `PENDING_INTERRUPTION_ORIGIN`) cleared if `w` writes a
+/// stage B VP's pending interruption: a delivery that the VMM sets is the vLAPIC's (hv-spec's
+/// `abi::decode::vp::apic_entry`).
+pub open spec fn origin_kept(vp: Vp, w: Regs, regs: Regs) -> Regs {
+    if stage_b(vp) && w.contains_key(reg(name::PENDING_INTERRUPTION)) {
+        regs.insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0)
+    } else {
+        regs
+    }
+}
+
+/// VP `vp`'s registers once register `n` is set to `value` (`Vps::set`), with a stage B VP's PIC
+/// origin cleared if `n` is its pending interruption (`origin_kept`).
+pub open spec fn set_regs(vp: Vp, n: nat, value: int) -> Regs {
+    if stage_b(vp) && n == reg(name::PENDING_INTERRUPTION) {
+        vp.regs.insert(n, value).insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0)
+    } else {
+        vp.regs.insert(n, value)
+    }
+}
+
 /// Register `n` of stage B VP `vp`, one that its APIC side holds (`apic_held`), as GetVpRegisters
 /// reads it (hv-spec's `hypercall::vp::read_regs`): IA32_APIC_BASE and `InitialApicId` as the VP
 /// stores them, and CR8, IA32_TSC_DEADLINE, and the internal activity state as hv-spec derives them
@@ -257,7 +279,8 @@ pub open spec fn record_valid(v: Vp, entries: Seq<(u32, u128)>, k: nat) -> bool 
 }
 
 /// The record's registers that SetVpRegisters' first `k` entries write, rather than the APIC
-/// side's (`apic_held`), by name and value: a later entry for a name replaces an earlier one.
+/// side's (`apic_held`), by name and value: a later entry for a name replaces an earlier one, and
+/// an entry for the pending interruption clears its PIC origin (`origin_kept`).
 pub open spec fn record_regs(entries: Seq<(u32, u128)>, k: nat) -> Regs
     decreases k,
 {
@@ -267,6 +290,11 @@ pub open spec fn record_regs(entries: Seq<(u32, u128)>, k: nat) -> Regs
         let (n, value) = entries[k - 1];
         if apic_held(n as nat) {
             record_regs(entries, (k - 1) as nat)
+        } else if n == name::PENDING_INTERRUPTION.0 {
+            record_regs(entries, (k - 1) as nat).insert(n as nat, value as int).insert(
+                reg(name::PENDING_INTERRUPTION_ORIGIN),
+                0,
+            )
         } else {
             record_regs(entries, (k - 1) as nat).insert(n as nat, value as int)
         }

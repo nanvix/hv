@@ -8,7 +8,7 @@
 
 use super::*;
 #[cfg(verus_only)]
-use crate::ports::spec::{apic_fold, apic_written, record_regs, record_valid};
+use crate::ports::spec::{apic_fold, apic_written, origin_kept, record_regs, record_valid};
 #[cfg(verus_only)]
 use hv_abi_verus::register::register_name as name;
 use hv_abi_verus::register::register_name::INITIAL_APIC_ID;
@@ -687,8 +687,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 let w = written(regs_of(changed@), state, regs_of(rec@));
                 &&& valid_all::<V>(y.cpuid, w)
                 &&& (Vp {
-                    regs: y.regs.union_prefer_right(
-                        w.remove(TSC as nat).remove_keys(hv_spec::hypercall::vp::page_registers()),
+                    regs: origin_kept(
+                        y,
+                        regs_of(rec@),
+                        y.regs.union_prefer_right(
+                            w.remove(TSC as nat).remove_keys(
+                                hv_spec::hypercall::vp::page_registers(),
+                            ),
+                        ),
                     ),
                     ..y
                 }) == (Vp {

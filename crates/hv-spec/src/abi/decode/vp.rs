@@ -94,6 +94,9 @@ pub open spec fn apic_partition(s: State, v: VpRef) -> bool {
 /// - IA32_TSC_DEADLINE takes a 64-bit deadline, which arms the timer only in TSC-deadline mode,
 ///   and is ignored otherwise, as the guest's WRMSR is.
 /// - CR8 sets the TPR's class, with the sub-class clear, as MOV to CR8 does.
+/// - The pending interruption takes what it takes on its own, and clears the VP's PIC origin
+///   (`PENDING_INTERRUPTION_ORIGIN`, hv's own register): a delivery that the VMM sets is the
+///   vLAPIC's.
 /// - The others take what they take on their own (`abi::value_valid`).
 pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, value: int) -> Option<
     (Regs, Activity),
@@ -143,6 +146,12 @@ pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, val
     } else if id == reg(name::CR8) {
         if 0 <= value < 0x10 {
             Some((w.insert(apic::APIC_TPR, value * 16), activity))
+        } else {
+            None
+        }
+    } else if id == reg(name::PENDING_INTERRUPTION) {
+        if crate::abi::value_valid(cur, id, value) {
+            Some((w.insert(id, value).insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0), activity))
         } else {
             None
         }

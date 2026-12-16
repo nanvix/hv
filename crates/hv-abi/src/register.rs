@@ -174,6 +174,15 @@ impl RegisterName {
     /// TLFS's VP index and reference counter registers aren't hv's: a VMM knows its VPs' indexes,
     /// and derives reference time from the TSC offset.
     pub const REFERENCE_TSC: Self = Self(0x0009_0017);
+    /// hv's own register, which no TLFS name can be: the TLFS numbers its names by class in bits
+    /// 31:16, and its classes stop below 0010h, so bit 31 marks hv's names. Bit 0 says that a
+    /// stage B VP's [`Self::PENDING_INTERRUPTION`] is the PIC's: an external interrupt that hv
+    /// took from the run page's injection, whose delivery an exit cut short. An exit that
+    /// displaces such a delivery gives its vector back to the run page's injection, not to the
+    /// vLAPIC's IRR. Bits 127:1 are reserved. It reads 0 while the pending interruption is the
+    /// vLAPIC's, as one that the VMM sets is, or while nothing is pending. The register calls don't
+    /// name it yet: they fail with `UNKNOWN_REGISTER_NAME`.
+    pub const PENDING_INTERRUPTION_ORIGIN: Self = Self(0x8001_0002);
 }
 
 /// An entry of `SET_VP_REGISTERS`: TLFS `HV_REGISTER_ASSOC`.

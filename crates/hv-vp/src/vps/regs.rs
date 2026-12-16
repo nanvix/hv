@@ -12,6 +12,8 @@ use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::{interrupt_state, register_name as name};
 use hv_hypercall::page::{read_u64, write_u64};
 use hv_partition::partition::vp::page::read_u128;
+#[cfg(verus_only)]
+use hv_partition::ports::spec::{set_regs, stage_b};
 use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
 use hv_partition::ports::vps::TSC;
@@ -932,7 +934,8 @@ pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 
 /// Sets register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec` and
 /// whose XSAVE components are `features`, to `value`, which it may hold. The record stays one
-/// that any CPU may load.
+/// that any CPU may load. A write of a stage B VP's pending interruption clears its PIC origin
+/// (hv-partition's `ports::spec::set_regs`).
 pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
@@ -942,6 +945,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 )
     requires
         agrees(vp, features, *old(rec)),
+        stage_b(vp) == old(rec).apic,
         old(rec).idle(M::caps()),
         old(rec).areas::<M>(),
         features_ok(vp.cpuid, features),
@@ -954,7 +958,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
-        agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
+        agrees(Vp { regs: set_regs(vp, n as nat, value as int), ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
         xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
 {
@@ -977,7 +981,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec.last_cpu = None;
     proof {
         lemma_set(before, mid, *rec, features, vp.regs, n as nat, value as int);
-        lemma_agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *rec);
+        lemma_agrees(Vp { regs: set_regs(vp, n as nat, value as int), ..vp }, features, *rec);
         if table_ok(vp.cpuid, before) {
             lemma_table_kept(vp.cpuid, before, *rec);
         }

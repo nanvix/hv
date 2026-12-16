@@ -16,6 +16,8 @@ use crate::ports::vps::{
     ApicRegs, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS,
     REFERENCE_TSC, RIP, Running, TSC,
 };
+#[cfg(verus_only)]
+use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::Page;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::{dirty, dirty_wf};
@@ -1103,7 +1105,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(changed@ == all@.take(n as int));
             assert forall|k: int| #![trigger changed@[k]] 0 <= k < changed@.len() implies V::known(
                 changed@[k].0 as nat,
-            ) && changed@[k].0 != TSC && changed@[k].0 != INTERRUPT_STATE by {
+            ) && changed@[k].0 != TSC && changed@[k].0 != INTERRUPT_STATE && changed@[k].0
+                != name::PENDING_INTERRUPTION.0 by {
                 assert(dirty_name(changed@[k].0 as nat));
             }
             assert(lists::<V>(pairs@, changed@));

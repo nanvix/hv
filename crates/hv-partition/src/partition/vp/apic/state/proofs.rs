@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::state::{state_ids, state_regs};
 use hv_spec::abi::apic::{checked, folded_name, kept, set_irr};
 use hv_spec::abi::decode::vp::known_register;
@@ -99,7 +100,8 @@ pub(super) proof fn lemma_state_lists<V: Vps>(changed: Seq<(u32, u128)>)
     assert(known_register(INTERRUPT_STATE as nat));
     assert forall|k: int| #![trigger changed[k]] 0 <= k < changed.len() implies V::known(
         changed[k].0 as nat,
-    ) && changed[k].0 != TSC && changed[k].0 != INTERRUPT_STATE by {
+    ) && changed[k].0 != TSC && changed[k].0 != INTERRUPT_STATE && changed[k].0
+        != name::PENDING_INTERRUPTION.0 by {
         assert(dirty_name(changed[k].0 as nat));
         assert(known_register(changed[k].0 as nat));
     }

@@ -96,6 +96,12 @@ pub proof fn lemma_record_regs(entries: Seq<(u32, u128)>, k: nat)
         let (n, value) = entries[j as int];
         if apic_held(n as nat) {
             assert(record_regs(entries, k) == record_regs(entries, j));
+        } else if n == name::PENDING_INTERRUPTION.0 {
+            lemma_record_name(n as nat);
+            assert(record_regs(entries, k) == record_regs(entries, j).insert(
+                n as nat,
+                value as int,
+            ).insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0));
         } else {
             lemma_record_name(n as nat);
             assert(record_regs(entries, k) == record_regs(entries, j).insert(
@@ -249,6 +255,14 @@ pub proof fn lemma_folded(v: Vp, p: Seq<u8>, entries: Seq<(u32, u128)>, n: nat)
                 let r = record_regs(entries, k);
                 if apic_held(id as nat) {
                     lemma_entry(v, w, r, act, id as nat, value as int);
+                } else if id == name::PENDING_INTERRUPTION.0 {
+                    let o = reg(name::PENDING_INTERRUPTION_ORIGIN);
+                    assert(r.insert(id as nat, value as int).insert(o, 0) == record_regs(
+                        entries,
+                        n,
+                    ));
+                    assert(w.union_prefer_right(r).insert(id as nat, value as int).insert(o, 0)
+                        =~= w.union_prefer_right(r.insert(id as nat, value as int).insert(o, 0)));
                 } else {
                     assert(r.insert(id as nat, value as int) == record_regs(entries, n));
                     assert(w.union_prefer_right(r).insert(id as nat, value as int)
