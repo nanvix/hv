@@ -8,17 +8,26 @@
 
 use super::*;
 #[cfg(verus_only)]
-use crate::ports::spec::{apic_fold, apic_written, origin_kept, record_regs, record_valid};
+use crate::ports::spec::{
+    apic_fold, apic_written, marked_origin, origin_after, origin_kept, origins_valid, record_regs,
+    record_valid,
+};
+use crate::ports::vps::PENDING_INTERRUPTION_ORIGIN;
 #[cfg(verus_only)]
 use hv_abi_verus::register::register_name as name;
-use hv_abi_verus::register::register_name::INITIAL_APIC_ID;
+use hv_abi_verus::register::register_name::{INITIAL_APIC_ID, PENDING_INTERRUPTION};
 use hv_abi_verus::vp::SET_REGISTERS_MAX;
 #[cfg(verus_only)]
 use hv_spec::abi::apic::{apic_id, checked, folded_name, ids_unique};
 #[cfg(verus_only)]
+use hv_spec::abi::reg;
+#[cfg(verus_only)]
+use hv_spec::abi::registers::pending_external;
+#[cfg(verus_only)]
 use spec::{
-    apic_checks, apic_lists, apic_registers, dirty_list, page_taken, pages_mapped, record_entries,
-    record_regs_agree, records_regs, targets_found, targets_mapped, targets_rooted,
+    apic_checks, apic_lists, apic_registers, dirty_list, only_vps, page_taken, pages_mapped,
+    record_entries, record_regs_agree, records_regs, still, targets_found, targets_mapped,
+    targets_rooted,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -54,7 +63,8 @@ spec fn fields_out(fields: [(u32, u128); DIRTY_MAX], n: int, page: Seq<u8>) -> b
 }
 
 /// The pairs of `pairs` that name the record's registers rather than the APIC side's
-/// (`ports::spec::apic_held`), in their order, into `out`: how many there are.
+/// (`ports::spec::apic_held`), in their order, but the PIC origin's (`spec::record_entries`), into
+/// `out`: how many there are.
 fn record_pairs(pairs: &[(u32, u128)], out: &mut [(u32, u128); PAIRS]) -> (m: usize)
     requires
         pairs@.len() <= SET_REGISTERS_MAX,
@@ -71,7 +81,7 @@ fn record_pairs(pairs: &[(u32, u128)], out: &mut [(u32, u128); PAIRS]) -> (m: us
             out@.take(m as int) == record_entries(pairs@, k as nat),
         decreases pairs@.len() - k,
     {
-        if !ApicRegs::holds(pairs[k].0) {
+        if !ApicRegs::holds(pairs[k].0) && pairs[k].0 != PENDING_INTERRUPTION_ORIGIN {
             let ghost before = out@;
             out[m] = pairs[k];
             proof {
@@ -183,6 +193,115 @@ fn records_ok<V: Vps>(vps: &V, p: u16, i: u32, rec: &[(u32, u128)]) -> (ok: bool
         ok == pairs_valid::<V>(vps.vps(p as nat)[i as nat].cpuid, rec@),
 {
     regs::pairs_ok(vps, p, i, rec)
+}
+
+/// Whether pending-interruption value `value` is an external interrupt from vector 16 (hv-spec's
+/// `abi::registers::pending_external`).
+fn external(value: u128) -> (r: bool)
+    ensures
+        r == pending_external(value as int),
+{
+    proof {
+        reveal(pending_external);
+        assert(value % 2 == value & 1 && (value / 2) % 8 == (value >> 1) & 7 && (value / 0x1_0000)
+            % 0x1_0000 == (value >> 16) & 0xffff) by (bit_vector);
+    }
+    value & 1 == 1 && (value >> 1) & 7 == 0 && (value >> 16) & 0xffff >= 16
+}
+
+/// Whether each of the input's `pairs` that sets the PIC origin of VP `i` of child `p`, which is
+/// still, sets it to 0, or to 1 over an external interrupt from vector 16 in the pending
+/// interruption as the earlier pairs left it (`ports::spec::origins_valid`), and the origin that
+/// the pairs leave once the record's other pairs are written (`ports::spec::origin_after`).
+fn origins_ok<V: Vps>(vps: &V, p: u16, i: u32, pairs: &[(u32, u128)]) -> (r: (bool, Option<u128>))
+    requires
+        vps.wf(),
+        vps.vps(p as nat).contains_key(i as nat),
+        vps.phase(p as nat) == Some(hv_spec::state::Phase::Setup) || vps.held() == Some(
+            VpRef { partition: p as nat, index: i as nat },
+        ),
+    ensures
+        r.0 == origins_valid(vps.vps(p as nat)[i as nat], pairs@, pairs@.len()),
+        r.1 == origin_after(pairs@, pairs@.len()),
+{
+    let ghost vp = vps.vps(p as nat)[i as nat];
+    let ghost pi = reg(name::PENDING_INTERRUPTION);
+    proof {
+        V::lemma_abi();
+        assert(vp.regs.union_prefer_right(record_regs(pairs@, 0)) =~= vp.regs);
+    }
+    let mut pending = vps.get(p, i, PENDING_INTERRUPTION.0);
+    let mut ok = true;
+    let mut origin: Option<u128> = None;
+    let mut k: usize = 0;
+    proof {
+        reveal(origins_valid);
+    }
+    while k < pairs.len()
+        invariant
+            k <= pairs@.len(),
+            pi == reg(name::PENDING_INTERRUPTION),
+            pending as int == hv_spec::abi::reg_value(
+                vp.regs.union_prefer_right(record_regs(pairs@, k as nat)),
+                pi,
+            ),
+            ok == origins_valid(vp, pairs@, k as nat),
+            origin == origin_after(pairs@, k as nat),
+        decreases pairs@.len() - k,
+    {
+        let (n, value) = pairs[k];
+        proof {
+            reveal(origins_valid);
+            assert(pairs@[k as int] == (n, value));
+        }
+        if n == PENDING_INTERRUPTION_ORIGIN {
+            ok = ok && (value == 0 || value == 1 && external(pending));
+            origin = Some(value);
+        } else if n == PENDING_INTERRUPTION.0 {
+            pending = value;
+            origin = None;
+        }
+        k += 1;
+    }
+    (ok, origin)
+}
+
+/// Writes the PIC origin `origin` that a stage B SetVpRegisters' pairs leave (`origin_after`), if
+/// any, into VP `i` of child `p`, which is still, after the record's other pairs: the port marks
+/// only an external interrupt the PIC's (`ports::spec::marked_origin`).
+fn write_origin<V: Vps>(vps: &mut V, p: u16, i: u32, origin: Option<u128>)
+    requires
+        old(vps).wf(),
+        old(vps).vps(p as nat).contains_key(i as nat),
+        still(*old(vps), p as nat, i as nat),
+        stage_b(old(vps).vps(p as nat)[i as nat]),
+        origin matches Some(value) ==> value < 2,
+    ensures
+        only_vps(*old(vps), *final(vps), p as nat),
+        ({
+            let vp = old(vps).vps(p as nat)[i as nat];
+            final(vps).vps(p as nat) == old(vps).vps(p as nat).insert(
+                i as nat,
+                Vp { regs: marked_origin(vp.regs, origin), ..vp },
+            )
+        }),
+{
+    let ghost vp = vps.vps(p as nat)[i as nat];
+    if let Some(value) = origin {
+        proof {
+            V::lemma_abi();
+            V::lemma_known_only();
+            hv_spec::abi::registers::proofs::lemma_origin_valid(vp.cpuid, value as int);
+            assert(!hv_spec::abi::decode::vp::known_register(PENDING_INTERRUPTION_ORIGIN as nat));
+        }
+        vps.set(p, i, PENDING_INTERRUPTION_ORIGIN, value);
+    } else {
+        proof {
+            assert(vps.vps(p as nat).insert(i as nat, Vp { regs: vp.regs, ..vp }) =~= vps.vps(
+                p as nat,
+            ));
+        }
+    }
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
@@ -397,7 +516,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_apic_lists::<V>(pairs, rec, changed);
         }
         let state = taken_state(&self.vps, slot, index, changed, Ghost(p as nat));
-        if !records_ok(&self.vps, slot, index, rec) || !regs::taken_ok(
+        let (origins, origin) = origins_ok(&self.vps, slot, index, pairs);
+        if !origins || !records_ok(&self.vps, slot, index, rec) || !regs::taken_ok(
             &self.vps,
             slot,
             index,
@@ -417,6 +537,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     rec,
                     target,
                     tsc_target,
+                    origins,
                 );
             }
             return (Err(Error::Invalid(Reason::RegisterValue)), lin, lin, Ghost(Output::None));
@@ -429,6 +550,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             rec,
             changed,
             state,
+            origin,
             held,
             target,
             tsc_target,
@@ -443,9 +565,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// their checks: the input's `pairs` that the VP's APIC side holds go there, in their order,
     /// through the VP port (`Vps::set_apic`), all or none, and then the record's pairs `rec` over
     /// the register page's fields `changed`, with the interrupt state `state` that a dirty RIP
-    /// takes, the TSC offset, and the synthetic MSRs, with the hypercall page at `target` and the
-    /// reference TSC page at `tsc_target` if the pairs move them. The call takes effect where the
-    /// side's write found the VP.
+    /// takes, the PIC origin `origin` that the pairs leave, the TSC offset, and the synthetic MSRs,
+    /// with the hypercall page at `target` and the reference TSC page at `tsc_target` if the pairs
+    /// move them. The call takes effect where the side's write found the VP.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, what the checks found, and its ghost state")]
     #[verifier::spinoff_prover]
     fn write_apic_registers(
@@ -457,6 +579,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         rec: &[(u32, u128)],
         changed: &[(u32, u128)],
         state: Option<u128>,
+        origin: Option<u128>,
         held: bool,
         target: Result<Option<u64>, ()>,
         tsc_target: Result<Option<u64>, ()>,
@@ -478,6 +601,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             dirty_list(changed@),
             rec@ == record_entries(pairs@, pairs@.len()),
             records_regs(pairs@),
+            origin == origin_after(pairs@, pairs@.len()),
             ({
                 let mid = old(self).vps.vps(p as nat)[index as nat];
                 let d = regs_of(changed@);
@@ -589,6 +713,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 changed,
                 state,
                 rec,
+                origin,
                 target,
                 tsc_target,
             );
@@ -604,6 +729,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             rec,
             changed,
             state,
+            origin,
             held,
             target,
             tsc_target,
@@ -639,6 +765,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         rec: &[(u32, u128)],
         changed: &[(u32, u128)],
         state: Option<u128>,
+        origin: Option<u128>,
         held: bool,
         target: Result<Option<u64>, ()>,
         tsc_target: Result<Option<u64>, ()>,
@@ -682,19 +809,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 old(self).vps.vps(p as nat)[index as nat],
             ),
             lists::<V>(rec@, changed@),
+            stage_b(old(self).vps.vps(p as nat)[index as nat]),
+            origin matches Some(value) ==> value < 2,
             ({
                 let y = old(self).vps.vps(p as nat)[index as nat];
                 let w = written(regs_of(changed@), state, regs_of(rec@));
                 &&& valid_all::<V>(y.cpuid, w)
                 &&& (Vp {
-                    regs: origin_kept(
-                        y,
-                        regs_of(rec@),
-                        y.regs.union_prefer_right(
-                            w.remove(TSC as nat).remove_keys(
-                                hv_spec::hypercall::vp::page_registers(),
+                    regs: marked_origin(
+                        origin_kept(
+                            y,
+                            regs_of(rec@),
+                            y.regs.union_prefer_right(
+                                w.remove(TSC as nat).remove_keys(
+                                    hv_spec::hypercall::vp::page_registers(),
+                                ),
                             ),
                         ),
+                        origin,
                     ),
                     ..y
                 }) == (Vp {
@@ -740,6 +872,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         let slot = i as u16;
         regs::write(&mut self.vps, slot, index, rec, changed, state);
+        write_origin(&mut self.vps, slot, index, origin);
         let mut offset = None;
         if let Some(value) = lookup(rec, TSC) {
             let o = (value as u64).wrapping_sub(self.vps.tsc());

@@ -23,13 +23,18 @@ use hv_spec::abi::apic::{
 };
 use hv_spec::abi::decode::le_u32;
 use hv_spec::abi::decode::le_u128;
-use hv_spec::abi::decode::vp::{apic_entry, folded};
-use hv_spec::abi::reg;
+use hv_spec::abi::decode::vp::{apic_entry, folded, origin_takes};
+use hv_spec::abi::registers::pending_external;
+use hv_spec::abi::registers::proofs::lemma_origin_valid;
+use hv_spec::abi::{reg, reg_value};
 use hv_spec::hypercall::vp::{own_regs, page_registers, tsc_register, unlatched};
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, Vp};
 
-use super::spec::{apic_fold, apic_held, apic_written, record_regs, record_valid, stage_b_name};
+use super::spec::{
+    apic_fold, apic_held, apic_written, origin_after, origins_valid, record_regs, record_valid,
+    stage_b_name,
+};
 
 verus! {
 
@@ -245,7 +250,18 @@ pub proof fn lemma_folded(v: Vp, p: Seq<u8>, entries: Seq<(u32, u128)>, n: nat)
             le_u128(p, 16 + 32 * (k as int) + 16),
         ));
         assert(record_valid(v, entries, n) == (record_valid(v, entries, k) && (apic_held(id as nat)
-            || hv_spec::abi::value_valid(v, id as nat, value as int)))) by {
+            || id == name::PENDING_INTERRUPTION_ORIGIN.0 || hv_spec::abi::value_valid(
+            v,
+            id as nat,
+            value as int,
+        )) && (id == name::PENDING_INTERRUPTION_ORIGIN.0 ==> value == 0 || value == 1
+            && pending_external(
+            reg_value(
+                v.regs.union_prefer_right(record_regs(entries, k)),
+                reg(name::PENDING_INTERRUPTION),
+            ),
+        )))) by {
+            reveal(origins_valid);
             if record_valid(v, entries, n) {
                 assert(entries[k as int].0 == id);
             }
@@ -264,10 +280,71 @@ pub proof fn lemma_folded(v: Vp, p: Seq<u8>, entries: Seq<(u32, u128)>, n: nat)
                     assert(w.union_prefer_right(r).insert(id as nat, value as int).insert(o, 0)
                         =~= w.union_prefer_right(r.insert(id as nat, value as int).insert(o, 0)));
                 } else {
+                    if id == name::PENDING_INTERRUPTION_ORIGIN.0 {
+                        // The origin reads the pending interruption as the record's entries left
+                        // it: the side's writes don't name it.
+                        let pi = reg(name::PENDING_INTERRUPTION);
+                        let cur = Vp {
+                            regs: v.regs.union_prefer_right(w.union_prefer_right(r)),
+                            ..v
+                        };
+                        assert(!folded_name(pi) && !w.contains_key(pi));
+                        assert(reg_value(cur.regs, pi) == reg_value(
+                            v.regs.union_prefer_right(r),
+                            pi,
+                        ));
+                        lemma_origin_valid(v.cpuid, value as int);
+                        assert(origin_takes(cur, value as int) == (value == 0 || value == 1
+                            && pending_external(reg_value(cur.regs, pi)))) by {
+                            reveal(origin_takes);
+                        }
+                    }
                     assert(r.insert(id as nat, value as int) == record_regs(entries, n));
                     assert(w.union_prefer_right(r).insert(id as nat, value as int)
                         =~= w.union_prefer_right(r.insert(id as nat, value as int)));
                 }
+            }
+        }
+    } else {
+        reveal(origins_valid);
+    }
+}
+
+/// The PIC origin that SetVpRegisters' first `k` entries leave (`spec::origin_after`), once VP
+/// `v`'s checks of them pass (`spec::origins_valid`), is 0, or 1 over an external interrupt from
+/// vector 16 in the pending interruption that the record's entries leave (`spec::record_regs`): no
+/// entry for the pending interruption follows the origin's.
+pub proof fn lemma_origin_after(v: Vp, entries: Seq<(u32, u128)>, k: nat)
+    requires
+        k <= entries.len(),
+        origins_valid(v, entries, k),
+    ensures
+        origin_after(entries, k) matches Some(value) ==> value == 0 || value == 1
+            && pending_external(
+            reg_value(
+                v.regs.union_prefer_right(record_regs(entries, k)),
+                reg(name::PENDING_INTERRUPTION),
+            ),
+        ),
+    decreases k,
+{
+    if k > 0 {
+        let j = (k - 1) as nat;
+        let pi = reg(name::PENDING_INTERRUPTION);
+        let (n, value) = entries[j as int];
+        assert(origins_valid(v, entries, j)) by {
+            reveal(origins_valid);
+        }
+        lemma_origin_after(v, entries, j);
+        if n != name::PENDING_INTERRUPTION.0 {
+            // An entry for another register keeps the pending interruption.
+            assert(reg_value(v.regs.union_prefer_right(record_regs(entries, k)), pi) == reg_value(
+                v.regs.union_prefer_right(record_regs(entries, j)),
+                pi,
+            ));
+            if n == name::PENDING_INTERRUPTION_ORIGIN.0 {
+                reveal(origins_valid);
+                assert(entries[j as int].0 == n);
             }
         }
     }

@@ -15,6 +15,7 @@ use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, VP_STATE_MAX_PAGES,
 
 use super::*;
 use crate::abi::apic;
+use crate::abi::registers::pending_external;
 use crate::hypercall::vp::idle_child_vp;
 
 verus! {
@@ -80,6 +81,18 @@ pub open spec fn apic_partition(s: State, v: VpRef) -> bool {
     s.partitions.contains_key(v.partition) && s.partitions[v.partition].apic
 }
 
+/// Whether a stage B `SET_VP_REGISTERS` entry for VP `cur`'s PIC origin takes `value`, over the
+/// VP as the call's earlier entries left it (`apic_entry`): 0, or 1 while the pending interruption
+/// is an external interrupt from vector 16 (`registers::pending_external`). It's opaque because
+/// every proof whose contract decodes hv's calls sees `apic_entry`: with the check inline,
+/// hv-partition's `policy_call` took 29.28 of its 30 rlimit units under Z3's seed 3, and with it
+/// here at most 19.14 over the default seed and seeds 1-13. `ports::fold::lemma_folded` reveals it.
+#[verifier::opaque]
+pub open spec fn origin_takes(cur: Vp, value: int) -> bool {
+    crate::abi::value_valid(cur, reg(name::PENDING_INTERRUPTION_ORIGIN), value) && (value == 1
+        ==> pending_external(reg_value(cur.regs, reg(name::PENDING_INTERRUPTION))))
+}
+
 /// One entry of a stage B `SET_VP_REGISTERS`, of `value` to register `id`, on VP `cur`, the VP as
 /// the call's earlier entries left it, after which the call writes `w` and leaves the VP's
 /// activity `activity` (docs/abi.md, "Stage B"): what the call writes and the activity after the
@@ -97,6 +110,9 @@ pub open spec fn apic_partition(s: State, v: VpRef) -> bool {
 /// - The pending interruption takes what it takes on its own, and clears the VP's PIC origin
 ///   (`PENDING_INTERRUPTION_ORIGIN`, hv's own register): a delivery that the VMM sets is the
 ///   vLAPIC's.
+/// - The PIC origin takes 0, or 1 while the pending interruption, as the earlier entries left it,
+///   is an external interrupt from vector 16 (`origin_takes`), which it marks the PIC's. So a call
+///   that restores the PIC's delivery sets the pending interruption first.
 /// - The others take what they take on their own (`abi::value_valid`).
 pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, value: int) -> Option<
     (Regs, Activity),
@@ -152,6 +168,12 @@ pub open spec fn apic_entry(cur: Vp, w: Regs, activity: Activity, id: RegId, val
     } else if id == reg(name::PENDING_INTERRUPTION) {
         if crate::abi::value_valid(cur, id, value) {
             Some((w.insert(id, value).insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0), activity))
+        } else {
+            None
+        }
+    } else if id == reg(name::PENDING_INTERRUPTION_ORIGIN) {
+        if origin_takes(cur, value) {
+            Some((w.insert(id, value), activity))
         } else {
             None
         }
