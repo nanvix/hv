@@ -1323,6 +1323,44 @@ fn a_stage_b_vp_takes_an_initial_apic_id_only_in_setup() {
     );
 }
 
+#[test]
+fn a_stage_b_vps_pic_origin_takes_a_pic_delivery_that_the_earlier_pairs_left() {
+    use hv_abi_verus::register::register_name::{
+        PENDING_INTERRUPTION as PENDING, PENDING_INTERRUPTION_ORIGIN as ORIGIN,
+    };
+    let mut t = child(3);
+    t.children[1].as_mut().unwrap().apic = true;
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    let read = |t: &Table| [PENDING.0, ORIGIN.0, RAX].map(|n| t.vps.get(1, 0, n));
+    let (pic, nmi) = (0x30_0001, 0x2_0005);
+    let invalid = Err(Error::Invalid(Reason::RegisterValue));
+    // A new VP owes no delivery, so the origin before the pending interruption fails the call.
+    assert_eq!(read(&t), [0, 0, 0]);
+    let restore = [(ORIGIN.0, 1), (PENDING.0, pic)];
+    assert_eq!(set_apic_registers(&mut t, 1, 0, &restore, &[]), invalid);
+    // The pending interruption first, then the origin, restores what a save read.
+    let restore = [(PENDING.0, pic), (ORIGIN.0, 1)];
+    assert_eq!(set_apic_registers(&mut t, 1, 0, &restore, &[]), Ok(()));
+    assert_eq!(read(&t), [pic, 1, 0]);
+    // Each pair sees what the earlier ones left: the origin alone marks the VP's delivery, which
+    // another register's pair keeps, and a later 0 or pending interruption unmarks it.
+    for (pairs, origin) in [
+        (&[(ORIGIN.0, 1), (RAX, 5)][..], 1),
+        (&[(ORIGIN.0, 1), (ORIGIN.0, 0)][..], 0),
+        (&[(ORIGIN.0, 1)][..], 1),
+        (&[(ORIGIN.0, 1), (PENDING.0, pic)][..], 0),
+    ] {
+        assert_eq!(set_apic_registers(&mut t, 1, 0, pairs, &[]), Ok(()));
+        assert_eq!(read(&t), [pic, origin, 5]);
+    }
+    // Over a delivery that isn't an external interrupt, or with another value than 0 and 1, the
+    // origin fails the call whole.
+    for pairs in [[(PENDING.0, nmi), (ORIGIN.0, 1)], [(RAX, 7), (ORIGIN.0, 2)]] {
+        assert_eq!(set_apic_registers(&mut t, 1, 0, &pairs, &[]), invalid);
+    }
+    assert_eq!(read(&t), [pic, 0, 5]);
+}
+
 /// GetVpState of the `APIC` state of stage B VP `index` of child `p` into `count` root pages from
 /// root page 0x40, with the register page's dirty fields `dirty`: its result, the size that it
 /// reports, and the first page as the root then finds it. The call holds no VP once it returns.

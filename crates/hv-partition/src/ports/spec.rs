@@ -270,25 +270,82 @@ pub open spec fn apic_written(v: Vp, w: Regs, activity: Activity) -> Vp {
     }
 }
 
-/// Name `n` is one of a stage B VP's registers (hv-spec's `decode::vp::vp_register`): one of
-/// v0's, IA32_APIC_BASE, `InitialApicId`, or one of the hypercall page's.
+/// Name `n` is one of a stage B VP's registers that SetVpRegisters' stage B fold takes: one of
+/// v0's, IA32_APIC_BASE, `InitialApicId`, the PIC origin, or one of the hypercall page's. hv-spec's
+/// `decode::vp::vp_register` names them all but the PIC origin.
 pub open spec fn stage_b_name(n: nat) -> bool {
     ||| known_register(n)
     ||| n == name::APIC_BASE.0
     ||| n == name::INITIAL_APIC_ID.0
+    ||| n == name::PENDING_INTERRUPTION_ORIGIN.0
     ||| page_registers().contains(n)
 }
 
 /// Each of SetVpRegisters' first `k` entries that names one of the record's registers, rather than
 /// the APIC side's (`apic_held`), holds a value that VP `v` may hold (hv-spec's
-/// `abi::value_valid`).
+/// `abi::value_valid`): one for the PIC origin as the earlier entries left the VP
+/// (`origins_valid`), and the others on their own (`record_values`).
 pub open spec fn record_valid(v: Vp, entries: Seq<(u32, u128)>, k: nat) -> bool {
+    record_values(v, entries, k) && origins_valid(v, entries, k)
+}
+
+/// Each of SetVpRegisters' first `k` entries that names one of the record's registers but the PIC
+/// origin holds a value that VP `v` may hold (hv-spec's `abi::value_valid`).
+pub open spec fn record_values(v: Vp, entries: Seq<(u32, u128)>, k: nat) -> bool {
     forall|j: int|
-        0 <= j < k && !apic_held(#[trigger] entries[j].0 as nat) ==> value_valid(
+        0 <= j < k && !apic_held(#[trigger] entries[j].0 as nat) && entries[j].0
+            != name::PENDING_INTERRUPTION_ORIGIN.0 ==> value_valid(
             v,
             entries[j].0 as nat,
             entries[j].1 as int,
         )
+}
+
+/// Each of SetVpRegisters' first `k` entries that sets VP `v`'s PIC origin sets it to 0, or to 1
+/// over an external interrupt from vector 16 in the pending interruption, as the record's earlier
+/// entries left it (`record_regs`): hv-spec's `decode::vp::apic_entry`. It's opaque, so that the
+/// calls that only hand it on don't unfold `record_regs` for it.
+#[verifier::opaque]
+pub open spec fn origins_valid(v: Vp, entries: Seq<(u32, u128)>, k: nat) -> bool {
+    forall|j: int|
+        #![trigger entries[j]]
+        0 <= j < k && entries[j].0 == name::PENDING_INTERRUPTION_ORIGIN.0 ==> {
+            ||| entries[j].1 == 0
+            ||| entries[j].1 == 1 && pending_external(
+                reg_value(
+                    v.regs.union_prefer_right(record_regs(entries, j as nat)),
+                    reg(name::PENDING_INTERRUPTION),
+                ),
+            )
+        }
+}
+
+/// The PIC origin that SetVpRegisters' first `k` entries leave: the last entry's for the origin,
+/// if no entry for the pending interruption, which clears it, comes after it.
+pub open spec fn origin_after(entries: Seq<(u32, u128)>, k: nat) -> Option<u128>
+    decreases k,
+{
+    if k == 0 {
+        None
+    } else if entries[k - 1].0 == name::PENDING_INTERRUPTION.0 {
+        None
+    } else if entries[k - 1].0 == name::PENDING_INTERRUPTION_ORIGIN.0 {
+        Some(entries[k - 1].1)
+    } else {
+        origin_after(entries, (k - 1) as nat)
+    }
+}
+
+/// Registers `regs` once a write of the PIC origin `origin`, if it's `Some`, marks the pending
+/// interruption the PIC's or the vLAPIC's (`Vps::set`, `marked`).
+pub open spec fn marked_origin(regs: Regs, origin: Option<u128>) -> Regs {
+    match origin {
+        Some(value) => regs.insert(
+            reg(name::PENDING_INTERRUPTION_ORIGIN),
+            marked(regs, value as int),
+        ),
+        None => regs,
+    }
 }
 
 /// The record's registers that SetVpRegisters' first `k` entries write, rather than the APIC

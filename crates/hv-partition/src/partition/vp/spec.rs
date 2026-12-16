@@ -17,7 +17,9 @@ use super::page::dirty_name;
 use crate::partition::Reason;
 use crate::partition::spec::mapped_writable;
 use crate::ports::Vps;
-use crate::ports::spec::{apic_fold, apic_held, record_regs, record_valid, root_page};
+use crate::ports::spec::{
+    apic_fold, apic_held, origin_after, record_regs, record_valid, root_page,
+};
 use crate::ports::vps::{
     CpuidEntry, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS,
     REFERENCE_TSC, RIP, TSC,
@@ -360,8 +362,8 @@ pub open spec fn set_registers<V: Vps>(s: State, v: VpRef, pairs: Regs, dirty: R
 }
 
 /// SetVpRegisters' input `pairs` for a stage B child name registers that the call sets: v0's, the
-/// hypercall page's, IA32_APIC_BASE, and `InitialApicId` (hv-spec's `decode::vp::vp_register`).
-/// The call takes the interrupt state that a dirty RIP clears.
+/// hypercall page's, IA32_APIC_BASE, `InitialApicId`, and the PIC origin (`stage_b_name`). The call
+/// takes the interrupt state that a dirty RIP clears.
 pub open spec fn apic_lists<V: Vps>(pairs: Seq<(u32, u128)>) -> bool {
     &&& V::known(INTERRUPT_STATE as nat)
     &&& forall|k: int|
@@ -371,11 +373,13 @@ pub open spec fn apic_lists<V: Vps>(pairs: Seq<(u32, u128)>) -> bool {
             ||| page_registers().contains(pairs[k].0 as nat)
             ||| pairs[k].0 == name::APIC_BASE.0
             ||| pairs[k].0 == name::INITIAL_APIC_ID.0
+            ||| pairs[k].0 == name::PENDING_INTERRUPTION_ORIGIN.0
         }
 }
 
 /// The input's `pairs` that name the record's registers rather than the APIC side's
-/// (`ports::spec::apic_held`), the first `k`'s, in their order: what the record's writes of a
+/// (`ports::spec::apic_held`), the first `k`'s, in their order, but those for the PIC origin,
+/// which the call writes after them (`ports::spec::origin_after`): what the record's writes of a
 /// stage B SetVpRegisters take.
 pub open spec fn record_entries(pairs: Seq<(u32, u128)>, k: nat) -> Seq<(u32, u128)>
     decreases k,
@@ -384,7 +388,8 @@ pub open spec fn record_entries(pairs: Seq<(u32, u128)>, k: nat) -> Seq<(u32, u1
         Seq::empty()
     } else {
         let rest = record_entries(pairs, (k - 1) as nat);
-        if apic_held(pairs[k - 1].0 as nat) {
+        if apic_held(pairs[k - 1].0 as nat) || pairs[k - 1].0
+            == name::PENDING_INTERRUPTION_ORIGIN.0 {
             rest
         } else {
             rest.push(pairs[k - 1])
@@ -395,19 +400,24 @@ pub open spec fn record_entries(pairs: Seq<(u32, u128)>, k: nat) -> Seq<(u32, u1
 /// The record's registers that a stage B SetVpRegisters' input `pairs` give
 /// (`ports::spec::record_regs`), as their record's pairs (`record_entries`) give them: the pairs'
 /// own for every name that the APIC side doesn't hold, with the pending interruption's PIC origin
-/// cleared if they set the pending interruption (`ports::spec::origin_kept`), and none that the
-/// side folds (`abi::apic::folded_name`). The table's calls hand such facts on as one, which a
-/// call's own query matches at little cost.
+/// cleared if they set the pending interruption (`ports::spec::origin_kept`), then set as the last
+/// pair for it sets it if no pair for the pending interruption follows
+/// (`ports::spec::origin_after`), and none that the side folds (`abi::apic::folded_name`). The
+/// table's calls hand such facts on as one, which a call's own query matches at little cost.
 pub open spec fn records_regs(pairs: Seq<(u32, u128)>) -> bool {
     let (rr, pr, er) = (
         record_regs(pairs, pairs.len()),
         regs_of(pairs),
         regs_of(record_entries(pairs, pairs.len())),
     );
-    &&& rr == if er.contains_key(reg(name::PENDING_INTERRUPTION)) {
+    let kept = if er.contains_key(reg(name::PENDING_INTERRUPTION)) {
         er.insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0)
     } else {
         er
+    };
+    &&& rr == match origin_after(pairs, pairs.len()) {
+        Some(value) => kept.insert(reg(name::PENDING_INTERRUPTION_ORIGIN), value as int),
+        None => kept,
     }
     &&& forall|n: nat|
         #![trigger rr.contains_key(n)]
