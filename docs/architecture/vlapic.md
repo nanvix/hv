@@ -297,7 +297,11 @@ A pending debug exception, which the entry delivers first, holds up sources 2 to
 
 Injecting the vLAPIC's vector moves it from the IRR to the ISR. A delivery that an exit cuts short comes back as the
 interrupted event, without a second move; one of the PIC's vector stays the PIC's in the VP's record, across
-dispatches too. One that an exit's handling displaces, before the VP ran any of its handler, because a delivery goes
+dispatches too. The VMM reads that mark as hv's own register, the PIC origin (`PENDING_INTERRUPTION_ORIGIN`), beside
+the pending interruption, and restores it after the pending interruption, so a VP that it saves and restores keeps
+its delivery's origin ([ABI](../abi.md#stage-b-hvs-apic-for-children)). The origin reads 1 only while the delivery to
+redo is an external interrupt that the record marks the PIC's, and any write of the pending interruption clears it.
+A delivery that an exit's handling displaces, before the VP ran any of its handler, because a delivery goes
 first, such as an exception that hv reflects or raises, goes back: the vector leaves the ISR for the IRR, an NMI pends
 again, and the PIC's vector goes back to the run page, never to the IRR, where it would bypass LINT0's entry and stay
 in the ISR, since the guest acknowledges the PIC. The run page holds one vector: should another one wait there, which
@@ -652,10 +656,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   per partition that the VMM sets when it creates the partition (provisional, orchestrator, 2026-12-04;
   `vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that
   frequency; until then the vLAPIC doesn't use it.
-- A VP's save and restore while hv owes it a PIC delivery: `SetVpRegisters` of the pending interruption that
-  `GetVpRegisters` read makes that delivery the VMM's interrupt, which an exit that later displaces it puts in the IRR
-  ([Running a stage B VP](#running-a-stage-b-vp)). hv is to expose the delivery's origin as a register of its own
-  (provisional, orchestrator, 2026-12-07; [#2102](https://github.com/nanvix/hv/issues/2102)).
+- #2050's model of a displaced delivery: a displaced redo is an `Untake` whose source is the PIC exactly when the
+  VP's PIC origin (`PENDING_INTERRUPTION_ORIGIN`) is set ([Running a stage B VP](#running-a-stage-b-vp)).
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

@@ -52,7 +52,7 @@ use crate::partition::vp::spec::{
 use crate::partition::{Error, Reason, TSC_OFFSET};
 use crate::ports::Vps;
 use crate::ports::fold::lemma_folded;
-use crate::ports::spec::{apic_fold, record_regs, stage_b_name};
+use crate::ports::spec::{apic_fold, apic_name, record_regs, stage_b_name};
 use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, TSC};
 
 verus! {
@@ -608,8 +608,7 @@ pub(super) proof fn lemma_apic_set_lists<V: Vps>(pre: State, p: Seq<u8>, all: Se
     vp_proofs::lemma_assocs(p, all, le_u32(p, 12) as nat);
     assert forall|k: int| 0 <= k < pairs.len() implies stage_b_name(#[trigger] pairs[k].0 as nat)
         && (V::known(pairs[k].0 as nat) || page_registers().contains(pairs[k].0 as nat)
-        || pairs[k].0 == register_name::APIC_BASE.0 || pairs[k].0
-        == register_name::INITIAL_APIC_ID.0) by {
+        || apic_name(pairs[k].0 as nat)) by {
         assert(pairs[k] == assoc_at(p, k));
     }
     assert forall|n: nat| dirty_name(n) implies #[trigger] V::known(n) by {

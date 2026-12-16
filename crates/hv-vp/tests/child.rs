@@ -873,6 +873,45 @@ fn a_displaced_pic_vector_is_lost_where_the_vmm_left_another_in_the_run_page() {
     read(&hv, |l| assert_eq!(l.vlapic.pending(), None));
 }
 
+/// The ISR's and the IRR's words of the vLAPIC in `hv`'s slot.
+fn isr_irr(hv: &Hv) -> Vec<Option<u64>> {
+    read(hv, |l| {
+        (0x810..0x818)
+            .chain(0x820..0x828)
+            .map(|m| l.vlapic.rdmsr(m))
+            .collect()
+    })
+}
+
+#[test]
+fn a_restored_delivery_that_an_exit_displaces_goes_where_its_pic_origin_says() {
+    // The record as the VP port's restore leaves it (`vps.rs`), owing the delivery that the save
+    // read: the PIC's where the save read an origin of 1, and the vLAPIC's where it read 0. A #DB
+    // that hv reflects then displaces it: the PIC's goes back to the run page and leaves the
+    // vLAPIC's ISR and IRR as they were, and the vLAPIC's goes into the IRR.
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    for pic in [true, false] {
+        let (mut cpu, mut rec) = child([raised(1, None, 0x4000, interrupt)]);
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        (rec.redo, rec.redo_pic) = (Some(interrupt), pic);
+        let mut hv = Hv::default();
+        stage_b(&mut rec, &hv, Some(extint(&[])));
+        let before = isr_irr(&hv);
+        let (stop, page) = run_b(&mut cpu, &mut rec, &mut hv, None);
+        assert_eq!(stop, Stop::Interrupted);
+        if pic {
+            assert_eq!(page, Some(0x30));
+            assert_eq!(isr_irr(&hv), before);
+        } else {
+            assert_eq!(page, None);
+            read(&hv, |l| {
+                assert_eq!(l.vlapic.pending(), Some(0x30));
+                assert_eq!(l.vlapic.rdmsr(0x811), Some(0), "not in the ISR");
+            });
+        }
+    }
+}
+
 #[test]
 fn a_stage_b_vmms_window_waits_for_lint0_and_the_run_pages_vector_and_is_the_vmms() {
     let windows = Some(Windows {

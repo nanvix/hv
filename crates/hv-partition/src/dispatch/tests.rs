@@ -558,24 +558,29 @@ fn get_vp_registers_names_the_hypercall_pages_registers_only_while_hv_keeps_the_
 }
 
 #[test]
-fn get_vp_registers_names_ia32_apic_base_and_initial_apic_id_only_for_a_stage_b_child() {
+fn get_vp_registers_names_the_apic_registers_and_the_pic_origin_only_for_a_stage_b_child() {
     let (base, id) = (register_name::APIC_BASE.0, register_name::INITIAL_APIC_ID.0);
-    let page = get_registers(1, 0, 2, &[id, base]);
+    let origin = register_name::PENDING_INTERRUPTION_ORIGIN.0;
     let mut out = [0xff; PAGE_SIZE];
     let mut t = child_with_vp(false);
-    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
-    assert_eq!((st, length), (code::UNKNOWN_REGISTER_NAME, 0));
+    for name in [id, base, origin] {
+        let page = get_registers(1, 0, 1, &[name]);
+        let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+        assert_eq!((st, length), (code::UNKNOWN_REGISTER_NAME, 0));
+    }
     // A stage B child's VP 0 starts with the BSP's IA32_APIC_BASE and ID 0, which its APIC side
-    // holds.
+    // holds, and owes no PIC delivery.
+    let page = get_registers(1, 0, 3, &[id, base, origin]);
     let mut t = table(2);
     assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
     t.stage_b(1);
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
-    assert_eq!((st, length), (code::SUCCESS, 32));
+    assert_eq!((st, length), (code::SUCCESS, 48));
     assert_eq!(out[..16], 0u128.to_le_bytes());
     assert_eq!(out[16..32], 0xfee0_0900u128.to_le_bytes());
+    assert_eq!(out[32..48], 0u128.to_le_bytes());
 }
 
 /// SET_VP_REGISTERS' input for VP `index` of child `p`: the count `count`, and `assocs`, each a
@@ -610,6 +615,15 @@ fn set_vp_registers_takes_the_last_value_per_name_and_checks_every_value_first()
         ),
         (
             set_registers(1, 0, 2, &[(rax, 4, 0), (0x0009_9999, 0, 0)]),
+            code::UNKNOWN_REGISTER_NAME,
+        ),
+        (
+            set_registers(
+                1,
+                0,
+                1,
+                &[(register_name::PENDING_INTERRUPTION_ORIGIN.0, 0, 0)],
+            ),
             code::UNKNOWN_REGISTER_NAME,
         ),
         (
@@ -807,6 +821,43 @@ fn set_vp_registers_takes_initial_apic_id_for_a_stage_b_child_in_setup_only() {
     assert_eq!((st, length), (code::SUCCESS, 32));
     assert_eq!(out[..16], 3u128.to_le_bytes());
     assert_eq!(out[16..32], 7u128.to_le_bytes());
+}
+
+#[test]
+fn set_vp_registers_takes_a_stage_b_vps_pic_origin_after_its_pending_interruption() {
+    let (pending, origin) = (
+        register_name::PENDING_INTERRUPTION.0,
+        register_name::PENDING_INTERRUPTION_ORIGIN.0,
+    );
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    t.stage_b(1);
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    // A 1 needs an external interrupt pending at its turn: before the pending interruption, on a
+    // VP that owes nothing, it fails the call, which writes nothing; after it, the call restores
+    // the PIC's delivery that a save read.
+    let page = get_registers(1, 0, 2, &[pending, origin]);
+    let mut out = [0xff; PAGE_SIZE];
+    for (pairs, status, read) in [
+        (
+            [(origin, 1, 0), (pending, 0x30_0001, 0)],
+            code::INVALID_REGISTER_VALUE,
+            (0, 0),
+        ),
+        (
+            [(pending, 0x30_0001, 0), (origin, 1, 0)],
+            code::SUCCESS,
+            (0x30_0001, 1),
+        ),
+    ] {
+        let set = set_registers(1, 0, 2, &pairs);
+        assert_eq!(t.set_vp_registers_call(pre(), ME, &set).0, status);
+        let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+        assert_eq!((st, length), (code::SUCCESS, 32));
+        assert_eq!(out[..16], u128::to_le_bytes(read.0));
+        assert_eq!(out[16..32], u128::to_le_bytes(read.1));
+    }
 }
 
 /// The VMCALL registers of a call with code `code`, fast if `fast`, and RDX and R8 `rdx` and `r8`.

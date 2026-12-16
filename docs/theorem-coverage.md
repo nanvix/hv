@@ -794,8 +794,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the side's write of the internal activity state sets the VP's activity (#2159). The dispatcher's SetVpRegisters
     hands a stage B VP's call to it (`set_apic_registers_call`), which runs as hv-spec's stage B decoding says
     (`decode::vp::folded`): `InitialApicId` fails a finalized child's call with INVALID_PARTITION_STATE, and a value
-    that the fold refuses fails the call with INVALID_REGISTER_VALUE (#2159). GetVpState and SetVpState take a stage B
-    VP's XSAVE state as a stage A VP's, since it names no register that the APIC side holds or derives (#2159).
+    that the fold refuses fails the call with INVALID_REGISTER_VALUE (#2159). Both register calls name a stage B VP's
+    PIC origin, hv's own register (#2102): GetVpRegisters reads it as the VP's view holds it, and SetVpRegisters checks
+    each of its pairs against the pending interruption as the call's earlier pairs left it (`decode::vp::apic_entry`),
+    then writes the origin that the pairs leave after the record's other registers. GetVpState and SetVpState take a
+    stage B VP's XSAVE state as a stage A VP's, since it names no register that the APIC side holds or derives (#2159).
     The table's GetVpState and SetVpState of a held stage B VP's `APIC` state (`Partitions::get_vp_apic_state`,
     `set_vp_apic_state`) read it through the VP port (`Vps::get_apic_state`) into the first page that the call
     lists, as the model encodes it (`abi::encode::dwords`), and write it as the model's SetVpState of the state's

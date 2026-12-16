@@ -29,8 +29,9 @@ use crate::ports::fold::{
     lemma_apic_fold_names, lemma_origin_after, lemma_record_regs, lemma_set_state,
 };
 use crate::ports::spec::{
-    apic_fold, apic_held, apic_read, apic_written, marked_origin, origin_after, origin_kept,
-    origins_valid, pool_of, record_regs, record_valid, record_values, stage_b, stage_b_name,
+    apic_fold, apic_held, apic_name, apic_read, apic_written, marked_origin, origin_after,
+    origin_kept, origins_valid, pool_of, record_regs, record_valid, record_values, stage_b,
+    stage_b_name,
 };
 use crate::ports::vps::{ApicRegs, from_child};
 
@@ -177,8 +178,9 @@ proof fn lemma_record_prefix<V: Vps>(vp: Vp, pairs: Seq<(u32, u128)>, k: nat)
             let rec = rest.push(x);
             assert(rec.drop_last() =~= rest);
             assert(rec.last() == x);
-            assert(V::known(x.0 as nat) || page_registers().contains(x.0 as nat) || x.0
-                == name::APIC_BASE.0 || x.0 == name::INITIAL_APIC_ID.0);
+            assert(V::known(x.0 as nat) || page_registers().contains(x.0 as nat) || apic_name(
+                x.0 as nat,
+            ));
             // The pair names v0's register or the hypercall page's.
             V::lemma_known_only();
             assert(x.0 as nat != o);

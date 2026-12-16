@@ -257,6 +257,13 @@ tests create stage B partitions. For such a partition:
     ESR write has latched yet, which a restore sets to 0 rather than to the ESR;
   - CPUID with TSC-deadline mode and, on AMD's hosts, without the extended APIC space;
   - no synthetic APIC MSRs or lazy EOI recommended to the guest, until hv takes them.
+- **Saving a VP.** `virt_hv` refuses to save a VP's activity while an event is in flight, failing with
+  `NotSupported`, and refuses to restore pending events, so a saved stage B VP never owes a PIC delivery yet. Once
+  it saves such events, it must save hv's PIC origin (`PENDING_INTERRUPTION_ORIGIN`) beside the pending interruption,
+  and restore the pending interruption first, then the origin, in one `SetVpRegisters` or two
+  ([ABI](../abi.md#stage-b-hvs-apic-for-children)): the origin takes 1 only over a pending external interrupt, and a
+  write of the pending interruption clears it. A delivery restored without its origin is the vLAPIC's, which an exit
+  that displaces it puts in the IRR.
 
 ## The Hyper-V interface
 

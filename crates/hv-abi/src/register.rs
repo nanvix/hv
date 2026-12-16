@@ -179,9 +179,13 @@ impl RegisterName {
     /// stage B VP's [`Self::PENDING_INTERRUPTION`] is the PIC's: an external interrupt that hv
     /// took from the run page's injection, whose delivery an exit cut short. An exit that
     /// displaces such a delivery gives its vector back to the run page's injection, not to the
-    /// vLAPIC's IRR. Bits 127:1 are reserved. It reads 0 while the pending interruption is the
-    /// vLAPIC's, as one that the VMM sets is, or while nothing is pending. The register calls don't
-    /// name it yet: they fail with `UNKNOWN_REGISTER_NAME`.
+    /// vLAPIC's IRR, unless the VMM left another vector there, which keeps its place: then the
+    /// displaced one is lost. Bits 127:1 are reserved. It reads 0 while the pending interruption is
+    /// the vLAPIC's, as one that the VMM sets is, or while nothing is pending. A stage B VP's
+    /// `SetVpRegisters` takes 0, or 1 while the pending interruption, as the call's earlier pairs
+    /// left it, is an external interrupt from vector 16, and a later pair for the pending
+    /// interruption clears it, so a VMM restores the pending interruption first, then this
+    /// register; a stage A VP's register calls fail it with `UNKNOWN_REGISTER_NAME`.
     pub const PENDING_INTERRUPTION_ORIGIN: Self = Self(0x8001_0002);
 }
 
