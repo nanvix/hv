@@ -44,7 +44,8 @@ pub struct Record<B> {
     /// The delivery to redo is the PIC's interrupt, from a stage B VP's run page, which hv injected
     /// and an exit cut short: if an exit's handling displaces it, it goes back to the run page,
     /// never to the vLAPIC (`child::Pic`). hv sets it along with `redo`, which a run does as each of
-    /// its entries ends.
+    /// its entries ends. A write of the VP's PIC origin sets it alone (`vps::regs::write_origin`):
+    /// it counts only while `redo` is an external interrupt from vector 16 (`child::pic_of`).
     pub redo_pic: bool,
     /// The exception that the VMM asks hv to deliver at the VP's next entry, as an emulator raises
     /// it: the ABI's pending event 0, in its TLFS format (`PendingException`), or 0 if none.

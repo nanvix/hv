@@ -4,7 +4,8 @@
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, kept, set_irr};
 use hv_spec::abi::decode::vp::{apic_entry, known_register};
-use hv_spec::abi::{reg, value_valid};
+use hv_spec::abi::registers::pending_external;
+use hv_spec::abi::{reg, reg_value, value_valid};
 use hv_spec::hypercall::vp::{page_registers, unlatched};
 use hv_spec::prim::*;
 use hv_spec::state::*;
@@ -185,6 +186,18 @@ pub open spec fn set_regs(vp: Vp, n: nat, value: int) -> Regs {
         vp.regs.insert(n, value).insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0)
     } else {
         vp.regs.insert(n, value)
+    }
+}
+
+/// The PIC origin that a write of `value` gives a stage B VP whose registers are `regs`
+/// (`Vps::set`): 1 if `value` is 1 and the pending interruption is an external interrupt from
+/// vector 16 (hv-spec's `abi::registers::pending_external`), and 0 otherwise, as hv-vp's view of
+/// the VP's record has it.
+pub open spec fn marked(regs: Regs, value: int) -> int {
+    if value == 1 && pending_external(reg_value(regs, reg(name::PENDING_INTERRUPTION))) {
+        1
+    } else {
+        0
     }
 }
 

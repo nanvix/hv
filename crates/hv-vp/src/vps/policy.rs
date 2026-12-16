@@ -113,7 +113,8 @@ impl Limits {
 
 /// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`: one of
 /// v0's registers, or of the partition's synthetic MSRs', which take any 64-bit value but the
-/// hypercall MSR's and the reference TSC MSR's reserved bits.
+/// hypercall MSR's and the reference TSC MSR's reserved bits, or the pending interruption's PIC
+/// origin, which takes 0 or 1.
 pub fn check(
     limits: &Limits,
     n: u32,
@@ -122,12 +123,19 @@ pub fn check(
 ) -> (ok: bool)
     requires
         limits_ok(cpuid, *limits),
-        known_register(n as nat) || page_registers().contains(n as nat),
+        known_register(n as nat) || page_registers().contains(n as nat) || n
+            == name::PENDING_INTERRUPTION_ORIGIN.0,
     ensures
         ok == value_valid(cpuid, n as nat, value as int),
 {
     proof {
         lemma_limits_ok(cpuid, *limits);
+    }
+    if n == name::PENDING_INTERRUPTION_ORIGIN.0 {
+        proof {
+            registers::proofs::lemma_origin_valid(cpuid, value as int);
+        }
+        return value < 2;
     }
     if n == name::HYPERCALL.0 {
         proof {

@@ -53,7 +53,9 @@ use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use super::spec::{apic_fold, apic_held, apic_read, apic_written, page_reads, set_regs, stage_b};
+use super::spec::{
+    apic_fold, apic_held, apic_read, apic_written, marked, page_reads, set_regs, stage_b,
+};
 #[cfg(verus_only)]
 use super::spec::{
     cpuid_of, keeps_page_of, keeps_tsc_page_of, msr_set, pool_of, retabled, root_page,
@@ -96,6 +98,10 @@ pub const GUEST_OS_ID: u32 = 0x0009_0002;
 /// The reference TSC MSR's register name (hv-abi's `RegisterName::REFERENCE_TSC`), the reference
 /// TSC page's register, which a child's VPs share too.
 pub const REFERENCE_TSC: u32 = 0x0009_0017;
+
+/// The pending interruption's PIC origin's register name (hv-abi's
+/// `RegisterName::PENDING_INTERRUPTION_ORIGIN`), hv's own, which only a stage B VP has.
+pub const PENDING_INTERRUPTION_ORIGIN: u32 = 0x8001_0002;
 
 /// The dwords of a stage B VP's `APIC` state (hv-abi's `InterruptControllerState`, hv-spec's
 /// `abi::apic::state::DWORDS`), which `Vps::get_apic_state` and `Vps::set_apic_state` take.
@@ -724,7 +730,8 @@ pub trait Vps: Sized {
 
     /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:
     /// its child is in setup, or the lock holder holds it. A register that the VP's state doesn't
-    /// hold reads as its reset value.
+    /// hold reads as its reset value. A stage B VP's PIC origin (`PENDING_INTERRUPTION_ORIGIN`)
+    /// reads as its view holds it, too.
     fn get(&self, p: u16, i: u32, name: u32) -> (value: u128)
         requires
             self.wf(),
@@ -732,7 +739,9 @@ pub trait Vps: Sized {
             self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
                 VpRef { partition: p as nat, index: i as nat },
             ),
-            Self::known(name as nat),
+            Self::known(name as nat) || name == PENDING_INTERRUPTION_ORIGIN && stage_b(
+                self.vps(p as nat)[i as nat],
+            ),
             name != TSC,
         ensures
             value as int == if self.vps(p as nat)[i as nat].regs.contains_key(name as nat) {
@@ -1260,20 +1269,23 @@ pub trait Vps: Sized {
             r == keeps_tsc_page_of(self.msrs(p as nat)),
     ;
 
-    /// Whether register `name` of VP `i` of child `p`, one of v0's or of the hypercall page's,
-    /// may hold `value`.
+    /// Whether register `name` of VP `i` of child `p`, one of v0's, of the hypercall page's, or the
+    /// PIC origin, may hold `value`.
     fn check(&self, p: u16, i: u32, name: u32, value: u128) -> (ok: bool)
         requires
             self.wf(),
             self.vps(p as nat).contains_key(i as nat),
-            Self::known(name as nat) || page_registers().contains(name as nat),
+            Self::known(name as nat) || page_registers().contains(name as nat) || name
+                == PENDING_INTERRUPTION_ORIGIN,
         ensures
             ok == Self::value_valid(self.vps(p as nat)[i as nat].cpuid, name as nat, value as int),
     ;
 
     /// Sets register `name`, which isn't the TSC, of VP `i` of child `p`, which is still, to
     /// `value`, which it may hold. A write of a stage B VP's pending interruption clears its PIC
-    /// origin (`spec::set_regs`).
+    /// origin (`spec::set_regs`). A write of a stage B VP's PIC origin, which isn't one of v0's
+    /// registers, marks the pending interruption the PIC's only if it's an external interrupt from
+    /// vector 16 (`spec::marked`).
     fn set(&mut self, p: u16, i: u32, name: u32, value: u128)
         requires
             old(self).wf(),
@@ -1281,7 +1293,9 @@ pub trait Vps: Sized {
             old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
                 VpRef { partition: p as nat, index: i as nat },
             ),
-            Self::known(name as nat),
+            Self::known(name as nat) || name == PENDING_INTERRUPTION_ORIGIN && stage_b(
+                old(self).vps(p as nat)[i as nat],
+            ),
             name != TSC,
             Self::value_valid(old(self).vps(p as nat)[i as nat].cpuid, name as nat, value as int),
         ensures
@@ -1292,7 +1306,14 @@ pub trait Vps: Sized {
                 let vp = old(self).vps(p as nat)[i as nat];
                 final(self).vps(p as nat) == old(self).vps(p as nat).insert(
                     i as nat,
-                    Vp { regs: set_regs(vp, name as nat, value as int), ..vp },
+                    Vp {
+                        regs: if Self::known(name as nat) {
+                            set_regs(vp, name as nat, value as int)
+                        } else {
+                            vp.regs.insert(name as nat, marked(vp.regs, value as int))
+                        },
+                        ..vp
+                    },
                 )
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),

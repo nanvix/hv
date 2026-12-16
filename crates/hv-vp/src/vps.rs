@@ -33,7 +33,7 @@ use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
 use hv_partition::ports::spec::{
     apic_fold, apic_held, apic_read, apic_written, cpuid_of, keeps_page_of, keeps_tsc_page_of,
-    msr_set, pool_of, retabled, set_regs, stage_b,
+    marked, msr_set, pool_of, retabled, set_regs, stage_b,
 };
 use hv_partition::ports::vps::{APIC_STATE_DWORDS, ApicRegs, CpuidEntry, Running, Vps};
 use hv_partition::ports::{AddressSpace, NoMemory};
@@ -2817,7 +2817,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     fn set(&mut self, p: u16, i: u32, n: u32, value: u128) {
         let ghost before = *self;
         let ghost vp = self.vps_of(p as nat)[i as nat];
-        let ghost vp2 = Vp { regs: set_regs(vp, n as nat, value as int), ..vp };
+        let ghost vp2 = Vp {
+            regs: if known_register(n as nat) {
+                set_regs(vp, n as nat, value as int)
+            } else {
+                vp.regs.insert(n as nat, marked(vp.regs, value as int))
+            },
+            ..vp
+        };
         proof {
             assert(before.part_wf(p as nat));
             assert(before.present(p as nat, i as nat));
