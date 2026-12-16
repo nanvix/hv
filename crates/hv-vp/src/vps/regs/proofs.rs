@@ -100,7 +100,9 @@ pub proof fn lemma_sse_bit(s: Seq<u8>, off: int)
 
 /// Writing XMM register `k`'s bytes, as `regs::write_xmm` does, from area `before`: `cleared` is
 /// `before` with SSE's bit of XSTATE_BV set, and the XMM registers zeroed if it was clear; `mid`
-/// and `after` write the value's halves.
+/// and `after` write the value's halves. It has a solver of its own: in the module's, its cost
+/// moved with the other lemmas', past rlimit 10 under some seeds.
+#[verifier::spinoff_prover]
 pub proof fn lemma_xmm_written(
     before: Seq<u8>,
     cleared: Seq<u8>,
