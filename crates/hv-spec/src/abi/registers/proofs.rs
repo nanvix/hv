@@ -80,4 +80,12 @@ pub proof fn lemma_origin_valid(t: Table, value: int)
     reveal(register_value_valid);
 }
 
+/// A pending interruption that holds nothing is no external interrupt (`pending_external`).
+pub proof fn lemma_none_external()
+    ensures
+        !pending_external(0),
+{
+    reveal(pending_external);
+}
+
 } // verus!

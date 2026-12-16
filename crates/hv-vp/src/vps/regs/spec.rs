@@ -11,6 +11,7 @@ use hv_partition::ports::vps::TSC;
 use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u64, le_u128};
+use hv_spec::abi::registers::pending_external;
 use hv_spec::abi::xsave::{XSAVE_REST, mxcsr_byte, mxcsr_init, rest};
 use hv_spec::abi::{reg, reg_value};
 use hv_spec::prim::{RegId, Regs};
@@ -625,9 +626,25 @@ pub open spec fn written<B: ControlBlock>(
 }
 
 /// The names of the registers that a record holds: every register of v0's but the TSC, whose
-/// value is its partition's, and the XSAVE state but its XMM registers (`xsave::XSAVE_REST`).
+/// value is its partition's, the XSAVE state but its XMM registers (`xsave::XSAVE_REST`), and the
+/// pending interruption's PIC origin (`origin`).
 pub open spec fn names() -> Set<RegId> {
-    Set::<nat>::range(0, 0x9_0000).filter(|n: nat| known_register(n) && n != TSC).insert(XSAVE_REST)
+    Set::<nat>::range(0, 0x9_0000).filter(|n: nat| known_register(n) && n != TSC).insert(
+        XSAVE_REST,
+    ).insert(name::PENDING_INTERRUPTION_ORIGIN.0 as nat)
+}
+
+/// The PIC origin of record `rec`'s pending interruption (hv-abi's `PENDING_INTERRUPTION_ORIGIN`):
+/// 1 for a stage B VP whose delivery to redo is an external interrupt from vector 16, which the
+/// record marks the PIC's, as the VP's run takes the PIC's vector (`child::pic_of`), and 0
+/// otherwise. It reads the delivery as the pending interruption's value, which the record's
+/// writes of other places keep (`moved`).
+pub open spec fn origin<B: ControlBlock>(rec: Record<B>) -> int {
+    if rec.apic && rec.redo_pic && pending_external(at(rec, Loc::Pending)) {
+        1
+    } else {
+        0
+    }
 }
 
 /// The registers that record `rec`, whose XSAVE area holds components `features`, holds.
@@ -637,6 +654,8 @@ pub open spec fn held<B: ControlBlock>(rec: Record<B>, features: u64) -> Regs {
         |n: RegId|
             if n == XSAVE_REST {
                 rest(features, area(rec)) as int
+            } else if n == name::PENDING_INTERRUPTION_ORIGIN.0 {
+                origin(rec)
             } else {
                 value(rec, n)
             },
@@ -644,14 +663,16 @@ pub open spec fn held<B: ControlBlock>(rec: Record<B>, features: u64) -> Regs {
 }
 
 /// Record `rec`, whose XSAVE area holds components `features`, holds registers `regs`: each
-/// register of v0's but the TSC, and the rest of the XSAVE state, reads from it as `regs` has it,
-/// or as its reset value if `regs` doesn't hold it. A stage B VP's IA32_TSC_DEADLINE is its APIC
-/// side's, which its record doesn't hold (`refreshed_b`).
+/// register of v0's but the TSC, the rest of the XSAVE state, and the pending interruption's PIC
+/// origin, reads from it as `regs` has it, or as its reset value if `regs` doesn't hold it. A
+/// stage B VP's IA32_TSC_DEADLINE is its APIC side's, which its record doesn't hold
+/// (`refreshed_b`).
 pub open spec fn holds<B: ControlBlock>(rec: Record<B>, features: u64, regs: Regs) -> bool {
     &&& forall|n: nat| #[trigger]
         known_register(n) && n != TSC && !(rec.apic && n == name::TSC_DEADLINE.0) ==> value(rec, n)
             == reg_value(regs, n)
     &&& rest(features, area(rec)) == reg_value(regs, XSAVE_REST)
+    &&& origin(rec) == reg_value(regs, name::PENDING_INTERRUPTION_ORIGIN.0 as nat)
 }
 
 /// VP `vp`'s registers and activity are those of record `rec`, whose XSAVE area holds components

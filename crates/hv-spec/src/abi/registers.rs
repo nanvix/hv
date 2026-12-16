@@ -296,6 +296,18 @@ pub open spec fn interruption_valid(value: int) -> bool {
     }
 }
 
+/// Pending-interruption value `value` is an external interrupt, pending, from vector 16: what a
+/// stage B VP's PIC origin (hv-abi's `PENDING_INTERRUPTION_ORIGIN`) can mark as the PIC's, as the
+/// VP's run takes the PIC's vector (docs/architecture/vlapic.md, "Running a stage B VP"). It's
+/// opaque, so that the views that read it don't bring its arithmetic into every proof that unfolds
+/// them.
+#[verifier::opaque]
+pub open spec fn pending_external(value: int) -> bool {
+    &&& value % 2 == 1
+    &&& (value / 2) % 8 == pending::EXTERNAL_INTERRUPT as int
+    &&& (value / 0x1_0000) % 0x1_0000 >= 16
+}
+
 /// Pending-event value `value` (hv-abi's `PendingException`) is an exception that hv can deliver:
 /// zero if nothing is pending; otherwise with event type 0 (an exception) and the reserved bits
 /// 7:4 and 15:9 clear, a vector below 32 but not 2, an error code only for an exception that
