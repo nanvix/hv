@@ -1138,6 +1138,90 @@ pub(super) proof fn lemma_vp_ran(
     assert(abi_decode(s, w) == hc);
 }
 
+/// The inputs of a policy call (class 4) with VMCALL registers `regs` and input page `input`: the
+/// calls read no state, control or register page, and no guest memory.
+pub(super) open spec fn policy_inputs(regs: VmcallRegs, input: Seq<u8>) -> Inputs {
+    Inputs {
+        rcx: regs.rcx as nat,
+        rdx: regs.rdx as nat,
+        r8: regs.r8 as nat,
+        page: input,
+        state: Seq::empty(),
+        control: Seq::empty(),
+        registers: Seq::empty(),
+        guest: Map::empty(),
+    }
+}
+
+/// A policy call's run `r` (class 4), whose VMCALL registers `regs` passed the generic checks in
+/// `pre`, from CPU `cpu`, with input page `input`, which left `output` in the output buffer, ran
+/// as `vp_call` says (`vp_ran`): it ran from `pre` as the class's decoding says (`decode_policy`).
+/// Its contract names no other class's decoding, so `policy_call`'s proof doesn't unfold them.
+pub(super) proof fn lemma_policy_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>),
+)
+    requires
+        inv(pre),
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) / 0x100 == 4,
+        r.1 <= PAGE_SIZE,
+        r.4@ == pre,
+        r.5@ == r.2@,
+        simple_ran(pre, r.2@, decode_policy(policy_inputs(regs, input)), r.0, r.3@),
+        simple_wrote(
+            pre,
+            policy_inputs(regs, input),
+            decode_policy(policy_inputs(regs, input)),
+            r.0,
+            r.3@,
+            output,
+            r.1 as nat,
+        ),
+    ensures
+        vp_ran(pre, cpu, regs, input, output, r),
+{
+    let w = policy_inputs(regs, input);
+    hv_spec::env::proofs::lemma_runs_settle_refl(pre, cpu);
+    lemma_vp_codes(pre, w);
+    lemma_vp_ran(pre, pre, r.2@, cpu, w, decode_policy(w), r.0, r.3@, output, r.1 as nat);
+}
+
+/// `lemma_policy_ran` for the policy calls that write no output, SET_VP_CPUID, SET_MSR_POLICY and
+/// SET_HYPERCALL_POLICY, whatever output buffer `output` holds.
+pub(super) proof fn lemma_policy_set_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>),
+)
+    requires
+        inv(pre),
+        vp_checked(pre, regs),
+        ({
+            let c = code(regs.rcx as nat);
+            ||| c == value(SET_VP_CPUID)
+            ||| c == value(SET_MSR_POLICY)
+            ||| c == value(SET_HYPERCALL_POLICY)
+        }),
+        r.1 == 0,
+        r.3@ == Output::None,
+        r.4@ == pre,
+        r.5@ == r.2@,
+        simple_ran(pre, r.2@, decode_policy(policy_inputs(regs, input)), r.0, Output::None),
+    ensures
+        vp_ran(pre, cpu, regs, input, output, r),
+{
+    lemma_no_output(pre, policy_inputs(regs, input), r.0, Output::None, output);
+    lemma_policy_ran(pre, cpu, regs, input, output, r);
+}
+
 /// GET_VP_STATE's run `r` (`state::got`), whose VMCALL registers `regs` passed the generic checks
 /// in `pre`, from CPU `cpu`, with input page `input`, which left `output` in the output buffer, ran
 /// as `vp_call` says (`vp_ran`).

@@ -1214,8 +1214,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The policy calls (class 4), which `vp_call` hands over, by call code.
-    // Four adapters' contracts over hv-spec's whole decoding need more than the crate's budget.
-    #[verifier::rlimit(30)]
     fn policy_call(
         &mut self,
         pre: Ghost<State>,
@@ -1238,54 +1236,45 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, _cpu@, regs, input@, final(output)@, r),
     {
-        proof {
-            lemma_runs_settle_refl(pre@, _cpu@);
-        }
         let code = control::code(regs.rcx);
-        let ghost w = Inputs {
-            rcx: regs.rcx as nat,
-            rdx: regs.rdx as nat,
-            r8: regs.r8 as nat,
-            page: input@,
-            state: Seq::empty(),
-            control: Seq::empty(),
-            registers: Seq::empty(),
-            guest: Map::empty(),
-        };
+        let ghost w = proofs::policy_inputs(regs, input@);
         proof {
             proofs::lemma_vp_codes(pre@, w);
         }
         if code == GET_SUPPORTED_CPUID.0 {
             let (st, len, out) = self.supported_cpuid_call(pre, input, output);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_vp_ran(pre@, pre@, pre@, _cpu@, w, hc, st, out@, output@, len as nat);
+                proofs::lemma_policy_ran(
+                    pre@,
+                    _cpu@,
+                    regs,
+                    input@,
+                    output@,
+                    (st, len, pre, out, pre, pre),
+                );
             }
             (st, len, pre, out, pre, pre)
         } else if code == SET_VP_CPUID.0 {
             let (st, post) = self.cpuid_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         } else if code == SET_MSR_POLICY.0 {
             let (st, post) = self.msr_policy_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         } else {
             let (st, post) = self.hypercall_policy_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         }
     }
 }
