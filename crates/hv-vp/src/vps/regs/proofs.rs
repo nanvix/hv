@@ -7,11 +7,12 @@ use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::spec::le_bytes;
+use hv_partition::ports::spec::marked;
 use hv_partition::ports::vps::TSC;
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u16, le_u32, le_u64, le_u128};
 use hv_spec::abi::registers::{
-    EAX, EBX, ECX, Table, cr4_allowed, gate, interruption_valid, reports,
+    EAX, EBX, ECX, Table, cr4_allowed, gate, interruption_valid, pending_external, reports,
 };
 use hv_spec::abi::xsave::{XSAVE_REST, area_size, mxcsr_byte};
 use hv_spec::abi::{reg_value, register_value_valid, reset_value, segment, table};
@@ -19,6 +20,7 @@ use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
+use hv_virt::event::Injection;
 use hv_virt::guest::spec::{Guest, real_mode};
 use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 
@@ -655,6 +657,106 @@ pub proof fn lemma_set<B: ControlBlock>(
         assert(at(mid, Loc::Pending) == at(old, Loc::Pending));
     }
     assert(n != o);
+}
+
+/// Setting a stage B VP's PIC origin to `x` in a record that holds `regs` gives one that holds
+/// `regs` with the origin that the write marks (hv-partition's `ports::spec::marked`): the record
+/// marks its delivery to redo the PIC's if `x` is 1 (`regs::write_origin`), which the origin reads
+/// as 1 only over an external interrupt from vector 16.
+pub proof fn lemma_origin_set<B: ControlBlock>(
+    old: Record<B>,
+    new: Record<B>,
+    features: u64,
+    regs: Regs,
+    x: int,
+)
+    requires
+        holds(old, features, regs),
+        old.apic,
+        new == (Record { redo_pic: x == 1, ..old }),
+    ensures
+        holds(
+            new,
+            features,
+            regs.insert(name::PENDING_INTERRUPTION_ORIGIN.0 as nat, marked(regs, x)),
+        ),
+{
+    let (o, pi) = (name::PENDING_INTERRUPTION_ORIGIN.0 as nat, name::PENDING_INTERRUPTION.0 as nat);
+    let after = regs.insert(o, marked(regs, x));
+    assert forall|m: nat|
+        known_register(m) && m != TSC && !(new.apic && m
+            == name::TSC_DEADLINE.0) implies #[trigger] value(new, m) == reg_value(after, m) by {
+        assert(value(new, m) == value(old, m));
+        assert(m != o);
+    }
+    lemma_loc(pi);
+    assert(known_register(pi));
+    assert(value(old, pi) == reg_value(regs, pi));
+    assert(o != XSAVE_REST);
+}
+
+/// A record's PIC origin reads 1 (`spec::origin`) exactly when it's a stage B VP's that owes the
+/// PIC's external interrupt from vector 16: its delivery to redo is one, which the record marks the
+/// PIC's (`Record::redo_pic`), as the run tests it (`child::pic_of`). Otherwise it reads 0.
+pub proof fn lemma_origin_pic<B: ControlBlock>(rec: Record<B>)
+    ensures
+        origin(rec) == 0 || origin(rec) == 1,
+        origin(rec) == 1 <==> rec.apic && rec.redo_pic && (rec.redo matches Some(
+            Injection::Interrupt { vector },
+        ) && vector >= 16),
+{
+    lemma_origin_delivery(rec.redo);
+}
+
+/// Delivery `redo` is an external interrupt from vector 16 exactly when its pending-interruption
+/// value is one (hv-spec's `registers::pending_external`), as the PIC origin reads it
+/// (`spec::origin`, `regs::origin_of`).
+pub proof fn lemma_origin_delivery(redo: Option<Injection>)
+    ensures
+        pending_external(interruption(redo) as int) == (redo matches Some(
+            Injection::Interrupt { vector },
+        ) && vector >= 16),
+{
+    reveal(pending_external);
+    let v = interruption(redo);
+    assert(v % 2 == v & 1 && (v / 2) % 8 == (v >> 1u64) & 7 && (v / 0x1_0000) % 0x1_0000 == (v
+        >> 16u64) & 0xffff) by (bit_vector);
+    if let Some(e) = redo {
+        let (kind, vector, code, len) = match e {
+            Injection::Interrupt { vector } => (0u64, vector, None, 0u8),
+            Injection::Nmi => (2u64, 2u8, None, 0u8),
+            Injection::Exception { vector, error_code } => (3u64, vector, error_code, 0u8),
+            Injection::Software { vector, insn_len, exception } => (
+                if !exception {
+                    4u64
+                } else if vector == 1 {
+                    5u64
+                } else {
+                    6u64
+                },
+                vector,
+                None,
+                insn_len,
+            ),
+        };
+        assert(v == pending_bits(kind, vector, code, len));
+        let b = event_bits(kind, vector, len);
+        assert(b & 1 == 1 && (b >> 1u64) & 7 == kind && (b >> 16u64) & 0xffff == vector as u64)
+            by (bit_vector)
+            requires
+                kind < 8,
+                b == 1u64 | (kind << 1u64) | (((len & 0xf) as u64) << 5u64) | ((vector as u64)
+                    << 16u64),
+        ;
+        if let Some(c) = code {
+            let w = b | 0x10u64 | ((c as u64) << 32u64);
+            assert(w & 1 == b & 1 && (w >> 1u64) & 7 == (b >> 1u64) & 7 && (w >> 16u64) & 0xffff
+                == (b >> 16u64) & 0xffff) by (bit_vector)
+                requires
+                    w == b | 0x10u64 | ((c as u64) << 32u64),
+            ;
+        }
+    }
 }
 
 /// A record that differs from `old` only in its activity and the CPU that ran it last holds the

@@ -25,6 +25,7 @@ use hv_partition::ports::vps::{ApicRegs, Running};
 use hv_partition::ports::{HostRam, NoMemory, Vps};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
+use hv_virt::event::Injection;
 use hv_virt::guest::{Activity, Reg};
 use hv_vlapic::registers::Effect;
 use hv_vlapic::regs::VERSION;
@@ -1373,6 +1374,53 @@ fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
         assert_eq!(claim.get().block.activity(), Activity::Active);
         slot.park(claim);
         on_side(directory, 0, |l| assert_eq!(l.activity, side));
+    }
+}
+
+#[test]
+fn a_stage_b_vps_pic_origin_marks_only_an_external_interrupt_until_its_pending_one_is_written() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    let (pending, origin) = (
+        name::PENDING_INTERRUPTION.0,
+        name::PENDING_INTERRUPTION_ORIGIN.0,
+    );
+    let (nmi, ud, vector) = (0x2_0005, 0x6_0007, 0x30_0001);
+    // A new VP owes no redelivery, and the origin takes only 0 and 1.
+    assert_eq!(port.get(P, 0, origin), 0);
+    assert!(port.check(P, 0, origin, 0) && port.check(P, 0, origin, 1));
+    assert!(!port.check(P, 0, origin, 2));
+    // The origin marks no delivery but an external interrupt the PIC's.
+    for value in [0, nmi, ud] {
+        port.set(P, 0, pending, value);
+        port.set(P, 0, origin, 1);
+        assert_eq!(port.get(P, 0, origin), 0);
+    }
+    port.set(P, 0, pending, vector);
+    port.set(P, 0, origin, 1);
+    assert_eq!(port.get(P, 0, origin), 1);
+    // Another register's write keeps the mark, the origin's write of 0 drops it, and so does a
+    // write of the pending interruption, even of the same delivery: the vLAPIC's then.
+    port.set(P, 0, name::RAX.0, 5);
+    assert_eq!(port.get(P, 0, origin), 1);
+    port.set(P, 0, origin, 0);
+    assert_eq!(port.get(P, 0, origin), 0);
+    port.set(P, 0, origin, 1);
+    port.set(P, 0, pending, vector);
+    assert_eq!(port.get(P, 0, origin), 0);
+    // A held VP's mark is its record's, which its next run reads.
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 0);
+    for mark in [true, false] {
+        assert_eq!(port.hold(P, 0, ME), Ok(()));
+        port.set(P, 0, origin, u128::from(mark));
+        assert_eq!(port.get(P, 0, origin), u128::from(mark));
+        port.release();
+        let claim = slot.hold(CPU).expect("an idle VP");
+        let rec = claim.get();
+        assert_eq!(rec.redo, Some(Injection::Interrupt { vector: 0x30 }));
+        assert_eq!(rec.redo_pic, mark);
+        slot.park(claim);
     }
 }
 

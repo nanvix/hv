@@ -422,7 +422,11 @@ impl Vps for Directory {
     fn get(&self, p: u16, i: u32, name: u32) -> u128 {
         assert!(self.exists(p, i) && name != TSC);
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
-        match self.regs.get(&(p, i)).and_then(|regs| regs.get(&name)) {
+        let regs = self.regs.get(&(p, i));
+        if name == PENDING_INTERRUPTION_ORIGIN {
+            assert!(regs.is_some_and(stage_b), "a stage B VP's PIC origin");
+        }
+        match regs.and_then(|regs| regs.get(&name)) {
             Some(&value) => value,
             None => reset_value(name),
         }
@@ -746,14 +750,32 @@ impl Vps for Directory {
             REFERENCE_TSC => {
                 value <= u64::MAX.into() && value & u128::from(reference_tsc_msr::RESERVED) == 0
             }
+            PENDING_INTERRUPTION_ORIGIN => value < 2,
             _ => value != INVALID,
         }
     }
 
+    /// A write of a stage B VP's pending interruption clears its PIC origin, and a write of the
+    /// origin marks only an external interrupt from vector 16 the PIC's, as `Vps::set` has it.
     fn set(&mut self, p: u16, i: u32, name: u32, value: u128) {
         assert!(self.exists(p, i) && name != TSC && value != INVALID);
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
-        self.regs.entry((p, i)).or_default().insert(name, value);
+        let regs = self.regs.entry((p, i)).or_default();
+        if name == PENDING_INTERRUPTION_ORIGIN {
+            assert!(stage_b(regs) && value < 2, "a stage B VP's PIC origin");
+            let pending = regs
+                .get(&name::PENDING_INTERRUPTION.0)
+                .copied()
+                .unwrap_or(0);
+            let external =
+                pending & 1 == 1 && (pending >> 1) & 7 == 0 && (pending >> 16) & 0xffff >= 16;
+            regs.insert(name, u128::from(value == 1 && external));
+            return;
+        }
+        if name == name::PENDING_INTERRUPTION.0 && stage_b(regs) {
+            regs.remove(&PENDING_INTERRUPTION_ORIGIN);
+        }
+        regs.insert(name, value);
     }
 
     fn activate(&mut self, p: u16, i: u32) {
