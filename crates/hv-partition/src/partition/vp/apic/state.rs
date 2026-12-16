@@ -422,15 +422,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(()), Ghost(model::set_state(lin, v, regs, found.activity, 0)), Ghost(lin))
     }
 
-    /// The checks and writes of `set_vp_apic_state` on stage B VP `index` of child `slot`, which is
-    /// still, as `write_xsave` does them for the XSAVE state, once the VP's register page copy
-    /// `page` decoded to its dirty fields `changed`: it copies the `APIC` state from root page
+    /// The checks and writes of `set_vp_apic_state` for still stage B VP `index` of child `slot`,
+    /// done as `write_xsave` does them for the XSAVE state, once the VP's register page copy
+    /// `page` has decoded to its dirty fields `changed`. It copies the `APIC` state from root page
     /// `first` into `state` and checks it through the VP's APIC side (`Vps::set_apic_state`),
     /// which writes it only if the registers that the call takes from the page passed their checks
     /// too, and then writes those into the VP's record and rewrites the VP's register page. The
     /// side's hold finds the VP as `r.1`, where the call takes effect. The caller releases the VP
-    /// and proves the refinement: apart from `set_vp_apic_state`, the VP directory's checks and
-    /// writes are a query of their own, without hv-spec's state (#2367).
+    /// and proves the refinement. Taking them out of `set_vp_apic_state` gives the VP directory's
+    /// checks and writes a query of their own, without hv-spec's state (#2367).
     #[verifier::spinoff_prover]
     fn write_apic_state(
         &mut self,
