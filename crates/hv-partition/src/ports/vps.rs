@@ -53,7 +53,7 @@ use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use super::spec::{apic_fold, apic_held, apic_read, apic_written, page_reads, stage_b};
+use super::spec::{apic_fold, apic_held, apic_read, apic_written, page_reads, set_regs, stage_b};
 #[cfg(verus_only)]
 use super::spec::{
     cpuid_of, keeps_page_of, keeps_tsc_page_of, msr_set, pool_of, retabled, root_page,
@@ -1272,7 +1272,8 @@ pub trait Vps: Sized {
     ;
 
     /// Sets register `name`, which isn't the TSC, of VP `i` of child `p`, which is still, to
-    /// `value`, which it may hold.
+    /// `value`, which it may hold. A write of a stage B VP's pending interruption clears its PIC
+    /// origin (`spec::set_regs`).
     fn set(&mut self, p: u16, i: u32, name: u32, value: u128)
         requires
             old(self).wf(),
@@ -1291,7 +1292,7 @@ pub trait Vps: Sized {
                 let vp = old(self).vps(p as nat)[i as nat];
                 final(self).vps(p as nat) == old(self).vps(p as nat).insert(
                     i as nat,
-                    Vp { regs: vp.regs.insert(name as nat, value as int), ..vp },
+                    Vp { regs: set_regs(vp, name as nat, value as int), ..vp },
                 )
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),

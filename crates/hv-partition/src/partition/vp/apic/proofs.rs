@@ -18,7 +18,7 @@ use vstd::prelude::*;
 
 use super::super::super::spec::*;
 use super::super::page::dirty_name;
-use super::super::proofs::{lemma_regs_of_present, lemma_regs_of_take};
+use super::super::proofs::{lemma_regs_of_absent, lemma_regs_of_present, lemma_regs_of_take};
 use super::super::spec::{
     apic_checks, apic_lists, apic_registers, dirty_list, lists, page_taken, pages_mapped,
     pairs_valid, record_entries, record_regs_agree, records_regs, refreshed, regs_of, taken,
@@ -27,8 +27,8 @@ use super::super::spec::{
 use super::*;
 use crate::ports::fold::{lemma_apic_fold_names, lemma_record_regs, lemma_set_state};
 use crate::ports::spec::{
-    apic_fold, apic_held, apic_read, apic_written, pool_of, record_regs, record_valid, stage_b,
-    stage_b_name,
+    apic_fold, apic_held, apic_read, apic_written, origin_kept, pool_of, record_regs, record_valid,
+    stage_b, stage_b_name,
 };
 use crate::ports::vps::{ApicRegs, from_child};
 
@@ -92,8 +92,9 @@ pub(super) proof fn lemma_ids(part: Partition, ids: Seq<u32>, present: Seq<bool>
 /// The input's pairs that name the record's registers (`spec::record_entries`), the first `k`'s,
 /// as a stage B SetVpRegisters' `pairs`, which `apic_lists` names: they're v0's or the hypercall
 /// page's, they give the record's registers (`ports::spec::record_regs`), which are the pairs' own
-/// for every name that the APIC side doesn't hold, and VP `vp` may hold each of them exactly when
-/// the record's checks pass (`ports::spec::record_valid`).
+/// for every name that the APIC side doesn't hold, with the PIC origin cleared if they set the
+/// pending interruption, and VP `vp` may hold each of them exactly when the record's checks pass
+/// (`ports::spec::record_valid`).
 proof fn lemma_record_prefix<V: Vps>(vp: Vp, pairs: Seq<(u32, u128)>, k: nat)
     requires
         k <= pairs.len(),
@@ -105,7 +106,12 @@ proof fn lemma_record_prefix<V: Vps>(vp: Vp, pairs: Seq<(u32, u128)>, k: nat)
                 record_regs(pairs, k),
                 regs_of(pairs.take(k as int)),
             );
-            &&& regs_of(rec) == rr
+            let (pi, o) = (reg(name::PENDING_INTERRUPTION), reg(name::PENDING_INTERRUPTION_ORIGIN));
+            &&& rr == if regs_of(rec).contains_key(pi) {
+                regs_of(rec).insert(o, 0)
+            } else {
+                regs_of(rec)
+            }
             &&& pairs_valid::<V>(vp.cpuid, rec) == record_valid(vp, pairs, k)
             &&& forall|j: int|
                 #![trigger rec[j]]
@@ -114,8 +120,8 @@ proof fn lemma_record_prefix<V: Vps>(vp: Vp, pairs: Seq<(u32, u128)>, k: nat)
             &&& forall|n: nat|
                 #![trigger rr.contains_key(n)]
                 #![trigger pr.contains_key(n)]
-                !apic_held(n) ==> rr.contains_key(n) == pr.contains_key(n) && (rr.contains_key(n)
-                    ==> rr[n] == pr[n])
+                !apic_held(n) && n != o ==> rr.contains_key(n) == pr.contains_key(n) && (
+                rr.contains_key(n) ==> rr[n] == pr[n])
         }),
     decreases k,
 {
@@ -150,10 +156,19 @@ proof fn lemma_record_prefix<V: Vps>(vp: Vp, pairs: Seq<(u32, u128)>, k: nat)
         }
         if !apic_held(x.0 as nat) {
             let rec = rest.push(x);
+            let (pi, o) = (reg(name::PENDING_INTERRUPTION), reg(name::PENDING_INTERRUPTION_ORIGIN));
             assert(rec.drop_last() =~= rest);
             assert(rec.last() == x);
             assert(V::known(x.0 as nat) || page_registers().contains(x.0 as nat) || x.0
                 == name::APIC_BASE.0 || x.0 == name::INITIAL_APIC_ID.0);
+            // The pair names v0's register or the hypercall page's, so not the PIC origin.
+            V::lemma_known_only();
+            assert(x.0 as nat != o);
+            assert(record_regs(pairs, k) =~= if regs_of(rec).contains_key(pi) {
+                regs_of(rec).insert(o, 0)
+            } else {
+                regs_of(rec)
+            });
             assert forall|i: int| #![trigger rec[i]] 0 <= i < rec.len() implies !apic_held(
                 rec[i].0 as nat,
             ) && (V::known(rec[i].0 as nat) || page_registers().contains(rec[i].0 as nat)) by {
@@ -256,7 +271,8 @@ pub(super) proof fn lemma_apic_lists<V: Vps>(
 {
     lemma_record_entries::<V>(vstd::pervasive::arbitrary(), pairs@);
     assert forall|k: int| 0 <= k < changed@.len() implies V::known(#[trigger] changed@[k].0 as nat)
-        && changed@[k].0 != TSC && changed@[k].0 != INTERRUPT_STATE by {
+        && changed@[k].0 != TSC && changed@[k].0 != INTERRUPT_STATE && changed@[k].0
+        != name::PENDING_INTERRUPTION.0 by {
         assert(dirty_name(changed@[k].0 as nat));
     }
 }
@@ -395,6 +411,7 @@ pub(super) proof fn lemma_apic_unchecked<V: Vps>(
             }
         }),
         tsc_target_of(pre.partitions[v.partition], regs_of(pairs@), tsc_target),
+        lists::<V>(rec@, dirty@),
         !(pairs_valid::<V>(s.vp(v).cpuid, rec@) && valid_all::<V>(
             s.vp(v).cpuid,
             written(regs_of(dirty@), state, Map::empty()),
@@ -424,6 +441,22 @@ pub(super) proof fn lemma_apic_unchecked<V: Vps>(
             s.partitions[v.partition],
             call->regs,
         ) {
+            // The record's registers are its pairs', but for the PIC origin that a pending
+            // interruption's pair clears, which no pair or field names.
+            let (er, o) = (regs_of(rec@), reg(name::PENDING_INTERRUPTION_ORIGIN));
+            V::lemma_known_only();
+            V::lemma_known_pages();
+            assert(!hv_spec::abi::decode::vp::known_register(o) && !page_registers().contains(o));
+            lemma_regs_of_absent(rec@, o);
+            lemma_regs_of_absent(dirty, o);
+            assert forall|n: RegId| #[trigger]
+                written(regs_of(dirty), state, er).contains_key(n) implies V::value_valid(
+                s.vp(v).cpuid,
+                n,
+                written(regs_of(dirty), state, er)[n],
+            ) by {
+                assert(low.union_prefer_right(rr).contains_key(n));
+            }
             super::super::proofs::lemma_page_values(s.vp(v), low.union_prefer_right(rr));
             super::super::proofs::lemma_page_regs_valid(pre, v, s.vp(v), call->regs);
             assert(call->regs.contains_key(h) == rr.contains_key(h));
@@ -462,6 +495,7 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
         s == pre.with_vp(v, s.vp(v)),
         idle_child_vp(s, v),
         s.partitions[v.partition].apic,
+        stage_b(s.vp(v)),
         apic_fold(s.vp(v), pairs@, pairs@.len()) is Some,
         tsc_register() == TSC as nat,
         forall|vp: Vp, regs: Regs| #[trigger]
@@ -493,9 +527,13 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
             &&& record_regs_agree(call->regs, rr)
             &&& targets_mapped(pre.partitions[v.partition], call->regs, target, tsc_target)
             &&& Vp {
-                regs: y.regs.union_prefer_right(
-                    written(regs_of(dirty@), state, rr).remove(TSC as nat).remove_keys(
-                        page_registers(),
+                regs: origin_kept(
+                    y,
+                    rr,
+                    y.regs.union_prefer_right(
+                        written(regs_of(dirty@), state, rr).remove(TSC as nat).remove_keys(
+                            page_registers(),
+                        ),
                     ),
                 ),
                 ..y
@@ -519,6 +557,33 @@ pub(super) proof fn lemma_apic_set<V: Vps>(
     lemma_checked(low, w, rr);
     lemma_set_state(s.vp(v), w, act, low, rr);
     assert(written(regs_of(dirty), state, rr) =~= low.union_prefer_right(rr));
+    // The record's registers are its pairs' (`regs_of(rec@)`), with the PIC origin cleared if they
+    // set the pending interruption, which the VP may hold, and the VP is a stage B one.
+    let (er, o) = (regs_of(rec@), reg(name::PENDING_INTERRUPTION_ORIGIN));
+    let y = apic_written(s.vp(v), w, act);
+    V::lemma_abi();
+    hv_spec::abi::registers::proofs::lemma_origin_valid(s.vp(v).cpuid, 0);
+    assert(V::value_valid(s.vp(v).cpuid, o, 0));
+    assert forall|n: RegId| #[trigger]
+        low.union_prefer_right(rr).contains_key(n) implies V::value_valid(
+        s.vp(v).cpuid,
+        n,
+        low.union_prefer_right(rr)[n],
+    ) by {
+        if n != o || !er.contains_key(reg(name::PENDING_INTERRUPTION)) {
+            assert(written(regs_of(dirty), state, er).contains_key(n));
+        }
+    }
+    assert(stage_b(y));
+    assert(origin_kept(
+        y,
+        er,
+        y.regs.union_prefer_right(
+            written(regs_of(dirty), state, er).remove(TSC as nat).remove_keys(page_registers()),
+        ),
+    ) =~= y.regs.union_prefer_right(
+        low.union_prefer_right(rr).remove(TSC as nat).remove_keys(page_registers()),
+    ));
     super::super::proofs::lemma_page_values(s.vp(v), low.union_prefer_right(rr));
     super::super::proofs::lemma_page_regs_valid(pre, v, s.vp(v), call->regs);
     assert(!folded_name(TSC as nat) && !apic_held(TSC as nat));

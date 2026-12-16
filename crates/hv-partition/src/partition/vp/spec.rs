@@ -23,6 +23,7 @@ use crate::ports::vps::{
     REFERENCE_TSC, RIP, TSC,
 };
 use hv_spec::abi::apic::folded_name;
+use hv_spec::abi::reg;
 
 verus! {
 
@@ -393,17 +394,26 @@ pub open spec fn record_entries(pairs: Seq<(u32, u128)>, k: nat) -> Seq<(u32, u1
 
 /// The record's registers that a stage B SetVpRegisters' input `pairs` give
 /// (`ports::spec::record_regs`), as their record's pairs (`record_entries`) give them: the pairs'
-/// own for every name that the APIC side doesn't hold, and none that the side folds
-/// (`abi::apic::folded_name`). The table's calls hand such facts on as one, which a call's own
-/// query matches at little cost.
+/// own for every name that the APIC side doesn't hold, with the pending interruption's PIC origin
+/// cleared if they set the pending interruption (`ports::spec::origin_kept`), and none that the
+/// side folds (`abi::apic::folded_name`). The table's calls hand such facts on as one, which a
+/// call's own query matches at little cost.
 pub open spec fn records_regs(pairs: Seq<(u32, u128)>) -> bool {
-    let (rr, pr) = (record_regs(pairs, pairs.len()), regs_of(pairs));
-    &&& regs_of(record_entries(pairs, pairs.len())) == rr
+    let (rr, pr, er) = (
+        record_regs(pairs, pairs.len()),
+        regs_of(pairs),
+        regs_of(record_entries(pairs, pairs.len())),
+    );
+    &&& rr == if er.contains_key(reg(name::PENDING_INTERRUPTION)) {
+        er.insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0)
+    } else {
+        er
+    }
     &&& forall|n: nat|
         #![trigger rr.contains_key(n)]
         #![trigger pr.contains_key(n)]
-        !apic_held(n) ==> rr.contains_key(n) == pr.contains_key(n) && (rr.contains_key(n) ==> rr[n]
-            == pr[n])
+        !apic_held(n) && n != reg(name::PENDING_INTERRUPTION_ORIGIN) ==> rr.contains_key(n)
+            == pr.contains_key(n) && (rr.contains_key(n) ==> rr[n] == pr[n])
     &&& forall|n: RegId| #[trigger] rr.contains_key(n) ==> !folded_name(n)
 }
 
@@ -493,7 +503,7 @@ pub open spec fn pairs_valid<V: Vps>(
 
 /// SetVpRegisters' lists: the input's `pairs` name registers that v0 knows, or the hypercall
 /// page's, and the register page's dirty fields `dirty` name distinct ones that v0 knows, but
-/// neither the TSC nor the interrupt state.
+/// neither the TSC, the interrupt state, nor the pending interruption, which the page doesn't hold.
 pub open spec fn lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>) -> bool {
     &&& V::known(INTERRUPT_STATE as nat)
     &&& forall|k: int|
@@ -502,7 +512,7 @@ pub open spec fn lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>)
     &&& forall|k: int|
         #![trigger dirty[k]]
         0 <= k < dirty.len() ==> V::known(dirty[k].0 as nat) && dirty[k].0 != TSC && dirty[k].0
-            != INTERRUPT_STATE
+            != INTERRUPT_STATE && dirty[k].0 != name::PENDING_INTERRUPTION.0
     &&& forall|j: int, k: int|
         #![trigger dirty[j], dirty[k]]
         0 <= j < k < dirty.len() ==> dirty[j].0 != dirty[k].0

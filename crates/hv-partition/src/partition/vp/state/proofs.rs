@@ -162,6 +162,8 @@ pub(super) proof fn lemma_xsave_regs_cpuid(a: Vp, b: Vp, state: Seq<u8>)
 }
 
 /// Decoded XMM pairs and distinct dirty page fields are valid inputs to the register write loops.
+/// The XMM pairs don't set the pending interruption, so they keep a stage B VP's PIC origin
+/// (`ports::spec::origin_kept`).
 pub(super) proof fn lemma_xsave_lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Seq<(u32, u128)>)
     requires
         forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
@@ -174,17 +176,24 @@ pub(super) proof fn lemma_xsave_lists<V: Vps>(pairs: Seq<(u32, u128)>, dirty: Se
     ensures
         lists::<V>(pairs, dirty),
         lists::<V>(Seq::empty(), dirty),
+        !regs_of(pairs).contains_key(reg(name::PENDING_INTERRUPTION)),
 {
     assert(known_register(INTERRUPT_STATE as nat));
     assert forall|k: int| #![trigger dirty[k]] 0 <= k < dirty.len() implies V::known(
         dirty[k].0 as nat,
-    ) && dirty[k].0 != TSC && dirty[k].0 != INTERRUPT_STATE by {
+    ) && dirty[k].0 != TSC && dirty[k].0 != INTERRUPT_STATE && dirty[k].0
+        != name::PENDING_INTERRUPTION.0 by {
         assert(dirty_name(dirty[k].0 as nat));
         assert(known_register(dirty[k].0 as nat));
     }
     assert forall|k: int| 0 <= k < pairs.len() implies V::known(#[trigger] pairs[k].0 as nat) by {
         assert(known_register(pairs[k].0 as nat));
     }
+    assert forall|j: int| #![trigger pairs[j]] 0 <= j < pairs.len() implies pairs[j].0 as nat
+        != reg(name::PENDING_INTERRUPTION) by {
+        assert(pairs[j].0 as nat == xmm(j as nat));
+    }
+    super::super::proofs::lemma_regs_of_absent(pairs, reg(name::PENDING_INTERRUPTION));
 }
 
 /// The registers that a call takes from a register page whose dirty fields are `dirty`, which

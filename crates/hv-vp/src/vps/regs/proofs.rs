@@ -100,7 +100,9 @@ pub proof fn lemma_sse_bit(s: Seq<u8>, off: int)
 
 /// Writing XMM register `k`'s bytes, as `regs::write_xmm` does, from area `before`: `cleared` is
 /// `before` with SSE's bit of XSTATE_BV set, and the XMM registers zeroed if it was clear; `mid`
-/// and `after` write the value's halves.
+/// and `after` write the value's halves. It has a solver of its own: in the module's, its cost
+/// moved with the other lemmas', past rlimit 10 under some seeds.
+#[verifier::spinoff_prover]
 pub proof fn lemma_xmm_written(
     before: Seq<u8>,
     cleared: Seq<u8>,
@@ -590,7 +592,9 @@ pub proof fn lemma_valid_fits(t: Table, n: nat, value: int)
 }
 
 /// Setting register `n` to `x` in a record that holds `regs` gives one that holds `regs` with `n`
-/// at `x`, whatever the CPU that ran it last.
+/// at `x`, whatever the CPU that ran it last, and with a stage B VP's PIC origin cleared if `n` is
+/// its pending interruption, as the VP port's writes leave the VP (hv-partition's
+/// `ports::spec::set_regs`): the registers that a record holds don't include the origin.
 pub proof fn lemma_set<B: ControlBlock>(
     old: Record<B>,
     mid: Record<B>,
@@ -608,13 +612,27 @@ pub proof fn lemma_set<B: ControlBlock>(
         n != TSC,
         area_size(features) <= 4096,
     ensures
-        holds(new, features, regs.insert(n, x)),
+        holds(
+            new,
+            features,
+            if old.apic && n == name::PENDING_INTERRUPTION.0 {
+                regs.insert(n, x).insert(name::PENDING_INTERRUPTION_ORIGIN.0 as nat, 0)
+            } else {
+                regs.insert(n, x)
+            },
+        ),
 {
-    let after = regs.insert(n, x);
+    let o = name::PENDING_INTERRUPTION_ORIGIN.0 as nat;
+    let after = if old.apic && n == name::PENDING_INTERRUPTION.0 {
+        regs.insert(n, x).insert(o, 0)
+    } else {
+        regs.insert(n, x)
+    };
     assert forall|m: nat|
         known_register(m) && m != TSC && !(new.apic && m
             == name::TSC_DEADLINE.0) implies #[trigger] value(new, m) == reg_value(after, m) by {
         assert(value(new, m) == value(mid, m));
+        assert(m != o);
         if m != n {
             lemma_loc(m);
             if !(loc(m) is Zero) && loc(m) == loc(n) {
@@ -625,7 +643,7 @@ pub proof fn lemma_set<B: ControlBlock>(
         }
     }
     lemma_rest_kept(features, area(old), area(mid));
-    assert(n != XSAVE_REST);
+    assert(n != XSAVE_REST && o != XSAVE_REST);
 }
 
 /// A record that differs from `old` only in its activity and the CPU that ran it last holds the
