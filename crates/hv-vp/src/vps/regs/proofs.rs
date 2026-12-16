@@ -592,9 +592,9 @@ pub proof fn lemma_valid_fits(t: Table, n: nat, value: int)
 }
 
 /// Setting register `n` to `x` in a record that holds `regs` gives one that holds `regs` with `n`
-/// at `x`, whatever the CPU that ran it last, and with a stage B VP's PIC origin cleared if `n` is
-/// its pending interruption, as the VP port's writes leave the VP (hv-partition's
-/// `ports::spec::set_regs`): the registers that a record holds don't include the origin.
+/// at `x`, whatever the CPU that ran it last. A write of a stage B VP's pending interruption also
+/// clears the record's mark of the PIC's delivery (`regs::write`), and so its PIC origin, as the VP
+/// port's writes leave the VP (hv-partition's `ports::spec::set_regs`).
 pub proof fn lemma_set<B: ControlBlock>(
     old: Record<B>,
     mid: Record<B>,
@@ -607,6 +607,7 @@ pub proof fn lemma_set<B: ControlBlock>(
     requires
         holds(old, features, regs),
         written(old, mid, n, x),
+        mid.redo_pic == (old.redo_pic && loc(n) != Loc::Pending),
         new == (Record { last_cpu: new.last_cpu, ..mid }),
         known_register(n),
         n != TSC,
@@ -644,6 +645,16 @@ pub proof fn lemma_set<B: ControlBlock>(
     }
     lemma_rest_kept(features, area(old), area(mid));
     assert(n != XSAVE_REST && o != XSAVE_REST);
+    // The origin reads the pending interruption, which only its own write changes.
+    let pi = name::PENDING_INTERRUPTION.0 as nat;
+    lemma_loc(n);
+    lemma_loc(pi);
+    if loc(n) == Loc::Pending {
+        lemma_loc_injective(n, pi);
+    } else {
+        assert(at(mid, Loc::Pending) == at(old, Loc::Pending));
+    }
+    assert(n != o);
 }
 
 /// A record that differs from `old` only in its activity and the CPU that ran it last holds the
@@ -795,7 +806,7 @@ proof fn lemma_reset_msrs<B: ControlBlock>(r: Record<B>, n: nat)
 }
 
 /// A new VP's record holds the reset state: each register of v0's but the TSC, and the rest of the
-/// XSAVE state, reads as its reset value.
+/// XSAVE state, reads as its reset value, and nothing pending marks a PIC origin.
 pub proof fn lemma_reset_record<B: ControlBlock>(r: Record<B>)
     requires
         reset_record(r),
@@ -817,6 +828,7 @@ pub proof fn lemma_reset_record<B: ControlBlock>(r: Record<B>)
         }
     }
     lemma_reset_rest(area(r));
+    hv_spec::abi::registers::proofs::lemma_none_external();
 }
 
 /// Segment register `s` of a new VP's control block is in its reset state.

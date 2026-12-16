@@ -106,7 +106,8 @@ impl<B: ControlBlock> Record<B> {
     ///   stays in its registers;
     /// - every register of v0's but the TSC, whose value is its partition's, and the rest of the
     ///   XSAVE state, by their TLFS names, as GetVpRegisters and GetVpState read them from the
-    ///   record (`vps::regs::spec::held`), with the XSAVE components that its limits give. So the
+    ///   record (`vps::regs::spec::held`), with the XSAVE components that its limits give, and the
+    ///   pending interruption's PIC origin, hv's own register (`vps::regs::spec::origin`). So the
     ///   registers' domain is always `vps::regs::spec::names()`, and CR0 and CR4 read as the VP
     ///   sees them, through hv's shadows;
     /// - the CPUID results of the first `cpuid_len` entries of its table;

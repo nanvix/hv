@@ -545,13 +545,14 @@ pub spec const CHILD_CODE_ATTRIBUTES: nat = 0x9b;
 /// A child VP's state after its latched INIT applies (stage B): the INIT state (`init_state`), but
 /// with CR0.NE clear, as on a processor: hv owns NE and the child reads it from its shadow, as from
 /// its reset state's CR0 (world-switch), and with CS's attributes the child's
-/// (`CHILD_CODE_ATTRIBUTES`).
+/// (`CHILD_CODE_ATTRIBUTES`). INIT clears the pending interruption, and so its PIC origin, hv's own
+/// register (`register_name::PENDING_INTERRUPTION_ORIGIN`).
 pub open spec fn child_init_state(regs: Regs, signature: nat) -> Regs {
     let cr0 = reg_value(regs, reg(register_name::CR0)) as nat;
     init_state(regs, signature, CHILD_CODE_ATTRIBUTES).insert(
         reg(register_name::CR0),
         (0x10 + field(cr0, 29, 4) * pow2(29)) as int,
-    )
+    ).insert(reg(register_name::PENDING_INTERRUPTION_ORIGIN), 0)
 }
 
 /// The interrupt state's bit for an interrupt shadow, after STI or MOV SS (TLFS

@@ -23,6 +23,8 @@ use crate::record::spec::checkable;
 #[cfg(verus_only)]
 use crate::vps::regs::Loc;
 #[cfg(verus_only)]
+use crate::vps::regs::proofs::lemma_loc_injective;
+#[cfg(verus_only)]
 use crate::vps::regs::spec::{
     area, at, fits, held, interrupt_bits, kept, loc, names, placed, value,
 };
@@ -259,11 +261,11 @@ pub proof fn lemma_loc_placed(n: nat)
 {
 }
 
-/// A record that holds `before`'s value in every place, and keeps its other parts, as `restore`
-/// leaves it, has `before`'s view (#912), whatever the events: a refused DispatchVp changes no
-/// state of hv-spec's VP (T7). XSAVE_REST agrees too, since `rest` reads MXCSR as XRSTORS loads it
-/// and masks XSTATE_BV's SSE bit, which `kept` keeps; it needs the area to hold the components'
-/// layout, as every VP's does.
+/// A record that holds `before`'s value in every place, and keeps its other parts and its mark of
+/// the PIC's delivery, as `restore` leaves it, has `before`'s view (#912), whatever the events: a
+/// refused DispatchVp changes no state of hv-spec's VP (T7). XSAVE_REST agrees too, since `rest`
+/// reads MXCSR as XRSTORS loads it and masks XSTATE_BV's SSE bit, which `kept` keeps; it needs the
+/// area to hold the components' layout, as every VP's does.
 pub proof fn lemma_restored_view<B: ControlBlock>(
     before: Record<B>,
     after: Record<B>,
@@ -271,6 +273,7 @@ pub proof fn lemma_restored_view<B: ControlBlock>(
 )
     requires
         kept(before, after),
+        after.redo_pic == before.redo_pic,
         forall|m: Loc| #![trigger at(after, m)] placed(m) ==> at(after, m) == at(before, m),
         area_size(before.limits.features) <= area(before).len(),
     ensures
@@ -293,9 +296,10 @@ pub proof fn lemma_restored_view<B: ControlBlock>(
     assert(held(after, after.limits.features) =~= held(before, e));
 }
 
-/// A record that `take` made from `before` (`took`), keeping its other parts, has `before`'s view
-/// but for the registers that the fields set and, with RIP among them, the interrupt state without
-/// its shadow: hv-spec's `take_inputs` of `taken`, register by register (T7).
+/// A record that `take` made from `before` (`took`), keeping its other parts and its mark of the
+/// PIC's delivery, has `before`'s view but for the registers that the fields set and, with RIP
+/// among them, the interrupt state without its shadow: hv-spec's `take_inputs` of `taken`,
+/// register by register (T7).
 pub proof fn lemma_taken_view<B: ControlBlock>(
     before: Record<B>,
     after: Record<B>,
@@ -305,6 +309,7 @@ pub proof fn lemma_taken_view<B: ControlBlock>(
     requires
         inputs.wf(),
         kept(before, after),
+        after.redo_pic == before.redo_pic,
         took(before, after, inputs),
         area_size(before.limits.features) <= area(before).len(),
     ensures
@@ -344,6 +349,17 @@ pub proof fn lemma_taken_view<B: ControlBlock>(
     }
     lemma_interrupt_loc();
     assert(names().contains(name::INTERRUPT_STATE.0 as nat));
+    // No field is the pending interruption, whose place the PIC origin reads.
+    assert forall|j: int| 0 <= j < inputs.len implies Loc::Pending != loc(
+        #[trigger] inputs.names()[j] as nat,
+    ) by {
+        let n = inputs.names()[j] as nat;
+        assert(field(inputs.fields@[j].0, inputs.fields@[j].1));
+        if loc(n) == Loc::Pending {
+            lemma_loc_injective(n, name::PENDING_INTERRUPTION.0 as nat);
+        }
+    }
+    assert(at(after, Loc::Pending) == at(before, Loc::Pending));
     assert forall|n: RegId|
         #![trigger names().contains(n)]
         names().contains(n) && inputs.spares(n) implies reg_value(w.regs, n) == reg_value(
