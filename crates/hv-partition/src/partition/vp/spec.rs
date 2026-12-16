@@ -18,7 +18,7 @@ use crate::partition::Reason;
 use crate::partition::spec::mapped_writable;
 use crate::ports::Vps;
 use crate::ports::spec::{
-    apic_fold, apic_held, origin_after, record_regs, record_valid, root_page,
+    apic_fold, apic_held, apic_name, origin_after, record_regs, record_valid, root_page,
 };
 use crate::ports::vps::{
     CpuidEntry, GUEST_OS_ID, HYPERCALL, INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, MAX_VPS,
@@ -135,15 +135,11 @@ pub open spec fn names_of(names: Seq<u32>) -> Set<RegId>
 }
 
 /// Name `n` names a register of the VPs of child `p` in `s` (hv-spec's `decode::vp::vp_register`):
-/// one of v0's; for a stage B child, IA32_APIC_BASE or `InitialApicId`; or one of the child's
-/// synthetic MSRs' while hv keeps their page (hv-spec's `vp::kept_register`).
+/// one of v0's; for a stage B child, one that only a stage B VP has (`ports::spec::apic_name`); or
+/// one of the child's synthetic MSRs' while hv keeps their page (hv-spec's `vp::kept_register`).
 pub open spec fn named<V: Vps>(s: State, p: nat, n: nat) -> bool {
     ||| V::known(n)
-    ||| {
-        &&& n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0
-        &&& s.is_child(p)
-        &&& s.partitions[p].apic
-    }
+    ||| apic_name(n) && s.is_child(p) && s.partitions[p].apic
     ||| s.is_child(p) && kept_register(s.partitions[p], n)
 }
 
@@ -362,8 +358,8 @@ pub open spec fn set_registers<V: Vps>(s: State, v: VpRef, pairs: Regs, dirty: R
 }
 
 /// SetVpRegisters' input `pairs` for a stage B child name registers that the call sets: v0's, the
-/// hypercall page's, IA32_APIC_BASE, `InitialApicId`, and the PIC origin (`stage_b_name`). The call
-/// takes the interrupt state that a dirty RIP clears.
+/// hypercall page's, and those that only a stage B VP has (`ports::spec::apic_name`) (hv-spec's
+/// `decode::vp::vp_register`). The call takes the interrupt state that a dirty RIP clears.
 pub open spec fn apic_lists<V: Vps>(pairs: Seq<(u32, u128)>) -> bool {
     &&& V::known(INTERRUPT_STATE as nat)
     &&& forall|k: int|
@@ -371,9 +367,7 @@ pub open spec fn apic_lists<V: Vps>(pairs: Seq<(u32, u128)>) -> bool {
         0 <= k < pairs.len() ==> {
             ||| V::known(pairs[k].0 as nat)
             ||| page_registers().contains(pairs[k].0 as nat)
-            ||| pairs[k].0 == name::APIC_BASE.0
-            ||| pairs[k].0 == name::INITIAL_APIC_ID.0
-            ||| pairs[k].0 == name::PENDING_INTERRUPTION_ORIGIN.0
+            ||| apic_name(pairs[k].0 as nat)
         }
 }
 

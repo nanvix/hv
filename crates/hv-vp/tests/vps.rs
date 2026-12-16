@@ -1425,6 +1425,55 @@ fn a_stage_b_vps_pic_origin_marks_only_an_external_interrupt_until_its_pending_o
 }
 
 #[test]
+fn a_saved_delivery_keeps_its_pic_origin_through_a_restore_that_writes_it_last() {
+    let (mut port, directory, mut frames) = port(1..=12);
+    for (i, page) in [(0, RUN_PAGE), (1, [0x82, 0x83]), (2, [0x84, 0x85])] {
+        assert_eq!(port.create(&mut frames, P, i, EPT, page, true), Ok(()));
+    }
+    port.finalize(P);
+    let (pending, origin) = (
+        name::PENDING_INTERRUPTION.0,
+        name::PENDING_INTERRUPTION_ORIGIN.0,
+    );
+    let delivery = 0x30_0001;
+    for (i, mark) in [(1, 1), (2, 0)] {
+        // VP 0 owes 30H, the PIC's or the vLAPIC's, as a run that cut its delivery short leaves
+        // its record.
+        assert_eq!(port.hold(P, 0, ME), Ok(()));
+        port.set(P, 0, pending, delivery);
+        port.set(P, 0, origin, mark);
+        port.release();
+        // The save makes GetVpRegisters' calls for the two names, under the VP's hold: a read of
+        // each.
+        assert_eq!(port.hold(P, 0, ME), Ok(()));
+        let saved = [port.get(P, 0, pending), port.get(P, 0, origin)];
+        port.release();
+        assert_eq!(saved, [delivery, mark]);
+        // The restore into VP `i` makes SetVpRegisters' calls for the two pairs, the pending
+        // interruption's first, under the VP's hold: the read of the pending interruption that the
+        // origin's check starts from; the pending interruption's value checks, of the record's
+        // pairs and of what the call writes; the APIC side's write of the pairs, which holds
+        // neither register; and the record's writes, the pending interruption's, then the origin's.
+        let pairs = [(pending, saved[0]), (origin, saved[1])];
+        assert_eq!(port.hold(P, i, ME), Ok(()));
+        assert_eq!(port.get(P, i, pending), 0, "VP {i} owes nothing yet");
+        assert!(port.check(P, i, pending, saved[0]));
+        assert!(port.check(P, i, pending, saved[0]));
+        assert!(port.set_apic(P, i, &pairs).0);
+        port.set(P, i, pending, saved[0]);
+        port.set(P, i, origin, saved[1]);
+        port.release();
+        // VP `i` owes the delivery as VP 0 did: the PIC's only where the save read the mark.
+        let slot = directory.slot(P.into(), i.into());
+        let claim = slot.hold(CPU).expect("an idle VP");
+        let rec = claim.get();
+        assert_eq!(rec.redo, Some(Injection::Interrupt { vector: 0x30 }));
+        assert_eq!(rec.redo_pic, mark == 1);
+        slot.park(claim);
+    }
+}
+
+#[test]
 fn a_setup_apic_restore_updates_only_the_claimed_side_and_its_cached_registers() {
     let (mut port, _, mut frames) = port(1..=8);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));

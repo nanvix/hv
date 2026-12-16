@@ -345,8 +345,9 @@ above the RAM).
 ## Registers
 
 Register names and value formats are the TLFS's (`HV_REGISTER_NAME`). A value is 128 bits, zero-extended; segment
-and table registers use the TLFS segment and table formats. v0 supports these names, and others fail with
-`UNKNOWN_REGISTER_NAME`:
+and table registers use the TLFS segment and table formats. A name with bit 31 set is hv's own: hv reserves those
+names for its own registers, and no TLFS name, nor any that OpenVMM's `hvdef` knows, sets that bit today. v0 supports
+these names, and others fail with `UNKNOWN_REGISTER_NAME`:
 
 | Group | Names |
 |---|---|
@@ -636,18 +637,19 @@ no kick call.
     otherwise. An NMI in the injection becomes the VP's pending NMI.
 - **EOIs.** After it completes a child's EOI of a vector whose TMR bit is set, hv ends the dispatch with
   `X64_APIC_EOI` ([exit messages](#exit-messages)).
-- **Registers.** These rules hold in stage B only. A stage A partition keeps v0's, and `ApicBase` and
-  `InitialApicId` are unknown names there.
-  - **The order.** Four of these registers depend on others, which v0's rule that the set calls check each value on
+- **Registers.** These rules hold in stage B only. A stage A partition keeps v0's, and `ApicBase`, `InitialApicId`,
+  and the PIC origin are unknown names there.
+  - **The order.** Five of these registers depend on others, which v0's rule that the set calls check each value on
     its own doesn't allow for:
     - `ApicBase`'s check depends on the current mode, through `WRMSR`'s transitions;
     - the `APIC` state depends on `ApicBase` and `InitialApicId`;
     - a `TSC_DEADLINE` write takes effect only in TSC-deadline mode, which the LVT's timer entry selects;
-    - CR8 sets the TPR, which a change of `ApicBase`'s mode to or from the disabled state resets.
+    - CR8 sets the TPR, which a change of `ApicBase`'s mode to or from the disabled state resets;
+    - the PIC origin marks the pending interruption, which a write of the pending interruption clears.
 
     So a VMM restores `InitialApicId` (in setup), then `ApicBase`, then the `APIC` state, then `TSC_DEADLINE` and
-    CR8. In a stage B partition, one `SetVpRegisters` call applies its pairs in their order, each against the state
-    that the earlier ones left, and still sets all or none.
+    CR8, and the pending interruption before the PIC origin. In a stage B partition, one `SetVpRegisters` call
+    applies its pairs in their order, each against the state that the earlier ones left, and still sets all or none.
   - `ApicBase` (`0008_0003h`): IA32_APIC_BASE. A value that the guest's `WRMSR` would refuse fails with
     `INVALID_REGISTER_VALUE`, and a change of mode changes the vLAPIC's registers as that `WRMSR` would. A new VP's
     value is FEE0_0800h, or FEE0_0900h, with the BSP flag, for VP 0. The BSP flag is as written, by the call or by
@@ -673,6 +675,15 @@ no kick call.
     while globally disabled. The register page's CR8 and an exit message's show the same class: hv takes it from the
     TPR whenever it rewrites the page, so a `DispatchVp` that returns, with or without entering the VP, shows the
     guest's and the VMM's latest writes of CR8 and the TPR.
+  - The PIC origin (`8001_0002h`, hv's own name): 1 while the pending interruption is a delivery of the PIC's that
+    hv owes the VP, an external interrupt that hv injected from the run page and an exit cut short, and 0 otherwise.
+    An exit that displaces such a delivery gives its vector back to the run page, never to the vLAPIC (the PIC,
+    above). So a VMM that saves a VP with a pending interruption saves the origin with it, and restores the pending
+    interruption first, then the origin. The origin takes 0, or 1 while the pending interruption, as the call's
+    earlier pairs left it, is an external interrupt from vector 16; any other value fails with
+    `INVALID_REGISTER_VALUE`. Every write of the pending interruption clears the origin, since a delivery that the
+    VMM sets is the vLAPIC's, so a pending interruption's pair after the origin's undoes it. A new VP's origin is 0,
+    and INIT clears it with the pending interruption.
 - **The `APIC` state type** (2): the TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 dwords (176 bytes), in this order:
   - the APIC ID, as the ID register reads in the VP's mode;
   - the version, the LDR, the DFR, and the spurious-interrupt vector register;

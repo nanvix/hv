@@ -270,14 +270,19 @@ pub open spec fn apic_written(v: Vp, w: Regs, activity: Activity) -> Vp {
     }
 }
 
-/// Name `n` is one of a stage B VP's registers that SetVpRegisters' stage B fold takes: one of
-/// v0's, IA32_APIC_BASE, `InitialApicId`, the PIC origin, or one of the hypercall page's. hv-spec's
-/// `decode::vp::vp_register` names them all but the PIC origin.
-pub open spec fn stage_b_name(n: nat) -> bool {
-    ||| known_register(n)
+/// Name `n` is one that only a stage B VP has (hv-spec's `decode::vp::vp_register`):
+/// IA32_APIC_BASE, `InitialApicId`, or the pending interruption's PIC origin, hv's own register.
+pub open spec fn apic_name(n: nat) -> bool {
     ||| n == name::APIC_BASE.0
     ||| n == name::INITIAL_APIC_ID.0
     ||| n == name::PENDING_INTERRUPTION_ORIGIN.0
+}
+
+/// Name `n` is one of a stage B VP's registers (hv-spec's `decode::vp::vp_register`): one of
+/// v0's, one that only a stage B VP has (`apic_name`), or one of the hypercall page's.
+pub open spec fn stage_b_name(n: nat) -> bool {
+    ||| known_register(n)
+    ||| apic_name(n)
     ||| page_registers().contains(n)
 }
 

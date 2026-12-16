@@ -63,12 +63,14 @@ pub open spec fn known_register(n: nat) -> bool {
 }
 
 /// `n` names a register of VP `v` in state `s`: one of v0's (`known_register`); in a stage B
-/// partition (`apic_partition`), IA32_APIC_BASE or `InitialApicId`; or, for a child, one of its
+/// partition (`apic_partition`), IA32_APIC_BASE, `InitialApicId`, or the pending interruption's
+/// PIC origin (`PENDING_INTERRUPTION_ORIGIN`, hv's own register); or, for a child, one of its
 /// synthetic MSRs' whose page hv keeps (`vp::kept_register`), which the partition holds for all its
 /// VPs (docs/abi.md, "The hypercall page's registers").
 pub open spec fn vp_register(s: State, v: VpRef, n: nat) -> bool {
     ||| known_register(n)
-    ||| apic_partition(s, v) && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)
+    ||| apic_partition(s, v) && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 || n
+        == name::PENDING_INTERRUPTION_ORIGIN.0)
     ||| {
         &&& v.partition != crate::prim::ROOT
         &&& s.partitions.contains_key(v.partition)
@@ -84,9 +86,10 @@ pub open spec fn apic_partition(s: State, v: VpRef) -> bool {
 /// Whether a stage B `SET_VP_REGISTERS` entry for VP `cur`'s PIC origin takes `value`, over the
 /// VP as the call's earlier entries left it (`apic_entry`): 0, or 1 while the pending interruption
 /// is an external interrupt from vector 16 (`registers::pending_external`). It's opaque because
-/// every proof whose contract decodes hv's calls sees `apic_entry`: with the check inline,
-/// hv-partition's `policy_call` took 29.28 of its 30 rlimit units under Z3's seed 3, and with it
-/// here at most 19.14 over the default seed and seeds 1-13. `ports::fold::lemma_folded` reveals it.
+/// every proof whose contract decodes hv's calls sees `apic_entry`, and the check's `reg_value`
+/// and `value_valid` would otherwise unfold in each of their queries: inline, they took
+/// hv-partition's `policy_call` to 29.28 of the 30 rlimit units that it had then, under Z3's seed
+/// 3 (#2415). `ports::fold::lemma_folded` reveals it.
 #[verifier::opaque]
 pub open spec fn origin_takes(cur: Vp, value: int) -> bool {
     crate::abi::value_valid(cur, reg(name::PENDING_INTERRUPTION_ORIGIN), value) && (value == 1

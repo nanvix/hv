@@ -28,7 +28,7 @@ use super::spec::{
     state_out, targets_mapped, written,
 };
 use super::*;
-use crate::ports::spec::{apic_held, apic_read, pool_of, retabled, stage_b};
+use crate::ports::spec::{apic_held, apic_name, apic_read, pool_of, retabled, stage_b};
 use crate::ports::vps::from_child;
 
 verus! {
@@ -82,11 +82,12 @@ pub(super) proof fn lemma_set_call(s: State, v: VpRef, regs: Regs, activity: Act
 }
 
 /// What GetVpState's output in `s`, `state_out(s, v, ids, dirty, tsc)`, holds for a name `n` of
-/// `ids` that's v0's, one of the synthetic MSRs', or, for a stage B VP, IA32_APIC_BASE or
-/// `InitialApicId`: the TSC as `tsc`, the synthetic MSRs as the partition's, a register
-/// that a stage B VP's APIC side holds as hv-spec derives it (`ports::spec::apic_read`), and any
-/// other register as the VP's, with the register page's dirty fields over them. Those fields hold
-/// neither IA32_APIC_BASE nor `InitialApicId`, and a stage B VP's reads derive its others.
+/// `ids` that's v0's, one of the synthetic MSRs', or, for a stage B VP, one that only a stage B VP
+/// has (`ports::spec::apic_name`): the TSC as `tsc`, the synthetic MSRs as the partition's, a
+/// register that a stage B VP's APIC side holds as hv-spec derives it (`ports::spec::apic_read`),
+/// and any other register, the PIC origin among them, as the VP's, with the register page's dirty
+/// fields over them. Those fields hold neither IA32_APIC_BASE nor `InitialApicId`, and a stage B
+/// VP's reads derive its others.
 pub(super) proof fn lemma_name_read<V: Vps>(
     s: State,
     v: VpRef,
@@ -98,8 +99,7 @@ pub(super) proof fn lemma_name_read<V: Vps>(
     requires
         tsc_register() == TSC as nat,
         ids.contains(n),
-        V::known(n) || page_registers().contains(n) || n == name::APIC_BASE.0 || n
-            == name::INITIAL_APIC_ID.0,
+        V::known(n) || page_registers().contains(n) || apic_name(n),
         s.partitions[v.partition].apic ==> stage_b(s.vp(v)),
         !dirty.contains_key(reg(name::APIC_BASE)),
         !dirty.contains_key(reg(name::INITIAL_APIC_ID)),
