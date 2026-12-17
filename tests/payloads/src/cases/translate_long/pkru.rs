@@ -12,6 +12,8 @@
 //! - once SetVpState gives it a PKRU that allows the key, the same read translates to the page's
 //!   guest-physical page.
 
+use core::fmt::Debug;
+
 use hv_abi::event::{TranslateFlags, TranslateResult};
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::policy::CpuidEntry;
@@ -89,29 +91,34 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         ],
     );
     let keyed = cpuid == Status::SUCCESS && registers == Status::SUCCESS;
-    h.check(KEYED, keyed);
+    report(h, KEYED, keyed, (cpuid, registers));
     if !keyed {
         return;
     }
     let read = TranslateFlags::VALIDATE_READ;
     let denied = give(child, DENIES).map(|_| translate(child, USER_PAGE, read));
-    h.check(
-        DENIED,
-        denied.is_ok_and(|walk| {
-            walk.is_ok_and(|(result, _)| result == TranslateResult::PRIVILEGE_VIOLATION)
-        }),
-    );
+    let violation = denied.is_ok_and(|walk| {
+        walk.is_ok_and(|(result, _)| result == TranslateResult::PRIVILEGE_VIOLATION)
+    });
+    report(h, DENIED, violation, denied);
     let allowed = give(child, ALLOWS).map(|_| translate(child, USER_PAGE, read));
-    h.check(
-        ALLOWED,
-        allowed == Ok(Ok((TranslateResult::SUCCESS, KEYED_PAGE | OFFSET))),
-    );
+    let mapped = allowed == Ok(Ok((TranslateResult::SUCCESS, KEYED_PAGE | OFFSET)));
+    report(h, ALLOWED, mapped, allowed);
+}
+
+/// Reports check `what`, which passed if `ok`, with `detail` if it failed.
+fn report(h: &mut Harness, what: &str, ok: bool, detail: impl Debug) {
+    if ok {
+        h.check(what, true);
+    } else {
+        h.check(format_args!("{what} ({detail:x?})"), false);
+    }
 }
 
 /// SetVpCpuid of `entries`, each for its subleaf alone, for VP 0 of `child`.
 fn set_cpuid(child: u64, entries: &[[u32; 6]]) -> Status {
     let pair = |low: u32, high: u32| u64::from(low) | u64::from(high) << 32;
-    let header = [child, pair(1, entries.len() as u32)];
+    let header = [child, pair(0, entries.len() as u32)];
     let words = entries.iter().flat_map(|&[leaf, subleaf, a, b, c, d]| {
         [
             pair(leaf, subleaf),
