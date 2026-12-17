@@ -223,7 +223,7 @@ jobs:
           run=false
           if [[ -n $list || -n $images ]]; then run=true; fi
           # The hypervisor below the runner, which its kernel log names: a nested run's results
-          # can depend on it (docs/testing.md, "Stale reads in map-stress").
+          # can depend on it (docs/testing.md, "Stale translations in map-stress").
           below=$(sudo dmesg 2>/dev/null | sed -n 's/.*Hypervisor detected: //p' | head -n 1 || true)
           {
             echo "vendor=$vendor"

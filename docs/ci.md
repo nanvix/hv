@@ -234,10 +234,10 @@ Intel job, so a run without one is dispatched again:
 job's summary names its CPU, the hypervisor below the runner, as its kernel log names it (so far Microsoft Hyper-V
 below the Xeon Platinum 8573C and 6973P-C runners and the AMD EPYC ones, and KVM below the Xeon 6975P-C ones), its
 QEMU and the firmware, and each scenario's result and firmware retries. On the 8573C runners, `map-stress` fails
-now and then on a stale read, which a trace of the runner's KVM placed below hv ([testing](testing.md), "Stale reads in
-map-stress"). Only the 6975P-C runners show protection keys (PKU) to hv's root, as the root payloads' `control`
-case finds, so the `world` case's PKRU checks run on their jobs and skip on the 8573C, 8370C, and 6973P-C jobs, and
-on the AMD EPYC ones, which run `svm-root-payloads`. Its artifact holds each
+now and then on a stale read or write, which a trace of the runner's KVM placed below hv ([testing](testing.md),
+"Stale translations in map-stress"). Only the 6975P-C runners show protection keys (PKU) to hv's root, as the root
+payloads' `control` case finds, so the `world` case's PKRU checks run on their jobs and skip on the 8573C, 8370C,
+and 6973P-C jobs, and on the AMD EPYC ones, which run `svm-root-payloads`. Its artifact holds each
 scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
 reads; a failed `root-smoke`'s `root.log` names the check that failed and the CPU that found it ([testing](testing.md),
 "root-smoke's failures"). The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
