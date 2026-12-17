@@ -3,19 +3,24 @@
 
 //! The VP index and reference time, the enlightenments' fast paths 3 and 4 (docs/abi.md, "The VP
 //! index and reference time"; `hyperv-enlightenments`): a child whose VMM puts their four synthetic
-//! MSRs in its MSR policy has hv answer them. The case builds such a child, with one VP in its
-//! reset state, and checks that:
-//! - the VP's reads of `HV_X64_MSR_VP_INDEX` and `HV_X64_MSR_TSC_FREQUENCY` return its index, 0,
-//!   and the TSC's frequency that discovery's leaf 4000_0005h reports, without an exit to the VMM;
-//! - each of its two reads of `HV_X64_MSR_TIME_REF_COUNT` returns reference time at the child's TSC,
-//!   the host's plus the TSC offset that the case gives the child, during the dispatch that ran
-//!   it, `(tsc * scale) >> 64` for the frequency's scale, and the second is no less than the first;
+//! MSRs in its MSR policy has hv answer them. The case builds such a child, with two VPs in their
+//! reset state, which run the same code, and checks that:
+//! - each VP's read of `HV_X64_MSR_VP_INDEX` returns its own index, 0 or 1, without an exit to the
+//!   VMM, and VP 0's read of `HV_X64_MSR_TSC_FREQUENCY` the TSC's frequency that discovery's leaf
+//!   4000_0005h reports; VP 1 stops there, and VP 0 runs the rest;
+//! - each of VP 0's two reads of `HV_X64_MSR_TIME_REF_COUNT` returns reference time at the child's
+//!   TSC, the host's plus the TSC offset that the case gives the child, during the dispatch that
+//!   ran it, `(tsc * scale) >> 64` for the frequency's scale, and the second is no less than the
+//!   first;
 //! - its write of `HV_X64_MSR_REFERENCE_TSC`, which enables the reference TSC page at a guest page
 //!   that the child maps writable, runs in hv, which writes the page in place: sequence 1, the
 //!   scale, an offset of 0, and zeros; and its read of the MSR returns what it wrote;
 //! - its write of `HV_X64_MSR_VP_INDEX`, which is read-only, raises #GP;
 //! - GetVpRegisters reads `HvRegisterReferenceTsc` as the VP wrote it, and the value that
-//!   SetVpRegisters sets, which disables the page, reaches the VP's next read and leaves the page.
+//!   SetVpRegisters sets, which disables the page, reaches the VP's next read and leaves the page;
+//! - SetVpRegisters' value that enables the page again, at another guest page that the child maps
+//!   writable, has hv write the page there in place: the partition's next sequence, 2, the scale,
+//!   an offset of 0, and zeros; it leaves the old page and reaches the VP's next read.
 //!
 //! Where hv would wrongly let an instruction through, the VP writes what AL holds to the port
 //! rather than spin, so the dispatch ends and the check fails.
@@ -36,21 +41,22 @@ use crate::hypercall::{self, Frames, Regs};
 use crate::{catch, x86};
 
 /// The pages that the case deposits in hv's pool, for the child's metadata: its EPT tables, and
-/// its VP's control block, XSAVE area, and CPUID table.
+/// its VPs' control blocks, XSAVE areas, and CPUID tables.
 static POOL: Frames<POOL_PAGES> = Frames::new();
 const POOL_PAGES: usize = 32;
 
 #[repr(C, align(4096))]
 struct Page([u8; PAGE_SIZE]);
 
-/// The root pages that the case shares with hv and the child: the VP's run page, then the child's
-/// low page, its reset page, and the page where the child enables its reference TSC page.
-struct Shared(UnsafeCell<[Page; 5]>);
+/// The root pages that the case shares with hv and the child: VP 0's run page, then the child's
+/// low page, its reset page, the page where the child enables its reference TSC page, VP 1's run
+/// page, and the page where SetVpRegisters moves the reference TSC page.
+struct Shared(UnsafeCell<[Page; 8]>);
 
 // SAFETY: only the BSP's cases use the pages, one call at a time.
 unsafe impl Sync for Shared {}
 
-static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 5]));
+static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 8]));
 
 /// The pages of [`SHARED`].
 const CONTROL: usize = 0;
@@ -58,6 +64,12 @@ const REGISTERS: usize = 1;
 const LOW: usize = 2;
 const RESET: usize = 3;
 const TSC_PAGE: usize = 4;
+const SECOND_CONTROL: usize = 5;
+const SECOND_REGISTERS: usize = 6;
+const MOVED_TSC_PAGE: usize = 7;
+
+/// Each VP's run page, its control and register pages, by VP index.
+const RUN_PAGES: [(usize, usize); 2] = [(CONTROL, REGISTERS), (SECOND_CONTROL, SECOND_REGISTERS)];
 
 /// The child's TSC offset, which hv adds to the host's TSC for the child's: far from 0, so that
 /// the counter's reads show that hv adds the child's own offset, and small enough that the child's
@@ -73,14 +85,18 @@ const MARGIN: u64 = 1 << 40;
 const SENTINEL: u8 = 0xa5;
 
 /// The guest pages of the low page, which holds the real-mode IVT, the handlers, the read's code,
-/// and the stack, of the reset page, which holds the code, and of the reference TSC page.
+/// and the stack, of the reset page, which holds the code, of the reference TSC page, and of the
+/// page where SetVpRegisters moves it.
 const LOW_PAGE: u64 = 0;
 const RESET_PAGE: u64 = 0xf_ffff;
 const REFERENCE_PAGE: u64 = 3;
+const MOVED_PAGE: u64 = 5;
 
-/// The reference TSC MSR's values: the page enabled at [`REFERENCE_PAGE`], then disabled there.
+/// The reference TSC MSR's values: the page enabled at [`REFERENCE_PAGE`], then disabled there,
+/// then enabled at [`MOVED_PAGE`].
 const ENABLED: u64 = REFERENCE_PAGE << 12 | 1;
 const DISABLED: u64 = REFERENCE_PAGE << 12;
+const MOVED: u64 = MOVED_PAGE << 12 | 1;
 
 /// The code at F000:F000:
 /// - `mov ecx, 40000002h; rdmsr; out E9h, eax`, the VP index;
@@ -178,9 +194,11 @@ pub fn run(h: &mut Harness) {
     let (child, built) = setup(h);
     if let Some(child) = child.filter(|_| built) {
         reads(h, child, hz);
+        second_vp(h, child);
         page(h, child, hz);
         read_only(h, child);
         registers(h, child);
+        moved(h, child, hz);
     }
     match child {
         Some(child) => teardown(h, child),
@@ -190,8 +208,8 @@ pub fn run(h: &mut Harness) {
 }
 
 /// Builds the child: deposits [`POOL`], creates the child, gives it an MSR policy of fast paths 3
-/// and 4's MSRs, creates its VP 0, writes and maps its pages, and finalizes it. Returns the child,
-/// if it exists, and whether every step succeeded.
+/// and 4's MSRs, creates its VPs 0 and 1, writes and maps its pages, and finalizes it. Returns the
+/// child, if it exists, and whether every step succeeded.
 fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let frames: [u64; POOL_PAGES] = core::array::from_fn(|i| POOL.frame(i));
     // SAFETY: the payload never touches POOL's pages.
@@ -232,25 +250,33 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(LOW, READ_CODE);
     write(RESET, CODE);
     write(RESET, RESET_VECTOR);
-    let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
-    // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
-    // writes as hv's run page.
-    let created = status(unsafe { hypercall::paged(Control::simple(CallCode::CREATE_VP), input) });
+    let created = RUN_PAGES
+        .into_iter()
+        .enumerate()
+        .all(|(vp, (control, registers))| {
+            let input = [child, vp as u64, frame(control), frame(registers)];
+            // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
+            // writes as hv's run page.
+            let created = unsafe { hypercall::paged(Control::simple(CallCode::CREATE_VP), input) };
+            status(created) == Status::SUCCESS
+        });
     h.check(
-        "CreateVp creates VP 0 in its reset state, with its run page",
-        created == Status::SUCCESS,
+        "CreateVp creates VPs 0 and 1 in their reset state, each with its run page",
+        created,
     );
     fill(TSC_PAGE, SENTINEL);
+    fill(MOVED_TSC_PAGE, SENTINEL);
     let all = Access::READ.0 | Access::WRITE.0 | Access::EXECUTE.0;
     let mapped = [
         (LOW_PAGE, LOW),
         (RESET_PAGE, RESET),
         (REFERENCE_PAGE, TSC_PAGE),
+        (MOVED_PAGE, MOVED_TSC_PAGE),
     ]
     .into_iter()
     .all(|(page, i)| map(child, page, frame(i), all) == Status::SUCCESS);
     h.check(
-        "MapGpaPages maps the child's low page, reset page, and reference TSC page",
+        "MapGpaPages maps the child's low page, reset page, and two reference TSC pages",
         mapped,
     );
     let finalized = status(fast(CallCode::FINALIZE_PARTITION, child, 0));
@@ -261,7 +287,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let built = deposited == Status::SUCCESS
         && policy == Status::SUCCESS
         && offset == Status::SUCCESS
-        && created == Status::SUCCESS
+        && created
         && mapped
         && finalized == Status::SUCCESS;
     (Some(child), built)
@@ -286,7 +312,7 @@ fn reference_time(tsc: u64, scale: u64) -> u64 {
 fn reads(h: &mut Harness, child: u64, hz: u64) {
     let read = timed_outs::<5>(child);
     h.check(
-        "a VP's read of HV_X64_MSR_VP_INDEX returns its index",
+        "VP 0's read of HV_X64_MSR_VP_INDEX returns its own index, 0",
         read.is_some_and(|(read, _)| read[0] == 0),
     );
     h.check(
@@ -330,6 +356,18 @@ fn reads(h: &mut Harness, child: u64, hz: u64) {
     );
 }
 
+/// VP 1, from its own reset state, runs the code's first read, of the VP index, which returns its
+/// own index, not VP 0's, and stays at the OUT that follows it.
+fn second_vp(h: &mut Harness, child: u64) {
+    let outcome = dispatch(child, 1);
+    let io = port_write(1);
+    h.check(
+        "VP 1's read of HV_X64_MSR_VP_INDEX returns its own index, 1",
+        outcome == Ok(DispatchOutcome::EXIT)
+            && io.is_some_and(|(_, rax, len)| len == 3 && rax & 0xffff_ffff == 1),
+    );
+}
+
 /// The VP's write of the reference TSC MSR runs in hv, which writes the page in place, and its read
 /// of the MSR returns what it wrote.
 fn page(h: &mut Harness, child: u64, hz: u64) {
@@ -338,25 +376,36 @@ fn page(h: &mut Harness, child: u64, hz: u64) {
         "a VP's read of HV_X64_MSR_REFERENCE_TSC returns the value that it wrote",
         read == Some([ENABLED & 0xffff_ffff, ENABLED >> 32]),
     );
-    // SAFETY: the page is the case's, and hv wrote it during a dispatch, which has ended.
-    let written = unsafe { tsc_page().read_volatile() };
     h.check(
         "hv writes the reference TSC page in place, over a page of sentinels: sequence 1, the \
          scale, an offset of 0, and zeros",
-        written.sequence == 1
-            && written.reserved == 0
-            && written.scale == scale(hz)
-            && written.offset == 0
-            && written.reserved_tail.iter().all(|&word| word == 0),
+        fresh(TSC_PAGE, 1, hz),
     );
+}
+
+/// Whether page `i` of [`SHARED`] holds the reference TSC page that hv writes with sequence
+/// `sequence` for a TSC of `hz` Hz: the sequence, the scale, an offset of 0, and zeros. It reads
+/// the page in place, rather than copy it onto the root's small stack.
+fn fresh(i: usize, sequence: u32, hz: u64) -> bool {
+    let page = tsc_page(i);
+    // SAFETY: the page is the case's, and hv writes it only during a dispatch or a SetVpRegisters
+    // call, neither of which runs now.
+    unsafe {
+        let tail: *const [u64] = &raw const (*page).reserved_tail;
+        (&raw const (*page).sequence).read_volatile() == sequence
+            && (&raw const (*page).reserved).read_volatile() == 0
+            && (&raw const (*page).scale).read_volatile() == scale(hz)
+            && (&raw const (*page).offset).read_volatile() == 0
+            && (0..tail.len()).all(|k| tail.cast::<u64>().add(k).read_volatile() == 0)
+    }
 }
 
 /// The VP's write of the read-only VP index, the next instruction, raises #GP, whose handler
 /// writes [`GP_BYTE`]. The #GP's delivery needs a stack.
 fn read_only(h: &mut Harness, child: u64) {
     set_rsp(STACK);
-    let outcome = dispatch(child);
-    let io = port_write();
+    let outcome = dispatch(child, 0);
+    let io = port_write(0);
     h.check(
         "a VP's write of HV_X64_MSR_VP_INDEX raises #GP",
         outcome == Ok(DispatchOutcome::EXIT)
@@ -372,10 +421,10 @@ fn registers(h: &mut Harness, child: u64) {
         register(child, RegisterName::REFERENCE_TSC) == Ok(ENABLED),
     );
     // SAFETY: as in `page`.
-    let before = unsafe { tsc_page().read_volatile() };
+    let before = unsafe { tsc_page(TSC_PAGE).read_volatile() };
     let set = set_register(child, RegisterName::REFERENCE_TSC, DISABLED);
     // SAFETY: as in `page`; SetVpRegisters has returned.
-    let after = unsafe { tsc_page().read_volatile() };
+    let after = unsafe { tsc_page(TSC_PAGE).read_volatile() };
     h.check(
         "SetVpRegisters sets HvRegisterReferenceTsc, and a value that disables the page leaves it",
         set == Status::SUCCESS
@@ -389,11 +438,35 @@ fn registers(h: &mut Harness, child: u64) {
     );
 }
 
-/// Deletes the VP, unmaps the child's pages, deletes the child, and withdraws the pool's pages.
+/// SetVpRegisters sets a value that enables the page again, at [`MOVED_PAGE`], which the child
+/// maps writable: hv writes the page there in place, with the partition's next sequence, 2, leaves
+/// the old page, and the value reaches the VP's next read.
+fn moved(h: &mut Harness, child: u64, hz: u64) {
+    let set = set_register(child, RegisterName::REFERENCE_TSC, MOVED);
+    h.check(
+        "SetVpRegisters sets HvRegisterReferenceTsc to a value that enables the page at another \
+         guest page, and hv writes the page there in place, over a page of sentinels: sequence 2, \
+         the scale, an offset of 0, and zeros; the old page stays",
+        set == Status::SUCCESS
+            && register(child, RegisterName::REFERENCE_TSC) == Ok(MOVED)
+            && fresh(MOVED_TSC_PAGE, 2, hz)
+            && fresh(TSC_PAGE, 1, hz),
+    );
+    set_rip(READ_IP);
+    h.check(
+        "a VP's read of HV_X64_MSR_REFERENCE_TSC returns the value that moved the page",
+        outs::<2>(child) == Some([MOVED & 0xffff_ffff, MOVED >> 32]),
+    );
+}
+
+/// Deletes the VPs, unmaps the child's pages, deletes the child, and withdraws the pool's pages.
 fn teardown(h: &mut Harness, child: u64) {
-    let deleted = status(fast(CallCode::DELETE_VP, child, 0));
-    h.check("DeleteVp deletes the idle VP", deleted == Status::SUCCESS);
-    let unmapped = [LOW_PAGE, RESET_PAGE, REFERENCE_PAGE]
+    let deleted = [0, 1].map(|vp| status(fast(CallCode::DELETE_VP, child, vp)));
+    h.check(
+        "DeleteVp deletes the idle VPs",
+        deleted == [Status::SUCCESS; 2],
+    );
+    let unmapped = [LOW_PAGE, RESET_PAGE, REFERENCE_PAGE, MOVED_PAGE]
         .into_iter()
         .all(|page| unmap(child, page) == Status::SUCCESS);
     h.check("UnmapGpaPages unmaps the child's pages", unmapped);
@@ -438,7 +511,7 @@ fn withdraw_all() -> (Status, usize, bool) {
     (Status::SUCCESS, withdrawn, false)
 }
 
-/// The values that the VP writes to [`PORT`] with its next `N` OUTs, each of which the VMM
+/// The values that VP 0 writes to [`PORT`] with its next `N` OUTs, each of which the VMM
 /// completes, or `None` if a dispatch ends otherwise.
 fn outs<const N: usize>(child: u64) -> Option<[u64; N]> {
     timed_outs(child).map(|(values, _)| values)
@@ -453,12 +526,12 @@ fn timed_outs<const N: usize>(child: u64) -> Option<([u64; N], [Window; N])> {
     let mut times = [(0, 0); N];
     for (value, time) in values.iter_mut().zip(&mut times) {
         let before = x86::rdtsc();
-        let outcome = dispatch(child);
+        let outcome = dispatch(child, 0);
         *time = (before, x86::rdtsc());
         if outcome != Ok(DispatchOutcome::EXIT) {
             return None;
         }
-        let (rip, rax, len) = port_write()?;
+        let (rip, rax, len) = port_write(0)?;
         // Only the code's `out e9h, eax` has three bytes. A handler's or a fallback's two-byte
         // `out e9h, al` means that something faulted or got through, and completing it would leave
         // the VP spinning for the next dispatch.
@@ -471,9 +544,9 @@ fn timed_outs<const N: usize>(child: u64) -> Option<([u64; N], [Window; N])> {
     Some((values, times))
 }
 
-/// The last dispatch's exit, if it's a write to [`PORT`]: the OUT's IP, RAX, and length.
-fn port_write() -> Option<(u64, u64, u64)> {
-    let message = control().message;
+/// VP `vp`'s last dispatch's exit, if it's a write to [`PORT`]: the OUT's IP, RAX, and length.
+fn port_write(vp: u64) -> Option<(u64, u64, u64)> {
+    let message = control(vp).message;
     // SAFETY: the payload holds at least an IoPortIntercept, which is plain data.
     let io = unsafe {
         message
@@ -508,9 +581,9 @@ fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
     status(unsafe { hypercall::paged(Control::simple(CallCode::SET_VP_REGISTERS), input) })
 }
 
-/// DispatchVp of VP 0 of `child`: its outcome, or the status that it failed with.
-fn dispatch(child: u64) -> Result<DispatchOutcome, Status> {
-    match fast(CallCode::DISPATCH_VP, child, 0) {
+/// DispatchVp of VP `vp` of `child`: its outcome, or the status that it failed with.
+fn dispatch(child: u64, vp: u64) -> Result<DispatchOutcome, Status> {
+    match fast(CallCode::DISPATCH_VP, child, vp) {
         Ok(regs) if regs.result.status() == Status::SUCCESS => Ok(DispatchOutcome(regs.rdx)),
         regs => Err(status(regs)),
     }
@@ -557,9 +630,10 @@ fn frame(i: usize) -> u64 {
     hypercall::physical(shared(i)) >> 12
 }
 
-/// The reference TSC page, as hv wrote it in the child's guest page [`REFERENCE_PAGE`].
-fn tsc_page() -> *const ReferenceTscPage {
-    shared(TSC_PAGE).cast()
+/// The reference TSC page, as hv wrote it in page `i` of [`SHARED`], which the child maps at guest
+/// page [`REFERENCE_PAGE`] or [`MOVED_PAGE`].
+fn tsc_page(i: usize) -> *const ReferenceTscPage {
+    shared(i).cast()
 }
 
 /// Writes `bytes` at `offset` in page `i` of [`SHARED`].
@@ -579,13 +653,14 @@ fn fill(i: usize, byte: u8) {
     }
 }
 
-/// The run page's control page, as hv left it.
-fn control() -> ControlPage {
+/// VP `vp`'s control page, as hv left it.
+fn control(vp: u64) -> ControlPage {
+    let (page, _) = RUN_PAGES[vp as usize];
     // SAFETY: the page is the VP's control page, which hv writes only while a dispatch runs.
-    unsafe { shared(CONTROL).cast::<ControlPage>().read_volatile() }
+    unsafe { shared(page).cast::<ControlPage>().read_volatile() }
 }
 
-/// Sets the VP's RIP through its register page, as a VMM that completes an instruction does.
+/// Sets VP 0's RIP through its register page, as a VMM that completes an instruction does.
 fn set_rip(rip: u64) {
     let registers = shared(REGISTERS).cast::<RegisterPage>();
     // SAFETY: the register page is the VP's, which hv rewrote when the last dispatch ended, and no
@@ -598,7 +673,7 @@ fn set_rip(rip: u64) {
     }
 }
 
-/// Sets the VP's RSP through its register page, the other general registers as they are.
+/// Sets VP 0's RSP through its register page, the other general registers as they are.
 fn set_rsp(rsp: u64) {
     let registers = shared(REGISTERS).cast::<RegisterPage>();
     // SAFETY: as in `set_rip`.
