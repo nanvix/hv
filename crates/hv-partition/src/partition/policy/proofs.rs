@@ -3,9 +3,11 @@
 
 use hv_abi_verus::policy::{
     FAST_PATH_NEEDS_APIC, HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC,
-    MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY, MSR_VP_INDEX, REFERENCE_TIME_MSRS, VP_INDEX_MSRS,
+    MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY, MSR_VP_INDEX, MTRR_MSRS, REFERENCE_TIME_MSRS,
+    VP_INDEX_MSRS,
 };
 use hv_abi_verus::tlfs::REFERENCE_TIME_HZ;
+use hv_spec::hypercall::fast_path::proofs::lemma_mtrr_msrs;
 use hv_spec::hypercall::fast_path::{
     calls, count, has, hypercall_policy_valid, msr_policy_valid, msrs, needs_apic, supported,
 };
@@ -146,7 +148,7 @@ pub(super) proof fn lemma_has(s: State, hz: nat, f: nat)
         has(s.platform, f) == (f == 0 || f == 3 || f == 4 && hz > REFERENCE_TIME_HZ as nat),
 {
     lemma2_to64();
-    assert(count() == 5);
+    assert(count() == 6);
     let x = s.platform.fast_paths;
     if f == 1 {
         assert(x / 2 % 2 == 0);
@@ -158,11 +160,13 @@ pub(super) proof fn lemma_has(s: State, hz: nat, f: nat)
         } else {
             0
         });
+    } else if f == 5 {
+        assert(x / 32 % 2 == 0);
     }
 }
 
-/// hv has fast paths 0, 3, and 4 on a platform whose fast paths are `x` exactly when `x` sets their
-/// bits.
+/// hv has fast paths 0, 3, 4, and 5 on a platform whose fast paths are `x` exactly when `x` sets
+/// their bits.
 pub(super) proof fn lemma_has_bits(s: State, x: u64)
     requires
         s.platform.fast_paths == x as nat,
@@ -170,12 +174,14 @@ pub(super) proof fn lemma_has_bits(s: State, x: u64)
         has(s.platform, 0) == (x & 1 != 0),
         has(s.platform, 3) == (x & 8 != 0),
         has(s.platform, 4) == (x & 0x10 != 0),
+        has(s.platform, 5) == (x & 0x20 != 0),
 {
     lemma2_to64();
-    assert(count() == 5);
+    assert(count() == 6);
     assert((x & 1 != 0) == (x % 2 == 1)) by (bit_vector);
     assert((x & 8 != 0) == ((x / 8) % 2 == 1)) by (bit_vector);
     assert((x & 0x10 != 0) == ((x / 16) % 2 == 1)) by (bit_vector);
+    assert((x & 0x20 != 0) == ((x / 32) % 2 == 1)) by (bit_vector);
 }
 
 /// Fast path `f`'s synthetic MSRs are the two of its hv-abi list, `pair`.
@@ -198,10 +204,10 @@ proof fn lemma_msr_pair(f: nat, pair: [u32; 2])
     }
 }
 
-/// MSR policy `set` is valid as far as fast paths go exactly when it holds each fast path's two
-/// MSRs together or neither, the hypercall page's, the VP index's, and reference time's, and holds
-/// them only where hv has the fast path. The other fast paths have no MSRs, and none of these
-/// needs an APIC.
+/// MSR policy `set` is valid as far as fast paths go exactly when it holds each fast path's MSRs
+/// together or none of them, the hypercall page's two, the VP index's two, reference time's two,
+/// and the MTRRs' (fast path 5), and holds them only where hv has the fast path. The other fast
+/// paths have no MSRs, and none of these needs an APIC.
 pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<nat>)
     ensures
         msr_policy_valid(s, p, set) == ({
@@ -211,17 +217,20 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
             &&& id == set.contains(MSR_HYPERCALL as nat)
             &&& index == set.contains(MSR_TSC_FREQUENCY as nat)
             &&& counter == set.contains(MSR_REFERENCE_TSC as nat)
+            &&& msrs(5).disjoint(set) || msrs(5).subset_of(set)
             &&& id ==> has(s.platform, 0)
             &&& index ==> has(s.platform, 3)
             &&& counter ==> has(s.platform, 4)
+            &&& !msrs(5).disjoint(set) ==> has(s.platform, 5)
         }),
 {
     lemma_msr_pair(0, HYPERCALL_PAGE_MSRS);
     lemma_msr_pair(3, VP_INDEX_MSRS);
     lemma_msr_pair(4, REFERENCE_TIME_MSRS);
-    assert(count() == 5);
-    assert(!needs_apic(0) && !needs_apic(3) && !needs_apic(4)) by {
-        assert(!FAST_PATH_NEEDS_APIC@[0] && !FAST_PATH_NEEDS_APIC@[3] && !FAST_PATH_NEEDS_APIC@[4]);
+    assert(count() == 6);
+    assert(!needs_apic(0) && !needs_apic(3) && !needs_apic(4) && !needs_apic(5)) by {
+        assert(!FAST_PATH_NEEDS_APIC@[0] && !FAST_PATH_NEEDS_APIC@[3] && !FAST_PATH_NEEDS_APIC@[4]
+            && !FAST_PATH_NEEDS_APIC@[5]);
     }
     let (id, page) = (set.contains(MSR_GUEST_OS_ID as nat), set.contains(MSR_HYPERCALL as nat));
     let (index, frequency) = (
@@ -232,6 +241,7 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
         set.contains(MSR_TIME_REF_COUNT as nat),
         set.contains(MSR_REFERENCE_TSC as nat),
     );
+    let (none, all) = (msrs(5).disjoint(set), msrs(5).subset_of(set));
     if msr_policy_valid(s, p, set) {
         if id != page {
             assert(!msrs(0).disjoint(set) && !msrs(0).subset_of(set));
@@ -242,6 +252,7 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
         if counter != tsc {
             assert(!msrs(4).disjoint(set) && !msrs(4).subset_of(set));
         }
+        assert(none || all);
         if id {
             assert(!msrs(0).disjoint(set));
         }
@@ -251,8 +262,13 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
         if counter {
             assert(!msrs(4).disjoint(set));
         }
-    } else if id == page && index == frequency && counter == tsc && (id ==> has(s.platform, 0)) && (
-    index ==> has(s.platform, 3)) && (counter ==> has(s.platform, 4)) {
+    } else if id == page && index == frequency && counter == tsc && (none || all) && (id ==> has(
+        s.platform,
+        0,
+    )) && (index ==> has(s.platform, 3)) && (counter ==> has(s.platform, 4)) && (!none ==> has(
+        s.platform,
+        5,
+    )) {
         assert forall|f: nat| f < count() implies #[trigger] msrs(f).disjoint(set) || msrs(
             f,
         ).subset_of(set) by {
@@ -277,6 +293,34 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
             } else if f == 4 {
                 assert(counter || tsc);
             }
+        }
+    }
+}
+
+/// Fast path 5's MSRs meet `set` exactly when one of its hv-abi list, `MTRR_MSRS`, is in `set`,
+/// and are all in `set` exactly when each one of the list is.
+pub(super) proof fn lemma_mtrrs_held(set: Set<nat>)
+    ensures
+        !msrs(5).disjoint(set) == exists|j: int|
+            0 <= j < MTRR_MSRS@.len() && #[trigger] set.contains(MTRR_MSRS@[j] as nat),
+        msrs(5).subset_of(set) == forall|j: int|
+            0 <= j < MTRR_MSRS@.len() ==> #[trigger] set.contains(MTRR_MSRS@[j] as nat),
+{
+    lemma_mtrr_msrs();
+    if exists|j: int| 0 <= j < MTRR_MSRS@.len() && #[trigger] set.contains(MTRR_MSRS@[j] as nat) {
+        let j = choose|j: int|
+            0 <= j < MTRR_MSRS@.len() && #[trigger] set.contains(MTRR_MSRS@[j] as nat);
+        assert(msrs(5).contains(MTRR_MSRS@[j] as nat));
+    }
+    if !msrs(5).disjoint(set) {
+        let m = choose|m: nat| msrs(5).contains(m) && #[trigger] set.contains(m);
+        let j = choose|j: int| 0 <= j < MTRR_MSRS@.len() && MTRR_MSRS@[j] as nat == m;
+        assert(set.contains(MTRR_MSRS@[j] as nat));
+    }
+    if forall|j: int| 0 <= j < MTRR_MSRS@.len() ==> #[trigger] set.contains(MTRR_MSRS@[j] as nat) {
+        assert forall|m: nat| #[trigger] msrs(5).contains(m) implies set.contains(m) by {
+            let j = choose|j: int| 0 <= j < MTRR_MSRS@.len() && MTRR_MSRS@[j] as nat == m;
+            assert(set.contains(MTRR_MSRS@[j] as nat));
         }
     }
 }

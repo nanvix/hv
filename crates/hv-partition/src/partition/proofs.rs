@@ -34,7 +34,7 @@ pub proof fn lemma_fast_paths_platform(platform: Platform)
         has(platform, 4) ==> 10_000_000 < platform.tsc_frequency,
 {
     lemma2_to64();
-    assert(count() == 5);
+    assert(count() == 6);
 }
 
 /// `retyped`, the state that `retype_root` refines after the root's MTRR write, is a run of two of

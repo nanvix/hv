@@ -14,8 +14,8 @@ use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::policy::{
-    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, XSAVE_COMPONENTS,
-    hypercall_msr, reference_tsc_msr,
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, MTRR_MSRS,
+    XSAVE_COMPONENTS, hypercall_msr, reference_tsc_msr,
 };
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
@@ -116,7 +116,8 @@ pub fn reset_state() -> Vec<u8> {
 pub type CpuidTable = BTreeMap<(u32, Option<u32>), [u32; 4]>;
 
 /// The MSRs that the double can handle: the SYSENTER MSRs, EFER, and the fast paths' synthetic MSRs:
-/// the hypercall page's, the VP index's, and reference time's.
+/// the hypercall page's, the VP index's, and reference time's. It handles fast path 5's MSRs too,
+/// hv-abi's `MTRR_MSRS`.
 pub const HANDLEABLE: [u32; 10] = [
     0x174,
     0x175,
@@ -834,9 +835,8 @@ impl Vps for Directory {
 
     fn handles(&self, first: u32, last: u32) -> bool {
         assert!(first <= last);
-        let within = HANDLEABLE
-            .iter()
-            .filter(|&&msr| first <= msr && msr <= last);
+        let within =
+            (HANDLEABLE.iter().chain(&MTRR_MSRS)).filter(|&&msr| first <= msr && msr <= last);
         within.count() as u64 == u64::from(last - first) + 1
     }
 

@@ -3,10 +3,10 @@
 
 //! The children's policies (§4.8): the MSRs that hv handles for a child, while its VPs' accesses to
 //! the others exit to the VMM. A child's VMM sets them while the child is in setup, and the VP
-//! directory holds them for the VPs' dispatches, which don't take the lock. A fast path's synthetic
-//! MSRs are held whole or not at all, and only where hv has the fast path. The hypercall policy,
-//! the TLFS hypercalls that hv handles for a child through the enlightenments' fast paths, stays
-//! empty: none of the fast paths that hv has takes a hypercall yet.
+//! directory holds them for the VPs' dispatches, which don't take the lock. A fast path's MSRs are
+//! held whole or not at all, and only where hv has the fast path. The hypercall policy, the TLFS
+//! hypercalls that hv handles for a child through the enlightenments' fast paths, stays empty:
+//! none of the fast paths that hv has takes a hypercall yet.
 
 #[cfg(verus_only)]
 use super::spec::code_set;
@@ -15,10 +15,10 @@ use super::*;
 use crate::ports::spec::msr_set;
 use hv_abi_verus::policy::{
     MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY,
-    MSR_VP_INDEX,
+    MSR_VP_INDEX, MTRR_MSRS,
 };
 #[cfg(verus_only)]
-use hv_spec::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid};
+use hv_spec::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid, msrs};
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::{handleable_msrs, set_hypercall_policy, set_msr_policy};
 
@@ -32,8 +32,8 @@ verus! {
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// SetMsrPolicy: child `p`, which is in setup, handles the MSRs of `ranges`, each from its first
     /// MSR to its last, which hv must be able to handle; its VPs' accesses to every other MSR exit
-    /// to the VMM. The ranges hold a fast path's synthetic MSRs whole or not at all, and only where
-    /// hv has the fast path. A new child handles hv-abi's default MSRs, every MSR that hv can handle
+    /// to the VMM. The ranges hold a fast path's MSRs whole or not at all, and only where hv has the
+    /// fast path. A new child handles hv-abi's default MSRs, every MSR that hv can handle
     /// outside the hypervisor range, and its VMM leaves out those that it wants to intercept. The
     /// decoding refuses a range whose last MSR is below its first.
     pub fn set_msr_policy(&mut self, p: u64, ranges: &[(u32, u32)], pre: Ghost<State>) -> (r: (
@@ -114,19 +114,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(ranges@.take(ranges@.len() as int) =~= ranges@);
         }
-        // Each fast path's synthetic MSRs whole or not at all, and only where hv has the fast path,
-        // by its bit (hv-spec's `fast_path::msr_policy_valid`): the hypercall page's (0), the VP
-        // index's (3), and reference time's (4).
+        // Each fast path's MSRs whole or not at all, and only where hv has the fast path, by its bit
+        // (hv-spec's `fast_path::msr_policy_valid`): the hypercall page's (0), the VP index's (3),
+        // reference time's (4), and the MTRRs' (5).
         let (id, page) = (holds(ranges, MSR_GUEST_OS_ID), holds(ranges, MSR_HYPERCALL));
         let (index, frequency) = (holds(ranges, MSR_VP_INDEX), holds(ranges, MSR_TSC_FREQUENCY));
         let (count, tsc) = (holds(ranges, MSR_TIME_REF_COUNT), holds(ranges, MSR_REFERENCE_TSC));
+        let (any, all) = mtrrs_held(ranges);
         let paths = fast_paths(self.tsc_hz);
         proof {
             proofs::lemma_msr_policy_valid(pre@, p as nat, msr_set(ranges@));
             proofs::lemma_has_bits(pre@, paths);
         }
-        if id != page || index != frequency || count != tsc || id && paths & 1 == 0 || index
-            && paths & 8 == 0 || count && paths & 0x10 == 0 {
+        if id != page || index != frequency || count != tsc || any && !all || id && paths & 1 == 0
+            || index && paths & 8 == 0 || count && paths & 0x10 == 0 || any && paths & 0x20 == 0 {
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
         let ghost before = *self;
@@ -225,6 +226,35 @@ fn holds(ranges: &[(u32, u32)], msr: u32) -> (b: bool)
         assert(ranges@.take(ranges@.len() as int) =~= ranges@);
     }
     found
+}
+
+/// Whether the MSRs of `ranges` hold any of fast path 5's MSRs, IA32_MTRRCAP, the MTRRs, and
+/// SYSCFG, and whether they hold all of them.
+fn mtrrs_held(ranges: &[(u32, u32)]) -> (r: (bool, bool))
+    ensures
+        r.0 == !msrs(5).disjoint(msr_set(ranges@)),
+        r.1 == msrs(5).subset_of(msr_set(ranges@)),
+{
+    let ghost set = msr_set(ranges@);
+    let (mut any, mut all) = (false, true);
+    let mut i: usize = 0;
+    while i < MTRR_MSRS.len()
+        invariant
+            i <= MTRR_MSRS@.len(),
+            set == msr_set(ranges@),
+            any == exists|j: int| 0 <= j < i && #[trigger] set.contains(MTRR_MSRS@[j] as nat),
+            all == forall|j: int| 0 <= j < i ==> #[trigger] set.contains(MTRR_MSRS@[j] as nat),
+        decreases MTRR_MSRS@.len() - i,
+    {
+        let held = holds(ranges, MTRR_MSRS[i]);
+        any = any || held;
+        all = all && held;
+        i += 1;
+    }
+    proof {
+        proofs::lemma_mtrrs_held(set);
+    }
+    (any, all)
 }
 
 } // verus!

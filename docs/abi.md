@@ -296,8 +296,8 @@ IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (
 and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command MSR with no state: a
 child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and every read, raise #GP,
 as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and `SetMsrPolicy` replaces
-it with a subset of the list. The list also holds the synthetic MSRs of the enlightenments' fast paths that hv has,
-which a new child's policy doesn't hold ([below](#enlightenment-fast-paths)).
+it with a subset of the list. The list also holds the MSRs of the enlightenments' fast paths that hv has, which a new
+child's policy doesn't hold ([below](#enlightenment-fast-paths)).
 
 In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
 child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:
@@ -721,8 +721,8 @@ no kick call.
 ## Enlightenment fast paths
 
 > **Status: defined in hv-abi; hv has fast paths 0, the hypercall page, 3, the VP index, and 4, reference time, where
-> the TSC runs faster than 10 MHz, and serves `SetHypercallPolicy`; fast paths 1 and 2 aren't implemented yet. ABI:
-> v0, additive.** These additions let a VMM have hv handle parts of the
+> the TSC runs faster than 10 MHz, and serves `SetHypercallPolicy`; fast paths 1, 2, and 5 aren't implemented yet.
+> ABI: v0, additive.** These additions let a VMM have hv handle parts of the
 > Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)). A VMM that
 > doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
 > `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
@@ -731,26 +731,27 @@ no kick call.
 > hv from before the call fails it with `INVALID_HYPERCALL_CODE`, as any unknown call, so a VMM makes it only once
 > discovery reports a fast path.
 
-A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
-partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its
-end:
+A fast path is a set of TLFS hypercalls and MSRs that hv takes over from the VMM, all or none, for a partition whose
+VMM opts in during setup: synthetic MSRs, or MSRs that v0 doesn't let a policy hold. hv-abi lists the fast paths
+(`FAST_PATHS`), and the list only grows, at its end:
 
-| Bit | Fast path | TLFS hypercalls | Synthetic MSRs | Needs |
+| Bit | Fast path | TLFS hypercalls | MSRs | Needs |
 |---|---|---|---|---|
 | 0 | Hypercall page | None | `4000_0000h` and `4000_0001h`: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL` | — |
 | 1 | Remote TLB flush | `0002h`, `0003h`, `0013h`, and `0014h`: `HvCallFlushVirtualAddressSpace` and `HvCallFlushVirtualAddressList`, each with its `Ex` form | None | Bit 0 |
 | 2 | IPI | `000Bh` and `0015h`: `HvCallSendSyntheticClusterIpi` and its `Ex` form | None | Bit 0, and hv's APIC (stage B) |
 | 3 | VP index | None | `4000_0002h` and `4000_0022h`: `HV_X64_MSR_VP_INDEX` and `HV_X64_MSR_TSC_FREQUENCY` | — |
 | 4 | Reference time | None | `4000_0020h` and `4000_0021h`: `HV_X64_MSR_TIME_REF_COUNT` and `HV_X64_MSR_REFERENCE_TSC` | — |
+| 5 | MTRRs | None | `FEh`, `200h` to `20Fh`, `250h`, `258h`, `259h`, `268h` to `26Fh`, `2FFh`, and `C001_0010h`: `IA32_MTRRCAP`, the 8 variable ranges' bases and masks, the 11 fixed ranges, `IA32_MTRR_DEF_TYPE`, and AMD's `SYSCFG` | — |
 
 - **Discovery.** Leaf `4000_0006h`'s EAX has bit n set when hv has fast path n, and such an hv reports `4000_0006h`
   as its highest leaf. hv has fast path 4 only where the TSC runs faster than 10 MHz, by leaf `4000_0005h`, so that
   the reference TSC page's scale fits in 64 bits.
-- **The MSR policy.** `HANDLEABLE_MSRS` grows with the synthetic MSRs of the fast paths that hv has, but a new
-  child's policy holds only the handleable MSRs outside the hypervisor range, `4000_0000h` to `4FFF_FFFFh`: the same
-  ones as in v0. `SetMsrPolicy` also fails with `INVALID_PARAMETER` for a policy that holds part of a fast path's
-  MSRs, those of a fast path that discovery doesn't report, such as fast path 4's where the TSC is too slow, or those
-  of a fast path that needs stage B in a partition without it.
+- **The MSR policy.** `HANDLEABLE_MSRS` grows with the MSRs of the fast paths that hv has, but a new child's policy
+  holds only v0's handleable MSRs, none of which is a fast path's. `SetMsrPolicy` also fails with
+  `INVALID_PARAMETER` for a policy that holds part of a fast path's MSRs, those of a fast path that discovery doesn't
+  report, such as fast path 4's where the TSC is too slow, or those of a fast path that needs stage B in a partition
+  without it.
 - **The hypercall policy.** `SetHypercallPolicy` (`0404h`, simple) takes a child in setup and a list of TLFS call
   codes: a 16-byte header with the partition and the count, then up to 2040 two-byte codes. They replace the child's
   hypercall policy, empty when the partition is created. `FinalizePartition` fixes it with the MSR policy. It fails
@@ -781,7 +782,7 @@ end:
   restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
   that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and
   as new `GetVpState` and `SetVpState` types for state that isn't a register. The flush, IPI, and VP index fast paths
-  keep none.
+  keep none, and the MTRRs' state is the VP's registers already.
 - **The hypercall page's registers.** `HvRegisterHypercall` (0009_0001h) and `HvRegisterGuestOsId` (0009_0002h) hold
   the two MSRs' values, zero when the partition is created, for a child whose MSR policy holds the page's MSRs. For
   any other partition, and for a child once a later policy drops those MSRs, they fail with `UNKNOWN_REGISTER_NAME`,
@@ -844,6 +845,31 @@ end:
   `INVALID_REGISTER_VALUE` if the child maps no frame there that it can write. The TLFS's `HvRegisterVpIndex` and
   `HvRegisterTimeRefCount` aren't hv's registers, and fail with `UNKNOWN_REGISTER_NAME`: neither is state, since the
   VMM knows each VP's index, and derives reference time from the TSC offset, as its emulator does.
+
+### The MTRRs
+
+> **Status: defined in hv-abi, and not implemented yet, so discovery doesn't report bit 5. Its bit and MSRs are
+> approved provisionally on 2026-12-17 (the orchestrator, for the owner's review). ABI: v0, additive.** hv answers
+> these MSRs itself for a child whose MSR policy holds them ([enlightenments](architecture/enlightenments.md)), with
+> the values that OpenVMM's backend gives a child whose accesses exit to it, so a guest sees no difference.
+
+- **The MTRRs.** A child's RDMSR of `IA32_MTRR_DEF_TYPE`, of one of the 8 variable ranges' bases and masks, or of a
+  fixed range reads the VP's register of its TLFS name ([registers](#registers)), which `GetVpRegisters` reads too.
+  A WRMSR sets that register to EDX:EAX if `SetVpRegisters` would take the value, and raises #GP otherwise, with
+  nothing changed: for a reserved bit, a memory type that the MTRRs don't take, a base or mask with a bit at or above
+  MAXPHYADDR, or any value but 0 where the VP's CPUID table doesn't report the MTRRs. The guest and the VMM thus share
+  one set of registers, which hv keeps in the VP, as in v0: the fast path moves no state, and adds no register.
+- **`IA32_MTRRCAP` and `SYSCFG`.** `IA32_MTRRCAP` reads 508h: 8 variable ranges, the fixed ranges, and write
+  combining. AMD's `SYSCFG` reads 0 on the processors that have it, AMD's and Hygon's, where hv runs children under
+  SVM, so a child sees none of its MTRR extensions. A WRMSR to either raises #GP, and so does any access to `SYSCFG`
+  on Intel's processors. The variable ranges past the eighth, `210h` to `21Fh`, aren't the fast path's: their
+  accesses exit to the VMM.
+- **Memory types.** hv never uses a child's MTRRs for its nested tables' memory types, with or without the fast path.
+  A child's pages are write-back, and its PAT combines with that type, or IPAT makes every access write-back on
+  processors that don't self-snoop ([memory](architecture/memory.md)): a child that could make its RAM uncached
+  would make an uncached alias of the root's write-back RAM, which wouldn't stay coherent. The processor doesn't
+  apply a guest's MTRRs under EPT or NPT either, so the MTRRs are the guest's view alone: the values that its
+  firmware and kernel read back.
 
 ## The boot protocol
 

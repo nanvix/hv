@@ -2,15 +2,15 @@
 // Licensed under the MIT License.
 
 //! The enlightenments' fast paths (docs/abi.md, "Enlightenment fast paths"): the TLFS
-//! hypercalls and synthetic MSRs that hv takes over from a child's VMM, all or none per fast path,
-//! for a child whose VMM opts in during setup. The hypercall policy names the fast paths' calls,
-//! and the MSR policy their MSRs. Both are fixed at finalization, and each fast path that they
-//! use must have what it needs. hv-abi lists the fast paths, by bit: 0 the hypercall page, 1 the
-//! remote TLB flush, 2 the IPI, 3 the VP index, and 4 reference time.
+//! hypercalls and MSRs that hv takes over from a child's VMM, all or none per fast path, for a
+//! child whose VMM opts in during setup. The hypercall policy names the fast paths' calls, and the
+//! MSR policy their MSRs. Both are fixed at finalization, and each fast path that they use must
+//! have what it needs. hv-abi lists the fast paths, by bit: 0 the hypercall page, 1 the remote TLB
+//! flush, 2 the IPI, 3 the VP index, 4 reference time, and 5 the MTRRs.
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::{
-    FAST_PATH_NEEDS, FAST_PATH_NEEDS_APIC, HYPERCALL_PAGE_MSRS, IPI_HYPERCALLS,
+    FAST_PATH_NEEDS, FAST_PATH_NEEDS_APIC, HYPERCALL_PAGE_MSRS, IPI_HYPERCALLS, MTRR_MSRS,
     REFERENCE_TIME_MSRS, REMOTE_FLUSH_HYPERCALLS, VP_INDEX_MSRS,
 };
 
@@ -38,7 +38,8 @@ pub open spec fn calls(f: nat) -> Set<nat> {
     }
 }
 
-/// The synthetic MSRs of fast path `f`.
+/// The MSRs of fast path `f`: synthetic MSRs, or, fast path 5's, IA32_MTRRCAP, the MTRRs, and
+/// SYSCFG (`mtrr_msrs`).
 pub open spec fn msrs(f: nat) -> Set<nat> {
     if f == 0 {
         HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat).to_set()
@@ -46,9 +47,19 @@ pub open spec fn msrs(f: nat) -> Set<nat> {
         VP_INDEX_MSRS@.map_values(|m: u32| m as nat).to_set()
     } else if f == 4 {
         REFERENCE_TIME_MSRS@.map_values(|m: u32| m as nat).to_set()
+    } else if f == 5 {
+        mtrr_msrs()
     } else {
         Set::empty()
     }
+}
+
+/// Fast path 5's MSRs: hv-abi's `MTRR_MSRS`. It's opaque, so that the proofs that unfold `msrs` for
+/// every fast path, such as those of a call's validity, don't unfold its 30 MSRs:
+/// `proofs::lemma_mtrr_msrs` states them where a proof needs them.
+#[verifier::opaque]
+pub open spec fn mtrr_msrs() -> Set<nat> {
+    MTRR_MSRS@.map_values(|m: u32| m as nat).to_set()
 }
 
 /// Fast path `f` needs fast path `g`.
