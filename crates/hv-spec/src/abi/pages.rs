@@ -57,7 +57,8 @@ pub open spec fn hypercall_stores(i: [u8; 3]) -> Seq<(nat, u64)> {
 
 /// The words of a reference TSC page (hv-abi's `tlfs::ReferenceTscPage`) with sequence number
 /// `sequence` and scale `scale`: the sequence and a reserved 0 in word 0, the scale in word 1, an
-/// offset of 0 in word 2, and zeros to the page's end.
+/// offset of 0 in word 2, and zeros to the page's end, the fields' places, which hv-abi-verus's
+/// `tlfs::reference_tsc_page` checks at compile time.
 pub open spec fn tsc_page(sequence: u32, scale: u64) -> Seq<u64> {
     Seq::new(
         PAGE_WORDS,
@@ -96,18 +97,3 @@ pub open spec fn stored(page: Seq<u64>, stores: Seq<(nat, u64)>) -> Seq<u64>
 }
 
 } // verus!
-
-// The words of `tsc_page` are hv-abi's `ReferenceTscPage`'s fields: the sequence in word 0's low
-// half and the reserved 0 in its high half, as x86 stores them, the scale in word 1, the offset in
-// word 2, and the reserved zeros to the page's end.
-const _: () = {
-    use core::mem::offset_of;
-    use hv_abi_verus::tlfs::ReferenceTscPage;
-
-    assert!(offset_of!(ReferenceTscPage, sequence) == 0);
-    assert!(offset_of!(ReferenceTscPage, reserved) == 4);
-    assert!(offset_of!(ReferenceTscPage, scale) == 8);
-    assert!(offset_of!(ReferenceTscPage, offset) == 16);
-    assert!(offset_of!(ReferenceTscPage, reserved_tail) == 24);
-    assert!(size_of::<ReferenceTscPage>() == 4096);
-};
