@@ -63,7 +63,7 @@ pub fn iotlb_domain(did: u64) -> (d: Descriptor)
 }
 
 /// An invalidation wait that writes `data` to the 4-byte-aligned address `addr` once the
-/// descriptors before it complete (§6.5.2.8): type 5 and SW, without an interrupt.
+/// descriptors before it complete (§6.5.2.9): type 5 and SW, without an interrupt.
 pub fn wait(addr: u64, data: u32) -> (d: Descriptor)
     requires
         addr & 3 == 0,
