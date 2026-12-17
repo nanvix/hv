@@ -63,8 +63,8 @@ that maps a 2 MiB page with Next Level 0, as hv's identity domain writes them, a
 commit 786550e2d3 (in 10.2.4, 11.0.2, and 11.1).
 There, the dma case's first copy fails whenever the payloads' layout leaves its pages in a 2 MiB page that no earlier
 deposit has split. So xtask refuses a scenario with an AMD IOMMU and test-dma on those QEMUs, among them Ubuntu
-26.04's 10.2.1, which the KVM lane runs. QEMU's event log also differs from 48882's in ways that hv's log shows but
-that aren't hv's:
+26.04's 10.2.1, which the KVM lane's Intel jobs run; its AMD jobs run 11.2 ([CI](ci.md#the-amd-jobs-qemu)). QEMU's
+event log also differs from 48882's in ways that hv's log shows but that aren't hv's:
 - its IO_PAGE_FAULT sets I (bit 51), so hv reports the request as an interrupt request, and it puts the access's
   read or write permission in bits 48 and 49, where 48882 has GN and NX;
 - before 11.2 (commit 4adfb431c0), it builds the mask of an event's address field with a shift by 64, which C leaves
