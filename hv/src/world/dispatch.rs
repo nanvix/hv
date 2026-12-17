@@ -168,13 +168,7 @@ fn run<K: RootBackend>(
     // The dispatch holds the slot that the bus names, and the VP's APIC side and IPIs go through
     // it. Its CPU is the binding's: this one. `vp` is below `MAX_VPS`, which a `u8` holds.
     const _: () = assert!(MAX_VPS <= 256);
-    let bus = ApicBus {
-        directory: vps,
-        partition,
-        vp: vp as u8,
-        cpu: binding.cpu,
-        kicks: &smp::VpKicks,
-    };
+    let bus = ApicBus::new(vps, partition, vp as u8, binding.cpu, &smp::VpKicks);
     // What the processor does by itself during the run, between the run loop's calls, is for the
     // child's partition until the dispatch ends (under SVM, its instruction fetch's memory and its
     // reentries' `shootdown::enter`), and then for the root's again.
