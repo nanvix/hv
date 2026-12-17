@@ -17,7 +17,8 @@
 //! - hv's entry into a CPU's guest (`lemma_system_run`), after which the CPU's context's tags stand
 //!   for its partition's root, as the guest's fills need;
 //! - a CPU's fill of its cache (`lemma_system_fill`) or eviction from it (`lemma_system_evict`);
-//! - hardware's writes, guests' and devices' (`lemma_system_writes`);
+//! - a trace of hardware's writes, guests' and devices', each judged by its hardware model at the
+//!   memory of its time (`lemma_system_writes`);
 //! - an IOMMU's fill of its caches (`lemma_system_unit_fill`) or eviction from them
 //!   (`lemma_system_unit_evict`).
 //!
@@ -39,7 +40,7 @@ use hv_spec::system::proofs::lemma_init;
 use vstd::prelude::*;
 
 use super::super::spec::pends;
-use super::memory::hardware_wrote;
+use super::memory::{hardware_write, hardware_writes};
 use super::takeover::{Takeover, taken};
 use super::units::with_unit;
 use super::*;
@@ -343,29 +344,73 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     I,
     V,
 > {
-    /// Hardware's writes between calls, from physical memory `pm` to `pm2`, keep `system_ok`:
-    /// guests' and devices' writes miss every table, and a processor's own writes to the tables
-    /// that it walks leave them as they are (`lemma_writes`), and what the CPUs cache doesn't
-    /// depend on memory.
+    /// A trace of hardware's writes between calls (`hardware_writes`), from physical memory
+    /// `pms[0]`, keeps `system_ok`. Each step changes only what `hardware_wrote` allows at the
+    /// memory before it (`lemma_hardware_write`): guests' and devices' writes miss every table, and
+    /// a processor's own writes to the tables that it walks leave them as they are
+    /// (`lemma_writes`), and what the CPUs cache doesn't depend on memory.
     pub proof fn lemma_system_writes<C: CacheModel<F = A::F>>(
         &self,
         st: State,
         s: ShootdownProtocol::State,
         tlbs: spec_fn(CpuId) -> C::State,
         ctxs: spec_fn(CpuId) -> C::Ctx,
-        pm: PhysMem,
         caches: spec_fn(nat) -> I::Cache,
         caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
-        pm2: PhysMem,
+        pms: Seq<PhysMem>,
     )
         requires
-            self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
-            hardware_wrote::<C, I>(st, s, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
+            self.system_ok::<C>(st, s, tlbs, ctxs, pms[0], caches, caps, eptp),
+            hardware_writes::<C, I>(st, s, self.domain(), pms, caps, tlbs, ctxs, caches),
         ensures
-            self.system_ok::<C>(st, s, tlbs, ctxs, pm2, caches, caps, eptp),
+            self.system_ok::<C>(st, s, tlbs, ctxs, pms.last(), caches, caps, eptp),
+        decreases pms.len(),
     {
-        self.lemma_writes::<C>(st, s, tlbs, pm, pm2, caps, eptp, ctxs, caches);
+        if pms.len() > 1 {
+            let n = pms.len() - 1;
+            let pre = pms.subrange(0, n);
+            assert forall|k: int| 0 <= k < pre.len() - 1 implies #[trigger] hardware_write::<C, I>(
+                st,
+                s,
+                self.domain(),
+                pre[k],
+                pre[k + 1],
+                caps,
+                tlbs,
+                ctxs,
+                caches,
+            ) by {
+                assert(hardware_write::<C, I>(
+                    st,
+                    s,
+                    self.domain(),
+                    pms[k],
+                    pms[k + 1],
+                    caps,
+                    tlbs,
+                    ctxs,
+                    caches,
+                ));
+            }
+            assert(pre[0] == pms[0]);
+            self.lemma_system_writes::<C>(st, s, tlbs, ctxs, caches, caps, eptp, pre);
+            let pm = pms[n - 1];
+            assert(pre.last() == pm);
+            assert(hardware_write::<C, I>(
+                st,
+                s,
+                self.domain(),
+                pms[n - 1],
+                pms[(n - 1) + 1],
+                caps,
+                tlbs,
+                ctxs,
+                caches,
+            ));
+            self.lemma_hardware_write::<C>(st, s, tlbs, pm, pms[n], caps, eptp, ctxs, caches);
+            self.lemma_writes::<C>(st, s, tlbs, pm, pms[n], caps, eptp, ctxs, caches);
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use hv_abi::boot::{PAGE_SIZE, UnsafeSettings};
 use hv_boot::map::{FirmwareKind, Kind};
 use hv_boot::regions::Region;
-use hv_iommu::boot::{self, Frames, Resources};
+use hv_iommu::boot::{self, Resources};
 use hv_iommu::dmar;
 use hv_iommu::domain::Domain;
 use hv_iommu::iommu::{DmaFault, Iommu};
@@ -18,8 +18,8 @@ use hv_iommu::mem::VtdMem;
 use hv_iommu::refusal::{self, Queue, Refusal};
 use hv_iommu::regs::{Mmio, Status};
 use hv_iommu::unit;
+use hv_mm::table::FrameTable;
 use hv_mm::table::iommu::{Unit, register_bytes};
-use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::{Access, Cache, Segment};
 use hv_paging::mem::FrameAlloc;
 
@@ -139,14 +139,6 @@ pub fn start(
         });
     }
     let bound = bound(dmar, table);
-    let keep: Vec<Frames> = table
-        .runs(Owner::Hv, bound)
-        .iter()
-        .map(|run| Frames {
-            start: run.start,
-            end: run.start + run.pages,
-        })
-        .collect();
     let max_leaf = boot::largest_pages(&boot::read_caps(&units, dmar.haw));
     // SAFETY: as for the queues.
     let mem = unsafe { VtdMem::new(0, true) };
@@ -159,14 +151,13 @@ pub fn start(
     // each frame out once and never takes one back, so they keep them even if VT-d doesn't come
     // up or the `Iommu` is dropped.
     let started =
-        unsafe { boot::start(units, dmar.haw, domain, VtdMem::new(0, true), &keep, bound) };
+        unsafe { boot::start(units, dmar.haw, domain, VtdMem::new(0, true), table, bound) };
     match started {
         Ok(iommu) => {
             info!(
                 "VT-d: identity domain on every unit ({}), over the frames below {bound:#x} but \
-                 hv's {} runs",
-                iommu.count(),
-                keep.len()
+                 hv's",
+                iommu.count()
             );
             iommu
         }

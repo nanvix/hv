@@ -28,12 +28,11 @@ use hv_iommu::amdvi::regs::PERF_OPT_EN;
 use hv_iommu::amdvi::start::Resources;
 use hv_iommu::amdvi::unit::{Regs, Store};
 use hv_iommu::amdvi::viommu::{self, Config};
-use hv_iommu::boot::Frames;
 use hv_iommu::domain::Domain;
 use hv_iommu::mem::VtdMem;
 use hv_iommu::refusal;
+use hv_mm::table::FrameTable;
 use hv_mm::table::iommu::{Reserved, Unit, register_bytes};
-use hv_mm::table::{FrameTable, Owner};
 use hv_paging::mem::{ContiguousAlloc, TableMem};
 use vstd::prelude::Ghost;
 
@@ -376,14 +375,6 @@ pub fn start(
         });
     }
     let bound = bound(iommus, table);
-    let hv: Vec<Frames> = table
-        .runs(Owner::Hv, bound)
-        .iter()
-        .map(|run| Frames {
-            start: run.start,
-            end: run.start + run.pages,
-        })
-        .collect();
     // SAFETY: as for the command buffers.
     let mem = unsafe { VtdMem::new(0, true) };
     // Every AMD IOMMU walks 2-MByte and 1-GByte pages: they need no capability, unlike VT-d's.
@@ -406,7 +397,7 @@ pub fn start(
             VtdMem::new(0, true),
             dev_tab,
             &iommus.ivrs.sysmgt,
-            &hv,
+            table,
             ones,
             bound,
             Ghost::assume_new(),
@@ -416,9 +407,8 @@ pub fn start(
         Ok(amdvi) => {
             info!(
                 "AMD-Vi: identity domain on every IOMMU ({}), over the frames below {bound:#x} but \
-                 hv's {} runs",
-                amdvi.count(),
-                hv.len()
+                 hv's",
+                amdvi.count()
             );
             amdvi
         }

@@ -3,13 +3,13 @@
 
 //! hv's virtualization backends (docs/architecture/svm-backend.md, "hv's wiring"): what hv's glue
 //! needs of the processor extension that runs its guests, so that the glue is generic over it. VMX
-//! is the instance today (`Vmx`); M8 adds SVM's, and boot is to pick the instance from the CPUs'
-//! vendor. The children's glue (`world`) needs the backend's control blocks and processors, the
-//! parts that every child's block shares, and its own statics; the root's glue (`root::run`)
-//! needs each CPU's processor, readied for the root's vCPU, that vCPU's control block, and the
-//! root's statics: the partition table, which holds the root's identity tables in the backend's
-//! format, and what the root's vCPUs share, with the backend's root filter. `RootBackend` extends
-//! the trait with those.
+//! (`Vmx`) and SVM (`Svm`) are the instances, and boot picks one by the bootstrap processor's
+//! vendor (`pick`). The children's glue (`world`) needs the backend's control blocks and
+//! processors, the parts that every child's block shares, and its own statics; the root's glue
+//! (`root::run`) needs each CPU's processor, readied for the root's vCPU, that vCPU's control
+//! block, and the root's statics: the partition table, which holds the root's identity tables in
+//! the backend's format, and what the root's vCPUs share, with the backend's root filter.
+//! `RootBackend` extends the trait with those.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -33,6 +33,7 @@ use hv_vp::stats::svm_reason;
 use hv_vp::switch::ChildFilter;
 
 use crate::hypercall::{self, Tables};
+use crate::log::error;
 use crate::percpu::PerCpu;
 use crate::ports::space::ChildFormat;
 use crate::svm::Wiring;
@@ -151,7 +152,7 @@ pub trait Backend: Sized + 'static {
     unsafe fn wire(cpu: &mut Self::Cpu, partition: u16);
 }
 
-/// Intel's VMX (hv-vmx), the backend that hv runs every guest with today.
+/// Intel's VMX (hv-vmx), the backend that runs the root and children on Intel's processors.
 pub struct Vmx;
 
 impl Backend for Vmx {
@@ -230,14 +231,38 @@ impl Backend for Vmx {
 /// shared state published, and `runs_guests` turns it away there.
 static SVM_ROOT: AtomicBool = AtomicBool::new(false);
 
-/// Picks the root's backend, on the bootstrap processor before it starts the APs, and publishes it
-/// for them: SVM with the `svm-root` switch, on a processor whose CPUID enumerates SVM
-/// (svm-backend.md, step 3), and otherwise VMX, where the processor has it. Returns whether it
-/// picked SVM.
-pub fn pick() -> bool {
-    let svm = cfg!(feature = "svm-root") && svm::enumerated();
-    SVM_ROOT.store(svm, Ordering::Release);
-    svm
+/// CPUID.0's vendor on Intel's processors, "GenuineIntel", in EBX, EDX, and ECX.
+const GENUINE_INTEL: [u32; 3] = [0x756e_6547, 0x4965_6e69, 0x6c65_746e];
+
+/// Picks the root's backend by the vendor of the bootstrap processor, whose data is `cpu`, as the
+/// processor recorded it for its mitigations (`mitigation::enumerate`), before it starts the APs,
+/// and publishes it for them (svm-backend.md, "hv's wiring"): SVM on AMD's and Hygon's processors,
+/// by the test that also picks AMD's speculation mitigations and the VMMCALL of the children's
+/// hypercall pages (hv-vp's verified `Enumerated::amd`), and VMX on Intel's. Each backend then runs
+/// the root only where its own checks pass. Returns the vendor whose backend it picked, the one
+/// whose MSRs the root's policy follows (`RootBackend::VENDOR`), or None, once it has logged why,
+/// on another vendor's processor, where hv runs no root.
+pub fn pick(cpu: &PerCpu) -> Option<Vendor> {
+    let bsp = mitigation::enumerated(cpu.index as usize);
+    let vendor = if bsp.amd() {
+        Some(Vendor::Amd)
+    } else if bsp.vendor == GENUINE_INTEL {
+        Some(Vendor::Intel)
+    } else {
+        let mut name = [0u8; 12];
+        let (words, _) = name.as_chunks_mut::<4>();
+        for (bytes, word) in words.iter_mut().zip(bsp.vendor) {
+            *bytes = word.to_le_bytes();
+        }
+        error!(
+            "no root to run: the processor's vendor, \"{}\", is neither AMD's, Hygon's, nor \
+             Intel's",
+            name.escape_ascii()
+        );
+        None
+    };
+    SVM_ROOT.store(vendor == Some(Vendor::Amd), Ordering::Release);
+    vendor
 }
 
 /// Whether the root runs under SVM, as the bootstrap processor picked it (`pick`).
@@ -245,16 +270,9 @@ pub fn svm_root() -> bool {
     SVM_ROOT.load(Ordering::Acquire)
 }
 
-/// AMD's SVM (hv-svm), the backend that runs the root on AMD's processors under the `svm-root`
-/// switch (svm-backend.md, step 3), and children with it (item 4): what their VMCBs share is
+/// AMD's SVM (hv-svm), the backend that runs the root on AMD's and Hygon's processors
+/// (svm-backend.md, step 3), and children with it (item 4): what their VMCBs share is
 /// `world::svm`'s.
-#[cfg_attr(
-    not(feature = "svm-root"),
-    allow(
-        dead_code,
-        reason = "only the `svm-root` switch runs the root under SVM"
-    )
-)]
 pub struct Svm;
 
 impl Backend for Svm {
@@ -340,15 +358,15 @@ impl Backend for Svm {
 }
 
 /// What the root's glue (`root::run`) needs of a backend beyond the children's: each CPU's
-/// processor, readied for the root's vCPU, that vCPU's control block, and the root's statics. VMX
-/// is the instance today; M8's SVM wiring adds SVM's.
+/// processor, readied for the root's vCPU, that vCPU's control block, and the root's statics. VMX's
+/// and SVM's are the instances.
 pub trait RootBackend: Backend {
     /// The attributes that INIT and a SIPI leave in the root vCPU's CS (`hv_vp::signal`): 93H under
     /// VMX, as INIT leaves them, and 9BH under SVM, whose VMRUN requires a code segment there.
     const CS_ATTRIBUTES: u64;
 
     /// The vendor whose MSRs the root's MSR policy follows (`hv_partition::root::msr::Config`):
-    /// Intel's under VMX, AMD's under SVM.
+    /// Intel's under VMX, AMD's under SVM, the vendor whose processors `pick` picks the backend on.
     const VENDOR: Vendor;
 
     /// Whether children may run under the backend: both do, with the partition table's children's

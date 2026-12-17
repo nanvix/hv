@@ -5,11 +5,11 @@
 //! partition calls hold (docs/architecture/partitions-and-world-switch.md, "VP run ownership").
 //!
 //! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
-//! partition's phase, its TSC offset, its MSR policy, its hypercall page's MSRs, and its reference
-//! TSC MSR, a slot per VP index (`slot`), and the rules by which its CPUs take the values of the
-//! MSRs that hv switches (`exits::MsrRules`), which DispatchVp checks every VP's values by. A
-//! slot's word holds the physical address of the VP's record, a frame from hv's pool, and the VP's
-//! run-owner status:
+//! partition's phase, its TSC offset, its MSR policy, its hypercall page's MSRs, its reference
+//! TSC MSR, and its VPs' stale marks (`Directory::mark_stale`), a slot per VP index (`slot`), and
+//! the rules by which its CPUs take the values of the MSRs that hv switches (`exits::MsrRules`),
+//! which DispatchVp checks every VP's values by. A slot's word holds the physical address of the
+//! VP's record, a frame from hv's pool, and the VP's run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
@@ -32,11 +32,12 @@
 
 use alloc::vec::Vec;
 use hv_intrinsics::cpu::pause;
-use vstd::atomic_ghost::AtomicU64;
+use vstd::atomic_ghost::{AtomicBool, AtomicU64};
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
 use vstd::raw_ptr::PointsTo;
 
+pub mod count;
 pub mod events;
 pub mod interrupt;
 pub mod ipi;
@@ -49,6 +50,7 @@ pub mod spec;
 mod tests;
 
 use crate::exits::MsrRules;
+use count::CountProtocol;
 use slot::Slot;
 #[cfg(verus_only)]
 use spec::key;
@@ -160,16 +162,69 @@ impl Counter {
 }
 
 struct_with_invariants! {
+    /// The stale marks of 64 VPs of a partition, one bit each (`Directory::mark_stale`), which any
+    /// CPU sets and clears, and which no proof reads.
+    struct StaleMarks {
+        value: AtomicU64<_, (), _>,
+    }
+
+    #[verifier::type_invariant]
+    spec fn wf(&self) -> bool {
+        invariant on value is (v: u64, g: ()) {
+            true
+        }
+    }
+}
+
+impl StaleMarks {
+    fn new() -> Self {
+        StaleMarks { value: AtomicU64::new(Ghost(()), 0, Tracked(())) }
+    }
+
+    fn set(&self, bit: u64) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => fetch_or(bit); ghost g => {});
+    }
+
+    /// Clears `bit`, and returns the marks as they were.
+    fn take(&self, bit: u64) -> u64 {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => fetch_and(!bit); ghost g => {})
+    }
+
+    fn clear(&self) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => store(0); ghost g => {});
+    }
+}
+
+/// The words of a partition's stale marks: VP `i`'s is bit `i % 64` of word `i / 64`.
+const STALE_WORDS: usize = (MAX_VPS / 64) as usize;
+
+struct_with_invariants! {
     /// The entry of a partition identifier.
     pub struct Entry {
         phase: AtomicU64<_, (), _>,
-        tsc_offset: AtomicU64<_, (), _>,
+        /// Whether the right to write the words under the count is out; until it is, the entry
+        /// holds it (`Directory::writer`).
+        writer: AtomicBool<_, Option<CountProtocol::writing>, _>,
+        // Only ghost code reads it, and plain builds erase ghost code.
+        #[allow(dead_code)]
+        instance: Tracked<CountProtocol::Instance>,
+        tsc_offset: AtomicU64<_, CountProtocol::tsc_offset, _>,
         msrs: AtomicU64<_, (), _>,
-        guest_os_id: AtomicU64<_, (), _>,
-        hypercall_msr: AtomicU64<_, (), _>,
-        count: AtomicU64<_, (), _>,
-        reference_tsc: AtomicU64<_, (), _>,
+        guest_os_id: AtomicU64<_, CountProtocol::guest_os_id, _>,
+        hypercall_msr: AtomicU64<_, CountProtocol::hypercall_msr, _>,
+        count: AtomicU64<_, CountProtocol::count, _>,
+        reference_tsc: AtomicU64<_, CountProtocol::reference_tsc, _>,
         empty_destinations: Counter,
+        stale: [StaleMarks; STALE_WORDS],
     }
 
     #[verifier::type_invariant]
@@ -178,28 +233,33 @@ struct_with_invariants! {
             true
         }
 
-        invariant on tsc_offset is (v: u64, g: ()) {
-            true
+        invariant on writer with (instance) is (v: bool, g: Option<CountProtocol::writing>) {
+            &&& v == g is None
+            &&& g matches Some(w) ==> w.instance_id() == instance@.id() && !w.value()
+        }
+
+        invariant on tsc_offset with (instance) is (v: u64, g: CountProtocol::tsc_offset) {
+            g.instance_id() == instance@.id() && g.value() == v
         }
 
         invariant on msrs is (v: u64, g: ()) {
             true
         }
 
-        invariant on guest_os_id is (v: u64, g: ()) {
-            true
+        invariant on guest_os_id with (instance) is (v: u64, g: CountProtocol::guest_os_id) {
+            g.instance_id() == instance@.id() && g.value() == v
         }
 
-        invariant on hypercall_msr is (v: u64, g: ()) {
-            true
+        invariant on hypercall_msr with (instance) is (v: u64, g: CountProtocol::hypercall_msr) {
+            g.instance_id() == instance@.id() && g.value() == v
         }
 
-        invariant on count is (v: u64, g: ()) {
-            true
+        invariant on count with (instance) is (v: u64, g: CountProtocol::count) {
+            g.instance_id() == instance@.id() && g.value() == v
         }
 
-        invariant on reference_tsc is (v: u64, g: ()) {
-            true
+        invariant on reference_tsc with (instance) is (v: u64, g: CountProtocol::reference_tsc) {
+            g.instance_id() == instance@.id() && g.value() == v
         }
     }
 }
@@ -240,6 +300,17 @@ impl<R, M: Records<R>> Directory<R, M> {
     /// The run-owner protocol whose word a scan of VP `i` of partition `p` reads.
     pub closed spec fn run_id(&self, p: nat, i: nat) -> vstd::tokens::InstanceId {
         self.slots[(p * MAX_VPS as nat + i) as int].instance_id()
+    }
+
+    /// The count protocol of partition `p`'s words (`count`).
+    pub closed spec fn count_id(&self, p: nat) -> vstd::tokens::InstanceId {
+        self.entries[p as int].instance@.id()
+    }
+
+    /// `w` is the right to write partition `p`'s words (`set_words`), with no write open.
+    pub open spec fn writes(&self, p: nat, w: CountProtocol::writing) -> bool {
+        &&& w.instance_id() == self.count_id(p)
+        &&& !w.value()
     }
 
     /// The CPUs that may run VPs: those below it.
@@ -286,16 +357,29 @@ impl<R, M: Records<R>> Directory<R, M> {
                 entries.len() == p,
             decreases n - p,
         {
+            let tracked (
+                Tracked(instance),
+                Tracked(count),
+                Tracked(writing),
+                Tracked(tsc_offset),
+                Tracked(guest_os_id),
+                Tracked(hypercall_msr),
+                Tracked(reference_tsc),
+            ) = CountProtocol::Instance::initialize();
+            let instance = Tracked(instance);
             let phase = AtomicU64::new(Ghost(()), PHASE_NONE, Tracked(()));
-            let tsc_offset = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            let writer = AtomicBool::new(Ghost(instance), false, Tracked(Some(writing)));
+            let tsc_offset = AtomicU64::new(Ghost(instance), 0, Tracked(tsc_offset));
             let msrs = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            let guest_os_id = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            let hypercall_msr = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            let count = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            let reference_tsc = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            let guest_os_id = AtomicU64::new(Ghost(instance), 0, Tracked(guest_os_id));
+            let hypercall_msr = AtomicU64::new(Ghost(instance), 0, Tracked(hypercall_msr));
+            let count = AtomicU64::new(Ghost(instance), 0, Tracked(count));
+            let reference_tsc = AtomicU64::new(Ghost(instance), 0, Tracked(reference_tsc));
             entries.push(
                 Entry {
                     phase,
+                    writer,
+                    instance,
                     tsc_offset,
                     msrs,
                     guest_os_id,
@@ -303,6 +387,12 @@ impl<R, M: Records<R>> Directory<R, M> {
                     count,
                     reference_tsc,
                     empty_destinations: Counter::new(),
+                    stale: [
+                        StaleMarks::new(),
+                        StaleMarks::new(),
+                        StaleMarks::new(),
+                        StaleMarks::new(),
+                    ],
                 },
             );
             p += 1;
@@ -370,7 +460,8 @@ impl<R, M: Records<R>> Directory<R, M> {
         }
     }
 
-    /// Sets partition `p`'s phase. Setup starts a new child's counters even when it reuses an ID.
+    /// Sets partition `p`'s phase. Setup starts a new child's counters, with no stale VPs
+    /// (`mark_stale`), even when it reuses an ID.
     pub fn set_phase(&self, p: u64, phase: Phase)
         requires
             p < self.len(),
@@ -383,6 +474,14 @@ impl<R, M: Records<R>> Directory<R, M> {
             Phase::None => PHASE_NONE,
             Phase::Setup => {
                 entry.empty_destinations.clear();
+                // A new partition has no stale VPs, as in hv-spec's `partition::create`.
+                let mut w: usize = 0;
+                while w < STALE_WORDS
+                    decreases STALE_WORDS - w,
+                {
+                    entry.stale[w].clear();
+                    w += 1;
+                }
                 PHASE_SETUP
             },
             Phase::Finalized => PHASE_FINALIZED,
@@ -403,6 +502,33 @@ impl<R, M: Records<R>> Directory<R, M> {
             p < self.len(),
     {
         self.entries[p as usize].empty_destinations.add(1);
+    }
+
+    /// Marks VP `i` of partition `p` stale, as hv-spec's `fast_call` adds it to the partition's
+    /// `stale` set: a CPU may hold translations for it that a remote TLB flush dropped, so its
+    /// next run flushes them first (`take_stale`). A flush marks its target before it reads the
+    /// target's runner (`Slot::runner`), and a dispatch publishes its run (`Slot::run`) before it
+    /// takes the mark, so, the atomics being sequentially consistent, either the flush sees the
+    /// run, or the dispatch sees the mark.
+    pub fn mark_stale(&self, p: u64, i: u64)
+        requires
+            p < self.len(),
+            i < MAX_VPS,
+    {
+        self.entries[p as usize].stale[(i / 64) as usize].set(1u64 << (i % 64));
+    }
+
+    /// Takes VP `i` of partition `p`'s stale mark (`mark_stale`): whether it was set, which clears
+    /// it, in one atomic step, so that a mark set later stays for the next run. A dispatch takes
+    /// it after it publishes the run and before it flushes, as hv-spec's `fresh` drops the VP from
+    /// the partition's `stale` set when the VP enters.
+    pub fn take_stale(&self, p: u64, i: u64) -> bool
+        requires
+            p < self.len(),
+            i < MAX_VPS,
+    {
+        let bit = 1u64 << (i % 64);
+        self.entries[p as usize].stale[(i / 64) as usize].take(bit) & bit != 0
     }
 
     /// Partition `p`'s TSC offset, which every entry of its VPs writes to their control blocks,
@@ -510,39 +636,94 @@ impl<R, M: Records<R>> Directory<R, M> {
     /// count is odd or changes (`word`), sees every word as one write left them all. A write is
     /// linearized at its count's last store, and a read at its load of the word: a VP that reads
     /// one word and then another can't see one's new value with the other's old one, as it could
-    /// while SetVpRegisters sets the TSC and the hypercall page's MSRs.
+    /// while SetVpRegisters sets the TSC and the hypercall page's MSRs. The lock's holder holds the
+    /// right to write, `writer`, and the entry's count protocol checks that order: only a write
+    /// that its odd count opened stores a word, and its even count closes it (`count`).
     pub fn set_words(
         &self,
         p: u64,
         offset: Option<u64>,
         page: Option<(u64, u64)>,
         reference_tsc: Option<u64>,
+        Tracked(writer): Tracked<&mut CountProtocol::writing>,
     )
         requires
             p < self.len(),
+            self.writes(p as nat, *old(writer)),
+        ensures
+            self.writes(p as nat, *final(writer)),
     {
         let entry = &self.entries[p as usize];
         proof {
             use_type_invariant(entry);
         }
-        let count = atomic_with_ghost!(&entry.count => load(); ghost g => {}) | 1;
-        atomic_with_ghost!(&entry.count => store(count); ghost g => {});
+        let before = atomic_with_ghost!(&entry.count => load(); ghost g => {});
+        let count = before | 1;
+        proof {
+            assert(count % 2 == 1) by (bit_vector)
+                requires
+                    count == before | 1,
+            ;
+        }
+        atomic_with_ghost!(&entry.count => store(count); ghost g => {
+            entry.instance.borrow().open(count, &mut g, writer);
+        });
         if let Some(offset) = offset {
-            atomic_with_ghost!(&entry.tsc_offset => store(offset); ghost g => {});
+            atomic_with_ghost!(&entry.tsc_offset => store(offset); ghost g => {
+                entry.instance.borrow().store_tsc_offset(offset, writer, &mut g);
+            });
         }
         if let Some((guest_os_id, hypercall_msr)) = page {
-            atomic_with_ghost!(&entry.guest_os_id => store(guest_os_id); ghost g => {});
-            atomic_with_ghost!(&entry.hypercall_msr => store(hypercall_msr); ghost g => {});
+            atomic_with_ghost!(&entry.guest_os_id => store(guest_os_id); ghost g => {
+                entry.instance.borrow().store_guest_os_id(guest_os_id, writer, &mut g);
+            });
+            atomic_with_ghost!(&entry.hypercall_msr => store(hypercall_msr); ghost g => {
+                entry.instance.borrow().store_hypercall_msr(hypercall_msr, writer, &mut g);
+            });
         }
         if let Some(msr) = reference_tsc {
-            atomic_with_ghost!(&entry.reference_tsc => store(msr); ghost g => {});
+            atomic_with_ghost!(&entry.reference_tsc => store(msr); ghost g => {
+                entry.instance.borrow().store_reference_tsc(msr, writer, &mut g);
+            });
         }
         let even = if count == u64::MAX {
             0
         } else {
             count + 1
         };
-        atomic_with_ghost!(&entry.count => store(even); ghost g => {});
+        atomic_with_ghost!(&entry.count => store(even); ghost g => {
+            entry.instance.borrow().close(even, &mut g, writer);
+        });
+    }
+
+    /// Hands out the right to write partition `p`'s words (`set_words`), which the holder of the
+    /// partition table's lock, its VP port, takes once (`Children::new`): `None` if it's out
+    /// already.
+    pub fn writer(&self, p: u64) -> (w: Option<Tracked<CountProtocol::writing>>)
+        requires
+            p < self.len(),
+        ensures
+            w matches Some(w) ==> self.writes(p as nat, w@),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        let tracked mut token: Option<CountProtocol::writing> = None;
+        let out =
+            atomic_with_ghost!(
+            &entry.writer => swap(true);
+            returning out;
+            ghost g => {
+                token = g;
+                g = None;
+            }
+        );
+        if out {
+            None
+        } else {
+            Some(Tracked(token.tracked_unwrap()))
+        }
     }
 
     /// Sets partition `p`'s count to `count`: odd as a write of its words leaves it partway, or

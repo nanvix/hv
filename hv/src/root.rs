@@ -233,7 +233,12 @@ pub fn share<K: RootBackend>(tables: Option<u64>, facts: Facts) {
                 pause_exits: nested,
             })
         }
-        _ => {
+        // Without the tables, the backend's discovery, or its pick, has logged why.
+        (None, _) => {
+            info!("no root to run");
+            None
+        }
+        (Some(_), None) => {
             info!("no root to run without {}", K::NAME);
             None
         }

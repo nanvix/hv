@@ -77,13 +77,15 @@ fn bring_up<'a>(
     Result<AmdVi<&'a Sim, VtdMem, HostFrames>, Error>,
     HostFrames,
 ) {
-    let hv = [Frames {
+    let hv = [Region {
         start: 0x100,
-        end: 0x110,
+        pages: 0x10,
+        kind: RegionKind::Hv,
     }];
+    let frames = FrameTable::new(&hv, 0x10_0000);
     let over = Over {
         viommu: false,
-        hv: &hv,
+        frames: &frames,
         ones: Some(0x200),
         bound: 0x800,
     };
@@ -91,10 +93,10 @@ fn bring_up<'a>(
 }
 
 /// What `bring_up_over` brings AMD-Vi up over: whether each IOMMU's function has a vIOMMU block,
-/// and hv's runs, the page of all ones, and the bound, which `platform::start` takes.
+/// and the frame table, the page of all ones, and the bound, which `platform::start` takes.
 struct Over<'a> {
     viommu: bool,
-    hv: &'a [Frames],
+    frames: &'a FrameTable,
     ones: Option<u64>,
     bound: u64,
 }
@@ -148,7 +150,7 @@ fn bring_up_over<'a>(
             dev_mem,
             table.base() + skew,
             sysmgt,
-            over.hv,
+            over.frames,
             over.ones,
             over.bound,
             Ghost::assume_new(),
@@ -165,7 +167,8 @@ fn brings_every_iommu_up_through_one_device_table() {
     let mut sysmgt = vec![0u8; dte::ENTRIES as usize];
     sysmgt[0x18] = 2;
     let (started, _frames) = bring_up(&sims, &words, &table, 0, &sysmgt);
-    assert_eq!(started.unwrap().count(), 2);
+    let amdvi = started.unwrap();
+    assert_eq!((amdvi.count(), amdvi.bound()), (2, 0x800));
     for (sim, word) in sims.iter().zip(&words) {
         assert_eq!(sim.reg(DEV_TAB), regs::dev_tab(table.base()));
         assert_eq!(sim.reg(CONTROL) & regs::CONTROL_ON, regs::CONTROL_ON);
@@ -214,6 +217,15 @@ fn refuses_what_it_cant_use() {
     assert_eq!(refused(&sims, 8, &sysmgt), Some(Error::Resources));
     sysmgt[0x18] = 4;
     assert_eq!(refused(&sims, 0, &sysmgt), Some(Error::Resources));
+    // A bound past the frame table.
+    let over = Over {
+        viommu: false,
+        frames: &FrameTable::new(&[], 0x10_0000),
+        ones: None,
+        bound: 0x10_0001,
+    };
+    let (started, _frames) = bring_up_over(&sims, &words, &table, 0, &vec![0; sysmgt.len()], over);
+    assert_eq!(started.err(), Some(Error::Ranges));
     assert_eq!((sims[0].reg(DEV_TAB), sims[0].reg(CONTROL)), (0, 0));
 }
 
@@ -375,21 +387,15 @@ fn keeps_the_viommus_enabled_regions_out_of_the_domain() {
     for frame in [0x1_0000, 0x1_ffff, 0x2_0000, 0x2_03ff] {
         assert_eq!(frames.owner(frame), Owner::Hv, "{frame:#x}");
     }
-    // The identity domain, over the frames below the bound but the frame table's runs of hv's,
+    // The identity domain, over the frames below the bound but the frame table's hv frames,
     // leaves them out too.
     let bound = 0x2_0800;
-    let hv: Vec<Frames> = (frames.runs(Owner::Hv, bound).iter())
-        .map(|run| Frames {
-            start: run.start,
-            end: run.start + run.pages,
-        })
-        .collect();
     let words = [Word::alloc()];
     let table = Table::alloc();
     let sysmgt = vec![0u8; dte::ENTRIES as usize];
     let over = Over {
         viommu: !blocks.is_empty(),
-        hv: &hv,
+        frames: &frames,
         ones: None,
         bound,
     };

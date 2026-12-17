@@ -3,7 +3,7 @@
 
 //! Bringing AMD-Vi up on the whole platform at boot (docs/architecture/boot.md, "AMD-Vi first").
 //! hv checks every IOMMU before it writes any register, builds the identity domain over every
-//! frame below a bound except those that it keeps (`identity::keep`), then the device table that
+//! frame below a bound except hv's and those that it keeps (`identity::keep`), then the device table that
 //! the IOMMUs share, which sends every DeviceID there, and then brings every IOMMU up with them.
 //! Then `AmdVi` hides, reveals, and drains for the root's identity domain, and reads the IOMMUs'
 //! event logs (`AmdVi::next_fault`).
@@ -16,10 +16,11 @@ use crate::amdvi::io_table::AmdIo;
 use crate::amdvi::mmio::Bus;
 use crate::amdvi::queue;
 use crate::amdvi::start::{self, Refusal, Resources, Unit};
-use crate::boot::{self, Frames, map_identity};
+use crate::boot::{self, hv_runs, map_identity};
 use crate::domain::Domain;
 use crate::tables::OutOfMemory;
 use alloc::vec::Vec;
+use hv_mm::table::FrameTable;
 use hv_paging::mem::{FrameAlloc, TableMem};
 use vstd::prelude::*;
 
@@ -42,6 +43,8 @@ use crate::boot::kept;
 use hv_hwspec::amdvi::AmdViRegs;
 #[cfg(verus_only)]
 use hv_hwspec::amdvi::cache::AmdViInvalidation;
+#[cfg(verus_only)]
+use hv_mm::table::Owner;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -69,8 +72,8 @@ pub enum Error {
     /// The device table's frames, or an IOMMU's command buffer, event log, or completion store,
     /// aren't aligned below 2^52, or a SysMgt value isn't 0 to 3.
     Resources,
-    /// hv's runs aren't nonempty, sorted, disjoint ranges below the bound, the page of all ones or
-    /// FD_0000_0000h to FF_FFFF_FFFFh overlaps one, or the bound lies beyond what the domain maps.
+    /// The bound lies beyond the frame table or beyond what the domain maps, or the page of all
+    /// ones or FD_0000_0000h to FF_FFFF_FFFFh overlaps one of hv's runs.
     Ranges,
     /// The domain's allocator ran out of frames for tables.
     OutOfMemory,
@@ -175,8 +178,8 @@ pub open spec fn like_units<B: Bus, M: TableMem>(
 }
 
 /// hv's AMD-Vi: every IOMMU, each translating through the device table that they share, which
-/// sends every DeviceID to the root identity domain, with its SysMgt value, and what hv-hwspec's
-/// `amdvi` reads of each IOMMU's registers.
+/// sends every DeviceID to the root identity domain, with its SysMgt value, the bound that the
+/// domain was built with, and what hv-hwspec's `amdvi` reads of each IOMMU's registers.
 pub struct AmdVi<B: Bus, M: TableMem, A: FrameAlloc> {
     // Nothing reads the domain and the device table yet: AmdVi holds them, so that nothing else
     // writes their memory while the IOMMUs read it.
@@ -185,6 +188,7 @@ pub struct AmdVi<B: Bus, M: TableMem, A: FrameAlloc> {
     #[allow(dead_code)]
     dev_tab: DevTab<M>,
     units: Vec<Unit<B, M>>,
+    bound: u64,
     // Only ghost code reads these, and plain builds erase them.
     #[allow(dead_code)]
     sysmgt: Ghost<Seq<u8>>,
@@ -256,6 +260,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         self.drains@
     }
 
+    /// The first frame past those that the domain mapped when `start` built it.
+    pub closed spec fn spec_bound(&self) -> u64 {
+        self.bound
+    }
+
     /// What hv-hwspec's `amdvi` reads of each IOMMU's registers, in the order of `units`, for the
     /// IOMMUs' life: what hv programmed in them, as `wf` pins it (`regs_of`), and what hv neither
     /// programs nor reads back, HtAtsResv and whether the IOMMU takes the MSI window as memory, as
@@ -264,15 +273,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         self.hw@
     }
 
-    /// `new` is this AMD-Vi after hides, reveals, and drains: as many IOMMUs, each with what its
-    /// caches' bounds read as it was (`like_units`), and with the same registers (`hw`), the same
-    /// device table and SysMgt values, and a domain that keeps every entry of this domain's tables
-    /// that references a table.
+    /// `new` is this AMD-Vi after hides, reveals, drains, and fault reads: as many IOMMUs, each
+    /// with what its caches' bounds read as it was (`like_units`), and with the same registers
+    /// (`hw`), the same device table, SysMgt values, and bound, and a domain that keeps every entry
+    /// of this domain's tables that references a table.
     pub closed spec fn kept_by(&self, new: &Self) -> bool {
         &&& like_units(self.units@, new.units@)
         &&& new.hw == self.hw
         &&& new.dev_tab == self.dev_tab
         &&& new.sysmgt == self.sysmgt
+        &&& new.bound == self.bound
         &&& self.domain.kept_by(&new.domain)
     }
 
@@ -282,6 +292,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             n == self.units().len(),
     {
         self.units.len()
+    }
+
+    /// The first frame past those that the domain mapped when `start` built it, which the root's
+    /// identity domain takes as its bound.
+    pub fn bound(&self) -> (bound: u64)
+        ensures
+            bound == self.spec_bound(),
+    {
+        self.bound
     }
 
     /// Hides frame `frame`, which the domain maps, from the root's devices. The IOMMUs may still
@@ -659,15 +678,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
 /// Brings AMD-Vi up on the IOMMUs that `iommus` give. It checks every IOMMU first, as
 /// `start::check` does, and its resources, so that it brings none up if it refuses one. Then it
 /// maps, in the empty `domain`, every frame below `bound` but those that `identity::keep` keeps,
-/// each to itself: hv's runs `hv`, the page of all ones `ones`, if any, and FD_0000_0000h to
-/// FF_FFFF_FFFFh. It writes the device table in the `dte::FRAMES` frames from `dev_base` on,
-/// which `dev_mem` adopts, with SysMgt `sysmgt[d]` for each DeviceID `d`, and brings every IOMMU
-/// up through it, in order (`start::unit`).
+/// each to itself: those that the frame table `table` gives hv (`boot::hv_runs`), the page of all
+/// ones `ones`, if any, and FD_0000_0000h to FF_FFFF_FFFFh; `AmdVi` keeps `bound`. It writes the
+/// device table in the `dte::FRAMES` frames from `dev_base` on, which `dev_mem` adopts, with
+/// SysMgt `sysmgt[d]` for each DeviceID `d`, and brings every IOMMU up through it, in order
+/// (`start::unit`).
 ///
-/// `hv` must hold every frame of hv's below `bound`, as the frame table's `Hv` runs do: hv's
-/// memory, and the MMIO that hv keeps from the root, each IOMMU's register window and each hidden
-/// function's ECAM page among it. A device's DMA into an IOMMU's registers would undo the
-/// isolation, so the domain mustn't map them, as VT-d's unit registers are hv's frames too.
+/// The table's `Hv` frames are hv's memory, and the MMIO that hv keeps from the root, each
+/// IOMMU's register window and each hidden function's ECAM page among it. A device's DMA into an
+/// IOMMU's registers would undo the isolation, so the domain mustn't map them, as VT-d's unit
+/// registers are hv's frames too.
 ///
 /// `regs`, a ghost argument, gives each IOMMU, by its index in `iommus`, what hv-hwspec's `amdvi`
 /// reads of it that hv neither programs nor reads back: HtAtsResv and whether the IOMMU takes the
@@ -684,8 +704,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
 /// frame out again.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the IOMMUs, the domain, the device table's memory, base, and SysMgt values, what the \
-              domain leaves out, and the registers that hv doesn't program"
+    reason = "the IOMMUs, the domain, the device table's memory, base, and SysMgt values, the frame \
+              table, and the registers that hv doesn't program"
 )]
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
@@ -694,12 +714,13 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
     dev_mem: M,
     dev_base: u64,
     sysmgt: &[u8],
-    hv: &[Frames],
+    table: &FrameTable,
     ones: Option<u64>,
     bound: u64,
     regs: Ghost<Seq<AmdViRegs>>,
 ) -> (r: Result<AmdVi<B, M, A>, Error>)
     requires
+        table.wf(),
         domain.wf(),
         domain.mapped() == Set::<nat>::empty(),
         domain.hidden() == Set::<nat>::empty(),
@@ -724,10 +745,11 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
             &&& amdvi.stale() == Set::<nat>::empty()
             &&& amdvi.drains() == 0
             &&& amdvi.dev_tab_base() == dev_base
+            &&& amdvi.spec_bound() == bound
             &&& forall|f: nat| #[trigger]
                 amdvi.mapped().contains(f) <==> {
                     &&& f < bound
-                    &&& !kept(hv@, f)
+                    &&& table@[f] != Owner::Hv@
                     &&& !identity::spec::ht(f)
                     &&& !identity::spec::is_ones(ones, f)
                 }
@@ -785,7 +807,11 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
         }
         d += 1;
     }
-    let keep = match identity::keep(hv, ones, bound) {
+    if bound > table.frames() {
+        return Err(Error::Ranges);
+    }
+    let hv = hv_runs(table, bound);
+    let keep = match identity::keep(hv.as_slice(), ones, bound) {
         Some(keep) => keep,
         None => return Err(Error::Ranges),
     };
@@ -804,6 +830,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
         domain,
         dev_tab,
         units: Vec::new(),
+        bound,
         sysmgt: Ghost(sysmgt@),
         stale: Ghost(Set::empty()),
         drains: Ghost(0),
@@ -813,7 +840,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
         assert forall|f: nat| #[trigger]
             amdvi.domain.mapped().contains(f) <==> {
                 &&& f < bound
-                &&& !kept(hv@, f)
+                &&& table@[f] != Owner::Hv@
                 &&& !identity::spec::ht(f)
                 &&& !identity::spec::is_ones(ones, f)
             } by {
@@ -831,10 +858,11 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
             amdvi.stale@ == Set::<nat>::empty(),
             amdvi.drains@ == 0,
             amdvi.dev_tab.spec_base() == dev_base,
+            amdvi.bound == bound,
             forall|f: nat| #[trigger]
                 amdvi.domain.mapped().contains(f) <==> {
                     &&& f < bound
-                    &&& !kept(hv@, f)
+                    &&& table@[f] != Owner::Hv@
                     &&& !identity::spec::ht(f)
                     &&& !identity::spec::is_ones(ones, f)
                 },
