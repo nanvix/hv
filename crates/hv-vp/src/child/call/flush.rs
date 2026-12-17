@@ -3,9 +3,9 @@
 
 //! A child's remote TLB flush call (fast path 1, docs/abi.md, "Flushes"): where hv reads its input
 //! (`span`) and what it asks for (`decode`), as hv-spec's `abi::child::call` has them after
-//! `hv1_hypercall`: a processor mask's targets, or, in the `Ex` forms, a sparse VP set's. Nothing
-//! calls either until the flush calls are wired into the run, so only their tests exercise them
-//! until then.
+//! `hv1_hypercall`: a processor mask's targets, or, in the `Ex` forms, a sparse VP set's. The run
+//! calls both for a call that the partition's hypercall policy lists (`child::fast`), which no
+//! policy does until the policy's item (#2346), so only their tests exercise them until then.
 
 use vstd::prelude::*;
 
@@ -26,7 +26,7 @@ use super::proofs::{
     lemma_bit, lemma_code, lemma_flush_fields, lemma_mask, lemma_rank, lemma_sparse,
 };
 #[cfg(verus_only)]
-use super::spec::{agrees, bank, models, names};
+use super::spec::{agrees, bank, bounded, models, names};
 use super::{CallRegs, call_code, control, input_span, word};
 #[cfg(verus_only)]
 use crate::directory::MAX_VPS;
@@ -54,7 +54,7 @@ pub fn span(r: &CallRegs, Ghost(regs): Ghost<Regs>) -> (s: Result<Option<(u64, u
     requires
         agrees(*r, regs),
     ensures
-        s matches Err(c) ==> forall|input: Option<Seq<u8>>|
+        s matches Err(c) ==> bounded(c) && forall|input: Option<Seq<u8>>|
             models(c, #[trigger] child::call(regs, input)),
         s is Ok ==> child::flush_code(child::call_code(regs)),
         s matches Ok(None) ==> fast(child::control(regs)) && forall|input: Option<Seq<u8>>|
@@ -121,6 +121,7 @@ pub fn decode(r: &CallRegs, input: &[u8], Ghost(regs): Ghost<Regs>) -> (c: Call)
         child::flush_failure(regs, Some(input@)) is None,
         !fast(child::control(regs)) ==> input.len() == 8 * child::flush_words(child::control(regs)),
     ensures
+        bounded(c),
         models(c, child::call(regs, Some(input@))),
 {
     let w = control(r, Ghost(regs));
@@ -128,6 +129,7 @@ pub fn decode(r: &CallRegs, input: &[u8], Ghost(regs): Ghost<Regs>) -> (c: Call)
     proof {
         lemma_code(w);
         lemma_flush_fields(w);
+        assert((w >> 32u64) & 0xfff <= 0xfff && (w >> 48u64) & 0xfff <= 0xfff) by (bit_vector);
     }
     let flags = word(r, input, 1, Ghost(regs));
     let second = word(r, input, 2, Ghost(regs));

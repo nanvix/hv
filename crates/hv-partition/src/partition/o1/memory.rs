@@ -42,9 +42,10 @@ verus! {
 /// Whether physical memory `pm2` differs from `pm` only where hardware may write:
 /// - the guests that the CPUs of `st` run, as their cache model `C` says, by what each CPU `c`
 ///   walks in `pm` and caches, `tlbs(c)`, in the context that it runs its guest in, `ctxs(c)`,
-///   while it runs a partition in protocol state `s` and the context's tags stand for its root: a
-///   CPU between two partitions runs hv, which writes no guest's memory as a guest would, and so
-///   does a CPU whose context's tags stand for no root;
+///   while it runs, in protocol state `s`, the partition that `st` has it run, and the context's
+///   tags stand for its root: a CPU between two partitions runs hv, which writes no guest's memory
+///   as a guest would, and so do a CPU between its dispatch's park and its next enter and a CPU
+///   whose context's tags stand for no root;
 /// - the processor of such a CPU, through its walks of the tables (`C::walk_write`);
 /// - devices, through the IOMMUs of `iommu`, by what each IOMMU `i` walks in `pm` and caches,
 ///   `caches(i)`.
@@ -62,24 +63,13 @@ pub open spec fn hardware_wrote<C: CacheModel, I: Iommu>(
     forall|a: PhysAddr| #[trigger]
         pm2(a) != pm(a) ==> {
             ||| exists|c: CpuId|
-                st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase is Inside
-                    && C::current(tlbs(c), ctxs(c)) && #[trigger] C::may_write(
-                    pm,
-                    caps,
-                    tlbs(c),
-                    ctxs(c),
-                    a,
-                )
+                st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase == (
+                Phase::Inside { p: st.running(c).partition }) && C::current(tlbs(c), ctxs(c))
+                    && #[trigger] C::may_write(pm, caps, tlbs(c), ctxs(c), a)
             ||| exists|c: CpuId|
-                st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase is Inside
-                    && C::current(tlbs(c), ctxs(c)) && #[trigger] C::walk_write(
-                    pm,
-                    caps,
-                    tlbs(c),
-                    ctxs(c),
-                    a,
-                    pm2(a),
-                )
+                st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase == (
+                Phase::Inside { p: st.running(c).partition }) && C::current(tlbs(c), ctxs(c))
+                    && #[trigger] C::walk_write(pm, caps, tlbs(c), ctxs(c), a, pm2(a))
             ||| exists|i: nat|
                 i < iommu.units() && #[trigger] I::Model::dma_reaches(
                     pm,
@@ -187,12 +177,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
             protocol_ok(s),
             self.agrees(s),
             forall|c: CpuId| #[trigger]
-                st.cpus.contains_key(c) ==> s.local.contains_key(c) && (s.local[c].phase is Inside
-                    ==> {
-                    &&& st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode)
-                    &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
-                    &&& C::ptr(ctxs(c)) == eptp(st.running(c).partition)
-                }),
+                st.cpus.contains_key(c) ==> self.running_ok::<C>(st, s, ctxs, eptp, c),
             self.eptps_ok::<C>(eptp, caps),
             self.cpus_ok::<C>(s, tlbs, caps, eptp),
             self.memory_ok::<C>(pm, caches),
@@ -204,45 +189,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
             frame_number(a) as nat,
         ) by {
             if exists|c: CpuId|
-                st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase is Inside
-                    && C::current(tlbs(c), ctxs(c)) && #[trigger] C::may_write(
-                    pm,
-                    caps,
-                    tlbs(c),
-                    ctxs(c),
-                    a,
-                ) {
+                st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase == (
+                Phase::Inside { p: st.running(c).partition }) && C::current(tlbs(c), ctxs(c))
+                    && #[trigger] C::may_write(pm, caps, tlbs(c), ctxs(c), a) {
                 let c = choose|c: CpuId|
-                    st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase is Inside
-                        && C::current(tlbs(c), ctxs(c)) && #[trigger] C::may_write(
-                        pm,
-                        caps,
-                        tlbs(c),
-                        ctxs(c),
-                        a,
-                    );
+                    st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase == (
+                    Phase::Inside { p: st.running(c).partition }) && C::current(tlbs(c), ctxs(c))
+                        && #[trigger] C::may_write(pm, caps, tlbs(c), ctxs(c), a);
                 self.lemma_guest_write::<C>(st, s, tlbs, pm, caps, eptp, c, ctxs(c), a);
             } else if exists|c: CpuId|
-                st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase is Inside
-                    && C::current(tlbs(c), ctxs(c)) && #[trigger] C::walk_write(
-                    pm,
-                    caps,
-                    tlbs(c),
-                    ctxs(c),
-                    a,
-                    pm2(a),
-                ) {
+                st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase == (
+                Phase::Inside { p: st.running(c).partition }) && C::current(tlbs(c), ctxs(c))
+                    && #[trigger] C::walk_write(pm, caps, tlbs(c), ctxs(c), a, pm2(a)) {
                 // The processor's own write leaves the entry as it was, so it isn't this one.
                 let c = choose|c: CpuId|
-                    st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase is Inside
-                        && C::current(tlbs(c), ctxs(c)) && #[trigger] C::walk_write(
-                        pm,
-                        caps,
-                        tlbs(c),
-                        ctxs(c),
-                        a,
-                        pm2(a),
-                    );
+                    st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase == (
+                    Phase::Inside { p: st.running(c).partition }) && C::current(tlbs(c), ctxs(c))
+                        && #[trigger] C::walk_write(pm, caps, tlbs(c), ctxs(c), a, pm2(a));
                 let q = st.running(c).partition;
                 let h = self.ept_history(q);
                 self.lemma_cache_ok::<C>(self.unrun(st), s, tlbs, pm, caps, eptp, c, q);
@@ -303,12 +266,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
             protocol_ok(s),
             self.agrees(s),
             forall|c: CpuId| #[trigger]
-                st.cpus.contains_key(c) ==> s.local.contains_key(c) && (s.local[c].phase is Inside
-                    ==> {
-                    &&& st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode)
-                    &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
-                    &&& C::ptr(ctxs(c)) == eptp(st.running(c).partition)
-                }),
+                st.cpus.contains_key(c) ==> self.running_ok::<C>(st, s, ctxs, eptp, c),
             self.eptps_ok::<C>(eptp, caps),
             self.cpus_ok::<C>(s, tlbs, caps, eptp),
             self.mem_ok::<C>(pm),
