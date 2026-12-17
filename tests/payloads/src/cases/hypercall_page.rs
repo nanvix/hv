@@ -18,10 +18,11 @@
 //! - once the VP sets the hypercall MSR's lock bit, its next write raises #GP and changes nothing,
 //!   while SetVpRegisters still sets the register, as a VMM that restores a child does, and the
 //!   VP's next read returns the value that it set;
-//! - once SetVpRegisters puts the VP in 64-bit mode, its flushes, the fast space form for every VP
-//!   and the list form for VP 0 from its input page, return success, the list form with its rep
-//!   completed, without an exit, and a read through a 2 MB page whose entry the VP rewrote before
-//!   the flush goes to the new page; a call outside the policy still exits to the VMM.
+//! - once SetVpRegisters puts the VP in 64-bit mode, its flushes, the fast space form for VP 0,
+//!   whose mask hv reads from XMM0, and the list form for VP 0 from its input page, return success,
+//!   the list form with its rep completed, without an exit, and a read right after the space form
+//!   through a 2 MB page whose entry the VP rewrote before it goes to the new page; a call outside
+//!   the policy still exits to the VMM.
 //!
 //! Where hv would wrongly let an instruction through, the VP writes what AL holds to the port
 //! rather than spin, so the dispatch ends and the check fails.
@@ -107,10 +108,10 @@ const LARGE: u64 = 0x83;
 /// What [`OLD`] and [`NEW`] start with.
 const OLD_MARK: u64 = 0x0001_d01d;
 const NEW_MARK: u64 = 0x000e_0e0e;
-/// The 64-bit VP's CR0 (PE, ET, NE, and PG), CR4 (PAE), EFER (LME and LMA), and CS: a 64-bit code
-/// segment of selector 8, base 0, and limit 4 GB.
+/// The 64-bit VP's CR0 (PE, ET, NE, and PG), CR4 (PAE, and OSFXSR for the MOVQ that sets XMM0),
+/// EFER (LME and LMA), and CS: a 64-bit code segment of selector 8, base 0, and limit 4 GB.
 const LONG_CR0: u64 = 0x8000_0031;
-const LONG_CR4: u64 = 0x20;
+const LONG_CR4: u64 = 0x220;
 const LONG_EFER: u64 = 0x500;
 const LONG_CS: u64 = 0xffff_ffff | 8 << 32 | 0xa09b << 48;
 /// CPUID.80000001H:EDX.LM, which the VP's table reports so that its EFER may set LME and LMA.
@@ -118,25 +119,30 @@ const LONG_MODE: u32 = 1 << 29;
 /// The 64-bit code at [`LONG_PAGE`]:
 /// - `mov rax, [200000h]; out E9h, eax`, a read through the 2 MB page at [`OLD_PAGE`];
 /// - `mov qword [5008h], 400083h`, which moves that 2 MB page to [`NEW_PAGE`];
-/// - `mov ecx, 10002h; xor edx, edx; mov r8d, 1; vmcall; out E9h, eax`, the fast
-///   HvCallFlushVirtualAddressSpace with `HV_FLUSH_ALL_PROCESSORS`, whose mask XMM0 holds;
-/// - `mov rax, [200000h]; out E9h, eax`, the read again;
+/// - `mov eax, 1; movq xmm0, rax; mov ecx, 10002h; xor edx, edx; xor r8d, r8d; vmcall`, the fast
+///   HvCallFlushVirtualAddressSpace with no flags, whose mask in XMM0 names VP 0, the caller, so
+///   that only the mask has it drop its translations;
+/// - `mov rbx, [200000h]; out E9h, eax; mov rax, rbx; out E9h, eax`, the read again, right after
+///   the call, then the call's result and the read;
 /// - `mov rcx, 1_0000_0003h; mov edx, 7000h; xor r8d, r8d; vmcall; out E9h, eax; shr rax, 32;
 ///   out E9h, eax`, HvCallFlushVirtualAddressList of one rep, from the input page;
 /// - `mov ecx, 10008h; vmcall; jmp $`, HvCallNotifyLongSpinWait, which no policy lists.
-const LONG_CODE: (usize, [u8; 89]) = (
+const LONG_CODE: (usize, [u8; 99]) = (
     0,
     [
         0x48, 0x8b, 0x04, 0x25, 0x00, 0x00, 0x20, 0x00, // mov rax, [200000h]
         0xe7, 0xe9, // out e9h, eax
         0x48, 0xc7, 0x04, 0x25, 0x08, 0x50, 0x00, 0x00, 0x83, 0x00, 0x40,
         0x00, // mov [5008h], ..
+        0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0x66, 0x48, 0x0f, 0x6e, 0xc0, // movq xmm0, rax
         0xb9, 0x02, 0x00, 0x01, 0x00, // mov ecx, 10002h
         0x31, 0xd2, // xor edx, edx
-        0x41, 0xb8, 0x01, 0x00, 0x00, 0x00, // mov r8d, 1
+        0x45, 0x31, 0xc0, // xor r8d, r8d
         0x0f, 0x01, 0xc1, // vmcall
+        0x48, 0x8b, 0x1c, 0x25, 0x00, 0x00, 0x20, 0x00, // mov rbx, [200000h]
         0xe7, 0xe9, // out e9h, eax
-        0x48, 0x8b, 0x04, 0x25, 0x00, 0x00, 0x20, 0x00, // mov rax, [200000h]
+        0x48, 0x89, 0xd8, // mov rax, rbx
         0xe7, 0xe9, // out e9h, eax
         0x48, 0xb9, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // mov rcx, 1_0000_0003h
         0xba, 0x00, 0x70, 0x00, 0x00, // mov edx, 7000h
@@ -151,7 +157,7 @@ const LONG_CODE: (usize, [u8; 89]) = (
     ],
 );
 /// The places of the 64-bit code's hypercall instructions' last bytes.
-const LONG_HYPERCALLS: [usize; 3] = [37, 70, 86];
+const LONG_HYPERCALLS: [usize; 3] = [44, 80, 96];
 /// The list flush's input: address space 0, no flags, VP 0's mask, and one range, the 2 MB page's
 /// first 4 KB.
 const LIST_INPUT: [u64; 4] = [0, 0, 1, OLD_PAGE << 12];
@@ -472,9 +478,9 @@ fn lock(h: &mut Harness, child: u64) {
 }
 
 /// SetVpRegisters puts the VP in 64-bit mode at its code, which reads through the 2 MB page, moves
-/// it, flushes every VP, reads it again, then flushes VP 0 with the list form: the VP's OUTs write
-/// the two reads, the space form's result, and the list form's, low half first. Its last call,
-/// outside the policy, exits to the VMM.
+/// it, flushes VP 0 by the mask in XMM0, reads it again, then flushes VP 0 with the list form: the
+/// VP's OUTs write the first read, the space form's result, the second read, and the list form's
+/// result, low half first. Its last call, outside the policy, exits to the VMM.
 fn flush(h: &mut Harness, child: u64) {
     let long = [
         (RegisterName::CR0, LONG_CR0, 0),
@@ -497,11 +503,12 @@ fn flush(h: &mut Harness, child: u64) {
     );
     let read = outs::<5>(child, 2);
     h.check(
-        "a VP's fast HvCallFlushVirtualAddressSpace of every VP returns success without an exit",
+        "a VP's fast HvCallFlushVirtualAddressSpace of the VP that XMM0's mask names returns \
+         success without an exit",
         read.is_some_and(|read| read[1] == 0),
     );
     h.check(
-        "after the flush, the VP's read through its moved 2 MB page reaches the new page",
+        "right after that flush, the VP's read through its moved 2 MB page reaches the new page",
         read.is_some_and(|read| read[0] == OLD_MARK && read[2] == NEW_MARK),
     );
     h.check(
