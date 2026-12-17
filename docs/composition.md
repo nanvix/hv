@@ -345,11 +345,13 @@ of its time, so `lemma_system_writes` takes a trace of hardware's writes between
 CPUs' caches and contexts and the IOMMUs' caches fixed through it. Each step is one CPU's write as its backend's
 model relates it (the cache model's `writes`: `guest_writes` under VMX, and `svm_may_access` and `npt_walk_may_write`
 under SVM), which isn't one store: it may change several words, each one that the model allows at the memory before
-the step (`lemma_writes`). Or it is devices' writes, which may change many words, each as `dma_may_access` allows at
-the memory before the step; `lemma_system_writes` checks the trace step by step. A trace of the CPUs' writes alone
-gives more, a bound from its first memory to its last: what a guest may write reads memory only through hv's tables
-(`lemma_may_write_kept`), so the trace changes only what the guests may write at its first memory (`guests_wrote`,
-`lemma_cpus_wrote`).
+the step (`lemma_writes`). Or it is devices' writes, which may change many words, each in a frame that an IOMMU
+reaches at the memory before the step (`devices_wrote`, by `dma_reaches`, which a read request's translation
+establishes as well as a write's, so it bounds devices' writes more loosely than `dma_may_access`).
+`lemma_system_writes` assumes such a trace and proves, step by step, that it keeps `system_ok`; it doesn't check the
+trace. A trace of the CPUs' writes alone gives more, a bound from its first memory to its last: what a guest may
+write reads memory only through hv's tables (`lemma_may_write_kept`), so the trace changes only what the guests may
+write at its first memory (`guests_wrote`, `lemma_cpus_wrote`).
 The rest is the composition's:
 
 | Obligation | Checked by |
