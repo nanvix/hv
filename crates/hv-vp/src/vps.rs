@@ -2144,6 +2144,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             proof {
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                Self::lemma_writers_kept(before, *self);
                 proofs::lemma_from_child(vp2.events, p as nat);
             }
             return Ok(());
@@ -2186,6 +2187,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proof {
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                    Self::lemma_writers_kept(before, *self);
                     proofs::lemma_from_child(vp2.events, p as nat);
                 }
                 Ok(())
@@ -2516,6 +2518,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 Self::lemma_held_frame(before, *self);
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                Self::lemma_writers_kept(before, *self);
                 proofs::lemma_from_child(vp.events, p as nat);
             }
             return (ok, Ghost(vp));
@@ -2586,6 +2589,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_writers_kept(before, *self);
             proofs::lemma_from_child(found_view.events, p as nat);
         }
         (ok, Ghost(found_view))
@@ -2758,6 +2762,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_writers_kept(before, *self);
             proofs::lemma_from_child(found_view.events, p as nat);
         }
         (ok, Ghost(found_view))
