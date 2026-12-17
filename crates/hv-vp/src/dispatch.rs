@@ -250,11 +250,13 @@ fn took_inputs<B: ControlBlock, H: Host<B>>(host: &mut H, called: &mut Ghost<boo
 }
 
 /// Ends the run of the VP of record `rec` once it stopped for `stop`, whether or not it entered the
-/// VP: `cpu` holds the VP's control block loaded, and the state that hv switches in software is
-/// still the VP's, which the host switched in from `pre` (`Host::enter`). A stage B VP's record
-/// first takes the CR8 that `leave` shows (`shown_cr8`, `Host::shown`); the host then switches the
-/// CPU back (`Host::leave`), hv checks the XSAVE area that the run wrote, a stage B VP that shut
-/// down has its APIC side left not halted (`apic::shut::unhalt`, `Host::unhalted`), and `cpu`
+/// VP: `cpu` holds the VP's control block loaded, and if `switched`, the state that hv switches in
+/// software is still the VP's, which the host switched in from `pre` (`Host::enter`); a stage B VP
+/// that sleeps never has it switched in, and its record, `pre` but for its CR8, holds all of it. A
+/// stage B VP's record first takes the CR8 that `leave` or `publish` shows (`shown_cr8`,
+/// `Host::shown`); the host then switches the CPU back (`Host::leave`), or, without a switch, shows
+/// the record (`Host::publish`), hv checks the XSAVE area that the run wrote, a stage B VP that
+/// shut down has its APIC side left not halted (`apic::shut::unhalt`, `Host::unhalted`), and `cpu`
 /// clears the control block, so that the record parks again (`Record::parkable`). Returns the stop
 /// that the dispatch reports: `stop`, or a shutdown for an area that XRSTORS wouldn't take, unless
 /// `stop` is one that hv's fatal path takes. Its own function, so that `dispatch`'s proof doesn't
@@ -265,6 +267,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
     stop: Stop,
+    switched: bool,
     Ghost(pre): Ghost<Record<P::Block>>,
 ) -> (r: Stop)
     requires
@@ -288,13 +291,17 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let ghost caps = cpu.caps();
     // A stage B VP's CR8 is the class of the TPR that its APIC side holds, which the guest's and
     // the VMM's writes of CR8 and the TPR reach rather than its record: the record takes it now,
-    // after the run, for `leave` to show (`Host::shown`).
+    // after the run, for `leave` or `publish` to show (`Host::shown`).
     let (cr8, Ghost(seen)) = shown_cr8::<P::Block, H>(bus, rec);
     rec.cr8 = cr8;
     proof {
         host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1 });
     }
-    host.leave(rec);
+    if switched {
+        host.leave(rec);
+    } else {
+        host.publish(rec);
+    }
     // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv checks
     // that XRSTORS takes its header and MXCSR for the VP's components. No processor writes one
     // that it doesn't; if one did, the run ends as a shutdown, with the area in its initial
@@ -376,10 +383,11 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 /// the state that they give must pass the checks too, or the dispatch refuses the VP as invalid
 /// with its latches still latched (`latch::latch_hold`). A stage B VP that's halted, or waits for a
 /// SIPI, runs only if hv then decides that it wakes, and otherwise the dispatch ends with the VMM's
-/// window exit or `Stop::Halted` without entering it, its state still switched around, so that the
-/// host's `leave` rewrites its register page and reads its registers for the exit message. Either
-/// way, a stage B VP's record first takes its CR8, the class of its TPR, from its APIC side, in a
-/// hold that only reads, for `leave` to show (`shown_cr8`, `Host::shown`). If it refuses the VP
+/// window exit or `Stop::Halted` without entering it, and without the state that hv switches in
+/// software switched to the VP's: the host's `publish` rewrites its register page and reads its
+/// registers for the exit message from its record. Either way, a stage B VP's record first takes
+/// its CR8, the class of its TPR, from its APIC side, in a hold that only reads, for `leave` or
+/// `publish` to show (`shown_cr8`, `Host::shown`). If it refuses the VP
 /// once it took the VMM's fields, `inputs::restore` puts back what they replaced, so that every
 /// register of its record holds what it held before. It refuses a VP that has both a
 /// pending exception event and a delivery to redo (`child::both_pending`), which the VMM's fields
@@ -602,8 +610,12 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
         // VMM's fields keep it so (`inputs::take`). So the host's switch loads it unchecked. It
         // keeps the record but for what the block holds beyond its view, so a checkable record
-        // stays checkable.
-        host.enter(rec);
+        // stays checkable. A stage B VP that sleeps never enters, so hv switches none of its
+        // state, which saves a spurious wake the XSAVE switch and the mitigations' IBPB.
+        let switched = asleep.is_none();
+        if switched {
+            host.enter(rec);
+        }
         proof {
             assert(ok ==> checkable(*rec, caps));
         }
@@ -612,7 +624,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             None => run(cpu, rec, host, &bus, pic),
         };
         pic = untaken;
-        let stop = finish_run::<P, H, M>(cpu, rec, host, &bus, stop, Ghost(pre));
+        let stop = finish_run::<P, H, M>(cpu, rec, host, &bus, stop, switched, Ghost(pre));
         rec.last_cpu = Some(binding.cpu);
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);

@@ -768,6 +768,10 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             }
         }
         mitigation::ibpb();
+        self.publish(rec);
+    }
+
+    fn publish(&mut self, rec: &Record<K::Block>) {
         self.snapshot = Snapshot::of::<K>(rec);
         // SAFETY: the VP's run page is the root's RAM: CreateVp checked it, and the partition
         // table keeps it the root's while the VP exists.

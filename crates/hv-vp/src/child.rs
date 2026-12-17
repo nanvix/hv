@@ -398,10 +398,10 @@ impl<B: ControlBlock> Refused<B> {
 }
 
 /// What a stage B VP's register page and exit message show as its CR8 as its dispatch returns,
-/// from what (T5), for the proofs: the VP's record as the host's `leave` takes it (`rec`), and the
-/// entry of the VP's history that the dispatch's read of the TPR's class found after the run
-/// (`seen`, `apic::regs::cr8`; `Host::shown` says what pins that order), with the instance of the
-/// history of the lock that it held (`inst`).
+/// from what (T5), for the proofs: the VP's record as the host's `leave` or `publish` takes it
+/// (`rec`), and the entry of the VP's history that the dispatch's read of the TPR's class found
+/// after the run (`seen`, `apic::regs::cr8`; `Host::shown` says what pins that order), with the
+/// instance of the history of the lock that it held (`inst`).
 pub struct Shown<B> {
     pub rec: Record<B>,
     pub seen: LocalHistory::history,
@@ -657,6 +657,12 @@ pub trait Host<B: ControlBlock> {
             final(rec).keeps_areas(*old(rec)),
     ;
 
+    /// Writes the register page and the exit message's registers from the record `rec` of a stage
+    /// B VP whose dispatch doesn't wake it, as `leave` does once it switched back, but without the
+    /// switch: hv never switched the VP's state in (`enter`), since the VP never enters, so its
+    /// record still holds all of it, and the CPU still holds the root's.
+    fn publish(&mut self, rec: &Record<B>);
+
     /// Ends a dispatch that hv refused once it held the VP, before it parks the VP again (one that
     /// shut down goes back to the caller instead): what the VMM learns of the refusal goes out
     /// while the dispatch holds the VP, since a partition call may delete a parked VP, and with it
@@ -782,23 +788,24 @@ pub trait Host<B: ControlBlock> {
     {
     }
 
-    /// Right before `leave`, in every dispatch that runs the VP or lets it sleep, for the proofs
-    /// (T5): the VP's record, as `leave` takes it to write the register page and the exit message,
-    /// holds as its CR8 a stage B VP's TPR's class, as hv-spec derives the VP's CR8 from the APIC
-    /// side that the dispatch read (`Shown::ok`). It does nothing. `Shown::ok` doesn't order that
-    /// read after the run's holds of the side, since the run returns no entry of the VP's history:
-    /// the dispatch's order, which reads after the run, and its tests pin that, and a proof that
-    /// needs the order (#2050) has to take it from the read's entry's key.
+    /// Right before `leave`, or `publish` for a VP that sleeps, in every dispatch that runs the VP
+    /// or lets it sleep, for the proofs (T5): the VP's record, as `leave` or `publish` takes it to
+    /// write the register page and the exit message, holds as its CR8 a stage B VP's TPR's class,
+    /// as hv-spec derives the VP's CR8 from the APIC side that the dispatch read (`Shown::ok`). It
+    /// does nothing. `Shown::ok` doesn't order that read after the run's holds of the side, since
+    /// the run returns no entry of the VP's history: the dispatch's order, which reads after the
+    /// run, and its tests pin that, and a proof that needs the order (#2050) has to take it from
+    /// the read's entry's key.
     proof fn shown(&self, shown: Shown<B>)
         requires
             shown.ok(),
     {
     }
 
-    /// Right after `leave`, in every dispatch that runs the VP or lets it sleep, for the proofs
-    /// (T5): the dispatch wrote a stage B VP's APIC side then exactly when the VP shut down, in the
-    /// run or at the XSAVE area's check after it, so that the VP isn't halted (`Unhalted::ok`). It
-    /// does nothing.
+    /// Right after `leave` or `publish`, in every dispatch that runs the VP or lets it sleep, for
+    /// the proofs (T5): the dispatch wrote a stage B VP's APIC side then exactly when the VP shut
+    /// down, in the run or at the XSAVE area's check after it, so that the VP isn't halted
+    /// (`Unhalted::ok`). It does nothing.
     proof fn unhalted(&self, unhalted: Unhalted<B>)
         requires
             unhalted.ok(),
