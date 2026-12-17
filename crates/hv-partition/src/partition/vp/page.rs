@@ -255,56 +255,21 @@ pub fn dirty_fields(page: &Page, fields: &mut [(u32, u128); DIRTY_MAX]) -> (r: O
     let n5 = group(page, fields, n4, set & bits::DIRTY_SEGMENTS != 0, name::ES.0, 6, 256, 16);
     proof {
         let f5 = fields@;
-        assert(f0.take(0) =~= Seq::<(u32, u128)>::empty());
-        let g1 = regs_of(f1.take(n1 as int));
-        assert(g1 =~= if set & bits::DIRTY_GENERAL_PURPOSE != 0 {
-            page_regs(page@, name::RAX.0 as nat, 16, 8, 8)
-        } else {
-            Map::<RegId, int>::empty()
-        });
-        assert(name::RIP.0 == name::RAX.0 + 0x10 && name::RFLAGS.0 == name::RAX.0 + 0x11);
-        assert(regs_of(f5.take(n5 as int)) == dirty(page@));
-        assert forall|k: int| 0 <= k < n5 implies dirty_name(#[trigger] f5[k].0 as nat) by {
-            if k < n4 {
-                assert(f5[k] == f4.take(n4 as int)[k]);
-            }
-            if k < n3 {
-                assert(f4[k] == f3.take(n3 as int)[k]);
-            }
-            if k < n2 {
-                assert(f3[k] == f2.take(n2 as int)[k]);
-            }
-            if k < n1 {
-                assert(f2[k] == f1.take(n1 as int)[k]);
-            }
-        }
-        assert forall|a: int, b: int| #![trigger f5[a], f5[b]] 0 <= a < b < n5 implies f5[a].0
-            != f5[b].0 by {
-            if b < n4 {
-                assert(f5[a] == f4.take(n4 as int)[a] && f5[b] == f4.take(n4 as int)[b]);
-            }
-            if b < n3 {
-                assert(f4[a] == f3.take(n3 as int)[a] && f4[b] == f3.take(n3 as int)[b]);
-            }
-            if b < n2 {
-                assert(f3[a] == f2.take(n2 as int)[a] && f3[b] == f2.take(n2 as int)[b]);
-            }
-            if b < n1 {
-                assert(f2[a] == f1.take(n1 as int)[a] && f2[b] == f1.take(n1 as int)[b]);
-            }
-            if a < n4 {
-                assert(f5[a] == f4.take(n4 as int)[a]);
-            }
-            if a < n3 {
-                assert(f4[a] == f3.take(n3 as int)[a]);
-            }
-            if a < n2 {
-                assert(f3[a] == f2.take(n2 as int)[a]);
-            }
-            if a < n1 {
-                assert(f2[a] == f1.take(n1 as int)[a]);
-            }
-        }
+        let (rax, rip, rflags, xmm0, es) = (
+            name::RAX.0 as int,
+            name::RIP.0 as int,
+            name::RFLAGS.0 as int,
+            name::XMM0.0 as int,
+            name::ES.0 as int,
+        );
+        proofs::lemma_no_fields(f0);
+        proofs::lemma_dirty_groups(page@, set);
+        proofs::lemma_ordered_group(f0, f1, 0, n1 as int, 0, rax, 16);
+        proofs::lemma_ordered_group(f1, f2, n1 as int, n2 as int, rax + 16, rip, 1);
+        proofs::lemma_ordered_group(f2, f3, n2 as int, n3 as int, rip + 1, rflags, 1);
+        proofs::lemma_ordered_group(f3, f4, n3 as int, n4 as int, rflags + 1, xmm0, 6);
+        proofs::lemma_ordered_group(f4, f5, n4 as int, n5 as int, xmm0 + 6, es, 6);
+        proofs::lemma_ordered(f5, n5 as int, es + 6);
     }
     Some(n5)
 }
