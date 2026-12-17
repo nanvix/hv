@@ -234,7 +234,10 @@ sequenceDiagram
     Intel's processors leave all of these bits clear, and lack these leaves, so the view hides them whatever the
     vendor;
   - CET, its bits in leaf 07H's subleaves 0 and 1 with its `IA32_XSS` states, where the backend doesn't switch CET's
-    state: under SVM in v0 (M8, 2026-12-05).
+    state: under SVM in v0 (M8, 2026-12-05);
+  - the TSC-deadline timer and `IA32_TSC_ADJUST`, under SVM, whose MSR table denies `IA32_TSC_DEADLINE` and
+    `IA32_TSC_ADJUST` as MSRs that AMD's processors lack. Another hypervisor's virtual CPU may still report both, as
+    KVM's does, and a root that armed a timer through the denied MSR would never get its interrupt (#2144).
 - XSAVE states come from an allowlist (owner decision, 2026-12-02), because hv's model of XSETBV's checks goes only
   up to AMX. XCR0 offers x87, SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states, user and
   supervisor, where CET is visible, and HWP, and only when XSAVES is enabled. Every other state is hidden, and its
