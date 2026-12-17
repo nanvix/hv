@@ -27,7 +27,7 @@ use vstd::raw_ptr::PointsTo;
 
 use mock::Block;
 
-/// Test records: their areas at their addresses on the heap.
+/// Test records: their areas at their addresses on the heap. A stop panics.
 struct Heap;
 
 impl Records<Record<Block>> for Heap {
@@ -123,6 +123,10 @@ impl Blocks<Block> for Heap {
 
     fn ram() -> NoRam {
         NoRam
+    }
+
+    fn stop() {
+        panic!("hv stops");
     }
 }
 

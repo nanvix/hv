@@ -137,8 +137,8 @@ impl ControlBlock for SvmBlock {
     }
 }
 
-/// The tests' records, in their physical memory, and their CPUs, which force no exit on and read
-/// none of the root's memory.
+/// The tests' records, in their physical memory, and their CPUs, which force no exit on, read none
+/// of the root's memory, and panic where hv would stop.
 struct Host;
 
 impl Records<Record<SvmBlock>> for Host {
@@ -212,6 +212,10 @@ impl Blocks<SvmBlock> for Host {
 
     fn ram() -> NoRam {
         NoRam
+    }
+
+    fn stop() {
+        panic!("hv stops");
     }
 }
 

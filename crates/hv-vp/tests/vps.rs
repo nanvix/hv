@@ -107,8 +107,8 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
-/// The tests' records, in their physical memory, and their CPUs, which force no exit on and read
-/// none of the root's memory.
+/// The tests' records, in their physical memory, and their CPUs, which force no exit on, read none
+/// of the root's memory, and panic where hv would stop.
 struct Host;
 
 impl Records<Record<Block>> for Host {
@@ -196,6 +196,10 @@ impl Blocks<Block> for Host {
 
     fn ram() -> NoRam {
         NoRam
+    }
+
+    fn stop() {
+        panic!("hv stops");
     }
 }
 
@@ -1337,6 +1341,26 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     port.release();
     // The pending NMI does not revive it: a dispatch still finds it shut down.
     assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
+}
+
+#[test]
+#[should_panic(expected = "hv stops")]
+fn a_dirty_side_of_a_vp_that_the_port_parked_shut_stops_hv() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 0);
+    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+    claim.get_mut().block.set_activity(Activity::Shutdown);
+    port.park_shut(P, 0, claim);
+    // The port's first hold refreshes its view and marks the side, and its release parks the VP
+    // shut itself. A write that no dispatch makes then leaves the side dirty, which contradicts the
+    // port: hv would stop for good, and a host test panics rather than hangs.
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    port.release();
+    on_side(directory, 0, |l| l.dirty = true);
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    port.get_apic(P, 0);
 }
 
 #[test]
