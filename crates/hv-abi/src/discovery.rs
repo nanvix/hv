@@ -90,6 +90,9 @@ impl FastPaths {
     /// writes in place. An hv has it only where the TSC runs faster than 10 MHz
     /// ([`LEAF_TSC_FREQUENCY`]), so that the page's scale fits in 64 bits.
     pub const REFERENCE_TIME: Self = Self(1 << 4);
+    /// The MTRRs: hv answers a child's accesses to its MTRRs, which are the VP's registers, to
+    /// IA32_MTRRCAP, and to AMD's SYSCFG.
+    pub const MTRRS: Self = Self(1 << 5);
 }
 
 /// The call classes that a partition may use: bit `n` for class `n` ([`CallCode::class`]).

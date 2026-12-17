@@ -309,8 +309,12 @@ fn in_hv(frames: &Frames, start: u64, end: u64) -> (r: bool)
         invariant
             frames.wf(),
             start <= f,
+            // Either conjunct's term triggers the invariant: the loop's step needs it for frames
+            // below `f`, whichever conjunct the solver falsifies first.
             forall|g: Frame|
-                start <= g < f ==> #[trigger] frames@.contains_key(g) && frames@[g] is Hv,
+                #![trigger frames@.contains_key(g)]
+                #![trigger frames@[g]]
+                start <= g < f ==> frames@.contains_key(g) && frames@[g] is Hv,
         decreases end - f,
     {
         if f >= frames.table().frames() {

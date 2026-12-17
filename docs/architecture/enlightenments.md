@@ -153,17 +153,17 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 ## Step 2: verified fast paths
 
 Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec.
-So is the next, the VP index and reference time. hv implements the hypercall page, fast path 0, the remote flush, fast
-path 1, the VP index, fast path 3, and reference time, fast path 4, and not yet the others
+So are the next, the VP index and reference time, and the MTRRs. hv implements the hypercall page, fast path 0, the
+remote flush, fast path 1, the VP index, fast path 3, and reference time, fast path 4, and not yet the others
 ([ABI](../abi.md#enlightenment-fast-paths)). OpenVMM opts an HV#1 child into each of fast paths 0, 3, and 4 that
 discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)), and into fast path 1 once #2369 lands.
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
-- **Synthetic MSRs.** The ABI's list of the MSRs that hv can handle grows with the synthetic MSRs of each fast path
-  that hv implements, but a new child's default MSR policy keeps holding only the architectural ones. So hv never
-  handles a synthetic MSR for a VMM that didn't opt in, and hv and the emulator never split the interface's state. A
-  VMM that opts in adds them to its child's policy with `SetMsrPolicy`.
+- **Fast paths' MSRs.** The ABI's list of the MSRs that hv can handle grows with the MSRs of each fast path that hv
+  implements, but a new child's default MSR policy keeps holding only v0's, none of which is a fast path's. So hv
+  never handles a fast path's MSR for a VMM that didn't opt in, and hv and the emulator never split the interface's
+  state. A VMM that opts in adds them to its child's policy with `SetMsrPolicy`.
 - **Hypercalls.** A new hypercall policy names the TLFS hypercalls that hv handles for the child. It's empty by
   default, and hv forwards every other hypercall, as in step 1.
 - **State.** The state that a fast path moves into hv joins `GetVpState` and `SetVpState` as new state types, as in
@@ -193,8 +193,8 @@ sequenceDiagram
     H-->>V: HYPERCALL_INTERCEPT, as in step 1
 ```
 
-- **Fast paths are units.** The ABI defines each fast path: the TLFS hypercalls and synthetic MSRs that it takes
-  over, and what it needs: another fast path, or the vLAPIC. Discovery reports the fast paths that hv has, so a VMM
+- **Fast paths are units.** The ABI defines each fast path: the TLFS hypercalls and MSRs that it takes over, and
+  what it needs: another fast path, or the vLAPIC. Discovery reports the fast paths that hv has, so a VMM
   opts into those alone, and a newer VMM still runs on an older hv. A policy holds all of a fast path's calls or
   MSRs, or none of them, so hv and the emulator never share a fast path's state, and hv refuses a fast path that it
   doesn't have, or whose needs the partition doesn't meet.
@@ -334,6 +334,23 @@ sequenceDiagram
   enables the page writes it again. Neither the VP index nor reference time is state: the VMM knows its VPs' indexes,
   and derives reference time from the TSC offset. So OpenVMM saves the MSR through the stopped BSP, and restores
   reference time by restoring each VP's TSC, which sets the offset.
+
+### The MTRRs
+
+A UEFI child's firmware reads `IA32_MTRRCAP`, `SYSCFG`, `IA32_MTRR_DEF_TYPE`, and the variable MTRRs in each of its
+timer ticks, twice, and each read exits to the VMM, which answers it from hv's registers through `GetVpRegisters`
+(#2372). Under nested virtualization a tick can then outlast its period, and the next one nests in the firmware's
+handler (#2108). Fast path 5 takes these MSRs into hv ([ABI](../abi.md#the-mtrrs)):
+- **No new state.** hv keeps each VP's MTRRs already, as registers of their TLFS names, with the write rule of
+  hv-spec's `registers::mtrr_valid`, which `SetVpRegisters` applies. hv answers a guest's RDMSR from those registers,
+  in verified code, and takes its WRMSR by the same rule, so the guest's view and the VMM's are one set of registers,
+  and OpenVMM keeps saving and restoring them as it does.
+- **The same answers as the VMM's.** `IA32_MTRRCAP` reads 508h, and `SYSCFG` 0 where the processors have it, as
+  OpenVMM's backend answers them; every other access raises #GP, as it does there. A guest sees only the speed.
+- **No effect on memory types.** hv's nested tables never take a child's MTRRs into account: a child's pages stay
+  write-back, with its PAT, or with IPAT where the processor doesn't self-snoop
+  ([memory](memory.md)), since an uncached alias of the root's write-back RAM wouldn't stay coherent. The processor
+  ignores a guest's MTRRs under EPT and NPT too, so the registers are the guest's view alone.
 
 ### The other fast paths
 

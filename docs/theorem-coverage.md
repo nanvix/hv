@@ -804,6 +804,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     TSC runs faster than 10 MHz: SetMsrPolicy takes each one's MSRs whole, and only where hv has it (#2362), the
     table writes the TSC offset and the synthetic MSRs in one window of the VP directory's count (#2357, #2359), and
     the root payloads' `reference_time` case runs a child with both under hv (#2364), hyperv-enlightenments.
+    The MTRRs, fast path 5 (#2457): hv-abi's 30 MSRs, `IA32_MTRRCAP`, the MTRRs, and `SYSCFG`, which no new child's
+    policy holds, and the fast path's bit; in the model, the fast path's MSRs, which SetMsrPolicy takes whole, and
+    only where hv has the fast path (`fast_path::fast_msrs`, `lemma_msr_policy_valid`), hyperv-enlightenments.
   - The glue's pieces: the root VMCALL glue, which hands a root VMCALL to the verified dispatcher and applies the
     result (#679), and the adapters for children's EPTs and the root's identity domain
     (#678), hypercall-core; the root EPT's adapter (#680), root-vmx; and the VP records' state, the slots' events, and
