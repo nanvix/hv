@@ -229,7 +229,7 @@ the firmware, and each scenario's result and firmware retries. On the 8573C runn
 on a stale read, which a trace of the runner's KVM placed below hv ([testing](testing.md), "Stale reads in
 map-stress"). Only the 6975P-C runners show protection keys (PKU) to hv's root, as the root payloads' `control`
 case finds, so the `world` case's PKRU checks run on their jobs and skip on the 8573C, 8370C, and 6973P-C jobs, and
-on the AMD EPYC ones, where a dispatch names `svm-root-payloads`. Its artifact holds each
+on the AMD EPYC ones, which run `svm-root-payloads`. Its artifact holds each
 scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
 reads. The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
 organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where
@@ -247,10 +247,12 @@ the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Test
 `child-linux-concurrent` too, once its three such children were up in a trial. `child-restart`, which runs hvctl's
 restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, non-blocking in `ci.yml` too, joined
 the SVM list on 2026-12-07, and so did `svm-child-smoke`, whose AMD runners run its #DB delivery loop, which TCG
-skips. `svm-root-azurelinux`, the Azure Linux root under SVM, is new to the lane too, but no list names it until it
-boots under KVM's nesting (#2144). `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface, whose VP index
-and reference time hv answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's opt-ins for them;
-`svm-child-linux-hv1` waits for #2144 too.
+skips. `svm-root-payloads`, the root test payloads under SVM, whose world case runs a child's VP through DispatchVp
+over `hv-svm`, joined the SVM list once lane run 48159874880 had passed it on all four of its AMD jobs (#2152); it
+boots no Linux, so it doesn't wait for #2144. `svm-root-azurelinux`, the Azure Linux root under SVM, is new to the
+lane too, but no list names it until it boots under KVM's nesting (#2144). `child-linux-hv1`, the minimal child
+with OpenVMM's HV#1 interface, whose VP index and reference time hv answers, joined the image list on 2026-12-15,
+once `main`'s RPMs had OpenVMM's opt-ins for them; `svm-child-linux-hv1` waits for #2144 too.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
