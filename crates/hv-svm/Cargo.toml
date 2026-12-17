@@ -26,10 +26,5 @@ verify = true
 [package.metadata.hv]
 rlimit = 10
 
-# Functions whose largest query is above 80% of rlimit, each with the issue that brings it back
-# under (docs/verification.md, "Budgets and proof stability").
-[package.metadata.hv.above-margin]
-"hv_svm::processor::Runner::run" = 2355
-
 [lints]
 workspace = true
