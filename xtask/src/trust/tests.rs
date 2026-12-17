@@ -87,16 +87,27 @@ fn sites_come_from_tables_with_names_and_location_columns() {
 |---|---|---|
 | `crates/hv-vmx/src/run.rs` | `vmlaunch`, `vmwrite` | The checked path |
 
+| Location | Instructions | Why it may use them |
+|---|---|---|
+| `crates/hv-intrinsics/src/hardware.rs` | `wrmsr`, `cr3` | The model's wrappers |
+
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
 | `hv_intrinsics::vmx::vmwrite` | `crates/hv-intrinsics/src/vmx.rs` | One instruction | Review |
 ";
     let pair = |first: &str, second: &str| (first.to_owned(), second.to_owned());
     assert_eq!(
-        sites(markdown),
+        sites(markdown, "names"),
         [
             pair("vmlaunch", "crates/hv-vmx/src/run.rs"),
             pair("vmwrite", "crates/hv-vmx/src/run.rs"),
+        ]
+    );
+    assert_eq!(
+        sites(markdown, "instructions"),
+        [
+            pair("wrmsr", "crates/hv-intrinsics/src/hardware.rs"),
+            pair("cr3", "crates/hv-intrinsics/src/hardware.rs"),
         ]
     );
     assert_eq!(

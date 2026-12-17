@@ -3,11 +3,14 @@
 
 //! Processor identification, timing, spin-waiting, halting, cache and XSAVE control, and writing
 //! cache lines back to memory: `cpuid`, `rdtsc`, `pause`, `hlt`, `wbinvd`, `clflush`, `xsetbv`,
-//! `xgetbv`, `xsavec`, and `xrstor` (SDM Vol. 2).
+//! `xgetbv`, `xsavec`, and `xrstor` (SDM Vol. 2). The wrappers of the privileged ones, `hlt`,
+//! `wbinvd`, and `xsetbv`, are in [`crate::hardware`], with the model of what each one does.
 
 use core::arch::asm;
 use core::arch::x86_64::__cpuid_count;
 use vstd::prelude::*;
+
+pub use crate::hardware::{halt, wbinvd, xsetbv};
 
 verus! {
 
@@ -81,55 +84,6 @@ pub fn pause()
 {
     // SAFETY: `pause` touches no memory and changes no architectural state.
     unsafe { asm!("pause", options(nomem, nostack, preserves_flags)) };
-}
-
-/// Halts the processor until the next interrupt, NMI, SMI, or INIT. It isn't `nomem`, so the
-/// compiler doesn't move memory accesses across it: the handler of the event that ends the halt
-/// may read what hv stored before it, or store what hv reads after it.
-#[verifier::external_body]
-pub fn halt()
-    opens_invariants none
-    no_unwind
-{
-    // SAFETY: `hlt` only waits; execution continues after the event that ends the halt.
-    unsafe { asm!("hlt", options(nostack, preserves_flags)) };
-}
-
-/// Writes back every modified line of the processor's caches to memory, then invalidates them
-/// (`wbinvd`). It isn't `nomem`, so the compiler doesn't move memory accesses across it.
-#[verifier::external_body]
-pub fn wbinvd()
-    opens_invariants none
-    no_unwind
-{
-    // SAFETY: `wbinvd` writes modified lines back before it drops them, so memory keeps every
-    // value that software stored; it only takes time.
-    unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
-}
-
-/// Sets XCR0 to `value` (`xsetbv` with ECX = 0).
-///
-/// # Safety
-///
-/// The processor must support every state component that `value` enables, in a combination that
-/// `xsetbv` accepts (SDM Vol. 2C, XSETBV), and the code that runs afterwards must be sound with
-/// the XSAVE states that `value` enables: they change what `xsave` and its variants write.
-#[verifier::external_body]
-pub unsafe fn xsetbv(value: u64)
-    opens_invariants none
-    no_unwind
-{
-    let (low, high) = (value as u32, (value >> 32) as u32);
-    // SAFETY: the caller guarantees that the processor takes the value, and that it's sound.
-    unsafe {
-        asm!(
-            "xsetbv",
-            in("ecx") 0u32,
-            in("eax") low,
-            in("edx") high,
-            options(nostack, preserves_flags),
-        );
-    }
 }
 
 /// XCR0 (`xgetbv` with ECX = 0).

@@ -15,10 +15,10 @@
 //! instructions of the fixup table, which the handler doesn't run, so a fault in the handler can't
 //! get that far.
 //!
-//! An NMI that interrupts the VM-entry window (`hv_intrinsics::vmx`, from `hv_entry_window_start`
-//! to `hv_entry_window_end`) returns to the window's start, so the check of the CPU's entry gate
-//! repeats after it: whatever the NMI's handling acknowledged, and gated, keeps the CPU from
-//! entering until its run loop takes it. `hv_vp::signal::window` models this and proves that,
+//! An NMI that interrupts the VM-entry window (`hv_intrinsics::hardware`, from
+//! `hv_entry_window_start` to `hv_entry_window_end`) returns to the window's start, so the check of
+//! the CPU's entry gate repeats after it: whatever the NMI's handling acknowledged, and gated,
+//! keeps the CPU from entering until its run loop takes it. `hv_vp::signal::window` models this and proves that,
 //! with the rewind, a CPU never enters while it holds a signal whose kick it acknowledged. The
 //! restart assumes that the NMI's handling leaves the current VMCS and `vm_enter`'s frame alone:
 //! no request that the handler serves may load, clear, or write a VMCS. The shootdown's INVEPT
@@ -27,9 +27,9 @@
 //! The VMX trampoline runs two short spans of hv's code with the guest's IA32_SPEC_CTRL: in the
 //! entry window, after it loads the guest's value, and after an exit, until it restores hv's. An
 //! NMI in either span would run hv's code without hv's speculation controls. So the entry, in
-//! assembly, loads hv's value before the handler runs any return or indirect branch, once the CPU
-//! has checked that it can take it (`protect_spec_ctrl`), and fences, so that nothing runs ahead
-//! of that decision. It puts the interrupted value back once the handler has returned, with only
+//! assembly (`hv_intrinsics::nmi_entry!`), loads hv's value before the handler runs any return or
+//! indirect branch, once the CPU has checked that it can take it (`protect_spec_ctrl`), and
+//! fences, so that nothing runs ahead of that decision. It puts the interrupted value back once the handler has returned, with only
 //! the registers and `iretq` left: the exit then saves the guest's value, and a rewound entry
 //! loads it again. A CPU that can't take hv's value runs no guest, so its entry leaves the MSR
 //! alone, rather than fault on it.
@@ -40,7 +40,6 @@
 //! in place, runs the same clear before the handler on such a CPU (`protect_bhb`), and fences on
 //! either path, so that nothing runs ahead of that decision either.
 
-use core::arch::global_asm;
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -48,9 +47,6 @@ use hv_vmx::cpu::BhbClear;
 
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{percpu, root, shootdown, smp, stop, watchdog};
-
-/// IA32_SPEC_CTRL (SDM Vol. 4 Table 2-2).
-const SPEC_CTRL: u32 = 0x48;
 
 /// No IA32_SPEC_CTRL value: one with reserved bits set, which no write may load.
 const NO_SPEC_CTRL: u64 = u64::MAX;
@@ -66,100 +62,16 @@ static HV_SPEC_CTRL: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(NO_SPEC_CTR
 /// relies on: a zero count would wrap its loop, which would then run about 2^32 times.
 static HV_BHB: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
-global_asm!(
-    ".global hv_nmi_entry",
-    "hv_nmi_entry:",
-    // The processor aligned the stack to 16 bytes and pushed five quadwords; with the nine
-    // registers that the call may clobber, and two more quadwords, the stack is aligned again at
-    // the call. hv uses no SSE or x87 state, so nothing else needs saving.
-    ".irp register, rax,rcx,rdx,rsi,rdi,r8,r9,r10,r11",
-    "push \\register",
-    ".endr",
-    // The lower of the two quadwords holds the IA32_SPEC_CTRL value to put back, if any.
-    "sub rsp, 16",
-    "mov qword ptr [rsp], {none}",
-    // Before any return or indirect branch: the value of this CPU, by the index at the start of
-    // its data, which its GS base points at.
-    "mov eax, dword ptr gs:[{index}]",
-    "lea rsi, [rip + {values}]",
-    "mov rsi, qword ptr [rsi + rax * 8]",
-    "cmp rsi, {none}",
-    "je 2f",
-    // Unless the interrupted code ran with hv's value, keep its value and load hv's.
-    "mov ecx, {spec_ctrl}",
-    "rdmsr",
-    "shl rdx, 32",
-    "or rax, rdx",
-    "cmp rax, rsi",
-    "je 2f",
-    "mov qword ptr [rsp], rax",
-    "mov eax, esi",
-    "mov rdx, rsi",
-    "shr rdx, 32",
-    "wrmsr",
-    // Nothing runs ahead of the decision, on either path, or of the write.
-    "2:",
-    "lfence",
-    // The branch history that the interrupted code left, cleared on a CPU that clears it after
-    // its exits, as the exit does (Intel's Branch History Injection guidance, ID 824191, listings
-    // 1 and 2), with this CPU's loop counts: an NMI may come before the exit's clear.
-    "mov eax, dword ptr gs:[{index}]",
-    "lea rsi, [rip + {bhb}]",
-    "mov rsi, qword ptr [rsi + rax * 8]",
-    "test rsi, rsi",
-    "jz 9f",
-    "mov rcx, rsi",
-    "shr rcx, 32",
-    "call 4f",
-    "jmp 9f",
-    ".balign 64",
-    "4:",
-    "call 5f",
-    "ret",
-    ".balign 64",
-    "5:",
-    "mov eax, esi",
-    "6:",
-    "jmp 7f",
-    "nop",
-    "7:",
-    "sub eax, 1",
-    "jnz 6b",
-    "sub ecx, 1",
-    "jnz 4b",
-    "ret",
-    // Both paths fence, so that nothing runs ahead of the decision on the history.
-    "9:",
-    "lfence",
-    // The processor's frame, above the nine registers and the two quadwords, is the handler's
-    // argument.
-    "lea rdi, [rsp + 88]",
-    "cld",
-    "call {handle}",
-    // The interrupted value goes back last, with only the registers and `iretq` left.
-    "mov rax, qword ptr [rsp]",
-    "cmp rax, {none}",
-    "je 3f",
-    "mov rdx, rax",
-    "shr rdx, 32",
-    "mov ecx, {spec_ctrl}",
-    "wrmsr",
-    "3:",
-    "add rsp, 16",
-    ".irp register, r11,r10,r9,r8,rdi,rsi,rdx,rcx,rax",
-    "pop \\register",
-    ".endr",
-    "iretq",
-    none = const NO_SPEC_CTRL as i64,
-    index = const offset_of!(PerCpu, index),
-    values = sym HV_SPEC_CTRL,
-    bhb = sym HV_BHB,
-    spec_ctrl = const SPEC_CTRL,
-    handle = sym handle,
+hv_intrinsics::nmi_entry!(
+    none = NO_SPEC_CTRL,
+    index = offset_of!(PerCpu, index),
+    values = HV_SPEC_CTRL,
+    bhb = HV_BHB,
+    handle = handle,
 );
 
 unsafe extern "C" {
-    /// The bounds of the VM-entry window, in `hv_intrinsics::vmx`.
+    /// The bounds of the VM-entry window, in `hv_intrinsics::hardware`.
     static hv_entry_window_start: u8;
     static hv_entry_window_end: u8;
 }

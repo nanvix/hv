@@ -27,7 +27,7 @@ use core::sync::atomic::AtomicU32;
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
-use hv_intrinsics::{cr, dr};
+use hv_intrinsics::{cr, dr, hardware};
 use vstd::prelude::*;
 
 use crate::caps::Caps;
@@ -262,7 +262,7 @@ unsafe fn put(Ghost(w): Ghost<Map<u32, u64>>, encoding: u32, value: u64) -> (r: 
         r matches Ok(n) ==> n@ == w.insert(encoding, value),
 {
     // SAFETY: the caller guarantees that the value is sound.
-    unsafe { vmx::vmwrite(encoding, value)? };
+    unsafe { hardware::vmwrite(encoding, value)? };
     Ok(Ghost(w.insert(encoding, value)))
 }
 
@@ -527,10 +527,10 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// Writes `vmcs` to the current VMCS and enters its guest, with VMLAUNCH while it's clear and
 /// VMRESUME while it's launched, if it passes the VM-entry checks, its controls use only the
 /// fields that `run` writes, and `gate` holds 0 at the entry (`None` for no gate,
-/// `vmx::vmlaunch`), and with the mitigations that `switch` turns on; then returns the guest's
-/// next exit, with the guest's state read back into `vmcs` and, with `switch.spec_ctrl`, its
-/// IA32_SPEC_CTRL in `switch.guest_spec_ctrl`. A VM entry that fails after the checks leaves the
-/// launch state as it was (§29.8).
+/// `hardware::vmlaunch`), and with the mitigations that `switch` turns on; then returns the
+/// guest's next exit, with the guest's state read back into `vmcs` and, with `switch.spec_ctrl`,
+/// its IA32_SPEC_CTRL in `switch.guest_spec_ctrl`. A VM entry that fails after the checks leaves
+/// the launch state as it was (§29.8).
 ///
 /// The shadow's controls stay as the caller set them, since `run` writes them all again before
 /// the next entry. A VM exit also updates two VM-entry controls in the VMCS (§30.2): it clears the
@@ -552,8 +552,8 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 ///
 /// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
 /// (`cpu::host_state`), so that the exit resumes hv, and its EPT and bitmaps give the guest only
-/// what it may use. The processor supports what `switch` turns on (`vmx::vmlaunch`). `soft` is
-/// this processor's.
+/// what it may use. The processor supports what `switch` turns on (`hardware::vmlaunch`). `soft`
+/// is this processor's.
 pub unsafe fn run(
     caps: &Caps,
     vmcs: &mut Vmcs,
@@ -606,9 +606,9 @@ pub unsafe fn run(
             Err(failed) => return Err(NotRun::Failed(failed)),
         }
         if launched {
-            vmx::vmresume(&mut gprs, gate, switch)
+            hardware::vmresume(&mut gprs, gate, switch)
         } else {
-            vmx::vmlaunch(&mut gprs, gate, switch)
+            hardware::vmlaunch(&mut gprs, gate, switch)
         }
     };
     match entered {

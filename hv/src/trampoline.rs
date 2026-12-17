@@ -11,25 +11,28 @@
 //!
 //! The code is position-independent: it reaches its parameters through CS's base in real mode,
 //! through the page's address in EBX in protected mode, and RIP-relative in 64-bit mode. Only the
-//! parameters hold linear addresses, and the bootstrap processor writes them.
+//! parameters hold linear addresses, and the bootstrap processor writes them. The code and the
+//! parameters' layout are hv-intrinsics' (`hv_intrinsics::ap_trampoline!`), whose model of the
+//! hardware says what the code does (`State::ap_start`).
 
-use core::arch::global_asm;
 use core::fmt;
 use core::mem::offset_of;
 use core::ptr;
 
 use hv_abi::boot::{PAGE_SIZE, PhysRange};
+use hv_intrinsics::hardware::{
+    AP_CODE32, AP_CODE64, AP_GDT, AP_PARAMETERS, ApFar, ApParameters, ApTableRegister, MSR_EFER,
+};
 use hv_intrinsics::{cr, msr};
 
 use crate::memory;
 use crate::percpu::PerCpu;
 
-/// IA32_EFER (SDM Vol. 4 Table 2-2), and the bits of it that an AP takes over: IA-32e mode enable
-/// and no-execute enable, which hv's page tables need. The others wait for the AP's own setup,
-/// since the trampoline runs without an IDT, where a fault is a triple fault: EFER.SVME, for one,
-/// faults on a CPU with SVM disabled, so each CPU sets it itself, if it can (`svm::start`). And
-/// CR4.PCIDE, which only IA-32e mode can set.
-const EFER_MSR: u32 = 0xc000_0080;
+/// The bits of IA32_EFER that an AP takes over: IA-32e mode enable and no-execute enable, which
+/// hv's page tables need. The others wait for the AP's own setup, since the trampoline runs without
+/// an IDT, where a fault is a triple fault: EFER.SVME, for one, faults on a CPU with SVM disabled,
+/// so each CPU sets it itself, if it can (`svm::start`). And CR4.PCIDE, which only IA-32e mode can
+/// set.
 const EFER_LME: u64 = 1 << 8;
 const EFER_NXE: u64 = 1 << 11;
 const CR4_PCIDE: u64 = 1 << 17;
@@ -47,126 +50,7 @@ const WRITABLE: u64 = 1 << 1;
 /// The first entry of a PML4 that maps the upper half of the address space.
 const UPPER_HALF: usize = ENTRIES / 2;
 
-/// The temporary GDT: a 32-bit code segment, a data segment, and a 64-bit code segment, all flat.
-const CODE32_SELECTOR: u16 = 0x08;
-const DATA_SELECTOR: u16 = 0x10;
-const CODE64_SELECTOR: u16 = 0x18;
-const GDT: [u64; 4] = [
-    0,
-    0x00cf_9b00_0000_ffff,
-    0x00cf_9300_0000_ffff,
-    0x00af_9b00_0000_ffff,
-];
-
-/// An operand of `lgdt` or `lidt`: a limit and a base. The trampoline loads them in real mode,
-/// which takes 24 bits of the base: the page is below 1 MiB.
-#[repr(C, packed)]
-#[derive(Clone, Copy)]
-struct Pseudo {
-    limit: u16,
-    base: u32,
-}
-
-/// An operand of an indirect far jump: an offset and a selector.
-#[repr(C, packed)]
-#[derive(Clone, Copy)]
-struct Far {
-    offset: u32,
-    selector: u16,
-}
-
-/// What the code reads, at the end of its page.
-#[repr(C)]
-struct Parameters {
-    gdt: [u64; 4],
-    /// The bootstrap processor's CR0 and CR4, and the bits of its IA32_EFER, which the AP takes
-    /// over, and the startup page tables' root.
-    cr0: u64,
-    cr3: u64,
-    cr4: u64,
-    efer: u64,
-    /// The AP's stack, and its entry point and the arguments of the call.
-    stack: u64,
-    entry: u64,
-    arg: u64,
-    root: u64,
-    gdtr: Pseudo,
-    /// An empty IDT: an exception before hv's IDT is loaded shuts the processor down.
-    idtr: Pseudo,
-    /// The code's 32-bit and 64-bit parts.
-    far32: Far,
-    far64: Far,
-}
-
-/// The parameters' offset in the page.
-const PARAMETERS: usize = PAGE_SIZE as usize - size_of::<Parameters>();
-
-global_asm!(
-    ".pushsection .rodata.hv_ap_trampoline, \"a\"",
-    ".global hv_ap_trampoline",
-    "hv_ap_trampoline:",
-    ".code16",
-    "cli",
-    "cld",
-    // In real mode, CS's base is the page's address, which EBX keeps for protected mode.
-    "mov ax, cs",
-    "mov ds, ax",
-    "movzx ebx, ax",
-    "shl ebx, 4",
-    "lidt [{idtr}]",
-    "lgdt [{gdtr}]",
-    // Protected mode, with the bootstrap processor's CR0 apart from paging.
-    "mov eax, [{cr0}]",
-    "btr eax, 31",
-    "mov cr0, eax",
-    "jmp fword ptr [{far32}]",
-    ".code32",
-    ".global hv_ap_trampoline_32",
-    "hv_ap_trampoline_32:",
-    "mov ax, {data}",
-    "mov ds, ax",
-    "mov es, ax",
-    "mov ss, ax",
-    // PAE, the PML4, and IA32_EFER.LME, then paging: IA-32e mode, still in a 32-bit segment.
-    "mov eax, [ebx + {cr4}]",
-    "mov cr4, eax",
-    "mov eax, [ebx + {cr3}]",
-    "mov cr3, eax",
-    "mov ecx, {efer_msr}",
-    "mov eax, [ebx + {efer}]",
-    "mov edx, [ebx + {efer} + 4]",
-    "wrmsr",
-    "mov eax, [ebx + {cr0}]",
-    "mov cr0, eax",
-    "jmp fword ptr [ebx + {far64}]",
-    ".code64",
-    ".global hv_ap_trampoline_64",
-    "hv_ap_trampoline_64:",
-    "lea rbx, [rip + hv_ap_trampoline]",
-    "mov rsp, [rbx + {stack}]",
-    "mov rdi, [rbx + {arg}]",
-    "mov rsi, [rbx + {root}]",
-    "xor ebp, ebp",
-    "call qword ptr [rbx + {entry}]",
-    "ud2",
-    ".global hv_ap_trampoline_end",
-    "hv_ap_trampoline_end:",
-    ".popsection",
-    idtr = const PARAMETERS + offset_of!(Parameters, idtr),
-    gdtr = const PARAMETERS + offset_of!(Parameters, gdtr),
-    cr0 = const PARAMETERS + offset_of!(Parameters, cr0),
-    cr3 = const PARAMETERS + offset_of!(Parameters, cr3),
-    cr4 = const PARAMETERS + offset_of!(Parameters, cr4),
-    efer = const PARAMETERS + offset_of!(Parameters, efer),
-    stack = const PARAMETERS + offset_of!(Parameters, stack),
-    entry = const PARAMETERS + offset_of!(Parameters, entry),
-    arg = const PARAMETERS + offset_of!(Parameters, arg),
-    root = const PARAMETERS + offset_of!(Parameters, root),
-    far32 = const PARAMETERS + offset_of!(Parameters, far32),
-    far64 = const PARAMETERS + offset_of!(Parameters, far64),
-    data = const DATA_SELECTOR,
-    efer_msr = const EFER_MSR,
-);
+hv_intrinsics::ap_trampoline!();
 
 unsafe extern "C" {
     static hv_ap_trampoline: u8;
@@ -227,32 +111,32 @@ impl Trampoline {
         let offset = |label: *const u8| (label as u64 - start) as u32;
         let size = offset(&raw const hv_ap_trampoline_end) as usize;
         assert!(
-            size <= PARAMETERS,
+            size <= AP_PARAMETERS,
             "the AP trampoline overlaps its parameters"
         );
-        let parameters = Parameters {
-            gdt: GDT,
+        let parameters = ApParameters {
+            gdt: AP_GDT,
             cr0: cr::read_cr0(),
             cr3: pml4,
             cr4: cr::read_cr4() & !CR4_PCIDE,
             // SAFETY: IA32_EFER exists on every x86-64 processor, and reading it has no side effect.
-            efer: unsafe { msr::read(EFER_MSR) } & (EFER_LME | EFER_NXE),
+            efer: unsafe { msr::read(MSR_EFER) } & (EFER_LME | EFER_NXE),
             stack: 0,
             entry: 0,
             arg: 0,
             root,
-            gdtr: Pseudo {
+            gdtr: ApTableRegister {
                 limit: (size_of::<[u64; 4]>() - 1) as u16,
-                base: (base as usize + PARAMETERS + offset_of!(Parameters, gdt)) as u32,
+                base: (base as usize + AP_PARAMETERS + offset_of!(ApParameters, gdt)) as u32,
             },
-            idtr: Pseudo { limit: 0, base: 0 },
-            far32: Far {
+            idtr: ApTableRegister { limit: 0, base: 0 },
+            far32: ApFar {
                 offset: base as u32 + offset(&raw const hv_ap_trampoline_32),
-                selector: CODE32_SELECTOR,
+                selector: AP_CODE32,
             },
-            far64: Far {
+            far64: ApFar {
                 offset: base as u32 + offset(&raw const hv_ap_trampoline_64),
-                selector: CODE64_SELECTOR,
+                selector: AP_CODE64,
             },
         };
         let page = memory::virt(base);
@@ -260,7 +144,7 @@ impl Trampoline {
         // code is `size` bytes of hv's read-only data, and the parameters come after it.
         unsafe {
             ptr::copy_nonoverlapping(start as *const u8, page, size);
-            ptr::write(page.add(PARAMETERS).cast::<Parameters>(), parameters);
+            ptr::write(page.add(AP_PARAMETERS).cast::<ApParameters>(), parameters);
         }
         Ok(Self { page: base })
     }
@@ -280,8 +164,8 @@ impl Trampoline {
     /// hv's stack region (`stacks`), below its image.
     pub unsafe fn prepare(&self, entry: Entry, cpu: &'static PerCpu, stack: u64) {
         let parameters = memory::virt(self.page)
-            .wrapping_add(PARAMETERS)
-            .cast::<Parameters>();
+            .wrapping_add(AP_PARAMETERS)
+            .cast::<ApParameters>();
         // SAFETY: `install` wrote the parameters, which `virt` reaches, and no AP reads them now.
         unsafe {
             (*parameters).stack = stack;

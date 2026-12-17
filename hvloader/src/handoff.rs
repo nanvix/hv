@@ -1,12 +1,12 @@
 //! Handing the machine over to hv: the initial page tables, the boot's record, ExitBootServices, and
 //! the jump to hv's entry point, in the entry state that `hv_abi::boot` describes.
 
-use core::arch::asm;
 use core::convert::Infallible;
 use core::{ptr, slice};
 
 use hv_abi::boot::{BootInfo, EntryState, MemoryMap, PAGE_SIZE};
 use hv_bm_format::bootinfo;
+use hv_intrinsics::{cr, hardware};
 use hvloader_core::elf::Image;
 use hvloader_core::paging::{self, Builder, LARGE_PAGE_SIZE, LOWER_HALF_END, Table};
 use hvloader_core::record::digest;
@@ -35,15 +35,7 @@ const MAP_SLACK: usize = 32;
 /// that the record shows the map that hv gets.
 const RECORD_WRITES: usize = 3;
 
-const CR4_PGE: u64 = 1 << 7;
 const CR4_LA57: u64 = 1 << 12;
-
-fn cr4() -> u64 {
-    let cr4: u64;
-    // SAFETY: reading CR4 has no side effects.
-    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
-    cr4
-}
 
 /// Builds the page tables and the stack that hv starts with, and hands them over. They identity-map
 /// memory up to `memory_end`, and map `image`, which is loaded at `image_base`.
@@ -53,7 +45,7 @@ pub fn entry_state(
     memory_end: u64,
     handover: &mut Handover,
 ) -> Result<EntryState> {
-    if cr4() & CR4_LA57 != 0 {
+    if cr::read_cr4() & CR4_LA57 != 0 {
         return Err(Error::new(
             "the firmware enabled 5-level paging; hv starts with 4 levels",
         ));
@@ -210,28 +202,14 @@ pub fn enter(
     // SAFETY: `boot_info` is a page of loader data that only hvloader knows about.
     unsafe { boot_info.write(info) };
     let stack_top = info.entry.stack.base + info.entry.stack.size;
-    let cr4 = cr4();
     // SAFETY: the new page tables identity-map this code, the stack, and BootInfo, and map hv's
-    // entry point. Boot services are gone, so nothing else runs on this CPU. Loading CR3 keeps the
-    // firmware's global translations, so clearing CR4.PGE flushes them first; CR4 then gets the
-    // firmware's value back.
+    // entry point. Boot services are gone, so nothing else runs on this CPU.
     unsafe {
-        asm!(
-            "cli",
-            "cld",
-            "mov cr4, {flush}",
-            "mov cr3, {page_tables}",
-            "mov cr4, {cr4}",
-            "mov rsp, {stack}",
-            "push 0",
-            "jmp {entry}",
-            flush = in(reg) cr4 & !CR4_PGE,
-            cr4 = in(reg) cr4,
-            page_tables = in(reg) info.entry.page_tables.base,
-            stack = in(reg) stack_top,
-            entry = in(reg) entry,
-            in("rdi") boot_info,
-            options(noreturn),
+        hardware::handoff(
+            info.entry.page_tables.base,
+            stack_top,
+            entry,
+            boot_info as u64,
         )
     }
 }
