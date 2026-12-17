@@ -54,7 +54,8 @@ pub enum Step {
     /// deadline as `deadline`.
     Expire { vp: VpRef, apic: Apic, deadline: u64 },
     /// hv puts an event that it took back among the pending events of the VP that `cpu` runs, as
-    /// the handling of that VP's exit displaces it, right before the exit's step.
+    /// the handling of that VP's exit displaces it, before the exit's step. At a stage B HLT, a due
+    /// timer's `Expire` comes in between (hv-vp's `halt_exit`).
     Untake { cpu: CpuId, event: Event },
     /// The VP that `cpu` runs executes.
     Run { cpu: CpuId, regs: Regs },
