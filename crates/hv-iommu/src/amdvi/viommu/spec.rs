@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What the IOMMU's vendor-specific blocks say of the vIOMMU's regions (§3.3), and where they lie
-//! on the capability list of the IOMMU's function (PCI Local Bus Specification 3.0, §6.7).
+//! What the IOMMU's vendor-specific blocks say of the vIOMMU's regions, where they lie on the
+//! capability list of the IOMMU's function (PCI Local Bus Specification 3.0, §6.7), and the frames
+//! that hv keeps for them (§3.3, §3.5, §3.6).
 
 use vstd::prelude::*;
 
@@ -111,6 +112,54 @@ pub open spec fn decoded(b: Block) -> bool {
     &&& b.offset % 4 == 0
     &&& b.vf % 0x1000_0000 == 0
     &&& b.cntl % 0x40_0000 == 0
+}
+
+/// Firmware enabled a region of block `b` at base 0.
+pub open spec fn at_zero(b: Block) -> bool {
+    ||| b.vf_enabled && b.vf == 0
+    ||| b.cntl_enabled && b.cntl == 0
+}
+
+/// Frame `f` lies in a region that block `b` enabled: the Virtual Function MMIO region's 2^16
+/// frames, or the Virtual Function Control MMIO region's 2^10.
+pub open spec fn in_region(b: Block, f: nat) -> bool {
+    ||| b.vf_enabled && b.vf as nat / 0x1000 <= f < b.vf as nat / 0x1000 + 0x1_0000
+    ||| b.cntl_enabled && b.cntl as nat / 0x1000 <= f < b.cntl as nat / 0x1000 + 0x400
+}
+
+/// Frame `f` lies in a region that one of `blocks` enabled.
+pub open spec fn kept(blocks: Seq<Block>, f: nat) -> bool {
+    exists|i: int| 0 <= i < blocks.len() && #[trigger] in_region(blocks[i], f)
+}
+
+/// The units that hold block `b`'s enabled regions: the Virtual Function MMIO region's two halves,
+/// then the Virtual Function Control MMIO region.
+pub open spec fn block_units(b: Block) -> Seq<Unit> {
+    let vf = if b.vf_enabled {
+        seq![
+            Unit { base: b.vf, size: VF_UNIT },
+            Unit { base: (b.vf + VF_UNIT_BYTES) as u64, size: VF_UNIT },
+        ]
+    } else {
+        Seq::empty()
+    };
+    let cntl = if b.cntl_enabled {
+        seq![Unit { base: b.cntl, size: CNTL_UNIT }]
+    } else {
+        Seq::empty()
+    };
+    vf + cntl
+}
+
+/// The units that hold the enabled regions of `blocks`, in order.
+pub open spec fn units(blocks: Seq<Block>) -> Seq<Unit>
+    decreases blocks.len(),
+{
+    if blocks.len() == 0 {
+        Seq::empty()
+    } else {
+        units(blocks.drop_last()) + block_units(blocks.last())
+    }
 }
 
 } // verus!

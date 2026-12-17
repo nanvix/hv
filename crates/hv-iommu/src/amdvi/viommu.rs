@@ -7,13 +7,21 @@
 //! region, 64 bytes for each, 4 MBytes (§3.5). Their bases lie in a vendor-specific capability block
 //! of the IOMMU's PCI function, each with an Enable bit, with which the IOMMU decodes the region
 //! (§3.3). *Reading:* §3.3 says only what a set Enable does, and hv reads a clear one as leaving the
-//! region undecoded. hv's glue reads the function's configuration space (`Config`); `find` decides
-//! where it reads, walking the function's capability list, and decodes each of the IOMMU's blocks
-//! in it.
+//! region undecoded. hv keeps every region that firmware enabled from the root, as it keeps the
+//! register windows. hv's glue reads the function's configuration space (`Config`); this module
+//! decides where it reads, and what hv makes of it:
+//! - `find` walks the function's capability list, and decodes each of the IOMMU's blocks in it;
+//! - `units` gives the MMIO that hv keeps for them: each region that firmware enabled, whole.
 
 use alloc::vec::Vec;
 
+use hv_mm::table::iommu::Unit;
 use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use hv_mm::table::build::spec::covered;
+#[cfg(verus_only)]
+use hv_mm::table::iommu::spec::unit_ranges;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -95,6 +103,15 @@ pub const VF_BASE: u32 = 0xf000_0000;
 
 pub const CNTL_BASE: u32 = 0xffc0_0000;
 
+/// The units that hold the regions, whose size fields give 2^n pages of 4 KiB (hv-mm's `Unit`):
+/// the Virtual Function MMIO region's 256 MBytes in two units of 2^15 pages, the most that the
+/// field gives, and the Virtual Function Control MMIO region's 4 MBytes in one of 2^10.
+pub const VF_UNIT: u8 = 15;
+
+pub const VF_UNIT_BYTES: u64 = 0x800_0000;
+
+pub const CNTL_UNIT: u8 = 10;
+
 /// What one of the IOMMU's vendor-specific blocks says of the vIOMMU's regions: its offset in the
 /// function's configuration space, and each region's base, and whether firmware enabled the region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +132,9 @@ pub enum Refusal {
     /// One of the IOMMU's vendor-specific blocks lies at `offset`, past `LAST_BLOCK`, where the
     /// configuration ports don't reach its base registers.
     Block { device_id: u16, offset: u16 },
+    /// Firmware enabled a region at base 0, over the first frames of memory: the Virtual Function
+    /// Control MMIO region if `control`, and the Virtual Function MMIO region otherwise.
+    Base { device_id: u16, control: bool },
 }
 
 /// The IOMMU's vendor-specific blocks in the capability list of its function at `device_id`, whose
@@ -240,6 +260,67 @@ fn decode(offset: u16, vf_low: u32, vf_high: u32, cntl_low: u32, cntl_high: u32)
         cntl: ((cntl_high as u64) << 32u64) | ((cntl_low & CNTL_BASE) as u64),
         cntl_enabled: cntl_low & ENABLE != 0,
     }
+}
+
+/// The MMIO that hv keeps from the root for the regions that `blocks`, those of the IOMMU at
+/// `device_id`, describe, as the frame table takes it (hv-mm's `Unit`): each region that firmware
+/// enabled, whole, and no other frame. hv reads a region that firmware left disabled as not
+/// decoding (§3.3 says only what a set Enable does), and only a configuration write enables it,
+/// which hv never makes, and the root can't, since hv hides the function from it: hv keeps nothing
+/// for it. Refuses an enabled region at base 0, which would decode over the first frames of memory.
+pub fn units(device_id: u16, blocks: &[Block]) -> (r: Result<Vec<Unit>, Refusal>)
+    requires
+        forall|i: int| 0 <= i < blocks@.len() ==> #[trigger] spec::decoded(blocks@[i]),
+    ensures
+        r matches Ok(units) ==> {
+            &&& units@ == spec::units(blocks@)
+            &&& forall|k: int| 0 <= k < units@.len() ==> (#[trigger] units@[k]).valid()
+            &&& forall|f: nat| #[trigger]
+                covered(unit_ranges(units@), f) <==> spec::kept(blocks@, f)
+        },
+        r is Err ==> exists|i: int| 0 <= i < blocks@.len() && #[trigger] spec::at_zero(blocks@[i]),
+{
+    let mut units: Vec<Unit> = Vec::new();
+    let mut i: usize = 0;
+    while i < blocks.len()
+        invariant
+            i <= blocks@.len(),
+            forall|j: int| 0 <= j < blocks@.len() ==> #[trigger] spec::decoded(blocks@[j]),
+            units@ == spec::units(blocks@.take(i as int)),
+        decreases blocks.len() - i,
+    {
+        let b = blocks[i];
+        let vf_zero = b.vf_enabled && b.vf == 0;
+        let cntl_zero = b.cntl_enabled && b.cntl == 0;
+        if vf_zero || cntl_zero {
+            proof {
+                assert(spec::at_zero(blocks@[i as int]));
+            }
+            return Err(Refusal::Base { device_id, control: !vf_zero });
+        }
+        let ghost pre = units@;
+        proof {
+            proofs::lemma_fits(b);
+        }
+        if b.vf_enabled {
+            units.push(Unit { base: b.vf, size: VF_UNIT });
+            units.push(Unit { base: b.vf + VF_UNIT_BYTES, size: VF_UNIT });
+        }
+        if b.cntl_enabled {
+            units.push(Unit { base: b.cntl, size: CNTL_UNIT });
+        }
+        proof {
+            assert(units@ =~= pre + spec::block_units(b));
+            assert(blocks@.take(i + 1).drop_last() =~= blocks@.take(i as int));
+            assert(blocks@.take(i + 1).last() == b);
+        }
+        i += 1;
+    }
+    proof {
+        assert(blocks@.take(blocks@.len() as int) =~= blocks@);
+        proofs::lemma_units(blocks@);
+    }
+    Ok(units)
 }
 
 } // verus!
