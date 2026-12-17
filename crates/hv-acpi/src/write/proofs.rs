@@ -6,6 +6,7 @@ use super::spec::{le16, le32, le64, same_outside};
 use crate::bytes::proofs::lemma_u32_at;
 use crate::bytes::spec::{spec_u16, spec_u32, spec_u64};
 use crate::sdt::spec::spec_checksum;
+use vstd::arithmetic::div_mod::{lemma_add_mod_noop, lemma_small_mod};
 use vstd::prelude::*;
 
 verus! {
@@ -93,9 +94,35 @@ proof fn lemma_checksum_add(a: Seq<u8>, b: Seq<u8>)
     if b.len() == 0 {
         assert(a + b =~= a);
     } else {
-        lemma_checksum_add(a, b.drop_last());
-        assert((a + b).drop_last() =~= a + b.drop_last());
+        let front = b.drop_last();
+        lemma_checksum_add(a, front);
+        lemma_checksum_last(a, b);
+        lemma_add_mod(spec_checksum(a) as int, spec_checksum(front) as int, b.last() as int);
     }
+}
+
+/// The checksum of `a + b` adds `b`'s last byte to that of `a` and the rest of `b`.
+proof fn lemma_checksum_last(a: Seq<u8>, b: Seq<u8>)
+    requires
+        b.len() > 0,
+    ensures
+        spec_checksum(a + b) == (spec_checksum(a + b.drop_last()) + b.last()) % 256,
+{
+    assert((a + b).drop_last() =~= a + b.drop_last());
+}
+
+/// Adding `x` to `a + b` modulo 256 is adding it to `b` modulo 256 first.
+proof fn lemma_add_mod(a: int, b: int, x: int)
+    requires
+        0 <= a < 256,
+        0 <= x < 256,
+    ensures
+        ((a + b) % 256 + x) % 256 == (a + (b + x) % 256) % 256,
+{
+    lemma_small_mod(a as nat, 256);
+    lemma_small_mod(x as nat, 256);
+    lemma_add_mod_noop(a + b, x, 256);
+    lemma_add_mod_noop(a, b + x, 256);
 }
 
 /// Setting the zero byte `zeroed[at]` to minus the checksum makes the bytes sum to zero.
