@@ -3,8 +3,8 @@
 # Licensed under the MIT License.
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
-# child-linux-hv1.toml, child-linux-concurrent.toml, child-azurelinux.toml, and windows-server.toml;
-# docs/PLAN.md section 9.4, `linux-child` and `windows-child`).
+# child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, child-azurelinux.toml, and
+# windows-server.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`, and `windows-child`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -15,7 +15,7 @@
 # it; "f" (0x66) after a line that says what failed.
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
-# child-linux-concurrent, child-azurelinux, or windows-server
+# child-linux-concurrent, children-4x, child-azurelinux, or windows-server
 set -uo pipefail
 
 scenario=${1-}
@@ -39,8 +39,9 @@ fi
 # how long they may take to be up, in seconds. The Azure Linux child reports its boot as
 # "HV_CHILD_READY: <state>" (images/azurelinux/child.yaml), after a "failed unit" line for each
 # unit that failed. A line that fails the child even once it's up, if any, is `fatal`: the driver
-# looks for it before the up line, and again right before `hvctl stop`.
-shared= fatal=
+# looks for it before the up line, and again right before `hvctl stop`. Children that power off
+# `at_once` must also all have run at once, and leave hv holding as many children as before.
+shared= fatal= at_once=
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
@@ -55,6 +56,10 @@ child-linux-concurrent)
     children=(minimal-1 minimal-2 minimal-3) shared=concurrent
     up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off= timeout=300
     ;;
+children-4x)
+    children=(child-1 child-2 child-3 child-4) shared=children-4x at_once=1
+    up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    ;;
 child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
     timeout=600
@@ -68,7 +73,7 @@ windows-server)
     powers_off= timeout=1800
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|child-azurelinux|windows-server"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|child-azurelinux|windows-server"
     ;;
 esac
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
@@ -96,6 +101,27 @@ hz=$(dmesg | sed -n 's/.*hvdrv: found hv: .*, TSC at \([0-9][0-9]*\) Hz$/\1/p' |
 tsc_khz=$((${hz:-0} / 1000))
 ((tsc_khz > 0)) ||
     fail "can't find hv's TSC rate in hvdrv's log: $(dmesg | grep -F 'hvdrv: found hv' | tail -n 1)"
+
+# hv_stat <key>: the value that `hvctl stats` shows for the key: `partitions`, the children that hv
+# holds, or `partitions_max`, the most that it can. The root image has no awk.
+hv_stat() {
+    local key value
+    hvctl stats | while read -r key value; do
+        if [[ $key == "$1" ]]; then
+            echo "$value"
+        fi
+    done
+}
+
+if [[ -n $at_once ]]; then
+    # hv.toml's partition cap must admit the children and the root, and no more.
+    max=$(hv_stat partitions_max)
+    [[ $max == "${#children[@]}" ]] ||
+        fail "hv has room for ${max:-no} children (partitions_max), not ${#children[@]}"
+    say "hv has room for $max children"
+    before=$(hv_stat partitions)
+    [[ $before =~ ^[0-9]+$ ]] || fail "hvctl stats doesn't show partitions as a number"
+fi
 
 mkdir -p /run/hv-test || fail "can't create /run/hv-test"
 for name in "${children[@]}"; do
@@ -148,6 +174,30 @@ done
 for name in "${children[@]}"; do
     relay "$name" &
 done
+
+# Children that power off `at_once` must all run at once: once each one's kernel has named its child
+# on its console, every one must still run. Each pass reads every child's output first and then
+# every child's state, so a child that still runs ran since its kernel started, as all the others
+# then had. Passes come every 5 s, as the wait's below.
+if [[ -n $at_once ]]; then
+    deadline=$((SECONDS + timeout))
+    while :; do
+        quiet=()
+        for name in "${children[@]}"; do
+            [[ $(output "$name") == *"hv_test.child=$name"* ]] || quiet+=("$name")
+        done
+        for name in "${children[@]}"; do
+            now=$(status "$name")
+            [[ $now == running* ]] ||
+                fail "$name ended ($now) before every child's kernel had started," \
+                    "so they didn't all run at once: $(last "$name")"
+        done
+        ((${#quiet[@]})) || break
+        ((SECONDS < deadline)) || fail "no kernel started in ${quiet[*]} after $timeout s"
+        sleep 5
+    done
+    say "${#children[@]} children run at once"
+fi
 
 # Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
 # child, also one that's up already, so that one that fails while the others come up shows at once.
@@ -276,5 +326,17 @@ fi
 for name in "${children[@]}"; do
     hvctl destroy "$name" || fail "hvctl destroy $name failed"
 done
+if [[ -n $at_once ]]; then
+    # hvdrv tears a partition down when its VMM's /dev/hv file closes, which may come just after
+    # systemd sees the VMM end.
+    for _ in {1..600}; do
+        [[ $(hv_stat partitions) == "$before" ]] && break
+        sleep 0.1
+    done
+    after=$(hv_stat partitions)
+    [[ $after == "$before" ]] ||
+        fail "hv holds $after children a minute after the children went, not $before as before"
+    say "hv holds as many children as before ($before)"
+fi
 say passed
 finish r
