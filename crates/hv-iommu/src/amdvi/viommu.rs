@@ -5,8 +5,9 @@
 //! the vIOMMU decodes two regions that firmware places (§2.10.2): the Virtual Function MMIO region,
 //! a 4-KByte page for each 16-bit GuestID, 256 MBytes (§3.6), and the Virtual Function Control MMIO
 //! region, 64 bytes for each, 4 MBytes (§3.5). Their bases lie in a vendor-specific capability block
-//! of the IOMMU's PCI function, each with an Enable bit, without which the IOMMU doesn't decode the
-//! region (§3.3). hv's glue reads the function's configuration space (`Config`); `find` decides
+//! of the IOMMU's PCI function, each with an Enable bit, with which the IOMMU decodes the region
+//! (§3.3). *Reading:* §3.3 says only what a set Enable does, and hv reads a clear one as leaving the
+//! region undecoded. hv's glue reads the function's configuration space (`Config`); `find` decides
 //! where it reads, walking the function's capability list, and decodes each of the IOMMU's blocks
 //! in it.
 
@@ -24,13 +25,19 @@ mod tests;
 verus! {
 
 /// Reads of a PCI function's configuration space: through the configuration ports on hardware, and
-/// of the simulated IOMMU's in host tests.
+/// of the simulated IOMMU's in host tests. Every read through one `Config` sees one configuration
+/// space, `word`: the same offset reads the same doubleword.
 pub trait Config {
+    /// The doubleword at `offset` of the configuration space that the reads see.
+    spec fn word(&self, offset: u16) -> u32;
+
     /// The doubleword at `offset`, which the configuration ports reach.
-    fn read(&self, offset: u16) -> u32
+    fn read(&self, offset: u16) -> (value: u32)
         requires
             offset % 4 == 0,
             offset < 0x100,
+        ensures
+            value == self.word(offset),
     ;
 }
 
@@ -117,23 +124,49 @@ pub enum Refusal {
 /// revision (Vendor Specific Capability Offset 04h) say, and hv decodes its base registers
 /// (`decode`). Refuses a list that points into the configuration header or holds more than
 /// `MAX_CAPABILITIES` capabilities, and a block of the IOMMU's past `LAST_BLOCK`. It reads only
-/// doublewords below 100h, which the configuration ports reach.
+/// doublewords below 100h, which the configuration ports reach. Its contract is complete: it gives
+/// exactly the blocks that `spec::walk` finds in the configuration space that `config` sees, each
+/// as `spec::block_at` decodes it there, and refuses exactly where `spec::walk` does.
 pub fn find<C: Config>(config: &C, device_id: u16) -> (r: Result<Vec<Block>, Refusal>)
     ensures
-        r matches Ok(blocks) ==> forall|i: int|
-            0 <= i < blocks@.len() ==> #[trigger] spec::decoded(blocks@[i]),
+        r matches Ok(blocks) ==> {
+            &&& spec::listed(config) == Some(spec::offsets(blocks@))
+            &&& forall|i: int|
+                0 <= i < blocks@.len() ==> #[trigger] blocks@[i] == spec::block_at(
+                    config,
+                    blocks@[i].offset,
+                )
+            &&& forall|i: int| 0 <= i < blocks@.len() ==> #[trigger] spec::decoded(blocks@[i])
+        },
+        r is Err ==> spec::listed(config) is None,
 {
     let mut blocks: Vec<Block> = Vec::new();
     if config.read(COMMAND_STATUS) & CAP_LIST == 0 {
+        proof {
+            assert(spec::offsets(blocks@) =~= Seq::<u16>::empty());
+        }
         return Ok(blocks);
     }
     let mut at = pointer(config.read(CAP_POINTER));
     let mut seen: u32 = 0;
+    proof {
+        assert(spec::offsets(blocks@) =~= Seq::<u16>::empty());
+        proofs::lemma_prepend_empty(spec::walk(config, at, MAX_CAPABILITIES as nat));
+    }
     while at != 0
         invariant
             at % 4 == 0,
             at < 0x100,
             seen <= MAX_CAPABILITIES,
+            spec::listed(config) == spec::prepend(
+                spec::offsets(blocks@),
+                spec::walk(config, at, (MAX_CAPABILITIES - seen) as nat),
+            ),
+            forall|i: int|
+                0 <= i < blocks@.len() ==> #[trigger] blocks@[i] == spec::block_at(
+                    config,
+                    blocks@[i].offset,
+                ),
             forall|i: int| 0 <= i < blocks@.len() ==> #[trigger] spec::decoded(blocks@[i]),
         decreases MAX_CAPABILITIES - seen,
     {
@@ -141,6 +174,8 @@ pub fn find<C: Config>(config: &C, device_id: u16) -> (r: Result<Vec<Block>, Ref
             return Err(Refusal::List { device_id });
         }
         let header = config.read(at);
+        let ghost pre = blocks@;
+        let next = pointer(header >> 8u32);
         if header & 0xff == VSC_ID && header >> 24u32 == VSC_TYPE {
             if at > LAST_BLOCK {
                 return Err(Refusal::Block { device_id, offset: at });
@@ -153,9 +188,20 @@ pub fn find<C: Config>(config: &C, device_id: u16) -> (r: Result<Vec<Block>, Ref
                 config.read(at + CNTL_HIGH),
             );
             blocks.push(block);
+            proof {
+                assert(spec::offsets(blocks@) =~= spec::offsets(pre) + seq![at]);
+                proofs::lemma_prepend_push(
+                    spec::offsets(pre),
+                    at,
+                    spec::walk(config, next, (MAX_CAPABILITIES - seen - 1) as nat),
+                );
+            }
         }
-        at = pointer(header >> 8u32);
+        at = next;
         seen += 1;
+    }
+    proof {
+        proofs::lemma_prepend_end(spec::offsets(blocks@));
     }
     Ok(blocks)
 }
@@ -163,6 +209,7 @@ pub fn find<C: Config>(config: &C, device_id: u16) -> (r: Result<Vec<Block>, Ref
 /// The offset that the pointer field in bits 7:0 of `p` gives, with its reserved bits 1:0 masked.
 fn pointer(p: u32) -> (at: u16)
     ensures
+        at == spec::pointer(p),
         at % 4 == 0,
         at < 0x100,
 {

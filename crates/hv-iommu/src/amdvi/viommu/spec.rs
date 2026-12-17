@@ -1,13 +1,89 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What the IOMMU's vendor-specific blocks say of the vIOMMU's regions (§3.3).
+//! What the IOMMU's vendor-specific blocks say of the vIOMMU's regions (§3.3), and where they lie
+//! on the capability list of the IOMMU's function (PCI Local Bus Specification 3.0, §6.7).
 
 use vstd::prelude::*;
 
 use super::*;
 
 verus! {
+
+/// The offset that the pointer field in bits 7:0 of `p` gives, with its reserved bits 1:0 masked.
+pub open spec fn pointer(p: u32) -> u16 {
+    (p & POINTER) as u16
+}
+
+/// Capability header `h` heads one of the IOMMU's vendor-specific blocks: CapID 09h, CapType 01h.
+pub open spec fn iommu_block(h: u32) -> bool {
+    h & 0xff == VSC_ID && h >> 24u32 == VSC_TYPE
+}
+
+/// Where the capability list of the function whose configuration space `config` reads starts: at
+/// the Capabilities Pointer, where Status has the list, and at 00h, its end, otherwise.
+pub open spec fn first<C: Config>(config: &C) -> u16 {
+    if config.word(COMMAND_STATUS) & CAP_LIST == 0 {
+        0
+    } else {
+        pointer(config.word(CAP_POINTER))
+    }
+}
+
+/// The offsets of the IOMMU's blocks on the list from the capability at `at`, in list order, through
+/// each capability's pointer to the next, until one of 00h; `None` where hv refuses the list: it
+/// points into the configuration header, holds more than `left` capabilities from `at`, or has a
+/// block of the IOMMU's past `LAST_BLOCK`.
+pub open spec fn walk<C: Config>(config: &C, at: u16, left: nat) -> Option<Seq<u16>>
+    decreases left,
+{
+    if at == 0 {
+        Some(Seq::empty())
+    } else if at < FIRST_CAPABILITY || left == 0 {
+        None
+    } else {
+        let header = config.word(at);
+        let rest = walk(config, pointer(header >> 8u32), (left - 1) as nat);
+        if !iommu_block(header) {
+            rest
+        } else if at > LAST_BLOCK {
+            None
+        } else {
+            prepend(seq![at], rest)
+        }
+    }
+}
+
+/// The offsets of the IOMMU's blocks on the capability list of the function whose configuration
+/// space `config` reads, in list order; `None` where hv refuses the list.
+pub open spec fn listed<C: Config>(config: &C) -> Option<Seq<u16>> {
+    walk(config, first(config), MAX_CAPABILITIES as nat)
+}
+
+/// `head`, then the offsets of `rest`, where hv doesn't refuse `rest`.
+pub open spec fn prepend(head: Seq<u16>, rest: Option<Seq<u16>>) -> Option<Seq<u16>> {
+    match rest {
+        Some(r) => Some(head + r),
+        None => None,
+    }
+}
+
+/// The offsets of `blocks`, in order.
+pub open spec fn offsets(blocks: Seq<Block>) -> Seq<u16> {
+    blocks.map_values(|b: Block| b.offset)
+}
+
+/// The block at `at` of the configuration space that `config` reads, decoded from its base
+/// registers.
+pub open spec fn block_at<C: Config>(config: &C, at: u16) -> Block {
+    decode(
+        at,
+        config.word((at + VF_LOW) as u16),
+        config.word((at + VF_HIGH) as u16),
+        config.word((at + CNTL_LOW) as u16),
+        config.word((at + CNTL_HIGH) as u16),
+    )
+}
 
 /// The block at `offset` whose base registers read `vf_low`, `vf_high`, `cntl_low`, and
 /// `cntl_high`: each region's base is its high half and its low half's base field, and the region

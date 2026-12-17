@@ -7,7 +7,8 @@ use crate::amdvi::sim::Sim;
 /// The header of a vendor-specific block of the IOMMU's: CapID 09h, CapLen 18h, CapType 01h.
 const IOMMU_VSC: u32 = 0x0118_0009;
 
-/// QEMU's AMD IOMMU's capabilities: the IOMMU's block, MSI, and HyperTransport.
+/// Capabilities like those of QEMU's AMD IOMMU: an IOMMU capability block (CapID 0Fh), MSI, and
+/// HyperTransport, linked here in offset order, which isn't QEMU's list order.
 const QEMU: [(u16, u32); 3] = [(0x40, 0x0003_000f), (0x58, 0x05), (0x64, 0x08)];
 
 /// A function whose Status has a list of `caps`, each an offset and a header, whose pointer to the
@@ -26,7 +27,7 @@ fn function(caps: &[(u16, u32)]) -> Sim {
     sim
 }
 
-/// QEMU's capabilities, then the IOMMU's vendor-specific blocks at `blocks`.
+/// Capabilities like QEMU's, then the IOMMU's vendor-specific blocks at `blocks`.
 fn with_blocks(blocks: &[u16]) -> Sim {
     let mut caps = QEMU.to_vec();
     caps.extend(blocks.iter().map(|&at| (at, IOMMU_VSC)));
