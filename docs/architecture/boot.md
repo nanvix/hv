@@ -331,8 +331,8 @@ root and hv. A deposit that hides pages ends with one drain, the domain's INVALI
 before it returns, as on VT-d. Unlike VT-d's units, which cache no absent translation, an AMD IOMMU may hold the walk
 that faulted on a hidden page, so a call that reveals pages, a withdrawal or a deposit that undoes its hide, also ends
 with one (`Iommu::REVEAL_DRAINS`). A failed request may not have invalidated, so hv stops, naming the IOMMU: after a
-halt, a time-out, or used-up data: COMPLETION_WAITs store fresh data below 2^32, so 2^32 - 2 requests per IOMMU, over
-a year at 100 a second.
+halt or a time-out. COMPLETION_WAITs store fresh data below 2^32; once it is used up, after 2^32 - 2 requests, every
+COMPLETION_WAIT has finished, so hv zeroes the word with the next request, whose data starts at 1 again.
 
 **The event log.** hv reads each IOMMU's event log when it reads VT-d's fault records: at the end of boot, and after
 the root's LogRead and Stats calls, at most 64 reports a call. It takes the entries between its head and the tail

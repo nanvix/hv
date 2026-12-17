@@ -166,6 +166,7 @@ flowchart LR
 - **Child scenarios** (`linux-child`): `child-linux`, `child-linux-smp`, `child-azurelinux`, and
   `child-linux-concurrent`, which runs three minimal children at once, need VT-x: they run under WHPX on an Intel
   development host, and all but `child-azurelinux` in the KVM lane's image list ([CI](../ci.md#the-kvm-lane)).
+  So does `children-4x` (`child-tests`), whose four minimal children each power off on their own while all four run.
   `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
   `svm-child-linux` and `svm-child-linux-hv1` run those minimal children with the root under SVM instead, under WHPX
   on an AMD host. The root's command line starts the scenario's script as a service, which checks for `/dev/hv` and
@@ -230,7 +231,8 @@ flowchart LR
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
-  instance per function, so that a proof that passes by luck shows up.
+  instance per function, so that a proof that passes by luck shows up, and fails for a query above 80% of its crate's
+  budget, so that one with little to spare does too.
 - Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all, or a minute each past 20 targets
   ([fuzzing](#fuzzing)). No pull request runs them.
 - The PR workflow runs the scenarios above under TCG, which need neither VT-x nor a Linux image. Those that need VT-x
