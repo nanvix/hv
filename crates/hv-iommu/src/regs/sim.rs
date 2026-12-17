@@ -31,7 +31,8 @@ pub const QEMU_ECAP: u64 = 0xf42;
 /// QEMU's fault-recording register (CAP_REG.FRO), where the unit's records start.
 pub const QEMU_FRCD: usize = 0x220;
 
-/// The most fault-recording registers that the unit can have.
+/// The most fault-recording registers that this simulated unit can have, the longest array that
+/// `Default` covers. CAP_REG.NFR allows up to 256.
 const MAX_FRCDS: usize = 32;
 
 /// FSTS_REG.PPF, and FRI: the fault-recording register that the first pending fault went to.
@@ -56,7 +57,8 @@ pub struct Sim {
     /// The fault-recording registers, the first CAP_REG.NFR + 1 of which the unit has: their low
     /// and high halves.
     pub frcd: [Cell<(u64, u64)>; MAX_FRCDS],
-    /// The fault-recording register that the unit fills next.
+    /// The fault-recording register that the unit fills next. It doesn't go back to the first
+    /// when translation goes off, as a unit's does (§7.2.1), since hv never turns translation off.
     pub next_frcd: Cell<usize>,
     /// IQA_REG, and the queue's head and tail slots.
     pub iqa: Cell<u64>,
