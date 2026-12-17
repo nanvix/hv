@@ -768,7 +768,12 @@ fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_
         assert!(l.nmi, "an NMI pends even off the bus");
         assert!(l.vlapic.set_apic_base(0xfee0_0800, 39));
         assert_eq!(l.vlapic.xapic_write(0xf, 0x1ff), Some(Effect::None));
+        l.nmi = false;
     });
+    assert_eq!(RUNNER_KICKS.take(), [CPU as usize]);
+    // With nothing else pending, the remote runner's kick must find this fresh vector.
+    port.assert(P, 1, 0x50, ME);
+    on_side(directory, 1, |l| assert_eq!(l.vlapic.pending(), Some(0x50)));
     assert_eq!(RUNNER_KICKS.take(), [CPU as usize]);
     port.assert(P, 1, 0x51, CPU as u32);
     on_side(directory, 1, |l| assert_eq!(l.vlapic.pending(), Some(0x51)));
@@ -782,7 +787,7 @@ fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_
     slot.park(run);
     port.assert(P, 1, 0x52, ME);
     on_side(directory, 1, |l| {
-        assert_eq!(l.vlapic.xapic_read(0x22), Some(0x6_0000), "IRR");
+        assert_eq!(l.vlapic.xapic_read(0x22), Some(0x7_0000), "IRR");
         assert_eq!(l.vlapic.xapic_read(0x1a), Some(0), "edge-triggered");
     });
     assert!(RUNNER_KICKS.take().is_empty(), "no runner");
