@@ -587,10 +587,23 @@ each names its owners here:
   without limit.
 
 Within the backend:
-- **Child RAM's memory type on NPT:** on a CPU without self-snoop, VMX sets EPT's ignore-PAT for child RAM, which NPT
-  can't. If AMD doesn't keep a child's uncached or write-combining alias of the VMM's write-back mapping coherent,
-  the backend can give a child a write-back guest PAT and keep the PAT that the child writes in a shadow, which has
-  ignore-PAT's effect. The APM's rules for aliased memory types decide whether it's needed.
+- **Child RAM's memory type on NPT (settled by the APM's tables, #2139):** on a CPU without self-snoop, VMX sets
+  EPT's ignore-PAT for child RAM, since a child's uncached or write-combining alias of the VMM's write-back mapping
+  wouldn't stay coherent there. NPT can't ignore a guest's PAT, and doesn't need to. Every leaf that hv's NPT makes
+  for a child's RAM is write-back, and over memory that firmware's MTRRs make cacheable, APM Vol. 2's tables make the
+  child's UC and UC- accesses CD (Table 15-20) and its WC accesses WC+ (Tables 15-19 and 15-20). Both are uncacheable
+  types that probe the caches of every processor, the issuing one's included: a CD access writes back a modified line
+  and invalidates it before it reaches memory (§7.4), and WC+ accesses observe cacheable writes (§7.4, §15.25.9). The
+  child's WT, WP, and WB accesses are cacheable, which the caches' coherency protocol keeps coherent (§7.3), or CD
+  where the child's type conflicts with the MTRRs' as it would on bare metal. Over memory that firmware's MTRRs make
+  UC or WC, no access is cacheable, the VMM's and hv's included, and VMRUN and #VMEXIT drain the write-combining
+  buffers (§15.25.9). So a child's PAT applies on every processor under SVM, and no shadow of it is needed.
+  hv-hwspec's `svm::memtype` models the two tables, which match APM Vol. 2 rev. 3.44 cell by cell, and its
+  `proofs::lemma_wb_host_probes` proves the property over them, with hv-paging's `npt::proofs::lemma_host_type` for
+  the leaves' write-back host type. Like the model, the property leaves CR0.CD out: a child that sets its own CR0.CD
+  makes its accesses to cacheable memory CD (§7.4), but §7.6.2 leaves the L2 and L3 caches' behavior then to the
+  model, as for the root's fetch below. A bare-metal AMD run's timing of a child's UC accesses against its WB ones
+  (#2073, item 3) stays the hardware confirmation.
 - **The root's fetch across the caches:** the root's fetch port reads the root's RAM through hv's write-back direct
   map under every leaf type but write-combining, uncacheable included, the type of every leaf while the root's MTRRs
   are off ([nested paging](svm-events-and-paging.md#nested-paging)). Where it reads bytes older than the root's last
