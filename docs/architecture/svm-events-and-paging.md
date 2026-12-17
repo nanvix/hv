@@ -268,8 +268,11 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   EPT type, an NPT type also combines with the MTRRs that firmware set and hv leaves alone (hv-hwspec's
   `svm::memtype`, with paging on and CR0.CD clear). So firmware's MTRRs cap the cacheability of the root's types:
   memory that they keep uncacheable stays uncacheable, and memory is write-back only where their type is write-back
-  too, whatever the root writes, where EPT's type would replace the MTRRs. Below that cap, a root MTRR write changes
-  the effective type as on EPT. The kernel doesn't widen types by itself at run time, but an administrator can,
+  too, whatever the root writes, where EPT's type would replace the MTRRs. Until the root writes its MTRRs, which
+  under SVM are hv's shadow of the bootstrap processor's at boot, the leaves keep their boot-time types, and the
+  root's accesses get bare metal's types, but for its write-combining over WT, WP, or WB memory, which gets WC+
+  (hv-paging's `lemma_mtrr_typed`, with hv-hwspec's `lemma_bare_metal`). Below firmware's cap, a root MTRR write
+  changes the effective type as on EPT. The kernel doesn't widen types by itself at run time, but an administrator can,
   through /proc/mtrr, and under NPT such a change doesn't reach past firmware's types; KVM on NPT ignores its guests'
   MTRRs altogether.
 - **The root's fetch while its MTRRs are off:** Linux turns its MTRRs off on each CPU while it programs them, which
