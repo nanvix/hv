@@ -10,12 +10,13 @@
 //!
 //! The rules are those of the instructions that write each register (Intel SDM Vol. 2 and 4) and
 //! VM entry's checks on one register (Vol. 3C, 27.2.1.3 and 27.3.1), as KVM applies them to its
-//! VMM's writes. A feature counts when the table's result for its leaf and subleaf sets its bit
-//! (`xsave::table_result`; an entry without a subleaf answers subleaf 0). A new VP's empty table
-//! reports none, so a VMM sets CPUID before the registers that need a feature. The table's address
-//! widths, CPUID.80000008H:EAX, bound addresses; SetVpCpuid keeps them at most the CPU's
-//! (`hypercall::vp::cpuid_allowed`), so an address that the VP's CPUID allows is one that the CPU
-//! takes.
+//! VMM's writes, but for STAR's bits 31:0, which only Intel's processors reserve
+//! (`abi::star_low_reserved`). A feature counts when the table's result for its leaf and subleaf
+//! sets its bit (`xsave::table_result`; an entry without a subleaf answers subleaf 0). A new VP's
+//! empty table reports none, so a VMM sets CPUID before the registers that need a feature. The
+//! table's address widths, CPUID.80000008H:EAX, bound addresses; SetVpCpuid keeps them at most the
+//! CPU's (`hypercall::vp::cpuid_allowed`), so an address that the VP's CPUID allows is one that the
+//! CPU takes.
 use vstd::arithmetic::power2::pow2;
 use vstd::prelude::*;
 
@@ -343,7 +344,11 @@ pub open spec fn valid(t: Table, id: RegId, value: int) -> bool {
         == reg(name::TSC) {
         fits64(value)
     } else if id == reg(name::STAR) {
-        clear(value, 0xffff_ffff)
+        if super::star_low_reserved() {
+            clear(value, 0xffff_ffff)
+        } else {
+            fits64(value)
+        }
     } else if id == reg(name::RFLAGS) {
         rflags_valid(value)
     } else if in_names(id, name::XMM0, 15) {

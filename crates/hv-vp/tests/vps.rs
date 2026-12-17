@@ -1378,6 +1378,14 @@ fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
 }
 
 #[test]
+fn a_vmm_sets_no_star_bits_31_0_where_the_directorys_cpus_reserve_them() {
+    let (mut port, _, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
+    assert!(!port.check(P, 0, name::STAR.0, 0x0023_0010_0003_0004));
+    assert!(port.check(P, 0, name::STAR.0, 0x0023_0010_0000_0000));
+}
+
+#[test]
 fn a_stage_b_vps_pic_origin_marks_only_an_external_interrupt_until_its_pending_one_is_written() {
     let (mut port, directory, mut frames) = port(1..=4);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));

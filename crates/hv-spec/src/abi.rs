@@ -324,6 +324,17 @@ pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
 }
 
+/// Whether hv's CPUs reserve IA32_STAR's bits 31:0: Intel 64 processors do, and WRMSR raises #GP
+/// on them, while AMD's take them as legacy mode's SYSCALL target EIP (APM Vol. 2, 6.1.1). So the
+/// rule goes with hv's backend, reserved under VMX and not under SVM, and hv's glue fixes it at
+/// boot. It's the rule by which DispatchVp checks a VP's switched MSRs (hv-vp's
+/// `exits::MsrRules`), and the set calls check STAR by it too (`registers::valid`), so that a VMM
+/// can set a VP's STAR back to any value that hv read from it. The model leaves it open.
+#[verifier::opaque]
+pub open spec fn star_low_reserved() -> bool {
+    arbitrary()
+}
+
 /// The feature bits of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child, in EAX,
 /// EBX, ECX, and EDX: hv-abi's `policy::child_features`, an allowlist among `feature_bits`, since
 /// a feature stays hidden until hv supports its state

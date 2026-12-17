@@ -30,7 +30,8 @@
 //!   the rights deny it;
 //! - the SYSCALL MSRs and KERNEL_GS_BASE that a VP writes itself stay its own: GetVpRegisters reads
 //!   them back, SFMASK included, and so does the VP after its next entry; and under SVM, a VP that
-//!   sets STAR's bits 31:0, which AMD's processors take as legacy mode's SYSCALL target, runs again
+//!   sets STAR's bits 31:0, which AMD's processors take as legacy mode's SYSCALL target, runs
+//!   again, and SetVpRegisters sets that STAR back, while under VMX, the VP's WRMSR raises #GP
 //!   (`syscall`);
 //! - one VP runs on two CPUs in turn, as the VMM dispatches it on each, and goes on where it
 //!   stopped on the other (`migration`);
@@ -772,23 +773,27 @@ unsafe fn put_back(cr4: u64, saved: &[u64; 6]) {
     }
 }
 
-/// A VP whose STAR sets bits 31:0, which Intel 64 processors reserve and on which WRMSR faults,
-/// doesn't run: SetVpRegisters or DispatchVp refuses it with INVALID_REGISTER_VALUE, and hv never
-/// loads it. Under SVM, whose processors take the bits (`syscall`), it's SetVpRegisters that
-/// refuses them, as it does on both backends.
+/// SetVpRegisters takes a STAR that sets bits 31:0 where the VP's processors do. Intel 64
+/// processors reserve them, and WRMSR faults on them, so under VMX it refuses the STAR with
+/// INVALID_REGISTER_VALUE; AMD's take them as legacy mode's SYSCALL target (`syscall`), so under
+/// SVM it sets the STAR, and GetVpRegisters reads it back. The VP then gets its STAR without them
+/// back.
 fn reserved_star(h: &mut Harness, child: u64) {
-    let set = set_register(child, RegisterName::STAR, 0x0001_0002_0003_0004);
-    let refused = if set == Status::SUCCESS {
-        dispatch(child) == Err(Status::INVALID_REGISTER_VALUE)
+    const STAR: u64 = 0x0001_0002_0003_0004;
+    let set = set_register(child, RegisterName::STAR, STAR);
+    if x86::vmmcall() {
+        h.check(
+            "SetVpRegisters sets a STAR with bits 31:0, which AMD's processors take",
+            set == Status::SUCCESS && register(child, RegisterName::STAR) == Ok(STAR),
+        );
     } else {
-        set == Status::INVALID_REGISTER_VALUE
-    };
+        h.check(
+            "SetVpRegisters refuses a STAR that sets bits 31:0, which Intel 64 processors reserve",
+            set == Status::INVALID_REGISTER_VALUE,
+        );
+    }
     h.check(
-        "a VP whose STAR sets reserved bits 31:0 doesn't run",
-        refused,
-    );
-    h.check(
-        "SetVpRegisters gives the VP back a STAR that it can run with",
+        "SetVpRegisters gives the VP back a STAR without bits 31:0",
         set_register(child, RegisterName::STAR, 0) == Status::SUCCESS,
     );
 }

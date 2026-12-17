@@ -1360,8 +1360,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     answers the AMD MSRs that guests read there, whose writes go nowhere but SYSCFG's and the OS-visible workarounds',
     which raise #GP (#1712, openvmm-virt-hv). The M8 lead decided on 2026-12-05 that the set calls' STAR rule goes
     per backend: under SVM, STAR's bits 31:0 hold legacy mode's SYSCALL target, which a child's own WRMSR may set, and
-    DispatchVp's loads take any 64-bit value there (`world::msr_rules`, #1972), but the set calls don't yet, in hv-spec
-    or hv-vp's policy and the ABI (#2155).
+    DispatchVp's loads take any 64-bit value there (`world::msr_rules`, #1972). The set calls take it too, by the same
+    rule: hv-spec's `abi::star_low_reserved`, which the model leaves open and hv-vp's port reads from the directory's
+    rules (`Children::new` requires them equal, which hv's glue vouches for), and hv-vp's `policy::check` decides
+    it (#2155).
   - T8: hv-hwspec's SVM models (T8, "Open"), and hv-svm's VMRUN path proved against them. The models of SVM's
     capabilities, the VMCB's fields, what enabling SVM takes, and VMRUN's checks are on main (#1330, #1338, #1342,
     #1351, hwspec). hv-svm's VMCB layout, with a test that checks it against the APM's tables, is on main (#1331), and

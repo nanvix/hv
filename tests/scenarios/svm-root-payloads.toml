@@ -8,7 +8,8 @@
 # in the root's NPT and VMCB. Beyond vmx-root-payloads' markers, the world case's last checks must
 # pass: through DispatchVp, the root runs a child's VP over hv-svm, and gets its own state back; a
 # fetch from a page without the execute right reaches the VMM; the VP's own SYSCALL MSRs read back,
-# SFMASK's and a STAR with bits 31:0 set among them; and the VP runs on two CPUs in turn.
+# SFMASK's and a STAR with bits 31:0 set among them, which SetVpRegisters sets too; and the VP runs
+# on two CPUs in turn.
 #
 # It runs under WHPX on an AMD host: TCG has neither XSAVEC nor XSAVES, without which hv runs no
 # children, so the partition table would hold the root alone.
