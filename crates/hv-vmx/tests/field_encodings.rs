@@ -200,8 +200,46 @@ fn no_two_constants_share_an_encoding() {
     }
 }
 
+/// The length of the string, raw string, or character literal at the start of `rest`, if one is
+/// there, with an optional `b` or `c` prefix.
+fn literal_len(rest: &str) -> Option<usize> {
+    let body = rest.strip_prefix(['b', 'c']).unwrap_or(rest);
+    let start = rest.len() - body.len();
+    if let Some(raw) = body.strip_prefix('r') {
+        let hashes = raw.len() - raw.trim_start_matches('#').len();
+        let quoted = raw[hashes..].strip_prefix('"')?;
+        let close = format!("\"{}", "#".repeat(hashes));
+        let end = quoted
+            .find(&close)
+            .map_or(quoted.len(), |i| i + close.len());
+        return Some(rest.len() - quoted.len() + end);
+    }
+    if let Some(quoted) = body.strip_prefix('"') {
+        let mut chars = quoted.char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '\\' => _ = chars.next(),
+                '"' => return Some(start + 1 + i + 1),
+                _ => {}
+            }
+        }
+        return Some(rest.len());
+    }
+    let quoted = body.strip_prefix('\'')?;
+    let mut chars = quoted.char_indices();
+    let (_, first) = chars.next()?;
+    let end = if first == '\\' {
+        2 + quoted.get(2..)?.find('\'')?
+    } else {
+        // A lifetime, unless a quote closes the character.
+        let (i, next) = chars.next()?;
+        (next == '\'').then_some(i)?
+    };
+    Some(start + 1 + end + 1)
+}
+
 /// The tokens of Rust `source`, as identifiers, numbers, and single punctuation characters, with
-/// comments, doc comments included, and string literals left out.
+/// comments, doc comments included, and string and character literals left out.
 fn tokens(source: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut rest = source;
@@ -224,20 +262,8 @@ fn tokens(source: &str) -> Vec<&str> {
                     rest = &rest[rest.chars().next().map_or(0, char::len_utf8)..];
                 }
             }
-        } else if c == '"' {
-            let mut chars = rest.char_indices().skip(1);
-            let mut end = rest.len();
-            while let Some((i, c)) = chars.next() {
-                match c {
-                    '\\' => _ = chars.next(),
-                    '"' => {
-                        end = i + 1;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            rest = &rest[end..];
+        } else if let Some(len) = literal_len(rest) {
+            rest = &rest[len..];
         } else if c.is_alphanumeric() || c == '_' {
             let end = rest
                 .find(|c: char| !(c.is_alphanumeric() || c == '_'))
@@ -271,8 +297,8 @@ fn public_constants(source: &str) -> BTreeSet<&str> {
 }
 
 #[test]
-fn public_constants_skips_comments_strings_and_private_items() {
-    let source = r#"
+fn public_constants_skips_comments_literals_and_private_items() {
+    let source = r##"
         //! pub const IN_A_DOC_COMMENT: u32 = 0;
         /// A doc comment.
         #[allow(dead_code)]
@@ -282,12 +308,24 @@ fn public_constants_skips_comments_strings_and_private_items() {
         pub exec const EXEC: u32 = 0x0802;
         /* pub const IN_A /* nested */ BLOCK_COMMENT: u32 = 0; */
         #[doc = "pub const IN_A_STRING: u32 = 0;"]
+        #[doc = r#"A "raw string, then pub const IN_A_RAW_STRING: u32 = 0;"#]
+        pub const AFTER_A_RAW_STRING: u32 = 0x0806;
+        const QUOTE: char = '"';
+        const ESCAPED: [u8; 2] = [b'\'', b'\\'];
+        pub const AFTER_CHARACTERS: u32 = 0x0808;
+        fn lifetime<'a>(field: &'a u32) -> &'a u32 { field }
         pub(crate) const RESTRICTED: u32 = 0;
         const PRIVATE: u32 = 0;
         pub const fn function() -> u32 { 0 }
         pub const LAST: u32 = 0x0804;
-    "#;
-    let expected = BTreeSet::from(["EXEC", "LAST", "WRAPPED"]);
+    "##;
+    let expected = BTreeSet::from([
+        "AFTER_A_RAW_STRING",
+        "AFTER_CHARACTERS",
+        "EXEC",
+        "LAST",
+        "WRAPPED",
+    ]);
     assert_eq!(public_constants(source), expected);
 }
 
