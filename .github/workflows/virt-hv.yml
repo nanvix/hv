@@ -51,8 +51,13 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      - name: Install the distribution's protoc
+        uses: $/.github/actions/apt-install
+        with:
+          packages: protobuf-compiler libprotobuf-dev
+
       # OpenVMM pins its toolchain in flowey rather than in a rust-toolchain.toml.
-      - name: Install OpenVMM's toolchain and protoc
+      - name: Install OpenVMM's toolchain
         run: |
           git log -1 --format='Checking nanvix/openvmm at %H: %s'
           toolchain=$(sed -n 's/^pub const RUSTUP_TOOLCHAIN: &str = "\(.*\)";$/\1/p' \
@@ -61,8 +66,6 @@ jobs:
           rustup toolchain install "$toolchain" --profile minimal --component clippy,rustfmt \
             --no-self-update
           rustup default "$toolchain"
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends protobuf-compiler libprotobuf-dev
           rustc --version
           protoc --version
 

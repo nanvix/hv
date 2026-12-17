@@ -359,7 +359,7 @@ T8's proof reaches the hardware through two facts that Verus can't check
   in the VMCS shadow matched its encoding's width. `crates/hv-vmx/tests/field_encodings.rs` (#1110) checks each
   encoding in `vmcs::field` against a second transcription of SDM Vol. 3D Appendix B, by width, type, and
   index, with the reserved bits clear, so that a typo in either one shows. A field that `vmcs::field` gains
-  needs a row there: review checks that, since the test can't tell that a constant has none.
+  needs a row there, and the test reads the module's source and fails on a public constant without one.
 
 ## Timings
 
