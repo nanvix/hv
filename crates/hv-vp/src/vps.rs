@@ -3008,6 +3008,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_writers_kept(before, *self);
+            assert(self.wf());
         }
     }
 
@@ -3170,6 +3172,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     }
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                    Self::lemma_writers_kept(before, *self);
+                    assert(self.wf());
                     let m = before.owners_of(p as nat).dom();
                     assert(retabled(frames@, frames@, p as nat, m, m));
                 }
@@ -3184,6 +3188,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp);
                     Self::lemma_same_view(before, p as nat, i as nat);
+                    Self::lemma_writers_kept(before, *self);
+                    assert(self.wf());
                 }
                 Err(NoMemory)
             },
