@@ -132,7 +132,9 @@ Why this order:
 - Reserving RMRRs and ACPI regions first means hv never allocates a frame that devices or firmware still use.
 - Taking over firmware's VT-d configuration, instead of turning it off and on again, never opens a DMA window.
 - With ATS, PRI, and PASID off, every DMA request is translated by hv's tables: devices can't present addresses
-  they translated themselves.
+  they translated themselves. A device that sends a request with a PASID anyway reaches nothing: hv's root table is
+  in legacy mode, which blocks every such request, wherever it goes (VT-d Table 30's RTA.2,
+  `hv-hwspec`'s `vtd::proofs::lemma_pasid_blocked`).
 
 Each unit goes through the same steps:
 
