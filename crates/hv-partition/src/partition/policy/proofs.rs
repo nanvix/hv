@@ -327,9 +327,8 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
         s.platform,
         5,
     )) {
-        assert forall|f: nat| f < count() implies #[trigger] fast_msrs(f).disjoint(set) || fast_msrs(
-            f,
-        ).subset_of(set) by {
+        assert forall|f: nat| f < count() implies #[trigger] fast_msrs(f).disjoint(set)
+            || fast_msrs(f).subset_of(set) by {
             if f == 0 && id {
                 assert(fast_msrs(0).subset_of(set));
             }
