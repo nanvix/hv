@@ -27,6 +27,8 @@ use hv_spec::abi::decode::vp::{apic_partition, known_register, xsave_call};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, malformed, root_ram, value};
 #[cfg(verus_only)]
+use hv_spec::abi::encode::state_pages;
+#[cfg(verus_only)]
 use hv_spec::abi::reset_value;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
@@ -83,6 +85,23 @@ pub open spec fn got(input: Seq<u8>, output: Seq<u8>, r: StateRan) -> bool {
             &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
             &&& simple_wrote(r.4@, i, decode::vp::decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
         }
+}
+
+/// GET_VP_STATE from input page `input`, which ran as `r` says (`got`), wrote `r.7` into the root
+/// pages that the input lists, from the start of the first: if it succeeded, hv-spec's encoding of
+/// the state that it read there (`abi::encode::state_pages`), as its decoding says, from any
+/// inputs with that page and the registers that `r` read, and nothing if it failed. It's closed,
+/// so that the encoding stays out of the queries of the modules that only pass it on.
+pub closed spec fn got_pages(input: Seq<u8>, r: StateRan) -> bool {
+    if r.0 == code::SUCCESS {
+        forall|i: Inputs|
+            i.page == input && i.registers == r.6@ && call_code(i.rcx) == value(GET_VP_STATE) ==> {
+                &&& #[trigger] decode::vp::decode(r.4@, i) is Simple
+                &&& r.7@ == state_pages(r.4@, i, decode::vp::decode(r.4@, i)->call, r.3@)
+            }
+    } else {
+        r.7@ == Seq::<u8>::empty()
+    }
 }
 
 /// SET_VP_STATE from input page `input` ran as `r`, which `set_vp_state_call` returns, says: as
@@ -184,7 +203,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// VP that the header names, or a stage B child's VP's `APIC` state (`get_apic_state_call`),
     /// into the root pages that the input lists, and its size in the output page, which the call
     /// also reports when the pages are too small. It returns what GET_VP_REGISTERS does, and the
-    /// bytes that it wrote into the pages, from the start of the first.
+    /// bytes that it wrote into the pages, from the start of the first (`got_pages`).
     #[verifier::spinoff_prover]
     pub fn get_vp_state_call(
         &mut self,
@@ -203,6 +222,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             got(input@, final(output)@, r),
+            got_pages(input@, r),
     {
         let mut page = [0u8;4096];
         proof {
@@ -224,6 +244,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 );
                 proof {
                     proofs::lemma_got_refused(pre@, input@, output@, ran);
+                    proofs::lemma_got_no_pages(input@, ran);
                 }
                 return ran;
             },
@@ -287,6 +308,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 );
                 proof {
                     proofs::lemma_got_short(lin@, input@, size, before, output@, ran);
+                    proofs::lemma_got_no_pages(input@, ran);
                 }
                 ran
             },
@@ -318,6 +340,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         output@,
                         ran,
                     );
+                    proofs::lemma_got_no_pages(input@, ran);
                 }
                 ran
             },
@@ -463,6 +486,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             got(input@, final(output)@, r),
+            got_pages(input@, r),
     {
         let mut page = [0u8;4096];
         proof {
@@ -524,6 +548,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 );
                 proof {
                     proofs::lemma_apic_got_short(lin@, input@, size, before, output@, ran);
+                    proofs::lemma_got_no_pages(input@, ran);
                 }
                 ran
             },
@@ -555,6 +580,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         output@,
                         ran,
                     );
+                    proofs::lemma_got_no_pages(input@, ran);
                 }
                 ran
             },

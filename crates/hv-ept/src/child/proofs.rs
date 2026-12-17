@@ -3,6 +3,10 @@
 
 //! Lemmas about the children's address spaces.
 
+use vstd::arithmetic::div_mod::{
+    lemma_div_multiples_vanish_fancy, lemma_fundamental_div_mod, lemma_mod_breakdown,
+    lemma_mod_multiples_basic, lemma_mod_multiples_vanish, lemma_small_mod,
+};
 use vstd::prelude::*;
 
 use super::spec::*;
@@ -15,7 +19,7 @@ use hv_hwspec::table::table_index;
 use hv_paging::ept::cache::translated;
 use hv_paging::ept::proofs::{lemma_translated_walk, lemma_translation};
 use hv_paging::ept::spec::translation;
-use hv_paging::format::{Format, MAX_PHYS};
+use hv_paging::format::{Format, MAX_PHYS, page_size};
 use hv_paging::table::proofs::lemma_walk_leaf;
 use hv_paging::table::spec::{
     disciplined, page_ok, same_page, translates, walk, walk_steps, walk_wf,
@@ -45,6 +49,26 @@ pub proof fn lemma_gpa(gfn: u64)
         (gfn * 0x1000) % 0x1000 == 0,
         spec::gfn((gfn * 0x1000) as u64) == gfn,
 {
+}
+
+/// The 512 host frames from `frame`, a multiple of 512, below bound `max_phys`, form a large page
+/// whose address is aligned for a 2 MiB leaf and for 4 KiB ones.
+pub proof fn lemma_large_frame(frame: u64, max_phys: u64)
+    requires
+        frame % 512 == 0,
+        frame + 512 <= max_phys / 0x1000,
+    ensures
+        frame * 0x1000 + 0x20_0000 <= max_phys,
+        (frame * 0x1000) as nat % page_size(2) == 0,
+        (frame * 0x1000) as nat % page_size(1) == 0,
+{
+    let k = frame / 512;
+    lemma_fundamental_div_mod(frame as int, 512);
+    lemma_fundamental_div_mod(max_phys as int, 0x1000);
+    assert(frame * 0x1000 == k * 0x20_0000);
+    assert(frame * 0x1000 + 0x20_0000 <= 0x1000 * (max_phys / 0x1000));
+    lemma_mod_multiples_basic(k as int, 0x20_0000);
+    lemma_mod_multiples_basic(frame as int, 0x1000);
 }
 
 /// Below `GPA_END`, an address lies in guest frame `gfn` exactly when its walk selects the same
@@ -208,17 +232,41 @@ pub proof fn lemma_walked<F: Nested>(
     lemma_walk_leaf::<F>(m, root, 4, gpa, max_leaf, max_phys);
     assert(translations::<F>(m, root).contains_key(g));
     let leaf = walk::<F>(m, root, 4, gpa)->0;
-    let (k, o) = (leaf.addr as int / 0x1000, gpa as int % 0x1000);
-    assert(leaf.addr == 0x1000 * k);
-    assert(gpa == 0x1000 * g + o);
-    if leaf.level == 2 {
-        let (q, r) = (g / 512, g % 512);
-        assert(gpa == 0x20_0000 * q + 0x1000 * r + o);
-        assert(gpa as nat % 0x20_0000 == 0x1000 * r + o);
-    } else if leaf.level == 3 {
-        let (q, r) = (g / 0x4_0000, g % 0x4_0000);
-        assert(gpa == 0x4000_0000 * q + 0x1000 * r + o);
-        assert(gpa as nat % 0x4000_0000 == 0x1000 * r + o);
+    lemma_frame_in_page(leaf.addr, leaf.level, gpa);
+}
+
+/// The frame that holds the address at `gpa`'s offset in the page at `addr`, of `level`, is the
+/// page's frame at the offset of `gpa`'s guest frame in the page.
+proof fn lemma_frame_in_page(addr: u64, level: u64, gpa: u64)
+    requires
+        1 <= level <= 3,
+        addr as nat % page_size(level as nat) == 0,
+    ensures
+        (addr + gpa as nat % page_size(level as nat)) / 0x1000 == addr / 0x1000 + if level == 2 {
+            spec::gfn(gpa) % 512
+        } else if level == 3 {
+            spec::gfn(gpa) % 0x4_0000
+        } else {
+            0
+        },
+{
+    let (k, o) = (addr as int / 0x1000, gpa as int % 0x1000);
+    lemma_fundamental_div_mod(addr as int, 0x1000);
+    if level == 1 {
+        assert(addr + gpa as nat % page_size(1) == 0x1000 * k + o);
+        lemma_div_multiples_vanish_fancy(k, o, 0x1000);
+    } else if level == 2 {
+        lemma_mod_breakdown(addr as int, 0x1000, 512);
+        lemma_mod_breakdown(gpa as int, 0x1000, 512);
+        let m = (gpa as int / 0x1000) % 512;
+        assert(addr + gpa as nat % page_size(2) == 0x1000 * (k + m) + o);
+        lemma_div_multiples_vanish_fancy(k + m, o, 0x1000);
+    } else {
+        lemma_mod_breakdown(addr as int, 0x1000, 0x4_0000);
+        lemma_mod_breakdown(gpa as int, 0x1000, 0x4_0000);
+        let m = (gpa as int / 0x1000) % 0x4_0000;
+        assert(addr + gpa as nat % page_size(3) == 0x1000 * (k + m) + o);
+        lemma_div_multiples_vanish_fancy(k + m, o, 0x1000);
     }
 }
 
@@ -619,6 +667,353 @@ impl<F: Nested, M: TableMem> Child<F, M> {
             assert(self.table@((g * 0x1000) as u64) is Some);
         }
     }
+
+    /// Giving the large page from guest frame `gfn` the rights `rights` keeps the invariant, once
+    /// the tables translate each of its addresses as before with the page's new attributes, as
+    /// one 2 MiB leaf or as 512 4 KiB leaves, and every other address as before.
+    // Its own prover: it holds two invariants at once, and in the module's shared prover its
+    // check ran past the crate's rlimit under one of the random seeds (smt.random_seed=11).
+    #[verifier::spinoff_prover]
+    pub(super) proof fn lemma_protected_large(&self, pre: &Self, gfn: u64, rights: Rights)
+        requires
+            pre.wf(),
+            pre.large@.contains(gfn as nat),
+            rights.read,
+            self.table.wf(),
+            self.table.pruned(),
+            self.table.synced(),
+            self.table.same_shape(&pre.table),
+            self.guest_pat == pre.guest_pat,
+            self.large_leaves == pre.large_leaves,
+            self.large@ == pre.large@,
+            self.pages@ == pre.pages@.union_prefer_right(
+                large_pages(gfn as nat, pre.pages@[gfn as nat].frame, rights),
+            ),
+            pre.large_leaves ==> forall|x: u64|
+                x < GPA_END ==> #[trigger] self.table@(x) == if large_base(spec::gfn(x)) == gfn {
+                    Some(
+                        Leaf {
+                            addr: pre.table@((gfn * 0x1000) as u64)->0.addr,
+                            level: 2,
+                            attrs: spec::attrs::<F>(rights, pre.guest_pat, true),
+                        },
+                    )
+                } else {
+                    pre.table@(x)
+                },
+            !pre.large_leaves ==> forall|x: u64|
+                x < GPA_END ==> #[trigger] self.table@(x) == if large_base(spec::gfn(x)) == gfn {
+                    Some(
+                        Leaf {
+                            addr: pre.table@(x)->0.addr,
+                            level: 1,
+                            attrs: spec::attrs::<F>(rights, pre.guest_pat, true),
+                        },
+                    )
+                } else {
+                    pre.table@(x)
+                },
+        ensures
+            self.wf(),
+    {
+        assert(pre.pages@.contains_key(gfn as nat));
+        lemma_gpa(gfn);
+        self.lemma_protected_pages(pre, gfn, rights);
+        assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == leaf::<F>(
+            self.pages@,
+            self.large@,
+            self.large_leaves,
+            self.guest_pat,
+            x,
+        ) by {
+            self.lemma_protected_leaf(pre, gfn, rights, x);
+        }
+    }
+
+    /// Giving the large page from guest frame `gfn` the rights `rights` keeps the pages' frames
+    /// below the bound, and each large page's frames contiguous, with its rights.
+    proof fn lemma_protected_pages(&self, pre: &Self, gfn: u64, rights: Rights)
+        requires
+            pre.wf(),
+            pre.large@.contains(gfn as nat),
+            self.max_frame() == pre.max_frame(),
+            self.large@ == pre.large@,
+            self.pages@ == pre.pages@.union_prefer_right(
+                large_pages(gfn as nat, pre.pages@[gfn as nat].frame, rights),
+            ),
+        ensures
+            forall|g: nat| #[trigger]
+                self.pages@.contains_key(g) ==> self.pages@[g].frame < self.max_frame(),
+            forall|g: nat| #[trigger]
+                self.large@.contains(large_base(g)) ==> {
+                    &&& self.pages@.contains_key(g)
+                    &&& self.pages@[g] == Page {
+                        frame: self.pages@[large_base(g)].frame + g % 512,
+                        rights: self.pages@[large_base(g)].rights,
+                    }
+                },
+    {
+        let pages = large_pages(gfn as nat, pre.pages@[gfn as nat].frame, rights);
+        lemma_large_base(gfn as nat, gfn as nat);
+        assert forall|g: nat| #[trigger] self.pages@.contains_key(g) implies self.pages@[g].frame
+            < self.max_frame() by {
+            lemma_large_base(g, gfn as nat);
+            if pages.contains_key(g) {
+                assert(pre.large@.contains(large_base(g)));
+            }
+        }
+        assert forall|g: nat| #[trigger]
+            self.large@.contains(large_base(g)) implies self.pages@.contains_key(g)
+            && self.pages@[g] == (Page {
+            frame: self.pages@[large_base(g)].frame + g % 512,
+            rights: self.pages@[large_base(g)].rights,
+        }) by {
+            lemma_large_base(g, gfn as nat);
+            lemma_large_base(large_base(g), gfn as nat);
+        }
+    }
+
+    /// Once the large page from guest frame `gfn` has the rights `rights`, the tables translate
+    /// `x` as the address space does: with the page's new attributes if the page holds `x`, and as
+    /// before otherwise.
+    proof fn lemma_protected_leaf(&self, pre: &Self, gfn: u64, rights: Rights, x: u64)
+        requires
+            pre.wf(),
+            pre.large@.contains(gfn as nat),
+            x < GPA_END,
+            self.guest_pat == pre.guest_pat,
+            self.large_leaves == pre.large_leaves,
+            self.large@ == pre.large@,
+            self.pages@ == pre.pages@.union_prefer_right(
+                large_pages(gfn as nat, pre.pages@[gfn as nat].frame, rights),
+            ),
+            self.table@(x) == if large_base(spec::gfn(x)) == gfn {
+                Some(
+                    Leaf {
+                        addr: pre.table@(
+                            if pre.large_leaves {
+                                (gfn * 0x1000) as u64
+                            } else {
+                                x
+                            },
+                        )->0.addr,
+                        level: if pre.large_leaves {
+                            2
+                        } else {
+                            1
+                        },
+                        attrs: spec::attrs::<F>(rights, pre.guest_pat, true),
+                    },
+                )
+            } else {
+                pre.table@(x)
+            },
+        ensures
+            self.table@(x) == leaf::<F>(
+                self.pages@,
+                self.large@,
+                self.large_leaves,
+                self.guest_pat,
+                x,
+            ),
+    {
+        assert(pre.pages@.contains_key(gfn as nat));
+        lemma_gpa(gfn);
+        lemma_large_base(gfn as nat, gfn as nat);
+        lemma_large_base(spec::gfn(x), gfn as nat);
+        lemma_large_base(large_base(spec::gfn(x)), gfn as nat);
+        assert(pre.table@(x) == leaf::<F>(
+            pre.pages@,
+            pre.large@,
+            pre.large_leaves,
+            pre.guest_pat,
+            x,
+        ));
+        assert(pre.table@((gfn * 0x1000) as u64) == leaf::<F>(
+            pre.pages@,
+            pre.large@,
+            pre.large_leaves,
+            pre.guest_pat,
+            (gfn * 0x1000) as u64,
+        ));
+    }
+
+    /// Mapping the 512 guest frames from `gfn`, none of which is mapped, to the 512 host frames
+    /// from `frame`, with `rights`, as one large page keeps the invariant, once the tables
+    /// translate the page's addresses as one 2 MiB leaf or as 512 4 KiB leaves, and every other
+    /// address as before.
+    // Its own prover, as `lemma_protected_large` has.
+    #[verifier::spinoff_prover]
+    pub(super) proof fn lemma_mapped_large(&self, pre: &Self, gfn: u64, frame: u64, rights: Rights)
+        requires
+            pre.wf(),
+            gfn % 512 == 0,
+            frame % 512 == 0,
+            gfn + 512 <= MAX_GFN,
+            frame + 512 <= pre.max_frame(),
+            forall|g: nat| gfn <= g < gfn + 512 ==> !#[trigger] pre.pages@.contains_key(g),
+            rights.read,
+            self.table.wf(),
+            self.table.pruned(),
+            self.table.synced(),
+            self.table.same_shape(&pre.table),
+            self.guest_pat == pre.guest_pat,
+            self.large_leaves == pre.large_leaves,
+            self.large@ == pre.large@.insert(gfn as nat),
+            self.pages@ == pre.pages@.union_prefer_right(
+                large_pages(gfn as nat, frame as nat, rights),
+            ),
+            pre.large_leaves ==> forall|v: u64| #[trigger]
+                self.table@(v) == if same_page(v, (gfn * 0x1000) as u64, 2, 4) {
+                    Some(
+                        Leaf {
+                            addr: (frame * 0x1000) as u64,
+                            level: 2,
+                            attrs: spec::attrs::<F>(rights, pre.guest_pat, true),
+                        },
+                    )
+                } else {
+                    pre.table@(v)
+                },
+            !pre.large_leaves ==> forall|v: u64| #[trigger]
+                self.table@(v) == if same_page(v, (gfn * 0x1000) as u64, 2, 4) {
+                    Some(
+                        Leaf {
+                            addr: ((frame * 0x1000) as u64 + table_index(v, 1) * page_size(
+                                1,
+                            )) as u64,
+                            level: 1,
+                            attrs: spec::attrs::<F>(rights, pre.guest_pat, true),
+                        },
+                    )
+                } else {
+                    pre.table@(v)
+                },
+        ensures
+            self.wf(),
+    {
+        lemma_gpa(gfn);
+        self.lemma_mapped_pages(pre, gfn, frame, rights);
+        assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == leaf::<F>(
+            self.pages@,
+            self.large@,
+            self.large_leaves,
+            self.guest_pat,
+            x,
+        ) by {
+            lemma_same_large(x, gfn);
+            lemma_index_1(x);
+            self.lemma_mapped_leaf(pre, gfn, frame, rights, x);
+        }
+    }
+
+    /// Mapping the 512 guest frames from `gfn`, none of which is mapped, to the 512 host frames
+    /// from `frame`, with `rights`, as one large page keeps the pages below `MAX_GFN`, with read,
+    /// and their frames below the bound, and each large page's frames contiguous, with its rights.
+    proof fn lemma_mapped_pages(&self, pre: &Self, gfn: u64, frame: u64, rights: Rights)
+        requires
+            pre.wf(),
+            gfn % 512 == 0,
+            frame % 512 == 0,
+            gfn + 512 <= MAX_GFN,
+            frame + 512 <= pre.max_frame(),
+            forall|g: nat| gfn <= g < gfn + 512 ==> !#[trigger] pre.pages@.contains_key(g),
+            rights.read,
+            self.max_frame() == pre.max_frame(),
+            self.large@ == pre.large@.insert(gfn as nat),
+            self.pages@ == pre.pages@.union_prefer_right(
+                large_pages(gfn as nat, frame as nat, rights),
+            ),
+        ensures
+            forall|g: nat| #[trigger]
+                self.pages@.contains_key(g) ==> {
+                    &&& g < MAX_GFN
+                    &&& self.pages@[g].frame < self.max_frame()
+                    &&& self.pages@[g].rights.read
+                },
+            forall|b: nat| #[trigger]
+                self.large@.contains(b) ==> {
+                    &&& b % 512 == 0
+                    &&& self.pages@.contains_key(b)
+                    &&& self.pages@[b].frame % 512 == 0
+                },
+            forall|g: nat| #[trigger]
+                self.large@.contains(large_base(g)) ==> {
+                    &&& self.pages@.contains_key(g)
+                    &&& self.pages@[g] == Page {
+                        frame: self.pages@[large_base(g)].frame + g % 512,
+                        rights: self.pages@[large_base(g)].rights,
+                    }
+                },
+    {
+        assert(!pre.large@.contains(gfn as nat)) by {
+            assert(!pre.pages@.contains_key(gfn as nat));
+        }
+        assert forall|g: nat| #[trigger]
+            self.large@.contains(large_base(g)) implies self.pages@.contains_key(g)
+            && self.pages@[g] == (Page {
+            frame: self.pages@[large_base(g)].frame + g % 512,
+            rights: self.pages@[large_base(g)].rights,
+        }) by {
+            lemma_large_base(g, gfn as nat);
+            lemma_large_base(large_base(g), gfn as nat);
+        }
+    }
+
+    /// Once the large page from guest frame `gfn` maps the 512 host frames from `frame`, with
+    /// `rights`, the tables translate `x` as the address space does: by the large page if it
+    /// holds `x`, and as before otherwise.
+    proof fn lemma_mapped_leaf(&self, pre: &Self, gfn: u64, frame: u64, rights: Rights, x: u64)
+        requires
+            pre.wf(),
+            gfn % 512 == 0,
+            gfn + 512 <= MAX_GFN,
+            forall|g: nat| gfn <= g < gfn + 512 ==> !#[trigger] pre.pages@.contains_key(g),
+            x < GPA_END,
+            self.guest_pat == pre.guest_pat,
+            self.large_leaves == pre.large_leaves,
+            self.large@ == pre.large@.insert(gfn as nat),
+            self.pages@ == pre.pages@.union_prefer_right(
+                large_pages(gfn as nat, frame as nat, rights),
+            ),
+            self.table@(x) == if large_base(spec::gfn(x)) == gfn {
+                Some(
+                    Leaf {
+                        addr: (frame * 0x1000 + if pre.large_leaves {
+                            0
+                        } else {
+                            spec::gfn(x) % 512 * 0x1000
+                        }) as u64,
+                        level: if pre.large_leaves {
+                            2
+                        } else {
+                            1
+                        },
+                        attrs: spec::attrs::<F>(rights, pre.guest_pat, true),
+                    },
+                )
+            } else {
+                pre.table@(x)
+            },
+        ensures
+            self.table@(x) == leaf::<F>(
+                self.pages@,
+                self.large@,
+                self.large_leaves,
+                self.guest_pat,
+                x,
+            ),
+    {
+        lemma_large_base(spec::gfn(x), gfn as nat);
+        lemma_large_base(large_base(spec::gfn(x)), gfn as nat);
+        assert(pre.table@(x) == leaf::<F>(
+            pre.pages@,
+            pre.large@,
+            pre.large_leaves,
+            pre.guest_pat,
+            x,
+        ));
+    }
 }
 
 impl<M: TableMem> ChildEpt<M> {
@@ -654,29 +1049,54 @@ impl<M: TableMem> ChildEpt<M> {
             lemma_large_base(last, base);
             assert(self.large@.contains(large_base(last)));
             let f = self.pages@[base].frame;
-            let (k, j) = (f / 512, g % 512);
-            assert(self.pages@[g].frame == f + j);
+            assert(self.pages@[g].frame == f + g % 512);
             assert(f + 511 < self.max_frame());
-            assert(a.addr == 0x20_0000 * k && b.addr == 0x20_0000 * k + 0x1000 * j);
+            lemma_large_phys(f, gpa);
             lemma_translation(a);
-            assert(page_ok::<Ept>(b, 3, MAX_PHYS)) by {
-                assert(b.level == 1 && b.addr % 0x1000 == 0 && b.addr + 0x1000 <= MAX_PHYS);
-            }
             lemma_translation(b);
-            let (p, q) = (a.addr, b.addr);
-            assert(q / 0x20_0000 == p / 0x20_0000 && (q / 0x1000) % 512 == (gpa / 0x1000) % 512);
-            assert(mask(20, 0) == (u64::MAX >> 43u64) & (u64::MAX << 0u64));
-            assert(mask(11, 0) == (u64::MAX >> 52u64) & (u64::MAX << 0u64));
-            assert(p | (gpa & ((u64::MAX >> 43u64) & (u64::MAX << 0u64))) == q | (gpa & ((u64::MAX
-                >> 52u64) & (u64::MAX << 0u64)))) by (bit_vector)
-                requires
-                    p % 0x20_0000 == 0,
-                    q % 0x1000 == 0,
-                    q / 0x20_0000 == p / 0x20_0000,
-                    (q / 0x1000) % 512 == (gpa / 0x1000) % 512,
-            ;
         }
     }
+}
+
+/// The 2 MiB page at host frame `f`, a multiple of 512, and the 4 KiB page of it that guest frame
+/// `gfn(gpa)` is at in its large page lie below `MAX_PHYS`, aligned, and hold `gpa`'s address
+/// alike.
+proof fn lemma_large_phys(f: nat, gpa: u64)
+    requires
+        f % 512 == 0,
+        f + 512 <= MAX_PHYS / 0x1000,
+    ensures
+        ({
+            let (p, q) = ((f * 0x1000) as u64, ((f + spec::gfn(gpa) % 512) * 0x1000) as u64);
+            &&& p == f * 0x1000 && p % 0x20_0000 == 0 && p + 0x20_0000 <= MAX_PHYS
+            &&& q == (f + spec::gfn(gpa) % 512) * 0x1000 && q % 0x1000 == 0 && q + 0x1000
+                <= MAX_PHYS
+            &&& p | (gpa & mask(20, 0)) == q | (gpa & mask(11, 0))
+        }),
+{
+    let (k, j) = (f / 512, spec::gfn(gpa) % 512);
+    let (p, q) = ((f * 0x1000) as u64, ((f + j) * 0x1000) as u64);
+    lemma_fundamental_div_mod(f as int, 512);
+    assert(f * 0x1000 == k * 0x20_0000 && (f + j) * 0x1000 == (512 * k + j) * 0x1000);
+    assert(p == f * 0x1000 && q == (f + j) * 0x1000);
+    lemma_mod_multiples_basic(k as int, 0x20_0000);
+    lemma_mod_multiples_basic((512 * k + j) as int, 0x1000);
+    lemma_div_multiples_vanish_fancy(k as int, 0, 0x20_0000);
+    lemma_div_multiples_vanish_fancy(k as int, (0x1000 * j) as int, 0x20_0000);
+    lemma_div_multiples_vanish_fancy((512 * k + j) as int, 0, 0x1000);
+    lemma_mod_multiples_vanish(k as int, j as int, 512);
+    lemma_small_mod(j, 512);
+    assert(q / 0x20_0000 == p / 0x20_0000 && (q / 0x1000) % 512 == (gpa / 0x1000) % 512);
+    assert(mask(20, 0) == (u64::MAX >> 43u64) & (u64::MAX << 0u64));
+    assert(mask(11, 0) == (u64::MAX >> 52u64) & (u64::MAX << 0u64));
+    assert(p | (gpa & ((u64::MAX >> 43u64) & (u64::MAX << 0u64))) == q | (gpa & ((u64::MAX >> 52u64)
+        & (u64::MAX << 0u64)))) by (bit_vector)
+        requires
+            p % 0x20_0000 == 0,
+            q % 0x1000 == 0,
+            q / 0x20_0000 == p / 0x20_0000,
+            (q / 0x1000) % 512 == (gpa / 0x1000) % 512,
+    ;
 }
 
 } // verus!

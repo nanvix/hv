@@ -51,6 +51,10 @@ pub enum Refusal {
     NoInvalidateAll,
     /// HTRangeIgnore is set, under which `amdvi`'s special address ranges don't apply.
     HtRangeIgnore,
+    /// It reports the virtualized IOMMU (EFR's vIommuSup), but its function's capability list
+    /// holds none of the IOMMU's vendor-specific blocks, where the vIOMMU's MMIO regions are
+    /// placed (§3.3): hv couldn't keep them from the root.
+    Viommu,
     /// The window that the Extended Feature Register gives isn't the one that the IVRS gave.
     Window { efr: u64, ivrs: u64 },
     /// Firmware left the IOMMU on (IommuEn): quiescing it would open a window for DMA.
@@ -65,13 +69,16 @@ pub enum Refusal {
 }
 
 /// What hv gives an IOMMU to bring it up: its registers, which `Regs::new` took over; what the IVRS
-/// says of it, its window's size in bytes and whether it sets HATDis; a memory that holds its
-/// command buffer's frame, and that frame; its event log, in a frame of its own, as hv reads it;
-/// and the word to which its COMPLETION_WAITs store.
+/// says of it, its window's size in bytes and whether it sets HATDis; whether its function's
+/// capability list holds one of the IOMMU's vendor-specific blocks (`viommu::find`), whose
+/// regions hv's glue keeps from the root; a memory that holds its command buffer's frame, and that
+/// frame; its event log, in a frame of its own, as hv reads it; and the word to which its
+/// COMPLETION_WAITs store.
 pub struct Resources<B: Bus, M: TableMem> {
     pub regs: Regs<B>,
     pub window: u64,
     pub hat_dis: bool,
+    pub viommu: bool,
     pub mem: M,
     pub frame: u64,
     pub log: Log,
@@ -86,16 +93,22 @@ pub struct Unit<B: Bus, M: TableMem> {
 }
 
 /// Checks, without writing any register, that hv can drive the IOMMU whose registers are `regs`,
-/// whose IVHD gives it a window of `window` bytes, and sets HATDis if `hat_dis`. It refuses it if
-/// HATDis is set, if HATS is reserved, without INVALIDATE_IOMMU_ALL, with HTRangeIgnore, if the EFR
-/// gives another window than the IVRS, or if firmware left it on. `unit` checks again, so that
-/// AMD-Vi's `start` can check every IOMMU before it brings any up, as VT-d's checks every unit.
-pub fn check<B: Bus>(regs: &Regs<B>, window: u64, hat_dis: bool) -> (r: Result<(), Refusal>)
+/// whose IVHD gives it a window of `window` bytes, and sets HATDis if `hat_dis`, and whose
+/// function's capability list holds one of the IOMMU's vendor-specific blocks if `viommu`. It
+/// refuses it if HATDis is set, if HATS is reserved, without INVALIDATE_IOMMU_ALL, with
+/// HTRangeIgnore, if it reports the vIOMMU without such a block, if the EFR gives another window
+/// than the IVRS, or if firmware left it on. `unit` checks again, so that AMD-Vi's `start` can
+/// check every IOMMU before it brings any up, as VT-d's checks every unit.
+pub fn check<B: Bus>(regs: &Regs<B>, window: u64, hat_dis: bool, viommu: bool) -> (r: Result<
+    (),
+    Refusal,
+>)
     ensures
         r is Ok ==> {
             &&& (regs.hw().features.hats_levels matches Some(levels) && levels >= LEVELS)
             &&& regs.hw().features.ia_sup
             &&& !regs.hw().features.ht_range_ignore
+            &&& (regs.hw().features.viommu_sup ==> viommu)
             &&& regs.hw().control & IOMMU_EN == 0
         },
 {
@@ -113,6 +126,9 @@ pub fn check<B: Bus>(regs: &Regs<B>, window: u64, hat_dis: bool) -> (r: Result<(
     if f.ht_range_ignore {
         return Err(Refusal::HtRangeIgnore);
     }
+    if f.viommu_sup && !viommu {
+        return Err(Refusal::Viommu);
+    }
     let efr_window = regs::window(&f);
     if efr_window != window {
         return Err(Refusal::Window { efr: efr_window, ivrs: window });
@@ -124,13 +140,13 @@ pub fn check<B: Bus>(regs: &Regs<B>, window: u64, hat_dis: bool) -> (r: Result<(
 }
 
 /// Brings up the IOMMU that `res` gives. It refuses it, before it writes any register, as `check`
-/// does. Then it quiesces it, clears its exclusion range, and where it has the register
-/// (PerfOptSup), PerfOptEn, refusing it if PerfOptEn then reads set, writes the device table's
-/// base register for the table at `dev_tab`, the command buffer's for one frame, and the event
-/// log's for `res.log`'s frame, turns it on, starts the command buffer, and invalidates everything,
-/// waiting until a COMPLETION_WAIT after the INVALIDATE_IOMMU_ALL has finished. The IOMMU then
-/// translates, with its exclusion range and PerfOptEn off and the control register's features
-/// that hv doesn't use off, as A8's proof needs.
+/// does, with `res.viommu`. Then it quiesces it, clears its exclusion range, and where it has the
+/// register (PerfOptSup), PerfOptEn, refusing it if PerfOptEn then reads set, writes the device
+/// table's base register for the table at `dev_tab`, the command buffer's for one frame, and the
+/// event log's for `res.log`'s frame, turns it on, starts the command buffer, and invalidates
+/// everything, waiting until a COMPLETION_WAIT after the INVALIDATE_IOMMU_ALL has finished. The
+/// IOMMU then translates, with its exclusion range and PerfOptEn off and the control register's
+/// features that hv doesn't use off, as A8's proof needs.
 ///
 /// # Safety
 ///
@@ -177,7 +193,7 @@ pub unsafe fn unit<B: Bus, M: TableMem>(res: Resources<B, M>, dev_tab: u64) -> (
     let mut regs = res.regs;
     let (window, frame, log) = (res.window, res.frame, res.log);
     let (mem, store) = (res.mem, res.store);
-    check(&regs, window, res.hat_dis)?;
+    check(&regs, window, res.hat_dis, res.viommu)?;
     let ghost found = regs.hw().control;
     if !regs.quiesce() {
         return Err(Refusal::Stuck);
@@ -236,6 +252,10 @@ impl fmt::Display for Refusal {
                  header, clear)",
             ),
             Refusal::HtRangeIgnore => f.write_str("it sets HTRangeIgnore"),
+            Refusal::Viommu => f.write_str(
+                "it reports the vIOMMU (vIommuSup), but its function has no vIOMMU block to say \
+                 where the vIOMMU's MMIO regions lie",
+            ),
             Refusal::Window {
                 efr,
                 ivrs,

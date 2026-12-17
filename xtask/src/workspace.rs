@@ -35,6 +35,9 @@ pub struct Package {
     pub verified: bool,
     /// The package's Verus resource limit per query (`[package.metadata.hv] rlimit`).
     pub rlimit: Option<u64>,
+    /// The functions that `cargo xtask verify --margins` lets take more than 80% of the budget,
+    /// each with the issue that brings it back under (`[package.metadata.hv] above-margin`).
+    pub above_margin: BTreeMap<String, u64>,
     /// For a bare-metal package, the sets of cargo features, each a comma-separated list, that
     /// `cargo xtask lint` also lints it with, beside its default features
     /// (`[package.metadata.hv] lint-features`).
@@ -205,6 +208,12 @@ fn parse_packages(json: &[u8]) -> Result<Vec<Package>> {
         os: package["metadata"]["hv"]["os"].as_str().map(str::to_owned),
         verified: package["metadata"]["verus"]["verify"] == true,
         rlimit: package["metadata"]["hv"]["rlimit"].as_u64(),
+        above_margin: (package["metadata"]["hv"]["above-margin"]
+            .as_object()
+            .into_iter())
+        .flatten()
+        .filter_map(|(function, issue)| Some((function.clone(), issue.as_u64()?)))
+        .collect(),
         lint_features: lint_features(&package["metadata"]["hv"]),
         verus_sync: (package["dependencies"].as_array().into_iter().flatten())
             .any(|dependency| dependency["name"] == "verus_state_machines_macros"),

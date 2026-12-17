@@ -65,7 +65,7 @@ static SHARED: Shared = Shared {
 };
 
 /// Whether CPUID enumerates SVM (Fn8000_0001_ECX[2]).
-pub(crate) fn enumerated() -> bool {
+fn enumerated() -> bool {
     cpuid(0x8000_0000, 0).eax >= 0x8000_0001 && cpuid(0x8000_0001, 0).ecx & 4 != 0
 }
 

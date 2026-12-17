@@ -7,7 +7,8 @@ does the same on four cores of two threads each, where hv parks one thread of ea
 sibling, and the root sees only the other. `svm-root-payloads` runs it under SVM, where the checks
 expect what hv does on AMD's processors when it differs from Intel's: the MSRs that AMD's MSR table
 has, the memory messages without a guest-linear address, which SVM's nested page faults don't
-report, and a child that sets STAR's bits 31:0, which AMD's processors take, and that hv runs again.
+report, and a child that sets STAR's bits 31:0, which AMD's processors take, and that hv runs again,
+as SetVpRegisters sets them too.
 
 The payload is a static executable for `x86_64-unknown-none`, linked at a fixed virtual address in
 the top 2 GiB (`payloads.ld`), that runs from any 2 MiB-aligned physical address; `cargo xtask
@@ -49,6 +50,10 @@ RAM that it may use (in hv's pool, above RAM, mapped by a child, another VP's, o
 and a run page can't be mapped or deposited; a page that one child maps stays out of another; and
 after that a new child still gets a VP and a mapping, and hv's pool gives back exactly the
 deposited pages.
+The `tsc_offset` case gives a child a TSC_OFFSET far from 0 both ways modulo 2^64, and checks that
+its VP's RDTSC returns the host's TSC plus that offset, modulo 2^64, between the root's reads of
+the TSC around the dispatch that ran it; a window too wide to tell the offset from 0 fails the
+check, and the case prints no counter values.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's

@@ -2,8 +2,8 @@
 # Licensed under the MIT License.
 
 # child-linux-hv1 under SVM: a minimal Linux child with OpenVMM's HV#1 interface boots under hv on two
-# VPs, as in child-linux-hv1, with the Azure Linux root under SVM through the `svm-root` switch alone,
-# hv's production build there, as in svm-child-linux. OpenVMM's hv backend runs the child's VPs
+# VPs, as in child-linux-hv1, with the Azure Linux root under SVM in hv's default build, which picks
+# SVM on AMD's processors, as in svm-child-linux. OpenVMM's hv backend runs the child's VPs
 # through DispatchVp over hv-svm, and child-linux-hv1's driver, with its lines, checks each step.
 #
 # It runs under WHPX on an AMD host: TCG has neither XSAVEC nor XSAVES, without which hv runs no
@@ -15,7 +15,6 @@ debug-exit = 0x72
 svm = true
 smp = 4
 memory-mib = 4096
-hv-features = ["svm-root"]
 # A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
 qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 

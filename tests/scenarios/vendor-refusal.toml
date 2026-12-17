@@ -1,0 +1,24 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv picks the root's backend by the processor's vendor (docs/architecture/svm-backend.md, "hv's
+# wiring"), and runs no root on a vendor that it has no backend for. Under TCG, QEMU's CPU, given the
+# vendor "CentaurHauls" in place of AMD's, keeps its `max` model's SVM and nested paging, so every CPU
+# still enables SVM, but hv names the vendor and runs no root, where a pick by CPUID's SVM bit would
+# take SVM. It then stops as boot-smoke does, with 0x10. QEMU takes the last `-cpu`, which qemu-args
+# gives after xtask's.
+timeout-secs = 120
+debug-exit = 0x10
+qemu-args = ["-cpu", "max,vendor=CentaurHauls"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: error: no root to run: the processor's vendor, \"CentaurHauls\", is neither AMD's, Hygon's, nor Intel's",
+    "hv: SVM enabled on 1 of 1 CPUs",
+    "hv: no root to run",
+]

@@ -248,6 +248,11 @@ sequenceDiagram
 - A dispatch publishes which CPU runs a VP before it checks the VP's mark, and a flush marks before it looks for the
   targets' CPUs, as in the unmap protocol ([memory](memory.md#unmap-and-tlb-shootdown)). So either the flush kicks a
   target's CPU, or the target sees the mark and invalidates before it enters.
+- The marks are bits in the partition's entry of the VP directory, one per VP index, beside the VPs' slots; a new
+  partition starts with none. A dispatch that runs the VP reads and clears its mark in one atomic step, then
+  invalidates if it was set, both before the entry, so a mark that a later flush sets stays for the next one. A stage
+  B VP whose dispatch returns halted, without an entry, keeps its mark. hv-vp has the marks and the dispatch's check;
+  nothing sets a mark until the flush calls land.
 - The wait is bounded: a target leaves the child at the kick, and a CPU that waits keeps acknowledging other CPUs'
   kicks, as in an unmap. A kicked target's dispatch returns `interrupted`, and its VMM thread dispatches it again.
   The flush waits only until each kicked target has left the run that it was in: the target may enter again at

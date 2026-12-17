@@ -239,6 +239,22 @@ pub proof fn lemma_amd_hidden(msr: u32, write: bool)
     }
 }
 
+/// On AMD, IA32_TSC_ADJUST and IA32_TSC_DEADLINE raise #GP, as `cpuid::Config::hide_tsc_msrs`,
+/// which hides their CPUID bits from the root, has it.
+pub proof fn lemma_amd_tsc(msr: u32, write: bool)
+    requires
+        msr == 0x3b || msr == 0x6e0,
+    ensures
+        amd_table(msr, write) == Gp,
+{
+    assert(avoids(AMD@, 0x1c, 0x47) && avoids(AMD@, 0x480, 0x7ff)) by (compute);
+    if msr == 0x3b {
+        lemma_gap(AMD@, 0x1c, 0x47, msr, write);
+    } else {
+        lemma_gap(AMD@, 0x480, 0x7ff, msr, write);
+    }
+}
+
 /// On AMD, the MSRs that hv virtualizes reach their handlers: IA32_APIC_BASE's writes, the ICR's,
 /// IA32_DEBUGCTL's, whose branch trace hv checks, IA32_XSS's, and the MTRRs.
 pub proof fn lemma_amd_virtualized(msr: u32, write: bool)

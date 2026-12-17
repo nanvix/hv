@@ -77,8 +77,11 @@ thread_local! {
     static RUNNER_KICKS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     /// The bytes that the port last wrote to the root's RAM: a VP's register page.
     static WRITTEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    /// The reference TSC pages that the port wrote: their root page, sequence, and scale.
-    static TSC_PAGES: RefCell<Vec<(u64, u32, u64)>> = const { RefCell::new(Vec::new()) };
+    /// The directory of this thread's port.
+    static DIRECTORY: Cell<Option<&'static VpDirectory>> = const { Cell::new(None) };
+    /// The reference TSC pages that the port wrote: their root page, sequence, and scale, and the
+    /// reference TSC MSR that `P`'s directory words held as the port wrote the page.
+    static TSC_PAGES: RefCell<Vec<(u64, u32, u64, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The system's allocator, which counts the bytes that it hands out on each thread.
@@ -149,7 +152,8 @@ impl Blocks<Block> for Host {
     }
 
     unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64) {
-        TSC_PAGES.with_borrow_mut(|pages| pages.push((page, sequence, scale)));
+        let mirror = DIRECTORY.get().unwrap().reference_tsc(P.into());
+        TSC_PAGES.with_borrow_mut(|pages| pages.push((page, sequence, scale, mirror)));
     }
 
     fn cpuid(_: u32, _: u32) -> [u32; 4] {
@@ -225,6 +229,7 @@ fn port_on(
     }
     let directory: &'static VpDirectory =
         Box::leak(Box::new(Directory::new(IDS.into(), cpus, RULES)));
+    DIRECTORY.set(Some(directory));
     let mut port = Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new());
     port.open(P);
     (port, directory, frames)
@@ -294,11 +299,13 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
 fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
     let (mut port, directory, frames) = port(0..0);
     let scale = u64::MAX / 100;
-    // A page at root page 5, a write that disables it, which writes no page, and one at 6.
+    // A page at root page 5, a write that disables it, which writes no page, and one at 6. The
+    // port writes each page before the directory's words take its MSR, so that a VP that reads the
+    // MSR there finds the page written.
     port.set_page_msrs(&frames, P, (0, 0), 0x5001, Some(5), None);
     port.set_page_msrs(&frames, P, (0, 0), 0x5000, None, None);
     port.set_page_msrs(&frames, P, (0, 0), 0x6001, Some(6), None);
-    assert_eq!(TSC_PAGES.take(), [(5, 1, scale), (6, 2, scale)]);
+    assert_eq!(TSC_PAGES.take(), [(5, 1, scale, 0), (6, 2, scale, 0x5000)]);
     assert_eq!(port.tsc_page_msr(P), 0x6001);
     assert_eq!(directory.reference_tsc(P.into()), 0x6001);
     // A write of the hypercall page's MSRs passes the reference TSC MSR that the port holds and no
@@ -316,7 +323,7 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         (page, 0x6001, 0x6001)
     );
     port.set_page_msrs(&frames, P, page, 0x6001, Some(6), None);
-    assert_eq!(TSC_PAGES.take(), [(6, 3, scale)]);
+    assert_eq!(TSC_PAGES.take(), [(6, 3, scale, 0x6001)]);
     // A new child in the slot starts over.
     port.close(P);
     port.open(P);
@@ -325,7 +332,7 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         (0, 0)
     );
     port.set_page_msrs(&frames, P, (0, 0), 0x7001, Some(7), None);
-    assert_eq!(TSC_PAGES.take(), [(7, 1, scale)]);
+    assert_eq!(TSC_PAGES.take(), [(7, 1, scale, 0)]);
 }
 
 /// IA32_APIC_BASE of the APIC side that VP `i` of `P`'s slot holds, if it holds one.
@@ -1423,6 +1430,14 @@ fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
         slot.park(claim);
         on_side(directory, 0, |l| assert_eq!(l.activity, side));
     }
+}
+
+#[test]
+fn a_vmm_sets_no_star_bits_31_0_where_the_directorys_cpus_reserve_them() {
+    let (mut port, _, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
+    assert!(!port.check(P, 0, name::STAR.0, 0x0023_0010_0003_0004));
+    assert!(port.check(P, 0, name::STAR.0, 0x0023_0010_0000_0000));
 }
 
 #[test]

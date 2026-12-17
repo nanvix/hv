@@ -212,6 +212,26 @@ pub(super) proof fn lemma_partition_registers_written<V: Vps>(
     lemma_regs_of_absent(dirty, REFERENCE_TSC as nat);
 }
 
+/// SetVpRegisters' lists (`spec::lists`): the input's `pairs`, as the call takes them, and the
+/// register page's dirty fields `changed`, which name distinct registers of the page's
+/// (`spec::dirty_list`), which v0 knows.
+pub(super) proof fn lemma_dirty_lists<V: Vps>(pairs: Seq<(u32, u128)>, changed: Seq<(u32, u128)>)
+    requires
+        lists::<V>(pairs, Seq::empty()),
+        dirty_list(changed),
+        forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n),
+    ensures
+        lists::<V>(pairs, changed),
+        lists::<V>(Seq::empty(), changed),
+{
+    assert forall|k: int| #![trigger changed[k]] 0 <= k < changed.len() implies V::known(
+        changed[k].0 as nat,
+    ) && changed[k].0 != TSC && changed[k].0 != INTERRUPT_STATE && changed[k].0
+        != name::PENDING_INTERRUPTION.0 by {
+        assert(dirty_name(changed[k].0 as nat));
+    }
+}
+
 /// The pages' targets that the input `pairs` place where child `part` maps them
 /// (`targets_mapped`) are placed so by the registers that SetVpRegisters writes too, the dirty
 /// register page's fields `dirty` and the interrupt state `state` below the pairs: only the pairs

@@ -27,6 +27,7 @@ mod sleep;
 mod smp;
 mod supported;
 mod translate;
+mod tsc_offset;
 mod world;
 mod zeroing;
 
@@ -64,6 +65,7 @@ pub const BSP: [&[Case]; 3] = [
         ("world", world::run),
         ("hypercall_page", hypercall_page::run),
         ("reference_time", reference_time::run),
+        ("tsc_offset", tsc_offset::run),
         ("dma", dma::run),
         ("sleep", sleep::run),
     ],

@@ -17,7 +17,8 @@
 //! only after its old CPU cleared it, and the next dispatch starts it with a launch. All of the
 //! children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the translations that it
 //! cached itself: a dispatch flushes the tag on its CPU unless that CPU last ran this VP, and the
-//! VP's translations there are still current.
+//! VP's translations there are still current, with no stale mark that a remote TLB flush left for
+//! it, which the dispatch takes (`Directory::take_stale`).
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
@@ -98,13 +99,13 @@ pub enum Refusal {
 
 impl Binding {
     /// The CPU may hold translations under `CHILD_VP_TAG` that aren't current for the VP of key
-    /// `key` that last ran on `last_cpu`: another VP ran on it last, or the VP ran elsewhere
-    /// since, or its registers were set.
-    pub fn stale(&self, key: u64, last_cpu: Option<u64>) -> (s: bool)
+    /// `key` that last ran on `last_cpu`: a remote TLB flush marked the VP stale (`marked`), or
+    /// another VP ran on it last, or the VP ran elsewhere since, or its registers were set.
+    pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool) -> (s: bool)
         ensures
-            s == !(self.last == Some(key) && last_cpu == Some(self.cpu)),
+            s == (marked || !(self.last == Some(key) && last_cpu == Some(self.cpu))),
     {
-        match (self.last, last_cpu) {
+        marked || match (self.last, last_cpu) {
             (Some(k), Some(c)) => k != key || c != self.cpu,
             _ => true,
         }
@@ -194,7 +195,7 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(
     apic: bool,
 ) -> u64 {
     if apic {
-        let (lock, _) = bus.bus().local();
+        let (lock, _) = bus.local();
         reported(armed_deadline(lock), host.tsc(), host.tsc_offset())
     } else {
         0
@@ -217,7 +218,7 @@ fn shown_cr8<B: ControlBlock, H: Host<B>>(
 {
     let ghost mut seen: (LocalHistory::history, InstanceId) = arbitrary();
     let cr8 = if rec.apic {
-        let (lock, instance) = bus.bus().local();
+        let (lock, instance) = bus.local();
         let (class, Tracked(entry)) = crate::apic::regs::cr8(lock, instance);
         proof {
             seen = (entry, instance@.id());
@@ -322,7 +323,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     // active, so that no destination-based interrupt wakes the VP (`apic::shut`). Any other VP's
     // side stays as the run left it.
     if rec.apic && matches!(rec.block.activity(), Activity::Shutdown) {
-        let (lock, instance) = bus.bus().local();
+        let (lock, instance) = bus.local();
         let Tracked(entries) = crate::apic::shut::unhalt(lock, instance);
         proof {
             wrote = Some((entries.0, entries.1));
@@ -361,8 +362,9 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 /// (`ApicBus::slot`), on `cpu`, the CPU that `binding` describes and that the bus names too, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. Every hold of the VP's own APIC side, the dispatch's and its run's, takes
-/// that slot's side, on the bus, which the dispatch hands its run checked (`child::HeldBus`), and
-/// the VP's ICRs send on it, to the VPs of the bus's partition, the VP's own.
+/// that slot's side, through the bus checked against the dispatch's claim on the slot
+/// (`child::HeldBus`), which hands out only that side and never the bus, and the VP's ICRs send
+/// through it, to the VPs of the bus's partition, the VP's own.
 /// It holds the VP while it takes the VMM's inputs for the dispatch and checks
 /// the VP: not shut down, not in 32-bit PAE paging mode (`pae_paging`), its first delivery one that
 /// VM entry can make (`child::delivery_ok`), its switched MSRs ones that the CPUs, with rules
@@ -411,7 +413,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
 ) -> (r: Dispatched<P::Block, M>)
     requires
         bus.wf(),
-        bus.cpu == old(binding).cpu,
+        bus.cpu() == old(binding).cpu,
         old(binding).cpu as nat == old(cpu).cpu(),
         old(cpu).caps() == caps,
         forall|r: Record<P::Block>| #[trigger] M::parked(r) == r.parkable::<M>(caps),
@@ -483,7 +485,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let tsc = host.tsc().wrapping_add(host.tsc_offset());
-                                let (lock, instance) = bus.bus().local();
+                                let (lock, instance) = bus.local();
                                 let hold = latch::latch_hold::<P, H, M>(
                                     cpu,
                                     rec,
@@ -581,11 +583,17 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         proof {
             assert(ok ==> checkable(*rec, caps));
         }
-        let stale = binding.stale(key, rec.last_cpu);
+        // The run is published (`Slot::run`) before the dispatch takes the VP's stale mark, so a
+        // remote TLB flush that marks the VP later sees the run. A stage B VP that sleeps keeps
+        // its mark, as hv-spec's `vp::halt_now` keeps it stale.
+        let marked = asleep.is_none() && bus.take_stale();
+        let stale = binding.stale(key, rec.last_cpu, marked);
         proof {
             // An INIT that applied dropped the VP's translations, as a processor's INIT flushes
             // its TLBs (`latch::latch_hold`), so the flush comes whatever CPU the VP ran on last.
             assert(inited ==> stale);
+            // hv-spec's `fresh`: a VP that a remote TLB flush marked enters only after the flush.
+            assert(marked ==> stale);
         }
         if stale {
             cpu.flush(Flush::Vp(CHILD_VP_TAG));

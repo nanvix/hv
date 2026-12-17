@@ -113,6 +113,8 @@ pub fn new<K: RootBackend>(
         xsaves: caps.native.xsaves,
         user_wait: caps.native.user_wait,
         hide_cet: hide_cet(vendor),
+        // AMD's MSR table, unlike Intel's, denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST.
+        hide_tsc_msrs: matches!(vendor, Vendor::Amd),
         topology: topology(cpu, K::runs_guests),
         ext_topology: ext_topology(cpu, K::runs_guests),
     };

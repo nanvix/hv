@@ -3,10 +3,10 @@
 
 # AMD-Vi's bring-up, and the root over it (docs/architecture/boot.md, "AMD-Vi first"): QEMU's AMD
 # IOMMU gives an IVRS and no DMAR, so hv picks AMD-Vi. hv checks the IOMMU's PCI function through
-# the configuration ports and its ECAM page, takes its read-only capability block, which stays
-# unlocked, under hv.toml's unsafe_unlocked_platform, and brings the IOMMU up with the root identity
-# domain. Through the `svm-root` switch, with test-root, hv's root test guest then runs as the root
-# under SVM, on two CPUs, as in svm-root-smoke:
+# the configuration ports and its ECAM page, finds no vIOMMU block in its capability list, takes its
+# read-only capability block, which stays unlocked, under hv.toml's unsafe_unlocked_platform, and
+# brings the IOMMU up with the root identity domain. With test-root, on AMD's CPU, whose vendor picks
+# SVM, hv's root test guest then runs as the root under SVM, on two CPUs, as in svm-root-smoke:
 # over the root's NPT, which maps the frame of all ones, read-only, at the IOMMU function's ECAM
 # page, and over the partition table on AMD-Vi's root domain. QEMU puts the IOMMU's function at
 # 00:02.0, DeviceID 0x0010, the first free slot, since xtask adds the IOMMU before the other PCI
@@ -24,7 +24,7 @@ svm = true
 iommu = "amd"
 debug-exit = 0x11
 smp = 2
-hv-features = ["test-root", "svm-root"]
+hv-features = ["test-root"]
 
 [esp.files]
 'EFI/hv/hv.toml' = "tests/scenarios/amdvi-boot/hv.toml"
@@ -36,6 +36,7 @@ com1 = [
     "hvloader: starting hv",
     "DMAR of 0 bytes, IVRS of ",
     "hv: AMD IOMMU at DeviceID 0x0010: registers at 0xfed80000, 0x4000 bytes, ECAM page ",
+    ", unlocked, no vIOMMU block",
     "hv: frame of all ones: ",
     "hv: warning: the IOMMU at DeviceID 0x0010 reads back Enable clear, so its capability block stays unlocked",
     "hv: AMD-Vi: identity domain on every IOMMU (1)",
