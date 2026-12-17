@@ -53,6 +53,14 @@ impl<const N: usize> Pages<N> {
         }
     }
 
+    /// Fills page `i` with `byte`.
+    pub fn fill(&self, i: usize, byte: u8) {
+        for k in 0..PAGE_SIZE {
+            // SAFETY: the page is the case's, and the child doesn't run now.
+            unsafe { self.page(i).add(k).write_volatile(byte) };
+        }
+    }
+
     /// MapGpaPages of page `i` at guest page `page` of `child`, with rights `rights`.
     pub fn map(&self, child: u64, page: u64, i: usize, rights: u64) -> Status {
         let Some(control) = Control::rep(CallCode::MAP_GPA_PAGES, 1) else {
