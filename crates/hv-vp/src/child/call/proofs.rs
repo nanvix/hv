@@ -4,7 +4,7 @@
 //! Lemmas for a child's call: the registers' fields that the call path takes with masks and shifts
 //! are hv-spec's.
 
-use vstd::arithmetic::power2::{lemma2_to64, lemma2_to64_rest};
+use vstd::arithmetic::power2::{lemma_pow2_pos, lemma2_to64, lemma2_to64_rest, pow2};
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::control;
@@ -15,7 +15,8 @@ use hv_spec::abi::{self, U64_RANGE, child};
 use hv_spec::prim::Regs;
 
 use super::CallRegs;
-use super::spec::{agrees, result_value};
+use super::spec::{agrees, names, result_value};
+use crate::directory::{MAX_VPS, VP_WORDS};
 
 verus! {
 
@@ -136,6 +137,58 @@ pub proof fn lemma_input(gpa: u64)
 {
     assert(gpa & 0xfff <= 0xfff && (gpa & 0xfff) == gpa % 4096) by (bit_vector);
     assert((gpa & 7 == 0) == (gpa % 8 == 0)) by (bit_vector);
+}
+
+/// The fields of a flush's control word `w` that the call path takes with shifts and masks are
+/// hv-spec's: the rep count, the rep start index, and the variable header's size.
+pub proof fn lemma_flush_fields(w: u64)
+    ensures
+        ((w >> 32u64) & 0xfff) as nat == abi::rep_count(w as nat),
+        ((w >> 48u64) & 0xfff) as nat == abi::rep_start(w as nat),
+        ((w >> 17u64) & 0x3ff) as nat == child::variable_header(w as nat),
+        (w >> 32u64) & 0xfff <= 0xfff,
+        (w >> 48u64) & 0xfff <= 0xfff,
+        (w >> 17u64) & 0x3ff <= 0x3ff,
+{
+    lemma2_to64();
+    lemma2_to64_rest();
+    assert(control::REP_COUNT_SHIFT == 32 && control::REP_START_SHIFT == 48 && control::MAX_REPS
+        == 0xfff) by (compute_only);
+    assert(tlfs::VARIABLE_HEADER_SHIFT == 17 && tlfs::MAX_VARIABLE_HEADER == 0x3ff)
+        by (compute_only);
+    assert(((w >> 32u64) & 0xfff) == (w / 0x1_0000_0000) % 0x1000 && (w >> 32u64) & 0xfff <= 0xfff)
+        by (bit_vector);
+    assert(((w >> 48u64) & 0xfff) == (w / 0x1_0000_0000_0000) % 0x1000 && (w >> 48u64) & 0xfff
+        <= 0xfff) by (bit_vector);
+    assert(((w >> 17u64) & 0x3ff) == (w / 0x2_0000) % 0x400 && (w >> 17u64) & 0x3ff <= 0x3ff)
+        by (bit_vector);
+}
+
+/// VP set `targets`, which holds processor mask `mask` in its first word and nothing else, names
+/// the mask's VPs (hv-spec's `mask_targets`), on every VP index that a partition can have.
+pub proof fn lemma_mask(targets: [u64; VP_WORDS], mask: u64)
+    requires
+        targets[0] == mask,
+        forall|k: int| 1 <= k < VP_WORDS ==> targets[k] == 0,
+    ensures
+        forall|i: nat|
+            i < MAX_VPS ==> (#[trigger] names(targets, i) <==> child::mask_targets(
+                mask as nat,
+            ).contains(i)),
+{
+    assert forall|i: nat| i < MAX_VPS implies (#[trigger] names(targets, i)
+        <==> child::mask_targets(mask as nat).contains(i)) by {
+        lemma_pow2_pos(i % 64);
+        if i < 64 {
+            assert(Set::<nat>::range(0, 64).contains(i));
+        } else {
+            assert(targets[(i / 64) as int] == 0);
+            assert(0nat / pow2(i % 64) == 0) by (nonlinear_arith)
+                requires
+                    pow2(i % 64) > 0,
+            ;
+        }
+    }
 }
 
 /// The result value that the call path writes is the TLFS's: the status, plus the reps times
