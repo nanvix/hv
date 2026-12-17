@@ -911,6 +911,20 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         }
     }
 
+    // No partition's hypercall policy lists a call until the policy's item (#2346), so the run
+    // serves none, and reads neither the VP's XMM registers nor a call's input until then.
+    fn fast_call(&self, _: u16) -> bool {
+        false
+    }
+
+    fn xmm(&self) -> [u128; 6] {
+        [0; 6]
+    }
+
+    fn read_input(&mut self, _: u64, _: u64, _: &mut [u8; 4096]) -> bool {
+        false
+    }
+
     fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {
         let len = info.insn_len;
         let gp = Handled::Raise {
