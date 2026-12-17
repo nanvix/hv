@@ -6,9 +6,9 @@
 # only an Intel host could do. Each job runs the list of its runner's vendor: the VMX scenarios on an
 # Intel runner, those that need no images and then those that boot the Linux images, which the
 # images job builds once for the run from the latest nightly linux-artifacts run's RPMs; and the SVM
-# ones on an AMD runner. About 28% of jobs land on Intel, so six jobs give a run about 86% odds of at
-# least one Intel job: dispatch it again if none lands. It runs nightly and on demand, not on pull
-# requests.
+# ones on an AMD runner, under a QEMU that the AMD jobs build and cache. About 28% of jobs land on
+# Intel, so six jobs give a run about 86% odds of at least one Intel job: dispatch it again if none
+# lands. It runs nightly and on demand, not on pull requests.
 name: KVM lane
 
 on:
@@ -64,11 +64,12 @@ env:
   CARGO_TERM_COLOR: always
   # The lists. boot-smoke and smp-smoke are the firmware's and the boot's baselines. The root
   # payloads take `nested=kvm` under KVM, where MONITOR's leaf passes through (#1753).
+  # svm-root-dma-isolation needs the AMD jobs' own QEMU (below).
   VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt root-dma-isolation' }}
-  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads' }}
+  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-dma-isolation' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux svm-root-payloads
+  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux svm-root-payloads svm-root-dma-isolation
   # child-linux, child-linux-smp, child-linux-hv1, and child-linux-concurrent boot minimal Linux
   # children, and wait longer under KVM (kvm-timeout-secs). child-linux-hv1 stays non-blocking while
   # one runner model's slow exits keep its child from coming up (docs/ci.md). child-azurelinux, whose
@@ -247,33 +248,134 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # The AMD jobs' QEMU. Ubuntu 26.04's lacks two fixes to the AMD IOMMU that
+      # svm-root-dma-isolation needs, so the AMD jobs build the release that tools/versions.toml's
+      # [kvm-lane-qemu] pins, and cache the build by its pins, its options, and the runner's Ubuntu
+      # release, from any ref (docs/ci.md, "The AMD jobs' QEMU"). The Intel jobs keep Ubuntu's.
+      - name: Key the AMD jobs' QEMU
+        id: amd-qemu
+        if: steps.cpu.outputs.run == 'true' && steps.cpu.outputs.vendor == 'AuthenticAMD'
+        env:
+          PREFIX: ${{ runner.temp }}/kvm-lane-qemu
+          # The machine's emulator alone, with KVM and the user-mode network that the scenarios
+          # use, without debug information, which would make the cache entry several times larger.
+          OPTIONS: >-
+            --target-list=x86_64-softmmu --enable-kvm --enable-slirp --disable-docs
+            --disable-debug-info --disable-tools
+        run: |
+          pin() {
+            python3 -c 'import sys, tomllib; print(tomllib.load(open("tools/versions.toml", "rb"))["kvm-lane-qemu"][sys.argv[1]])' "$1"
+          }
+          version=$(pin version)
+          sha256=$(pin source-sha256)
+          vars_version=$(pin vars-version)
+          vars_sha256=$(pin vars-sha256)
+          recipe=$(sha256sum <<<"$OPTIONS $vars_version $vars_sha256" | cut -c1-16)
+          ubuntu=$(sed -n 's/^VERSION_ID="\?\([^"]*\)"\?$/\1/p' /etc/os-release)
+          {
+            echo "version=$version"
+            echo "source=$(pin source)"
+            echo "sha256=$sha256"
+            echo "vars-version=$vars_version"
+            echo "vars-sha256=$vars_sha256"
+            echo "options=$OPTIONS"
+            echo "prefix=$PREFIX"
+            echo "key=kvm-lane-qemu-ubuntu-$ubuntu-$version-${sha256:0:16}-$recipe"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Restore the AMD jobs' QEMU
+        id: amd-qemu-cache
+        if: steps.amd-qemu.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.amd-qemu.outputs.prefix }}
+          key: ${{ steps.amd-qemu.outputs.key }}
+
+      - name: Build the AMD jobs' QEMU
+        id: amd-qemu-build
+        if: steps.amd-qemu.outcome == 'success' && steps.amd-qemu-cache.outputs.cache-hit != 'true'
+        env:
+          SOURCE: ${{ steps.amd-qemu.outputs.source }}
+          SHA256: ${{ steps.amd-qemu.outputs.sha256 }}
+          VARS_VERSION: ${{ steps.amd-qemu.outputs.vars-version }}
+          VARS_SHA256: ${{ steps.amd-qemu.outputs.vars-sha256 }}
+          OPTIONS: ${{ steps.amd-qemu.outputs.options }}
+          PREFIX: ${{ steps.amd-qemu.outputs.prefix }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends bison bzip2 flex libglib2.0-dev \
+            libpixman-1-dev libslirp-dev ninja-build pkg-config python3-venv
+          tarball=$RUNNER_TEMP/$SOURCE
+          curl -fsSL --retry 3 -o "$tarball" "https://download.qemu.org/$SOURCE"
+          echo "$SHA256  $tarball" | sha256sum -c --quiet -
+          src=$RUNNER_TEMP/qemu-src
+          mkdir -p "$src"
+          tar -xJf "$tarball" -C "$src" --strip-components 1
+          read -ra options <<<"$OPTIONS"
+          (cd "$src" && ./configure --prefix="$PREFIX" "${options[@]}" && make -j"$(nproc)" install)
+          rm -rf "$src" "$tarball"
+          # 11.2 dropped the variables' template that its x86_64 edk2 still boots with, so the
+          # build takes an earlier release's, as tools/install-qemu.ps1 does for local runs.
+          vars=$RUNNER_TEMP/edk2-i386-vars.fd.bz2
+          curl -fsSL --retry 3 -o "$vars" \
+            "https://raw.githubusercontent.com/qemu/qemu/v$VARS_VERSION/pc-bios/edk2-i386-vars.fd.bz2"
+          echo "$VARS_SHA256  $vars" | sha256sum -c --quiet -
+          bunzip2 -c "$vars" >"$PREFIX/share/qemu/edk2-i386-vars.fd"
+          rm "$vars"
+          du -sh "$PREFIX"
+
+      - name: Save the AMD jobs' QEMU
+        if: steps.amd-qemu-build.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.amd-qemu.outputs.prefix }}
+          key: ${{ steps.amd-qemu.outputs.key }}
+
       # QEMU from the runner's distribution, and QEMU's own edk2 build at its version, laid out for
       # xtask as ci.yml lays out the runner's OVMF. With that build and read-only variables, which
       # xtask gives it under KVM, no boot hung on either vendor (0 of 142); the runner's OVMF is the
-      # fallback if the download fails.
+      # fallback if the download fails. The AMD jobs take their own QEMU (above) and its edk2 build
+      # instead, and the distribution's QEMU only for the libraries that it needs.
       - name: Install QEMU and its firmware
         if: steps.cpu.outputs.run == 'true'
         id: qemu
+        env:
+          AMD_QEMU: ${{ steps.amd-qemu.outputs.prefix }}
+          AMD_VERSION: ${{ steps.amd-qemu.outputs.version }}
+          AMD_VARS_VERSION: ${{ steps.amd-qemu.outputs.vars-version }}
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf bzip2
           dir=$RUNNER_TEMP/qemu
           mkdir -p "$dir/share"
-          ln -s /usr/bin/qemu-system-x86_64 "$dir/"
-          version=$(qemu-system-x86_64 --version | grep -o -m1 'version [0-9.]*' | cut -d' ' -f2)
-          pc_bios=https://raw.githubusercontent.com/qemu/qemu/v$version/pc-bios
-          if curl -fsSL -o "$RUNNER_TEMP/code.fd.bz2" "$pc_bios/edk2-x86_64-code.fd.bz2" &&
-            curl -fsSL -o "$RUNNER_TEMP/vars.fd.bz2" "$pc_bios/edk2-i386-vars.fd.bz2"; then
-            bunzip2 -f "$RUNNER_TEMP/code.fd.bz2" "$RUNNER_TEMP/vars.fd.bz2"
-            ln -s "$RUNNER_TEMP/code.fd" "$dir/share/edk2-x86_64-code.fd"
-            ln -s "$RUNNER_TEMP/vars.fd" "$dir/share/edk2-i386-vars.fd"
-            firmware="QEMU $version's edk2"
+          if [[ -n $AMD_QEMU ]]; then
+            ln -s "$AMD_QEMU/bin/qemu-system-x86_64" "$dir/"
+            for fd in edk2-x86_64-code.fd edk2-i386-vars.fd; do
+              test -f "$AMD_QEMU/share/qemu/$fd"
+              ln -s "$AMD_QEMU/share/qemu/$fd" "$dir/share/"
+            done
+            "$dir/qemu-system-x86_64" --version
+            qemu="$AMD_VERSION, built from its source release"
+            firmware="QEMU $AMD_VERSION's edk2, with QEMU $AMD_VARS_VERSION's variables"
           else
-            ln -s /usr/share/OVMF/OVMF_CODE_4M.fd "$dir/share/edk2-x86_64-code.fd"
-            ln -s /usr/share/OVMF/OVMF_VARS_4M.fd "$dir/share/edk2-i386-vars.fd"
-            firmware="the runner's OVMF $(dpkg-query --show --showformat='${Version}' ovmf)"
+            ln -s /usr/bin/qemu-system-x86_64 "$dir/"
+            version=$(qemu-system-x86_64 --version | grep -o -m1 'version [0-9.]*' | cut -d' ' -f2)
+            qemu="the runner's $version"
+            pc_bios=https://raw.githubusercontent.com/qemu/qemu/v$version/pc-bios
+            if curl -fsSL -o "$RUNNER_TEMP/code.fd.bz2" "$pc_bios/edk2-x86_64-code.fd.bz2" &&
+              curl -fsSL -o "$RUNNER_TEMP/vars.fd.bz2" "$pc_bios/edk2-i386-vars.fd.bz2"; then
+              bunzip2 -f "$RUNNER_TEMP/code.fd.bz2" "$RUNNER_TEMP/vars.fd.bz2"
+              ln -s "$RUNNER_TEMP/code.fd" "$dir/share/edk2-x86_64-code.fd"
+              ln -s "$RUNNER_TEMP/vars.fd" "$dir/share/edk2-i386-vars.fd"
+              firmware="QEMU $version's edk2"
+            else
+              ln -s /usr/share/OVMF/OVMF_CODE_4M.fd "$dir/share/edk2-x86_64-code.fd"
+              ln -s /usr/share/OVMF/OVMF_VARS_4M.fd "$dir/share/edk2-i386-vars.fd"
+              firmware="the runner's OVMF $(dpkg-query --show --showformat='${Version}' ovmf)"
+            fi
           fi
           echo "dir=$dir" >>"$GITHUB_OUTPUT"
+          echo "qemu=$qemu" >>"$GITHUB_OUTPUT"
           echo "firmware=$firmware" >>"$GITHUB_OUTPUT"
 
       - if: steps.cpu.outputs.run == 'true'
@@ -368,8 +470,8 @@ jobs:
         if: always()
         run: rm -rf target/images target/qemu
 
-      # Each job's summary names its CPU, the hypervisor below the runner, and the firmware, and each
-      # scenario's result and firmware retries.
+      # Each job's summary names its CPU, the hypervisor below the runner, QEMU, and the firmware, and
+      # each scenario's result and firmware retries.
       - name: Summary
         if: ${{ !cancelled() }}
         env:
@@ -377,6 +479,7 @@ jobs:
           VENDOR: ${{ steps.cpu.outputs.vendor }}
           MODEL: ${{ steps.cpu.outputs.model }}
           RUN: ${{ steps.cpu.outputs.run }}
+          QEMU: ${{ steps.qemu.outputs.qemu }}
           FIRMWARE: ${{ steps.qemu.outputs.firmware }}
           BELOW: ${{ steps.cpu.outputs.below }}
         run: |
@@ -385,7 +488,7 @@ jobs:
             if [[ $RUN != true ]]; then
               echo "No scenarios for this job."
             else
-              echo "Firmware: $FIRMWARE."
+              echo "QEMU: $QEMU. Firmware: $FIRMWARE."
               echo
               echo "| Scenario | Result | Firmware retries |"
               echo "|---|---|---|"
