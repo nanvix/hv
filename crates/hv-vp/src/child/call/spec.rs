@@ -8,12 +8,15 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name;
 use hv_spec::abi::decode::vp::xmm;
-use hv_spec::abi::{long_mode, reg, reg_value};
+use hv_spec::abi::{field, long_mode, reg, reg_value};
+use hv_spec::exit::flush::ChildCall;
 use hv_spec::prim::Regs;
 use hv_virt::guest::Reg;
 use hv_virt::guest::spec::Guest;
 
 use super::CallRegs;
+use super::flush::Call;
+use crate::directory::{MAX_VPS, VP_WORDS};
 use crate::root::spec::{long_mode as runs_64_bit, with_edx_eax};
 
 verus! {
@@ -30,6 +33,30 @@ pub open spec fn agrees(r: CallRegs, regs: Regs) -> bool {
     &&& reg_value(regs, reg(register_name::RDI)) == r.rdi as int
     &&& reg_value(regs, reg(register_name::R8)) == r.r8 as int
     &&& forall|k: nat| k < 6 ==> #[trigger] reg_value(regs, xmm(k)) == r.xmm[k as int] as int
+}
+
+/// VP set `targets`, a bit per VP index, names VP `t`.
+pub open spec fn names(targets: [u64; VP_WORDS], t: nat) -> bool {
+    field(targets[(t / 64) as int] as nat, t % 64, 2) == 1
+}
+
+/// Flush call `c` is hv-spec's `m`: the same failure, or the same flush, whose targets agree on
+/// every VP index that a partition can have.
+pub open spec fn models(c: Call, m: ChildCall) -> bool {
+    match c {
+        Call::Flush { targets, all, reps } => match m {
+            ChildCall::Flush { targets: t, all: a, reps: n } => {
+                &&& a == all
+                &&& n == reps as nat
+                &&& forall|i: nat| i < MAX_VPS ==> (#[trigger] names(targets, i) <==> t.contains(i))
+            },
+            ChildCall::Failed { .. } => false,
+        },
+        Call::Failed { status, reps } => m == ChildCall::Failed {
+            status: status as nat,
+            reps: reps as nat,
+        },
+    }
 }
 
 /// The TLFS's result value of a call that completes with status `st` and `reps` reps completed.
