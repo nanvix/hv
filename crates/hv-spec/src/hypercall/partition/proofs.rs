@@ -3,7 +3,10 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::{HYPERCALL_PAGE_MSRS, REFERENCE_TIME_MSRS, VP_INDEX_MSRS};
+
 use super::*;
+use crate::hypercall::fast_path::{count, fast_msrs};
 use crate::invariant::*;
 use crate::state::proofs::*;
 
@@ -132,6 +135,40 @@ pub proof fn lemma_default_msrs_hypervisor()
                 ==> !#[trigger] default_msrs().contains(m),
 {
     reveal(default_msrs);
+}
+
+/// A new child's MSR policy holds no fast path's MSRs, so a fast path is only ever one that a VMM
+/// opts into. The synthetic fast paths' MSRs lie in the hypervisor range, which `default_msrs`
+/// leaves out, and fast path 5's it leaves out by name. A later fast path whose MSRs join hv-abi's
+/// list outside that range fails this until `default_msrs` leaves them out too.
+pub proof fn lemma_default_msrs_no_fast_path()
+    ensures
+        forall|f: nat| f < count() ==> #[trigger] fast_msrs(f).disjoint(default_msrs()),
+{
+    reveal(default_msrs);
+    reveal(fast_msrs);
+    let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
+    let index = VP_INDEX_MSRS@.map_values(|m: u32| m as nat);
+    let time = REFERENCE_TIME_MSRS@.map_values(|m: u32| m as nat);
+    page.to_set_ensures();
+    index.to_set_ensures();
+    time.to_set_ensures();
+    let held = default_msrs();
+    assert forall|f: nat| f < count() implies #[trigger] fast_msrs(f).disjoint(held) by {
+        assert forall|m: nat| #[trigger] fast_msrs(f).contains(m) implies !held.contains(m) by {
+            if f == 0 || f == 3 || f == 4 {
+                let list = if f == 0 {
+                    page
+                } else if f == 3 {
+                    index
+                } else {
+                    time
+                };
+                let j = choose|j: int| 0 <= j < list.len() && list[j] == m;
+                assert(j == 0 || j == 1);
+            }
+        }
+    }
 }
 
 pub proof fn lemma_create(s: State, id: PartitionId, apic: bool)
