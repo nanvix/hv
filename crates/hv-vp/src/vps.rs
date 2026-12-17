@@ -1232,6 +1232,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.pages.set(p as usize, NO_PAGE_MSRS);
         self.keeps.set(p as usize, (false, false));
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
+        proof {
+            Self::lemma_writers_kept(before, *self);
+        }
         self.set_words(p, Some(0), Some((0, 0)), Some(0));
         self.directory.set_msrs(p as u64, policy::default());
         self.directory.set_phase(p as u64, directory::Phase::Setup);
@@ -2708,6 +2711,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
                 proofs::lemma_from_child(vp.events, p as nat);
+                Self::lemma_writers_kept(before, *self);
             }
             return (ok, Ghost(vp));
         }
