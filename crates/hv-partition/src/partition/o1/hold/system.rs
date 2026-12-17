@@ -173,7 +173,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     )
         requires
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
-            t2.refines(st2),
+            t2.runs(st2),
             inv(st2),
             protocol_ok(s2),
             t2.agrees(s2),
@@ -214,8 +214,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         }
         self.lemma_hold_cpus::<C>(
             t2,
-            st,
-            st2,
+            self.unrun(st),
+            t2.unrun(st2),
             s,
             s2,
             tlbs,
@@ -259,7 +259,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     )
         requires
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
-            t2.refines(st_m),
+            t2.runs(st_m),
             inv(st_m),
             protocol_ok(s2),
             t2.agrees(s2),
@@ -281,7 +281,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                 }),
         ensures
             caches_settle(st_m, st2),
-            t2.refines(st2),
+            t2.runs(st2),
             inv(st2),
             forall|c: CpuId| #[trigger]
                 st2.cpus.contains_key(c) ==> s2.local.contains_key(c) && (
@@ -303,7 +303,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                 assert(st.cpus.contains_key(c));
                 let p = st.running(c).partition;
                 assert(st_m.running(c) == st.running(c));
-                self.lemma_running(st, s, c, p);
+                self.lemma_running(self.unrun(st), s, c, p);
             }
         }
         t2.lemma_settle(st_m, s2);

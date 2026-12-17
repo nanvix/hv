@@ -182,7 +182,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         caches: spec_fn(nat) -> I::Cache,
     )
         requires
-            self.refines(st),
+            self.runs(st),
             inv(st),
             protocol_ok(s),
             self.agrees(s),
@@ -245,7 +245,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                     );
                 let q = st.running(c).partition;
                 let h = self.ept_history(q);
-                self.lemma_cache_ok::<C>(st, s, tlbs, pm, caps, eptp, c, q);
+                self.lemma_cache_ok::<C>(self.unrun(st), s, tlbs, pm, caps, eptp, c, q);
                 assert(C::root(C::ptr(ctxs(c))) == C::root(eptp(q)));
                 C::lemma_walk_write(
                     tlbs(c),
@@ -272,7 +272,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                 self.lemma_device_write(st, pm, i, caches(i), a);
             }
         }
-        self.lemma_unowned_writes::<C>(st, pm, pm2);
+        self.lemma_unowned_writes::<C>(self.unrun(st), pm, pm2);
         assert forall|i: nat| i < self.domain().units() implies #[trigger] self.domain().dma_ok(
             pm2,
             i,
@@ -298,7 +298,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         caches: spec_fn(nat) -> I::Cache,
     )
         requires
-            self.refines(st),
+            self.runs(st),
             inv(st),
             protocol_ok(s),
             self.agrees(s),
