@@ -85,10 +85,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 unreached()
             },
         };
-        // A first assertion after FinalizePartition or a run's park_shut may find a dirty side.
-        // Only a parked-shut entry already refreshed by the port has a mark to check.
+        // A first assertion after FinalizePartition or a run's park_shut may find a dirty side, so
+        // only a fresh view, parked shut by the port itself, may stop hv on one (`check_clean`).
         if e.shut && !e.stale {
-            check_clean(e.shut, hit.was_dirty);
+            check_clean::<B, M>(
+                e.shut,
+                hit.was_dirty,
+                Ghost(before),
+                Ghost(p as nat),
+                Ghost(i as nat),
+            );
         }
         e.deadline = hit.cached.0;
         e.cr8 = hit.cached.1;

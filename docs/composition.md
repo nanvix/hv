@@ -198,11 +198,14 @@ that stays unproven; see each path's "Nothing checks".
   (`LocalHistory::kept`). A VP that its dispatch's run shut down gets there too: the run leaves the side
   dirty, but the glue parks the VP shut with a view that hasn't seen the run, and the port's first hold of it
   refreshes the view from the side, which marks the side. The port stops hv on a dirty one, as on a slot that holds no
-  APIC side. While the port holds a shut-down VP or has parked it shut, no dispatch makes its side dirty: a
-  dispatch writes another VP's side only to
-  deliver its VP's IPIs, which `grow` the side and leave it as clean as it was (`LocalHistory`), and its other writes
-  are all of the side of the slot that it holds, the one that its APIC bus names (#2195), which its `HeldBus` keeps
-  them to (#2302). The stop stays, as a guard.
+  APIC side, but only for a VP whose view in the port is fresh: the port holds the VP, or parked it shut itself, with
+  a view that isn't stale (hv-vp's `vps::spec::fresh`). `check_clean` requires that of a caller that passes a shut-down
+  VP, so that a call for a VP that the port hasn't held since FinalizePartition parked it, or since its run shut it
+  down, fails verification, since such a VP's side may rightly be dirty. While the port holds a shut-down VP or has
+  parked it shut, no dispatch makes its side dirty: a dispatch writes another VP's side only to deliver its VP's IPIs,
+  which `grow` the side and leave it as clean as it was (`LocalHistory`), and its other writes are all of the side of
+  the slot that it holds, the one that its APIC bus names (#2195), which its `HeldBus` keeps them to (#2302). The
+  stop stays, as a guard.
   Before a dispatch hands back a VP that shut down, it writes the VP's side once more: a halted side becomes active
   (hv-vp's `apic::shut::unhalt`, `child::Host::unhalted`), so that no destination-based call's wake set names a
   shut-down VP. Only the record holds the shutdown, which the model's VP takes as its activity either way, so that

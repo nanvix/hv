@@ -3,7 +3,8 @@
 
 //! Lemmas about memory types under nested paging: the PAT's power-on types; that an access may be
 //! cached only if the guest's, the host's, and the MTRRs' types all allow it, and is WB only if all
-//! three are WB; and that a host type equal to the MTRRs' gives bare metal's types, but for WC+.
+//! three are WB; that a host type equal to the MTRRs' gives bare metal's types, but for WC+; and
+//! that under a WB host type, the guest's uncacheable accesses to cacheable memory probe the caches.
 
 use vstd::prelude::*;
 
@@ -80,6 +81,28 @@ pub proof fn lemma_bare_metal(guest: NestedMemType, mtrr: NestedMemType)
         } else {
             nested_memory_type(guest, mtrr, mtrr) == combine_mtrr_type(guest, mtrr)
         },
+{
+}
+
+/// A guest access under a WB host type, the type of every leaf that hv's NPT makes for a child's
+/// RAM, to memory that the MTRRs make cacheable: through the guest's UC or UC-, it's CD (Table
+/// 15-20), and through its WC, WC+ (Table 15-19), both uncacheable types that probe the caches
+/// (§7.4, §15.25.9); through its WT, WP, or WB, it's of a cacheable type, or CD where the guest's
+/// type conflicts with the MTRRs' as it would on bare metal. So no type of the guest's PAT gives an
+/// access that neither the caches' coherency nor a probe of the caches covers. Where the MTRRs make
+/// the memory UC or WC, no access to it is cacheable (`lemma_cacheable_needs_all`).
+pub proof fn lemma_wb_host_probes(guest: NestedMemType, mtrr: NestedMemType)
+    requires
+        is_pat_type(guest),
+        is_mtrr_type(mtrr),
+        cacheable(mtrr),
+    ensures
+        ({
+            let t = nested_memory_type(guest, NestedMemType::Wb, mtrr);
+            &&& guest is Uc || guest is UcMinus ==> t is Cd
+            &&& guest is Wc ==> t is WcPlus
+            &&& cacheable(guest) ==> cacheable(t) || t is Cd
+        }),
 {
 }
 
