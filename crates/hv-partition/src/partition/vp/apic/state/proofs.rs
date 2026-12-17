@@ -5,7 +5,8 @@ use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::state::{state_ids, state_regs};
 use hv_spec::abi::apic::{checked, folded_name, kept, set_irr};
 use hv_spec::abi::decode::vp::known_register;
-use hv_spec::abi::encode::{dwords, le_bytes};
+use hv_spec::abi::encode::dwords;
+use hv_spec::abi::encode::proofs::lemma_le_u32_bytes;
 use hv_spec::hypercall::vp::{
     idle_child_vp, own_regs, page_registers, read_regs, set_page, tsc_register, unlatched,
     values_valid,
@@ -23,25 +24,6 @@ use crate::ports::spec::apic_written;
 use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, REFERENCE_TSC, TSC};
 
 verus! {
-
-/// The bytes of `w`, lowest first, are hv-spec's 4 little-endian bytes of `w`.
-proof fn lemma_le_u32_bytes(w: u32)
-    ensures
-        seq![w as u8, (w >> 8u32) as u8, (w >> 16u32) as u8, (w >> 24u32) as u8] == le_bytes(
-            w as nat,
-            4,
-        ),
-{
-    reveal_with_fuel(le_bytes, 5);
-    assert(w as u8 == (w % 256) as u8) by (bit_vector);
-    assert((w >> 8u32) as u8 == (w / 256 % 256) as u8) by (bit_vector);
-    assert((w >> 16u32) as u8 == (w / 256 / 256 % 256) as u8) by (bit_vector);
-    assert((w >> 24u32) as u8 == (w / 256 / 256 / 256 % 256) as u8) by (bit_vector);
-    assert(seq![w as u8, (w >> 8u32) as u8, (w >> 16u32) as u8, (w >> 24u32) as u8] =~= le_bytes(
-        w as nat,
-        4,
-    ));
-}
 
 /// Bytes `before`, which start with the bytes of the first `k` dwords of `words` (hv-spec's
 /// `abi::encode::dwords`), once dword `k`'s bytes, lowest first, are written after them, start

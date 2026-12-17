@@ -475,25 +475,6 @@ pub(super) proof fn lemma_cpuid_entries(p: Seq<u8>, entries: Seq<CpuidEntry>, n:
     }
 }
 
-/// The bytes of `v`, lowest first, are hv-spec's 4 little-endian bytes of `v`.
-pub(super) proof fn lemma_le_u32_bytes(v: u32)
-    ensures
-        seq![v as u8, (v >> 8u32) as u8, (v >> 16u32) as u8, (v >> 24u32) as u8] == le_bytes(
-            v as nat,
-            4,
-        ),
-{
-    reveal_with_fuel(le_bytes, 5);
-    assert(v as u8 == (v % 256) as u8) by (bit_vector);
-    assert((v >> 8u32) as u8 == (v / 256 % 256) as u8) by (bit_vector);
-    assert((v >> 16u32) as u8 == (v / 256 / 256 % 256) as u8) by (bit_vector);
-    assert((v >> 24u32) as u8 == (v / 256 / 256 / 256 % 256) as u8) by (bit_vector);
-    assert(seq![v as u8, (v >> 8u32) as u8, (v >> 16u32) as u8, (v >> 24u32) as u8] =~= le_bytes(
-        v as nat,
-        4,
-    ));
-}
-
 /// GET_SUPPORTED_CPUID's results take 16 bytes each.
 pub(super) proof fn lemma_cpuid_results_len(results: Seq<(nat, nat, nat, nat)>)
     ensures

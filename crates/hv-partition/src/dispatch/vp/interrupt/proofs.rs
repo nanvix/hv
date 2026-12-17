@@ -3,12 +3,12 @@
 
 use hv_abi_verus::vp::WakeSet;
 use hv_spec::abi::apic::{bit, proofs::lemma_word, word};
+use hv_spec::abi::encode::proofs::lemma_le_u32_bytes;
 use hv_spec::abi::encode::{dwords, le_bytes, wake_set};
 use hv_spec::hypercall::interrupt::proofs::flags;
 use hv_spec::prim::VpIndex;
 use vstd::prelude::*;
 
-use super::super::proofs::lemma_le_u32_bytes;
 use crate::ports::interrupt::spec::bits;
 use crate::ports::vps::MAX_VPS;
 
