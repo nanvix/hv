@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Share, queries, report, statistics, totals};
+use super::{Share, owner, queries, report, statistics, totals};
 
 /// A Verus report whose two modules hold `f`, `g`, and a second `g`, as two impls' methods may.
 const REPORT: &str = r#"{
@@ -16,7 +16,7 @@ const REPORT: &str = r#"{
 }"#;
 
 /// A Verus SMT log in which `f` makes two queries, the second through a bit-vector assertion, and
-/// `g` one.
+/// `g` one, which checks that its recursion terminates.
 const LOG: &str = "\
 (get-info :all-statistics)
 ;; Function-Def c::f
@@ -31,16 +31,17 @@ const LOG: &str = "\
 (get-info :all-statistics)
 (check-sat)
 (get-info :all-statistics)
-;; Function-Def c::g
+;; Function-Axioms c::h
+;; Spec-Termination c::g
 (get-info :all-statistics)
 (check-sat)
 (get-info :all-statistics)
 ";
 
-/// What Z3 prints for [`LOG`]: a statistics report, each with its resource count, after each
-/// `(get-info :all-statistics)`.
+/// What Z3 prints for [`LOG`]: a statistics report after each `(get-info :all-statistics)`, the first
+/// without a resource count because Z3 has counted nothing yet, other answers, and an error.
 const REPLAY: &str = "\
-(:added-eqs 1\n :rlimit-count 100)\n(:rlimit-count 300\n :time 0.01)\nunsat\n(:rlimit-count 24392820)
+(:version \"4.16.0\")\n(:added-eqs 0\n :time 0.00)\n(:reason-unknown \"(canceled)\")\n(error \"line 7: unsupported (option)\")\n(:rlimit-count 300\n :time 0.01)\nunsat\n(:rlimit-count 24392820)
 (:rlimit-count 24400000)\nunsat\n(:rlimit-count 25400000)\n(:rlimit-count 25400000)\nunsat
 (:rlimit-count 25500000)\n";
 
@@ -74,6 +75,11 @@ fn a_replay_measures_each_query_from_the_statistics_around_its_check() {
     let error = queries(LOG, &statistics[1..]).unwrap_err();
     assert!(error.to_string().contains("fewer statistics"), "{error}");
     assert!(queries(LOG, &[statistics, vec![1]].concat()).is_err());
+    assert_eq!(
+        owner(";; Function-Recommends-Profile-Rerun c::f"),
+        Some("c::f")
+    );
+    assert_eq!(owner(";; Function-Specs c::f"), None);
 }
 
 #[test]

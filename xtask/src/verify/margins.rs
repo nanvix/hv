@@ -32,8 +32,15 @@ const LISTED: f64 = 70.0;
 /// The share above which a function fails the run, unless its crate's `above-margin` names it.
 const FAILS: f64 = 80.0;
 
-/// The comment before each of a function's queries in Verus's SMT log.
-const DEFINITION: &str = ";; Function-Def ";
+/// The kinds of the comments before Verus's queries in its SMT log, each `;; <kind> <function>`,
+/// a kind with `-Profile-Rerun` after it when Verus reruns the query to profile it.
+const QUERY_KINDS: [&str; 5] = [
+    "Function-Def",
+    "Spec-Termination",
+    "Check-Api-Safety",
+    "Function-Recommends",
+    "Function-Expand-Errors",
+];
 
 /// What one function's largest query took in one crate's run.
 #[derive(Debug)]
@@ -164,9 +171,7 @@ fn largest(log: &Path, z3: &Path, functions: &BTreeSet<&str>) -> Result<BTreeMap
     for entry in fs::read_dir(log).with_context(read)? {
         let path = entry?.path();
         let smt = fs::read_to_string(&path).with_context(read)?;
-        let defines =
-            |line: &str| (line.strip_prefix(DEFINITION)).is_some_and(|f| functions.contains(f));
-        if !smt.lines().any(defines) {
+        if !(smt.lines().filter_map(owner)).any(|function| functions.contains(function)) {
             continue;
         }
         let replay = Command::new(z3)
@@ -185,22 +190,53 @@ fn largest(log: &Path, z3: &Path, functions: &BTreeSet<&str>) -> Result<BTreeMap
     Ok(largest)
 }
 
-/// Z3's resource count in each of the statistics reports in `replay`, Z3's output, in order.
+/// The function whose query follows `line` in Verus's SMT log, if `line` is the comment that
+/// heads a query.
+fn owner(line: &str) -> Option<&str> {
+    let (kind, function) = line.strip_prefix(";; ")?.split_once(' ')?;
+    let kind = kind.strip_suffix("-Profile-Rerun").unwrap_or(kind);
+    QUERY_KINDS.contains(&kind).then_some(function)
+}
+
+/// Z3's answers to `get-info` other than `:all-statistics`, each a list that starts with its keyword,
+/// as `(:version "4.16.0")`. No statistic has one of these names.
+const OTHER_INFO: [&str; 6] = [
+    ":version",
+    ":name",
+    ":authors",
+    ":error-behavior",
+    ":reason-unknown",
+    ":assertion-stack-levels",
+];
+
+/// Z3's resource count in each of the statistics reports in `replay`, Z3's output, in order: the
+/// top-level lists whose first item is a keyword, other than the answers in [`OTHER_INFO`]. A report
+/// without `:rlimit-count` counts 0, as Verus counts it.
 fn statistics(replay: &str) -> Vec<u64> {
-    let mut tokens = replay.split_whitespace();
-    let mut counts = Vec::new();
-    while let Some(token) = tokens.next() {
-        if token.trim_start_matches('(') == ":rlimit-count" {
-            counts.extend(
-                tokens
-                    .next()
-                    .and_then(|count| count.trim_end_matches(')').parse::<u64>().ok()),
-            );
+    let (mut counts, mut depth, mut start, mut quoted) = (Vec::new(), 0, 0, false);
+    for (i, c) in replay.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted => {
+                if depth == 0 {
+                    start = i + 1;
+                }
+                depth += 1;
+            }
+            ')' if !quoted && depth > 0 => {
+                depth -= 1;
+                let mut tokens = replay[start..i].split_whitespace().peekable();
+                let first = tokens.peek().copied().unwrap_or_default();
+                if depth == 0 && first.starts_with(':') && !OTHER_INFO.contains(&first) {
+                    let count = tokens.skip_while(|&token| token != ":rlimit-count").nth(1);
+                    counts.push(count.and_then(|count| count.parse().ok()).unwrap_or(0));
+                }
+            }
+            _ => {}
         }
     }
     counts
 }
-
 /// Each query in `smt`, a Verus SMT log, with its function and its resource count: what Z3 counted
 /// from the last `(get-info :all-statistics)` before the query's `(check-sat)` to the first one
 /// after it. `statistics` holds the count that Z3 reported for each of them, in order.
@@ -209,7 +245,7 @@ fn queries<'a>(smt: &'a str, statistics: &[u64]) -> Result<Vec<(&'a str, u64)>> 
     let (mut function, mut last, mut open) = (None, None, None);
     let mut queries = Vec::new();
     for line in smt.lines() {
-        if let Some(name) = line.strip_prefix(DEFINITION) {
+        if let Some(name) = owner(line) {
             function = Some(name);
         } else if line.trim() == "(get-info :all-statistics)" {
             let count = statistic
