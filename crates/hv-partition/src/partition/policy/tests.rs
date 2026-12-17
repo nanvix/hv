@@ -123,12 +123,18 @@ fn policies_are_set_while_a_child_is_in_setup() {
 }
 
 #[test]
-fn hypercall_policies_take_no_code_while_hv_has_no_fast_path_with_calls() {
+fn hypercall_policies_take_the_flushs_calls_whole_and_publish_them() {
     let mut t = child();
     assert_eq!(set_hypercall_policy(&mut t, 1, &[]), Ok(()));
-    // Whole fast paths, part of one, and a code that no fast path takes.
+    assert_eq!(t.vps.hypercall_policies.borrow()[&1], 0);
+    assert_eq!(
+        set_hypercall_policy(&mut t, 1, &REMOTE_FLUSH_HYPERCALLS),
+        Ok(())
+    );
+    assert_eq!(t.vps.hypercall_policies.borrow()[&1], 2);
+    // The IPI's calls, which need stage B, part of the flush's, and a code that no fast path takes
+    // leave the policy as it was.
     for codes in [
-        &REMOTE_FLUSH_HYPERCALLS[..],
         &IPI_HYPERCALLS[..],
         &REMOTE_FLUSH_HYPERCALLS[..1],
         &[0x0001][..],
@@ -138,6 +144,9 @@ fn hypercall_policies_take_no_code_while_hv_has_no_fast_path_with_calls() {
             Err(Error::Invalid(Reason::Parameter))
         );
     }
+    assert_eq!(t.vps.hypercall_policies.borrow()[&1], 2);
+    assert_eq!(set_hypercall_policy(&mut t, 1, &[]), Ok(()));
+    assert_eq!(t.vps.hypercall_policies.borrow()[&1], 0);
 }
 
 #[test]
@@ -166,8 +175,10 @@ fn a_flush_policy_holds_the_flushs_calls_whole_where_hv_has_fast_path_1() {
 #[test]
 fn a_child_with_the_flushs_calls_needs_the_hypercall_page_to_be_finalized() {
     let mut t = child();
-    // As SetHypercallPolicy leaves it where discovery reports fast path 1.
-    t.children[1].as_mut().unwrap().flush = true;
+    assert_eq!(
+        set_hypercall_policy(&mut t, 1, &REMOTE_FLUSH_HYPERCALLS),
+        Ok(())
+    );
     assert_eq!(
         t.finalize_partition(1, Ghost::assume_new()).0,
         Err(Error::Invalid(Reason::Parameter))

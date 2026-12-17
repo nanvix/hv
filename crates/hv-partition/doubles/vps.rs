@@ -1,10 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A double of the VP directory for host tests: the phase, TSC offset, MSR policy, and hypercall
-//! page's MSRs of each slot that holds a child, and the VPs, by partition and index, with their run
-//! pages, the pool frames of their records, their registers, whether they're active, their pending
-//! events, and their CPUID tables; the VP that the lock holder holds; and the host's TSC.
+//! A double of the VP directory for host tests: the phase, TSC offset, MSR policy, hypercall policy,
+//! and hypercall page's MSRs of each slot that holds a child, and the VPs, by partition and index,
+//! with their run pages, the pool frames of their records, their registers, whether they're active,
+//! their pending events, and their CPUID tables; the VP that the lock holder holds; and the host's
+//! TSC.
 
 extern crate std;
 
@@ -87,6 +88,8 @@ pub struct Directory {
     pub word_writes: Vec<WordWrite>,
     /// The MSR ranges of the children whose VMM set an MSR policy.
     pub msr_policies: BTreeMap<u16, Vec<(u32, u32)>>,
+    /// The children's hypercall policies, as the table publishes them: their fast paths, by bit.
+    pub hypercall_policies: RefCell<BTreeMap<u16, u64>>,
     /// The VPs' CPUID tables.
     pub cpuid: BTreeMap<(u16, u32), CpuidTable>,
     /// The VPs' XSAVE states, `STATE_SIZE` bytes each; a VP without one has `reset_state`.
@@ -222,6 +225,7 @@ impl Vps for Directory {
         self.page_msrs.insert(p, (0, 0));
         self.tsc_page_msrs.insert(p, 0);
         self.msr_policies.remove(&p);
+        self.hypercall_policies.borrow_mut().insert(p, 0);
     }
 
     fn finalize(&mut self, p: u16) {
@@ -851,6 +855,11 @@ impl Vps for Directory {
                 .all(|&(first, last)| self.handles(first, last))
         );
         self.msr_policies.insert(p, ranges.to_vec());
+    }
+
+    fn set_hypercall_policy(&self, p: u16, calls: u64) {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+        self.hypercall_policies.borrow_mut().insert(p, calls);
     }
 
     fn allowed(&self, entry: CpuidEntry) -> bool {

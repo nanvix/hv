@@ -3102,6 +3102,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
     }
 
+    fn set_hypercall_policy(&self, p: u16, calls: u64) {
+        self.directory.set_calls(p as u64, calls);
+    }
+
     fn allowed(&self, entry: CpuidEntry) -> (r: bool) {
         policy::allowed::<B, M>(entry)
     }
@@ -3290,6 +3294,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             }
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            assert(self.keeps_wf() && self.writers_wf());
         }
     }
 }

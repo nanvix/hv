@@ -7,7 +7,7 @@
 //! MSRs are held whole or not at all, and only where hv has the fast path. The hypercall policy,
 //! the TLFS hypercalls that hv handles for a child through the enlightenments' fast paths, holds
 //! the remote TLB flush's four calls (fast path 1) or none, the only fast path with calls that hv
-//! can have: the table keeps which. The VPs' dispatches don't read it yet (#2346).
+//! can have: the table keeps which, and the VP directory publishes it to the VPs' dispatches.
 
 #[cfg(verus_only)]
 use super::spec::code_set;
@@ -197,6 +197,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
         self.children[i] = Some(Child { flush, ..child });
+        self.vps.set_hypercall_policy(
+            i as u16,
+            if flush {
+                2
+            } else {
+                0
+            },
+        );
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             stats::proofs::lemma_counted_slot(before, p as nat);

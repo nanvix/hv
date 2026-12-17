@@ -153,9 +153,10 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 ## Step 2: verified fast paths
 
 Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec.
-So is the next, the VP index and reference time. hv implements the hypercall page, fast path 0, the VP index, fast
-path 3, and reference time, fast path 4, and not yet the others ([ABI](../abi.md#enlightenment-fast-paths)).
-OpenVMM opts an HV#1 child into each of those three that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)).
+So is the next, the VP index and reference time. hv implements the hypercall page, fast path 0, the remote flush, fast
+path 1, the VP index, fast path 3, and reference time, fast path 4, and not yet the others
+([ABI](../abi.md#enlightenment-fast-paths)). OpenVMM opts an HV#1 child into each of fast paths 0, 3, and 4 that
+discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)), and into fast path 1 once #2369 lands.
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -275,9 +276,9 @@ sequenceDiagram
   translations if its mark was set, all before the VP runs again. hv's `Host` reads the XMM registers by an XSAVEC
   of SSE's component, and the input page through the child's nested tables under `shootdown::withheld`, as the
   spurious-fault check walks them, only where they map it readable, write-back, to the root's RAM.
-- SetHypercallPolicy keeps the flush's four codes, all or none, in the partition table (`Child::flush`), and takes
-  them only where discovery reports fast path 1, which it doesn't yet. The run doesn't read the policy until then, so hv
-  serves no call.
+- SetHypercallPolicy keeps the flush's four codes, all or none, in the partition table (`Child::flush`), and the VP
+  directory publishes them to the VPs' dispatches (`Vps::set_hypercall_policy`), which read them without the
+  table's lock: the policy changes only in setup, before any VP runs. Discovery reports fast path 1.
 - It needs no vLAPIC, so this fast path comes first, with the hypercall page.
 
 ### IPIs

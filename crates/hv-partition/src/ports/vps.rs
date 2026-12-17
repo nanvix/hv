@@ -1484,6 +1484,16 @@ pub trait Vps: Sized {
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
+    /// Publishes the hypercall policy of child `p`, which is in setup, to its VPs' dispatches: the
+    /// fast paths whose calls hv serves, by bit, as discovery reports them. The table keeps the
+    /// policy, which the view doesn't hold, and a new child's starts empty (`open`). Its VPs don't
+    /// run before it's finalized.
+    fn set_hypercall_policy(&self, p: u16, calls: u64)
+        requires
+            self.wf(),
+            self.phase(p as nat) == Some(Phase::Setup),
+    ;
+
     /// Whether hv accepts CPUID entry `entry` in a child VP's CPUID table.
     fn allowed(&self, entry: CpuidEntry) -> (r: bool)
         ensures

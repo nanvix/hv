@@ -5,11 +5,12 @@
 //! partition calls hold (docs/architecture/partitions-and-world-switch.md, "VP run ownership").
 //!
 //! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
-//! partition's phase, its TSC offset, its MSR policy, its hypercall page's MSRs, its reference
-//! TSC MSR, its VPs' stale marks (`Directory::mark_stale`) and which of them flush (`flush`), a
-//! slot per VP index (`slot`), and the rules by which its CPUs take the values of the MSRs that hv
-//! switches (`exits::MsrRules`), which DispatchVp checks every VP's values by. A slot's word holds
-//! the physical address of the VP's record, a frame from hv's pool, and the VP's run-owner status:
+//! partition's phase, its TSC offset, its MSR policy, its hypercall policy, its hypercall page's
+//! MSRs, its reference TSC MSR, its VPs' stale marks (`Directory::mark_stale`) and which of them
+//! flush (`flush`), a slot per VP index (`slot`), and the rules by which its CPUs take the values
+//! of the MSRs that hv switches (`exits::MsrRules`), which DispatchVp checks every VP's values by.
+//! A slot's word holds the physical address of the VP's record, a frame from hv's pool, and the VP's
+//! run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
@@ -230,6 +231,7 @@ struct_with_invariants! {
         instance: Tracked<CountProtocol::Instance>,
         tsc_offset: AtomicU64<_, CountProtocol::tsc_offset, _>,
         msrs: AtomicU64<_, (), _>,
+        calls: AtomicU64<_, (), _>,
         guest_os_id: AtomicU64<_, CountProtocol::guest_os_id, _>,
         hypercall_msr: AtomicU64<_, CountProtocol::hypercall_msr, _>,
         count: AtomicU64<_, CountProtocol::count, _>,
@@ -255,6 +257,10 @@ struct_with_invariants! {
         }
 
         invariant on msrs is (v: u64, g: ()) {
+            true
+        }
+
+        invariant on calls is (v: u64, g: ()) {
             true
         }
 
@@ -383,6 +389,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             let writer = AtomicBool::new(Ghost(instance), false, Tracked(Some(writing)));
             let tsc_offset = AtomicU64::new(Ghost(instance), 0, Tracked(tsc_offset));
             let msrs = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            let calls = AtomicU64::new(Ghost(()), 0, Tracked(()));
             let guest_os_id = AtomicU64::new(Ghost(instance), 0, Tracked(guest_os_id));
             let hypercall_msr = AtomicU64::new(Ghost(instance), 0, Tracked(hypercall_msr));
             let count = AtomicU64::new(Ghost(instance), 0, Tracked(count));
@@ -394,6 +401,7 @@ impl<R, M: Records<R>> Directory<R, M> {
                     instance,
                     tsc_offset,
                     msrs,
+                    calls,
                     guest_os_id,
                     hypercall_msr,
                     count,
@@ -469,7 +477,8 @@ impl<R, M: Records<R>> Directory<R, M> {
     }
 
     /// Sets partition `p`'s phase. Setup starts a new child's counters, with no stale VPs
-    /// (`mark_stale`) and no flushes (`flush`), even when it reuses an ID.
+    /// (`mark_stale`), no flushes (`flush`), and an empty hypercall policy (`calls`), even when it
+    /// reuses an ID.
     pub fn set_phase(&self, p: u64, phase: Phase)
         requires
             p < self.len(),
@@ -482,6 +491,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             Phase::None => PHASE_NONE,
             Phase::Setup => {
                 entry.empty_destinations.clear();
+                atomic_with_ghost!(&entry.calls => store(0); ghost g => {});
                 // A new partition has no stale VPs and no flushes, as in hv-spec's
                 // `partition::create`.
                 let mut w: usize = 0;
@@ -582,6 +592,32 @@ impl<R, M: Records<R>> Directory<R, M> {
             use_type_invariant(entry);
         }
         atomic_with_ghost!(&entry.msrs => store(bits); ghost g => {});
+    }
+
+    /// Partition `p`'s hypercall policy, which DispatchVp reads without the lock: the fast paths
+    /// whose TLFS hypercalls hv serves for its VPs rather than their VMM, by bit, as discovery
+    /// reports them (bit 1 for the remote TLB flush's four calls).
+    pub fn calls(&self, p: u64) -> u64
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.calls => load(); ghost g => {})
+    }
+
+    /// Sets partition `p`'s hypercall policy to the fast paths of `bits`.
+    pub fn set_calls(&self, p: u64, bits: u64)
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.calls => store(bits); ghost g => {});
     }
 
     /// Partition `p`'s guest OS ID (TLFS: `HV_X64_MSR_GUEST_OS_ID`), one of its hypercall page's
