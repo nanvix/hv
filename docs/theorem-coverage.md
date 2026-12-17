@@ -99,11 +99,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   as the model's, and WithdrawMemory and DepositMemory, which refine their transitions (#492, #493, #494). The
   refinement leaves the IOTLBs to the drain, and the dispatcher knows which frames are the root's RAM (#495, #497).
   hv-iommu's identity domain: DMA through the tables reaches exactly the identity of the mapped frames, never hv's
-  (#374, #392, #397), and hiding a frame takes it out of the domain (#399, #409). The units, the tables, and the
-  domain tied into hv-iommu's `Iommu`, with the drain after a hide (#415), and the checks on the DMAR's units before
-  hv takes any of them over, verified to accept exactly the valid lists (#422), vtd-iommu. The DMAR's windows decoded
-  into frames (#1105), and the boot table built from the DMAR's records in verified code, so that the glue only copies
-  their fields, refusing an RMRR that shares a frame with a remapping unit's registers (#1106), frame-ownership.
+  (#374, #392, #397), and a request with a PASID, which legacy mode blocks, reaches nothing (VT-d Table 30's RTA.2,
+  `vtd::proofs::lemma_pasid_blocked`, #2395), and hiding a frame takes it out of the domain (#399, #409). The units,
+  the tables, and the domain tied into hv-iommu's `Iommu`, with the drain after a hide (#415), and the checks on the
+  DMAR's units before hv takes any of them over, verified to accept exactly the valid lists (#422), vtd-iommu. The
+  DMAR's windows decoded into frames (#1105), and the boot table built from the DMAR's records in verified code, so
+  that the glue only copies their fields, refusing an RMRR that shares a frame with a remapping unit's registers
+  (#1106), frame-ownership.
   VT-d's bring-up at boot in verified code, vtd-iommu: the root's identity domain maps every frame that hv doesn't
   keep below the bound that hv's boot gives it, and none past it, the lowest of the frame table's limit, the addresses
   that both the units and the domain's tables translate, and the end of the memory that the platform describes: the
@@ -405,8 +407,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     start. The composition accounts for the base's premises from boot's state, in `main`'s order (#1533),
     world-switch; review of that order stays open, and H1 and its IOMMU analog at the start, and the empty cache of a
     listed CPU that never runs a guest, stay hypotheses. The running clause's hv-spec side at a hold's end: the run
-    loop may take each CPU inside a partition to be the protocol's (`settle`), and the table refines that state,
+    loop may take each CPU inside a partition to be the protocol's (`settle`), and the table runs that state,
     which keeps hv-spec's invariant (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544), world-switch.
+    hv-spec's state there is the table's view, which keeps every child VP `Idle` and as the lock holder last read it,
+    with what the dispatches run and ran laid over it: their VPs `Running`, their CPUs in the child, and each VP's
+    registers, activity, events, and window request theirs, the table keeping their run pages and CPUID tables
+    (`runs`, which `unrun` undoes, #2438).
     The running clause's assembly at a hold's end, from hv-spec's state that the call and the other CPUs' VP switches
     give, settled to the protocol's view (`lemma_running_hold`, #1563), world-switch. Trusted rows vouch for each
     CPU's trace through a hold, naming `o1::hold::build`'s steps (hv's caches through a hold, #1534, world-switch),
@@ -423,14 +429,18 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     that child's EPT root, which the child keeps while it lives.
 - **Open.**
   - The rest of the run loop's induction. The running clause's VP switches during a hold, each CPU's case at the
-    hold's end, and DispatchVp's holds (`page_msr`, `park_shut`), world-switch (#2438): as they stand,
-    `lemma_running_hold`'s premises can't be met while a CPU is inside a child at a hold's end, since the table's
-    view keeps every child VP Idle, so no state that it refines with hv-spec's invariant has a CPU in a child's VP;
-    and hv-vp's `dispatch` releases the VP's slot before the root's next `shootdown::enter`, where the exit to the
-    root is taken. #2438 closes them as ruled provisionally on #2233
-    ([options](https://github.com/nanvix/hv/issues/2233#issuecomment-7795876479)): it lays the dispatched VPs'
-    Running state over the refined state and takes the exit at the park, and the slot's release stays where it is. H1
-    and the two timeline premises stay hypotheses. What other CPUs' fills read during a call needs no software walk
+    hold's end, and DispatchVp's holds (`page_msr`, `park_shut`), world-switch (#2438): the glue still owes the order
+    of the other CPUs' VP switches during a hold, each taken at its `enter`, where hv-spec enables it, with the child
+    VPs that hv-spec's state has `Running` those between a dispatch's entry and its exit (a dispatch can claim a slot
+    and be refused without entering); a dispatch's exit taken at its park, where its slot is released, rather than at
+    the CPU's next enter, since hv-vp's `dispatch` releases the VP's slot before the root's next `shootdown::enter`
+    (#2438, as ruled provisionally on #2233,
+    [options](https://github.com/nanvix/hv/issues/2233#issuecomment-7795876479); the slot's release stays where it
+    is), after which the dispatch claims a `Running` VP's slot throughout (until then, the VP stays `Running` after the
+    park releases its slot); that `st`'s VPs are the dispatches', which `runs` doesn't say (it bounds only which
+    fields may differ from the table's); and the calls' view of that state, since a call takes `refines(pre)` and
+    `inv(pre)`, which no state meets while a CPU is inside a child, and its relation to the state that the hold runs.
+    H1 and the two timeline premises stay hypotheses. What other CPUs' fills read during a call needs no software walk
     of a child's EPT by hv to span an acknowledgment of an unmap's wait, which the walk's shootdown hold-off gives
     (`shootdown::withheld`, #929, world-switch). Physical memory changes only by the writes that a model allows; for
     guests' writes and their walks', hv-partition derives it from the hardware models: over a trace of the CPUs' write

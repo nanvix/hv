@@ -3,9 +3,9 @@
 
 //! A child's remote TLB flush call (fast path 1, docs/abi.md, "Flushes"): where hv reads its input
 //! (`span`) and what it asks for (`decode`), as hv-spec's `abi::child::call` has them after
-//! `hv1_hypercall`. `decode` takes the forms whose targets are a processor mask; the `Ex` forms'
-//! sparse VP sets come next (#2346). Nothing calls either until the flush calls are wired into the
-//! run, so only their tests exercise them until then.
+//! `hv1_hypercall`: a processor mask's targets, or, in the `Ex` forms, a sparse VP set's. Nothing
+//! calls either until the flush calls are wired into the run, so only their tests exercise them
+//! until then.
 
 use vstd::prelude::*;
 
@@ -14,7 +14,7 @@ use hv_abi_verus::policy::tlfs_call_code::{
     FLUSH_VIRTUAL_ADDRESS_LIST, FLUSH_VIRTUAL_ADDRESS_LIST_EX, FLUSH_VIRTUAL_ADDRESS_SPACE,
     FLUSH_VIRTUAL_ADDRESS_SPACE_EX,
 };
-use hv_abi_verus::tlfs::flush_flags;
+use hv_abi_verus::tlfs::{SPARSE_4K, flush_flags};
 #[cfg(verus_only)]
 use hv_spec::abi::{child, fast};
 #[cfg(verus_only)]
@@ -22,10 +22,14 @@ use hv_spec::exit::flush::ChildCall;
 use hv_spec::prim::Regs;
 
 #[cfg(verus_only)]
-use super::proofs::{lemma_code, lemma_flush_fields, lemma_mask};
+use super::proofs::{
+    lemma_bit, lemma_code, lemma_flush_fields, lemma_mask, lemma_rank, lemma_sparse,
+};
 #[cfg(verus_only)]
-use super::spec::{agrees, models};
+use super::spec::{agrees, bank, models, names};
 use super::{CallRegs, call_code, control, input_span, word};
+#[cfg(verus_only)]
+use crate::directory::MAX_VPS;
 use crate::directory::VP_WORDS;
 
 verus! {
@@ -104,42 +108,139 @@ pub fn span(r: &CallRegs, Ghost(regs): Ghost<Regs>) -> (s: Result<Option<(u64, u
     }
 }
 
-/// The flush that a child's call of a form with a processor mask asks for, with `input`, what hv
-/// read from its input page, empty for a fast call, once it passes `span`'s checks: a refused flag
-/// fails it with `INVALID_PARAMETER`, its reps before the start index completed, and otherwise its
-/// targets are the mask's VPs, or all with `HV_FLUSH_ALL_PROCESSORS`, and it completes its rep
-/// count.
+/// The flush that a child's call asks for, with `input`, what hv read from its input page, empty
+/// for a fast call, once it passes `span`'s checks. An `Ex` form's VP set that isn't sparse or
+/// whose banks don't match its variable header, or a refused flag, fails it with
+/// `INVALID_PARAMETER`, its reps before the start index completed. Otherwise its targets are the
+/// processor mask's VPs or the VP set's, or all with `HV_FLUSH_ALL_PROCESSORS`, and it completes
+/// its rep count.
 pub fn decode(r: &CallRegs, input: &[u8], Ghost(regs): Ghost<Regs>) -> (c: Call)
     requires
         agrees(*r, regs),
         child::flush_code(child::call_code(regs)),
-        !child::ex_form(child::call_code(regs)),
         child::flush_failure(regs, Some(input@)) is None,
         !fast(child::control(regs)) ==> input.len() == 8 * child::flush_words(child::control(regs)),
     ensures
         models(c, child::call(regs, Some(input@))),
 {
     let w = control(r, Ghost(regs));
+    let code = call_code(r, Ghost(regs));
     proof {
         lemma_code(w);
         lemma_flush_fields(w);
     }
     let flags = word(r, input, 1, Ghost(regs));
-    let mask = word(r, input, 2, Ghost(regs));
+    let second = word(r, input, 2, Ghost(regs));
+    let failed = Call::Failed {
+        status: status::INVALID_PARAMETER.0,
+        reps: ((w >> 48u64) & 0xfff) as u16,
+    };
+    let targets = if code == FLUSH_VIRTUAL_ADDRESS_SPACE_EX || code
+        == FLUSH_VIRTUAL_ADDRESS_LIST_EX {
+        let banks = word(r, input, 3, Ghost(regs));
+        if second != SPARSE_4K || popcount(banks) != (w >> 17u64) & 0x3ff {
+            return failed;
+        }
+        sparse(r, input, banks, Ghost(regs))
+    } else {
+        let targets = [second, 0, 0, 0];
+        proof {
+            lemma_mask(targets, second);
+        }
+        targets
+    };
     if flags & flush_flags::REFUSED != 0 {
-        return Call::Failed {
-            status: status::INVALID_PARAMETER.0,
-            reps: ((w >> 48u64) & 0xfff) as u16,
-        };
-    }
-    let targets = [mask, 0, 0, 0];
-    proof {
-        lemma_mask(targets, mask);
+        return failed;
     }
     Call::Flush {
         targets,
         all: flags & flush_flags::ALL_PROCESSORS != 0,
         reps: ((w >> 32u64) & 0xfff) as u16,
+    }
+}
+
+/// The number of banks that valid-banks mask `banks` has (hv-spec's `rank` of all 64 bits).
+fn popcount(banks: u64) -> (n: u64)
+    ensures
+        n as nat == child::rank(banks as nat, 64),
+{
+    let mut n: u64 = 0;
+    let mut k: u64 = 0;
+    while k < 64
+        invariant
+            k <= 64,
+            n <= k,
+            n as nat == child::rank(banks as nat, k as nat),
+        decreases 64 - k,
+    {
+        proof {
+            lemma_bit(banks, k);
+        }
+        n += (banks >> k) & 1;
+        k += 1;
+    }
+    n
+}
+
+/// The VP set of a sparse set whose valid-banks mask is `banks`, a word per bank of the VPs that
+/// a partition can have: bank `k` from the input's word 4 + `rank(banks, k)` if `banks` has it, and
+/// no VPs otherwise.
+fn sparse(r: &CallRegs, input: &[u8], banks: u64, Ghost(regs): Ghost<Regs>) -> (t: [u64; VP_WORDS])
+    requires
+        agrees(*r, regs),
+        child::ex_form(child::call_code(regs)),
+        child::flush_failure(regs, Some(input@)) is None,
+        !fast(child::control(regs)) ==> input.len() == 8 * child::flush_words(child::control(regs)),
+        child::rank(banks as nat, 64) == child::variable_header(child::control(regs)),
+    ensures
+        forall|i: nat|
+            i < MAX_VPS ==> (#[trigger] names(t, i) <==> child::set_targets(
+                regs,
+                input@,
+                banks as nat,
+            ).contains(i)),
+{
+    let (b0, n) = read_bank(r, input, banks, 0, 0, Ghost(regs));
+    let (b1, n) = read_bank(r, input, banks, 1, n, Ghost(regs));
+    let (b2, n) = read_bank(r, input, banks, 2, n, Ghost(regs));
+    let (b3, _) = read_bank(r, input, banks, 3, n, Ghost(regs));
+    let t = [b0, b1, b2, b3];
+    proof {
+        lemma_sparse(t, regs, input@, banks as nat);
+    }
+    t
+}
+
+/// Bank `k` of a sparse set whose valid-banks mask is `banks` (`bank`), with `n` the banks before
+/// it, and the banks up to and including it.
+fn read_bank(
+    r: &CallRegs,
+    input: &[u8],
+    banks: u64,
+    k: u64,
+    n: u64,
+    Ghost(regs): Ghost<Regs>,
+) -> (b: (u64, u64))
+    requires
+        agrees(*r, regs),
+        child::ex_form(child::call_code(regs)),
+        child::flush_failure(regs, Some(input@)) is None,
+        !fast(child::control(regs)) ==> input.len() == 8 * child::flush_words(child::control(regs)),
+        child::rank(banks as nat, 64) == child::variable_header(child::control(regs)),
+        k < 64,
+        n as nat == child::rank(banks as nat, k as nat),
+    ensures
+        b.0 == bank(regs, input@, banks as nat, k as nat),
+        b.1 as nat == child::rank(banks as nat, (k + 1) as nat),
+{
+    proof {
+        lemma_bit(banks, k);
+        lemma_rank(banks as nat, (k + 1) as nat, 64);
+    }
+    if (banks >> k) & 1 == 1 {
+        (word(r, input, 4 + n, Ghost(regs)), n + 1)
+    } else {
+        (0, n)
     }
 }
 

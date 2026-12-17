@@ -67,7 +67,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The machine between calls:
-    /// - the table refines `st`, whose invariant holds;
+    /// - the table `runs` `st`, whose invariant holds: `st` is the table's view with what the
+    ///   dispatches run laid over it;
     /// - `s` is a state of the shootdown protocol whose fields that the table's lock holds are the
     ///   table's;
     /// - each CPU of `st` that runs a partition in `s` runs the partition that `st` says, in
@@ -90,7 +91,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     ) -> bool {
-        &&& self.refines(st)
+        &&& self.runs(st)
         &&& inv(st)
         &&& protocol_ok(s)
         &&& self.agrees(s)
@@ -144,8 +145,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     {
         let p = st.running(c).partition;
         let l = s.local[c];
-        self.lemma_running(st, s, c, p);
-        self.lemma_cache_ok::<C>(st, s, tlbs, pm, caps, eptp, c, p);
+        self.lemma_running(self.unrun(st), s, c, p);
+        self.lemma_cache_ok::<C>(self.unrun(st), s, tlbs, pm, caps, eptp, c, p);
         self.lemma_fill_tags::<C>(s, c, p, caps, eptp);
         self.cpus.lemma_view();
         assert(l.ok(s.gens, s.last));
@@ -487,6 +488,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
     {
         lemma_init(st);
+        self.lemma_unrun(st);
         // hv-spec's initial state has the root alone, so the table has no child.
         assert forall|p: PartitionId| #[trigger] self.ept_partition(p) implies self.settled(p) by {
             if p != ROOT {

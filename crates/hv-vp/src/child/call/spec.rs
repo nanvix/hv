@@ -8,7 +8,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name;
 use hv_spec::abi::decode::vp::xmm;
-use hv_spec::abi::{field, long_mode, reg, reg_value};
+use hv_spec::abi::{child, field, long_mode, reg, reg_value};
 use hv_spec::exit::flush::ChildCall;
 use hv_spec::prim::Regs;
 use hv_virt::guest::Reg;
@@ -38,6 +38,17 @@ pub open spec fn agrees(r: CallRegs, regs: Regs) -> bool {
 /// VP set `targets`, a bit per VP index, names VP `t`.
 pub open spec fn names(targets: [u64; VP_WORDS], t: nat) -> bool {
     field(targets[(t / 64) as int] as nat, t % 64, 2) == 1
+}
+
+/// Bank `k` of a sparse VP set whose valid-banks mask is `banks`, in the input of a child's call
+/// from a VP with registers `regs`, with `p` from its input page: its word if `banks` has it, and
+/// no VPs otherwise.
+pub open spec fn bank(regs: Regs, p: Seq<u8>, banks: nat, k: nat) -> u64 {
+    if field(banks, k, 2) == 1 {
+        child::word(regs, p, 4 + child::rank(banks, k))
+    } else {
+        0
+    }
 }
 
 /// Flush call `c` is hv-spec's `m`: the same failure, or the same flush, whose targets agree on

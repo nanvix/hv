@@ -9,7 +9,7 @@ use vstd::prelude::Ghost;
 
 use super::flush::{Call, decode, span};
 use super::*;
-use hv_abi_verus::tlfs::flush_flags;
+use hv_abi_verus::tlfs::{SPARSE_4K, flush_flags};
 
 const FAST: u64 = 1 << 16;
 
@@ -270,5 +270,70 @@ fn a_fast_flush_passes_its_words_in_registers_and_at_most_what_they_hold() {
         span(&r, g),
         Err(failed(status::INVALID_HYPERCALL_INPUT, 0)),
         "the 32-bit form's 2 words"
+    );
+}
+
+#[test]
+fn an_ex_flush_takes_each_bank_that_its_set_has_from_the_variable_header_in_order() {
+    let g = Ghost::assume_new();
+    let r = flush(0x0013, 2 << 17);
+    assert_eq!(span(&r, g), Ok(Some((0x5000, 48))));
+    assert_eq!(
+        decode(&r, &input(0, SPARSE_4K, &[0b101, 0x81, 1 << 63]), g),
+        Call::Flush {
+            targets: [0x81, 0, 1 << 63, 0],
+            all: false,
+            reps: 0
+        },
+        "banks 0 and 2"
+    );
+    assert_eq!(
+        decode(&r, &input(0, SPARSE_4K, &[0b1_1000, 0x2, 0x4]), g),
+        Call::Flush {
+            targets: [0, 0, 0, 0x2],
+            all: false,
+            reps: 0
+        },
+        "bank 4's VPs, from index 256 up, can't exist"
+    );
+    let r = flush(0x0014, 1 << 17 | reps(2, 1));
+    assert_eq!(
+        decode(&r, &input(0, SPARSE_4K, &[0b10, 0x8, 0x7000, 0x8000]), g),
+        Call::Flush {
+            targets: [0, 0x8, 0, 0],
+            all: false,
+            reps: 2
+        }
+    );
+}
+
+#[test]
+fn an_ex_flush_whose_set_isnt_sparse_or_doesnt_match_its_header_fails_with_invalid_parameter() {
+    let g = Ghost::assume_new();
+    let r = flush(0x0014, 1 << 17 | reps(3, 2));
+    for (format, banks) in [(1, 0b1), (SPARSE_4K, 0b11), (SPARSE_4K, 0)] {
+        assert_eq!(
+            decode(&r, &input(0, format, &[banks, 1, 0, 0, 0]), g),
+            failed(status::INVALID_PARAMETER, 2),
+            "{format} {banks:#b}"
+        );
+    }
+}
+
+#[test]
+fn a_fast_ex_flush_passes_its_set_in_xmm_registers() {
+    let g = Ghost::assume_new();
+    let mut r = flush(0x0013, FAST | 1 << 17);
+    r.r8 = 0;
+    r.xmm[0] = 0b100 << 64 | SPARSE_4K as u128;
+    r.xmm[1] = 0x30;
+    assert_eq!(span(&r, g), Ok(None));
+    assert_eq!(
+        decode(&r, &[], g),
+        Call::Flush {
+            targets: [0, 0, 0x30, 0],
+            all: false,
+            reps: 0
+        }
     );
 }
