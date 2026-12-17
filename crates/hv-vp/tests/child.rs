@@ -138,8 +138,10 @@ struct Hv<'a> {
     /// The times that hv switched to the VP's software-switched state and back.
     entered: u32,
     left: u32,
-    /// The CR8 that the VP's record held as each switch back wrote its register page and exit
-    /// message.
+    /// The times that hv showed a VP that sleeps without a state switch.
+    published: u32,
+    /// The CR8 that the VP's record held as each switch back, or each show of a VP that sleeps,
+    /// wrote its register page and exit message.
     cr8s: Vec<u8>,
     /// The switch back writes the VP's XSAVE area with a header that XRSTORS wouldn't take.
     garbles: bool,
@@ -287,6 +289,15 @@ impl Host<Block> for Hv<'_> {
             // SAFETY: the record's area is a frame that only the holder of the VP reaches.
             unsafe { (*(rec.xsave as *mut XsaveArea))[520] = 0 };
         }
+    }
+
+    fn publish(&mut self, rec: &Record<Block>) {
+        assert_eq!(
+            self.entered, self.left,
+            "a VP that sleeps has nothing switched in"
+        );
+        self.published += 1;
+        self.cr8s.push(rec.cr8);
     }
 
     fn refused(&mut self) {
@@ -2883,9 +2894,10 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         );
         assert_eq!(held(&dir, |rec| rec.block.injected.clone()), injected);
         assert_eq!(hv.entries, u32::from(wakes));
-        // The state switch, which rewrites the register page, comes with every dispatch that holds
-        // the VP and takes its inputs.
-        assert_eq!((hv.entered, hv.left), (1, 1));
+        // Only a dispatch that runs the VP switches its state in and out; one that lets it sleep
+        // rewrites the register page from the record, with no switch.
+        let runs = u32::from(wakes);
+        assert_eq!((hv.entered, hv.left, hv.published), (runs, runs, 1 - runs));
         let left = if wakes { Side::Active } else { activity };
         read(&hv, |l| assert_eq!(l.activity, left));
     }

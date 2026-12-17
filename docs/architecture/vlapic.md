@@ -397,7 +397,8 @@ sequenceDiagram
 `hvdrv` sleeps between dispatches, with interrupts on, and the sleep stays interruptible, so that the VMM's signals
 end it. It checks the VP's wake flag after it marks the thread as sleeping, so no wake slips in between. It clears
 the flag before each dispatch, so a wake that arrives during the dispatch stops the next sleep. A spurious wake costs
-one dispatch, which switches the VP's state in and out, XSAVE and IBPB included, even though it doesn't enter the VP.
+one dispatch that doesn't enter the VP, and so switches none of its state: no XSAVE switch and no IBPB, since hv
+decides before the switch and rewrites the register page from the VP's record.
 
 ### The timer
 
