@@ -11,7 +11,7 @@ checks run on a development machine.
 |---|---|---|
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, svm-probe, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
-| `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
+| `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in five runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
 | `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv`, and `openvmm_windows`, which doesn't block yet |
 | `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the nightly RPMs, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
@@ -79,9 +79,11 @@ checks every package, does every job's work, and reports the same two checks, in
 It gives `main` a result when GitHub drops the event of a push, as it does during an Actions outage.
 
 `verify-stability.yml` checks that the proofs don't depend on luck ([docs/verification.md](verification.md),
-"Budgets and proof stability"). Its `stability` job runs `cargo xtask verify` once with each of the Z3 seeds 1, 2,
-and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance per function
-(`-- -V spinoff-all`). A failure shows up in the workflow's runs: the proof is fixed before more code builds on it.
+"Budgets and proof stability"). Its `stability` job runs `cargo xtask verify --margins` once under the default seed,
+once with each of the Z3 seeds 1, 2, and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance
+per function (`-- -V spinoff-all`). Each run's summary lists the functions whose largest query is above 70% of their
+crate's budget, and the run fails for one above 80% that no `above-margin` entry names. A failure shows up in the
+workflow's runs: the proof is fixed before more code builds on it.
 
 `linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image`, tests
 `hv-abi` and `libhv` in it, and builds the RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)). It uploads
