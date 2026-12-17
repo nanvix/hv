@@ -130,7 +130,7 @@ impl Caps {
 
     /// Checks what hv requires of every unit: no write-buffer flushing and no caching mode, as
     /// the hardware model assumes; draining (docs/PLAN.md §4.5), which units of version 2 or
-    /// later always do and older ones do on request; queued invalidation (§4.2); 4-level
+    /// later always do and older ones do on request; queued invalidation (§6.5.2); 4-level
     /// second-stage tables; and guest addresses of at least 30 bits, as the model of the IOTLB
     /// assumes.
     pub fn check(&self) -> (r: Result<(), Unsupported>)

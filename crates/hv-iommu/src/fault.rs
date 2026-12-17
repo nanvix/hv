@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Fault reporting (§7.1.3, §11.4.9, §11.4.14): hv takes the faults that a unit has recorded,
+//! Fault reporting (§7.1.3, §11.4.7.1, §11.4.7.6): hv takes the faults that a unit has recorded,
 //! one at a time, and clears each record so that the unit can record the next fault.
 
 use crate::caps::Caps;
