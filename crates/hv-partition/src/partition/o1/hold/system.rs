@@ -22,7 +22,7 @@ use vstd::prelude::*;
 use super::super::call::{kept, lemma_settled_kept};
 use super::super::*;
 use super::{CpuTrace, Timeline};
-use crate::partition::t4::{settle, unrun};
+use crate::partition::t4::settle;
 
 verus! {
 
@@ -214,8 +214,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         }
         self.lemma_hold_cpus::<C>(
             t2,
-            unrun(st),
-            unrun(st2),
+            self.unrun(st),
+            t2.unrun(st2),
             s,
             s2,
             tlbs,
@@ -303,7 +303,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                 assert(st.cpus.contains_key(c));
                 let p = st.running(c).partition;
                 assert(st_m.running(c) == st.running(c));
-                self.lemma_running(unrun(st), s, c, p);
+                self.lemma_running(self.unrun(st), s, c, p);
             }
         }
         t2.lemma_settle(st_m, s2);

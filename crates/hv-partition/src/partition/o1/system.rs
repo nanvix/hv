@@ -44,7 +44,6 @@ use super::memory::{hardware_write, hardware_writes};
 use super::takeover::{Takeover, taken};
 use super::units::with_unit;
 use super::*;
-use crate::partition::t4::unrun;
 
 verus! {
 
@@ -146,8 +145,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     {
         let p = st.running(c).partition;
         let l = s.local[c];
-        self.lemma_running(unrun(st), s, c, p);
-        self.lemma_cache_ok::<C>(unrun(st), s, tlbs, pm, caps, eptp, c, p);
+        self.lemma_running(self.unrun(st), s, c, p);
+        self.lemma_cache_ok::<C>(self.unrun(st), s, tlbs, pm, caps, eptp, c, p);
         self.lemma_fill_tags::<C>(s, c, p, caps, eptp);
         self.cpus.lemma_view();
         assert(l.ok(s.gens, s.last));

@@ -42,7 +42,6 @@ use vstd::prelude::*;
 
 use super::super::spec::pends;
 use super::*;
-use crate::partition::t4::unrun;
 use crate::ports::spec::pool_of;
 
 verus! {
@@ -331,10 +330,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         ensures
             !st.hv_owned(frame_number(a) as nat),
     {
-        let e = self.lemma_guest_read::<C>(unrun(st), s, tlbs, pm, caps, eptp, c, ctx, a);
+        let e = self.lemma_guest_read::<C>(self.unrun(st), s, tlbs, pm, caps, eptp, c, ctx, a);
         let mems = |p: PartitionId| self.memories(p);
         let from = |p: PartitionId, t: nat| self.start(p, t);
-        self.lemma_pairs_covered(unrun(st), s, c);
+        self.lemma_pairs_covered(self.unrun(st), s, c);
         assert forall|p: PartitionId, t: nat| #[trigger]
             s.local[c].tlb.contains((p, t)) implies covered(
             mems(p),
@@ -462,7 +461,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                 );
             self.lemma_guest_write::<C>(st, s, tlbs, pm, caps, eptp, c, ctxs(c), a);
         }
-        self.lemma_unowned_ept_writes::<C>(unrun(st), pm, pm2);
+        self.lemma_unowned_ept_writes::<C>(self.unrun(st), pm, pm2);
     }
 
     /// Between calls, a word that one write of a CPU's processor (`cpu_wrote`), from physical
@@ -524,8 +523,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         let q = st.running(c).partition;
         let h = self.ept_history(q);
         let fi = self.start(q, s.local[c].flushed_gen(q));
-        self.lemma_cache_ok::<C>(unrun(st), s, tlbs, pm, caps, eptp, c, q);
-        self.lemma_cache_ok::<C>(unrun(st), s, tlbs, pm1, caps, eptp, c, q);
+        self.lemma_cache_ok::<C>(self.unrun(st), s, tlbs, pm, caps, eptp, c, q);
+        self.lemma_cache_ok::<C>(self.unrun(st), s, tlbs, pm1, caps, eptp, c, q);
         assert(C::root(C::ptr(ctxs(c))) == C::root(eptp(q)));
         C::lemma_writes(pm1, pm2, caps, tlbs(c), ctxs(c), a);
         if C::walk_write(pm1, caps, tlbs(c), ctxs(c), a, pm2(a)) {
@@ -655,7 +654,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
                     );
                 self.lemma_guest_write::<C>(st, s, tlbs, pm, caps, eptp, c, ctxs(c), a);
             }
-            self.lemma_unowned_ept_writes::<C>(unrun(st), pm, pm2);
+            self.lemma_unowned_ept_writes::<C>(self.unrun(st), pm, pm2);
         }
     }
 }
