@@ -2707,7 +2707,13 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         if wakes {
             cpu.script([Run::exit(IO, 1)]);
         }
+        dir.mark_stale(0, 0);
         assert_eq!(go_with(&mut cpu, &mut binding, &dir, &mut hv), Ok(stop));
+        assert_eq!(
+            dir.take_stale(0, 0),
+            !wakes,
+            "only a dispatch that runs the VP takes its stale mark"
+        );
         assert_eq!(held(&dir, |rec| rec.block.injected.clone()), injected);
         assert_eq!(hv.entries, u32::from(wakes));
         // The state switch, which rewrites the register page, comes with every dispatch that holds
@@ -3365,6 +3371,12 @@ fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged
         "a VP back on a CPU that it left, after it ran on another one"
     );
     assert!(!flushes(0, 0));
+    dir.mark_stale(0, 0);
+    assert!(
+        flushes(0, 0),
+        "the same VP, unchanged, on the same CPU, after a remote TLB flush marked it stale"
+    );
+    assert!(!flushes(0, 0), "the dispatch took the mark");
     held(&dir, |rec| rec.last_cpu = None);
     assert!(
         flushes(0, 0),

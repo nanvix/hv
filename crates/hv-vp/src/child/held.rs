@@ -25,11 +25,11 @@ verus! {
 /// The APIC bus of a dispatch that holds the bus's slot (`ApicBus::holds`) and checked the bus well
 /// formed (`ApicBus::wf`), for the holds of the VP's APIC side and the ICR sends of the dispatch
 /// and of the run that it starts while it holds the slot. They take from it only the held slot's
-/// side (`local`), the VP's index (`vp`), and sends within the bus's partition (`send_ipi`), with
-/// no proof of their own that it's well formed, and never the bus itself, whose fields are
-/// private: so verified code can't point them at another slot's side, or another partition. It
-/// doesn't borrow the claim, from which the dispatch takes the VP's record for the run, so it
-/// mustn't outlive it (#2301).
+/// side (`local`), the VP's index (`vp`), its stale mark (`take_stale`), and sends within the
+/// bus's partition (`send_ipi`), with no proof of their own that it's well formed, and never the
+/// bus itself, whose fields are private: so verified code can't point them at another slot's side,
+/// or another partition. It doesn't borrow the claim, from which the dispatch takes the VP's record
+/// for the run, so it mustn't outlive it (#2301).
 pub struct HeldBus<'b, 'a, R, M: Records<R>, K: Kick> {
     bus: &'b ApicBus<'a, R, M, K>,
 }
@@ -77,6 +77,15 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             r == self@.vp(),
     {
         self.bus.index()
+    }
+
+    /// Reads and clears the bus's VP's stale mark (`Directory::take_stale`): true if a remote TLB
+    /// flush marked it since its last take.
+    pub fn take_stale(&self) -> bool {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.take_stale()
     }
 
     /// Sends `icr`, a completed x2APIC ICR of the bus's VP, to the VPs of the bus's partition

@@ -565,6 +565,14 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         self.directory.send_ipi(self.partition, self.vp, self.cpu, icr, true, self.kicks)
     }
 
+    /// Reads and clears the sender's stale mark (`HeldBus::take_stale`).
+    fn take_stale(&self) -> bool
+        requires
+            self.wf(),
+    {
+        self.directory.take_stale(self.partition, self.vp as u64)
+    }
+
     /// The sender's index in its partition (`HeldBus::vp`).
     fn index(&self) -> (r: u8)
         ensures

@@ -5,11 +5,11 @@
 //! partition calls hold (docs/architecture/partitions-and-world-switch.md, "VP run ownership").
 //!
 //! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
-//! partition's phase, its TSC offset, its MSR policy, its hypercall page's MSRs, and its reference
-//! TSC MSR, a slot per VP index (`slot`), and the rules by which its CPUs take the values of the
-//! MSRs that hv switches (`exits::MsrRules`), which DispatchVp checks every VP's values by. A
-//! slot's word holds the physical address of the VP's record, a frame from hv's pool, and the VP's
-//! run-owner status:
+//! partition's phase, its TSC offset, its MSR policy, its hypercall page's MSRs, its reference
+//! TSC MSR, and its VPs' stale marks (`Directory::mark_stale`), a slot per VP index (`slot`), and
+//! the rules by which its CPUs take the values of the MSRs that hv switches (`exits::MsrRules`),
+//! which DispatchVp checks every VP's values by. A slot's word holds the physical address of the
+//! VP's record, a frame from hv's pool, and the VP's run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
@@ -160,6 +160,52 @@ impl Counter {
 }
 
 struct_with_invariants! {
+    /// The stale marks of 64 VPs of a partition, one bit each (`Directory::mark_stale`), which any
+    /// CPU sets and clears, and which no proof reads.
+    struct StaleMarks {
+        value: AtomicU64<_, (), _>,
+    }
+
+    #[verifier::type_invariant]
+    spec fn wf(&self) -> bool {
+        invariant on value is (v: u64, g: ()) {
+            true
+        }
+    }
+}
+
+impl StaleMarks {
+    fn new() -> Self {
+        StaleMarks { value: AtomicU64::new(Ghost(()), 0, Tracked(())) }
+    }
+
+    fn set(&self, bit: u64) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => fetch_or(bit); ghost g => {});
+    }
+
+    /// Clears `bit`, and returns the marks as they were.
+    fn take(&self, bit: u64) -> u64 {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => fetch_and(!bit); ghost g => {})
+    }
+
+    fn clear(&self) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => store(0); ghost g => {});
+    }
+}
+
+/// The words of a partition's stale marks: VP `i`'s is bit `i % 64` of word `i / 64`.
+const STALE_WORDS: usize = (MAX_VPS / 64) as usize;
+
+struct_with_invariants! {
     /// The entry of a partition identifier.
     pub struct Entry {
         phase: AtomicU64<_, (), _>,
@@ -170,6 +216,7 @@ struct_with_invariants! {
         count: AtomicU64<_, (), _>,
         reference_tsc: AtomicU64<_, (), _>,
         empty_destinations: Counter,
+        stale: [StaleMarks; STALE_WORDS],
     }
 
     #[verifier::type_invariant]
@@ -303,6 +350,12 @@ impl<R, M: Records<R>> Directory<R, M> {
                     count,
                     reference_tsc,
                     empty_destinations: Counter::new(),
+                    stale: [
+                        StaleMarks::new(),
+                        StaleMarks::new(),
+                        StaleMarks::new(),
+                        StaleMarks::new(),
+                    ],
                 },
             );
             p += 1;
@@ -370,7 +423,8 @@ impl<R, M: Records<R>> Directory<R, M> {
         }
     }
 
-    /// Sets partition `p`'s phase. Setup starts a new child's counters even when it reuses an ID.
+    /// Sets partition `p`'s phase. Setup starts a new child's counters, with no stale VPs
+    /// (`mark_stale`), even when it reuses an ID.
     pub fn set_phase(&self, p: u64, phase: Phase)
         requires
             p < self.len(),
@@ -383,6 +437,14 @@ impl<R, M: Records<R>> Directory<R, M> {
             Phase::None => PHASE_NONE,
             Phase::Setup => {
                 entry.empty_destinations.clear();
+                // A new partition has no stale VPs, as in hv-spec's `partition::create`.
+                let mut w: usize = 0;
+                while w < STALE_WORDS
+                    decreases STALE_WORDS - w,
+                {
+                    entry.stale[w].clear();
+                    w += 1;
+                }
                 PHASE_SETUP
             },
             Phase::Finalized => PHASE_FINALIZED,
@@ -403,6 +465,33 @@ impl<R, M: Records<R>> Directory<R, M> {
             p < self.len(),
     {
         self.entries[p as usize].empty_destinations.add(1);
+    }
+
+    /// Marks VP `i` of partition `p` stale, as hv-spec's `fast_call` adds it to the partition's
+    /// `stale` set: a CPU may hold translations for it that a remote TLB flush dropped, so its
+    /// next run flushes them first (`take_stale`). A flush marks its target before it reads the
+    /// target's runner (`Slot::runner`), and a dispatch publishes its run (`Slot::run`) before it
+    /// takes the mark, so, the atomics being sequentially consistent, either the flush sees the
+    /// run, or the dispatch sees the mark.
+    pub fn mark_stale(&self, p: u64, i: u64)
+        requires
+            p < self.len(),
+            i < MAX_VPS,
+    {
+        self.entries[p as usize].stale[(i / 64) as usize].set(1u64 << (i % 64));
+    }
+
+    /// Takes VP `i` of partition `p`'s stale mark (`mark_stale`): whether it was set, which clears
+    /// it, in one atomic step, so that a mark set later stays for the next run. A dispatch takes
+    /// it after it publishes the run and before it flushes, as hv-spec's `fresh` drops the VP from
+    /// the partition's `stale` set when the VP enters.
+    pub fn take_stale(&self, p: u64, i: u64) -> bool
+        requires
+            p < self.len(),
+            i < MAX_VPS,
+    {
+        let bit = 1u64 << (i % 64);
+        self.entries[p as usize].stale[(i / 64) as usize].take(bit) & bit != 0
     }
 
     /// Partition `p`'s TSC offset, which every entry of its VPs writes to their control blocks,
