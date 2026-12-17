@@ -323,7 +323,7 @@ fn check_msrs(
 }
 
 /// Whether MTRR `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`
-/// (`registers::mtrr_valid`).
+/// (`registers::mtrr_valid`): a 64-bit value that `mtrr_allows` allows.
 fn mtrr(
     limits: &Limits,
     n: u32,
@@ -340,13 +340,26 @@ fn mtrr(
     proof {
         lemma_limits_ok(cpuid, *limits);
     }
-    if !limits.mtrr {
-        return value == 0;
-    } else if value >= BOUND64 {
+    if value >= BOUND64 {
         return false;
     }
-    let v = value as u64;
-    if n == name::MTRR_DEF_TYPE.0 {
+    proof {
+        lemma_mtrr_allowed(cpuid, *limits, n, value as u64);
+    }
+    mtrr_allows(limits, n, value as u64)
+}
+
+/// Whether MTRR `n` of a VP whose CPUID table sets `limits` may hold the 64-bit value `v`
+/// (`spec::mtrr_allowed`), which is hv-spec's `registers::mtrr_valid` for that table
+/// (`spec::lemma_mtrr_allowed`): the values that SetVpRegisters takes, and that a child's WRMSR
+/// takes where hv answers its MTRRs (`child::mtrr`).
+pub fn mtrr_allows(limits: &Limits, n: u32, v: u64) -> (ok: bool)
+    ensures
+        ok == mtrr_allowed(*limits, n, v),
+{
+    if !limits.mtrr {
+        v == 0
+    } else if n == name::MTRR_DEF_TYPE.0 {
         v & !0xcff == 0 && memory_types(v, 1, false)
     } else if n < name::MTRR_PHYS_MASK0.0 {
         v & 0xf00 == 0 && memory_types(v, 1, false) && below(v, limits.physical)
