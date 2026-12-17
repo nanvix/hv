@@ -78,6 +78,7 @@ use hv_intrinsics::{cpu, cr};
 use hv_mm::frames::Frames;
 use hv_mm::table::FrameTable;
 use hv_mm::table::iommu::Unit;
+use hv_partition::root::msr::Vendor;
 use hv_smp::tsc::Uncalibrated;
 
 use crate::backend::{RootBackend, Svm, Vmx};
@@ -105,13 +106,13 @@ const CR0_NW: u64 = 1 << 29;
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
 /// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
-/// from the ACPI tables, builds its frame table, brings the IOMMUs up (VT-d's or AMD-Vi's), builds
-/// the root's identity tables (its EPT, or its NPT under SVM), loads the root kernel into the
-/// root's RAM, starts the pool that the root deposits frames into, moves to its own page tables,
-/// logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU,
-/// logs the DMA faults that VT-d recorded, starts the partition table, and shares what the root's
-/// vCPUs need. Then it runs the root's bootstrap vCPU from the kernel's entry point, or stops if hv
-/// runs no root.
+/// from the ACPI tables, builds its frame table, brings the IOMMUs up (VT-d's or AMD-Vi's), picks
+/// the root's backend by the processor's vendor and builds the root's identity tables in its
+/// format (its EPT, or its NPT under SVM), loads the root kernel into the root's RAM, starts the
+/// pool that the root deposits frames into, moves to its own page tables, logs a summary of the
+/// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults
+/// that VT-d recorded, starts the partition table, and shares what the root's vCPUs need. Then it
+/// runs the root's bootstrap vCPU from the kernel's entry point, or stops if hv runs no root.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -237,13 +238,16 @@ extern "C" fn main(boot_info: u64) -> ! {
     if let (Iommus::Vtd(dmar), Drivers::Vtd(vtd)) = (&iommus, &mut drivers) {
         hooks::takeover::retake(vtd, dmar, &table, &regions, layout.pool);
     }
-    // The root's identity tables: its NPT where it runs under SVM, else its EPT. The pick is the
-    // bootstrap processor's, which the APs take too (`backend::pick`).
-    let svm_root = backend::pick();
-    let ept = if svm_root {
-        None
-    } else {
-        root::build(&table, &regions, hiding)
+    // The root's identity tables, in the format of the root's backend, which the bootstrap
+    // processor's vendor picks for every CPU (`backend::pick`): its NPT under SVM, its EPT under
+    // VMX, and neither on another vendor's processor, where hv runs no root. The pick reads the
+    // vendor from what the processor records for its mitigations, which depends on no backend.
+    mitigation::enumerate(cpu);
+    let vendor = backend::pick(cpu);
+    let svm_root = vendor == Some(Vendor::Amd);
+    let ept = match vendor {
+        Some(Vendor::Intel) => root::build(&table, &regions, hiding),
+        _ => None,
     };
     let npt = if svm_root {
         root::build_npt(&table, &regions, hiding)
@@ -323,7 +327,6 @@ extern "C" fn main(boot_info: u64) -> ! {
     // A MOV of a debug register raises a general-detect #DB while DR7.GD is set.
     #[cfg(feature = "test-db")]
     hooks::recover_general_detect();
-    mitigation::enumerate(cpu);
     mitigation::settle(cpu);
     #[cfg(feature = "test-svm")]
     // SAFETY: this is the bootstrap processor's data, after `svm::start`, and it isn't online yet.
