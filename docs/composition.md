@@ -259,13 +259,15 @@ that stays unproven; see each path's "Nothing checks".
      partition's part of `exit::page_access` is linearized at the last of the locked writes, the store that ends the
      mirror's odd count, after the page's code and both MSRs, as is every locked write of the words that the count
      covers, the page's MSRs, the reference TSC MSR and the partition's TSC offset, SetVpRegisters' included, which
-     stores the offset in the same write as the MSRs that it sets. A lock-free read of any of them retries while the
-     count is odd or changes, so it sees no write half done, and the VP's completion stays pending, unobservable,
-     until the run applies it. Other CPUs' runs may then see the page change between a view and the actual state, as
-     T7's `vps_run` allows for a partition that keeps its page. A WRMSR of the reference TSC MSR takes PARTITIONS the
-     same way, for the partition's part of `exit::time::time_access`, linearized at the store that ends the count,
-     after the reference TSC page, as `vps_run` allows for a partition that keeps that page. A read of the MSRs that
-     the guest only reads, the VP index's, the TSC frequency's, and the reference counter's
+     stores the offset in the same write as the MSRs that it sets. hv-vp's count protocol (`directory::count`) checks
+     that store order: only a write that its odd count opened stores a word, and its even count closes it; hv-vp's and
+     hv-partition's tests check that hv writes each page before that write. A lock-free read of any of them retries
+     while the count is odd or changes, so it sees no write half done, and the VP's completion stays pending,
+     unobservable, until the run applies it. Other CPUs' runs may then see the page change between a view and the
+     actual state, as T7's `vps_run` allows for a partition that keeps its page. A WRMSR of the reference TSC MSR takes
+     PARTITIONS the same way, for the partition's part of `exit::time::time_access`, linearized at the store that ends
+     the count, after the reference TSC page, as `vps_run` allows for a partition that keeps that page. A read of the
+     MSRs that the guest only reads, the VP index's, the TSC frequency's, and the reference counter's
      (`exit::time::time_access`), takes no lock: the counter's read loads the partition's TSC offset from the VP
      directory under the count, as each entry does, and is linearized at that load, with the host's TSC that the run
      reads as the step's input, which the model leaves free;
@@ -340,12 +342,23 @@ translations of the partition that a CPU runs. No address space translates to on
 table is in one of them. No table is dropped and unreleased between calls, since the quarantine is empty then. A
 processor's own writes to the tables that it walks change nothing there (the model's `walk_write`): EPT's walks write
 nothing, and NPT's, from N_CR3 or resumed below a cached entry (hv-hwspec's `npt_walk_may_write`), set accessed and
-dirty bits that hv's entries already set (`npt::cache::lemma_walk_write`).
+dirty bits that hv's entries already set (`npt::cache::lemma_walk_write`). The models judge each write at the memory
+of its time, so `lemma_system_writes` takes a trace of hardware's writes between calls (`hardware_writes`), with the
+CPUs' caches and contexts and the IOMMUs' caches fixed through it. Each step is one CPU's write as its backend's
+model relates it (the cache model's `writes`: `guest_writes` under VMX, and `svm_may_access` and `npt_walk_may_write`
+under SVM), which isn't one store: it may change several words, each one that the model allows at the memory before
+the step (`lemma_writes`). Or it is devices' writes, which may change many words, each in a frame that an IOMMU
+reaches at the memory before the step (`devices_wrote`, by `dma_reaches`, which a read request's translation
+establishes as well as a write's, so it bounds devices' writes more loosely than `dma_may_access`).
+`lemma_system_writes` assumes such a trace and proves, step by step, that it keeps `system_ok`; it doesn't check the
+trace. A trace of the CPUs' writes alone gives more, a bound from its first memory to its last: what a guest may
+write reads memory only through hv's tables (`lemma_may_write_kept`), so the trace changes only what the guests may
+write at its first memory (`guests_wrote`, `lemma_cpus_wrote`).
 The rest is the composition's:
 
 | Obligation | Checked by |
 |---|---|
-| Physical memory changes only by writes that a model allows: hv's stores, as its tables' history records them; a guest's, where `may_access` allows (the cache model's `may_write`); a processor's own writes to the tables that it walks (`walk_write`: none under VMX, and under SVM NPT's accessed and dirty updates, `npt_walk_may_write`); a device's, where `dma_may_access` allows | TRUSTED: `DirectMem`'s rows and the hardware models; hv-partition takes the guests' and their walks' writes as premises (`guests_wrote`, `hardware_wrote`), which no lemma derives from the models yet (#2384) |
+| Physical memory changes only by writes that a model allows: hv's stores, as its tables' history records them; a guest's, where `may_access` allows (the cache model's `may_write`); a processor's own writes to the tables that it walks (`walk_write`: none under VMX, and under SVM NPT's accessed and dirty updates, `npt_walk_may_write`); a device's, where `dma_may_access` allows | TRUSTED: `DirectMem`'s rows and the hardware models. hv-partition derives where guests' and their walks' writes land from the models, step by step over a trace of hardware's writes, each judged at the memory of its time (`lemma_cpus_wrote`, `lemma_system_writes`, #2384). Open: the run loop doesn't supply that trace yet, since nothing calls `lemma_system_writes` |
 | hv writes an EPT's tables only through hv-paging's `DirectMem`, each store landing as the history records, and uses their frames for nothing else meanwhile | TRUSTED: `DirectMem`'s rows; review |
 | A dropped table mapped nothing when it was dropped, and nothing takes it for another use until the unmap's invalidation has finished | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them in the pool, where no take reaches them until then |
 | The root's EPT tables are in frames of hv's own memory, as its root table is | Verified: hv-ept says which frames hold the root EPT's tables (#1065), and its port names them and their reserve, which `Partitions::new` checks is `Hv` (#1079); #680's adapter, on main, carries the sentence |

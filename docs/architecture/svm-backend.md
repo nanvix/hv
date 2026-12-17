@@ -580,12 +580,11 @@ each names its owners here:
   before the IBPB after exits, ERAPS's clear of the predictor on MOV CR3, once a model credits it (§3.2.9).
 - **AMD-Vi's completion data, vtd-iommu** (orchestrator, 2026-12-06, provisional, for the owner): each request's
   COMPLETION_WAIT stores fresh data below 2^32, so the store word's upper half stays 0, and hv's read needs each
-  4-byte half seen whole, as VT-d's status words do. An IOMMU's command buffer then takes about 2^32 requests, one per
-  batch of invalidations that a change to the tables or the device table needs. After that, every invalidation fails,
-  and hv's fatal stop names the used-up data ([boot](boot.md#amd-vi-first)): about 12 hours at 10^5 requests a
-  second, or 50 days at 10^3. v0 accepts that limit. Before AMD-Vi runs on long-lived hosts, the numbering is to
-  restart once the last request has completed: hv zeroes the word, and freshness counts from there, which
-  `amdvi::unit`'s model and the queue's proof take up (#1783).
+  4-byte half seen whole, as VT-d's status words do. The data runs out after 2^32 - 2 requests, so the numbering
+  restarts there (#1783): once it is used up, every COMPLETION_WAIT handed to the IOMMU has finished, and so has
+  stored, so hv zeroes the word as it hands the IOMMU the next request, whose data is 1 again, and the queue's proof
+  counts freshness from that request on ([boot](boot.md#amd-vi-first)). An IOMMU's command buffer then takes requests
+  without limit.
 
 Within the backend:
 - **Child RAM's memory type on NPT:** on a CPU without self-snoop, VMX sets EPT's ignore-PAT for child RAM, which NPT
