@@ -230,7 +230,8 @@ flowchart LR
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
-  instance per function, so that a proof that passes by luck shows up.
+  instance per function, so that a proof that passes by luck shows up, and fails for a query above 80% of its crate's
+  budget, so that one with little to spare does too.
 - Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all, or a minute each past 20 targets
   ([fuzzing](#fuzzing)). No pull request runs them.
 - The PR workflow runs the scenarios above under TCG, which need neither VT-x nor a Linux image. Those that need VT-x
