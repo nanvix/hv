@@ -25,7 +25,6 @@ use crate::amdvi::queue::spec::kept;
 use crate::amdvi::regs;
 use crate::amdvi::start::Unit;
 use crate::amdvi::unit::Hw;
-use crate::iommu::proofs::lemma_agrees_submap;
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
 use hv_hwspec::amdvi::cache::proofs::{
     amdvi_domains_consistent, domain_modeled, domain_tables_ok, nonpresent_inert,
@@ -40,6 +39,7 @@ use hv_hwspec::amdvi::{
 use hv_hwspec::bits::bit;
 use hv_hwspec::iommu::IommuModel;
 use hv_paging::mem::{FrameAlloc, TableMem};
+use hv_paging::table::proofs::lemma_agrees_submap;
 use hv_paging::table::spec::agrees;
 
 mod kept;
