@@ -233,7 +233,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     assumes it today (`guests_wrote`, over the cache model's `may_write`). hv-hwspec states it for EPT
     (`guest_writes`, #1472) and for NPT (#1441, with its walks' writes in #1454, and the nested walks over hv's NPTs
     writing nothing in #1427), all on main under the orchestrator's provisional approval, pending the owner's review
-    (see the hardware models under the assumptions); no lemma derives `guests_wrote` from them yet (#2384). Walks
+    (see the hardware models under the assumptions); no lemma derives `guests_wrote` from them yet (#2384). The cache
+    model names each backend's relation for one such write (`writes`, with `lemma_writes`) and shows that what a guest
+    may write doesn't depend on memory outside hv's tables (`lemma_may_write_kept`), which a lemma over a trace of
+    such writes needs; that lemma, and `lemma_system_writes` taking the trace, are what's left of #2384. Walks
     that resume below cached entries are `svm::tlb`'s: a cached guest entry is a `LinearCached` mapping, which
     `svm_may_access` gates (#1454's scope), and the nested walks' writes, resumed ones included, are #1826's
     (`npt_walk_may_write`), on main too. On VMX, `guest_writes` holds while Intel PT doesn't trace a guest, neither BTS
