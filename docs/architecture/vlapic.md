@@ -604,6 +604,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | Registers left undefined across mode switches | Their power-up values | Predictable for the child |
 | A timer expiry through a masked LVT entry | Disarms the timer | The SDM doesn't say; KVM disarms too |
 | The reserved timer mode | IA32_TSC_DEADLINE reads 0 and ignores writes | As in the one-shot and periodic modes |
+| IA32_TSC_DEADLINE and the LVT timer's mode field, when the VP's CPUID.01H:ECX[24] is clear | As if it were set: no #GP, and TSC-deadline mode can be selected (hv-vp's `apic::access`, hv-vlapic's `Vlapic`) | The vLAPIC doesn't read the VP's CPUID table. KVM doesn't raise #GP either, but masks the mode field's bit 18, so its IA32_TSC_DEADLINE then reads 0 and ignores writes |
 | The local interrupt pins of a globally disabled APIC | LINT0 is the VP's INTR input, and LINT1 its NMI input | The processor then works as one without an APIC |
 | A level-triggered, fixed LINT1 entry | Delivered edge-triggered | LINT1 doesn't support level-sensitive interrupts |
 | Errors detected after the first since the last ESR write | No further error interrupt until the next ESR write | An ESR write rearms the error interrupt |

@@ -9,7 +9,7 @@ use vstd::prelude::*;
 use super::spec::*;
 use crate::amdvi::command::Command;
 use crate::amdvi::command::spec::{Cmd, decode};
-use crate::amdvi::unit::spec::{fresh, queued, slot, slots, stores_to, waited};
+use crate::amdvi::unit::spec::{fresh, queued, settled, slot, slots, stores_to, waited};
 use crate::amdvi::unit::{Hw, SLOTS};
 
 verus! {
@@ -46,7 +46,8 @@ pub proof fn lemma_holds_more(
 
 /// After the COMPLETION_WAIT goes to the entry after `cmds`, the entries from `start` to the one
 /// after it hold `cmds` and then the COMPLETION_WAIT, each of which the model decodes, and whose
-/// only COMPLETION_WAIT stores to `addr`, after `submitted`, whose data there was below `data`.
+/// only COMPLETION_WAIT stores to `addr`, after `submitted`, whose data there, from the `from`th
+/// on, was below `data`.
 pub proof fn lemma_queued(
     written: Seq<u64>,
     frame: Seq<u64>,
@@ -54,6 +55,7 @@ pub proof fn lemma_queued(
     last: u64,
     cmds: Seq<Command>,
     wait: Command,
+    from: int,
     addr: u64,
     data: u64,
     submitted: Seq<Command>,
@@ -66,7 +68,7 @@ pub proof fn lemma_queued(
         frame == written.update(2 * last as int, wait.lo).update(2 * last as int + 1, wait.hi),
         forall|i: int| 0 <= i < cmds.len() ==> invalidation(#[trigger] cmds[i]),
         decode(wait) == Some(Cmd::Wait { addr, data }),
-        fresh(submitted, addr, data),
+        fresh(submitted, from, addr, data),
         data < u64::MAX,
     ensures
         slots(start, ((start + cmds.len() + 1) % SLOTS as int) as u64) == cmds.len() + 1,
@@ -74,7 +76,7 @@ pub proof fn lemma_queued(
         forall|i: int|
             0 <= i < cmds.len() + 1 ==> decode(#[trigger] (cmds + seq![wait])[i]) is Some,
         stores_to(queued(frame, start, ((start + cmds.len() + 1) % SLOTS as int) as u64), addr),
-        fresh(submitted + (cmds + seq![wait]), addr, (data + 1) as u64),
+        fresh(submitted + (cmds + seq![wait]), from, addr, (data + 1) as u64),
 {
     let tail = ((start + cmds.len() + 1) % SLOTS as int) as u64;
     let q = queued(frame, start, tail);
@@ -99,9 +101,9 @@ pub proof fn lemma_queued(
     }
     let all = submitted + (cmds + seq![wait]);
     let n = submitted.len() as int;
-    assert forall|j: int| #![trigger decode(all[j])] 0 <= j < all.len() implies match decode(
-        all[j],
-    ) {
+    assert forall|j: int|
+        #![trigger decode(all[j])]
+        0 <= j < all.len() && from <= j implies match decode(all[j]) {
         Some(Cmd::Wait { addr: a, data: d }) => a == addr ==> d < (data + 1) as u64,
         _ => true,
     } by {
@@ -115,27 +117,30 @@ pub proof fn lemma_queued(
 }
 
 /// A COMPLETION_WAIT after invalidations, whose data no earlier COMPLETION_WAIT to the same word
-/// stored, finished if its data appears: it's the last command.
+/// from the `from`th command on stored, finished if one from the `from`th on stored its data: it's
+/// the last command.
 pub proof fn lemma_waited(
     old_submitted: Seq<Command>,
     cmds: Seq<Command>,
     wait: Command,
     hw: Hw,
+    from: int,
     addr: u64,
     data: u64,
 )
     requires
         hw.submitted == old_submitted + (cmds + seq![wait]),
-        fresh(old_submitted, addr, data),
+        fresh(old_submitted, from, addr, data),
         forall|i: int| 0 <= i < cmds.len() ==> invalidation(#[trigger] cmds[i]),
         decode(wait) == Some(Cmd::Wait { addr, data }),
-        waited(hw, addr, data),
+        waited(hw, from, addr, data),
     ensures
         hw.finished.contains(hw.submitted.len() - 1),
 {
     let k = choose|k: int|
-        0 <= k < hw.submitted.len() && hw.finished.contains(k) && #[trigger] decode(hw.submitted[k])
-            == Some(Cmd::Wait { addr, data });
+        0 <= k < hw.submitted.len() && from <= k && hw.finished.contains(k) && #[trigger] decode(
+            hw.submitted[k],
+        ) == Some(Cmd::Wait { addr, data });
     let n = old_submitted.len() as int;
     if k < n {
         assert(hw.submitted[k] == old_submitted[k]);
@@ -145,6 +150,34 @@ pub proof fn lemma_waited(
         assert(invalidation(cmds[k - n]));
     }
     assert(k == hw.submitted.len() - 1);
+}
+
+/// A request's COMPLETION_WAIT, the last command, has finished, and so has every earlier one to the
+/// word: so has every COMPLETION_WAIT to it, and none stores to it again.
+pub proof fn lemma_settled(pre: Hw, hw: Hw, cmds: Seq<Command>, wait: Command, addr: u64)
+    requires
+        hw.submitted == pre.submitted + (cmds + seq![wait]),
+        settled(pre, addr),
+        pre.finished.subset_of(hw.finished),
+        forall|i: int| 0 <= i < cmds.len() ==> invalidation(#[trigger] cmds[i]),
+        hw.finished.contains(hw.submitted.len() - 1),
+    ensures
+        settled(hw, addr),
+{
+    let n = pre.submitted.len() as int;
+    assert forall|k: int|
+        #![trigger decode(hw.submitted[k])]
+        0 <= k < hw.submitted.len() implies match decode(hw.submitted[k]) {
+        Some(Cmd::Wait { addr: a, .. }) => a == addr ==> hw.finished.contains(k),
+        _ => true,
+    } by {
+        if k < n {
+            assert(hw.submitted[k] == pre.submitted[k]);
+        } else if k < n + cmds.len() {
+            assert(hw.submitted[k] == cmds[k - n]);
+            assert(invalidation(cmds[k - n]));
+        }
+    }
 }
 
 } // verus!

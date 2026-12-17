@@ -445,9 +445,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - VPIDs: the model has no guest-linear translations, so the rule for flushing within the VPID that children
     share is unverified. hv-vp's dispatch flushes it where another VP ran on the CPU last, the VP ran elsewhere since,
     its registers were set, or a remote TLB flush marked it stale (`Binding::stale`, with the mark that the dispatch
-    takes from the VP directory, `Directory::take_stale`, as hv-spec's `fresh` drops the VP from `stale`; nothing
-    marks a VP until fast path 1's calls land, #2346), and also where a stage B VP's latched INIT applied, even on the
-    same CPU, since INIT leaves the VP's record with no CPU whose translations are current (`latch::latch_hold`,
+    takes from the VP directory, `Directory::take_stale`, as hv-spec's `fresh` drops the VP from `stale`; the flush
+    that marks it, kicks its CPU and waits, `Directory::flush`, is tested, not proven, against hv-spec's `flushed`, and
+    nothing calls it until fast path 1's calls land, #2346), and also where a stage B VP's latched INIT applied, even
+    on the same CPU, since INIT leaves the VP's record with no CPU whose translations are current (`latch::latch_hold`,
     #2229). That case is proven only against hv-vp's own `Binding::stale` (`inited ==> stale` in `dispatch`), since
     hv-spec's `init_applied` doesn't mark the VP stale. Reusing that VPID's tag is safe trivially, since it never
     changes owner. A mistake in the flush rule could confuse only one partition's own VPs, since the EPT root keeps
@@ -1241,8 +1242,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     invalidations that a COMPLETION_WAIT waits for, with halts detected (#1777), its device table, every entry of
     which sends its device to the root's identity domain (#1803), and AMD's I/O page table format for hv-paging
     (#1821), with the IOMMU's walk through hv's tables linked to `amdvi`'s model (#1822), and the identity domain
-    generic over the table format (#1833), vtd-iommu; its 32-bit completion data's limit is documented (#1777), with
-    its restart an open point (#1782, #1783). The identity domain's AMD-Vi instance and the frames that it leaves out
+    generic over the table format (#1833), vtd-iommu; its 32-bit completion data restarts once used up, once every
+    COMPLETION_WAIT has finished (#1783). The identity domain's AMD-Vi instance and the frames that it leaves out
     (#1834, #1838) and the bring-up's glue (A7) are on main, and so, since A8d (#2037), is the root over AMD-Vi in
     production, and hv reads each IOMMU's event log, whose entries hv-hwspec's `amdvi::event` models (A6, #2056).
     hv-iommu proves AMD-Vi's side of T4 over them: its cache invariant, where DMA through its caches reaches, and that

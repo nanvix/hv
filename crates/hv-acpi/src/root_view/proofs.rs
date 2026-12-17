@@ -166,7 +166,6 @@ proof fn lemma_kept<M: AcpiMemory>(mem: &M, madt: u64, t: Seq<u8>, pos: int, wid
     decreases t.len() - pos,
 {
     let s = p + kept(mem, madt, t, pos, wide);
-    let k = p.len() as int;
     let w = width(wide);
     if pos + w <= t.len() {
         let signature = signature(mem, entry_at(t, pos, wide));
@@ -174,33 +173,77 @@ proof fn lemma_kept<M: AcpiMemory>(mem: &M, madt: u64, t: Seq<u8>, pos: int, wid
         assert(listed(t, pos, wide).drop_first() =~= listed(t, pos + w, wide));
         if hidden(signature) {
             lemma_kept(mem, madt, t, pos + w, wide, p);
-        } else if signature == crate::madt::SIGNATURE@ {
-            let chunk = encoded(madt, wide);
-            lemma_kept(mem, madt, t, pos + w, wide, p + chunk);
-            assert(s =~= (p + chunk) + rest);
-            assert forall|x: int| 0 <= x < w implies #[trigger] s[k + x] == chunk[0 + x] by {}
-            if wide {
-                lemma_u64_at(s, k, chunk, 0, w, 0);
-                lemma_le64(madt);
-            } else {
-                lemma_u32_at(s, k, chunk, 0, w, 0);
-                lemma_le32(madt as u32);
-            }
         } else {
-            let chunk = t.subrange(pos, pos + w);
-            lemma_kept(mem, madt, t, pos + w, wide, p + chunk);
-            assert(s =~= (p + chunk) + rest);
-            assert forall|x: int| 0 <= x < w implies #[trigger] s[k + x] == t[pos + x] by {
-                assert(s[k + x] == chunk[x]);
-            }
-            if wide {
-                lemma_u64_at(s, k, t, pos, w, 0);
+            let chunk = if signature == crate::madt::SIGNATURE@ {
+                lemma_encoded(madt, wide);
+                encoded(madt, wide)
             } else {
-                lemma_u32_at(s, k, t, pos, w, 0);
-            }
+                lemma_entry_copy(t, pos, wide);
+                t.subrange(pos, pos + w)
+            };
+            lemma_kept(mem, madt, t, pos + w, wide, p + chunk);
+            lemma_listed_after(p, chunk, rest, wide);
         }
     } else {
         assert(s =~= p);
+    }
+}
+
+/// The entry that holds `madt` is a whole entry, and holds `madt`.
+proof fn lemma_encoded(madt: u64, wide: bool)
+    requires
+        !wide ==> madt <= u32::MAX,
+    ensures
+        encoded(madt, wide).len() == width(wide),
+        entry_at(encoded(madt, wide), 0, wide) == madt,
+{
+    if wide {
+        lemma_le64(madt);
+    } else {
+        lemma_le32(madt as u32);
+    }
+}
+
+/// A copy of the entry at `t[pos]` holds the same address.
+proof fn lemma_entry_copy(t: Seq<u8>, pos: int, wide: bool)
+    requires
+        0 <= pos,
+        pos + width(wide) <= t.len(),
+    ensures
+        t.subrange(pos, pos + width(wide)).len() == width(wide),
+        entry_at(t.subrange(pos, pos + width(wide)), 0, wide) == entry_at(t, pos, wide),
+{
+    let w = width(wide);
+    let chunk = t.subrange(pos, pos + w);
+    assert forall|x: int| 0 <= x < w implies #[trigger] chunk[0 + x] == t[pos + x] by {}
+    if wide {
+        lemma_u64_at(chunk, 0, t, pos, w, 0);
+    } else {
+        lemma_u32_at(chunk, 0, t, pos, w, 0);
+    }
+}
+
+/// After `p`, `p + (chunk + rest)` lists first the address in `chunk`, a whole entry, and then
+/// the addresses that `(p + chunk) + rest` lists after `chunk`.
+proof fn lemma_listed_after(p: Seq<u8>, chunk: Seq<u8>, rest: Seq<u8>, wide: bool)
+    requires
+        chunk.len() == width(wide),
+    ensures
+        listed(p + (chunk + rest), p.len() as int, wide) == seq![entry_at(chunk, 0, wide)] + listed(
+            (p + chunk) + rest,
+            p.len() + width(wide),
+            wide,
+        ),
+{
+    let s = p + (chunk + rest);
+    let k = p.len() as int;
+    let w = width(wide);
+    assert(s =~= (p + chunk) + rest);
+    assert forall|x: int| 0 <= x < w implies #[trigger] s[k + x] == chunk[0 + x] by {}
+    if wide {
+        lemma_u64_at(s, k, chunk, 0, w, 0);
+    } else {
+        lemma_u32_at(s, k, chunk, 0, w, 0);
     }
 }
 
