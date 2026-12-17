@@ -831,7 +831,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - The hookup (#749), which starts the partition table, with the VP port and the root's EPT, and serves every call
     but DispatchVp from the root over the glue (#678, #679, #1358), hypercall-core. The root payloads run against it
     under hv: their `translate` case checks TranslateGva end to end, through a VP's page tables in its child's memory
-    (#1370), hypercall-core.
+    (#1370), hypercall-core, and their `translate_long` case that the walk honours the VP's PKRU, which SetVpState
+    gives it, where the CPUs have protection keys (#2378), child-tests.
   - DispatchVp (#774, with #748's dispatch hooks), world-switch: the glue runs a child's VP on the calling CPU through
     hv-vp's verified dispatch, over the VP records' state (#1298) and hv's directory of the children's VPs (#1299),
     with the shootdown port's glue (#701) and each CPU's mitigations (#728). It refuses as hv checks: the partition,
