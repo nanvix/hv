@@ -667,7 +667,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
       - A pending IOTLB drain (`root.drain`). A deposit sets it, and `end_reps` clears it, so hv's dispatcher never
         finds it set here.
       - The pool, for the tables that hv-ept's `Child::map` or `map_large` adds. Which tables those are follows from
-        the child's address space and the guest frame.
+        the child's address space and the guest frame, and, for a large page, from whether the child's tables take
+        2 MiB leaves (`large_leaves`, from `ChildFormat::params`). Without them, a large page takes one more table,
+        of 512 4 KiB leaves. Under VMX that flag comes from the platform: every CPU must support 2 MiB EPT pages and
+        enumerate PSCHANGE_MC_NO (`vmx::large_leaves`). Under SVM it always holds.
       - hv-ept's reach bound: `Child::map` and `map_large` fail with `NoMemory` for a host frame at or above
         2^MAXPHYADDR of the child's tables. hv-partition's checks keep the frames below the frame table's limit, and
         fail with Access otherwise (`frame >= table.frames()`, and `limit - frame < LARGE_PAGE` for a large page).
