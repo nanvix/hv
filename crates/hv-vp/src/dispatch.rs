@@ -17,7 +17,8 @@
 //! only after its old CPU cleared it, and the next dispatch starts it with a launch. All of the
 //! children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the translations that it
 //! cached itself: a dispatch flushes the tag on its CPU unless that CPU last ran this VP, and the
-//! VP's translations there are still current.
+//! VP's translations there are still current, with no stale mark that a remote TLB flush left for
+//! it, which the dispatch takes (`Directory::take_stale`).
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
@@ -98,13 +99,13 @@ pub enum Refusal {
 
 impl Binding {
     /// The CPU may hold translations under `CHILD_VP_TAG` that aren't current for the VP of key
-    /// `key` that last ran on `last_cpu`: another VP ran on it last, or the VP ran elsewhere
-    /// since, or its registers were set.
-    pub fn stale(&self, key: u64, last_cpu: Option<u64>) -> (s: bool)
+    /// `key` that last ran on `last_cpu`: a remote TLB flush marked the VP stale (`marked`), or
+    /// another VP ran on it last, or the VP ran elsewhere since, or its registers were set.
+    pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool) -> (s: bool)
         ensures
-            s == !(self.last == Some(key) && last_cpu == Some(self.cpu)),
+            s == (marked || !(self.last == Some(key) && last_cpu == Some(self.cpu))),
     {
-        match (self.last, last_cpu) {
+        marked || match (self.last, last_cpu) {
             (Some(k), Some(c)) => k != key || c != self.cpu,
             _ => true,
         }
@@ -581,11 +582,18 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         proof {
             assert(ok ==> checkable(*rec, caps));
         }
-        let stale = binding.stale(key, rec.last_cpu);
+        // The run is published (`Slot::run`) before the dispatch takes the VP's stale mark, so a
+        // remote TLB flush that marks the VP later sees the run. A stage B VP that sleeps keeps
+        // its mark, as hv-spec's `vp::halt_now` keeps it stale.
+        let b = bus.bus();
+        let marked = asleep.is_none() && b.directory.take_stale(b.partition, b.vp as u64);
+        let stale = binding.stale(key, rec.last_cpu, marked);
         proof {
             // An INIT that applied dropped the VP's translations, as a processor's INIT flushes
             // its TLBs (`latch::latch_hold`), so the flush comes whatever CPU the VP ran on last.
             assert(inited ==> stale);
+            // hv-spec's `fresh`: a VP that a remote TLB flush marked enters only after the flush.
+            assert(marked ==> stale);
         }
         if stale {
             cpu.flush(Flush::Vp(CHILD_VP_TAG));
