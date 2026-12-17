@@ -86,10 +86,10 @@ pub open spec fn cpu_wrote<C: CacheModel>(
             && C::current(tlbs(c), ctxs(c)) && #[trigger] C::writes(pm, pm2, caps, tlbs(c), ctxs(c))
 }
 
-/// Whether physical memories `pms` are a trace of single writes of the CPUs' processors: each
-/// memory follows the one before it through one CPU's write, judged at that memory
-/// (`cpu_wrote`). What the CPUs cache stays as it is through the trace: a fill is a step of its
-/// own.
+/// Whether physical memories `pms` are a trace of writes of the CPUs' processors: each memory
+/// follows the one before it through one CPU's write as its model relates it, which may change
+/// several words, judged at that memory (`cpu_wrote`). What the CPUs cache stays as it is through
+/// the trace: a fill is a step of its own.
 pub open spec fn cpus_wrote<C: CacheModel>(
     st: State,
     s: ShootdownProtocol::State,
