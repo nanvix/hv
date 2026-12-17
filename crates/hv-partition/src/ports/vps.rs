@@ -1400,7 +1400,9 @@ pub trait Vps: Sized {
 
     /// Asserts `vector` for one VP. Setup and stage A use the incoming view. For finalized
     /// stage B the receiver and receipt come from the same APIC hold, even for a fixed drop, and
-    /// the receiver differs from the record only in its vLAPIC registers and pending events.
+    /// the receiver differs from the record only in its vLAPIC registers and pending events. `me`
+    /// is the calling CPU's directory index, as for `hold`: a runner observed on another CPU is
+    /// kicked, but not one observed on `me`.
     fn assert(&mut self, p: u16, i: u32, vector: u32, me: u32) -> (r: Ghost<(Vp, Receipt)>)
         requires
             old(self).wf(),
