@@ -501,9 +501,11 @@ impl Cpu {
     /// holds) in a block that `finish` took from `entered`: the shadow failed the checks, so the
     /// guest didn't run, or the state that its exit saved fails them, falls outside the form that
     /// hv-virt's view reads, or breaks what a child's run keeps. Only what `saved` holds comes back
-    /// (the checked guest-state fields, the general registers, RSP, and IA32_SYSENTER_CS): the soft
-    /// registers (CR2, DR0 to DR3, and DR6) and IA32_SPEC_CTRL keep what the run left in them. The
-    /// exit is unsupported, with the processor's exit reason (`reason`) for hv's statistics.
+    /// (the checked guest-state fields, the general registers, RSP, and IA32_SYSENTER_CS): every
+    /// other field stays as `finish` passed it, the soft registers (CR2, DR0 to DR3, and DR6) and
+    /// IA32_SPEC_CTRL included, which for a child hold what its run left in them. The exit is
+    /// unsupported, with reason `u32::MAX`. hv's statistics count `reason` instead: the processor's
+    /// exit reason, or 0 where the shadow failed the checks, so that no exit reached it.
     fn restore(
         &self,
         block: &mut Block,
