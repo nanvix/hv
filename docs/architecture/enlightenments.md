@@ -265,9 +265,10 @@ sequenceDiagram
   mark, so a flush that saw the bit set had marked the target before that take, and the target invalidates before it
   resumes.
 - hv decodes a call as hv-spec's `abi::child::call` has it (`child::call::flush`): its code and control word first,
-  then where its input is, then its flags and targets, failing as [the ABI](../abi.md#enlightenment-fast-paths) lists. It takes the
-  forms with a processor mask so far; the `Ex` forms' sparse VP sets come next, and nothing calls the decoder until
-  the flush calls are wired into the run.
+  then where its input is, then its flags and targets, failing as [the ABI](../abi.md#enlightenment-fast-paths) lists. An
+  `Ex` form's sparse VP set is checked whole, its format and its bank count against the variable header, and then
+  read bank by bank; its banks from 4 up name VP indexes from 256 up, where no VP can be, so the decoder keeps only
+  the first four. Nothing calls the decoder until the flush calls are wired into the run.
 - It needs no vLAPIC, so this fast path comes first, with the hypercall page.
 
 ### IPIs
