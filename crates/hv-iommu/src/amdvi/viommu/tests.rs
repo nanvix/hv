@@ -1,6 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_mm::table::iommu::register_bytes;
+
 use super::*;
 use crate::amdvi::sim::Sim;
 
@@ -109,4 +111,86 @@ fn refuses_a_block_whose_registers_the_ports_dont_reach() {
             offset: 0xec,
         })
     );
+}
+
+#[test]
+fn keeps_each_enabled_region_whole() {
+    let kept = units(0x10, &[BOTH]).unwrap();
+    assert_eq!(
+        kept,
+        [
+            Unit {
+                base: 0x1_3000_0000,
+                size: VF_UNIT,
+            },
+            Unit {
+                base: 0x1_3800_0000,
+                size: VF_UNIT,
+            },
+            Unit {
+                base: 0xfd40_0000,
+                size: CNTL_UNIT,
+            },
+        ]
+    );
+    let bytes: Vec<u64> = kept.iter().map(|unit| register_bytes(unit.size)).collect();
+    assert_eq!(bytes, [0x800_0000, 0x800_0000, 0x40_0000]);
+    // A disabled region doesn't decode, whatever its base: hv keeps nothing for it.
+    let control = Block {
+        vf: 0,
+        vf_enabled: false,
+        ..BOTH
+    };
+    let off = Block {
+        cntl_enabled: false,
+        ..control
+    };
+    assert_eq!(units(0x10, &[off, control]), Ok(vec![kept[2]]));
+}
+
+#[test]
+fn refuses_an_enabled_region_at_base_0() {
+    let cases = [
+        (Block { vf: 0, ..BOTH }, false),
+        (Block { cntl: 0, ..BOTH }, true),
+    ];
+    for (block, control) in cases {
+        assert_eq!(
+            units(0x10, &[BOTH, block]),
+            Err(Refusal::Base {
+                device_id: 0x10,
+                control,
+            })
+        );
+    }
+}
+
+#[test]
+fn says_why_it_refuses() {
+    let lines = [
+        (
+            Refusal::List { device_id: 0x10 },
+            "the capability list of the IOMMU at DeviceID 0x0010 points into the configuration \
+             header or doesn't end within 48 capabilities",
+        ),
+        (
+            Refusal::Block {
+                device_id: 0x10,
+                offset: 0xec,
+            },
+            "the IOMMU at DeviceID 0x0010 has a vIOMMU block at 0xec, where the configuration \
+             ports don't reach its base registers",
+        ),
+        (
+            Refusal::Base {
+                device_id: 0x10,
+                control: true,
+            },
+            "firmware enabled the vIOMMU's Virtual Function Control MMIO region of the IOMMU at \
+             DeviceID 0x0010 at base 0",
+        ),
+    ];
+    for (refusal, line) in lines {
+        assert_eq!(refusal.to_string(), line);
+    }
 }

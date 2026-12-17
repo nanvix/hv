@@ -759,7 +759,7 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
         decreases n - i,
     {
         let res = &iommus[i];
-        match start::check(&res.regs, res.window, res.hat_dis) {
+        match start::check(&res.regs, res.window, res.hat_dis, res.viommu) {
             Ok(()) => {},
             Err(refusal) => return Err(Error::Iommu(i, refusal)),
         }
