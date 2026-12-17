@@ -406,8 +406,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     world-switch; review of that order, and the reconciliation of hv-spec's CPUs with the listed ones, stay open, and
     H1 and its IOMMU analog at the start, and the empty cache of a listed CPU that never runs a guest, stay
     hypotheses. The running clause's hv-spec side at a hold's end: the run loop may take each CPU inside a partition
-    to be the protocol's (`settle`), and the table refines that state, which keeps hv-spec's invariant
-    (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544), world-switch. The running clause's assembly at
+    to be the protocol's (`settle`), and the table runs that state, which keeps hv-spec's invariant
+    (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544), world-switch. hv-spec's state there is the
+    table's view, which keeps every child VP `Idle`, with what the dispatches run laid over it: their VPs `Running`
+    and their CPUs in the child (`runs`, which `unrun` undoes, #2438). The running clause's assembly at
     a hold's end, from hv-spec's state that the call and the other CPUs' VP switches give, settled to the protocol's
     view (`lemma_running_hold`, #1563), world-switch. Trusted rows vouch for each CPU's trace through a hold, naming
     `o1::hold::build`'s steps (hv's caches through a hold, #1534, world-switch), and for each IOMMU's, naming
@@ -415,7 +417,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     through a hold since A8d, #2037): the traces stay assumptions of the proofs.
 - **Open.**
   - The rest of the run loop's induction. Of the running clause, the glue still owes: the order of the other CPUs' VP
-    switches during a hold, each taken at its `enter`, where hv-spec enables it; each CPU's case, stayed or switched,
+    switches during a hold, each taken at its `enter`, where hv-spec enables it, with the VPs that hv-spec's state lays
+    over the table's view those whose slots the dispatches hold; and a dispatch's exit taken at its park, where its
+    slot is released, rather than at the CPU's next enter (#2438); each CPU's case, stayed or switched,
     with a CPU's context being its last VM entry's until `shootdown::enter` puts it inside the next partition; and a
     switched CPU's VP and EPT pointer. Since #2375, TRUSTED.md states the pointer up to the block that the CPU enters:
     the entry's EPT pointer names the root that `shootdown::enter` took, that block's nested root, which hv-vp's run

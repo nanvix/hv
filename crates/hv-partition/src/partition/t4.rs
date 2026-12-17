@@ -10,6 +10,11 @@
 //! the run loop takes hv-spec's view of each CPU that is inside a partition to be the protocol's
 //! (`settle`, `lemma_settle`), however the call and the other CPUs moved the generations and the
 //! history meanwhile.
+//!
+//! The table holds every child's VPs idle (`wf`): dispatches don't take its lock. hv-spec's state
+//! is the table's view with what the dispatches run laid over it: the VPs that they run are
+//! `Running`, and their CPUs inside them (`runs`, which `unrun` undoes). A state that the table
+//! refines runs none, so the table runs it too (`lemma_unrun`).
 
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::proofs::{lemma_caches, lemma_cpu_tlbs, lemma_inv_tlbs_cpus};
@@ -18,13 +23,36 @@ use hv_spec::env::caches_settle;
 use hv_spec::env::proofs::lemma_caches_settle_inv;
 use hv_spec::invariant::{inv, inv_tlbs};
 use hv_spec::prim::*;
-use hv_spec::state::{IotlbEntry, State, TlbEntry};
+use hv_spec::state::{IotlbEntry, Partition, RunState, State, TlbEntry, Vp};
 use vstd::prelude::*;
 
 use super::spec::*;
 use super::*;
 
 verus! {
+
+/// VPs `vps`, each idle.
+pub open spec fn idled(vps: Map<VpIndex, Vp>) -> Map<VpIndex, Vp> {
+    Map::new(vps.dom(), |i: VpIndex| Vp { run: RunState::Idle, ..vps[i] })
+}
+
+/// hv-spec's state `st` with every child's VPs idle, as the table holds them: what the dispatches
+/// run, which `st` lays over the table's view, taken off. The CPUs keep their modes, which the
+/// table doesn't constrain.
+pub open spec fn unrun(st: State) -> State {
+    State {
+        partitions: Map::new(
+            st.partitions.dom(),
+            |p: PartitionId|
+                if p == ROOT {
+                    st.partitions[p]
+                } else {
+                    Partition { vps: idled(st.partitions[p].vps), ..st.partitions[p] }
+                },
+        ),
+        ..st
+    }
+}
 
 /// hv-spec's state `st` with each of its CPUs that protocol state `s` has inside a partition taken
 /// to be the protocol's (`abs_cpu`, over history `h`), in the mode that `st` gives it, and the
@@ -53,6 +81,38 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& s.ops == self.cpus.ops()
         &&& s.gens == self.cpus.gens()
         &&& s.last == self.cpus.last()
+    }
+
+    /// The table refines hv-spec's state `st` with what the dispatches run taken off (`unrun`):
+    /// `st` is the table's view with the VPs that the dispatches run `Running`, and the CPUs that
+    /// run them inside them.
+    pub open(super) spec fn runs(&self, st: State) -> bool {
+        self.refines(unrun(st))
+    }
+
+    /// A state that the table refines runs no child VP, so it's its own view (`unrun`), and the
+    /// table `runs` it.
+    pub proof fn lemma_unrun(&self, st: State)
+        requires
+            self.refines(st),
+        ensures
+            unrun(st) == st,
+            self.runs(st),
+    {
+        let u = unrun(st);
+        assert forall|p: PartitionId| #[trigger]
+            st.partitions.contains_key(p) implies u.partitions[p] == st.partitions[p] by {
+            if p != ROOT {
+                let vps = st.partitions[p].vps;
+                assert(vps == self.vps.vps(p));
+                assert forall|i: VpIndex| #[trigger] vps.contains_key(i) implies idled(vps)[i]
+                    == vps[i] by {
+                    assert(self.vps.vps(p)[i].run is Idle);
+                }
+                assert(idled(vps) =~= vps);
+            }
+        }
+        assert(u.partitions =~= st.partitions);
     }
 
     /// The caches that the CPUs really hold are `reads`, as far as T4 needs, while the table refines
@@ -184,8 +244,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.lemma_t4(st, s, reads);
     }
 
-    /// When a call returns, the table that refines `st` also refines the state that `settle` gives,
-    /// in which each CPU that protocol state `s` has inside a partition is the protocol's: hv-spec
+    /// When a call returns, the table that `runs` `st` also runs the state that `settle` gives, in
+    /// which each CPU that protocol state `s` has inside a partition is the protocol's: hv-spec
     /// allows that state then (`caches_settle`), and its invariant holds. Each such CPU, inside the
     /// partition that `st` has it run, meets hv-spec's invariant for its cache by the protocol's
     /// (`lemma_cpu_tlbs`), and the others keep theirs. That gives `system_ok`'s running clause at a
@@ -193,7 +253,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// steps did to the generations and the history.
     pub proof fn lemma_settle(&self, st: State, s: ShootdownProtocol::State)
         requires
-            self.refines(st),
+            self.runs(st),
             inv(st),
             protocol_ok(s),
             self.agrees(s),
@@ -202,7 +262,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     ==> s.local[c].phase == (Phase::Inside { p: st.running(c).partition })),
         ensures
             caches_settle(st, settle(st, s, self.history())),
-            self.refines(settle(st, s, self.history())),
+            self.runs(settle(st, s, self.history())),
             inv(settle(st, s, self.history())),
             forall|c: CpuId| #[trigger]
                 settle(st, s, self.history()).cpus.contains_key(c) && s.local[c].phase is Inside
@@ -214,6 +274,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         let h = self.history();
         let st2 = settle(st, s, h);
+        let u = unrun(st);
         self.cpus.lemma_view();
         assert(st2.cpus.dom() =~= st.cpus.dom());
         // As in `lemma_t4`: between calls, no unmap or retirement is in progress, the protocol's
@@ -224,6 +285,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         assert forall|p: PartitionId| #[trigger]
             st2.partitions.contains_key(p) <==> s.ops.contains_key(p) && s.ops[p] is Live by {
+            assert(u.partitions.contains_key(p) == st.partitions.contains_key(p));
             if s.ops.contains_key(p) && s.ops[p] is Live {
                 assert(self.cpus.generation(p) is Some);
             }
@@ -233,7 +295,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             &&& h.contains_key((p, s.gens[p]))
             &&& h[(p, s.gens[p])] == st2.aspace(p)
         } by {
-            self.lemma_covered(st, p, 0);
+            assert(u.partitions.contains_key(p));
+            self.lemma_covered(u, p, 0);
         }
         // Each CPU inside a partition meets hv-spec's invariant for its cache by the protocol's,
         // and the others keep `st`'s, which settling doesn't touch.
@@ -251,7 +314,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         lemma_inv_tlbs_cpus(st2);
         lemma_caches_settle_inv(st, st2);
-        assert(self.represents(st2));
+        // Settling changes only the CPUs, which the table holds only by their identifiers.
+        assert(unrun(st2).partitions =~= u.partitions);
+        assert(unrun(st2) == State { cpus: st2.cpus, ..u });
+        assert(self.represents(unrun(st2)));
         assert forall|c: CpuId| #[trigger]
             st2.cpus.contains_key(c) && s.local[c].phase is Inside implies {
             &&& st2.cpus[c] == abs_cpu(s, h, c, st2.cpus[c].mode)

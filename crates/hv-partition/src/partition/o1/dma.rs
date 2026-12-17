@@ -21,6 +21,7 @@ use hv_spec::theorems::proofs::lemma_inv_t2;
 use vstd::prelude::*;
 
 use super::*;
+use crate::partition::t4::unrun;
 
 verus! {
 
@@ -72,7 +73,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         a: PhysAddr,
     )
         requires
-            self.refines(st),
+            self.runs(st),
             inv(st),
             agrees(pm, self.domain().memory()),
             i < self.domain().units(),
@@ -103,7 +104,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         caches: spec_fn(nat) -> I::Cache,
     )
         requires
-            self.refines(st),
+            self.runs(st),
             inv(st),
             self.mem_ok::<C>(pm),
             agrees(pm, self.domain().memory()),
@@ -126,7 +127,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 );
             self.lemma_device_write(st, pm, i, caches(i), a);
         }
-        self.lemma_unowned_writes::<C>(st, pm, pm2);
+        self.lemma_unowned_writes::<C>(unrun(st), pm, pm2);
     }
 }
 
