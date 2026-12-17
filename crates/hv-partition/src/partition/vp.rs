@@ -48,9 +48,9 @@ use page::dirty_name;
 use page::{DIRTY_MAX, dirty_fields};
 #[cfg(verus_only)]
 use spec::{
-    hold_failed, in_use, lists, named, names_of, pairs_valid, refreshed, reg_value, regs_of,
-    set_registers, state_out, taken, targets_found, targets_mapped, targets_rooted, tsc_target_of,
-    valid_all, written,
+    dirty_list, hold_failed, in_use, lists, named, names_of, pairs_valid, refreshed, reg_value,
+    regs_of, set_registers, state_out, taken, targets_found, targets_mapped, targets_rooted,
+    tsc_target_of, valid_all, written,
 };
 
 mod apic;
@@ -1079,20 +1079,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost vp = self.vps.vps(p as nat)[index as nat];
         let slot = i as u16;
         proof {
-            proofs::lemma_register_slot(before, pre, v);
-            crate::partition::o1::call::lemma_kept_refl(before);
+            proofs::lemma_held_at(before, *self, pre, lin, p as nat, index as nat, held);
         }
         self.vps.copy_registers(slot, index, page);
-        let mut fields = [(0u32, 0u128);DIRTY_MAX];
-        let n = match dirty_fields(page, &mut fields) {
+        let mut fields: [(u32, u128); DIRTY_MAX] = blank();
+        let n = match page_fields(page, &mut fields) {
             Some(n) => n,
             None => {
-                if held {
-                    self.vps.release();
-                    proof {
-                        proofs::lemma_refreshed(before, *self, pre, v);
-                    }
-                }
+                self.release_held(
+                    Ghost(p),
+                    Ghost(index),
+                    held,
+                    Ghost(pre),
+                    Ghost(before),
+                    Ghost(lin),
+                );
                 return (
                     Err(Error::Invalid(Reason::Parameter)),
                     Ghost(lin),
@@ -1101,31 +1102,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 );
             },
         };
-        let all: &[(u32, u128)] = &fields;
-        let changed = &all[..n];
+        let changed = fields_prefix(&fields, n, Ghost(page@));
         proof {
-            assert(changed@ == all@.take(n as int));
-            assert forall|k: int| #![trigger changed@[k]] 0 <= k < changed@.len() implies V::known(
-                changed@[k].0 as nat,
-            ) && changed@[k].0 != TSC && changed@[k].0 != INTERRUPT_STATE && changed@[k].0
-                != name::PENDING_INTERRUPTION.0 by {
-                assert(dirty_name(changed@[k].0 as nat));
-            }
-            assert(lists::<V>(pairs@, changed@));
+            proofs::lemma_dirty_lists::<V>(pairs@, changed@);
         }
-        let state = match lookup(changed, RIP) {
-            Some(_) => {
-                let value = self.vps.get(slot, index, INTERRUPT_STATE);
-                Some(value - value % 2)
-            },
-            None => None,
-        };
+        let state = rip_shadow(&self.vps, slot, index, changed);
         let ghost (d, pr) = (regs_of(changed@), regs_of(pairs@));
         let ghost call = set_registers::<V>(lin, v, pr, d);
         proof {
             assert(lin.vp(v) == vp);
             proofs::lemma_taken_written::<V>(vp, d, state, pr);
-            assert(lists::<V>(Seq::empty(), changed@));
             proofs::lemma_partition_registers_written::<V>(pairs@, changed@, state);
             proofs::lemma_page_regs_valid(pre, v, vp, call->regs);
         }
@@ -1137,12 +1123,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             state,
         ) || !regs::values_ok(&self.vps, slot, index, pairs, changed, state) || target.is_err()
             || tsc_target.is_err() {
-            if held {
-                self.vps.release();
-                proof {
-                    proofs::lemma_refreshed(before, *self, pre, v);
-                }
-            }
+            self.release_held(Ghost(p), Ghost(index), held, Ghost(pre), Ghost(before), Ghost(lin));
             return (
                 Err(Error::Invalid(Reason::RegisterValue)),
                 Ghost(lin),
@@ -1693,6 +1674,75 @@ fn lookup(pairs: &[(u32, u128)], name: u32) -> (r: Option<u128>)
         proofs::lemma_regs_of_absent(pairs@, name as nat);
     }
     None
+}
+
+/// The interrupt state that a dirty RIP among the register page's fields `changed` takes for VP
+/// `i` of child `p`, which is still: the VP's, with its STI/MOV SS shadow clear, as
+/// `spec::written` writes it; `None` if RIP isn't dirty. Its own query keeps what `lookup` and
+/// `Vps::get` state out of the calls' queries.
+fn rip_shadow<V: Vps>(vps: &V, p: u16, i: u32, changed: &[(u32, u128)]) -> (r: Option<u128>)
+    requires
+        vps.wf(),
+        vps.vps(p as nat).contains_key(i as nat),
+        spec::still(*vps, p as nat, i as nat),
+        V::known(INTERRUPT_STATE as nat),
+    ensures
+        r is Some == regs_of(changed@).contains_key(RIP as nat),
+        r matches Some(value) ==> value as int == spec::without_shadow(
+            reg_value::<V>(vps.vps(p as nat)[i as nat].regs, INTERRUPT_STATE as nat),
+        ),
+{
+    match lookup(changed, RIP) {
+        Some(_) => {
+            let value = vps.get(p, i, INTERRUPT_STATE);
+            Some(value - value % 2)
+        },
+        None => None,
+    }
+}
+
+/// What `page_fields` wrote into `fields` of register page `page`, its first `n`: the page's dirty
+/// fields, which name distinct registers. The VP calls state what the array holds through its
+/// value, as `page_fields` gives it, rather than through the view of a slice of it, which a call's
+/// own query would have to relate to the array after `dirty_fields` wrote it, at much cost. The
+/// fact stays opaque in the calls, whose queries would otherwise unfold the prefix of the array.
+#[verifier::opaque]
+spec fn fields_out(fields: [(u32, u128); DIRTY_MAX], n: int, page: Seq<u8>) -> bool {
+    &&& 0 <= n <= DIRTY_MAX
+    &&& regs_of(fields@.take(n)) == dirty(page)
+    &&& forall|k: int| 0 <= k < n ==> dirty_name(#[trigger] fields@[k].0 as nat)
+    &&& forall|a: int, b: int|
+        #![trigger fields@[a], fields@[b]]
+        0 <= a < b < n ==> fields@[a].0 != fields@[b].0
+}
+
+/// `page::dirty_fields`, with what it wrote as one fact (`fields_out`).
+fn page_fields(page: &Page, fields: &mut [(u32, u128); DIRTY_MAX]) -> (r: Option<usize>)
+    ensures
+        r is Some == dirty_wf(page@),
+        r matches Some(n) ==> fields_out(*final(fields), n as int, page@),
+{
+    let r = dirty_fields(page, fields);
+    proof {
+        reveal(fields_out);
+    }
+    r
+}
+
+/// The register page's dirty fields that `page_fields` wrote into `fields`, its first `n`.
+fn fields_prefix(fields: &[(u32, u128); DIRTY_MAX], n: usize, Ghost(page): Ghost<Seq<u8>>) -> (r:
+    &[(u32, u128)])
+    requires
+        fields_out(*fields, n as int, page),
+    ensures
+        regs_of(r@) == dirty(page),
+        dirty_list(r@),
+{
+    proof {
+        reveal(fields_out);
+    }
+    let all: &[(u32, u128)] = fields;
+    vstd::slice::slice_subrange(all, 0, n)
 }
 
 /// An array of `N` pairs, by name and value, for a call to fill before it reads them. A call's own
