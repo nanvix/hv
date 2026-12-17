@@ -2,9 +2,10 @@
 // Licensed under the MIT License.
 
 //! A simulated remapping unit for host tests, with the capabilities of QEMU's intel-iommu
-//! (docs/nested-probe.md). It completes each command at once, unless it's stuck, and has QEMU's
-//! one fault-recording register. Its invalidation queue and status words are host memory
-//! ([`Pages`], [`Word`]): a "physical address" is a host address.
+//! (docs/nested-probe.md). It completes each command at once, unless it's stuck. It has QEMU's
+//! one fault-recording register, or the CAP_REG.NFR + 1 that a test gives it. Its invalidation
+//! queue and status words are host memory ([`Pages`], [`Word`]): a "physical address" is a host
+//! address.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::boxed::Box;
@@ -27,11 +28,16 @@ pub const QEMU_CAP: u64 = 0x80d2_008c_222f_0606;
 
 pub const QEMU_ECAP: u64 = 0xf42;
 
-/// QEMU's fault-recording register (CAP_REG.FRO).
+/// QEMU's fault-recording register (CAP_REG.FRO), where the unit's records start.
 pub const QEMU_FRCD: usize = 0x220;
 
-/// FSTS_REG.PPF.
+/// The most fault-recording registers that the unit can have.
+const MAX_FRCDS: usize = 32;
+
+/// FSTS_REG.PPF, and FRI: the fault-recording register that the first pending fault went to.
 const PPF: u32 = 1 << 1;
+
+const FRI: u32 = 0xff << 8;
 
 /// FECTL_REG.IP: a fault event is pending. Software can't write it.
 pub const IP: u32 = 1 << 30;
@@ -47,8 +53,11 @@ pub struct Sim {
     /// The values written to GCMD_REG, in order.
     pub commands: RefCell<Vec<u32>>,
     pub fsts: Cell<u32>,
-    /// The fault-recording register: its low and high halves.
-    pub frcd: Cell<(u64, u64)>,
+    /// The fault-recording registers, the first CAP_REG.NFR + 1 of which the unit has: their low
+    /// and high halves.
+    pub frcd: [Cell<(u64, u64)>; MAX_FRCDS],
+    /// The fault-recording register that the unit fills next.
+    pub next_frcd: Cell<usize>,
     /// IQA_REG, and the queue's head and tail slots.
     pub iqa: Cell<u64>,
     pub head: Cell<u64>,
@@ -71,22 +80,56 @@ pub struct Sim {
 
 impl Sim {
     /// Records a fault from the requester in `hi`'s bits 15:0, as QEMU does: it drops the fault
-    /// while FSTS_REG.PFO is set, or while the record holds a fault from the same requester; it
-    /// sets PFO if the record holds another requester's fault; and otherwise it fills the record
-    /// and sets FSTS_REG.PPF.
+    /// while FSTS_REG.PFO is set, or while a record holds a fault from the same requester; it
+    /// sets PFO if the record that it fills next holds another requester's fault; and otherwise
+    /// it fills that record, sets FSTS_REG.PPF (and FRI, to name the record, if PPF was clear),
+    /// and moves on to the following record, wrapping around.
     pub fn record_fault(&self, lo: u64, hi: u64) {
-        let (_, held) = self.frcd.get();
-        let pending = held >> 63 != 0;
-        if self.fsts.get() & PFO != 0 || pending && held & 0xffff == hi & 0xffff {
+        let records = self.records();
+        let next = self.next_frcd.get();
+        let folded = records
+            .iter()
+            .filter_map(pending)
+            .any(|held| held & 0xffff == hi & 0xffff);
+        if self.fsts.get() & PFO != 0 || folded {
             return;
         }
-        if pending {
+        if pending(&records[next]).is_some() {
             self.fsts.set(self.fsts.get() | PFO);
-        } else {
-            self.frcd.set((lo, hi | 1 << 63));
-            self.fsts.set(self.fsts.get() | PPF);
+            return;
         }
+        records[next].set((lo, hi | 1 << 63));
+        if self.fsts.get() & PPF == 0 {
+            let fri = (next as u32) << 8;
+            self.fsts.set(self.fsts.get() & !FRI | fri | PPF);
+        }
+        self.next_frcd.set((next + 1) % records.len());
     }
+
+    /// CAP_REG.
+    fn cap(&self) -> u64 {
+        (QEMU_CAP | self.extra_cap.get()) & !self.missing_cap.get()
+    }
+
+    /// The unit's fault-recording registers: CAP_REG.NFR + 1 of them.
+    fn records(&self) -> &[Cell<(u64, u64)>] {
+        let n = (self.cap() >> 40 & 0xff) as usize + 1;
+        assert!(n <= MAX_FRCDS, "{n} fault-recording registers");
+        &self.frcd[..n]
+    }
+
+    /// The fault-recording register that holds byte `offset` of the registers, if any, and the
+    /// byte's offset within it.
+    fn record_at(&self, offset: usize) -> Option<(&Cell<(u64, u64)>, usize)> {
+        let byte = offset.checked_sub(QEMU_FRCD)?;
+        Some((self.records().get(byte / 16)?, byte % 16))
+    }
+}
+
+/// The high half of the fault-recording register `record`, if it holds a fault (F, bit 127).
+fn pending(record: &Cell<(u64, u64)>) -> Option<u64> {
+    let (_, hi) = record.get();
+    (hi >> 63 != 0).then_some(hi)
 }
 
 impl sealed::Sealed for &Sim {}
@@ -118,14 +161,16 @@ impl Bus for &Sim {
 
     fn read64(&self, offset: usize) -> u64 {
         match offset {
-            CAP => (QEMU_CAP | self.extra_cap.get()) & !self.missing_cap.get(),
+            CAP => self.cap(),
             ECAP => QEMU_ECAP,
             IQH => self.head.get() << 4,
             IQT => self.tail.get() << 4,
             IQA => self.iqa.get(),
-            QEMU_FRCD => self.frcd.get().0,
-            o if o == QEMU_FRCD + 8 => self.frcd.get().1,
-            _ => panic!("64-bit read of {offset:#x}"),
+            _ => match self.record_at(offset) {
+                Some((record, 0)) => record.get().0,
+                Some((record, 8)) => record.get().1,
+                _ => panic!("64-bit read of {offset:#x}"),
+            },
         }
     }
 
@@ -148,13 +193,18 @@ impl Bus for &Sim {
                     self.pmen.set(value | prs);
                 }
             }
-            o if o == QEMU_FRCD + 12 => {
-                assert_eq!(value, 1 << 31, "FRCD write {value:#x}");
-                let (lo, hi) = self.frcd.get();
-                self.frcd.set((lo, hi & !(1 << 63)));
-                self.fsts.set(self.fsts.get() & !PPF);
-            }
-            _ => panic!("32-bit write of {offset:#x}"),
+            _ => match self.record_at(offset) {
+                Some((record, 12)) => {
+                    assert_eq!(value, 1 << 31, "FRCD write {value:#x}");
+                    let (lo, hi) = record.get();
+                    record.set((lo, hi & !(1 << 63)));
+                    // PPF stays set while another record holds a fault.
+                    if self.records().iter().all(|r| pending(r).is_none()) {
+                        self.fsts.set(self.fsts.get() & !PPF);
+                    }
+                }
+                _ => panic!("32-bit write of {offset:#x}"),
+            },
         }
     }
 
