@@ -341,16 +341,19 @@ table is in one of them. No table is dropped and unreleased between calls, since
 processor's own writes to the tables that it walks change nothing there (the model's `walk_write`): EPT's walks write
 nothing, and NPT's, from N_CR3 or resumed below a cached entry (hv-hwspec's `npt_walk_may_write`), set accessed and
 dirty bits that hv's entries already set (`npt::cache::lemma_walk_write`). The models judge each write at the memory
-of its time, so `lemma_system_writes` takes a trace of single hardware writes between calls (`hardware_writes`): each
-step one CPU's write, as its backend's model says (the cache model's `writes`: `guest_writes` under VMX, and
-`svm_may_access` and `npt_walk_may_write` under SVM), or devices' writes, as `dma_may_access` says. Over a trace of
-the CPUs' writes, what a guest may write reads memory only through hv's tables (`lemma_may_write_kept`), so the trace
-changes only what the guests may write at its first memory (`guests_wrote`, `lemma_cpus_wrote`).
+of its time, so `lemma_system_writes` takes a trace of hardware's writes between calls (`hardware_writes`), with the
+CPUs' caches and contexts and the IOMMUs' caches fixed through it. Each step is one CPU's single write, as its
+backend's model says (the cache model's `writes`: `guest_writes` under VMX, and `svm_may_access` and
+`npt_walk_may_write` under SVM), or devices' writes, which may change many words, each as `dma_may_access` allows at
+the memory before the step; `lemma_system_writes` checks the trace step by step. A trace of the CPUs' writes alone
+gives more, a bound from its first memory to its last: what a guest may write reads memory only through hv's tables
+(`lemma_may_write_kept`), so the trace changes only what the guests may write at its first memory (`guests_wrote`,
+`lemma_cpus_wrote`).
 The rest is the composition's:
 
 | Obligation | Checked by |
 |---|---|
-| Physical memory changes only by writes that a model allows: hv's stores, as its tables' history records them; a guest's, where `may_access` allows (the cache model's `may_write`); a processor's own writes to the tables that it walks (`walk_write`: none under VMX, and under SVM NPT's accessed and dirty updates, `npt_walk_may_write`); a device's, where `dma_may_access` allows | TRUSTED: `DirectMem`'s rows and the hardware models. hv-partition derives where guests' and their walks' writes land from the models, over a trace of single writes judged at the memory of its time (`lemma_cpus_wrote`, `lemma_system_writes`, #2384) |
+| Physical memory changes only by writes that a model allows: hv's stores, as its tables' history records them; a guest's, where `may_access` allows (the cache model's `may_write`); a processor's own writes to the tables that it walks (`walk_write`: none under VMX, and under SVM NPT's accessed and dirty updates, `npt_walk_may_write`); a device's, where `dma_may_access` allows | TRUSTED: `DirectMem`'s rows and the hardware models. hv-partition derives where guests' and their walks' writes land from the models, step by step over a trace of hardware's writes, each judged at the memory of its time (`lemma_cpus_wrote`, `lemma_system_writes`, #2384). Open: the run loop doesn't supply that trace yet, since nothing calls `lemma_system_writes` |
 | hv writes an EPT's tables only through hv-paging's `DirectMem`, each store landing as the history records, and uses their frames for nothing else meanwhile | TRUSTED: `DirectMem`'s rows; review |
 | A dropped table mapped nothing when it was dropped, and nothing takes it for another use until the unmap's invalidation has finished | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them in the pool, where no take reaches them until then |
 | The root's EPT tables are in frames of hv's own memory, as its root table is | Verified: hv-ept says which frames hold the root EPT's tables (#1065), and its port names them and their reserve, which `Partitions::new` checks is `Hv` (#1079); #680's adapter, on main, carries the sentence |

@@ -235,10 +235,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     review (see the hardware models under the assumptions). The cache model names each backend's relation for one such
     write (`writes`, with `lemma_writes`) and shows that what a guest may write doesn't depend on memory outside hv's
     tables (`lemma_may_write_kept`). So hv-partition derives `guests_wrote`, over the cache model's `may_write`, from a
-    trace of single writes, each judged at the memory of its time (`cpus_wrote`, `lemma_cpus_wrote`, #2384), and
-    `lemma_system_writes` takes such a trace of hardware's writes (`hardware_writes`), so the models are what's left
-    to trust. Walks that resume below cached entries are `svm::tlb`'s: a cached guest entry is a `LinearCached` mapping,
-    which `svm_may_access` gates (#1454's scope), and the nested walks' writes, resumed ones included, are #1826's
+    trace of the CPUs' single writes, each judged at the memory of its time (`cpus_wrote`, `lemma_cpus_wrote`, #2384),
+    and `lemma_system_writes` takes a trace of hardware's writes (`hardware_writes`), so the models are what's left to
+    trust once the run loop supplies that trace, which nothing does yet. Walks that resume below cached entries are
+    `svm::tlb`'s: a cached guest entry is a `LinearCached` mapping, which `svm_may_access` gates (#1454's scope), and
+    the nested walks' writes, resumed ones included, are #1826's
     (`npt_walk_may_write`), on main too. On VMX, `guest_writes` holds while Intel PT doesn't trace a guest, neither BTS
     nor PEBS runs, and the guest can't program the hardware feedback interface. hv keeps all of them from guests: the
     root's MSRs for them are sealed (above) and its IA32_XSS keeps PT's state clear; a child never sees PT, reaches
@@ -430,8 +431,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     switches, the CPU sets, and the holds outside VMCALLs. What other CPUs' fills read during a call needs no software
     walk of a child's EPT by hv to span an acknowledgment of an unmap's wait, which the walk's shootdown hold-off gives
     (`shootdown::withheld`, #929, world-switch). Physical memory changes only by the writes that a model allows; for
-    guests' writes and their walks', hv-partition derives it from the hardware models over a trace of single writes
-    (`lemma_cpus_wrote`), which `lemma_system_writes` takes, devices' writes included. Two cases outside the joint
+    guests' writes and their walks', hv-partition derives it from the hardware models: over a trace of the CPUs' single
+    writes, from its first memory to its last (`lemma_cpus_wrote`), and over a trace that includes devices' writes,
+    step by step (`lemma_system_writes`), which the run loop doesn't supply yet. Two cases outside the joint
     invariant, devices' writes and the IOMMUs' fills while a hide or reveal is midway, and DMA admitted before a hide's
     drain, rest on hv-iommu's lemmas and the order of hv's steps (#2387). The IOMMUs' caches at takeover rest on boot's
     traces, the units' in-order completion of the queue's descriptors, `Regs::new`'s handover assumption, and the threat

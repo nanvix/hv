@@ -23,10 +23,10 @@
 //! The hardware models judge each write at the memory of its time. The cache model names the
 //! backend's relation for one write (`writes`): EPT's is hv-hwspec's `guest_writes`, and NPT's
 //! `svm_may_access` and `npt_walk_may_write`. Over a trace of such writes (`cpus_wrote`), each
-//! changes a word that the guest may write at its time, which it may write at the trace's first
-//! memory too, since what a guest may write reads memory only through hv's tables
-//! (`lemma_may_write_kept`), or one that the processor's walks may write, which they leave as it
-//! was. So the trace gives `guests_wrote` over its first and last memories (`lemma_cpus_wrote`).
+//! word that a write changes is one that the guest may write at its time, which it may write at
+//! the trace's first memory too, since what a guest may write reads memory only through hv's
+//! tables (`lemma_may_write_kept`): the walks' writes leave the words that they write as they
+//! were. So the trace gives `guests_wrote` over its first and last memories (`lemma_cpus_wrote`).
 
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
 use hv_paging::cache::written_within;
@@ -564,8 +564,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     /// in frames that the guests that the CPUs run may write in its first memory, which holds every
     /// EPT's current memory: `hardware_wrote`'s guest clause, and `guests_wrote`, over its first
     /// and last memories. Each write is judged at the memory of its time (`lemma_cpu_write`), and
-    /// none lands in one of hv's frames (`lemma_guest_write`), so each memory of the trace holds
-    /// every EPT's current memory too (`lemma_unowned_ept_writes`).
+    /// changes no word in one of hv's frames (`lemma_guest_write`), so each memory of the trace
+    /// holds every EPT's current memory too (`lemma_unowned_ept_writes`).
     pub proof fn lemma_cpus_wrote<C: CacheModel<F = A::F>>(
         &self,
         st: State,

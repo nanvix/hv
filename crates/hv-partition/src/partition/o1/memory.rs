@@ -17,10 +17,11 @@
 //! (`cpus_ok`) don't depend on memory, so they stay too. Both kinds of write rest on the other
 //! kind's tables: a guest's write misses the IOMMUs' tables, and a device's write misses the EPTs'.
 //!
-//! The hardware models judge each write at the memory of its time, so the run loop gives a trace
-//! of hardware's writes (`hardware_writes`): each step one CPU's write, as its backend's model says
-//! (`cpu_wrote`), or devices' writes (`devices_wrote`). Each step changes only what
-//! `hardware_wrote` allows at the memory before it (`lemma_hardware_write`).
+//! The hardware models judge each write at the memory of its time, so `lemma_system_writes`
+//! takes a trace of hardware's writes (`hardware_writes`): each step one CPU's write, as its
+//! backend's model says (`cpu_wrote`), or devices' writes (`devices_wrote`). Each step changes
+//! only what `hardware_wrote` allows at the memory before it (`lemma_hardware_write`). The run
+//! loop doesn't supply that trace yet: nothing calls `lemma_system_writes`.
 
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
 use hv_paging::cache::{lemma_dead_ok_none, written_within};

@@ -413,8 +413,8 @@ processor model, and `o1` takes them from a cache model generic over the backend
   hv's tables: two physical memories that hold the current memory and read the dropped tables as not present let it
   write the same frames (`lemma_may_write_kept`, which is `lemma_translate_kept` under each root), so a run of writes
   that miss the tables is judged against the memory before it. hv-partition does so over a trace of such writes
-  (`cpus_wrote`, `lemma_cpus_wrote`), and the run loop's `lemma_system_writes` takes a trace whose steps are such
-  writes or devices' writes (`hardware_writes`).
+  (`cpus_wrote`, `lemma_cpus_wrote`), and `lemma_system_writes` takes a trace whose steps are such writes or devices'
+  writes (`hardware_writes`), which the run loop doesn't supply yet.
 
 The invalidation protocol's steps keep their meaning. Each CPU's part of the protocol keeps the nested root that it
 took for each partition, the root of the block that it enters the partition with, under which its proofs show the
