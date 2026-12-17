@@ -44,6 +44,7 @@ fn policies() -> Policies {
             xsaves: true,
             user_wait: true,
             hide_cet: false,
+            hide_tsc_msrs: false,
             topology: [0; 6],
             ext_topology: [0; 4],
         },
