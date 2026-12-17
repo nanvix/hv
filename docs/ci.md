@@ -249,10 +249,11 @@ restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, 
 the SVM list on 2026-12-07, and so did `svm-child-smoke`, whose AMD runners run its #DB delivery loop, which TCG
 skips. `svm-root-payloads`, the root test payloads under SVM, whose world case runs a child's VP through DispatchVp
 over `hv-svm`, joined the SVM list once lane run 48159874880 had passed it on all four of its AMD jobs (#2152); it
-boots no Linux, so it doesn't wait for #2144. `svm-root-azurelinux`, the Azure Linux root under SVM, is new to the
-lane too, but no list names it until it boots under KVM's nesting (#2144). `child-linux-hv1`, the minimal child
-with OpenVMM's HV#1 interface, whose VP index and reference time hv answers, joined the image list on 2026-12-15,
-once `main`'s RPMs had OpenVMM's opt-ins for them; `svm-child-linux-hv1` waits for #2144 too.
+boots no Linux, so it didn't wait for #2144. `svm-root-azurelinux`, the Azure Linux root under SVM, joined the AMD
+jobs' image list once the root's CPUID view stopped reporting the TSC-deadline timer, whose MSR AMD's table denies
+(#2144). `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface, whose VP index and reference time hv
+answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's opt-ins for them;
+`svm-child-linux-hv1`, which #2144 no longer blocks, isn't on the lane yet.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads

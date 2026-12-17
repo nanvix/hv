@@ -75,9 +75,9 @@ env:
   # UEFI firmware the hosted runners' nesting slows past its watchdog (docs/ci.md), stays out: a
   # dispatch can name it.
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent child-restart' }}
-  # The AMD jobs' image list, empty until the Linux root under SVM, svm-root-azurelinux, boots under
-  # KVM's nesting (#2144): a dispatch can name it.
-  SVM_IMAGES: ${{ inputs.svm-images || 'none' }}
+  # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
+  # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144).
+  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux' }}
 
 jobs:
   # The Linux images for the jobs' image-based scenarios, built once for the run on any
