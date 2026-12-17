@@ -397,6 +397,17 @@ pub proof fn lemma_loc_injective(m: nat, n: nat)
     lemma_loc(n);
 }
 
+/// The TLFS name by which hv answers a child's access to the MTRR at slot `k` in the run
+/// (`child::mtrr::spec::tlfs_name`) is the name of the register at that slot, which GetVpRegisters
+/// and SetVpRegisters read and write.
+pub proof fn lemma_mtrr_name(k: usize)
+    requires
+        k < 28,
+    ensures
+        crate::child::mtrr::spec::tlfs_name(k as int) == name_of(Loc::Mtrr(k)),
+{
+}
+
 /// A feature gate within `mask` stays within it.
 proof fn lemma_gate(on: bool, bits: u64, mask: u64)
     requires

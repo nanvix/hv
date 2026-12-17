@@ -32,6 +32,7 @@ use hv_ept::mtrr::Kind;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
 use hv_paging::nested::{MemType, Nested};
+use hv_partition::root::msr::Vendor;
 use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -864,6 +865,12 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
                 .iter()
                 .position(|&m| m == msr)
                 .is_some_and(|bit| self.policy & (1 << bit) != 0)
+    }
+
+    fn syscfg(&self) -> bool {
+        // The root's backend runs children on its own CPUs: SVM's on AMD's and Hygon's, which have
+        // SYSCFG, and VMX's on Intel's, which don't (`backend::pick`).
+        matches!(K::VENDOR, Vendor::Amd)
     }
 
     fn page_read(&self, msr: u32) -> u64 {
