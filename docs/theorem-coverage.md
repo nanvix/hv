@@ -1403,8 +1403,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   `svm-child-smoke`, whose test child switches no XSAVE state, and the scenarios that run children through DispatchVp
   under SVM run under nested SVM on the AMD development host's WHPX, as the orchestrator decided provisionally on
   2026-12-05 (#1666, svm-backend): `svm-root-payloads`, `svm-child-payload`, and `svm-child-linux` (#2150). The KVM
-  lane's AMD jobs run svm-probe, svm-smoke, svm-guest, svm-root-smoke, and svm-child-smoke (#1744, #1746), but not
-  yet `svm-root-payloads` (#2152), and the checks that only bare-metal AMD can make wait for an AMD machine (#2073).
+  lane's AMD jobs run svm-probe, svm-smoke, svm-guest, svm-root-smoke, and svm-child-smoke (#1744, #1746), and
+  `svm-root-payloads` (#2152), and the checks that only bare-metal AMD can make wait for an AMD machine (#2073).
 
 ## Assumptions and decisions the theorems rest on
 
