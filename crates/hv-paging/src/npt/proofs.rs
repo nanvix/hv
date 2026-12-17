@@ -10,6 +10,7 @@ use vstd::prelude::*;
 
 use hv_hwspec::addr::{PageSize, Perms, PhysMem};
 use hv_hwspec::bits::{bit, bits, mask};
+use hv_hwspec::svm::memtype::proofs::lemma_bare_metal;
 use hv_hwspec::svm::memtype::{NestedMemType, nested_memory_type, pat_index_type};
 use hv_hwspec::svm::npt::{
     NptCaps, NptTranslation, npt_entry_perms, npt_is_leaf, npt_levels, npt_present, npt_reserved,
@@ -48,22 +49,24 @@ pub proof fn lemma_host_type(m: MemType)
 }
 
 /// A guest access through a WB mapping of the guest's, under an NPT leaf whose type is `m`, the
-/// MTRRs' type of the address, gets `m`, as it would without nested paging: the root's leaves
-/// take the MTRRs' types, which start out as the physical MTRRs'. Through the guest's other types
-/// the result is bare metal's too, but for WC over WP, WT, or WB memory, which gives WC+, write
-/// combining that also probes the caches, where bare metal gives WC; both are uncacheable. Like
+/// MTRRs' type of the address, gets `m`, as it would without nested paging. Through the guest's
+/// other types the result is bare metal's too, but for WC over WP, WT, or WB memory, which gives
+/// WC+ where bare metal gives WC (hv-hwspec's `svm::memtype::proofs::lemma_bare_metal`). Like
 /// hv-hwspec's model, this covers accesses with the guest's paging on and caching enabled.
+///
+/// The root's leaves take the types that hv-ept's MTRR map gives its frames from the root's MTRRs,
+/// with SYSCFG and TOP_MEM2, as hv-hwspec's `svm::mtrr` gives the MTRRs' type of an address, with
+/// AMD's TOP_MEM2 default. Under SVM the root has no MTRRs of its own (§15.25.9): the ones that it
+/// reads and writes are hv's shadow, which starts out as the bootstrap processor's at boot, and hv
+/// never writes the physical MTRRs. So the leaves take the boot-time types, and `m` is the MTRRs'
+/// type wherever the root's MTRRs still give an address its boot-time type; a root MTRR write that
+/// changes the type retypes the leaves, and `svm::memtype::proofs`'s `lemma_cacheable_needs_all`
+/// and `lemma_wb_needs_all` bound the type after it.
 pub proof fn lemma_mtrr_typed(m: MemType)
     ensures
         nested_memory_type(NestedMemType::Wb, nested_type(m), nested_type(m)) == nested_type(m),
 {
-    match m {
-        MemType::Uncacheable => {},
-        MemType::WriteCombining => {},
-        MemType::WriteThrough => {},
-        MemType::WriteProtected => {},
-        MemType::WriteBack => {},
-    }
+    lemma_bare_metal(NestedMemType::Wb, nested_type(m));
 }
 
 /// The entry of hv's PAT that `pat_of` picks for `m` is one of its eight, and holds `m`.
