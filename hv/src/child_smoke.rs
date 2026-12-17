@@ -363,6 +363,11 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         false
     }
 
+    // The smoke test's partition covers no MSR, so its run never asks.
+    fn syscfg(&self) -> bool {
+        false
+    }
+
     // The smoke test's partition covers no MSR, so its run never calls these.
     fn page_read(&self, _: u32) -> u64 {
         0

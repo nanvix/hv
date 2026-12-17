@@ -1,0 +1,103 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use vstd::prelude::*;
+
+use hv_partition::root::mtrr::{
+    DEF_TYPE, FIX4K_C0000, FIX16K_80000, FIX16K_A0000, FIX64K_00000, MTRRCAP, PHYSBASE0,
+};
+use hv_virt::guest::spec::Guest;
+
+use super::{MTRR_CAP, SYSCFG};
+use crate::child::Handled;
+use crate::child::spec::gp;
+use crate::root::spec::{completed, edx_eax, with_edx_eax};
+use crate::vps::policy::Limits;
+use crate::vps::policy::spec::mtrr_allowed;
+use crate::vps::regs::Loc;
+use crate::vps::regs::spec::name_of;
+
+verus! {
+
+/// The index in a VP's record's `mtrrs` of MTRR `msr`, if hv keeps it, in the ABI's order
+/// (`record::Record::mtrrs`): IA32_MTRR_DEF_TYPE at 0, IA32_MTRR_PHYSBASEn and IA32_MTRR_PHYSMASKn
+/// of the 8 variable ranges at 1 + n and 9 + n, and the 11 fixed ranges from 17, in address order.
+pub open spec fn slot(msr: u32) -> Option<usize> {
+    if msr == DEF_TYPE {
+        Some(0usize)
+    } else if PHYSBASE0 <= msr < PHYSBASE0 + 16 {
+        let n = (msr - PHYSBASE0) as usize;
+        if n % 2 == 0 {
+            Some((1 + n / 2) as usize)
+        } else {
+            Some((9 + n / 2) as usize)
+        }
+    } else if msr == FIX64K_00000 {
+        Some(17usize)
+    } else if msr == FIX16K_80000 {
+        Some(18usize)
+    } else if msr == FIX16K_A0000 {
+        Some(19usize)
+    } else if FIX4K_C0000 <= msr < FIX4K_C0000 + 8 {
+        Some((20 + msr - FIX4K_C0000) as usize)
+    } else {
+        None
+    }
+}
+
+/// hv answers a child's accesses to MSR `msr` in the run where the partition's MSR policy covers
+/// it: IA32_MTRRCAP, SYSCFG, and the MTRRs that it keeps. It's opaque, as `access` is, so that the
+/// run's exit handling, which only routes them, doesn't unfold it.
+#[verifier::opaque]
+pub open spec fn answered(msr: u32) -> bool {
+    msr == MTRRCAP || msr == SYSCFG || slot(msr) is Some
+}
+
+/// Guest `g`, whose VP has MTRRs `mtrrs` and the limits `limits` that its CPUID table sets, once
+/// hv answers its RDMSR, or its WRMSR if `write`, of MSR `msr`, of `len` bytes, on CPUs that have
+/// SYSCFG if `syscfg`; the VP's MTRRs then; and what hv did:
+/// - IA32_MTRRCAP reads `MTRR_CAP`, and SYSCFG 0 where the CPUs have it;
+/// - an MTRR that hv keeps reads its value, and a WRMSR of EDX:EAX sets it where SetVpRegisters
+///   would take that value for its register (`vps::policy::spec::mtrr_allowed`);
+/// - the reads and writes that complete complete the instruction; the others raise #GP and leave
+///   the guest and the MTRRs as they were;
+/// - any other MSR goes to the VMM.
+///
+/// It's opaque, so that the run's exit handling, which needs only the frame of `child::mtrr::access`,
+/// doesn't unfold it.
+#[verifier::opaque]
+pub open spec fn access(
+    g: Guest,
+    mtrrs: Seq<u64>,
+    limits: Limits,
+    msr: u32,
+    write: bool,
+    len: u8,
+    syscfg: bool,
+) -> (Guest, Seq<u64>, Handled) {
+    if msr == MTRRCAP || msr == SYSCFG {
+        if write || msr == SYSCFG && !syscfg {
+            (g, mtrrs, gp())
+        } else {
+            let v = if msr == MTRRCAP {
+                MTRR_CAP
+            } else {
+                0
+            };
+            (completed(with_edx_eax(g, v), len), mtrrs, Handled::Done)
+        }
+    } else {
+        match slot(msr) {
+            Some(k) => if !write {
+                (completed(with_edx_eax(g, mtrrs[k as int]), len), mtrrs, Handled::Done)
+            } else if mtrr_allowed(limits, name_of(Loc::Mtrr(k)) as u32, edx_eax(g)) {
+                (completed(g, len), mtrrs.update(k as int, edx_eax(g)), Handled::Done)
+            } else {
+                (g, mtrrs, gp())
+            },
+            None => (g, mtrrs, Handled::Vmm),
+        }
+    }
+}
+
+} // verus!

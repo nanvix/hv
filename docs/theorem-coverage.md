@@ -856,7 +856,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and `page_regs_valid` say (#2360, #2361). hv writes each of the two pages into the frame that the child maps with
     write access at the guest page that the page's MSR names, in the model's address space of the child:
     `page_target` and `tsc_target` return that frame, and SetVpRegisters' path carries it, in both stages, to
-    `regs::write_page_regs` (`targets_mapped`, #2341).
+    `regs::write_page_regs` (`targets_mapped`, #2341). It answers a child's RDMSR and WRMSR of its MTRRs,
+    IA32_MTRRCAP, and SYSCFG where its MSR policy holds them, in verified code (`child::mtrr::access`): an MTRR reads
+    the VP's register of its TLFS name, which GetVpRegisters reads, and a write takes the values that
+    SetVpRegisters takes, hv-spec's `registers::mtrr_valid` by the VP's limits (`vps::policy::lemma_mtrr_allowed`),
+    or raises #GP; in the model, each access is a handled exit, with an effect on the VP's own state alone. No
+    policy holds those MSRs until fast path 5 makes them handleable (#2457).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
     (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC

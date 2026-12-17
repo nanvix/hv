@@ -112,6 +112,7 @@ use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
 
 pub mod call;
 mod held;
+pub mod mtrr;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -796,6 +797,11 @@ pub trait Host<B: ControlBlock> {
 
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM.
     fn covered(&self, msr: u32) -> bool;
+
+    /// Whether the CPUs that run children have AMD's SYSCFG (C001_0010h), as AMD's and Hygon's do,
+    /// on which hv runs children under SVM: a child then reads it as 0 where hv answers it
+    /// (`mtrr::access`). It never changes once hv runs partitions.
+    fn syscfg(&self) -> bool;
 
     /// The value of the synthetic MSR `msr` that places a page, `MSR_GUEST_OS_ID`,
     /// `MSR_HYPERCALL`, or `MSR_REFERENCE_TSC`, of the VP's partition, as the VP directory's mirror
@@ -2040,6 +2046,15 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             // The synthetic MSRs that hv answers in the run: those that place a page, which the
             // partition holds for all its VPs, and those that the guest only reads.
             let page = synthetic(info.exit);
+            // The MTRRs, IA32_MTRRCAP, and SYSCFG, which hv answers in the run too.
+            let mtrrs = match info.exit {
+                Exit::Msr { msr, write } => if mtrr::answered(msr) {
+                    Some((msr, write))
+                } else {
+                    None
+                },
+                _ => None,
+            };
             // A stage B VP's accesses to its vLAPIC, which hv serves whatever the policy holds.
             let apic = if rec.apic {
                 vlapic_op(info.exit)
@@ -2088,6 +2103,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     write,
                     info.insn_len,
                 )
+            } else if let Some((msr, write)) = mtrrs {
+                mtrr::access(rec, msr, write, info.insn_len, host.syscfg())
             } else if let Exit::CrAccess { cr, op } = info.exit {
                 cr_access(rec, cr, op, info.insn_len)
             } else {
