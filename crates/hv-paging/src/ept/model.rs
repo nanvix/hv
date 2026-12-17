@@ -19,7 +19,7 @@ use hv_hwspec::ept::{
 use hv_hwspec::table::entry_addr;
 use hv_hwspec::tlb::{
     CombinedCached, GuestPhysCached, InveptType, TlbContext, TlbState, combined_usable,
-    ept_may_translate, invept, may_access, tlb_evicts, tlb_fill,
+    ept_may_translate, guest_writes, invept, may_access, tlb_evicts, tlb_fill,
 };
 
 use super::Ept;
@@ -413,6 +413,28 @@ impl CacheModel for EptCache {
         false
     }
 
+    /// A write for the guest, its instructions' or its paging walks' (hv-hwspec's `guest_writes`,
+    /// which `guest_walk_writes` implies); EPT's own walks write nothing.
+    open spec fn writes(
+        pre: PhysMem,
+        post: PhysMem,
+        caps: EptCaps,
+        s: TlbState,
+        ctx: TlbContext,
+    ) -> bool {
+        guest_writes(pre, post, caps, s, ctx)
+    }
+
+    proof fn lemma_writes(
+        pre: PhysMem,
+        post: PhysMem,
+        caps: EptCaps,
+        s: TlbState,
+        ctx: TlbContext,
+        a: u64,
+    ) {
+    }
+
     proof fn lemma_walked(mem: Map<u64, Seq<u64>>, ptr: u64, gpa: u64, tr: EptTranslation) {
         let (max_leaf, max_phys) = choose|max_leaf: nat, max_phys: u64|
             max_leaf <= 3 && max_phys <= MAX_PHYS && #[trigger] walk_wf::<Ept>(
@@ -534,6 +556,51 @@ impl CacheModel for EptCache {
         a: u64,
         v: u64,
     ) {
+    }
+
+    proof fn lemma_may_write_kept(
+        s: TlbState,
+        h: Seq<Map<u64, Seq<u64>>>,
+        n: int,
+        fi: int,
+        dead: Set<u64>,
+        caps: EptCaps,
+        ctx: TlbContext,
+        max_leaf: nat,
+        max_phys: u64,
+        pm: PhysMem,
+        pm2: PhysMem,
+        a: u64,
+    ) {
+        let ptr = ctx.eptp;
+        assert(Self::root(Self::ptr(ctx)) == eptrta(ptr));
+        if exists|gpa: u64, t: EptTranslation| #[trigger]
+            ept_may_translate(pm2, caps, s.guest_phys, ptr, gpa, EptResult::Translated(t))
+                && t.perms.allows(AccessKind::Write) && frame_number(ept_phys_addr(t, gpa))
+                == frame_number(a) {
+            let (gpa, t) = choose|gpa: u64, t: EptTranslation| #[trigger]
+                ept_may_translate(pm2, caps, s.guest_phys, ptr, gpa, EptResult::Translated(t))
+                    && t.perms.allows(AccessKind::Write) && frame_number(ept_phys_addr(t, gpa))
+                    == frame_number(a);
+            assert(walks_ok::<Ept>(h[n], eptrta(ptr), max_leaf, max_phys));
+            assert(cache::walks_ok(h[n], ptr, max_leaf, max_phys));
+            cache::lemma_translate_kept(
+                s,
+                h,
+                n,
+                fi,
+                dead,
+                caps,
+                ptr,
+                max_leaf,
+                max_phys,
+                pm,
+                pm2,
+                gpa,
+                t,
+            );
+            assert(ept_may_translate(pm, caps, s.guest_phys, ptr, gpa, EptResult::Translated(t)));
+        }
     }
 
     proof fn lemma_drops(s: TlbState, s2: TlbState) {
