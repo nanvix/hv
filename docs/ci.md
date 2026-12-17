@@ -139,6 +139,10 @@ you've read.
   that `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
   `checks` job's QEMU step prints their versions. The KVM lane's AMD jobs build their own QEMU
   ([The AMD jobs' QEMU](#the-amd-jobs-qemu)).
+- The workflows install Ubuntu's packages through `.github/actions/apt-install`. `apt-get update` exits 0 even when
+  it fetched only part of the package lists, and the install then can't locate a package, so the action updates
+  the lists again and retries, three attempts in all, and then fails naming the packages that apt still can't
+  locate. It prints the installed packages' versions.
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
   by digest, and actionlint (2 MB) downloads on each run. Pull requests start from `main`'s caches, and only runs
   on `main` save cargo caches: a pull request's own entries, one per job, would fill the repository's 10 GB of
