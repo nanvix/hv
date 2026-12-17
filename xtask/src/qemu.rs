@@ -1110,16 +1110,16 @@ fn esp_files(
 
 /// The ESP files that boot the root disk's kernel: the kernel, its initramfs, and an hv.toml that
 /// passes them the root's command line in a scenario, with the stick's arguments if `stick`
-/// (`root_boot_files`).
+/// (`root_boot_files`), and sets the scenario's partition cap, if any.
 fn root_files(workspace: &Workspace, root: &Root, stick: bool) -> Result<Vec<(String, Vec<u8>)>> {
     let boot = RootBoot::read(&workspace.root.join(&root.boot))?;
-    root_boot_files(boot, stick, root.cmdline.as_deref())
+    root_boot_files(boot, stick, root.cmdline.as_deref(), root.partitions)
 }
 
 /// The ESP files that boot `boot`'s kernel and initramfs, with an hv.toml whose command line is the
 /// disk's, then the arguments of the USB image's command line if `stick` (`image::STICK_ARGS`, which
 /// keep the machine's internal disks down), then `no_timer_check`, then the scenario's arguments, if
-/// any, one space apart.
+/// any, one space apart, and whose partition cap is `partitions`, if any (`hv_toml`).
 ///
 /// At boot, Linux checks that the PIT's ticks reach it through the I/O APIC: more than 4 must arrive
 /// within 40,000,000,000/HZ TSC cycles, which it waits before it knows the TSC's frequency. Under
@@ -1131,6 +1131,7 @@ fn root_boot_files(
     boot: RootBoot,
     stick: bool,
     args: Option<&str>,
+    partitions: Option<u32>,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     let parts: Vec<&str> = [
         boot.cmdline.as_str(),
@@ -1142,26 +1143,28 @@ fn root_boot_files(
     .map(str::trim)
     .filter(|part| !part.is_empty())
     .collect();
-    let toml = hv_toml(&parts.join(" "))?;
+    let toml = hv_toml(&parts.join(" "), partitions)?;
     Ok(boot.files(toml))
 }
 
-/// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`. It
+/// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`, and
+/// with hv's partition cap at `partitions`, the root's included, or at hv's default without it. It
 /// keeps to the TOML subset that hvloader reads (hvloader-core's `toml`): single-line strings only.
 /// QEMU's DMAR has no VT-d unit with INCLUDE_PCI_ALL, and its host bridge has none of the lock
 /// bits that hv checks, so hv starts only with the unsafe, development-only overrides.
-fn hv_toml(cmdline: &str) -> Result<String> {
+fn hv_toml(cmdline: &str, partitions: Option<u32>) -> Result<String> {
     ensure!(
         !cmdline.chars().any(|c| c.is_ascii_control() && c != '\t'),
         "the root's command line has a control character, which hv.toml can't hold"
     );
     let cmdline = cmdline.replace('\\', r"\\").replace('"', r#"\""#);
+    let partitions = partitions.map_or_else(String::new, |count| format!("partitions = {count}\n"));
     Ok(format!(
         r#"[hv]
 image = '\EFI\hv\hv.elf'
 unsafe_vtd_without_catch_all = true
 unsafe_unlocked_platform = true
-
+{partitions}
 [root]
 kernel = '\EFI\hv\vmlinuz'
 initrd = '\EFI\hv\initramfs.img'
