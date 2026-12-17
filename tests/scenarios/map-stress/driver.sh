@@ -11,9 +11,9 @@
 # unmapped page, and more than one CPU for the VP's thread. Once the partition is gone, hv must hold
 # as many children as before. It ends the run through isa-debug-exit: 0x30 once all of that holds,
 # and 0x31 after a line that says what failed: for a read of an unmapped page, after the payload's
-# probe, whether the stale translation outlived hv's flush on the VP's CPU or was gone after it
-# (docs/testing.md, "Stale reads in map-stress"). The bare-metal stick runs it too, as its test
-# map-stress (lib/hv-test.sh).
+# probe, whether the stale translation outlived hv's flush on the VP's CPU or was gone after it,
+# and for a write to one, that it's a stale write (docs/testing.md, "Stale translations in
+# map-stress"). The bare-metal stick runs it too, as its test map-stress (lib/hv-test.sh).
 #
 # Usage: driver.sh map-stress
 set -uo pipefail
@@ -66,17 +66,25 @@ back() {
 }
 
 # stale: for a stress that failed on a read of an unmapped page, logs the payload's probe, and
-# fails with its verdict.
+# fails with its verdict; for one that failed on a write to an unmapped page, fails with what that
+# write shows.
 stale() {
     local out line verdict
     # The journal may take in the stress's last lines, the payload's probe and the VMM's summary,
-    # after the unit has stopped.
+    # or the VMM's error, after the unit has stopped.
     for _ in {1..50}; do
         out=$(output stress)
-        [[ $out == *"hv-testvmm: map stress: "* ]] && break
+        [[ $out == *"hv-testvmm: map stress: "* || $out == *"changed after its unmap returned"* ]] &&
+            break
         sleep 0.1
     done
-    [[ $out == *"map-payload: read sentinel"* ]] || return 0
+    if [[ $out != *"map-payload: read sentinel"* ]]; then
+        [[ $out == *"changed after its unmap returned"* ]] || return 0
+        line=$(grep -F -m1 'changed after its unmap returned' <<<"$out")
+        fail "${line#*hv-testvmm: }: a stale write, through a translation that outlived the page's" \
+            "unmap, which doesn't show whether hv's flush missed it or the processor or the" \
+            "hypervisor below kept it (docs/testing.md, \"Stale translations in map-stress\")"
+    fi
     while IFS= read -r line; do
         say "$line"
     done < <(grep -F 'map-payload: ' <<<"$out")
@@ -87,12 +95,12 @@ stale() {
     "it outlived hv's flush on the VP's CPU")
         fail "${line#*map-payload: }, through a translation that outlived hv's flush on the VP's" \
             "CPU: that flush didn't take, or the processor or the hypervisor below kept the" \
-            "translation (docs/testing.md, \"Stale reads in map-stress\")"
+            "translation (docs/testing.md, \"Stale translations in map-stress\")"
         ;;
     "it was gone after hv's flush on the VP's CPU")
         fail "${line#*map-payload: }, through a translation that was gone after hv's flush on the" \
             "VP's CPU: it outlived the page's unmap there, which points to hv's shootdown having" \
-            "missed that CPU (T4) but doesn't show it (docs/testing.md, \"Stale reads in" \
+            "missed that CPU (T4) but doesn't show it (docs/testing.md, \"Stale translations in" \
             "map-stress\")"
         ;;
     *) fail "${line#*map-payload: } ($verdict)" ;;
