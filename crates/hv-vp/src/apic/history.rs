@@ -109,6 +109,13 @@ tokenized_state_machine! {
             /// The side's pending events and activity as the VP port last marked the side.
             #[sharding(variable)]
             pub mark: Mark,
+
+            /// The side's seal, which only the side's slot's holder carries, while it holds the
+            /// slot: the slot's run claim (`crate::directory::slot::Claim`), or the VP port, which
+            /// keeps it while it holds the VP, or parked it shut. The slot's word keeps it while no
+            /// claim holds the slot.
+            #[sharding(variable)]
+            pub sealed: bool,
         }
 
         init! {
@@ -116,6 +123,7 @@ tokenized_state_machine! {
                 init clock = Clock { time: 0, now: None, dirty: true };
                 init history = Map::empty().insert(0, None);
                 init mark = Mark { events: Set::empty(), activity: Activity::Active };
+                init sealed = false;
             }
         }
 

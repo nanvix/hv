@@ -436,7 +436,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         ).last,
         r.0 matches Ok(Stop::Shutdown) ==> r.1 is Some,
         r.1 is Some ==> (r.0 matches Ok(Stop::Shutdown)) || (r.0 matches Err(Refusal::Shutdown)),
-        r.1 matches Some(c) ==> bus.holds(c) && c.status() is Running && M::parked(c.record()),
+        r.1 matches Some(c) ==> bus.holds(c) && c.status() is Running && M::parked(c.record())
+            && c.sealed() is Some,
 {
     let (slot, key) = bus.slot();
     let mut claim = match slot.hold(binding.cpu) {

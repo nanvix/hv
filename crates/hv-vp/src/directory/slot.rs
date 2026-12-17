@@ -27,7 +27,6 @@ use vstd::atomic_with_ghost;
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_ref};
 use vstd::rwlock::RwLock;
-#[cfg(verus_keep_ghost)]
 use vstd::tokens::InstanceId;
 
 use hv_spec::prim::VpRef;
@@ -162,8 +161,10 @@ type WordToken<R, M> = RunProtocol::word<R, M>;
 
 /// What a slot word's atomic keeps beside the word: the word's token, and, while the slot holds no
 /// VP, the mark of the slot's APIC side (`crate::apic::history::LocalHistory::mark`), which CreateVp
-/// gives the VP port for as long as the VP exists, and DeleteVp gives back.
-type WordGhost<R, M> = (WordToken<R, M>, Option<LocalHistory::mark>);
+/// gives the VP port for as long as the VP exists, and DeleteVp gives back, and while no claim holds
+/// the slot, the side's seal (`crate::apic::history::LocalHistory::sealed`), which a claim carries
+/// otherwise, or the VP port keeps while the VP is parked shut.
+type WordGhost<R, M> = (WordToken<R, M>, Option<LocalHistory::mark>, Option<LocalHistory::sealed>);
 
 struct_with_invariants! {
     /// A VP slot, with the events asserted for its VP, the VP's run counters, which only its
@@ -210,12 +211,15 @@ struct_with_invariants! {
             &&& below(v, cpus@)
             &&& decode(v).status is Empty ==> g.1 is Some
             &&& g.1 matches Some(m) ==> m.instance_id() == apic@.id()
+            &&& decode(v).status is Empty || decode(v).status is Idle ==> g.2 is Some
+            &&& g.2 matches Some(s) ==> s.instance_id() == apic@.id()
         }
     }
 }
 
 /// The ownership of a VP's record: the partition calls' while they set the VP up or hold it, or a
-/// dispatching CPU's.
+/// dispatching CPU's. It carries the seal of the slot's APIC side
+/// (`crate::apic::history::LocalHistory::sealed`), unless the VP port took it (`take_seal`).
 pub struct Claim<R, M: Records<R>> {
     frame: u64,
     // Only ghost code reads them, and plain builds erase ghost code.
@@ -223,6 +227,10 @@ pub struct Claim<R, M: Records<R>> {
     holder: Tracked<RunProtocol::holder<R, M>>,
     #[allow(dead_code)]
     record: Tracked<PointsTo<R>>,
+    #[allow(dead_code)]
+    seal: Tracked<Option<LocalHistory::sealed>>,
+    #[allow(dead_code)]
+    apic: Ghost<InstanceId>,
 }
 
 /// What `Slot::create` gives the VP port: the claim on the new VP's record, and the mark of the
@@ -275,13 +283,13 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
         let tracked token = words.remove(k as nat);
         let key = Ghost(k as nat);
         let instance = Tracked(instance.clone());
-        let tracked (Tracked(history), Tracked(clock), _, Tracked(mark)) =
+        let tracked (Tracked(history), Tracked(clock), _, Tracked(mark), Tracked(sealed)) =
             LocalHistory::Instance::initialize();
         let apic = Tracked(history);
         let word = AtomicU64::new(
             Ghost((instance, key, cpus, apic)),
             EMPTY,
-            Tracked((token, Some(mark))),
+            Tracked((token, Some(mark), Some(sealed))),
         );
         // The slot's VP, the one whose key the slot has.
         let ghost vp = VpRef {
@@ -323,6 +331,87 @@ impl<R, M: Records<R>> Claim<R, M> {
         &&& self.frame & !FRAME == 0
         &&& self.record@.ptr() == M::page::<R>(self.frame as nat)
         &&& self.record@.is_init()
+        &&& self.seal@ matches Some(s) ==> s.instance_id() == self.apic@
+    }
+
+    /// The instance of the history of the slot's APIC side.
+    pub closed spec fn apic_id(&self) -> InstanceId {
+        self.apic@
+    }
+
+    /// Whether the claim carries the seal of the slot's APIC side, and if so, whether it's sealed.
+    pub closed spec fn sealed(&self) -> Option<bool> {
+        match self.seal@ {
+            Some(s) => Some(s.value()),
+            None => None,
+        }
+    }
+
+    /// Takes the seal of the slot's APIC side from the claim.
+    pub fn take_seal(&mut self) -> (s: Tracked<LocalHistory::sealed>)
+        requires
+            old(self).wf(),
+            old(self).sealed() is Some,
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).key() == old(self).key(),
+            final(self).frame() == old(self).frame(),
+            final(self).status() == old(self).status(),
+            final(self).record() == old(self).record(),
+            final(self).apic_id() == old(self).apic_id(),
+            final(self).sealed() is None,
+            s@.instance_id() == old(self).apic_id(),
+            old(self).sealed() == Some(s@.value()),
+    {
+        let tracked s = self.seal.borrow_mut().tracked_take();
+        Tracked(s)
+    }
+
+    /// Puts seal `s` of the slot's APIC side in the claim.
+    // Only ghost code reads `s`, and plain builds erase ghost code.
+    #[allow(unused_variables)]
+    pub fn put_seal(&mut self, s: Tracked<LocalHistory::sealed>)
+        requires
+            old(self).wf(),
+            s@.instance_id() == old(self).apic_id(),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).key() == old(self).key(),
+            final(self).frame() == old(self).frame(),
+            final(self).status() == old(self).status(),
+            final(self).record() == old(self).record(),
+            final(self).apic_id() == old(self).apic_id(),
+            final(self).sealed() == Some(s@.value()),
+    {
+        self.seal = Tracked(Some(s.get()));
+    }
+
+    /// Puts seal `s` of the slot's APIC side in the claim, unless the claim has a seal.
+    // Only ghost code reads `s`, and plain builds erase ghost code.
+    #[allow(unused_variables)]
+    pub fn fill_seal(&mut self, s: Tracked<Option<LocalHistory::sealed>>)
+        requires
+            old(self).wf(),
+            old(self).sealed() is None ==> s@ is Some,
+            s@ matches Some(t) ==> t.instance_id() == old(self).apic_id(),
+        ensures
+            final(self).wf(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).key() == old(self).key(),
+            final(self).frame() == old(self).frame(),
+            final(self).status() == old(self).status(),
+            final(self).record() == old(self).record(),
+            final(self).apic_id() == old(self).apic_id(),
+            final(self).sealed() is Some,
+    {
+        let tracked mut s = s.get();
+        proof {
+            if self.seal@ is None {
+                vstd::modes::tracked_swap(self.seal.borrow_mut(), &mut s);
+            }
+        }
     }
 
     pub closed spec fn instance_id(&self) -> InstanceId {
@@ -370,6 +459,8 @@ impl<R, M: Records<R>> Claim<R, M> {
             final(self).key() == old(self).key(),
             final(self).frame() == old(self).frame(),
             final(self).status() == old(self).status(),
+            final(self).apic_id() == old(self).apic_id(),
+            final(self).sealed() == old(self).sealed(),
             *r == old(self).record(),
             *final(r) == final(self).record(),
     {
@@ -407,6 +498,7 @@ impl<R, M: Records<R>> Slot<R, M> {
         &&& claim.wf()
         &&& claim.instance_id() == self.instance_id()
         &&& claim.key() == self.key()
+        &&& claim.apic_id() == self.apic_id()
     }
 
     /// `t` is the token of this slot's shut-down VP (`park_shut`).
@@ -436,6 +528,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                     &&& c.frame() == frame
                     &&& c.status() is Setup
                     &&& c.record() == record@.value()
+                    &&& c.sealed() is Some
                     &&& m@.instance_id() == self.apic_id()
                 },
                 Err(back) => back == record,
@@ -448,21 +541,23 @@ impl<R, M: Records<R>> Slot<R, M> {
         let new = word(frame, SETUP);
         let tracked mut holder: Option<RunProtocol::holder<R, M>> = None;
         let tracked mut mark: Option<LocalHistory::mark> = None;
+        let tracked mut seal: Option<LocalHistory::sealed> = None;
         let result =
             atomic_with_ghost!(
             &self.word => compare_exchange(EMPTY, new);
             returning result;
             ghost g => {
                 if result is Ok {
-                    let tracked (w0, m0) = g;
+                    let tracked (w0, m0, s0) = g;
                     let tracked (Tracked(w), Tracked(h)) = self.instance.borrow().create(
                         self.key@,
                         frame as nat,
                         w0,
                     );
-                    g = (w, None);
+                    g = (w, None, None);
                     holder = Some(h);
                     mark = m0;
+                    seal = s0;
                 }
             }
         );
@@ -475,7 +570,13 @@ impl<R, M: Records<R>> Slot<R, M> {
                 self.hv_exits.clear();
                 Ok(
                     (
-                        Claim { frame, holder: Tracked(holder.tracked_unwrap()), record },
+                        Claim {
+                            frame,
+                            holder: Tracked(holder.tracked_unwrap()),
+                            record,
+                            seal: Tracked(seal),
+                            apic: Ghost(self.apic@.id()),
+                        },
                         Tracked(mark.tracked_unwrap()),
                     ),
                 )
@@ -492,7 +593,8 @@ impl<R, M: Records<R>> Slot<R, M> {
     #[verifier::exec_allows_no_decreases_clause]
     pub fn hold(&self, me: u64) -> (r: Result<Claim<R, M>, Observed>)
         ensures
-            r matches Ok(c) ==> self.owns(c) && c.status() is Held && M::parked(c.record()),
+            r matches Ok(c) ==> self.owns(c) && c.status() is Held && M::parked(c.record())
+                && c.sealed() is Some,
             r matches Err(Observed::Running { cpu }) ==> cpu < self.cpus() && cpu != me,
     {
         proof {
@@ -511,24 +613,34 @@ impl<R, M: Records<R>> Slot<R, M> {
                         by (bit_vector);
                 }
                 let held = word(frame, HELD);
-                let tracked mut taken: Option<(RunProtocol::holder<R, M>, PointsTo<R>)> = None;
+                let tracked mut taken: Option<
+                    (RunProtocol::holder<R, M>, PointsTo<R>, Option<LocalHistory::sealed>),
+                > = None;
                 let result =
                     atomic_with_ghost!(
                     &self.word => compare_exchange(v, held);
                     returning result;
                     ghost g => {
                         if result is Ok {
-                            let tracked (w0, m0) = g;
+                            let tracked (w0, m0, s0) = g;
                             let tracked (Tracked(w), Tracked(h), _, Tracked(perm)) =
                                 self.instance.borrow().hold(self.key@, w0);
-                            g = (w, m0);
-                            taken = Some((h, perm));
+                            g = (w, m0, None);
+                            taken = Some((h, perm, s0));
                         }
                     }
                 );
                 if result.is_ok() {
-                    let tracked (h, perm) = taken.tracked_unwrap();
-                    return Ok(Claim { frame, holder: Tracked(h), record: Tracked(perm) });
+                    let tracked (h, perm, seal) = taken.tracked_unwrap();
+                    return Ok(
+                        Claim {
+                            frame,
+                            holder: Tracked(h),
+                            record: Tracked(perm),
+                            seal: Tracked(seal),
+                            apic: Ghost(self.apic@.id()),
+                        },
+                    );
                 }
             } else if status == EMPTY {
                 return Err(Observed::Empty);
@@ -558,6 +670,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             c.frame() == claim.frame(),
             c.status() == (Status::Running { cpu: cpu as nat }),
             c.record() == claim.record(),
+            c.sealed() == claim.sealed(),
     {
         proof {
             use_type_invariant(self);
@@ -568,25 +681,33 @@ impl<R, M: Records<R>> Slot<R, M> {
         atomic_with_ghost!(
             &self.word => store(new);
             ghost g => {
-                let tracked (w0, m0) = g;
+                let tracked (w0, m0, s0) = g;
                 let tracked (Tracked(w), Tracked(h)) = self.instance.borrow().run(
                     self.key@,
                     cpu as nat,
                     w0,
                     holder,
                 );
-                g = (w, m0);
+                g = (w, m0, s0);
                 next = Some(h);
             }
         );
-        Claim { frame: claim.frame, holder: Tracked(next.tracked_unwrap()), record: claim.record }
+        Claim {
+            frame: claim.frame,
+            holder: Tracked(next.tracked_unwrap()),
+            record: claim.record,
+            seal: claim.seal,
+            apic: claim.apic,
+        }
     }
 
-    /// Parks the record of the VP that `claim` owns: the VP is idle in a finalized partition.
+    /// Parks the record of the VP that `claim` owns: the VP is idle in a finalized partition. The
+    /// slot keeps the claim's seal of its APIC side until it's held again.
     pub fn park(&self, claim: Claim<R, M>)
         requires
             self.owns(claim),
             M::parked(claim.record()),
+            claim.sealed() is Some,
     {
         proof {
             use_type_invariant(self);
@@ -594,22 +715,25 @@ impl<R, M: Records<R>> Slot<R, M> {
         let new = word(claim.frame, IDLE);
         let tracked holder = claim.holder.get();
         let tracked record = claim.record.get();
+        let tracked seal = claim.seal.get();
         atomic_with_ghost!(
             &self.word => store(new);
             ghost g => {
-                let tracked (w0, m0) = g;
-                g = (self.instance.borrow().park(self.key@, record, w0, holder, record), m0);
+                let tracked (w0, m0, _) = g;
+                g = (self.instance.borrow().park(self.key@, record, w0, holder, record), m0, seal);
             }
         );
     }
 
     /// Parks the record of the VP that `claim` owns, which a triple fault shut down, and returns
     /// the VP's token: no dispatch takes the VP (`hold` reports `Observed::Shutdown`), and only
-    /// the token's holder holds it again (`hold_shut`), for the record parked here.
+    /// the token's holder holds it again (`hold_shut`), for the record parked here. The VP port
+    /// keeps the seal of the slot's APIC side meanwhile, so the claim carries none.
     pub fn park_shut(&self, claim: Claim<R, M>) -> (t: Tracked<ShutRecord<R, M>>)
         requires
             self.owns(claim),
             M::parked(claim.record()),
+            claim.sealed() is None,
         ensures
             self.redeems(t@),
             t@.value() == (claim.frame() as nat, claim.record()),
@@ -624,7 +748,7 @@ impl<R, M: Records<R>> Slot<R, M> {
         atomic_with_ghost!(
             &self.word => store(new);
             ghost g => {
-                let tracked (w0, m0) = g;
+                let tracked (w0, m0, s0) = g;
                 let tracked (Tracked(w), Tracked(s)) = self.instance.borrow().park_shut(
                     self.key@,
                     record,
@@ -632,7 +756,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                     holder,
                     record,
                 );
-                g = (w, m0);
+                g = (w, m0, s0);
                 token = Some(s);
             }
         );
@@ -641,7 +765,8 @@ impl<R, M: Records<R>> Slot<R, M> {
 
     /// Holds the slot's VP, which a triple fault shut down and `park_shut` parked with token `t`,
     /// and takes the record that it parked. Only the token's holder holds a shut-down VP, so
-    /// nothing else changes the slot's word, and the hold doesn't wait.
+    /// nothing else changes the slot's word, and the hold doesn't wait. The claim carries no seal of
+    /// the slot's APIC side, which the VP port kept (`park_shut`).
     #[verifier::exec_allows_no_decreases_clause]
     // Only ghost code reads `t`, and plain builds erase ghost code.
     #[allow(unused_variables)]
@@ -654,6 +779,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             c.frame() as nat == t@.value().0,
             c.record() == t@.value().1,
             M::parked(c.record()),
+            c.sealed() is None,
     {
         proof {
             use_type_invariant(self);
@@ -682,17 +808,23 @@ impl<R, M: Records<R>> Slot<R, M> {
                 ghost g => {
                     if result is Ok {
                         let tracked s = kept.tracked_take();
-                        let tracked (w0, m0) = g;
+                        let tracked (w0, m0, s0) = g;
                         let tracked (Tracked(w), Tracked(h), _, Tracked(perm)) =
                             self.instance.borrow().hold_shut(self.key@, w0, s);
-                        g = (w, m0);
+                        g = (w, m0, s0);
                         taken = Some((h, perm));
                     }
                 }
             );
             if result.is_ok() {
                 let tracked (h, perm) = taken.tracked_unwrap();
-                return Claim { frame, holder: Tracked(h), record: Tracked(perm) };
+                return Claim {
+                    frame,
+                    holder: Tracked(h),
+                    record: Tracked(perm),
+                    seal: Tracked(None),
+                    apic: Ghost(self.apic@.id()),
+                };
             }
             pause();
         }
@@ -700,7 +832,8 @@ impl<R, M: Records<R>> Slot<R, M> {
 
     /// Deletes the VP that `claim` set up or holds, and returns its record's address and the
     /// record, whose frames the caller releases. The slot keeps the mark of its APIC side, `mark`,
-    /// which `create` gave the VP port, until it creates a VP again.
+    /// which `create` gave the VP port, and the claim's seal of the side, until it creates a VP
+    /// again.
     // Only ghost code reads `mark`, and plain builds erase ghost code.
     #[allow(unused_variables)]
     pub fn discard(&self, claim: Claim<R, M>, mark: Tracked<LocalHistory::mark>) -> (r: (
@@ -710,6 +843,7 @@ impl<R, M: Records<R>> Slot<R, M> {
         requires
             self.owns(claim),
             claim.status() is Setup || claim.status() is Held,
+            claim.sealed() is Some,
             mark@.instance_id() == self.apic_id(),
         ensures
             r.0 == claim.frame(),
@@ -724,11 +858,12 @@ impl<R, M: Records<R>> Slot<R, M> {
         }
         let tracked holder = claim.holder.get();
         let tracked m = mark.get();
+        let tracked seal = claim.seal.get();
         atomic_with_ghost!(
             &self.word => store(EMPTY);
             ghost g => {
-                let tracked (w0, _m0) = g;
-                g = (self.instance.borrow().discard(self.key@, w0, holder), Some(m));
+                let tracked (w0, _m0, _s0) = g;
+                g = (self.instance.borrow().discard(self.key@, w0, holder), Some(m), seal);
             }
         );
         (claim.frame, claim.record)
