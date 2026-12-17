@@ -82,6 +82,26 @@ fn partitions_keep_their_phase_tsc_offset_msr_policy_and_hypercall_page() {
 }
 
 #[test]
+fn a_take_clears_only_its_own_vps_stale_mark() {
+    let d = directory();
+    let vps = [(0, 0), (0, 63), (0, 64), (3, MAX_VPS - 1)];
+    for &(p, i) in &vps {
+        assert!(!d.take_stale(p, i), "a new directory's VPs aren't stale");
+        d.mark_stale(p, i);
+    }
+    d.mark_stale(0, 0);
+    assert!(!d.take_stale(1, 0), "a mark is its own partition's");
+    assert!(!d.take_stale(0, 1), "and its own VP's");
+    for &(p, i) in &vps {
+        assert!(d.take_stale(p, i));
+        assert!(!d.take_stale(p, i), "the take cleared it");
+    }
+    d.mark_stale(3, 5);
+    d.set_phase(3, Phase::Setup);
+    assert!(!d.take_stale(3, 5), "a new partition has no stale VPs");
+}
+
+#[test]
 fn a_read_of_the_offset_and_the_synthetic_msrs_waits_out_a_write_in_progress() {
     let d = directory();
     d.set_words(
