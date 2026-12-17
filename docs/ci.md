@@ -321,9 +321,11 @@ bugs in its AMD IOMMU that `svm-root-dma-isolation` trips ([testing](testing.md)
   10.2.4 don't).
 
 So only 11.2 has both. 11.2.0-rc4 differs from 11.2.0 only in its version, and 11.2.0's tarball wasn't out when it
-was pinned: pin 11.2.0 once it is. An AMD job builds the emulator alone (`x86_64-softmmu`, with KVM and the user-mode
-network, without debug information or tools) from the pinned tarball, checked against its SHA-256 digest, and caches
-the build, keyed on the pins, the build's options, and the runner's Ubuntu release. A build takes about BUILD
-minutes, and the entry is about SIZE MB. Unlike the cargo caches, a run on any ref saves it: the lane doesn't run on
-pull requests, and a branch that dispatches it makes one entry per pin, which spares its later runs the build. The
-runner's QEMU package still installs, for the libraries that the build links.
+was pinned: pin 11.2.0 once it is. 11.2 also dropped `edk2-i386-vars.fd`, the template of OVMF's variables that its
+x86_64 edk2 still boots with (QEMU commit 403337f1e6), so the build takes 11.1.0's, which `[kvm-lane-qemu]` pins too,
+as `tools/install-qemu.ps1` does for local runs. An AMD job builds the emulator alone (`x86_64-softmmu`, with KVM and
+the user-mode network, without debug information or tools) from the pinned tarball, checked against its SHA-256
+digest, and caches the build, keyed on the pins, the build's options, and the runner's Ubuntu release. A build takes
+about 4 minutes, and the entry is about 21 MB compressed (280 MB unpacked). Unlike the cargo caches, a run on any
+ref saves it: the lane doesn't run on pull requests, and a branch that dispatches it makes one entry per pin, which
+spares its later runs the build. The runner's QEMU package still installs, for the libraries that the build links.
