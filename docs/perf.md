@@ -69,8 +69,40 @@ hv-testvmm --bench-map 256
 
 ## Results
 
-None yet: the first baseline needs hv to run children, on an Intel host with VT-x, nested under a hypervisor or
-on bare metal. Each set of results names its host, whether hv ran nested, and hv's commit.
+Each set of results names its host, whether hv ran nested, and hv's commit. A set on bare metal comes once the
+test machine exists (#2053).
+
+**Nested under QEMU/WHPX (2026-12-16).** `cargo xtask qemu child-perf --release` on an Intel server-class host,
+nested under QEMU/WHPX, with hv's release build at 771377267 (main). The root's tools came from main's nightly
+`linux-artifacts` RPMs, at eba493372, whose `hv-tools` inputs differ from 771377267's only in comments and in
+libhv's fake. Three runs passed, each on its own; the table gives the median of their three medians, and the
+lowest and highest of them, in TSC cycles:
+
+| Metric | Median, cycles | Runs' medians, cycles |
+|---|---|---|
+| `tsc` | 58 | 44 to 58 |
+| `cpuid` | 2.28 million | 1.87 to 2.36 million |
+| `pio` | 5.41 million | 4.85 to 5.52 million |
+| `mmio` | 5.41 million | 5.13 to 5.45 million |
+| `run-vp-pio` | 5.42 million | 4.85 to 5.59 million |
+| `run-vp-mmio` | 5.38 million | 5.15 to 5.46 million |
+| `map-large-first` | 296 million | 291 to 309 million |
+| `map-large` | 286 million | 274 to 296 million |
+| `unmap-large` | 284 million | 279 to 295 million |
+| `map-small-first` | 353 million | 342 to 399 million |
+| `map-small` | 305 million | 286 to 313 million |
+| `unmap-small` | 350 million | 336 to 369 million |
+
+`map-size` was 256 MiB in each run.
+
+- **What it shows.** An exit that hv completes, CPUID, costs about 2.3 million cycles here, and one that goes to
+  the VMM and back, port I/O or MMIO, about 2.4 times that. The root's `RUN_VP` round trips match the child's
+  `pio` and `mmio` within the runs' spread. Mapping 256 MiB, or unmapping it, costs a few hundred million cycles
+  either way, with large pages or 4 KiB ones, and a partition's first map within a sixth of its later ones.
+- **What it can't say.** Under QEMU/WHPX, hv runs on nested VMX, whose VMX instructions the hypervisor below it
+  handles (see "A child's round trip to the root under nesting" below), so the nesting dominates these numbers:
+  they compare hv's exits with one another on this host, not what they cost on hardware. The runs are
+  functional ones, on a shared host, and their 99th percentiles are several times their medians.
 
 ## Known costs
 
