@@ -203,6 +203,14 @@ struct Hv<'a> {
     /// The deadline that each dispatch left in the run page.
     deadlines: Vec<u64>,
     wakes: Vec<WakeSet>,
+    /// The partition's hypercall policy lists every call.
+    calls: bool,
+    /// The VP's XMM0 to XMM5.
+    xmm: [u128; 6],
+    /// The partition's RAM that a call's input reads from, at guest-physical address 0, and the
+    /// reads that reached it, by address and length.
+    ram: Vec<u8>,
+    reads: Vec<(u64, u64)>,
 }
 
 /// The notification of the tests' APIC buses: the CPU that it kicked, at most once.
@@ -408,6 +416,26 @@ impl Host<Block> for Hv<'_> {
 
     fn spurious(&mut self, _: u64, _: Rights) -> bool {
         self.widened
+    }
+
+    fn fast_call(&self, _: u16) -> bool {
+        self.calls
+    }
+
+    fn xmm(&self) -> [u128; 6] {
+        self.xmm
+    }
+
+    fn read_input(&mut self, gpa: u64, len: u64, input: &mut [u8; 4096]) -> bool {
+        self.reads.push((gpa, len));
+        let (start, end) = (gpa as usize, (gpa + len) as usize);
+        match self.ram.get(start..end) {
+            Some(bytes) => {
+                input[..bytes.len()].copy_from_slice(bytes);
+                true
+            }
+            None => false,
+        }
     }
 
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
@@ -1645,6 +1673,51 @@ fn hv_raises_ud_for_a_vmcall_that_the_tlfs_refuses_while_it_keeps_the_page() {
             "page {page}"
         );
         assert!(rec.block.injected.is_empty());
+    }
+}
+
+#[test]
+fn hv_serves_a_flush_call_that_the_policy_lists_and_drops_the_callers_translations() {
+    // A 32-bit flush of the VP's address space (code 0x0002), whose input at 0x100 names the
+    // address space, the flags, and the processor mask; hv returns from it past the VMCALL.
+    let input = |flags: u64, mask: u64| {
+        let mut ram = vec![0u8; 0x100];
+        for word in [0xabcd_0000, flags, mask] {
+            ram.extend_from_slice(&u64::to_le_bytes(word));
+        }
+        ram
+    };
+    // The caller in its mask, all processors, another VP only, and an input that isn't RAM.
+    for (ram, status, flushes) in [
+        (input(0, 1), 0, 1),
+        (input(1, 0), 0, 1),
+        (input(0, 2), 0, 0),
+        (vec![0u8; 0x100], 3, 0),
+    ] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Hypercall, 3), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.block.set_reg(Reg::Gpr(0), 0x0002);
+        rec.block.set_reg(Reg::Gpr(1), 0x100);
+        rec.block.set_reg(Reg::Rip, 0x1000);
+        let mut hv = Hv {
+            page: true,
+            page_msrs: (0, 0x1001),
+            calls: true,
+            ram,
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        assert_eq!(hv.reads, [(0x100, 24)]);
+        assert!(rec.block.injected.is_empty());
+        assert_eq!(
+            (
+                rec.block.reg(Reg::Gpr(0)),
+                rec.block.reg(Reg::Gpr(2)),
+                rec.block.reg(Reg::Rip)
+            ),
+            (status, 0, 0x1003)
+        );
+        assert_eq!(cpu.vp_flushes.len(), flushes, "status {status}");
     }
 }
 

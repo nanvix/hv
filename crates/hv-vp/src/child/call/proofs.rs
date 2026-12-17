@@ -16,7 +16,7 @@ use hv_spec::abi::{self, U64_RANGE, child, field};
 use hv_spec::prim::Regs;
 
 use super::CallRegs;
-use super::spec::{agrees, bank, names, result_value};
+use super::spec::{agrees, bank, model, names, result_value};
 use crate::directory::{MAX_VPS, VP_WORDS};
 
 verus! {
@@ -289,6 +289,46 @@ pub proof fn lemma_returned(regs: Regs, st: u16, reps: u16, len: nat)
     let v = result_value(st, reps);
     assert((v & 0xffff_ffff) == v % 0x1_0000_0000 && (v >> 32u64) == v / 0x1_0000_0000)
         by (bit_vector);
+}
+
+/// `model(r)` holds what `r` passes, in its form.
+pub proof fn lemma_model(r: CallRegs)
+    ensures
+        agrees(r, model(r)),
+{
+    lemma2_to64();
+    lemma_pow2_pos(125);
+    let regs = model(r);
+    assert(register_name::RAX.0 == 0x2_0000 && register_name::RBX.0 == 0x2_0003
+        && register_name::RCX.0 == 0x2_0001 && register_name::RDX.0 == 0x2_0002
+        && register_name::RSI.0 == 0x2_0006 && register_name::RDI.0 == 0x2_0007
+        && register_name::R8.0 == 0x2_0008 && register_name::EFER.0 == 0x8_0001
+        && register_name::CS.0 == 0x6_0001 && register_name::XMM0.0 == 0x3_0000) by (compute_only);
+    let (efer, cs) = (
+        abi::reg_value(regs, abi::reg(register_name::EFER)) as nat,
+        abi::reg_value(regs, abi::reg(register_name::CS)) as nat,
+    );
+    if r.long_mode {
+        assert(field(efer, 10, 2) == 1);
+        assert(pow2(125) / pow2(125) == 1) by (nonlinear_arith)
+            requires
+                pow2(125) > 0,
+        ;
+        assert(field(cs, 125, 2) == 1);
+    } else {
+        assert(field(efer, 10, 2) == 0);
+    }
+    assert(abi::long_mode(regs) == r.long_mode);
+    assert forall|k: nat| k < 6 implies #[trigger] abi::reg_value(regs, xmm(k))
+        == r.xmm[k as int] as int by {
+        if k == 0 {
+        } else if k == 1 {
+        } else if k == 2 {
+        } else if k == 3 {
+        } else if k == 4 {
+        } else {
+        }
+    }
 }
 
 } // verus!

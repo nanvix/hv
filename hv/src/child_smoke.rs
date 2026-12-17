@@ -376,6 +376,18 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         false
     }
 
+    fn fast_call(&self, _: u16) -> bool {
+        false
+    }
+
+    fn xmm(&self) -> [u128; 6] {
+        [0; 6]
+    }
+
+    fn read_input(&mut self, _: u64, _: u64, _: &mut [u8; 4096]) -> bool {
+        false
+    }
+
     fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {
         if info.exit != Exit::Cpuid {
             return Handled::Vmm;
