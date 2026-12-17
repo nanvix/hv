@@ -1,0 +1,198 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The virtualized IOMMU's MMIO regions (docs/architecture/boot.md, "AMD-Vi first"). An IOMMU with
+//! the vIOMMU decodes two regions that firmware places (§2.10.2): the Virtual Function MMIO region,
+//! a 4-KByte page for each 16-bit GuestID, 256 MBytes (§3.6), and the Virtual Function Control MMIO
+//! region, 64 bytes for each, 4 MBytes (§3.5). Their bases lie in a vendor-specific capability block
+//! of the IOMMU's PCI function, each with an Enable bit, without which the IOMMU doesn't decode the
+//! region (§3.3). hv's glue reads the function's configuration space (`Config`); `find` decides
+//! where it reads, walking the function's capability list, and decodes each of the IOMMU's blocks
+//! in it.
+
+use alloc::vec::Vec;
+
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// Reads of a PCI function's configuration space: through the configuration ports on hardware, and
+/// of the simulated IOMMU's in host tests.
+pub trait Config {
+    /// The doubleword at `offset`, which the configuration ports reach.
+    fn read(&self, offset: u16) -> u32
+        requires
+            offset % 4 == 0,
+            offset < 0x100,
+    ;
+}
+
+/// The doubleword at 04h of a function's configuration header, whose bits 31:16 are its Status
+/// register, and Status's Capabilities List (bit 4), set where the function has a list of
+/// capabilities (PCI Local Bus Specification 3.0, §6.2.3).
+pub const COMMAND_STATUS: u16 = 0x04;
+
+pub const CAP_LIST: u32 = 1 << 20;
+
+/// The doubleword at 34h, whose bits 7:0 are the Capabilities Pointer, the offset of the list's
+/// first capability. Each capability's header holds the next one's offset in its bits 15:8, and
+/// 00h ends the list. A pointer's bits 1:0 are reserved, so hv masks them off (§6.7).
+pub const CAP_POINTER: u16 = 0x34;
+
+pub const POINTER: u32 = 0xfc;
+
+/// Capabilities lie from 40h, past the configuration header, to FFh, so a list holds at most one
+/// for each doubleword there, as Linux's walk bounds it: a longer one loops.
+pub const FIRST_CAPABILITY: u16 = 0x40;
+
+pub const MAX_CAPABILITIES: u32 = 48;
+
+/// The header of one of the IOMMU's vendor-specific blocks (Vendor Specific Capability Offset
+/// 00h): CapID 09h, a vendor-specific capability, in bits 7:0, and CapType 01h, the IOMMU's, in
+/// bits 31:24.
+pub const VSC_ID: u32 = 0x09;
+
+pub const VSC_TYPE: u32 = 0x01;
+
+/// The block's base registers, by their offsets from its header (Vendor Specific Capability
+/// Offsets 08h to 14h): the low and the high half of the Virtual Function MMIO region's base, then
+/// of the Virtual Function Control MMIO region's.
+pub const VF_LOW: u16 = 0x08;
+
+pub const VF_HIGH: u16 = 0x0c;
+
+pub const CNTL_LOW: u16 = 0x10;
+
+pub const CNTL_HIGH: u16 = 0x14;
+
+/// The last offset of a block whose base registers lie below 100h, where the ports reach them.
+pub const LAST_BLOCK: u16 = 0xe8;
+
+/// The low halves' fields: Enable, bit 0 of each, VF_Enable and VFCntl_Enable, RW1S, with which
+/// the IOMMU decodes the region at its base and locks the base; VF_BaseAddress[31:28], which
+/// aligns the Virtual Function MMIO region to its 256 MBytes; and VFCntl_BaseAddress[31:22], which
+/// aligns the Virtual Function Control MMIO region to its 4 MBytes. Their other bits are reserved.
+/// *Reading:* the base fields' descriptions name the Enable bits "Capability 110h [VF_Enable]" and
+/// "Capability 118h [VFCntl_Enable]", which aren't the block's offsets: hv takes them to be the
+/// Enable bits that the same registers define.
+pub const ENABLE: u32 = 1;
+
+pub const VF_BASE: u32 = 0xf000_0000;
+
+pub const CNTL_BASE: u32 = 0xffc0_0000;
+
+/// What one of the IOMMU's vendor-specific blocks says of the vIOMMU's regions: its offset in the
+/// function's configuration space, and each region's base, and whether firmware enabled the region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub offset: u16,
+    pub vf: u64,
+    pub vf_enabled: bool,
+    pub cntl: u64,
+    pub cntl_enabled: bool,
+}
+
+/// Why hv refuses an IOMMU's vIOMMU regions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The capability list of the IOMMU's function points into the configuration header, below
+    /// 40h, or holds more than `MAX_CAPABILITIES` capabilities: hv can't read it one way.
+    List { device_id: u16 },
+    /// One of the IOMMU's vendor-specific blocks lies at `offset`, past `LAST_BLOCK`, where the
+    /// configuration ports don't reach its base registers.
+    Block { device_id: u16, offset: u16 },
+}
+
+/// The IOMMU's vendor-specific blocks in the capability list of its function at `device_id`, whose
+/// configuration space `config` reads, in list order: from the Capabilities Pointer, where Status
+/// has the list, through each capability's pointer to the next, until one of 00h. A block is the
+/// IOMMU's where its header holds CapID 09h and CapType 01h, whatever its length and its ID and
+/// revision (Vendor Specific Capability Offset 04h) say, and hv decodes its base registers
+/// (`decode`). Refuses a list that points into the configuration header or holds more than
+/// `MAX_CAPABILITIES` capabilities, and a block of the IOMMU's past `LAST_BLOCK`. It reads only
+/// doublewords below 100h, which the configuration ports reach.
+pub fn find<C: Config>(config: &C, device_id: u16) -> (r: Result<Vec<Block>, Refusal>)
+    ensures
+        r matches Ok(blocks) ==> forall|i: int|
+            0 <= i < blocks@.len() ==> #[trigger] spec::decoded(blocks@[i]),
+{
+    let mut blocks: Vec<Block> = Vec::new();
+    if config.read(COMMAND_STATUS) & CAP_LIST == 0 {
+        return Ok(blocks);
+    }
+    let mut at = pointer(config.read(CAP_POINTER));
+    let mut seen: u32 = 0;
+    while at != 0
+        invariant
+            at % 4 == 0,
+            at < 0x100,
+            seen <= MAX_CAPABILITIES,
+            forall|i: int| 0 <= i < blocks@.len() ==> #[trigger] spec::decoded(blocks@[i]),
+        decreases MAX_CAPABILITIES - seen,
+    {
+        if at < FIRST_CAPABILITY || seen == MAX_CAPABILITIES {
+            return Err(Refusal::List { device_id });
+        }
+        let header = config.read(at);
+        if header & 0xff == VSC_ID && header >> 24u32 == VSC_TYPE {
+            if at > LAST_BLOCK {
+                return Err(Refusal::Block { device_id, offset: at });
+            }
+            let block = decode(
+                at,
+                config.read(at + VF_LOW),
+                config.read(at + VF_HIGH),
+                config.read(at + CNTL_LOW),
+                config.read(at + CNTL_HIGH),
+            );
+            blocks.push(block);
+        }
+        at = pointer(header >> 8u32);
+        seen += 1;
+    }
+    Ok(blocks)
+}
+
+/// The offset that the pointer field in bits 7:0 of `p` gives, with its reserved bits 1:0 masked.
+fn pointer(p: u32) -> (at: u16)
+    ensures
+        at % 4 == 0,
+        at < 0x100,
+{
+    proof {
+        assert((p & 0xfc) % 4 == 0 && (p & 0xfc) < 0x100) by (bit_vector);
+    }
+    (p & POINTER) as u16
+}
+
+/// The block at `offset` whose base registers read `vf_low`, `vf_high`, `cntl_low`, and
+/// `cntl_high`: each region's base is its high half and its low half's base field, and the region
+/// is enabled where its low half's Enable is set. hv ignores the reserved bits (§3).
+fn decode(offset: u16, vf_low: u32, vf_high: u32, cntl_low: u32, cntl_high: u32) -> (b: Block)
+    requires
+        FIRST_CAPABILITY <= offset <= LAST_BLOCK,
+        offset % 4 == 0,
+    ensures
+        b == spec::decode(offset, vf_low, vf_high, cntl_low, cntl_high),
+        spec::decoded(b),
+{
+    proof {
+        proofs::lemma_decode(vf_low, vf_high, cntl_low, cntl_high);
+    }
+    Block {
+        offset,
+        vf: ((vf_high as u64) << 32u64) | ((vf_low & VF_BASE) as u64),
+        vf_enabled: vf_low & ENABLE != 0,
+        cntl: ((cntl_high as u64) << 32u64) | ((cntl_low & CNTL_BASE) as u64),
+        cntl_enabled: cntl_low & ENABLE != 0,
+    }
+}
+
+} // verus!
