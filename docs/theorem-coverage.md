@@ -410,7 +410,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544), world-switch. hv-spec's state there is the
     table's view, which keeps every child VP `Idle` and as the lock holder last read it, with what the dispatches run
     and ran laid over it: their VPs `Running`, their CPUs in the child, and each VP's registers, activity, events, and
-    window request theirs (`runs`, which `unrun` undoes, #2438). The running clause's assembly at
+    window request theirs, the table keeping their run pages and CPUID tables (`runs`, which `unrun` undoes, #2438).
+    The running clause's assembly at
     a hold's end, from hv-spec's state that the call and the other CPUs' VP switches give, settled to the protocol's
     view (`lemma_running_hold`, #1563), world-switch. Trusted rows vouch for each CPU's trace through a hold, naming
     `o1::hold::build`'s steps (hv's caches through a hold, #1534, world-switch), and for each IOMMU's, naming

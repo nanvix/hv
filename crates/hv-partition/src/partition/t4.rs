@@ -15,7 +15,9 @@
 //! each idle (`wf`), with its registers, activity, events, and window request as the lock holder
 //! last read them, since dispatches run VPs without the lock. hv-spec's state is the table's view
 //! with what the dispatches run and ran laid over those VPs: the VPs that they run are `Running`,
-//! their CPUs inside them, and each VP's state is the dispatches' (`runs`, which `unrun` undoes).
+//! their CPUs inside them, and each VP's registers, activity, events, and window request the
+//! dispatches', its run page and CPUID table the table's, as the VPs of a child in setup are
+//! (`runs`, `ran`, which `unrun` undoes).
 //! A state that the table refines is its own view, so the table runs it too (`lemma_unrun`).
 
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
@@ -25,13 +27,31 @@ use hv_spec::env::caches_settle;
 use hv_spec::env::proofs::lemma_caches_settle_inv;
 use hv_spec::invariant::{inv, inv_tlbs};
 use hv_spec::prim::*;
-use hv_spec::state::{IotlbEntry, Partition, State, TlbEntry};
+use hv_spec::state::{IotlbEntry, Partition, State, TlbEntry, Vp};
 use vstd::prelude::*;
 
 use super::spec::*;
 use super::*;
 
 verus! {
+
+/// VPs `vps` are the VPs `table` with what dispatches run and ran on them: the same VPs, each with
+/// the same run page and CPUID table, which only calls under the table's lock change, and with its
+/// run state, registers, activity, events, and window request the dispatches' (as hv-spec's
+/// `env::vps_run` lets a running VP change them).
+pub open spec fn ran(table: Map<VpIndex, Vp>, vps: Map<VpIndex, Vp>) -> bool {
+    &&& vps.dom() == table.dom()
+    &&& forall|i: VpIndex|
+        #![trigger vps[i]]
+        vps.contains_key(i) ==> vps[i] == Vp {
+            run: vps[i].run,
+            regs: vps[i].regs,
+            activity: vps[i].activity,
+            events: vps[i].events,
+            window: vps[i].window,
+            ..table[i]
+        }
+}
 
 /// hv-spec's state `st` with each of its CPUs that protocol state `s` has inside a partition taken
 /// to be the protocol's (`abs_cpu`, over history `h`), in the mode that `st` gives it, and the
@@ -82,14 +102,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The table refines hv-spec's state `st` with what the dispatches run and ran taken off
-    /// (`unrun`), and each child has the VPs that the table has: `st` is the table's view with the
-    /// VPs that the dispatches run `Running`, the CPUs that run them inside them, and each VP's
+    /// (`unrun`), and each child's VPs are the table's but for what a dispatch changes (`ran`),
+    /// and exactly the table's in setup, when no dispatch runs them: `st` is the table's view with
+    /// the VPs that the dispatches run `Running`, the CPUs that run them inside them, and each VP's
     /// registers, activity, events, and window request the dispatches'.
     pub open(super) spec fn runs(&self, st: State) -> bool {
         &&& self.refines(self.unrun(st))
         &&& forall|p: PartitionId| #[trigger]
-            st.partitions.contains_key(p) && p != ROOT ==> st.partitions[p].vps.dom()
-                == self.vps.vps(p).dom()
+            st.partitions.contains_key(p) && p != ROOT ==> {
+                &&& ran(self.vps.vps(p), st.partitions[p].vps)
+                &&& st.partitions[p].phase is Setup ==> st.partitions[p].vps == self.vps.vps(p)
+            }
     }
 
     /// A state that the table refines is its own view (`unrun`), so the table `runs` it.
