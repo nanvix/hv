@@ -25,7 +25,7 @@ on:
       images:
         description: >-
           Scenarios that boot the Linux images, for Intel jobs, separated by spaces (empty for the
-          lane's list; none for none, which builds no images unless svm-images names some). A name
+          lane's list; none for none, which builds no images unless svm-images is none too). A name
           with :release boots hv's release build
         type: string
         default: ""
@@ -84,7 +84,7 @@ jobs:
   # runner, from the latest successful nightly linux-artifacts run's RPMs and minimal child, so that
   # no job builds a kernel. The disks go out compressed, and the jobs boot them as snapshots.
   images:
-    if: inputs.images != 'none' || (inputs.svm-images != '' && inputs.svm-images != 'none')
+    if: inputs.images != 'none' || inputs.svm-images != 'none'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
