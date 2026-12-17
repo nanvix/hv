@@ -409,7 +409,9 @@ decides before the switch and rewrites the register page from the VP's record.
   So `hvdrv` compares it with its own TSC. A failed `DispatchVp` leaves the run page's deadline as it was.
 - **hvdrv's hrtimer.** `hvdrv` keeps an hrtimer at that deadline for the VP, pinned to the CPU that dispatches the
   VP, and moves it first when the VP's thread dispatches the VP on another CPU. The timer's interrupt ends a running
-  child's run, as any interrupt does, or wakes a halted VP.
+  child's run, as any interrupt does, or wakes a halted VP. A deadline that has passed arms nothing, and `hvdrv`
+  dispatches the VP again at once: the dispatch's hold expires the timer before any entry, which a timer armed in the
+  past would only interrupt at once, at the cost of an entry and an exit.
 - **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed, or 0 for none. When the VP's
   deadline is earlier than that, or is set while that value is 0, hv returns to the root, **interrupted**, so that
   `hvdrv` re-arms: before it enters the VP, which catches a deadline that a VMM's call set while the VP was idle,

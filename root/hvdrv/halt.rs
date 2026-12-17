@@ -29,6 +29,10 @@ use crate::{
 /// The run page's deadline for one beyond the reach of the root's TSC, for which hvdrv arms
 /// nothing; hv takes it as armed when the run page's `armed` holds it too.
 const NEVER: u64 = u64::MAX;
+/// The run page's deadline for one that has passed, for which hvdrv arms nothing and tells hv 0:
+/// hv's next dispatch expires the timer before it would enter the VP, and returns first if the VP's
+/// deadline is set again, so a timer that fired at once would only cost the VP an entry and an exit.
+const PASSED: u64 = 1;
 /// The furthest ahead that hvdrv arms the timer, in nanoseconds (about 18 minutes): one that
 /// fires before the deadline is armed again.
 const FURTHEST: u64 = 1 << 40;
@@ -100,11 +104,15 @@ impl Halt {
         self.woken.store(false, Ordering::SeqCst);
     }
 
-    /// Sleeps until a wake or a signal, unless a wake came since [`Self::clear`] or `stop` already
-    /// holds. `stop` is checked again only after a wake: like KVM's `immediate_exit`, the run
-    /// page's doesn't wake a sleeping thread, so a VMM's kick signals the thread (docs/abi.md, "The
-    /// run loop"). A wake that comes while the thread runs only costs a dispatch.
+    /// Sleeps until a wake or a signal, unless a wake came since [`Self::clear`], the VP's deadline
+    /// has passed, for which no timer wakes it ([`PASSED`]), or `stop` already holds. `stop` is
+    /// checked again only after a wake: like KVM's `immediate_exit`, the run page's doesn't wake a
+    /// sleeping thread, so a VMM's kick signals the thread (docs/abi.md, "The run loop"). A wake
+    /// that comes while the thread runs only costs a dispatch.
     pub(crate) fn sleep(&self, stop: impl Fn() -> bool) {
+        if self.deadline.load(Ordering::Relaxed) == PASSED {
+            return;
+        }
         let entry = Opaque::<bindings::wait_queue_entry>::uninit();
         // SAFETY: `entry` is valid, and stays in place until `finish_wait` takes it off the queue.
         unsafe { bindings::init_wait_entry(entry.get(), 0) };
@@ -136,12 +144,16 @@ impl Halt {
 
     /// Arms the timer at the VP's deadline, on the current CPU, unless it's armed there already;
     /// returns the deadline at which it's armed, for the run page's `armed`. A deadline beyond the
-    /// TSC's reach ([`NEVER`]) counts as armed with no timer. The VP's thread calls this with
-    /// interrupts disabled, so the CPU stays the same, and the timer's callback can't run on it.
-    /// `offlined` counts the times that the CPU went offline, when Linux moved its hrtimers, pinned
-    /// ones too, so a timer that was armed on it before then is armed again.
+    /// TSC's reach ([`NEVER`]) counts as armed with no timer, and one that has passed ([`PASSED`])
+    /// as none. The VP's thread calls this with interrupts disabled, so the CPU stays the same, and
+    /// the timer's callback can't run on it. `offlined` counts the times that the CPU went offline,
+    /// when Linux moved its hrtimers, pinned ones too, so a timer that was armed on it before then
+    /// is armed again.
     pub(crate) fn arm(&self, tsc_khz: u64, offlined: u64) -> u64 {
-        let deadline = self.deadline.load(Ordering::Relaxed);
+        let deadline = match self.deadline.load(Ordering::Relaxed) {
+            PASSED => 0,
+            deadline => deadline,
+        };
         let cpu = (cpu::CpuId::current().as_u32(), offlined);
         let timed = deadline != 0 && deadline != NEVER;
         let armed = self.armed.load(Ordering::Relaxed) == deadline;
