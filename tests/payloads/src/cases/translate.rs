@@ -13,38 +13,29 @@
 //! - the TLFS's flag that would set the accessed and dirty bits fails the call;
 //! - with CR3 at a guest page that the child doesn't map, the walk ends with GPA_UNMAPPED.
 
-use core::cell::UnsafeCell;
-
 use hv_abi::event::{TranslateFlags, TranslateResult};
-use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
+use hv_abi::hypercall::{CallCode, Status};
 use hv_abi::memory::Access;
 use hv_abi::register::RegisterName;
 
-use crate::catch;
+use crate::child::{Pages, RunPage, fast, set_register, status, translate, unmap};
 use crate::harness::Harness;
-use crate::hypercall::{self, Frames, Regs};
+use crate::hypercall::{self, Frames};
 
 /// The pages that the case deposits in hv's pool, for the child's metadata: its EPT tables, and
 /// its VP's record, control block, XSAVE area, and CPUID table.
 static POOL: Frames<16> = Frames::new();
 
-#[repr(C, align(4096))]
-struct Page([u8; PAGE_SIZE]);
-
-/// The root pages that the case shares with hv and the child: the VP's run page, then the child's
-/// page directory and page table.
-struct Shared(UnsafeCell<[Page; 4]>);
-
-// SAFETY: only the BSP's cases use the pages, one call at a time.
-unsafe impl Sync for Shared {}
-
-static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 4]));
+/// The root pages that the case shares with hv and the child: the child's page directory and page
+/// table.
+static SHARED: Pages<2> = Pages::new();
 
 /// The pages of [`SHARED`].
-const CONTROL: usize = 0;
-const REGISTERS: usize = 1;
-const DIRECTORY: usize = 2;
-const TABLE: usize = 3;
+const DIRECTORY: usize = 0;
+const TABLE: usize = 1;
+
+/// The VP's run page.
+static RUN: RunPage = RunPage::new();
 
 /// The guest pages of the page directory and the page table, and one that the child doesn't map.
 const DIRECTORY_PAGE: u64 = 0x20;
@@ -103,9 +94,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         VIRTUAL_PAGE & 0x3ff,
         (PHYSICAL_PAGE << 12) as u32 | P | US,
     );
-    let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
-    // SAFETY: CreateVp makes the run page's frames the VP's, which the case only names.
-    let created = status(unsafe { hypercall::paged(Control::simple(CallCode::CREATE_VP), input) });
+    let created = RUN.create_vp(child, 0);
     h.check(
         "CreateVp creates VP 0, with its run page",
         created == Status::SUCCESS,
@@ -113,7 +102,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let rw = Access::READ.0 | Access::WRITE.0;
     let mapped = [(DIRECTORY_PAGE, DIRECTORY), (TABLE_PAGE, TABLE)]
         .into_iter()
-        .all(|(page, i)| map(child, page, frame(i), rw) == Status::SUCCESS);
+        .all(|(page, i)| SHARED.map(child, page, i, rw) == Status::SUCCESS);
     h.check(
         "MapGpaPages maps the child's page directory and page table",
         mapped,
@@ -176,80 +165,12 @@ fn teardown(h: &mut Harness, child: u64) {
     );
 }
 
-/// TranslateGva of guest-virtual page `page` of VP 0 of `child`, with `flags`: the walk's result
-/// code and guest-physical page, or the status that the call failed with.
-fn translate(
-    child: u64,
-    page: u64,
-    flags: TranslateFlags,
-) -> Result<(TranslateResult, u64), Status> {
-    let input = [child, 0, flags.0, page];
-    // SAFETY: TranslateGva writes only the output page.
-    match status(unsafe { hypercall::paged(Control::simple(CallCode::TRANSLATE_GVA), input) }) {
-        Status::SUCCESS => Ok((
-            TranslateResult(hypercall::output(0) as u32),
-            hypercall::output(1),
-        )),
-        status => Err(status),
-    }
-}
-
 /// A translation's result code, without its page, which only a success sets.
 fn result(translation: Result<(TranslateResult, u64), Status>) -> Result<TranslateResult, Status> {
     translation.map(|(result, _)| result)
 }
 
-/// SetVpRegisters of one register of VP 0 of `child`.
-fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
-    let input = [child, 1 << 32, u64::from(name.0), 0, value, 0];
-    // SAFETY: SetVpRegisters writes none of the root's memory but the VP's register page.
-    status(unsafe { hypercall::paged(Control::simple(CallCode::SET_VP_REGISTERS), input) })
-}
-
-/// The fast call `code` with `rdx` and `r8`.
-fn fast(code: CallCode, rdx: u64, r8: u64) -> Result<Regs, catch::Exception> {
-    // SAFETY: the fast VP and partition calls that the case makes touch none of the root's memory.
-    unsafe { hypercall::call(Control::fast(code), rdx, r8) }
-}
-
-/// A call's status.
-fn status(regs: Result<Regs, catch::Exception>) -> Status {
-    hypercall::outcome(regs).0
-}
-
-/// MapGpaPages of root frame `frame` at guest page `page` of `child`, with rights `rights`.
-fn map(child: u64, page: u64, frame: u64, rights: u64) -> Status {
-    let Some(control) = Control::rep(CallCode::MAP_GPA_PAGES, 1) else {
-        return hypercall::RAISED;
-    };
-    // SAFETY: the case gives the child its own pages, which it writes only before it maps them.
-    status(unsafe { hypercall::paged(control, [child, page, rights, frame]) })
-}
-
-/// UnmapGpaPages of guest page `page` of `child`.
-fn unmap(child: u64, page: u64) -> Status {
-    let Some(control) = Control::rep(CallCode::UNMAP_GPA_PAGES, 1) else {
-        return hypercall::RAISED;
-    };
-    // SAFETY: UnmapGpaPages touches none of the root's memory.
-    status(unsafe { hypercall::paged(control, [child, page, 0]) })
-}
-
-/// Page `i` of [`SHARED`].
-fn page(i: usize) -> *mut u8 {
-    SHARED.0.get().cast::<Page>().wrapping_add(i).cast()
-}
-
-/// The frame number of page `i` of [`SHARED`].
-fn frame(i: usize) -> u64 {
-    hypercall::physical(page(i)) >> 12
-}
-
 /// Writes 32-bit paging's 4-byte entry `value` at index `index` of page `i` of [`SHARED`].
 fn write_entry(i: usize, index: u64, value: u32) {
-    let offset = 4 * index as usize;
-    assert!(offset + 4 <= PAGE_SIZE);
-    // SAFETY: the page is the case's, 4 KiB aligned, and the child never runs, so nothing else
-    // writes it.
-    unsafe { page(i).add(offset).cast::<u32>().write_volatile(value) };
+    SHARED.write(i, (4 * index as usize, value.to_le_bytes()));
 }

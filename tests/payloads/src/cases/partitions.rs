@@ -17,6 +17,7 @@ use hv_abi::memory::WITHDRAW_MAX_REPS;
 use hv_abi::partition::{PartitionId, Property};
 
 use crate::catch::Exception;
+use crate::child::status;
 use crate::harness::Harness;
 use crate::hypercall::{self, Frames, Regs};
 use crate::x86;
@@ -242,11 +243,6 @@ fn child_calls(h: &mut Harness, child: u64) {
         status(fast(CallCode::DELETE_PARTITION, child)) == Status::INVALID_PARTITION_ID
             && get(child, Property::TSC_OFFSET, 0) == Err(Status::INVALID_PARTITION_ID),
     );
-}
-
-/// A call's status, or [`hypercall::RAISED`].
-fn status(regs: Result<Regs, Exception>) -> Status {
-    hypercall::outcome(regs).0
 }
 
 /// GetPartitionProperty of `property` of `partition`, with `reserved` in the input's reserved
