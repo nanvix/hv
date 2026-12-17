@@ -500,8 +500,14 @@ impl Cpu {
     /// Puts back the guest state that `enter` prepared (`prepared`, whose guest state `saved`
     /// holds) in a block that `finish` took from `entered`: the shadow failed the checks, so the
     /// guest didn't run, or the state that its exit saved fails them, falls outside the form that
-    /// hv-virt's view reads, or breaks what a child's run keeps. The exit is unsupported, with the
-    /// processor's exit reason (`reason`) for hv's statistics.
+    /// hv-virt's view reads, or breaks what a child's run keeps. Only what `saved` holds comes back
+    /// (the checked guest-state fields, the general registers, RSP, and IA32_SYSENTER_CS): every
+    /// other field stays as `finish` passed it, the soft registers (CR2, DR0 to DR3, and DR6) and
+    /// IA32_SPEC_CTRL included, which for a child hold what its run left in them. Nor does the
+    /// entry's planned injection come back: `finish` took it out of the controls, and the exit
+    /// reports no interrupted event. The exit is unsupported, with reason `u32::MAX`. hv's
+    /// statistics count `reason` instead: the processor's exit reason, or 0 where the shadow failed
+    /// the checks, so that no exit reached it.
     fn restore(
         &self,
         block: &mut Block,
@@ -535,6 +541,28 @@ impl Cpu {
             saved.rsp == prepared.vmcs.unchecked.rsp,
             saved.sysenter_cs == prepared.vmcs.unchecked.guest_sysenter_cs,
         ensures
+            *final(block) == (Block {
+                vmcs: Vmcs {
+                    checked: vmcs::Checked {
+                        guest: prepared.vmcs.checked.guest,
+                        ..old(block).vmcs.checked
+                    },
+                    gprs: prepared.vmcs.gprs,
+                    unchecked: vmcs::Unchecked {
+                        rsp: prepared.vmcs.unchecked.rsp,
+                        guest_sysenter_cs: prepared.vmcs.unchecked.guest_sysenter_cs,
+                        ..old(block).vmcs.unchecked
+                    },
+                    ..old(block).vmcs
+                },
+                ..*old(block)
+            }),
+            info == (ExitInfo {
+                exit: Exit::Unsupported { reason: u32::MAX },
+                insn_len: 0,
+                interrupted: None,
+                reason,
+            }),
             spec::concluded(prepared, *final(block), info),
             self.spec_valid(final(block)),
     {

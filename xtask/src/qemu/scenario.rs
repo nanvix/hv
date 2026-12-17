@@ -202,6 +202,8 @@ pub struct Root {
     pub boot: String,
     /// Arguments that follow the disk's command line.
     pub cmdline: Option<String>,
+    /// The partition cap that hv.toml sets, the root's included: hv's default without it.
+    pub partitions: Option<u32>,
 }
 
 /// A disk image that a tool makes outside the repository, in the local images' directory
@@ -412,6 +414,13 @@ impl Scenario {
             scenario.usb.is_none() || scenario.root.is_some(),
             "a [usb] scenario needs a [root] disk, which the USB disk is made from"
         );
+        if let Some(partitions) = scenario.root.as_ref().and_then(|root| root.partitions) {
+            ensure!(
+                (1..=hv_abi::boot::MAX_PARTITIONS).contains(&partitions),
+                "[root] partitions: {partitions} isn't from 1 to {}",
+                hv_abi::boot::MAX_PARTITIONS
+            );
+        }
         if let Some(disk) = &scenario.local_disk {
             ensure!(
                 scenario.root.is_some() && scenario.usb.is_none(),
@@ -452,8 +461,10 @@ impl Scenario {
                 "a ladder's stick boots from USB, since its command line keeps NVMe disks down"
             );
             ensure!(
-                (scenario.root.as_ref()).is_none_or(|root| root.cmdline.is_none()),
-                "a ladder's stick boots with its own command line: its [root] takes no cmdline"
+                (scenario.root.as_ref())
+                    .is_none_or(|root| root.cmdline.is_none() && root.partitions.is_none()),
+                "a ladder's stick boots with its own command line and hv.toml: its [root] takes \
+                 no cmdline or partitions"
             );
             ensure!(
                 scenario.hv_features.is_empty()
