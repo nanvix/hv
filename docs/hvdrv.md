@@ -175,7 +175,10 @@ and from the VP's timer. hvdrv reads the run page's deadline as each dispatch re
 on the CPU that dispatches the VP: it moves the timer to that CPU before each dispatch, and arms it again there once the
 CPU has gone offline, when Linux moved it, so the timer's interrupt ends the VP's run, or wakes its sleeping thread, and
 it tells hv the deadline that it armed in the run page's `armed`, as hv's ABI asks. A deadline beyond the TSC's reach
-(all ones) arms nothing, and hvdrv arms at most 2^40 ns ahead, then again when that passes. hvdrv reads the wake set
+(all ones) arms nothing, and hvdrv arms at most 2^40 ns ahead, then again when that passes. A deadline that has passed
+(1) arms nothing either, and hvdrv tells hv 0 for it: hv's next dispatch expires the timer before it would enter
+the VP, so a timer that fired at once would only cost the VP an entry and an exit, and a halted VP's thread doesn't
+sleep for it. hvdrv reads the wake set
 once for each return, and wakes only the partition's VPs, since the VMM can write the run page too. A VP's wake flag,
 which hvdrv clears as a dispatch begins and checks once the thread is marked as sleeping, keeps a wake from getting
 lost; a spurious one costs a dispatch. While its thread sleeps, the VP still counts as running (`EBUSY`). An hvdrv that

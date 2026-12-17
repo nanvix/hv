@@ -5,7 +5,7 @@
 //! sleep in hvdrv until a wake, against the fake hv's stage B VPs: one whose RAX is `HALT` halts
 //! at every dispatch, one whose RAX is `WAKE` wakes the VPs in its RBX's bits, and one whose RAX
 //! is `SHUT` reports that wake set with a shutdown exit. `TIMER` halts until a deadline RBX
-//! cycles ahead, and then exits.
+//! cycles ahead, and then exits; `LATE` halts with a deadline that has passed.
 
 use std::{
     fs::File,
@@ -40,6 +40,7 @@ const HALT: u64 = 0x544c_4148;
 const WAKE: u64 = 0x454b_4157;
 const SHUT: u64 = 0x5455_4853;
 const TIMER: u64 = 0x524d_4954;
+const LATE: u64 = 0x4554_414c;
 const RBX: usize = RAX + 3 * size_of::<u64>();
 const DEADLINE: usize = offset_of!(ControlPage, deadline);
 const ARMED: usize = offset_of!(ControlPage, armed);
@@ -124,7 +125,8 @@ pub(crate) fn wakes(file: &File) -> Outcome {
 }
 
 /// A halted VP's thread wakes at the run page's deadline, at which hvdrv arms its timer, as the
-/// run page's `armed` tells hv; a deadline beyond the TSC's reach arms nothing. Setting a VP's TSC
+/// run page's `armed` tells hv; a deadline beyond the TSC's reach arms nothing, and one that has
+/// passed arms nothing either, tells hv 0, and doesn't put the thread to sleep. Setting a VP's TSC
 /// wakes the partition's halted VPs, since it moves their deadlines.
 pub(crate) fn timer(file: &File) -> Outcome {
     let (id, pages) = stage_b(file)?;
@@ -135,6 +137,20 @@ pub(crate) fn timer(file: &File) -> Outcome {
         wait("the deadline", || Ok(vp_stats(file, id, 0)?.vmm_exits == 1))
     })?;
     result.map_err(|e| format!("a run past its deadline: {e}"))?;
+    // The fake hv's VP exits with a halt only if hvdrv told it 0 for the deadline that has passed.
+    pages[0].write(RAX, LATE);
+    let (result, status) = running(file, id, 0, || {
+        wait("a deadline that has passed", || {
+            Ok(vp_stats(file, id, 0)?.vmm_exits == 2)
+        })
+    })?;
+    result.map_err(|e| format!("a run with a deadline that has passed: {e}"))?;
+    let kind: MessageType = pages[0].read(offset_of!(ControlPage, message.header.kind));
+    if status != 0 || kind != MessageType::X64_HALT {
+        return Err(format!(
+            "a deadline that has passed: status {status:#x}, message {kind:?}"
+        ));
+    }
     let dispatches = || vp_stats(file, id, 1).map(|stats| stats.dispatches);
     for (ahead, what) in [
         (60_000_000_000, "a minute ahead"),
