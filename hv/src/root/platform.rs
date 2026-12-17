@@ -66,6 +66,24 @@ impl Native {
     }
 }
 
+/// hv's own read of the doubleword that CONFIG_ADDRESS `address` selects, for root-smoke's check
+/// that hv drops the root's writes to a hidden function. It takes the root's CONFIG_ADDRESS lock,
+/// so that no root access to the configuration ports comes between hv's write of CONFIG_ADDRESS
+/// and its read of CONFIG_DATA, and the root's next forwarded access writes its own value back
+/// first (`Native::config_access`).
+#[cfg(feature = "test-root")]
+pub(super) fn read_config(address: u32) -> u32 {
+    let lock = ROOT_CONFIG_ADDRESS.lock();
+    // SAFETY: hv reads a register of a function that the root's port policy hides, which the read
+    // doesn't change, and the lock orders the access against the root's.
+    let value = unsafe {
+        port::write_u32(io::CONFIG_ADDRESS, address);
+        port::read_u32(io::CONFIG_DATA)
+    };
+    lock.unlock();
+    value
+}
+
 impl Platform for Native {
     fn cpuid(&mut self, leaf: u32, subleaf: u32) -> Regs {
         let r = cpu::cpuid(leaf, subleaf);

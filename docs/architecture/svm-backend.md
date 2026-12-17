@@ -386,7 +386,7 @@ registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #
     step stays trusted, in the model's entry in docs/TRUSTED.md.
   - hv's boot picks AMD-Vi for an IVRS without a DMAR, and the root runs over it, with the IOMMUs' functions hidden
     from it (A8d). The amdvi-boot scenario runs hv's root test guest over QEMU's AMD IOMMU under TCG, in CI, where
-    the guest checks that it can't reach the IOMMU's function.
+    the guest checks that it can't reach the IOMMU's function, and hv that it dropped the guest's port writes to it.
   - The root's MSIs: with interrupt remapping off, hv, like Linux, relies on the IOMMU taking writes to
     FEE0_0000h to FEEF_FFFFh as interrupts, which QEMU's does. The specification leaves that to the implementation,
     and `amdvi` models both readings, under each of which the root's DMA stays isolated: it's the root's
