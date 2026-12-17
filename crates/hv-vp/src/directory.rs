@@ -6,10 +6,10 @@
 //!
 //! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
 //! partition's phase, its TSC offset, its MSR policy, its hypercall page's MSRs, its reference
-//! TSC MSR, and its VPs' stale marks (`Directory::mark_stale`), a slot per VP index (`slot`), and
-//! the rules by which its CPUs take the values of the MSRs that hv switches (`exits::MsrRules`),
-//! which DispatchVp checks every VP's values by. A slot's word holds the physical address of the
-//! VP's record, a frame from hv's pool, and the VP's run-owner status:
+//! TSC MSR, its VPs' stale marks (`Directory::mark_stale`) and which of them flush (`flush`), a
+//! slot per VP index (`slot`), and the rules by which its CPUs take the values of the MSRs that hv
+//! switches (`exits::MsrRules`), which DispatchVp checks every VP's values by. A slot's word holds
+//! the physical address of the VP's record, a frame from hv's pool, and the VP's run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
@@ -39,6 +39,7 @@ use vstd::raw_ptr::PointsTo;
 
 pub mod count;
 pub mod events;
+pub mod flush;
 pub mod interrupt;
 pub mod ipi;
 pub mod protocol;
@@ -162,9 +163,10 @@ impl Counter {
 }
 
 struct_with_invariants! {
-    /// The stale marks of 64 VPs of a partition, one bit each (`Directory::mark_stale`), which any
-    /// CPU sets and clears, and which no proof reads.
-    struct StaleMarks {
+    /// A bit for each of 64 VPs of a partition: their stale marks (`Directory::mark_stale`), or
+    /// which of them flush (`Directory::flush`). Any CPU sets and clears them, and no proof reads
+    /// them.
+    struct VpBits {
         value: AtomicU64<_, (), _>,
     }
 
@@ -176,19 +178,27 @@ struct_with_invariants! {
     }
 }
 
-impl StaleMarks {
+impl VpBits {
     fn new() -> Self {
-        StaleMarks { value: AtomicU64::new(Ghost(()), 0, Tracked(())) }
+        VpBits { value: AtomicU64::new(Ghost(()), 0, Tracked(())) }
     }
 
-    fn set(&self, bit: u64) {
+    fn get(&self) -> u64 {
         proof {
             use_type_invariant(self);
         }
-        atomic_with_ghost!(&self.value => fetch_or(bit); ghost g => {});
+        atomic_with_ghost!(&self.value => load(); ghost g => {})
     }
 
-    /// Clears `bit`, and returns the marks as they were.
+    /// Sets the bits of `bits`.
+    fn set(&self, bits: u64) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => fetch_or(bits); ghost g => {});
+    }
+
+    /// Clears `bit`, and returns the bits as they were.
     fn take(&self, bit: u64) -> u64 {
         proof {
             use_type_invariant(self);
@@ -204,8 +214,9 @@ impl StaleMarks {
     }
 }
 
-/// The words of a partition's stale marks: VP `i`'s is bit `i % 64` of word `i / 64`.
-const STALE_WORDS: usize = (MAX_VPS / 64) as usize;
+/// The words of a set of a partition's VPs, as its stale marks and its flushing VPs hold them, and
+/// as a flush names its targets (`Directory::flush`): VP `i` is bit `i % 64` of word `i / 64`.
+pub const VP_WORDS: usize = (MAX_VPS / 64) as usize;
 
 struct_with_invariants! {
     /// The entry of a partition identifier.
@@ -224,7 +235,8 @@ struct_with_invariants! {
         count: AtomicU64<_, CountProtocol::count, _>,
         reference_tsc: AtomicU64<_, CountProtocol::reference_tsc, _>,
         empty_destinations: Counter,
-        stale: [StaleMarks; STALE_WORDS],
+        stale: [VpBits; VP_WORDS],
+        flushing: [VpBits; VP_WORDS],
     }
 
     #[verifier::type_invariant]
@@ -387,12 +399,8 @@ impl<R, M: Records<R>> Directory<R, M> {
                     count,
                     reference_tsc,
                     empty_destinations: Counter::new(),
-                    stale: [
-                        StaleMarks::new(),
-                        StaleMarks::new(),
-                        StaleMarks::new(),
-                        StaleMarks::new(),
-                    ],
+                    stale: [VpBits::new(), VpBits::new(), VpBits::new(), VpBits::new()],
+                    flushing: [VpBits::new(), VpBits::new(), VpBits::new(), VpBits::new()],
                 },
             );
             p += 1;
@@ -461,7 +469,7 @@ impl<R, M: Records<R>> Directory<R, M> {
     }
 
     /// Sets partition `p`'s phase. Setup starts a new child's counters, with no stale VPs
-    /// (`mark_stale`), even when it reuses an ID.
+    /// (`mark_stale`) and no flushes (`flush`), even when it reuses an ID.
     pub fn set_phase(&self, p: u64, phase: Phase)
         requires
             p < self.len(),
@@ -474,12 +482,14 @@ impl<R, M: Records<R>> Directory<R, M> {
             Phase::None => PHASE_NONE,
             Phase::Setup => {
                 entry.empty_destinations.clear();
-                // A new partition has no stale VPs, as in hv-spec's `partition::create`.
+                // A new partition has no stale VPs and no flushes, as in hv-spec's
+                // `partition::create`.
                 let mut w: usize = 0;
-                while w < STALE_WORDS
-                    decreases STALE_WORDS - w,
+                while w < VP_WORDS
+                    decreases VP_WORDS - w,
                 {
                     entry.stale[w].clear();
+                    entry.flushing[w].clear();
                     w += 1;
                 }
                 PHASE_SETUP
@@ -502,6 +512,14 @@ impl<R, M: Records<R>> Directory<R, M> {
             p < self.len(),
     {
         self.entries[p as usize].empty_destinations.add(1);
+    }
+
+    /// Partition `p`'s entry.
+    fn entry(&self, p: u64) -> (e: &Entry)
+        requires
+            p < self.len(),
+    {
+        &self.entries[p as usize]
     }
 
     /// Marks VP `i` of partition `p` stale, as hv-spec's `fast_call` adds it to the partition's
