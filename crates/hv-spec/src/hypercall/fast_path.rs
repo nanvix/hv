@@ -38,8 +38,7 @@ pub open spec fn calls(f: nat) -> Set<nat> {
     }
 }
 
-/// The MSRs of fast path `f`: synthetic MSRs, or, fast path 5's, IA32_MTRRCAP, the MTRRs, and
-/// SYSCFG (`mtrr_msrs`).
+/// The synthetic MSRs of fast path `f`.
 pub open spec fn msrs(f: nat) -> Set<nat> {
     if f == 0 {
         HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat).to_set()
@@ -47,15 +46,25 @@ pub open spec fn msrs(f: nat) -> Set<nat> {
         VP_INDEX_MSRS@.map_values(|m: u32| m as nat).to_set()
     } else if f == 4 {
         REFERENCE_TIME_MSRS@.map_values(|m: u32| m as nat).to_set()
-    } else if f == 5 {
-        mtrr_msrs()
     } else {
         Set::empty()
     }
 }
 
-/// Fast path 5's MSRs: hv-abi's `MTRR_MSRS`. It's opaque, so that the proofs that unfold `msrs` for
-/// every fast path, such as those of a call's validity, don't unfold its 30 MSRs:
+/// The MSRs of fast path `f`: its synthetic MSRs (`msrs`), or fast path 5's, IA32_MTRRCAP, the
+/// MTRRs, and SYSCFG (`mtrr_msrs`). The policies' rules take a fast path's MSRs from here; the
+/// queries that need only the synthetic ones, such as hv-vp's `vps` module's through `page_msrs`,
+/// see `msrs` alone, so fast path 5 changes nothing in them.
+pub open spec fn fast_msrs(f: nat) -> Set<nat> {
+    if f == 5 {
+        mtrr_msrs()
+    } else {
+        msrs(f)
+    }
+}
+
+/// Fast path 5's MSRs: hv-abi's `MTRR_MSRS`. It's opaque, so that the proofs that unfold `fast_msrs`
+/// for every fast path, such as those of a call's validity, don't unfold its 30 MSRs:
 /// `proofs::lemma_mtrr_msrs` states them where a proof needs them.
 #[verifier::opaque]
 pub open spec fn mtrr_msrs() -> Set<nat> {
@@ -97,7 +106,7 @@ pub open spec fn supported(part: Partition, f: nat) -> bool {
 /// holds `f`'s MSRs.
 pub open spec fn uses(part: Partition, f: nat) -> bool {
     ||| !calls(f).is_empty() && calls(f).subset_of(part.hypercall_policy)
-    ||| !msrs(f).is_empty() && msrs(f).subset_of(part.policy.msrs)
+    ||| !fast_msrs(f).is_empty() && fast_msrs(f).subset_of(part.policy.msrs)
 }
 
 /// Codes `codes` can be child `p`'s hypercall policy: each is a call of a fast path that hv has,
@@ -114,9 +123,10 @@ pub open spec fn hypercall_policy_valid(s: State, p: PartitionId, codes: Set<nat
 /// MSRs `set` can be child `p`'s MSR policy, as far as fast paths go: they hold each fast path's
 /// MSRs whole or not at all, and only of fast paths that hv has and `p` can have.
 pub open spec fn msr_policy_valid(s: State, p: PartitionId, set: Set<nat>) -> bool {
-    &&& forall|f: nat| f < count() ==> #[trigger] msrs(f).disjoint(set) || msrs(f).subset_of(set)
     &&& forall|f: nat|
-        f < count() && !#[trigger] msrs(f).disjoint(set) ==> has(s.platform, f) && supported(
+        f < count() ==> #[trigger] fast_msrs(f).disjoint(set) || fast_msrs(f).subset_of(set)
+    &&& forall|f: nat|
+        f < count() && !#[trigger] fast_msrs(f).disjoint(set) ==> has(s.platform, f) && supported(
             s.partitions[p],
             f,
         )

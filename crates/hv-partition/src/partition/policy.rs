@@ -19,7 +19,7 @@ use hv_abi_verus::policy::{
     MSR_VP_INDEX, MTRR_MSRS, REMOTE_FLUSH_HYPERCALLS,
 };
 #[cfg(verus_only)]
-use hv_spec::hypercall::fast_path::{calls, hypercall_policy_valid, msr_policy_valid, msrs};
+use hv_spec::hypercall::fast_path::{calls, fast_msrs, hypercall_policy_valid, msr_policy_valid};
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::{handleable_msrs, set_hypercall_policy, set_msr_policy};
 
@@ -329,8 +329,8 @@ fn holds(ranges: &[(u32, u32)], msr: u32) -> (b: bool)
 /// SYSCFG, and whether they hold all of them.
 fn mtrrs_held(ranges: &[(u32, u32)]) -> (r: (bool, bool))
     ensures
-        r.0 == !msrs(5).disjoint(msr_set(ranges@)),
-        r.1 == msrs(5).subset_of(msr_set(ranges@)),
+        r.0 == !fast_msrs(5).disjoint(msr_set(ranges@)),
+        r.1 == fast_msrs(5).subset_of(msr_set(ranges@)),
 {
     let ghost set = msr_set(ranges@);
     let (mut any, mut all) = (false, true);

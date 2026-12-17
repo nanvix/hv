@@ -9,7 +9,8 @@ use hv_abi_verus::policy::{
 use hv_abi_verus::tlfs::REFERENCE_TIME_HZ;
 use hv_spec::hypercall::fast_path::proofs::lemma_mtrr_msrs;
 use hv_spec::hypercall::fast_path::{
-    calls, count, has, hypercall_policy_valid, msr_policy_valid, msrs, needs_apic, supported,
+    calls, count, fast_msrs, has, hypercall_policy_valid, msr_policy_valid, msrs, needs_apic,
+    supported,
 };
 use hv_spec::hypercall::partition::{in_setup, set_hypercall_policy, set_msr_policy};
 use hv_spec::hypercall::{Call, valid};
@@ -274,11 +275,11 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
             &&& id == set.contains(MSR_HYPERCALL as nat)
             &&& index == set.contains(MSR_TSC_FREQUENCY as nat)
             &&& counter == set.contains(MSR_REFERENCE_TSC as nat)
-            &&& msrs(5).disjoint(set) || msrs(5).subset_of(set)
+            &&& fast_msrs(5).disjoint(set) || fast_msrs(5).subset_of(set)
             &&& id ==> has(s.platform, 0)
             &&& index ==> has(s.platform, 3)
             &&& counter ==> has(s.platform, 4)
-            &&& !msrs(5).disjoint(set) ==> has(s.platform, 5)
+            &&& !fast_msrs(5).disjoint(set) ==> has(s.platform, 5)
         }),
 {
     lemma_msr_pair(0, HYPERCALL_PAGE_MSRS);
@@ -298,26 +299,26 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
         set.contains(MSR_TIME_REF_COUNT as nat),
         set.contains(MSR_REFERENCE_TSC as nat),
     );
-    let (none, all) = (msrs(5).disjoint(set), msrs(5).subset_of(set));
+    let (none, all) = (fast_msrs(5).disjoint(set), fast_msrs(5).subset_of(set));
     if msr_policy_valid(s, p, set) {
         if id != page {
-            assert(!msrs(0).disjoint(set) && !msrs(0).subset_of(set));
+            assert(!fast_msrs(0).disjoint(set) && !fast_msrs(0).subset_of(set));
         }
         if index != frequency {
-            assert(!msrs(3).disjoint(set) && !msrs(3).subset_of(set));
+            assert(!fast_msrs(3).disjoint(set) && !fast_msrs(3).subset_of(set));
         }
         if counter != tsc {
-            assert(!msrs(4).disjoint(set) && !msrs(4).subset_of(set));
+            assert(!fast_msrs(4).disjoint(set) && !fast_msrs(4).subset_of(set));
         }
         assert(none || all);
         if id {
-            assert(!msrs(0).disjoint(set));
+            assert(!fast_msrs(0).disjoint(set));
         }
         if index {
-            assert(!msrs(3).disjoint(set));
+            assert(!fast_msrs(3).disjoint(set));
         }
         if counter {
-            assert(!msrs(4).disjoint(set));
+            assert(!fast_msrs(4).disjoint(set));
         }
     } else if id == page && index == frequency && counter == tsc && (none || all) && (id ==> has(
         s.platform,
@@ -326,20 +327,20 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
         s.platform,
         5,
     )) {
-        assert forall|f: nat| f < count() implies #[trigger] msrs(f).disjoint(set) || msrs(
+        assert forall|f: nat| f < count() implies #[trigger] fast_msrs(f).disjoint(set) || fast_msrs(
             f,
         ).subset_of(set) by {
             if f == 0 && id {
-                assert(msrs(0).subset_of(set));
+                assert(fast_msrs(0).subset_of(set));
             }
             if f == 3 && index {
-                assert(msrs(3).subset_of(set));
+                assert(fast_msrs(3).subset_of(set));
             }
             if f == 4 && counter {
-                assert(msrs(4).subset_of(set));
+                assert(fast_msrs(4).subset_of(set));
             }
         }
-        assert forall|f: nat| f < count() && !#[trigger] msrs(f).disjoint(set) implies has(
+        assert forall|f: nat| f < count() && !#[trigger] fast_msrs(f).disjoint(set) implies has(
             s.platform,
             f,
         ) && supported(s.partitions[p], f) by {
@@ -358,24 +359,24 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
 /// and are all in `set` exactly when each one of the list is.
 pub(super) proof fn lemma_mtrrs_held(set: Set<nat>)
     ensures
-        !msrs(5).disjoint(set) == exists|j: int|
+        !fast_msrs(5).disjoint(set) == exists|j: int|
             0 <= j < MTRR_MSRS@.len() && #[trigger] set.contains(MTRR_MSRS@[j] as nat),
-        msrs(5).subset_of(set) == forall|j: int|
+        fast_msrs(5).subset_of(set) == forall|j: int|
             0 <= j < MTRR_MSRS@.len() ==> #[trigger] set.contains(MTRR_MSRS@[j] as nat),
 {
     lemma_mtrr_msrs();
     if exists|j: int| 0 <= j < MTRR_MSRS@.len() && #[trigger] set.contains(MTRR_MSRS@[j] as nat) {
         let j = choose|j: int|
             0 <= j < MTRR_MSRS@.len() && #[trigger] set.contains(MTRR_MSRS@[j] as nat);
-        assert(msrs(5).contains(MTRR_MSRS@[j] as nat));
+        assert(fast_msrs(5).contains(MTRR_MSRS@[j] as nat));
     }
-    if !msrs(5).disjoint(set) {
-        let m = choose|m: nat| msrs(5).contains(m) && #[trigger] set.contains(m);
+    if !fast_msrs(5).disjoint(set) {
+        let m = choose|m: nat| fast_msrs(5).contains(m) && #[trigger] set.contains(m);
         let j = choose|j: int| 0 <= j < MTRR_MSRS@.len() && MTRR_MSRS@[j] as nat == m;
         assert(set.contains(MTRR_MSRS@[j] as nat));
     }
     if forall|j: int| 0 <= j < MTRR_MSRS@.len() ==> #[trigger] set.contains(MTRR_MSRS@[j] as nat) {
-        assert forall|m: nat| #[trigger] msrs(5).contains(m) implies set.contains(m) by {
+        assert forall|m: nat| #[trigger] fast_msrs(5).contains(m) implies set.contains(m) by {
             let j = choose|j: int| 0 <= j < MTRR_MSRS@.len() && MTRR_MSRS@[j] as nat == m;
             assert(set.contains(MTRR_MSRS@[j] as nat));
         }
