@@ -179,12 +179,13 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     }
 
     /// `new` is this VT-d after hides, reveals, drains, and fault reads: as many units, each with
-    /// the same capabilities and root table pointer (`like_units`), the same tables and bound,
-    /// and a domain that keeps every entry of this domain's tables that references a table.
+    /// the same capabilities and root table pointer (`like_units`), the same tables, limit, and
+    /// bound, and a domain that keeps every entry of this domain's tables that references a table.
     pub closed spec fn kept_by(&self, new: &Self) -> bool {
         &&& like_units(self.units@, new.units@)
         &&& new.tables == self.tables
         &&& new.limit@ == self.limit@
+        &&& new.bound == self.bound
         &&& self.domain.kept_by(&new.domain)
     }
 

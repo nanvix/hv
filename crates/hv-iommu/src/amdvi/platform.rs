@@ -273,15 +273,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         self.hw@
     }
 
-    /// `new` is this AMD-Vi after hides, reveals, and drains: as many IOMMUs, each with what its
-    /// caches' bounds read as it was (`like_units`), and with the same registers (`hw`), the same
-    /// device table and SysMgt values, and a domain that keeps every entry of this domain's tables
-    /// that references a table.
+    /// `new` is this AMD-Vi after hides, reveals, drains, and fault reads: as many IOMMUs, each
+    /// with what its caches' bounds read as it was (`like_units`), and with the same registers
+    /// (`hw`), the same device table, SysMgt values, and bound, and a domain that keeps every entry
+    /// of this domain's tables that references a table.
     pub closed spec fn kept_by(&self, new: &Self) -> bool {
         &&& like_units(self.units@, new.units@)
         &&& new.hw == self.hw
         &&& new.dev_tab == self.dev_tab
         &&& new.sysmgt == self.sysmgt
+        &&& new.bound == self.bound
         &&& self.domain.kept_by(&new.domain)
     }
 
