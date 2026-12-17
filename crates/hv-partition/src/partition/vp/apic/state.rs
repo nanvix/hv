@@ -223,7 +223,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 super::super::proofs::lemma_unrefreshed(pre@, v);
             }
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(index as nat, found));
-            super::super::proofs::lemma_shut_read(pre@.vp(v), mid, found);
+            super::super::proofs::lemma_shut_read(pre@.vp(v), mid, found, v.partition);
             super::super::proofs::lemma_refreshed(before, *self, pre@, v);
             super::super::proofs::lemma_settles(pre@, lin, v, me as nat);
             proofs::lemma_state_out(lin, v, dirty(page@));
@@ -365,32 +365,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
         };
         let changed = fields_prefix(&fields, n, Ghost(page@));
-        self.vps.read_root(&self.frames, first, state);
-        let words = state_words(state);
-        proof {
-            proofs::lemma_state_lists::<V>(changed@);
-        }
-        let shadow = taken_state(&self.vps, slot, index, changed, Ghost(p as nat));
-        let values_ok = regs::taken_ok(&self.vps, slot, index, changed, shadow);
-        // The port writes the state only if the page's registers passed their checks too.
-        let (ok, Ghost(found)) = self.vps.set_apic_state(slot, index, &words, values_ok);
+        let (result, Ghost(found)) = self.write_apic_state(
+            slot,
+            index,
+            first,
+            changed,
+            state,
+            Ghost(page@),
+        );
         let ghost lin = pre@.with_vp(v, found);
-        let ghost t = written(regs_of(changed@), shadow, Map::empty());
         proof {
             if !held {
                 super::super::proofs::lemma_unrefreshed(pre@, v);
             }
             super::proofs::lemma_found(pre@, v, mid, found);
-            super::super::proofs::lemma_shut_read(pre@.vp(v), mid, found);
+            super::super::proofs::lemma_shut_read(pre@.vp(v), mid, found, v.partition);
             super::super::proofs::lemma_settles(pre@, lin, v, me as nat);
-            super::super::proofs::lemma_taken_written::<V>(
-                found,
-                regs_of(changed@),
-                shadow,
-                Map::empty(),
-            );
         }
-        if !ok || !values_ok {
+        if let Err(e) = result {
             if held {
                 self.vps.release();
             }
@@ -401,25 +393,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 ));
                 super::super::proofs::lemma_refreshed(before, *self, pre@, v);
             }
-            let reason = if !ok {
-                Reason::Parameter
-            } else {
-                Reason::RegisterValue
-            };
-            return (Err(Error::Invalid(reason)), Ghost(lin), Ghost(lin));
+            return (Err(e), Ghost(lin), Ghost(lin));
         }
-        let none: &[(u32, u128)] = &[];
-        proof {
-            assert(none@ =~= Seq::empty());
-        }
-        regs::write(&mut self.vps, slot, index, none, changed, shadow);
-        self.vps.rewrite_page(slot, index);
         if held {
             self.vps.release();
         }
-        let ghost regs = t.union_prefer_right(state_regs(found, words@));
+        let ghost t = taken::<V>(dirty(page@), found);
+        let ghost regs = t.union_prefer_right(state_regs(found, apic_words(state@)));
         proof {
-            proofs::lemma_state_set(lin, v, words@, t);
+            proofs::lemma_state_set(lin, v, apic_words(state@), t);
             assert(self.children@ =~= before.children@.update(p as int, self.children@[p as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
                 index as nat,
@@ -438,6 +420,153 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             );
         }
         (Ok(()), Ghost(model::set_state(lin, v, regs, found.activity, 0)), Ghost(lin))
+    }
+
+    /// The checks and writes of `set_vp_apic_state` for still stage B VP `index` of child `slot`,
+    /// done as `write_xsave` does them for the XSAVE state, once the VP's register page copy
+    /// `page` has decoded to its dirty fields `changed`. It copies the `APIC` state from root page
+    /// `first` into `state` and checks it through the VP's APIC side (`Vps::set_apic_state`),
+    /// which writes it only if the registers that the call takes from the page passed their checks
+    /// too, and then writes those into the VP's record and rewrites the VP's register page. The
+    /// side's hold finds the VP as `r.1`, where the call takes effect. The caller releases the VP
+    /// and proves the refinement. Taking them out of `set_vp_apic_state` gives the VP directory's
+    /// checks and writes a query of their own, without hv-spec's state (#2367).
+    #[verifier::spinoff_prover]
+    fn write_apic_state(
+        &mut self,
+        slot: u16,
+        index: u32,
+        first: u64,
+        changed: &[(u32, u128)],
+        state: &mut Page,
+        Ghost(page): Ghost<Seq<u8>>,
+    ) -> (r: (Result<(), Error>, Ghost<hv_spec::state::Vp>))
+        requires
+            old(self).vps.wf(),
+            old(self).vps.vps(slot as nat).contains_key(index as nat),
+            super::super::spec::still(old(self).vps, slot as nat, index as nat),
+            stage_b(old(self).vps.vps(slot as nat)[index as nat]),
+            crate::ports::spec::root_page(old(self).frames@, first as nat),
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            regs_of(changed@) == dirty(page),
+            dirty_list(changed@),
+        ensures
+            *final(self) == (Partitions { vps: final(self).vps, ..*old(self) }),
+            final(self).vps.wf(),
+            final(self).vps.cpus() == old(self).vps.cpus(),
+            final(self).vps.enterable() == old(self).vps.enterable(),
+            final(self).vps.held() == old(self).vps.held(),
+            forall|q: nat| #[trigger] final(self).vps.phase(q) == old(self).vps.phase(q),
+            forall|q: nat| q != slot ==> #[trigger] final(self).vps.vps(q) == old(self).vps.vps(q),
+            forall|q: nat| #[trigger] final(self).vps.metadata(q) == old(self).vps.metadata(q),
+            forall|q: nat| #[trigger] final(self).vps.tsc_offset(q) == old(self).vps.tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).vps.msrs(q) == old(self).vps.msrs(q),
+            forall|q: nat| #[trigger]
+                final(self).vps.hypercall_page(q) == old(self).vps.hypercall_page(q),
+            ({
+                let (vp, found) = (old(self).vps.vps(slot as nat)[index as nat], r.1@);
+                let words = apic_words(final(state)@);
+                let t = taken::<V>(dirty(page), found);
+                let regs = t.union_prefer_right(state_regs(found, words));
+                &&& found == (Vp {
+                    regs: found.regs,
+                    activity: found.activity,
+                    events: found.events,
+                    ..vp
+                })
+                &&& stage_b(found)
+                &&& (found.activity is Shutdown) == (vp.activity is Shutdown)
+                &&& vp.activity is Shutdown ==> found.regs.remove_keys(
+                    hv_spec::abi::apic::vlapic_names(),
+                ) == vp.regs.remove_keys(hv_spec::abi::apic::vlapic_names())
+                &&& vp.activity is Shutdown ==> forall|e: Event| #[trigger]
+                    vp.events.contains(e) && !hv_spec::exit::is_sipi(e) ==> found.events.contains(e)
+                &&& forall|e: Event| #[trigger]
+                    found.events.contains(e) ==> from_child(e, slot as nat)
+                &&& old(self).vps.phase(slot as nat) == Some(hv_spec::state::Phase::Setup) ==> found
+                    == vp
+                &&& page_taken(t)
+                &&& match r.0 {
+                    Ok(()) => {
+                        &&& state_valid(found, words)
+                        &&& valid_all::<V>(found.cpuid, t)
+                        &&& final(self).vps.vps(slot as nat) == old(self).vps.vps(
+                            slot as nat,
+                        ).insert(
+                            index as nat,
+                            Vp {
+                                regs: found.regs.union_prefer_right(
+                                    hv_spec::hypercall::vp::own_regs(
+                                        hv_spec::abi::apic::kept(regs),
+                                    ).remove(tsc_register()),
+                                ),
+                                activity: found.activity,
+                                events: hv_spec::abi::apic::set_irr(
+                                    hv_spec::hypercall::vp::unlatched(found.events, regs),
+                                    regs,
+                                ),
+                                ..found
+                            },
+                        )
+                    },
+                    Err(Error::Invalid(Reason::RegisterValue)) => {
+                        &&& state_valid(found, words)
+                        &&& !valid_all::<V>(found.cpuid, t)
+                        &&& final(self).vps.vps(slot as nat) == old(self).vps.vps(
+                            slot as nat,
+                        ).insert(index as nat, found)
+                    },
+                    Err(Error::Invalid(Reason::Parameter)) => {
+                        &&& !state_valid(found, words)
+                        &&& final(self).vps.vps(slot as nat) == old(self).vps.vps(
+                            slot as nat,
+                        ).insert(index as nat, found)
+                    },
+                    Err(_) => false,
+                }
+            }),
+    {
+        let ghost vps = self.vps.vps(slot as nat);
+        self.vps.read_root(&self.frames, first, state);
+        let words = state_words(state);
+        proof {
+            proofs::lemma_state_lists::<V>(changed@);
+        }
+        let shadow = taken_state(&self.vps, slot, index, changed, Ghost(slot as nat));
+        let values_ok = regs::taken_ok(&self.vps, slot, index, changed, shadow);
+        // The port writes the state only if the page's registers passed their checks too.
+        let (ok, Ghost(found)) = self.vps.set_apic_state(slot, index, &words, values_ok);
+        let ghost t = written(regs_of(changed@), shadow, Map::empty());
+        proof {
+            super::super::proofs::lemma_taken_written::<V>(
+                found,
+                regs_of(changed@),
+                shadow,
+                Map::empty(),
+            );
+        }
+        if !ok || !values_ok {
+            let reason = if !ok {
+                Reason::Parameter
+            } else {
+                Reason::RegisterValue
+            };
+            return (Err(Error::Invalid(reason)), Ghost(found));
+        }
+        let none: &[(u32, u128)] = &[];
+        proof {
+            assert(none@ =~= Seq::empty());
+        }
+        regs::write(&mut self.vps, slot, index, none, changed, shadow);
+        self.vps.rewrite_page(slot, index);
+        proof {
+            proofs::lemma_state_written(found, words@, t);
+            assert(self.vps.vps(slot as nat) =~= vps.insert(
+                index as nat,
+                self.vps.vps(slot as nat)[index as nat],
+            ));
+        }
+        (Ok(()), Ghost(found))
     }
 }
 

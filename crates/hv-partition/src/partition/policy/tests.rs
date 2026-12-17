@@ -63,6 +63,44 @@ fn policies_take_the_hypercall_pages_msrs_together() {
 }
 
 #[test]
+fn policies_take_the_vp_index_and_reference_time_whole() {
+    let mut t = child();
+    // Fast path 3's MSRs are the VP index's and the TSC frequency's, and fast path 4's the
+    // reference counter's and the reference TSC MSR: one alone is part of either.
+    for msr in [0x4000_0002, 0x4000_0022, 0x4000_0020, 0x4000_0021] {
+        assert_eq!(
+            set_msr_policy(&mut t, 1, &[(msr, msr)]),
+            Err(Error::Invalid(Reason::Parameter))
+        );
+    }
+    assert!(!t.vps.msr_policies.contains_key(&1));
+    let ranges = [(0x4000_0002, 0x4000_0002), (0x4000_0020, 0x4000_0022)];
+    assert_eq!(set_msr_policy(&mut t, 1, &ranges), Ok(()));
+    assert_eq!(t.vps.msr_policies[&1], ranges);
+    assert!(t.vps.keeps_tsc_page(1) && !t.vps.keeps_page(1));
+}
+
+#[test]
+fn policies_take_reference_time_only_where_the_tsc_runs_faster_than_10_mhz() {
+    let mut t = child();
+    t.tsc_hz = 10_000_000;
+    let (index, time) = (
+        [(0x4000_0002, 0x4000_0002), (0x4000_0022, 0x4000_0022)],
+        [(0x4000_0020, 0x4000_0021)],
+    );
+    assert_eq!(
+        set_msr_policy(&mut t, 1, &time),
+        Err(Error::Invalid(Reason::Parameter))
+    );
+    assert!(!t.vps.msr_policies.contains_key(&1));
+    // The VP index's take any TSC.
+    assert_eq!(set_msr_policy(&mut t, 1, &index), Ok(()));
+    t.tsc_hz = 10_000_001;
+    assert_eq!(set_msr_policy(&mut t, 1, &time), Ok(()));
+    assert_eq!(t.vps.msr_policies[&1], time);
+}
+
+#[test]
 fn policies_are_set_while_a_child_is_in_setup() {
     let mut t = child();
     for p in [0, 2, u64::MAX] {

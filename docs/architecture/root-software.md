@@ -155,7 +155,9 @@ sequenceDiagram
   new partition, from the manifest, with nothing of the old one's state but its disks, and a VMGS file of OpenVMM's if
   the manifest names one. systemd bounds the restarts within an hour (`max_restarts`, 5 by default), so a reset loop,
   such as a bugcheck's, still ends with the service failed, and a triple fault ends it at once
-  ([hvctl](../hvctl.md#restarts)).
+  ([hvctl](../hvctl.md#restarts)). A stop while the partition waits to restart cancels the restart, and `hvctl start`
+  clears the limit. The `child-restart` scenario runs these restarts, the limit, and a stop in between under hv
+  ([testing](../testing.md)).
 - **The partition limit:** `hvctl` refuses to start a child when hv already holds as many as it can, one fewer than
   the partition limit that hv's discovery reports, since the root counts
   ([hypercall interface](hypercall-interface.md#discovery)). So the operator learns it at once, rather than from the

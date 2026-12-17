@@ -12,7 +12,8 @@ use libhv::hv_abi::hypercall::{CallCode, Status};
 use libhv::hv_abi::partition::CreatePartitionInput;
 use libhv::hv_abi::policy::{
     CpuidEntry, CpuidQuery, CpuidResult, FAST_PATHS, HANDLEABLE_MSRS, HYPERVISOR_MSRS,
-    MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode, child_features,
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY,
+    MSR_VP_INDEX, MsrRange, TlfsCallCode, child_features,
 };
 use libhv::hv_abi::vp::WakeSet;
 use libhv::{Device, Hv, Interrupt, Ioctl, Translation, VirtualInterrupt, uapi};
@@ -386,6 +387,8 @@ fn sets_a_hypercall_policy_of_whole_fast_paths_only() {
     assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
     let error = partition.set_msr_policy(&[msr(MSR_HYPERCALL)]).unwrap_err();
     assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    // Every MSR that an hv with every fast path can handle.
+    fake.set_fast_paths(FastPaths(0b1_1111));
     let ranges: Vec<_> = HANDLEABLE_MSRS.into_iter().map(msr).collect();
     partition.set_msr_policy(&ranges).unwrap();
     partition.finalize().unwrap();
@@ -406,6 +409,30 @@ fn takes_the_hypercall_page_msrs_only_from_an_hv_with_the_fast_path() {
     // An empty hypercall policy needs neither.
     partition.set_msr_policy(&[]).unwrap();
     partition.finalize().unwrap();
+}
+
+#[test]
+fn takes_the_vp_index_and_reference_time_msrs_whole_from_an_hv_with_them() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let index = [msr(MSR_VP_INDEX), msr(MSR_TSC_FREQUENCY)];
+    let time = [msr(MSR_TIME_REF_COUNT), msr(MSR_REFERENCE_TSC)];
+    // Reference time from an hv without it, as where the TSC runs at 10 MHz or slower, and part
+    // of either fast path.
+    fake.set_fast_paths(FastPaths(
+        FastPaths::HYPERCALL_PAGE.0 | FastPaths::VP_INDEX.0,
+    ));
+    for ranges in [&time[..], &index[..1], &time[1..]] {
+        let error = partition.set_msr_policy(ranges).unwrap_err();
+        assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    }
+    partition.set_msr_policy(&index).unwrap();
+    fake.set_fast_paths(FastPaths(
+        FastPaths::VP_INDEX.0 | FastPaths::REFERENCE_TIME.0,
+    ));
+    let both = [index, time].concat();
+    partition.set_msr_policy(&both).unwrap();
+    assert_eq!(fake.msr_policy(partition.id().0), both);
 }
 
 #[test]

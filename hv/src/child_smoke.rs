@@ -321,7 +321,7 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn assert(&mut self, _: Injection) {}
 
-    fn refresh(&mut self) -> bool {
+    fn refresh(&mut self, _: u64, _: Ghost<K::Block>) -> bool {
         true
     }
 
@@ -331,6 +331,11 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     // The smoke's children are stage A's, whose runs read no TSC and no run page.
     fn tsc(&self) -> u64 {
+        0
+    }
+
+    // The smoke test's partition covers no MSR, so its run never reads the frequency either.
+    fn tsc_frequency(&self) -> u64 {
         0
     }
 

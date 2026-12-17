@@ -4,8 +4,9 @@
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 
 use super::*;
-use crate::amdvi::command::{all, completion_wait, domain_pages};
-use crate::amdvi::regs::{self, CONTROL, DEV_TAB, EFR};
+use crate::amdvi::command::{all, completion_wait, devtab, domain_pages};
+use crate::amdvi::events::{Access, Event, Log};
+use crate::amdvi::regs::{self, CONTROL, DEV_TAB, EFR, EVENT_OVERFLOW};
 use crate::amdvi::sim::{Sim, Word};
 use crate::amdvi::unit::Regs;
 use crate::mem::VtdMem;
@@ -85,7 +86,9 @@ fn bring_up<'a>(
                 hat_dis: false,
                 mem,
                 frame,
-                evt_log,
+                // SAFETY: the frame is a host page, which `frames` keeps for as long as the
+                // IOMMU, and which only the simulated IOMMU writes.
+                log: unsafe { Log::new(evt_log as usize, evt_log) },
                 store: word.store(),
             }
         })
@@ -210,4 +213,78 @@ fn hides_reveals_and_drains_every_iommu() {
         })
     );
     assert_eq!(sims[0].fetched.borrow().len(), 6);
+}
+
+#[test]
+fn invalidates_the_entry_on_every_iommu() {
+    let sims = [sim(IA_SUP), sim(IA_SUP)];
+    let words = [Word::alloc(), Word::alloc()];
+    let table = Table::alloc();
+    let sysmgt = vec![0u8; dte::ENTRIES as usize];
+    let (started, _frames) = bring_up(&sims, &words, &table, 0, &sysmgt);
+    let mut amdvi = started.unwrap();
+    assert_eq!(amdvi.invalidate_entry(0x0020), Ok(()));
+    for (sim, word) in sims.iter().zip(&words) {
+        assert_eq!(
+            *sim.fetched.borrow(),
+            [
+                all(),
+                completion_wait(word.addr(), 1),
+                devtab(0x0020),
+                completion_wait(word.addr(), 2),
+            ]
+        );
+    }
+    // A request that fails names its IOMMU, after the ones before it completed theirs.
+    sims[1].halted.set(true);
+    assert_eq!(
+        amdvi.invalidate_entry(0x0018),
+        Err(Failed {
+            iommu: 1,
+            error: queue::Error::Halted,
+        })
+    );
+    assert_eq!(
+        sims[0].fetched.borrow()[4..],
+        [devtab(0x0018), completion_wait(words[0].addr(), 3)]
+    );
+}
+
+#[test]
+fn takes_the_iommus_reports_in_iommu_order() {
+    let sims = [sim(IA_SUP), sim(IA_SUP)];
+    let words = [Word::alloc(), Word::alloc()];
+    let table = Table::alloc();
+    let sysmgt = vec![0u8; dte::ENTRIES as usize];
+    let (started, _frames) = bring_up(&sims, &words, &table, 0, &sysmgt);
+    let mut amdvi = started.unwrap();
+    assert_eq!(amdvi.next_fault(), None);
+    // IO_PAGE_FAULTs at pages that aren't present, then an overflow of IOMMU 1's log.
+    sims[1].log_event(2 << 60 | 0x20, 0x2000);
+    sims[0].log_event(2 << 60 | 0x18, 0x1000);
+    sims[1].set_status(EVENT_OVERFLOW);
+    let fault = |iommu, device, addr| {
+        let event = Event::PageFault {
+            device,
+            addr,
+            access: Access::Memory(None),
+            present: false,
+            permission: false,
+            reserved: false,
+        };
+        Some(Fault {
+            iommu,
+            report: Report::Logged(event),
+        })
+    };
+    assert_eq!(amdvi.next_fault(), fault(0, 0x18, 0x1000));
+    assert_eq!(amdvi.next_fault(), fault(1, 0x20, 0x2000));
+    assert_eq!(
+        amdvi.next_fault(),
+        Some(Fault {
+            iommu: 1,
+            report: Report::Lost,
+        })
+    );
+    assert_eq!(amdvi.next_fault(), None);
 }

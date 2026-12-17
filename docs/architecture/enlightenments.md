@@ -21,9 +21,11 @@ hv takes the interface on in two steps (owner decision, 2026-12-03):
 
 **hv** already forwards everything the emulator needs:
 - A child's VMCALL exits to its VMM with a `HYPERCALL_INTERCEPT` message: the registers of the TLFS calling
-  convention, and XMM0 to XMM5. It does so at any CPL, and hv never interprets a child's VMCALL.
-- Synthetic MSRs can't join a child's MSR policy, since hv can't handle them, so every access exits with
-  `MSR_INTERCEPT`.
+  convention, and XMM0 to XMM5. It does so at any CPL, and hv doesn't interpret the VMCALL, unless the VMM opts the
+  child into the hypercall page ([step 2](#the-opt-in)), with which hv raises #UD itself for the VMCALLs that the
+  TLFS refuses.
+- A new child's MSR policy holds no synthetic MSR, so every access to one exits with `MSR_INTERCEPT`, unless the VMM
+  adds a fast path's MSRs to the policy ([step 2](#step-2-verified-fast-paths)).
 - CPUID's hypervisor range is the VMM's. hv answers it from the VP's CPUID table without an exit, and the VMM sets
   the hypervisor-present bit.
 
@@ -128,8 +130,9 @@ unmaps the whole 2 MiB and maps it again in 4 KiB pages.
 
 ## Hypercall namespaces
 
-hv's dispatch rule decides what a VMCALL is, by its caller. hv treats the root kernel's VMCALL as an hv call, and
-always forwards a child's VMCALL exit to the child's VMM, which treats it as a TLFS hypercall. So hv's call codes
+hv's dispatch rule decides what a VMCALL is, by its caller. hv treats the root kernel's VMCALL as an hv call, and a
+child's as a TLFS hypercall: it forwards the exit to the child's VMM, unless it keeps the child's hypercall page and
+the TLFS refuses the call, which then gets #UD from hv ([the opt-in](#the-opt-in)). So hv's call codes
 may share numbers with TLFS hypercalls without confusion, and the [ABI](../abi.md#calling-convention) says so. The
 root's hypervisor leaves name "Nanvix hv", not Hyper-V, so the root kernel never turns on its Hyper-V support and
 never issues a TLFS hypercall. When hv takes over some of a child's hypercalls, it decodes them by TLFS code, apart
@@ -139,8 +142,9 @@ from the root's calls.
 
 - **Exits:** taking the exits, writing their messages, and taking their completion through the register page.
 - **CPUID:** answering the hypervisor leaves from the VMM's table, without an exit.
-- **Time:** keeping the partition's TSC offset and reporting the TSC frequency. The VMM derives reference time and
-  the TSC page from them, and publishes a new page whenever the offset changes.
+- **Time:** keeping the partition's TSC offset and reporting the TSC frequency. The VMM derives reference time from
+  them: the guest's TSC, the root's plus the offset, in 100 ns units, which the reference TSC page has the guest
+  compute too, so the page stays as it is when the offset changes.
 - **Interrupts:** injection, windows, and kicks in stage A; the vLAPIC and `AssertInterrupt` in stage B.
 
 **Isolation.** Forwarding gives the VMM nothing it didn't have, since it already controls the child's registers and
@@ -149,8 +153,9 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 ## Step 2: verified fast paths
 
 Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec.
-hv implements the hypercall page, fast path 0, and not yet the remote flush
-([ABI](../abi.md#enlightenment-fast-paths)).
+So is the next, the VP index and reference time. hv implements the hypercall page, fast path 0, the VP index, fast
+path 3, and reference time, fast path 4, and not yet the others ([ABI](../abi.md#enlightenment-fast-paths)).
+OpenVMM opts an HV#1 child into each of those three that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)).
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -190,8 +195,8 @@ sequenceDiagram
 - **Fast paths are units.** The ABI defines each fast path: the TLFS hypercalls and synthetic MSRs that it takes
   over, and what it needs: another fast path, or the vLAPIC. Discovery reports the fast paths that hv has, so a VMM
   opts into those alone, and a newer VMM still runs on an older hv. A policy holds all of a fast path's calls or
-  MSRs, or none of them, so hv and the emulator never share a fast path's state, and hv refuses a fast path whose
-  needs the partition doesn't meet.
+  MSRs, or none of them, so hv and the emulator never share a fast path's state, and hv refuses a fast path that it
+  doesn't have, or whose needs the partition doesn't meet.
 - **The hypercall page comes first.** With it, hv handles the guest OS ID and hypercall MSRs for the partition, and
   writes the page's code in place when the guest enables it, as the emulator does in step 1. hv then applies the
   TLFS's rules to every VMCALL of the child: outside protected mode, above CPL 0, or while the page is disabled, a
@@ -202,7 +207,8 @@ sequenceDiagram
 - **What hv handles.** hv runs a child's VMCALL itself when the TLFS allows it and its call code is in the
   partition's hypercall policy. It takes the call in either TLFS form, 64-bit or 32-bit, checks its control word and
   inputs as OpenVMM's hypercall dispatcher does, so the two paths agree, and completes it as the VMM would: the
-  status and any outputs in the VP's registers, and RIP past the VMCALL. Every other allowed VMCALL still exits to
+  status and any outputs in the VP's registers, and RIP past the VMCALL, as the processor completes an instruction,
+  with RFLAGS.RF clear and, under RFLAGS.TF, a single-step trap pending. Every other allowed VMCALL still exits to
   the VMM, as in step 1. A processor set names VPs by their VP index in hv, which the VMM reports as their TLFS VP
   index too.
 - **State, and saving it.** The state that a fast path moves into hv stays readable and writable while its VP is
@@ -210,9 +216,10 @@ sequenceDiagram
   that isn't a register, such as the synthetic timers' state in the TLFS layout; the values that the TLFS names as
   registers, such as the SINTs or the hypercall MSR, take `GetVpRegisters` and `SetVpRegisters` under those names,
   the partition-wide ones through any of the partition's VPs, as in the TLFS. That's how `virt_mshv` reaches the
-  same state in the Microsoft hypervisor. For an hv-owned hypercall page, OpenVMM installs the MSR policy during
-  setup, then saves or restores the guest OS ID and hypercall MSRs together through the stopped BSP. The flush and
-  IPI fast paths keep no state.
+  same state in the Microsoft hypervisor. For the fast paths that it takes, OpenVMM installs the MSR policy during
+  setup, then saves or restores hv's partition-wide registers through the stopped BSP: the guest OS ID and
+  hypercall MSRs together with the hypercall page, and the reference TSC page's MSR with reference time. The flush,
+  IPI, and VP index fast paths keep no state.
 
 ### Remote TLB flushes
 
@@ -255,15 +262,59 @@ each target's vLAPIC accepts the interrupt as from an x2APIC ICR write in physic
 wakes the target as for the vLAPIC's own IPIs ([vLAPIC](vlapic.md)). The set names only the partition's own VPs, so
 T5 holds as for ICR writes. In stage A, the APIC is the VMM's, so hv has nothing to deliver into.
 
+### The VP index and reference time
+
+Two fast paths take the synthetic MSRs that a guest reads for its identity and its clock. They have no hypercalls, so
+they need no hypercall page ([ABI](../abi.md#enlightenment-fast-paths)):
+- **The VP index (fast path 3):** `VP_INDEX` reads the index of the VP that runs, and `TSC_FREQUENCY` the frequency
+  that hv calibrated at boot and reports in its discovery leaves. Neither keeps state, and a write raises #GP.
+- **Reference time (fast path 4):** the reference counter, `TIME_REF_COUNT`, and the reference TSC page. Reference
+  time follows the guest's TSC, the host's plus the partition's offset, in 100 ns units, as OpenVMM's emulator
+  computes it in step 1 (decided 2026-12-06), so the two paths agree. The page publishes the scale from TSC ticks to
+  those units, with an offset of 0, so a guest that reads the page computes the counter's value from its own TSC,
+  without an exit. hv keeps the page's MSR for the partition, and writes the page in place when the guest enables it
+  or moves it, as it writes the hypercall page: only into a frame that the child maps writable, under the lock that
+  serializes the partition's mapping calls.
+
+```mermaid
+sequenceDiagram
+    participant C as Child VP
+    participant H as hv
+    C->>H: WRMSR to REFERENCE_TSC, which enables the page at a guest page
+    H->>H: under the lock, find the frame that the child maps there writable
+    H->>H: write sequence 0, then the scale, an offset of 0, and zeros, then the next sequence
+    H->>C: re-enter, with no exit to the VMM
+    Note over C: reference time from the page and its TSC: (TSC x scale) >> 64, plus 0
+    C->>H: RDMSR of TIME_REF_COUNT
+    H->>H: the host's TSC, plus the offset, scaled
+    H->>C: re-enter, with the same reference time
+```
+
+- **The offset moves the guest's TSC, not the page.** When the VMM changes the TSC offset, the guest's TSC jumps, and
+  reference time with it, on the page and in the counter alike, so hv never rewrites the page while it stays
+  enabled. hv-spec proves that the counter agrees with the page's formula, and that the counter is monotone in the
+  guest's TSC: it never goes backward while the offset stays the same, except when the guest's TSC wraps at 2^64,
+  and only as far as the guest's TSC itself doesn't go backward. The model takes the host's TSC as an input at each
+  read, so it needs no assumption about the hardware's TSC.
+- **A fast enough TSC.** The scale fits in 64 bits only for a TSC faster than 10 MHz, so hv has fast path 4 only on
+  such a platform. Processors with hardware virtualization run their TSCs far faster, but hv checks rather than
+  assumes it, and fails closed: elsewhere, discovery doesn't report the fast path, and the VMM keeps reference time.
+- **One clock and one VP index with the VMM.** OpenVMM's emulator keeps the synthetic timers, whose due times are
+  reference times, and computes reference time from the same TSC, offset, and frequency by the same formula, so a
+  timer that a guest arms from hv's page or counter falls due on the VMM's clock. The VMM creates each of hv's VPs
+  at its own VP index, which is what hv answers for `VP_INDEX`, and what the VMM's SynIC and VMBus name the VP by.
+- **Saving it.** The page's MSR is the partition's state, which a register saves and restores, and a restore that
+  enables the page writes it again. Neither the VP index nor reference time is state: the VMM knows its VPs' indexes,
+  and derives reference time from the TSC offset. So OpenVMM saves the MSR through the stopped BSP, and restores
+  reference time by restoring each VP's TSC, which sets the offset.
+
 ### The other fast paths
 
 They come one at a time, each with its own design:
 
 | Fast path | Synthetic MSRs | State that moves into hv | Depends on |
 |---|---|---|---|
-| VP index, and the TSC and APIC frequencies | `VP_INDEX`, `TSC_FREQUENCY`, `APIC_FREQUENCY` | None: hv keeps these values | `vlapic-hv`, for the APIC timer's frequency |
-| Reference counter and reference TSC page | `TIME_REF_COUNT`, `REFERENCE_TSC` | The page's address and the reference time's offset, for the partition | — |
-| APIC EOI, ICR, and TPR MSRs, and the VP assist page's lazy EOI | `EOI`, `ICR`, `TPR`, `VP_ASSIST_PAGE` | The assist page's address | `vlapic-hv` |
+| APIC EOI, ICR, and TPR MSRs, the APIC timer's frequency, and the VP assist page's lazy EOI | `EOI`, `ICR`, `TPR`, `APIC_FREQUENCY`, `VP_ASSIST_PAGE` | The assist page's address | `vlapic-hv` |
 | Synthetic timers and the SynIC | `SCONTROL` to `EOM`, `SINT0` to `SINT15`, and the timers' | The SynIC's registers and the timers' state | `vlapic-hv` |
 
 Once the SynIC's message slots are hv's, the VMM can't write VMBus's messages into them itself: it posts them, and
@@ -317,8 +368,7 @@ signals its events, through new root calls, as `virt_mshv` does with the Microso
 
 ## Open points
 
-- The designs of the later fast paths: reference time across changes of the TSC offset, and the SynIC's root calls
-  (`hyperv-enlightenments`, step 2).
+- The designs of the later fast paths: the SynIC's root calls (`hyperv-enlightenments`, step 2).
 - The stage B contract between hv and `virt_hv` ([vLAPIC](vlapic.md#open-points)), which the APIC, IPI, and SynIC
   fast paths build on (`vlapic-hv`).
 

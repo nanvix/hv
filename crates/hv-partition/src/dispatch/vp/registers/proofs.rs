@@ -29,6 +29,7 @@ use hv_spec::abi::{register_value_valid, reset_value, value_valid as abi_value_v
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::{runs_settle, vps_run};
 use hv_spec::exit::keeps_page;
+use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::partition::{in_setup, tsc_offset_property};
 use hv_spec::hypercall::vp::{
     page_registers, page_regs_valid, set_state, tsc_register, values_valid,
@@ -51,7 +52,7 @@ use crate::partition::vp::spec::{
 use crate::partition::{Error, Reason, TSC_OFFSET};
 use crate::ports::Vps;
 use crate::ports::fold::lemma_folded;
-use crate::ports::spec::{apic_fold, record_regs, stage_b_name};
+use crate::ports::spec::{apic_fold, apic_name, record_regs, stage_b_name};
 use crate::ports::vps::{INTERNAL_ACTIVITY_STATE, INTERRUPT_STATE, TSC};
 
 verus! {
@@ -257,14 +258,18 @@ pub(super) proof fn lemma_set_registers_lists<V: Vps>(
     pre: State,
     p: Seq<u8>,
     all: Seq<(u32, u128)>,
-    kept: bool,
+    kept: (bool, bool),
 )
     requires
         inv(pre),
         !(pre.is_child(header_vp(p).partition) && pre.partitions[header_vp(p).partition].apic),
-        kept == (pre.is_child(header_vp(p).partition) && keeps_page(
-            pre.partitions[header_vp(p).partition],
-        )),
+        ({
+            let v = header_vp(p);
+            kept == (
+                pre.is_child(v.partition) && keeps_page(pre.partitions[v.partition]),
+                pre.is_child(v.partition) && keeps_tsc_page(pre.partitions[v.partition]),
+            )
+        }),
         forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
         le_u32(p, 12) <= all.len(),
         forall|j: int| 0 <= j < le_u32(p, 12) ==> #[trigger] all[j] == assoc_at(p, j),
@@ -603,8 +608,7 @@ pub(super) proof fn lemma_apic_set_lists<V: Vps>(pre: State, p: Seq<u8>, all: Se
     vp_proofs::lemma_assocs(p, all, le_u32(p, 12) as nat);
     assert forall|k: int| 0 <= k < pairs.len() implies stage_b_name(#[trigger] pairs[k].0 as nat)
         && (V::known(pairs[k].0 as nat) || page_registers().contains(pairs[k].0 as nat)
-        || pairs[k].0 == register_name::APIC_BASE.0 || pairs[k].0
-        == register_name::INITIAL_APIC_ID.0) by {
+        || apic_name(pairs[k].0 as nat)) by {
         assert(pairs[k] == assoc_at(p, k));
     }
     assert forall|n: nat| dirty_name(n) implies #[trigger] V::known(n) by {

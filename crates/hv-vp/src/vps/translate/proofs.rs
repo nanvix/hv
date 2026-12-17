@@ -120,11 +120,23 @@ pub(super) proof fn lemma_regs_of_step(s: Seq<(u32, u128)>, k: int)
     assert(s.subrange(0, k + 1).drop_last() =~= s.subrange(0, k));
 }
 
-/// The paging features that `Paging::new` computes from the CPU's CPUID words `widths`
-/// (8000_0008h EAX), `extended` (8000_0001h EDX), and `basic` (01h EDX) are hv-spec's
+/// The paging features that `Paging::new` computes from the CPU's CPUID words `vendor` (leaf 0),
+/// `widths` (8000_0008h EAX), `extended` (8000_0001h EDX), and `basic` (01h EDX) are hv-spec's
 /// `translate::features`.
-pub(super) proof fn lemma_features(widths: u32, extended: u32, basic: u32, f: Features)
+pub(super) proof fn lemma_features(
+    vendor: [u32; 4],
+    widths: u32,
+    extended: u32,
+    basic: u32,
+    f: Features,
+)
     requires
+        hv_spec::abi::host_cpuid((0, 0)) == (
+            vendor[0] as nat,
+            vendor[1] as nat,
+            vendor[2] as nat,
+            vendor[3] as nat,
+        ),
         hv_spec::abi::host_cpuid((0x8000_0008, 0)).0 == widths as nat,
         hv_spec::abi::host_cpuid((0x8000_0001, 0)).3 == extended as nat,
         hv_spec::abi::host_cpuid((1, 0)).3 == basic as nat,
@@ -135,6 +147,7 @@ pub(super) proof fn lemma_features(widths: u32, extended: u32, basic: u32, f: Fe
         },
         f.page_1g == (extended & 0x0400_0000 != 0),
         f.pse36 == (basic & 0x0002_0000 != 0),
+        f.amd == translate::amd_vendor(vendor[1] as nat, vendor[3] as nat, vendor[2] as nat),
     ensures
         f@ == translate::features(),
 {

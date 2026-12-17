@@ -164,6 +164,29 @@ impl RegisterName {
     /// `HV_X64_MSR_GUEST_OS_ID`'s value, as [`Self::HYPERCALL`] for the same partitions: any value,
     /// zero when the partition is created.
     pub const GUEST_OS_ID: Self = Self(0x0009_0002);
+    /// `HV_X64_MSR_REFERENCE_TSC`'s value, a
+    /// [`policy::ReferenceTscMsr`](super::policy::ReferenceTscMsr), for a child whose MSR policy
+    /// holds reference time's MSRs (an enlightenment fast path; not in v0); any other partition
+    /// fails with `UNKNOWN_REGISTER_NAME`. The value is the partition's, read and written through any
+    /// of its VPs. A set takes any value without a reserved bit, and one that enables the page, or
+    /// moves it, writes the page as the guest's write would, or fails with `INVALID_REGISTER_VALUE`
+    /// if the child maps no frame there that it can write. Zero when the partition is created. The
+    /// TLFS's VP index and reference counter registers aren't hv's: a VMM knows its VPs' indexes,
+    /// and derives reference time from the TSC offset.
+    pub const REFERENCE_TSC: Self = Self(0x0009_0017);
+    /// hv's own register, which no TLFS name can be: the TLFS numbers its names by class in bits
+    /// 31:16, and its classes stop below 0010h, so bit 31 marks hv's names. Bit 0 says that a
+    /// stage B VP's [`Self::PENDING_INTERRUPTION`] is the PIC's: an external interrupt that hv
+    /// took from the run page's injection, whose delivery an exit cut short. An exit that
+    /// displaces such a delivery gives its vector back to the run page's injection, not to the
+    /// vLAPIC's IRR, unless the VMM left another vector there, which keeps its place: then the
+    /// displaced one is lost. Bits 127:1 are reserved. It reads 0 while the pending interruption is
+    /// the vLAPIC's, as one that the VMM sets is, or while nothing is pending. A stage B VP's
+    /// `SetVpRegisters` takes 0, or 1 while the pending interruption, as the call's earlier pairs
+    /// left it, is an external interrupt from vector 16, and a later pair for the pending
+    /// interruption clears it, so a VMM restores the pending interruption first, then this
+    /// register; a stage A VP's register calls fail it with `UNKNOWN_REGISTER_NAME`.
+    pub const PENDING_INTERRUPTION_ORIGIN: Self = Self(0x8001_0002);
 }
 
 /// An entry of `SET_VP_REGISTERS`: TLFS `HV_REGISTER_ASSOC`.

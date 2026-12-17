@@ -7,19 +7,25 @@ use super::*;
 use crate::Parts;
 use crate::partition::{Kick, Slot};
 
-/// Counts its flushes of one partition, and of everything.
+/// Records the roots that it flushes, and counts its flushes of everything.
 #[derive(Default)]
-struct Flushes(usize, usize);
+struct Flushes(Vec<u64>, usize);
 
 impl Tlb for Flushes {
-    fn flush(&mut self, _p: u16) {
-        self.0 += 1;
+    fn flush(&mut self, root: u64) {
+        self.0.push(root);
     }
 
     fn flush_all(&mut self) {
         self.1 += 1;
     }
 }
+
+/// A root that the tests' CPUs take for a partition.
+const ROOT_A: u64 = 0x5000;
+
+/// Another root.
+const ROOT_B: u64 = 0x9000;
 
 #[test]
 fn a_dispatch_flushes_only_when_the_cpu_is_behind() {
@@ -34,16 +40,51 @@ fn a_dispatch_flushes_only_when_the_cpu_is_behind() {
     counter.create(&mut slots[1], &generations[1]).unwrap();
     let mut tlb = Flushes::default();
     let cpu = &mut dispatchers[0];
+    cpu.adopt(1, ROOT_A, &mut tlb);
+    tlb.0.clear();
     assert_eq!(
         cpu.dispatch(&words[0], 1, &generations[1], &mut tlb),
         Ok(())
     );
-    assert_eq!(tlb.0, 1);
+    assert_eq!(tlb.0, [ROOT_A]);
     assert_eq!(cpu.refresh(&words[0], 1, &generations[1], &mut tlb), Ok(()));
-    assert_eq!(tlb.0, 1);
+    assert_eq!(tlb.0, [ROOT_A]);
     counter.bump(&mut slots[1], &generations[1]).unwrap();
     assert_eq!(cpu.refresh(&words[0], 1, &generations[1], &mut tlb), Ok(()));
-    assert_eq!(tlb.0, 2);
+    assert_eq!(
+        tlb.0,
+        [ROOT_A, ROOT_A],
+        "the flush names the partition's root"
+    );
+    assert_eq!(tlb.1, 0);
+}
+
+#[test]
+fn a_cpu_that_takes_another_root_for_a_partition_drops_the_first() {
+    let Parts {
+        mut counter,
+        words,
+        mut dispatchers,
+        mut slots,
+        generations,
+        ..
+    } = crate::new(1, 2);
+    counter.create(&mut slots[1], &generations[1]).unwrap();
+    let mut tlb = Flushes::default();
+    let cpu = &mut dispatchers[0];
+    cpu.adopt(1, ROOT_A, &mut tlb);
+    assert_eq!(
+        cpu.dispatch(&words[0], 1, &generations[1], &mut tlb),
+        Ok(())
+    );
+    tlb.0.clear();
+    cpu.adopt(1, ROOT_A, &mut tlb);
+    assert!(tlb.0.is_empty(), "the same root needs no flush");
+    cpu.adopt(1, ROOT_B, &mut tlb);
+    assert_eq!(tlb.0, [ROOT_A]);
+    counter.bump(&mut slots[1], &generations[1]).unwrap();
+    assert_eq!(cpu.refresh(&words[0], 1, &generations[1], &mut tlb), Ok(()));
+    assert_eq!(tlb.0, [ROOT_A, ROOT_B]);
 }
 
 #[test]
@@ -57,7 +98,7 @@ fn a_dispatch_refuses_a_free_identifier() {
     let mut tlb = Flushes::default();
     let refused = dispatchers[0].dispatch(&words[0], 1, &generations[1], &mut tlb);
     assert_eq!(refused, Err(Closed));
-    assert_eq!(tlb.0, 0);
+    assert!(tlb.0.is_empty());
 }
 
 #[test]
@@ -70,7 +111,8 @@ fn a_purge_flushes_everything() {
     } = crate::new(1, 1);
     let mut tlb = Flushes::default();
     dispatchers[0].purge(&shootdown, &words[0], &mut tlb);
-    assert_eq!((tlb.0, tlb.1), (0, 1));
+    assert!(tlb.0.is_empty());
+    assert_eq!(tlb.1, 1);
 }
 
 /// A kick that has the CPU check its partition's generation again, as its exit to hv does.
@@ -118,7 +160,7 @@ fn a_wait_kicks_the_cpu_that_runs_the_partition() {
     };
     slots[0].wait(&words, &kick);
     assert_eq!(kick.kicks.get(), 1);
-    assert_eq!(kick.tlb.borrow().0, 2);
+    assert_eq!(kick.tlb.borrow().0.len(), 2);
 }
 
 /// hv's heap never frees, so a vector that grew while the protocol started would leave its
@@ -135,7 +177,7 @@ fn the_protocol_starts_with_vectors_of_their_final_size() {
     assert_eq!((words.capacity(), dispatchers.capacity()), (3, 3));
     assert_eq!((slots.capacity(), generations.capacity()), (5, 5));
     for cpu in &dispatchers {
-        assert_eq!(cpu.flushed.capacity(), 5);
+        assert_eq!((cpu.flushed.capacity(), cpu.roots.capacity()), (5, 5));
     }
 }
 
@@ -143,11 +185,11 @@ fn the_protocol_starts_with_vectors_of_their_final_size() {
 const MAX_CPUS: usize = 64;
 
 /// Each partition identifier costs hv's heap a slot, a generation word, and a flushed generation
-/// on each CPU: at most 768 bytes on hv's most CPUs. That fits the 1 KiB of each partition's
-/// boot-pool bytes (hv-abi's `PARTITION_BYTES`) that hv-vp's tests leave beside the VP directory
-/// and port, for this protocol and the partition table.
+/// and a root on each CPU: at most 1,088 bytes on hv's most CPUs. That fits the 1.5 KiB of each
+/// partition's boot-pool bytes (hv-abi's `PARTITION_BYTES`) that hv-vp's tests leave beside the VP
+/// directory and port, for this protocol and the partition table.
 #[test]
-fn an_identifier_takes_at_most_768_bytes_on_hvs_most_cpus() {
+fn an_identifier_takes_at_most_1088_bytes_on_hvs_most_cpus() {
     let ids = 5;
     let Parts {
         dispatchers,
@@ -155,12 +197,12 @@ fn an_identifier_takes_at_most_768_bytes_on_hvs_most_cpus() {
         generations,
         ..
     } = crate::new(MAX_CPUS, ids as u16);
-    let flushed: usize = dispatchers
+    let cpus: usize = dispatchers
         .iter()
-        .map(|cpu| cpu.flushed.capacity() * size_of::<u64>())
+        .map(|cpu| (cpu.flushed.capacity() + cpu.roots.capacity()) * size_of::<u64>())
         .sum();
-    let bytes = flushed
+    let bytes = cpus
         + slots.capacity() * size_of::<Slot>()
         + generations.capacity() * size_of::<Generation>();
-    assert!(bytes <= ids * 768, "{bytes} bytes for {ids} identifiers");
+    assert!(bytes <= ids * 1088, "{bytes} bytes for {ids} identifiers");
 }

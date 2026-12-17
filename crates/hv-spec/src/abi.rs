@@ -311,7 +311,7 @@ pub proof fn lemma_max_gfn()
 
 /// What CPUID leaf and subleaf `query` returns to a child on hv's CPUs before hv's own choices
 /// (`cpu_support`): a table that hv's glue fills once at boot from the boot CPU's results, for
-/// leaves 1, 7 (subleaves 0 to 2), 0Dh (subleaves 0 and 1, the components' being
+/// leaves 0, 1, 7 (subleaves 0 to 2), 0Dh (subleaves 0 and 1, the components' being
 /// `xsave::layout`), 8000_0001h, 8000_0007h, and 8000_0008h, and that every CPU reads. It holds
 /// the fields that hv's CPUs agree on, their features and XSAVE layout: the fields that identify
 /// a CPU or its topology (leaf 1's EAX and EBX, and 8000_0008h's ECX) are zeros, as is 0Dh's EBX

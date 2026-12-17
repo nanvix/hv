@@ -52,7 +52,7 @@ pub use self::dispatch::dispatch_vp;
 pub(crate) use self::dispatch::{page_msr, park_shut};
 use crate::backend::{Backend, Svm, Vmx};
 use crate::log::error;
-use crate::{memory, mitigation, percpu, stop, vmx};
+use crate::{memory, mitigation, percpu, stop, tsc, vmx};
 
 /// The directory of the children's VPs, with backend `K`'s control blocks.
 pub type Vps<K> = Directory<Record<<K as Backend>::Block>, Frames<K>>;
@@ -134,6 +134,25 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
         }
     }
 
+    unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64) {
+        // hv-abi's `tlfs::ReferenceTscPage`, whose layout hv-abi checks at compile time: the
+        // sequence and a reserved word in its first 8 bytes, the scale in the next 8, the offset in
+        // the next 8, and zeros to the end.
+        let target = memory::virt(page << 12).cast::<u64>();
+        let invalid = u64::from(tlfs::ReferenceTscPage::SEQUENCE_INVALID);
+        // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps, at a
+        // page-aligned address. The child's VPs may read the page meanwhile, so each word is stored
+        // once, the invalid sequence first and the new one last, which x86's store order keeps.
+        unsafe {
+            target.write_volatile(invalid);
+            target.add(1).write_volatile(scale);
+            for i in 2..PAGE_BYTES / 8 {
+                target.add(i).write_volatile(0);
+            }
+            target.write_volatile(u64::from(sequence));
+        }
+    }
+
     fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4] {
         if !GLOBAL.recorded.load(Ordering::Acquire) {
             stop::fatal(|| error!("world: CPUID {leaf:#x}.{subleaf} before the directory starts"));
@@ -149,6 +168,12 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
 
     fn tsc() -> u64 {
         read_tsc()
+    }
+
+    fn tsc_frequency() -> u64 {
+        // The frequency that boot calibrated, which never changes afterwards, and which discovery's
+        // leaf 4000_0005h reports (`root::Facts::tsc_hz`).
+        tsc::hz()
     }
 
     fn kick_runner(cpu: usize) {
@@ -495,20 +520,21 @@ fn compacted(components: u64) -> u64 {
 /// (hv-spec's `xsave::MAX_COMPONENT`): bit 63 of XCR0 and IA32_XSS is reserved.
 const MAX_COMPONENT: u32 = 62;
 
-/// The CPUID leaves and subleaves whose results the children's CPUID support starts from
-/// (hv-spec's `host_cpuid`): leaf 1, leaf 7's subleaves 0 to 2, leaf 0Dh's subleaves 0 to
-/// `MAX_COMPONENT`, so that every component's subleaf is the CPU's layout (hv-spec's
-/// `xsave::layout`), and leaves 8000_0001h, 8000_0007h, and 8000_0008h. Leaves 1 and 8000_000xh
-/// take no subleaf.
-const HOST_LEAVES: [(u32, u32); MAX_COMPONENT as usize + 8] = {
-    let mut leaves = [(0, 0); MAX_COMPONENT as usize + 8];
-    leaves[0] = (1, 0);
-    leaves[1] = (7, 0);
-    leaves[2] = (7, 1);
-    leaves[3] = (7, 2);
+/// The CPUID leaves and subleaves whose results the children's CPUID support and TranslateGva's
+/// walk start from (hv-spec's `host_cpuid`): leaf 0, whose vendor tells AMD's paging from Intel's,
+/// leaf 1, leaf 7's subleaves 0 to 2, leaf 0Dh's subleaves 0 to `MAX_COMPONENT`, so that every
+/// component's subleaf is the CPU's layout (hv-spec's `xsave::layout`), and leaves 8000_0001h,
+/// 8000_0007h, and 8000_0008h. Leaves 0, 1, and 8000_000xh take no subleaf.
+const HOST_LEAVES: [(u32, u32); MAX_COMPONENT as usize + 9] = {
+    let mut leaves = [(0, 0); MAX_COMPONENT as usize + 9];
+    leaves[0] = (0, 0);
+    leaves[1] = (1, 0);
+    leaves[2] = (7, 0);
+    leaves[3] = (7, 1);
+    leaves[4] = (7, 2);
     let mut component = 0;
     while component <= MAX_COMPONENT {
-        leaves[4 + component as usize] = (0xd, component);
+        leaves[5 + component as usize] = (0xd, component);
         component += 1;
     }
     let n = leaves.len();
@@ -557,7 +583,7 @@ fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
         }
     });
     // Leaves 1, 7.0, 0Dh.0, 0Dh.1, 8000_0001h, and 8000_0008h.
-    let [one, seven, _, _, d0, d1, .., ext1, _, ext8] = &mut results;
+    let [_, one, seven, _, _, d0, d1, .., ext1, _, ext8] = &mut results;
     one[0] = 0;
     one[1] = 0;
     d0[1] = 0;

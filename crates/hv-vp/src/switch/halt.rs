@@ -395,8 +395,20 @@ pub proof fn lemma_halt_b<B: ControlBlock>(
         assert(model::accepts_pic(vp) == model::accepts_pic(b));
         assert(interrupt_b(vp, pic) == interrupt_b(b, pic));
         lemma_event_wakes(vp, apic, pic, w.state);
+        // Each decision is the model's, one at a time.
+        let h = model_halt(decision(activity, apic, w, pic));
+        if h is Wake {
+            assert(model::halt_decision(vp) is Wake);
+        } else if h is Window {
+            assert(model::halt_decision(vp) is Window);
+        } else {
+            assert(!model::wakes(vp));
+            assert(!model::window_opens(vp));
+            assert(model::halt_decision(vp) is Sleep);
+        }
     } else {
         assert(!model::window_opens(vp));
+        assert(model::halt_decision(vp) is Sleep);
     }
 }
 

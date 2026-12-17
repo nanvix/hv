@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use vstd::prelude::*;
+use vstd::tokens::InstanceId;
 
 use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::spec::stage_b;
@@ -80,6 +81,23 @@ pub open spec fn side_view(regs: Regs, activity: Activity, side: Option<Local>) 
     }
 }
 
+/// APIC side `l` is VP view `vp`'s: `vp`'s registers hold `l`'s as hv-spec's model reads them
+/// (`apic::regs::spec::reads_side`), and `vp`'s pending events, the NMI and the latched INIT and
+/// SIPI among them, and its activity are `l`'s. A stage B VP's view in setup holds its record's
+/// side so (`side_view`, and `Children::entry_wf`'s events), and FinalizePartition writes the side
+/// into the VP's slot so (`Vps::handed`).
+pub open spec fn agrees_side(vp: Vp, l: LocalView) -> bool {
+    &&& reads_side(vp.regs, l)
+    &&& vp.events == l.events
+    &&& vp.activity == l.activity
+}
+
+/// Whether hv keeps a partition's hypercall page and its reference TSC page, by its MSR policy
+/// `msrs`, if its VMM set one.
+pub open spec fn keeps_of(msrs: Option<Set<nat>>) -> (bool, bool) {
+    (keeps_page_of(msrs), keeps_tsc_page_of(msrs))
+}
+
 /// Entry `o` without its claim.
 pub(super) open spec fn unclaimed<B: 'static, M: Records<Record<B>> + 'static>(
     o: Option<Entry<B, M>>,
@@ -96,6 +114,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& p < self.phases@.len()
         &&& i < MAX_VPS
         &&& self.entries@[key(p, i) as int] is Some
+    }
+
+    /// The port keeps a history entry under slot key `k` (`starts`), which is of the history whose
+    /// instance is `inst`, and holds VP view `vp`'s APIC side (`agrees_side`).
+    pub(super) open spec fn started(&self, k: nat, inst: InstanceId, vp: Vp) -> bool {
+        &&& self.starts@.contains_key(k)
+        &&& self.starts@[k].instance_id() == inst
+        &&& self.starts@[k].value() matches Some(l) && agrees_side(vp, l)
     }
 
     /// The entry of VP `i` of partition `p`, which exists.
@@ -270,11 +296,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         }
     }
 
-    /// Each partition slot's flag says whether hv keeps its hypercall page, by its MSR policy.
+    /// Each partition slot's flags say whether hv keeps its hypercall page and its reference TSC
+    /// page, by its MSR policy.
     pub(super) open spec fn keeps_wf(&self) -> bool {
         &&& self.keeps@.len() == self.phases@.len()
         &&& forall|p: int|
-            0 <= p < self.keeps@.len() ==> #[trigger] self.keeps@[p] == keeps_page_of(
+            0 <= p < self.keeps@.len() ==> #[trigger] self.keeps@[p] == keeps_of(
                 self.policy_of(p as nat),
             )
     }

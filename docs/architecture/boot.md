@@ -305,6 +305,12 @@ with one (`Iommu::REVEAL_DRAINS`). A failed request may not have invalidated, so
 halt, a time-out, or used-up data: COMPLETION_WAITs store fresh data below 2^32, so 2^32 - 2 requests per IOMMU, over
 a year at 100 a second.
 
+**The event log.** hv reads each IOMMU's event log when it reads VT-d's fault records: at the end of boot, and after
+the root's LogRead and Stats calls, at most 64 reports a call. It takes the entries between its head and the tail
+pointer, moves the head pointer past each (§2.5, §3.4.15), and logs each event as it logs VT-d's faults: the device,
+the address, the request, and the reason, as hv-hwspec's `amdvi::event` reads them. It reads EventOverflow before the
+tail, so it reports an overflow, and restarts the log (§2.5.1), only once it has read every entry.
+
 **The IOMMUs' PCI functions.** Each IOMMU is also a PCI function, at the IVHD's DeviceID on segment 0. Its
 configuration space holds its capability block, its command register, its MSI capability, and registers that the
 specification leaves to the implementation. hv keeps all of it from the root, as it keeps the register windows, so
@@ -525,8 +531,9 @@ flowchart LR
   (Table 112), and devices may use every page that it touches. It also reserves the pages of the view and the
   firmware's ACPI regions. An IVMD whose range runs into the address space's last page leaves hv running without a
   root.
-- **The hv-ctl device.** Once hv has the [hv-ctl device](hv-ctl.md#where-it-appears), the view also gains an MCFG
-  entry and an SSDT for its segment, and the e820 map reserves its ECAM range and leaves its register window out.
+- **The hv-ctl device.** Where hv takes the [hv-ctl device](hv-ctl.md#where-it-appears)'s frames at boot, the e820
+  map reserves its ECAM range and leaves its register window out. Once hv presents the device, the view also gains
+  an MCFG entry and an SSDT for its segment ([#2067](https://github.com/nanvix/hv/issues/2067)).
 
 The construction is verified against a byte-level specification of these rules, and host tests rebuild the view
 from QEMU's tables and parse it back with hv's ACPI parsers.

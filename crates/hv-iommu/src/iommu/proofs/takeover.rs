@@ -16,7 +16,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     /// the last one.
     pub proof fn lemma_ready_begins(&self, i: int, pre: VtdCache, post: VtdCache)
         requires
-            port::begins(pre, post),
+            VtdModel::begins(pre, post),
         ensures
             self.ready(i, post),
     {
@@ -28,8 +28,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     pub proof fn lemma_ready_step(&self, i: int, pm: PhysMem, pre: VtdCache, post: VtdCache)
         requires
             self.ready(i, pre),
-            (agrees(pm, self.memory()) && port::fill(pm, self.unit_caps(i), pre, post))
-                || vtd_evicts(pre, post),
+            (agrees(pm, self.memory()) && VtdModel::fill(pm, self.unit_caps(i), pre, post))
+                || VtdModel::evicts(pre, post),
         ensures
             self.ready(i, post),
     {

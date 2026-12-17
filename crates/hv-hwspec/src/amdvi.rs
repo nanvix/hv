@@ -17,8 +17,8 @@
 //! it doesn't model: requests with the prefix to an IOMMU with guest translation enabled, entries
 //! that enable guest translation or other optional features, six-level tables, pages larger than 1
 //! GByte, and pages whose size an entry encodes in its address (Next Level 7). `cache` models the
-//! IOMMU's caches. Interrupt remapping, address translation requests, and the IOMMU's commands are
-//! left out.
+//! IOMMU's caches, and `event` the entries of its event log that hv reads. Interrupt remapping,
+//! address translation requests, and the IOMMU's commands are left out.
 //!
 //! *Reading:* requests to FEE0_0000h to FEEF_FFFFh, the MSI window, are the implementation's to
 //! take as interrupts or as memory (`AmdViRegs::msi_as_memory`), since no register reports it.
@@ -42,6 +42,7 @@ use crate::bits::*;
 use crate::table::*;
 
 pub mod cache;
+pub mod event;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 

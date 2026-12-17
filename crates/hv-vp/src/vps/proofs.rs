@@ -3,13 +3,16 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::policy::{HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL};
+use hv_abi_verus::policy::{
+    HYPERCALL_PAGE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT,
+    REFERENCE_TIME_MSRS,
+};
 use hv_hwspec::lapic::mode::power_up;
-use hv_partition::ports::spec::keeps_page_of;
+use hv_partition::ports::spec::{keeps_page_of, keeps_tsc_page_of};
 use hv_spec::abi::apic::{APIC_DFR, APIC_LDR, defaults, stored, x2apic};
 use hv_spec::abi::reg;
 use hv_spec::hypercall::InterruptKind;
-use hv_spec::hypercall::fast_path::page_msrs;
+use hv_spec::hypercall::fast_path::{msrs as fast_path_msrs, page_msrs};
 use hv_spec::hypercall::interrupt::{addressed, fits, named};
 use hv_spec::hypercall::partition::default_msrs;
 use hv_spec::prim::{Frame, RegId, VpIndex};
@@ -20,7 +23,7 @@ use hv_vlapic::vlapic::Destination;
 
 use super::policy::Limits;
 use super::regs::spec::{agrees, lemma_agrees, value};
-use super::spec::{below, distinct, frame_set, has_frame, side_view, side_wf};
+use super::spec::{agrees_side, below, distinct, frame_set, has_frame, side_view, side_wf};
 use super::xsave::spec::{lemma_table_ok, table_ok};
 use super::*;
 use crate::apic::regs::setup;
@@ -218,6 +221,35 @@ pub proof fn lemma_default_keeps_no_page()
     assert(!default_msrs().contains(MSR_GUEST_OS_ID as nat));
 }
 
+/// Reference time's MSRs, fast path 4's (hv-spec's `fast_path::msrs`): the reference counter and
+/// the reference TSC MSR.
+pub proof fn lemma_tsc_page_msrs()
+    ensures
+        fast_path_msrs(4) == set![MSR_TIME_REF_COUNT as nat, MSR_REFERENCE_TSC as nat],
+{
+    let time = REFERENCE_TIME_MSRS@.map_values(|m: u32| m as nat);
+    time.to_set_ensures();
+    assert(time[0] == MSR_TIME_REF_COUNT as nat && time[1] == MSR_REFERENCE_TSC as nat);
+    assert forall|m: nat| fast_path_msrs(4).contains(m) implies m == MSR_TIME_REF_COUNT as nat || m
+        == MSR_REFERENCE_TSC as nat by {
+        let i = choose|i: int| 0 <= i < time.len() && time[i] == m;
+        assert(i == 0 || i == 1);
+    }
+    assert(fast_path_msrs(4) =~= set![MSR_TIME_REF_COUNT as nat, MSR_REFERENCE_TSC as nat]);
+}
+
+/// hv doesn't keep the reference TSC page of a child whose VMM set no MSR policy: the default
+/// policy holds none of the hypervisor range's MSRs.
+pub proof fn lemma_default_keeps_no_tsc_page()
+    ensures
+        !keeps_tsc_page_of(None),
+{
+    reveal(default_msrs);
+    lemma_tsc_page_msrs();
+    assert(fast_path_msrs(4).contains(MSR_TIME_REF_COUNT as nat));
+    assert(!default_msrs().contains(MSR_TIME_REF_COUNT as nat));
+}
+
 /// `agrees` and `table_ok` don't read a record's limits, which the invariant ties to its entry's
 /// on their own.
 pub proof fn lemma_limits_kept<B: ControlBlock>(rec: Record<B>, limits: Limits)
@@ -355,6 +387,19 @@ pub proof fn lemma_view_disarmed(regs: Regs, activity: hv_spec::state::Activity,
 {
     reveal(side_view);
     setup::lemma_reads_disarmed(regs, view_of(Some(l))->Some_0);
+}
+
+/// A stage B VP's view in setup, `vp`, which holds its record's APIC side `l` (`spec::side_view`)
+/// and the side's pending events, holds the side that FinalizePartition writes into the VP's slot
+/// (`spec::agrees_side`).
+pub proof fn lemma_agrees_side(vp: Vp, l: Local)
+    requires
+        side_view(vp.regs, vp.activity, Some(l)),
+        vp.events == l.events@,
+    ensures
+        agrees_side(vp, view_of(Some(l))->Some_0),
+{
+    reveal(side_view);
 }
 
 /// Events from sources that hv-spec permits at a VP of partition `p` (`apic::from_child`) come

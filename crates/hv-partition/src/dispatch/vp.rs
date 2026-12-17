@@ -695,13 +695,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     )
                 },
     {
-        hide(decode::event::decode);
-        // The table's contract gives the invariant and the runs' settling whole, and each
-        // outcome's lemma proves its run.
-        hide(runs_settle);
-        hide(inv);
-        hide(simple_ran);
-        hide(simple_wrote);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -878,15 +871,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        hide(inv);
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
@@ -944,15 +928,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        hide(inv);
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
@@ -1064,15 +1039,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        hide(inv);
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
@@ -1091,20 +1057,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let r = self.get_vp_registers_call(pre, cpu, input, output);
         proof {
-            let w = Inputs { registers: r.6@, ..w };
-            let hc = decode::vp::decode(r.4@, w);
-            proofs::lemma_vp_ran(
-                pre@,
-                r.4@,
-                r.5@,
-                cpu as nat,
-                w,
-                hc,
-                r.0,
-                r.3@,
-                output@,
-                r.1 as nat,
-            );
+            proofs::lemma_registers_ran(pre@, cpu as nat, regs, input@, output@, r);
         }
         (r.0, r.1, r.2, r.3, r.4, r.5)
     }
@@ -1134,15 +1087,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        hide(inv);
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
@@ -1194,20 +1138,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        hide(inv);
-        // The lemmas take the calls' runs whole.
-        hide(state::got);
-        hide(state::set_ran);
-        hide(vp_checked);
-        hide(vp_ran);
         let code = control::code(regs.rcx);
         if code == GET_VP_STATE.0 {
             let r = self.get_vp_state_call(pre, cpu, input, output);
@@ -1244,14 +1174,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
         let code = control::code(regs.rcx);
         let ghost w = Inputs {
             rcx: regs.rcx as nat,
@@ -1269,36 +1191,29 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if code == TRANSLATE_GVA.0 {
             let r = self.translate_gva_call(pre, cpu, input, output);
             proof {
-                let w = Inputs { registers: r.6@, guest: r.7@, ..w };
-                let hc = decode::event::decode(r.4@, w);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    r.4@,
-                    r.5@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    r.0,
-                    r.3@,
-                    output@,
-                    r.1 as nat,
-                );
+                proofs::lemma_translate_ran(pre@, cpu as nat, regs, input@, output@, r);
             }
             (r.0, r.1, r.2, r.3, r.4, r.5)
         } else {
             let (st, post, lin, out) = self.assert_interrupt_call(pre, cpu, input);
             proof {
-                let hc = decode::event::decode(lin@, w);
-                proofs::lemma_no_output(lin@, w, st, out@, output@);
-                proofs::lemma_vp_ran(pre@, lin@, post@, cpu as nat, w, hc, st, out@, output@, 0);
+                proofs::lemma_interrupt_ran(
+                    pre@,
+                    cpu as nat,
+                    regs,
+                    input@,
+                    output@,
+                    st,
+                    post@,
+                    lin@,
+                    out@,
+                );
             }
             (st, 0, post, out, lin, post)
         }
     }
 
     /// The policy calls (class 4), which `vp_call` hands over, by call code.
-    // Four adapters' contracts over hv-spec's whole decoding need more than the crate's budget.
-    #[verifier::rlimit(30)]
     fn policy_call(
         &mut self,
         pre: Ghost<State>,
@@ -1321,62 +1236,45 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, _cpu@, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        proof {
-            lemma_runs_settle_refl(pre@, _cpu@);
-        }
         let code = control::code(regs.rcx);
-        let ghost w = Inputs {
-            rcx: regs.rcx as nat,
-            rdx: regs.rdx as nat,
-            r8: regs.r8 as nat,
-            page: input@,
-            state: Seq::empty(),
-            control: Seq::empty(),
-            registers: Seq::empty(),
-            guest: Map::empty(),
-        };
+        let ghost w = proofs::policy_inputs(regs, input@);
         proof {
             proofs::lemma_vp_codes(pre@, w);
         }
         if code == GET_SUPPORTED_CPUID.0 {
             let (st, len, out) = self.supported_cpuid_call(pre, input, output);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_vp_ran(pre@, pre@, pre@, _cpu@, w, hc, st, out@, output@, len as nat);
+                proofs::lemma_policy_ran(
+                    pre@,
+                    _cpu@,
+                    regs,
+                    input@,
+                    output@,
+                    (st, len, pre, out, pre, pre),
+                );
             }
             (st, len, pre, out, pre, pre)
         } else if code == SET_VP_CPUID.0 {
             let (st, post) = self.cpuid_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         } else if code == SET_MSR_POLICY.0 {
             let (st, post) = self.msr_policy_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         } else {
             let (st, post) = self.hypercall_policy_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         }
     }
 }

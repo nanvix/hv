@@ -160,6 +160,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).children == old(self).children,
             final(self).root == old(self).root,
             final(self).vps == old(self).vps,
+            final(self).tsc_hz == old(self).tsc_hz,
             final(self).pending == Some(p),
             final(self).cpus.last() == old(self).cpus.last() + 1,
             final(self).cpus.generation(p as nat) == Some(final(self).cpus.last()),
@@ -541,6 +542,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     large: true,
                 },
             ));
+            assert forall|h: Frame|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root by {}
         }
         // The rep may take pool frames, so the pending invalidation, if any, is done first, and
         // while a drain is pending, it takes none, as `map_gpa` explains.

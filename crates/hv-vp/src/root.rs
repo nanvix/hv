@@ -544,8 +544,9 @@ fn handle_msr<B: ControlBlock, P: Platform>(
             (Next::Enter { raise: None }, none)
         },
         msr::Outcome::DebugCtl(v) => {
-            block.set_reg(Reg::DebugCtl, v);
+            // The WRMSR retires first, so the single step after it goes by BTF as it was.
             complete(block, len);
+            block.set_reg(Reg::DebugCtl, v);
             (Next::Enter { raise: None }, none)
         },
         msr::Outcome::WriteMsr(v) => {

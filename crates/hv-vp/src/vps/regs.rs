@@ -12,6 +12,8 @@ use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::{interrupt_state, register_name as name};
 use hv_hypercall::page::{read_u64, write_u64};
 use hv_partition::partition::vp::page::read_u128;
+#[cfg(verus_only)]
+use hv_partition::ports::spec::{marked, set_regs, stage_b};
 use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
 use hv_partition::ports::vps::TSC;
@@ -903,7 +905,8 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 
 /// The value of register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec`
 /// and whose XSAVE components are `features`: its value in the view, or its reset value if the
-/// view doesn't hold it. A stage B VP's IA32_TSC_DEADLINE is its APIC side's, not its record's.
+/// view doesn't hold it. A stage B VP's IA32_TSC_DEADLINE is its APIC side's, not its record's. A
+/// stage B VP's PIC origin reads as the record marks its delivery to redo (`origin_of`).
 pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &Record<B>,
     features: u64,
@@ -913,7 +916,7 @@ pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     requires
         agrees(vp, features, *rec),
         rec.areas::<M>(),
-        known_register(n as nat),
+        known_register(n as nat) || n == name::PENDING_INTERRUPTION_ORIGIN.0 && rec.apic,
         n != TSC,
         !(rec.apic && n == name::TSC_DEADLINE.0),
     ensures
@@ -927,12 +930,43 @@ pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         lemma_agrees(vp, features, *rec);
     }
+    if n == name::PENDING_INTERRUPTION_ORIGIN.0 {
+        return origin_of(rec);
+    }
     read::<B, M>(rec, n)
 }
 
-/// Sets register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec` and
-/// whose XSAVE components are `features`, to `value`, which it may hold. The record stays one
-/// that any CPU may load.
+/// The PIC origin of record `rec`'s pending interruption (`spec::origin`): 1 for a stage B VP
+/// whose delivery to redo is an external interrupt from vector 16 that the record marks the PIC's,
+/// as the run tests it (`child::pic_of`), and 0 otherwise.
+pub fn origin_of<B: ControlBlock>(rec: &Record<B>) -> (r: u128)
+    ensures
+        r as int == origin(*rec),
+{
+    proof {
+        lemma_origin_pic(*rec);
+    }
+    match rec.redo {
+        Some(Injection::Interrupt { vector }) if rec.apic && rec.redo_pic && vector >= 16 => 1,
+        _ => 0,
+    }
+}
+
+/// Marks the delivery to redo of record `rec` the PIC's if `value` is 1, and the vLAPIC's
+/// otherwise, as a write of the PIC origin does (`Record::redo_pic`). The origin then reads 1 only
+/// over an external interrupt from vector 16 (`spec::origin`).
+fn write_origin<B: ControlBlock>(rec: &mut Record<B>, value: u128)
+    ensures
+        *final(rec) == (Record { redo_pic: value == 1, ..*old(rec) }),
+{
+    rec.redo_pic = value == 1;
+}
+
+/// Sets register `n`, which v0 knows and isn't the TSC, or a stage B VP's PIC origin, of VP `vp`,
+/// whose record is `rec` and whose XSAVE components are `features`, to `value`, which it may hold.
+/// The record stays one that any CPU may load. A write of a stage B VP's pending interruption
+/// clears its PIC origin (hv-partition's `ports::spec::set_regs`), and a write of the origin
+/// marks only an external interrupt from vector 16 the PIC's (`ports::spec::marked`).
 pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
@@ -942,10 +976,11 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 )
     requires
         agrees(vp, features, *old(rec)),
+        stage_b(vp) == old(rec).apic,
         old(rec).idle(M::caps()),
         old(rec).areas::<M>(),
         features_ok(vp.cpuid, features),
-        known_register(n as nat),
+        known_register(n as nat) || n == name::PENDING_INTERRUPTION_ORIGIN.0 && old(rec).apic,
         n != TSC,
         value_valid(vp.cpuid, n as nat, value as int),
     ensures
@@ -954,7 +989,18 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
-        agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
+        agrees(
+            Vp {
+                regs: if known_register(n as nat) {
+                    set_regs(vp, n as nat, value as int)
+                } else {
+                    vp.regs.insert(n as nat, marked(vp.regs, value as int))
+                },
+                ..vp
+            },
+            features,
+            *final(rec),
+        ),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
         xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
 {
@@ -962,6 +1008,24 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     let ghost before = *rec;
     proof {
         lemma_agrees(vp, features, before);
+    }
+    if n == name::PENDING_INTERRUPTION_ORIGIN.0 {
+        write_origin(rec, value);
+        proof {
+            assert(!known_register(n as nat));
+            lemma_origin_set(before, *rec, features, vp.regs, value as int);
+            lemma_agrees(
+                Vp { regs: vp.regs.insert(n as nat, marked(vp.regs, value as int)), ..vp },
+                features,
+                *rec,
+            );
+            if table_ok(vp.cpuid, before) {
+                lemma_table_kept(vp.cpuid, before, *rec);
+            }
+        }
+        return;
+    }
+    proof {
         lemma_features_ok(vp.cpuid, features);
         lemma_valid_fits(vp.cpuid, n as nat, value as int);
         if loc(n as nat) == Loc::Xcr0 {
@@ -977,7 +1041,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec.last_cpu = None;
     proof {
         lemma_set(before, mid, *rec, features, vp.regs, n as nat, value as int);
-        lemma_agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *rec);
+        lemma_agrees(Vp { regs: set_regs(vp, n as nat, value as int), ..vp }, features, *rec);
         if table_ok(vp.cpuid, before) {
             lemma_table_kept(vp.cpuid, before, *rec);
         }

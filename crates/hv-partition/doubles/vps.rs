@@ -13,7 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
-use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, XSAVE_COMPONENTS, hypercall_msr};
+use hv_abi_verus::policy::{
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, XSAVE_COMPONENTS,
+    hypercall_msr, reference_tsc_msr,
+};
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
 use hv_abi_verus::tlfs;
@@ -32,6 +35,11 @@ pub struct Record {
     pub frames: Vec<u64>,
     pub nested_root: u64,
 }
+
+/// A write of the words that a child's dispatches read without the lock: the child, the TSC offset
+/// that it sets, and the synthetic MSRs that it sets, the guest OS ID, the hypercall MSR and the
+/// reference TSC MSR.
+pub type WordWrite = (u16, Option<u64>, Option<(u64, u64, u64)>);
 
 #[derive(Default)]
 pub struct Directory {
@@ -71,6 +79,10 @@ pub struct Directory {
     pub tsc_offsets: BTreeMap<u16, u64>,
     /// The children's hypercall page's MSRs: the guest OS ID, and the hypercall MSR.
     pub page_msrs: BTreeMap<u16, (u64, u64)>,
+    /// The children's reference TSC MSRs.
+    pub tsc_page_msrs: BTreeMap<u16, u64>,
+    /// The writes, in order, of the words that the children's dispatches read without the lock.
+    pub word_writes: Vec<WordWrite>,
     /// The MSR ranges of the children whose VMM set an MSR policy.
     pub msr_policies: BTreeMap<u16, Vec<(u32, u32)>>,
     /// The VPs' CPUID tables.
@@ -100,8 +112,20 @@ pub fn reset_state() -> Vec<u8> {
 /// A VP's CPUID table, by leaf and subleaf, if it's significant.
 pub type CpuidTable = BTreeMap<(u32, Option<u32>), [u32; 4]>;
 
-/// The MSRs that the double can handle: the SYSENTER MSRs, EFER, and the hypercall page's.
-pub const HANDLEABLE: [u32; 6] = [0x174, 0x175, 0x176, 0xc000_0080, 0x4000_0000, 0x4000_0001];
+/// The MSRs that the double can handle: the SYSENTER MSRs, EFER, and the fast paths' synthetic MSRs:
+/// the hypercall page's, the VP index's, and reference time's.
+pub const HANDLEABLE: [u32; 10] = [
+    0x174,
+    0x175,
+    0x176,
+    0xc000_0080,
+    0x4000_0000,
+    0x4000_0001,
+    0x4000_0002,
+    0x4000_0022,
+    0x4000_0020,
+    0x4000_0021,
+];
 
 /// The leaf that the double refuses in a CPUID table, Intel PT's.
 pub const HIDDEN_LEAF: u32 = 0x14;
@@ -174,6 +198,15 @@ impl Directory {
             .get(&(p, i))
             .is_some_and(|s| (s[32] >> 17) & 3 == 2)
     }
+
+    /// Whether child `p`'s MSR policy holds MSR `msr`.
+    fn holds(&self, p: u16, msr: u32) -> bool {
+        self.msr_policies.get(&p).is_some_and(|ranges| {
+            ranges
+                .iter()
+                .any(|&(first, last)| first <= msr && msr <= last)
+        })
+    }
 }
 
 impl Vps for Directory {
@@ -182,6 +215,7 @@ impl Vps for Directory {
         self.empty_destinations.insert(p, 0);
         self.tsc_offsets.insert(p, 0);
         self.page_msrs.insert(p, (0, 0));
+        self.tsc_page_msrs.insert(p, 0);
         self.msr_policies.remove(&p);
     }
 
@@ -388,7 +422,11 @@ impl Vps for Directory {
     fn get(&self, p: u16, i: u32, name: u32) -> u128 {
         assert!(self.exists(p, i) && name != TSC);
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
-        match self.regs.get(&(p, i)).and_then(|regs| regs.get(&name)) {
+        let regs = self.regs.get(&(p, i));
+        if name == PENDING_INTERRUPTION_ORIGIN {
+            assert!(regs.is_some_and(stage_b), "a stage B VP's PIC origin");
+        }
+        match regs.and_then(|regs| regs.get(&name)) {
             Some(&value) => value,
             None => reset_value(name),
         }
@@ -653,6 +691,7 @@ impl Vps for Directory {
     fn set_tsc_offset(&mut self, p: u16, offset: u64) {
         assert!(self.phases.contains_key(&p));
         self.tsc_offsets.insert(p, offset);
+        self.word_writes.push((p, Some(offset), None));
     }
 
     fn page_msrs(&self, p: u16) -> (u64, u64) {
@@ -662,19 +701,43 @@ impl Vps for Directory {
 
     fn keeps_page(&self, p: u16) -> bool {
         assert!(self.phases.contains_key(&p));
-        let holds = |msr: u32| {
-            self.msr_policies.get(&p).is_some_and(|ranges| {
-                ranges
-                    .iter()
-                    .any(|&(first, last)| first <= msr && msr <= last)
-            })
-        };
-        holds(MSR_GUEST_OS_ID) && holds(MSR_HYPERCALL)
+        self.holds(p, MSR_GUEST_OS_ID) && self.holds(p, MSR_HYPERCALL)
     }
 
-    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
+    fn keeps_tsc_page(&self, p: u16) -> bool {
         assert!(self.phases.contains_key(&p));
-        self.page_msrs.insert(p, (guest_os_id, msr));
+        self.holds(p, MSR_TIME_REF_COUNT) && self.holds(p, MSR_REFERENCE_TSC)
+    }
+
+    fn set_page_msrs(
+        &mut self,
+        _frames: &Frames,
+        p: u16,
+        page: (u64, u64),
+        reference_tsc: u64,
+        tsc_page: Option<u64>,
+        offset: Option<u64>,
+    ) {
+        assert!(self.phases.contains_key(&p));
+        if let Some(tsc_page) = tsc_page {
+            // hv-vp's port numbers the pages and computes the scale; the double writes a first
+            // page's sequence, 1, and zeros.
+            let mut bytes = [0; 4096];
+            bytes[0] = 1;
+            self.root.borrow_mut().insert(tsc_page, bytes);
+        }
+        self.page_msrs.insert(p, page);
+        self.tsc_page_msrs.insert(p, reference_tsc);
+        if let Some(offset) = offset {
+            self.tsc_offsets.insert(p, offset);
+        }
+        self.word_writes
+            .push((p, offset, Some((page.0, page.1, reference_tsc))));
+    }
+
+    fn tsc_page_msr(&self, p: u16) -> u64 {
+        assert!(self.phases.contains_key(&p));
+        self.tsc_page_msrs.get(&p).copied().unwrap_or(0)
     }
 
     fn check(&self, p: u16, i: u32, name: u32, value: u128) -> bool {
@@ -684,14 +747,35 @@ impl Vps for Directory {
                 value <= u64::MAX.into() && value & u128::from(hypercall_msr::RESERVED) == 0
             }
             GUEST_OS_ID => value <= u64::MAX.into(),
+            REFERENCE_TSC => {
+                value <= u64::MAX.into() && value & u128::from(reference_tsc_msr::RESERVED) == 0
+            }
+            PENDING_INTERRUPTION_ORIGIN => value < 2,
             _ => value != INVALID,
         }
     }
 
+    /// A write of a stage B VP's pending interruption clears its PIC origin, and a write of the
+    /// origin marks only an external interrupt from vector 16 the PIC's, as `Vps::set` has it.
     fn set(&mut self, p: u16, i: u32, name: u32, value: u128) {
         assert!(self.exists(p, i) && name != TSC && value != INVALID);
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
-        self.regs.entry((p, i)).or_default().insert(name, value);
+        let regs = self.regs.entry((p, i)).or_default();
+        if name == PENDING_INTERRUPTION_ORIGIN {
+            assert!(stage_b(regs) && value < 2, "a stage B VP's PIC origin");
+            let pending = regs
+                .get(&name::PENDING_INTERRUPTION.0)
+                .copied()
+                .unwrap_or(0);
+            let external =
+                pending & 1 == 1 && (pending >> 1) & 7 == 0 && (pending >> 16) & 0xffff >= 16;
+            regs.insert(name, u128::from(value == 1 && external));
+            return;
+        }
+        if name == name::PENDING_INTERRUPTION.0 && stage_b(regs) {
+            regs.remove(&PENDING_INTERRUPTION_ORIGIN);
+        }
+        regs.insert(name, value);
     }
 
     fn activate(&mut self, p: u16, i: u32) {

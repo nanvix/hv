@@ -144,8 +144,10 @@ flowchart LR
   ([below](#halts-and-wakes)). The VMM then acknowledges its PIC, and injects the vector through the run page as an
   external interrupt that bypasses the vLAPIC's IRR and ISR, so it sets no ISR bit, and the guest's EOI goes to the
   PIC. hv injects that vector only while the vLAPIC accepts the PIC's interrupts, which the guest can change in
-  between: otherwise the vector stays in the run page, untaken, as KVM leaves it in the PIC. Linux masks LINT0 on its
-  APs, and on its BSP once the IOAPIC takes over.
+  between: otherwise the vector stays in the run page, untaken, as KVM leaves it in the PIC. The run page holds one
+  vector, so a VP has one PIC interrupt pending at most, and the model keeps it so: an injection that an exit
+  displaces gives the vector back to the run page only where that holds none or the same one. Linux masks LINT0 on
+  its APs, and on its BSP once the IOAPIC takes over.
 - **A LINT pulse from the VMM** reaches the pin's LVT entry. A fixed or NMI entry delivers it as on hardware, a fixed
   LINT1 entry always edge-triggered ([below](#choices-where-the-sdm-leaves-room)), an INIT entry latches an INIT as an
   IPI's does, and an ExtINT entry leaves the delivery to the window; an SMI entry, since children have no SMM, and a
@@ -297,7 +299,11 @@ A pending debug exception, which the entry delivers first, holds up sources 2 to
 
 Injecting the vLAPIC's vector moves it from the IRR to the ISR. A delivery that an exit cuts short comes back as the
 interrupted event, without a second move; one of the PIC's vector stays the PIC's in the VP's record, across
-dispatches too. One that an exit's handling displaces, before the VP ran any of its handler, because a delivery goes
+dispatches too. The VMM reads that mark as hv's own register, the PIC origin (`PENDING_INTERRUPTION_ORIGIN`), beside
+the pending interruption, and restores it after the pending interruption, so a VP that it saves and restores keeps
+its delivery's origin ([ABI](../abi.md#stage-b-hvs-apic-for-children)). The origin reads 1 only while the delivery to
+redo is an external interrupt that the record marks the PIC's, and any write of the pending interruption clears it.
+A delivery that an exit's handling displaces, before the VP ran any of its handler, because a delivery goes
 first, such as an exception that hv reflects or raises, goes back: the vector leaves the ISR for the IRR, an NMI pends
 again, and the PIC's vector goes back to the run page, never to the IRR, where it would bypass LINT0's entry and stay
 in the ISR, since the guest acknowledges the PIC. The run page holds one vector: should another one wait there, which
@@ -494,16 +500,20 @@ The verified fallback comes first, since it runs on every lane that hv tests: In
 under WHPX, and QEMU's TCG.
 1. **x2APIC,** through MSR exits. It needs no decoder and no new model. Children start in x2APIC mode where their
    topology has it, as `virt_hv` sets them up today, so Linux children need nothing more.
-2. **The xAPIC page,** through the verified MOV decoder.
+2. **The xAPIC page,** through the verified MOV decoder, which is on `main`; the page's own exits come later
+   ([#2066](https://github.com/nanvix/hv/issues/2066)).
    - The page stays unmapped in the child's nested tables, so an access to it faults: an EPT violation, or a nested
      page fault.
-   - hv fetches the instruction through the verified walker, and the decoder reads a load or a store from it. The
-     vLAPIC completes a 4-byte access at an offset that's a multiple of 16: the access that the SDM has software use,
-     and that hv-hwspec models. Any other access, a MOV of another size or alignment included, stops the VP, as an
-     unsupported exit.
-   - The decoder's instruction-encoding model is a hardware model that VMX code uses, so the owner approves it, in an
-     early PR of its own.
-   - The [hv-ctl device](hv-ctl.md) uses the same decoder for the root's accesses.
+   - hv fetches the instruction through the verified walker, and the decoder reads a load or a store from it, between
+     memory and a general-purpose register or an immediate, and its length, exactly as hv-hwspec's model of MOV's
+     memory forms relates them. The address is the exit's, and the partition's other VPs may change the bytes after
+     the exit, so what hv completes is a MOV that the guest could have run itself. The vLAPIC completes a 4-byte
+     access at an offset that's a multiple of 16: the access that the SDM has software use, and that hv-hwspec
+     models. Any other access, a MOV of another size or alignment included, stops the VP, as an unsupported exit.
+   - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
+     approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
+   - The decoder sits beside the walker and serves the root and children alike: the
+     [hv-ctl device](hv-ctl.md) is to use it for the root's accesses.
 3. **APICv and posted interrupts** (VMX), and **AVIC** (SVM), on hardware that has them. Neither nested VMX under
    WHPX nor TCG offers them. Their VMX models, like the preemption timer's, are the owner's to approve. An AMD-only
    model takes the provisional route instead.
@@ -545,7 +555,7 @@ under WHPX, and QEMU's TCG.
 | A VP's pending events, as the model has them, are its vLAPIC's IRR and its pending NMI, with the PIC's vector apart, in the run page | The VP's lock holds both, and every write under it changes them together, as the lock's invariant states | T7 |
 | A VP's pending events come from sources that hv-spec permits at a child's VP: its VMM, or a VP of its partition | Every write under the VP's lock pends only an IPI from a VP of its partition, the VP's own new vectors, or the VMM's events: its interrupts, and what hv pends again as the VMM's (a delivery that it takes back, and an NMI or IRR that a register or state write leaves) | T5 |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
-| A stage B VP's vLAPIC is in one place: its record during setup, then its slot's lock | The VP port owns the record through its claim in setup, and keeps the vLAPIC there as the lock's invariant needs it (hv-vp's `vps::spec::side_wf`); FinalizePartition moves it into the lock before it parks the record | T7 |
+| A stage B VP's vLAPIC is in one place: its record during setup, then its slot's lock | The VP port owns the record through its claim in setup, and keeps the vLAPIC there as the lock's invariant needs it (hv-vp's `vps::spec::side_wf`); FinalizePartition moves it into the lock unchanged as the model reads it, as the VP port proves of that write (hv-partition's `Vps::handed`), before it parks the record | T7 |
 
 The first two are T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition,
 and a VMM's interrupt only at a VP of the partition that it drives. The third makes the child see an architectural
@@ -562,11 +572,12 @@ DeleteVp ([where the vLAPIC lives](#running-a-stage-b-vp)).
   lowest-priority delivery, the registers across power-up, INIT, and mode switches, the TSC-deadline timer, and the
   local interrupts of the LINT0 and LINT1 pins and of errors. The owner approved them on 2026-12-03 and, for the
   local interrupts, on 2026-12-04. They describe a processor with TSC-deadline mode, as the vLAPIC is. Stage B's
-  first slice needs no other model. The xAPIC page's MOV decoder needs an instruction-encoding model, which goes to
-  the owner.
+  first slice needs no other model. The xAPIC page's MOV decoder rests on an instruction-encoding model of MOV's
+  memory forms, which the orchestrator approved provisionally on 2026-12-06, pending the owner's review.
 - **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code. Stage B
   adds, in verified code: the routing, injection planning from the vLAPIC, the resolution of IPIs and of the VMM's
-  interrupts among the partition's VPs, INIT and SIPI, halts, and the MOV decoder.
+  interrupts among the partition's VPs, INIT and SIPI, halts, and the MOV decoder, which is on `main`, beside the
+  guest page-table walker.
 - **Trusted code:** the glue that holds each vLAPIC's lock and sends kicks, and the DispatchVp glue row's clause on
   where a VP's events come from. These are routine, since what to inject stays the vLAPIC's decision. Each item gets
   its row when it lands.
@@ -636,19 +647,19 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 ## Open points
 
 - Stage B remains disabled until #2050.
-- The xAPIC page, which waits for the MOV decoder's encoding model and the owner's approval of it (`vlapic-hv`).
+- The xAPIC page ([#2066](https://github.com/nanvix/hv/issues/2066)), after #2050: the MOV decoder and its encoding
+  model are on `main`, the model pending the owner's review (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
   `vlapic-hv`).
-- The [hv-ctl device](hv-ctl.md), after stage B's first cut.
+- The [hv-ctl device](hv-ctl.md)'s ACPI view and glue ([#2067](https://github.com/nanvix/hv/issues/2067),
+  [#2068](https://github.com/nanvix/hv/issues/2068)), after stage B's first cut; its verified model is on `main`.
 - The one-shot and periodic timer modes, when a child first needs them: a model for the owner, and a timer frequency
   per partition that the VMM sets when it creates the partition (provisional, orchestrator, 2026-12-04;
   `vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that
   frequency; until then the vLAPIC doesn't use it.
-- A VP's save and restore while hv owes it a PIC delivery: `SetVpRegisters` of the pending interruption that
-  `GetVpRegisters` read makes that delivery the VMM's interrupt, which an exit that later displaces it puts in the IRR
-  ([Running a stage B VP](#running-a-stage-b-vp)). hv is to expose the delivery's origin as a register of its own
-  (provisional, orchestrator, 2026-12-07; [#2102](https://github.com/nanvix/hv/issues/2102)).
+- #2050's model of a displaced delivery: a displaced redo is an `Untake` whose source is the PIC exactly when the
+  VP's PIC origin (`PENDING_INTERRUPTION_ORIGIN`) is set ([Running a stage B VP](#running-a-stage-b-vp)).
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

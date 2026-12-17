@@ -5,11 +5,13 @@
 //! 9.4, `root-linux-boot`). The case drives QEMU's `edu` device, whose DMA engine copies between
 //! its 4 KiB buffer and an address that the case names. It copies a page of the root's to another
 //! through the buffer, then deposits the second page in hv's pool and aims a DMA read and a DMA
-//! write at it. hv's identity domain no longer maps the page, so VT-d blocks both and records the
-//! faults, which hv logs after the root's next Stats or LogRead call: the case finds each report in
-//! hv's log. The copy left the page's translation in VT-d's IOTLB, so the faults also show that the
-//! deposit invalidated it. Once withdrawn, the page takes the device's DMA again. The case runs only
-//! on a machine with an `edu` device (`root-dma-isolation`), and only under hv.
+//! write at it. hv's identity domain no longer maps the page, so the IOMMU blocks both and records
+//! the faults, VT-d in its fault-recording registers and AMD-Vi in its event log, which hv logs
+//! after the root's next Stats or LogRead call: the case finds each report in hv's log, in either
+//! vendor's words. The copy left the page's translation in the IOMMU's caches, so the faults also
+//! show that the deposit invalidated it. Once withdrawn, the page takes the device's DMA again. The
+//! case runs only on a machine with an `edu` device (`root-dma-isolation`,
+//! `svm-root-dma-isolation`), and only under hv.
 
 use core::cell::UnsafeCell;
 use core::fmt::{self, Display, Write};
@@ -54,6 +56,9 @@ const LOG_READS: usize = 32;
 const LOG_BYTES: usize = 24;
 /// The longest line that the case looks for in hv's log.
 const LINE_MAX: usize = 128;
+/// How many LogRead calls `settled_end` makes at most: an AMD IOMMU's event log, as hv sets it
+/// up, holds 255 faults, which hv logs 64 at a time.
+const SETTLE_READS: usize = 16;
 
 #[repr(C, align(4096))]
 struct Page([u64; WORDS]);
@@ -126,8 +131,8 @@ impl Edu {
         })
     }
 
-    /// The requester ID of the device's DMA, which VT-d reports as the source ID: bus 0, its slot,
-    /// and function 0.
+    /// The requester ID of the device's DMA, which the IOMMU reports, as VT-d's source ID or
+    /// AMD-Vi's DeviceID: bus 0, its slot, and function 0.
     fn source_id(&self) -> u16 {
         u16::from(self.slot) << 3
     }
@@ -145,7 +150,7 @@ impl Edu {
     }
 
     /// Copies the page at `ram` to edu's buffer by DMA, or the buffer to the page if `to_ram`, and
-    /// returns whether the transfer ended in time. A transfer that VT-d blocks ends too.
+    /// returns whether the transfer ended in time. A transfer that the IOMMU blocks ends too.
     fn dma(&self, ram: u64, to_ram: bool) -> bool {
         let (source, destination) = if to_ram { (BUFFER, ram) } else { (ram, BUFFER) };
         self.write(DMA_SOURCE, source);
@@ -182,14 +187,18 @@ pub fn run(h: &mut Harness) {
         }
     };
     let (id, target) = (edu.source_id(), PAGES.address(TARGET));
-    let any_fault = Line::new(format_args!("by {id:#06x} faulted"));
-    let start = log_end();
+    // Either vendor's report of a fault by edu: VT-d's, or AMD-Vi's of any event.
+    let any_fault = [
+        Line::new(format_args!("by {id:#06x} faulted")),
+        Line::new(format_args!("by {id:#06x}: ")),
+    ];
+    let start = settled_end();
     h.check(
         "edu copies a page of the root's RAM to another by DMA, through its buffer",
         edu.copy(),
     );
     h.check(
-        "VT-d records no fault for the copy: the root's identity domain maps the root's RAM",
+        "the IOMMU records no fault for the copy: the root's identity domain maps the root's RAM",
         start.and_then(|start| logged(start, &any_fault)) == Some(false),
     );
     // The pool starts empty, so that the withdrawal below returns this page.
@@ -205,13 +214,22 @@ pub fn run(h: &mut Harness) {
     }
     for (read, reason) in [(true, READ_FAULT), (false, WRITE_FAULT)] {
         let access = if read { "read" } else { "write" };
-        let fault = Line::new(format_args!(
-            "DMA {access} of page {target:#x} by {id:#06x} faulted, reason {reason:#x}"
-        ));
-        let position = log_end();
+        // VT-d's report, with the access and its reason, or AMD-Vi's IO_PAGE_FAULT, whose request
+        // QEMU's AMD IOMMU doesn't report as a read or a write, and whose address QEMU before 11.2
+        // can write as 0 (docs/testing.md).
+        let fault = [
+            Line::new(format_args!(
+                "DMA {access} of page {target:#x} by {id:#06x} faulted, reason {reason:#x}"
+            )),
+            Line::new(format_args!("IO_PAGE_FAULT at {target:#x} by {id:#06x}: ")),
+            Line::new(format_args!("IO_PAGE_FAULT at 0x0 by {id:#06x}: ")),
+        ];
+        let position = settled_end();
         let ended = edu.dma(target, !read);
         h.check(
-            format_args!("a DMA {access} of the page in hv's pool faults, and hv logs \"{fault}\""),
+            format_args!(
+                "a DMA {access} of the page in hv's pool faults, and hv logs the fault by {id:#06x}"
+            ),
             ended && position.and_then(|position| logged(position, &fault)) == Some(true),
         );
     }
@@ -223,9 +241,9 @@ pub fn run(h: &mut Harness) {
     if !withdrawn {
         return;
     }
-    let start = log_end();
+    let start = settled_end();
     h.check(
-        "edu copies to the page again once the root has it back, and VT-d records no fault",
+        "edu copies to the page again once the root has it back, and the IOMMU records no fault",
         edu.copy() && start.and_then(|start| logged(start, &any_fault)) == Some(false),
     );
 }
@@ -298,6 +316,22 @@ fn log_end() -> Option<u64> {
     read_log(u64::MAX).map(|(after, _)| after)
 }
 
+/// The end of hv's log once hv has logged the faults that the IOMMUs still held. hv logs up to 64
+/// after each LogRead, and QEMU's AMD IOMMU logs a fault for each 4-byte access, so a refused page
+/// leaves hundreds in its event log: the case reads the end until a read has logged nothing. Each
+/// transfer's check starts there, so it finds only the faults of its own transfer.
+fn settled_end() -> Option<u64> {
+    let mut end = log_end()?;
+    for _ in 0..SETTLE_READS {
+        let next = log_end()?;
+        if next == end {
+            break;
+        }
+        end = next;
+    }
+    Some(end)
+}
+
 /// LogRead from `position`: the position after the bytes that it returned, and their number.
 fn read_log(position: u64) -> Option<(u64, usize)> {
     // SAFETY: LogRead writes only the output page.
@@ -312,32 +346,38 @@ fn log_byte(i: usize) -> u8 {
     (hypercall::output(offset / 8) >> (offset % 8 * 8)) as u8
 }
 
-/// Whether hv's log holds `line` after `position`, or `None` if a call fails. hv logs the faults
-/// that VT-d recorded after each Stats or LogRead call, so a Stats call comes first.
-fn logged(position: u64, line: &Line) -> Option<bool> {
-    let line = line.bytes();
+/// Whether hv's log holds one of `lines` after `position`, or `None` if a call fails. hv logs the
+/// faults that the IOMMUs recorded after each Stats or LogRead call, so a Stats call comes first.
+fn logged(position: u64, lines: &[Line]) -> Option<bool> {
     let input = [0, u64::from(StatsScope::HV.0) << 32];
     // SAFETY: Stats writes only the output page.
     let stats = unsafe { hypercall::paged(Control::simple(CallCode::STATS), input) };
     if hypercall::outcome(stats) != (Status::SUCCESS, 0) {
         return None;
     }
+    let longest = lines.iter().map(|line| line.len).max().unwrap_or(1);
     let mut position = position;
     for _ in 0..LOG_READS {
         let (after, length) = read_log(position)?;
-        if length < line.len() {
+        if lines.iter().any(|line| holds(length, line.bytes())) {
+            return Some(true);
+        }
+        // Fewer bytes than the longest line: the log ends here, and the read before held them.
+        if length < longest {
             return Some(false);
         }
-        let found = (0..=length - line.len()).any(|start| {
+        // The next read starts on this one's last bytes, where a line that ends in it may start.
+        position = after - (longest as u64 - 1);
+    }
+    None
+}
+
+/// Whether the `length` log bytes of LogRead's output hold `line`.
+fn holds(length: usize, line: &[u8]) -> bool {
+    length >= line.len()
+        && (0..=length - line.len()).any(|start| {
             line.iter()
                 .enumerate()
                 .all(|(i, &byte)| log_byte(start + i) == byte)
-        });
-        if found {
-            return Some(true);
-        }
-        // The next read starts on this one's last bytes, where a line that ends in it may start.
-        position = after - (line.len() as u64 - 1);
-    }
-    None
+        })
 }

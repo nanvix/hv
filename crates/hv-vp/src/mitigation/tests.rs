@@ -4,7 +4,7 @@
 use super::*;
 
 /// CPUID.0's vendor `name`, as CPUID returns it in EBX, EDX, and ECX.
-fn vendor(name: &[u8; 12]) -> [u32; 3] {
+pub(crate) fn vendor(name: &[u8; 12]) -> [u32; 3] {
     let word = |i: usize| u32::from_le_bytes([name[i], name[i + 1], name[i + 2], name[i + 3]]);
     [word(0), word(4), word(8)]
 }

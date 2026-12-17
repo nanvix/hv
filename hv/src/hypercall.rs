@@ -303,6 +303,7 @@ pub fn start<K: RootBackend, D: VendorDomain>(
         hiding.ones,
         hiding.ecam,
         hiding.hidden,
+        crate::tsc::hz(),
     ) else {
         stop::fatal(|| {
             error!(

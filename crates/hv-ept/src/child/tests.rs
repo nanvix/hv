@@ -5,8 +5,11 @@ use super::*;
 
 extern crate std;
 use crate::tests::Observe;
+use hv_paging::format::Format;
 use hv_paging::mem::{DirectLoad, DirectMem};
 use std::alloc::{self, Layout};
+use std::boxed::Box;
+use std::cell::{Cell, RefCell};
 use std::vec::Vec;
 
 const MAXPHYADDR: u64 = 39;
@@ -84,6 +87,16 @@ impl Pool {
         unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)).loads() }
     }
 
+    /// Stores `entry` as entry `index` of the table at `frame`, one of the pool's frames: an entry
+    /// that hv never writes, for a walk to find.
+    fn store(&self, frame: u64, index: u64, entry: u64) {
+        assert!(frame >= BASE && frame.is_multiple_of(0x1000) && index < 512);
+        let offset = frame - BASE + index * 8;
+        assert!(offset < self.frames * 0x1000);
+        // SAFETY: the entry lies in the buffer, 8-byte aligned, since the buffer is page-aligned.
+        unsafe { self.buffer.add(offset as usize).cast::<u64>().write(entry) };
+    }
+
     /// The number of frames that tables hold.
     fn used(&self) -> usize {
         self.frames as usize - self.free.len()
@@ -129,8 +142,11 @@ macro_rules! cases {
             protect_large_changes_only_the_rights,
             map_large_without_memory_changes_nothing,
             maps_any_says_whether_a_large_pages_frames_are_mapped,
-            allows_says_whether_the_tables_grant_an_access,
-            allows_walks_both_forms_of_a_large_page,
+            fault_says_what_the_tables_make_of_an_access,
+            fault_walks_both_forms_of_a_large_page,
+            a_map_after_the_walks_last_load_leaves_the_page_unmapped,
+            an_unmap_after_the_walks_last_load_leaves_the_access_allowed,
+            an_unmap_that_prunes_the_walks_table_leaves_the_page_unmapped,
             lookup_finds_the_address_and_the_attributes,
             lookup_walks_both_forms_of_a_large_page,
         );
@@ -414,35 +430,146 @@ const FETCH: Rights = Rights {
     execute: true,
 };
 
-fn allows_says_whether_the_tables_grant_an_access<F: Observe>() {
-    let allows = allows_in::<F, DirectLoad>;
+fn fault_says_what_the_tables_make_of_an_access<F: Observe>() {
+    let fault = fault_in::<F, DirectLoad>;
     let mut pool = Pool::new(4);
     let mut ept = pool.child::<F>(true).unwrap();
     let (loads, root) = (pool.loads(), ept.root());
-    assert!(!allows(&loads, root, 0x5000, R));
+    assert_eq!(fault(&loads, root, 0x5000, R), Fault::Unmapped);
     ept.map(&mut pool, 5, 0x1234, RW).unwrap();
-    assert!(allows(&loads, root, 0x5abc, R) && allows(&loads, root, 0x5000, RW));
-    assert!(!allows(&loads, root, 0x5000, FETCH) && !allows(&loads, root, 0x6000, R));
+    assert_eq!(fault(&loads, root, 0x5abc, R), Fault::Allowed);
+    assert_eq!(fault(&loads, root, 0x5000, RW), Fault::Allowed);
+    assert_eq!(fault(&loads, root, 0x5000, FETCH), Fault::Denied);
+    assert_eq!(fault(&loads, root, 0x6000, R), Fault::Unmapped);
     ept.protect(5, R);
-    assert!(allows(&loads, root, 0x5fff, R) && !allows(&loads, root, 0x5fff, RW));
+    assert_eq!(fault(&loads, root, 0x5fff, R), Fault::Allowed);
+    assert_eq!(fault(&loads, root, 0x5fff, RW), Fault::Denied);
     ept.unmap(&mut pool, 5).unwrap();
-    assert!(!allows(&loads, root, 0x5000, R) && !allows(&loads, root, 1 << 48, R));
+    assert_eq!(fault(&loads, root, 0x5000, R), Fault::Unmapped);
+    assert_eq!(fault(&loads, root, 1 << 48, R), Fault::Unmapped);
 }
 
-fn allows_walks_both_forms_of_a_large_page<F: Observe>() {
-    let allows = allows_in::<F, DirectLoad>;
+fn fault_walks_both_forms_of_a_large_page<F: Observe>() {
+    let fault = fault_in::<F, DirectLoad>;
     for large_leaves in [true, false] {
         let mut pool = Pool::new(4);
         let mut ept = pool.child_with::<F>(true, large_leaves).unwrap();
         let (loads, root) = (pool.loads(), ept.root());
         ept.map_large(&mut pool, 512, 0x400, RWX).unwrap();
-        assert!(allows(&loads, root, 0x2b_c123, FETCH) && allows(&loads, root, 0x3f_ffff, RW));
-        assert!(!allows(&loads, root, 0x40_0000, R));
+        assert_eq!(fault(&loads, root, 0x2b_c123, FETCH), Fault::Allowed);
+        assert_eq!(fault(&loads, root, 0x3f_ffff, RW), Fault::Allowed);
+        assert_eq!(fault(&loads, root, 0x40_0000, R), Fault::Unmapped);
         ept.protect_large(512, R);
-        assert!(!allows(&loads, root, 0x2b_c123, FETCH) && allows(&loads, root, 0x2b_c123, R));
+        assert_eq!(fault(&loads, root, 0x2b_c123, FETCH), Fault::Denied);
+        assert_eq!(fault(&loads, root, 0x2b_c123, R), Fault::Allowed);
         ept.unmap_large(&mut pool, 512).unwrap();
-        assert!(!allows(&loads, root, 0x2b_c123, R));
+        assert_eq!(fault(&loads, root, 0x2b_c123, R), Fault::Unmapped);
     }
+}
+
+/// Loads of the tables that make a change to them, such as another processor's map, right after
+/// their `n`th load.
+struct Racing<'a> {
+    loads: DirectLoad,
+    count: Cell<u64>,
+    n: u64,
+    change: RefCell<Option<Box<dyn FnOnce() + 'a>>>,
+}
+
+impl<'a> Racing<'a> {
+    fn new(loads: DirectLoad, n: u64, change: impl FnOnce() + 'a) -> Racing<'a> {
+        Racing {
+            loads,
+            count: Cell::new(0),
+            n,
+            change: RefCell::new(Some(Box::new(change))),
+        }
+    }
+}
+
+impl Load for Racing<'_> {
+    fn load(&self, frame: u64, index: u64) -> u64 {
+        let entry = self.loads.load(frame, index);
+        self.count.set(self.count.get() + 1);
+        if self.count.get() == self.n {
+            let change = self.change.borrow_mut().take().unwrap();
+            change();
+        }
+        entry
+    }
+}
+
+/// A map that lands right after the last load of a walk that found no page leaves the answer at no
+/// page: never a page that denies the access, which the tables never held.
+fn a_map_after_the_walks_last_load_leaves_the_page_unmapped<F: Observe>() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child::<F>(true).unwrap();
+    // Page 6 keeps the tables of page 5's walk, whose 4th load finds page 5's entry absent.
+    ept.map(&mut pool, 6, 0x1235, RW).unwrap();
+    let (loads, root) = (pool.loads(), ept.root());
+    let racing = Racing::new(loads, 4, || ept.map(&mut pool, 5, 0x1234, RW).unwrap());
+    assert_eq!(fault_in::<F, _>(&racing, root, 0x5000, R), Fault::Unmapped);
+    assert_eq!(racing.count.get(), 4);
+    drop(racing);
+    assert_eq!(ept.lookup(5), Some((0x1234, RW)));
+}
+
+/// An unmap that lands right after the last load of a walk that found a page that allows the
+/// access leaves the answer at that page's: the access is allowed.
+fn an_unmap_after_the_walks_last_load_leaves_the_access_allowed<F: Observe>() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child::<F>(true).unwrap();
+    ept.map(&mut pool, 5, 0x1234, RW).unwrap();
+    ept.map(&mut pool, 6, 0x1235, RW).unwrap();
+    let (loads, root) = (pool.loads(), ept.root());
+    let racing = Racing::new(loads, 4, || {
+        ept.unmap(&mut pool, 5).unwrap();
+    });
+    assert_eq!(fault_in::<F, _>(&racing, root, 0x5000, R), Fault::Allowed);
+    assert_eq!(racing.count.get(), 4);
+    drop(racing);
+    assert_eq!(ept.lookup(5), None);
+}
+
+/// An unmap that empties and unlinks the table that holds page 5's entry right after the walk
+/// loaded the link to it, at its 3rd load, leaves the answer at no page: the walk then reads the
+/// unlinked table, empty, and the tables said no page right before the unlink.
+fn an_unmap_that_prunes_the_walks_table_leaves_the_page_unmapped<F: Observe>() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child::<F>(true).unwrap();
+    ept.map(&mut pool, 5, 0x1234, RW).unwrap();
+    let (loads, root) = (pool.loads(), ept.root());
+    let racing = Racing::new(loads, 3, || {
+        ept.unmap(&mut pool, 5).unwrap();
+    });
+    assert_eq!(fault_in::<F, _>(&racing, root, 0x5000, R), Fault::Unmapped);
+    assert_eq!(racing.count.get(), 4);
+    drop(racing);
+    assert_eq!((ept.lookup(5), pool.used()), (None, 1));
+}
+
+/// An execute-only page, which EPT can express but hv never maps, denies reads: every right that
+/// the access needs counts, read too. NPT has no such page, since a present page there is readable.
+#[test]
+fn an_execute_only_ept_page_denies_reads() {
+    let fault = fault_in::<Ept, DirectLoad>;
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child::<Ept>(true).unwrap();
+    ept.map(&mut pool, 5, 0x1234, RWX).unwrap();
+    let (loads, root) = (pool.loads(), ept.root());
+    // The table that holds page 5's entry, where the links of its walk end.
+    let mut table = root;
+    for level in [4, 3, 2] {
+        let Entry::Table { addr } = Ept::decode(loads.load(table, index(0x5000, level)), level)
+        else {
+            panic!("page 5's walk has no table at level {level}");
+        };
+        table = addr;
+    }
+    // Execute (bit 2) without read, write-back (6 in bits 5:3).
+    pool.store(table, 5, 0x123_4000 | 0x30 | 0x4);
+    assert_eq!(fault(&loads, root, 0x5000, R), Fault::Denied);
+    assert_eq!(fault(&loads, root, 0x5000, FETCH), Fault::Allowed);
 }
 
 fn lookup_finds_the_address_and_the_attributes<F: Observe>() {

@@ -80,7 +80,8 @@ pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionI
                 lemma_keeps_view_trans(s, stopped, resumed, p);
                 lemma_keeps_view_cpu(resumed, p, cpu, t.cpus[cpu]);
                 lemma_keeps_view_trans(s, resumed, t, p);
-            } else if crate::exit::page_exit(v, exit) || exit is FastCall || exit is FlushDone {
+            } else if crate::exit::page_exit(v, exit) || crate::exit::time::time_exit(v, exit)
+                || exit is FastCall || exit is FlushDone {
                 assert(t.partitions =~= s.partitions.insert(
                     v.partition,
                     t.partitions[v.partition],

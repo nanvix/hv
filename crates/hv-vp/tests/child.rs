@@ -124,6 +124,8 @@ struct Hv<'a> {
     /// The NMI exits served.
     nmis: u32,
     closing: bool,
+    /// The nested roots that the run handed the shootdown protocol before its entries.
+    roots: Vec<u64>,
     /// The nested tables now allow what faulted.
     widened: bool,
     /// The VMM's inputs for the dispatch are invalid.
@@ -161,8 +163,17 @@ struct Hv<'a> {
     spec_ctrl: bool,
     /// The partition's MSR policy holds the hypercall page's MSRs.
     page: bool,
+    /// The partition's MSR policy holds the VP index's and reference time's MSRs that the guest
+    /// only reads.
+    read_only: bool,
+    /// The partition's MSR policy holds the reference TSC MSR.
+    tsc_page: bool,
+    /// The TSC's frequency, in Hz.
+    hz: u64,
     /// The partition's guest OS ID and hypercall MSR, as the VP directory's mirror holds them.
     page_msrs: (u64, u64),
+    /// The partition's reference TSC MSR, as the VP directory's mirror holds it.
+    reference_tsc: u64,
     /// The partition table refuses the page's MSR writes.
     refuses: bool,
     /// The page's MSR writes that reached the partition table, by MSR and value.
@@ -308,7 +319,8 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn refresh(&mut self) -> bool {
+    fn refresh(&mut self, root: u64, _: Ghost<Block>) -> bool {
+        self.roots.push(root);
         !self.closing
     }
 
@@ -318,6 +330,10 @@ impl Host<Block> for Hv<'_> {
 
     fn tsc(&self) -> u64 {
         self.tsc
+    }
+
+    fn tsc_frequency(&self) -> u64 {
+        self.hz
     }
 
     fn armed(&self) -> u64 {
@@ -359,13 +375,15 @@ impl Host<Block> for Hv<'_> {
             || (msr == 0x1d9 && self.debugctl)
             || (msr == 0x48 && self.spec_ctrl)
             || (msr >> 1 == GUEST_OS_ID >> 1 && self.page)
+            || (READ_ONLY.contains(&msr) && self.read_only)
+            || (msr == REFERENCE_TSC && self.tsc_page)
     }
 
     fn page_read(&self, msr: u32) -> u64 {
-        if msr == GUEST_OS_ID {
-            self.page_msrs.0
-        } else {
-            self.page_msrs.1
+        match msr {
+            GUEST_OS_ID => self.page_msrs.0,
+            REFERENCE_TSC => self.reference_tsc,
+            _ => self.page_msrs.1,
         }
     }
 
@@ -374,10 +392,10 @@ impl Host<Block> for Hv<'_> {
         if self.refuses {
             return false;
         }
-        if msr == GUEST_OS_ID {
-            self.page_msrs.0 = value;
-        } else {
-            self.page_msrs.1 = value;
+        match msr {
+            GUEST_OS_ID => self.page_msrs.0 = value,
+            REFERENCE_TSC => self.reference_tsc = value,
+            _ => self.page_msrs.1 = value,
         }
         true
     }
@@ -472,6 +490,16 @@ fn a_tsc_write_on_another_cpu_reaches_the_running_vp_at_its_next_entry() {
     };
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
     assert_eq!(rec.block.tsc_offset, 0x2000);
+}
+
+#[test]
+fn each_entry_hands_the_shootdown_protocol_the_root_that_it_runs_the_vp_under() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(IO, 1)]);
+    rec.block.set_translation(0x7000, CHILD_VP_TAG);
+    let mut hv = Hv::default();
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!(hv.roots, [0x7000, 0x7000]);
+    assert_eq!(cpu.cached, [0x7000]);
 }
 
 #[test]
@@ -843,6 +871,45 @@ fn a_displaced_pic_vector_is_lost_where_the_vmm_left_another_in_the_run_page() {
         (Stop::Interrupted, Some(0x31))
     );
     read(&hv, |l| assert_eq!(l.vlapic.pending(), None));
+}
+
+/// The ISR's and the IRR's words of the vLAPIC in `hv`'s slot.
+fn isr_irr(hv: &Hv) -> Vec<Option<u64>> {
+    read(hv, |l| {
+        (0x810..0x818)
+            .chain(0x820..0x828)
+            .map(|m| l.vlapic.rdmsr(m))
+            .collect()
+    })
+}
+
+#[test]
+fn a_restored_delivery_that_an_exit_displaces_goes_where_its_pic_origin_says() {
+    // The record as the VP port's restore leaves it (`vps.rs`), owing the delivery that the save
+    // read: the PIC's where the save read an origin of 1, and the vLAPIC's where it read 0. A #DB
+    // that hv reflects then displaces it: the PIC's goes back to the run page and leaves the
+    // vLAPIC's ISR and IRR as they were, and the vLAPIC's goes into the IRR.
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    for pic in [true, false] {
+        let (mut cpu, mut rec) = child([raised(1, None, 0x4000, interrupt)]);
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        (rec.redo, rec.redo_pic) = (Some(interrupt), pic);
+        let mut hv = Hv::default();
+        stage_b(&mut rec, &hv, Some(extint(&[])));
+        let before = isr_irr(&hv);
+        let (stop, page) = run_b(&mut cpu, &mut rec, &mut hv, None);
+        assert_eq!(stop, Stop::Interrupted);
+        if pic {
+            assert_eq!(page, Some(0x30));
+            assert_eq!(isr_irr(&hv), before);
+        } else {
+            assert_eq!(page, None);
+            read(&hv, |l| {
+                assert_eq!(l.vlapic.pending(), Some(0x30));
+                assert_eq!(l.vlapic.rdmsr(0x811), Some(0), "not in the ISR");
+            });
+        }
+    }
 }
 
 #[test]
@@ -1422,6 +1489,110 @@ fn hv_completes_a_page_msr_write_that_the_partition_takes_and_raises_gp_otherwis
         (exit(page(HYPERCALL, true), 2), 0, true)
     );
     assert!(hv.page_writes.is_empty());
+}
+
+/// The synthetic MSRs that the guest only reads: the VP index, the reference counter, and the TSC
+/// frequency.
+const VP_INDEX: u32 = 0x4000_0002;
+const TIME_REF_COUNT: u32 = 0x4000_0020;
+const TSC_FREQUENCY: u32 = 0x4000_0022;
+const READ_ONLY: [u32; 3] = [VP_INDEX, TIME_REF_COUNT, TSC_FREQUENCY];
+
+#[test]
+fn hv_answers_the_vp_index_the_tsc_frequency_and_reference_time() {
+    // The guest's TSC is the host's, 3 * 10^9, plus an offset of -10^9, wrapping: 2 * 10^9 ticks of
+    // a 1 GHz TSC, a hair under 2 * 10^7 units of 100 ns, since the scale rounds down.
+    let cases = [
+        (VP_INDEX, 5),
+        (TSC_FREQUENCY, 1_000_000_000),
+        (TIME_REF_COUNT, 19_999_999),
+    ];
+    for (msr, value) in cases {
+        let (mut cpu, mut rec) = child([Run::exit(page(msr, false), 2), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), u64::MAX);
+        rec.block.set_reg(Reg::Gpr(2), u64::MAX);
+        let mut hv = Hv {
+            read_only: true,
+            vp: 5,
+            hz: 1_000_000_000,
+            tsc: 3_000_000_000,
+            offset: 1_000_000_000u64.wrapping_neg(),
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        let regs = [0, 2].map(|n| rec.block.reg(Reg::Gpr(n)));
+        assert_eq!(regs, [value & 0xffff_ffff, value >> 32], "MSR {msr:#x}");
+        assert_eq!(rec.block.reg(Reg::Rip), 2);
+        assert!(rec.block.injected.is_empty());
+    }
+}
+
+#[test]
+fn hv_raises_gp_for_a_write_to_an_msr_that_the_guest_only_reads() {
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    for msr in READ_ONLY {
+        let (mut cpu, mut rec) = child([Run::exit(page(msr, true), 2), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        let mut hv = Hv {
+            read_only: true,
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        assert_eq!(rec.block.injected, [gp], "MSR {msr:#x}");
+        assert_eq!(rec.block.reg(Reg::Rip), 0);
+        // Without them in the policy, the VMM gets the access.
+        let (mut cpu, mut rec) = child([Run::exit(page(msr, false), 2)]);
+        let mut hv = Hv::default();
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv),
+            (exit(page(msr, false), 2), 0, true)
+        );
+    }
+}
+
+/// The reference TSC MSR, which places the reference TSC page.
+const REFERENCE_TSC: u32 = 0x4000_0021;
+
+#[test]
+fn hv_reads_the_reference_tsc_msr_from_the_mirror_and_writes_it_through_the_partition_table() {
+    let (mut cpu, mut rec) = child([Run::exit(page(REFERENCE_TSC, false), 2), Run::exit(IO, 1)]);
+    let mut hv = Hv {
+        tsc_page: true,
+        reference_tsc: 0x5_6789_a001,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    let regs = [0, 2].map(|n| rec.block.reg(Reg::Gpr(n)));
+    assert_eq!(regs, [0x6789_a001, 0x5]);
+    assert_eq!(rec.block.reg(Reg::Rip), 2);
+    // A WRMSR that the partition table takes completes.
+    let (mut cpu, mut rec) = child([Run::exit(page(REFERENCE_TSC, true), 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Gpr(0), 0x1001);
+    let mut hv = Hv {
+        tsc_page: true,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    assert_eq!(hv.page_writes, [(REFERENCE_TSC, 0x1001)]);
+    assert_eq!((hv.reference_tsc, rec.block.reg(Reg::Rip)), (0x1001, 2));
+    // One that it refuses raises #GP, and the WRMSR doesn't complete.
+    let (mut cpu, mut rec) = child([Run::exit(page(REFERENCE_TSC, true), 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    let mut hv = Hv {
+        tsc_page: true,
+        refuses: true,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    assert_eq!(rec.block.injected, [gp]);
+    assert_eq!(rec.block.reg(Reg::Rip), 0);
 }
 
 #[test]

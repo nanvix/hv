@@ -50,16 +50,11 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
   The decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the
   guest's memory held at the fetch, so its length and operands are that instruction's, and its effects stay within
   the guest's own state, as with KVM's emulation.
-- **Reserved bits:** hv-guest's walker checks Intel's reserved bits, which leave bit 8 of a PML4E or PML5E ignored,
-  where AMD reserves it (hv-hwspec's `svm::guest_paging::guest_reserved`, APM §5.4.1). So the fetch reads through
-  such an entry, where the guest's own fetch takes #PF. No decision of the backend rests on the difference. An
-  intercepted instruction's bytes passed the processor's walk through the same tables, which that bit would have
-  ended in #PF before any intercept, so the two walks part only where the guest rewrites its tables between the exit
-  and the fetch, which stability covers. A step's decode only decides whether the backend steps the instruction;
-  the guest's fetch then takes its #PF, which the step intercepts and delivers as the processor would without it.
-  The same hv-guest walk serves the TranslateVirtualAddress hypercall, where the difference does show: under SVM, a
-  translation through such an entry succeeds where AMD's own walk faults with RSVD, and the VMM sees that. It's
-  open for translate's SVM side, where a vendor flag in hv-guest's `Controls` would add the bit (hypercall-dispatch).
+- **Reserved bits:** hv-guest's walker checks the reserved bits of the processor's vendor. AMD's, which SVM's
+  processors have, include bit 8 of a PML4E or PML5E, which Intel's ignore (APM §5.4.1). So the fetch stops at such
+  an entry, where the guest's own fetch takes #PF. The same walk serves the TranslateVirtualAddress hypercall, which
+  takes the vendor from CPUID: on AMD's processors it reports such an entry's invalid page-table flags, as AMD's own
+  walk faults with RSV, and on Intel's it translates through the entry.
 
 The interface's instruction length is therefore the length of the instruction at the guest's RIP when the backend
 fetches it, which is the one that exited unless the guest rewrote it meanwhile, and hv's handlers complete
@@ -412,10 +407,13 @@ processor model, and `o1` takes them from a cache model generic over the backend
     dropped table's entries aren't present, so those writes change nothing (`npt::cache::lemma_walk_write`).
   - EPT's walks write nothing, since hv leaves EPT's accessed and dirty flags off (EPTP bit 6, hv-hwspec's `ept`).
 
-The invalidation protocol's steps keep their meaning. hv keeps no CPU's nested roots at hand, so each of the protocol's
-flushes, a CPU's own before it enters a partition and a purge, which another CPU asks for by NMI, flushes every
-partition that the CPU caches (`shootdown`'s `OwnTlb`):
-- **VMX:** INVEPT all-context, in hv or in the NMI.
+The invalidation protocol's steps keep their meaning. Each CPU's part of the protocol keeps the nested root that it
+took for each partition, the root of the block that it enters the partition with, under which its proofs show the
+processor caches the partition's translations alone. A CPU's own flush of a partition before it enters it names
+that root, and a purge, which another CPU asks for by NMI, flushes every partition that the CPU caches
+(`shootdown`'s `OwnTlb`):
+- **VMX:** INVEPT single-context with that root's pointer for a partition's flush, or all-context where the processor
+  refuses that, and all-context for a purge, in hv or in the NMI.
 - **SVM:** a store of a request for a flush of every ASID in the CPU's flush cell (#1828), since the NMI can't touch
   the pool, which hv may be using when it comes. Only the CPU itself stores its own request. Before each VMRUN, a
   re-entry's included, the CPU takes the request with GIF clear, before its `assign` (`Cpu::take_flush_request`,

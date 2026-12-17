@@ -6,7 +6,7 @@ use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::intercepts::RootIntercepts;
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, FrameState, Partition, Platform, Policy, State, hidden_pages};
+use hv_spec::state::{Domain, FrameState, Partition, Platform, Policy, State, Vp, hidden_pages};
 use vstd::prelude::*;
 
 use super::*;
@@ -93,6 +93,14 @@ pub open spec fn root_ram(s: State, f: Frame) -> bool {
 /// Frame `f` is a pool frame that holds a partition's metadata: hv uses it.
 pub open spec fn holds_metadata(frames: Map<Frame, FrameState>, f: Frame) -> bool {
     frames.contains_key(f) && frames[f] is HvPool && frames[f]->user is Some
+}
+
+/// Child `part` maps guest page `gfn` to frame `f` with write access: where hv writes a page that
+/// the child's MSR places at `gfn`, the hypercall page or the reference TSC page.
+pub open spec fn mapped_writable(part: Partition, gfn: Gfn, f: Frame) -> bool {
+    &&& part.aspace.contains_key(gfn)
+    &&& part.aspace[gfn].frame == f
+    &&& part.aspace[gfn].perms.write
 }
 
 /// Frame number `f`, if any, as hv-spec numbers frames.
@@ -409,6 +417,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.children@[p as int]->0
     }
 
+    /// FinalizePartition moved the APIC side of stage B VP `i` of child `p` into the VP's slot as
+    /// VP `vp` has it: the VP directory keeps that write's entry of the side's history, which holds
+    /// `vp`'s side (`Vps::handed`).
+    pub open(super) spec fn handed(&self, p: PartitionId, i: nat, vp: Vp) -> bool {
+        self.vps.handed(p, i, vp)
+    }
+
     /// The pool frames that hold partition `p`'s metadata: its address space's tables, and its VPs'
     /// records.
     pub open(super) spec fn metadata(&self, p: PartitionId) -> Set<Frame> {
@@ -716,7 +731,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
     /// and identity domain, and its capacity is the platform's partition cap; the platform has the
-    /// enlightenments' fast paths that hv has (`FAST_PATHS`), and its enterable states are the VP
+    /// enlightenments' fast paths that hv has (`fast_paths`), and its enterable states are the VP
     /// directory's, which hv's backend fixes at boot (`Vps::enterable`). The platform runs no stage
     /// B partition yet (`dormant`). The root has the default properties, and `s` has v0's shape.
     /// The root's VPs are other components'. `s`'s CPUs are the VP directory's, which a dispatch
@@ -726,7 +741,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& s.last_gen == self.cpus.last()
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
-        &&& s.platform.fast_paths == FAST_PATHS as nat
+        &&& s.platform.fast_paths == fast_paths_at(self.tsc_hz as nat)
         &&& dormant(s.platform)
         &&& s.platform.enterable == self.vps.enterable()
         &&& s.partitions.contains_key(ROOT)

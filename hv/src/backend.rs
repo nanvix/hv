@@ -110,11 +110,11 @@ pub trait Backend: Sized + 'static {
     /// SYSCALL target EIP there, as AMD's processors do.
     const STAR_LOW_RESERVED: bool;
 
-    /// A WRMSR of `value` to the hypercall page's MSR `msr` by a VP of child `partition`, under
-    /// the partition table's lock: whether the child takes `value` (hv-partition's
-    /// `Partitions::write_page_msr`), which writes the page's code, then the partition's MSRs and
-    /// their mirror in the VP directory, before the lock is released. DispatchVp's glue calls it
-    /// only from the run's `Host::page_msr`.
+    /// A WRMSR of `value` to the synthetic MSR `msr` that places a page, the hypercall page's or the
+    /// reference TSC page's, by a VP of child `partition`, under the partition table's lock:
+    /// whether the child takes `value` (hv-partition's `Partitions::write_page_msr`), which writes
+    /// the page, then the partition's MSRs and their mirror in the VP directory, before the lock is
+    /// released. DispatchVp's glue calls it only from the run's `Host::page_msr`.
     fn page_msr(partition: u64, msr: u32, value: u64) -> bool;
 
     /// The index at which hv's exit statistics count exit `info` (`stats::exit`, Stats' exits
@@ -333,7 +333,7 @@ impl Backend for Svm {
 
     /// Sets the wiring's partition (`svm::Wiring::partition`), whose memory the processor's
     /// instruction fetch reads, and which the work before each VMRUN that it makes again by itself
-    /// publishes and refreshes (`shootdown::enter`).
+    /// publishes and refreshes (`shootdown::reenter`).
     unsafe fn wire(cpu: &mut Runner<Wiring>, partition: u16) {
         cpu.wiring.partition = partition;
     }

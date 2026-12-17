@@ -328,6 +328,7 @@ pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table,
         None,
         None,
         &[],
+        2_000_000_000,
     )
     .expect("the root EPT's root table is one of hv's frames");
     (table, handles)

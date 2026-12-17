@@ -162,6 +162,10 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         debugctl: 0x2,
         ..ROOT
     };
+    let stepping = Start {
+        rflags: 0x346,
+        ..ROOT
+    };
     let rf = Start {
         rflags: 0x1_0246,
         ..ROOT
@@ -263,6 +267,12 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
     };
     // The caller completes an ICR write the same way, single step included.
     let icr = [once(), vec![step(rax(0x4500), msr(0x830, true), 2)]].concat();
+    // WRMSRs to IA32_DEBUGCTL under RFLAGS.TF, each stepping by the BTF that it replaces: the one
+    // that sets BTF still raises the single-step trap, and the one that clears it raises none.
+    let debugctl = vec![
+        step(rax(0x2), msr(0x1d9, true), 2),
+        step(rax(0), msr(0x1d9, true), 2),
+    ];
     vec![
         ("cpuid", run(ROOT, cpuid)),
         ("rip-wraps", run(wrapped, once())),
@@ -276,6 +286,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         ("port-io-config", config),
         ("single-step", run(traced, icr)),
         ("single-step-btf", run(branches, once())),
+        ("single-step-debugctl", run(stepping, debugctl)),
         ("rf", run(rf, once())),
         ("hlt-active", active),
         ("cr0-real-mode", run(ap, real_to_paging)),

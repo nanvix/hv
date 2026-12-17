@@ -4,7 +4,8 @@
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, kept, set_irr};
 use hv_spec::abi::decode::vp::{apic_entry, known_register};
-use hv_spec::abi::{reg, value_valid};
+use hv_spec::abi::registers::pending_external;
+use hv_spec::abi::{reg, reg_value, value_valid};
 use hv_spec::hypercall::vp::{page_registers, unlatched};
 use hv_spec::prim::*;
 use hv_spec::state::*;
@@ -38,6 +39,18 @@ pub open spec fn root_page(m: Map<Frame, FrameState>, f: Frame) -> bool {
 /// `exit::keeps_page`): the policy, or the default one if the VMM set none, holds the page's MSRs.
 pub open spec fn keeps_page_of(msrs: Option<Set<nat>>) -> bool {
     hv_spec::hypercall::fast_path::page_msrs().subset_of(
+        match msrs {
+            Some(m) => m,
+            None => hv_spec::hypercall::partition::default_msrs(),
+        },
+    )
+}
+
+/// hv keeps the reference TSC page of a child whose VMM set MSR policy `msrs`, if any (hv-spec's
+/// `exit::time::keeps_tsc_page`): the policy, or the default one if the VMM set none, holds
+/// reference time's MSRs, fast path 4's.
+pub open spec fn keeps_tsc_page_of(msrs: Option<Set<nat>>) -> bool {
+    hv_spec::hypercall::fast_path::msrs(4).subset_of(
         match msrs {
             Some(m) => m,
             None => hv_spec::hypercall::partition::default_msrs(),
@@ -154,6 +167,40 @@ pub open spec fn stage_b(vp: Vp) -> bool {
     &&& vp.regs.contains_key(reg(name::INITIAL_APIC_ID))
 }
 
+/// Registers `regs`, which a write of registers `w` leaves of VP `vp`, with the pending
+/// interruption's PIC origin (hv-abi's `PENDING_INTERRUPTION_ORIGIN`) cleared if `w` writes a
+/// stage B VP's pending interruption: a delivery that the VMM sets is the vLAPIC's (hv-spec's
+/// `abi::decode::vp::apic_entry`).
+pub open spec fn origin_kept(vp: Vp, w: Regs, regs: Regs) -> Regs {
+    if stage_b(vp) && w.contains_key(reg(name::PENDING_INTERRUPTION)) {
+        regs.insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0)
+    } else {
+        regs
+    }
+}
+
+/// VP `vp`'s registers once register `n` is set to `value` (`Vps::set`), with a stage B VP's PIC
+/// origin cleared if `n` is its pending interruption (`origin_kept`).
+pub open spec fn set_regs(vp: Vp, n: nat, value: int) -> Regs {
+    if stage_b(vp) && n == reg(name::PENDING_INTERRUPTION) {
+        vp.regs.insert(n, value).insert(reg(name::PENDING_INTERRUPTION_ORIGIN), 0)
+    } else {
+        vp.regs.insert(n, value)
+    }
+}
+
+/// The PIC origin that a write of `value` gives a stage B VP whose registers are `regs`
+/// (`Vps::set`): 1 if `value` is 1 and the pending interruption is an external interrupt from
+/// vector 16 (hv-spec's `abi::registers::pending_external`), and 0 otherwise, as hv-vp's view of
+/// the VP's record has it.
+pub open spec fn marked(regs: Regs, value: int) -> int {
+    if value == 1 && pending_external(reg_value(regs, reg(name::PENDING_INTERRUPTION))) {
+        1
+    } else {
+        0
+    }
+}
+
 /// Register `n` of stage B VP `vp`, one that its APIC side holds (`apic_held`), as GetVpRegisters
 /// reads it (hv-spec's `hypercall::vp::read_regs`): IA32_APIC_BASE and `InitialApicId` as the VP
 /// stores them, and CR8, IA32_TSC_DEADLINE, and the internal activity state as hv-spec derives them
@@ -223,29 +270,92 @@ pub open spec fn apic_written(v: Vp, w: Regs, activity: Activity) -> Vp {
     }
 }
 
-/// Name `n` is one of a stage B VP's registers (hv-spec's `decode::vp::vp_register`): one of
-/// v0's, IA32_APIC_BASE, `InitialApicId`, or one of the hypercall page's.
-pub open spec fn stage_b_name(n: nat) -> bool {
-    ||| known_register(n)
+/// Name `n` is one that only a stage B VP has (hv-spec's `decode::vp::vp_register`):
+/// IA32_APIC_BASE, `InitialApicId`, or the pending interruption's PIC origin, hv's own register.
+pub open spec fn apic_name(n: nat) -> bool {
     ||| n == name::APIC_BASE.0
     ||| n == name::INITIAL_APIC_ID.0
+    ||| n == name::PENDING_INTERRUPTION_ORIGIN.0
+}
+
+/// Name `n` is one of a stage B VP's registers (hv-spec's `decode::vp::vp_register`): one of
+/// v0's, one that only a stage B VP has (`apic_name`), or one of the hypercall page's.
+pub open spec fn stage_b_name(n: nat) -> bool {
+    ||| known_register(n)
+    ||| apic_name(n)
     ||| page_registers().contains(n)
 }
 
 /// Each of SetVpRegisters' first `k` entries that names one of the record's registers, rather than
 /// the APIC side's (`apic_held`), holds a value that VP `v` may hold (hv-spec's
-/// `abi::value_valid`).
+/// `abi::value_valid`): one for the PIC origin as the earlier entries left the VP
+/// (`origins_valid`), and the others on their own (`record_values`).
 pub open spec fn record_valid(v: Vp, entries: Seq<(u32, u128)>, k: nat) -> bool {
+    record_values(v, entries, k) && origins_valid(v, entries, k)
+}
+
+/// Each of SetVpRegisters' first `k` entries that names one of the record's registers but the PIC
+/// origin holds a value that VP `v` may hold (hv-spec's `abi::value_valid`).
+pub open spec fn record_values(v: Vp, entries: Seq<(u32, u128)>, k: nat) -> bool {
     forall|j: int|
-        0 <= j < k && !apic_held(#[trigger] entries[j].0 as nat) ==> value_valid(
+        0 <= j < k && !apic_held(#[trigger] entries[j].0 as nat) && entries[j].0
+            != name::PENDING_INTERRUPTION_ORIGIN.0 ==> value_valid(
             v,
             entries[j].0 as nat,
             entries[j].1 as int,
         )
 }
 
+/// Each of SetVpRegisters' first `k` entries that sets VP `v`'s PIC origin sets it to 0, or to 1
+/// over an external interrupt from vector 16 in the pending interruption, as the record's earlier
+/// entries left it (`record_regs`): hv-spec's `decode::vp::apic_entry`. It's opaque, so that the
+/// calls that only hand it on don't unfold `record_regs` for it.
+#[verifier::opaque]
+pub open spec fn origins_valid(v: Vp, entries: Seq<(u32, u128)>, k: nat) -> bool {
+    forall|j: int|
+        #![trigger entries[j]]
+        0 <= j < k && entries[j].0 == name::PENDING_INTERRUPTION_ORIGIN.0 ==> {
+            ||| entries[j].1 == 0
+            ||| entries[j].1 == 1 && pending_external(
+                reg_value(
+                    v.regs.union_prefer_right(record_regs(entries, j as nat)),
+                    reg(name::PENDING_INTERRUPTION),
+                ),
+            )
+        }
+}
+
+/// The PIC origin that SetVpRegisters' first `k` entries leave: the last entry's for the origin,
+/// if no entry for the pending interruption, which clears it, comes after it.
+pub open spec fn origin_after(entries: Seq<(u32, u128)>, k: nat) -> Option<u128>
+    decreases k,
+{
+    if k == 0 {
+        None
+    } else if entries[k - 1].0 == name::PENDING_INTERRUPTION.0 {
+        None
+    } else if entries[k - 1].0 == name::PENDING_INTERRUPTION_ORIGIN.0 {
+        Some(entries[k - 1].1)
+    } else {
+        origin_after(entries, (k - 1) as nat)
+    }
+}
+
+/// Registers `regs` once a write of the PIC origin `origin`, if it's `Some`, marks the pending
+/// interruption the PIC's or the vLAPIC's (`Vps::set`, `marked`).
+pub open spec fn marked_origin(regs: Regs, origin: Option<u128>) -> Regs {
+    match origin {
+        Some(value) => regs.insert(
+            reg(name::PENDING_INTERRUPTION_ORIGIN),
+            marked(regs, value as int),
+        ),
+        None => regs,
+    }
+}
+
 /// The record's registers that SetVpRegisters' first `k` entries write, rather than the APIC
-/// side's (`apic_held`), by name and value: a later entry for a name replaces an earlier one.
+/// side's (`apic_held`), by name and value: a later entry for a name replaces an earlier one, and
+/// an entry for the pending interruption clears its PIC origin (`origin_kept`).
 pub open spec fn record_regs(entries: Seq<(u32, u128)>, k: nat) -> Regs
     decreases k,
 {
@@ -255,6 +365,11 @@ pub open spec fn record_regs(entries: Seq<(u32, u128)>, k: nat) -> Regs
         let (n, value) = entries[k - 1];
         if apic_held(n as nat) {
             record_regs(entries, (k - 1) as nat)
+        } else if n == name::PENDING_INTERRUPTION.0 {
+            record_regs(entries, (k - 1) as nat).insert(n as nat, value as int).insert(
+                reg(name::PENDING_INTERRUPTION_ORIGIN),
+                0,
+            )
         } else {
             record_regs(entries, (k - 1) as nat).insert(n as nat, value as int)
         }

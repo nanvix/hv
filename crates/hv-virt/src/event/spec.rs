@@ -148,6 +148,16 @@ pub open spec fn pic_alone(events: Set<Event>, pic: Option<u8>) -> bool {
     )
 }
 
+/// The vector of the PIC's event among `events`, if they hold one, which stands for it alone
+/// (`pic_alone`) where they hold at most one (hv-spec's `invariant::inv_pic`).
+pub open spec fn pic_vector(events: Set<Event>) -> Option<u8> {
+    if exists|e: Event| #[trigger] events.contains(e) && e.source is Pic {
+        Some((choose|e: Event| #[trigger] events.contains(e) && e.source is Pic).vector as u8)
+    } else {
+        None
+    }
+}
+
 /// A snapshot of the events asserted for a VP, whether an NMI is (`nmi`) and the vectors of the
 /// external interrupts that are (`vectors`), stands for hv-spec's pending events `events`: every
 /// pending event has an x86 vector, an NMI is asserted exactly when one is pending (vector 2), and

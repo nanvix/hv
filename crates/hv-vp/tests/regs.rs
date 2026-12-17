@@ -95,12 +95,20 @@ impl Blocks<Block> for Heap {
         unreachable!()
     }
 
+    unsafe fn write_tsc_page(_: u64, _: u32, _: u64) {
+        unreachable!()
+    }
+
     fn cpuid(_: u32, _: u32) -> [u32; 4] {
         [0; 4]
     }
 
     fn tsc() -> u64 {
         0
+    }
+
+    fn tsc_frequency() -> u64 {
+        unreachable!()
     }
 
     fn kick_runner(_: usize) {

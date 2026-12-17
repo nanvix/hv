@@ -19,7 +19,7 @@
 use vstd::arithmetic::power2::pow2;
 use vstd::prelude::*;
 
-use hv_abi_verus::policy::hypercall_msr;
+use hv_abi_verus::policy::{hypercall_msr, reference_tsc_msr};
 use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::register_name as name;
 
@@ -296,6 +296,18 @@ pub open spec fn interruption_valid(value: int) -> bool {
     }
 }
 
+/// Pending-interruption value `value` is an external interrupt, pending, from vector 16: what a
+/// stage B VP's PIC origin (hv-abi's `PENDING_INTERRUPTION_ORIGIN`) can mark as the PIC's, as the
+/// VP's run takes the PIC's vector (docs/architecture/vlapic.md, "Running a stage B VP"). It's
+/// opaque, so that the views that read it don't bring its arithmetic into every proof that unfolds
+/// them.
+#[verifier::opaque]
+pub open spec fn pending_external(value: int) -> bool {
+    &&& value % 2 == 1
+    &&& (value / 2) % 8 == pending::EXTERNAL_INTERRUPT as int
+    &&& (value / 0x1_0000) % 0x1_0000 >= 16
+}
+
 /// Pending-event value `value` (hv-abi's `PendingException`) is an exception that hv can deliver:
 /// zero if nothing is pending; otherwise with event type 0 (an exception) and the reserved bits
 /// 7:4 and 15:9 clear, a vector below 32 but not 2, an error code only for an exception that
@@ -322,9 +334,10 @@ pub open spec fn exception_valid(value: int) -> bool {
 
 /// Whether register `id` may hold `value` on its own, for a VP with CPUID table `t`
 /// (`abi::register_value_valid`). Each of v0's registers (`decode::vp::known_register`) has its
-/// rule, and so do the hypercall page's (`hypercall::vp::page_registers`): any 64-bit value, but
-/// the hypercall MSR's reserved bits; `xsave::XSAVE_REST`, whose area SET_VP_STATE checks
-/// (`xsave::area_valid`), takes any value, and other names none.
+/// rule, and so do the partition's synthetic MSRs' (`hypercall::vp::page_registers`): any 64-bit
+/// value, but the hypercall MSR's and the reference TSC MSR's reserved bits; the pending
+/// interruption's PIC origin, hv's own register, 0 or 1; `xsave::XSAVE_REST`, whose area
+/// SET_VP_STATE checks (`xsave::area_valid`), any value; and other names none.
 pub open spec fn valid(t: Table, id: RegId, value: int) -> bool {
     if in_names(id, name::RAX, 0x10) || id == reg(name::CR2) || in_names(id, name::DR0, 3) || id
         == reg(name::TSC) {
@@ -387,6 +400,10 @@ pub open spec fn valid(t: Table, id: RegId, value: int) -> bool {
         clear(value, hypercall_msr::RESERVED)
     } else if id == reg(name::GUEST_OS_ID) {
         fits64(value)
+    } else if id == reg(name::REFERENCE_TSC) {
+        clear(value, reference_tsc_msr::RESERVED)
+    } else if id == reg(name::PENDING_INTERRUPTION_ORIGIN) {
+        0 <= value < 2
     } else {
         id == xsave::XSAVE_REST && 0 <= value
     }

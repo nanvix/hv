@@ -313,19 +313,25 @@ pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
 /// Partition `b` is `a` with only its VPs' run states, registers, activities, window requests, and
 /// pending events changed, and only as far as they can run (the other CPUs' dispatches set a VP's
 /// window request, and its returns clear it), and, where hv keeps the partition's hypercall page
-/// (`exit::keeps_page`), the page's MSRs, which a running VP's WRMSR writes (`exit::page_access`).
-/// The partition's MSR policy stays, so whether hv keeps the page does too. In a partition being
-/// set up, no VP runs, since DispatchVp needs a finalized partition and the calls that change its
-/// VPs take hv's lock, so its VPs stay as they are. (v0 assigns no devices to children, so no
-/// device interrupt reaches them either.) Likewise, an idle VP that a triple fault shut down can't
-/// be dispatched, and only the model's `Call::SetVpState` that sets its activity, as
-/// SET_VP_REGISTERS writing the internal activity state decodes, revives it, under the lock
-/// (SET_VP_STATE keeps the activity). Until then, only IPIs from its partition's running VPs reach
-/// it (`shut_run`). hv's VP directory keeps such a VP in a status of its own, which DispatchVp
-/// refuses without touching the VP.
+/// (`exit::keeps_page`), the page's MSRs, which a running VP's WRMSR writes (`exit::page_access`),
+/// and where it keeps the reference TSC page (`exit::time::keeps_tsc_page`), that page's MSR
+/// (`exit::time::time_access`). The partition's MSR policy stays, so whether hv keeps them does
+/// too. In a partition being set up, no VP runs, since DispatchVp needs a finalized partition and
+/// the calls that change its VPs take hv's lock, so its VPs stay as they are. (v0 assigns no
+/// devices to children, so no device interrupt reaches them either.) Likewise, an idle VP that a
+/// triple fault shut down can't be dispatched, and only the model's `Call::SetVpState` that sets
+/// its activity, as SET_VP_REGISTERS writing the internal activity state decodes, revives it, under
+/// the lock (SET_VP_STATE keeps the activity). Until then, only IPIs from its partition's running
+/// VPs reach it (`shut_run`). hv's VP directory keeps such a VP in a status of its own, which
+/// DispatchVp refuses without touching the VP.
 pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
     &&& b == Partition { vps: b.vps, hypercall_page: b.hypercall_page, ..a }
-    &&& !crate::exit::keeps_page(a) ==> b.hypercall_page == a.hypercall_page
+    &&& !crate::exit::keeps_page(a) ==> b.hypercall_page == (HypercallPage {
+        reference_tsc: b.hypercall_page.reference_tsc,
+        ..a.hypercall_page
+    })
+    &&& !crate::exit::time::keeps_tsc_page(a) ==> b.hypercall_page.reference_tsc
+        == a.hypercall_page.reference_tsc
     &&& b.vps.dom() == a.vps.dom()
     &&& forall|i: VpIndex|
         #![trigger b.vps[i]]
@@ -354,12 +360,16 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
 /// registers (`abi::apic::vlapic_names`) they may change, while its other registers stay. They
 /// add pending events there too, since a receipt sets IRR bits and clears none
 /// (`proofs::lemma_fixed_irr`), and one event may go: an INIT that latches drops a latched SIPI,
-/// which it would have overtaken (`latch`).
+/// which it would have overtaken (`latch`). None that they add is the PIC's: only DispatchVp's input
+/// makes one pending, which a shut-down VP doesn't take (`hypercall::vp::input_events`), and only
+/// an `Untake` puts one back, at the VP that a CPU runs (`exit::untake`), which an idle VP isn't.
 pub open spec fn shut_run(apic: bool, x: Vp, y: Vp) -> bool {
     if apic {
         &&& y == Vp { regs: y.regs, events: y.events, ..x }
         &&& y.regs.remove_keys(vlapic_names()) == x.regs.remove_keys(vlapic_names())
         &&& forall|e: Event| #[trigger] x.events.contains(e) && !is_sipi(e) ==> y.events.contains(e)
+        &&& forall|e: Event| #[trigger]
+            y.events.contains(e) && e.source is Pic ==> x.events.contains(e)
     } else {
         &&& y == Vp { events: y.events, ..x }
         &&& x.events.subset_of(y.events)

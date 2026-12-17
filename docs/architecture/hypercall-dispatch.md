@@ -28,8 +28,9 @@ flowchart TB
 - **The glue** is the only unverified step on the path, part of hv's wiring in the [trusted base](../TRUSTED.md).
   It reads the control word, the page addresses, and the caller's privilege level, gives the dispatcher the CPU's
   own input and output buffers, and applies the result: a status and the reps completed, with a fast call's outputs
-  and RIP past the VMCALL; a new rep start index, with RIP left at the VMCALL, so that the root executes it again;
-  or an invalid-opcode fault.
+  and RIP past the VMCALL, which completes it as the processor completes an instruction
+  ([hypercall interface](hypercall-interface.md#calling-convention)); a new rep start index, with RIP left at the
+  VMCALL, so that the root executes it again; or an invalid-opcode fault.
 - **The lock:** the glue takes hv's lock at the dispatcher's first use of the partition table and releases it when
   the VMCALL execution ends, after its shootdown and drain. A page check uses the table, since the table knows which
   frames are the root's RAM, so every call with pages takes the lock, `LogRead` and `Stats` included, and they read
@@ -61,10 +62,11 @@ flowchart TB
   partition table's counts with the log's size; its exits scope adds up each CPU's counts of its VM exits, and its
   frames scope is the frame table's census of its frames by owner. For a child or one of its VPs, `Stats` comes from
   the table, which fails it if that child or VP doesn't exist. After either call, the glue logs the DMA faults that
-  VT-d recorded since (an owner decision: hv collects run-time DMA faults whenever the root asks for stats or reads
-  the log). It takes them through the partition table's root identity domain, under the same hold of the lock, which
-  the table's refinement survives, and at most 64 a call: a device that keeps faulting refills the records as hv
-  clears them, and the rest wait for the next call. The next read of the log returns them.
+  the IOMMUs recorded since, in VT-d's fault-recording registers or AMD-Vi's event logs (an owner decision: hv
+  collects run-time DMA faults whenever the root asks for stats or reads the log). It takes them through the
+  partition table's root identity domain, under the same hold of the lock, which the table's refinement survives,
+  and at most 64 a call: a device that keeps faulting refills the records as hv clears them, and the rest wait for
+  the next call. The next read of the log returns them.
 - **`DispatchVp`:** the dispatcher checks its control word, as any call's, but leaves the call itself to the glue,
   which hands it to the world switch without the lock. The world switch reads its arguments, and completes the
   VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).

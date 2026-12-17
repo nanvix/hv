@@ -2,24 +2,25 @@
 // Licensed under the MIT License.
 
 //! What AMD-Vi's hides, reveals, and drains keep of the IOMMUs (`like_units`) and of AMD-Vi
-//! (`kept_by`, reflexive and transitive), and that a drained IOMMU is still up. What an IOMMU that
-//! is up reads through hv's device table and domain: the registers that hv-hwspec's `amdvi` reads
-//! (`lemma_regs`), which AMD-Vi's ghost registers are (`lemma_programmed`, `AmdVi::lemma_hw`), the
-//! entry of every DeviceID, what each request does with nothing cached (`AmdVi::lemma_outcome`),
-//! tables like hv's (`AmdVi::lemma_memory`), and what DMA reaches through caches that hold only
-//! what hv allows (`AmdVi::lemma_dma_reach`). Hides and reveals keep those caches so, write by
-//! write (`kept`); and what hv-partition's `Iommu` port reads of AMD-Vi, the tables' frames and
-//! what keeps those caches so (`port`).
+//! (`kept_by`, reflexive and transitive), and that an IOMMU handed more commands is still up. What
+//! an IOMMU that is up reads through hv's device table and domain: the registers that hv-hwspec's
+//! `amdvi` reads (`lemma_regs`), which AMD-Vi's ghost registers are (`lemma_programmed`,
+//! `AmdVi::lemma_hw`), the entry of every DeviceID, what each request does with nothing cached
+//! (`AmdVi::lemma_outcome`), tables like hv's (`AmdVi::lemma_memory`), and what DMA reaches through
+//! caches that hold only what hv allows (`AmdVi::lemma_dma_reach`). Hides and reveals keep those
+//! caches so, write by write (`kept`); and what hv-partition's `Iommu` port reads of AMD-Vi, the
+//! tables' frames and what keeps those caches so (`port`).
 
 use vstd::prelude::*;
 
 use super::spec::{programmed, regs_of};
-use super::{AmdVi, drained, like_units, up};
+use super::{AmdVi, like_units, requeued, up};
 use crate::amdvi::cache::proofs::lemma_access;
 use crate::amdvi::cache::{confined, tables_ok};
 use crate::amdvi::dte::proofs::lemma_entry;
 use crate::amdvi::dte::{self, DOMAIN};
 use crate::amdvi::mmio::Bus;
+use crate::amdvi::port::AmdViModel;
 use crate::amdvi::queue::spec::kept;
 use crate::amdvi::regs;
 use crate::amdvi::start::Unit;
@@ -37,6 +38,7 @@ use hv_hwspec::amdvi::{
     outcome,
 };
 use hv_hwspec::bits::bit;
+use hv_hwspec::iommu::IommuModel;
 use hv_paging::mem::{FrameAlloc, TableMem};
 use hv_paging::table::spec::agrees;
 
@@ -255,15 +257,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// DMA that IOMMU `i`, with registers `regs`, admits through caches `cache` that hold only what
     /// hv allows (`dma_ok`) reaches only the frames that the domain maps, each at itself, and those
     /// hidden since the last drain, when physical memory `pm` holds the tables that the IOMMUs
-    /// walk: whatever HtAtsResv and `msi_as_memory` are, and with a PASID TLP prefix or without.
+    /// walk: for every request and DomainID (`AmdViModel::dma_reaches`), whatever HtAtsResv and
+    /// `msi_as_memory` are, and with a PASID TLP prefix or without.
     pub proof fn lemma_dma_reach(
         &self,
         pm: PhysMem,
         i: int,
         regs: AmdViRegs,
         cache: AmdViCache,
-        req: AmdDmaRequest,
-        domain: u64,
         pa: PhysAddr,
     )
         requires
@@ -272,13 +273,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
             regs_of(self.units()[i], regs),
             agrees(pm, self.memory()),
             self.dma_ok(pm, regs, cache),
-            dma_may_access(pm, regs, cache, req, domain, pa),
+            AmdViModel::dma_reaches(pm, regs, cache, pa),
         ensures
             self.mapped().contains(frame_number(pa) as nat) || self.stale().contains(
                 frame_number(pa) as nat,
             ),
     {
         let allowed = self.mapped() + self.stale();
+        let (req, domain) = choose|req: AmdDmaRequest, domain: u64|
+            dma_may_access(pm, regs, cache, req, domain, pa);
         self.lemma_memory(pm, i, regs, allowed);
         lemma_access(pm, regs, cache, allowed, req, domain, pa);
     }
@@ -368,9 +371,9 @@ pub proof fn lemma_like_trans<B: Bus, M: TableMem>(
     }
 }
 
-/// IOMMUs whose first `i` are drained ones of `old`, and whose others are `old`'s, keep what
-/// `old`'s were.
-pub proof fn lemma_like_drained<B: Bus, M: TableMem>(
+/// IOMMUs whose first `i` are `old`'s with more commands handed to them (`requeued`), drained ones
+/// among them, and whose others are `old`'s, keep what `old`'s were.
+pub proof fn lemma_like_requeued<B: Bus, M: TableMem>(
     old: Seq<Unit<B, M>>,
     cur: Seq<Unit<B, M>>,
     i: int,
@@ -378,7 +381,7 @@ pub proof fn lemma_like_drained<B: Bus, M: TableMem>(
     requires
         cur.len() == old.len(),
         0 <= i <= cur.len(),
-        forall|j: int| 0 <= j < i ==> drained(old[j], #[trigger] cur[j]),
+        forall|j: int| 0 <= j < i ==> requeued(old[j], #[trigger] cur[j]),
         forall|j: int| i <= j < cur.len() ==> #[trigger] cur[j] == old[j],
     ensures
         like_units(old, cur),
@@ -388,7 +391,7 @@ pub proof fn lemma_like_drained<B: Bus, M: TableMem>(
         cur[j].regs.hw(),
     ) by {
         if j < i {
-            assert(drained(old[j], cur[j]));
+            assert(requeued(old[j], cur[j]));
         } else {
             assert(cur[j] == old[j]);
             lemma_kept_refl(old[j].regs.hw());
@@ -422,12 +425,13 @@ pub proof fn lemma_like_update<B: Bus, M: TableMem>(
     }
 }
 
-/// A drained IOMMU that was up through the device table at `dev_tab` still is: a drain adds
-/// commands, and finishes them, but changes nothing else of it.
-pub proof fn lemma_drained_up<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>, dev_tab: u64)
+/// An IOMMU that was up through the device table at `dev_tab` still is once hv has handed it more
+/// commands (`requeued`), as a drain does: they add to its commands, and finish some, but change
+/// nothing else of it.
+pub proof fn lemma_requeued_up<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>, dev_tab: u64)
     requires
         up(pre, dev_tab),
-        drained(pre, post),
+        requeued(pre, post),
     ensures
         up(post, dev_tab),
 {

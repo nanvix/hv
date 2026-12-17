@@ -6,8 +6,9 @@ use vstd::prelude::*;
 use hv_hwspec::lapic::proofs::lemma_highest;
 use hv_spec::abi::apic::{irr, lapic_of, nmi_pending, vlapic_events};
 use hv_spec::exit as model;
-use hv_spec::prim::CpuId;
-use hv_spec::state::{Event, IrqSource, State};
+use hv_spec::invariant::inv;
+use hv_spec::prim::{CpuId, VpRef};
+use hv_spec::state::{Event, IrqSource, State, pic_lone, pic_one};
 
 use super::spec::*;
 use super::*;
@@ -201,6 +202,36 @@ pub proof fn lemma_plan_injects_first_b(
         },
         _ => Event { source: IrqSource::Vmm, vector: 2 },
     }
+}
+
+/// Pending events that hold at most one PIC event, with an external interrupt's vector (hv-spec's
+/// `pic_one`), have its vector stand for it alone (`pic_alone`).
+pub proof fn lemma_pic_vector(events: Set<Event>)
+    requires
+        pic_one(events),
+    ensures
+        pic_alone(events, pic_vector(events)),
+{
+    if exists|e: Event| #[trigger] events.contains(e) && e.source is Pic {
+        let e = choose|e: Event| #[trigger] events.contains(e) && e.source is Pic;
+        assert(pic_lone(events, e));
+        assert(e == Event { source: IrqSource::Pic, vector: (e.vector as u8) as nat });
+    }
+}
+
+/// Every VP of a state that meets hv-spec's invariant has the vector of its PIC event, if any,
+/// stand for it alone (`pic_alone`), as the invariant keeps at most one (`invariant::inv_pic`): the
+/// premise that the finalized scan's observation of each receiver takes (hv-vp's
+/// `Directory::lemma_bus_observation` and `lemma_pin_observation`), whichever CPU runs it.
+pub proof fn lemma_pic_alone(s: State, v: VpRef)
+    requires
+        inv(s),
+        s.has_vp(v),
+    ensures
+        pic_alone(s.vp(v).events, pic_vector(s.vp(v).events)),
+{
+    hv_spec::invariant::pic::lemma_pic_one(s, v);
+    lemma_pic_vector(s.vp(v).events);
 }
 
 } // verus!

@@ -25,7 +25,9 @@ verus! {
 /// Hypercall `hc` ran from `pre` with `outcome`, leaving `post` before hv returns to the root:
 /// hv-spec's `hypercall::hypercall`, without the conditions on the calling CPU and without the
 /// root's registers, which the return changes (`proofs::lemma_hypercall`). DispatchVp is the world
-/// switch's.
+/// switch's. It's opaque, so that the dispatcher's functions carry it whole; the lemmas that build
+/// or use it reveal it.
+#[verifier::opaque]
 pub open spec fn ran(pre: State, post: State, hc: Hypercall, outcome: Outcome) -> bool {
     let out = outcome.out;
     match hc {
@@ -134,6 +136,8 @@ pub open spec fn wrote(
 /// run-page and state-page bytes that the call's own component copied, if any, the call ran as
 /// hv-spec decodes it in `s`, to a state `mid` that `post` is up to the pool moves of the
 /// components, `out_page` holds its outputs as hv-spec encodes them, and `ret` encodes its outcome.
+/// It's opaque, as `ran` is.
+#[verifier::opaque]
 pub open spec fn handled_in(
     s: State,
     post: State,
@@ -158,6 +162,8 @@ pub open spec fn handled_in(
 /// (`hv_spec::env::runs_settle`). The state that the call found is `pre` with the VPs that other
 /// CPUs ran meanwhile as they were then. The calls that read no VP find `pre` itself, and leave
 /// `post`; a VP call that finds its VP running fails in a state where it runs, and leaves `pre`.
+/// It's opaque, as `ran` is.
+#[verifier::opaque]
 pub open spec fn handled(
     pre: State,
     post: State,
@@ -223,7 +229,8 @@ pub open spec fn checked(pre: State, regs: VmcallRegs, d: Decoded) -> bool {
 }
 
 /// The state in hv-spec's model after simple or malformed call `hc` returned `s` with output
-/// `out`: the call's effect if it succeeded, and `pre` otherwise.
+/// `out`: the call's effect if it succeeded, and `pre` otherwise. It's opaque, as `ran` is.
+#[verifier::opaque]
 pub open spec fn simple_mid(
     pre: State,
     hc: Hypercall,

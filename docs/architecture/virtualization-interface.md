@@ -169,7 +169,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | External interrupts | not enabled | return to the root, which takes the interrupt |
 | NMIs | hv's mailbox work, or re-injection into the root | return to the root |
 | Gated entries | hv's mailbox work | return to the root |
-| The hypercall instruction | hv's dispatcher (#UD from root user mode) | the VMM (Hyper-V hypercalls) |
+| The hypercall instruction | hv's dispatcher (#UD from root user mode) | the VMM (Hyper-V hypercalls), but #UD from hv for one that the TLFS refuses while hv keeps the partition's hypercall page ([enlightenments](enlightenments.md#the-opt-in)) |
 | Interrupt and NMI windows that hv asked for, the guest timer | inject what waits | inject what waits |
 | Interrupt and NMI windows that the VMM asked for | — | the VMM, with an interruption-deliverable message |
 | Native INIT | dropped; under SVM, hv fail-stops ([#SX](svm-control-blocks.md#entry-and-exit)) | dropped; under SVM, hv fail-stops |
@@ -216,7 +216,9 @@ interrupts and NMIs belong to its VMM, which injects only what the VP can take n
 ([exits and interrupts](exits-and-interrupts.md)). Such a window returns to the VMM with an interruption-deliverable
 message, since only the VMM knows the event. In stage B, the vLAPIC's vectors and a VP's NMIs are hv's own events,
 and only the VMM's PIC keeps a window at the VMM; when both wait, the PIC's goes first
-([vLAPIC](vlapic.md#running-a-stage-b-vp)).
+([vLAPIC](vlapic.md#running-a-stage-b-vp)). An NMI or an interrupt that hv took for an entry, and that a delivery
+going first then displaces before the guest ran any of its handler, goes back to its owner as an event that waits
+([exits and interrupts](exits-and-interrupts.md#event-injection)).
 
 ## Nested paging and invalidation
 

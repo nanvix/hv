@@ -126,3 +126,50 @@ fn a_hypercall_msr_write_that_the_child_cant_take_changes_nothing() {
     assert!(!t.write_page_msr(1, MSR_HYPERCALL, 0, Ghost::assume_new()).0);
     assert_eq!(page_msrs(&t), (0, locked));
 }
+
+/// The reference TSC MSR of child 1, as the VP directory holds it.
+fn tsc_page_msr(t: &Table) -> u64 {
+    t.vps.tsc_page_msrs[&1]
+}
+
+#[test]
+fn a_reference_tsc_msr_write_sets_the_msr_and_writes_the_page_where_it_moves() {
+    let mut t = table();
+    let write = |t: &mut Table, value| {
+        t.write_page_msr(1, MSR_REFERENCE_TSC, value, Ghost::assume_new())
+            .0
+    };
+    assert!(write(&mut t, enabled(0x10)));
+    assert_eq!(tsc_page_msr(&t), enabled(0x10));
+    assert!(written(&t, 0x20).is_some());
+    assert_eq!(page_msrs(&t), (0, 0));
+    // Disabled, or enabled where it is, the page needs no write. A guest frame that the child
+    // doesn't map takes no enabled page, but a disabled one.
+    t.vps.root.borrow_mut().clear();
+    assert!(write(&mut t, enabled(0x10)));
+    assert!(write(&mut t, 0x10 << PAGE_SHIFT));
+    assert!(!write(&mut t, enabled(0x12)));
+    assert!(write(&mut t, 0x12 << PAGE_SHIFT));
+    assert!(t.vps.root.borrow().is_empty());
+    assert_eq!(tsc_page_msr(&t), 0x12 << PAGE_SHIFT);
+}
+
+#[test]
+fn a_reference_tsc_msr_write_that_the_child_cant_take_changes_nothing() {
+    let mut t = table();
+    // A reserved bit, where the hypercall MSR's lock bit is too, and a page that the child maps
+    // read-only or not at all.
+    for value in [
+        enabled(0x10) | 2,
+        enabled(0x10) | 0x800,
+        enabled(0x11),
+        enabled(0x12),
+    ] {
+        assert!(
+            !t.write_page_msr(1, MSR_REFERENCE_TSC, value, Ghost::assume_new())
+                .0
+        );
+    }
+    assert_eq!(tsc_page_msr(&t), 0);
+    assert!(t.vps.root.borrow().is_empty());
+}

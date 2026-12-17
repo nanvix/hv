@@ -6,12 +6,13 @@
 //! exclusion range and PerfOptEn off, points it at hv's device table, command buffer, and event
 //! log, turns it on, and invalidates everything that it may have cached: firmware's entries may
 //! have carried any DomainID, so only INVALIDATE_IOMMU_ALL covers them, which hv requires. `unit`
-//! returns the IOMMU's registers and its command buffer once a COMPLETION_WAIT after that has
-//! finished.
+//! returns the IOMMU's registers, its command buffer, and its event log once a COMPLETION_WAIT
+//! after that has finished.
 
 use core::fmt;
 
 use crate::amdvi::command::{self, Command};
+use crate::amdvi::events::Log;
 use crate::amdvi::mmio::Bus;
 use crate::amdvi::queue::{self, Queue};
 use crate::amdvi::regs::{self, IOMMU_EN};
@@ -65,22 +66,23 @@ pub enum Refusal {
 
 /// What hv gives an IOMMU to bring it up: its registers, which `Regs::new` took over; what the IVRS
 /// says of it, its window's size in bytes and whether it sets HATDis; a memory that holds its
-/// command buffer's frame, and that frame; a frame for its event log; and the word to which its
-/// COMPLETION_WAITs store.
+/// command buffer's frame, and that frame; its event log, in a frame of its own, as hv reads it;
+/// and the word to which its COMPLETION_WAITs store.
 pub struct Resources<B: Bus, M: TableMem> {
     pub regs: Regs<B>,
     pub window: u64,
     pub hat_dis: bool,
     pub mem: M,
     pub frame: u64,
-    pub evt_log: u64,
+    pub log: Log,
     pub store: Store,
 }
 
-/// An IOMMU that hv brought up: its registers, and its command buffer.
+/// An IOMMU that hv brought up: its registers, its command buffer, and its event log.
 pub struct Unit<B: Bus, M: TableMem> {
     pub regs: Regs<B>,
     pub queue: Queue<M>,
+    pub log: Log,
 }
 
 /// Checks, without writing any register, that hv can drive the IOMMU whose registers are `regs`,
@@ -125,7 +127,7 @@ pub fn check<B: Bus>(regs: &Regs<B>, window: u64, hat_dis: bool) -> (r: Result<(
 /// does. Then it quiesces it, clears its exclusion range, and where it has the register
 /// (PerfOptSup), PerfOptEn, refusing it if PerfOptEn then reads set, writes the device table's
 /// base register for the table at `dev_tab`, the command buffer's for one frame, and the event
-/// log's for one frame, turns it on, starts the command buffer, and invalidates everything,
+/// log's for `res.log`'s frame, turns it on, starts the command buffer, and invalidates everything,
 /// waiting until a COMPLETION_WAIT after the INVALIDATE_IOMMU_ALL has finished. The IOMMU then
 /// translates, with its exclusion range and PerfOptEn off and the control register's features
 /// that hv doesn't use off, as A8's proof needs.
@@ -149,7 +151,7 @@ pub unsafe fn unit<B: Bus, M: TableMem>(res: Resources<B, M>, dev_tab: u64) -> (
         res.regs.hw().submitted.len() == 0,
         page_base(dev_tab),
         page_base(res.frame),
-        page_base(res.evt_log),
+        page_base(res.log.spec_addr()),
         holds_queue(&res.mem, res.frame),
         res.store.spec_addr() & 7 == 0,
         res.store.spec_addr() < 0x10_0000_0000_0000,
@@ -164,7 +166,8 @@ pub unsafe fn unit<B: Bus, M: TableMem>(res: Resources<B, M>, dev_tab: u64) -> (
             &&& u.regs.hw().control & regs::CONTROL_ON == regs::CONTROL_ON
             &&& u.regs.hw().control & regs::CONTROL_OFF == 0
             &&& u.regs.hw().dev_tab == Some(regs::spec::dev_tab(dev_tab))
-            &&& u.regs.hw().evt_log == Some(regs::spec::log_base(res.evt_log, SLOTS_LOG))
+            &&& u.regs.hw().evt_log == Some(regs::spec::log_base(res.log.spec_addr(), SLOTS_LOG))
+            &&& u.log == res.log
             &&& u.regs.hw().submitted.len() == 2
             &&& decode(u.regs.hw().submitted[0]) == Some(Cmd::Inv(AmdViInvalidation::All))
             &&& decode(u.regs.hw().submitted[1]) matches Some(Cmd::Wait { .. })
@@ -172,7 +175,7 @@ pub unsafe fn unit<B: Bus, M: TableMem>(res: Resources<B, M>, dev_tab: u64) -> (
         },
 {
     let mut regs = res.regs;
-    let (window, frame, evt_log) = (res.window, res.frame, res.evt_log);
+    let (window, frame, log) = (res.window, res.frame, res.log);
     let (mem, store) = (res.mem, res.store);
     check(&regs, window, res.hat_dis)?;
     let ghost found = regs.hw().control;
@@ -188,7 +191,7 @@ pub unsafe fn unit<B: Bus, M: TableMem>(res: Resources<B, M>, dev_tab: u64) -> (
     }
     regs.set_dev_tab(regs::dev_tab(dev_tab));
     regs.set_cmd_buf(regs::log_base(frame, SLOTS_LOG));
-    regs.set_evt_log(regs::log_base(evt_log, SLOTS_LOG));
+    regs.set_evt_log(regs::log_base(log.addr(), SLOTS_LOG));
     let ghost read = regs.hw().control;
     regs.turn_on();
     proof {
@@ -208,7 +211,7 @@ pub unsafe fn unit<B: Bus, M: TableMem>(res: Resources<B, M>, dev_tab: u64) -> (
     proof {
         assert(regs.hw().submitted.take(1)[0] == regs.hw().submitted[0]);
     }
-    Ok(Unit { regs, queue })
+    Ok(Unit { regs, queue, log })
 }
 
 /// The line that hv logs when it refuses an IOMMU, after "hv: error: " and the IOMMU's name. Verus

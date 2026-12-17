@@ -61,13 +61,13 @@ impl Reentry for Wiring {
     /// The run loop's work before an entry, the root's or DispatchVp's for a child, but for what
     /// reaches the gate, which the trampoline then checks: hv is back in hv for the partition (the
     /// watchdog), which the CPU publishes before it checks what it caches of it
-    /// (`shootdown::enter`), and hv may be stopping. Returns false where the partition is closing,
-    /// so that `enter` returns hv's NMI and the loop handles the closed partition as it does before
-    /// its own entries.
+    /// (`shootdown::reenter`, which keeps the nested root that the run's own entry handed), and hv
+    /// may be stopping. Returns false where the partition is closing, so that `enter` returns hv's
+    /// NMI and the loop handles the closed partition as it does before its own entries.
     fn reenter(&mut self) -> bool {
         watchdog::enter();
         watchdog::check();
-        if !shootdown::enter(self.partition) {
+        if !shootdown::reenter(self.partition) {
             return false;
         }
         stop::park_if_stopping();

@@ -42,9 +42,11 @@ use crate::record::Record;
 verus! {
 
 /// Registers `x` hold none of the names that INIT's state or a SIPI's writes
-/// (`exit::init_state`, `sipi_state`), which are all EFER's or below it.
+/// (`exit::init_state`, `sipi_state`), which are all EFER's or below it, nor the PIC origin, which
+/// a child's INIT clears (`exit::child_init_state`).
 pub open spec fn above(x: Regs) -> bool {
-    forall|n: RegId| #[trigger] x.contains_key(n) ==> n > name::EFER.0 as nat
+    forall|n: RegId| #[trigger]
+        x.contains_key(n) ==> n > name::EFER.0 as nat && n != name::PENDING_INTERRUPTION_ORIGIN.0
 }
 
 /// The registers that a stage B VP's model writes from APIC side `apic` over its record's view's
@@ -96,6 +98,7 @@ proof fn lemma_init_over(r: Regs, x: Regs, signature: nat)
 {
     reveal(init_state);
     assert(!x.contains_key(reg(name::CR0)));
+    assert(!x.contains_key(reg(name::PENDING_INTERRUPTION_ORIGIN)));
     assert(child_init_state(r.union_prefer_right(x), signature) =~= child_init_state(
         r,
         signature,

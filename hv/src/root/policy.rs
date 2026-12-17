@@ -15,7 +15,7 @@ use hv_acpi::fadt::Fadt;
 use hv_acpi::root_view::AcpiMemory;
 use hv_acpi::sleep::controls;
 use hv_intrinsics::{cpu, msr};
-use hv_partition::partition::FAST_PATHS;
+use hv_partition::partition::fast_paths;
 use hv_partition::root::cpuid::{self, Regs};
 use hv_partition::root::io::{self, Pm1};
 use hv_partition::root::msr::{Config as MsrConfig, Env, Vendor};
@@ -183,17 +183,17 @@ pub fn new<K: RootBackend>(
 
 /// hv's discovery leaves, 4000_0000H to 4000_0006H, for a TSC of `tsc_hz` Hz and a cap of
 /// `partition_cap` partitions (hv-abi's `discovery`, and hv-spec's `abi::discovery` with the
-/// enlightenments' fast paths that hv has, `FAST_PATHS`): v0 offers no features, the root may make
+/// enlightenments' fast paths that hv has at that frequency, hv-partition's verified `fast_paths`,
+/// which the table's refinement gives the platform): v0 offers no features, the root may make
 /// every call, and the highest leaf is the fast-path leaf where hv has a fast path.
 fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 7] {
     let regs = |eax, ebx, ecx, edx| Regs { eax, ebx, ecx, edx };
-    let highest = if FAST_PATHS != 0 {
+    let paths = fast_paths(tsc_hz);
+    let highest = if paths != 0 {
         LEAF_FAST_PATHS
     } else {
         LEAF_MAX
     };
-    // The fast-path leaf's EAX holds every fast path's bit.
-    const _: () = assert!(FAST_PATHS >> 32 == 0);
     [
         regs(highest, SIGNATURE[0], SIGNATURE[1], SIGNATURE[2]),
         regs(VERSION, 0, 0, 0),
@@ -201,7 +201,8 @@ fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 7] {
         regs(Privileges::ROOT.0, 0, 0, 0),
         regs(MAX_VPS, GUEST_WIDTH, partition_cap, 0),
         regs(tsc_hz as u32, (tsc_hz >> 32) as u32, 0, 0),
-        regs(FAST_PATHS as u32, 0, 0, 0),
+        // The fast-path leaf's EAX holds every fast path's bit: `fast_paths` keeps to hv-abi's five.
+        regs(paths as u32, 0, 0, 0),
     ]
 }
 

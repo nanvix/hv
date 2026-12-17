@@ -74,6 +74,9 @@ pub proof fn lemma_deposit(s: State, f: Frame)
         inv(deposit(s, f)),
 {
     let t = deposit(s, f);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_outside(s, t);
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
@@ -97,6 +100,9 @@ pub proof fn lemma_withdraw(s: State, f: Frame)
         inv(withdraw(s, f)),
 {
     let t = withdraw(s, f);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.domains.dom() =~= s.domains.dom());
@@ -115,6 +121,9 @@ pub proof fn lemma_map(s: State, p: PartitionId, g: Gfn, f: Frame, perms: Perms)
 {
     let a = s.aspace(p);
     let t = map(s, p, g, f, perms);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_outside(s, t);
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
@@ -167,6 +176,9 @@ pub proof fn lemma_unmap(s: State, p: PartitionId, g: Gfn)
 {
     let a = s.aspace(p);
     let t = unmap(s, p, g);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_kept(s, t);
     lemma_outside_large(s, p, g);
     assert(t.frames.dom() =~= s.frames.dom());
@@ -238,6 +250,9 @@ pub proof fn lemma_protect(s: State, p: PartitionId, g: Gfn, perms: Perms)
 {
     let a = s.aspace(p);
     let t = protect(s, p, g, perms);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_kept(s, t);
     lemma_outside_large(s, p, g);
     assert forall|q: PartitionId, x: Gfn|
@@ -445,6 +460,9 @@ pub proof fn lemma_map_large(s: State, p: PartitionId, g: Gfn, f: Frame, perms: 
 
     let a = s.aspace(p);
     let t = map_large(s, p, g, f, perms);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_outside(s, t);
     let b = t.aspace(p);
     // The page's guest frames translate to the frames from `f`; the other translations stay.
@@ -566,6 +584,9 @@ pub proof fn lemma_unmap_large(s: State, p: PartitionId, g: Gfn)
 
     let a = s.aspace(p);
     let t = unmap_large(s, p, g);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_kept(s, t);
     let b = t.aspace(p);
     // The page's guest frames lose their translations; the others keep theirs.
@@ -661,6 +682,9 @@ pub proof fn lemma_protect_large(s: State, p: PartitionId, g: Gfn, perms: Perms)
 {
     let a = s.aspace(p);
     let t = protect_large(s, p, g, perms);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_kept(s, t);
     let b = t.aspace(p);
     lemma_large(a, g);

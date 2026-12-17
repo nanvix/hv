@@ -314,7 +314,7 @@ proof fn lemma_t6_partition_effect(
                 props: partition::default_props(),
                 policy: Policy { msrs: partition::default_msrs() },
                 hypercall_policy: Set::empty(),
-                hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+                hypercall_page: HypercallPage { guest_os_id: 0, msr: 0, reference_tsc: 0 },
                 stale: Set::empty(),
                 flushes: Map::empty(),
                 aspace: Map::empty(),

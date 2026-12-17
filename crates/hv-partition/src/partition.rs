@@ -22,6 +22,7 @@
 //! root's decisions, never register state, and they lie outside T6, like timing.
 
 use alloc::vec::Vec;
+use hv_abi_verus::tlfs::REFERENCE_TIME_HZ;
 use hv_mm::frames::Frames;
 use hv_mm::table::Owner;
 use vstd::prelude::*;
@@ -88,10 +89,33 @@ verus! {
 /// The TSC offset property (hv-abi's `Property::TSC_OFFSET`), v0's only property.
 pub const TSC_OFFSET: u32 = 1;
 
-/// The enlightenments' fast paths that hv has, by bit (hv-abi's `discovery::FastPaths`, and
-/// hv-spec's `Platform::fast_paths`): fast path 0, the hypercall page, whose MSRs are among hv-abi's
-/// handleable ones.
-pub const FAST_PATHS: u64 = 1;
+/// The enlightenments' fast paths that hv has on a platform whose TSC runs at `hz` Hz, by bit
+/// (hv-abi's `discovery::FastPaths`, and hv-spec's `Platform::fast_paths`): fast path 0, the
+/// hypercall page; 3, the VP index; and 4, reference time, only where the TSC runs faster than
+/// reference time's 10 MHz (hv-abi's `tlfs::REFERENCE_TIME_HZ`), so that the reference TSC page's
+/// scale fits in 64 bits (hv-spec's `inv_platform`). Their MSRs are among hv-abi's handleable
+/// ones, and none of them takes a hypercall.
+pub open spec fn fast_paths_at(hz: nat) -> nat {
+    if hz > REFERENCE_TIME_HZ as nat {
+        0x19
+    } else {
+        0x9
+    }
+}
+
+/// `fast_paths_at` for a TSC of `hz` Hz, which hv's discovery reports and `Partitions::new`
+/// keeps.
+pub fn fast_paths(hz: u64) -> (r: u64)
+    ensures
+        r as nat == fast_paths_at(hz as nat),
+        r < 0x20,
+{
+    if hz > REFERENCE_TIME_HZ {
+        0x19
+    } else {
+        0x9
+    }
+}
 
 /// The precondition of a call that the state doesn't meet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +223,9 @@ pub struct Partitions<A, S, E, I, V> {
     from: Ghost<spec_fn(PartitionId, nat) -> nat>,
     /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
     vps: V,
+    /// The TSC's frequency in Hz, which hv calibrated at boot: hv has the enlightenments' fast paths
+    /// that it allows (`fast_paths`).
+    tsc_hz: u64,
     /// The root's generation when its invalidation was last done: every CPU that runs the root
     /// flushed it at that generation or a later one.
     root_flushed: Ghost<nat>,
@@ -208,6 +235,59 @@ pub struct Partitions<A, S, E, I, V> {
     /// How many children have held each identifier: a child that takes one after a deletion is
     /// another child, whose EPT is new (`o1::call`).
     incarnations: Ghost<spec_fn(PartitionId) -> nat>,
+}
+
+/// Whether the frame table marks every frame of the root EPT's reserve as hv's: `in_hv` over the
+/// reserve's span. Its own query, so that `new`'s takes the reserve's fact whole.
+fn ept_in_hv<E: RootEpt>(frames: &Frames, ept: &E) -> (r: bool)
+    requires
+        frames.wf(),
+        ept.wf(),
+    ensures
+        r == forall|f: Frame| #[trigger]
+            ept.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv,
+{
+    let (start, end) = ept.reserve_span();
+    let r = in_hv(frames, start, end);
+    proof {
+        if r {
+            assert forall|f: Frame| #[trigger]
+                ept.reserve().contains(f) implies frames@.contains_key(f) && frames@[f] is Hv by {
+                assert(start <= f < end);
+            }
+        } else {
+            let g = choose|g: Frame|
+                start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
+            assert(ept.reserve().contains(g));
+        }
+    }
+    r
+}
+
+/// `ept_in_hv` for the root's identity domain's reserve.
+fn iommu_in_hv<I: Iommu>(frames: &Frames, iommu: &I) -> (r: bool)
+    requires
+        frames.wf(),
+        iommu.wf(),
+    ensures
+        r == forall|f: Frame| #[trigger]
+            iommu.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv,
+{
+    let (start, end) = iommu.reserve_span();
+    let r = in_hv(frames, start, end);
+    proof {
+        if r {
+            assert forall|f: Frame| #[trigger]
+                iommu.reserve().contains(f) implies frames@.contains_key(f) && frames@[f] is Hv by {
+                assert(start <= f < end);
+            }
+        } else {
+            let g = choose|g: Frame|
+                start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
+            assert(iommu.reserve().contains(g));
+        }
+    }
+    r
 }
 
 /// Whether the frame table marks every frame from `start` up to `end` as hv's.
@@ -404,11 +484,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// `hidden` (`boot_platform`), which hid the pool's frames, with no IOTLB caching a hidden
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
     /// It refines every initial state of hv-spec with hv's frames, that cap, those generations,
-    /// and that frame of all ones, ECAM frame and hidden functions, on a platform without the
-    /// enlightenments' fast paths, which hv doesn't have yet: its discovery leaf for them reads as
-    /// zeros. It refuses what hv-spec's initial states can't have (`ones_ok`): a frame of all ones
-    /// that isn't reserved, hidden functions without an ECAM frame or a frame of all ones, or an
-    /// ECAM page of theirs that isn't hv's. The root's generation begins at
+    /// and that frame of all ones, ECAM frame and hidden functions, on a platform with the
+    /// enlightenments' fast paths that hv has for a TSC of `tsc_hz` Hz (`fast_paths`), which its
+    /// discovery leaf reports. It refuses what hv-spec's initial states can't have (`ones_ok`): a
+    /// frame of all ones that isn't reserved, hidden functions without an ECAM frame or a frame of
+    /// all ones, or an ECAM page of theirs that isn't hv's. The root's generation begins at
     /// its EPT's last memory, so its EPT is `settled`, and it has no child and nothing
     /// quarantined, so physical memory holds every table once it holds the root's current EPT
     /// memory (`lemma_system_base`). The table keeps the shootdown port that it's given, so
@@ -423,7 +503,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// from the physical-address width that hv's CPUs share.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the table's frames, ports, and capacity, and the platform's frame of all ones, ECAM frame, and hidden functions"
+        reason = "the table's frames, ports, and capacity, and the platform's frame of all ones, ECAM frame, hidden functions, and TSC frequency"
     )]
     pub fn new(
         frames: Frames,
@@ -435,6 +515,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ones: Option<u64>,
         ecam: Option<u64>,
         hidden: &[u16],
+        tsc_hz: u64,
     ) -> (table: Option<Self>)
         requires
             frames.wf(),
@@ -468,7 +549,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
                     && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) && s.platform.fast_paths
-                    == FAST_PATHS as nat && !s.platform.apic && s.platform.enterable
+                    == fast_paths_at(tsc_hz as nat) && !s.platform.apic && s.platform.enterable
                     == vps.enterable() && s.platform.ones == frame_of(ones) && s.platform.ecam
                     == frame_of(ecam) && s.platform.root_intercepts.hidden == hidden@.map_values(
                     |d: u16| d as nat,
@@ -491,34 +572,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Owner::Hv => {},
             _ => return None,
         }
-        let (start, end) = ept.reserve_span();
-        if !in_hv(&frames, start, end) {
-            proof {
-                let g = choose|g: Frame|
-                    start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
-                assert(ept.reserve().contains(g));
-            }
-            return None;
-        }
-        let (start, end) = iommu.reserve_span();
-        if !in_hv(&frames, start, end) {
-            proof {
-                let g = choose|g: Frame|
-                    start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
-                assert(iommu.reserve().contains(g));
-            }
+        if !ept_in_hv(&frames, &ept) || !iommu_in_hv(&frames, &iommu) {
             return None;
         }
         if !ones_fit(&frames, ones, ecam, hidden) {
             return None;
-        }
-        proof {
-            // The reserves' frames are hv's. Stating it here, by the checks, keeps the
-            // postcondition from deriving it alongside the refinement's proof.
-            assert(forall|f: Frame| #[trigger]
-                ept.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv);
-            assert(forall|f: Frame| #[trigger]
-                iommu.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv);
         }
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
@@ -553,6 +611,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     },
             ),
             vps,
+            tsc_hz,
             root_flushed: Ghost(generation),
             released: Ghost(|p: PartitionId| current),
             incarnations: Ghost(|p: PartitionId| 0nat),
@@ -565,7 +624,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == table.cpus.generation(ROOT)->0 && s.cpus.dom() == Set::<nat>::range(
                     0,
                     table.vps.cpus(),
-                ) && s.platform.fast_paths == FAST_PATHS as nat && !s.platform.apic
+                ) && s.platform.fast_paths == fast_paths_at(table.tsc_hz as nat) && !s.platform.apic
                     && s.platform.enterable == table.vps.enterable() && s.platform.ones == frame_of(
                     ones,
                 ) && s.platform.ecam == frame_of(ecam) && s.platform.root_intercepts.hidden
@@ -917,7 +976,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// FinalizePartition: child `p`'s setup ends. A stage B child's VPs must have distinct APIC IDs
-    /// (docs/abi.md, "Stage B"): the call fails with INVALID_PARAMETER if two share one.
+    /// (docs/abi.md, "Stage B"): the call fails with INVALID_PARAMETER if two share one. Each VP of
+    /// a stage B child has its APIC side written into its slot as the state after the call has the
+    /// VP (`Vps::handed`).
     pub fn finalize_partition(&mut self, p: u64, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -932,6 +993,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 Ok(()) => {
                     &&& valid(pre@, Call::FinalizePartition { partition: p as nat })
                     &&& r.1@ == finalize(pre@, p as nat)
+                    &&& forall|i: nat| #[trigger]
+                        r.1@.partitions[p as nat].vps.contains_key(i)
+                            && r.1@.partitions[p as nat].apic ==> final(self).handed(
+                            p as nat,
+                            i,
+                            r.1@.partitions[p as nat].vps[i],
+                        )
                 },
                 Err(e) => {
                     &&& !valid(pre@, Call::FinalizePartition { partition: p as nat })

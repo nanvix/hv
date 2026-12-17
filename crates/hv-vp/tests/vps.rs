@@ -25,6 +25,7 @@ use hv_partition::ports::vps::{ApicRegs, Running};
 use hv_partition::ports::{HostRam, NoMemory, Vps};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
+use hv_virt::event::Injection;
 use hv_virt::guest::{Activity, Reg};
 use hv_vlapic::registers::Effect;
 use hv_vlapic::regs::VERSION;
@@ -59,10 +60,12 @@ const EPT: u64 = 0x10_0000;
 const RUN_PAGE: [u64; 2] = [0x80, 0x81];
 /// The RAM frames of the tests' physical memory, from frame 0.
 const FRAMES: u64 = 0x20;
+/// The TSC's frequency, 1 GHz, at which the reference TSC page's scale is 100 ns a tick.
+const GHZ: u64 = 1_000_000_000;
 /// What hv-abi's `PARTITION_BYTES` leaves for each partition beyond its VP slots and port: its
-/// state in the EPT invalidation protocol, with a flushed generation for each of hv's at most 64
-/// CPUs (512 bytes), and its slot in the partition table.
-const REST: u64 = 1 << 10;
+/// state in the EPT invalidation protocol, with a flushed generation and a root for each of hv's at
+/// most 64 CPUs (1 KiB), and its slot in the partition table.
+const REST: u64 = 3 << 9;
 
 thread_local! {
     /// Where this thread's test keeps its physical memory: physical address `a` is at this plus `a`.
@@ -74,6 +77,8 @@ thread_local! {
     static RUNNER_KICKS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     /// The bytes that the port last wrote to the root's RAM: a VP's register page.
     static WRITTEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// The reference TSC pages that the port wrote: their root page, sequence, and scale.
+    static TSC_PAGES: RefCell<Vec<(u64, u32, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The system's allocator, which counts the bytes that it hands out on each thread.
@@ -143,12 +148,20 @@ impl Blocks<Block> for Host {
         unreachable!()
     }
 
+    unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64) {
+        TSC_PAGES.with_borrow_mut(|pages| pages.push((page, sequence, scale)));
+    }
+
     fn cpuid(_: u32, _: u32) -> [u32; 4] {
         [0; 4]
     }
 
     fn tsc() -> u64 {
         0
+    }
+
+    fn tsc_frequency() -> u64 {
+        GHZ
     }
 
     fn kick_runner(cpu: usize) {
@@ -277,6 +290,44 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     assert_eq!(directory.phase(P.into()), Phase::None);
 }
 
+#[test]
+fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
+    let (mut port, directory, frames) = port(0..0);
+    let scale = u64::MAX / 100;
+    // A page at root page 5, a write that disables it, which writes no page, and one at 6.
+    port.set_page_msrs(&frames, P, (0, 0), 0x5001, Some(5), None);
+    port.set_page_msrs(&frames, P, (0, 0), 0x5000, None, None);
+    port.set_page_msrs(&frames, P, (0, 0), 0x6001, Some(6), None);
+    assert_eq!(TSC_PAGES.take(), [(5, 1, scale), (6, 2, scale)]);
+    assert_eq!(port.tsc_page_msr(P), 0x6001);
+    assert_eq!(directory.reference_tsc(P.into()), 0x6001);
+    // A write of the hypercall page's MSRs passes the reference TSC MSR that the port holds and no
+    // page, as the partition table's callers do: the MSR and its mirror stay, no page is written,
+    // and the next page takes the next sequence number.
+    let page = (0x8100_0000_0000_0000, 0x1001);
+    port.set_page_msrs(&frames, P, page, port.tsc_page_msr(P), None, None);
+    assert!(TSC_PAGES.take().is_empty());
+    assert_eq!(
+        (
+            port.page_msrs(P),
+            port.tsc_page_msr(P),
+            directory.reference_tsc(P.into())
+        ),
+        (page, 0x6001, 0x6001)
+    );
+    port.set_page_msrs(&frames, P, page, 0x6001, Some(6), None);
+    assert_eq!(TSC_PAGES.take(), [(6, 3, scale)]);
+    // A new child in the slot starts over.
+    port.close(P);
+    port.open(P);
+    assert_eq!(
+        (port.tsc_page_msr(P), directory.reference_tsc(P.into())),
+        (0, 0)
+    );
+    port.set_page_msrs(&frames, P, (0, 0), 0x7001, Some(7), None);
+    assert_eq!(TSC_PAGES.take(), [(7, 1, scale)]);
+}
+
 /// IA32_APIC_BASE of the APIC side that VP `i` of `P`'s slot holds, if it holds one.
 fn apic_base(directory: &VpDirectory, i: u64) -> Option<u64> {
     let (lock, _) = directory.slot(P.into(), i).local();
@@ -361,6 +412,27 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
     b6.park(c6);
     port.set_tsc_offset(P, 0);
     assert_eq!(REARMS.take(), [1 << 1, 0]);
+    // SetVpRegisters' offset, which comes with the hypercall page's MSRs in one write, rearms
+    // them the same way, and an unchanged one rearms none.
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0x8100_0000_0000_0000, 0x1001),
+        0,
+        None,
+        Some(300),
+    );
+    assert_eq!(directory.tsc_offset(P.into()), 300);
+    assert_eq!(REARMS.take(), [1 << 1, 0]);
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0x8100_0000_0000_0000, 0x1001),
+        0,
+        None,
+        Some(300),
+    );
+    assert_eq!(REARMS.take(), [0, 0]);
     b0.park(c0);
     a.park(ca);
     peer.park(cp);
@@ -465,9 +537,9 @@ fn empty_destinations_belong_to_one_lifetime_of_one_child() {
 
 #[test]
 fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
-    let (mut port, directory, _frames) = port([]);
+    let (mut port, directory, frames) = port([]);
     assert_eq!(port.page_msrs(P), (0, 0));
-    port.set_page_msrs(P, 0x8100_0000_0000_0000, 0x1001);
+    port.set_page_msrs(&frames, P, (0x8100_0000_0000_0000, 0x1001), 0, None, None);
     assert_eq!(port.page_msrs(P), (0x8100_0000_0000_0000, 0x1001));
     // DispatchVp reads the directory's copy without the lock.
     let mirror = |d: &VpDirectory| (d.guest_os_id(P.into()), d.hypercall_msr(P.into()));
@@ -479,27 +551,39 @@ fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
 }
 
 #[test]
-fn hv_keeps_a_childs_hypercall_page_only_when_its_msr_policy_holds_both_of_the_pages_msrs() {
+fn hv_keeps_a_childs_pages_only_when_its_msr_policy_holds_all_of_a_pages_msrs() {
     let (mut port, _directory, _frames) = port([]);
     // The default policy holds none of the hypervisor range's MSRs.
-    assert!(!port.keeps_page(P));
+    assert!(!port.keeps_page(P) && !port.keeps_tsc_page(P));
+    // The hypercall page's MSRs are 4000_0000h and 4000_0001h, and reference time's 4000_0020h
+    // and 4000_0021h.
     for (ranges, keeps) in [
-        (&[(0x4000_0000, 0x4000_0001)][..], true),
+        (&[(0x4000_0000, 0x4000_0001)][..], (true, false)),
         (
             &[(0x4000_0001, 0x4000_0001), (0x4000_0000, 0x4000_0000)][..],
-            true,
+            (true, false),
         ),
-        (&[(0x4000_0001, 0x4000_0001)][..], false),
-        (&[(0x174, 0x176)][..], false),
+        (&[(0x4000_0001, 0x4000_0001)][..], (false, false)),
+        (&[(0x4000_0020, 0x4000_0021)][..], (false, true)),
+        (
+            &[(0x4000_0021, 0x4000_0021), (0x4000_0000, 0x4000_0020)][..],
+            (true, true),
+        ),
+        (&[(0x4000_0021, 0x4000_0021)][..], (false, false)),
+        (&[(0x174, 0x176)][..], (false, false)),
     ] {
         port.set_msr_policy(P, ranges);
-        assert_eq!(port.keeps_page(P), keeps, "{ranges:x?}");
+        assert_eq!(
+            (port.keeps_page(P), port.keeps_tsc_page(P)),
+            keeps,
+            "{ranges:x?}"
+        );
     }
     // A child that takes the slot next starts with the default policy again.
-    port.set_msr_policy(P, &[(0x4000_0000, 0x4000_0001)]);
+    port.set_msr_policy(P, &[(0x4000_0000, 0x4000_0021)]);
     port.close(P);
     port.open(P);
-    assert!(!port.keeps_page(P));
+    assert!(!port.keeps_page(P) && !port.keeps_tsc_page(P));
 }
 
 /// The bytes that a VP directory and its port allocate for `ids` partition identifiers.
@@ -1342,6 +1426,102 @@ fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
 }
 
 #[test]
+fn a_stage_b_vps_pic_origin_marks_only_an_external_interrupt_until_its_pending_one_is_written() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
+    let (pending, origin) = (
+        name::PENDING_INTERRUPTION.0,
+        name::PENDING_INTERRUPTION_ORIGIN.0,
+    );
+    let (nmi, ud, vector) = (0x2_0005, 0x6_0007, 0x30_0001);
+    // A new VP owes no redelivery, and the origin takes only 0 and 1.
+    assert_eq!(port.get(P, 0, origin), 0);
+    assert!(port.check(P, 0, origin, 0) && port.check(P, 0, origin, 1));
+    assert!(!port.check(P, 0, origin, 2));
+    // The origin marks no delivery but an external interrupt the PIC's.
+    for value in [0, nmi, ud] {
+        port.set(P, 0, pending, value);
+        port.set(P, 0, origin, 1);
+        assert_eq!(port.get(P, 0, origin), 0);
+    }
+    port.set(P, 0, pending, vector);
+    port.set(P, 0, origin, 1);
+    assert_eq!(port.get(P, 0, origin), 1);
+    // Another register's write keeps the mark, the origin's write of 0 drops it, and so does a
+    // write of the pending interruption, even of the same delivery: the vLAPIC's then.
+    port.set(P, 0, name::RAX.0, 5);
+    assert_eq!(port.get(P, 0, origin), 1);
+    port.set(P, 0, origin, 0);
+    assert_eq!(port.get(P, 0, origin), 0);
+    port.set(P, 0, origin, 1);
+    port.set(P, 0, pending, vector);
+    assert_eq!(port.get(P, 0, origin), 0);
+    // A held VP's mark is its record's, which its next run reads.
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 0);
+    for mark in [true, false] {
+        assert_eq!(port.hold(P, 0, ME), Ok(()));
+        port.set(P, 0, origin, u128::from(mark));
+        assert_eq!(port.get(P, 0, origin), u128::from(mark));
+        port.release();
+        let claim = slot.hold(CPU).expect("an idle VP");
+        let rec = claim.get();
+        assert_eq!(rec.redo, Some(Injection::Interrupt { vector: 0x30 }));
+        assert_eq!(rec.redo_pic, mark);
+        slot.park(claim);
+    }
+}
+
+#[test]
+fn a_saved_delivery_keeps_its_pic_origin_through_a_restore_that_writes_it_last() {
+    let (mut port, directory, mut frames) = port(1..=12);
+    for (i, page) in [(0, RUN_PAGE), (1, [0x82, 0x83]), (2, [0x84, 0x85])] {
+        assert_eq!(port.create(&mut frames, P, i, EPT, page, true), Ok(()));
+    }
+    port.finalize(P);
+    let (pending, origin) = (
+        name::PENDING_INTERRUPTION.0,
+        name::PENDING_INTERRUPTION_ORIGIN.0,
+    );
+    let delivery = 0x30_0001;
+    for (i, mark) in [(1, 1), (2, 0)] {
+        // VP 0 owes 30H, the PIC's or the vLAPIC's, as a run that cut its delivery short leaves
+        // its record.
+        assert_eq!(port.hold(P, 0, ME), Ok(()));
+        port.set(P, 0, pending, delivery);
+        port.set(P, 0, origin, mark);
+        port.release();
+        // The save makes GetVpRegisters' calls for the two names, under the VP's hold: a read of
+        // each.
+        assert_eq!(port.hold(P, 0, ME), Ok(()));
+        let saved = [port.get(P, 0, pending), port.get(P, 0, origin)];
+        port.release();
+        assert_eq!(saved, [delivery, mark]);
+        // The restore into VP `i` makes SetVpRegisters' calls for the two pairs, the pending
+        // interruption's first, under the VP's hold: the read of the pending interruption that the
+        // origin's check starts from; the pending interruption's value checks, of the record's
+        // pairs and of what the call writes; the APIC side's write of the pairs, which holds
+        // neither register; and the record's writes, the pending interruption's, then the origin's.
+        let pairs = [(pending, saved[0]), (origin, saved[1])];
+        assert_eq!(port.hold(P, i, ME), Ok(()));
+        assert_eq!(port.get(P, i, pending), 0, "VP {i} owes nothing yet");
+        assert!(port.check(P, i, pending, saved[0]));
+        assert!(port.check(P, i, pending, saved[0]));
+        assert!(port.set_apic(P, i, &pairs).0);
+        port.set(P, i, pending, saved[0]);
+        port.set(P, i, origin, saved[1]);
+        port.release();
+        // VP `i` owes the delivery as VP 0 did: the PIC's only where the save read the mark.
+        let slot = directory.slot(P.into(), i.into());
+        let claim = slot.hold(CPU).expect("an idle VP");
+        let rec = claim.get();
+        assert_eq!(rec.redo, Some(Injection::Interrupt { vector: 0x30 }));
+        assert_eq!(rec.redo_pic, mark == 1);
+        slot.park(claim);
+    }
+}
+
+#[test]
 fn a_setup_apic_restore_updates_only_the_claimed_side_and_its_cached_registers() {
     let (mut port, _, mut frames) = port(1..=8);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, true), Ok(()));
@@ -1368,10 +1548,21 @@ fn a_setup_apic_restore_updates_only_the_claimed_side_and_its_cached_registers()
     assert_eq!(port.get(P, 1, name::TSC_DEADLINE.0), 0);
     assert_eq!(page_cr8(&port, 1), 5);
     assert_eq!(port.get_apic_state(P, 0), other);
+    // Each VP's side keeps its APIC state and the registers that it holds, its activity among
+    // them, through finalization: VP 0 waits for a SIPI, and VP 1 is active.
+    assert!(
+        port.set_apic(P, 0, &[(name::INTERNAL_ACTIVITY_STATE.0, 1)])
+            .0
+    );
+    let setup = [port.get_apic(P, 0), port.get_apic(P, 1)];
+    assert_eq!((setup[0].activity, setup[1].activity), (1, 0));
     port.finalize(P);
-    assert_eq!(port.hold(P, 1, ME), Ok(()));
-    assert_eq!(port.get_apic_state(P, 1), restored);
-    port.release();
+    for (i, state) in [(0, other), (1, restored)] {
+        assert_eq!(port.hold(P, i, ME), Ok(()));
+        assert_eq!(port.get_apic_state(P, i), state);
+        assert_eq!(port.get_apic(P, i), setup[i as usize]);
+        port.release();
+    }
 }
 
 #[test]

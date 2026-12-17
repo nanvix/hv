@@ -14,6 +14,7 @@ const FEATURES: Features = Features {
     maxphyaddr: 46,
     page_1g: true,
     pse36: true,
+    amd: false,
 };
 
 fn regs(cr0: u64, cr4: u64, efer: u64) -> Regs {

@@ -65,7 +65,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.wf(),
             self.memory_ok::<C>(pm, caches),
             i < self.domain().units(),
-            I::fill(pm, self.domain().unit_caps(i), caches(i), post),
+            I::Model::fill(pm, self.domain().unit_caps(i), caches(i), post),
         ensures
             self.memory_ok::<C>(pm, with_unit(caches, i, post)),
     {
@@ -93,7 +93,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         requires
             self.memory_ok::<C>(pm, caches),
             i < self.domain().units(),
-            I::evicts(caches(i), post),
+            I::Model::evicts(caches(i), post),
         ensures
             self.memory_ok::<C>(pm, with_unit(caches, i, post)),
     {
@@ -153,7 +153,11 @@ pub proof fn lemma_units_drained<I: Iommu>(
         same_units(&old, &new),
         units_ok(old, pm, caches),
         forall|i: nat|
-            i < old.units() ==> #[trigger] I::drained(old.unit_caps(i), caches(i), drained(i)),
+            i < old.units() ==> #[trigger] I::Model::drained(
+                old.unit_caps(i),
+                caches(i),
+                drained(i),
+            ),
     ensures
         units_ok(new, pm, drained),
 {

@@ -535,8 +535,9 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             block.set_cr_ownership(cr0_owned(owned), cr4_owned(policy::hide_cet(K::VENDOR)));
         }
         // The CPU publishes the root before it checks the root's EPT generation, which an unmap
-        // bumps before it reads the CPUs' words (`shootdown`).
-        if !shootdown::enter(hv_vp::shootdown::ROOT) {
+        // bumps before it reads the CPUs' words (`shootdown`), and hands its dispatcher the nested
+        // root of this block, the one that the entry below runs.
+        if !shootdown::enter(hv_vp::shootdown::ROOT, block.nested_root()) {
             reset(index, "the root's partition identifier is closed");
         }
         if !processor.check(&block) {

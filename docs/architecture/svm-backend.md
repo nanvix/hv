@@ -371,7 +371,10 @@ registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #
   - The domain's isolation (A8): `hv-iommu` proves that what the IOMMUs cache lets DMA reach only the frames that
     the domain maps or hid since the last drain, through hides, reveals, and drains (A8b), for every value of the
     registers that hv doesn't program; and the partition table's IOMMU port is generic over the vendor, so that
-    T4's device side covers AMD-Vi ([verification](verification.md#the-iommu-port-over-the-vendors), A8c).
+    T4's device side covers AMD-Vi ([verification](verification.md#the-iommu-port-over-the-vendors), A8c). The port
+    takes each vendor's hardware steps from the vendor's model, an instance of `hv-hwspec`'s IOMMU model trait in
+    `hv-iommu`, which states once the bindings that the glue's trusted rows listed; the choice of relation for each
+    step stays trusted, in the model's entry in docs/TRUSTED.md.
   - hv's boot picks AMD-Vi for an IVRS without a DMAR, and the root runs over it, with the IOMMUs' functions hidden
     from it (A8d). The amdvi-boot scenario runs hv's root test guest over QEMU's AMD IOMMU under TCG, in CI, where
     the guest checks that it can't reach the IOMMU's function.
@@ -379,8 +382,11 @@ registers. hv-hwspec's `amdvi` models the hardware that it relies on (#1637 to #
     FEE0_0000h to FEEF_FFFFh as interrupts, which QEMU's does. The specification leaves that to the implementation,
     and `amdvi` models both readings, under each of which the root's DMA stays isolated: it's the root's
     availability, not isolation, that relies on it ([boot](boot.md#amd-vi-first)).
-- **Waiting:** the event log's polling of faults (A6), and a verified model trait for the port's per-vendor
-  relations, which would replace the glue's rows that bind them.
+  - The event log (A6): hv reads each IOMMU's event log as it reads VT-d's fault records, and logs each event with
+    its device, address, request, and reason, and each overflow, after which it restarts the log. hv-hwspec's
+    `amdvi::event` models the entries, and `hv-iommu` decodes them against it ([boot](boot.md#amd-vi-first)). The
+    svm-root-dma-isolation scenario has QEMU's AMD IOMMU refuse edu's DMA to a page in hv's pool, and finds hv's
+    IO_PAGE_FAULT lines in hv's log ([testing](../testing.md)).
 - The other SVM scenarios run under QEMU with Intel's IOMMU and a dev-only override, as VMX's QEMU scenarios do
   without a catch-all VT-d unit.
 

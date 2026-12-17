@@ -4,12 +4,13 @@
 //! The partition table's port to the children's VPs (hv-partition's `Vps`), over the directory
 //! that DispatchVp reads without the table's lock (`directory`).
 //!
-//! The port keeps, under the table's lock, each partition slot's phase, TSC offset, and MSR
-//! policy, which it also publishes in the directory for DispatchVp, and each VP's slot, frames,
-//! and run page. A VP's record, in pool frames that CreateVp takes from its partition's deposits,
-//! holds its control block, the registers that hv switches beside it, its XSAVE area, and its
-//! CPUID table. The port owns a VP's record while the VP's partition is in setup, and while a call
-//! holds the VP: FinalizePartition parks every record in its slot, where DispatchVp takes it.
+//! The port keeps, under the table's lock, each partition slot's phase, TSC offset, MSR policy,
+//! and synthetic MSRs, which it also publishes in the directory for DispatchVp, and each VP's slot,
+//! frames, and run page. A VP's record, in pool frames that CreateVp takes from its partition's
+//! deposits, holds its control block, the registers that hv switches beside it, its XSAVE area,
+//! and its CPUID table. The port owns a VP's record while the VP's partition is in setup, and
+//! while a call holds the VP: FinalizePartition parks every record in its slot, where DispatchVp
+//! takes it.
 //!
 //! The VPs' view is the lock holder's (hv-partition's `ports::vps`): the port refreshes a VP's
 //! registers and activity from its record when it holds the VP. The proofs (`spec`, `proofs`)
@@ -31,8 +32,8 @@ use hv_mm::table::PARTITIONS;
 use hv_partition::guest::SpaceMemory;
 #[cfg(verus_only)]
 use hv_partition::ports::spec::{
-    apic_fold, apic_held, apic_read, apic_written, cpuid_of, keeps_page_of, msr_set, pool_of,
-    retabled, stage_b,
+    apic_fold, apic_held, apic_read, apic_written, cpuid_of, keeps_page_of, keeps_tsc_page_of,
+    marked, msr_set, pool_of, retabled, set_regs, stage_b,
 };
 use hv_partition::ports::vps::{APIC_STATE_DWORDS, ApicRegs, CpuidEntry, Running, Vps};
 use hv_partition::ports::{AddressSpace, NoMemory};
@@ -83,6 +84,7 @@ use crate::directory::{self, Directory, MAX_VPS, Records};
 #[cfg(verus_only)]
 use crate::record::spec::enterable;
 use crate::record::{CpuidTable, Record, XsaveArea};
+use crate::time;
 #[cfg(verus_only)]
 use policy::spec::{lemma_limits_reset, limits_ok};
 #[cfg(verus_only)]
@@ -91,7 +93,7 @@ use regs::spec::{
     lemma_refreshed_side, new_vp, refreshed, refreshed_b, refreshed_side, side_base,
 };
 #[cfg(verus_only)]
-use spec::{distinct, frame_set, side_view, side_wf, unclaimed, with_frames};
+use spec::{distinct, frame_set, keeps_of, side_view, side_wf, unclaimed, with_frames};
 #[cfg(verus_only)]
 use xsave::spec::{features_ok, lemma_limits_features};
 
@@ -153,19 +155,38 @@ struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     mark: Tracked<LocalHistory::mark>,
 }
 
+/// A partition slot's synthetic MSRs, which the directory mirrors for DispatchVp: the hypercall
+/// page's guest OS ID and hypercall MSR, and the reference TSC MSR, with the sequence number of the
+/// reference TSC page that hv last wrote for the partition, 0 for none.
+#[derive(Clone, Copy)]
+struct PageMsrs {
+    guest_os_id: u64,
+    hypercall: u64,
+    reference_tsc: u64,
+    sequence: u32,
+}
+
+/// A new partition's synthetic MSRs.
+const NO_PAGE_MSRS: PageMsrs = PageMsrs {
+    guest_os_id: 0,
+    hypercall: 0,
+    reference_tsc: 0,
+    sequence: 0,
+};
+
 /// The port.
 pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> {
     directory: &'static Directory<Record<B>, M>,
-    /// Each partition slot's phase, TSC offset, and hypercall page's MSRs (the guest OS ID, and
-    /// the hypercall MSR), which the directory mirrors for DispatchVp.
+    /// Each partition slot's phase, TSC offset, and synthetic MSRs, which the directory mirrors
+    /// for DispatchVp.
     phases: Vec<directory::Phase>,
     offsets: Vec<u64>,
-    pages: Vec<(u64, u64)>,
+    pages: Vec<PageMsrs>,
     /// Scratch for a changed TSC offset's target mask, reserved once, under the table lock.
     rearm_words: Vec<u64>,
-    /// Each partition slot's flag of whether hv keeps its hypercall page: whether its MSR policy
-    /// holds the page's MSRs.
-    keeps: Vec<bool>,
+    /// Each partition slot's flags of whether hv keeps its hypercall page and its reference TSC
+    /// page: whether its MSR policy holds the page's MSRs, and reference time's.
+    keeps: Vec<(bool, bool)>,
     /// The VPs, by their slot's key.
     entries: Vec<Option<Entry<B, M>>>,
     /// Each partition slot's VP high-water mark: its VPs' indices are below it.
@@ -189,6 +210,11 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     /// (`record::spec::enterable`).
     #[allow(dead_code)]
     enterable: Ghost<ISet<(Regs, Activity)>>,
+    /// The entry of each stage B VP's slot's history that FinalizePartition's write of the VP's
+    /// APIC side made, by the VP's slot key, which holds the VP's view as setup left it
+    /// (`Vps::handed`).
+    #[allow(dead_code)]
+    starts: Tracked<Map<nat, LocalHistory::history>>,
 }
 
 /// Stops hv on this CPU for good: the directory contradicts the port.
@@ -747,8 +773,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         let n = capacity as usize;
         let mut phases: Vec<directory::Phase> = Vec::with_capacity(n);
         let mut offsets: Vec<u64> = Vec::with_capacity(n);
-        let mut pages: Vec<(u64, u64)> = Vec::with_capacity(n);
-        let mut keeps: Vec<bool> = Vec::with_capacity(n);
+        let mut pages: Vec<PageMsrs> = Vec::with_capacity(n);
+        let mut keeps: Vec<(bool, bool)> = Vec::with_capacity(n);
         let mut tops: Vec<u32> = Vec::with_capacity(n);
         let mut p: usize = 0;
         while p < n
@@ -760,14 +786,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 keeps@.len() == p,
                 tops@.len() == p,
                 forall|q: int| 0 <= q < p ==> #[trigger] phases@[q] == directory::Phase::None,
-                forall|q: int| 0 <= q < p ==> !#[trigger] keeps@[q],
+                forall|q: int| 0 <= q < p ==> #[trigger] keeps@[q] == (false, false),
                 forall|q: int| 0 <= q < p ==> #[trigger] tops@[q] == 0,
             decreases n - p,
         {
             phases.push(directory::Phase::None);
             offsets.push(0);
-            pages.push((0, 0));
-            keeps.push(false);
+            pages.push(NO_PAGE_MSRS);
+            keeps.push((false, false));
             tops.push(0);
             p += 1;
         }
@@ -790,6 +816,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             entries.push(None);
             k += 1;
         }
+        let tracked starts = Map::tracked_empty();
         let c = Children {
             directory,
             phases,
@@ -806,6 +833,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             owners: Ghost(Map::empty()),
             msrs: Ghost(Map::empty()),
             enterable: Ghost(enterable::<P>(caps, directory.rules())),
+            starts: Tracked(starts),
         };
         proof {
             assert forall|q: nat, i: nat| !#[trigger] c.present(q, i) by {
@@ -823,10 +851,31 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 assert(c.metadata(q) =~= Set::empty());
             }
             proofs::lemma_default_keeps_no_page();
+            proofs::lemma_default_keeps_no_tsc_page();
             assert forall|q: int| 0 <= q < c.keeps@.len() implies #[trigger] c.keeps@[q]
-                == keeps_page_of(c.policy_of(q as nat)) by {}
+                == keeps_of(c.policy_of(q as nat)) by {}
         }
         c
+    }
+
+    /// Kicks the CPUs that run partition `p`'s VPs, once it's finalized, to rearm their timers by
+    /// its new TSC offset, which the directory holds, once the table unlocks.
+    fn rearm_tsc(&mut self, p: u16)
+        requires
+            old(self).wf(),
+            old(self).phase(p as nat) is Some,
+        ensures
+            *final(self) == (Self { rearm_words: final(self).rearm_words, ..*old(self) }),
+    {
+        if matches!(self.phases[p as usize], directory::Phase::Finalized) {
+            let top = self.tops[p as usize];
+            let _scan = self.directory.rearm_targets(p as u64, top, &mut self.rearm_words);
+            let ghost cpus;
+            proof {
+                cpus = self.directory.rearm_cpus(p as u64, top, _scan@);
+            }
+            M::defer_tsc_rearms(self.rearm_words.as_slice(), Ghost(cpus));
+        }
     }
 
     /// The XSAVE components of VP `i` of partition `p`, which exists.
@@ -1021,11 +1070,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     closed spec fn hypercall_page(&self, p: nat) -> HypercallPage {
         if p < self.pages.len() {
             HypercallPage {
-                guest_os_id: self.pages[p as int].0 as nat,
-                msr: self.pages[p as int].1 as nat,
+                guest_os_id: self.pages[p as int].guest_os_id as nat,
+                msr: self.pages[p as int].hypercall as nat,
+                reference_tsc: self.pages[p as int].reference_tsc as nat,
             }
         } else {
-            HypercallPage { guest_os_id: 0, msr: 0 }
+            HypercallPage { guest_os_id: 0, msr: 0, reference_tsc: 0 }
         }
     }
 
@@ -1087,6 +1137,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.parked(p, i)
     }
 
+    /// The port keeps the entry of FinalizePartition's write of the VP's APIC side into its slot
+    /// (`starts`), which is of the slot's history, and holds `vp`'s side (`spec::agrees_side`).
+    closed spec fn handed(&self, p: nat, i: nat, vp: Vp) -> bool {
+        &&& self.present(p, i)
+        &&& self.phases@[p as int] == directory::Phase::Finalized
+        &&& self.entry(p, i).apic
+        &&& self.started(slot_key(p, i), self.entry(p, i).slot.apic_id(), vp)
+    }
+
     proof fn lemma_abi() {
     }
 
@@ -1096,8 +1155,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     proof fn lemma_known_pages() {
         assert forall|n: nat| #[trigger] Self::known(n) implies !page_registers().contains(n) by {
             if page_registers().contains(n) {
-                assert(n == 0x0009_0001 || n == 0x0009_0002);
+                assert(n == 0x0009_0001 || n == 0x0009_0002 || n == 0x0009_0017);
                 assert(!known_register(0x0009_0001) && !known_register(0x0009_0002));
+                assert(!known_register(0x0009_0017));
             }
         }
     }
@@ -1109,11 +1169,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let ghost before = *self;
         self.phases.set(p as usize, directory::Phase::Setup);
         self.offsets.set(p as usize, 0);
-        self.pages.set(p as usize, (0, 0));
-        self.keeps.set(p as usize, false);
+        self.pages.set(p as usize, NO_PAGE_MSRS);
+        self.keeps.set(p as usize, (false, false));
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
-        self.directory.set_tsc_offset(p as u64, 0);
-        self.directory.set_page_msrs(p as u64, 0, 0);
+        self.directory.set_words(p as u64, Some(0), Some((0, 0)), Some(0));
         self.directory.set_msrs(p as u64, policy::default());
         self.directory.set_phase(p as u64, directory::Phase::Setup);
         proof {
@@ -1154,10 +1213,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             ) by {}
             Self::lemma_bounds_kept(before, *self);
             proofs::lemma_default_keeps_no_page();
+            proofs::lemma_default_keeps_no_tsc_page();
             assert forall|q2: int| 0 <= q2 < self.keeps@.len() implies #[trigger] self.keeps@[q2]
-                == keeps_page_of(self.policy_of(q2 as nat)) by {
+                == keeps_of(self.policy_of(q2 as nat)) by {
                 if q2 != p {
-                    assert(before.keeps@[q2] == keeps_page_of(before.policy_of(q2 as nat)));
+                    assert(before.keeps@[q2] == keeps_of(before.policy_of(q2 as nat)));
                 }
             }
         }
@@ -1196,6 +1256,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     j < i ==> #[trigger] self.entries@[slot_key(q, j) as int] == unclaimed(
                         before.entries@[slot_key(q, j) as int],
                     ),
+                forall|j: nat|
+                    j < i && #[trigger] before.present(q, j) && before.entry(q, j).apic
+                        ==> self.started(
+                        slot_key(q, j),
+                        before.entry(q, j).slot.apic_id(),
+                        before.vps_of(q)[j],
+                    ),
             decreases MAX_VPS - i,
         {
             proof {
@@ -1205,13 +1272,20 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     assert(before.entry_wf(q, i as nat));
                 }
             }
+            let ghost mid = *self;
             let k = key(p, i);
             let taken = self.entries[k].take();
             if let Some(mut e) = taken {
                 if let Some(mut c) = e.claim.take() {
                     let ghost rec = c.record();
-                    // The VP's APIC side moves from its record into its slot before the VP can
-                    // first be dispatched.
+                    proof {
+                        assert((rec.side is Some) == rec.apic) by {
+                            reveal(side_wf);
+                        }
+                    }
+                    // The VP's APIC side moves from its record into its slot, as the VP's view
+                    // has it, before the VP can first be dispatched: the port keeps that write's
+                    // entry of the slot's history.
                     if let Some(l) = c.get_mut().take_side() {
                         let (lock, history) = e.slot.local();
                         proof {
@@ -1224,8 +1298,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             assert(crate::apic::tied(l) && crate::apic::sourced(l.events@, q)) by {
                                 reveal(side_wf);
                             }
+                            proofs::lemma_agrees_side(before.vps_of(q)[i as nat], l);
                         }
-                        let _ = crate::apic::store(lock, history, Some(l));
+                        let Tracked(start) = crate::apic::store(lock, history, Some(l));
+                        proof {
+                            self.starts.borrow_mut().tracked_insert(k as nat, start);
+                        }
                     }
                     proof {
                         proofs::lemma_side_moved::<B, M>(rec, None, M::caps());
@@ -1250,6 +1328,23 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     j,
                 ) as int] == unclaimed(before.entries@[slot_key(q, j) as int]) by {
                     proofs::lemma_key_range(q, j, before.phases@.len());
+                }
+                assert forall|j: nat|
+                    j < i + 1 && #[trigger] before.present(q, j) && before.entry(
+                        q,
+                        j,
+                    ).apic implies self.started(
+                    slot_key(q, j),
+                    before.entry(q, j).slot.apic_id(),
+                    before.vps_of(q)[j],
+                ) by {
+                    if j < i {
+                        assert(mid.started(
+                            slot_key(q, j),
+                            before.entry(q, j).slot.apic_id(),
+                            before.vps_of(q)[j],
+                        ));
+                    }
                 }
             }
             i += 1;
@@ -2651,16 +2746,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             return;
         }
         let ghost before = *self;
-        self.directory.set_tsc_offset(p as u64, offset);
-        if matches!(self.phases[p as usize], directory::Phase::Finalized) {
-            let top = self.tops[p as usize];
-            let _scan = self.directory.rearm_targets(p as u64, top, &mut self.rearm_words);
-            let ghost cpus;
-            proof {
-                cpus = self.directory.rearm_cpus(p as u64, top, _scan@);
-            }
-            M::defer_tsc_rearms(self.rearm_words.as_slice(), Ghost(cpus));
-        }
+        self.directory.set_words(p as u64, Some(offset), None, None);
+        self.rearm_tsc(p);
         self.offsets.set(p as usize, offset);
         proof {
             Self::lemma_unchanged(before, *self);
@@ -2668,20 +2755,54 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     fn page_msrs(&self, p: u16) -> (r: (u64, u64)) {
-        self.pages[p as usize]
+        let msrs = self.pages[p as usize];
+        (msrs.guest_os_id, msrs.hypercall)
     }
 
     fn keeps_page(&self, p: u16) -> (r: bool) {
-        self.keeps[p as usize]
+        self.keeps[p as usize].0
     }
 
-    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64) {
+    fn keeps_tsc_page(&self, p: u16) -> (r: bool) {
+        self.keeps[p as usize].1
+    }
+
+    fn set_page_msrs(
+        &mut self,
+        frames: &Frames,
+        p: u16,
+        page: (u64, u64),
+        reference_tsc: u64,
+        tsc_page: Option<u64>,
+        offset: Option<u64>,
+    ) {
         let ghost before = *self;
-        self.pages.set(p as usize, (guest_os_id, msr));
-        self.directory.set_page_msrs(p as u64, guest_os_id, msr);
+        let mut msrs = self.pages[p as usize];
+        if let Some(tsc_page) = tsc_page {
+            let _ = frames;
+            msrs.sequence = time::next_sequence(msrs.sequence);
+            // SAFETY: the partition table checked that `tsc_page` is the root's RAM.
+            unsafe { M::write_tsc_page(tsc_page, msrs.sequence, time::scale(M::tsc_frequency())) }
+        }
+        self.directory.set_words(p as u64, offset, Some(page), Some(reference_tsc));
+        match offset {
+            Some(offset) if self.offsets[p as usize] != offset => {
+                self.rearm_tsc(p);
+                self.offsets.set(p as usize, offset);
+            },
+            _ => {},
+        }
+        msrs.guest_os_id = page.0;
+        msrs.hypercall = page.1;
+        msrs.reference_tsc = reference_tsc;
+        self.pages.set(p as usize, msrs);
         proof {
             Self::lemma_unchanged(before, *self);
         }
+    }
+
+    fn tsc_page_msr(&self, p: u16) -> (r: u64) {
+        self.pages[p as usize].reference_tsc
     }
 
     fn check(&self, p: u16, i: u32, n: u32, value: u128) -> (ok: bool) {
@@ -2697,7 +2818,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     fn set(&mut self, p: u16, i: u32, n: u32, value: u128) {
         let ghost before = *self;
         let ghost vp = self.vps_of(p as nat)[i as nat];
-        let ghost vp2 = Vp { regs: vp.regs.insert(n as nat, value as int), ..vp };
+        let ghost vp2 = Vp {
+            regs: if known_register(n as nat) {
+                set_regs(vp, n as nat, value as int)
+            } else {
+                vp.regs.insert(n as nat, marked(vp.regs, value as int))
+            },
+            ..vp
+        };
         proof {
             assert(before.part_wf(p as nat));
             assert(before.present(p as nat, i as nat));
@@ -2857,16 +2985,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     fn set_msr_policy(&mut self, p: u16, ranges: &[(u32, u32)]) {
         let ghost before = *self;
         let bits = policy::bits(ranges);
-        let keeps = policy::keeps_page(ranges);
+        let keeps = (policy::keeps_page(ranges), policy::keeps_tsc_page(ranges));
         self.keeps.set(p as usize, keeps);
         self.msrs = Ghost(self.msrs@.insert(p as nat, Some(msr_set(ranges@))));
         self.directory.set_msrs(p as u64, bits);
         proof {
             Self::lemma_unchanged(before, *self);
             assert forall|q: int| 0 <= q < self.keeps@.len() implies #[trigger] self.keeps@[q]
-                == keeps_page_of(self.policy_of(q as nat)) by {
+                == keeps_of(self.policy_of(q as nat)) by {
                 if q != p {
-                    assert(before.keeps@[q] == keeps_page_of(before.policy_of(q as nat)));
+                    assert(before.keeps@[q] == keeps_of(before.policy_of(q as nat)));
                 }
             }
         }

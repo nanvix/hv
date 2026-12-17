@@ -53,9 +53,13 @@ use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use super::spec::{apic_fold, apic_held, apic_read, apic_written, page_reads, stage_b};
+use super::spec::{
+    apic_fold, apic_held, apic_read, apic_written, marked, page_reads, set_regs, stage_b,
+};
 #[cfg(verus_only)]
-use super::spec::{cpuid_of, keeps_page_of, msr_set, pool_of, retabled, root_page};
+use super::spec::{
+    cpuid_of, keeps_page_of, keeps_tsc_page_of, msr_set, pool_of, retabled, root_page,
+};
 use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
 use crate::partition::vp::page::shows;
@@ -90,6 +94,14 @@ pub const HYPERCALL: u32 = 0x0009_0001;
 /// The guest OS ID's register name (hv-abi's `RegisterName::GUEST_OS_ID`), the hypercall page's
 /// other register.
 pub const GUEST_OS_ID: u32 = 0x0009_0002;
+
+/// The reference TSC MSR's register name (hv-abi's `RegisterName::REFERENCE_TSC`), the reference
+/// TSC page's register, which a child's VPs share too.
+pub const REFERENCE_TSC: u32 = 0x0009_0017;
+
+/// The pending interruption's PIC origin's register name (hv-abi's
+/// `RegisterName::PENDING_INTERRUPTION_ORIGIN`), hv's own, which only a stage B VP has.
+pub const PENDING_INTERRUPTION_ORIGIN: u32 = 0x8001_0002;
 
 /// The dwords of a stage B VP's `APIC` state (hv-abi's `InterruptControllerState`, hv-spec's
 /// `abi::apic::state::DWORDS`), which `Vps::get_apic_state` and `Vps::set_apic_state` take.
@@ -203,10 +215,11 @@ pub trait Vps: Sized {
     /// what the VPs read as their TSC, less the host's.
     spec fn tsc_offset(&self, p: nat) -> u64;
 
-    /// The hypercall page's MSRs of the child in slot `p` (TLFS: `HV_X64_MSR_GUEST_OS_ID` and
-    /// `HV_X64_MSR_HYPERCALL`), which the TLFS defines for the partition as a whole: hv-spec's
+    /// The synthetic MSRs of the child in slot `p` that place its pages: the hypercall page's
+    /// (TLFS: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL`), and the reference TSC page's
+    /// (`HV_X64_MSR_REFERENCE_TSC`), which the TLFS defines for the partition as a whole: hv-spec's
     /// `Partition::hypercall_page`, which hv keeps for a child whose MSR policy holds them (the
-    /// enlightenments' fast path 0). Only the lock holder writes them, and the child's VPs'
+    /// enlightenments' fast paths 0 and 4). Only the lock holder writes them, and the child's VPs'
     /// dispatches read them without the lock. Zero when the child is created.
     spec fn hypercall_page(&self, p: nat) -> HypercallPage;
 
@@ -268,6 +281,14 @@ pub trait Vps: Sized {
     /// hold, release, deletion, or `park_shut` of the VP changes it.
     spec fn parked_shut(&self, p: nat, i: nat) -> bool;
 
+    /// FinalizePartition moved the APIC side of stage B VP `i` of the child in slot `p` from the
+    /// VP's record into its slot as VP view `vp` has it (`finalize`): its write of the side is in
+    /// the slot's history (hv-vp's `apic::history`), and holds `vp`'s registers, as hv-spec's model
+    /// reads them, its pending events, the NMI and the latched INIT and SIPI among them, and its
+    /// activity, so the slot's side right after that write is `vp`'s. hv-vp's port keeps that
+    /// write's entry of the history (by its code; only `finalize` ensures `handed`).
+    spec fn handed(&self, p: nat, i: nat, vp: Vp) -> bool;
+
     /// The port's specs are the ABI's, as hv-spec states them: the port knows v0's register names,
     /// and its reset values, its value checks, the MSRs that hv can handle, and the CPUID results
     /// that hv accepts and can virtualize are hv-abi's.
@@ -309,7 +330,11 @@ pub trait Vps: Sized {
             final(self).tsc_offset(p as nat) == 0,
             forall|q: nat|
                 q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
-            final(self).hypercall_page(p as nat) == (HypercallPage { guest_os_id: 0, msr: 0 }),
+            final(self).hypercall_page(p as nat) == (HypercallPage {
+                guest_os_id: 0,
+                msr: 0,
+                reference_tsc: 0,
+            }),
             forall|q: nat|
                 q != p ==> #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
             final(self).msrs(p as nat) is None,
@@ -318,7 +343,8 @@ pub trait Vps: Sized {
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
-    /// The setup of child `p` ends: its VPs can run.
+    /// The setup of child `p` ends: its VPs can run. Each stage B VP's APIC side moves from its
+    /// record into its slot as the VP's view has it (`handed`).
     fn finalize(&mut self, p: u16)
         requires
             old(self).wf(),
@@ -337,6 +363,9 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat, j: nat| #[trigger]
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+            forall|i: nat| #[trigger]
+                final(self).vps(p as nat).contains_key(i) && stage_b(final(self).vps(p as nat)[i])
+                    ==> final(self).handed(p as nat, i, final(self).vps(p as nat)[i]),
     ;
 
     /// Child `p`, which has no VPs, is gone, and its slot holds no child.
@@ -701,7 +730,8 @@ pub trait Vps: Sized {
 
     /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:
     /// its child is in setup, or the lock holder holds it. A register that the VP's state doesn't
-    /// hold reads as its reset value.
+    /// hold reads as its reset value. A stage B VP's PIC origin (`PENDING_INTERRUPTION_ORIGIN`)
+    /// reads as its view holds it, too.
     fn get(&self, p: u16, i: u32, name: u32) -> (value: u128)
         requires
             self.wf(),
@@ -709,7 +739,9 @@ pub trait Vps: Sized {
             self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
                 VpRef { partition: p as nat, index: i as nat },
             ),
-            Self::known(name as nat),
+            Self::known(name as nat) || name == PENDING_INTERRUPTION_ORIGIN && stage_b(
+                self.vps(p as nat)[i as nat],
+            ),
             name != TSC,
         ensures
             value as int == if self.vps(p as nat)[i as nat].regs.contains_key(name as nat) {
@@ -1163,23 +1195,42 @@ pub trait Vps: Sized {
             r.1 as nat == self.hypercall_page(p as nat).msr,
     ;
 
-    /// Sets the hypercall page's MSRs of child `p`, which its VPs' dispatches read from then on:
-    /// the guest OS ID to `guest_os_id`, and the hypercall MSR to `msr`.
-    fn set_page_msrs(&mut self, p: u16, guest_os_id: u64, msr: u64)
+    /// Sets child `p`'s synthetic MSRs, which its VPs' dispatches read from then on: the hypercall
+    /// page's, `page`, the guest OS ID and the hypercall MSR, and the reference TSC MSR,
+    /// `reference_tsc`; and its TSC offset to `offset`, if given. It first writes the reference TSC
+    /// page over root page `tsc_page`, by page number, if any, which is the root's RAM: the
+    /// partition's next sequence number, the scale for the TSC's frequency, and an offset of 0
+    /// (hv-abi's `tlfs::ReferenceTscPage`). Then one write, which the dispatches see whole, stores
+    /// the MSRs and the offset. The model leaves memory contents out.
+    fn set_page_msrs(
+        &mut self,
+        frames: &Frames,
+        p: u16,
+        page: (u64, u64),
+        reference_tsc: u64,
+        tsc_page: Option<u64>,
+        offset: Option<u64>,
+    )
         requires
             old(self).wf(),
             old(self).phase(p as nat) is Some,
+            tsc_page matches Some(f) ==> root_page(frames@, f as nat),
         ensures
             final(self).cpus() == old(self).cpus(),
             final(self).enterable() == old(self).enterable(),
             final(self).wf(),
             final(self).hypercall_page(p as nat) == (HypercallPage {
-                guest_os_id: guest_os_id as nat,
-                msr: msr as nat,
+                guest_os_id: page.0 as nat,
+                msr: page.1 as nat,
+                reference_tsc: reference_tsc as nat,
             }),
             forall|q: nat|
                 q != p ==> #[trigger] final(self).hypercall_page(q) == old(self).hypercall_page(q),
-            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            offset is None ==> forall|q: nat| #[trigger]
+                final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            offset matches Some(o) ==> final(self).tsc_offset(p as nat) == o,
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
@@ -1187,6 +1238,15 @@ pub trait Vps: Sized {
             final(self).held() == old(self).held(),
             forall|q: nat, j: nat| #[trigger]
                 final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
+    ;
+
+    /// The reference TSC MSR of child `p` (TLFS: `HV_X64_MSR_REFERENCE_TSC`).
+    fn tsc_page_msr(&self, p: u16) -> (r: u64)
+        requires
+            self.wf(),
+            self.phase(p as nat) is Some,
+        ensures
+            r as nat == self.hypercall_page(p as nat).reference_tsc,
     ;
 
     /// Whether hv keeps the hypercall page of child `p` (hv-spec's `exit::keeps_page`): its MSR
@@ -1199,19 +1259,33 @@ pub trait Vps: Sized {
             r == keeps_page_of(self.msrs(p as nat)),
     ;
 
-    /// Whether register `name` of VP `i` of child `p`, one of v0's or of the hypercall page's,
-    /// may hold `value`.
+    /// Whether hv keeps the reference TSC page of child `p` (hv-spec's
+    /// `exit::time::keeps_tsc_page`): its MSR policy holds reference time's MSRs.
+    fn keeps_tsc_page(&self, p: u16) -> (r: bool)
+        requires
+            self.wf(),
+            self.phase(p as nat) is Some,
+        ensures
+            r == keeps_tsc_page_of(self.msrs(p as nat)),
+    ;
+
+    /// Whether register `name` of VP `i` of child `p`, one of v0's, of the hypercall page's, or the
+    /// PIC origin, may hold `value`.
     fn check(&self, p: u16, i: u32, name: u32, value: u128) -> (ok: bool)
         requires
             self.wf(),
             self.vps(p as nat).contains_key(i as nat),
-            Self::known(name as nat) || page_registers().contains(name as nat),
+            Self::known(name as nat) || page_registers().contains(name as nat) || name
+                == PENDING_INTERRUPTION_ORIGIN,
         ensures
             ok == Self::value_valid(self.vps(p as nat)[i as nat].cpuid, name as nat, value as int),
     ;
 
     /// Sets register `name`, which isn't the TSC, of VP `i` of child `p`, which is still, to
-    /// `value`, which it may hold.
+    /// `value`, which it may hold. A write of a stage B VP's pending interruption clears its PIC
+    /// origin (`spec::set_regs`). A write of a stage B VP's PIC origin, which isn't one of v0's
+    /// registers, marks the pending interruption the PIC's only if it's an external interrupt from
+    /// vector 16 (`spec::marked`).
     fn set(&mut self, p: u16, i: u32, name: u32, value: u128)
         requires
             old(self).wf(),
@@ -1219,7 +1293,9 @@ pub trait Vps: Sized {
             old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
                 VpRef { partition: p as nat, index: i as nat },
             ),
-            Self::known(name as nat),
+            Self::known(name as nat) || name == PENDING_INTERRUPTION_ORIGIN && stage_b(
+                old(self).vps(p as nat)[i as nat],
+            ),
             name != TSC,
             Self::value_valid(old(self).vps(p as nat)[i as nat].cpuid, name as nat, value as int),
         ensures
@@ -1230,7 +1306,14 @@ pub trait Vps: Sized {
                 let vp = old(self).vps(p as nat)[i as nat];
                 final(self).vps(p as nat) == old(self).vps(p as nat).insert(
                     i as nat,
-                    Vp { regs: vp.regs.insert(name as nat, value as int), ..vp },
+                    Vp {
+                        regs: if Self::known(name as nat) {
+                            set_regs(vp, name as nat, value as int)
+                        } else {
+                            vp.regs.insert(name as nat, marked(vp.regs, value as int))
+                        },
+                        ..vp
+                    },
                 )
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),

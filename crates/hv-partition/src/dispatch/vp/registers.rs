@@ -3,9 +3,9 @@
 
 //! The register calls as hv's dispatcher hands them over: their register names from the input
 //! page, which must be the VP's (v0's, the hypercall page's while hv keeps it, and for a stage B
-//! VP, IA32_APIC_BASE and `InitialApicId`), the copy of the VP's register page that the table
-//! makes under the VP's hold, which the decoding reads as `Inputs::registers`, and the values, 16
-//! bytes each, in the output page.
+//! VP, IA32_APIC_BASE, `InitialApicId`, and the PIC origin), the copy of the VP's register page
+//! that the table makes under the VP's hold, which the decoding reads as `Inputs::registers`, and
+//! the values, 16 bytes each, in the output page.
 
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
@@ -22,7 +22,9 @@ use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::vp::{assoc_reserved_zero, assocs, known_register, vp_register};
+use hv_spec::abi::decode::vp::{
+    assoc_reserved_zero, assocs, dirty_wf, known_register, vp_register,
+};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, value};
 #[cfg(verus_only)]
@@ -35,11 +37,13 @@ use hv_spec::env::proofs::lemma_runs_settle_refl;
 use hv_spec::env::runs_settle;
 #[cfg(verus_only)]
 use hv_spec::exit::keeps_page;
+#[cfg(verus_only)]
+use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::tsc_offset_property;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{page_registers, tsc_register, values_valid};
+use hv_spec::hypercall::vp::{tsc_register, values_valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
 #[cfg(verus_only)]
@@ -61,11 +65,11 @@ use crate::partition::TSC_OFFSET;
 use crate::partition::vp::page::dirty_name;
 use crate::partition::vp::page::read_u128;
 #[cfg(verus_only)]
-use crate::partition::vp::spec::{apic_lists, named, regs_of, valid_all};
+use crate::partition::vp::spec::{apic_lists, named, page_named, regs_of, valid_all};
 #[cfg(verus_only)]
 use crate::partition::{Error, Reason};
 #[cfg(verus_only)]
-use crate::ports::spec::stage_b_name;
+use crate::ports::spec::{apic_name, stage_b_name};
 #[cfg(verus_only)]
 use crate::ports::vps::TSC;
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
@@ -116,12 +120,27 @@ fn known(n: u32) -> (r: bool)
         == name::TSC_DEADLINE.0
 }
 
-/// `n` is one of the hypercall page's register names (hv-spec's `vp::page_registers`).
-fn page_register(n: u32) -> (r: bool)
+/// `n` is the name of one of the synthetic MSRs' registers whose page hv keeps, as `kept` says of
+/// the hypercall page and the reference TSC page (`page_named`).
+fn page_register(n: u32, kept: (bool, bool)) -> (r: bool)
     ensures
-        r == page_registers().contains(n as nat),
+        r == page_named(kept, n as nat),
 {
-    n == name::HYPERCALL.0 || n == name::GUEST_OS_ID.0
+    if n == name::REFERENCE_TSC.0 {
+        kept.1
+    } else {
+        kept.0 && (n == name::HYPERCALL.0 || n == name::GUEST_OS_ID.0)
+    }
+}
+
+/// `n` is a name that only a stage B VP has (`ports::spec::apic_name`): IA32_APIC_BASE,
+/// `InitialApicId`, or the PIC origin.
+fn apic_register(n: u32) -> (r: bool)
+    ensures
+        r == apic_name(n as nat),
+{
+    n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 || n
+        == name::PENDING_INTERRUPTION_ORIGIN.0
 }
 
 /// Writes `v`, little-endian, to `page[off..off + 16]`.
@@ -144,21 +163,25 @@ fn write_u128(page: &mut Page, off: usize, v: u128)
 
 /// SET_VP_REGISTERS' entries from input page `input`, into `pairs`: as many `RegisterAssoc`s after
 /// the header as the count at 12 says, up to `SET_REGISTERS_MAX`, each with zero reserved fields
-/// and a name of the VP's: v0's; for a stage B child (`apic`), IA32_APIC_BASE or `InitialApicId`;
-/// or, while hv keeps the child's page (`kept`), the hypercall page's. It returns the count, or
-/// the status with which hv-spec's decoding in `_pre` refuses the input.
+/// and a name of the VP's: v0's; for a stage B child (`apic`), one that only a stage B VP has
+/// (`apic_register`); or one of the child's synthetic MSRs' while hv keeps their page (`kept`). It
+/// returns the count, or the status with which hv-spec's decoding in `_pre` refuses the input.
 fn set_registers_pairs(
     input: &Page,
     pairs: &mut [(u32, u128); SET_REGISTERS_MAX as usize],
-    kept: bool,
+    kept: (bool, bool),
     apic: bool,
     _pre: Ghost<State>,
 ) -> (r: Result<u32, Status>)
     requires
         inv(_pre@),
-        kept == (_pre@.is_child(decode::header_vp(input@).partition) && keeps_page(
-            _pre@.partitions[decode::header_vp(input@).partition],
-        )),
+        ({
+            let v = decode::header_vp(input@);
+            kept == (
+                _pre@.is_child(v.partition) && keeps_page(_pre@.partitions[v.partition]),
+                _pre@.is_child(v.partition) && keeps_tsc_page(_pre@.partitions[v.partition]),
+            )
+        }),
         apic == (_pre@.is_child(decode::header_vp(input@).partition)
             && _pre@.partitions[decode::header_vp(input@).partition].apic),
     ensures
@@ -247,15 +270,13 @@ fn set_registers_pairs(
                     #[trigger] le_u32(input@, 16 + 32 * j) as nat,
                 ),
             forall|n: nat| #[trigger]
-                vp_register(_pre@, decode::header_vp(input@), n) == (known_register(n) || (apic && (
-                n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)) || (kept
-                    && page_registers().contains(n))),
+                vp_register(_pre@, decode::header_vp(input@), n) == (known_register(n) || (apic
+                    && apic_name(n)) || page_named(kept, n)),
         decreases count - k,
     {
         let off = 16 + 32 * k;
         let n = read_u32(input, off);
-        if !known(n) && !(apic && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)) && !(
-        kept && page_register(n)) {
+        if !known(n) && !(apic && apic_register(n)) && !page_register(n, kept) {
             proof {
                 assert(!vp_register(
                     _pre@,
@@ -345,12 +366,12 @@ fn write_values(
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// GET_VP_REGISTERS from input page `input`, from CPU `me`, into `output`: the VP that the
     /// header names, and as many register names after the header as the count at 12 says, up to
-    /// `GET_REGISTERS_MAX`, each v0's, for a stage B child IA32_APIC_BASE or `InitialApicId`, or,
-    /// while hv keeps the child's hypercall page, one of the page's. The output holds their values,
-    /// 16 bytes each, in order. It returns its status, the output's length, the lock holder's view
-    /// after it, its output, the state that it ran in, the state after it, as DELETE_VP's, and the
-    /// register page that the decoding reads: the table's copy, or a zeroed page if the call made
-    /// none.
+    /// `GET_REGISTERS_MAX`, each v0's, for a stage B child one that only a stage B VP has
+    /// (IA32_APIC_BASE, `InitialApicId`, or the PIC origin), or, while hv keeps the child's
+    /// hypercall page, one of the page's. The output holds their values, 16 bytes each, in order.
+    /// It returns its status, the output's length, the lock holder's view after it, its output, the
+    /// state that it ran in, the state after it, as DELETE_VP's, and the register page that the
+    /// decoding reads: the table's copy, or a zeroed page if the call made none.
     #[verifier::spinoff_prover]
     pub fn get_vp_registers_call(
         &mut self,
@@ -386,13 +407,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     )
                 },
     {
-        hide(decode::vp::decode);
-        // The callees' contracts give the invariant and the runs' settling whole, and each
-        // outcome's lemma proves its run.
-        hide(runs_settle);
-        hide(inv);
-        hide(simple_ran);
-        hide(simple_wrote);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -441,13 +455,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     ),
                 forall|n: nat| #[trigger]
                     vp_register(pre@, decode::header_vp(input@), n) == (known_register(n) || (apic
-                        && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0)) || (kept
-                        && page_registers().contains(n))),
+                        && apic_name(n)) || page_named(kept, n)),
             decreases count - k,
         {
             let n = read_u32(input, 16 + 4 * k);
-            if !known(n) && !(apic && (n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0))
-                && !(kept && page_register(n)) {
+            if !known(n) && !(apic && apic_register(n)) && !page_register(n, kept) {
                 proof {
                     assert(!vp_register(
                         pre@,
@@ -486,27 +498,92 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let all: &[u32] = &names;
         let names = &all[..count as usize];
-        let mut values = [0u128;GET_REGISTERS_MAX as usize];
         proof {
             assert(names@ == all@.take(count as int));
-            vp_proofs::lemma_names(input@, all@, count as nat);
-            reveal(tsc_register);
-        }
-        let (p, index) = (read_u64(input, 0), read_u32(input, 8));
-        proof {
             assert forall|j: int| 0 <= j < names@.len() implies named::<V>(
                 pre@,
-                p as nat,
+                decode::header_vp(input@).partition,
                 #[trigger] names@[j] as nat,
             ) by {
                 assert(names@[j] == le_u32(input@, 16 + 4 * j));
             }
         }
+        self.get_registers_named(pre, me, input, output, names, &mut page)
+    }
+
+    /// GET_VP_REGISTERS from input page `input`, from CPU `me`, into `output`, once its decoding
+    /// found `names`, the page's register names, each a register of the VP that the header names:
+    /// the table's read of them, and their values in the output, 16 bytes each, in order, with
+    /// `page`, a page that sets no reserved dirty bit, for the table's copy of the VP's register
+    /// page. It returns what `get_vp_registers_call` does. The decoding and the read are apart,
+    /// each in a query of its own, as #2316 split the partition calls: together, the read's
+    /// contract, the decoding's refusals, and their loop made one query that ran past the rlimit
+    /// under some of Z3's seeds once #2347 grew the fast paths.
+    #[verifier::spinoff_prover]
+    fn get_registers_named(
+        &mut self,
+        pre: Ghost<State>,
+        me: u32,
+        input: &Page,
+        output: &mut Page,
+        names: &[u32],
+        page: &mut Page,
+    ) -> (r: Ran)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+            names@.len() == le_u32(input@, 12) <= GET_REGISTERS_MAX,
+            dirty_wf(old(page)@),
+            forall|j: int|
+                0 <= j < names@.len() ==> #[trigger] names@[j] == le_u32(input@, 16 + 4 * j),
+            forall|j: int|
+                0 <= j < names@.len() ==> vp_register(
+                    pre@,
+                    decode::header_vp(input@),
+                    #[trigger] le_u32(input@, 16 + 4 * j) as nat,
+                ),
+            forall|j: int|
+                0 <= j < names@.len() ==> named::<V>(
+                    pre@,
+                    decode::header_vp(input@).partition,
+                    #[trigger] names@[j] as nat,
+                ),
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            r.1 <= PAGE_SIZE,
+            runs_settle(pre@, r.4@, me as nat),
+            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            forall|i: Inputs|
+                i.page == input@ && i.registers == r.6@ && call_code(i.rcx) == value(
+                    GET_VP_REGISTERS,
+                ) ==> {
+                    &&& simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@)
+                    &&& simple_wrote(
+                        r.4@,
+                        i,
+                        decode::vp::decode(r.4@, i),
+                        r.0,
+                        r.3@,
+                        final(output)@,
+                        r.1 as nat,
+                    )
+                },
+    {
+        let count = names.len() as u32;
+        let mut values = [0u128;GET_REGISTERS_MAX as usize];
+        proof {
+            assert(names@.take(count as int) =~= names@);
+            vp_proofs::lemma_names(input@, names@, count as nat);
+            reveal(tsc_register);
+        }
+        let (p, index) = (read_u64(input, 0), read_u32(input, 8));
         let (r, post, lin, _out) = self.get_vp_registers(
             p,
             index,
             names,
-            &mut page,
+            page,
             &mut values,
             me,
             pre,
@@ -575,10 +652,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// SET_VP_REGISTERS from input page `input`, from CPU `me`: the VP that the header names, and
     /// as many `RegisterAssoc`s after the header as the count at 12 says, up to
     /// `SET_REGISTERS_MAX`, each with zero reserved fields, a name of the VP's (v0's, for a stage B
-    /// child IA32_APIC_BASE and `InitialApicId`, and the hypercall page's while hv keeps it), and a
-    /// value that the VP may hold, where a later one for a name replaces an earlier one; a stage B
-    /// child's go through `set_apic_registers_call`. It returns what GET_VP_REGISTERS does, with
-    /// no output.
+    /// child IA32_APIC_BASE, `InitialApicId`, and the PIC origin, and the hypercall page's while hv
+    /// keeps it), and a value that the VP may hold, where a later one for a name replaces an
+    /// earlier one; a stage B child's go through `set_apic_registers_call`. It returns what
+    /// GET_VP_REGISTERS does, with no output.
     #[verifier::spinoff_prover]
     pub fn set_vp_registers_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: Ran)
         requires
@@ -599,12 +676,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     SET_VP_REGISTERS,
                 ) ==> simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@),
     {
-        hide(decode::vp::decode);
-        // The callees' contracts give the invariant and the runs' settling whole, and the lemmas
-        // the pairs' checks and each outcome's run.
-        hide(runs_settle);
-        hide(inv);
-        hide(simple_ran);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -739,10 +810,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     SET_VP_REGISTERS,
                 ) ==> simple_ran(r.4@, r.5@, #[trigger] decode::vp::decode(r.4@, i), r.0, r.3@),
     {
-        hide(decode::vp::decode);
-        hide(runs_settle);
-        hide(inv);
-        hide(simple_ran);
         let mut page = [0u8;4096];
         proof {
             vp_proofs::lemma_zero_page(page@);

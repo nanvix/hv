@@ -418,20 +418,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
             }),
     {
-        hide(Partitions::refines);
-        hide(Partitions::wf);
-        hide(crate::partition::o1::call::kept);
-        hide(runs_settle);
-        hide(refreshed);
-        hide(hold_failed);
-        hide(inv);
-        hide(valid);
-        hide(output);
-        hide(model::set_state);
-        hide(valid_all);
-        hide(dirty);
-        hide(regs_of);
-        hide(taken);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         let (i, held, _, Ghost(before), Ghost(lin)) = match self.set_hold(p, index, &[], me, pre) {
             Ok(found) => found,
