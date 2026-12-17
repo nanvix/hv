@@ -9,13 +9,14 @@
 //! hv's copy into the VMCB under SVM, since VMSAVE left the VP's own values there: the world case's
 //! `msrs_and_xstate`, whose VP reads the values that SetVpRegisters gave it, checks that copy.
 //! Under SVM, a VP may also set STAR's bits 31:0, which AMD's processors take as legacy mode's
-//! SYSCALL target, and DispatchVp still runs it, while Intel 64 processors reserve them, and the
-//! VP's WRMSR raises #GP there.
+//! SYSCALL target: DispatchVp still runs it, and SetVpRegisters sets the STAR that it read back.
+//! Intel 64 processors reserve them, and the VP's WRMSR raises #GP there, but under KVM's nested
+//! VMX, which takes them.
 
 use hv_abi::hypercall::Status;
 use hv_abi::register::RegisterName;
 
-use super::{XSTATE_IP, dispatch, real_mode, register, set_register, written};
+use super::{GP_BYTE, XSTATE_IP, dispatch, real_mode, register, set_register, written};
 use crate::harness::Harness;
 use crate::x86;
 
@@ -126,32 +127,55 @@ fn own(h: &mut Harness, child: u64) {
     }
 }
 
-/// Under SVM, a VP that sets STAR's bits 31:0 itself runs again, and GetVpRegisters reads its STAR
-/// back. SetVpRegisters then gives it a STAR without them, which the set calls require on both
-/// backends.
+/// A VP that sets STAR's bits 31:0 itself. Under SVM, AMD's processors take them, so the VP runs
+/// again, GetVpRegisters reads its STAR back, and SetVpRegisters sets that STAR again, as a VMM
+/// that restores the VP would. Intel 64 processors reserve them, so under VMX the VP's WRMSR
+/// raises #GP, and its STAR stays as it was. KVM's nested VMX takes them instead, so there the
+/// check is skipped, and SetVpRegisters gives the VP back its STAR, which hv's entries would
+/// refuse.
 fn star(h: &mut Harness, child: u64) {
-    let what = "a VP that sets STAR's bits 31:0 itself runs again";
+    let before = register(child, RegisterName::STAR);
+    let reset = real_mode(child, STAR_IP);
+    let wrote = if reset {
+        written(dispatch(child))
+    } else {
+        None
+    };
     if !x86::vmmcall() {
-        h.skip(
-            what,
-            "Intel 64 processors reserve the bits, so the VP's WRMSR raises #GP",
-        );
+        let what =
+            "a VP's WRMSR of STAR's bits 31:0, which Intel 64 processors reserve, raises #GP";
+        let after = register(child, RegisterName::STAR);
+        let took = wrote == Some(STAR_LOW & 0xffff_ffff) && after == Ok(STAR_LOW);
+        if wrote.map(|w| w & 0xff) == Some(GP_BYTE) && before.is_ok() && after == before {
+            h.check(what, true);
+        } else if took
+            && before.is_ok_and(|b| set_register(child, RegisterName::STAR, b) == Status::SUCCESS)
+        {
+            h.skip(what, "the CPU took the bits, as KVM's nested VMX does");
+        } else {
+            h.check(
+                format_args!(
+                    "{what} (set {reset}, wrote {wrote:x?}, read {before:x?}, then {after:x?})"
+                ),
+                false,
+            );
+        }
         return;
     }
-    let reset = real_mode(child, STAR_IP);
-    let wrote = reset && written(dispatch(child)) == Some(STAR_LOW & 0xffff_ffff);
+    let what = "a VP that sets STAR's bits 31:0 itself runs again";
+    let wrote = wrote == Some(STAR_LOW & 0xffff_ffff);
     let read = register(child, RegisterName::STAR);
     // As in `own`, the next run follows only a write that didn't fault.
     let again = (wrote && read == Ok(STAR_LOW)).then(|| dispatch(child));
     let ran = again.is_some_and(|again| written(again).is_some());
-    let cleared = set_register(child, RegisterName::STAR, 0) == Status::SUCCESS;
-    if ran && cleared {
+    let restored = set_register(child, RegisterName::STAR, STAR_LOW) == Status::SUCCESS;
+    if ran && restored {
         h.check(what, true);
     } else {
         h.check(
             format_args!(
-                "{what} (set {reset}, wrote {wrote}, read {read:x?}, then {again:?}, cleared \
-                 {cleared})"
+                "{what} (set {reset}, wrote {wrote}, read {read:x?}, then {again:?}, restored \
+                 {restored})"
             ),
             false,
         );

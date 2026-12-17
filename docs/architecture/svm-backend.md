@@ -349,9 +349,9 @@ that waits on nothing else. Changes owe their VT-x runs, which are recorded, not
      complete: SVM's directory then offers them wherever the CPUs allow a child's exits and switch its XSAVE state,
      and a child's first run under SVM is also the deposit path's first live run there;
    - a child's AMD view: AMD's speculation controls in the offer (vp-regs, approved provisionally) and the XSAVES
-     hook (world-switch); and STAR's bits 31:0, which AMD's processors take as the legacy SYSCALL EIP: DispatchVp's
-     loads accept them under SVM (`Backend::STAR_LOW_RESERVED`, world-switch), and the set calls are to accept them
-     too, so that a VMM can restore what it read (abstract-spec and vp-calls, after the first child runs);
+     hook (world-switch). STAR's bits 31:0, which AMD's processors take as the legacy SYSCALL EIP, are done:
+     DispatchVp's loads and the set calls take them under SVM by the same rule, the directory's
+     (`Backend::STAR_LOW_RESERVED`, hv-spec's `abi::star_low_reserved`), so that a VMM can restore what it read (#2155);
    - the VMM's side (openvmm-virt-hv): every child keeps the host's vendor, so OpenVMM's hypercall page holds VMMCALL
      for an AMD child, which the fork now tests (nanvix/openvmm#170); `virt_hv` handles memory intercepts without a
      guest-linear address, which SVM's nested page faults don't report (nanvix/openvmm#171); and it answers the AMD

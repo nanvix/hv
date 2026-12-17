@@ -114,15 +114,18 @@ impl Limits {
 /// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`: one of
 /// v0's registers, or of the partition's synthetic MSRs', which take any 64-bit value but the
 /// hypercall MSR's and the reference TSC MSR's reserved bits, or the pending interruption's PIC
-/// origin, which takes 0 or 1.
+/// origin, which takes 0 or 1. STAR's bits 31:0 are reserved where `star_low_reserved` says, the
+/// rule of the CPUs that run the VPs.
 pub fn check(
     limits: &Limits,
     n: u32,
     value: u128,
+    star_low_reserved: bool,
     Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
 ) -> (ok: bool)
     requires
         limits_ok(cpuid, *limits),
+        star_low_reserved == abi::star_low_reserved(),
         known_register(n as nat) || page_registers().contains(n as nat) || n
             == name::PENDING_INTERRUPTION_ORIGIN.0,
     ensures
@@ -160,7 +163,7 @@ pub fn check(
     } else if n < name::TSC.0 {
         check_segments(limits.linear, n, value, Ghost(cpuid))
     } else {
-        check_msrs(limits, n, value, Ghost(cpuid))
+        check_msrs(limits, n, value, star_low_reserved, Ghost(cpuid))
     }
 }
 
@@ -279,10 +282,12 @@ fn check_msrs(
     limits: &Limits,
     n: u32,
     value: u128,
+    star_low_reserved: bool,
     Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
 ) -> (ok: bool)
     requires
         limits_ok(cpuid, *limits),
+        star_low_reserved == abi::star_low_reserved(),
         known_register(n as nat),
         name::TSC.0 <= n,
     ensures
@@ -309,7 +314,7 @@ fn check_msrs(
     } else if n == name::SYSENTER_CS.0 || n == name::SFMASK.0 {
         v < 0x1_0000_0000
     } else if n == name::STAR.0 {
-        v & 0xffff_ffff == 0
+        !star_low_reserved || v & 0xffff_ffff == 0
     } else if n == name::TSC.0 {
         true
     } else {
