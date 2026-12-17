@@ -848,7 +848,8 @@ VMM opts in during setup: synthetic MSRs, or MSRs that v0 doesn't let a policy h
 
 ### The MTRRs
 
-> **Status: defined in hv-abi, and not implemented yet, so discovery doesn't report bit 5. Its bit and MSRs are
+> **Status: defined in hv-abi, and not switched on yet: hv's run answers these MSRs (#2460), but SetMsrPolicy
+> doesn't take them yet, and discovery doesn't report bit 5. Its bit and MSRs are
 > approved provisionally on 2026-12-17 (the orchestrator, for the owner's review). ABI: v0, additive.** hv answers
 > these MSRs itself for a child whose MSR policy holds them ([enlightenments](architecture/enlightenments.md)), with
 > the values that OpenVMM's backend gives a child whose accesses exit to it, so a guest sees no difference.
