@@ -98,6 +98,42 @@ INVEPTs. Such a run still fails, since a stale translation would let a child rea
 The same stress on a VT-x machine without nesting, where the verdict must never fire, is owed
 ([#2111](https://github.com/nanvix/hv/issues/2111)).
 
+**root-smoke's failures.** Before root-smoke's guest, which svm-root-smoke and amdvi-boot run too, ends the run with
+0x21, the CPU that found a failed check writes a line to COM2, the root's console, which a run keeps as `root.log`
+and whose tail xtask prints when a scenario fails, as the KVM lane's artifact keeps it:
+`root-smoke: check 0xCC failed on APIC ID 0xAA`, where `AA` is that CPU's initial APIC ID (CPUID leaf 1's EBX[31:24],
+which the root sees as the processor reports it) and `CC` names the check. Only the first CPU to fail writes one,
+since QEMU ends the run at the first write to isa-debug-exit
+([#2193](https://github.com/nanvix/hv/issues/2193)). The hiding checks, which amdvi-boot adds, write lines of
+their own.
+
+| Code | Check that failed |
+|---|---|
+| 0x10 | An AP's x2APIC ID is 256 or more, past the guest's bitmap of IDs |
+| 0x20 | CPUID leaf 1 shows the hypervisor or VMX |
+| 0x21 | CPUID leaf 8000_0001h shows SVM, on AMD's and Hygon's processors |
+| 0x22 | hv's discovery leaf lacks its signature |
+| 0x23 | The variable-range MTRR reads back other than as written |
+| 0x24 | IA32_MTRR_DEF_TYPE, read while the MTRRs are off, reads back other than as written |
+| 0x25 | CR0, after the LMSW that sets PE, isn't PE, MP, and TS |
+| 0x26 | A second LMSW cleared PE |
+| 0x30 | An AP's EBX isn't 0 after INIT |
+| 0x31 | An AP's EDX after INIT isn't CPUID leaf 1's EAX |
+| 0x32 | An AP's CR2 isn't 0 after INIT |
+| 0x33 | An AP's DR0 to DR3 aren't 0 after INIT |
+| 0x34 | An AP's DR6 isn't its INIT value |
+| 0x35 | An AP's DR7 isn't its INIT value |
+| 0x40 | IA32_EFER reads SVME set (T3's checks, under SVM only, as 0x41 to 0x49) |
+| 0x41 | IA32_XAPIC_DISABLE_STATUS doesn't show the x2APIC locked |
+| 0x42 | An access up to IA32_APIC_BASE's read, that read included, raised #GP |
+| 0x43 | IA32_APIC_BASE took a write that leaves x2APIC mode |
+| 0x44 | TSC_RATIO's read didn't raise #GP |
+| 0x45 | TSC_RATIO's write didn't raise #GP |
+| 0x46 | SYSCFG's write wasn't dropped |
+| 0x47 | HWCR's write wasn't dropped |
+| 0x48 | Something before the SVM instructions raised #UD |
+| 0x49 | The SVM instructions, VMMCALL aside, didn't each raise #UD |
+
 | Scenario | Introduced by | Passes when |
 |---|---|---|
 | `boot-smoke` | `uefi-loader`, `hv-early` | hvloader starts hv; hv prints its banner and a BootInfo summary, then exits with the success code |
