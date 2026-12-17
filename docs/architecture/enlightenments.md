@@ -251,12 +251,23 @@ sequenceDiagram
 - The marks are bits in the partition's entry of the VP directory, one per VP index, beside the VPs' slots; a new
   partition starts with none. A dispatch that runs the VP reads and clears its mark in one atomic step, then
   invalidates if it was set, both before the entry, so a mark that a later flush sets stays for the next one. A stage
-  B VP whose dispatch returns halted, without an entry, keeps its mark. hv-vp has the marks and the dispatch's check;
-  nothing sets a mark until the flush calls land.
+  B VP whose dispatch returns halted, without an entry, keeps its mark. hv-vp has the marks, the dispatch's check, and
+  the kick (`Directory::flush`); nothing calls the kick until the flush calls land.
 - The wait is bounded: a target leaves the child at the kick, and a CPU that waits keeps acknowledging other CPUs'
   kicks, as in an unmap. A kicked target's dispatch returns `interrupted`, and its VMM thread dispatches it again.
-  The flush waits only until each kicked target has left the run that it was in: the target may enter again at
-  once, since its mark makes it invalidate first.
+  The flush waits only until each kicked target has left the run that it was in, or a take cleared its mark: the
+  target may enter again at once, since its mark makes it invalidate first. The kick is the one that the IPIs use
+  ([vLAPIC](vlapic.md#ipis-and-kicks)), and the flush kicks and waits for one target at a time, as an unmap does for
+  one CPU at a time.
+- Two VPs that flush each other both wait in hv, and neither leaves its run. So a flush sets the caller's flushing
+  bit, beside the marks, before it marks, and stops waiting for a target whose bit is set, as hv-spec's `flushed`
+  passes over a target whose own flush is in progress. A flush ends by clearing the caller's bit, then taking its
+  mark, so a flush that saw the bit set had marked the target before that take, and the target invalidates before it
+  resumes.
+- hv decodes a call as hv-spec's `abi::child::call` has it (`child::call::flush`): its code and control word first,
+  then where its input is, then its flags and targets, failing as [the ABI](../abi.md#enlightenment-fast-paths) lists. It takes the
+  forms with a processor mask so far; the `Ex` forms' sparse VP sets come next, and nothing calls the decoder until
+  the flush calls are wired into the run.
 - It needs no vLAPIC, so this fast path comes first, with the hypercall page.
 
 ### IPIs
