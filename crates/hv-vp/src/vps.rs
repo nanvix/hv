@@ -222,17 +222,6 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     writers: Tracked<Map<nat, CountProtocol::writing>>,
 }
 
-/// Stops hv on this CPU for good: the directory contradicts the port.
-#[verifier::exec_allows_no_decreases_clause]
-#[allow(clippy::empty_loop, reason = "verified code has no spin-loop hint, and the CPU stops here")]
-fn stop()
-    ensures
-        false,
-{
-    loop {
-    }
-}
-
 /// The slot key of VP `i` of partition `p`.
 fn key(p: u16, i: u32) -> (k: usize)
     requires
@@ -288,7 +277,7 @@ fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
                 (c, Ghost(l))
             },
             None => {
-                stop();
+                M::stop();
                 unreached()
             },
         };
@@ -304,7 +293,7 @@ fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
             ((d, values.cr8), Ghost(l))
         },
         None => {
-            stop();
+            M::stop();
             unreached()
         },
     }
@@ -336,7 +325,7 @@ fn check_clean<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 's
         !(shut && dirty),
 {
     if shut && dirty {
-        stop();
+        M::stop();
     }
 }
 
@@ -383,7 +372,7 @@ fn side_values<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 's
             (values, d, Ghost(l))
         },
         None => {
-            stop();
+            M::stop();
             unreached()
         },
     }
@@ -458,7 +447,7 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
             (ok, d, Ghost(l), Ghost(m))
         },
         None => {
-            stop();
+            M::stop();
             unreached()
         },
     }
@@ -510,7 +499,7 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
             (state, d, Ghost(l))
         },
         None => {
-            stop();
+            M::stop();
             unreached()
         },
     }
@@ -582,7 +571,7 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
             (ok, d, Ghost(l), Ghost(m))
         },
         None => {
-            stop();
+            M::stop();
             unreached()
         },
     }
@@ -823,7 +812,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         {
             let writer = directory.writer(p as u64);
             if writer.is_none() {
-                stop();
+                M::stop();
             }
             let Tracked(writer) = writer.unwrap();
             proof {
@@ -1243,7 +1232,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
     fn open(&mut self, p: u16) {
         if p as usize >= self.phases.len() {
-            stop();
+            M::stop();
         }
         let ghost before = *self;
         self.phases.set(p as usize, directory::Phase::Setup);
@@ -2024,7 +2013,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         return Err(Running { cpu: cpu as u32 });
                     },
                     Err(_) => {
-                        stop();
+                        M::stop();
                         unreached()
                     },
                 }
@@ -2106,7 +2095,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             // and its `Host`, since the port last held it, so a mismatch is the directory's or the
             // glue's.
             if !c.get().limits.same(&lim) || c.get().apic != stage {
-                stop();
+                M::stop();
             }
             let ghost vp = before.vps_of(p as nat)[i as nat];
             let ghost mut vp2 = vp;
@@ -2172,7 +2161,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Ok(c) => {
                 // As above, for a record that a dispatch parked.
                 if !c.get().limits.same(&e.limits) || c.get().apic != e.apic {
-                    stop();
+                    M::stop();
                 }
                 let ghost vp = before.vps_of(p as nat)[i as nat];
                 let ghost mut vp2 = refreshed(vp, e.limits.features, c.record());
@@ -2220,7 +2209,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 Err(Running { cpu: cpu as u32 })
             },
             Err(_) => {
-                stop();
+                M::stop();
                 unreached()
             },
         }
@@ -2285,7 +2274,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         };
         if e.shut {
             // A dispatch ran the VP, so it wasn't parked shut.
-            stop();
+            M::stop();
         }
         let Tracked(t) = e.slot.park_shut(c);
         e.shut = true;
@@ -3294,6 +3283,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             }
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            // Spelled out, as the module's solver missed them under seed 2 (#2291).
+            assert(self.keeps@ == before.keeps@ && self.msrs@ == before.msrs@);
+            assert(self.writers@ == before.writers@);
             assert(self.keeps_wf() && self.writers_wf());
         }
     }

@@ -50,7 +50,8 @@ pub open spec fn child_intercepts(forced: Intercepts) -> Intercepts {
 
 /// What the port needs of hv beside the directory's records, which hv's glue implements: a new
 /// control block and the exits that the CPUs force, on which the verified `child_block` builds a
-/// child VP's control block, the root's memory, the CPU's CPUID, the TSC, and host RAM.
+/// child VP's control block, the root's memory, the CPU's CPUID, the TSC, and host RAM, and a way
+/// to stop, whose verified default hv keeps.
 pub trait Blocks<B: ControlBlock> {
     /// The capabilities of hv's CPUs, which every CPU that runs a VP has.
     spec fn caps() -> Caps;
@@ -157,6 +158,19 @@ pub trait Blocks<B: ControlBlock> {
     /// (hv-partition's `SpaceMemory`), each word at most once per call (hv-guest's `Memo`), since
     /// the child may write its RAM meanwhile.
     fn ram() -> Self::Ram;
+
+    /// Stops hv on this CPU for good: the directory contradicts the port. hv keeps this verified
+    /// loop; a host test's implementation panics instead, so that a test that reaches it fails
+    /// rather than hangs.
+    #[verifier::exec_allows_no_decreases_clause]
+    #[allow(clippy::empty_loop, reason = "verified code has no spin-loop hint, and the CPU stops here")]
+    fn stop()
+        ensures
+            false,
+    {
+        loop {
+        }
+    }
 }
 
 /// A child VP's control block in the frame at physical address `region`, inactive and never

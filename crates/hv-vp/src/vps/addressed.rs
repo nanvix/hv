@@ -13,7 +13,7 @@ use hv_spec::state::{Receipt, Vp};
 use hv_virt::block::ControlBlock;
 use vstd::prelude::*;
 
-use super::{Blocks, Children, Record, Records, check_clean, key, stop, unreached};
+use super::{Blocks, Children, Record, Records, check_clean, key, unreached};
 use crate::apic::send::Entries;
 #[cfg(verus_only)]
 use crate::directory::slot::addressed::spec::at;
@@ -81,7 +81,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             Some(h) => h,
             None => {
                 // As in `side`, a live finalized stage B VP without a side contradicts the port.
-                stop();
+                M::stop();
                 unreached()
             },
         };
