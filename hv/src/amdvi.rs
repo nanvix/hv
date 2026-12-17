@@ -219,6 +219,9 @@ fn log_viommu(device_id: u16, block: &viommu::Block) {
 
 /// The configuration space of the function at the DeviceID that it holds, on segment 0, through
 /// the configuration ports, for hv-iommu's `viommu::find`, which reads only doublewords below 100h.
+/// Its reads see one configuration space (`Config::word`), as `find`'s proof takes: `parse` walks
+/// the list on the bootstrap processor, before hv starts the others or writes the function's
+/// registers.
 struct Ports(u16);
 
 impl Config for Ports {

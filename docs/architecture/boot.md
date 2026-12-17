@@ -266,17 +266,22 @@ every IOMMU would take other devices' registers from the root.
 An IOMMU that has the virtualized IOMMU (vIommuSup, MMIO 0030h) decodes two more MMIO regions, which firmware places
 (§2.10.2): the Virtual Function MMIO region, a 4-KByte page for each of the 64K GuestIDs, 256 MBytes (§3.6), and the
 Virtual Function Control MMIO region, 64 bytes for each, 4 MBytes (§3.5). hv never enables the vIOMMU (step 4), and
-keeps both regions from the root like the register windows, so that nothing rests on what accesses to them do while
-it's off.
+keeps the regions that firmware enabled from the root like the register windows, so that nothing rests on what
+accesses to them do while it's off.
 - **Where they lie:** their bases are in a vendor-specific capability block of the IOMMU's function (CapID 09h,
   CapType 01h), each with an Enable bit, which makes the IOMMU decode the region at its base and locks the base
-  (§3.3). While it checks the function, before the frame table, hv walks the function's capability list through the
-  configuration ports, from the Capabilities Pointer through each capability's pointer, and reads each such block's
-  base registers.
+  (§3.3). *hv's reading:* the Enable bits are bit 0 of the block's Offsets 08h and 10h, the bases' low halves, which
+  §3.3's base fields name at offsets 110h and 118h, not the block's. While it checks the function, before the frame
+  table and on the bootstrap processor alone, hv walks the function's capability list through the configuration
+  ports, from the Capabilities Pointer through each capability's pointer, and reads each such block's base
+  registers. `viommu::find`'s proof shows that it takes every such block on the list, or refuses the list.
 - **What hv keeps:** each region that firmware enabled, whole, which the frame table makes hv's, so that neither the
-  root's nested tables nor the identity domain map it. A disabled region doesn't decode, and only a configuration
-  write enables it, which hv never makes, and the root can't, since hv hides the function
-  ([below](#amd-vi-first)), as amdvi-boot checks (#2123): hv keeps nothing for it, whatever base it holds.
+  root's nested tables nor the identity domain map it. *hv's reading:* a region whose Enable is clear doesn't
+  decode, since §3.3 says only what a set Enable does. Only a configuration write enables it, which hv never makes,
+  and the root can't, since hv hides the function ([below](#amd-vi-first)): the verified port policy drops the
+  root's configuration writes to it (`lemma_config_hidden`, which #2138 would check at run time), and amdvi-boot
+  checks that the root can't reach it through the ports or its ECAM page (#2123). hv keeps nothing for a disabled
+  region, whatever base it holds.
 - **What hv refuses:** an IOMMU that reports the vIOMMU without such a block (above), whose regions it couldn't find.
   hv's log records each block's regions, or that the function has none. QEMU's AMD IOMMU has no vIOMMU, so only host
   tests and a run on AMD hardware cover a block (#2073).
