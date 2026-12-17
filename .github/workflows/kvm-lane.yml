@@ -25,7 +25,7 @@ on:
       images:
         description: >-
           Scenarios that boot the Linux images, for Intel jobs, separated by spaces (empty for the
-          lane's list; none for none, which builds no images unless svm-images is none too). A name
+          lane's list; none for none, which builds no images if svm-images is none too). A name
           with :release boots hv's release build
         type: string
         default: ""
