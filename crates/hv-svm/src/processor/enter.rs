@@ -547,6 +547,67 @@ impl<H: Port + Reentry> Runner<H> {
         }
     }
 
+    /// Enters the guest once (`Runner::enter_once`), with step `armed`, and with the processor's
+    /// kick of itself where `kick`, from a block that the run keeps at each entry
+    /// (`spec::looping`), and routes the exit (`after_exit`). Where the VMRUN left nothing to keep,
+    /// the run ends: with the gate's hold before anything ran, which puts back `first`, at the
+    /// run's first entry (not `again`), and otherwise as hv's NMI, a triple fault, or an
+    /// unsupported exit (`held`). It's a function of its own, apart from `run`'s loop, whose query
+    /// took 85% of rlimit 10 with it (#2355).
+    #[allow(clippy::too_many_arguments, reason = "the step, the kick, the start, and ghosts")]
+    #[verifier::spinoff_prover]
+    fn enter_route(
+        &mut self,
+        block: &mut Block,
+        armed: Option<Armed>,
+        kick: bool,
+        again: bool,
+        start: &Start,
+        first: &Snapshot,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (n: Next)
+        requires
+            looping(r0, *old(self), b0, *old(block), armed),
+            child_kept(start.child, start.debugctl, start.halted, old(block).guest()),
+            start.child == b0.placement().child,
+            start.debugctl == b0.guest().reg(Reg::DebugCtl),
+            start.halted == (b0.guest().activity == Activity::Halted),
+            holds(*first, b0),
+        ensures
+            n matches Next::Done(info) ==> ran_on(r0, *final(self), b0, *final(block), info),
+            n matches Next::Again { armed: a, .. } ==> {
+                &&& looping(r0, *final(self), b0, *final(block), a)
+                &&& child_kept(start.child, start.debugctl, start.halted, final(block).guest())
+            },
+    {
+        let (outcome, s, taken) = self.enter_once(block, armed, kick);
+        proof {
+            if !(outcome is Exited) {
+                lemma_same(*block, taken@);
+            }
+        }
+        match outcome {
+            Ran::Gated => {
+                if !again {
+                    return Next::Done(self.not_run(block, first, Ghost(r0), Ghost(b0)));
+                }
+                Next::Done(self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0)))
+            },
+            Ran::Broken(e) => {
+                // The put-back restored the code of the exit before. The failing VMRUN's is the
+                // one that `e` carries, which `held` reports in 32 bits, and a triple fault's is
+                // VMEXIT_SHUTDOWN.
+                let code = match e {
+                    Exit::Unsupported { reason } => reason as u64,
+                    _ => VMEXIT_SHUTDOWN,
+                };
+                Next::Done(self.held(block, armed, e, code, Ghost(r0), Ghost(b0)))
+            },
+            Ran::Exited => self.after_exit(block, armed, start, &s, taken, Ghost(r0), Ghost(b0)),
+        }
+    }
+
     /// Runs `block`'s guest until an exit that hv-virt's interface sees (`spec::ran_on`), as
     /// `Processor::enter` asks, but for the processor's tags, to which the caller adds the block's
     /// nested root.
@@ -618,32 +679,16 @@ impl<H: Port + Reentry> Runner<H> {
                     Window::Wait => {},
                 }
             }
-            let (outcome, s, taken) = self.enter_once(block, armed, kick);
-            proof {
-                if !(outcome is Exited) {
-                    lemma_same(*block, taken@);
-                }
-            }
-            match outcome {
-                Ran::Gated => {
-                    if !again {
-                        return self.not_run(block, &first, Ghost(r0), Ghost(b0));
-                    }
-                    return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
-                },
-                Ran::Broken(e) => {
-                    // The put-back restored the code of the exit before. The failing VMRUN's is the
-                    // one that `e` carries, which `held` reports in 32 bits, and a triple fault's is
-                    // VMEXIT_SHUTDOWN.
-                    let code = match e {
-                        Exit::Unsupported { reason } => reason as u64,
-                        _ => VMEXIT_SHUTDOWN,
-                    };
-                    return self.held(block, armed, e, code, Ghost(r0), Ghost(b0));
-                },
-                Ran::Exited => {},
-            }
-            match self.after_exit(block, armed, &start, &s, taken, Ghost(r0), Ghost(b0)) {
+            match self.enter_route(
+                block,
+                armed,
+                kick,
+                again,
+                &start,
+                &first,
+                Ghost(r0),
+                Ghost(b0),
+            ) {
                 Next::Done(info) => return info,
                 Next::Again { armed: a, may_kick: k } => {
                     armed = a;
