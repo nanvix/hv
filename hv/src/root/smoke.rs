@@ -37,8 +37,8 @@
 //! writes are dropped; and the SVM instructions, VMMCALL aside, raise #UD. Once all have, the
 //! bootstrap processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if
 //! a check failed. Where hv hides PCI functions from the root, the AMD IOMMUs', it checks first that
-//! it can't reach them, and then ends the run with a write that hv takes as a root failure
-//! (`hiding`).
+//! it can't reach them, and then ends the run with a write that hv takes as a root failure, where
+//! hv reads back a hidden function's register that the root wrote (`hiding`).
 
 mod hiding;
 
@@ -59,6 +59,8 @@ use crate::backend::RootBackend;
 use crate::log::{error, info};
 use crate::percpu::{self, Role};
 use crate::{memory, stop};
+
+pub(super) use hiding::observe;
 
 /// Where the program keeps its data in its page: the variable-range MTRR that it sets and clears,
 /// as the MSR of its IA32_MTRR_PHYSBASEn (a doubleword, 0 if there's none to use) and the values

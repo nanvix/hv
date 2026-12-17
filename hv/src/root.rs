@@ -618,7 +618,13 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
                 Exit::CrAccess { cr: 0, .. } => {
                     reset(index, "its CR0 write would switch to PAE paging")
                 }
-                exit => stop::fatal(|| error!("root vCPU {index}: exit {exit:?}: resetting")),
+                exit => {
+                    // root-smoke ends its hiding checks with such a root failure, once the root
+                    // has written a hidden function through the ports.
+                    #[cfg(feature = "test-root")]
+                    smoke::observe();
+                    stop::fatal(|| error!("root vCPU {index}: exit {exit:?}: resetting"))
+                }
             },
             Next::Other => {
                 if info.exit == Exit::Nmi {

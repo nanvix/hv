@@ -11,9 +11,13 @@
 //!   reading back as written, in each byte and word of CONFIG_DATA at its first register, and in
 //!   AMD's extended form of CONFIG_ADDRESS, whose bits 27:24 extend the register number; and through
 //!   ECAM, in every doubleword of its page. It still does after the root writes 0 through the ports
-//!   to every doubleword, the capability block's base and Enable among them, then a byte and a word.
-//!   QEMU's capability registers are read-only, so the run doesn't tell writes that hv drops from
-//!   writes that the function ignores: hv-partition's `lemma_config_hidden` proves the former.
+//!   to every doubleword, the capability block's base and Enable among them, then a byte and a word
+//!   to the command register, and a word to the status register. QEMU's capability registers are
+//!   read-only, so the word that the root writes to the command register, which takes writes, is
+//!   hv's pick: the first function's value with Interrupt Disable flipped. At the root failure that
+//!   ends the run, before hv stops, hv reads that register back itself (`observe`) and logs it, and
+//!   amdvi-boot checks that it still reads what it read before the root ran: a build that
+//!   forwarded the root's writes would log hv's pick.
 //! - Last, the vCPU says on COM2, the root's console, which checks passed, and writes the first
 //!   function's command register through its ECAM page, which hv maps read-only: the write faults,
 //!   a root failure, with which hv ends the run. A failed check, or a write that doesn't fault,
@@ -21,22 +25,25 @@
 
 use core::arch::global_asm;
 use core::ptr;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use hv_abi::boot::PAGE_SIZE;
 
 use super::{CHECKS_CODE, CHECKS_STACK, EXIT_PORT, FAIL};
 use crate::log::{error, info};
+use crate::root::platform;
 use crate::stop;
 
 /// Where the checks keep their data in the program's page, between T3's data and T3's code: the
 /// address of their code (a doubleword, 0 where hv hides no function), segment 0's ECAM base for
-/// bus 0 (a doubleword), the number of functions that hv hides (a word), and their DeviceIDs
-/// (words), at most `MAX_HIDDEN` of them.
+/// bus 0 (a doubleword), the number of functions that hv hides (a word), the value that the root
+/// writes to their command registers through the ports (a word), and their DeviceIDs (words), at
+/// most `MAX_HIDDEN` of them.
 pub(super) const ENTRY: u64 = 0x898;
 const ECAM: u64 = 0x89c;
 const HIDDEN: u64 = 0x8a0;
-const HIDDEN_IDS: u64 = 0x8a2;
+const COMMAND: u64 = 0x8a2;
+const HIDDEN_IDS: u64 = 0x8a4;
 const MAX_HIDDEN: usize = ((CHECKS_CODE - HIDDEN_IDS) / 2) as usize;
 
 /// The functions of a bus, 32 devices of 8 each, which the root's enumeration reads.
@@ -47,6 +54,12 @@ const FUNCTIONS: u64 = 256;
 const ENABLE: u32 = 1 << 31;
 const FUNCTION_STEP: u32 = 1 << 8;
 const EXTENDED: u32 = 1 << 24;
+
+/// The doubleword of the command register, at 04h, and the command register's Interrupt Disable,
+/// which the root's write flips: a bit that QEMU's PCI functions take, and that does nothing on
+/// QEMU's AMD IOMMU, whose interrupts are MSIs.
+const COMMAND_REGISTER: u32 = 4;
+const INTERRUPT_DISABLE: u16 = 1 << 10;
 
 global_asm!(
     ".pushsection .rodata.hv_root_smoke_hiding, \"a\"",
@@ -87,8 +100,9 @@ global_asm!(
     "call 7f",
     ".asciz \"root-smoke: no function on bus 0 has an IOMMU's class, through the ports or ECAM\\n\"",
     // Each hidden function reads all ones, before and after the root writes 0 to each of its
-    // doublewords through the ports, then a byte to its command register and a word to its status
-    // register.
+    // doublewords through the ports, then a byte and a word to its command register, the word
+    // hv's pick, which differs from what the first function's register holds, and a word to its
+    // status register.
     "call 5f",
     "xor esi, esi",
     "3:",
@@ -115,7 +129,10 @@ global_asm!(
     "mov dx, {config_data}",
     "xor eax, eax",
     "out dx, al",
+    "mov ax, word ptr [edi + {command}]",
+    "out dx, ax",
     "add dx, 2",
+    "xor eax, eax",
     "out dx, ax",
     "inc esi",
     "jmp 3b",
@@ -243,6 +260,7 @@ global_asm!(
     functions = const FUNCTIONS,
     ecam = const ECAM,
     hidden = const HIDDEN,
+    command = const COMMAND,
     ids = const HIDDEN_IDS,
     page_bytes = const PAGE_SIZE,
     exit = const EXIT_PORT,
@@ -258,15 +276,41 @@ unsafe extern "C" {
 /// Segment 0's ECAM frame for bus 0, which hv's hiding gives at boot (`keep`), or 0 if none.
 static ECAM_FRAME: AtomicU64 = AtomicU64::new(0);
 
+/// The DeviceID plus 1 of the function whose command register hv reads back once the root has
+/// written it (`observe`), the first that the root checks, or 0 if none.
+static OBSERVED: AtomicU32 = AtomicU32::new(0);
+
 /// Keeps segment 0's ECAM frame for bus 0, `ecam`, from what hv hides from the root.
 pub(super) fn keep(ecam: Option<u64>) {
     ECAM_FRAME.store(ecam.unwrap_or(0), Ordering::Relaxed);
 }
 
+/// Logs the command register of the first function that the root checks, if any, which hv reads
+/// itself, once the root has written it through the ports: hv dropped the root's writes if it
+/// reads the value that `place` logged, not the root's.
+pub(in crate::root) fn observe() {
+    if let Some(device_id) = OBSERVED.load(Ordering::Relaxed).checked_sub(1) {
+        info!(
+            "root-smoke: after the root's writes, PCI function {device_id:#06x}'s command register \
+             reads {:#06x}",
+            command(device_id as u16)
+        );
+    }
+}
+
+/// The command register of the function at DeviceID `device_id`, through hv's own configuration
+/// access.
+fn command(device_id: u16) -> u16 {
+    let address = ENABLE | (u32::from(device_id) * FUNCTION_STEP) | COMMAND_REGISTER;
+    platform::read_config(address) as u16
+}
+
 /// Writes the checks into the program's page, at `page`, whose address is `base`, for the PCI
 /// functions that the root's port policy hides, `hidden`: their code past T3's checks' code, which
-/// ends at offset `end`, and their data, with the ECAM frame that `keep` kept. Where hv hides no
-/// function, the program ends the run with T3's checks. Logs each function that the root checks,
+/// ends at offset `end`, and their data, with the ECAM frame that `keep` kept, and the value that
+/// the root writes to their command registers, which differs from the first function's in
+/// Interrupt Disable. Where hv hides no function, the program ends the run with T3's checks. Logs
+/// each function that the root checks, and the first one's command register and the root's value,
 /// and stops hv where the checks can't fit or can't reach an ECAM page that they read, bus 0's and
 /// the hidden functions', which must lie below 4 GiB.
 ///
@@ -296,6 +340,10 @@ pub(super) unsafe fn place(page: *mut u8, base: u64, end: u64, hidden: &[u16]) {
     if at + len as u64 > PAGE_SIZE - CHECKS_STACK {
         stop::fatal(|| error!("root-smoke: the hiding checks overlap their stack"));
     }
+    let first = hidden[0];
+    let before = command(first);
+    let written = before ^ INTERRUPT_DISABLE;
+    OBSERVED.store(u32::from(first) + 1, Ordering::Relaxed);
     // SAFETY: as the caller guarantees; the checks end below their stack, and their data lies
     // between T3's data and T3's code.
     unsafe {
@@ -303,6 +351,7 @@ pub(super) unsafe fn place(page: *mut u8, base: u64, end: u64, hidden: &[u16]) {
         super::write(page, ENTRY, base + at, 4);
         super::write(page, ECAM, ecam, 4);
         super::write(page, HIDDEN, hidden.len() as u64, 2);
+        super::write(page, COMMAND, written.into(), 2);
         for (i, &device_id) in hidden.iter().enumerate() {
             super::write(page, HIDDEN_IDS + 2 * i as u64, device_id.into(), 2);
         }
@@ -314,4 +363,8 @@ pub(super) unsafe fn place(page: *mut u8, base: u64, end: u64, hidden: &[u16]) {
             ecam + u64::from(device_id) * PAGE_SIZE
         );
     }
+    info!(
+        "root-smoke: PCI function {first:#06x}'s command register reads {before:#06x}, and the \
+         root writes {written:#06x} to it through the ports"
+    );
 }

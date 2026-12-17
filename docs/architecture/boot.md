@@ -281,9 +281,9 @@ accesses to them do while it's off.
   root's nested tables nor the identity domain map it. *hv's reading:* a region whose Enable is clear doesn't
   decode, since §3.3 says only what a set Enable does. Only a configuration write enables it, which hv never makes,
   and the root can't, since hv hides the function ([below](#amd-vi-first)): the verified port policy drops the
-  root's configuration writes to it (`lemma_config_hidden`, which #2138 would check at run time), and amdvi-boot
-  checks that the root can't reach it through the ports or its ECAM page (#2123). hv keeps nothing for a disabled
-  region, whatever base it holds.
+  root's configuration writes to it (`lemma_config_hidden`, which amdvi-boot checks at run time on the function's
+  command register, #2138), and amdvi-boot checks that the root can't reach it through the ports or its ECAM page
+  (#2123). hv keeps nothing for a disabled region, whatever base it holds.
 - **What hv refuses:** an IOMMU that reports the vIOMMU without such a block (above), whose regions it couldn't find.
   hv's log records each block's regions, or that the function has none. QEMU's AMD IOMMU has no vIOMMU, so only host
   tests and a run on AMD hardware cover a block (#2073).
