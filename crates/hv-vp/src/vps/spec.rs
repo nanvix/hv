@@ -157,6 +157,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         self.present(p, i) && self.entry(p, i).shut
     }
 
+    /// The port's view of VP `i` of partition `p` is fresh: the partition is finalized, and the
+    /// lock holder holds the VP, whose hold refreshed the view, or the port parked the VP shut
+    /// itself, with a view that isn't stale. No dispatch has run the VP since, so only then may a
+    /// dirty APIC side stop hv (`check_clean`). A VP that FinalizePartition parked, until the
+    /// port's first hold of it, and one whose run shut it down, which the glue parks shut with a
+    /// stale view (`park_shut`), aren't fresh.
+    pub(super) open spec fn fresh(&self, p: nat, i: nat) -> bool {
+        &&& self.present(p, i)
+        &&& self.phases@[p as int] == directory::Phase::Finalized
+        &&& self.holds_vp(p, i) || (self.entry(p, i).shut && !self.entry(p, i).stale)
+    }
+
     /// The port owns the record of VP `i` of partition `p`: the partition is in setup, or the
     /// lock holder holds the VP.
     pub(super) open spec fn owned(&self, p: nat, i: nat) -> bool {
