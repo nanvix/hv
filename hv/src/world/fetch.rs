@@ -45,8 +45,8 @@ impl ChildPort {
     /// (`root::frame_kind`). An unaligned `gpa`, which the contract excludes, isn't.
     ///
     /// It must not run inside another `shootdown::withheld`, which stops hv where uses nest: the
-    /// fetch runs within the processor's handling of an exit, outside DispatchVp's check of a
-    /// spurious nested fault, the dispatch's only `withheld`.
+    /// fetch runs within the processor's handling of an exit, outside the dispatch's two: its check
+    /// of a spurious nested fault and its read of a fast call's input.
     ///
     /// # Safety
     ///

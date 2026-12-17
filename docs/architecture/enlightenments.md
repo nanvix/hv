@@ -272,8 +272,10 @@ sequenceDiagram
 - The run serves a VMCALL whose code the partition's hypercall policy lists (`child::fast`), as hv-spec's
   `Exit::FastCall` has it: it reads the input page, decodes the call, marks and kicks its targets, with every VP for
   `HV_FLUSH_ALL_PROCESSORS`, ends the flush, returns from the call past the VMCALL, and invalidates the caller's own
-  translations if its mark was set, all before the VP runs again. No policy lists a call until the hypercall policy
-  comes, and hv's `Host` reads neither the input page nor the XMM registers until then.
+  translations if its mark was set, all before the VP runs again. hv's `Host` reads the XMM registers by an XSAVEC
+  of SSE's component, and the input page through the child's nested tables under `shootdown::withheld`, as the
+  spurious-fault check walks them, only where they map it readable, write-back, to the root's RAM. No policy lists a
+  call until the hypercall policy comes, so hv serves none until then.
 - It needs no vLAPIC, so this fast path comes first, with the hypercall page.
 
 ### IPIs

@@ -16,6 +16,7 @@
 use core::cell::UnsafeCell;
 use core::ptr::{addr_of, addr_of_mut};
 
+use hv_abi::boot::PAGE_SIZE;
 use hv_abi::hypercall::Status;
 use hv_abi::message::{
     AccessType, ApicEoi, ExecutionState, HypercallIntercept, InterceptHeader,
@@ -27,8 +28,10 @@ use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, Segmen
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
 use hv_ept::child as ept;
+use hv_ept::mtrr::Kind;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
+use hv_paging::nested::{MemType, Nested};
 use hv_partition::root::msr::Vendor;
 use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
@@ -61,6 +64,7 @@ use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::ports::space;
+use crate::root::frame_kind;
 use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, tsc, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
@@ -918,18 +922,76 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         }
     }
 
-    // No partition's hypercall policy lists a call until the policy's item (#2346), so the run
-    // serves none, and reads neither the VP's XMM registers nor a call's input until then.
+    // No partition's hypercall policy lists a call until the policy's item (#2346), which keeps
+    // the codes that SetHypercallPolicy takes, so the run serves none until then.
     fn fast_call(&self, _: u16) -> bool {
         false
     }
 
     fn xmm(&self) -> [u128; 6] {
-        [0; 6]
+        // The CPU holds the VP's XMM registers between `enter` and `leave`, and hv uses no XSAVE
+        // state of its own, so XSAVEC of SSE's component (bit 1) saves them: their bytes at 160,
+        // or none, which leaves them zeros, SSE's initial configuration, where XSTATE_BV says so.
+        #[repr(C, align(64))]
+        struct Sse([u8; 576]);
+        const SSE: u64 = 1 << 1;
+        let mut area = Sse([0; 576]);
+        let xcr0 = cpu::xgetbv();
+        // SAFETY: XCR0 with SSE's component is one that XSETBV takes for a value that it took,
+        // whose x87 bit is set, and that the CPU supports (`world::xsave_areas` checks that the
+        // CPUs manage SSE through XSAVE); setting it back to the VP's XCR0 keeps the registers, as
+        // `enter`'s does after its XRSTOR. The area is 64-byte aligned, this CPU's own, and
+        // fits SSE's component in the compacted format: the legacy region and the header, 576
+        // bytes, since the RFBM holds no component from 2 up.
+        unsafe {
+            if xcr0 & SSE == 0 {
+                cpu::xsetbv(xcr0 | SSE);
+            }
+            cpu::xsavec(area.0.as_mut_ptr(), SSE);
+            if xcr0 & SSE == 0 {
+                cpu::xsetbv(xcr0);
+            }
+        }
+        core::array::from_fn(|k| {
+            u128::from_le_bytes(core::array::from_fn(|b| area.0[160 + 16 * k + b]))
+        })
     }
 
-    fn read_input(&mut self, _: u64, _: u64, _: &mut [u8; 4096]) -> bool {
-        false
+    fn read_input(&mut self, gpa: u64, len: u64, input: &mut [u8; 4096]) -> bool {
+        // hv-vp's `call::input_span` keeps the input within one page; a span that isn't reads
+        // nothing.
+        if len > PAGE_SIZE - gpa % PAGE_SIZE {
+            return false;
+        }
+        let root = self.nested_root;
+        // As `spurious`' walk, which this never runs within: the CPU holds its shootdown refresh
+        // back (`shootdown::withheld`), so the table and the frame that the walk finds stay the
+        // child's until the copy ends (`world::fetch`).
+        shootdown::withheld(|| {
+            // SAFETY: the walk reads only the child's nested tables, from their root, and it
+            // ends, with the copy, within `withheld`, before the CPU refreshes its shootdown
+            // generation.
+            let load = unsafe { space::direct_load() };
+            let Some((pa, attrs)) = ept::lookup_in::<K::Nested, _>(&load, root, gpa) else {
+                return false;
+            };
+            let write_back = matches!(K::Nested::memtype_of(attrs), Some(MemType::WriteBack));
+            if !K::Nested::rights_of(attrs).read
+                || !write_back
+                || frame_kind(pa / PAGE_SIZE) != Some(Kind::Ram)
+            {
+                return false;
+            }
+            let from = memory::virt(pa).cast_const();
+            for (k, byte) in input.iter_mut().take(len as usize).enumerate() {
+                // SAFETY: the input is within `gpa`'s page, as checked above, which a page maps at
+                // the same offset in `pa`'s frame: the root's RAM, which hv's direct map covers,
+                // as `world::fetch` reads it. The child or the root may write it meanwhile, so
+                // each byte is loaded once, volatile.
+                *byte = unsafe { from.add(k).read_volatile() };
+            }
+            true
+        })
     }
 
     fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {
