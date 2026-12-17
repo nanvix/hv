@@ -2,7 +2,7 @@
 # Licensed under the MIT License.
 
 # root-dma-isolation under SVM, over QEMU's AMD IOMMU (docs/architecture/svm-backend.md, A6): hv boots
-# the root test payloads (tests/payloads) as its root under SVM, through the `svm-root` switch, as in
+# the root test payloads (tests/payloads) as its root under SVM, which AMD's CPU picks, as in
 # svm-root-payloads, on a machine with QEMU's edu device, whose DMA engine the payloads' dma case
 # drives. The case copies a page of the root's by DMA, then deposits the page in hv's pool and aims
 # a DMA read and a DMA write at it. The AMD IOMMU blocks both and logs an IO_PAGE_FAULT for each in
@@ -20,7 +20,7 @@ debug-exit = 0x20
 svm = true
 iommu = "amd"
 smp = 4
-hv-features = ["svm-root", "test-dma"]
+hv-features = ["test-dma"]
 # edu in slot 4 makes DeviceID 0x0020: xtask adds the IOMMU first, at 00:02.0, and the ESP's NVMe
 # disk takes slot 3. Its DMA takes 64-bit addresses: by default, edu keeps their low 28 bits.
 qemu-args = ["-device", "edu,addr=04.0,dma_mask=0xffffffffffffffff"]
