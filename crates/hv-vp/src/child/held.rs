@@ -14,22 +14,22 @@ use hv_shootdown::partition::Kick;
 use super::ApicBus;
 use crate::apic::history::LocalHistory;
 use crate::apic::{LocalCell, LocalPred};
-use crate::directory::Records;
 use crate::directory::ipi::Trace;
 #[cfg(verus_keep_ghost)]
 use crate::directory::ipi::spec::reported;
 use crate::directory::slot::Claim;
+use crate::directory::{Records, VP_WORDS};
 
 verus! {
 
 /// The APIC bus of a dispatch that holds the bus's slot (`ApicBus::holds`) and checked the bus well
 /// formed (`ApicBus::wf`), for the holds of the VP's APIC side and the ICR sends of the dispatch
 /// and of the run that it starts while it holds the slot. They take from it only the held slot's
-/// side (`local`), the VP's index (`vp`), its stale mark (`take_stale`), and sends within the
-/// bus's partition (`send_ipi`), with no proof of their own that it's well formed, and never the
-/// bus itself, whose fields are private: so verified code can't point them at another slot's side,
-/// or another partition. It doesn't borrow the claim, from which the dispatch takes the VP's record
-/// for the run, so it mustn't outlive it (#2301).
+/// side (`local`), the VP's index (`vp`), its stale mark (`take_stale`), its remote TLB flushes
+/// (`flush`, `finish_flush`), and sends within the bus's partition (`send_ipi`), with no proof of
+/// their own that it's well formed, and never the bus itself, whose fields are private: so verified
+/// code can't point them at another slot's side, or another partition. It doesn't borrow the claim,
+/// from which the dispatch takes the VP's record for the run, so it mustn't outlive it (#2301).
 pub struct HeldBus<'b, 'a, R, M: Records<R>, K: Kick> {
     bus: &'b ApicBus<'a, R, M, K>,
 }
@@ -86,6 +86,25 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             use_type_invariant(self);
         }
         self.bus.take_stale()
+    }
+
+    /// Flushes the VPs of `targets` in the bus's partition, for the bus's VP (`Directory::flush`):
+    /// marks them stale, and kicks each other target that another CPU runs out of that run. The
+    /// VP ends its flush with `finish_flush`.
+    pub fn flush(&self, targets: &[u64; VP_WORDS]) {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.flush(targets)
+    }
+
+    /// Ends the bus's VP's flush (`Directory::finish_flush`): true if the VP drops its
+    /// translations before it resumes.
+    pub fn finish_flush(&self) -> bool {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.finish_flush()
     }
 
     /// Sends `icr`, a completed x2APIC ICR of the bus's VP, to the VPs of the bus's partition
