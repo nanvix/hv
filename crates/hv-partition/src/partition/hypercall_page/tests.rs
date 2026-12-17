@@ -92,6 +92,7 @@ fn a_guest_os_id_write_takes_any_value_and_keeps_the_hypercall_msr() {
 #[test]
 fn a_hypercall_msr_write_sets_the_msr_and_writes_the_page_where_it_moves() {
     let mut t = table();
+    let writes = t.vps.word_writes.len();
     assert!(
         t.write_page_msr(1, MSR_HYPERCALL, enabled(0x10), Ghost::assume_new())
             .0
@@ -99,6 +100,10 @@ fn a_hypercall_msr_write_sets_the_msr_and_writes_the_page_where_it_moves() {
     assert_eq!(page_msrs(&t), (0, enabled(0x10)));
     let code = tlfs::hypercall_code(tlfs::VMCALL);
     assert_eq!(written(&t, 0x20).unwrap()[..code.len()], code);
+    // hv writes the page before the VP directory's words take the MSR, so that a VP that reads
+    // the MSR there finds the page written.
+    assert_eq!(t.vps.hypercall_pages.borrow()[..], [(0x20, writes)]);
+    assert_eq!(t.vps.word_writes.len(), writes + 1);
 }
 
 #[test]

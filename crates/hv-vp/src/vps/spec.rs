@@ -306,6 +306,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             )
     }
 
+    /// The port holds the right to write each partition slot's words in the directory, with no
+    /// write open (`Directory::set_words`).
+    pub(super) open spec fn writers_wf(&self) -> bool {
+        forall|p: nat|
+            p < self.phases@.len() ==> #[trigger] self.writers@.contains_key(p)
+                && self.directory.writes(p, self.writers@[p])
+    }
+
     /// The port's invariant.
     pub(super) open spec fn inv(&self) -> bool {
         &&& self.directory.wf()
