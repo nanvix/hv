@@ -22,6 +22,7 @@ use hv_hwspec::iotlb::{
     dma_may_access, ss_may_cache, ss_usable_for, ss_walk_from_reaches, ss_walk_reaches,
 };
 use hv_hwspec::vtd::{ContextEntry, context_aw, context_did, context_entry, context_tt};
+use hv_paging::table::proofs::lemma_agrees_submap;
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod;
 
 mod takeover;
@@ -505,26 +506,6 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             self.mapped() + self.stale(),
             new.mapped() + new.stale(),
         );
-    }
-}
-
-/// Physical memory that holds the frames of `big` with their entries holds those of `small`,
-/// which `big` holds.
-pub(crate) proof fn lemma_agrees_submap(
-    pm: PhysMem,
-    big: Map<u64, Seq<u64>>,
-    small: Map<u64, Seq<u64>>,
-)
-    requires
-        agrees(pm, big),
-        small.submap_of(big),
-    ensures
-        agrees(pm, small),
-{
-    assert forall|t: u64, i: u64|
-        #![trigger small[t][i as int]]
-        small.contains_key(t) && i < 512 implies pm(t | (i << 3)) == small[t][i as int] by {
-        assert(big[t][i as int] == small[t][i as int]);
     }
 }
 

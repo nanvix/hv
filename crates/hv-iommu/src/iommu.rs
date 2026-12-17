@@ -35,7 +35,7 @@ use hv_paging::table::spec::agrees;
 
 pub mod port;
 #[cfg(verus_keep_ghost)]
-pub(crate) mod proofs;
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
