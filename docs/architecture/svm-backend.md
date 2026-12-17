@@ -604,6 +604,18 @@ Within the backend:
   makes its accesses to cacheable memory CD (§7.4), but §7.6.2 leaves the L2 and L3 caches' behavior then to the
   model, as for the root's fetch below. A bare-metal AMD run's timing of a child's UC accesses against its WB ones
   (#2073, item 3) stays the hardware confirmation.
+- **hv's own CR0.CD (settled by the APM, #2141):** under SVM, hv's CR0.CD stays clear whatever the root writes. VMX's
+  transitions leave CR0.CD as it is, so there hv's run loop gives the CPU's own CR0 the root's CD after each of the
+  root's CR0 accesses that exit (`root::cache_disable`); SVM's backend skips that copy
+  (`RootBackend::COPIES_CACHE_DISABLE`). VMRUN saves hv's CR0 and loads the root's from the VMCB, and #VMEXIT
+  restores hv's (§15.5.1, §15.6). Under nested paging, the guest's MOV to CR0 changes the guest's copy only, and the
+  VMM's registers "continue to control the second level translations" (§15.25.2), but hv's CR0.CD still reaches the
+  root's accesses: §15.25.9 (§15.25.8 in rev. 3.44) lists gCR0.CD and hCR0.CD among the registers that combine into
+  a guest access's memory type, and "either gCR0.CD or hCR0.CD can disable caching". So the root's own CR0.CD
+  already disables caching for its accesses when it asks, and a copy would only leave both the root and hv uncached
+  until the root's next CR0 access that exits, including after the root cleared its CD with a write that hv-svm
+  completes without that exit. root-smoke's APs set CR0.CD in the CR0 write that enters protected mode, which exits,
+  and hv logs at each AP's INIT that its CPU runs with CR0.CD set under VMX and clear under SVM (`svm-root-smoke`).
 - **The root's fetch across the caches:** the root's fetch port reads the root's RAM through hv's write-back direct
   map under every leaf type but write-combining, uncacheable included, the type of every leaf while the root's MTRRs
   are off ([nested paging](svm-events-and-paging.md#nested-paging)). Where it reads bytes older than the root's last
@@ -611,10 +623,10 @@ Within the backend:
   rewrites an instruction between its exit and the fetch. v0 accepts the two cases where it may:
   - under an uncacheable leaf, a page that the root itself maps write-combining stays write-combining, which doesn't
     probe the caches;
-  - while the root runs with CR0.CD set, or hv does, since hv's run loop takes the root's CR0.CD into the CPU's after
-    the root's CR0 accesses that exit to it, the APM leaves the behavior of the L2 and L3 caches model-dependent
-    (§7.6.2), whatever made an access CD. Linux has CR0.CD set throughout its MTRRs' programming, from before it
-    turns them off until after it turns them back on, and an AP has it from INIT until its start-up code clears it.
+  - while the root runs with CR0.CD set, the APM leaves the behavior of the L2 and L3 caches model-dependent
+    (§7.6.2), whatever made an access CD; hv's own CR0.CD stays clear (above). Linux has CR0.CD set throughout
+    its MTRRs' programming, from before it turns them off until after it turns them back on, and an AP has it from
+    INIT until its start-up code clears it.
     The write-back-only port read in those windows too, except while the MTRRs were off, when it refused the fetch
     and hv reset.
 - **The manual TLB check:** WHPX's nested SVM puts a hypervisor between hv and the CPU's TLB, so only a bare-metal

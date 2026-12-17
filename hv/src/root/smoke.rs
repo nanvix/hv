@@ -12,10 +12,11 @@
 //! forwards. Then it starts every root AP as Linux does, with INIT, INIT de-assert, SIPI, and SIPI
 //! to all but itself through the x2APIC ICR, which hv emulates. Each AP's vCPU starts at the
 //! program's page, notes its x2APIC ID, and switches to long mode as Linux's trampoline does:
-//! protected mode, then CR4.PAE, IA32_EFER.LME, and CR0.PG, under page tables that hv writes beside
-//! the program. hv emulates the CR0 writes that switch modes. The vCPU then sets CR2 and the debug
-//! registers, which no VM transition switches, so hv does in software; counts itself in; and halts
-//! in 64-bit mode with interrupts off, as Linux leaves a CPU that it took offline. Once all have,
+//! protected mode, with CR0.CD set, as RESET leaves it, then CR4.PAE, IA32_EFER.LME, and CR0.PG,
+//! under page tables that hv writes beside the program. hv emulates the CR0 writes that switch
+//! modes. The vCPU then sets CR2 and the debug registers, which no VM transition switches, so hv
+//! does in software; counts itself in; and halts in 64-bit mode with interrupts off, as Linux
+//! leaves a CPU that it took offline. Once all have,
 //! the bootstrap processor's vCPU sets a variable-range MTRR that the root doesn't use, UC over RAM
 //! that it doesn't touch, reads it back, and clears it, while the APs' vCPUs run, and it writes
 //! IA32_MTRR_DEF_TYPE's own value. It then turns the MTRRs off and on again, as Linux's
@@ -24,7 +25,9 @@
 //! that RDMSR, and the WRMSR that turns them on, with the bytes that it fetches through those
 //! pages. Then it brings each AP back as Linux's CPU hotplug does, with
 //! INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart
-//! page, the page below the program's. Each AP's vCPU restarts there in real mode, checks that INIT
+//! page, the page below the program's. At each INIT, hv logs whether the AP's CPU runs with CR0.CD
+//! set (`cache_mode`), which the AP's vCPU still has: it does under VMX, and doesn't under SVM.
+//! Each AP's vCPU restarts in the restart page in real mode, checks that INIT
 //! reset its registers, CR2 and the debug registers among them, and counts itself in again. Once
 //! all have, the bootstrap processor's vCPU enters protected mode with an LMSW, which exits since
 //! it sets PE, and which hv applies with MP and TS, as Linux's 32-bit trampoline does; reads CR0
@@ -214,8 +217,8 @@ global_asm!(
     ".global hv_root_smoke_start",
     "hv_root_smoke_start:",
     ".code16",
-    // An AP's vCPU starts here: it notes its x2APIC ID and switches to protected mode, keeping its
-    // page's address in EDI.
+    // An AP's vCPU starts here: it notes its x2APIC ID and switches to protected mode, with CR0.CD
+    // set, as RESET leaves it, keeping its page's address in EDI.
     "cli",
     "mov ax, cs",
     "mov ds, ax",
@@ -229,7 +232,7 @@ global_asm!(
     "shl edi, 4",
     "lgdt [{gdtr}]",
     "mov eax, cr0",
-    "or eax, 1",
+    "or eax, {pe_cd}",
     "mov cr0, eax",
     "jmp fword ptr [{far32}]",
     "2:",
@@ -762,6 +765,8 @@ global_asm!(
     dr7_init = const 0x400u32,
     // CR0's PE, MP, and TS, which the bootstrap processor's LMSW sets.
     lmsw_set = const 0xbu32,
+    // CR0's PE and CD, which an AP's first CR0 write sets.
+    pe_cd = const (1u32 << 30) | 1,
     gdtr = const GDTR,
     far32 = const FAR32,
     far64 = const FAR64,
@@ -997,6 +1002,19 @@ pub fn start<K: RootBackend>(block: &mut K::Block) {
             hidden,
         )
     };
+}
+
+/// Logs whether the CPU of root vCPU `index`, an AP's, runs with CR0.CD set, as the vCPU's INIT
+/// arrives: the vCPU switched to protected mode with CD set, through a CR0 write that exits to
+/// hv's run loop. Under VMX, the loop gives the CPU's CR0 the root's CD (`cache_disable`), so it's
+/// set; under SVM, hv's CR0.CD stays clear (`RootBackend::COPIES_CACHE_DISABLE`).
+pub fn cache_mode(index: usize) {
+    let state = if hv_intrinsics::cr::read_cr0() & super::CR0_CD != 0 {
+        "set"
+    } else {
+        "clear"
+    };
+    info!("root-smoke: root vCPU {index}'s CPU runs with CR0.CD {state}");
 }
 
 /// The 32-bit interrupt gate to `offset`, below 4 GiB, in the GDT's 32-bit code segment.

@@ -485,6 +485,8 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
         let pending = taker.take();
         if pending.init {
             info!("root vCPU {index}: INIT");
+            #[cfg(feature = "test-root")]
+            smoke::cache_mode(index);
             interrupted = None;
             // INIT invalidates the TLBs (SDM Vol. 3A §12.1).
             processor.flush(Flush::Vp(VPID));
@@ -569,7 +571,10 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
             continue;
         }
         let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
-        if matches!(info.exit, Exit::CrAccess { cr: 0, .. }) && next != Next::Reset {
+        if K::COPIES_CACHE_DISABLE
+            && matches!(info.exit, Exit::CrAccess { cr: 0, .. })
+            && next != Next::Reset
+        {
             cache_disable(&block);
         }
         match next {
@@ -689,7 +694,8 @@ pub(crate) fn vmx_block(index: usize, vmx: &mut Cpu, record: &Record<Filter>) ->
 const CR0_CD: u64 = 1 << 30;
 
 /// Gives this CPU's CR0 the cache-disable bit (CD) of the root vCPU's, after a CR0 write that
-/// exited, which the dispatcher applied to the vCPU's state only: VM entry and VM exit leave
+/// exited, which the dispatcher applied to the vCPU's state only, under backends whose transitions
+/// leave CR0.CD as it is (`RootBackend::COPIES_CACHE_DISABLE`), VMX's: VM entry and VM exit leave
 /// CR0.CD and CR0.NW as they are (SDM Vol. 3C, 27.3.2.1 and 28.5.1), so the CPU's are the ones
 /// that the root runs with, as after its own MOV to CR0. NW stays clear, as hv keeps it
 /// (`hv_partition::root::cr`): with CD, it stops the caches' coherency (SDM Vol. 3A, table 12-5),
