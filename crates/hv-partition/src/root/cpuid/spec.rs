@@ -24,20 +24,28 @@ pub open spec fn set_bits(value: u32, mask: u32, on: bool) -> u32 {
 
 /// The bits of CPUID.01H:ECX that the root doesn't see.
 pub open spec fn leaf1_ecx_hidden(c: Config) -> u32 {
-    if c.hide_monitor {
-        LEAF1_ECX_HIDDEN | MONITOR
+    LEAF1_ECX_HIDDEN | (if c.hide_monitor {
+        MONITOR
     } else {
-        LEAF1_ECX_HIDDEN
-    }
+        0
+    }) | (if c.hide_tsc_msrs {
+        TSC_DEADLINE
+    } else {
+        0
+    })
 }
 
 /// The bits of CPUID.(EAX=07H,ECX=0):EBX and ECX that the root doesn't see.
 pub open spec fn leaf7_ebx_hidden(c: Config) -> u32 {
-    if c.invpcid {
-        LEAF7_EBX_HIDDEN
+    LEAF7_EBX_HIDDEN | (if c.invpcid {
+        0
     } else {
-        LEAF7_EBX_HIDDEN | INVPCID
-    }
+        INVPCID
+    }) | (if c.hide_tsc_msrs {
+        TSC_ADJUST
+    } else {
+        0
+    })
 }
 
 pub open spec fn leaf7_ecx_hidden(c: Config) -> u32 {
@@ -154,13 +162,14 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   the hardware feedback interface with Thread Director (leaf 06H's HFI enumeration too); RDT;
 ///   MPX, whose IA32_BNDCFGS no VM exit switches; bus-lock detection (an IA32_DEBUGCTL bit outside
 ///   hv's mask); ENQCMD, which needs IA32_PASID; user interrupts; TSX force-abort; architectural
-///   LBRs; HRESET; PPIN; and Key Locker's IWKey backup. And AMD's: OSVW, IBS (with its leaf
-///   8000001BH), the watchdog timer, LWP (with its leaf 8000001CH), NodeId, the data-fabric, LLC,
-///   and memory controllers' counters, the breakpoint address masks, PerfTsc,
-///   ProcFeedbackInterface and ProcPowerReporting, IRPERF, QoS's bandwidth enforcement (with QoS's
-///   leaf 80000020H), PPIN, SSBD through VIRT_SPEC_CTRL, branch sampling, the prefetch control,
-///   CPUID faulting and the FP512 downgrade (HWCR bits), workload classification, the SRSO fix (a
-///   BP_CFG bit), and the LBR stack with its freeze.
+///   LBRs; HRESET; PPIN; and Key Locker's IWKey backup. The TSC-deadline timer and TSC_ADJUST,
+///   where the vendor's MSR table denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST, as AMD's does
+///   (`Config`). And AMD's: OSVW, IBS (with its leaf 8000001BH), the watchdog timer, LWP (with
+///   its leaf 8000001CH), NodeId, the data-fabric, LLC, and memory controllers' counters, the
+///   breakpoint address masks, PerfTsc, ProcFeedbackInterface and ProcPowerReporting, IRPERF,
+///   QoS's bandwidth enforcement (with QoS's leaf 80000020H), PPIN, SSBD through VIRT_SPEC_CTRL,
+///   branch sampling, the prefetch control, CPUID faulting and the FP512 downgrade (HWCR bits),
+///   workload classification, the SRSO fix (a BP_CFG bit), and the LBR stack with its freeze.
 /// - XSAVE state components outside `XCR0_VISIBLE` and `XSS_VISIBLE`, so MPX's, those whose
 ///   XRSTORS would load denied MSRs, and those whose XSETBV rules hv doesn't model, such as APX's
 ///   (with its feature bit). The IA32_XSS states go with XSAVES (`Config`). Leaf 0DH's sizes stay the

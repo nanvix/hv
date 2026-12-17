@@ -6,7 +6,7 @@
 # its kernel in the root's NPT and VMCB. The root boots as in root-azurelinux to multi-user.target on
 # four CPUs, and root-azurelinux/hv-test.sh makes the same checks. Under WHPX on an AMD host, hv makes
 # the root's x2APIC TPR writes, which WHPX's nested SVM doesn't complete (docs/testing.md). The KVM
-# lane's AMD jobs run it when a dispatch names it: there the root's timer doesn't tick yet (#2144).
+# lane's AMD jobs run it too, where the root's CPUID view hides the TSC-deadline timer (#2144).
 timeout-secs = 600
 debug-exit = 0x72
 svm = true

@@ -17,7 +17,7 @@ pub mod spec;
 verus! {
 
 /// CPUID.01H:ECX bits: DTES64, MONITOR, DS-CPL, VMX, SMX, silicon debug (SDBG), direct cache
-/// access (DCA), OSXSAVE, and the hypervisor bit.
+/// access (DCA), the TSC-deadline timer, OSXSAVE, and the hypervisor bit.
 pub const DTES64: u32 = 1 << 2;
 
 pub const MONITOR: u32 = 1 << 3;
@@ -31,6 +31,8 @@ pub const SMX: u32 = 1 << 6;
 pub const SDBG: u32 = 1 << 11;
 
 pub const DCA: u32 = 1 << 18;
+
+pub const TSC_DEADLINE: u32 = 1 << 24;
 
 pub const OSXSAVE: u32 = 1 << 27;
 
@@ -52,8 +54,10 @@ pub const THREAD_DIRECTOR: u32 = 1 << 23;
 /// CPUID.06H:ECX[15:8]: the number of Thread Director classes.
 pub const THREAD_DIRECTOR_CLASSES: u32 = 0xff << 8;
 
-/// CPUID.(EAX=07H,ECX=0):EBX bits: SGX, INVPCID, RDT monitoring, MPX, RDT allocation, and Intel
-/// Processor Trace.
+/// CPUID.(EAX=07H,ECX=0):EBX bits: IA32_TSC_ADJUST, SGX, INVPCID, RDT monitoring, MPX, RDT
+/// allocation, and Intel Processor Trace.
+pub const TSC_ADJUST: u32 = 1 << 1;
+
 pub const SGX: u32 = 1 << 2;
 
 pub const INVPCID: u32 = 1 << 10;
@@ -225,6 +229,10 @@ pub struct Config {
     /// CET is hidden, with its IA32_XSS states, because the backend doesn't switch CET's state (SVM
     /// in v0).
     pub hide_cet: bool,
+    /// The TSC-deadline timer and IA32_TSC_ADJUST are hidden, because the vendor's MSR table
+    /// denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST: AMD's, whose processors have neither, though
+    /// another hypervisor's virtual CPU may report them, as KVM's does.
+    pub hide_tsc_msrs: bool,
     /// For each topology level type, 1 (SMT) to 6 (die group), the number of the root's logical
     /// processors in this CPU's domain at that level, or 0 to keep the CPU's own count.
     pub topology: [u16; 6],
@@ -257,11 +265,17 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
     if zeroed(leaf, subleaf, &c) {
         Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
     } else if leaf == 1 {
-        let hidden = if c.hide_monitor {
-            LEAF1_ECX_HIDDEN | MONITOR
+        let monitor_hidden = if c.hide_monitor {
+            MONITOR
         } else {
-            LEAF1_ECX_HIDDEN
+            0
         };
+        let deadline_hidden = if c.hide_tsc_msrs {
+            TSC_DEADLINE
+        } else {
+            0
+        };
+        let hidden = LEAF1_ECX_HIDDEN | monitor_hidden | deadline_hidden;
         let ecx = set_bits(native.ecx & !hidden, OSXSAVE, cr4 & CR4_OSXSAVE != 0);
         Regs { ecx, edx: native.edx & !DS, ..native }
     } else if leaf == 6 {
@@ -270,11 +284,17 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         let eax = native.eax & !LEAF6_EAX_HIDDEN;
         Regs { eax, ecx: native.ecx & !THREAD_DIRECTOR_CLASSES, edx: 0, ..native }
     } else if leaf == 7 && subleaf == 0 {
-        let ebx_hidden = if c.invpcid {
-            LEAF7_EBX_HIDDEN
+        let invpcid_hidden = if c.invpcid {
+            0
         } else {
-            LEAF7_EBX_HIDDEN | INVPCID
+            INVPCID
         };
+        let adjust_hidden = if c.hide_tsc_msrs {
+            TSC_ADJUST
+        } else {
+            0
+        };
+        let ebx_hidden = LEAF7_EBX_HIDDEN | invpcid_hidden | adjust_hidden;
         let wait_hidden = if c.user_wait {
             0
         } else {
