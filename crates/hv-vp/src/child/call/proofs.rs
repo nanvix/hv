@@ -5,17 +5,18 @@
 //! are hv-spec's.
 
 use vstd::arithmetic::power2::{lemma_pow2_pos, lemma2_to64, lemma2_to64_rest, pow2};
+use vstd::bits::lemma_u64_shr_is_div;
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::control;
 use hv_abi_verus::register::register_name;
 use hv_abi_verus::tlfs;
 use hv_spec::abi::decode::vp::xmm;
-use hv_spec::abi::{self, U64_RANGE, child};
+use hv_spec::abi::{self, U64_RANGE, child, field};
 use hv_spec::prim::Regs;
 
 use super::CallRegs;
-use super::spec::{agrees, names, result_value};
+use super::spec::{agrees, bank, names, result_value};
 use crate::directory::{MAX_VPS, VP_WORDS};
 
 verus! {
@@ -183,6 +184,64 @@ pub proof fn lemma_mask(targets: [u64; VP_WORDS], mask: u64)
             assert(Set::<nat>::range(0, 64).contains(i));
         } else {
             assert(targets[(i / 64) as int] == 0);
+            assert(0nat / pow2(i % 64) == 0) by (nonlinear_arith)
+                requires
+                    pow2(i % 64) > 0,
+            ;
+        }
+    }
+}
+
+/// Bit `k` of `x`, as the call path takes it with a shift and a mask, is hv-spec's `field`.
+pub proof fn lemma_bit(x: u64, k: u64)
+    requires
+        k < 64,
+    ensures
+        ((x >> k) & 1) as nat == field(x as nat, k as nat, 2),
+        (x >> k) & 1 <= 1,
+{
+    lemma_u64_shr_is_div(x, k);
+    let y = x >> k;
+    assert(y & 1 == y % 2 && y & 1 <= 1) by (bit_vector);
+}
+
+/// A mask's rank only grows with the bit below which it counts.
+pub proof fn lemma_rank(mask: nat, j: nat, k: nat)
+    requires
+        j <= k,
+    ensures
+        child::rank(mask, j) <= child::rank(mask, k),
+    decreases k,
+{
+    if j < k {
+        lemma_rank(mask, j, (k - 1) as nat);
+    }
+}
+
+/// VP set `targets`, which holds each bank of a sparse set whose valid-banks mask is `banks`
+/// (`bank`), names the set's VPs (hv-spec's `set_targets`), on every VP index that a partition can
+/// have.
+pub proof fn lemma_sparse(targets: [u64; VP_WORDS], regs: Regs, p: Seq<u8>, banks: nat)
+    requires
+        forall|k: nat| k < VP_WORDS ==> targets[k as int] == #[trigger] bank(regs, p, banks, k),
+    ensures
+        forall|i: nat|
+            i < MAX_VPS ==> (#[trigger] names(targets, i) <==> child::set_targets(
+                regs,
+                p,
+                banks,
+            ).contains(i)),
+{
+    assert forall|i: nat| i < MAX_VPS implies (#[trigger] names(targets, i) <==> child::set_targets(
+        regs,
+        p,
+        banks,
+    ).contains(i)) by {
+        let k = i / 64;
+        lemma_pow2_pos(i % 64);
+        assert(targets[k as int] == bank(regs, p, banks, k));
+        assert(Set::<nat>::range(0, 64 * 64).contains(i));
+        if field(banks, k, 2) != 1 {
             assert(0nat / pow2(i % 64) == 0) by (nonlinear_arith)
                 requires
                     pow2(i % 64) > 0,
