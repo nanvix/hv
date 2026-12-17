@@ -41,6 +41,8 @@ use hv_shootdown::protocol::ShootdownProtocol;
 #[cfg(verus_only)]
 use hv_spec::abi::apic::ids_unique;
 #[cfg(verus_only)]
+use hv_spec::hypercall::fast_path::needs_met;
+#[cfg(verus_only)]
 use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_property};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Output, output, valid};
@@ -186,6 +188,9 @@ pub struct Child<A> {
     /// Whether it's a stage B partition, with hv's APIC for its VPs (docs/abi.md, "Stage B"),
     /// which CreatePartition sets for good. None is until S15 (#2050) turns stage B on.
     apic: bool,
+    /// Whether its hypercall policy holds the remote TLB flush's calls (fast path 1), the only fast
+    /// path with calls that hv can have, rather than none, which SetHypercallPolicy sets.
+    flush: bool,
 }
 
 /// The root's memory: its EPT and its identity device domain, which hide the frames in the pool,
@@ -812,6 +817,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 mapped: 0,
                 tables: 1,
                 apic: false,
+                flush: false,
             },
         );
         // The new generation's coverage starts at the address space's current memory.
@@ -975,10 +981,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(()), Ghost(set_property(pre@, p as nat, prop as nat, value as int)))
     }
 
-    /// FinalizePartition: child `p`'s setup ends. A stage B child's VPs must have distinct APIC IDs
-    /// (docs/abi.md, "Stage B"): the call fails with INVALID_PARAMETER if two share one. Each VP of
-    /// a stage B child has its APIC side written into its slot as the state after the call has the
-    /// VP (`Vps::handed`).
+    /// FinalizePartition: child `p`'s setup ends. A child whose hypercall policy holds the remote TLB
+    /// flush's calls needs the hypercall page's MSRs in its MSR policy, as fast path 1 needs fast
+    /// path 0, and a stage B child's VPs must have distinct APIC IDs (docs/abi.md, "Stage B"): the
+    /// call fails with INVALID_PARAMETER otherwise. Each VP of a stage B child has its APIC side
+    /// written into its slot as the state after the call has the VP (`Vps::handed`).
     pub fn finalize_partition(&mut self, p: u64, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -1008,8 +1015,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
                         Error::Invalid(Reason::State) => pre@.is_child(p as nat)
                             && pre@.partitions[p as nat].phase is Finalized,
-                        Error::Invalid(Reason::Parameter) => in_setup(pre@, p as nat)
-                            && !ids_unique(pre@.partitions[p as nat]),
+                        Error::Invalid(Reason::Parameter) => in_setup(pre@, p as nat) && !(
+                        needs_met(pre@.partitions[p as nat]) && ids_unique(
+                            pre@.partitions[p as nat],
+                        )),
                         _ => false,
                     }
                 },
@@ -1026,8 +1035,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
             o1::call::lemma_kept_refl(*self);
+            hv_spec::hypercall::fast_path::proofs::lemma_needs_met_flush(pre@.partitions[p as nat]);
+        }
+        // The remote TLB flush's calls need the hypercall page.
+        if self.child_at(i).flush && !self.vps.keeps_page(i as u16) {
+            proof {
+                let part = pre@.partitions[p as nat];
+                assert(part.hypercall_policy == hv_spec::hypercall::fast_path::calls(1));
+                assert(!hv_spec::hypercall::fast_path::page_msrs().subset_of(part.policy.msrs));
+            }
+            return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
         // A stage B child's VPs need distinct APIC IDs.
+
         if self.child_at(i).apic && !self.apic_ids_unique(i, pre) {
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
