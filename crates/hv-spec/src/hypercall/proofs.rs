@@ -84,6 +84,51 @@ pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output, len: na
     assert(effect(s, cpu, call, out, len).cpus.dom() =~= s.cpus.dom());
 }
 
+/// A valid simple call's effect adds only CreatePartition's partition.
+proof fn lemma_effect_partitions(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
+    requires
+        s.partitions.contains_key(ROOT),
+        valid(s, call),
+    ensures
+        call is CreatePartition ==> effect(s, cpu, call, out, len).partitions.dom()
+            == s.partitions.dom().insert(out->id),
+        !(call is CreatePartition) ==> effect(s, cpu, call, out, len).partitions.dom()
+            <= s.partitions.dom(),
+{
+    let mid = effect(s, cpu, call, out, len);
+    if call is CreatePartition {
+        assert(mid.partitions.dom() =~= s.partitions.dom().insert(out->id));
+    } else {
+        assert(mid.partitions.dom() <= s.partitions.dom());
+    }
+}
+
+/// Every simple call preserves the invariant, and adds only partitions with unused identifiers.
+proof fn lemma_simple(pre: State, post: State, cpu: CpuId, call: Call, outcome: Outcome, len: nat)
+    requires
+        inv(pre),
+        pre.cpus.contains_key(cpu),
+        pre.cpus[cpu].mode is Root,
+        simple(pre, post, cpu, call, outcome, len),
+    ensures
+        inv(post),
+        forall|p: PartitionId| #[trigger]
+            post.partitions.contains_key(p) && !pre.partitions.contains_key(p)
+                ==> partition::unused(pre, p),
+{
+    if outcome.status == Some(Status::Success) {
+        let out = outcome.out[0];
+        let mid = effect(pre, cpu, call, out, len);
+        lemma_effect(pre, cpu, call, out, len);
+        lemma_effect_partitions(pre, cpu, call, out, len);
+        if !(call is DispatchVp) {
+            lemma_returned(mid, cpu, outcome, len);
+        }
+    } else {
+        lemma_returned(pre, cpu, outcome, len);
+    }
+}
+
 /// Every hypercall preserves the invariant, and adds only partitions with unused identifiers.
 pub proof fn lemma_hypercall(
     pre: State,
@@ -103,23 +148,7 @@ pub proof fn lemma_hypercall(
                 ==> partition::unused(pre, p),
 {
     match call {
-        Hypercall::Simple { call } => {
-            if outcome.status == Some(Status::Success) {
-                let out = outcome.out[0];
-                let mid = effect(pre, cpu, call, out, len);
-                lemma_effect(pre, cpu, call, out, len);
-                if !(call is DispatchVp) {
-                    lemma_returned(mid, cpu, outcome, len);
-                }
-                if call is CreatePartition {
-                    assert(mid.partitions.dom() =~= pre.partitions.dom().insert(out->id));
-                } else {
-                    assert(mid.partitions.dom() <= pre.partitions.dom());
-                }
-            } else {
-                lemma_returned(pre, cpu, outcome, len);
-            }
-        },
+        Hypercall::Simple { call } => lemma_simple(pre, post, cpu, call, outcome, len),
         Hypercall::Rep { reps, start } => {
             rep::proofs::lemma_reps(pre, reps, outcome.out, start, outcome.reps);
             lemma_returned(
