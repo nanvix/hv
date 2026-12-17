@@ -436,9 +436,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - VPIDs: the model has no guest-linear translations, so the rule for flushing within the VPID that children
     share is unverified. hv-vp's dispatch flushes it where another VP ran on the CPU last, the VP ran elsewhere since,
     its registers were set, or a remote TLB flush marked it stale (`Binding::stale`, with the mark that the dispatch
-    takes from the VP directory, `Directory::take_stale`, as hv-spec's `fresh` drops the VP from `stale`; nothing
-    marks a VP until fast path 1's calls land, #2346), and also where a stage B VP's latched INIT applied, even on the
-    same CPU, since INIT leaves the VP's record with no CPU whose translations are current (`latch::latch_hold`,
+    takes from the VP directory, `Directory::take_stale`, as hv-spec's `fresh` drops the VP from `stale`; the flush
+    that marks it, kicks its CPU and waits, `Directory::flush`, is tested, not proven, against hv-spec's `flushed`, and
+    nothing calls it until fast path 1's calls land, #2346), and also where a stage B VP's latched INIT applied, even
+    on the same CPU, since INIT leaves the VP's record with no CPU whose translations are current (`latch::latch_hold`,
     #2229). That case is proven only against hv-vp's own `Binding::stale` (`inited ==> stale` in `dispatch`), since
     hv-spec's `init_applied` doesn't mark the VP stale. Reusing that VPID's tag is safe trivially, since it never
     changes owner. A mistake in the flush rule could confuse only one partition's own VPs, since the EPT root keeps

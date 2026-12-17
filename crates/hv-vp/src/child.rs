@@ -79,7 +79,7 @@ use crate::directory::ipi::Trace;
 #[cfg(verus_only)]
 use crate::directory::ipi::spec::bits;
 use crate::directory::slot::Slot;
-use crate::directory::{Directory, Records};
+use crate::directory::{Directory, Records, VP_WORDS};
 #[cfg(verus_keep_ghost)]
 use crate::dispatch::latch::spec::expiry;
 use crate::dispatch::{CHILD_VP_TAG, Refusal, pae_paging};
@@ -571,6 +571,22 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
             self.wf(),
     {
         self.directory.take_stale(self.partition, self.vp as u64)
+    }
+
+    /// Flushes the VPs of `targets` in the sender's partition, for the sender (`HeldBus::flush`).
+    fn flush(&self, targets: &[u64; VP_WORDS])
+        requires
+            self.wf(),
+    {
+        self.directory.flush(self.partition, self.vp as u64, self.cpu, targets, self.kicks)
+    }
+
+    /// Ends the sender's flush (`HeldBus::finish_flush`).
+    fn finish_flush(&self) -> bool
+        requires
+            self.wf(),
+    {
+        self.directory.finish_flush(self.partition, self.vp as u64)
     }
 
     /// The sender's index in its partition (`HeldBus::vp`).
