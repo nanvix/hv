@@ -6,9 +6,14 @@
 //! bits 12 and 31:15 clear. The table here gives each field's width, type, and index from SDM Vol. 3D
 //! Appendix B a second time, apart from `vmcs::field`, so that a typo in either one shows. That both
 //! match the SDM is one of T8's review facts (docs/verification.md, "VM-entry review facts"). A
-//! field that `vmcs::field` gains goes in the table too.
+//! field that `vmcs::field` gains goes in the table too: a test reads the module's source and fails
+//! on a constant without a row, and a row that names no constant doesn't compile.
 
 use hv_vmx::vmcs::field;
+use std::collections::BTreeSet;
+
+/// The source of `vmcs::field`.
+const FIELD_SOURCE: &str = include_str!("../src/vmcs/field.rs");
 
 /// A field's width, bits 14:13 of its encoding.
 #[derive(Clone, Copy, Debug)]
@@ -193,4 +198,112 @@ fn no_two_constants_share_an_encoding() {
         let other = FIELDS[..i].iter().find(|row| row.1 == *encoding);
         assert!(other.is_none(), "{name} has {other:?}'s encoding");
     }
+}
+
+/// The tokens of Rust `source`, as identifiers, numbers, and single punctuation characters, with
+/// comments, doc comments included, and string literals left out.
+fn tokens(source: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut rest = source;
+    while let Some(c) = rest.chars().next() {
+        if rest.starts_with("//") {
+            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+        } else if rest.starts_with("/*") {
+            let mut depth = 0;
+            while !rest.is_empty() {
+                if rest.starts_with("/*") {
+                    depth += 1;
+                    rest = &rest[2..];
+                } else if rest.starts_with("*/") {
+                    depth -= 1;
+                    rest = &rest[2..];
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    rest = &rest[rest.chars().next().map_or(0, char::len_utf8)..];
+                }
+            }
+        } else if c == '"' {
+            let mut chars = rest.char_indices().skip(1);
+            let mut end = rest.len();
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '\\' => _ = chars.next(),
+                    '"' => {
+                        end = i + 1;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            rest = &rest[end..];
+        } else if c.is_alphanumeric() || c == '_' {
+            let end = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            tokens.push(&rest[..end]);
+            rest = &rest[end..];
+        } else {
+            if !c.is_whitespace() {
+                tokens.push(&rest[..c.len_utf8()]);
+            }
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    tokens
+}
+
+/// The names of the public constants that Rust `source` declares: `pub const NAME:`, with Verus's
+/// `exec` mode allowed before `const`, and with any comments, attributes, and line breaks around.
+fn public_constants(source: &str) -> BTreeSet<&str> {
+    let tokens = tokens(source);
+    let mut names = BTreeSet::new();
+    for (i, window) in tokens.windows(3).enumerate() {
+        if let ["const", name, ":"] = window {
+            let before = tokens[..i].iter().rev().find(|t| **t != "exec");
+            if before == Some(&"pub") {
+                names.insert(*name);
+            }
+        }
+    }
+    names
+}
+
+#[test]
+fn public_constants_skips_comments_strings_and_private_items() {
+    let source = r#"
+        //! pub const IN_A_DOC_COMMENT: u32 = 0;
+        /// A doc comment.
+        #[allow(dead_code)]
+        pub const
+            WRAPPED
+            : u32 = 0x0800;
+        pub exec const EXEC: u32 = 0x0802;
+        /* pub const IN_A /* nested */ BLOCK_COMMENT: u32 = 0; */
+        #[doc = "pub const IN_A_STRING: u32 = 0;"]
+        pub(crate) const RESTRICTED: u32 = 0;
+        const PRIVATE: u32 = 0;
+        pub const fn function() -> u32 { 0 }
+        pub const LAST: u32 = 0x0804;
+    "#;
+    let expected = BTreeSet::from(["EXEC", "LAST", "WRAPPED"]);
+    assert_eq!(public_constants(source), expected);
+}
+
+#[test]
+fn each_constant_has_a_row() {
+    let constants = public_constants(FIELD_SOURCE);
+    let rows: BTreeSet<&str> = FIELDS.iter().map(|row| row.0).collect();
+    let missing: Vec<_> = constants.difference(&rows).collect();
+    assert!(
+        missing.is_empty(),
+        "vmcs::field's {missing:?} have no row in FIELDS: add each one's width, type, and index from \
+         SDM Vol. 3D Appendix B"
+    );
+    let unread: Vec<_> = rows.difference(&constants).collect();
+    assert!(
+        unread.is_empty(),
+        "public_constants doesn't find {unread:?} in vmcs::field's source"
+    );
 }
