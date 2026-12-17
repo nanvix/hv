@@ -219,7 +219,8 @@ struct_with_invariants! {
 
 /// The ownership of a VP's record: the partition calls' while they set the VP up or hold it, or a
 /// dispatching CPU's. It carries the seal of the slot's APIC side
-/// (`crate::apic::history::LocalHistory::sealed`), unless the VP port took it (`take_seal`).
+/// (`crate::apic::history::LocalHistory::sealed`), which every write of the side but a delivery
+/// needs, unless the VP port took it (`take_seal`).
 pub struct Claim<R, M: Records<R>> {
     frame: u64,
     // Only ghost code reads them, and plain builds erase ghost code.

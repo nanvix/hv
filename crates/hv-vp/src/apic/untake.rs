@@ -43,11 +43,14 @@ verus! {
 pub fn untake(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
+    Tracked(seal): Tracked<&LocalHistory::sealed>,
     Ghost(e): Ghost<Event>,
     i: Injection,
 ) -> (r: Tracked<Entries>)
     requires
         lock.pred().inst == instance@.id(),
+        seal.instance_id() == instance@.id(),
+        !seal.value(),
         takes_back(i, e),
         from_child(e, lock.pred().vp.partition),
     ensures
@@ -63,7 +66,7 @@ pub fn untake(
     let mut l = match held {
         Some(l) => l,
         None => {
-            let tracked written = instance.borrow().write(None, &mut clock);
+            let tracked written = instance.borrow().write(None, &mut clock, seal);
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
             return Tracked((found, written));
         },
@@ -80,7 +83,7 @@ pub fn untake(
         super::proofs::lemma_vector_latches(before.events, e);
         proofs::lemma_untake_tied(before, e);
     }
-    let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
+    let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock, seal);
     proof {
         super::proofs::lemma_tied_kept(first, l);
     }

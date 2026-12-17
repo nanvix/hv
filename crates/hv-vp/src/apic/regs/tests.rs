@@ -200,7 +200,7 @@ fn write(
     entries: &[(u32, u128)],
     width: u64,
 ) -> (Option<(bool, Cached, bool)>, Tracked<Entries>) {
-    super::write(lock, instance, entries, width, Tracked::assume_new())
+    super::write(lock, instance, entries, width, Tracked::assume_new(), Tracked::assume_new())
 }
 
 /// Sets the side's dirty bit, as a dispatch's hold or FinalizePartition's `store` leaves it.

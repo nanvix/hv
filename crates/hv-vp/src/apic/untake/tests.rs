@@ -41,6 +41,7 @@ fn plan(lock: &RwLock<LocalCell, LocalPred>) -> Option<Injection> {
     plan_take(
         lock,
         Tracked::assume_new(),
+        Tracked::assume_new(),
         Ghost::assume_new(),
         None,
         OPEN,
@@ -56,7 +57,7 @@ fn plan(lock: &RwLock<LocalCell, LocalPred>) -> Option<Injection> {
 
 /// Takes `i` back into the APIC side in `lock`.
 fn take_back(lock: &RwLock<LocalCell, LocalPred>, i: Injection) {
-    untake(lock, Tracked::assume_new(), Ghost::assume_new(), i);
+    untake(lock, Tracked::assume_new(), Tracked::assume_new(), Ghost::assume_new(), i);
 }
 
 /// What `f` reads of the APIC side in `lock`.

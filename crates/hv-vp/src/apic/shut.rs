@@ -46,9 +46,12 @@ verus! {
 pub fn unhalt(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
+    Tracked(seal): Tracked<&LocalHistory::sealed>,
 ) -> (r: Tracked<Entries>)
     requires
         lock.pred().inst == instance@.id(),
+        seal.instance_id() == instance@.id(),
+        !seal.value(),
     ensures
         r@.0.instance_id() == instance@.id(),
         r@.1.instance_id() == instance@.id(),
@@ -62,7 +65,7 @@ pub fn unhalt(
     let mut l = match held {
         Some(l) => l,
         None => {
-            let tracked written = instance.borrow().write(None, &mut clock);
+            let tracked written = instance.borrow().write(None, &mut clock, seal);
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
             return Tracked((found, written));
         },
@@ -71,7 +74,7 @@ pub fn unhalt(
     if let Activity::Halted = l.activity {
         l.activity = Activity::Active;
     }
-    let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
+    let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock, seal);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     Tracked((found, written))
 }
@@ -84,21 +87,25 @@ pub fn unhalt(
 /// holds no APIC side, which it leaves as it is, and otherwise IA32_TSC_DEADLINE and CR8 as the
 /// port keeps them (`regs::Cached`), and the history's entries for the side that it found, whose
 /// activity is never a shutdown and whose events come from sources that hv-spec permits at the VP,
-/// and for the side that it left, which the mark takes.
-// Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
+/// and for the side that it left, which the mark takes. It writes the side with the port's `seal`
+/// of it, which it unseals first.
+// Only ghost code reads `instance`, `mark` and `seal`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn refresh(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
+    Tracked(seal): Tracked<&mut LocalHistory::sealed>,
 ) -> (r: (Option<Cached>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
         old(mark).instance_id() == instance@.id(),
+        old(seal).instance_id() == instance@.id(),
     ensures
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),
         final(mark).instance_id() == instance@.id(),
+        final(seal).instance_id() == instance@.id(),
         r.0 is None <==> r.1@.0.value() is None,
         r.1@.0.value() is None ==> r.1@.1 == r.1@.0,
         r.1@.0.value() matches Some(b) ==> {
@@ -124,7 +131,8 @@ pub fn refresh(
         l.activity = Activity::Active;
         l.dirty = true;
         proof {
-            left = instance.borrow().write(view_of(Some(l)), &mut clock);
+            instance.borrow().unseal(&mut *seal);
+            left = instance.borrow().write(view_of(Some(l)), &mut clock, &*seal);
         }
     }
     proof {

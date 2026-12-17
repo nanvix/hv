@@ -388,8 +388,8 @@ pub fn cr8(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory:
 /// It also returns whether the side was dirty as the hold found it (`Local::dirty`), and marks the
 /// side that it leaves with the VP port's `mark` (`history::LocalHistory::clean`), which then takes
 /// that side's events and activity: the found side kept the mark (`history::keeps`) if it wasn't
-/// dirty.
-// Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
+/// dirty. It writes the side with the VP port's `seal` of it, which it unseals first.
+// Only ghost code reads `instance`, `mark` and `seal`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(
     lock: &RwLock<LocalCell, LocalPred>,
@@ -397,15 +397,18 @@ pub fn write(
     entries: &[(u32, u128)],
     width: u64,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
+    Tracked(seal): Tracked<&mut LocalHistory::sealed>,
 ) -> (r: (Option<(bool, Cached, bool)>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
         width < 64,
         old(mark).instance_id() == instance@.id(),
+        old(seal).instance_id() == instance@.id(),
     ensures
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),
         final(mark).instance_id() == instance@.id(),
+        final(seal).instance_id() == instance@.id(),
         r.0 is None <==> r.1@.0.value() is None,
         r.0 matches Some((true, _, _)) ==> r.1@.1.key() == r.1@.0.key() + 1,
         !(r.0 matches Some((true, _, _))) ==> r.1@.1 == r.1@.0,
@@ -456,7 +459,10 @@ pub fn write(
         proofs::lemma_entries_sourced(start, width, entries@, lock.pred().vp.partition);
     }
     let d = l.cached();
-    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+    proof {
+        instance.borrow().unseal(&mut *seal);
+    }
+    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock, &*seal);
     proof {
         instance.borrow().clean(&mut clock, &mut *mark);
     }

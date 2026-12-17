@@ -140,9 +140,9 @@ pub const VP_FRAMES: u64 = 4;
 /// and gets back from DeleteVp: each hold of a stage B VP's side marks the side with the events
 /// that the view then takes (`apic::history::LocalHistory::clean`), so that the side of a VP that
 /// the port holds, or parked shut, keeps the view's events, but a latched SIPI, while it isn't
-/// dirty. And it keeps the seal of the side (`seal`, `apic::history::LocalHistory::sealed`) while
-/// the lock holder holds a finalized VP, or the VP is parked shut; in setup, the claim keeps it,
-/// and while the VP is parked, its slot does.
+/// dirty. And it keeps the seal of the side (`seal`, `apic::history::LocalHistory::sealed`), which
+/// every write of the side but a delivery needs, while the lock holder holds a finalized VP, or
+/// the VP is parked shut; in setup, the claim keeps it, and while the VP is parked, its slot does.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
@@ -245,18 +245,21 @@ fn key(p: u16, i: u32) -> (k: usize)
 /// doesn't check the dirty bit, which every write but a delivery sets. `hold` comes here to refresh
 /// a VP's view after writes that set it: a parked VP's runs, or FinalizePartition's `store` before
 /// the VP's first hold, and the run that shut a VP down. The side of a VP that shut down (`shut`),
-/// which only its record holds, is left not halted first (`apic::shut::refresh`).
+/// which only its record holds, is left not halted first (`apic::shut::refresh`), with the VP's
+/// `seal` of the side.
 fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
     shut: bool,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
+    seal: &mut Tracked<Option<LocalHistory::sealed>>,
 ) -> (r: (Cached, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
         old(mark).instance_id() == s.apic_id(),
+        old(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
     ensures
         r.0 == cached(r.1@),
         !(r.1@.activity is Shutdown),
@@ -264,13 +267,21 @@ fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
         forall|ev: Event| #[trigger] r.1@.events.contains(ev) ==> from_child(ev, p),
         final(mark).instance_id() == s.apic_id(),
         final(mark).value() == marks(r.1@),
+        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
 {
     let (lock, history) = s.local();
     proof {
         proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
     }
     if shut {
-        let (refreshed, Tracked(seen)) = crate::apic::shut::refresh(lock, history, Tracked(mark));
+        let tracked mut t = seal.borrow_mut().tracked_take();
+        let (refreshed, Tracked(seen)) = crate::apic::shut::refresh(
+            lock,
+            history,
+            Tracked(mark),
+            Tracked(&mut t),
+        );
+        *seal = Tracked(Some(t));
         return match refreshed {
             Some(c) => {
                 let ghost l = seen.1.value()->Some_0;
@@ -390,8 +401,8 @@ fn side_values<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 's
 /// sources that hv-spec permits at the VP; the found one's events are tied. As in `side`, a slot
 /// that holds no side contradicts the port, and the deadline comes with CR8; as in
 /// `side_values`, a shut-down VP's dirty side does too, and the hold marks the side that it left
-/// with the VP's `mark`.
-#[allow(clippy::too_many_arguments, reason = "the side's slot, the VP, the write and the mark")]
+/// with the VP's `mark`. It writes the side with the VP's `seal` of it.
+#[allow(clippy::too_many_arguments, reason = "the side's slot, the VP, the write, mark and seal")]
 fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
@@ -401,6 +412,7 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
     shut: bool,
     Ghost(port): Ghost<Children<B, M>>,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
+    seal: &mut Tracked<Option<LocalHistory::sealed>>,
 ) -> (r: (bool, Cached, Ghost<LocalView>, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
@@ -408,6 +420,7 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
         width < 64,
         shut ==> port.fresh(p, i),
         old(mark).instance_id() == s.apic_id(),
+        old(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
     ensures
         r.0 == (side_written(r.2@, width, entries@, entries@.len()) is Some),
         r.3@ == if r.0 {
@@ -424,15 +437,19 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
         final(mark).instance_id() == s.apic_id(),
         final(mark).value() == marks(r.3@),
         shut ==> keeps(old(mark).value(), r.2@),
+        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
 {
     let (lock, history) = s.local();
+    let tracked mut t = seal.borrow_mut().tracked_take();
     let (wrote, Tracked(seen)) = crate::apic::regs::write(
         lock,
         history,
         entries,
         width,
         Tracked(mark),
+        Tracked(&mut t),
     );
+    *seal = Tracked(Some(t));
     proof {
         proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
     }
@@ -517,8 +534,8 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
 /// permits at the VP; the found one's events are tied, and its registers are as hv-vlapic's always
 /// are. As in `side_write`, a slot that holds no side contradicts the port, and so does a
 /// shut-down VP's dirty side, the deadline comes with CR8, and the hold marks the side that it
-/// left with the VP's `mark`.
-#[allow(clippy::too_many_arguments, reason = "the side's slot, the VP, the state and the mark")]
+/// left with the VP's `mark`, and writes it with the VP's `seal` of it.
+#[allow(clippy::too_many_arguments, reason = "the side's slot, the VP, the state, mark and seal")]
 fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
@@ -528,12 +545,14 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
     shut: bool,
     Ghost(port): Ghost<Children<B, M>>,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
+    seal: &mut Tracked<Option<LocalHistory::sealed>>,
 ) -> (r: (bool, Cached, Ghost<LocalView>, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
         shut ==> port.fresh(p, i),
         old(mark).instance_id() == s.apic_id(),
+        old(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
     ensures
         r.0 == (side_set(r.2@, state@) is Some),
         r.3@ == if r.0 && take {
@@ -551,15 +570,19 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
         final(mark).instance_id() == s.apic_id(),
         final(mark).value() == marks(r.3@),
         shut ==> keeps(old(mark).value(), r.2@),
+        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
 {
     let (lock, history) = s.local();
+    let tracked mut t = seal.borrow_mut().tracked_take();
     let (wrote, Tracked(seen)) = crate::apic::state::write(
         lock,
         history,
         state,
         take,
         Tracked(mark),
+        Tracked(&mut t),
     );
+    *seal = Tracked(Some(t));
     proof {
         proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
     }
@@ -1375,7 +1398,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             }
                             proofs::lemma_agrees_side(before.vps_of(q)[i as nat], l);
                         }
-                        let Tracked(start) = crate::apic::store(lock, history, Some(l));
+                        let Tracked(mut seal) = c.take_seal();
+                        let Tracked(start) = crate::apic::store(
+                            lock,
+                            history,
+                            Some(l),
+                            Tracked(&mut seal),
+                        );
+                        c.put_seal(Tracked(seal));
                         proof {
                             self.starts.borrow_mut().tracked_insert(k as nat, start);
                         }
@@ -2027,14 +2057,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             },
         };
         // The claim takes the seal of the VP's APIC side from the entry, unless it has it, as in
-        // setup, and gives it back to the slot.
+        // setup. The side's write of none comes before the slot's
+        // discard, which gives the slot back the seal: the port holds the slot until then, so no
+        // dispatch runs the VP, and senders find no side either way.
         claim.fill_seal(sl);
         let apic = claim.get().apic;
-        let _ = s.discard(claim, mk);
         if apic {
             let (lock, history) = s.local();
-            let _ = crate::apic::store(lock, history, None);
+            let Tracked(mut seal) = claim.take_seal();
+            let _ = crate::apic::store(lock, history, None, Tracked(&mut seal));
+            claim.put_seal(Tracked(seal));
         }
+        let _ = s.discard(claim, mk);
         proof {
             let q = p as nat;
             assert(before.owns_frame(q, owned[0], i as nat));
@@ -2095,7 +2129,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 deadline: mut dl,
                 cr8: mut c8,
                 mark: mark_token,
-                seal: seal_token,
+                seal: mut seal_token,
             } = e;
             let Tracked(opt) = tok;
             let tracked t = opt.tracked_unwrap();
@@ -2123,6 +2157,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         Ghost(i as nat),
                         shut,
                         Tracked(&mut mk),
+                        &mut seal_token,
                     );
                     dl = d;
                     c8 = cr8;
@@ -2189,6 +2224,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         Ghost(i as nat),
                         shut,
                         Tracked(e.mark.borrow_mut()),
+                        &mut e.seal,
                     );
                     e.deadline = d;
                     e.cr8 = cr8;
@@ -2296,8 +2332,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             M::stop();
         }
         let mut c = c;
-        // The entry keeps the seal of the VP's APIC side, which the dispatch's claim carried,
-        // while the VP is parked shut.
+        // The entry keeps the seal of the VP's APIC side, which the dispatch gave back to the
+        // claim, while the VP is parked shut.
         let Tracked(sl) = c.take_seal();
         e.seal = Tracked(Some(sl));
         let Tracked(t) = e.slot.park_shut(c);
@@ -2574,6 +2610,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 shut,
                 Ghost(before),
                 Tracked(e.mark.borrow_mut()),
+                &mut e.seal,
             ),
             None => unreached(),
         };
@@ -2770,6 +2807,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 shut,
                 Ghost(before),
                 Tracked(e.mark.borrow_mut()),
+                &mut e.seal,
             ),
             None => unreached(),
         };
