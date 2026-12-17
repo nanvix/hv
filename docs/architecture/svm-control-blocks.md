@@ -207,13 +207,16 @@ sequenceDiagram
   whose value is 0 runs without the switch. Of hv's branches, only VERW's skip runs with the VP's value before VMRUN,
   and none is taken after #VMEXIT, and the entry checks refuse every bit but BTF, since no block virtualizes the LBR
   records. Every block's filter intercepts the guest's writes to the MSR whatever the policy says
-  ([control blocks](#control-blocks)), so in a run only the guest's #DBs change it, each by clearing BTF (APM Vol. 2
-  §13.1.6.2). The backend takes that clear from the read-back, as VMX takes the MSR from its exit, and no other bit,
-  so the VP's value gains none (`Block::conclude_switch`): the guest, and the single step that hv owes after an
-  instruction that it completes under RFLAGS.TF, find BTF as the processor left it. A single step that hv arms runs
-  its instruction with BTF clear, which needs no switch, since the VP's value sets no other bit, so the VP's own BTF
-  stays in the block. WHPX and TCG accept BTF but don't keep it, so only bare-metal AMD shows a guest's branch single
-  step and its clear.
+  ([control blocks](#control-blocks)), so in a run only the guest's #DBs change it: a delivered #DB, an injected one
+  included (APM Vol. 2 §15.20), clears BTF (§13.1.6.2). §15.12.2 is silent on the MSR for a #DB that hv intercepts,
+  but none runs with BTF loaded: the root intercepts #DB only while hv's own single step is armed, which loads BTF
+  clear and so switches nothing, and a child's value is 0. The backend takes that clear from the read-back, as VMX
+  takes the MSR from its exit, and no other bit, so the VP's value gains none (`Block::conclude_switch`): the guest,
+  and the single step that hv owes after an instruction that it completes under RFLAGS.TF, find BTF as the processor
+  left it. A single step that hv arms runs its instruction with BTF clear, which needs no switch, since the VP's
+  value sets no other bit, so the VP's own BTF stays in the block: the runner carries the switch's flag that it set
+  across the run (`Runner::enter_once`), so the exit takes nothing back. WHPX and TCG accept BTF but don't keep it,
+  so only bare-metal AMD shows a guest's branch single step and its clear.
 - Between the VMLOAD of the guest's state and the VMLOAD of hv's, FS, GS, TR, LDTR, and the system-call MSRs are the
   guest's. The trampoline uses none of them and can't fault there, and GIF=0 keeps hv's NMI entry, which finds its
   CPU's data through GS, out of that window.

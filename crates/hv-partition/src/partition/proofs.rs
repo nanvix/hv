@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_mm::table::PARTITIONS;
+use hv_spec::env::invalidate;
 use hv_spec::hypercall::fast_path::{count, has};
 use hv_spec::hypercall::partition::{create, delete, finalize, property_valid, set_property};
 use hv_spec::hypercall::{Call, Output, output, valid};
@@ -10,7 +11,8 @@ use hv_spec::prim::*;
 use hv_spec::state::{
     FrameState, HypercallPage, Platform, State, hidden_pages, root_domain, root_space,
 };
-use hv_spec::system::init;
+use hv_spec::system::proofs::lemma_runs_inv;
+use hv_spec::system::{Step, init, next, runs};
 use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
 
@@ -33,6 +35,42 @@ pub proof fn lemma_fast_paths_platform(platform: Platform)
 {
     lemma2_to64();
     assert(count() == 5);
+}
+
+/// `retyped`, the state that `retype_root` refines after the root's MTRR write, is a run of two of
+/// hv-spec's `Invalidate` steps of the root, so it keeps hv-spec's invariant. The run loop's
+/// induction takes that of the MTRR write's hold of the table's lock, whose `kept` the call
+/// ensures (docs/composition.md, "T4 for the caches that the CPUs really hold").
+pub proof fn lemma_retyped_run(pre: State)
+    requires
+        inv(pre),
+        pre.partitions.contains_key(ROOT),
+    ensures
+        runs(
+            pre,
+            seq![Step::Invalidate { partition: ROOT }, Step::Invalidate { partition: ROOT }],
+            retyped(pre),
+        ),
+        inv(retyped(pre)),
+{
+    let steps = seq![Step::Invalidate { partition: ROOT }, Step::Invalidate { partition: ROOT }];
+    let a = pre.aspace(ROOT);
+    let mid = pre.shrunk(ROOT, a);
+    let post = retyped(pre);
+    assert(next(pre, mid, steps[0]));
+    assert(mid.aspace(ROOT) == a);
+    let mid2 = mid.shrunk(ROOT, mid.aspace(ROOT));
+    // `invalidated`'s map is a closure, which the two sides build apart.
+    assert(post.cpus =~= mid2.cpus);
+    assert(post == mid2);
+    assert(invalidate(mid, post, ROOT));
+    let rest = steps.drop_first();
+    assert(next(mid, post, rest[0]));
+    assert(rest.drop_first() =~= Seq::<Step>::empty());
+    assert(runs(post, rest.drop_first(), post));
+    assert(runs(mid, rest, post));
+    assert(runs(pre, steps, post));
+    lemma_runs_inv(pre, steps, post);
 }
 
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames,
