@@ -625,13 +625,22 @@ fn flushes_drop_the_tags_they_name() {
         cpu.script([Run::exit(Exit::Hlt, 1)]);
         run(&mut cpu, vp, &mut Pending::default(), false);
     }
-    assert_eq!(cpu.cached, [0xa000, 0xb000]);
+    assert_eq!(
+        (&cpu.cached[..], &cpu.linear[..]),
+        (&[0xa000, 0xb000][..], &[1, 2][..])
+    );
     cpu.flush(Flush::Vp(1));
-    assert_eq!(cpu.cached, [0xa000, 0xb000]);
-    cpu.flush(Flush::Partition(0xa000));
-    assert_eq!(cpu.cached, [0xb000]);
+    assert_eq!(
+        (&cpu.cached[..], &cpu.linear[..]),
+        (&[0xa000, 0xb000][..], &[2][..])
+    );
+    cpu.flush(Flush::Partition(0xb000));
+    assert_eq!(
+        (&cpu.cached[..], &cpu.linear[..]),
+        (&[0xa000][..], &[2][..])
+    );
     cpu.flush(Flush::All);
-    assert!(cpu.cached.is_empty());
+    assert!(cpu.cached.is_empty() && cpu.linear.is_empty());
 }
 
 #[test]

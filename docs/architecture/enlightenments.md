@@ -355,8 +355,8 @@ signals its events, through new root calls, as `virt_mshv` does with the Microso
   registers that the world switch moves do (T6).
 - **The model.** hv-spec gets a child-side model of the hypercalls next to the root's: the partition's hypercall
   policy, the calls that hv handles, and each one's effect, such as a flush's stale marks (T7).
-- **The flush's guarantee.** The world switch's proofs already keep, for each CPU, the VP that its translations under
-  the children's VPID belong to, and show that a stale VP invalidates before it enters. A flush adds its targets to
+- **The flush's guarantee.** The world switch's proofs already show that a VP that its CPU's binding finds stale
+  enters with the children's VPID invalidated (`Binding::stale`, `Processor::linear`). A flush adds its targets to
   the stale ones, and the proofs show that every target that was running has left that run before the call returns.
 - **Behavior.** Tests run each fast path against the forwarded path, where the VMM implements the call: for the
   flush, the conservative emulation below.

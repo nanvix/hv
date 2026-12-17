@@ -451,9 +451,10 @@ stateDiagram-v2
   nor had its registers or state set by a call. Such a call can change the VP's paging state (CR3, for example)
   without the invalidation that the guest's own change would bring, and a VM entry doesn't invalidate either. So
   no VP runs with another VP's translations, nor with stale ones of its own. A VP that is deleted and created again
-  counts as a new one. The proofs keep, for each CPU, the VP that its translations under the children's VPID
-  belong to, and show that a dispatch to any other VP, or to one whose translations went stale, invalidates them
-  first.
+  counts as a new one. The proofs show that a dispatch enters with the VPID dropped from the CPU's guest-linear tags
+  (`Processor::linear`) wherever the CPU's binding finds the VP stale (`Binding::stale`); that the binding names
+  the VP that the CPU's translations under the VPID belong to is argued, not proven
+  ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
 - Partitions don't rely on the VPID to stay apart: the CPU tags guest-physical translations with the partition's
   EPT root (the EPTRTA) alone, and combined translations with the VPID and the EPTRTA, and an EPT root is reused
   only after the retire protocol has invalidated it on every CPU (T4). So a bug in the VPID's flush rule could

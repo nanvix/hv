@@ -44,6 +44,7 @@ pub open spec fn same_runner<H>(r0: Runner<H>, r: Runner<H>) -> bool {
     &&& r.spec_entry_caps() == r0.spec_entry_caps()
     &&& r.spec_current() == r0.spec_current()
     &&& r.spec_cached() == r0.spec_cached()
+    &&& r.spec_linear() == r0.spec_linear()
     &&& forall|x: Block| #[trigger] r.spec_valid(&x) == r0.spec_valid(&x)
     &&& forall|x: Block| #[trigger] r.spec_controls_ok(&x) == r0.spec_controls_ok(&x)
 }
