@@ -1,0 +1,65 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Four children run a workload to completion at once under hv (docs/PLAN.md section 9.4,
+# `child-tests`), each from its own hvctl manifest: four minimal Linux children, child-1 to child-4,
+# whose manifests the driver writes from child-linux/children-4x.toml, each with its child's name,
+# which also goes on the child's command line. Each child's workload is its run: it boots, checks
+# that its CPU is online, prints its marker, and powers off, which ends its OpenVMM, with no
+# `hvctl stop`. The root's command line starts child-linux/driver.sh from hv's ESP, which creates
+# and starts the four through hvctl, and relays each child's console to the root's (COM2) after its
+# partition's name. The driver checks that each one's console reached the root's and names that
+# child, and no other; that each one powered off; that all four ran at once: by the root's journal,
+# every one's kernel started before any one was up; and that hv then holds as many children as
+# before (`hvctl stats`). hv.toml's partition cap, 5, admits the four and the root. The driver ends
+# the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that says what failed.
+#
+# This needs what child-linux needs, and hv's room for four children.
+timeout-secs = 900
+# Under KVM, the driver waits 4 times as long for the children (child-linux/timeouts-kvm.sh).
+kvm-timeout-secs = 2100
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts.sh"
+'hv-test/children-4x.toml' = "tests/scenarios/child-linux/children-4x.toml"
+'child/vmlinuz' = "target/images/minimal/vmlinuz"
+'child/initramfs.img' = "target/images/minimal/initramfs.img"
+
+[esp.kvm-files]
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh children-4x'\""
+# The root and four children.
+partitions = 5
+
+[serial]
+com1 = ["hv: partitions: at most 5", "hv: starting the root"]
+# The children's consoles interleave, so the markers after the starts are the driver's.
+com2 = [
+    "hv-test: children-4x: the root booted",
+    "hv-test: children-4x: /dev/hv is there",
+    "hv-test: children-4x: hv has room for 4 children",
+    "hv-test: children-4x: started child-1",
+    "hv-test: children-4x: started child-2",
+    "hv-test: children-4x: started child-3",
+    "hv-test: children-4x: started child-4",
+    "hv-test: children-4x: child-1 is up, and powered off",
+    "hv-test: children-4x: child-2 is up, and powered off",
+    "hv-test: children-4x: child-3 is up, and powered off",
+    "hv-test: children-4x: child-4 is up, and powered off",
+    "hv-test: children-4x: 4 children run at once",
+    "hv-test: children-4x: hv holds as many children as before",
+    "hv-test: children-4x: passed",
+]

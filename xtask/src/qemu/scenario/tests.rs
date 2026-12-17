@@ -84,6 +84,13 @@ fn root_scenarios_boot_a_disk_through_the_esp() {
     let root_disk = scenario.root.unwrap();
     assert_eq!(root_disk.disk, "target/images/root.raw");
     assert_eq!(root_disk.cmdline.as_deref(), Some("hv.test=child-payload"));
+    assert_eq!(root_disk.partitions, None);
+    let cap = |count: u32| Scenario::parse(&format!("{root}partitions = {count}\n"));
+    assert_eq!(cap(5).unwrap().root.unwrap().partitions, Some(5));
+    for count in [0, 16385] {
+        let error = cap(count).err().map(|error| error.to_string());
+        assert!(error.unwrap_or_default().contains("isn't from 1 to 16384"));
+    }
     let kernel = "[kernel]\npackage = \"payloads\"\n";
     let error = Scenario::parse(&format!("{root}{kernel}")).err();
     let error = error.map(|error| error.to_string()).unwrap_or_default();

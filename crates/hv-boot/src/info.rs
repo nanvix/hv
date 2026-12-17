@@ -208,18 +208,44 @@ pub fn validate(
         initrd,
         cmdline: cmdline_frames,
     };
+    check_ranges(&layout, map, size, descriptors)?;
+    if !framebuffer(&boot.framebuffer, map, size, descriptors) {
+        return Err(Error::Framebuffer);
+    }
+    if !identity(boot, map, size, descriptors) {
+        return Err(Error::Identity);
+    }
+    proof {
+        assert(spec::valid(*boot, boot_info, map@, cmdline@, limit as nat, image_virt, image_size))
+            by {
+            reveal(spec::apart_in_ram);
+        }
+    }
+    Ok(layout)
+}
+
+/// Checks that no two of `layout`'s ranges share a frame, and that one RAM descriptor of the map,
+/// which has `n` descriptors, holds each nonempty one. Fails at the first range, in `Range`'s
+/// order, that overlaps a later one or that no RAM descriptor holds.
+fn check_ranges(layout: &Layout, map: &[u8], size: u32, n: usize) -> (result: Result<(), Error>)
+    requires
+        shaped(map@, size as nat),
+        n == count(map@, size as nat),
+    ensures
+        result is Ok ==> spec::apart_in_ram(layout.ranges(), map@, size as nat),
+{
     let ranges = [
-        image,
-        pool,
-        trampoline,
-        persistent_log,
-        page_tables,
-        stack,
-        record,
-        memory_map,
-        kernel,
-        initrd,
-        cmdline_frames,
+        layout.image,
+        layout.pool,
+        layout.trampoline,
+        layout.persistent_log,
+        layout.page_tables,
+        layout.stack,
+        layout.boot_info,
+        layout.memory_map,
+        layout.kernel,
+        layout.initrd,
+        layout.cmdline,
     ];
     let names = [
         Range::Image,
@@ -235,15 +261,15 @@ pub fn validate(
         Range::Cmdline,
     ];
     proof {
-        assert(ranges@ =~= spec::layout(*boot, boot_info).ranges());
+        assert(ranges@ =~= layout.ranges());
     }
     let mut i: usize = 0;
     while i < 11
         invariant
-            ranges@ == spec::layout(*boot, boot_info).ranges(),
+            ranges@ == layout.ranges(),
             i <= 11,
             shaped(map@, size as nat),
-            descriptors == count(map@, size as nat),
+            n == count(map@, size as nat),
             forall|p: int, q: int|
                 #![trigger ranges@[p], ranges@[q]]
                 0 <= p < q < 11 && p < i ==> ranges@[p].disjoint(ranges@[q]),
@@ -258,7 +284,7 @@ pub fn validate(
         let mut j = i + 1;
         while j < 11
             invariant
-                ranges@ == spec::layout(*boot, boot_info).ranges(),
+                ranges@ == layout.ranges(),
                 i < j <= 11,
                 forall|p: int, q: int|
                     #![trigger ranges@[p], ranges@[q]]
@@ -280,18 +306,15 @@ pub fn validate(
                 }
             }
         }
-        if ranges[i].start < ranges[i].end && !in_ram(map, size, descriptors, ranges[i]) {
+        if ranges[i].start < ranges[i].end && !in_ram(map, size, n, ranges[i]) {
             return Err(Error::NotRam(names[i]));
         }
         i += 1;
     }
-    if !framebuffer(&boot.framebuffer, map, size, descriptors) {
-        return Err(Error::Framebuffer);
+    proof {
+        reveal(spec::apart_in_ram);
     }
-    if !identity(boot, map, size, descriptors) {
-        return Err(Error::Identity);
-    }
-    Ok(layout)
+    Ok(())
 }
 
 /// The frames of `range`, one of hv's: it must be nonempty, whole pages, and placed below the
