@@ -4,8 +4,7 @@
 //! A child's remote TLB flush call (fast path 1, docs/abi.md, "Flushes"): where hv reads its input
 //! (`span`) and what it asks for (`decode`), as hv-spec's `abi::child::call` has them after
 //! `hv1_hypercall`: a processor mask's targets, or, in the `Ex` forms, a sparse VP set's. The run
-//! calls both for a call that the partition's hypercall policy lists (`child::fast`), which no
-//! policy does until the policy's item (#2346), so only their tests exercise them until then.
+//! calls both for a call that the partition's hypercall policy lists (`child::fast`).
 
 use vstd::prelude::*;
 

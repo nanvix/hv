@@ -36,7 +36,7 @@ impl<R, M: Records<R>> Directory<R, M> {
     /// included, as hv-spec's `fast_call` adds the targets to the partition's `stale` set, then
     /// kicks each other target that another CPU runs out of that run (`kick_out`). The caller
     /// ends its flush with `finish_flush`. The run calls it for a flush call that the partition's
-    /// hypercall policy lists (`child::fast`), which no policy does yet (#2346).
+    /// hypercall policy lists (`child::fast`).
     pub fn flush(&self, p: u64, caller: u64, cpu: u64, targets: &[u64; VP_WORDS], kicks: &impl Kick)
         requires
             self.wf(),

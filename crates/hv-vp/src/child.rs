@@ -853,8 +853,8 @@ pub trait Host<B: ControlBlock> {
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
 
     /// The partition's hypercall policy lists call code `code` (hv-spec's `Exit::FastCall`): hv
-    /// serves the VP's VMCALL of it in the run (`fast::flush_call`), rather than its VMM. No
-    /// policy lists one until the hypercall policy's item (#2346), so it's false until then.
+    /// serves the VP's VMCALL of it in the run (`fast::flush_call`), rather than its VMM. A
+    /// policy lists only the four flush calls, and only where it uses fast path 1.
     fn fast_call(&self, code: u16) -> bool;
 
     /// The VP's XMM0 to XMM5, which the CPU holds while the run runs the VP, as `enter` loaded them
@@ -2620,10 +2620,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // Otherwise a call that the partition's hypercall policy lists is hv's to serve (hv-spec's
         // `Exit::FastCall`, `fast::served`). Every other VMCALL goes to the VMM, which hv-spec's
         // child `Exit::Vmcall` allows, while hv keeps the page, only for a call outside the
-        // policy. No policy lists one until the hypercall policy's item (#2346), and
-        // `fast_path::hypercall_policy_valid` keeps them empty while no fast path that hv has takes
-        // a hypercall (bits 1 and 2 clear). `route` sends a refused or served VMCALL to hv, and
-        // hv-virt's `lemma_route` takes the refusal and the empty policy as its premises.
+        // policy. A policy lists only fast path 1's four flush calls
+        // (`fast_path::hypercall_policy_valid`). `route` sends a refused or served VMCALL to hv;
+        // hv-virt's `lemma_route` takes the refusal, and a call outside the policy, as its premises,
+        // and a served call is `fast`'s (hv-spec's `Exit::FastCall`).
         let refused = match info.exit {
             Exit::Hypercall => host.covered(MSR_GUEST_OS_ID) && host.covered(MSR_HYPERCALL)
                 && vmcall_refused(&rec.block, host.page_read(MSR_HYPERCALL)),

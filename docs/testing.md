@@ -252,7 +252,7 @@ their own.
   the registers, input page, and word count that the fuzzer picks, against an independent reading of the TLFS's
   calling convention and of `hv1_hypercall`'s input checks: both forms, a fast call's words, and the input page's
   room and alignment, in that order. Verus proves the decoding against hv-spec's; this checks both against the
-  convention, until fast path 1 wires the call path into the run.
+  convention, which the run follows for fast path 1's flush calls.
 - `amdvi-ivrs` runs hv-iommu's take of the IVRS (`hv_iommu::amdvi::ivrs::take`) on the fuzzer's tables, and checks
   each DeviceID's SysMgt against an independent model of Linux's parse of the device entries, and each range that hv
   refuses against the model's first. Its seeds are hv-iommu's tests and the QEMU fixtures' IVRS.

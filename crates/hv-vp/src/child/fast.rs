@@ -3,8 +3,7 @@
 
 //! A child's call that hv serves in the run rather than the VMM (hv-spec's `Exit::FastCall`): a
 //! remote TLB flush (fast path 1, docs/abi.md, "Flushes"), once the partition's hypercall policy
-//! lists its code (`Host::fast_call`). No policy lists one until the policy's item (#2346), so the
-//! run never serves one until then, and only the tests exercise it.
+//! lists its code (`Host::fast_call`), which a policy does where the partition uses fast path 1.
 
 use vstd::prelude::*;
 

@@ -22,8 +22,8 @@ verus! {
 /// decide `covered` (`model::covers`); a child's nested fault is an access its space doesn't allow;
 /// hv refuses a child's VMCALL itself (`refused`) exactly when it keeps the partition's hypercall
 /// page and the TLFS refuses the call (`model::refused`); a child's VMCALL isn't in its
-/// partition's hypercall policy while hv keeps the page, which holds while hypercall policies are
-/// empty, until hv handles a fast path's calls (`fast_path::hypercall_policy_valid`); and
+/// partition's hypercall policy while hv keeps the page (one that it lists is hv's to serve,
+/// hv-spec's `Exit::FastCall`, which hv-vp's run handles apart, `child::fast`); and
 /// `vlapic` is a child's partition's stage B flag (`apic`), with `halt` what hv decides at a
 /// stage B child's HLT, which is hv-spec's decision for the VP that the HLT leaves
 /// (`halt_decision` of `hlt_vp`), and None elsewhere. The root has no vLAPIC (`inv_root`), and a

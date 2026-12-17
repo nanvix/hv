@@ -720,14 +720,15 @@ no kick call.
 
 ## Enlightenment fast paths
 
-> **Status: defined in hv-abi; hv has fast paths 0, the hypercall page, 3, the VP index, and 4, reference time, where
-> the TSC runs faster than 10 MHz, and serves `SetHypercallPolicy`; fast paths 1 and 2 aren't implemented yet. ABI:
+> **Status: defined in hv-abi; hv has fast paths 0, the hypercall page, 1, the remote TLB flushes, 3, the VP index,
+> and 4, reference time, where the TSC runs faster than 10 MHz, and serves `SetHypercallPolicy`; fast path 2 isn't
+> implemented yet. ABI:
 > v0, additive.** These additions let a VMM have hv handle parts of the
 > Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)). A VMM that
 > doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
 > `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
 > that hv handles), and discovery announces each fast path once hv implements it. Until then its bit in the leaf
-> below reads as zero, and `SetHypercallPolicy` takes only an empty list while no fast path of hv's takes a code. An
+> below reads as zero, and `SetHypercallPolicy` takes only the codes of the fast paths that hv has. An
 > hv from before the call fails it with `INVALID_HYPERCALL_CODE`, as any unknown call, so a VMM makes it only once
 > discovery reports a fast path.
 

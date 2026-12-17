@@ -5,8 +5,7 @@
 //! the call from the VP's registers and from its input page, in the TLFS's 64-bit form, or in its
 //! 32-bit form outside 64-bit mode, and how it returns from the call, as hv-spec's `abi::child`
 //! defines them after OpenVMM's hypercall dispatcher, `hv1_hypercall`. The run calls it for a call
-//! that the partition's hypercall policy lists (`child::fast`), which no policy does until the
-//! policy's item (#2346), so only its tests and the `child-call` fuzz target exercise it until then.
+//! that the partition's hypercall policy lists (`child::fast`): fast path 1's flush calls.
 
 use vstd::prelude::*;
 
