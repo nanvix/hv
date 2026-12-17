@@ -1330,6 +1330,8 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     on_side(directory, 0, |l| assert!(!l.dirty));
     assert_eq!(port.get_apic(P, 0), apic_regs(0xfee0_0900, 0, 0, 0, 0));
     port.release();
+    // The pending NMI does not revive it: a dispatch still finds it shut down.
+    assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
 }
 
 #[test]
