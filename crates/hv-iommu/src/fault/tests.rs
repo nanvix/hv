@@ -139,3 +139,21 @@ fn clears_only_the_record_that_it_takes() {
     assert_eq!(take_fault(&mut regs, &records), None);
     assert_eq!(sim.fsts.get() & PPF, 0);
 }
+
+#[test]
+fn takes_a_newer_fault_first_once_the_unit_comes_back_around() {
+    // Of two records, the unit fills record 0 and then record 1, and hv takes record 0's fault.
+    let (sim, records) = with_records(2, 0);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
+    sim.record_fault(0x1000, 5 << 32 | 0x10);
+    sim.record_fault(0x2000, 5 << 32 | 0x18);
+    let page = |regs: &mut Regs<&Sim>| take_fault(regs, &records).map(|f| f.page);
+    assert_eq!(page(&mut regs), Some(0x1000));
+    // The unit's next fault goes to record 0 again, around, while record 1's fault keeps PPF set
+    // and FRI on record 0: the scan takes the newer fault first, then the older one, then none.
+    sim.record_fault(0x3000, 5 << 32 | 0x20);
+    assert_eq!(sim.fsts.get(), PPF);
+    assert_eq!(page(&mut regs), Some(0x3000));
+    assert_eq!(page(&mut regs), Some(0x2000));
+    assert_eq!(page(&mut regs), None);
+}
