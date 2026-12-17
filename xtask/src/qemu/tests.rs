@@ -634,20 +634,20 @@ fn the_roots_hv_toml_skips_linuxs_timer_check() {
     let disk = "root=PARTUUID=0f1e console=ttyS1,115200";
     // A scenario's arguments end with a quoted `systemd.run`, as child-linux's do; it stays last.
     let args = r#"printk.devkmsg=on systemd.run="/usr/bin/sh -c 'exec bash /run/hv-esp/hv-test/driver.sh'""#;
-    let files = root_boot_files(boot(disk), false, Some(args)).unwrap();
+    let files = root_boot_files(boot(disk), false, Some(args), None).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check {args}"));
-    let files = root_boot_files(boot(disk), false, None).unwrap();
+    let files = root_boot_files(boot(disk), false, None, None).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check"));
     // A root on a USB stick keeps the machine's internal disks down, as the USB image's does.
-    let files = root_boot_files(boot(disk), true, Some(args)).unwrap();
+    let files = root_boot_files(boot(disk), true, Some(args), None).unwrap();
     assert_eq!(
         cmdline(files),
         format!("{disk} {STICK_ARGS} no_timer_check {args}")
     );
     // The parts are one space apart, whatever whitespace surrounds them, and empty ones add none.
-    let files = root_boot_files(boot(disk), false, Some("  quiet ")).unwrap();
+    let files = root_boot_files(boot(disk), false, Some("  quiet "), None).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check quiet"));
-    let files = root_boot_files(boot(""), false, Some(" ")).unwrap();
+    let files = root_boot_files(boot(""), false, Some(" "), None).unwrap();
     assert_eq!(cmdline(files), "no_timer_check");
 }
 
@@ -655,7 +655,7 @@ fn the_roots_hv_toml_skips_linuxs_timer_check() {
 fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
     // Both quotes would make a TOML serializer pick a multi-line string, which hvloader rejects.
     let cmdline = r#"root=PARTUUID=0f1e console=ttyS1,115200 hv.test="it's \b""#;
-    let config = hvloader_core::config::parse(&hv_toml(cmdline).unwrap()).unwrap();
+    let config = hvloader_core::config::parse(&hv_toml(cmdline, None).unwrap()).unwrap();
     assert_eq!(config.hv.image, r"\EFI\hv\hv.elf");
     assert_eq!(config.root.kernel, r"\EFI\hv\vmlinuz");
     assert_eq!(
@@ -665,7 +665,12 @@ fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
     assert_eq!(config.root.cmdline, cmdline);
     assert!(config.hv.unsafe_vtd_without_catch_all);
     assert!(config.hv.unsafe_unlocked_platform);
-    assert!(hv_toml("console=ttyS1\nquiet").is_err());
+    assert_eq!(config.hv.partitions, hv_abi::boot::DEFAULT_PARTITIONS);
+    // A scenario's partition cap, such as children-4x's four children and the root.
+    let config = hvloader_core::config::parse(&hv_toml(cmdline, Some(5)).unwrap()).unwrap();
+    assert_eq!(config.hv.partitions, 5);
+    assert_eq!(config.root.cmdline, cmdline);
+    assert!(hv_toml("console=ttyS1\nquiet", None).is_err());
 }
 
 #[test]
