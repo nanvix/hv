@@ -54,7 +54,9 @@ pub open spec fn msrs(f: nat) -> Set<nat> {
 /// The MSRs of fast path `f`: its synthetic MSRs (`msrs`), or fast path 5's, IA32_MTRRCAP, the
 /// MTRRs, and SYSCFG (`mtrr_msrs`). The policies' rules take a fast path's MSRs from here; the
 /// queries that need only the synthetic ones, such as hv-vp's `vps` module's through `page_msrs`,
-/// see `msrs` alone, so fast path 5 changes nothing in them.
+/// see `msrs` alone, so fast path 5 changes nothing in them. It's opaque, so that the queries that
+/// only carry the rules, such as T6's, don't unfold it: the proofs that need its body reveal it.
+#[verifier::opaque]
 pub open spec fn fast_msrs(f: nat) -> Set<nat> {
     if f == 5 {
         mtrr_msrs()

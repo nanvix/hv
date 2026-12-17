@@ -282,6 +282,7 @@ pub(super) proof fn lemma_msr_policy_valid(s: State, p: PartitionId, set: Set<na
             &&& !fast_msrs(5).disjoint(set) ==> has(s.platform, 5)
         }),
 {
+    reveal(fast_msrs);
     lemma_msr_pair(0, HYPERCALL_PAGE_MSRS);
     lemma_msr_pair(3, VP_INDEX_MSRS);
     lemma_msr_pair(4, REFERENCE_TIME_MSRS);

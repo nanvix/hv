@@ -17,6 +17,7 @@ proof fn lemma_needing(f: nat, g: nat)
         f != 0 && f != 3 && f != 4 && f != 5,
         fast_msrs(f) == Set::<nat>::empty(),
 {
+    reveal(fast_msrs);
     lemma_pow2_pos(g);
     if f == 0 || f == 3 || f == 4 || f == 5 {
         assert(FAST_PATH_NEEDS@[f as int] == 0);
@@ -54,6 +55,7 @@ pub proof fn lemma_mtrr_msrs()
                 0 <= j < MTRR_MSRS@.len() && MTRR_MSRS@[j] as nat == m,
 {
     reveal(mtrr_msrs);
+    reveal(fast_msrs);
     let list = MTRR_MSRS@.map_values(|m: u32| m as nat);
     list.to_set_ensures();
     assert forall|j: int| 0 <= j < MTRR_MSRS@.len() implies #[trigger] fast_msrs(5).contains(
@@ -117,6 +119,7 @@ pub proof fn lemma_needs_met_flush(part: Partition)
             part.policy.msrs,
         ),
 {
+    reveal(fast_msrs);
     lemma_flush_calls();
     assert(calls(1).contains(REMOTE_FLUSH_HYPERCALLS@[0] as nat));
     if part.hypercall_policy.is_empty() {
