@@ -31,8 +31,8 @@
 //! - the SYSCALL MSRs and KERNEL_GS_BASE that a VP writes itself stay its own: GetVpRegisters reads
 //!   them back, SFMASK included, and so does the VP after its next entry; and under SVM, a VP that
 //!   sets STAR's bits 31:0, which AMD's processors take as legacy mode's SYSCALL target, runs
-//!   again, and SetVpRegisters sets that STAR back, while under VMX, the VP's WRMSR raises #GP
-//!   (`syscall`);
+//!   again, and SetVpRegisters sets that STAR back, while under VMX, the VP's WRMSR raises #GP,
+//!   but under KVM's nested VMX (`syscall`);
 //! - one VP runs on two CPUs in turn, as the VMM dispatches it on each, and goes on where it
 //!   stopped on the other (`migration`);
 //! - where the CPUs have protection keys, a second VP, whose CPUID table reports them, keeps its

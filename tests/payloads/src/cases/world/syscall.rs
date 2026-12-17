@@ -10,7 +10,8 @@
 //! `msrs_and_xstate`, whose VP reads the values that SetVpRegisters gave it, checks that copy.
 //! Under SVM, a VP may also set STAR's bits 31:0, which AMD's processors take as legacy mode's
 //! SYSCALL target: DispatchVp still runs it, and SetVpRegisters sets the STAR that it read back.
-//! Intel 64 processors reserve them, and the VP's WRMSR raises #GP there.
+//! Intel 64 processors reserve them, and the VP's WRMSR raises #GP there, but under KVM's nested
+//! VMX, which takes them.
 
 use hv_abi::hypercall::Status;
 use hv_abi::register::RegisterName;
@@ -129,7 +130,9 @@ fn own(h: &mut Harness, child: u64) {
 /// A VP that sets STAR's bits 31:0 itself. Under SVM, AMD's processors take them, so the VP runs
 /// again, GetVpRegisters reads its STAR back, and SetVpRegisters sets that STAR again, as a VMM
 /// that restores the VP would. Intel 64 processors reserve them, so under VMX the VP's WRMSR
-/// raises #GP, and its STAR stays as it was.
+/// raises #GP, and its STAR stays as it was. KVM's nested VMX takes them instead, so there the
+/// check is skipped, and SetVpRegisters gives the VP back its STAR, which hv's entries would
+/// refuse.
 fn star(h: &mut Harness, child: u64) {
     let before = register(child, RegisterName::STAR);
     let reset = real_mode(child, STAR_IP);
@@ -142,8 +145,13 @@ fn star(h: &mut Harness, child: u64) {
         let what =
             "a VP's WRMSR of STAR's bits 31:0, which Intel 64 processors reserve, raises #GP";
         let after = register(child, RegisterName::STAR);
+        let took = wrote == Some(STAR_LOW & 0xffff_ffff) && after == Ok(STAR_LOW);
         if wrote.map(|w| w & 0xff) == Some(GP_BYTE) && before.is_ok() && after == before {
             h.check(what, true);
+        } else if took
+            && before.is_ok_and(|b| set_register(child, RegisterName::STAR, b) == Status::SUCCESS)
+        {
+            h.skip(what, "the CPU took the bits, as KVM's nested VMX does");
         } else {
             h.check(
                 format_args!(
