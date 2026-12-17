@@ -4,7 +4,10 @@
 extern crate std;
 
 use core::cell::{Cell, RefCell};
+use core::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use core::time::Duration;
 use hv_shootdown::partition::Kick;
+use std::time::Instant;
 
 use crate::directory::slot::Claim;
 use crate::directory::slot::tests::Frames;
@@ -106,6 +109,54 @@ fn a_flush_stops_waiting_for_a_target_that_took_its_mark_or_flushes_itself() {
         assert_eq!(d.finish_flush(1, 64), n == 1);
         d.slot(1, 64).park(target);
     }
+}
+
+/// Polls `done` until it holds or ten seconds pass, and returns it.
+fn within_bound(done: &AtomicBool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done.load(SeqCst) && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    done.load(SeqCst)
+}
+
+#[test]
+fn a_flush_waits_while_its_kicked_target_runs_stale_and_not_flushing() {
+    struct Acked(AtomicBool);
+
+    impl Kick for Acked {
+        // The target's CPU acks the kick but hasn't left the run yet.
+        fn kick(&self, _: usize) {
+            self.0.store(true, SeqCst);
+        }
+    }
+
+    let d = directory();
+    let target = run(&d, 64, 1);
+    let (d, kicked, done) = (&d, &Acked(AtomicBool::new(false)), &AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let flush = scope.spawn(move || {
+            d.flush(1, 0, 0, &targets(&[64]), kicked);
+            done.store(true, SeqCst);
+        });
+        let was_kicked = within_bound(&kicked.0);
+        std::thread::sleep(Duration::from_millis(50));
+        let waited = !done.load(SeqCst);
+        d.slot(1, 64).park(target);
+        let finished = within_bound(done);
+        if !finished {
+            // Ends the wait, as the target's own flush would, so the scope can join.
+            d.entry(1).flushing[1].set(1);
+        }
+        flush.join().unwrap();
+        assert!(was_kicked, "the flush kicked the target's CPU");
+        assert!(waited, "the flush waited while the target ran");
+        assert!(finished, "the flush ended once the target left its run");
+    });
+    assert!(
+        d.take_stale(1, 64),
+        "the target keeps its mark for its next run"
+    );
 }
 
 #[test]
