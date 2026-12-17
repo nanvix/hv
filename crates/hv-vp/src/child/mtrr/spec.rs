@@ -20,10 +20,10 @@ verus! {
 
 /// The TLFS name of the MTRR at index `k` of a VP's record's `mtrrs`, the register that
 /// GetVpRegisters and SetVpRegisters read and write there: IA32_MTRR_DEF_TYPE's at 0, the variable
-/// ranges' bases and masks from 1 and 9, and the fixed ranges' from 17. It spells out what
-/// `vps::regs::spec::name_of` says of `Loc::Mtrr(k)` rather than call it: a new caller would move
-/// where Verus emits `name_of` in hv-vp's other modules' queries, and some of those swing with that
-/// order (#2460).
+/// ranges' bases and masks from 1 and 9, and the fixed ranges' from 17. It's what
+/// `vps::regs::spec::name_of` says of `Loc::Mtrr(k)` (`vps::regs::proofs::lemma_mtrr_name`),
+/// spelled out rather than called: a call from here would move where Verus emits `name_of` in the
+/// queries of hv-vp's `vps` module, some of which swing with that order (#2460).
 pub open spec fn tlfs_name(k: int) -> nat {
     if k == 0 {
         name::MTRR_DEF_TYPE.0 as nat
