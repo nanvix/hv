@@ -681,12 +681,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 
     The contracts allow more than this today. hv-paging's `FrameAlloc` has no free count, so its `alloc` may return
     `None` however many frames are left. Every layer above it inherits that freedom, from `PageTable::map` through
-    hv-ept's and hv-iommu's managers to hv-partition's ports: each promises only that a failure changes nothing. So
-    the argument says what can influence the outcome, not when a call must succeed. Proving it would take an exact
-    failure condition at every layer: about 4 to 6 pull requests across hv-paging, hv-ept, hv-iommu, hv-partition,
-    and hv, for a channel that T6 leaves out. If it's ever needed, for example for liveness (a deposit of k frames
-    lets a map succeed), the first step is a free count on `FrameAlloc`, whose `alloc` returns `None` exactly when
-    the count is 0.
+    hv-ept's and hv-iommu's managers to hv-partition's ports: each promises only that a failure leaves the mappings
+    unchanged. The hides keep more: hv-ept's `Root::hide` and hv-iommu's `Domain::hide` keep any split that they made
+    before running out, with its tables' frames, so a failed deposit can change what's left of the boot pool for
+    later hides. So the argument says what can influence the outcome, not when a call must succeed. Proving it would
+    take an exact failure condition at every layer: about 4 to 6 pull requests across hv-paging, hv-ept, hv-iommu,
+    hv-partition, and hv, for a channel that T6 leaves out. If it's ever needed, for example for liveness (a deposit
+    of k frames lets a map succeed), the first step is a free count on `FrameAlloc`, whose `alloc` returns `None`
+    exactly when the count is 0.
   - Trusted: the DispatchVp glue's switch of XCR0, the XSAVE components, and the software-switched MSRs, with IBPB
     both ways (approved), and the speculation controls in hv-vmx's entry and exit stubs.
   - Assumed: all CPUs share 5-level paging and their CPUID features. The XSAVE layout of the state that hv switches
