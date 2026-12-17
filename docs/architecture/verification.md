@@ -201,7 +201,7 @@ flowchart LR
 Code crosses from verified to trusted only through a specification. Each trusted item has a TRUSTED.md entry
 that says why it's trusted and how it's validated. Verified crates see the ABI crate, which is plain Rust, through
 `hv-abi-verus`: Verus specifications of its types, listed as library specifications, and verified copies of its
-constants, which a compile-time check keeps equal to the originals.
+constants and of the hypercall page's code, which a compile-time check keeps equal to the originals.
 
 ## Concurrency proofs
 

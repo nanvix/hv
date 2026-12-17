@@ -115,7 +115,7 @@ pub proof fn lemma_stored_run(page: Seq<u64>, stores: Seq<(nat, u64)>, base: nat
 
 /// Any page, after hv's stores of the hypercall page with hypercall instruction `i`, holds that
 /// page, whatever it held before.
-pub proof fn lemma_hypercall_stores(page: Seq<u64>, i: Seq<u8>)
+pub proof fn lemma_hypercall_stores(page: Seq<u64>, i: [u8; 3])
     requires
         page.len() == PAGE_WORDS,
     ensures

@@ -10,6 +10,7 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::tlfs::spec::hypercall_code;
 use hv_abi_verus::tlfs::{HYPERCALL_CODE_SIZE, INT3, VMCALL, VMMCALL};
 
 use super::decode::le_u64;
@@ -27,46 +28,29 @@ pub spec const PAGE_WORDS: nat = 512;
 
 /// The hypercall instruction of the processors that backend `backend` runs on: `VMCALL` on
 /// Intel's, with VMX, and `VMMCALL` on AMD's and Hygon's, with SVM, where `VMCALL` raises #UD.
-pub open spec fn hypercall_instruction(backend: Backend) -> Seq<u8> {
+pub open spec fn hypercall_instruction(backend: Backend) -> [u8; 3] {
     match backend {
-        Backend::Vmx => VMCALL@,
-        Backend::Svm => VMMCALL@,
+        Backend::Vmx => VMCALL,
+        Backend::Svm => VMMCALL,
     }
 }
 
-/// hv-abi's `tlfs::hypercall_code` with hypercall instruction `i`: the instruction and `RET` at
-/// 0h, which a guest calls to make a hypercall; then the 32-bit and 64-bit VTL calls at 4h and Fh,
-/// and the VTL returns at 1Bh and 26h, each of which saves the control word's register, puts the
-/// call code there, 11h or 12h, and makes the hypercall.
-pub open spec fn hypercall_code(i: Seq<u8>) -> Seq<u8> {
-    i + seq![0xc3u8] + seq![0x89u8, 0xc1, 0xb8, 0x11, 0x00, 0x00, 0x00] + i + seq![0xc3u8] + seq![
-        0x48u8,
-        0x89,
-        0xc8,
-        0xb9,
-        0x11,
-        0x00,
-        0x00,
-        0x00,
-    ] + i + seq![0xc3u8] + seq![0x89u8, 0xc1, 0xb8, 0x12, 0x00, 0x00, 0x00] + i + seq![0xc3u8]
-        + seq![0x48u8, 0x89, 0xc8, 0xb9, 0x12, 0x00, 0x00, 0x00] + i + seq![0xc3u8]
-}
-
-/// The hypercall page with hypercall instruction `i`: its code (`hypercall_code`), then INT3s to
-/// the page's end, so that a guest that jumps past the code traps.
-pub open spec fn hypercall_page(i: Seq<u8>) -> Seq<u8> {
+/// The hypercall page with hypercall instruction `i`: its code (hv-abi-verus's
+/// `tlfs::spec::hypercall_code`, which hv-abi's `tlfs::hypercall_code` matches byte for byte), then
+/// INT3s to the page's end, so that a guest that jumps past the code traps.
+pub open spec fn hypercall_page(i: [u8; 3]) -> Seq<u8> {
     hypercall_code(i) + Seq::new((PAGE_BYTES - HYPERCALL_CODE_SIZE) as nat, |_j: int| INT3)
 }
 
 /// The hypercall page with hypercall instruction `i`, by 8-byte words: each word holds the page's
 /// next 8 bytes, little-endian, as x86 stores them.
-pub open spec fn hypercall_words(i: Seq<u8>) -> Seq<u64> {
+pub open spec fn hypercall_words(i: [u8; 3]) -> Seq<u64> {
     Seq::new(PAGE_WORDS, |k: int| le_u64(hypercall_page(i), 8 * k))
 }
 
 /// The 8-byte stores, in order, by word index and value, with which hv writes the hypercall page
 /// with hypercall instruction `i`: each word once, from the first.
-pub open spec fn hypercall_stores(i: Seq<u8>) -> Seq<(nat, u64)> {
+pub open spec fn hypercall_stores(i: [u8; 3]) -> Seq<(nat, u64)> {
     Seq::new(PAGE_WORDS, |k: int| (k as nat, hypercall_words(i)[k]))
 }
 
