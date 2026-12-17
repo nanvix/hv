@@ -50,6 +50,10 @@ RAM that it may use (in hv's pool, above RAM, mapped by a child, another VP's, o
 and a run page can't be mapped or deposited; a page that one child maps stays out of another; and
 after that a new child still gets a VP and a mapping, and hv's pool gives back exactly the
 deposited pages.
+The `translate_long` case puts a child's idle VP in 4-level paging and has hv translate a page
+through a PML4E with bit 8 set: Intel's processors ignore the bit, so the page translates, and
+AMD's and Hygon's reserve it, so the walk ends with INVALID_PAGE_TABLE_FLAGS. The payload picks the
+expectation from CPUID's vendor, as it does the hypercall instruction.
 The `tsc_offset` case gives a child a TSC_OFFSET far from 0 both ways modulo 2^64, and checks that
 its VP's RDTSC returns the host's TSC plus that offset, modulo 2^64, between the root's reads of
 the TSC around the dispatch that ran it; a window too wide to tell the offset from 0 fails the
