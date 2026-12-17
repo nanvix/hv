@@ -18,11 +18,11 @@
 //! - once the VP sets the hypercall MSR's lock bit, its next write raises #GP and changes nothing,
 //!   while SetVpRegisters still sets the register, as a VMM that restores a child does, and the
 //!   VP's next read returns the value that it set;
-//! - once SetVpRegisters puts the VP in 64-bit mode, its flushes, the fast space form for VP 0,
-//!   whose mask hv reads from XMM0, and the list form for VP 0 from its input page, return success,
-//!   the list form with its rep completed, without an exit, and a read right after the space form
-//!   through a 2 MB page whose entry the VP rewrote before it goes to the new page; a call outside
-//!   the policy still exits to the VMM.
+//! - once SetVpRegisters puts the VP in 64-bit mode, its `Ex` flushes of VP 0, the fast space form,
+//!   whose VP set hv reads from XMM0 and XMM1, and the list form, whose VP set hv reads from the
+//!   input page, return success, the list form with its rep completed, without an exit, and a read
+//!   right after each, through a 2 MB page whose entry the VP rewrote before it, goes to the new
+//!   page; a call outside the policy still exits to the VMM.
 //!
 //! Where hv would wrongly let an instruction through, the VP writes what AL holds to the port
 //! rather than spin, so the dispatch ends and the check fails.
@@ -116,40 +116,56 @@ const LONG_EFER: u64 = 0x500;
 const LONG_CS: u64 = 0xffff_ffff | 8 << 32 | 0xa09b << 48;
 /// CPUID.80000001H:EDX.LM, which the VP's table reports so that its EFER may set LME and LMA.
 const LONG_MODE: u32 = 1 << 29;
-/// The 64-bit code at [`LONG_PAGE`]:
-/// - `mov rax, [200000h]; out E9h, eax`, a read through the 2 MB page at [`OLD_PAGE`];
+/// The 64-bit code at [`LONG_PAGE`], whose calls and reads run before any exit to the VMM, so
+/// that a translation that a read caches stays cached until a flush drops it:
+/// - `mov rsi, [200000h]`, a read through the 2 MB page at [`OLD_PAGE`];
 /// - `mov qword [5008h], 400083h`, which moves that 2 MB page to [`NEW_PAGE`];
-/// - `mov eax, 1; movq xmm0, rax; mov ecx, 10002h; xor edx, edx; xor r8d, r8d; vmcall`, the fast
-///   HvCallFlushVirtualAddressSpace with no flags, whose mask in XMM0 names VP 0, the caller, so
-///   that only the mask has it drop its translations;
-/// - `mov rbx, [200000h]; out E9h, eax; mov rax, rbx; out E9h, eax`, the read again, right after
-///   the call, then the call's result and the read;
-/// - `mov rcx, 1_0000_0003h; mov edx, 7000h; xor r8d, r8d; vmcall; out E9h, eax; shr rax, 32;
-///   out E9h, eax`, HvCallFlushVirtualAddressList of one rep, from the input page;
+/// - `mov eax, 1; movq xmm0, rax; pslldq xmm0, 8; movq xmm1, rax; mov ecx, 30013h; xor edx, edx;
+///   xor r8d, r8d; vmcall`, the fast HvCallFlushVirtualAddressSpaceEx with no flags, whose sparse
+///   VP set, in XMM0 and XMM1, names VP 0, the caller, in its one bank, which a set of zeros
+///   doesn't match;
+/// - `mov rbx, [200000h]`, the read again;
+/// - `mov qword [5008h], 200083h; mov rdi, rax`, which moves the page back to [`OLD_PAGE`];
+/// - `mov rcx, 1_0002_0014h; mov edx, 7000h; xor r8d, r8d; vmcall`,
+///   HvCallFlushVirtualAddressListEx of one rep from the input page, [`LIST_INPUT`];
+/// - `mov rdx, [200000h]`, the read again;
+/// - `mov rcx, rax`, then `out E9h, eax` of RSI, RDI, RBX, RCX's low and high halves, and RDX;
 /// - `mov ecx, 10008h; vmcall; jmp $`, HvCallNotifyLongSpinWait, which no policy lists.
-const LONG_CODE: (usize, [u8; 99]) = (
+const LONG_CODE: (usize, [u8; 149]) = (
     0,
     [
-        0x48, 0x8b, 0x04, 0x25, 0x00, 0x00, 0x20, 0x00, // mov rax, [200000h]
-        0xe7, 0xe9, // out e9h, eax
+        0x48, 0x8b, 0x34, 0x25, 0x00, 0x00, 0x20, 0x00, // mov rsi, [200000h]
         0x48, 0xc7, 0x04, 0x25, 0x08, 0x50, 0x00, 0x00, 0x83, 0x00, 0x40,
-        0x00, // mov [5008h], ..
+        0x00, // mov [5008h], 400083h
         0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
         0x66, 0x48, 0x0f, 0x6e, 0xc0, // movq xmm0, rax
-        0xb9, 0x02, 0x00, 0x01, 0x00, // mov ecx, 10002h
+        0x66, 0x0f, 0x73, 0xf8, 0x08, // pslldq xmm0, 8
+        0x66, 0x48, 0x0f, 0x6e, 0xc8, // movq xmm1, rax
+        0xb9, 0x13, 0x00, 0x03, 0x00, // mov ecx, 30013h
         0x31, 0xd2, // xor edx, edx
         0x45, 0x31, 0xc0, // xor r8d, r8d
         0x0f, 0x01, 0xc1, // vmcall
         0x48, 0x8b, 0x1c, 0x25, 0x00, 0x00, 0x20, 0x00, // mov rbx, [200000h]
-        0xe7, 0xe9, // out e9h, eax
-        0x48, 0x89, 0xd8, // mov rax, rbx
-        0xe7, 0xe9, // out e9h, eax
-        0x48, 0xb9, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // mov rcx, 1_0000_0003h
+        0x48, 0xc7, 0x04, 0x25, 0x08, 0x50, 0x00, 0x00, 0x83, 0x00, 0x20,
+        0x00, // mov [5008h], 200083h
+        0x48, 0x89, 0xc7, // mov rdi, rax
+        0x48, 0xb9, 0x14, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00, 0x00, // mov rcx, 1_0002_0014h
         0xba, 0x00, 0x70, 0x00, 0x00, // mov edx, 7000h
         0x45, 0x31, 0xc0, // xor r8d, r8d
         0x0f, 0x01, 0xc1, // vmcall
+        0x48, 0x8b, 0x14, 0x25, 0x00, 0x00, 0x20, 0x00, // mov rdx, [200000h]
+        0x48, 0x89, 0xc1, // mov rcx, rax
+        0x48, 0x89, 0xf0, // mov rax, rsi
+        0xe7, 0xe9, // out e9h, eax
+        0x48, 0x89, 0xf8, // mov rax, rdi
+        0xe7, 0xe9, // out e9h, eax
+        0x48, 0x89, 0xd8, // mov rax, rbx
+        0xe7, 0xe9, // out e9h, eax
+        0x48, 0x89, 0xc8, // mov rax, rcx
         0xe7, 0xe9, // out e9h, eax
         0x48, 0xc1, 0xe8, 0x20, // shr rax, 32
+        0xe7, 0xe9, // out e9h, eax
+        0x48, 0x89, 0xd0, // mov rax, rdx
         0xe7, 0xe9, // out e9h, eax
         0xb9, 0x08, 0x00, 0x01, 0x00, // mov ecx, 10008h
         0x0f, 0x01, 0xc1, // vmcall
@@ -157,10 +173,10 @@ const LONG_CODE: (usize, [u8; 99]) = (
     ],
 );
 /// The places of the 64-bit code's hypercall instructions' last bytes.
-const LONG_HYPERCALLS: [usize; 3] = [44, 80, 96];
-/// The list flush's input: address space 0, no flags, VP 0's mask, and one range, the 2 MB page's
-/// first 4 KB.
-const LIST_INPUT: [u64; 4] = [0, 0, 1, OLD_PAGE << 12];
+const LONG_HYPERCALLS: [usize; 3] = [52, 96, 146];
+/// The list flush's input: address space 0, no flags, a sparse VP set of one bank that names VP 0,
+/// which input of zeros doesn't match, and one range, the 2 MB page's first 4 KB.
+const LIST_INPUT: [u64; 6] = [0, 0, tlfs::SPARSE_4K, 1, 1, OLD_PAGE << 12];
 
 /// The guest OS ID that the VP writes, and the hypercall MSR's values: the page enabled at
 /// [`HYPERCALL_PAGE`], then locked too.
@@ -478,9 +494,10 @@ fn lock(h: &mut Harness, child: u64) {
 }
 
 /// SetVpRegisters puts the VP in 64-bit mode at its code, which reads through the 2 MB page, moves
-/// it, flushes VP 0 by the mask in XMM0, reads it again, then flushes VP 0 with the list form: the
-/// VP's OUTs write the first read, the space form's result, the second read, and the list form's
-/// result, low half first. Its last call, outside the policy, exits to the VMM.
+/// it, flushes VP 0 by the VP set in XMM0 and XMM1, reads it again, moves it back, flushes VP 0
+/// with the list form, and reads it again: the VP's OUTs write the first read, the space form's result, the
+/// second read, the list form's result, low half first, and the third read. Its last call, outside
+/// the policy, exits to the VMM.
 fn flush(h: &mut Harness, child: u64) {
     let long = [
         (RegisterName::CR0, LONG_CR0, 0),
@@ -501,9 +518,9 @@ fn flush(h: &mut Harness, child: u64) {
         "SetVpRegisters puts the VP in 64-bit mode",
         set == Status::SUCCESS,
     );
-    let read = outs::<5>(child, 2);
+    let read = outs::<6>(child, 2);
     h.check(
-        "a VP's fast HvCallFlushVirtualAddressSpace of the VP that XMM0's mask names returns \
+        "a VP's fast HvCallFlushVirtualAddressSpaceEx of the VP that XMM0 and XMM1 name returns \
          success without an exit",
         read.is_some_and(|read| read[1] == 0),
     );
@@ -512,8 +529,14 @@ fn flush(h: &mut Harness, child: u64) {
         read.is_some_and(|read| read[0] == OLD_MARK && read[2] == NEW_MARK),
     );
     h.check(
-        "a VP's HvCallFlushVirtualAddressList of VP 0 completes its rep without an exit",
+        "a VP's HvCallFlushVirtualAddressListEx of the VP that its input page names completes its \
+         rep without an exit",
         read.is_some_and(|read| read[3] == 0 && read[4] == 1),
+    );
+    h.check(
+        "right after that flush, the VP's read through its 2 MB page, moved back, reaches the old \
+         page",
+        read.is_some_and(|read| read[5] == OLD_MARK),
     );
     let outcome = dispatch(child);
     h.check(
