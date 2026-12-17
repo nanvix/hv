@@ -51,17 +51,6 @@ spec fn records_out(records: [(u32, u128); PAIRS], m: int, pairs: Seq<(u32, u128
     &&& records@.take(m) == record_entries(pairs, pairs.len())
 }
 
-/// What `apic_fields` wrote into `fields` of register page `page`, its first `n`: the page's dirty
-/// fields, which name distinct registers.
-spec fn fields_out(fields: [(u32, u128); DIRTY_MAX], n: int, page: Seq<u8>) -> bool {
-    &&& 0 <= n <= DIRTY_MAX
-    &&& regs_of(fields@.take(n)) == dirty(page)
-    &&& forall|k: int| 0 <= k < n ==> dirty_name(#[trigger] fields@[k].0 as nat)
-    &&& forall|a: int, b: int|
-        #![trigger fields@[a], fields@[b]]
-        0 <= a < b < n ==> fields@[a].0 != fields@[b].0
-}
-
 /// The pairs of `pairs` that name the record's registers rather than the APIC side's
 /// (`ports::spec::apic_held`), in their order, but the PIC origin's (`spec::record_entries`), into
 /// `out`: how many there are.
@@ -107,28 +96,6 @@ fn record_prefix(
 {
     let all: &[(u32, u128)] = records;
     vstd::slice::slice_subrange(all, 0, m)
-}
-
-/// `page::dirty_fields`, with what it wrote as one fact (`fields_out`).
-fn apic_fields(page: &Page, fields: &mut [(u32, u128); DIRTY_MAX]) -> (r: Option<usize>)
-    ensures
-        r is Some == dirty_wf(page@),
-        r matches Some(n) ==> fields_out(*final(fields), n as int, page@),
-{
-    dirty_fields(page, fields)
-}
-
-/// The register page's dirty fields that `apic_fields` wrote into `fields`, its first `n`.
-fn fields_prefix(fields: &[(u32, u128); DIRTY_MAX], n: usize, Ghost(page): Ghost<Seq<u8>>) -> (r:
-    &[(u32, u128)])
-    requires
-        fields_out(*fields, n as int, page),
-    ensures
-        regs_of(r@) == dirty(page),
-        dirty_list(r@),
-{
-    let all: &[(u32, u128)] = fields;
-    vstd::slice::slice_subrange(all, 0, n)
 }
 
 /// The interrupt state that SetVpRegisters takes with the register page's dirty fields `changed`
@@ -492,7 +459,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         self.vps.copy_registers(slot, index, page);
         let mut fields: [(u32, u128); DIRTY_MAX] = blank();
-        let n = match apic_fields(page, &mut fields) {
+        let n = match page_fields(page, &mut fields) {
             Some(n) => n,
             None => {
                 self.release_held(Ghost(p), Ghost(index), held, pre, before, lin);
