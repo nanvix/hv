@@ -27,7 +27,9 @@ The BSP then makes the root's hypercalls (docs/abi.md), under hv only, and only 
 them: until then the hypercall instruction raises #UD, and the cases report a skip. The hypercall
 instruction is VMCALL, or VMMCALL on AMD's and Hygon's processors, which the payload picks from
 CPUID's vendor as it starts. `src/hypercall.rs` makes the calls with hv-abi's encodings, through one
-input and one output page. The `partitions` case
+input and one output page, and `src/child.rs` holds what a case needs to drive a child: the pages
+that it shares with hv and the child, a VP's run page, and the calls that map the pages, dispatch
+the VP, and complete its port writes. The `partitions` case
 creates a child from a page that it deposits in hv's pool, sets and reads the child's properties,
 finalizes and deletes it, and withdraws the page again, and checks the calls' failures on the way.
 Then it fills hv's partition table up to the cap that discovery leaf 4000_0004h reports: one more
@@ -115,3 +117,4 @@ A case is a module in `src/cases/` with a `run(&mut Harness)` function, listed i
 `cases::EVERY_CPU`, which every CPU runs, or in `cases::BSP`. It reports each check with
 `Harness::check`, `check_under_hv` (native runs skip it), or `skip`, and asks `Harness::env` for
 the expectations that depend on where it runs, and `Harness::bsp` for those that depend on the CPU.
+A case that drives a child takes its pages, run page, and calls from `src/child.rs`.

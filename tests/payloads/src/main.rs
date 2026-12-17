@@ -18,6 +18,7 @@ mod boot;
 mod cases;
 mod catch;
 mod chain;
+mod child;
 mod cmdline;
 mod console;
 mod exit;
