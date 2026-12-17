@@ -1,0 +1,20 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The manifest that children-4x's children share (tests/scenarios/children-4x.toml; docs/hvctl.md):
+# the minimal child (images/minimal, docs/linux-images.md), from hv's ESP, on one VP. Its workload
+# is its run: it boots its kernel, checks that its CPU is online, prints its marker, and powers off,
+# which ends OpenVMM. As in concurrent.toml, the driver writes each child's copy with the child's
+# name in place of @NAME@, which names the partition and goes on the child's command line, and with
+# hv's TSC rate in kHz in place of @TSC_KHZ@.
+name = "@NAME@"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 256
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/child/vmlinuz"
+initrd = "/run/hv-esp/child/initramfs.img"
+# As in concurrent.toml, with `hv_minimal.poweroff` (minimal.toml).
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable hv_test.child=@NAME@"
