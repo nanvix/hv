@@ -299,10 +299,13 @@ timer's calibration it often stalled: `child-linux` was up within 1200 s on 3 of
 47634196453, and 47636020742). So the minimal child ticks at 100 Hz, its console is quiet, and it's given its TSC's
 rate ([Linux images](linux-images.md)): trial run 47647149539 then had `child-linux` up in 33 s and
 `child-linux-smp` in 71 s, and trial run 47652000911 had them up in 49 s and in 130 to 158 s on two more Intel jobs.
-Both are in the lane's image list, and under KVM they still wait longer
-(`kvm-timeout-secs`, and their driver's `timeouts-kvm.sh`, 4 times as long). So does `child-linux-concurrent`, whose
-three minimal children were up in 51 to 72 s on three Intel jobs of trial run 47657544003, and so does
-`child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface instead. On the 6975P-C runners, that
+Both are in the lane's image list, and under KVM they still wait longer (`kvm-timeout-secs`, 900 s, and their
+driver's `timeouts-kvm-short.sh`, twice as long). So does `child-linux-concurrent`, whose three minimal children
+were up in 51 to 72 s on three Intel jobs of trial run 47657544003. On 17 Intel jobs of the lane's runs on main from
+2026-12-10 to 2026-12-16, `child-linux` passed in 50 to 100 s, `child-linux-smp` in 61 to 171 s, and
+`child-linux-concurrent` in 61 to 103 s. `child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface
+instead, waits 4 times as long (`timeouts-kvm.sh`) and 1500 s: on 6 of those jobs it passed in 143 to 943 s, or
+wasn't up after the driver's 1200 s. On the 6975P-C runners, that
 child isn't up in time, whether hv or OpenVMM's emulator answers its VP index and reference time (runs 49518040771
 and 49526445484): each tick of its synthetic timers, which the root's OpenVMM emulates, costs it several exits to
 the root, which are slowest there, and leaves its CPUs little time for anything else. It stays non-blocking while
