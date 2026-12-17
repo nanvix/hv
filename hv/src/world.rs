@@ -14,10 +14,6 @@
 
 mod dispatch;
 pub mod fetch;
-#[cfg_attr(
-    not(feature = "svm-root"),
-    allow(dead_code, reason = "only the `svm-root` switch runs guests under SVM")
-)]
 pub(crate) mod svm;
 
 use core::cell::UnsafeCell;

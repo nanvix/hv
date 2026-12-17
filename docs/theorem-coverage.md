@@ -1161,9 +1161,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   flushes by ASID, or virtual NMIs ([the SVM backend](architecture/svm-backend.md), #1329). The theorems rested on
   hv-vmx, EPT, VT-d, and the VT-x models, so each needed SVM's counterparts, svm-backend. M8 was on the critical
   path (#1586), and #1584 ordered it toward a child under SVM. Its gate landed on 2026-12-08 (#2142, #2044's fix): a
-  build with `svm-root` alone runs the root under SVM, over AMD-Vi in production (A8d, #2037), and SVM's partition
-  table holds children (#1972), which `svm-child-smoke` runs (#2018, #2019); default builds don't pick SVM on AMD
-  machines yet (#2143). What stays open is under #2026 and #2027. Each piece:
+  build with the `svm-root` switch alone ran the root under SVM, over AMD-Vi in production (A8d, #2037), and SVM's
+  partition table holds children (#1972), which `svm-child-smoke` runs (#2018, #2019). Since #2143, every build picks
+  SVM on AMD's and Hygon's processors, by their vendor, and the switch is gone. What stays open is under #2026 and
+  #2027. Each piece:
   - T1 to T4 and T10 over AMD's nested page tables: hv-paging's NPT format (#1337), the nested-paging format trait
     (#1344, T1 and T10), NPT's instance of it, with its meaning in hv-virt (#1357), and hv-ept's managers generic over
     that trait, the children's (#1350) and the root's (#1354), are on main, so that NPT reuses EPT's proofs, and
@@ -1382,10 +1383,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     backend: CR4's bits from `ControlBlock::fixed` (`lemma_init_wf`, over #1612), and CS's attributes 93H under VMX
     and 9BH under SVM (#1671, root-vmx, on main). The root's run loop is generic over the backend (`RootBackend`),
     with VMX's instance unchanged (#1814, smp-bringup), and each CPU's SVM runner, built after one host VMSAVE, the
-    root's wiring of its re-entries (#1832, R2, smp-bringup), and the SVM instance and the vendor pick (R3, #1904,
-    #1907) are on main, behind `svm-root`, which built only with `test-root` until the mitigations gate landed
-    (orchestrator, 2026-12-06; #2044). hv-svm discovers a processor's SVM capabilities, with the CR4 and EFER bits that
-    its CPUID enumerates, INVLPGB, and 1-GByte nested pages (#1445), enables SVM and offers hv-virt its capabilities,
+    root's wiring of its re-entries (#1832, R2, smp-bringup), and the SVM instance and the backend's pick (R3, #1904,
+    #1907) are on main: behind a `svm-root` switch, which built only with `test-root` until the mitigations gate landed
+    (orchestrator, 2026-12-06; #2044), and since #2143 in every build, which picks SVM by the processor's vendor.
+    hv-svm discovers a processor's SVM capabilities, with the CR4 and EFER bits that its CPUID enumerates, INVLPGB,
+    and 1-GByte nested pages (#1445), enables SVM and offers hv-virt its capabilities,
     on every CPU at boot, with those that the CPUs that run guests share published once (#1599), and holds each CPU's
     mitigations for each run's switch (#1409 to #1411, #1466); every CPU runs a test guest through VMRUN under
     `test-svm` (#1485), smp-bringup, all on main. Its other control-block layers are on main too: its

@@ -59,12 +59,12 @@ that stays unproven; see each path's "Nothing checks".
     functions, `confines` also needs each of them among the functions that hv hides, whose configuration accesses the
     port policy answers (#1740). Boot's wiring fills both lists from the IVRS (A8d): the port policy's hidden
     functions and the platform's `root_intercepts` are the IOMMUs' DeviceIDs (`amdvi::Iommus::hiding`);
-  - the backend (`backend`) is the one that hv's boot enters on every CPU that runs guests: VMX, where `confines`
-    takes VMX's conjuncts, or SVM, which a build with `svm-root` picks on a processor that has it (`backend::pick`, M8;
-    default builds don't pick it yet, #2143), where it takes AMD's instead: EFER.SVME stays hv's, the root can't set
-    CR4.CET, whose state v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD, beside the sealed and
-    pinned MSRs, which list both vendors'. hv-partition's proof covers both, each backend with its vendor's table
-    (`lemma_confines`);
+  - the backend (`backend`) is the one that hv's boot enters on every CPU that runs guests: VMX, on Intel's
+    processors, where `confines` takes VMX's conjuncts, or SVM, on AMD's and Hygon's, which hv picks by the
+    bootstrap processor's vendor (`backend::pick`, M8, #2143), where it takes AMD's instead: EFER.SVME stays hv's,
+    the root can't set CR4.CET, whose state v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD,
+    beside the sealed and pinned MSRs, which list both vendors'. hv-partition's proof covers both, each backend with
+    its vendor's table (`lemma_confines`);
   - the CPUs that can run children (`child_cpus`), on which alone DispatchVp runs a VP (`hypercall::unavailable`):
     those that hv-vp's verified `Enumerated::runs_children` lets run children when the CPU applies its mitigations
     (`mitigation::runs_children`): their IA32_SPEC_CTRL controls, and the facts about speculation that a child's CPUID

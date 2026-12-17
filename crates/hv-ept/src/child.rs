@@ -861,7 +861,7 @@ impl<F: Nested, M: TableMem> Child<F, M> {
         let a = attrs::<F>(rights, self.guest_pat, true);
         proof {
             proofs::lemma_gpa(gfn);
-            assert(frame * 0x1000 + 0x20_0000 <= self.table.spec_max_phys());
+            proofs::lemma_large_frame(frame, self.table.spec_max_phys());
         }
         // No table is in the way, since the guest frames are unmapped and the tables pruned, so
         // the engine fails only when `alloc` runs out; its contract doesn't say so, and either
@@ -875,45 +875,15 @@ impl<F: Nested, M: TableMem> Child<F, M> {
             if self.table.map(alloc, gpa, 2, frame * 0x1000, a).is_err() {
                 return Err(NoMemory);
             }
-            proof {
-                assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf::<
-                    F,
-                >(pages, large, self.large_leaves, self.guest_pat, x) by {
-                    proofs::lemma_same_large(x, gfn);
-                    proofs::lemma_large_base(spec::gfn(x), gfn as nat);
-                    proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
-                }
-            }
         } else {
             if self.table.map_table(alloc, gpa, 2, frame * 0x1000, a).is_err() {
                 return Err(NoMemory);
-            }
-            proof {
-                assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf::<
-                    F,
-                >(pages, large, self.large_leaves, self.guest_pat, x) by {
-                    proofs::lemma_same_large(x, gfn);
-                    proofs::lemma_index_1(x);
-                    proofs::lemma_large_base(spec::gfn(x), gfn as nat);
-                    proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
-                }
             }
         }
         self.pages = Ghost(pages);
         self.large = Ghost(large);
         proof {
-            assert(!old(self).large@.contains(gfn as nat)) by {
-                assert(!old(self).view().contains_key(gfn as nat));
-            }
-            assert forall|g: nat| #[trigger]
-                self.large@.contains(spec::large_base(g)) implies self.pages@.contains_key(g)
-                && self.pages@[g] == (Page {
-                frame: self.pages@[spec::large_base(g)].frame + g % 512,
-                rights: self.pages@[spec::large_base(g)].rights,
-            }) by {
-                proofs::lemma_large_base(g, gfn as nat);
-                proofs::lemma_large_base(spec::large_base(g), gfn as nat);
-            }
+            self.lemma_mapped_large(&pre, gfn, frame, rights);
             proofs::lemma_walk_steps(pre.table, self.table);
             self.lemma_old_or_new(&pre);
         }
@@ -1115,33 +1085,7 @@ impl<F: Nested, M: TableMem> Child<F, M> {
         let ghost pages = spec::large_pages(gfn as nat, self.pages@[gfn as nat].frame, rights);
         self.pages = Ghost(self.pages@.union_prefer_right(pages));
         proof {
-            assert forall|g: nat| #[trigger]
-                self.pages@.contains_key(g) implies self.pages@[g].frame < self.max_frame() by {
-                proofs::lemma_large_base(g, gfn as nat);
-                if pages.contains_key(g) {
-                    assert(old(self).large@.contains(spec::large_base(g)));
-                }
-            }
-            assert forall|g: nat| #[trigger]
-                self.large@.contains(spec::large_base(g)) implies self.pages@.contains_key(g)
-                && self.pages@[g] == (Page {
-                frame: self.pages@[spec::large_base(g)].frame + g % 512,
-                rights: self.pages@[spec::large_base(g)].rights,
-            }) by {
-                proofs::lemma_large_base(g, gfn as nat);
-                proofs::lemma_large_base(spec::large_base(g), gfn as nat);
-            }
-            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf::<F>(
-                self.pages@,
-                self.large@,
-                self.large_leaves,
-                self.guest_pat,
-                x,
-            ) by {
-                proofs::lemma_same_large(x, gfn);
-                proofs::lemma_large_base(spec::gfn(x), gfn as nat);
-                proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
-            }
+            self.lemma_protected_large(&pre, gfn, rights);
             self.lemma_old_or_new(&pre);
         }
     }
