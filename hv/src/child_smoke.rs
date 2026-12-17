@@ -526,13 +526,7 @@ fn go_vp<K: SmokeBackend>(
     let slot = directory.slot(0, vp);
     let mut host = Smoke::<K>::new();
     // The child is partition 0, and `vp` one of its two VPs.
-    let bus = ApicBus {
-        directory,
-        partition: 0,
-        vp: vp as u8,
-        cpu: binding.cpu,
-        kicks: &smp::VpKicks,
-    };
+    let bus = ApicBus::new(directory, 0, vp as u8, binding.cpu, &smp::VpKicks);
     let (outcome, shut) = dispatch(
         processor,
         binding,

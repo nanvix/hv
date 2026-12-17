@@ -467,16 +467,57 @@ pub enum Handled {
 /// The APIC bus of one dispatch: the directory that holds the sender, its location, the CPU that
 /// runs the dispatch, and the notification for a receiver observed running on a different CPU. The
 /// dispatch holds the slot that the bus names (`slot`), so the sender is the VP that it runs, and
-/// the run serves that slot's APIC side (`local`).
+/// the run serves that slot's APIC side. Its fields are private, and nothing outside this module
+/// reads them: the dispatch and its run reach the side, and send the VP's ICRs, only through the
+/// bus that the dispatch checked against its claim on the slot (`HeldBus`), so that verified code
+/// can't name another slot's side, or another partition, for them.
 pub struct ApicBus<'a, R, M: Records<R>, K: Kick> {
-    pub directory: &'a Directory<R, M>,
-    pub partition: u64,
-    pub vp: u8,
-    pub cpu: u64,
-    pub kicks: &'a K,
+    directory: &'a Directory<R, M>,
+    partition: u64,
+    vp: u8,
+    cpu: u64,
+    kicks: &'a K,
 }
 
 impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
+    /// The directory that holds the sender.
+    pub closed spec fn directory(&self) -> Directory<R, M> {
+        *self.directory
+    }
+
+    /// The sender's partition.
+    pub closed spec fn partition(&self) -> u64 {
+        self.partition
+    }
+
+    /// The sender's index in its partition.
+    pub closed spec fn vp(&self) -> u8 {
+        self.vp
+    }
+
+    /// The CPU that runs the dispatch.
+    pub closed spec fn cpu(&self) -> u64 {
+        self.cpu
+    }
+
+    /// The bus of VP `vp` of partition `partition` in `directory`, for a dispatch on CPU `cpu`
+    /// that notifies a receiver running on another CPU through `kicks`.
+    pub fn new(
+        directory: &'a Directory<R, M>,
+        partition: u64,
+        vp: u8,
+        cpu: u64,
+        kicks: &'a K,
+    ) -> (b: Self)
+        ensures
+            b.directory() == *directory,
+            b.partition() == partition,
+            b.vp() == vp,
+            b.cpu() == cpu,
+    {
+        ApicBus { directory, partition, vp, cpu, kicks }
+    }
+
     /// The slot of the bus's VP, which its dispatch holds, with the slot's key.
     pub fn slot(&self) -> (r: (&'a Slot<R, M>, u64))
         requires
@@ -484,9 +525,9 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         ensures
             r.0.key() == r.1,
             r.1 == self.key(),
-            r.0.cpus() == self.directory.cpus(),
-            r.0.apic_id() == self.directory.history_id(self.partition as nat, self.vp as nat),
-            r.0.instance_id() == self.directory.run_id(self.partition as nat, self.vp as nat),
+            r.0.cpus() == self.directory().cpus(),
+            r.0.apic_id() == self.directory().history_id(self.partition() as nat, self.vp() as nat),
+            r.0.instance_id() == self.directory().run_id(self.partition() as nat, self.vp() as nat),
     {
         (
             self.directory.slot(self.partition, self.vp as u64),
@@ -494,18 +535,42 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         )
     }
 
-    /// The sender's APIC side and its history, from the same directory used to resolve its ICR.
-    pub fn local(&self) -> (r: (
-        &'a RwLock<LocalCell, LocalPred>,
-        Tracked<&'a LocalHistory::Instance>,
-    ))
+    /// The sender's APIC side and its history, from the same directory used to resolve its ICR
+    /// (`HeldBus::local`).
+    fn local(&self) -> (r: (&'a RwLock<LocalCell, LocalPred>, Tracked<&'a LocalHistory::Instance>))
         requires
             self.wf(),
         ensures
             r.0.pred().inst == r.1@.id(),
-            r.1@.id() == self.directory.history_id(self.partition as nat, self.vp as nat),
+            r.1@.id() == self.directory().history_id(self.partition() as nat, self.vp() as nat),
     {
         self.directory.slot(self.partition, self.vp as u64).local()
+    }
+
+    /// Sends `icr`, the sender's completed x2APIC ICR, within its partition (`HeldBus::send_ipi`).
+    fn send_ipi(&self, icr: u64) -> (r: (Option<WakeSet>, Ghost<Trace>))
+        requires
+            self.wf(),
+        ensures
+            self.directory().sent(
+                self.partition(),
+                self.vp(),
+                icr,
+                true,
+                crate::directory::ipi::spec::reported(r.0),
+                r.1@,
+            ),
+            r.0 is Some <==> crate::directory::ipi::spec::reported(r.0).contains(true),
+    {
+        self.directory.send_ipi(self.partition, self.vp, self.cpu, icr, true, self.kicks)
+    }
+
+    /// The sender's index in its partition (`HeldBus::vp`).
+    fn index(&self) -> (r: u8)
+        ensures
+            r == self.vp(),
+    {
+        self.vp
     }
 }
 
@@ -870,7 +935,7 @@ fn give_back<B: ControlBlock, H: Host<B>>(
     if !apic {
         host.assert(e);
     } else if !is_pic(Some(e), carried) {
-        let (lock, instance) = bus.bus().local();
+        let (lock, instance) = bus.local();
         let ghost vector = match e {
             Injection::Interrupt { vector } => vector as nat,
             _ => 2,
@@ -1186,7 +1251,7 @@ fn synthetic_access<B: ControlBlock, H: Host<B>>(
         page_access::<B, H>(block, host, msr, write, len)
     } else {
         let (tsc, offset) = (host.tsc(), host.tsc_offset());
-        read_only_access::<B, H>(block, host, bus.bus().vp, tsc, offset, msr, write, len)
+        read_only_access::<B, H>(block, host, bus.vp(), tsc, offset, msr, write, len)
     }
 }
 
@@ -1379,16 +1444,16 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
 /// instruction once the hold ended (`spec::vlapic_access`): a RDMSR with the value in EDX:EAX, a
 /// MOV from CR8 with it in general register `gpr`, and a write of EDX:EAX, or of `gpr` for a MOV
 /// to CR8. A fault, and a slot that holds no APIC side, leave the VP as it was. A ready block
-/// stays ready. A completed x2APIC ICR is sent on the same bus after the sender's lock is free.
+/// stays ready. A completed x2APIC ICR is sent on the same bus, the dispatch's, within its
+/// partition, after the sender's lock is free.
 fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     rec: &mut Record<B>,
-    bus: &ApicBus<'_, Record<B>, M, K>,
+    bus: &HeldBus<'_, '_, Record<B>, M, K>,
     access: Access,
     gpr: u8,
     len: u8,
 ) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
     requires
-        bus.wf(),
         gpr < 16,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
@@ -1405,7 +1470,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
             len,
         ),
         forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
-        bus.routed(r.0, r.1, r.2@),
+        bus@.routed(r.0, r.1, r.2@),
         r.1 matches Some(w) ==> bits(w).contains(true),
 {
     reveal(ApicBus::routed);
@@ -1441,14 +1506,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         }
     }
     if let Outcome::Written(Effect::Ipi(icr)) = o {
-        let (wake, Ghost(trace)) = bus.directory.send_ipi(
-            bus.partition,
-            bus.vp,
-            bus.cpu,
-            icr,
-            true,
-            bus.kicks,
-        );
+        let (wake, Ghost(trace)) = bus.send_ipi(icr);
         (o, wake, Ghost(Some(trace)))
     } else {
         (o, None, Ghost(None))
@@ -1683,7 +1741,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
             &&& planned@.plan == p
         },
 {
-    let (lock, instance) = bus.bus().local();
+    let (lock, instance) = bus.local();
     let ghost vp = lock.pred().vp;
     let left = pic.left;
     let tsc = host.tsc();
@@ -1790,7 +1848,7 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
     requires
         pic matches Some(v) ==> 16 <= v,
 {
-    let (lock, instance) = bus.bus().local();
+    let (lock, instance) = bus.local();
     let ghost vp = lock.pred().vp;
     let window = host.windows().interrupt;
     let w = Waiting {
@@ -1982,13 +2040,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             };
             let ghost before = *rec;
             let h = if let Some((access, gpr)) = apic {
-                let (outcome, receivers, _) = vlapic_access(
-                    rec,
-                    bus.bus(),
-                    access,
-                    gpr,
-                    info.insn_len,
-                );
+                let (outcome, receivers, _) = vlapic_access(rec, bus, access, gpr, info.insn_len);
                 if let Some(w) = receivers {
                     *wake = Some(w);
                     rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held);
@@ -2162,7 +2214,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 /// record checkable (T7, `record::spec::checkable`), so it plans no injection in a block that it
 /// leaves without entering it. A completed ICR that reaches a sleeping receiver ends the run
 /// interrupted, with its exact receipt bitmap; active-only delivery lets it continue. A stage B
-/// VP's APIC side, and the bus on which its ICR sends, are `bus`'s, the dispatch's (`ApicBus`).
+/// VP's APIC side, and the bus on which its ICR sends, are `bus`'s, the dispatch's, which hands
+/// the run only its held slot's side and its sends, never the `ApicBus` itself (`HeldBus`).
 #[verifier::spinoff_prover]
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,

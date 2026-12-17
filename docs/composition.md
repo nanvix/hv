@@ -59,12 +59,12 @@ that stays unproven; see each path's "Nothing checks".
     functions, `confines` also needs each of them among the functions that hv hides, whose configuration accesses the
     port policy answers (#1740). Boot's wiring fills both lists from the IVRS (A8d): the port policy's hidden
     functions and the platform's `root_intercepts` are the IOMMUs' DeviceIDs (`amdvi::Iommus::hiding`);
-  - the backend (`backend`) is the one that hv's boot enters on every CPU that runs guests: VMX, where `confines`
-    takes VMX's conjuncts, or SVM, which a build with `svm-root` picks on a processor that has it (`backend::pick`, M8;
-    default builds don't pick it yet, #2143), where it takes AMD's instead: EFER.SVME stays hv's, the root can't set
-    CR4.CET, whose state v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD, beside the sealed and
-    pinned MSRs, which list both vendors'. hv-partition's proof covers both, each backend with its vendor's table
-    (`lemma_confines`);
+  - the backend (`backend`) is the one that hv's boot enters on every CPU that runs guests: VMX, on Intel's
+    processors, where `confines` takes VMX's conjuncts, or SVM, on AMD's and Hygon's, which hv picks by the
+    bootstrap processor's vendor (`backend::pick`, M8, #2143), where it takes AMD's instead: EFER.SVME stays hv's,
+    the root can't set CR4.CET, whose state v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD,
+    beside the sealed and pinned MSRs, which list both vendors'. hv-partition's proof covers both, each backend with
+    its vendor's table (`lemma_confines`);
   - the CPUs that can run children (`child_cpus`), on which alone DispatchVp runs a VP (`hypercall::unavailable`):
     those that hv-vp's verified `Enumerated::runs_children` lets run children when the CPU applies its mitigations
     (`mitigation::runs_children`): their IA32_SPEC_CTRL controls, and the facts about speculation that a child's CPUID
@@ -159,8 +159,9 @@ that stays unproven; see each path's "Nothing checks".
   holds only to find its targets and deliver to them (hv-vp's `Directory::send_ipi`): the dispatch holds the slot that
   its APIC bus names, and hands its run that bus, checked against its claim on the slot (`child::HeldBus`), from which
   its own holds of the side (`latch::latch_hold`, `shown_cr8`, `run_page_deadline`, and `finish_run`'s
-  `apic::shut::unhalt`) and the run's steps take the side and the bus that the ICRs send on, by their code, which is
-  reviewed but not proven (#2302). So the glue's bus
+  `apic::shut::unhalt`) and the run's steps reach the side, and send the VP's ICRs, only through that `HeldBus`, whose
+  methods hand them the held slot's side and send within the bus's partition, and never the bus itself, whose fields
+  are private (#2302). So the glue's bus
   decides only which VP the call dispatches (#2195). Before each entry, the dispatch's hold (hv-vp's
   `apic::plan::plan_take`) writes the timer's expiry (`Expire`) if it's due, then its take of what the entry injects
   (`Inject`), an unchanged write when it injects nothing fresh. The step linearizes at that write even when it
@@ -193,10 +194,11 @@ that stays unproven; see each path's "Nothing checks".
   (`LocalHistory::kept`). A VP that its dispatch's run shut down gets there too: the run leaves the side
   dirty, but the glue parks the VP shut with a view that hasn't seen the run, and the port's first hold of it
   refreshes the view from the side, which marks the side. The port stops hv on a dirty one, as on a slot that holds no
-  APIC side. While the port holds a shut-down VP or has parked it shut, no dispatch makes its side dirty, by the
-  dispatch's and its run's code, which is reviewed but not proven (#2302): a dispatch writes another VP's side only to
+  APIC side. While the port holds a shut-down VP or has parked it shut, no dispatch makes its side dirty: a
+  dispatch writes another VP's side only to
   deliver its VP's IPIs, which `grow` the side and leave it as clean as it was (`LocalHistory`), and its other writes
-  are all of the side of the slot that it holds, the one that its APIC bus names (#2195). The stop stays, as a guard.
+  are all of the side of the slot that it holds, the one that its APIC bus names (#2195), which its `HeldBus` keeps
+  them to (#2302). The stop stays, as a guard.
   Before a dispatch hands back a VP that shut down, it writes the VP's side once more: a halted side becomes active
   (hv-vp's `apic::shut::unhalt`, `child::Host::unhalted`), so that no destination-based call's wake set names a
   shut-down VP. Only the record holds the shutdown, which the model's VP takes as its activity either way, so that
@@ -666,9 +668,10 @@ the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679
 `Partitions::census`. So is DispatchVp (#774).
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
-  1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` or `amdvi::start`, and
-     `root::build` or `root::build_npt`: `vtd::bound` or `amdvi::bound` takes the root's identity-domain bound from
-     the frame table through hv-mm's verified `FrameTable::domain_bound`, then `frames::start` sizes the deposit pool
+  1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` or `amdvi::start`, whose
+     driver keeps the root's identity-domain bound that `vtd::bound` or `amdvi::bound` takes from the frame table
+     through hv-mm's verified `FrameTable::domain_bound` (#2336), and `root::build` or `root::build_npt`:
+     `frames::start` sizes the deposit pool
      with hv-mm's verified `frames::pool_size` (#1367), takes the table and returns the run-time frames.
   2. After the APs are online and `vmx::share` or `svm::share`, before `root::share`: `vtd::log_faults` or
      `amdvi::log_faults`, then `hypercall::start`.
