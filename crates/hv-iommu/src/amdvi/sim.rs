@@ -10,7 +10,7 @@
 //! address" is a host address. It finishes the commands up to the tail pointer as soon as hv
 //! writes it, unless it's stuck, and halts at a command that hv never sends. A test logs events,
 //! which the IOMMU writes at the event log's tail, at once or just before hv next reads the status
-//! register.
+//! register. Its PCI function's configuration space holds what a test wrote there, and 0 elsewhere.
 
 use std::boxed::Box;
 use std::cell::{Cell, RefCell};
@@ -25,10 +25,13 @@ use super::regs::{
     STATUS,
 };
 use super::unit::{SLOTS, Store};
+use super::viommu::Config;
 
 #[derive(Default)]
 pub struct Sim {
     regs: RefCell<BTreeMap<usize, u64>>,
+    /// The function's configuration space, by the offsets of its doublewords.
+    pub config: RefCell<BTreeMap<u16, u32>>,
     /// The entry that the IOMMU fetches next.
     pub head: Cell<u64>,
     pub stuck: Cell<bool>,
@@ -194,6 +197,16 @@ impl Bus for &Sim {
         self.regs
             .borrow_mut()
             .insert(offset, u64::from(value | stuck));
+    }
+}
+
+impl Config for Sim {
+    fn read(&self, offset: u16) -> u32 {
+        assert!(
+            offset.is_multiple_of(4) && offset < 0x100,
+            "no doubleword at {offset:#x} that the ports reach"
+        );
+        *self.config.borrow().get(&offset).unwrap_or(&0)
     }
 }
 
