@@ -133,15 +133,15 @@ fn set_cpuid(child: u64, entries: &[[u32; 6]]) -> Status {
 }
 
 /// Gives VP 0 of `child` PKRU `pkru`: gets its XSAVE state into [`XSAVE_STATE`] with GetVpState,
-/// puts `pkru` in it as its PKRU component, and sets it with SetVpState. Fails with the status of
-/// the call that failed.
-fn give(child: u64, pkru: u32) -> Result<(), Status> {
+/// puts `pkru` in it as its PKRU component, and sets it with SetVpState. Fails with the name and
+/// status of the call that failed.
+fn give(child: u64, pkru: u32) -> Result<(), (&'static str, Status)> {
     let input = [child, state_header(), 1, frame(XSAVE_STATE)];
     // SAFETY: GetVpState writes only the output page and the state's page, which no other call
     // uses now.
     let got = status(unsafe { hypercall::paged(Control::simple(CallCode::GET_VP_STATE), input) });
     if got != Status::SUCCESS {
-        return Err(got);
+        return Err(("GetVpState", got));
     }
     let state = page(XSAVE_STATE);
     // SAFETY: the page is the case's, and no call uses it now; both offsets are within it, and
@@ -154,7 +154,7 @@ fn give(child: u64, pkru: u32) -> Result<(), Status> {
     // SAFETY: SetVpState only reads the state's page.
     match status(unsafe { hypercall::paged(Control::simple(CallCode::SET_VP_STATE), input) }) {
         Status::SUCCESS => Ok(()),
-        status => Err(status),
+        status => Err(("SetVpState", status)),
     }
 }
 
