@@ -194,7 +194,7 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(
     apic: bool,
 ) -> u64 {
     if apic {
-        let (lock, _) = bus.bus().local();
+        let (lock, _) = bus.local();
         reported(armed_deadline(lock), host.tsc(), host.tsc_offset())
     } else {
         0
@@ -217,7 +217,7 @@ fn shown_cr8<B: ControlBlock, H: Host<B>>(
 {
     let ghost mut seen: (LocalHistory::history, InstanceId) = arbitrary();
     let cr8 = if rec.apic {
-        let (lock, instance) = bus.bus().local();
+        let (lock, instance) = bus.local();
         let (class, Tracked(entry)) = crate::apic::regs::cr8(lock, instance);
         proof {
             seen = (entry, instance@.id());
@@ -322,7 +322,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     // active, so that no destination-based interrupt wakes the VP (`apic::shut`). Any other VP's
     // side stays as the run left it.
     if rec.apic && matches!(rec.block.activity(), Activity::Shutdown) {
-        let (lock, instance) = bus.bus().local();
+        let (lock, instance) = bus.local();
         let Tracked(entries) = crate::apic::shut::unhalt(lock, instance);
         proof {
             wrote = Some((entries.0, entries.1));
@@ -361,8 +361,9 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 /// (`ApicBus::slot`), on `cpu`, the CPU that `binding` describes and that the bus names too, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. Every hold of the VP's own APIC side, the dispatch's and its run's, takes
-/// that slot's side, on the bus, which the dispatch hands its run checked (`child::HeldBus`), and
-/// the VP's ICRs send on it, to the VPs of the bus's partition, the VP's own.
+/// that slot's side, through the bus checked against the dispatch's claim on the slot
+/// (`child::HeldBus`), which hands out only that side and never the bus, and the VP's ICRs send
+/// through it, to the VPs of the bus's partition, the VP's own.
 /// It holds the VP while it takes the VMM's inputs for the dispatch and checks
 /// the VP: not shut down, not in 32-bit PAE paging mode (`pae_paging`), its first delivery one that
 /// VM entry can make (`child::delivery_ok`), its switched MSRs ones that the CPUs, with rules
@@ -411,7 +412,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
 ) -> (r: Dispatched<P::Block, M>)
     requires
         bus.wf(),
-        bus.cpu == old(binding).cpu,
+        bus.cpu() == old(binding).cpu,
         old(binding).cpu as nat == old(cpu).cpu(),
         old(cpu).caps() == caps,
         forall|r: Record<P::Block>| #[trigger] M::parked(r) == r.parkable::<M>(caps),
@@ -483,7 +484,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 let nmi = matches!(inputs.event, Some(Injection::Nmi));
                                 let window = host.windows().interrupt;
                                 let tsc = host.tsc().wrapping_add(host.tsc_offset());
-                                let (lock, instance) = bus.bus().local();
+                                let (lock, instance) = bus.local();
                                 let hold = latch::latch_hold::<P, H, M>(
                                     cpu,
                                     rec,
