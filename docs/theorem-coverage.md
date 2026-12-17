@@ -1239,8 +1239,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     invalidations that a COMPLETION_WAIT waits for, with halts detected (#1777), its device table, every entry of
     which sends its device to the root's identity domain (#1803), and AMD's I/O page table format for hv-paging
     (#1821), with the IOMMU's walk through hv's tables linked to `amdvi`'s model (#1822), and the identity domain
-    generic over the table format (#1833), vtd-iommu; its 32-bit completion data's limit is documented (#1777), with
-    its restart an open point (#1782, #1783). The identity domain's AMD-Vi instance and the frames that it leaves out
+    generic over the table format (#1833), vtd-iommu; its 32-bit completion data restarts once used up, once every
+    COMPLETION_WAIT has finished (#1783). The identity domain's AMD-Vi instance and the frames that it leaves out
     (#1834, #1838) and the bring-up's glue (A7) are on main, and so, since A8d (#2037), is the root over AMD-Vi in
     production, and hv reads each IOMMU's event log, whose entries hv-hwspec's `amdvi::event` models (A6, #2056).
     hv-iommu proves AMD-Vi's side of T4 over them: its cache invariant, where DMA through its caches reaches, and that
