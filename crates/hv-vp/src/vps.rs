@@ -311,17 +311,27 @@ fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
 }
 
 /// Stops hv if the APIC side of a shut-down VP (`shut`), which a hold of it found dirty (`dirty`),
-/// took a write since the port last marked it that wasn't a delivery. While the port holds the VP,
-/// or parked it shut, only a dispatch would make one, and none runs the VP: a dispatch makes those,
-/// by the dispatch's and its run's code, which is reviewed but not proven (#2302), only in the side
-/// of the slot that it holds, the one that its APIC bus names (`child::ApicBus::slot`). So that
-/// contradicts the port, as a slot that holds no side does. A VP that its dispatch's run shut down
-/// doesn't reach it: the run's writes mark the side dirty, but the glue parks the VP shut with a
-/// stale view (`park_shut`), and the port's first hold of it refreshes the view from the side
-/// (`side`), whose hold marks the side before any check. Nor do FinalizePartition's and DeleteVp's
-/// writes: no VP in setup is shut down, FinalizePartition parks every VP idle, whose next hold
-/// marks the side too, and DeleteVp's VP is gone.
-fn check_clean(shut: bool, dirty: bool)
+/// took a write since the port last marked it that wasn't a delivery. A caller passes `shut` only
+/// for VP `i` of partition `p` whose view in the port (`port`) is fresh (`spec::fresh`): the port
+/// holds the VP, or parked it shut itself, with a view that isn't stale. Then only a dispatch
+/// would make such a write, and none runs the VP: a dispatch makes those only in the side of the
+/// slot that it holds, the one that its APIC bus names (`child::ApicBus::slot`), which its
+/// `child::HeldBus` keeps them to (#2302). So that contradicts the port, as a slot that holds no
+/// side does. Any other VP's side may rightly be dirty, and the requirement keeps the stop from it:
+/// a VP that a dispatch may run; a VP that FinalizePartition's writes left dirty, until the port's
+/// first hold of it, which marks the side without a check (`side`); and a VP whose run shut it
+/// down, leaving the side dirty, which the glue parks shut with a stale view (`park_shut`), until
+/// the port's first hold of it refreshes the view from the side and marks it too. DeleteVp's VP is
+/// gone.
+fn check_clean<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
+    shut: bool,
+    dirty: bool,
+    Ghost(port): Ghost<Children<B, M>>,
+    Ghost(p): Ghost<nat>,
+    Ghost(i): Ghost<nat>,
+)
+    requires
+        shut ==> port.fresh(p, i),
     ensures
         !(shut && dirty),
 {
@@ -334,17 +344,20 @@ fn check_clean(shut: bool, dirty: bool)
 /// GetVpRegisters reads them, read in one hold, with IA32_TSC_DEADLINE as the vLAPIC keeps it, and
 /// the side, as `side` gives it, which the hold marks with the VP's `mark`. As there, a slot that
 /// holds no side contradicts the port, and if the VP shut down (`shut`), so does a dirty side
-/// (`check_clean`): it kept the mark (`apic::history::keeps`).
+/// (`check_clean`): it kept the mark (`apic::history::keeps`). A caller passes `shut` only for a VP
+/// whose view in the port (`port`) is fresh (`spec::fresh`), as `check_clean` requires.
 fn side_values<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
     shut: bool,
+    Ghost(port): Ghost<Children<B, M>>,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
 ) -> (r: (ApicRegs, u64, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
+        shut ==> port.fresh(p, i),
         old(mark).instance_id() == s.apic_id(),
     ensures
         r.1 == r.2@.deadline,
@@ -362,7 +375,7 @@ fn side_values<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 's
     }
     match read {
         Some((values, d, dirty)) => {
-            check_clean(shut, dirty);
+            check_clean::<B, M>(shut, dirty, Ghost(port), Ghost(p), Ghost(i));
             let ghost l = found.value()->Some_0;
             proof {
                 crate::apic::lemma_sourced_events(l.events, p);
@@ -394,12 +407,14 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
     entries: &[(u32, u128)],
     width: u64,
     shut: bool,
+    Ghost(port): Ghost<Children<B, M>>,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
 ) -> (r: (bool, Cached, Ghost<LocalView>, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
         width < 64,
+        shut ==> port.fresh(p, i),
         old(mark).instance_id() == s.apic_id(),
     ensures
         r.0 == (side_written(r.2@, width, entries@, entries@.len()) is Some),
@@ -431,7 +446,7 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
     }
     match wrote {
         Some((ok, d, dirty)) => {
-            check_clean(shut, dirty);
+            check_clean::<B, M>(shut, dirty, Ghost(port), Ghost(p), Ghost(i));
             let ghost (l, m) = (seen.0.value()->Some_0, seen.1.value()->Some_0);
             proof {
                 crate::apic::lemma_sourced_events(l.events, p);
@@ -461,11 +476,13 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
     Ghost(p): Ghost<nat>,
     Ghost(i): Ghost<nat>,
     shut: bool,
+    Ghost(port): Ghost<Children<B, M>>,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
 ) -> (r: ([u32; APIC_STATE_DWORDS], Cached, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
+        shut ==> port.fresh(p, i),
         old(mark).instance_id() == s.apic_id(),
     ensures
         reported(r.2@, r.0@),
@@ -485,7 +502,7 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
     }
     match read {
         Some((state, d, dirty)) => {
-            check_clean(shut, dirty);
+            check_clean::<B, M>(shut, dirty, Ghost(port), Ghost(p), Ghost(i));
             let ghost l = found.value()->Some_0;
             proof {
                 crate::apic::lemma_sourced_events(l.events, p);
@@ -517,11 +534,13 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
     state: &[u32; APIC_STATE_DWORDS],
     take: bool,
     shut: bool,
+    Ghost(port): Ghost<Children<B, M>>,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
 ) -> (r: (bool, Cached, Ghost<LocalView>, Ghost<LocalView>))
     requires
         s.key() == slot_key(p, i),
         i < MAX_VPS,
+        shut ==> port.fresh(p, i),
         old(mark).instance_id() == s.apic_id(),
     ensures
         r.0 == (side_set(r.2@, state@) is Some),
@@ -554,7 +573,7 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
     }
     match wrote {
         Some((ok, d, dirty)) => {
-            check_clean(shut, dirty);
+            check_clean::<B, M>(shut, dirty, Ghost(port), Ghost(p), Ghost(i));
             let ghost (l, m) = (seen.0.value()->Some_0, seen.1.value()->Some_0);
             proof {
                 crate::apic::lemma_sourced_events(l.events, p);
@@ -2390,6 +2409,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 Ghost(p as nat),
                 Ghost(i as nat),
                 shut,
+                Ghost(before),
                 Tracked(e.mark.borrow_mut()),
             ),
             None => unreached(),
@@ -2539,6 +2559,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 entries,
                 width,
                 shut,
+                Ghost(before),
                 Tracked(e.mark.borrow_mut()),
             ),
             None => unreached(),
@@ -2635,6 +2656,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 Ghost(p as nat),
                 Ghost(i as nat),
                 shut,
+                Ghost(before),
                 Tracked(e.mark.borrow_mut()),
             ),
             None => unreached(),
@@ -2733,6 +2755,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 s,
                 take,
                 shut,
+                Ghost(before),
                 Tracked(e.mark.borrow_mut()),
             ),
             None => unreached(),
@@ -2985,6 +3008,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_writers_kept(before, *self);
+            assert(self.wf());
         }
     }
 
@@ -3147,6 +3172,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     }
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                    Self::lemma_writers_kept(before, *self);
+                    assert(self.wf());
                     let m = before.owners_of(p as nat).dom();
                     assert(retabled(frames@, frames@, p as nat, m, m));
                 }
@@ -3161,6 +3188,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp);
                     Self::lemma_same_view(before, p as nat, i as nat);
+                    Self::lemma_writers_kept(before, *self);
+                    assert(self.wf());
                 }
                 Err(NoMemory)
             },

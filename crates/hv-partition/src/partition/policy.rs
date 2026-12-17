@@ -5,8 +5,9 @@
 //! the others exit to the VMM. A child's VMM sets them while the child is in setup, and the VP
 //! directory holds them for the VPs' dispatches, which don't take the lock. A fast path's synthetic
 //! MSRs are held whole or not at all, and only where hv has the fast path. The hypercall policy,
-//! the TLFS hypercalls that hv handles for a child through the enlightenments' fast paths, stays
-//! empty: none of the fast paths that hv has takes a hypercall yet.
+//! the TLFS hypercalls that hv handles for a child through the enlightenments' fast paths, holds
+//! the remote TLB flush's four calls (fast path 1) or none, the only fast path with calls that hv
+//! can have: the table keeps which. The VPs' dispatches don't read it yet (#2346).
 
 #[cfg(verus_only)]
 use super::spec::code_set;
@@ -15,10 +16,10 @@ use super::*;
 use crate::ports::spec::msr_set;
 use hv_abi_verus::policy::{
     MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, MSR_TSC_FREQUENCY,
-    MSR_VP_INDEX,
+    MSR_VP_INDEX, REMOTE_FLUSH_HYPERCALLS,
 };
 #[cfg(verus_only)]
-use hv_spec::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid};
+use hv_spec::hypercall::fast_path::{calls, hypercall_policy_valid, msr_policy_valid};
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::{handleable_msrs, set_hypercall_policy, set_msr_policy};
 
@@ -138,9 +139,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// SetHypercallPolicy: child `p`, which is in setup, has hv handle the TLFS hypercalls of
-    /// `codes` for its VPs, the calls of fast paths that hv has, each fast path's whole. None of the
-    /// fast paths that hv has takes a hypercall yet, so it refuses every code, and a child keeps the
-    /// empty policy that it starts with.
+    /// `codes` for its VPs, the calls of fast paths that hv has, each fast path's whole: the remote
+    /// TLB flush's four calls where hv has fast path 1, or none, in any order and each code once or
+    /// more. A new child starts with none. Finalization needs the hypercall page's MSRs in the
+    /// MSR policy of a child that has the flush's calls (fast path 1 needs fast path 0).
     pub fn set_hypercall_policy(&mut self, p: u64, codes: &[u16], pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -182,19 +184,106 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Phase::Setup => {},
             Phase::Finalized => return (Err(Error::Invalid(Reason::State)), pre),
         }
+        let paths = fast_paths(self.tsc_hz);
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+            proofs::lemma_has_bits(pre@, paths);
+            proofs::lemma_hypercall_policy_valid(pre@, p as nat, codes@, self.tsc_hz as nat);
         }
-        if !codes.is_empty() {
-            proof {
-                proofs::lemma_no_fast_paths(pre@, p as nat, codes@, self.tsc_hz as nat);
-            }
-            return (Err(Error::Invalid(Reason::Parameter)), pre);
-        }
+        let flush = match flush_policy(codes, paths) {
+            Some(flush) => flush,
+            None => return (Err(Error::Invalid(Reason::Parameter)), pre),
+        };
+        let ghost before = *self;
+        let child = self.children[i].take().unwrap();
+        self.children[i] = Some(Child { flush, ..child });
         proof {
-            proofs::lemma_hypercall_policy_kept(pre@, p as nat);
+            assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            stats::proofs::lemma_counted_slot(before, p as nat);
+            stats::proofs::lemma_counted_same(before.child(p as nat), self.child(p as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                i as int,
+                self.children@[i as int],
+            );
+            super::proofs::lemma_caches_kept(before, *self);
+            proofs::lemma_hypercall_policy(before, *self, pre@, p as nat, code_set(codes@));
+            crate::partition::o1::call::lemma_kept_root(before, *self);
         }
-        (Ok(()), pre)
+        (Ok(()), Ghost(set_hypercall_policy(pre@, p as nat, code_set(codes@))))
+    }
+}
+
+/// The policy of hypercall codes `codes`, where hv has the fast paths of `paths` by bit: whether
+/// they're the remote TLB flush's calls, each once or more and in any order, where hv has fast
+/// path 1, or none; or no policy, for any other codes.
+fn flush_policy(codes: &[u16], paths: u64) -> (r: Option<bool>)
+    ensures
+        r == if codes@.len() == 0 {
+            Some(false)
+        } else if code_set(codes@) == calls(1) && paths & 2 != 0 {
+            Some(true)
+        } else {
+            None::<bool>
+        },
+{
+    if codes.is_empty() {
+        return Some(false);
+    }
+    let list = REMOTE_FLUSH_HYPERCALLS;
+    // Which of the flush's calls the codes hold so far.
+    let mut seen = [false;4];
+    let mut k: usize = 0;
+    proof {
+        hv_spec::hypercall::fast_path::proofs::lemma_flush_calls();
+        assert(codes@.take(0) =~= Seq::<u16>::empty());
+    }
+    while k < codes.len()
+        invariant
+            k <= codes@.len(),
+            list == REMOTE_FLUSH_HYPERCALLS,
+            forall|c: nat| #[trigger]
+                calls(1).contains(c) <==> exists|j: int| 0 <= j < 4 && c == list@[j] as nat,
+            code_set(codes@.take(k as int)).subset_of(calls(1)),
+            forall|j: int|
+                0 <= j < 4 ==> #[trigger] seen@[j] == code_set(codes@.take(k as int)).contains(
+                    list@[j] as nat,
+                ),
+        decreases codes@.len() - k,
+    {
+        let code = codes[k];
+        proof {
+            assert(codes@.take(k + 1).drop_last() =~= codes@.take(k as int));
+            assert(codes@.take(k + 1).last() == code);
+        }
+        let mut j: usize = 0;
+        while j < 4 && list[j] != code
+            invariant
+                j <= 4,
+                forall|m: int| 0 <= m < j ==> list@[m] != code,
+            decreases 4 - j,
+        {
+            j += 1;
+        }
+        if j == 4 {
+            proof {
+                proofs::lemma_code_set_holds(codes@, k as int);
+            }
+            return None;
+        }
+        seen[j] = true;
+        k += 1;
+    }
+    proof {
+        assert(codes@.take(codes@.len() as int) =~= codes@);
+    }
+    if seen[0] && seen[1] && seen[2] && seen[3] && paths & 2 != 0 {
+        proof {
+            assert(code_set(codes@) =~= calls(1));
+        }
+        Some(true)
+    } else {
+        None
     }
 }
 

@@ -29,7 +29,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use hv_abi::boot::PAGE_SIZE;
 
-use super::{CHECKS_CODE, CHECKS_STACK, EXIT_PORT, FAIL};
+use super::{CHECKS_CODE, CHECKS_STACK, COM2, EXIT_PORT, FAIL};
 use crate::log::{error, info};
 use crate::root::platform;
 use crate::stop;
@@ -247,7 +247,7 @@ global_asm!(
     "hv_root_smoke_hiding_end:",
     ".code64",
     ".popsection",
-    com2 = const 0x2f8,
+    com2 = const COM2,
     config_address = const 0xcf8,
     config_data = const 0xcfc,
     enable = const ENABLE,
