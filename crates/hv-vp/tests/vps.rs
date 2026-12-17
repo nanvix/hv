@@ -75,6 +75,9 @@ thread_local! {
     /// The CPUs for which the port requested a timer rearm during this call.
     static REARMS: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
     static RUNNER_KICKS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// The VP of `P` whose APIC side each runner kick takes, as the kicked runner would: the take
+    /// waits for a held lock, and the kick checks that the side already holds the event.
+    static KICKED_VP: Cell<Option<u64>> = const { Cell::new(None) };
     /// The bytes that the port last wrote to the root's RAM: a VP's register page.
     static WRITTEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The directory of this thread's port.
@@ -170,6 +173,14 @@ impl Blocks<Block> for Host {
 
     fn kick_runner(cpu: usize) {
         RUNNER_KICKS.with_borrow_mut(|kicks| kicks.push(cpu));
+        if let Some(i) = KICKED_VP.get() {
+            on_side(DIRECTORY.get().unwrap(), i, |l| {
+                assert!(
+                    l.nmi || l.vlapic.pending().is_some(),
+                    "kicked before the event"
+                )
+            });
+        }
     }
 
     fn defer_tsc_rearms(words: &[u64], _: hv_vp::directory::rearm::RearmCpus) {
@@ -746,6 +757,7 @@ fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_
     let slot = directory.slot(P.into(), 1);
     let run = slot.run(slot.hold(CPU).unwrap(), CPU);
     on_side(directory, 1, |l| assert!(l.dirty));
+    KICKED_VP.set(Some(1));
     port.assert(P, 1, 0x51, ME);
     on_side(directory, 1, |l| {
         assert!(!l.dirty && l.vlapic.pending().is_none())
