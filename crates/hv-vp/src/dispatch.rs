@@ -586,8 +586,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         // The run is published (`Slot::run`) before the dispatch takes the VP's stale mark, so a
         // remote TLB flush that marks the VP later sees the run. A stage B VP that sleeps keeps
         // its mark, as hv-spec's `vp::halt_now` keeps it stale.
-        let b = bus.bus();
-        let marked = asleep.is_none() && b.directory.take_stale(b.partition, b.vp as u64);
+        let marked = asleep.is_none() && bus.take_stale();
         let stale = binding.stale(key, rec.last_cpu, marked);
         proof {
             // An INIT that applied dropped the VP's translations, as a processor's INIT flushes
