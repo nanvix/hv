@@ -223,7 +223,7 @@ jobs:
           run=false
           if [[ -n $list || -n $images ]]; then run=true; fi
           # The hypervisor below the runner, which its kernel log names: a nested run's results
-          # can depend on it (docs/testing.md, "Stale reads in map-stress").
+          # can depend on it (docs/testing.md, "Stale translations in map-stress").
           below=$(sudo dmesg 2>/dev/null | sed -n 's/.*Hypervisor detected: //p' | head -n 1 || true)
           {
             echo "vendor=$vendor"
@@ -291,6 +291,14 @@ jobs:
           path: ${{ steps.amd-qemu.outputs.prefix }}
           key: ${{ steps.amd-qemu.outputs.key }}
 
+      - name: Install the AMD jobs' QEMU's build dependencies
+        if: steps.amd-qemu.outcome == 'success' && steps.amd-qemu-cache.outputs.cache-hit != 'true'
+        uses: $/.github/actions/apt-install
+        with:
+          packages: >-
+            bison bzip2 flex libglib2.0-dev libpixman-1-dev libslirp-dev ninja-build pkg-config
+            python3-venv
+
       - name: Build the AMD jobs' QEMU
         id: amd-qemu-build
         if: steps.amd-qemu.outcome == 'success' && steps.amd-qemu-cache.outputs.cache-hit != 'true'
@@ -302,9 +310,6 @@ jobs:
           OPTIONS: ${{ steps.amd-qemu.outputs.options }}
           PREFIX: ${{ steps.amd-qemu.outputs.prefix }}
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends bison bzip2 flex libglib2.0-dev \
-            libpixman-1-dev libslirp-dev ninja-build pkg-config python3-venv
           tarball=$RUNNER_TEMP/$SOURCE
           curl -fsSL --retry 3 -o "$tarball" "https://download.qemu.org/$SOURCE"
           echo "$SHA256  $tarball" | sha256sum -c --quiet -
@@ -331,12 +336,18 @@ jobs:
           path: ${{ steps.amd-qemu.outputs.prefix }}
           key: ${{ steps.amd-qemu.outputs.key }}
 
+      - name: Install the runner's QEMU and OVMF
+        if: steps.cpu.outputs.run == 'true'
+        uses: $/.github/actions/apt-install
+        with:
+          packages: qemu-system-x86 ovmf bzip2
+
       # QEMU from the runner's distribution, and QEMU's own edk2 build at its version, laid out for
       # xtask as ci.yml lays out the runner's OVMF. With that build and read-only variables, which
       # xtask gives it under KVM, no boot hung on either vendor (0 of 142); the runner's OVMF is the
       # fallback if the download fails. The AMD jobs take their own QEMU (above) and its edk2 build
       # instead, and the distribution's QEMU only for the libraries that it needs.
-      - name: Install QEMU and its firmware
+      - name: Lay out QEMU and its firmware
         if: steps.cpu.outputs.run == 'true'
         id: qemu
         env:
@@ -344,8 +355,6 @@ jobs:
           AMD_VERSION: ${{ steps.amd-qemu.outputs.version }}
           AMD_VARS_VERSION: ${{ steps.amd-qemu.outputs.vars-version }}
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf bzip2
           dir=$RUNNER_TEMP/qemu
           mkdir -p "$dir/share"
           if [[ -n $AMD_QEMU ]]; then

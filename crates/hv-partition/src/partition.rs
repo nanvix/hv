@@ -93,15 +93,15 @@ pub const TSC_OFFSET: u32 = 1;
 
 /// The enlightenments' fast paths that hv has on a platform whose TSC runs at `hz` Hz, by bit
 /// (hv-abi's `discovery::FastPaths`, and hv-spec's `Platform::fast_paths`): fast path 0, the
-/// hypercall page; 3, the VP index; and 4, reference time, only where the TSC runs faster than
-/// reference time's 10 MHz (hv-abi's `tlfs::REFERENCE_TIME_HZ`), so that the reference TSC page's
-/// scale fits in 64 bits (hv-spec's `inv_platform`). Their MSRs are among hv-abi's handleable
-/// ones, and none of them takes a hypercall.
+/// hypercall page; 1, the remote TLB flush; 3, the VP index; and 4, reference time, only where the
+/// TSC runs faster than reference time's 10 MHz (hv-abi's `tlfs::REFERENCE_TIME_HZ`), so that the
+/// reference TSC page's scale fits in 64 bits (hv-spec's `inv_platform`). Their MSRs are among
+/// hv-abi's handleable ones, and only the flush takes hypercalls.
 pub open spec fn fast_paths_at(hz: nat) -> nat {
     if hz > REFERENCE_TIME_HZ as nat {
-        0x19
+        0x1b
     } else {
-        0x9
+        0xb
     }
 }
 
@@ -113,9 +113,9 @@ pub fn fast_paths(hz: u64) -> (r: u64)
         r < 0x20,
 {
     if hz > REFERENCE_TIME_HZ {
-        0x19
+        0x1b
     } else {
-        0x9
+        0xb
     }
 }
 
@@ -189,7 +189,8 @@ pub struct Child<A> {
     /// which CreatePartition sets for good. None is until S15 (#2050) turns stage B on.
     apic: bool,
     /// Whether its hypercall policy holds the remote TLB flush's calls (fast path 1), the only fast
-    /// path with calls that hv can have, rather than none, which SetHypercallPolicy sets.
+    /// path with calls that hv can have, rather than none: SetHypercallPolicy sets it, and
+    /// publishes it to its VPs' dispatches (`Vps::set_hypercall_policy`).
     flush: bool,
 }
 

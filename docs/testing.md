@@ -75,10 +75,10 @@ event log also differs from 48882's in ways that hv's log shows but that aren't 
 - it names the device by its devfn alone, which is its DeviceID only on bus 0;
 - it sets EventOverflow only with EventIntEn, which hv leaves clear, so hv never reports an overflow there.
 
-**Stale reads in map-stress.** When map-stress's payload reads a page's sentinel after the page's unmap (a stale
-translation, T4), it probes the read before it fails: it flags the sentinel's round, so that hv-testvmm keeps the
-page unmapped if that round still has it unmapped, rereads the page for about half a millisecond, after INVLPG and
-after a CR3 reload, and reports the read. If the round still has the page, hv-testvmm then unmaps and maps back a
+**Stale translations in map-stress.** When map-stress's payload reads a page's sentinel after the page's unmap (a
+stale translation, T4), it probes the read before it fails: it flags the sentinel's round, so that hv-testvmm keeps
+the page unmapped if that round still has it unmapped, rereads the page for about half a millisecond, after INVLPG
+and after a CR3 reload, and reports the read. If the round still has the page, hv-testvmm then unmaps and maps back a
 page of its own, in another of hv's tables, from the VP's thread, which stays on its CPU, so that hv flushes that CPU
 for the unmap (INVEPT under VMX) before the VP runs again, and the payload reads the page once more. The driver
 fails with the payload's verdict, which says only which of two things happened. A translation that outlived hv's
@@ -94,9 +94,65 @@ runners, whose KVM runs under Hyper-V (each job's summary names the hypervisor b
 runs under KVM, with the same hv ([#2317](https://github.com/nanvix/hv/issues/2317)). There, a trace of KVM's MMU
 through a read that outlived hv's flush shows the stack below hv keeping the translation: hv's writes to an EPT
 table that KVM had just started to shadow didn't fault into KVM for 78 ms, so KVM didn't resync its shadow at hv's
-INVEPTs. Such a run still fails, since a stale translation would let a child reach a page that its unmap gave away.
-The same stress on a VT-x machine without nesting, where the verdict must never fire, is owed
-([#2111](https://github.com/nanvix/hv/issues/2111)).
+INVEPTs.
+
+The same stale translations show up as writes. hv-testvmm checks an unmapped page for writes before it puts the
+page's contents back, and fails the stress if a word changed: the payload wrote to the page after its unmap returned,
+through a translation that outlived the unmap. The driver then fails with a line that names a stale write, and says
+no more: the write has no probe, so the line doesn't show whether hv's flush missed the translation, on the VP's CPU
+or through a shootdown that missed another CPU, or whether the processor or the hypervisor below kept it. The KVM
+lane's run [49070515776](https://github.com/nanvix/hv/actions/runs/49070515776) `lane (1)`, on an 8573C runner
+under Hyper-V, failed this way before the driver named it:
+
+```
+hv-test: map-stress: FAIL: the stress failed: map-payload: reading and writing 16 pages that the VMM unmaps and maps again|map-payload: stopped after 109248 writes|hv-testvmm: round 0: word 0 of the window's page 0 changed after its unmap returned
+```
+
+The driver now fails such a run with `hv-test: map-stress: FAIL: round 0: word 0 of the window's page 0 changed after
+its unmap returned: a stale write, through a translation that outlived the page's unmap, ...`: the write side of the
+stale reads above, on the same kind of runner. isolation-probes runs the same stress in its other partition, so
+either form can fail it too, with the payload's or hv-testvmm's last lines rather than a named verdict: its run
+[49417709454](https://github.com/nanvix/hv/actions/runs/49417709454) `lane (3)`, on an 8573C runner, failed on a read
+that outlived hv's flush on the VP's CPU. Counted across both scenarios and both forms, every stale translation on
+the lane so far came on an 8573C runner. Such a run still fails, since a stale translation would let a child reach a
+page that its unmap gave away. The same stress on a VT-x machine without nesting, where neither form may ever show
+up, is owed ([#2111](https://github.com/nanvix/hv/issues/2111)).
+
+**root-smoke's failures.** Before root-smoke's guest, which svm-root-smoke and amdvi-boot run too, ends the run with
+0x21, the CPU that found a failed check writes a line to COM2, the root's console, which a run keeps as `root.log`
+and whose tail xtask prints when a scenario fails, as the KVM lane's artifact keeps it:
+`root-smoke: check 0xCC failed on APIC ID 0xAA`, where `AA` is that CPU's initial APIC ID (CPUID leaf 1's EBX[31:24],
+which the root sees as the processor reports it) and `CC` names the check. Only the first CPU to fail writes one,
+since QEMU ends the run at the first write to isa-debug-exit
+([#2193](https://github.com/nanvix/hv/issues/2193)). The hiding checks, which amdvi-boot adds, write lines of
+their own.
+
+| Code | Check that failed |
+|---|---|
+| 0x10 | An AP's x2APIC ID is 256 or more, past the guest's bitmap of IDs |
+| 0x20 | CPUID leaf 1 shows the hypervisor or VMX |
+| 0x21 | CPUID leaf 8000_0001h shows SVM, on AMD's and Hygon's processors |
+| 0x22 | hv's discovery leaf lacks its signature |
+| 0x23 | The variable-range MTRR reads back other than as written |
+| 0x24 | IA32_MTRR_DEF_TYPE, read while the MTRRs are off, reads back other than as written |
+| 0x25 | CR0, after the LMSW that sets PE, isn't PE, MP, and TS |
+| 0x26 | A second LMSW cleared PE |
+| 0x30 | An AP's EBX isn't 0 after INIT |
+| 0x31 | An AP's EDX after INIT isn't CPUID leaf 1's EAX |
+| 0x32 | An AP's CR2 isn't 0 after INIT |
+| 0x33 | An AP's DR0 to DR3 aren't 0 after INIT |
+| 0x34 | An AP's DR6 isn't its INIT value |
+| 0x35 | An AP's DR7 isn't its INIT value |
+| 0x40 | IA32_EFER reads SVME set (T3's checks, under SVM only, as 0x41 to 0x49) |
+| 0x41 | IA32_XAPIC_DISABLE_STATUS doesn't show the x2APIC locked |
+| 0x42 | An access up to IA32_APIC_BASE's read, that read included, raised #GP |
+| 0x43 | IA32_APIC_BASE took a write that leaves x2APIC mode |
+| 0x44 | TSC_RATIO's read didn't raise #GP |
+| 0x45 | TSC_RATIO's write didn't raise #GP |
+| 0x46 | SYSCFG's write wasn't dropped |
+| 0x47 | HWCR's write wasn't dropped |
+| 0x48 | Something before the SVM instructions raised #UD |
+| 0x49 | The SVM instructions, VMMCALL aside, didn't each raise #UD |
 
 | Scenario | Introduced by | Passes when |
 |---|---|---|
@@ -137,7 +193,7 @@ The same stress on a VT-x machine without nesting, where the verdict must never 
 | `children-4x` | `child-tests` | Four children run a workload to completion at once, each from its own `hvctl` manifest: four minimal children, each of which boots, finds its CPU online, prints its shell marker, and powers off, with no `hvctl stop`. By the root's journal, every one's kernel starts before any one is up, and each one's console reaches the root's after its partition's name, and names that child alone. `hv.toml`'s partition cap, 5 (`[root] partitions`), admits the four and the root (`partitions_max` in `hvctl stats`), and hv holds as many children afterwards as before. `child-linux`'s driver runs it |
 | `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children as before the first (`hvctl stats`), and its frame census is back where it was, class by class, so that no frame leaked or stayed shared with the destroyed child (`hvctl stats --frames`). The driver runs from hv's ESP, as `child-linux`'s does, and so does the payload, built from the tree (`[esp.payloads]`) |
 | `child-restart` | `child-tests` | `hvctl` restarts a partition when its guest resets, where its manifest asks ([hvctl](hvctl.md#restarts)). Two flat test partitions run `reset-payload` under `hv-testvmm`: the payload resets its machine at once through port 0xCF9, so that `hv-testvmm` exits with status 3. One, with `on_reset = "restart"` and `max_restarts = 2`, runs three times and fails at its restart limit, as `failed (status 3, restart limit) (restarted 2 times)`, and runs three times more after `hvctl start`, and a stop while it waits to restart leaves it stopped, with its start limit spent, which `hvctl start` clears (its manifest enables it, so that systemd keeps the limit); the other, with the default `on_reset = "stop"`, fails with status 3 after one run. `hvctl` writes the first one's drop-in and removes it with the partition, and hv holds as many children as before once both are gone. The driver and the payload come from hv's ESP |
-| `map-stress` | `child-tests` | A flat test partition, `hv-testvmm` running `map-payload` under its map stress (`--map-stress`), reads and writes a window of 16 guest pages while another thread unmaps them one at a time and maps them back, 256 times, and the VP's thread moves to the next CPU at each exit for an unmapped page: no write reaches a page once its unmap has returned (`hv-testvmm` fills the page with a sentinel and checks it before it maps the page back) and no read does (the payload checks for the sentinel, and probes a read that finds it: [stale reads](#qemu-scenarios)), and `hv-testvmm`'s summary shows all 256 rounds, exits for an unmapped page, and more than one CPU. The driver and the payload come from hv's ESP |
+| `map-stress` | `child-tests` | A flat test partition, `hv-testvmm` running `map-payload` under its map stress (`--map-stress`), reads and writes a window of 16 guest pages while another thread unmaps them one at a time and maps them back, 256 times, and the VP's thread moves to the next CPU at each exit for an unmapped page: no write reaches a page once its unmap has returned (`hv-testvmm` fills the page with a sentinel and checks it before it maps the page back) and no read does (the payload checks for the sentinel, and probes a read that finds it: [stale translations](#qemu-scenarios)), and `hv-testvmm`'s summary shows all 256 rounds, exits for an unmapped page, and more than one CPU. The driver and the payload come from hv's ESP |
 | `hvdrv-stress` | `hvdrv-module` | hvdrv's run-loop stress test (`hvdrv-test stress`, from the root image's `hvdrv-kmod-tests`) runs against hv with the installed hvdrv for 30 seconds: a VP on each of the root's four CPUs, spinning in hv, while signals, migrations, timer interrupts, and CPU hotplug cut its dispatches short. Every VP keeps dispatching, every hotplug operation succeeds, the partition tears down whole, and the kernel logs no warning, bug, oops, or stack dump, nor hvdrv an error, meanwhile. The driver comes from hv's ESP |
 | `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy. So far the root test payloads' `isolation` case, which `vmx-root-payloads` runs: the VP calls' refusals of partitions, VPs, and run pages that they may not name, SetVpRegisters' refusals of values that are invalid on their own, which set none of a call's registers, a page that one child maps kept from another, and a new child that still gets a VP and a mapping afterwards; and `isolation-probes`, below, a child's probes of addresses that another child maps in its own partition |
 | `isolation-probes` | `child-tests` | A flat test partition, `hv-testvmm` running `probe-payload` under its GPA probes (`--probe`), reads and writes the guest-physical addresses from 16 MiB, above its memory, to 1 GiB, while another runs `map-payload` under the map stress, with its memory and window at some of those addresses in its own partition: every access exits to the VMM, which answers it, so none reaches memory (T1, T10), and the other partition keeps running. The driver and the payloads come from hv's ESP |
@@ -196,7 +252,7 @@ The same stress on a VT-x machine without nesting, where the verdict must never 
   the registers, input page, and word count that the fuzzer picks, against an independent reading of the TLFS's
   calling convention and of `hv1_hypercall`'s input checks: both forms, a fast call's words, and the input page's
   room and alignment, in that order. Verus proves the decoding against hv-spec's; this checks both against the
-  convention, until fast path 1 wires the call path into the run.
+  convention, which the run follows for fast path 1's flush calls.
 - `amdvi-ivrs` runs hv-iommu's take of the IVRS (`hv_iommu::amdvi::ivrs::take`) on the fuzzer's tables, and checks
   each DeviceID's SysMgt against an independent model of Linux's parse of the device entries, and each range that hv
   refuses against the model's first. Its seeds are hv-iommu's tests and the QEMU fixtures' IVRS.

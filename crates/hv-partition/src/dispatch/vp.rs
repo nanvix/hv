@@ -244,7 +244,7 @@ fn write_u32(page: &mut Page, off: usize, v: u32)
     page[off + 2] = (v >> 16u32) as u8;
     page[off + 3] = (v >> 24u32) as u8;
     proof {
-        proofs::lemma_le_u32_bytes(v);
+        hv_spec::abi::encode::proofs::lemma_le_u32_bytes(v);
         assert(page@ =~= old(page)@.take(off as int) + le_bytes(v as nat, 4) + old(page)@.skip(
             off + 4,
         ));

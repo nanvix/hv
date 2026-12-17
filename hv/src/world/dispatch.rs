@@ -23,7 +23,7 @@ use hv_abi::message::{
     InterruptionDeliverable, InvalidVpRegister, IoPortIntercept, MemoryIntercept, Message,
     MessageHeader, MessageType, MsrIntercept, PAYLOAD_SIZE,
 };
-use hv_abi::policy::{HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_REFERENCE_TSC};
+use hv_abi::policy::{FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_REFERENCE_TSC};
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
@@ -148,6 +148,7 @@ fn run<K: RootBackend>(
         cpu: index,
         xsave,
         policy: vps.msrs(partition),
+        calls: vps.calls(partition),
         exits: K::exits(parts),
         enabled: 0,
         run_page: [0; 2],
@@ -365,6 +366,9 @@ struct Child<'a, K: RootBackend> {
     xsave: &'static Xsave,
     /// The partition's MSR policy: bit `k` for hv-abi's `HANDLEABLE_MSRS[k]`.
     policy: u64,
+    /// The partition's hypercall policy: bit `f` for fast path `f`'s calls, as discovery reports
+    /// them.
+    calls: u64,
     /// The children's filter, as their bitmaps were filled from it: which MSRs' accesses exit.
     exits: ChildFilter,
     /// The XSAVE components that the VP's CPUID enables: its area's format.
@@ -621,10 +625,13 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     fn inputs(&mut self, rec: &Record<K::Block>) -> Option<Inputs> {
         // `run` checked the partition before the dispatch held the VP, so the partition may have
         // been deleted and its identifier reused meanwhile. Now the held VP keeps the partition, so
-        // its phase and MSR policy are read again.
+        // its phase and policies are read again.
         let partition = u64::from(self.partition);
         match self.vps.phase(partition) {
-            Phase::Finalized => self.policy = self.vps.msrs(partition),
+            Phase::Finalized => {
+                self.policy = self.vps.msrs(partition);
+                self.calls = self.vps.calls(partition);
+            }
             Phase::None => {
                 self.bad = Status::INVALID_PARTITION_ID;
                 return None;
@@ -926,10 +933,13 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         }
     }
 
-    // No partition's hypercall policy lists a call until the policy's item (#2346), which keeps
-    // the codes that SetHypercallPolicy takes, so the run serves none until then.
-    fn fast_call(&self, _: u16) -> bool {
-        false
+    // The partition's hypercall policy, which SetHypercallPolicy published in the directory and
+    // finalization fixed: the calls of its fast paths, which are the remote TLB flush's (fast path
+    // 1) or none.
+    fn fast_call(&self, code: u16) -> bool {
+        FAST_PATHS.iter().any(|path| {
+            self.calls & u64::from(path.bit.0) != 0 && path.hypercalls.iter().any(|c| c.0 == code)
+        })
     }
 
     fn xmm(&self) -> [u128; 6] {

@@ -375,6 +375,15 @@ pub trait RootBackend: Backend {
     /// hv where its directory would offer children.
     const RUNS_CHILDREN: bool;
 
+    /// Whether the CPU's own CR0 takes the root's CR0.CD after the root's CR0 accesses that exit
+    /// to hv's run loop (`root::cache_disable`). VMX's does: VM entry and VM exit leave CR0.CD as
+    /// it is, so the CPU's is the one that the root runs with. SVM's doesn't: VMRUN loads the
+    /// root's CR0 from its VMCB, and under nested paging, either the root's CR0.CD or hv's disables
+    /// caching for the root's accesses (APM Vol. 2 §15.25.2, §15.25.9), so the root's own does what
+    /// it asks for, and hv's stays clear. A copy would leave hv and the root running uncached until
+    /// the root's next CR0 access that exits, whatever the root wrote to CD in between.
+    const COPIES_CACHE_DISABLE: bool;
+
     /// The format of the root's identity tables and of the children's spaces, which the partition
     /// table holds (`root::RootSpace`, `ports::space::Space`): EPT under VMX, NPT under SVM, so
     /// that the root's and the children's formats are one in each backend's table.
@@ -453,6 +462,8 @@ impl RootBackend for Vmx {
 
     const RUNS_CHILDREN: bool = true;
 
+    const COPIES_CACHE_DISABLE: bool = true;
+
     type Nested = Ept;
 
     type Filter = Filter;
@@ -505,6 +516,8 @@ impl RootBackend for Svm {
     const VENDOR: Vendor = Vendor::Amd;
 
     const RUNS_CHILDREN: bool = true;
+
+    const COPIES_CACHE_DISABLE: bool = false;
 
     type Nested = Npt;
 

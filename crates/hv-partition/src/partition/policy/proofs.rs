@@ -193,19 +193,20 @@ pub(super) proof fn lemma_hypercall_policy_valid(s: State, p: PartitionId, codes
 }
 
 /// hv has fast path `f` on a platform with the fast paths of a TSC of `hz` Hz (`fast_paths_at`)
-/// exactly when `f` is the hypercall page, 0, the VP index, 3, or reference time, 4, where the TSC
-/// runs faster than 10 MHz.
+/// exactly when `f` is the hypercall page, 0, the remote TLB flush, 1, the VP index, 3, or reference
+/// time, 4, where the TSC runs faster than 10 MHz.
 pub(super) proof fn lemma_has(s: State, hz: nat, f: nat)
     requires
         s.platform.fast_paths == fast_paths_at(hz),
     ensures
-        has(s.platform, f) == (f == 0 || f == 3 || f == 4 && hz > REFERENCE_TIME_HZ as nat),
+        has(s.platform, f) == (f == 0 || f == 1 || f == 3 || f == 4 && hz
+            > REFERENCE_TIME_HZ as nat),
 {
     lemma2_to64();
     assert(count() == 6);
     let x = s.platform.fast_paths;
     if f == 1 {
-        assert(x / 2 % 2 == 0);
+        assert(x / 2 % 2 == 1);
     } else if f == 2 {
         assert(x / 4 % 2 == 0);
     } else if f == 4 {

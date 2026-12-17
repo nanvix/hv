@@ -139,6 +139,10 @@ you've read.
   that `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
   `checks` job's QEMU step prints their versions. The KVM lane's AMD jobs build their own QEMU
   ([The AMD jobs' QEMU](#the-amd-jobs-qemu)).
+- The workflows install Ubuntu's packages through `.github/actions/apt-install`. `apt-get update` exits 0 even when
+  it fetched only part of the package lists, and the install then can't locate a package, so the action updates
+  the lists again and retries, three attempts in all, and then fails naming the packages that apt still can't
+  locate. It prints the installed packages' versions.
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
   by digest, and actionlint (2 MB) downloads on each run. Pull requests start from `main`'s caches, and only runs
   on `main` save cargo caches: a pull request's own entries, one per job, would fill the repository's 10 GB of
@@ -230,12 +234,13 @@ Intel job, so a run without one is dispatched again:
 job's summary names its CPU, the hypervisor below the runner, as its kernel log names it (so far Microsoft Hyper-V
 below the Xeon Platinum 8573C and 6973P-C runners and the AMD EPYC ones, and KVM below the Xeon 6975P-C ones), its
 QEMU and the firmware, and each scenario's result and firmware retries. On the 8573C runners, `map-stress` fails
-now and then on a stale read, which a trace of the runner's KVM placed below hv ([testing](testing.md), "Stale reads in
-map-stress"). Only the 6975P-C runners show protection keys (PKU) to hv's root, as the root payloads' `control`
-case finds, so the `world` case's PKRU checks run on their jobs and skip on the 8573C, 8370C, and 6973P-C jobs, and
-on the AMD EPYC ones, which run `svm-root-payloads`. Its artifact holds each
+now and then on a stale read or write, which a trace of the runner's KVM placed below hv ([testing](testing.md),
+"Stale translations in map-stress"). Only the 6975P-C runners show protection keys (PKU) to hv's root, as the root
+payloads' `control` case finds, so the `world` case's PKRU checks run on their jobs and skip on the 8573C, 8370C,
+and 6973P-C jobs, and on the AMD EPYC ones, which run `svm-root-payloads`. Its artifact holds each
 scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
-reads. The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
+reads; a failed `root-smoke`'s `root.log` names the check that failed and the CPU that found it ([testing](testing.md),
+"root-smoke's failures"). The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
 organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where
 by default each new run would cancel the one that waits, whoever dispatched it; GitHub cancels a run that finds 100
 waiting. A run takes this from its own branch's `kvm-lane.yml`, so the queue has a group of its own, `kvm-lane-queue`:

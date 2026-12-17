@@ -853,8 +853,8 @@ pub trait Host<B: ControlBlock> {
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
 
     /// The partition's hypercall policy lists call code `code` (hv-spec's `Exit::FastCall`): hv
-    /// serves the VP's VMCALL of it in the run (`fast::flush_call`), rather than its VMM. No
-    /// policy lists one until the hypercall policy's item (#2346), so it's false until then.
+    /// serves the VP's VMCALL of it in the run (`fast::flush_call`), rather than its VMM. A
+    /// policy lists only the four flush calls, and only where it uses fast path 1.
     fn fast_call(&self, code: u16) -> bool;
 
     /// The VP's XMM0 to XMM5, which the CPU holds while the run runs the VP, as `enter` loaded them
@@ -1992,6 +1992,194 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
     Some((stop, true))
 }
 
+/// Handles the child's RDMSR or WRMSR of `msr` (`write`), exit `info` of the VP of record `rec`,
+/// which `route` sends to hv: hv handles a covered write to IA32_DEBUGCTL (`write_debugctl`), and a
+/// covered access to IA32_SPEC_CTRL, which exits only where hv doesn't switch it
+/// (`switch::ChildFilter::spec_ctrl`), whose CPUs don't list it, so it raises #GP, as on a CPU
+/// without it; it answers the synthetic MSRs of the enlightenments' fast paths 0, 3, and 4
+/// (`synthetic_exit`), and fast path 5's MTRRs, IA32_MTRRCAP, and SYSCFG (`mtrr_exit`); and the
+/// host handles the others (`vmm_exit`). It keeps `handle_exit`'s frame of the record, as each exit
+/// kind's handling does.
+fn msr_exit<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    info: ExitInfo,
+    msr: u32,
+    write: bool,
+) -> (h: Handled)
+    requires
+        old(rec).wf(),
+        info.exit == (Exit::Msr { msr, write }),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
+{
+    if write && msr == IA32_DEBUGCTL {
+        write_debugctl(&mut rec.block, info.insn_len)
+    } else if msr == IA32_SPEC_CTRL {
+        Handled::Raise { vector: 13, error_code: Some(0) }
+    } else if let Some((msr, write)) = synthetic(info.exit) {
+        synthetic_exit(rec, host, bus, msr, write, info.insn_len)
+    } else if mtrr::answered(msr) {
+        mtrr_exit(rec, host, msr, write, info.insn_len)
+    } else {
+        vmm_exit(rec, host, info)
+    }
+}
+
+/// Handles the child's RDMSR or WRMSR of the synthetic MSR `msr` that hv answers in the run
+/// (`synthetic`): one that places a page, or one that the guest only reads (`synthetic_access`).
+/// It keeps `handle_exit`'s frame of the record.
+fn synthetic_exit<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    msr: u32,
+    write: bool,
+    len: u8,
+) -> (h: Handled)
+    requires
+        old(rec).wf(),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
+{
+    // The VP's index comes from `bus` in `synthetic_access`, which keeps the bus's invariant out of
+    // this query.
+    synthetic_access::<B, H>(&mut rec.block, host, bus, msr, write, len)
+}
+
+/// Handles the child's RDMSR or WRMSR of `msr`, one of the MTRRs, IA32_MTRRCAP, or SYSCFG, which hv
+/// answers in the run (`mtrr::access`), with SYSCFG as the host's backend has it (`Host::syscfg`).
+/// It keeps `handle_exit`'s frame of the record.
+fn mtrr_exit<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &H,
+    msr: u32,
+    write: bool,
+    len: u8,
+) -> (h: Handled)
+    requires
+        old(rec).wf(),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
+{
+    mtrr::access(rec, msr, write, len, host.syscfg())
+}
+
+/// Handles the child's VMCALL of `len` bytes, which `route` sends to hv: a call that the
+/// partition's hypercall policy lists, whose registers are `served` (`fast::served`), which hv
+/// serves (`fast::flush_call`); otherwise only a VMCALL that the TLFS refuses reaches here
+/// (`vmcall_refused`): #UD, with RIP where it is. It keeps `handle_exit`'s frame of the record.
+fn call_exit<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    served: Option<CallRegs>,
+    len: u8,
+) -> (h: Handled)
+    requires
+        old(rec).wf(),
+        served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
+{
+    if let Some(r) = served {
+        fast::flush_call(&mut rec.block, host, bus, r, len)
+    } else {
+        Handled::Raise { vector: 6, error_code: None }
+    }
+}
+
+/// Handles the child's MOV to or from control register `cr` (`op`), of `len` bytes, which exited
+/// (`cr_access`). It keeps `handle_exit`'s frame of the record.
+fn cr_exit<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (h: Handled)
+    requires
+        old(rec).wf(),
+        op matches CrOp::Write { gpr } ==> gpr < 16,
+        op matches CrOp::Read { gpr } ==> gpr < 16,
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
+{
+    cr_access(rec, cr, op, len)
+}
+
+/// Hands exit `info` of the child's VP of record `rec` to the host, which handles it or leaves it
+/// to the VMM (`Host::handle`). It keeps `handle_exit`'s frame of the record.
+fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info: ExitInfo) -> (h:
+    Handled)
+    requires
+        old(rec).wf(),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
+{
+    let ghost before = *rec;
+    let h = host.handle(rec, info);
+    proof {
+        proofs::lemma_handled_xcr0(before, *rec, h is Done, info.insn_len);
+        assert forall|caps: Caps| #[trigger] ready(before.block, caps) implies ready(
+            rec.block,
+            caps,
+        ) by {
+            proofs::lemma_handled(before, *rec, caps, h is Done, info.insn_len);
+        }
+    }
+    h
+}
+
 /// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
 /// sends to `disposition`, with `held` the delivery that the entry held back, `carried` the PIC's
 /// vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
@@ -2080,33 +2268,12 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 },
             }
         } else {
-            // hv handles a covered write to IA32_DEBUGCTL, a covered access to IA32_SPEC_CTRL, and
-            // the control-register accesses itself; the host, the others. IA32_SPEC_CTRL's accesses
-            // exit only where hv doesn't switch it (`switch::ChildFilter::spec_ctrl`), whose CPUs
-            // don't list it, so they raise #GP, as on a CPU without it.
-            let (debugctl, spec_ctrl) = match info.exit {
-                Exit::Msr { msr, write } => (write && msr == IA32_DEBUGCTL, msr == IA32_SPEC_CTRL),
-                _ => (false, false),
-            };
-            // The synthetic MSRs that hv answers in the run: those that place a page, which the
-            // partition holds for all its VPs, and those that the guest only reads.
-            let page = synthetic(info.exit);
-            // The MTRRs, IA32_MTRRCAP, and SYSCFG, which hv answers in the run too.
-            let mtrrs = match info.exit {
-                Exit::Msr { msr, write } => if mtrr::answered(msr) {
-                    Some((msr, write))
-                } else {
-                    None
-                },
-                _ => None,
-            };
             // A stage B VP's accesses to its vLAPIC, which hv serves whatever the policy holds.
             let apic = if rec.apic {
                 vlapic_op(info.exit)
             } else {
                 None
             };
-            let ghost before = *rec;
             let h = if let Some((access, gpr)) = apic {
                 let (outcome, receivers, _) = vlapic_access(rec, bus, access, gpr, info.insn_len);
                 if let Some(w) = receivers {
@@ -2129,45 +2296,15 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     // A completed access, including an ICR that didn't wake a sleeping receiver.
                     _ => Handled::Done,
                 }
-            } else if debugctl {
-                write_debugctl(&mut rec.block, info.insn_len)
-            } else if spec_ctrl {
-                Handled::Raise { vector: 13, error_code: Some(0) }
-            } else if let Exit::Hypercall = info.exit {
-                if let Some(r) = served {
-                    // A call that the partition's hypercall policy lists, which hv serves.
-                    fast::flush_call(&mut rec.block, host, bus, r, info.insn_len)
-                } else {
-                    // Otherwise only a VMCALL that the TLFS refuses reaches here
-                    // (`vmcall_refused`): #UD, with RIP where it is.
-                    Handled::Raise { vector: 6, error_code: None }
-                }
-            } else if let Some((msr, write)) = page {
-                // The VP's index comes from `bus` in `synthetic_access`, which keeps the bus's
-                // invariant out of this query.
-                synthetic_access::<P::Block, H>(
-                    &mut rec.block,
-                    host,
-                    bus,
-                    msr,
-                    write,
-                    info.insn_len,
-                )
-            } else if let Some((msr, write)) = mtrrs {
-                mtrr::access(rec, msr, write, info.insn_len, host.syscfg())
-            } else if let Exit::CrAccess { cr, op } = info.exit {
-                cr_access(rec, cr, op, info.insn_len)
             } else {
-                let h = host.handle(rec, info);
-                proof {
-                    proofs::lemma_handled_xcr0(before, *rec, h is Done, info.insn_len);
-                    if ok {
-                        assert(ready(rec.block, caps)) by {
-                            proofs::lemma_handled(before, *rec, caps, h is Done, info.insn_len);
-                        }
-                    }
+                // Each exit kind's handling is a function of its own, which keeps this function's
+                // frame of the record, so that this query only routes (#2483).
+                match info.exit {
+                    Exit::Msr { msr, write } => msr_exit(rec, host, bus, info, msr, write),
+                    Exit::Hypercall => call_exit(rec, host, bus, served, info.insn_len),
+                    Exit::CrAccess { cr, op } => cr_exit(rec, cr, op, info.insn_len),
+                    _ => vmm_exit(rec, host, info),
                 }
-                h
             };
             match h {
                 Handled::Done => rec.redo = keep(
@@ -2483,10 +2620,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // Otherwise a call that the partition's hypercall policy lists is hv's to serve (hv-spec's
         // `Exit::FastCall`, `fast::served`). Every other VMCALL goes to the VMM, which hv-spec's
         // child `Exit::Vmcall` allows, while hv keeps the page, only for a call outside the
-        // policy. No policy lists one until the hypercall policy's item (#2346), and
-        // `fast_path::hypercall_policy_valid` keeps them empty while no fast path that hv has takes
-        // a hypercall (bits 1 and 2 clear). `route` sends a refused or served VMCALL to hv, and
-        // hv-virt's `lemma_route` takes the refusal and the empty policy as its premises.
+        // policy. A policy lists only fast path 1's four flush calls
+        // (`fast_path::hypercall_policy_valid`). `route` sends a refused or served VMCALL to hv;
+        // hv-virt's `lemma_route` takes the refusal, and a call outside the policy, as its premises,
+        // and a served call is `fast`'s (hv-spec's `Exit::FastCall`).
         let refused = match info.exit {
             Exit::Hypercall => host.covered(MSR_GUEST_OS_ID) && host.covered(MSR_HYPERCALL)
                 && vmcall_refused(&rec.block, host.page_read(MSR_HYPERCALL)),

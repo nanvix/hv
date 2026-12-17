@@ -308,6 +308,11 @@ selects: erased for plain builds, and through the Verus driver for verification,
   opaque, and the PR that keeps it records those measurements (#2314). Without a `hide`, a step that fails can make
   Z3 unfold the visible definitions until the rlimit stops it, and Verus then reports the rlimit rather than the
   step: to find it, hide the definitions whose bodies the proof doesn't need, for that run only.
+- **A function that routes keeps its query to the routing:** each case's handling goes to a function of its own,
+  whose ensures state only what the router needs, not the case's whole effect. hv-vp's `child::handle_exit` took
+  72.5% of rlimit 10 while five callees' ensures restated the guest state (92% of its quantifier instances were
+  vstd's `Map` and `Set` axioms), and 29.1% with each exit kind's handling in a function that ensures only the
+  record's frame, as `halt_exit` does (#2483).
 
 ## Unsafe code
 
@@ -359,7 +364,7 @@ T8's proof reaches the hardware through two facts that Verus can't check
   in the VMCS shadow matched its encoding's width. `crates/hv-vmx/tests/field_encodings.rs` (#1110) checks each
   encoding in `vmcs::field` against a second transcription of SDM Vol. 3D Appendix B, by width, type, and
   index, with the reserved bits clear, so that a typo in either one shows. A field that `vmcs::field` gains
-  needs a row there: review checks that, since the test can't tell that a constant has none.
+  needs a row there, and the test reads the module's source and fails on a public constant without one.
 
 ## Timings
 

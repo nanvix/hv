@@ -91,10 +91,9 @@ jobs:
       # have KVM, but OVMF hung in about one boot in five under it, and never under TCG.
       - name: Install QEMU and OVMF
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf
-          dpkg-query --show qemu-system-x86 ovmf
+        uses: $/.github/actions/apt-install
+        with:
+          packages: qemu-system-x86 ovmf
       # cargo xtask qemu expects QEMU for Windows' layout: the binary, and edk2 under share/.
       - name: Lay out QEMU for xtask
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}

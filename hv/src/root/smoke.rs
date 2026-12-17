@@ -12,10 +12,11 @@
 //! forwards. Then it starts every root AP as Linux does, with INIT, INIT de-assert, SIPI, and SIPI
 //! to all but itself through the x2APIC ICR, which hv emulates. Each AP's vCPU starts at the
 //! program's page, notes its x2APIC ID, and switches to long mode as Linux's trampoline does:
-//! protected mode, then CR4.PAE, IA32_EFER.LME, and CR0.PG, under page tables that hv writes beside
-//! the program. hv emulates the CR0 writes that switch modes. The vCPU then sets CR2 and the debug
-//! registers, which no VM transition switches, so hv does in software; counts itself in; and halts
-//! in 64-bit mode with interrupts off, as Linux leaves a CPU that it took offline. Once all have,
+//! protected mode, with CR0.CD set, as RESET leaves it, then CR4.PAE, IA32_EFER.LME, and CR0.PG,
+//! under page tables that hv writes beside the program. hv emulates the CR0 writes that switch
+//! modes. The vCPU then sets CR2 and the debug registers, which no VM transition switches, so hv
+//! does in software; counts itself in; and halts in 64-bit mode with interrupts off, as Linux
+//! leaves a CPU that it took offline. Once all have,
 //! the bootstrap processor's vCPU sets a variable-range MTRR that the root doesn't use, UC over RAM
 //! that it doesn't touch, reads it back, and clears it, while the APs' vCPUs run, and it writes
 //! IA32_MTRR_DEF_TYPE's own value. It then turns the MTRRs off and on again, as Linux's
@@ -24,7 +25,9 @@
 //! that RDMSR, and the WRMSR that turns them on, with the bytes that it fetches through those
 //! pages. Then it brings each AP back as Linux's CPU hotplug does, with
 //! INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart
-//! page, the page below the program's. Each AP's vCPU restarts there in real mode, checks that INIT
+//! page, the page below the program's. At each INIT, hv logs whether the AP's CPU runs with CR0.CD
+//! set (`cache_mode`), which the AP's vCPU still has: it does under VMX, and doesn't under SVM.
+//! Each AP's vCPU restarts in the restart page in real mode, checks that INIT
 //! reset its registers, CR2 and the debug registers among them, and counts itself in again. Once
 //! all have, the bootstrap processor's vCPU enters protected mode with an LMSW, which exits since
 //! it sets PE, and which hv applies with MP and TS, as Linux's 32-bit trampoline does; reads CR0
@@ -36,9 +39,11 @@
 //! under another hypervisor but KVM, without #GP; TSC_RATIO raises #GP; SYSCFG's and HWCR's
 //! writes are dropped; and the SVM instructions, VMMCALL aside, raise #UD. Once all have, the
 //! bootstrap processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if
-//! a check failed. Where hv hides PCI functions from the root, the AMD IOMMUs', it checks first that
-//! it can't reach them, and then ends the run with a write that hv takes as a root failure, where
-//! hv reads back a hidden function's register that the root wrote (`hiding`).
+//! a check failed, once the first vCPU to find one has written its code and its CPU's APIC ID to
+//! COM2, the root's console (docs/testing.md, "root-smoke's failures"). Where hv hides PCI
+//! functions from the root, the AMD IOMMUs', it checks first that it can't reach them, and then
+//! ends the run with a write that hv takes as a root failure, where hv reads back a hidden
+//! function's register that the root wrote (`hiding`).
 
 mod hiding;
 
@@ -88,6 +93,14 @@ const RESTART: u64 = 0x7fc;
 /// and Hygon's, where hv runs the root under SVM (hv-vp's `Enumerated::amd`), and 0 for Intel's,
 /// where it runs under VMX.
 const VENDOR: u64 = 0x7e2;
+
+/// The word beside it that the first CPU to find a failed check claims, so that its report alone
+/// reaches COM2 (`hv_root_smoke_report`).
+const FAILED: u64 = 0x7e4;
+
+/// The root's console, COM2, on which the first CPU to find a failed check says which check it was
+/// and its APIC ID, before it ends the run with 0x21 (docs/testing.md, "root-smoke's failures").
+const COM2: u16 = 0x2f8;
 
 /// CPUID.0's vendor strings on AMD's processors, "AuthenticAMD", and on Hygon's, whose family 18h
 /// is AMD's Zen, "HygonGenuine", in EBX, EDX, and ECX.
@@ -156,36 +169,78 @@ const CPUID_MTRR: u32 = 1 << 12;
 const MTRR_VALID: u64 = 1 << 11;
 
 global_asm!(
+    // The report of a failed check, in 16-bit or 32-bit code, with the check's code in BL and the
+    // line below at DS:(E)SI: COM2 gets the code and the APIC ID of the CPU that found it, as two
+    // hex digits each where the line holds 1s, and then the run ends with 0x21.
+    ".macro hv_root_smoke_report",
+    "mov bp, bx",
+    "mov eax, 1",
+    "cpuid",
+    "shr ebx, 24",
+    "mov cx, bp",
+    "mov ch, cl",
+    "mov cl, bl",
+    "mov dx, {com2} + 3",
+    "mov al, 3",
+    "out dx, al",
+    "cld",
+    "31:",
+    "lodsb",
+    "test al, al",
+    "jz 34f",
+    "cmp al, 1",
+    "jne 32f",
+    "rol cx, 4",
+    "mov al, cl",
+    "and al, 0xf",
+    "add al, 0x30",
+    "cmp al, 0x39",
+    "jbe 32f",
+    "add al, 7",
+    "32:",
+    "mov ah, al",
+    "mov dx, {com2} + 5",
+    "33:",
+    "in al, dx",
+    "test al, 0x20",
+    "jz 33b",
+    "mov al, ah",
+    "mov dx, {com2}",
+    "out dx, al",
+    "jmp 31b",
+    "34:",
+    "mov al, {fail}",
+    "out {exit}, al",
+    ".endm",
     ".pushsection .rodata.hv_root_smoke, \"a\"",
     ".balign 256",
     ".global hv_root_smoke_start",
     "hv_root_smoke_start:",
     ".code16",
-    // An AP's vCPU starts here: it notes its x2APIC ID and switches to protected mode, keeping its
-    // page's address in EDI.
+    // An AP's vCPU starts here: it notes its x2APIC ID and switches to protected mode, with CR0.CD
+    // set, as RESET leaves it, keeping its page's address in EDI.
     "cli",
     "mov ax, cs",
     "mov ds, ax",
     "mov ecx, {x2apic_id}",
     "rdmsr",
     "cmp eax, {ids_bits}",
-    "jae 6f",
+    "jae .Lsmoke_apic_id",
     "lock bts dword ptr [{ids}], eax",
     "xor edi, edi",
     "mov di, cs",
     "shl edi, 4",
     "lgdt [{gdtr}]",
     "mov eax, cr0",
-    "or eax, 1",
+    "or eax, {pe_cd}",
     "mov cr0, eax",
     "jmp fword ptr [{far32}]",
     "2:",
     "hlt",
     "jmp 2b",
-    "6:",
-    "mov al, {fail}",
-    "out {exit}, al",
-    "jmp 2b",
+    ".Lsmoke_apic_id:",
+    "mov bl, 0x10",
+    "jmp .Lroot_smoke_failed",
     // The bootstrap processor's vCPU starts here, at BSP_ENTRY.
     ".balign 256",
     "cli",
@@ -194,7 +249,7 @@ global_asm!(
     "mov eax, 1",
     "cpuid",
     "test ecx, {hidden}",
-    "jnz 4f",
+    "jnz .Lsmoke_hidden",
     // Where CPUID enumerates XSAVE, it loads XCR0 with x87 and SSE state, through hv.
     "test ecx, {xsave}",
     "jz 1f",
@@ -212,12 +267,12 @@ global_asm!(
     "mov eax, 0x80000001",
     "cpuid",
     "test ecx, {svm}",
-    "jnz 4f",
+    "jnz .Lsmoke_svm",
     "13:",
     "mov eax, {vendor}",
     "cpuid",
     "cmp ebx, {signature}",
-    "jne 4f",
+    "jne .Lsmoke_signature",
     // INVD, then WBINVD, which hv doesn't intercept; IA32_MISC_ENABLE written back; PM1a's control
     // register read, then written back as a word and as a doubleword, with SLP_EN clear.
     "invd",
@@ -273,9 +328,9 @@ global_asm!(
     "wrmsr",
     "rdmsr",
     "cmp eax, dword ptr [{mtrr_mask}]",
-    "jne 4f",
+    "jne .Lsmoke_mtrr",
     "cmp edx, dword ptr [{mtrr_mask} + 4]",
-    "jne 4f",
+    "jne .Lsmoke_mtrr",
     "xor eax, eax",
     "xor edx, edx",
     "wrmsr",
@@ -295,7 +350,7 @@ global_asm!(
     "wrmsr",
     "rdmsr",
     "cmp eax, ebx",
-    "jne 4f",
+    "jne .Lsmoke_mtrrs_off",
     "mov eax, esi",
     "mov edx, edi",
     "wrmsr",
@@ -333,13 +388,13 @@ global_asm!(
     "mov eax, cr0",
     "and eax, 0xf",
     "cmp eax, {lmsw_set}",
-    "jne 4f",
+    "jne .Lsmoke_lmsw",
     "xor ax, ax",
     "lmsw ax",
     "smsw ax",
     "and ax, 0xf",
     "cmp ax, 1",
-    "jne 4f",
+    "jne .Lsmoke_lmsw_pe",
     // On AMD's and Hygon's processors, T3's checks under SVM end the run, in 32-bit protected mode
     // with the program's GDT and the checks' IDT, keeping the page's address in EDI.
     "cmp byte ptr [{vendor_flag}], 1",
@@ -359,10 +414,40 @@ global_asm!(
     "5:",
     "hlt",
     "jmp 5b",
-    "4:",
-    "mov al, {fail}",
-    "out {exit}, al",
+    // A failed check loads its code into BL (docs/testing.md, "root-smoke's failures"). The first
+    // CPU to fail reports it, and any other halts.
+    ".Lsmoke_hidden:",
+    "mov bl, 0x20",
+    "jmp .Lroot_smoke_failed",
+    ".Lsmoke_svm:",
+    "mov bl, 0x21",
+    "jmp .Lroot_smoke_failed",
+    ".Lsmoke_signature:",
+    "mov bl, 0x22",
+    "jmp .Lroot_smoke_failed",
+    ".Lsmoke_mtrr:",
+    "mov bl, 0x23",
+    "jmp .Lroot_smoke_failed",
+    ".Lsmoke_mtrrs_off:",
+    "mov bl, 0x24",
+    "jmp .Lroot_smoke_failed",
+    ".Lsmoke_lmsw:",
+    "mov bl, 0x25",
+    "jmp .Lroot_smoke_failed",
+    ".Lsmoke_lmsw_pe:",
+    "mov bl, 0x26",
+    // The restart page's checks jump here too, a page above their own, with DS at this page.
+    ".Lroot_smoke_failed:",
+    "lock bts word ptr [{failed}], 0",
+    "jc 5b",
+    "lea si, [.Lroot_smoke_line_at]",
+    "hv_root_smoke_report",
     "jmp 5b",
+    ".Lroot_smoke_line:",
+    ".asciz \"root-smoke: check 0x\\001\\001 failed on APIC ID 0x\\001\\001\\n\"",
+    // Their offsets in the program's page.
+    ".set .Lroot_smoke_failed_at, .Lroot_smoke_failed - hv_root_smoke_start",
+    ".set .Lroot_smoke_line_at, .Lroot_smoke_line - hv_root_smoke_start",
     // An AP's vCPU continues here in 32-bit protected mode, with flat segments: it loads the page
     // tables, then sets CR4.PAE, IA32_EFER.LME, and CR0.PG, which activates IA-32e mode.
     ".code32",
@@ -424,28 +509,29 @@ global_asm!(
     "hv_root_smoke_restart_start:",
     "cli",
     "test ebx, ebx",
-    "jnz 4f",
+    "jnz .Lsmoke_ebx",
     "mov esi, edx",
     "mov eax, 1",
     "cpuid",
     "cmp eax, esi",
-    "jne 4f",
+    "jne .Lsmoke_edx",
     "mov eax, cr2",
-    "mov ecx, dr0",
-    "or eax, ecx",
+    "test eax, eax",
+    "jnz .Lsmoke_cr2",
+    "mov eax, dr0",
     "mov ecx, dr1",
     "or eax, ecx",
     "mov ecx, dr2",
     "or eax, ecx",
     "mov ecx, dr3",
     "or eax, ecx",
-    "jnz 4f",
+    "jnz .Lsmoke_dr0_dr3",
     "mov eax, dr6",
     "cmp eax, {dr6_init}",
-    "jne 4f",
+    "jne .Lsmoke_dr6",
     "mov eax, dr7",
     "cmp eax, {dr7_init}",
-    "jne 4f",
+    "jne .Lsmoke_dr7",
     "mov ax, cs",
     "add ax, {page}",
     "mov ds, ax",
@@ -453,10 +539,30 @@ global_asm!(
     "2:",
     "hlt",
     "jmp 2b",
+    // A failed check loads its code into BL, and the program's page above reports it.
+    ".Lsmoke_ebx:",
+    "mov bl, 0x30",
+    "jmp 4f",
+    ".Lsmoke_edx:",
+    "mov bl, 0x31",
+    "jmp 4f",
+    ".Lsmoke_cr2:",
+    "mov bl, 0x32",
+    "jmp 4f",
+    ".Lsmoke_dr0_dr3:",
+    "mov bl, 0x33",
+    "jmp 4f",
+    ".Lsmoke_dr6:",
+    "mov bl, 0x34",
+    "jmp 4f",
+    ".Lsmoke_dr7:",
+    "mov bl, 0x35",
     "4:",
-    "mov al, {fail}",
-    "out {exit}, al",
-    "jmp 2b",
+    "mov ax, cs",
+    "add ax, {page}",
+    "mov ds, ax",
+    "lea ax, [{page_bytes} + .Lroot_smoke_failed_at]",
+    "jmp ax",
     ".global hv_root_smoke_restart_end",
     "hv_root_smoke_restart_end:",
     // T3's checks under SVM, which hv copies to CHECKS_CODE: the bootstrap processor's vCPU runs
@@ -474,13 +580,13 @@ global_asm!(
     "mov ecx, {efer}",
     "rdmsr",
     "test eax, {svme}",
-    "jnz 4f",
+    "jnz .Lsmoke_svme",
     "wrmsr",
     // The x2APIC is locked, and IA32_APIC_BASE refuses a write that would leave x2APIC mode.
     "mov ecx, {xapic_disable_status}",
     "rdmsr",
     "test eax, 1",
-    "jz 4f",
+    "jz .Lsmoke_x2apic_lock",
     // The TPR takes a write of Linux's value, and then of its own, without #GP: hv makes the root's
     // TPR writes for it on AMD's processors under another hypervisor but KVM, and the root makes
     // them natively elsewhere. The check doesn't read the TPR back: under WHPX the root reads a
@@ -499,19 +605,19 @@ global_asm!(
     "mov ecx, {apic_base}",
     "rdmsr",
     "cmp dword ptr [edi + {gps}], 0",
-    "jne 4f",
+    "jne .Lsmoke_apic_base_read",
     "and eax, {no_extd}",
     "wrmsr",
     "cmp dword ptr [edi + {gps}], 1",
-    "jne 4f",
+    "jne .Lsmoke_apic_base_write",
     // TSC_RATIO, which hv seals, raises #GP on a read and on a write.
     "mov ecx, {tsc_ratio}",
     "rdmsr",
     "cmp dword ptr [edi + {gps}], 2",
-    "jne 4f",
+    "jne .Lsmoke_tsc_ratio_read",
     "wrmsr",
     "cmp dword ptr [edi + {gps}], 3",
-    "jne 4f",
+    "jne .Lsmoke_tsc_ratio_write",
     // SYSCFG's and HWCR's writes are dropped.
     "mov ecx, {syscfg}",
     "mov ebx, {syscfg_bit}",
@@ -523,7 +629,7 @@ global_asm!(
     // INVLPGB, through hv's intercepts, or the processor's own #UD where it lacks INVLPGB, which the
     // root's CPUID hides either way. No #UD came before them.
     "cmp dword ptr [edi + {uds}], 0",
-    "jne 4f",
+    "jne .Lsmoke_early_ud",
     ".byte 0x0f, 0x01, 0xd8",
     ".byte 0x0f, 0x01, 0xda",
     ".byte 0x0f, 0x01, 0xdb",
@@ -533,7 +639,7 @@ global_asm!(
     ".byte 0x0f, 0x01, 0xdf",
     ".byte 0x0f, 0x01, 0xfe",
     "cmp dword ptr [edi + {uds}], 8",
-    "jne 4f",
+    "jne .Lsmoke_svm_ud",
     // Where hv hides PCI functions, the hiding checks come next, and they end the run.
     "mov eax, dword ptr [edi + {hiding}]",
     "test eax, eax",
@@ -545,9 +651,35 @@ global_asm!(
     "2:",
     "hlt",
     "jmp 2b",
+    // A failed check loads its code into BL, and the BSP, the one CPU that runs, reports it.
+    ".Lsmoke_svme:",
+    "mov bl, 0x40",
+    "jmp 4f",
+    ".Lsmoke_x2apic_lock:",
+    "mov bl, 0x41",
+    "jmp 4f",
+    ".Lsmoke_apic_base_read:",
+    "mov bl, 0x42",
+    "jmp 4f",
+    ".Lsmoke_apic_base_write:",
+    "mov bl, 0x43",
+    "jmp 4f",
+    ".Lsmoke_tsc_ratio_read:",
+    "mov bl, 0x44",
+    "jmp 4f",
+    ".Lsmoke_tsc_ratio_write:",
+    "mov bl, 0x45",
+    "jmp 4f",
+    ".Lsmoke_early_ud:",
+    "mov bl, 0x48",
+    "jmp 4f",
+    ".Lsmoke_svm_ud:",
+    "mov bl, 0x49",
     "4:",
-    "mov al, {fail}",
-    "out {exit}, al",
+    "lock bts word ptr [edi + {failed}], 0",
+    "jc 2b",
+    "lea esi, [edi + .Lroot_smoke_line_at]",
+    "hv_root_smoke_report",
     "jmp 2b",
     // A write to MSR ECX that hv drops. The read raises #GP where the processor lacks the MSR,
     // which hv reads for the root. A write of what it read, with EBX's bits flipped, raises none,
@@ -576,6 +708,10 @@ global_asm!(
     "ret",
     "6:",
     "add esp, 12",
+    "mov bl, 0x46",
+    "cmp ecx, {syscfg}",
+    "je 4b",
+    "mov bl, 0x47",
     "jmp 4b",
     // #UD: counted, and the 3-byte SVM instruction skipped.
     ".global hv_root_smoke_ud",
@@ -629,6 +765,8 @@ global_asm!(
     dr7_init = const 0x400u32,
     // CR0's PE, MP, and TS, which the bootstrap processor's LMSW sets.
     lmsw_set = const 0xbu32,
+    // CR0's PE and CD, which an AP's first CR0 write sets.
+    pe_cd = const (1u32 << 30) | 1,
     gdtr = const GDTR,
     far32 = const FAR32,
     far64 = const FAR64,
@@ -675,6 +813,8 @@ global_asm!(
     exit = const EXIT_PORT,
     pass = const PASS,
     fail = const FAIL,
+    failed = const FAILED,
+    com2 = const COM2,
 );
 
 unsafe extern "C" {
@@ -811,6 +951,7 @@ pub fn start<K: RootBackend>(block: &mut K::Block) {
         ptr::write_bytes(page.add(IDS as usize), 0, IDS_BITS as usize / 8);
         write(page, PM1, pm1.into(), 2);
         write(page, VENDOR, amd.into(), 1);
+        write(page, FAILED, 0, 2);
         let (msr, value, mask) = mtrr.unwrap_or((0, 0, 0));
         write(page, MTRR, msr.into(), 4);
         write(page, MTRR_BASE, value, 8);
@@ -861,6 +1002,19 @@ pub fn start<K: RootBackend>(block: &mut K::Block) {
             hidden,
         )
     };
+}
+
+/// Logs whether the CPU of root vCPU `index`, an AP's, runs with CR0.CD set, as the vCPU's INIT
+/// arrives: the vCPU switched to protected mode with CD set, through a CR0 write that exits to
+/// hv's run loop. Under VMX, the loop gives the CPU's CR0 the root's CD (`cache_disable`), so it's
+/// set; under SVM, hv's CR0.CD stays clear (`RootBackend::COPIES_CACHE_DISABLE`).
+pub fn cache_mode(index: usize) {
+    let state = if hv_intrinsics::cr::read_cr0() & super::CR0_CD != 0 {
+        "set"
+    } else {
+        "clear"
+    };
+    info!("root-smoke: root vCPU {index}'s CPU runs with CR0.CD {state}");
 }
 
 /// The 32-bit interrupt gate to `offset`, below 4 GiB, in the GDT's 32-bit code segment.
