@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_shootdown::refinement::covered;
+use hv_spec::hypercall::fast_path::calls;
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::intercepts::RootIntercepts;
@@ -664,9 +665,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
-    /// default, and its hypercall page is the one that the VP directory keeps for it. hv takes
-    /// none of the enlightenments' hypercalls yet, so its hypercall policy is empty, and no remote
-    /// flush marks or waits. Its VPs are the VP directory's, as the lock holder sees them. Its
+    /// default, and its hypercall page is the one that the VP directory keeps for it. Its hypercall
+    /// policy is the remote TLB flush's calls or none (`Child::flush`), and no remote flush marks or
+    /// waits yet (#2231). Its VPs are the VP directory's, as the lock holder sees them. Its
     /// stage is the one that CreatePartition gave it.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
@@ -679,7 +680,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     None => default_msrs(),
                 },
             },
-            hypercall_policy: Set::empty(),
+            hypercall_policy: if c.flush {
+                calls(1)
+            } else {
+                Set::empty()
+            },
             hypercall_page: self.vps.hypercall_page(p),
             stale: Set::empty(),
             flushes: Map::empty(),
