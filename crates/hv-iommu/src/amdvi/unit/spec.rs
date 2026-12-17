@@ -71,19 +71,33 @@ pub open spec fn queued(frame: Seq<u64>, from: u64, to: u64) -> Seq<Command> {
     Seq::new(slots(from, to), |i: int| slot(frame, ((from + i) % SLOTS as int) as u64))
 }
 
-/// A COMPLETION_WAIT that hv handed the IOMMU, and that has finished, stored `data` at `addr`.
-pub open spec fn waited(hw: Hw, addr: u64, data: u64) -> bool {
+/// A COMPLETION_WAIT that hv handed the IOMMU, from the `from`th command on, and that has
+/// finished, stored `data` at `addr`.
+pub open spec fn waited(hw: Hw, from: int, addr: u64, data: u64) -> bool {
     exists|k: int|
-        0 <= k < hw.submitted.len() && hw.finished.contains(k) && #[trigger] decode(hw.submitted[k])
-            == Some(Cmd::Wait { addr, data })
+        0 <= k < hw.submitted.len() && from <= k && hw.finished.contains(k) && #[trigger] decode(
+            hw.submitted[k],
+        ) == Some(Cmd::Wait { addr, data })
 }
 
-/// Every COMPLETION_WAIT among `cmds` that stores to the word at `addr` stores data below `next`.
-pub open spec fn fresh(cmds: Seq<Command>, addr: u64, next: u64) -> bool {
+/// Every COMPLETION_WAIT among `cmds`, from the `from`th on, that stores to the word at `addr`
+/// stores data below `next`.
+pub open spec fn fresh(cmds: Seq<Command>, from: int, addr: u64, next: u64) -> bool {
     forall|k: int|
         #![trigger decode(cmds[k])]
-        0 <= k < cmds.len() ==> match decode(cmds[k]) {
+        0 <= k < cmds.len() && from <= k ==> match decode(cmds[k]) {
             Some(Cmd::Wait { addr: a, data }) => a == addr ==> data < next,
+            _ => true,
+        }
+}
+
+/// Every COMPLETION_WAIT that hv handed the IOMMU, and that stores to the word at `addr`, has
+/// finished, and so has stored: none of them stores to the word again.
+pub open spec fn settled(hw: Hw, addr: u64) -> bool {
+    forall|k: int|
+        #![trigger decode(hw.submitted[k])]
+        0 <= k < hw.submitted.len() ==> match decode(hw.submitted[k]) {
+            Some(Cmd::Wait { addr: a, .. }) => a == addr ==> hw.finished.contains(k),
             _ => true,
         }
 }
