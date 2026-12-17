@@ -357,7 +357,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         self.vps.copy_registers(slot, index, page);
         let mut fields: [(u32, u128); DIRTY_MAX] = blank();
-        let n = match apic_fields(page, &mut fields) {
+        let n = match page_fields(page, &mut fields) {
             Some(n) => n,
             None => {
                 self.release_held(Ghost(p), Ghost(index), held, pre, Ghost(before), Ghost(lin));
