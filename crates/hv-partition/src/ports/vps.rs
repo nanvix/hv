@@ -1399,7 +1399,8 @@ pub trait Vps: Sized {
     ;
 
     /// Asserts `vector` for one VP. Setup and stage A use the incoming view. For finalized
-    /// stage B the receiver and receipt come from the same APIC hold, even for a fixed drop.
+    /// stage B the receiver and receipt come from the same APIC hold, even for a fixed drop, and
+    /// the receiver differs from the record only in its vLAPIC registers and pending events.
     fn assert(&mut self, p: u16, i: u32, vector: u32, me: u32) -> (r: Ghost<(Vp, Receipt)>)
         requires
             old(self).wf(),
@@ -1420,6 +1421,9 @@ pub trait Vps: Sized {
                 let after = hv_spec::env::received(vp, v, e, receipt);
                 &&& if stage_b(prior) && old(self).phase(p as nat) == Some(Phase::Finalized) {
                     &&& vp == Vp { regs: vp.regs, events: vp.events, ..prior }
+                    &&& vp.regs.remove_keys(vlapic_names()) == prior.regs.remove_keys(
+                        vlapic_names(),
+                    )
                     &&& forall|f: Event| #[trigger]
                         vp.events.contains(f) ==> from_child(f, p as nat)
                     &&& prior.activity is Shutdown ==> hv_spec::env::shut_run(true, prior, vp)

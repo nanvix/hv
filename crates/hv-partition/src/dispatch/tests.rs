@@ -247,14 +247,17 @@ fn finalized_addressed_interrupts_return_success_without_writing_output() {
             Ok(())
         );
         t.directory().running.insert((1, 0), 3);
+        // A caller other than CPU 0, so that a hard-coded CPU can't pass.
+        let caller = 1;
         let mut out = [0xff; PAGE_SIZE];
         for (kind, vector) in [(FIXED.0, 0x51), (NMI.0, 0)] {
             let page = interrupt(1, 0, kind, vector, 0);
             let regs = vmcall(ASSERT_INTERRUPT.0, false, 0, 0);
-            let (st, len, ..) = t.vp_call(pre(), ME, regs, &page, &mut out);
+            let (st, len, ..) = t.vp_call(pre(), caller, regs, &page, &mut out);
             assert_eq!((st, len), (code::SUCCESS, 0));
         }
         assert_eq!(out, [0xff; PAGE_SIZE]);
+        assert_eq!(t.directory().assert_cpus, [caller, caller]);
         let events = &t.directory().events[&(1, 0)];
         assert!(events.contains(&2));
         assert_eq!(events.contains(&0x51), enabled);

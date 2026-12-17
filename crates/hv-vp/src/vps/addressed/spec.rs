@@ -3,6 +3,7 @@
 
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::from_child;
+use hv_spec::abi::apic::vlapic_names;
 use hv_spec::env::{fixed_receipt, shut_run};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource, Receipt, Vp};
@@ -22,6 +23,7 @@ pub open spec fn received(hit: (Vp, Receipt), target: VpRef, vector: u8) -> Vp {
 pub open spec fn delivered(prior: Vp, hit: (Vp, Receipt), target: VpRef, vector: u8) -> bool {
     let (x, t) = hit;
     &&& x == Vp { regs: x.regs, events: x.events, ..prior }
+    &&& x.regs.remove_keys(vlapic_names()) == prior.regs.remove_keys(vlapic_names())
     &&& stage_b(x) && stage_b(received(hit, target, vector))
     &&& forall|e: Event| #[trigger] x.events.contains(e) ==> from_child(e, target.partition)
     &&& prior.activity is Shutdown ==> shut_run(true, prior, x)
