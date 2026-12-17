@@ -84,7 +84,7 @@ use hv_smp::tsc::Uncalibrated;
 use crate::backend::{RootBackend, Svm, Vmx};
 use crate::log::{error, info};
 use crate::percpu::Role;
-use crate::ports::iommu::{AmdVi, RootDomain, VendorDomain};
+use crate::ports::iommu::{AmdVi, AmdViDomain, VendorDomain, VtdDomain};
 use crate::trampoline::Trampoline;
 use crate::vtd::Vtd;
 
@@ -272,8 +272,6 @@ extern "C" fn main(boot_info: u64) -> ! {
     } else {
         None
     };
-    // The root's identity domain maps no frame past its bound, so a deposit hides none of them.
-    let bound = iommus.bound(&table);
     let frames = frames::start(table, boot.hv.deposit_limit);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
@@ -395,14 +393,14 @@ extern "C" fn main(boot_info: u64) -> ! {
     // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
     // guest's with test-root.
     if svm_root {
-        share::<Svm>(frames, npt, drivers, bound, cap, io, hiding);
+        share::<Svm>(frames, npt, drivers, cap, io, hiding);
         #[cfg(feature = "test-root")]
         root::run::<Svm>(cpu, Some(&root::smoke::start::<Svm>));
         #[cfg(not(feature = "test-root"))]
         run_kernel::<Svm>(cpu, kernel);
         stop::done()
     }
-    share::<Vmx>(frames, ept, drivers, bound, cap, io, hiding);
+    share::<Vmx>(frames, ept, drivers, cap, io, hiding);
     #[cfg(feature = "test-root")]
     root::run::<Vmx>(cpu, Some(&root::smoke::start::<Vmx>));
     #[cfg(not(feature = "test-root"))]
@@ -464,15 +462,6 @@ impl Iommus {
         }
     }
 
-    /// The first frame past those that the identity domain maps, from hv's frame table `table`
-    /// (`vtd::bound`, `amdvi::bound`).
-    fn bound(&self, table: &FrameTable) -> u64 {
-        match self {
-            Iommus::Vtd(dmar) => vtd::bound(dmar, table),
-            Iommus::AmdVi(iommus) => amdvi::bound(iommus, table),
-        }
-    }
-
     /// The IOMMUs' register windows, which hv's page tables map uncached (`vtd::segments`).
     fn windows(&self) -> &[Unit] {
         match self {
@@ -490,24 +479,21 @@ enum Drivers {
 
 /// Starts backend `K`'s partition table, and publishes what the root's vCPUs share under `K`, with
 /// the root's identity tables `tables`, if any, its identity domain on the IOMMUs of `drivers`,
-/// which maps the root's frames below `bound`, the platform's port policy `io`, and the PCI
+/// which maps the root's frames below the bound that the drivers keep, the platform's port policy `io`, and the PCI
 /// functions that hv hides as `hiding` says (`partitions`, `root::share`).
 fn share<K: RootBackend>(
     frames: Frames,
     tables: Option<root::RootSpace<K::Nested>>,
     drivers: Drivers,
-    bound: u64,
     cap: u32,
     io: hv_partition::root::io::Config,
     hiding: root::Hiding,
 ) {
     let root = tables.as_ref().map(hv_partition::ports::RootEpt::root);
     let partition_cap = match drivers {
-        Drivers::Vtd(vtd) => {
-            partitions::<K, _>(frames, tables, RootDomain::new(vtd, bound), cap, hiding)
-        }
+        Drivers::Vtd(vtd) => partitions::<K, _>(frames, tables, VtdDomain::new(vtd), cap, hiding),
         Drivers::AmdVi(amdvi) => {
-            partitions::<K, _>(frames, tables, RootDomain::new(amdvi, bound), cap, hiding)
+            partitions::<K, _>(frames, tables, AmdViDomain::new(amdvi), cap, hiding)
         }
     };
     root::share::<K>(
