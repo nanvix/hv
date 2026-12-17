@@ -27,13 +27,13 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | Check | Command | Passes when |
 |---|---|---|
 | `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`; every trusted item has exactly one `docs/TRUSTED.md` entry, and no entry is stale; the verified crates keep their code inside `verus!`, and build only on workspace packages and Verus's crates; only the files that `docs/TRUSTED.md` lists use a restricted name, such as VMLAUNCH and its wrapper (T8) ([docs/TRUSTED.md](TRUSTED.md), "Policy") |
-| `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target, and hv with `svm-root` too, the root's build under SVM, which no scenario builds without `test-root`), and verusfmt (the verified crates) are clean; so is actionlint (the workflows, and the local actions that they use) when everything is checked, as it is whenever `.github/` changes |
+| `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target, and a package with `lint-features` with each of its feature sets too), and verusfmt (the verified crates) are clean; so is actionlint (the workflows, and the local actions that they use) when everything is checked, as it is whenever `.github/` changes |
 | `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
-| `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
+| `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes. TCG's CPU model is AMD's, with SVM, so hv picks SVM there, builds the root's NPT, and runs no root, since the scenario's kernel is a placeholder; the KVM lane's Intel jobs run it under VMX |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
 | `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
-| `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, through the `svm-root` switch with test-root, the backend's third stage. Non-blocking until its first clean day on `main` (below) |
+| `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Non-blocking until its first clean day on `main` (below) |
 | `svm-child-smoke` | `cargo xtask qemu svm-child-smoke --accel tcg` | The `svm-child-smoke` scenario passes: hv's test child runs through hv-vp's dispatch over hv-svm, and then the root as in `svm-root-smoke`, the backend's fourth stage. Under TCG, which loses the #DB deliveries that hv reflects into a data breakpoint, the child skips its #DB delivery loop, which WHPX and the KVM lane run. Non-blocking until its first clean day on `main` (below) |
 | `amdvi-boot` | `cargo xtask qemu amdvi-boot --accel tcg` | The `amdvi-boot` scenario passes: hv brings AMD-Vi up on QEMU's AMD IOMMU, and its real-mode test guest runs as the root over it under SVM, as in `svm-root-smoke`, finds the IOMMU's PCI function hidden through the configuration ports and ECAM, and ends the run with a write to the function's ECAM page, which hv takes as a root failure. Non-blocking until its first clean day on `main` (below) |
 | `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, `ladder`, and `watchdog-reset` | The six scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, powers the machine off when that fails, and arms the platform's watchdog, which resets a machine that hangs ([testing](testing.md)) |
@@ -249,10 +249,11 @@ restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, 
 the SVM list on 2026-12-07, and so did `svm-child-smoke`, whose AMD runners run its #DB delivery loop, which TCG
 skips. `svm-root-payloads`, the root test payloads under SVM, whose world case runs a child's VP through DispatchVp
 over `hv-svm`, joined the SVM list once lane run 48159874880 had passed it on all four of its AMD jobs (#2152); it
-boots no Linux, so it doesn't wait for #2144. `svm-root-azurelinux`, the Azure Linux root under SVM, is new to the
-lane too, but no list names it until it boots under KVM's nesting (#2144). `child-linux-hv1`, the minimal child
-with OpenVMM's HV#1 interface, whose VP index and reference time hv answers, joined the image list on 2026-12-15,
-once `main`'s RPMs had OpenVMM's opt-ins for them; `svm-child-linux-hv1` waits for #2144 too.
+boots no Linux, so it didn't wait for #2144. `svm-root-azurelinux`, the Azure Linux root under SVM, joined the AMD
+jobs' image list once the root's CPUID view stopped reporting the TSC-deadline timer, whose MSR AMD's table denies
+(#2144). `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface, whose VP index and reference time hv
+answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's opt-ins for them;
+`svm-child-linux-hv1`, which #2144 no longer blocks, isn't on the lane yet.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
@@ -262,8 +263,9 @@ request's, whose head branch a fork can name `main` too, and runs `cargo xtask i
 jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
 jobs, often of two models, boots the images on both, for up to about 200 minutes each.
-`-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` builds no
-images, for a quick run of the other lists, unless `-f svm-images='<scenarios>'` names the AMD jobs' (none by default);
+`-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
+`-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
+`svm-root-azurelinux` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the

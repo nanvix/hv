@@ -4,8 +4,9 @@
 # The SVM backend's smoke scenario (docs/PLAN.md section 9.4, svm-backend): hv boots on four CPUs
 # with AMD-V and nested paging, under TCG in CI and under WHPX on an AMD host. It checks that
 # hvloader and hv boot on such a CPU without VT-x, that every CPU enables SVM, and that every CPU
-# comes online and answers an NMI kick. hv then has no root to run, and exits with 0x10. The
-# backend's later stages add their lines as they land.
+# comes online and answers an NMI kick. hv picks SVM by the CPU's vendor, AMD's, but the root kernel
+# is a placeholder, which hv can't boot, so it runs no root, and exits with 0x10. The backend's later
+# stages add their lines as they land.
 timeout-secs = 120
 svm = true
 debug-exit = 0x10

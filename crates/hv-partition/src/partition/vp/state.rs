@@ -418,15 +418,111 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 }
             }),
     {
-        let ghost v = VpRef { partition: p as nat, index: index as nat };
-        let (i, held, _, Ghost(before), Ghost(lin)) = match self.set_hold(p, index, &[], me, pre) {
+        let (i, held, _, before, lin) = match self.set_hold(p, index, &[], me, pre) {
             Ok(found) => found,
             Err((e, at)) => return (Err(e), pre, at),
         };
+        let (result, post) = self.set_held_state(
+            Ghost(p),
+            index,
+            i,
+            count,
+            first,
+            page,
+            state,
+            held,
+            pre,
+            before,
+            lin,
+        );
+        (result, post, lin)
+    }
+
+    /// The rest of `set_vp_state`, which `held_at` hands over: it writes the VP's state
+    /// (`write_xsave`), lets the VP go, and returns the state after the call, which takes effect
+    /// in `lin`.
+    #[allow(clippy::too_many_arguments, reason = "the call's inputs, what the hold found, and its ghost state")]
+    #[verifier::spinoff_prover]
+    fn set_held_state(
+        &mut self,
+        Ghost(p): Ghost<u64>,
+        index: u32,
+        i: usize,
+        count: u32,
+        first: u64,
+        page: &mut Page,
+        state: &mut Page,
+        held: bool,
+        Ghost(pre): Ghost<State>,
+        Ghost(before): Ghost<Self>,
+        Ghost(lin): Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>))
+        requires
+            before.held_at(*old(self), pre, lin, p as nat, index as nat, held),
+            i == p,
+            count > 0 ==> root_ram(pre, first as nat),
+            tsc_register() == TSC as nat,
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ensures
+            final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), before),
+            ({
+                let v = VpRef { partition: p as nat, index: index as nat };
+                let post = r.1@;
+                let vp = lin.vp(v);
+                let regs = taken::<V>(dirty(final(page)@), vp).union_prefer_right(
+                    xsave_regs(vp, final(state)@)->Some_0,
+                );
+                let call = Call::SetVpState { vp: v, regs, activity: vp.activity };
+                match r.0 {
+                    Ok(()) => {
+                        &&& dirty_wf(final(page)@)
+                        &&& refreshed(pre, lin, v)
+                        &&& inv(lin)
+                        &&& count * PAGE_SIZE >= xsave_size(vp)
+                        &&& xsave_regs(vp, final(state)@) is Some
+                        &&& valid_all::<V>(vp.cpuid, taken::<V>(dirty(final(page)@), vp))
+                        &&& valid(lin, call)
+                        &&& output(lin, call, Output::None)
+                        &&& post == model::set_state(lin, v, regs, vp.activity, 0)
+                    },
+                    Err(Error::Invalid(Reason::RegisterValue)) => {
+                        &&& dirty_wf(final(page)@)
+                        &&& refreshed(pre, lin, v)
+                        &&& inv(lin)
+                        &&& count * PAGE_SIZE >= xsave_size(vp)
+                        &&& xsave_regs(vp, final(state)@) is Some
+                        &&& idle_child_vp(lin, v)
+                        &&& !(valid_all::<V>(vp.cpuid, taken::<V>(dirty(final(page)@), vp))
+                            && values_valid(vp, regs))
+                        &&& post == lin
+                    },
+                    Err(Error::Invalid(Reason::Parameter)) => {
+                        &&& refreshed(pre, lin, v)
+                        &&& inv(lin)
+                        &&& idle_child_vp(lin, v)
+                        &&& count * PAGE_SIZE >= xsave_size(vp)
+                        &&& !dirty_wf(final(page)@) || xsave_regs(vp, final(state)@) is None
+                        &&& post == lin
+                    },
+                    Err(Error::Invalid(Reason::Buffer)) => {
+                        &&& refreshed(pre, lin, v)
+                        &&& inv(lin)
+                        &&& idle_child_vp(lin, v)
+                        &&& count * PAGE_SIZE < xsave_size(vp)
+                        &&& post == lin
+                    },
+                    Err(_) => false,
+                }
+            }),
+    {
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
         let slot = i as u16;
         let ghost vp = self.vps.vps(p as nat)[index as nat];
         proof {
-            super::proofs::lemma_register_slot(before, pre@, v);
+            super::proofs::lemma_register_slot(before, pre, v);
             assert(lin.vp(v) == vp);
             assert(idle_child_vp(lin, v));
         }
@@ -450,16 +546,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     after,
                 ));
                 super::proofs::lemma_unmarked(vp, regs);
-                super::proofs::lemma_vp_changed(before, *self, pre@, v, after);
-                proofs::lemma_set_state(pre@, v, vp, regs);
+                super::proofs::lemma_vp_changed(before, *self, pre, v, after);
+                proofs::lemma_set_state(pre, v, vp, regs);
                 proofs::lemma_set_xsave_call(lin, v, regs, vp.activity);
             } else if held {
-                super::proofs::lemma_refreshed(before, *self, pre@, v);
+                super::proofs::lemma_refreshed(before, *self, pre, v);
             } else {
                 crate::partition::o1::call::lemma_kept_refl(before);
             }
         }
-        (result, Ghost(post), Ghost(lin))
+        (result, Ghost(post))
     }
 
     /// Apply SetVpState to a still VP. Check both page copies before writing any register; leave
@@ -521,8 +617,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             return Err(Error::Invalid(Reason::Buffer));
         }
         self.vps.copy_registers(slot, index, page);
-        let mut fields = [(0u32, 0u128);DIRTY_MAX];
-        let n = match dirty_fields(page, &mut fields) {
+        let mut fields: [(u32, u128); DIRTY_MAX] = blank();
+        let n = match page_fields(page, &mut fields) {
             Some(n) => n,
             None => return Err(Error::Invalid(Reason::Parameter)),
         };
@@ -530,25 +626,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !self.vps.takes_state(slot, index, state) {
             return Err(Error::Invalid(Reason::Parameter));
         }
-        let all: &[(u32, u128)] = &fields;
-        let changed = &all[..n];
+        let changed = fields_prefix(&fields, n, Ghost(page@));
         let xmms = xmm_pairs(state);
         let pairs: &[(u32, u128)] = &xmms;
         let ghost (d, pr) = (regs_of(changed@), regs_of(pairs@));
         let ghost xregs = xsave_regs(vp, state@)->Some_0;
         proof {
-            assert(changed@ == all@.take(n as int));
             assert(pairs@ == xmms@);
             proofs::lemma_xsave_lists::<V>(pairs@, changed@);
             proofs::lemma_xsave_regs(vp, state@);
         }
-        let shadow = match lookup(changed, RIP) {
-            Some(_) => {
-                let value = self.vps.get(slot, index, INTERRUPT_STATE);
-                Some(value - value % 2)
-            },
-            None => None,
-        };
+        let shadow = rip_shadow(&self.vps, slot, index, changed);
         let ghost regs = taken::<V>(d, vp).union_prefer_right(xregs);
         proof {
             super::proofs::lemma_taken_written::<V>(vp, d, shadow, pr);

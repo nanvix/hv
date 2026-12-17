@@ -25,7 +25,7 @@ on:
       images:
         description: >-
           Scenarios that boot the Linux images, for Intel jobs, separated by spaces (empty for the
-          lane's list; none for none, which builds no images unless svm-images names some). A name
+          lane's list; none for none, which builds no images if svm-images is none too). A name
           with :release boots hv's release build
         type: string
         default: ""
@@ -75,16 +75,16 @@ env:
   # UEFI firmware the hosted runners' nesting slows past its watchdog (docs/ci.md), stays out: a
   # dispatch can name it.
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent child-restart' }}
-  # The AMD jobs' image list, empty until the Linux root under SVM, svm-root-azurelinux, boots under
-  # KVM's nesting (#2144): a dispatch can name it.
-  SVM_IMAGES: ${{ inputs.svm-images || 'none' }}
+  # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
+  # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144).
+  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux' }}
 
 jobs:
   # The Linux images for the jobs' image-based scenarios, built once for the run on any
   # runner, from the latest successful nightly linux-artifacts run's RPMs and minimal child, so that
   # no job builds a kernel. The disks go out compressed, and the jobs boot them as snapshots.
   images:
-    if: inputs.images != 'none' || (inputs.svm-images != '' && inputs.svm-images != 'none')
+    if: inputs.images != 'none' || inputs.svm-images != 'none'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:

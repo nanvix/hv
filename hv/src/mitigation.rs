@@ -173,7 +173,8 @@ static BOOT: AtomicU32 = AtomicU32::new(0);
 /// under a hypervisor, leaf 7's EDX for subleaves 0 and 2, IA32_ARCH_CAPABILITIES where CPUID lists
 /// it, and leaves 80000008H's EBX and 80000021H's EAX and ECX, where AMD enumerates IBPB,
 /// IA32_SPEC_CTRL, Automatic IBRS, and the vulnerabilities that don't affect the CPU, each read
-/// only where the CPU has it. The CPU calls this before it comes online.
+/// only where the CPU has it. The CPU calls this before it comes online, and the bootstrap
+/// processor before it picks the root's backend by the vendor that this records (`backend::pick`).
 pub fn enumerate(cpu: &PerCpu) {
     let leaf0 = cpu::cpuid(0, 0);
     let (leaf7_eax, leaf7_edx) = if leaf0.eax >= 7 {
@@ -269,8 +270,9 @@ pub fn enumerated(index: usize) -> Enumerated {
 /// probes it, for `Enumerated::gaps`. Where CPUID doesn't list IA32_SPEC_CTRL, as on some nested
 /// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone, and
 /// keeps every guest from it, as CPUID implies. A CPU below v0's floor for AMD's CPUs, Zen 2
-/// (`Enumerated::below_floor`), warns that it runs no children. The CPU calls this right after
-/// `enumerate`, before it comes online.
+/// (`Enumerated::below_floor`), warns that it runs no children. The CPU calls this after
+/// `enumerate`, before it comes online: an AP right after it, and the bootstrap processor once it
+/// has started VMX and SVM, since it enumerates earlier, for the root's backend (`backend::pick`).
 pub fn settle(cpu: &PerCpu) {
     let index = cpu.index as usize;
     let e = enumerated(index);
