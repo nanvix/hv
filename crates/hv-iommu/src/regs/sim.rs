@@ -57,8 +57,8 @@ pub struct Sim {
     /// The fault-recording registers, the first CAP_REG.NFR + 1 of which the unit has: their low
     /// and high halves.
     pub frcd: [Cell<(u64, u64)>; MAX_FRCDS],
-    /// The fault-recording register that the unit fills next. It doesn't go back to the first
-    /// when translation goes off, as a unit's does (§7.2.1), since hv never turns translation off.
+    /// The fault-recording register that the unit fills next. It stays put once address and
+    /// interrupt translation are both off, where §7.2.1 sends a unit's back to the first.
     pub next_frcd: Cell<usize>,
     /// IQA_REG, and the queue's head and tail slots.
     pub iqa: Cell<u64>,
