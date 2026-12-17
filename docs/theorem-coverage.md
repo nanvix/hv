@@ -1114,8 +1114,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   their callers, which Verus doesn't check even where it verifies the function, as for hv-vmx's `run` (its current
   VMCS, its host state, and what its EPT and bitmaps give the guest). Verus doesn't check allocation failure; hv
   allocates its long-lived structures from a heap at boot. Verus, Z3, and rustc are assumed sound. The nightly job
-  fails a proof only past its budget, so it doesn't flag one that nears it (#2352); those nearest theirs are tracked
-  under #2033 (#2263, #2323, #2339, #2355, #2367).
+  also verifies under the default seed, and all five of its runs use `--margins`: each run's summary lists every
+  function whose largest query is above 70% of its crate's budget, and the run fails for one above 80% that no
+  `above-margin` entry names (#2450). The issues that bring such proofs back under are filed under #2033.
 
 ## Across the theorems
 
