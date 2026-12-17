@@ -1,0 +1,48 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+name: Install Ubuntu packages
+description: >-
+  Installs packages from the runner's Ubuntu with apt, then lists their versions with dpkg-query.
+  `apt-get update` exits 0 even when it fetched only part of the package lists, and the install then
+  can't locate a package, so the action updates the lists again and retries the install, three
+  attempts in all, and fails naming the packages that apt still can't locate.
+
+inputs:
+  packages:
+    description: The packages to install, separated by whitespace
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install the packages
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        read -ra packages -d '' <<<"$PACKAGES" || true
+        log=$RUNNER_TEMP/apt-install.log
+        attempts=3
+        for ((attempt = 1; ; attempt++)); do
+          sudo apt-get update -q -o Acquire::Retries=3
+          status=0
+          sudo apt-get install -y -q --no-install-recommends -o Acquire::Retries=3 \
+            "${packages[@]}" 2>"$log" || status=$?
+          cat "$log" >&2
+          if ((status == 0)); then
+            break
+          fi
+          missing=$(sed -n -e 's/^E: Unable to locate package //p' \
+            -e "s/^E: Package '\(.*\)' has no installation candidate$/\1/p" "$log" | xargs)
+          if [[ -z $missing ]]; then
+            exit "$status"
+          fi
+          if ((attempt == attempts)); then
+            echo "::error::apt can't locate $missing after $attempts updates of its package lists"
+            exit 1
+          fi
+          echo "::warning::apt can't locate $missing; updating its package lists again"
+          sleep 15
+        done
+        dpkg-query --show "${packages[@]}"
