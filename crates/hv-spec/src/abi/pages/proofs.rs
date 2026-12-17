@@ -12,11 +12,14 @@ verus! {
 /// The first stores of `tsc_stores`: the invalid sequence number, the scale, and the zeros of the
 /// first `n` words after it.
 pub open spec fn tsc_prefix(scale: u64, n: nat) -> Seq<(nat, u64)> {
-    seq![(0nat, 0u64), (1nat, scale)] + Seq::new(n, |j: int| ((j + 2) as nat, 0u64))
+    seq![(0nat, SEQUENCE_INVALID as u64), (1nat, scale)] + Seq::new(
+        n,
+        |j: int| ((j + 2) as nat, 0u64),
+    )
 }
 
-/// Page `page` after the stores `tsc_prefix(scale, n)`: 0 in word 0, the scale in word 1, zeros in
-/// the next `n` words, and the page's own words after them.
+/// Page `page` after the stores `tsc_prefix(scale, n)`: the invalid sequence number in word 0, the
+/// scale in word 1, zeros in the next `n` words, and the page's own words after them.
 pub proof fn lemma_tsc_prefix(page: Seq<u64>, scale: u64, n: nat)
     requires
         page.len() == PAGE_WORDS,
@@ -26,7 +29,7 @@ pub proof fn lemma_tsc_prefix(page: Seq<u64>, scale: u64, n: nat)
             PAGE_WORDS,
             |j: int|
                 if j == 0 {
-                    0u64
+                    SEQUENCE_INVALID as u64
                 } else if j == 1 {
                     scale
                 } else if j < n + 2 {
@@ -39,8 +42,8 @@ pub proof fn lemma_tsc_prefix(page: Seq<u64>, scale: u64, n: nat)
 {
     let prefix = tsc_prefix(scale, n);
     if n == 0 {
-        assert(prefix.drop_last() =~= seq![(0nat, 0u64)]);
-        assert(seq![(0nat, 0u64)].drop_last() =~= Seq::<(nat, u64)>::empty());
+        assert(prefix.drop_last() =~= seq![(0nat, SEQUENCE_INVALID as u64)]);
+        assert(seq![(0nat, SEQUENCE_INVALID as u64)].drop_last() =~= Seq::<(nat, u64)>::empty());
         reveal_with_fuel(stored, 3);
     } else {
         assert(prefix.drop_last() =~= tsc_prefix(scale, (n - 1) as nat));
@@ -50,7 +53,7 @@ pub proof fn lemma_tsc_prefix(page: Seq<u64>, scale: u64, n: nat)
         PAGE_WORDS,
         |j: int|
             if j == 0 {
-                0u64
+                SEQUENCE_INVALID as u64
             } else if j == 1 {
                 scale
             } else if j < n + 2 {
@@ -68,7 +71,7 @@ pub proof fn lemma_tsc_stores(page: Seq<u64>, sequence: u32, scale: u64)
         page.len() == PAGE_WORDS,
     ensures
         stored(page, tsc_stores(sequence, scale)) == tsc_page(sequence, scale),
-        tsc_stores(sequence, scale)[0] == (0nat, 0u64),
+        tsc_stores(sequence, scale)[0] == (0nat, SEQUENCE_INVALID as u64),
         tsc_stores(sequence, scale).last() == (0nat, sequence as u64),
 {
     let stores = tsc_stores(sequence, scale);

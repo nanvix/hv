@@ -8,6 +8,7 @@ use vstd::prelude::*;
 pub use hv_abi::tlfs::*;
 
 pub mod flush_flags;
+pub mod reference_tsc_page;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 

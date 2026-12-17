@@ -10,6 +10,7 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::tlfs::reference_tsc_page::SEQUENCE_INVALID;
 use hv_abi_verus::tlfs::spec::hypercall_code;
 use hv_abi_verus::tlfs::{HYPERCALL_CODE_SIZE, INT3, VMCALL, VMMCALL};
 
@@ -72,11 +73,12 @@ pub open spec fn tsc_page(sequence: u32, scale: u64) -> Seq<u64> {
 }
 
 /// The 8-byte stores, in order, by word index and value, with which hv writes the reference TSC
-/// page with sequence number `sequence` and scale `scale`: the invalid sequence number, 0,
-/// first, so that a guest that reads the page meanwhile retries; then the scale, the offset, and
-/// the zeros; and `sequence` last, which publishes the page.
+/// page with sequence number `sequence` and scale `scale`: the invalid sequence number (hv-abi's
+/// `ReferenceTscPage::SEQUENCE_INVALID`) first, so that a guest that reads the page meanwhile
+/// retries; then the scale, the offset, and the zeros; and `sequence` last, which publishes the
+/// page.
 pub open spec fn tsc_stores(sequence: u32, scale: u64) -> Seq<(nat, u64)> {
-    seq![(0nat, 0u64), (1nat, scale)] + Seq::new(
+    seq![(0nat, SEQUENCE_INVALID as u64), (1nat, scale)] + Seq::new(
         (PAGE_WORDS - 2) as nat,
         |j: int| ((j + 2) as nat, 0u64),
     ) + seq![(0nat, sequence as u64)]
@@ -94,3 +96,18 @@ pub open spec fn stored(page: Seq<u64>, stores: Seq<(nat, u64)>) -> Seq<u64>
 }
 
 } // verus!
+
+// The words of `tsc_page` are hv-abi's `ReferenceTscPage`'s fields: the sequence in word 0's low
+// half and the reserved 0 in its high half, as x86 stores them, the scale in word 1, the offset in
+// word 2, and the reserved zeros to the page's end.
+const _: () = {
+    use core::mem::offset_of;
+    use hv_abi_verus::tlfs::ReferenceTscPage;
+
+    assert!(offset_of!(ReferenceTscPage, sequence) == 0);
+    assert!(offset_of!(ReferenceTscPage, reserved) == 4);
+    assert!(offset_of!(ReferenceTscPage, scale) == 8);
+    assert!(offset_of!(ReferenceTscPage, offset) == 16);
+    assert!(offset_of!(ReferenceTscPage, reserved_tail) == 24);
+    assert!(size_of::<ReferenceTscPage>() == 4096);
+};
