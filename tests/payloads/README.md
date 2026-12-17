@@ -54,9 +54,10 @@ The `translate_long` case puts a child's idle VP in 4-level paging and has hv tr
 through a PML4E with bit 8 set: Intel's processors ignore the bit, so the page translates, and
 AMD's and Hygon's reserve it, so the walk ends with INVALID_PAGE_TABLE_FLAGS. The payload picks the
 expectation from CPUID's vendor, as it does the hypercall instruction. Where the CPUs have
-protection keys, the case then gives the VP protection keys, CR4.PKE, and user mode, and checks that
-a read of a user page whose key the VP's PKRU disables, which SetVpState gives it, is a privilege
-violation, and that the page translates once PKRU allows the key.
+protection keys, the case then gives the VP protection keys, CR4.PKE, and user mode, checks that
+user mode can't read the supervisor page it translated before, and checks that a read of a user
+page whose key the VP's PKRU disables, which SetVpState gives it, is a privilege violation, and
+that the page translates once PKRU allows the key.
 The `tsc_offset` case gives a child a TSC_OFFSET far from 0 both ways modulo 2^64, and checks that
 its VP's RDTSC returns the host's TSC plus that offset, modulo 2^64, between the root's reads of
 the TSC around the dispatch that ran it; a window too wide to tell the offset from 0 fails the

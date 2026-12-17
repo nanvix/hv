@@ -21,8 +21,8 @@ use hv_abi::register::RegisterName;
 use hv_abi::vp::StateType;
 
 use super::{
-    LARGE_PAGE, LONG_CR4, OFFSET, P, PD, PD_PAGE, PDPT, PDPT_PAGE, PML4, PS, RW, XSAVE_STATE,
-    frame, page, set_registers, status, translate, write_entry,
+    CLEAR_PAGE, LARGE_PAGE, LONG_CR4, OFFSET, P, PD, PD_PAGE, PDPT, PDPT_PAGE, PML4, PS, RW,
+    XSAVE_STATE, frame, page, set_registers, status, translate, write_entry,
 };
 use crate::harness::Harness;
 use crate::{hypercall, x86};
@@ -60,6 +60,8 @@ const PKRU_AT: usize = 576;
 
 const KEYED: &str = "SetVpCpuid gives VP 0 protection keys and XSAVE's PKRU component, and \
                      SetVpRegisters sets CR4.PKE and an SS of DPL 3";
+const USER_MODE: &str = "with SS at DPL 3, a read of the supervisor page the walks translated is a \
+                         privilege violation, so the reads below are user-mode";
 const DENIED: &str = "with the VP's PKRU disabling access through a user page's protection key, a \
                       user-mode read of the page is a privilege violation";
 const ALLOWED: &str =
@@ -77,7 +79,7 @@ pub(super) fn write_entries() {
 /// runs, protection keys and user mode, and checks its walks under each PKRU.
 pub(super) fn run(h: &mut Harness, child: u64) {
     if x86::cpuid(0, 0).eax < 7 || x86::cpuid(7, 0).ecx & PKU == 0 {
-        for what in [KEYED, DENIED, ALLOWED] {
+        for what in [KEYED, USER_MODE, DENIED, ALLOWED] {
             h.skip(what, NO_KEYS);
         }
         return;
@@ -96,6 +98,10 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         return;
     }
     let read = TranslateFlags::VALIDATE_READ;
+    let supervisor = translate(child, CLEAR_PAGE, read);
+    let rejected =
+        supervisor.is_ok_and(|(result, _)| result == TranslateResult::PRIVILEGE_VIOLATION);
+    report(h, USER_MODE, rejected, supervisor);
     let denied = give(child, DENIES).map(|_| translate(child, USER_PAGE, read));
     let violation = denied.is_ok_and(|walk| {
         walk.is_ok_and(|(result, _)| result == TranslateResult::PRIVILEGE_VIOLATION)
