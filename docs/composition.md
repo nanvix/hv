@@ -259,13 +259,15 @@ that stays unproven; see each path's "Nothing checks".
      partition's part of `exit::page_access` is linearized at the last of the locked writes, the store that ends the
      mirror's odd count, after the page's code and both MSRs, as is every locked write of the words that the count
      covers, the page's MSRs, the reference TSC MSR and the partition's TSC offset, SetVpRegisters' included, which
-     stores the offset in the same write as the MSRs that it sets. A lock-free read of any of them retries while the
-     count is odd or changes, so it sees no write half done, and the VP's completion stays pending, unobservable,
-     until the run applies it. Other CPUs' runs may then see the page change between a view and the actual state, as
-     T7's `vps_run` allows for a partition that keeps its page. A WRMSR of the reference TSC MSR takes PARTITIONS the
-     same way, for the partition's part of `exit::time::time_access`, linearized at the store that ends the count,
-     after the reference TSC page, as `vps_run` allows for a partition that keeps that page. A read of the MSRs that
-     the guest only reads, the VP index's, the TSC frequency's, and the reference counter's
+     stores the offset in the same write as the MSRs that it sets. hv-vp's count protocol (`directory::count`) checks
+     that store order: only a write that its odd count opened stores a word, and its even count closes it; hv-vp's and
+     hv-partition's tests check that hv writes each page before that write. A lock-free read of any of them retries
+     while the count is odd or changes, so it sees no write half done, and the VP's completion stays pending,
+     unobservable, until the run applies it. Other CPUs' runs may then see the page change between a view and the
+     actual state, as T7's `vps_run` allows for a partition that keeps its page. A WRMSR of the reference TSC MSR takes
+     PARTITIONS the same way, for the partition's part of `exit::time::time_access`, linearized at the store that ends
+     the count, after the reference TSC page, as `vps_run` allows for a partition that keeps that page. A read of the
+     MSRs that the guest only reads, the VP index's, the TSC frequency's, and the reference counter's
      (`exit::time::time_access`), takes no lock: the counter's read loads the partition's TSC offset from the VP
      directory under the count, as each entry does, and is linearized at that load, with the host's TSC that the run
      reads as the step's input, which the model leaves free;
