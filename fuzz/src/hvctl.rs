@@ -16,8 +16,11 @@
 use arbitrary::Arbitrary;
 use hv_partition::hvctl::config::{Config, REGS, SPACE};
 
+mod seeds;
 #[cfg(test)]
 mod tests;
+
+pub use seeds::seeds;
 
 /// The accesses that a run makes at most, so that each input stays quick.
 const ACCESSES: usize = 256;
@@ -26,7 +29,7 @@ const ACCESSES: usize = 256;
 const BAR0_SIZE: u64 = 0x2000;
 
 /// The device at reset, and the root's accesses to it.
-#[derive(Arbitrary, Debug)]
+#[derive(Arbitrary, Debug, Clone, PartialEq)]
 pub struct Input {
     /// The register window's address, which the target aligns to BAR0's size.
     pub window: u64,
@@ -36,7 +39,7 @@ pub struct Input {
 }
 
 /// An access of the root: a read, or a write of `value`, of `size` bytes at `offset`.
-#[derive(Arbitrary, Debug)]
+#[derive(Arbitrary, Debug, Clone, PartialEq)]
 pub struct Access {
     pub write: bool,
     pub offset: u16,

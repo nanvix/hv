@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_shootdown::refinement::covered;
+use hv_spec::hypercall::fast_path::calls;
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::intercepts::RootIntercepts;
@@ -41,8 +42,7 @@ pub open spec fn v0(s: State) -> bool {
 /// opaque, since hv-spec's invariant would then make every partition a stage A one, and hv's
 /// stage B calls' proofs vacuous. Only the proofs that need the dormancy reveal it, each with a
 /// comment that names what removes it ("Dormant until"): FLAG_APIC's refusal and the table's boot,
-/// until S15; AssertInterrupt and restoring the `APIC` state of a stage B VP in setup, until S14
-/// (#2049). Apart from these, no stage B proof reveals it.
+/// until S15. The interrupt proofs do not reveal it.
 #[verifier::opaque]
 pub open spec fn dormant(platform: Platform) -> bool {
     !platform.apic
@@ -665,9 +665,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
-    /// default, and its hypercall page is the one that the VP directory keeps for it. hv takes
-    /// none of the enlightenments' hypercalls yet, so its hypercall policy is empty, and no remote
-    /// flush marks or waits. Its VPs are the VP directory's, as the lock holder sees them. Its
+    /// default, and its hypercall page is the one that the VP directory keeps for it. Its hypercall
+    /// policy is the remote TLB flush's calls or none (`Child::flush`), and no remote flush marks or
+    /// waits yet (#2231). Its VPs are the VP directory's, as the lock holder sees them. Its
     /// stage is the one that CreatePartition gave it.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
@@ -680,7 +680,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     None => default_msrs(),
                 },
             },
-            hypercall_policy: Set::empty(),
+            hypercall_policy: if c.flush {
+                calls(1)
+            } else {
+                Set::empty()
+            },
             hypercall_page: self.vps.hypercall_page(p),
             stale: Set::empty(),
             flushes: Map::empty(),
@@ -705,9 +709,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The table refines only states whose platform runs no stage B partition, since hv runs none
-    /// yet (`represents`, `dormant`). hv-hypercall refuses CreatePartition's FLAG_APIC with it,
-    /// until S15 (#2050), and the dispatcher's SetVpState uses it for the table's refusal of a
-    /// setup `APIC` restore until S14 (#2049).
+    /// yet (`represents`, `dormant`). hv-hypercall uses this to refuse CreatePartition's FLAG_APIC
+    /// until S15 (#2050).
     pub proof fn lemma_stage_a(&self, s: State)
         requires
             self.refines(s),
@@ -716,24 +719,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         // Dormant until S15 (#2050).
         reveal(dormant);
-    }
-
-    /// Child `p` is a stage A one, as every partition is while the platform runs none (`dormant`),
-    /// for the call that doesn't handle a stage B child yet, AssertInterrupt, until S14 (#2049),
-    /// which names it.
-    pub(super) proof fn lemma_child_stage_a(&self, s: State, p: PartitionId)
-        requires
-            self.refines(s),
-            inv(s),
-            self.live(p),
-        ensures
-            !self.child(p).apic,
-            !s.partitions[p].apic,
-    {
-        // Dormant until S14 (#2049), with AssertInterrupt, its last caller to go.
-        reveal(dormant);
-        hv_spec::state::proofs::lemma_stage_a(s);
-        assert(s.partitions.contains_key(p));
     }
 
     /// The table refines `s` between two reps of a VMCALL execution. The invalidation and the

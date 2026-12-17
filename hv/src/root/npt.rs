@@ -9,9 +9,10 @@
 //! (`hv_paging::hv::PAT`). Unlike an EPT's types, an NPT's combine with the physical MTRRs, which
 //! hv leaves as firmware set them, so a root MTRR write can't make memory that firmware made
 //! uncacheable cacheable, nor make memory write-back unless firmware's type is. Until the root
-//! writes its MTRRs, its accesses get bare metal's types, with its paging on and CR0.CD clear,
-//! but for a WC mapping of the root's over WP, WT, or WB memory, which gets WC+, write combining
-//! that also probes the caches.
+//! writes its MTRRs, its leaves keep the types that they take at boot, and its accesses get bare
+//! metal's types, with its paging on and CR0.CD clear, but for a WC mapping of the root's over WP,
+//! WT, or WB memory, which gets WC+, write combining that also probes the caches (hv-paging's
+//! `npt::proofs::lemma_mtrr_typed`, hv-hwspec's `svm::memtype::proofs::lemma_bare_metal`).
 //!
 //! AMD's firmware can also make the memory between 4 GiB and TOP_MEM2 write-back by default,
 //! through SYSCFG (APM Vol. 2 §3.2.1, §7.9.4). hv-ept's MTRR map gives those frames that type

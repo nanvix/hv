@@ -68,6 +68,8 @@ pub struct Directory {
     pub apic_states: BTreeMap<(u16, u32), [u32; APIC_STATE_DWORDS]>,
     /// The vectors of the events that the VMM asserted for the VPs, 2 for an NMI.
     pub events: BTreeMap<(u16, u32), BTreeSet<u32>>,
+    /// The caller's CPU that each assertion passed, in order.
+    pub assert_cpus: Vec<u32>,
     /// The VP that the lock holder holds.
     pub held: Option<(u16, u32)>,
     /// The VPs' register pages, as the VMM and hv last wrote them; a VP without one has a zeroed
@@ -813,10 +815,11 @@ impl Vps for Directory {
         self.states.insert((p, i), kept);
     }
 
-    fn assert(&mut self, p: u16, i: u32, vector: u32) -> Ghost<Receipt> {
+    fn assert(&mut self, p: u16, i: u32, vector: u32, me: u32) -> Ghost<(Vp, Receipt)> {
         assert!(self.exists(p, i) && (vector == 2 || (16..=255).contains(&vector)));
+        self.assert_cpus.push(me);
         if let Some(regs) = self.regs.get(&(p, i)).filter(|r| stage_b(r)) {
-            assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+            assert!(self.phases[&p] == Phase::Setup || self.held.is_none());
             if vector != 2 {
                 let Some(state) = self
                     .apic_states

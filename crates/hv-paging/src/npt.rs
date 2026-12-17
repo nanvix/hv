@@ -209,8 +209,8 @@ impl Nested for Npt {
         Rights { read: true, write: attrs.writable, execute: !attrs.no_execute }
     }
 
-    /// The code of entry `pat` of hv's PAT, or 0 for an index past the PAT's eight entries, as
-    /// `pat_code` reads it.
+    /// The type that entry `pat` of hv's PAT holds (`pat_code`), or None for UC-, which MTRRs
+    /// don't have. Past the PAT's eight entries, `pat_code` reads code 0, UC.
     fn memtype_of(attrs: Attrs) -> (m: Option<MemType>) {
         let shift: u64 = 8 * attrs.pat as u64;
         let code: u8 = if shift < 64 {

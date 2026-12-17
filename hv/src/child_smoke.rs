@@ -296,6 +296,8 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn leave(&mut self, _: &mut Record<K::Block>) {}
 
+    fn publish(&mut self, _: &Record<K::Block>) {}
+
     // The smoke reads the dispatch's outcome itself, and the child has no run page to write.
     fn refused(&mut self) {}
 

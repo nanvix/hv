@@ -123,18 +123,72 @@ pub(super) proof fn lemma_msr_policy<A: AddressSpace, S: Shootdown, E: RootEpt, 
     crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
-/// A hypercall policy with a code isn't valid: none of the fast paths that hv has for a TSC of `hz`
-/// Hz takes a hypercall (`lemma_has`).
-pub(super) proof fn lemma_no_fast_paths(s: State, p: PartitionId, codes: Seq<u16>, hz: nat)
+/// The codes of `codes` hold code `k`.
+pub(super) proof fn lemma_code_set_holds(codes: Seq<u16>, k: int)
+    requires
+        0 <= k < codes.len(),
+    ensures
+        code_set(codes).contains(codes[k] as nat),
+    decreases codes.len(),
+{
+    if k < codes.len() - 1 {
+        assert(codes.drop_last()[k] == codes[k]);
+        lemma_code_set_holds(codes.drop_last(), k);
+    }
+}
+
+/// Hypercall policy `codes` is valid for child `p` exactly when it's none, or the remote TLB
+/// flush's calls where hv has fast path 1: those are the only calls of a fast path that hv can
+/// have, for a TSC of `hz` Hz (`lemma_has`), and fast path 1 needs no APIC.
+pub(super) proof fn lemma_hypercall_policy_valid(s: State, p: PartitionId, codes: Seq<u16>, hz: nat)
     requires
         s.platform.fast_paths == fast_paths_at(hz),
-        codes.len() > 0,
     ensures
-        !hypercall_policy_valid(s, p, code_set(codes)),
+        hypercall_policy_valid(s, p, code_set(codes)) == (codes.len() == 0 || code_set(codes)
+            == calls(1) && has(s.platform, 1)),
 {
-    assert(code_set(codes).contains(codes.last() as nat));
-    assert forall|f: nat| #[trigger] has(s.platform, f) implies calls(f).is_empty() by {
-        lemma_has(s, hz, f);
+    let set = code_set(codes);
+    hv_spec::hypercall::fast_path::proofs::lemma_flush_calls();
+    lemma_has(s, hz, 2);
+    assert(!needs_apic(1)) by {
+        assert(!FAST_PATH_NEEDS_APIC@[1]);
+    }
+    assert forall|f: nat| f != 1 && f != 2 implies #[trigger] calls(f) =~= Set::<nat>::empty() by {}
+    if codes.len() > 0 {
+        assert(set.contains(codes.last() as nat));
+    }
+    if hypercall_policy_valid(s, p, set) && codes.len() > 0 {
+        // Each code is a call of a fast path that hv has: fast path 1's.
+        assert forall|c: nat| set.contains(c) implies #[trigger] calls(1).contains(c) by {
+            let f = choose|f: nat| has(s.platform, f) && #[trigger] calls(f).contains(c);
+            assert(f == 1);
+        }
+        let f = choose|f: nat|
+            has(s.platform, f) && #[trigger] calls(f).contains(codes.last() as nat);
+        assert(f == 1);
+        assert(!calls(1).disjoint(set));
+        assert(set =~= calls(1));
+    } else if codes.len() == 0 || set == calls(1) && has(s.platform, 1) {
+        assert(count() == 6);
+        assert forall|c: nat| #[trigger] set.contains(c) implies exists|f: nat|
+            has(s.platform, f) && #[trigger] calls(f).contains(c) by {
+            assert(calls(1).contains(c));
+        }
+        assert forall|f: nat| f < count() implies #[trigger] calls(f).disjoint(set) || calls(
+            f,
+        ).subset_of(set) by {
+            if f == 2 {
+                assert(calls(2).disjoint(set));
+            }
+        }
+        assert forall|f: nat| f < count() && !#[trigger] calls(f).disjoint(set) implies supported(
+            s.partitions[p],
+            f,
+        ) by {
+            if f == 2 {
+                assert(calls(2).disjoint(set));
+            }
+        }
     }
 }
 
@@ -165,13 +219,14 @@ pub(super) proof fn lemma_has(s: State, hz: nat, f: nat)
     }
 }
 
-/// hv has fast paths 0, 3, 4, and 5 on a platform whose fast paths are `x` exactly when `x` sets
+/// hv has fast paths 0, 1, 3, 4, and 5 on a platform whose fast paths are `x` exactly when `x` sets
 /// their bits.
 pub(super) proof fn lemma_has_bits(s: State, x: u64)
     requires
         s.platform.fast_paths == x as nat,
     ensures
         has(s.platform, 0) == (x & 1 != 0),
+        has(s.platform, 1) == (x & 2 != 0),
         has(s.platform, 3) == (x & 8 != 0),
         has(s.platform, 4) == (x & 0x10 != 0),
         has(s.platform, 5) == (x & 0x20 != 0),
@@ -179,6 +234,7 @@ pub(super) proof fn lemma_has_bits(s: State, x: u64)
     lemma2_to64();
     assert(count() == 6);
     assert((x & 1 != 0) == (x % 2 == 1)) by (bit_vector);
+    assert((x & 2 != 0) == ((x / 2) % 2 == 1)) by (bit_vector);
     assert((x & 8 != 0) == ((x / 8) % 2 == 1)) by (bit_vector);
     assert((x & 0x10 != 0) == ((x / 16) % 2 == 1)) by (bit_vector);
     assert((x & 0x20 != 0) == ((x / 32) % 2 == 1)) by (bit_vector);
@@ -325,19 +381,61 @@ pub(super) proof fn lemma_mtrrs_held(set: Set<nat>)
     }
 }
 
-/// SetHypercallPolicy with no code is valid for child `p` in setup, and keeps the state if the
-/// child's policy is the empty one.
-pub(super) proof fn lemma_hypercall_policy_kept(s: State, p: PartitionId)
+/// A table whose child `p` has the remote TLB flush's calls or none as its hypercall policy,
+/// `codes`, and changes nothing else, refines the state after SetHypercallPolicy.
+pub(super) proof fn lemma_hypercall_policy<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    pre: State,
+    p: PartitionId,
+    codes: Set<nat>,
+)
     requires
-        in_setup(s, p),
-        s.partitions[p].hypercall_policy == Set::<nat>::empty(),
+        before.refines(pre),
+        before.live(p),
+        after == (Partitions { children: after.children, ..before }),
+        after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
+        after.live(p),
+        after.child(p) == (Child { flush: after.child(p).flush, ..before.child(p) }),
+        codes == if after.child(p).flush {
+            calls(1)
+        } else {
+            Set::<nat>::empty()
+        },
+        after.caches_safe(),
     ensures
-        valid(s, Call::SetHypercallPolicy { partition: p, codes: Set::empty() }),
-        set_hypercall_policy(s, p, Set::empty()) == s,
+        after.refines(set_hypercall_policy(pre, p, codes)),
 {
-    assert forall|f: nat| #[trigger] calls(f).disjoint(Set::<nat>::empty()) by {}
-    assert(Partition { hypercall_policy: Set::empty(), ..s.partitions[p] } == s.partitions[p]);
-    assert(s.partitions.insert(p, s.partitions[p]) =~= s.partitions);
+    let post = set_hypercall_policy(pre, p, codes);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        assert(before.vps.phase(q) == before.phase(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q != p {
+            assert(after.child(q) == before.child(q));
+        }
+    }
 }
 
 } // verus!

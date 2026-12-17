@@ -20,7 +20,6 @@ use crate::amdvi::platform::AmdVi;
 use crate::amdvi::platform::spec::regs_of;
 use crate::amdvi::queue::spec::kept;
 use crate::domain::Domain;
-use crate::iommu::proofs::lemma_agrees_submap;
 use hv_hwspec::addr::{DmaAddr, Perms, PhysMem};
 use hv_hwspec::amdvi::cache::proofs::{
     lemma_well_formed_faults_harmless, lemma_well_formed_not_open, no_cache, nonpresent_inert,
@@ -33,6 +32,7 @@ use hv_hwspec::amdvi::cache::{
 use hv_hwspec::amdvi::{AmdViRegs, Dte, dte, dte_mode, dte_perms, dte_unmodeled};
 use hv_hwspec::bits::mask;
 use hv_paging::mem::{FrameAlloc, TableMem};
+use hv_paging::table::proofs::lemma_agrees_submap;
 use hv_paging::table::spec::agrees;
 
 verus! {

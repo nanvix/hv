@@ -163,6 +163,45 @@ fn hypercall_policies_take_no_code_while_hv_has_no_fast_path_with_calls() {
 }
 
 #[test]
+fn a_flush_policy_holds_the_flushs_calls_whole_where_hv_has_fast_path_1() {
+    let [space, list, space_ex, list_ex] = REMOTE_FLUSH_HYPERCALLS;
+    // In any order, each code once or more.
+    for codes in [
+        &REMOTE_FLUSH_HYPERCALLS[..],
+        &[list_ex, space, list, space_ex, space][..],
+    ] {
+        assert_eq!(flush_policy(codes, 0x1b), Some(true));
+        // Discovery doesn't report fast path 1 yet.
+        assert_eq!(flush_policy(codes, 0x19), None);
+    }
+    assert_eq!(flush_policy(&[], 0x1b), Some(false));
+    // Part of the flush's calls, an IPI's, and a code that no fast path takes.
+    for codes in [
+        &REMOTE_FLUSH_HYPERCALLS[..3],
+        &[space, list, space_ex, list_ex, IPI_HYPERCALLS[0]][..],
+        &[0x0001, space, list, space_ex, list_ex][..],
+    ] {
+        assert_eq!(flush_policy(codes, 0x1b), None);
+    }
+}
+
+#[test]
+fn a_child_with_the_flushs_calls_needs_the_hypercall_page_to_be_finalized() {
+    let mut t = child();
+    // As SetHypercallPolicy leaves it where discovery reports fast path 1.
+    t.children[1].as_mut().unwrap().flush = true;
+    assert_eq!(
+        t.finalize_partition(1, Ghost::assume_new()).0,
+        Err(Error::Invalid(Reason::Parameter))
+    );
+    assert_eq!(
+        set_msr_policy(&mut t, 1, &[(0x4000_0000, 0x4000_0001)]),
+        Ok(())
+    );
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+}
+
+#[test]
 fn hypercall_policies_are_set_while_a_child_is_in_setup() {
     let mut t = child();
     for p in [0, 2, u64::MAX] {

@@ -57,9 +57,11 @@ flowchart LR
   An addressed NMI adds the VMM event even off the APIC bus; it neither changes the VP's activity nor uses
   the stage A event words. Even a fixed drop refreshes the mark; an absent side returns no receipt and
   leaves the mark alone. Only after an accepted delivery releases the lock does the slot read the
-  runner to kick, so a dispatch that missed the delivery during entry can be interrupted. The port
-  still has to connect the receipt and kick to the finalized call. hv1's SINTs and synthetic timers
-  use the call without auto-EOI, as in stage A.
+  runner to kick, so a dispatch that missed the delivery during entry can be interrupted. The
+  finalized call uses that hold's receiver and receipt, refreshes the cached deadline and CR8 on
+  acceptance or drop, and kicks only a remote runner. It does not claim the VP's record or change
+  a parked VP's shutdown state. hv1's SINTs and synthetic timers use the call without auto-EOI,
+  as in stage A.
 - **A destination-based call** serves the IOAPIC's routes and MSIs. It takes the input of the TLFS's
   `HvCallAssertVirtualInterrupt`:
   - the type: fixed, lowest priority, NMI, or one VP's LINT0 or LINT1;
@@ -395,7 +397,8 @@ sequenceDiagram
 `hvdrv` sleeps between dispatches, with interrupts on, and the sleep stays interruptible, so that the VMM's signals
 end it. It checks the VP's wake flag after it marks the thread as sleeping, so no wake slips in between. It clears
 the flag before each dispatch, so a wake that arrives during the dispatch stops the next sleep. A spurious wake costs
-one dispatch, which switches the VP's state in and out, XSAVE and IBPB included, even though it doesn't enter the VP.
+one dispatch that doesn't enter the VP, and so switches none of its state: no XSAVE switch and no IBPB, since hv
+decides before the switch and rewrites the register page from the VP's record.
 
 ### The timer
 
@@ -406,7 +409,9 @@ one dispatch, which switches the VP's state in and out, XSAVE and IBPB included,
   So `hvdrv` compares it with its own TSC. A failed `DispatchVp` leaves the run page's deadline as it was.
 - **hvdrv's hrtimer.** `hvdrv` keeps an hrtimer at that deadline for the VP, pinned to the CPU that dispatches the
   VP, and moves it first when the VP's thread dispatches the VP on another CPU. The timer's interrupt ends a running
-  child's run, as any interrupt does, or wakes a halted VP.
+  child's run, as any interrupt does, or wakes a halted VP. A deadline that has passed arms nothing, and `hvdrv`
+  dispatches the VP again at once: the dispatch's hold expires the timer before any entry, which a timer armed in the
+  past would only interrupt at once, at the cost of an entry and an exit.
 - **An earlier deadline.** `hvdrv` tells hv, in the run page, which deadline it armed, or 0 for none. When the VP's
   deadline is earlier than that, or is set while that value is 0, hv returns to the root, **interrupted**, so that
   `hvdrv` re-arms: before it enters the VP, which catches a deadline that a VMM's call set while the VP was idle,

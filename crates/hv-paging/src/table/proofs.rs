@@ -5,6 +5,7 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::addr::PhysMem;
 use hv_hwspec::table::table_index;
 
 use super::spec::*;
@@ -12,6 +13,22 @@ use super::*;
 use crate::format::{MAX_PHYS, encodable, page_size};
 
 verus! {
+
+/// Physical memory that holds the frames of `big` with their entries holds those of `small`,
+/// which `big` holds.
+pub proof fn lemma_agrees_submap(pm: PhysMem, big: Map<u64, Seq<u64>>, small: Map<u64, Seq<u64>>)
+    requires
+        agrees(pm, big),
+        small.submap_of(big),
+    ensures
+        agrees(pm, small),
+{
+    assert forall|t: u64, i: u64|
+        #![trigger small[t][i as int]]
+        small.contains_key(t) && i < 512 implies pm(t | (i << 3)) == small[t][i as int] by {
+        assert(big[t][i as int] == small[t][i as int]);
+    }
+}
 
 /// Every index selects one of a table's 512 entries.
 pub proof fn lemma_index(va: u64, level: nat)
