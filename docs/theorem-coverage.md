@@ -806,7 +806,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the root payloads' `reference_time` case runs a child with both under hv (#2364), hyperv-enlightenments.
     The MTRRs, fast path 5 (#2457): hv-abi's 30 MSRs, `IA32_MTRRCAP`, the MTRRs, and `SYSCFG`, which no new child's
     policy holds, and the fast path's bit; in the model, the fast path's MSRs, which SetMsrPolicy takes whole, and
-    only where hv has the fast path (`fast_path::fast_msrs`, `lemma_msr_policy_valid`), hyperv-enlightenments.
+    only where hv has the fast path (`fast_path::fast_msrs`, `lemma_msr_policy_valid`), hyperv-enlightenments. hv has
+    it: DispatchVp's run answers the 30 MSRs (#2460), they're among the handleable ones and out of a new child's
+    policy (`default_msrs`, `vps::policy::default`), the run's `child::mtrr::answered` names exactly them
+    (`child::mtrr::proofs::lemma_answered`), and discovery reports the bit (#2457), hyperv-enlightenments.
   - The glue's pieces: the root VMCALL glue, which hands a root VMCALL to the verified dispatcher and applies the
     result (#679), and the adapters for children's EPTs and the root's identity domain
     (#678), hypercall-core; the root EPT's adapter (#680), root-vmx; and the VP records' state, the slots' events, and
@@ -930,10 +933,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `page_target` and `tsc_target` return that frame, and SetVpRegisters' path carries it, in both stages, to
     `regs::write_page_regs` (`targets_mapped`, #2341). It answers a child's RDMSR and WRMSR of its MTRRs,
     IA32_MTRRCAP, and SYSCFG where its MSR policy holds them, in verified code (`child::mtrr::access`): an MTRR reads
-    the VP's register of its TLFS name, which GetVpRegisters reads, and a write takes the values that
-    SetVpRegisters takes, hv-spec's `registers::mtrr_valid` by the VP's limits (`vps::policy::lemma_mtrr_allowed`),
-    or raises #GP; in the model, each access is a handled exit, with an effect on the VP's own state alone. No
-    policy holds those MSRs until fast path 5 makes them handleable (#2457).
+    the VP's register of its TLFS name (`vps::regs::proofs::lemma_mtrr_name`), which GetVpRegisters reads, and a
+    write takes the values that SetVpRegisters takes, hv-spec's `registers::mtrr_valid` by the VP's limits
+    (`vps::policy::lemma_mtrr_allowed`), or raises #GP; in the model, each access is a handled exit, with an effect
+    on the VP's own state alone. A policy holds those MSRs where its VMM opts into fast path 5 (#2457).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
     (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC

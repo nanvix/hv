@@ -127,6 +127,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_msr_policy_valid(pre@, p as nat, msr_set(ranges@));
             proofs::lemma_has_bits(pre@, paths);
         }
+        // `any && paths & 0x20 == 0` can't hold while every platform has fast path 5
+        // (`fast_paths_at`): the check keeps the ABI's rule should a platform ever lack it.
         if id != page || index != frequency || count != tsc || any && !all || id && paths & 1 == 0
             || index && paths & 8 == 0 || count && paths & 0x10 == 0 || any && paths & 0x20 == 0 {
             return (Err(Error::Invalid(Reason::Parameter)), pre);

@@ -31,7 +31,9 @@ pub proof fn lemma_handleable_msrs(m: nat)
 }
 
 /// hv-abi's list names each MSR once. It's vstd's `no_duplicates`, unfolded, since naming that
-/// function in this module makes the module's other proofs fail.
+/// function in this module makes the module's other proofs fail. The list's first 23, v0's
+/// handleable MSRs and the synthetic fast paths', differ pairwise; fast path 5's 30, after them,
+/// rise strictly (`lemma_rising`); and none of the first 23 is one of those (`mtrr_value`).
 pub proof fn lemma_handleable_msrs_distinct()
     ensures
         forall|i: int, j: int|
@@ -39,15 +41,74 @@ pub proof fn lemma_handleable_msrs_distinct()
                 && #[trigger] HANDLEABLE_MSRS@[i] == #[trigger] HANDLEABLE_MSRS@[j] ==> i == j,
 {
     let s = HANDLEABLE_MSRS@;
+    assert forall|k: int| 23 <= k < 52 implies #[trigger] rises_at(s, k) by {
+        assert(k == 23 || k == 24 || k == 25 || k == 26 || k == 27 || k == 28 || k == 29 || k == 30
+            || k == 31 || k == 32 || k == 33 || k == 34 || k == 35 || k == 36 || k == 37 || k == 38
+            || k == 39 || k == 40 || k == 41 || k == 42 || k == 43 || k == 44 || k == 45 || k == 46
+            || k == 47 || k == 48 || k == 49 || k == 50 || k == 51);
+    }
+    lemma_rising(s, 23, 53);
+    assert forall|k: int| 0 <= k < 53 implies (#[trigger] mtrr_value(s[k]) <==> k >= 23) by {
+        assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7 || k
+            == 8 || k == 9 || k == 10 || k == 11 || k == 12 || k == 13 || k == 14 || k == 15 || k
+            == 16 || k == 17 || k == 18 || k == 19 || k == 20 || k == 21 || k == 22 || k >= 23);
+        if k >= 23 {
+            assert(k == 23 || k == 24 || k == 25 || k == 26 || k == 27 || k == 28 || k == 29 || k
+                == 30 || k == 31 || k == 32 || k == 33 || k == 34 || k == 35 || k == 36 || k == 37
+                || k == 38 || k == 39 || k == 40 || k == 41 || k == 42 || k == 43 || k == 44 || k
+                == 45 || k == 46 || k == 47 || k == 48 || k == 49 || k == 50 || k == 51 || k == 52);
+        }
+    }
     assert forall|i: int, j: int|
         0 <= i < s.len() && 0 <= j < s.len() && #[trigger] s[i] == #[trigger] s[j] implies i
         == j by {
-        assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i
-            == 8 || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15 || i
-            == 16 || i == 17 || i == 18 || i == 19 || i == 20 || i == 21 || i == 22);
-        assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j
-            == 8 || j == 9 || j == 10 || j == 11 || j == 12 || j == 13 || j == 14 || j == 15 || j
-            == 16 || j == 17 || j == 18 || j == 19 || j == 20 || j == 21 || j == 22);
+        if i < 23 && j < 23 {
+            assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i
+                == 8 || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15
+                || i == 16 || i == 17 || i == 18 || i == 19 || i == 20 || i == 21 || i == 22);
+            assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7 || j
+                == 8 || j == 9 || j == 10 || j == 11 || j == 12 || j == 13 || j == 14 || j == 15
+                || j == 16 || j == 17 || j == 18 || j == 19 || j == 20 || j == 21 || j == 22);
+        } else if i >= 23 && j >= 23 {
+            assert(i < j ==> s[i] < s[j]);
+            assert(j < i ==> s[j] < s[i]);
+        } else {
+            assert(mtrr_value(s[i]) != mtrr_value(s[j]));
+        }
+    }
+}
+
+/// Fast path 5's MSRs, by value: `IA32_MTRRCAP`, the 8 variable ranges' bases and masks, the 11
+/// fixed ranges, `IA32_MTRR_DEF_TYPE`, and `SYSCFG`.
+spec fn mtrr_value(m: u32) -> bool {
+    ||| m == 0xfe || 0x200 <= m <= 0x20f || m == 0x250 || m == 0x258 || m == 0x259
+    ||| 0x268 <= m <= 0x26f || m == 0x2ff || m == 0xc001_0010
+}
+
+/// `s`'s element at `k` is below the next one. It's the step that `lemma_rising` takes, whose
+/// quantifier it triggers without the matching loop that `s[k]` and `s[k + 1]` would make.
+spec fn rises_at(s: Seq<u32>, k: int) -> bool {
+    s[k] < s[k + 1]
+}
+
+/// `s` rises strictly from index `lo` to `hi`, step by step (`rises_at`), so each element there is
+/// below every later one.
+proof fn lemma_rising(s: Seq<u32>, lo: int, hi: int)
+    requires
+        0 <= lo <= hi <= s.len(),
+        forall|k: int| lo <= k < hi - 1 ==> #[trigger] rises_at(s, k),
+    ensures
+        forall|a: int, b: int| lo <= a < b < hi ==> #[trigger] s[a] < #[trigger] s[b],
+    decreases hi - lo,
+{
+    if lo < hi {
+        lemma_rising(s, lo + 1, hi);
+        assert forall|a: int, b: int| lo <= a < b < hi implies #[trigger] s[a]
+            < #[trigger] s[b] by {
+            if a == lo {
+                assert(rises_at(s, lo));
+            }
+        }
     }
 }
 
