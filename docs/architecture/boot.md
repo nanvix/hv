@@ -204,8 +204,13 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   functions](#amd-vi-first)), which hv reads on the entry identity map, so the page must lie below its end;
 - IOMMUs whose ECAM pages lie in segment-0 MCFG entries with different bases, since the root's tables alias every
   hidden function's page from one bus-0 frame, the only ECAM frame that hv-spec's platform has (`Platform::ecam`);
-- an IOMMU whose register window or function's ECAM page lies over RAM, the root's or hv's own, as the frame table
-  refuses for VT-d's units too ([VT-d first](#vt-d-first));
+- an IOMMU whose function's capability list points into the configuration header or doesn't end within 48
+  capabilities, or whose vIOMMU block's base registers lie past FFh, where the configuration ports don't reach them;
+  or that reports the vIOMMU (vIommuSup, MMIO 0030h) without a vIOMMU block ([below](#amd-vi-first)); or whose
+  firmware enabled a vIOMMU region at base 0;
+- an IOMMU whose register window, function's ECAM page, or enabled vIOMMU region lies over RAM, the root's or hv's
+  own, as the frame table refuses for VT-d's units too ([VT-d first](#vt-d-first)), or past the frames that the
+  table describes (the first 4 GiB, and the memory map's RAM), where it can't make them hv's;
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
@@ -258,6 +263,29 @@ every IOMMU would take other devices' registers from the root.
     entry grants nothing that way.
   - hwspec's `tables_well_formed` and `nonpresent_inert` state these properties for the driver's proofs.
 
+An IOMMU that has the virtualized IOMMU (vIommuSup, MMIO 0030h) decodes two more MMIO regions, which firmware places
+(§2.10.2): the Virtual Function MMIO region, a 4-KByte page for each of the 64K GuestIDs, 256 MBytes (§3.6), and the
+Virtual Function Control MMIO region, 64 bytes for each, 4 MBytes (§3.5). hv never enables the vIOMMU (step 4), and
+keeps the regions that firmware enabled from the root like the register windows, so that nothing rests on what
+accesses to them do while it's off.
+- **Where they lie:** their bases are in a vendor-specific capability block of the IOMMU's function (CapID 09h,
+  CapType 01h), each with an Enable bit, which makes the IOMMU decode the region at its base and locks the base
+  (§3.3). *hv's reading:* the Enable bits are bit 0 of the block's Offsets 08h and 10h, the bases' low halves, which
+  §3.3's base fields name at offsets 110h and 118h, not the block's. While it checks the function, before the frame
+  table and on the bootstrap processor alone, hv walks the function's capability list through the configuration
+  ports, from the Capabilities Pointer through each capability's pointer, and reads each such block's base
+  registers. `viommu::find`'s proof shows that it takes every such block on the list, or refuses the list.
+- **What hv keeps:** each region that firmware enabled, whole, which the frame table makes hv's, so that neither the
+  root's nested tables nor the identity domain map it. *hv's reading:* a region whose Enable is clear doesn't
+  decode, since §3.3 says only what a set Enable does. Only a configuration write enables it, which hv never makes,
+  and the root can't, since hv hides the function ([below](#amd-vi-first)): the verified port policy drops the
+  root's configuration writes to it (`lemma_config_hidden`, which #2138 would check at run time), and amdvi-boot
+  checks that the root can't reach it through the ports or its ECAM page (#2123). hv keeps nothing for a disabled
+  region, whatever base it holds.
+- **What hv refuses:** an IOMMU that reports the vIOMMU without such a block (above), whose regions it couldn't find.
+  hv's log records each block's regions, or that the function has none. QEMU's AMD IOMMU has no vIOMMU, so only host
+  tests and a run on AMD hardware cover a block (#2073).
+
 Once hv has checked every IOMMU, and refused none, before it writes any IOMMU's registers, each goes through the
 same steps:
 1. Keep its bypasses off. Its exclusion range: ExEn and Allow clear (MMIO 0020h), so that no range bypasses the
@@ -273,8 +301,9 @@ same steps:
 3. Set Coherent, so that its device-table reads snoop the CPU caches. SD clear does the same for its walks.
 4. Turn on the event log, the command buffer, and translation (IommuEn), with the event interrupt off. hv polls the
    event log, as it polls VT-d's fault records. The control register's other features stay off, device table
-   segmentation, guest translation, PPR, MARC, and interrupt remapping's among them, as `amdvi` assumes (§3.4.1), and
-   so do the bits that the specification reserves outright (49 and 57), which software writes as 0 (§3). hv assumes,
+   segmentation, guest translation, PPR, MARC, the virtualized IOMMU, and interrupt remapping's among them, as `amdvi`
+   assumes (§3.4.1), and so do the bits that the specification reserves outright (49 and 57), which software writes
+   as 0 (§3). hv assumes,
    from that rule, that a later revision keeps 0 as the behavior that revision 3.11 describes. hv writes the
    read-only CRW (bits 21:18) back as read, and keeps SlfWBdis (bit 23), which the specification names without
    describing, as firmware left it, as Linux does. With
@@ -354,9 +383,11 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   doesn't decode reads all ones, whose HATS is the reserved 11b, so hv refuses the IOMMU anyway (above).
 - **What stays open:** the host bridge's SMN registers and the data fabric's routing registers still reach the
   IOMMU's internals. They belong to AMD's lock model ([open points](#open-points)). Until it lands, hiding the
-  function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`. The virtualized
-  IOMMU's two MMIO regions, which firmware places (§2.10.2, §3.3), stay the root's too: hv reads them as inert while
-  `CONTROL_OFF` keeps vIommuEn and vCmdEn clear, which `platform::up` requires.
+  function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`. hv also refuses
+  to start where firmware enabled a vIOMMU region past the frames that the frame table describes (above both 4 GiB
+  and the end of RAM), since the table can't make it hv's there, until a machine shows that the table must hold MMIO
+  there: widening the frame table is the owner's decision, since VT-d's path shares it. hv's log gives each region's
+  base, so a run on AMD hardware records where firmware puts them (#2073).
 
 Where no IVRS lists an IOMMU, as on Intel's platforms, whose VT-d units aren't PCI functions, the configuration ports
 stay native and ECAM stays identity-mapped.

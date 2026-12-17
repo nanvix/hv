@@ -14,6 +14,7 @@
 //! - `units` gives the MMIO that hv keeps for them: each region that firmware enabled, whole.
 
 use alloc::vec::Vec;
+use core::fmt;
 
 use hv_mm::table::iommu::Unit;
 use vstd::prelude::*;
@@ -321,6 +322,40 @@ pub fn units(device_id: u16, blocks: &[Block]) -> (r: Result<Vec<Unit>, Refusal>
         proofs::lemma_units(blocks@);
     }
     Ok(units)
+}
+
+/// The line that hv logs when it refuses an IOMMU's vIOMMU regions, after "hv refuses to start: ".
+/// Verus has no model of `core::fmt`, so it skips this (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::List {
+                device_id,
+            } => write!(
+                f,
+                "the capability list of the IOMMU at DeviceID {device_id:#06x} points into the \
+                 configuration header or doesn't end within {MAX_CAPABILITIES} capabilities"
+            ),
+            Refusal::Block {
+                device_id,
+                offset,
+            } => write!(
+                f,
+                "the IOMMU at DeviceID {device_id:#06x} has a vIOMMU block at {offset:#x}, where \
+                 the configuration ports don't reach its base registers"
+            ),
+            Refusal::Base {
+                device_id,
+                control,
+            } => write!(
+                f,
+                "firmware enabled the vIOMMU's Virtual Function {}MMIO region of the IOMMU at \
+                 DeviceID {device_id:#06x} at base 0",
+                if *control { "Control " } else { "" }
+            ),
+        }
+    }
 }
 
 } // verus!

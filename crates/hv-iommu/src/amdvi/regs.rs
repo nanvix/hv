@@ -125,6 +125,9 @@ pub struct Features {
     /// PerfOptSup (EFR bit 45): the Performance Optimization Control Register exists, whose
     /// PerfOptEn lets privileged integrated devices bypass the IOMMU (§3.4.9).
     pub perf_opt_sup: bool,
+    /// vIommuSup (EFR bit 55): the IOMMU has the virtualized IOMMU, whose MMIO regions' bases
+    /// lie in its function's vendor-specific capability block (§2.10, §3.3).
+    pub viommu_sup: bool,
     /// HTRangeIgnore (EFR2 bit 11): the HyperTransport range is translated like other addresses
     /// (§2.1.2), which `amdvi` doesn't model.
     pub ht_range_ignore: bool,
@@ -148,6 +151,7 @@ pub fn features(efr: u64, efr2: u64) -> (f: Features)
         ia_sup: efr & 0x40 != 0,
         pc_sup: efr & 0x200 != 0,
         perf_opt_sup: efr & 0x2000_0000_0000 != 0,
+        viommu_sup: efr & 0x80_0000_0000_0000 != 0,
         ht_range_ignore: efr2 & 0x800 != 0,
     }
 }
