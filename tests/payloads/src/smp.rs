@@ -357,8 +357,11 @@ pub fn listener() -> Option<(usize, u32)> {
 
 /// Has the AP with mailbox `index` and the x2APIC ID `id`, which halts with interrupts on, run
 /// `f` with interrupts off, and returns whether it has. A fixed IPI on irq's vector wakes it for
-/// that. If the AP hasn't run `f` within `us` microseconds, the BSP withdraws the call, unless the
-/// AP has taken it, and then waits until `f` returns: the AP never runs `f` once `call` returns.
+/// that, but the AP may wake without it, and take the call first: under nested VMX, hv completes
+/// the root's HLT at once (docs/architecture/root-partition.md). The IPI then waits, pending,
+/// until `f` returns or turns interrupts on. If the AP hasn't run `f` within `us` microseconds,
+/// the BSP withdraws the call, unless the AP has taken it, and then waits until `f` returns: the
+/// AP never runs `f` once `call` returns.
 pub fn call(index: usize, id: u32, f: fn(), us: u64) -> bool {
     if STATES[index].load(Ordering::Acquire) != LISTENING {
         return false;
@@ -423,7 +426,8 @@ extern "C" fn ap_start(trampoline: u64) -> ! {
     STATES[index].store(LISTENING, Ordering::Release);
     loop {
         // Interrupts stay off until the HLT, which the IPI that comes with a call wakes, even if it
-        // arrives before it. The AP takes the call before it runs it, unless the BSP withdrew it.
+        // arrives before it, and which may return without it. The AP takes the call before it runs
+        // it, unless the BSP withdrew it.
         let call = CALLS[index].load(Ordering::Acquire);
         if call != 0
             && CALLS[index]

@@ -363,6 +363,11 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
         false
     }
 
+    // The smoke test's partition covers no MSR, so its run never asks.
+    fn syscfg(&self) -> bool {
+        false
+    }
+
     // The smoke test's partition covers no MSR, so its run never calls these.
     fn page_read(&self, _: u32) -> u64 {
         0
@@ -373,6 +378,18 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     }
 
     fn spurious(&mut self, _: u64, _: Rights) -> bool {
+        false
+    }
+
+    fn fast_call(&self, _: u16) -> bool {
+        false
+    }
+
+    fn xmm(&self) -> [u128; 6] {
+        [0; 6]
+    }
+
+    fn read_input(&mut self, _: u64, _: u64, _: &mut [u8; 4096]) -> bool {
         false
     }
 
@@ -526,13 +543,7 @@ fn go_vp<K: SmokeBackend>(
     let slot = directory.slot(0, vp);
     let mut host = Smoke::<K>::new();
     // The child is partition 0, and `vp` one of its two VPs.
-    let bus = ApicBus {
-        directory,
-        partition: 0,
-        vp: vp as u8,
-        cpu: binding.cpu,
-        kicks: &smp::VpKicks,
-    };
+    let bus = ApicBus::new(directory, 0, vp as u8, binding.cpu, &smp::VpKicks);
     let (outcome, shut) = dispatch(
         processor,
         binding,

@@ -248,10 +248,32 @@ sequenceDiagram
 - A dispatch publishes which CPU runs a VP before it checks the VP's mark, and a flush marks before it looks for the
   targets' CPUs, as in the unmap protocol ([memory](memory.md#unmap-and-tlb-shootdown)). So either the flush kicks a
   target's CPU, or the target sees the mark and invalidates before it enters.
+- The marks are bits in the partition's entry of the VP directory, one per VP index, beside the VPs' slots; a new
+  partition starts with none. A dispatch that runs the VP reads and clears its mark in one atomic step, then
+  invalidates if it was set, both before the entry, so a mark that a later flush sets stays for the next one. A stage
+  B VP whose dispatch returns halted, without an entry, keeps its mark. hv-vp has the marks, the dispatch's check, and
+  the kick (`Directory::flush`).
 - The wait is bounded: a target leaves the child at the kick, and a CPU that waits keeps acknowledging other CPUs'
   kicks, as in an unmap. A kicked target's dispatch returns `interrupted`, and its VMM thread dispatches it again.
-  The flush waits only until each kicked target has left the run that it was in: the target may enter again at
-  once, since its mark makes it invalidate first.
+  The flush waits only until each kicked target has left the run that it was in, or a take cleared its mark: the
+  target may enter again at once, since its mark makes it invalidate first. The kick is the one that the IPIs use
+  ([vLAPIC](vlapic.md#ipis-and-kicks)), and the flush kicks and waits for one target at a time, as an unmap does for
+  one CPU at a time.
+- Two VPs that flush each other both wait in hv, and neither leaves its run. So a flush sets the caller's flushing
+  bit, beside the marks, before it marks, and stops waiting for a target whose bit is set, as hv-spec's `flushed`
+  passes over a target whose own flush is in progress. A flush ends by clearing the caller's bit, then taking its
+  mark, so a flush that saw the bit set had marked the target before that take, and the target invalidates before it
+  resumes.
+- hv decodes a call as hv-spec's `abi::child::call` has it (`child::call::flush`): its code and control word first,
+  then where its input is, then its flags and targets, failing as [the ABI](../abi.md#enlightenment-fast-paths) lists. An
+  `Ex` form's sparse VP set is checked whole, its format and its bank count against the variable header, and then
+  read bank by bank; its banks from 4 up name VP indexes from 256 up, where no VP can be, so the decoder keeps only
+  the first four.
+- The run serves a VMCALL whose code the partition's hypercall policy lists (`child::fast`), as hv-spec's
+  `Exit::FastCall` has it: it reads the input page, decodes the call, marks and kicks its targets, with every VP for
+  `HV_FLUSH_ALL_PROCESSORS`, ends the flush, returns from the call past the VMCALL, and invalidates the caller's own
+  translations if its mark was set, all before the VP runs again. No policy lists a call until the hypercall policy
+  comes, and hv's `Host` reads neither the input page nor the XMM registers until then.
 - It needs no vLAPIC, so this fast path comes first, with the hypercall page.
 
 ### IPIs

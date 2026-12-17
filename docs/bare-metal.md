@@ -187,6 +187,8 @@ logs that the alternate GPT header isn't at the end of the disk, and firmware us
       the register locked, which the firmware does when VT-x is on. Record the TXT setting too.
 - [ ] VT-d on (Intel VT for Directed I/O). Firmware lists the VT-d units in the ACPI DMAR table only when it's on,
       and hv protects its memory from device DMA with them before it builds anything that it relies on.
+- [ ] On an AMD machine (#2073), SVM and the IOMMU on, in place of VT-x and VT-d. The same stick runs the root under
+      SVM, which hv picks by the processor's vendor, over AMD-Vi, whose IOMMUs firmware lists in the ACPI IVRS table.
 - [ ] Secure Boot off. hvloader, hv, `kernel-hv`, and `hvdrv` are unsigned for now; signing comes with a later
       todo, before any boot with Secure Boot (PLAN.md §7.3).
 - [ ] UEFI boot from USB allowed; legacy boot (CSM) isn't needed, since the image boots only through UEFI. For one
@@ -285,6 +287,11 @@ The refusals that real firmware may trip:
   FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
+- **The processor's virtualization.** hv picks its backend by the processor's vendor: VMX on Intel's, and SVM on
+  AMD's and Hygon's. Where that backend can't run, hv runs without a root, and says why: `root EPT: none, VMX lacks
+  …` or `root NPT: none, SVM lacks …`, then `no root to run`, for a processor without what the backend needs, as
+  with SVM off in firmware (VM_CR.SVMDIS); or `vmx: CPU N: unusable: …`, then `no root to run without VMX`, for VT-x
+  off in `IA32_FEATURE_CONTROL`. On another vendor's processor, it names the vendor and runs no root either.
 
 A refusal is a finding: record it in the table below without the machine's IDs, keep its log in private storage
 ([machine record](#machine-record)), and ask the owner before trying a workaround.

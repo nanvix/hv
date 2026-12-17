@@ -3,8 +3,9 @@
 This document states what hv protects, against whom, under which assumptions, and how each defense maps to the
 verification theorems (T1–T10, [architecture: verification](architecture/verification.md)). It covers hv v0: Intel
 VT-x and VT-d, root-dispatched children, and Linux and Windows children. AMD's SVM backend (M8) has run the root and
-children, in hv's builds with the `svm-root` switch, since its gate, hv's speculation mitigations for AMD, landed
-([the SVM backend](architecture/svm-backend.md#open-points)), and its defenses join this model as they land. It
+children since its gate, hv's speculation mitigations for AMD, landed
+([the SVM backend](architecture/svm-backend.md#open-points)), on AMD's and Hygon's processors, where every build of hv
+picks it by the processor's vendor (#2143), and its defenses join this model as they land. It
 follows PLAN.md §1, §2, §4.3, §6, and §10.
 The owner reviews it, and every change to hv's trust boundaries updates it.
 
@@ -77,7 +78,9 @@ flowchart LR
   leaves undefined what the IOMMU does with one (48882 §2.2.7.7), so `hv-hwspec`'s `amdvi` model leaves such requests
   out, and AMD-Vi's DMA isolation (T2, T3, and T4 on AMD's IOMMUs) assumes that no device sends one. A request whose
   first TLP prefix is a PASID TLP prefix is in the model: with guest translation off, as hv keeps it, the IOMMU aborts
-  it, whatever its address ([boot](architecture/boot.md#amd-vi-first)).
+  it, whatever its address ([boot](architecture/boot.md#amd-vi-first)). VT-d needs no such assumption: in legacy
+  mode, as hv runs its units, a unit blocks every request that carries a PASID TLP prefix, whatever its address
+  (VT-d Table 30's RTA.2), and `hv-hwspec`'s `vtd` model says so ([boot](architecture/boot.md#vt-d-first)).
 - The microcode is current. Some of hv's speculation mitigations need what only microcode gives, such as IBPB and a
   VERW that clears the CPU's buffers. On a CPU that lacks it, hv still runs children, and warns at boot of what each
   CPU lacks ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations); decided

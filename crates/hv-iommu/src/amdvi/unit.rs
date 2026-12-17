@@ -83,7 +83,8 @@ pub struct Hw {
     /// fetched may still store, and its store stays accounted for.
     pub submitted: Seq<Command>,
     /// Where the COMPLETION_WAITs among them that have finished are in `submitted`: each finishes
-    /// once the commands since the previous COMPLETION_WAIT have completed (§2.4.1).
+    /// once the commands since the previous COMPLETION_WAIT have completed (§2.4.1). The model
+    /// counts one finished only once its store, which it makes once, is done.
     pub finished: Set<int>,
 }
 
@@ -367,9 +368,11 @@ impl<B: Bus> Regs<B> {
     /// handed it before, so hv overwrote none that it may still fetch: the last of them, a
     /// COMPLETION_WAIT, has finished, and the IOMMU fetches commands in order, never fetching one
     /// twice (§2.4). Its head pointer is at the old tail then, and the new tail, fewer than
-    /// `SLOTS` entries on, stays short of it, as MMIO 2008h requires. A fence first orders hv's
-    /// earlier writes to memory, the command buffer and the tables alike, before the write to the
-    /// register.
+    /// `SLOTS` entries on, stays short of it, as MMIO 2008h requires. With `clear`, it first
+    /// zeroes the store's word, once every COMPLETION_WAIT to it has finished, and so stored
+    /// (`settled`): only the new ones store to it from then on. A fence then orders hv's earlier
+    /// writes to memory, the word, the command buffer and the tables alike, before the write to
+    /// the register.
     ///
     /// # Safety
     ///
@@ -379,7 +382,13 @@ impl<B: Bus> Regs<B> {
     /// COMPLETION_WAITs submitted through these registers alone, and hv uses its word for nothing
     /// else until they finish.
     #[verifier::external_body]
-    pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64, store: &Store)
+    pub unsafe fn submit<M: TableMem>(
+        &mut self,
+        queue: &M,
+        tail: u64,
+        store: &mut Store,
+        clear: bool,
+    )
         requires
             spec::running(old(self).hw()),
             spec::fetched(old(self).hw()),
@@ -399,8 +408,9 @@ impl<B: Bus> Regs<B> {
                     old(self).hw().tail,
                     tail,
                 ),
-                store.spec_addr(),
+                old(store).spec_addr(),
             ),
+            clear ==> spec::settled(old(self).hw(), old(store).spec_addr()),
         ensures
             final(self).hw() == (Hw {
                 tail,
@@ -411,20 +421,31 @@ impl<B: Bus> Regs<B> {
                 ),
                 ..old(self).hw()
             }),
+            final(store).spec_addr() == old(store).spec_addr(),
+            final(store).spec_from() == if clear {
+                old(self).hw().submitted.len() as int
+            } else {
+                old(store).spec_from()
+            },
     {
         // The IOMMU reads the command buffer itself, at its base, and stores to the word itself.
-        let _ = (queue, store);
+        let _ = queue;
+        if clear {
+            // SAFETY: `Store::new`'s caller guarantees that `va` maps the word, to which no
+            // COMPLETION_WAIT stores again (`settled`).
+            unsafe { core::ptr::write_volatile(store.va as *mut u64, 0) };
+        }
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         self.bus.write64(CMD_TAIL, pointer(tail))
     }
 
     /// Reads the completion store `store`, while the IOMMU may progress. A value other than 0 is
-    /// the data of one of the COMPLETION_WAITs that hv handed the IOMMU through these registers,
-    /// which has finished. Each of those that stores to the word stores data below 2^32, so the
-    /// word's upper 4 bytes stay 0: a read that sees the IOMMU's 8-byte store as two halves still
-    /// reads 0 or one COMPLETION_WAIT's data, as long as it sees each aligned 4-byte half whole,
-    /// as VT-d's status words are seen. To tell which COMPLETION_WAIT finished, the caller gives
-    /// each a distinct, nonzero datum.
+    /// the data of one of the COMPLETION_WAITs that hv handed the IOMMU through these registers
+    /// since the word was last zeroed (`Store::spec_from`), which has finished. Each of those
+    /// stores data below 2^32, so the word's upper 4 bytes stay 0: a read that sees the IOMMU's
+    /// 8-byte store as two halves still reads 0 or one COMPLETION_WAIT's data, as long as it sees
+    /// each aligned 4-byte half whole, as VT-d's status words are seen. To tell which
+    /// COMPLETION_WAIT finished, the caller gives each a distinct, nonzero datum.
     ///
     /// # Safety
     ///
@@ -433,10 +454,20 @@ impl<B: Bus> Regs<B> {
     #[verifier::external_body]
     pub unsafe fn wait_store(&mut self, store: &Store) -> (value: u64)
         requires
-            spec::fresh(old(self).hw().submitted, store.spec_addr(), 0x1_0000_0000),
+            spec::fresh(
+                old(self).hw().submitted,
+                store.spec_from(),
+                store.spec_addr(),
+                0x1_0000_0000,
+            ),
         ensures
             spec::progress(old(self).hw(), final(self).hw()),
-            value == 0 || spec::waited(final(self).hw(), store.spec_addr(), value),
+            value == 0 || spec::waited(
+                final(self).hw(),
+                store.spec_from(),
+                store.spec_addr(),
+                value,
+            ),
     {
         store.read()
     }
@@ -446,11 +477,20 @@ impl<B: Bus> Regs<B> {
 pub struct Store {
     va: usize,
     addr: u64,
+    // Only ghost code reads it, and plain builds erase it.
+    #[allow(dead_code)]
+    from: Ghost<int>,
 }
 
 impl Store {
     pub closed spec fn spec_addr(&self) -> u64 {
         self.addr
+    }
+
+    /// How many commands hv had handed the IOMMU when the word was last zeroed: of the
+    /// COMPLETION_WAITs that store to it, only those from then on may still store.
+    pub closed spec fn spec_from(&self) -> int {
+        self.from@
     }
 
     /// The word at physical address `addr`, which `va` maps: 8-byte aligned and below 2^52, as a
@@ -468,11 +508,12 @@ impl Store {
             addr < 0x10_0000_0000_0000,
         ensures
             store.spec_addr() == addr,
+            store.spec_from() == 0,
     {
         // SAFETY: the caller guarantees that `va` maps the word, which only hv and the IOMMU
         // access.
         unsafe { core::ptr::write_volatile(va as *mut u64, 0) };
-        Store { va, addr }
+        Store { va, addr, from: Ghost::assume_new() }
     }
 
     pub fn addr(&self) -> (addr: u64)

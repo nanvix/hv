@@ -410,9 +410,10 @@ these calls take, not what the child's own MOV to CR4 may set: hv owns only the 
 and the CPU bounds the rest
 ([state-switch obligations](architecture/partitions-and-world-switch.md#state-switch-obligations)). XCR0 holds x87 and
 only components that the table enables, in combinations that XSETBV takes; IA32_XSS takes only zero, since a child has
-no supervisor XSAVE component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear,
-which Intel 64 processors reserve (under SVM, a child's own WRMSR may set them, since AMD's processors hold legacy
-mode's SYSCALL target there, and DispatchVp runs the VP with them); the MTRRs are zero without the MTRR feature. The
+no supervisor XSAVE component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear
+under VMX, since Intel 64 processors reserve them, while under SVM they hold any value, since AMD's processors hold
+legacy mode's SYSCALL target there, so that a VMM can set back the STAR that a child's own WRMSR gave it, and
+DispatchVp checks them by the same rule; the MTRRs are zero without the MTRR feature. The
 table's address widths, CPUID.80000008H:EAX (48-bit linear and 36-bit physical without that leaf), bound addresses: the
 MSRs that hold linear addresses, the GDTR and IDTR bases, and the bases of present FS, GS, LDTR, and TR segments are
 canonical, present ES, CS, SS, and DS segments have bases below 4 GiB, and CR3 and the variable-range MTRRs stay below

@@ -441,6 +441,7 @@ fn mapped_vps(stage_b: bool) -> Table {
 #[test]
 fn the_hypercall_pages_registers_set_the_childs_page_through_any_of_its_vps() {
     let mut t = mapped_vps(false);
+    let writes = t.vps.word_writes.len();
     let pairs = [
         (RAX, 5),
         (GUEST_OS_ID, 0x8100_0000_0000_0000),
@@ -451,10 +452,12 @@ fn the_hypercall_pages_registers_set_the_childs_page_through_any_of_its_vps() {
         get_vp_registers(&mut t, 1, 1, &[HYPERCALL, GUEST_OS_ID], &[]),
         Ok([enabled(0x10), 0x8100_0000_0000_0000].to_vec())
     );
-    // hv wrote the page into the frame that the child maps there, and the VP keeps only its own
-    // registers.
+    // hv wrote the page into the frame that the child maps there, before the VP directory's words
+    // took the MSRs, and the VP keeps only its own registers.
     let code = tlfs::hypercall_code(tlfs::VMCALL);
     assert_eq!(t.vps.root.borrow()[&0x20][..code.len()], code);
+    assert_eq!(t.vps.hypercall_pages.borrow()[..], [(0x20, writes)]);
+    assert_eq!(t.vps.word_writes.len(), writes + 1);
     let regs = &t.vps.regs[&(1, 0)];
     assert_eq!(regs.get(&RAX), Some(&5));
     assert!(!regs.contains_key(&HYPERCALL) && !regs.contains_key(&GUEST_OS_ID));

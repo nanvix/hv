@@ -15,8 +15,9 @@ verus! {
 
 /// The root never sees what `spec::view` hides: VMX, SMX, the hypervisor bit, and the features
 /// hv can't support or whose MSRs it denies, always; MONITOR and MWAIT where hv hides them; CET
-/// where the backend doesn't switch it; and the instructions that the backend doesn't let it
-/// execute, with their XSAVE states. AMD's leaves are `lemma_amd`'s.
+/// where the backend doesn't switch it; the TSC-deadline timer and TSC_ADJUST where the vendor's
+/// MSR table denies their MSRs; and the instructions that the backend doesn't let it execute,
+/// with their XSAVE states. AMD's leaves are `lemma_amd`'s.
 pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config)
     ensures
         ({
@@ -24,12 +25,14 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
             &&& zeroed(leaf, subleaf, c) ==> r == Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }
             &&& leaf == 1 ==> r.ecx & LEAF1_ECX_HIDDEN == 0 && r.edx & DS == 0
             &&& leaf == 1 && c.hide_monitor ==> r.ecx & MONITOR == 0
+            &&& leaf == 1 && c.hide_tsc_msrs ==> r.ecx & TSC_DEADLINE == 0
             &&& leaf == 6 ==> r.eax & LEAF6_EAX_HIDDEN == 0 && r.ecx & THREAD_DIRECTOR_CLASSES == 0
                 && r.edx == 0
             &&& leaf == 7 && subleaf == 0 ==> {
                 &&& r.ebx & LEAF7_EBX_HIDDEN == 0 && r.ecx & LEAF7_ECX_HIDDEN == 0
                 &&& r.edx & LEAF7_EDX_HIDDEN == 0
                 &&& !c.invpcid ==> r.ebx & INVPCID == 0
+                &&& c.hide_tsc_msrs ==> r.ebx & TSC_ADJUST == 0
                 &&& !c.user_wait ==> r.ecx & WAITPKG == 0
                 &&& !c.rdtscp ==> r.ecx & RDPID == 0
                 &&& c.hide_cet ==> r.ecx & CET_SS == 0 && r.edx & CET_IBT == 0
@@ -47,20 +50,38 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
         }),
 {
     let n = native;
-    assert(LEAF1_ECX_HIDDEN & LEAF1_ECX_HIDDEN == LEAF1_ECX_HIDDEN) by (compute);
-    assert((LEAF1_ECX_HIDDEN | MONITOR) & LEAF1_ECX_HIDDEN == LEAF1_ECX_HIDDEN) by (compute);
-    assert((LEAF1_ECX_HIDDEN | MONITOR) & MONITOR == MONITOR) by (compute);
+    let monitor = if c.hide_monitor {
+        MONITOR
+    } else {
+        0
+    };
+    let deadline = if c.hide_tsc_msrs {
+        TSC_DEADLINE
+    } else {
+        0
+    };
+    lemma_or3_covers(LEAF1_ECX_HIDDEN, monitor, deadline);
     assert(OSXSAVE & LEAF1_ECX_HIDDEN == 0 && OSXSAVE & MONITOR == 0) by (compute);
+    assert(OSXSAVE & TSC_DEADLINE == 0) by (compute);
     assert(DS & DS == DS && 0u32 & DS == 0) by (compute);
     assert(LEAF6_EAX_HIDDEN & LEAF6_EAX_HIDDEN == LEAF6_EAX_HIDDEN) by (compute);
     assert(0u32 & LEAF6_EAX_HIDDEN == 0) by (compute);
     assert(THREAD_DIRECTOR_CLASSES & THREAD_DIRECTOR_CLASSES == THREAD_DIRECTOR_CLASSES)
         by (compute);
     assert(0u32 & THREAD_DIRECTOR_CLASSES == 0) by (compute);
-    assert(LEAF7_EBX_HIDDEN & LEAF7_EBX_HIDDEN == LEAF7_EBX_HIDDEN) by (compute);
-    assert((LEAF7_EBX_HIDDEN | INVPCID) & LEAF7_EBX_HIDDEN == LEAF7_EBX_HIDDEN) by (compute);
-    assert((LEAF7_EBX_HIDDEN | INVPCID) & INVPCID == INVPCID && 0u32 & INVPCID == 0) by (compute);
-    assert(0u32 & LEAF7_EBX_HIDDEN == 0) by (compute);
+    let invpcid = if c.invpcid {
+        0
+    } else {
+        INVPCID
+    };
+    let adjust = if c.hide_tsc_msrs {
+        TSC_ADJUST
+    } else {
+        0
+    };
+    lemma_or3_covers(LEAF7_EBX_HIDDEN, invpcid, adjust);
+    assert(0u32 & LEAF7_EBX_HIDDEN == 0 && 0u32 & INVPCID == 0 && 0u32 & TSC_ADJUST == 0)
+        by (compute);
     assert(OSPKE & LEAF7_ECX_HIDDEN == 0 && OSPKE & WAITPKG == 0 && OSPKE & RDPID == 0)
         by (compute);
     assert(OSPKE & CET_SS == 0 && 0u32 & CET_SS == 0) by (compute);
@@ -106,12 +127,18 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     if c.hide_monitor {
         lemma_clear_then_set(n.ecx, leaf1_ecx_hidden(c), OSXSAVE, MONITOR);
     }
+    if c.hide_tsc_msrs {
+        lemma_clear_then_set(n.ecx, leaf1_ecx_hidden(c), OSXSAVE, TSC_DEADLINE);
+    }
     lemma_clear_then_set(n.edx, DS, 0, DS);
     lemma_clear_then_set(n.eax, LEAF6_EAX_HIDDEN, 0, LEAF6_EAX_HIDDEN);
     lemma_clear_then_set(n.ecx, THREAD_DIRECTOR_CLASSES, 0, THREAD_DIRECTOR_CLASSES);
     lemma_clear_then_set(n.ebx, leaf7_ebx_hidden(c), 0, LEAF7_EBX_HIDDEN);
     if !c.invpcid {
         lemma_clear_then_set(n.ebx, leaf7_ebx_hidden(c), 0, INVPCID);
+    }
+    if c.hide_tsc_msrs {
+        lemma_clear_then_set(n.ebx, leaf7_ebx_hidden(c), 0, TSC_ADJUST);
     }
     lemma_clear_then_set(n.ecx, leaf7_ecx_hidden(c), OSPKE, LEAF7_ECX_HIDDEN);
     if !c.user_wait {
@@ -268,6 +295,16 @@ proof fn lemma_clear_then_set(x: u32, hidden: u32, mask: u32, keep: u32)
         (x & !hidden) & keep == 0,
         ((x & !hidden) | mask) & keep == 0,
         ((x & !hidden) & !mask) & keep == 0,
+{
+}
+
+/// Each operand of an OR of three masks is within it.
+#[verifier::bit_vector]
+proof fn lemma_or3_covers(a: u32, b: u32, c: u32)
+    ensures
+        (a | b | c) & a == a,
+        (a | b | c) & b == b,
+        (a | b | c) & c == c,
 {
 }
 

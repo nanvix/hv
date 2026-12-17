@@ -25,10 +25,13 @@
 //! pages. Then it brings each AP back as Linux's CPU hotplug does, with
 //! INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart
 //! page, the page below the program's. Each AP's vCPU restarts there in real mode, checks that INIT
-//! reset its registers, CR2 and the debug registers among them, and counts itself in again. On
-//! AMD's and Hygon's processors, the bootstrap processor's vCPU then runs T3's checks under SVM, in
-//! 32-bit protected mode with an IDT that counts #UD and #GP: IA32_EFER reads SVME clear and takes
-//! its own value back; IA32_XAPIC_DISABLE_STATUS shows the x2APIC locked, and IA32_APIC_BASE
+//! reset its registers, CR2 and the debug registers among them, and counts itself in again. Once
+//! all have, the bootstrap processor's vCPU enters protected mode with an LMSW, which exits since
+//! it sets PE, and which hv applies with MP and TS, as Linux's 32-bit trampoline does; reads CR0
+//! back with all three; and checks that a second LMSW, which can't clear PE, leaves PE alone set.
+//! On AMD's and Hygon's processors, the bootstrap processor's vCPU then runs T3's checks under SVM,
+//! in 32-bit protected mode with an IDT that counts #UD and #GP: IA32_EFER reads SVME clear and
+//! takes its own value back; IA32_XAPIC_DISABLE_STATUS shows the x2APIC locked, and IA32_APIC_BASE
 //! refuses a write that would leave x2APIC mode; the TPR takes writes, which hv makes for the root
 //! under another hypervisor but KVM, without #GP; TSC_RATIO raises #GP; SYSCFG's and HWCR's
 //! writes are dropped; and the SVM instructions, VMMCALL aside, raise #UD. Once all have, the
@@ -319,6 +322,22 @@ global_asm!(
     "mov ax, word ptr [{expected}]",
     "cmp word ptr [{restarted}], ax",
     "jne 9b",
+    // Then it enters protected mode as Linux's 32-bit trampoline does, with an LMSW, which exits
+    // since it sets PE, and which sets MP and TS besides: MOV from CR0 reads the four back. An
+    // LMSW that clears them leaves PE set, since LMSW can't clear it: SMSW reads PE alone. It
+    // keeps its real-mode segments, which it doesn't load again.
+    "mov ax, {lmsw_set}",
+    "lmsw ax",
+    "mov eax, cr0",
+    "and eax, 0xf",
+    "cmp eax, {lmsw_set}",
+    "jne 4f",
+    "xor ax, ax",
+    "lmsw ax",
+    "smsw ax",
+    "and ax, 0xf",
+    "cmp ax, 1",
+    "jne 4f",
     // On AMD's and Hygon's processors, T3's checks under SVM end the run, in 32-bit protected mode
     // with the program's GDT and the checks' IDT, keeping the page's address in EDI.
     "cmp byte ptr [{vendor_flag}], 1",
@@ -606,6 +625,8 @@ global_asm!(
     dr7_set = const 0x700u32,
     dr6_init = const 0xffff_0ff0u32,
     dr7_init = const 0x400u32,
+    // CR0's PE, MP, and TS, which the bootstrap processor's LMSW sets.
+    lmsw_set = const 0xbu32,
     gdtr = const GDTR,
     far32 = const FAR32,
     far64 = const FAR64,

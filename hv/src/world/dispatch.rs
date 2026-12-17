@@ -29,6 +29,7 @@ use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
 use hv_ept::child as ept;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
+use hv_partition::root::msr::Vendor;
 use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -168,13 +169,7 @@ fn run<K: RootBackend>(
     // The dispatch holds the slot that the bus names, and the VP's APIC side and IPIs go through
     // it. Its CPU is the binding's: this one. `vp` is below `MAX_VPS`, which a `u8` holds.
     const _: () = assert!(MAX_VPS <= 256);
-    let bus = ApicBus {
-        directory: vps,
-        partition,
-        vp: vp as u8,
-        cpu: binding.cpu,
-        kicks: &smp::VpKicks,
-    };
+    let bus = ApicBus::new(vps, partition, vp as u8, binding.cpu, &smp::VpKicks);
     // What the processor does by itself during the run, between the run loop's calls, is for the
     // child's partition until the dispatch ends (under SVM, its instruction fetch's memory and its
     // reentries' `shootdown::enter`), and then for the root's again.
@@ -676,12 +671,13 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         let mut inputs = unsafe { read_dirty(registers, dirty) };
         inputs.event = event;
         // The values must be ones that SetVpRegisters would take, which the port's verified check
-        // decides for the limits of the VP's CPUID table, which its record keeps (docs/abi.md,
-        // the register page).
+        // decides for the limits of the VP's CPUID table, which its record keeps, and for the
+        // directory's STAR rule, the backend's, which it keeps (docs/abi.md, the register page).
         let limits = rec.limits;
+        let star = self.vps.msr_rules().star_low_reserved;
         if !inputs.fields[..inputs.len]
             .iter()
-            .all(|&(name, value)| policy::check(&limits, name, value, Ghost::assume_new()))
+            .all(|&(name, value)| policy::check(&limits, name, value, star, Ghost::assume_new()))
         {
             self.bad = Status::INVALID_REGISTER_VALUE;
             return None;
@@ -867,6 +863,12 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
                 .is_some_and(|bit| self.policy & (1 << bit) != 0)
     }
 
+    fn syscfg(&self) -> bool {
+        // The root's backend runs children on its own CPUs: SVM's on AMD's and Hygon's, which have
+        // SYSCFG, and VMX's on Intel's, which don't (`backend::pick`).
+        matches!(K::VENDOR, Vendor::Amd)
+    }
+
     fn page_read(&self, msr: u32) -> u64 {
         let partition = u64::from(self.partition);
         if msr == MSR_GUEST_OS_ID {
@@ -914,6 +916,20 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
                 false
             }
         }
+    }
+
+    // No partition's hypercall policy lists a call until the policy's item (#2346), so the run
+    // serves none, and reads neither the VP's XMM registers nor a call's input until then.
+    fn fast_call(&self, _: u16) -> bool {
+        false
+    }
+
+    fn xmm(&self) -> [u128; 6] {
+        [0; 6]
+    }
+
+    fn read_input(&mut self, _: u64, _: u64, _: &mut [u8; 4096]) -> bool {
+        false
     }
 
     fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {

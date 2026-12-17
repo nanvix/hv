@@ -75,10 +75,16 @@ thread_local! {
     /// The CPUs for which the port requested a timer rearm during this call.
     static REARMS: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
     static RUNNER_KICKS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// The VP of `P` whose APIC side each runner kick takes, as the kicked runner would: the take
+    /// waits for a held lock, and the kick checks that the side already holds the event.
+    static KICKED_VP: Cell<Option<u64>> = const { Cell::new(None) };
     /// The bytes that the port last wrote to the root's RAM: a VP's register page.
     static WRITTEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    /// The reference TSC pages that the port wrote: their root page, sequence, and scale.
-    static TSC_PAGES: RefCell<Vec<(u64, u32, u64)>> = const { RefCell::new(Vec::new()) };
+    /// The directory of this thread's port.
+    static DIRECTORY: Cell<Option<&'static VpDirectory>> = const { Cell::new(None) };
+    /// The reference TSC pages that the port wrote: their root page, sequence, and scale, and the
+    /// reference TSC MSR that `P`'s directory words held as the port wrote the page.
+    static TSC_PAGES: RefCell<Vec<(u64, u32, u64, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The system's allocator, which counts the bytes that it hands out on each thread.
@@ -149,7 +155,8 @@ impl Blocks<Block> for Host {
     }
 
     unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64) {
-        TSC_PAGES.with_borrow_mut(|pages| pages.push((page, sequence, scale)));
+        let mirror = DIRECTORY.get().unwrap().reference_tsc(P.into());
+        TSC_PAGES.with_borrow_mut(|pages| pages.push((page, sequence, scale, mirror)));
     }
 
     fn cpuid(_: u32, _: u32) -> [u32; 4] {
@@ -166,6 +173,14 @@ impl Blocks<Block> for Host {
 
     fn kick_runner(cpu: usize) {
         RUNNER_KICKS.with_borrow_mut(|kicks| kicks.push(cpu));
+        if let Some(i) = KICKED_VP.get() {
+            on_side(DIRECTORY.get().unwrap(), i, |l| {
+                assert!(
+                    l.nmi || l.vlapic.pending().is_some(),
+                    "kicked before the event"
+                )
+            });
+        }
     }
 
     fn defer_tsc_rearms(words: &[u64], _: hv_vp::directory::rearm::RearmCpus) {
@@ -225,6 +240,7 @@ fn port_on(
     }
     let directory: &'static VpDirectory =
         Box::leak(Box::new(Directory::new(IDS.into(), cpus, RULES)));
+    DIRECTORY.set(Some(directory));
     let mut port = Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new());
     port.open(P);
     (port, directory, frames)
@@ -294,11 +310,13 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
 fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
     let (mut port, directory, frames) = port(0..0);
     let scale = u64::MAX / 100;
-    // A page at root page 5, a write that disables it, which writes no page, and one at 6.
+    // A page at root page 5, a write that disables it, which writes no page, and one at 6. The
+    // port writes each page before the directory's words take its MSR, so that a VP that reads the
+    // MSR there finds the page written.
     port.set_page_msrs(&frames, P, (0, 0), 0x5001, Some(5), None);
     port.set_page_msrs(&frames, P, (0, 0), 0x5000, None, None);
     port.set_page_msrs(&frames, P, (0, 0), 0x6001, Some(6), None);
-    assert_eq!(TSC_PAGES.take(), [(5, 1, scale), (6, 2, scale)]);
+    assert_eq!(TSC_PAGES.take(), [(5, 1, scale, 0), (6, 2, scale, 0x5000)]);
     assert_eq!(port.tsc_page_msr(P), 0x6001);
     assert_eq!(directory.reference_tsc(P.into()), 0x6001);
     // A write of the hypercall page's MSRs passes the reference TSC MSR that the port holds and no
@@ -316,7 +334,7 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         (page, 0x6001, 0x6001)
     );
     port.set_page_msrs(&frames, P, page, 0x6001, Some(6), None);
-    assert_eq!(TSC_PAGES.take(), [(6, 3, scale)]);
+    assert_eq!(TSC_PAGES.take(), [(6, 3, scale, 0x6001)]);
     // A new child in the slot starts over.
     port.close(P);
     port.open(P);
@@ -325,7 +343,7 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         (0, 0)
     );
     port.set_page_msrs(&frames, P, (0, 0), 0x7001, Some(7), None);
-    assert_eq!(TSC_PAGES.take(), [(7, 1, scale)]);
+    assert_eq!(TSC_PAGES.take(), [(7, 1, scale, 0)]);
 }
 
 /// IA32_APIC_BASE of the APIC side that VP `i` of `P`'s slot holds, if it holds one.
@@ -739,6 +757,7 @@ fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_
     let slot = directory.slot(P.into(), 1);
     let run = slot.run(slot.hold(CPU).unwrap(), CPU);
     on_side(directory, 1, |l| assert!(l.dirty));
+    KICKED_VP.set(Some(1));
     port.assert(P, 1, 0x51, ME);
     on_side(directory, 1, |l| {
         assert!(!l.dirty && l.vlapic.pending().is_none())
@@ -749,7 +768,12 @@ fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_
         assert!(l.nmi, "an NMI pends even off the bus");
         assert!(l.vlapic.set_apic_base(0xfee0_0800, 39));
         assert_eq!(l.vlapic.xapic_write(0xf, 0x1ff), Some(Effect::None));
+        l.nmi = false;
     });
+    assert_eq!(RUNNER_KICKS.take(), [CPU as usize]);
+    // With nothing else pending, the remote runner's kick must find this fresh vector.
+    port.assert(P, 1, 0x50, ME);
+    on_side(directory, 1, |l| assert_eq!(l.vlapic.pending(), Some(0x50)));
     assert_eq!(RUNNER_KICKS.take(), [CPU as usize]);
     port.assert(P, 1, 0x51, CPU as u32);
     on_side(directory, 1, |l| assert_eq!(l.vlapic.pending(), Some(0x51)));
@@ -763,7 +787,7 @@ fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_
     slot.park(run);
     port.assert(P, 1, 0x52, ME);
     on_side(directory, 1, |l| {
-        assert_eq!(l.vlapic.xapic_read(0x22), Some(0x6_0000), "IRR");
+        assert_eq!(l.vlapic.xapic_read(0x22), Some(0x7_0000), "IRR");
         assert_eq!(l.vlapic.xapic_read(0x1a), Some(0), "edge-triggered");
     });
     assert!(RUNNER_KICKS.take().is_empty(), "no runner");
@@ -1311,6 +1335,8 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     on_side(directory, 0, |l| assert!(!l.dirty));
     assert_eq!(port.get_apic(P, 0), apic_regs(0xfee0_0900, 0, 0, 0, 0));
     port.release();
+    // The pending NMI does not revive it: a dispatch still finds it shut down.
+    assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
 }
 
 #[test]
@@ -1423,6 +1449,14 @@ fn a_write_of_the_internal_activity_state_revives_a_shut_down_stage_b_vp() {
         slot.park(claim);
         on_side(directory, 0, |l| assert_eq!(l.activity, side));
     }
+}
+
+#[test]
+fn a_vmm_sets_no_star_bits_31_0_where_the_directorys_cpus_reserve_them() {
+    let (mut port, _, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE, false), Ok(()));
+    assert!(!port.check(P, 0, name::STAR.0, 0x0023_0010_0003_0004));
+    assert!(port.check(P, 0, name::STAR.0, 0x0023_0010_0000_0000));
 }
 
 #[test]

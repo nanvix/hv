@@ -75,6 +75,7 @@ use crate::apic::state::model::vlapic_wf;
 use crate::apic::state::spec::{reported, set as side_set};
 #[cfg(verus_only)]
 use crate::apic::{from_child, view_of};
+use crate::directory::count::CountProtocol;
 #[cfg(verus_only)]
 use crate::directory::slot::MAX_CPUS;
 use crate::directory::slot::{Claim, Observed, ShutRecord, Slot};
@@ -215,6 +216,10 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     /// (`Vps::handed`).
     #[allow(dead_code)]
     starts: Tracked<Map<nat, LocalHistory::history>>,
+    /// The right to write each partition slot's words in the directory (`Directory::set_words`),
+    /// which the port, under the table's lock, takes from the directory once.
+    #[allow(dead_code)]
+    writers: Tracked<Map<nat, CountProtocol::writing>>,
 }
 
 /// Stops hv on this CPU for good: the directory contradicts the port.
@@ -309,15 +314,15 @@ fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
 /// took a write since the port last marked it that wasn't a delivery. A caller passes `shut` only
 /// for VP `i` of partition `p` whose view in the port (`port`) is fresh (`spec::fresh`): the port
 /// holds the VP, or parked it shut itself, with a view that isn't stale. Then only a dispatch
-/// would make such a write, and none runs the VP: a dispatch makes those, by the dispatch's and its
-/// run's code, which is reviewed but not proven (#2302), only in the side of the slot that it
-/// holds, the one that its APIC bus names (`child::ApicBus::slot`). So that contradicts the port,
-/// as a slot that holds no side does. Any other VP's side may rightly be dirty, and the requirement
-/// keeps the stop from it: a VP that a dispatch may run; a VP that FinalizePartition's writes left
-/// dirty, until the port's first hold of it, which marks the side without a check (`side`); and a
-/// VP whose run shut it down, leaving the side dirty, which the glue parks shut with a stale view
-/// (`park_shut`), until the port's first hold of it refreshes the view from the side and marks it
-/// too. DeleteVp's VP is gone.
+/// would make such a write, and none runs the VP: a dispatch makes those only in the side of the
+/// slot that it holds, the one that its APIC bus names (`child::ApicBus::slot`), which its
+/// `child::HeldBus` keeps them to (#2302). So that contradicts the port, as a slot that holds no
+/// side does. Any other VP's side may rightly be dirty, and the requirement keeps the stop from it:
+/// a VP that a dispatch may run; a VP that FinalizePartition's writes left dirty, until the port's
+/// first hold of it, which marks the side without a check (`side`); and a VP whose run shut it
+/// down, leaving the side dirty, which the glue parks shut with a stale view (`park_shut`), until
+/// the port's first hold of it refreshes the view from the side and marks it too. DeleteVp's VP is
+/// gone.
 fn check_clean<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     shut: bool,
     dirty: bool,
@@ -769,7 +774,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// `P` with entry capabilities `caps` accept, and whose switched MSRs the directory's CPUs take
     /// by its rules (`record::spec::enterable`, `Directory::rules`): the children's CPUs' shared
     /// capabilities, and the rules that hv fixes when it starts the directory, which DispatchVp
-    /// checks the VPs by.
+    /// checks the VPs by. The set calls check STAR by the same rules (`abi::star_low_reserved`).
+    /// The port takes the right to write the words of each slot (`Directory::writer`), which
+    /// only one port can hold, and stops hv if another took it first.
     pub fn new<P: Processor>(
         directory: &'static Directory<Record<B>, M>,
         capacity: u16,
@@ -778,6 +785,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         requires
             directory.wf(),
             directory.cpus() <= MAX_CPUS,
+            directory.rules().star_low_reserved == abi::star_low_reserved(),
             capacity <= directory.len(),
             forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps()),
         ensures
@@ -795,10 +803,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         let mut pages: Vec<PageMsrs> = Vec::with_capacity(n);
         let mut keeps: Vec<(bool, bool)> = Vec::with_capacity(n);
         let mut tops: Vec<u32> = Vec::with_capacity(n);
+        let tracked mut writers: Map<nat, CountProtocol::writing> = Map::tracked_empty();
         let mut p: usize = 0;
         while p < n
             invariant
                 p <= n,
+                n <= directory.len(),
                 phases@.len() == p,
                 offsets@.len() == p,
                 pages@.len() == p,
@@ -807,8 +817,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 forall|q: int| 0 <= q < p ==> #[trigger] phases@[q] == directory::Phase::None,
                 forall|q: int| 0 <= q < p ==> #[trigger] keeps@[q] == (false, false),
                 forall|q: int| 0 <= q < p ==> #[trigger] tops@[q] == 0,
+                forall|q: nat|
+                    q < p ==> #[trigger] writers.contains_key(q) && directory.writes(q, writers[q]),
             decreases n - p,
         {
+            let writer = directory.writer(p as u64);
+            if writer.is_none() {
+                stop();
+            }
+            let Tracked(writer) = writer.unwrap();
+            proof {
+                writers.tracked_insert(p as nat, writer);
+            }
             phases.push(directory::Phase::None);
             offsets.push(0);
             pages.push(NO_PAGE_MSRS);
@@ -853,6 +873,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             msrs: Ghost(Map::empty()),
             enterable: Ghost(enterable::<P>(caps, directory.rules())),
             starts: Tracked(starts),
+            writers: Tracked(writers),
         };
         proof {
             assert forall|q: nat, i: nat| !#[trigger] c.present(q, i) by {
@@ -894,6 +915,45 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 cpus = self.directory.rearm_cpus(p as u64, top, _scan@);
             }
             M::defer_tsc_rearms(self.rearm_words.as_slice(), Ghost(cpus));
+        }
+    }
+
+    /// Sets those of partition `p`'s words in the directory that are given
+    /// (`Directory::set_words`), with the port's right to write them.
+    fn set_words(
+        &mut self,
+        p: u16,
+        offset: Option<u64>,
+        page: Option<(u64, u64)>,
+        reference_tsc: Option<u64>,
+    )
+        requires
+            old(self).writers_wf(),
+            p < old(self).phases@.len() <= old(self).directory.len(),
+        ensures
+            *final(self) == (Self { writers: final(self).writers, ..*old(self) }),
+            final(self).writers_wf(),
+            old(self).inv() ==> final(self).inv(),
+            old(self).keeps_wf() ==> final(self).keeps_wf(),
+    {
+        let ghost before = *self;
+        proof {
+            assert(self.writers@.contains_key(p as nat));
+        }
+        let tracked mut writer = self.writers.borrow_mut().tracked_remove(p as nat);
+        self.directory.set_words(p as u64, offset, page, reference_tsc, Tracked(&mut writer));
+        proof {
+            self.writers.borrow_mut().tracked_insert(p as nat, writer);
+            assert forall|q: nat|
+                q < self.phases@.len() implies #[trigger] self.writers@.contains_key(q)
+                && self.directory.writes(q, self.writers@[q]) by {
+                if q != p {
+                    assert(before.writers@.contains_key(q));
+                }
+            }
+            if before.inv() {
+                Self::lemma_unchanged(before, *self);
+            }
         }
     }
 
@@ -1141,7 +1201,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     closed spec fn wf(&self) -> bool {
-        self.inv() && self.keeps_wf()
+        self.inv() && self.keeps_wf() && self.writers_wf()
     }
 
     type Shut = Claim<Record<B>, M>;
@@ -1191,7 +1251,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.pages.set(p as usize, NO_PAGE_MSRS);
         self.keeps.set(p as usize, (false, false));
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
-        self.directory.set_words(p as u64, Some(0), Some((0, 0)), Some(0));
+        proof {
+            Self::lemma_writers_kept(before, *self);
+        }
+        self.set_words(p, Some(0), Some((0, 0)), Some(0));
         self.directory.set_msrs(p as u64, policy::default());
         self.directory.set_phase(p as u64, directory::Phase::Setup);
         proof {
@@ -1883,6 +1946,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         assert(frame_set(t).contains(f));
                     }
                     assert(retabled(fbefore, frames@, q, from, to));
+                    Self::lemma_writers_kept(before, *self);
                 }
                 Ok(())
             },
@@ -2099,6 +2163,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             proof {
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                Self::lemma_writers_kept(before, *self);
                 proofs::lemma_from_child(vp2.events, p as nat);
             }
             return Ok(());
@@ -2141,6 +2206,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proof {
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                    Self::lemma_writers_kept(before, *self);
                     proofs::lemma_from_child(vp2.events, p as nat);
                 }
                 Ok(())
@@ -2472,6 +2538,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 Self::lemma_held_frame(before, *self);
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                Self::lemma_writers_kept(before, *self);
                 proofs::lemma_from_child(vp.events, p as nat);
             }
             return (ok, Ghost(vp));
@@ -2543,6 +2610,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_writers_kept(before, *self);
             proofs::lemma_from_child(found_view.events, p as nat);
         }
         (ok, Ghost(found_view))
@@ -2669,6 +2737,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
                 proofs::lemma_from_child(vp.events, p as nat);
+                Self::lemma_writers_kept(before, *self);
             }
             return (ok, Ghost(vp));
         }
@@ -2716,6 +2785,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_writers_kept(before, *self);
             proofs::lemma_from_child(found_view.events, p as nat);
         }
         (ok, Ghost(found_view))
@@ -2769,7 +2839,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             return;
         }
         let ghost before = *self;
-        self.directory.set_words(p as u64, Some(offset), None, None);
+        self.set_words(p, Some(offset), None, None);
         self.rearm_tsc(p);
         self.offsets.set(p as usize, offset);
         proof {
@@ -2807,7 +2877,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             // SAFETY: the partition table checked that `tsc_page` is the root's RAM.
             unsafe { M::write_tsc_page(tsc_page, msrs.sequence, time::scale(M::tsc_frequency())) }
         }
-        self.directory.set_words(p as u64, offset, Some(page), Some(reference_tsc));
+        self.set_words(p, offset, Some(page), Some(reference_tsc));
         match offset {
             Some(offset) if self.offsets[p as usize] != offset => {
                 self.rearm_tsc(p);
@@ -2835,7 +2905,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(self.entry_wf(p as nat, i as nat));
         }
         let limits = self.limits(p, i);
-        policy::check(&limits, n, value, Ghost(self.vps_of(p as nat)[i as nat].cpuid))
+        let star_low_reserved = self.directory.msr_rules().star_low_reserved;
+        policy::check(
+            &limits,
+            n,
+            value,
+            star_low_reserved,
+            Ghost(self.vps_of(p as nat)[i as nat].cpuid),
+        )
     }
 
     fn set(&mut self, p: u16, i: u32, n: u32, value: u128) {

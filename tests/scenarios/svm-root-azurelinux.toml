@@ -2,17 +2,16 @@
 # Licensed under the MIT License.
 
 # root-azurelinux under SVM (docs/architecture/svm-backend.md, step 3): hv boots the Azure Linux root
-# disk through the `svm-root` switch alone, the root's production build under SVM, and loads and starts
+# disk in its default build, which picks SVM on AMD's processors, and loads and starts
 # its kernel in the root's NPT and VMCB. The root boots as in root-azurelinux to multi-user.target on
 # four CPUs, and root-azurelinux/hv-test.sh makes the same checks. Under WHPX on an AMD host, hv makes
 # the root's x2APIC TPR writes, which WHPX's nested SVM doesn't complete (docs/testing.md). The KVM
-# lane's AMD jobs run it when a dispatch names it: there the root's timer doesn't tick yet (#2144).
+# lane's AMD jobs run it too, where the root's CPUID view hides the TSC-deadline timer (#2144).
 timeout-secs = 600
 debug-exit = 0x72
 svm = true
 smp = 4
 memory-mib = 4096
-hv-features = ["svm-root"]
 qemu-args = [
     "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
     "-netdev", "user,id=net1", "-device", "e1000e,netdev=net1",

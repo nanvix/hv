@@ -138,7 +138,9 @@ pub trait Blocks<B: ControlBlock> {
     /// reports (hv-spec's `Platform::tsc_frequency`).
     fn tsc_frequency() -> u64;
 
-    /// Interrupts a remote runner observed after an accepted addressed delivery released the side.
+    /// Interrupts directory CPU `cpu`, a remote runner observed after an accepted addressed
+    /// delivery released the side. It only signals `cpu` and returns without waiting for it: the
+    /// partition table may still be locked, and `cpu` may need that lock to leave its run.
     fn kick_runner(cpu: usize);
 
     /// Adds the mask to the kicks deferred until the table unlocks. Bit `b` of word `w` names

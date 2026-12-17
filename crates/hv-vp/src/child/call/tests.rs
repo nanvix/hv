@@ -7,7 +7,9 @@ use std::vec::Vec;
 
 use vstd::prelude::Ghost;
 
+use super::flush::{Call, decode, span};
 use super::*;
+use hv_abi_verus::tlfs::{SPARSE_4K, flush_flags};
 
 const FAST: u64 = 1 << 16;
 
@@ -111,5 +113,227 @@ fn a_memory_call_needs_its_input_in_one_page_at_an_aligned_address() {
         input_span(&r, 512, g),
         Err(status::INVALID_HYPERCALL_INPUT.0),
         "the room is checked before the alignment"
+    );
+}
+
+/// A 64-bit memory-form call with code `code` and its control word's other fields `fields`, its
+/// input at 0x5000.
+fn flush(code: u64, fields: u64) -> CallRegs {
+    CallRegs {
+        rcx: code | fields,
+        rdx: 0x5000,
+        ..regs(true)
+    }
+}
+
+/// The control word's rep count `count` and rep start index `start`.
+fn reps(count: u64, start: u64) -> u64 {
+    count << 32 | start << 48
+}
+
+/// A flush's input: its address space, `flags`, and processor `mask`, then `rest`.
+fn input(flags: u64, mask: u64, rest: &[u64]) -> Vec<u8> {
+    [0x1000, flags, mask]
+        .iter()
+        .chain(rest)
+        .flat_map(|w| w.to_le_bytes())
+        .collect()
+}
+
+fn failed(status: hv_abi_verus::hypercall::Status, reps: u16) -> Call {
+    Call::Failed {
+        status: status.0,
+        reps,
+    }
+}
+
+#[test]
+fn a_call_that_is_no_flush_fails_with_invalid_hypercall_code() {
+    let g = Ghost::assume_new();
+    assert_eq!(
+        span(&flush(0x0005, 0), g),
+        Err(failed(status::INVALID_HYPERCALL_CODE, 0))
+    );
+}
+
+#[test]
+fn a_space_flush_reads_three_words_and_flushes_its_mask_or_all_processors() {
+    let g = Ghost::assume_new();
+    let r = flush(0x0002, 0);
+    assert_eq!(span(&r, g), Ok(Some((0x5000, 24))));
+    let mask = 1 << 63 | 0b101;
+    assert_eq!(
+        decode(&r, &input(0, mask, &[]), g),
+        Call::Flush {
+            targets: [mask, 0, 0, 0],
+            all: false,
+            reps: 0
+        }
+    );
+    let flags = flush_flags::ALL_PROCESSORS
+        | flush_flags::NON_GLOBAL_MAPPINGS_ONLY
+        | flush_flags::USE_TARGET_VTL
+        | flush_flags::TARGET_VTL_0;
+    assert_eq!(
+        decode(&r, &input(flags, 0, &[]), g),
+        Call::Flush {
+            targets: [0; 4],
+            all: true,
+            reps: 0
+        }
+    );
+}
+
+#[test]
+fn a_list_flush_reads_a_word_per_rep_and_completes_them_all() {
+    let g = Ghost::assume_new();
+    let r = flush(0x0003, reps(2, 1));
+    assert_eq!(span(&r, g), Ok(Some((0x5000, 40))));
+    assert_eq!(
+        decode(&r, &input(0, 0b10, &[0x7000, 0x8000]), g),
+        Call::Flush {
+            targets: [0b10, 0, 0, 0],
+            all: false,
+            reps: 2
+        }
+    );
+}
+
+#[test]
+fn a_flush_with_a_malformed_control_word_fails_with_invalid_hypercall_input() {
+    let g = Ghost::assume_new();
+    for r in [
+        flush(0x0003, reps(0, 0)),
+        flush(0x0003, reps(2, 2)),
+        flush(0x0002, reps(1, 0)),
+        flush(0x0002, reps(0, 1)),
+        flush(0x0002, 1 << 17),
+        flush(0x0003, reps(1, 0) | 1 << 17),
+    ] {
+        assert_eq!(
+            span(&r, g),
+            Err(failed(status::INVALID_HYPERCALL_INPUT, 0)),
+            "{:#x}",
+            r.rcx
+        );
+    }
+}
+
+#[test]
+fn an_ex_flush_reads_its_header_with_the_set_and_its_variable_header() {
+    let g = Ghost::assume_new();
+    assert_eq!(span(&flush(0x0013, 2 << 17), g), Ok(Some((0x5000, 48))));
+    assert_eq!(
+        span(&flush(0x0014, 1 << 17 | reps(3, 0)), g),
+        Ok(Some((0x5000, 64)))
+    );
+}
+
+#[test]
+fn a_flush_with_a_refused_flag_fails_with_invalid_parameter_at_its_start_index() {
+    let g = Ghost::assume_new();
+    let r = flush(0x0003, reps(3, 2));
+    for flag in [flush_flags::TARGET_VTL_1, 1 << 5, 1 << 63] {
+        assert_eq!(
+            decode(&r, &input(flag, 1, &[0, 0, 0]), g),
+            failed(status::INVALID_PARAMETER, 2),
+            "{flag:#x}"
+        );
+    }
+}
+
+#[test]
+fn a_fast_flush_passes_its_words_in_registers_and_at_most_what_they_hold() {
+    let g = Ghost::assume_new();
+    let mut r = flush(0x0002, FAST);
+    r.r8 = flush_flags::ALL_PROCESSORS;
+    r.xmm[0] = 0x9;
+    assert_eq!(span(&r, g), Ok(None));
+    assert_eq!(
+        decode(&r, &[], g),
+        Call::Flush {
+            targets: [0x9, 0, 0, 0],
+            all: true,
+            reps: 0
+        }
+    );
+    assert_eq!(span(&flush(0x0003, FAST | reps(11, 0)), g), Ok(None));
+    assert_eq!(
+        span(&flush(0x0003, FAST | reps(12, 0)), g),
+        Err(failed(status::INVALID_HYPERCALL_INPUT, 0)),
+        "15 words"
+    );
+    let mut r = regs(false);
+    r.rax = 0x0002 | FAST;
+    r.rdx = 0;
+    assert_eq!(
+        span(&r, g),
+        Err(failed(status::INVALID_HYPERCALL_INPUT, 0)),
+        "the 32-bit form's 2 words"
+    );
+}
+
+#[test]
+fn an_ex_flush_takes_each_bank_that_its_set_has_from_the_variable_header_in_order() {
+    let g = Ghost::assume_new();
+    let r = flush(0x0013, 2 << 17);
+    assert_eq!(span(&r, g), Ok(Some((0x5000, 48))));
+    assert_eq!(
+        decode(&r, &input(0, SPARSE_4K, &[0b101, 0x81, 1 << 63]), g),
+        Call::Flush {
+            targets: [0x81, 0, 1 << 63, 0],
+            all: false,
+            reps: 0
+        },
+        "banks 0 and 2"
+    );
+    assert_eq!(
+        decode(&r, &input(0, SPARSE_4K, &[0b1_1000, 0x2, 0x4]), g),
+        Call::Flush {
+            targets: [0, 0, 0, 0x2],
+            all: false,
+            reps: 0
+        },
+        "bank 4's VPs, from index 256 up, can't exist"
+    );
+    let r = flush(0x0014, 1 << 17 | reps(2, 1));
+    assert_eq!(
+        decode(&r, &input(0, SPARSE_4K, &[0b10, 0x8, 0x7000, 0x8000]), g),
+        Call::Flush {
+            targets: [0, 0x8, 0, 0],
+            all: false,
+            reps: 2
+        }
+    );
+}
+
+#[test]
+fn an_ex_flush_whose_set_isnt_sparse_or_doesnt_match_its_header_fails_with_invalid_parameter() {
+    let g = Ghost::assume_new();
+    let r = flush(0x0014, 1 << 17 | reps(3, 2));
+    for (format, banks) in [(1, 0b1), (SPARSE_4K, 0b11), (SPARSE_4K, 0)] {
+        assert_eq!(
+            decode(&r, &input(0, format, &[banks, 1, 0, 0, 0]), g),
+            failed(status::INVALID_PARAMETER, 2),
+            "{format} {banks:#b}"
+        );
+    }
+}
+
+#[test]
+fn a_fast_ex_flush_passes_its_set_in_xmm_registers() {
+    let g = Ghost::assume_new();
+    let mut r = flush(0x0013, FAST | 1 << 17);
+    r.r8 = 0;
+    r.xmm[0] = 0b100 << 64 | SPARSE_4K as u128;
+    r.xmm[1] = 0x30;
+    assert_eq!(span(&r, g), Ok(None));
+    assert_eq!(
+        decode(&r, &[], g),
+        Call::Flush {
+            targets: [0, 0, 0x30, 0],
+            all: false,
+            reps: 0
+        }
     );
 }

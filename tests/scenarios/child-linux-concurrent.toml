@@ -14,8 +14,8 @@
 #
 # This needs what child-linux needs, and hv's room for three children.
 timeout-secs = 600
-# Under KVM, the driver waits 4 times as long for the children (child-linux/timeouts-kvm.sh).
-kvm-timeout-secs = 1500
+# Under KVM, the driver waits twice as long for the children (child-linux/timeouts-kvm-short.sh).
+kvm-timeout-secs = 900
 debug-exit = 0x72
 vmx = true
 smp = 4
@@ -32,7 +32,7 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 'child/initramfs.img' = "target/images/minimal/initramfs.img"
 
 [esp.kvm-files]
-'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm-short.sh"
 
 [root]
 disk = "target/images/root.raw"

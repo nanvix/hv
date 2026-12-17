@@ -34,19 +34,22 @@ verus! {
 
 impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
     pub open spec fn wf(&self) -> bool {
-        self.directory.wf() && self.partition < self.directory.len() && self.cpu
-            < self.directory.cpus()
+        self.directory().wf() && self.partition() < self.directory().len() && self.cpu()
+            < self.directory().cpus()
     }
 
     /// The key of the slot of the bus's VP (`ApicBus::slot`).
     pub open spec fn key(&self) -> nat {
-        key(self.partition as nat, self.vp as nat)
+        key(self.partition() as nat, self.vp() as nat)
     }
 
     /// `claim` is the bus's VP's, in its slot (`ApicBus::slot`).
     pub open spec fn holds(&self, claim: Claim<R, M>) -> bool {
         &&& claim.wf()
-        &&& claim.instance_id() == self.directory.run_id(self.partition as nat, self.vp as nat)
+        &&& claim.instance_id() == self.directory().run_id(
+            self.partition() as nat,
+            self.vp() as nat,
+        )
         &&& claim.key() == self.key()
     }
 
@@ -60,9 +63,9 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         trace: Option<Trace>,
     ) -> bool {
         match o {
-            Outcome::Written(Effect::Ipi(icr)) => trace matches Some(t) && self.directory.sent(
-                self.partition,
-                self.vp,
+            Outcome::Written(Effect::Ipi(icr)) => trace matches Some(t) && self.directory().sent(
+                self.partition(),
+                self.vp(),
                 icr,
                 true,
                 reported(wake),

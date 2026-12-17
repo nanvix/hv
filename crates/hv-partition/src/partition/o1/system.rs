@@ -17,7 +17,8 @@
 //! - hv's entry into a CPU's guest (`lemma_system_run`), after which the CPU's context's tags stand
 //!   for its partition's root, as the guest's fills need;
 //! - a CPU's fill of its cache (`lemma_system_fill`) or eviction from it (`lemma_system_evict`);
-//! - hardware's writes, guests' and devices' (`lemma_system_writes`);
+//! - a trace of hardware's writes, guests' and devices', each judged by its hardware model at the
+//!   memory of its time (`lemma_system_writes`);
 //! - an IOMMU's fill of its caches (`lemma_system_unit_fill`) or eviction from them
 //!   (`lemma_system_unit_evict`).
 //!
@@ -39,7 +40,7 @@ use hv_spec::system::proofs::lemma_init;
 use vstd::prelude::*;
 
 use super::super::spec::pends;
-use super::memory::hardware_wrote;
+use super::memory::{hardware_write, hardware_writes};
 use super::takeover::{Takeover, taken};
 use super::units::with_unit;
 use super::*;
@@ -65,15 +66,45 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.ept_undropped(p, self.ept_history(p), self.ept_rta(p), s, s)
     }
 
+    /// CPU `c` of `st` has a state in `s`, and if it runs a partition in `s`, then either:
+    /// - it runs the partition that `st` says, in context `ctxs(c)`, the one of its next or last VM
+    ///   entry, with that partition's pointer, `eptp`, and hv-spec's CPU is the protocol's; or
+    /// - hv-spec took it back to the root at its dispatch's park, while `s` still has it inside
+    ///   the child, until its next enter. It runs hv then: it fills nothing and writes as no guest
+    ///   (`hardware_wrote`), so nothing is asked of its context or of hv-spec's view of its cache
+    ///   but hv-spec's invariant.
+    pub open(super) spec fn running_ok<C: CacheModel>(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
+        eptp: spec_fn(PartitionId) -> u64,
+        c: CpuId,
+    ) -> bool {
+        &&& s.local.contains_key(c)
+        &&& s.local[c].phase is Inside ==> {
+            ||| {
+                &&& st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode)
+                &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
+                &&& C::ptr(ctxs(c)) == eptp(st.running(c).partition)
+            }
+            ||| {
+                &&& st.cpus[c].mode is Root
+                &&& s.local[c].phase != (Phase::Inside { p: ROOT })
+            }
+        }
+    }
+
     /// The machine between calls:
-    /// - the table refines `st`, whose invariant holds;
+    /// - the table `runs` `st`, whose invariant holds: `st` is the table's view with what the
+    ///   dispatches run laid over it;
     /// - `s` is a state of the shootdown protocol whose fields that the table's lock holds are the
     ///   table's;
-    /// - each CPU of `st` that runs a partition in `s` runs the partition that `st` says, in
-    ///   context `ctxs(c)`, the one of its next or last VM entry, with that partition's pointer,
-    ///   and hv-spec's CPU is the protocol's. A CPU between two partitions runs hv: it fills
-    ///   nothing with a nested root and writes as no guest, and hv-spec catches it up when it
-    ///   enters the next one. The pointers `eptp` name each partition's EPT;
+    /// - each CPU of `st` that runs a partition in `s` runs the partition that `st` says, or
+    ///   hv-spec took it back to the root at its dispatch's park (`running_ok`). A CPU between two
+    ///   partitions runs hv: it fills nothing with a nested root and writes as no guest, and
+    ///   hv-spec catches it up when it enters the next one. The pointers `eptp` name each
+    ///   partition's EPT;
     /// - what each CPU caches, `tlbs(c)`, is what its cache model `C` allows;
     /// - physical memory `pm` holds every table that hardware walks, and what each IOMMU caches,
     ///   `caches(i)`, is within bounds;
@@ -89,16 +120,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     ) -> bool {
-        &&& self.refines(st)
+        &&& self.runs(st)
         &&& inv(st)
         &&& protocol_ok(s)
         &&& self.agrees(s)
         &&& forall|c: CpuId| #[trigger]
-            st.cpus.contains_key(c) ==> s.local.contains_key(c) && (s.local[c].phase is Inside ==> {
-                &&& st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode)
-                &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
-                &&& C::ptr(ctxs(c)) == eptp(st.running(c).partition)
-            })
+            st.cpus.contains_key(c) ==> self.running_ok::<C>(st, s, ctxs, eptp, c)
         &&& self.eptps_ok::<C>(eptp, caps)
         &&& self.cpus_ok::<C>(s, tlbs, caps, eptp)
         &&& self.memory_ok::<C>(pm, caches)
@@ -135,7 +162,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
         requires
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             st.cpus.contains_key(c),
-            s.local[c].phase is Inside,
+            s.local[c].phase == (Phase::Inside { p: st.running(c).partition }),
             C::fill(pm, caps, ctxs(c), tlbs(c), tlb),
             C::current(tlbs(c), ctxs(c)),
         ensures
@@ -143,8 +170,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     {
         let p = st.running(c).partition;
         let l = s.local[c];
-        self.lemma_running(st, s, c, p);
-        self.lemma_cache_ok::<C>(st, s, tlbs, pm, caps, eptp, c, p);
+        self.lemma_running(self.unrun(st), s, c, p);
+        self.lemma_cache_ok::<C>(self.unrun(st), s, tlbs, pm, caps, eptp, c, p);
         self.lemma_fill_tags::<C>(s, c, p, caps, eptp);
         self.cpus.lemma_view();
         assert(l.ok(s.gens, s.last));
@@ -251,7 +278,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         requires
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             st.cpus.contains_key(c),
-            s.local[c].phase is Inside,
+            s.local[c].phase == (Phase::Inside { p: st.running(c).partition }),
             C::ptr(ctx) == eptp(st.running(c).partition),
             C::enters(tlbs(c), tlb, ctx),
         ensures
@@ -274,12 +301,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         C::lemma_enters(tlbs(c), tlb, ctx, |r: u64| cpu::paired::<C>(l, eptp, r));
         self.lemma_system_evict::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp, c, tlb);
         let ctxs2 = with_cpu(ctxs, c, ctx);
-        assert forall|d: CpuId| #[trigger] st.cpus.contains_key(d) implies s.local.contains_key(d)
-            && (s.local[d].phase is Inside ==> {
-            &&& st.cpus[d] == abs_cpu(s, self.history(), d, st.cpus[d].mode)
-            &&& s.local[d].phase == (Phase::Inside { p: st.running(d).partition })
-            &&& C::ptr(ctxs2(d)) == eptp(st.running(d).partition)
-        }) by {
+        assert forall|d: CpuId| #[trigger] st.cpus.contains_key(d) implies self.running_ok::<C>(
+            st,
+            s,
+            ctxs2,
+            eptp,
+            d,
+        ) by {
             if d != c {
                 assert(ctxs2(d) == ctxs(d));
             }
@@ -343,29 +371,73 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt<F = A::F>, I: Iommu, V: Vps> Part
     I,
     V,
 > {
-    /// Hardware's writes between calls, from physical memory `pm` to `pm2`, keep `system_ok`:
-    /// guests' and devices' writes miss every table, and a processor's own writes to the tables
-    /// that it walks leave them as they are (`lemma_writes`), and what the CPUs cache doesn't
-    /// depend on memory.
+    /// A trace of hardware's writes between calls (`hardware_writes`), from physical memory
+    /// `pms[0]`, keeps `system_ok`. Each step changes only what `hardware_wrote` allows at the
+    /// memory before it (`lemma_hardware_write`): guests' and devices' writes miss every table, and
+    /// a processor's own writes to the tables that it walks leave them as they are
+    /// (`lemma_writes`), and what the CPUs cache doesn't depend on memory.
     pub proof fn lemma_system_writes<C: CacheModel<F = A::F>>(
         &self,
         st: State,
         s: ShootdownProtocol::State,
         tlbs: spec_fn(CpuId) -> C::State,
         ctxs: spec_fn(CpuId) -> C::Ctx,
-        pm: PhysMem,
         caches: spec_fn(nat) -> I::Cache,
         caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
-        pm2: PhysMem,
+        pms: Seq<PhysMem>,
     )
         requires
-            self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
-            hardware_wrote::<C, I>(st, s, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
+            self.system_ok::<C>(st, s, tlbs, ctxs, pms[0], caches, caps, eptp),
+            hardware_writes::<C, I>(st, s, self.domain(), pms, caps, tlbs, ctxs, caches),
         ensures
-            self.system_ok::<C>(st, s, tlbs, ctxs, pm2, caches, caps, eptp),
+            self.system_ok::<C>(st, s, tlbs, ctxs, pms.last(), caches, caps, eptp),
+        decreases pms.len(),
     {
-        self.lemma_writes::<C>(st, s, tlbs, pm, pm2, caps, eptp, ctxs, caches);
+        if pms.len() > 1 {
+            let n = pms.len() - 1;
+            let pre = pms.subrange(0, n);
+            assert forall|k: int| 0 <= k < pre.len() - 1 implies #[trigger] hardware_write::<C, I>(
+                st,
+                s,
+                self.domain(),
+                pre[k],
+                pre[k + 1],
+                caps,
+                tlbs,
+                ctxs,
+                caches,
+            ) by {
+                assert(hardware_write::<C, I>(
+                    st,
+                    s,
+                    self.domain(),
+                    pms[k],
+                    pms[k + 1],
+                    caps,
+                    tlbs,
+                    ctxs,
+                    caches,
+                ));
+            }
+            assert(pre[0] == pms[0]);
+            self.lemma_system_writes::<C>(st, s, tlbs, ctxs, caches, caps, eptp, pre);
+            let pm = pms[n - 1];
+            assert(pre.last() == pm);
+            assert(hardware_write::<C, I>(
+                st,
+                s,
+                self.domain(),
+                pms[n - 1],
+                pms[(n - 1) + 1],
+                caps,
+                tlbs,
+                ctxs,
+                caches,
+            ));
+            self.lemma_hardware_write::<C>(st, s, tlbs, pm, pms[n], caps, eptp, ctxs, caches);
+            self.lemma_writes::<C>(st, s, tlbs, pm, pms[n], caps, eptp, ctxs, caches);
+        }
     }
 }
 
@@ -442,6 +514,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.system_ok::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp),
     {
         lemma_init(st);
+        self.lemma_unrun(st);
         // hv-spec's initial state has the root alone, so the table has no child.
         assert forall|p: PartitionId| #[trigger] self.ept_partition(p) implies self.settled(p) by {
             if p != ROOT {

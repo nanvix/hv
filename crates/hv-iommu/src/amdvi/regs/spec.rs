@@ -11,7 +11,8 @@ verus! {
 
 /// The features that the Extended Feature Registers `efr` and `efr2` report (MMIO 0030h and
 /// 01A0h): HATS in bits 11:10 of `efr`, where 00b, 01b, and 10b mean 4, 5, and 6 levels, IASup in
-/// bit 6, PCSup in bit 9, PerfOptSup in bit 45, and HTRangeIgnore in bit 11 of `efr2`.
+/// bit 6, PCSup in bit 9, PerfOptSup in bit 45, vIommuSup in bit 55, and HTRangeIgnore in bit 11
+/// of `efr2`.
 pub open spec fn features(efr: u64, efr2: u64) -> Features {
     let hats = (efr >> 10u64) & 3;
     Features {
@@ -23,6 +24,7 @@ pub open spec fn features(efr: u64, efr2: u64) -> Features {
         ia_sup: efr & 0x40 != 0,
         pc_sup: efr & 0x200 != 0,
         perf_opt_sup: efr & 0x2000_0000_0000 != 0,
+        viommu_sup: efr & 0x80_0000_0000_0000 != 0,
         ht_range_ignore: efr2 & 0x800 != 0,
     }
 }

@@ -735,6 +735,19 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         Self::lemma_bounds_kept(before, after);
     }
 
+    /// The port keeps the right to write each partition slot's words when it keeps the rights, its
+    /// slots, and the directory.
+    pub(super) proof fn lemma_writers_kept(before: Self, after: Self)
+        requires
+            before.writers_wf(),
+            after.writers == before.writers,
+            after.phases@.len() == before.phases@.len(),
+            after.directory == before.directory,
+        ensures
+            after.writers_wf(),
+    {
+    }
+
     /// The invariant holds after a new VP `i` of partition `p`, in setup, gets an entry that agrees
     /// with its view `vp`, and its four frames, which weren't the partition's, join the
     /// partition's metadata.

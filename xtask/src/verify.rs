@@ -1,6 +1,8 @@
 //! `cargo xtask verify`: Verus verification, one `cargo verus focus` run per verified crate
 //! (`[package.metadata.verus] verify = true`), as docs/verification.md prescribes.
 
+mod margins;
+
 use std::env::{self, consts::EXE_SUFFIX};
 use std::ffi::OsString;
 use std::iter;
@@ -13,6 +15,9 @@ use crate::{process, tools, trust};
 /// The environment variable behind `--threads`'s default, so that runs on a shared machine can
 /// leave CPUs to each other.
 const THREADS_VAR: &str = "HV_VERUS_THREADS";
+
+/// Verus's `--rlimit` without the option: a crate without a budget's.
+const VERUS_RLIMIT: u64 = 10;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -32,6 +37,10 @@ pub struct Args {
     /// either, Verus uses one per CPU
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     threads: Option<u32>,
+    /// Report each function's largest query as a share of its crate's budget: list those above
+    /// 70%, and fail for one above 80% unless its crate's `above-margin` names it
+    #[arg(long)]
+    margins: bool,
     /// More options for Verus, after `--`: for example `-- -V spinoff-all`
     #[arg(last = true, value_name = "VERUS_OPTIONS")]
     verus_options: Vec<String>,
@@ -91,9 +100,15 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         ]);
         cargo.args(["--check-toolchain", "--target", VERIFIED_TARGET, "--"]);
         cargo.args(verus_args(args, package.rlimit, threads, no_cheating));
-        commands.push(cargo);
+        let budget = args.rlimit.or(package.rlimit).unwrap_or(VERUS_RLIMIT);
+        commands.push((package, budget, cargo));
     }
-    process::run_all(commands)
+    if args.margins {
+        let logs = workspace.root.join("target").join("margins");
+        let options = args.verus_options.join(" ");
+        return margins::run(commands, &logs, &z3, &options, args.verify_module.is_none());
+    }
+    process::run_all(commands.into_iter().map(|(_, _, cargo)| cargo).collect())
 }
 
 /// The Verus options of one crate's run, given the crate's budget (`rlimit`) and whether it can

@@ -93,6 +93,9 @@ pub struct Directory {
     pub states: BTreeMap<(u16, u32), Vec<u8>>,
     /// The root's pages, by page number, as hv reads and writes them; the others read as zeros.
     pub root: RefCell<BTreeMap<u64, Page>>,
+    /// The hypercall pages that hv wrote, in order: the root page, and how many word writes
+    /// (`word_writes`) came before it.
+    pub hypercall_pages: RefCell<Vec<(u64, usize)>>,
 }
 
 /// The size of the double's XSAVE states: the legacy area, the XSAVE header, and AVX's state.
@@ -602,6 +605,9 @@ impl Vps for Directory {
         let mut bytes = [tlfs::INT3; 4096];
         bytes[..code.len()].copy_from_slice(&code);
         self.root.borrow_mut().insert(page, bytes);
+        self.hypercall_pages
+            .borrow_mut()
+            .push((page, self.word_writes.len()));
     }
 
     fn write_state(

@@ -1,8 +1,8 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# The SVM backend's third stage (docs/architecture/svm-backend.md, step 3), through the `svm-root`
-# switch, with test-root: as root-smoke does under
+# The SVM backend's third stage (docs/architecture/svm-backend.md, step 3), with test-root, on AMD's
+# CPU, whose vendor picks SVM: as root-smoke does under
 # VMX, hv runs its small real-mode test guest as the root partition, here under SVM, on four CPUs
 # with AMD-V and nested paging, under TCG in CI and under WHPX on an AMD host. Every CPU with the
 # root role runs its root vCPU in a VMCB of its own, with the root's identity NPT and the root's
@@ -10,7 +10,7 @@
 # with SVM as the extension that CPUID must hide, starts the root APs' vCPUs through the x2APIC ICR,
 # which hv emulates, sets and clears an MTRR, turns the MTRRs off and on again as Linux does, with
 # an MSR read in between, whose bytes hv fetches through the root's NPT, uncacheable while they're
-# off, and brings each AP back with INIT and SIPI; it ends the
+# off, brings each AP back with INIT and SIPI, and enters protected mode with an LMSW; it ends the
 # run with 0x20, or with 0x21 if a check failed. The partition table holds children where the CPUs
 # have XSAVEC and XSAVES, under WHPX but not under TCG, so the scenario checks only that the table starts.
 # About a minute under TCG on a desktop, and up to three times that on CI's hosted runners.
@@ -18,7 +18,7 @@ timeout-secs = 300
 svm = true
 debug-exit = 0x20
 smp = 4
-hv-features = ["test-root", "svm-root"]
+hv-features = ["test-root"]
 
 [esp.files]
 'EFI/hv/hv.toml' = "tests/scenarios/smp-smoke/hv.toml"

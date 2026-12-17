@@ -2,8 +2,8 @@
 # Licensed under the MIT License.
 
 # child-linux under SVM (docs/architecture/svm-backend.md, "Scenarios and CI", stage 4): a minimal
-# Linux child boots under hv as in child-linux, with the Azure Linux root under SVM through the
-# `svm-root` switch alone, hv's production build there. hvdrv makes the root's hypercalls with
+# Linux child boots under hv as in child-linux, with the Azure Linux root under SVM in hv's default
+# build, which picks SVM on AMD's processors. hvdrv makes the root's hypercalls with
 # VMMCALL, OpenVMM's hv backend runs the child's VP through DispatchVp over hv-svm, and child-linux's
 # driver, with child-linux's lines, checks each step.
 #
@@ -16,7 +16,6 @@ debug-exit = 0x72
 svm = true
 smp = 4
 memory-mib = 4096
-hv-features = ["svm-root"]
 # A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
 qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 

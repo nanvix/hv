@@ -4,9 +4,9 @@
 //! A child's TLFS hypercall that hv handles itself (docs/abi.md, "Handled hypercalls"): how hv reads
 //! the call from the VP's registers and from its input page, in the TLFS's 64-bit form, or in its
 //! 32-bit form outside 64-bit mode, and how it returns from the call, as hv-spec's `abi::child`
-//! defines them after OpenVMM's hypercall dispatcher, `hv1_hypercall`. Nothing calls it until a
-//! fast path with hypercalls wires it into the run, so only its tests and the `child-call` fuzz
-//! target exercise it until then.
+//! defines them after OpenVMM's hypercall dispatcher, `hv1_hypercall`. The run calls it for a call
+//! that the partition's hypercall policy lists (`child::fast`), which no policy does until the
+//! policy's item (#2346), so only its tests and the `child-call` fuzz target exercise it until then.
 
 use vstd::prelude::*;
 
@@ -30,17 +30,20 @@ use crate::root::complete;
 #[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, long_mode};
 
+pub mod flush;
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(super) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
 
 #[cfg(verus_only)]
-use proofs::{lemma_code, lemma_control, lemma_fast_word, lemma_input, lemma_pair, lemma_result};
+use proofs::{
+    lemma_code, lemma_control, lemma_fast_word, lemma_input, lemma_model, lemma_pair, lemma_result,
+};
 #[cfg(verus_only)]
-use spec::{agrees, result_value, with_result};
+use spec::{agrees, model, of_guest, result_value, with_result};
 
 verus! {
 
@@ -60,6 +63,32 @@ pub struct CallRegs {
     pub rdi: u64,
     pub r8: u64,
     pub xmm: [u128; 6],
+}
+
+/// The registers that the child's VMCALL in `block` passes its call in (`spec::of_guest`), with
+/// XMM0 to XMM5 `xmm`, which the CPU holds while the VP runs.
+pub fn call_regs<B: ControlBlock>(block: &B, xmm: [u128; 6]) -> (r: CallRegs)
+    ensures
+        r == of_guest(block.guest(), xmm),
+        agrees(r, model(r)),
+{
+    let efer = block.reg(Reg::Efer);
+    let cs = block.reg(Reg::Attributes(Segment::Cs));
+    let r = CallRegs {
+        long_mode: efer & 0x400 != 0 && cs & 0x2000 != 0,
+        rax: block.reg(Reg::Gpr(0)),
+        rbx: block.reg(Reg::Gpr(3)),
+        rcx: block.reg(Reg::Gpr(1)),
+        rdx: block.reg(Reg::Gpr(2)),
+        rsi: block.reg(Reg::Gpr(6)),
+        rdi: block.reg(Reg::Gpr(7)),
+        r8: block.reg(Reg::Gpr(8)),
+        xmm,
+    };
+    proof {
+        lemma_model(r);
+    }
+    r
 }
 
 /// The 64-bit value that the 32-bit form passes in registers `high`:`low`: the low half of each.
