@@ -683,7 +683,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     TranslateGva (#700), GetVpRegisters and SetVpRegisters (#709, #715), and GetVpState and SetVpState (#791, #792);
     a VP's register page and XSAVE state under its hold (#707, #787 to #790); `VpCalls` for the partition table
     (#793); the register page rewritten after every call that changes a VP's state (#1085); and the Stats counters'
-    adapter (#686). The shut-down VPs' clause: hv-partition's port contract for them (#1028), with the model's clause
+    adapter (#686). The dispatcher's GET_VP_STATE states the bytes that it writes into the root pages that the input
+    lists, from the start of the first: hv-spec's `abi::encode::state_pages` for the call that the inputs decode to,
+    the XSAVE state (`Vps::write_state`, `xsave_state`) or a stage B VP's `APIC` state (`dwords(state_of(..))`), and
+    nothing when the call fails (`got_pages`, #2219). That the other root pages keep their bytes isn't proven, since
+    the model leaves memory contents out: it rests on the table's GET_VP_STATE writing root memory once, through the
+    VP port's `write_state` or `write_root`, at the first page that the call lists, by its code, which is reviewed.
+    hv-hypercall's `VpCalls::vp_call` doesn't carry the bytes, so `vmcall::handle`'s contract doesn't state them. The
+    shut-down VPs' clause: hv-partition's port contract for them (#1028), with the model's clause
     (#883, spec-model), whose stage B form lets IPIs change a shut-down VP's vLAPIC registers and add pending events,
     or drop a latched SIPI as an INIT latches, and keeps its other registers (#2159). hv-vp's VP port shows the
     events' bound through a dirty bit on the VP's APIC side, which every write but a delivery sets and the port's
