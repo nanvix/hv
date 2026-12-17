@@ -395,39 +395,38 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     hv-shootdown's `start_state` with `lemma_start_state` (`protocol_ok`), hv-vp's `Table::new` giving the port
     `start_state`'s view (`agrees`), `new`'s `mem_ok` on the EPT side, and `lemma_system_base`, `system_ok` at the
     start. The composition accounts for the base's premises from boot's state, in `main`'s order (#1533),
-    world-switch; review of that order, and the reconciliation of hv-spec's CPUs with the listed ones, stay open, and
-    H1 and its IOMMU analog at the start, and the empty cache of a listed CPU that never runs a guest, stay
-    hypotheses. The running clause's hv-spec side at a hold's end: the run loop may take each CPU inside a partition
-    to be the protocol's (`settle`), and the table refines that state, which keeps hv-spec's invariant
-    (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544), world-switch. The running clause's assembly at
-    a hold's end, from hv-spec's state that the call and the other CPUs' VP switches give, settled to the protocol's
-    view (`lemma_running_hold`, #1563), world-switch. Trusted rows vouch for each CPU's trace through a hold, naming
-    `o1::hold::build`'s steps (hv's caches through a hold, #1534, world-switch), and for each IOMMU's, naming
-    `o1::hold::units`' `unit_step` and `traced` (hv's IOMMUs through a hold, #1535, vtd-iommu, and hv's AMD IOMMUs
-    through a hold since A8d, #2037): the traces stay assumptions of the proofs.
+    world-switch; review of that order stays open, and H1 and its IOMMU analog at the start, and the empty cache of a
+    listed CPU that never runs a guest, stay hypotheses. The running clause's hv-spec side at a hold's end: the run
+    loop may take each CPU inside a partition to be the protocol's (`settle`), and the table refines that state,
+    which keeps hv-spec's invariant (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544), world-switch.
+    The running clause's assembly at a hold's end, from hv-spec's state that the call and the other CPUs' VP switches
+    give, settled to the protocol's view (`lemma_running_hold`, #1563), world-switch. Trusted rows vouch for each
+    CPU's trace through a hold, naming `o1::hold::build`'s steps (hv's caches through a hold, #1534, world-switch),
+    and for each IOMMU's, naming `o1::hold::units`' `unit_step` and `traced` (hv's IOMMUs through a hold, #1535,
+    vtd-iommu, and hv's AMD IOMMUs through a hold since A8d, #2037): the traces stay assumptions of the proofs. The
+    run loop's glue's remaining obligations (#2233), world-switch: a trusted row (hv's run loop through a hold)
+    states that each CPU's VP switch is taken at its `shootdown::enter` of the partition that it switches into, where
+    hv-spec enables it, and ordered with the hold's steps at that enter's generation check; that each CPU inside a
+    partition at a hold's end stayed or switched, its context being its last VM entry's until `enter` puts it inside
+    the next partition; that hv-spec's CPUs are the listed ones, of which only the protocol's members that run guests
+    make steps, the rest staying in `init`'s root VP outside every partition, as the 2026-12-05 ruling asked; and
+    which hv-spec steps each of the lock's holds outside VMCALLs takes, which `lemma_system_hold` then takes as a
+    VMCALL's, since each keeps `kept` (#1273): an MTRR write's two `Invalidate` steps of the root, which keep
+    hv-spec's invariant (hv-partition's `lemma_retyped_run`), and none for an MTRR read, `park_shut`, or the
+    DMA-fault drain. The rows of the root partition and of the DispatchVp glue link a switched CPU's block to the
+    running clause: the root's run loop enters the CPU's own root vCPU, whose nested root is the root EPT's, and
+    DispatchVp's `refresh` enters the dispatched VP of the child that it names, whose nested root CreateVp set to
+    that child's EPT root, which the child keeps while it lives. Which hv-spec step `page_msr`'s hold takes within
+    DispatchVp's sequence is #2231's.
 - **Open.**
-  - The rest of the run loop's induction. Of the running clause, the glue still owes: the order of the other CPUs' VP
-    switches during a hold, each taken at its `enter`, where hv-spec enables it; each CPU's case, stayed or switched,
-    with a CPU's context being its last VM entry's until `shootdown::enter` puts it inside the next partition; and a
-    switched CPU's VP and EPT pointer. Since #2375, TRUSTED.md states the pointer up to the block that the CPU enters:
-    the entry's EPT pointer names the root that `shootdown::enter` took, that block's nested root, which hv-vp's run
-    proves for a child's VP (`Host::refresh`'s precondition, in the DispatchVp glue's row) and the root's run loop
-    takes from its own block (`nested_root()`, in "hv's caches through a hold"). The rows don't state the link to
-    hv-spec's running clause yet: that the VP is one of the partition that the CPU enters, and that its block's nested
-    root is the root of that partition's EPT pointer (world-switch; #1525, which they waited for, is on main). It also
-    owes the reconciliation of hv-spec's CPUs, the root CPUs that run guests, with the CPUs that the protocol and
-    `Partitions::new` list, which the orchestrator ruled on 2026-12-05 to state over the protocol's member CPUs
-    (world-switch). H1 and the two timeline premises stay hypotheses. The induction also has to cover the lock's holds
-    outside VMCALLs: the DMA-fault drain, which changes no EPT, the root's MTRR writes, and DispatchVp's parking of a
-    shut-down VP (#1028), each of which keeps `kept` (#1273). #2233 tracks these three: the running clause's VP
-    switches, the CPU sets, and the holds outside VMCALLs. What other CPUs' fills read during a call needs no software
-    walk of a child's EPT by hv to span an acknowledgment of an unmap's wait, which the walk's shootdown hold-off gives
-    (`shootdown::withheld`, #929, world-switch). Physical memory changes only by the writes that a model allows; for
-    guests' writes and their walks', hv-partition still takes that as a premise (#2384). Two cases outside the joint
-    invariant, devices' writes and the IOMMUs' fills while a hide or reveal is midway, and DMA admitted before a hide's
-    drain, rest on hv-iommu's lemmas and the order of hv's steps (#2387). The IOMMUs' caches at takeover rest on boot's
-    traces, the units' in-order completion of the queue's descriptors, `Regs::new`'s handover assumption, and the threat
-    model's boot-time DMA assumption until every unit translates with hv's tables
+  - The rest of the run loop's induction. H1 and the two timeline premises stay hypotheses. What other CPUs' fills read
+    during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's wait, which the
+    walk's shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes only by the
+    writes that a model allows; for guests' writes and their walks', hv-partition still takes that as a premise (#2384).
+    Two cases outside the joint invariant, devices' writes and the IOMMUs' fills while a hide or reveal is midway, and
+    DMA admitted before a hide's drain, rest on hv-iommu's lemmas and the order of hv's steps (#2387). The IOMMUs'
+    caches at takeover rest on boot's traces, the units' in-order completion of the queue's descriptors, `Regs::new`'s
+    handover assumption, and the threat model's boot-time DMA assumption until every unit translates with hv's tables
     ([composition](composition.md#tlb-fills)).
   - VPIDs: the model has no guest-linear translations, so the rule for flushing within the VPID that children
     share is unverified. hv-vp's dispatch flushes it where another VP ran on the CPU last, the VP ran elsewhere since,
