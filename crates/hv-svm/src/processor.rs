@@ -45,6 +45,8 @@ use hv_virt::flush::Flush;
 #[cfg(verus_only)]
 use hv_virt::flush::spec::flushed;
 #[cfg(verus_only)]
+use hv_virt::guest::Reg;
+#[cfg(verus_only)]
 use hv_virt::guest::spec::Guest;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::GuestState;
@@ -380,14 +382,16 @@ impl<H> Runner<H> {
     /// 1. moves the VP's IA32_SPEC_CTRL to where the processor keeps it (`Block::adopt_spec_ctrl`);
     /// 2. clears GIF, then takes the processor's flush request and the block's ASID;
     /// 3. composes the entry, with the step's intercepts and INVLPGB's, takes the snapshot, fills
-    ///    the trampoline's switch, advances RIP past a software injection's instruction, and
-    ///    records the entry;
+    ///    the trampoline's switch, and keeps whether it switches IA32_DEBUGCTL, advances RIP past a
+    ///    software injection's instruction, and records the entry;
     /// 4. runs the guest (`Block::run`), and reports the VMRUN to the processor's ASIDs if it ran
     ///    past VMRUN's checks;
     /// 5. puts the snapshot back where the run left nothing to keep (`Ran`), and then gives up the
     ///    block's ASID, since the run may have cached translations, under it, of state that the
-    ///    put-back discards; otherwise it takes back the VP's IA32_SPEC_CTRL, and the clear of BTF
-    ///    that a #DB made in its IA32_DEBUGCTL, and settles the save area.
+    ///    put-back discards; otherwise it takes back the VP's IA32_SPEC_CTRL, and, where step 3
+    ///    switched IA32_DEBUGCTL, the clear of BTF that a #DB made there, and settles the save
+    ///    area. A step's run switches nothing (`Block::prepare_switch`), so its exit leaves the
+    ///    VP's IA32_DEBUGCTL as it was.
     ///
     /// It returns the snapshot from before the VMRUN, which the run path puts back where the exit's
     /// routing asks, and the block that it holds: as the caller left it, but for where the VP's
@@ -430,6 +434,9 @@ impl<H> Runner<H> {
                 &&& final(block).page().reserved_6e8 == r.2@.page().reserved_6e8
                 &&& final(block).spec_iret_step() == r.2@.spec_iret_step()
             },
+            r.0 is Exited && armed is Some ==> final(block).guest().reg(Reg::DebugCtl) == old(
+                block,
+            ).guest().reg(Reg::DebugCtl),
             r.0 matches Ran::Broken(e) ==> e is TripleFault || e is Unsupported,
             r.0 is Broken ==> final(block).asid_given_up(),
     {
@@ -447,6 +454,9 @@ impl<H> Runner<H> {
         let ghost taken = *block;
         let mut switch = self.cpu.switch(block.child(), block.spec_ctrl());
         block.prepare_switch(caps, armed.is_some(), &mut switch);
+        // `vmrun` says nothing of the switch's flags after the run, so the exit takes back
+        // IA32_DEBUGCTL only where this run switched it (`Block::conclude_switch`).
+        let debugctl = switch.debugctl;
         block.advance_for_injection(caps);
         let kick = if kick {
             self.kick.as_ref()
@@ -476,10 +486,8 @@ impl<H> Runner<H> {
         self.cpu.exited(a, code);
         let broken = if code == VMEXIT_SHUTDOWN {
             Some(Exit::TripleFault)
-        } else if code == VMEXIT_INVALID || !block.conclude_switch(&switch) || !block.settle(
-            &snapshot,
-            Ghost(taken),
-        ) {
+        } else if code == VMEXIT_INVALID || !block.conclude_switch(&switch, debugctl)
+            || !block.settle(&snapshot, Ghost(taken)) {
             Some(Exit::Unsupported { reason: code as u32 })
         } else {
             None
