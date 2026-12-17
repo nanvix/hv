@@ -152,7 +152,7 @@ pub trait Backend: Sized + 'static {
     unsafe fn wire(cpu: &mut Self::Cpu, partition: u16);
 }
 
-/// Intel's VMX (hv-vmx), the backend that runs the root on Intel's processors, and children with it.
+/// Intel's VMX (hv-vmx), the backend that runs the root and children on Intel's processors.
 pub struct Vmx;
 
 impl Backend for Vmx {

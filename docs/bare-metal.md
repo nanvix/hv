@@ -289,9 +289,9 @@ The refusals that real firmware may trip:
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
 - **The processor's virtualization.** hv picks its backend by the processor's vendor: VMX on Intel's, and SVM on
   AMD's and Hygon's. Where that backend can't run, hv runs without a root, and says why: `root EPT: none, VMX lacks
-  …` or `root NPT: none, SVM lacks …` for a processor without what the backend needs, as with SVM off in firmware
-  (VM_CR.SVMDIS), or `vmx: CPU N: unusable: …` for VT-x off in `IA32_FEATURE_CONTROL`; then `no root to run without
-  VMX` (or `SVM`). On another vendor's processor, it names the vendor and runs no root either.
+  …` or `root NPT: none, SVM lacks …`, then `no root to run`, for a processor without what the backend needs, as
+  with SVM off in firmware (VM_CR.SVMDIS); or `vmx: CPU N: unusable: …`, then `no root to run without VMX`, for VT-x
+  off in `IA32_FEATURE_CONTROL`. On another vendor's processor, it names the vendor and runs no root either.
 
 A refusal is a finding: record it in the table below without the machine's IDs, keep its log in private storage
 ([machine record](#machine-record)), and ask the owner before trying a workaround.
