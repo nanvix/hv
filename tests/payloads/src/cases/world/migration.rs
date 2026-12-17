@@ -16,7 +16,8 @@ use hv_abi::hypercall::Status;
 use hv_abi::run_page::RegisterPage;
 use hv_abi::vp::DispatchOutcome;
 
-use super::{dispatch, real_mode, registers, written};
+use super::{PORT, RUN, real_mode};
+use crate::child::dispatch;
 use crate::harness::Harness;
 use crate::{smp, x86};
 
@@ -44,7 +45,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         return;
     };
     let reset = real_mode(child, COUNT_IP);
-    let registers = registers();
+    let registers = RUN.registers();
     // SAFETY: as in `db_loop`. The counts start at 0.
     unsafe {
         let mut gp = (&raw const (*registers).gp).read_volatile();
@@ -69,7 +70,9 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         outcomes[k] = Some(outcome);
         // SAFETY: as in `db_loop`. RBX is the register page's fourth general register.
         let bx = unsafe { (&raw const (*registers).gp).read_volatile()[3] };
-        *count = written(outcome).map(|ax| (ax & 0xffff, bx & 0xffff));
+        *count = RUN
+            .written(PORT, outcome)
+            .map(|ax| (ax & 0xffff, bx & 0xffff));
     }
     if reset && counts == [Some((1, 1)), Some((2, 2)), Some((3, 3))] {
         h.check(what, true);
@@ -114,7 +117,7 @@ fn dispatch_away() {
 /// again, at most [`DISPATCHES`] times in all. The VP goes on where the dispatch left it. Returns
 /// the last dispatch's outcome, or the status that it failed with.
 fn run_vp(child: u64) -> Result<DispatchOutcome, Status> {
-    let mut outcome = dispatch(child);
+    let mut outcome = dispatch(child, 0);
     for _ in 1..DISPATCHES {
         if outcome != Ok(DispatchOutcome::INTERRUPTED) {
             break;
@@ -124,7 +127,7 @@ fn run_vp(child: u64) -> Result<DispatchOutcome, Status> {
         x86::sti();
         hint::spin_loop();
         x86::cli();
-        outcome = dispatch(child);
+        outcome = dispatch(child, 0);
     }
     outcome
 }
