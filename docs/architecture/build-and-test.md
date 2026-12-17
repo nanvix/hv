@@ -76,8 +76,9 @@ flowchart TB
 - Nesting needs QEMU's in-kernel APIC, the default under WHPX, so there's no split irqchip, and with it no
   interrupt remapping: `intel-iommu` does DMA remapping only.
 - QEMU's DMAR lists explicit device scopes, with no INCLUDE_PCI_ALL unit, so QEMU runs set hv's development-only
-  override of the catch-all check ([boot](boot.md#vt-d-first)); and its VT-d keeps a single fault record. Real
-  hardware may differ in both.
+  override of the catch-all check ([boot](boot.md#vt-d-first)); and its VT-d keeps a single fault record, so hv's
+  polling of several records runs only in hv-iommu's host tests, on a simulated unit. Real hardware may differ in
+  both.
 - QEMU's instruction emulator can't handle MMX, SSE, or AVX accesses to MMIO, so hv and its test payloads use
   scalar MMIO accesses.
 - QEMU's software emulator (TCG) can't emulate VT-x, so scenarios that need VT-x run under WHPX. Scenarios that

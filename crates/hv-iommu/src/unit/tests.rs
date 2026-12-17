@@ -6,7 +6,7 @@ use std::cell::Cell;
 use super::*;
 use crate::descriptor::{context_global, iotlb_global, wait};
 use crate::regs::sim::{IP, Pages, QEMU_CAP, QEMU_ECAP, QEMU_HAW_FIELD, QEMU_VER, Sim, Word};
-use crate::regs::{EPM, IM, PRS, SRTP, TE};
+use crate::regs::{EPM, IM, PFO, PRS, SRTP, TE};
 
 /// Takes over the simulated unit `sim`, with a queue whose waits write `word` and hv's root
 /// table at 0x7000.
@@ -119,6 +119,25 @@ fn drops_faults_recorded_before_the_takeover() {
         reason: 5,
     };
     assert_eq!(unit.take_fault(), Some(fault));
+}
+
+#[test]
+fn drops_the_faults_in_every_record_before_the_takeover() {
+    // A unit with four fault-recording registers (CAP_REG.NFR = 3), which recorded four faults and
+    // dropped a fifth.
+    let sim = Sim {
+        extra_cap: Cell::new(3 << 40),
+        ..Sim::default()
+    };
+    for source_id in [0x10, 0x18, 0x20, 0x28, 0x30] {
+        sim.record_fault(0x1000, 5 << 32 | source_id);
+    }
+    assert_eq!(sim.fsts.get(), PFO | fault::PPF);
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    assert_eq!(sim.fsts.get(), 0);
+    assert!(sim.frcd.iter().all(|record| record.get().1 >> 63 == 0));
+    assert_eq!(unit.take_fault(), None);
 }
 
 #[test]
