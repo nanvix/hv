@@ -3,12 +3,17 @@
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 
+use hv_mm::region::{Region, RegionKind};
+use hv_mm::table::build::Range;
+use hv_mm::table::{FrameTable, Owner};
+
 use super::*;
 use crate::amdvi::command::{all, completion_wait, devtab, domain_pages};
 use crate::amdvi::events::{Access, Event, Log};
 use crate::amdvi::regs::{self, CONTROL, DEV_TAB, EFR, EVENT_OVERFLOW};
 use crate::amdvi::sim::{Sim, Word};
 use crate::amdvi::unit::Regs;
+use crate::amdvi::viommu;
 use crate::mem::VtdMem;
 use crate::regs::sim::{HostFrames, host_clflush};
 
@@ -17,8 +22,9 @@ const TABLE: Layout = match Layout::from_size_align(0x20_0000, 0x1000) {
     Err(_) => panic!("table layout"),
 };
 
-/// EFR's IASup (bit 6), and HATS's reserved encoding (bits 11:10).
+/// EFR's IASup (bit 6), vIommuSup (bit 55), and HATS's reserved encoding (bits 11:10).
 const IA_SUP: u64 = 1 << 6;
+const VIOMMU_SUP: u64 = 1 << 55;
 const HATS_RESERVED: u64 = 3 << 10;
 
 /// The device table's 2 MBytes in host memory, at a 4-KByte-aligned host address.
@@ -71,6 +77,40 @@ fn bring_up<'a>(
     Result<AmdVi<&'a Sim, VtdMem, HostFrames>, Error>,
     HostFrames,
 ) {
+    let hv = [Frames {
+        start: 0x100,
+        end: 0x110,
+    }];
+    let over = Over {
+        viommu: false,
+        hv: &hv,
+        ones: Some(0x200),
+        bound: 0x800,
+    };
+    bring_up_over(sims, words, table, skew, sysmgt, over)
+}
+
+/// What `bring_up_over` brings AMD-Vi up over: whether each IOMMU's function has a vIOMMU block,
+/// and hv's runs, the page of all ones, and the bound, which `platform::start` takes.
+struct Over<'a> {
+    viommu: bool,
+    hv: &'a [Frames],
+    ones: Option<u64>,
+    bound: u64,
+}
+
+/// `bring_up`, over what `over` gives.
+fn bring_up_over<'a>(
+    sims: &'a [Sim],
+    words: &[Word],
+    table: &Table,
+    skew: u64,
+    sysmgt: &[u8],
+    over: Over,
+) -> (
+    Result<AmdVi<&'a Sim, VtdMem, HostFrames>, Error>,
+    HostFrames,
+) {
     let mut frames = HostFrames::new(2 * sims.len());
     let iommus = sims
         .iter()
@@ -84,6 +124,7 @@ fn bring_up<'a>(
                 regs: Regs::new(sim, true),
                 window: 0x4000,
                 hat_dis: false,
+                viommu: over.viommu,
                 mem,
                 frame,
                 // SAFETY: the frame is a host page, which `frames` keeps for as long as the
@@ -96,10 +137,6 @@ fn bring_up<'a>(
     // SAFETY: the tables' frames are host pages that only the domain uses.
     let mem = unsafe { VtdMem::new(0, host_clflush()) };
     let domain = Domain::new(mem, HostFrames::new(64), 3, 1 << 48).unwrap();
-    let hv = [Frames {
-        start: 0x100,
-        end: 0x110,
-    }];
     // SAFETY: each IOMMU has frames and a word of its own, in host memory, and the device table's
     // frames are host memory that only this test uses. The simulated IOMMUs read the pages only
     // while hv submits.
@@ -111,9 +148,9 @@ fn bring_up<'a>(
             dev_mem,
             table.base() + skew,
             sysmgt,
-            &hv,
-            Some(0x200),
-            0x800,
+            over.hv,
+            over.ones,
+            over.bound,
             Ghost::assume_new(),
         )
     };
@@ -287,4 +324,82 @@ fn takes_the_iommus_reports_in_iommu_order() {
         })
     );
     assert_eq!(amdvi.next_fault(), None);
+}
+
+/// Whether an IOMMU that walks the identity domain's 4-level tables at `table` reaches frame `f`
+/// (§2.2.3): through present entries (PR, bit 0), each naming the table one level down (Next
+/// Level, bits 11:9), down to one with Next Level 0, which maps a page.
+fn reaches(mut table: u64, f: u64) -> bool {
+    let addr = f << 12;
+    for level in (1..=4).rev() {
+        let at = table + ((addr >> (12 + 9 * (level - 1))) & 0x1ff) * 8;
+        // SAFETY: the domain's tables are host pages, which the `AmdVi` under test holds.
+        let entry = unsafe { (at as *const u64).read_volatile() };
+        if entry & 1 == 0 {
+            return false;
+        }
+        if entry & 0xe00 == 0 {
+            return true;
+        }
+        table = entry & 0x000f_ffff_ffff_f000;
+    }
+    unreachable!("a present entry at level 1 maps a page")
+}
+
+#[test]
+fn keeps_the_viommus_enabled_regions_out_of_the_domain() {
+    // An IOMMU with the vIOMMU, whose function's only capability is a vIOMMU block that enables
+    // the Virtual Function MMIO region at 256 MBytes and its Control region at 512 MBytes.
+    let sims = [sim(IA_SUP | VIOMMU_SUP)];
+    let mut config = sims[0].config.borrow_mut();
+    config.insert(viommu::COMMAND_STATUS, viommu::CAP_LIST);
+    config.insert(viommu::CAP_POINTER, 0x40);
+    config.insert(0x40, 0x0118_0009);
+    config.insert(0x40 + viommu::VF_LOW, 0x1000_0001);
+    config.insert(0x40 + viommu::CNTL_LOW, 0x2000_0001);
+    drop(config);
+    let blocks = viommu::find(&sims[0], 0x10).unwrap();
+    let kept = viommu::units(0x10, &blocks).unwrap();
+    // The frame table makes them hv's, as it makes the register windows, so the root's tables,
+    // which map only the root's frames and reserved ones, leave them out. RAM ends below them.
+    let ram = [Region {
+        start: 0,
+        pages: 0x1_0000,
+        kind: RegionKind::Ram,
+    }];
+    let image = [Range {
+        start: 0x100,
+        pages: 0x10,
+    }];
+    let frames = FrameTable::boot_iommu(&ram, 0x10_0000, &image, &[], &kept).unwrap();
+    for frame in [0x1_0000, 0x1_ffff, 0x2_0000, 0x2_03ff] {
+        assert_eq!(frames.owner(frame), Owner::Hv, "{frame:#x}");
+    }
+    // The identity domain, over the frames below the bound but the frame table's runs of hv's,
+    // leaves them out too.
+    let bound = 0x2_0800;
+    let hv: Vec<Frames> = (frames.runs(Owner::Hv, bound).iter())
+        .map(|run| Frames {
+            start: run.start,
+            end: run.start + run.pages,
+        })
+        .collect();
+    let words = [Word::alloc()];
+    let table = Table::alloc();
+    let sysmgt = vec![0u8; dte::ENTRIES as usize];
+    let over = Over {
+        viommu: !blocks.is_empty(),
+        hv: &hv,
+        ones: None,
+        bound,
+    };
+    let (started, _frames) = bring_up_over(&sims, &words, &table, 0, &sysmgt, over);
+    let _amdvi = started.unwrap();
+    let root = table.word(0, 0) & 0x000f_ffff_ffff_f000;
+    for frame in [0xffff, 0x2_0400, 0x2_07ff] {
+        assert!(reaches(root, frame), "{frame:#x}");
+    }
+    for frame in [0x100, 0x1_0000, 0x1_8000, 0x1_ffff, 0x2_0000, 0x2_03ff] {
+        assert!(!reaches(root, frame), "{frame:#x}");
+    }
 }

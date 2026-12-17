@@ -164,3 +164,33 @@ fn refuses_an_enabled_region_at_base_0() {
         );
     }
 }
+
+#[test]
+fn says_why_it_refuses() {
+    let lines = [
+        (
+            Refusal::List { device_id: 0x10 },
+            "the capability list of the IOMMU at DeviceID 0x0010 points into the configuration \
+             header or doesn't end within 48 capabilities",
+        ),
+        (
+            Refusal::Block {
+                device_id: 0x10,
+                offset: 0xec,
+            },
+            "the IOMMU at DeviceID 0x0010 has a vIOMMU block at 0xec, where the configuration \
+             ports don't reach its base registers",
+        ),
+        (
+            Refusal::Base {
+                device_id: 0x10,
+                control: true,
+            },
+            "firmware enabled the vIOMMU's Virtual Function Control MMIO region of the IOMMU at \
+             DeviceID 0x0010 at base 0",
+        ),
+    ];
+    for (refusal, line) in lines {
+        assert_eq!(refusal.to_string(), line);
+    }
+}
