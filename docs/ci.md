@@ -256,9 +256,9 @@ jobs' image list once the root's CPUID view stopped reporting the TSC-deadline t
 (#2144). `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface, whose VP index and reference time hv
 answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's opt-ins for them;
 `svm-child-linux-hv1`, which #2144 no longer blocks, isn't on the lane yet. `svm-root-dma-isolation`, the root
-payloads' DMA case under SVM over QEMU's AMD IOMMU, joined the SVM list on 2026-12-17, once the AMD jobs had a QEMU
-that it runs on ([below](#the-amd-jobs-qemu)) and lane runs RUN1, RUN2, and RUN3 had passed it on their AMD jobs
-(#2335).
+payloads' DMA case under SVM over QEMU's AMD IOMMU, joined the SVM list once the AMD jobs had a QEMU that it runs on
+([below](#the-amd-jobs-qemu)) and lane runs 49995299371, 49997997978, and 50000442379 had passed it on all their AMD
+jobs (#2335).
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
