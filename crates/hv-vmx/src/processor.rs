@@ -26,7 +26,7 @@
 //!
 //! `cached` is ghost state that tracks the EPT roots under which the processor may cache
 //! translations, exactly as hv-virt says: each entry adds the block's root, and each flush removes
-//! what it names.
+//! what it names. `linear` does the same for the VPIDs under which it may cache combined ones.
 
 use hv_hwspec::vmx::caps::VmxCaps;
 #[cfg(verus_only)]
@@ -39,7 +39,7 @@ use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
-use hv_virt::flush::spec::flushed;
+use hv_virt::flush::spec::{flushed, linear_flushed};
 #[cfg(verus_only)]
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
@@ -125,6 +125,11 @@ impl Cpu {
     /// `Processor::cached`.
     pub open(crate) spec fn spec_cached(&self) -> Set<u64> {
         self.tags@
+    }
+
+    /// `Processor::linear`.
+    pub open(crate) spec fn spec_linear(&self) -> Set<u64> {
+        self.vp_tags@
     }
 
     /// The controls with which `block` enters on this processor (`vmcs::spec::adopted`), with
@@ -653,6 +658,15 @@ impl Processor for Cpu {
         self.spec_cached()
     }
 
+    /// The VP tags under which the processor may cache combined translations: none once it's in
+    /// VMX operation (`cpu::enter`, whose INVEPT drops them for every VPID), then each block that
+    /// it entered and that no INVVPID or INVEPT all-context dropped since. A block's VPID is its
+    /// VP tag, or 0000H, which fails the entry checks, for a tag beyond 16 bits (`vmcs::adopt`).
+    /// hv-hwspec's `tlb::proofs::lemma_fill_keeps_within` and its neighbors show the update.
+    open spec fn linear(&self) -> Set<u64> {
+        self.spec_linear()
+    }
+
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
     }
@@ -753,6 +767,7 @@ impl Processor for Cpu {
             use_type_invariant(&*self);
         }
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
+        self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
         let ghost entered = block.vmcs.checked.controls;
         self.ready(block);
         let ghost prepared = *block;
@@ -809,13 +824,15 @@ impl Processor for Cpu {
 
     /// INVEPT and INVVPID single-context, falling back to all-context for a tag that they can't
     /// name, and INVEPT all-context, which drops the translations under every EPT root and VPID.
-    /// A fallback drops more than `f` names, while `cached` keeps the EPT roots that `f` doesn't
-    /// name, as hv-virt's exact update says: they remain an upper bound.
+    /// A fallback drops more than `f` names, while `cached` and `linear` keep the tags that `f`
+    /// doesn't name, as hv-virt's exact update says: they remain upper bounds. INVVPID all-context
+    /// spares VPID 0000H, which no entry uses: hv's controls enable VPIDs.
     fn flush(&mut self, f: Flush) {
         proof {
             use_type_invariant(&*self);
         }
         self.tags = Ghost(flushed(self.tags@, f));
+        self.vp_tags = Ghost(linear_flushed(self.vp_tags@, f));
         let named = match f {
             Flush::Partition(tag) => tag & 0xfff == 0 && invept(
                 InveptType::SingleContext,

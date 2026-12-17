@@ -11,6 +11,10 @@
 //! translations of the partitions bound to those tags (`spec::covers`). hv binds tags to
 //! partitions one to one and reuses a tag only once no CPU may cache under it (T4), so flushing a
 //! partition's tag is hv-spec's flush of that partition (`proofs::lemma_flush_partition`).
+//!
+//! hv tracks the VP tags under which each CPU may cache guest-linear translations the same way
+//! (`spec::linear_flushed`), so that hv-vp can show that a VP enters with its tag's translations
+//! dropped where it must.
 
 use vstd::prelude::*;
 

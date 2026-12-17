@@ -21,7 +21,8 @@
 //! translations, exactly as hv-virt says: none once hv has the processor here (`Runner::new`), then
 //! each block's root that an entry adds, until a flush removes what it names. A flush goes through
 //! the processor's ASIDs at once (`cpu::Cpu::flush`): it retires those that stand for what it
-//! names, so that no VMRUN uses them again before the processor flushes every ASID.
+//! names, so that no VMRUN uses them again before the processor flushes every ASID. `linear` does
+//! the same for the VP tags under which it may cache guest-linear translations.
 //!
 //! Each of an entry's VMRUNs (`Runner::enter_once`; svm-control-blocks.md, "Entry and exit") clears
 //! GIF before it takes the processor's flush request and the block's ASID, so that the NMI with
@@ -43,7 +44,7 @@ use hv_virt::caps as virt;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
-use hv_virt::flush::spec::flushed;
+use hv_virt::flush::spec::{flushed, linear_flushed};
 #[cfg(verus_only)]
 use hv_virt::guest::Reg;
 #[cfg(verus_only)]
@@ -88,6 +89,9 @@ pub struct Runner<H> {
     pub(crate) current: Option<u64>,
     /// The nested roots under which the processor may cache translations (`Processor::cached`).
     pub(crate) tags: Ghost<Set<u64>>,
+    /// The VP tags under which the processor may cache guest-linear translations
+    /// (`Processor::linear`).
+    pub(crate) vp_tags: Ghost<Set<u64>>,
     /// The physical address of the processor's host VMCB, which holds hv's state.
     pub(crate) host: u64,
     /// The processor's gate, if it has one: its entries enter a guest only while it holds 0.
@@ -145,6 +149,11 @@ impl<H> Runner<H> {
     /// `Processor::cached`.
     pub open(crate) spec fn spec_cached(&self) -> Set<u64> {
         self.tags@
+    }
+
+    /// `Processor::linear`.
+    pub open(crate) spec fn spec_linear(&self) -> Set<u64> {
+        self.vp_tags@
     }
 
     /// The processor's SVM capabilities (`Cpu::spec_caps`).
@@ -221,6 +230,7 @@ impl<H> Runner<H> {
             r.spec_entry_caps() == cpu.spec_caps()@,
             r.spec_current() is None,
             r.spec_cached() == Set::<u64>::empty(),
+            r.spec_linear() == Set::<u64>::empty(),
             r.spec_caps() == cpu.spec_caps(),
             r.spec_hsave() == cpu.spec_hsave(),
             r.spec_mitigations() == cpu.spec_mitigations(),
@@ -228,7 +238,17 @@ impl<H> Runner<H> {
         let mut cpu = cpu;
         cpu.flush(Flush::All);
         let paging = Paging::read();
-        Runner { cpu, wiring, current: None, tags: Ghost(Set::empty()), host, gate, kick, paging }
+        Runner {
+            cpu,
+            wiring,
+            current: None,
+            tags: Ghost(Set::empty()),
+            vp_tags: Ghost(Set::empty()),
+            host,
+            gate,
+            kick,
+            paging,
+        }
     }
 
     /// Gives the processor back, once no block is current on it, with the capabilities, index,
@@ -278,6 +298,7 @@ impl<H> Runner<H> {
             final(self).spec_entry_caps() == old(self).spec_entry_caps(),
             final(self).spec_current() == old(self).spec_current(),
             final(self).spec_cached() == old(self).spec_cached(),
+            final(self).spec_linear() == old(self).spec_linear(),
             final(self).spec_caps() == old(self).spec_caps(),
             final(self).spec_hsave() == old(self).spec_hsave(),
             final(self).spec_mitigations() == m,
@@ -305,6 +326,7 @@ impl<H> Runner<H> {
             final(self).spec_offer() == old(self).spec_offer(),
             final(self).spec_entry_caps() == old(self).spec_entry_caps(),
             final(self).spec_cached() == old(self).spec_cached(),
+            final(self).spec_linear() == old(self).spec_linear(),
             final(self).spec_current() == Some(old(block).placement().id),
             final(block).guest() == old(block).guest(),
             final(block).placement() == (Placement {
@@ -331,6 +353,7 @@ impl<H> Runner<H> {
             final(self).spec_offer() == old(self).spec_offer(),
             final(self).spec_entry_caps() == old(self).spec_entry_caps(),
             final(self).spec_cached() == old(self).spec_cached(),
+            final(self).spec_linear() == old(self).spec_linear(),
             final(self).spec_current() == if old(self).spec_current() == Some(
                 old(block).placement().id,
             ) {
@@ -368,12 +391,14 @@ impl<H> Runner<H> {
             final(self).spec_entry_caps() == old(self).spec_entry_caps(),
             final(self).spec_current() == old(self).spec_current(),
             final(self).spec_cached() == flushed(old(self).spec_cached(), f),
+            final(self).spec_linear() == linear_flushed(old(self).spec_linear(), f),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
     {
         self.cpu.flush(f);
         self.tags = Ghost(flushed(self.tags@, f));
+        self.vp_tags = Ghost(linear_flushed(self.vp_tags@, f));
     }
 
     /// Enters `block`'s guest once, as each of `Processor::enter`'s VMRUNs does, with step `armed`
@@ -396,6 +421,7 @@ impl<H> Runner<H> {
     /// It returns the snapshot from before the VMRUN, which the run path puts back where the exit's
     /// routing asks, and the block that it holds: as the caller left it, but for where the VP's
     /// IA32_SPEC_CTRL lives, its ASID, and the entry's words.
+    #[verifier::spinoff_prover]
     pub fn enter_once(&mut self, block: &mut Block, armed: Option<Armed>, kick: bool) -> (r: (
         Ran,
         Snapshot,
@@ -410,6 +436,7 @@ impl<H> Runner<H> {
             final(self).spec_entry_caps() == old(self).spec_entry_caps(),
             final(self).spec_current() == old(self).spec_current(),
             final(self).spec_cached() == old(self).spec_cached(),
+            final(self).spec_linear() == old(self).spec_linear(),
             forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
             forall|b: Block| #[trigger]
                 final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
@@ -534,6 +561,10 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.spec_cached()
     }
 
+    open spec fn linear(&self) -> Set<u64> {
+        self.spec_linear()
+    }
+
     open spec fn valid(&self, block: &Block) -> bool {
         self.spec_valid(block)
     }
@@ -579,9 +610,10 @@ impl<H: Port + Reentry> Processor for Runner<H> {
     }
 
     /// Runs the guest through as many VMRUNs as it takes (`enter::Runner::run`). The processor may
-    /// cache translations under the block's nested root from the first of them on.
+    /// cache translations under the block's nested root and VP tag from the first of them on.
     fn enter(&mut self, block: &mut Block) -> (info: ExitInfo) {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
+        self.vp_tags = Ghost(self.vp_tags@.insert(block.guest().vp_tag));
         self.run(block)
     }
 

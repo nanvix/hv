@@ -16,7 +16,7 @@ use crate::event::Injection;
 use crate::exit::ExitInfo;
 use crate::flush::Flush;
 #[cfg(verus_only)]
-use crate::flush::spec::flushed;
+use crate::flush::spec::{flushed, linear_flushed};
 #[cfg(verus_only)]
 use crate::guest::spec::{Guest, GuestState, ran};
 #[cfg(verus_only)]
@@ -49,6 +49,12 @@ pub trait Processor {
     /// updates them exactly, so a backend can't leave out a tag that the CPU may use: an entry
     /// adds the block's, and a flush removes what it names.
     spec fn cached(&self) -> Set<u64>;
+
+    /// The VP tags (`Guest::vp_tag`) under which the CPU may cache guest-linear translations
+    /// (VMX: VPIDs, which tag combined mappings; SVM: the VP tags that its ASIDs stand for). Each
+    /// operation updates them exactly, as for `cached`: an entry adds the block's, and a flush
+    /// removes what it names (`flush::spec::linear_flushed`).
+    spec fn linear(&self) -> Set<u64>;
 
     /// An entry of `block` on this CPU passes the backend's entry checks (T8; VMX: hv-hwspec's
     /// `vm_entry_checks_pass` for the CPU's capabilities, with VMLAUNCH or VMRESUME as the block's
@@ -149,6 +155,7 @@ pub trait Processor {
             final(self).caps() == old(self).caps(),
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).cached() == old(self).cached(),
+            final(self).linear() == old(self).linear(),
             final(self).current() == Some(old(block).placement().id),
             final(block).guest() == old(block).guest(),
             final(block).placement() == (Placement {
@@ -174,6 +181,7 @@ pub trait Processor {
             final(self).caps() == old(self).caps(),
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).cached() == old(self).cached(),
+            final(self).linear() == old(self).linear(),
             final(self).current() == if old(self).current() == Some(old(block).placement().id) {
                 None
             } else {
@@ -230,6 +238,7 @@ pub trait Processor {
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == old(self).cached().insert(old(block).guest().nested_root),
+            final(self).linear() == old(self).linear().insert(old(block).guest().vp_tag),
             final(block).placement() == (Placement {
                 launched: old(block).placement().launched || info.exit.entered(),
                 ..old(block).placement()
@@ -266,6 +275,7 @@ pub trait Processor {
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == flushed(old(self).cached(), f),
+            final(self).linear() == linear_flushed(old(self).linear(), f),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
             forall|b: Self::Block| #[trigger]
                 final(self).controls_ok(&b) == old(self).controls_ok(&b),
