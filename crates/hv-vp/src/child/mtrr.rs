@@ -34,10 +34,6 @@ use crate::record::spec::ready;
 use crate::root::spec::{completed, with_edx_eax};
 use crate::root::{complete, edx_eax};
 use crate::vps::policy::mtrr_allows;
-#[cfg(verus_only)]
-use crate::vps::regs::Loc;
-#[cfg(verus_only)]
-use crate::vps::regs::spec::name_of;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -82,12 +78,12 @@ pub fn slot(msr: u32) -> (r: Option<usize>)
     }
 }
 
-/// The TLFS name of the MTRR at index `k` of a VP's record's `mtrrs` (`vps::regs::spec::name_of`).
+/// The TLFS name of the MTRR at index `k` of a VP's record's `mtrrs` (`spec::tlfs_name`).
 fn name(k: usize) -> (n: u32)
     requires
         k < 28,
     ensures
-        n as nat == name_of(Loc::Mtrr(k)),
+        n as nat == spec::tlfs_name(k as int),
 {
     if k == 0 {
         name::MTRR_DEF_TYPE.0

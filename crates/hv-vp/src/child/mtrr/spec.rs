@@ -3,6 +3,7 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::register::register_name as name;
 use hv_partition::root::mtrr::{
     DEF_TYPE, FIX4K_C0000, FIX16K_80000, FIX16K_A0000, FIX64K_00000, MTRRCAP, PHYSBASE0,
 };
@@ -14,10 +15,26 @@ use crate::child::spec::gp;
 use crate::root::spec::{completed, edx_eax, with_edx_eax};
 use crate::vps::policy::Limits;
 use crate::vps::policy::spec::mtrr_allowed;
-use crate::vps::regs::Loc;
-use crate::vps::regs::spec::name_of;
 
 verus! {
+
+/// The TLFS name of the MTRR at index `k` of a VP's record's `mtrrs`, the register that
+/// GetVpRegisters and SetVpRegisters read and write there: IA32_MTRR_DEF_TYPE's at 0, the variable
+/// ranges' bases and masks from 1 and 9, and the fixed ranges' from 17. It spells out what
+/// `vps::regs::spec::name_of` says of `Loc::Mtrr(k)` rather than call it: a new caller would move
+/// where Verus emits `name_of` in hv-vp's other modules' queries, and some of those swing with that
+/// order (#2460).
+pub open spec fn tlfs_name(k: int) -> nat {
+    if k == 0 {
+        name::MTRR_DEF_TYPE.0 as nat
+    } else if k < 9 {
+        (name::MTRR_PHYS_BASE0.0 + k - 1) as nat
+    } else if k < 17 {
+        (name::MTRR_PHYS_MASK0.0 + k - 9) as nat
+    } else {
+        (name::MTRR_FIX64K_00000.0 + k - 17) as nat
+    }
+}
 
 /// The index in a VP's record's `mtrrs` of MTRR `msr`, if hv keeps it, in the ABI's order
 /// (`record::Record::mtrrs`): IA32_MTRR_DEF_TYPE at 0, IA32_MTRR_PHYSBASEn and IA32_MTRR_PHYSMASKn
@@ -90,7 +107,7 @@ pub open spec fn access(
         match slot(msr) {
             Some(k) => if !write {
                 (completed(with_edx_eax(g, mtrrs[k as int]), len), mtrrs, Handled::Done)
-            } else if mtrr_allowed(limits, name_of(Loc::Mtrr(k)) as u32, edx_eax(g)) {
+            } else if mtrr_allowed(limits, tlfs_name(k as int) as u32, edx_eax(g)) {
                 (completed(g, len), mtrrs.update(k as int, edx_eax(g)), Handled::Done)
             } else {
                 (g, mtrrs, gp())
