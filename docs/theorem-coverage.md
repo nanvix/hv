@@ -987,7 +987,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - The pages that hv writes for the fast paths, the hypercall page and the reference TSC page: hv-spec leaves
     memory contents out, so their contents are tested, not proved (hv-partition's tests, through the VP directory's
     double, and hv-vp's tests of the port's sequence and scale), and a writer that dropped a page's write would still
-    verify (#2388). Which frame each page goes to is proved (above), up to its use by the WRMSR's handling and its
+    verify (#2388). hv-spec names the 8-byte stores that hv is to make (`abi::pages`: `hypercall_stores`, the code
+    with the CPU's hypercall instruction and then INT3s, and `tsc_stores`, the invalid sequence first and the new one
+    last), and proves the page that they leave, whatever the frame held before (`pages::proofs`), but the writers
+    don't ensure them yet. Which frame each page goes to is proved (above), up to its use by the WRMSR's handling and its
     hand-off to the VP port's writers, which review and the tests check (#2370).
 
 ## T8: VM-entry validity
