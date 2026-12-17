@@ -17,8 +17,11 @@
 # while they're off. Then it brings each AP back as
 # Linux's CPU hotplug does, with INIT, INIT de-assert, SIPI, and SIPI to its x2APIC ID, at a second
 # page: hv takes each running vCPU out, resets it, and parks it until the SIPI. Each AP's vCPU
-# checks that INIT reset its registers and counts itself in again, and once all have, the guest
-# ends the run with 0x20, or with 0x21 if a check failed. It needs VT-x, so it runs only on WHPX.
+# checks that INIT reset its registers and counts itself in again. Once all have, the bootstrap
+# processor's vCPU enters protected mode with an LMSW, which exits since it sets PE, as Linux's
+# 32-bit trampoline does, and checks the CR0 that hv applied, with MP and TS, and that a second
+# LMSW can't clear PE. Then the guest ends the run with 0x20, or with 0x21 if a check failed.
+# It needs VT-x, so it runs only on WHPX.
 timeout-secs = 120
 debug-exit = 0x20
 vmx = true
