@@ -25,7 +25,8 @@ struct Page([u8; PAGE_SIZE]);
 /// before the child runs, and reads them once a dispatch or a call that writes them has ended.
 pub struct Pages<const N: usize>(UnsafeCell<[Page; N]>);
 
-// SAFETY: only the BSP's cases use the pages, one call at a time.
+// SAFETY: only the BSP's cases use the pages, one call at a time, or an AP's call while the BSP
+// waits for it.
 unsafe impl<const N: usize> Sync for Pages<N> {}
 
 impl<const N: usize> Pages<N> {
@@ -76,7 +77,8 @@ impl<const N: usize> Pages<N> {
 /// register page (hv-abi's `run_page`).
 pub struct RunPage(UnsafeCell<[Page; 2]>);
 
-// SAFETY: only the BSP's cases use the run page, one call at a time.
+// SAFETY: only the BSP's cases use the run page, one call at a time, or an AP's call while the
+// BSP waits for it.
 unsafe impl Sync for RunPage {}
 
 impl RunPage {
@@ -89,8 +91,9 @@ impl RunPage {
         self.0.get().cast()
     }
 
-    /// The register page.
-    fn registers(&self) -> *mut RegisterPage {
+    /// The register page, which hv rewrites when a dispatch ends, and reads, with the fields that
+    /// it marks dirty, when the next one starts.
+    pub fn registers(&self) -> *mut RegisterPage {
         self.0.get().cast::<Page>().wrapping_add(1).cast()
     }
 
@@ -129,6 +132,15 @@ impl RunPage {
         ))
     }
 
+    /// After a dispatch that ended with `outcome`, the doubleword that the VP wrote to `port`, if it
+    /// ended there; the VMM then completes the write, moving RIP past it.
+    pub fn written(&self, port: u16, outcome: Result<DispatchOutcome, Status>) -> Option<u64> {
+        let exited = outcome == Ok(DispatchOutcome::EXIT);
+        let (rip, rax, len) = self.port_write(port).filter(|_| exited)?;
+        self.set_rip(rip + len);
+        Some(rax & 0xffff_ffff)
+    }
+
     /// If the last dispatch's exit is a write to `port` by an OUT of `len` bytes, completes it, as
     /// the VMM does, and returns EAX. An OUT of another length means that something faulted or got
     /// through, and completing it would leave the VP spinning for the next dispatch.
@@ -139,6 +151,12 @@ impl RunPage {
         }
         self.set_rip(rip + len);
         Some(rax & 0xffff_ffff)
+    }
+
+    /// The VP's RIP, from its register page.
+    pub fn rip(&self) -> u64 {
+        // SAFETY: hv writes the register page only while a dispatch runs.
+        unsafe { (&raw const (*self.registers()).rip).read_volatile() }
     }
 
     /// Sets the VP's RIP through its register page, as a VMM that completes an instruction does.
@@ -200,7 +218,12 @@ pub fn dispatch(child: u64, vp: u64) -> Result<DispatchOutcome, Status> {
 
 /// Register `name` of VP 0 of `child`, through GetVpRegisters.
 pub fn register(child: u64, name: RegisterName) -> Result<u64, Status> {
-    let input = [child, 1 << 32, u64::from(name.0)];
+    vp_register(child, 0, name)
+}
+
+/// Register `name` of VP `vp` of `child`, through GetVpRegisters.
+pub fn vp_register(child: u64, vp: u32, name: RegisterName) -> Result<u64, Status> {
+    let input = [child, u64::from(vp) | 1 << 32, u64::from(name.0)];
     // SAFETY: GetVpRegisters writes only the output page.
     match status(unsafe { hypercall::paged(Control::simple(CallCode::GET_VP_REGISTERS), input) }) {
         Status::SUCCESS => Ok(hypercall::output(0)),

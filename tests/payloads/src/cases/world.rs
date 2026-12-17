@@ -40,17 +40,17 @@
 //!   VP's, and GetVpState and SetVpState carry the second VP's PKRU in its XSAVE state (`pkru`).
 
 use core::arch::asm;
-use core::cell::UnsafeCell;
 
-use hv_abi::hypercall::{CallCode, CallResult, Control, PAGE_SIZE, Status};
+use hv_abi::hypercall::{CallCode, CallResult, Control, Status};
 use hv_abi::memory::Access;
 use hv_abi::message::{AccessType, IoPortIntercept, MemoryIntercept, MessageType};
 use hv_abi::register::RegisterName;
-use hv_abi::run_page::{ControlPage, REGISTER_PAGE_VERSION, RegisterPage};
+use hv_abi::run_page::{REGISTER_PAGE_VERSION, RegisterPage};
 use hv_abi::vp::DispatchOutcome;
 
+use crate::child::{Pages, RunPage, dispatch, fast, register, set_register, status, unmap};
 use crate::harness::Harness;
-use crate::hypercall::{self, Frames, Regs};
+use crate::hypercall::{self, Frames};
 use crate::{apic, catch, irq, time, x86};
 
 mod migration;
@@ -61,32 +61,21 @@ mod syscall;
 /// its VPs' control blocks, XSAVE areas, and CPUID tables.
 static POOL: Frames<32> = Frames::new();
 
-#[repr(C, align(4096))]
-struct Page([u8; PAGE_SIZE]);
-
-/// The root pages that the case shares with hv and the child: the VP's run page, then the child's
-/// low page, its reset page, a page that it may only read, its page directory, and a page that it
-/// may read and write, but not execute, then the second VP's run page and a page for its XSAVE
-/// state (`pkru`).
-struct Shared(UnsafeCell<[Page; 10]>);
-
-// SAFETY: only the BSP's cases use the pages, one call at a time, or an AP's call while the BSP
-// waits for it.
-unsafe impl Sync for Shared {}
-
-static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 10]));
+/// The root pages that the case shares with hv and the child: the child's low page, its reset
+/// page, a page that it may only read, its page directory, and a page that it may read and write,
+/// but not execute, then a page for the second VP's XSAVE state (`pkru`).
+static SHARED: Pages<6> = Pages::new();
+/// The run pages of VP 0 and of the second VP (`pkru`).
+static RUN: RunPage = RunPage::new();
+static VP1_RUN: RunPage = RunPage::new();
 
 /// The pages of [`SHARED`].
-const CONTROL: usize = 0;
-const REGISTERS: usize = 1;
-const LOW: usize = 2;
-const RESET: usize = 3;
-const READ_ONLY: usize = 4;
-const DIRECTORY: usize = 5;
-const NO_EXECUTE: usize = 6;
-const VP1_CONTROL: usize = 7;
-const VP1_REGISTERS: usize = 8;
-const XSAVE_STATE: usize = 9;
+const LOW: usize = 0;
+const RESET: usize = 1;
+const READ_ONLY: usize = 2;
+const DIRECTORY: usize = 3;
+const NO_EXECUTE: usize = 4;
+const XSAVE_STATE: usize = 5;
 
 /// The guest pages of the low page, which holds the real-mode IVT and the stack, of the reset
 /// page, which holds the code, of the page that the child may only read, of its page directory,
@@ -396,34 +385,31 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool, pkru::Vp1) {
     let Ok(child) = child else {
         return (None, false, pkru::Vp1::Absent);
     };
-    write(LOW, DB_ENTRY);
-    write(LOW, HANDLER);
-    write(LOW, LOOP);
-    write(LOW, GP_ENTRY);
-    write(LOW, GP_HANDLER);
-    write(LOW, RDMSR_CODE);
-    write(LOW, SPEC_CTRL_CODE);
-    write(RESET, (0, CODE));
-    write(RESET, SOFT_CODE);
-    write(RESET, XSTATE_CODE);
-    write(RESET, PRED_CMD_CODE);
-    write(RESET, UNMAPPED_CODE);
-    write(RESET, READ_ONLY_CODE);
-    write(RESET, NO_EXECUTE_CODE);
-    write(RESET, PAGING_CODE);
-    write(RESET, syscall::OWN_CODE);
-    write(RESET, syscall::STAR_CODE);
-    write(RESET, migration::COUNT_CODE);
-    write(RESET, pkru::VP1_CODE);
-    write(RESET, pkru::VP0_CODE);
-    write(RESET, RESET_VECTOR);
-    write(DIRECTORY, LOW_PDE);
-    write(DIRECTORY, RESET_PDE);
-    write(NO_EXECUTE, NO_EXECUTE_TRAP);
-    let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
-    // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
-    // writes as hv's run page.
-    let created = status(unsafe { hypercall::paged(Control::simple(CallCode::CREATE_VP), input) });
+    SHARED.write(LOW, DB_ENTRY);
+    SHARED.write(LOW, HANDLER);
+    SHARED.write(LOW, LOOP);
+    SHARED.write(LOW, GP_ENTRY);
+    SHARED.write(LOW, GP_HANDLER);
+    SHARED.write(LOW, RDMSR_CODE);
+    SHARED.write(LOW, SPEC_CTRL_CODE);
+    SHARED.write(RESET, (0, CODE));
+    SHARED.write(RESET, SOFT_CODE);
+    SHARED.write(RESET, XSTATE_CODE);
+    SHARED.write(RESET, PRED_CMD_CODE);
+    SHARED.write(RESET, UNMAPPED_CODE);
+    SHARED.write(RESET, READ_ONLY_CODE);
+    SHARED.write(RESET, NO_EXECUTE_CODE);
+    SHARED.write(RESET, PAGING_CODE);
+    SHARED.write(RESET, syscall::OWN_CODE);
+    SHARED.write(RESET, syscall::STAR_CODE);
+    SHARED.write(RESET, migration::COUNT_CODE);
+    SHARED.write(RESET, pkru::VP1_CODE);
+    SHARED.write(RESET, pkru::VP0_CODE);
+    SHARED.write(RESET, RESET_VECTOR);
+    SHARED.write(DIRECTORY, LOW_PDE);
+    SHARED.write(DIRECTORY, RESET_PDE);
+    SHARED.write(NO_EXECUTE, NO_EXECUTE_TRAP);
+    let created = RUN.create_vp(child, 0);
     h.check(
         "CreateVp creates VP 0 in its reset state, with its run page",
         created == Status::SUCCESS,
@@ -442,7 +428,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool, pkru::Vp1) {
         ),
     ]
     .into_iter()
-    .all(|(page, i, rights)| map(child, page, frame(i), rights) == Status::SUCCESS);
+    .all(|(page, i, rights)| SHARED.map(child, page, i, rights) == Status::SUCCESS);
     h.check(
         "MapGpaPages maps the child's low page, reset page, read-only page, page directory, and \
          no-execute page",
@@ -462,8 +448,8 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool, pkru::Vp1) {
 
 /// The port write ends the dispatch with an exit for the VMM, whose message describes it.
 fn exit_to_vmm(h: &mut Harness, child: u64) {
-    let outcome = dispatch(child);
-    let message = control().message;
+    let outcome = dispatch(child, 0);
+    let message = RUN.control().message;
     h.check(
         "DispatchVp returns EXIT at the VP's port write",
         outcome == Ok(DispatchOutcome::EXIT),
@@ -485,8 +471,8 @@ fn exit_to_vmm(h: &mut Harness, child: u64) {
             && io.header.rip == OUT_IP
             && io.header.instruction_length_and_cr8 & 0xf == 2,
     );
-    let registers = registers();
-    // SAFETY: as in `control`.
+    let registers = RUN.registers();
+    // SAFETY: hv writes the register page only while a dispatch runs.
     let (version, valid, dirty, rax, rip, segments) = unsafe {
         (
             (&raw const (*registers).version).read_volatile(),
@@ -515,7 +501,7 @@ fn exit_to_vmm(h: &mut Harness, child: u64) {
 /// pending for the root, which takes it.
 fn interrupt(h: &mut Harness, child: u64) {
     // The VMM completes the port write.
-    set_rip(SPIN_IP);
+    RUN.set_rip(SPIN_IP);
     for port in PIC_MASKS {
         // SAFETY: masking the 8259's inputs only keeps their interrupts away.
         unsafe { x86::outb(port, 0xff) };
@@ -533,7 +519,7 @@ fn interrupt(h: &mut Harness, child: u64) {
         // Nothing else would end the dispatch: the VP spins without exits, and the 8259 is masked.
         return;
     }
-    let outcome = dispatch(child);
+    let outcome = dispatch(child, 0);
     x86::sti();
     let taken = time::wait_for(TIMER_WAIT_US, || irq::taken(id) > before);
     x86::cli();
@@ -542,7 +528,7 @@ fn interrupt(h: &mut Harness, child: u64) {
         outcome == Ok(DispatchOutcome::INTERRUPTED),
     );
     h.check("the interrupt reaches the root", taken);
-    h.check("the VP still spins", registers_rip() == SPIN_IP);
+    h.check("the VP still spins", RUN.rip() == SPIN_IP);
 }
 
 /// The VP reads its own CR2, DR0 to DR3, and DR6, never the root's; its DR0 write stays its own,
@@ -564,14 +550,14 @@ fn soft_registers(h: &mut Harness, child: u64) {
         "SetVpRegisters sets the VP's CR2, DR0 to DR3, and DR6",
         set == Status::SUCCESS,
     );
-    set_rip(SOFT_IP);
+    RUN.set_rip(SOFT_IP);
     // SAFETY: no breakpoint is enabled, and the payload takes no page fault that reads CR2.
     unsafe { write_soft(ROOT_SOFT) };
     let mut seen = [0; SOFT.len() + 1];
     let mut exits = true;
     for value in &mut seen {
-        let outcome = dispatch(child);
-        let message = control().message;
+        let outcome = dispatch(child, 0);
+        let message = RUN.control().message;
         // SAFETY: as in `exit_to_vmm`.
         let io = unsafe {
             message
@@ -584,7 +570,7 @@ fn soft_registers(h: &mut Harness, child: u64) {
             && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT
             && io.port == PORT;
         *value = io.rax & 0xffff_ffff;
-        set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
+        RUN.set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
     }
     let root = read_soft();
     // SAFETY: as above.
@@ -606,16 +592,6 @@ fn soft_registers(h: &mut Harness, child: u64) {
         "the VP's DR0 write stays the VP's",
         register(child, RegisterName::DR0) == Ok(CHILD_DR0),
     );
-}
-
-/// GetVpRegisters of one register of VP 0 of `child`: its value, or the status.
-fn register(child: u64, name: RegisterName) -> Result<u64, Status> {
-    let input = [child, 1 << 32, u64::from(name.0)];
-    // SAFETY: GetVpRegisters writes only the output page.
-    match status(unsafe { hypercall::paged(Control::simple(CallCode::GET_VP_REGISTERS), input) }) {
-        Status::SUCCESS => Ok(hypercall::output(0)),
-        status => Err(status),
-    }
 }
 
 /// Sets this CPU's CR2, DR0 to DR3, and DR6 to `v`, in [`SOFT`]'s order.
@@ -695,12 +671,12 @@ fn msrs_and_xstate(h: &mut Harness, child: u64) {
     let xcr0 = xgetbv();
     // SAFETY: x87 and SSE are valid in XCR0 wherever XSAVE is.
     unsafe { xsetbv(ROOT_XCR0) };
-    set_rip(XSTATE_IP);
+    RUN.set_rip(XSTATE_IP);
     let mut seen = [0; XSTATE_REPORTS];
     let (mut exits, mut kept) = (true, true);
     for value in &mut seen {
         let (outcome, xmm0) = dispatch_keeping_xmm0(child);
-        let message = control().message;
+        let message = RUN.control().message;
         // SAFETY: as in `exit_to_vmm`.
         let io = unsafe {
             message
@@ -714,7 +690,7 @@ fn msrs_and_xstate(h: &mut Harness, child: u64) {
             && io.port == PORT;
         kept &= xmm0 == ROOT_XMM0;
         *value = io.rax & 0xffff_ffff;
-        set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
+        RUN.set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
     }
     let root: [u64; 6] = core::array::from_fn(|k| catch::rdmsr(MSRS[k].0).unwrap_or(0));
     let root_xcr0 = xgetbv();
@@ -801,7 +777,7 @@ fn reserved_star(h: &mut Harness, child: u64) {
 /// DispatchVp refuses a dirty RFLAGS that sets reserved bit 15 with INVALID_REGISTER_VALUE, as
 /// SetVpRegisters would, before it takes any dirty field: RFLAGS stays dirty.
 fn reserved_flags(h: &mut Harness, child: u64) {
-    let registers = registers();
+    let registers = RUN.registers();
     // SAFETY: as in `db_loop`.
     let (rflags, dirty) = unsafe {
         let rflags = (&raw const (*registers).rflags).read_volatile();
@@ -810,7 +786,7 @@ fn reserved_flags(h: &mut Harness, child: u64) {
         (&raw mut (*registers).dirty).write_volatile(dirty | RegisterPage::DIRTY_FLAGS);
         (rflags, dirty)
     };
-    let refused = dispatch(child) == Err(Status::INVALID_REGISTER_VALUE);
+    let refused = dispatch(child, 0) == Err(Status::INVALID_REGISTER_VALUE);
     // SAFETY: as in `db_loop`.
     let left = unsafe { (&raw const (*registers).dirty).read_volatile() };
     h.check(
@@ -828,9 +804,9 @@ fn reserved_flags(h: &mut Harness, child: u64) {
 /// message for the page: hv's walk of the partition's nested tables finds that the nested page
 /// fault (an EPT violation under VMX) isn't spurious.
 fn unmapped(h: &mut Harness, child: u64) {
-    set_rip(UNMAPPED_IP);
-    let outcome = dispatch(child);
-    let message = control().message;
+    RUN.set_rip(UNMAPPED_IP);
+    let outcome = dispatch(child, 0);
+    let message = RUN.control().message;
     // SAFETY: the payload holds at least a MemoryIntercept, which is plain data.
     let memory = unsafe {
         message
@@ -871,9 +847,9 @@ fn unmapped(h: &mut Harness, child: u64) {
 /// message for the page: hv's walk of the partition's nested tables finds the page, whose rights
 /// deny the write.
 fn read_only(h: &mut Harness, child: u64) {
-    set_rip(READ_ONLY_IP);
-    let outcome = dispatch(child);
-    let message = control().message;
+    RUN.set_rip(READ_ONLY_IP);
+    let outcome = dispatch(child, 0);
+    let message = RUN.control().message;
     // SAFETY: the payload holds at least a MemoryIntercept, which is plain data.
     let memory = unsafe {
         message
@@ -931,7 +907,7 @@ fn refused_takes_nothing(h: &mut Harness, child: u64) {
     let real = register(child, RegisterName::CR0).is_ok_and(|cr0| cr0 & 1 == 0);
     let before = register(child, RegisterName::RAX);
     let both = RegisterPage::DIRTY_GENERAL_PURPOSE | RegisterPage::DIRTY_FLAGS;
-    let registers = registers();
+    let registers = RUN.registers();
     // SAFETY: as in `db_loop`.
     let dirty = unsafe { (&raw const (*registers).dirty).read_volatile() };
     if !real || dirty & both != 0 {
@@ -952,7 +928,7 @@ fn refused_takes_nothing(h: &mut Harness, child: u64) {
         (&raw mut (*registers).dirty).write_volatile(dirty | both);
         (gp, rflags)
     };
-    let outcome = dispatch(child);
+    let outcome = dispatch(child, 0);
     // SAFETY: as in `db_loop`.
     let left = unsafe { (&raw const (*registers).dirty).read_volatile() };
     // SAFETY: as in `db_loop`.
@@ -978,13 +954,6 @@ fn refused_takes_nothing(h: &mut Harness, child: u64) {
     }
 }
 
-/// SetVpRegisters of one register of VP 0 of `child`.
-fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
-    let input = [child, 1 << 32, u64::from(name.0), 0, value, 0];
-    // SAFETY: SetVpRegisters writes none of the root's memory but the VP's register page.
-    status(unsafe { hypercall::paged(Control::simple(CallCode::SET_VP_REGISTERS), input) })
-}
-
 /// A VP's IBPB, a write of 1 to IA32_PRED_CMD, runs in hv without an exit to the VMM, and its
 /// writes that set a reserved bit and its reads of the MSR raise #GP, as on the CPU (a write of 0
 /// commands nothing, which hv completes). On a CPU without IBPB, as hv-vp's `Enumerated::choose`
@@ -998,11 +967,11 @@ fn pred_cmd(h: &mut Harness, child: u64) {
     let intel = x86::cpuid(0, 0).eax >= 7 && x86::cpuid(7, 0).edx & IBRS_IBPB != 0;
     let amd = x86::cpuid(0x8000_0000, 0).eax >= 0x8000_0008
         && x86::cpuid(0x8000_0008, 0).ebx & AMD_IBPB != 0;
-    set_rsp(STACK);
-    set_rip(PRED_CMD_IP);
+    RUN.set_rsp(STACK);
+    RUN.set_rip(PRED_CMD_IP);
     if !intel && !amd {
-        let outcome = dispatch(child);
-        let message = control().message;
+        let outcome = dispatch(child, 0);
+        let message = RUN.control().message;
         // SAFETY: as in `exit_to_vmm`.
         let io = unsafe {
             message
@@ -1028,10 +997,10 @@ fn pred_cmd(h: &mut Harness, child: u64) {
     for (k, value) in seen.iter_mut().enumerate() {
         if k == 2 {
             // The #GP handler left CS 0: the RDMSR is in the low page.
-            set_rip(RDMSR_IP);
+            RUN.set_rip(RDMSR_IP);
         }
-        let outcome = dispatch(child);
-        let message = control().message;
+        let outcome = dispatch(child, 0);
+        let message = RUN.control().message;
         // SAFETY: as in `exit_to_vmm`.
         let io = unsafe {
             message
@@ -1044,13 +1013,13 @@ fn pred_cmd(h: &mut Harness, child: u64) {
             && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT
             && io.port == PORT;
         *value = io.rax & 0xff;
-        set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
+        RUN.set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
     }
     let what = "a VP's IBPB runs in hv without an exit to the VMM";
     if exits && seen[0] == 0x49 {
         h.check(what, true);
     } else {
-        let kind = control().message.header.kind.0;
+        let kind = RUN.control().message.header.kind.0;
         h.check(
             format_args!("{what} (read {seen:x?}, last message {kind:#x})"),
             false,
@@ -1081,8 +1050,8 @@ fn spec_ctrl(h: &mut Harness, child: u64) {
     // MSR as this CPU does: a CPU whose controls differ from the bootstrap processor's runs no
     // children.
     let switched = intel || amd;
-    set_rip(SPEC_CTRL_IP);
-    let registers = registers();
+    RUN.set_rip(SPEC_CTRL_IP);
+    let registers = RUN.registers();
     // SAFETY: as in `db_loop`. The code is in the low page, at CS 0.
     unsafe {
         let mut gp = (&raw const (*registers).gp).read_volatile();
@@ -1097,8 +1066,8 @@ fn spec_ctrl(h: &mut Harness, child: u64) {
             dirty | RegisterPage::DIRTY_GENERAL_PURPOSE | RegisterPage::DIRTY_SEGMENTS,
         );
     }
-    let outcome = dispatch(child);
-    let message = control().message;
+    let outcome = dispatch(child, 0);
+    let message = RUN.control().message;
     // SAFETY: as in `exit_to_vmm`.
     let io = unsafe {
         message
@@ -1130,19 +1099,6 @@ fn spec_ctrl(h: &mut Harness, child: u64) {
         h.skip(raises, "the CPUs have IA32_SPEC_CTRL");
     } else {
         h.skip(native, "the CPUs have no IA32_SPEC_CTRL");
-    }
-}
-
-/// Sets the VP's RSP through its register page, the other general registers as they are.
-fn set_rsp(rsp: u64) {
-    let registers = registers();
-    // SAFETY: as in `db_loop`.
-    unsafe {
-        let mut gp = (&raw const (*registers).gp).read_volatile();
-        gp[4] = rsp;
-        (&raw mut (*registers).gp).write_volatile(gp);
-        let dirty = (&raw const (*registers).dirty).read_volatile();
-        (&raw mut (*registers).dirty).write_volatile(dirty | RegisterPage::DIRTY_GENERAL_PURPOSE);
     }
 }
 
@@ -1220,8 +1176,8 @@ unsafe fn xsetbv(value: u64) {
 
 /// A VP that single-steps, each step a #DB that hv reflects, returns the CPU to the root.
 fn db_loop(h: &mut Harness, child: u64) {
-    set_rip(LOOP.0 as u64);
-    let registers = registers();
+    RUN.set_rip(LOOP.0 as u64);
+    let registers = RUN.registers();
     // SAFETY: the register page is the VP's, which hv rewrote when the last dispatch ended, and no
     // dispatch runs now.
     unsafe {
@@ -1243,14 +1199,14 @@ fn db_loop(h: &mut Harness, child: u64) {
     }
     let mut outcomes = [Ok(DispatchOutcome::INTERRUPTED); DB_RUNS];
     for outcome in &mut outcomes {
-        *outcome = dispatch(child);
+        *outcome = dispatch(child, 0);
     }
     let returned = outcomes == [Ok(DispatchOutcome::INTERRUPTED); DB_RUNS];
     let what = "a VP in a #DB loop doesn't keep the CPU: each dispatch returns INTERRUPTED";
     if returned {
         h.check(what, true);
     } else {
-        let kind = control().message.header.kind.0;
+        let kind = RUN.control().message.header.kind.0;
         h.check(
             format_args!("{what} (got {outcomes:?}, last message {kind:#x})"),
             false,
@@ -1270,8 +1226,8 @@ fn paging(h: &mut Harness, child: u64) {
     let mut seen = [0; 2];
     let mut exits = reset;
     for value in &mut seen {
-        let outcome = dispatch(child);
-        let message = control().message;
+        let outcome = dispatch(child, 0);
+        let message = RUN.control().message;
         // SAFETY: as in `exit_to_vmm`.
         let io = unsafe {
             message
@@ -1284,13 +1240,13 @@ fn paging(h: &mut Harness, child: u64) {
             && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT
             && io.port == PORT;
         *value = io.rax & 0xffff_ffff;
-        set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
+        RUN.set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
     }
     let what = "a VP's MOV to CR0 that turns paging on and clears CD and NW runs in hv";
     if exits && seen[0] == PAGED_CR0 {
         h.check(what, true);
     } else {
-        let kind = control().message.header.kind.0;
+        let kind = RUN.control().message.header.kind.0;
         h.check(
             format_args!("{what} (read {seen:x?}, last message {kind:#x})"),
             false,
@@ -1319,7 +1275,7 @@ fn real_mode(child: u64, ip: u64) -> bool {
     ]
     .into_iter()
     .all(|(name, value)| set_register(child, name, value) == Status::SUCCESS);
-    let registers = registers();
+    let registers = RUN.registers();
     // SAFETY: as in `db_loop`.
     unsafe {
         let mut segments = (&raw const (*registers).segments).read_volatile();
@@ -1331,7 +1287,7 @@ fn real_mode(child: u64, ip: u64) -> bool {
         (&raw mut (*registers).dirty)
             .write_volatile(dirty | RegisterPage::DIRTY_SEGMENTS | RegisterPage::DIRTY_FLAGS);
     }
-    set_rip(ip);
+    RUN.set_rip(ip);
     reset
 }
 
@@ -1341,8 +1297,8 @@ fn real_mode(child: u64, ip: u64) -> bool {
 /// fetch, so the fault isn't spurious.
 fn no_execute(h: &mut Harness, child: u64) {
     let reset = real_mode(child, NO_EXECUTE_IP);
-    let outcome = dispatch(child);
-    let message = control().message;
+    let outcome = dispatch(child, 0);
+    let message = RUN.control().message;
     // SAFETY: as in `unmapped`.
     let memory = unsafe {
         message
@@ -1404,114 +1360,4 @@ fn teardown(h: &mut Harness, child: u64, vp1: pkru::Vp1) {
         "WithdrawMemory gives the root its pages back",
         hypercall::drain() == Status::NO_RESOURCES,
     );
-}
-
-/// DispatchVp of VP 0 of `child`: its outcome, or the status that it failed with.
-fn dispatch(child: u64) -> Result<DispatchOutcome, Status> {
-    match fast(CallCode::DISPATCH_VP, child, 0) {
-        Ok(regs) if regs.result.status() == Status::SUCCESS => Ok(DispatchOutcome(regs.rdx)),
-        regs => Err(status(regs)),
-    }
-}
-
-/// After a dispatch that ended with `outcome`, the doubleword that the VP wrote to port E9h, if it
-/// ended there; the VMM then completes the write, moving RIP past it.
-fn written(outcome: Result<DispatchOutcome, Status>) -> Option<u64> {
-    let message = control().message;
-    // SAFETY: as in `exit_to_vmm`.
-    let io = unsafe {
-        message
-            .payload
-            .as_ptr()
-            .cast::<IoPortIntercept>()
-            .read_unaligned()
-    };
-    let wrote = outcome == Ok(DispatchOutcome::EXIT)
-        && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT
-        && io.port == PORT;
-    if wrote {
-        set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
-    }
-    wrote.then_some(io.rax & 0xffff_ffff)
-}
-
-/// The fast call `code` with `rdx` and `r8`.
-fn fast(code: CallCode, rdx: u64, r8: u64) -> Result<Regs, catch::Exception> {
-    // SAFETY: the fast VP and partition calls touch only the run page, which the case shares with
-    // hv as its run page.
-    unsafe { hypercall::call(Control::fast(code), rdx, r8) }
-}
-
-/// A call's status.
-fn status(regs: Result<Regs, catch::Exception>) -> Status {
-    hypercall::outcome(regs).0
-}
-
-/// MapGpaPages of root frame `frame` at guest page `page` of `child`, readable, writable, and
-/// executable.
-/// MapGpaPages of root frame `frame` at guest page `page` of `child`, with rights `rights`.
-fn map(child: u64, page: u64, frame: u64, rights: u64) -> Status {
-    let Some(control) = Control::rep(CallCode::MAP_GPA_PAGES, 1) else {
-        return hypercall::RAISED;
-    };
-    // SAFETY: the case gives the child its own pages, which it writes only before it maps
-    // them.
-    status(unsafe { hypercall::paged(control, [child, page, rights, frame]) })
-}
-
-/// UnmapGpaPages of guest page `page` of `child`.
-fn unmap(child: u64, page: u64) -> Status {
-    let Some(control) = Control::rep(CallCode::UNMAP_GPA_PAGES, 1) else {
-        return hypercall::RAISED;
-    };
-    // SAFETY: UnmapGpaPages touches none of the root's memory.
-    status(unsafe { hypercall::paged(control, [child, page, 0]) })
-}
-
-/// Page `i` of [`SHARED`].
-fn page(i: usize) -> *mut u8 {
-    SHARED.0.get().cast::<Page>().wrapping_add(i).cast()
-}
-
-/// The frame number of page `i` of [`SHARED`].
-fn frame(i: usize) -> u64 {
-    hypercall::physical(page(i)) >> 12
-}
-
-/// Writes `bytes` at `offset` in page `i` of [`SHARED`].
-fn write<const N: usize>(i: usize, (offset, bytes): (usize, [u8; N])) {
-    assert!(offset + N <= PAGE_SIZE);
-    for (k, byte) in bytes.into_iter().enumerate() {
-        // SAFETY: the page is the case's, and the child doesn't run yet.
-        unsafe { page(i).add(offset + k).write_volatile(byte) };
-    }
-}
-
-/// The run page's control page, as hv left it.
-fn control() -> ControlPage {
-    // SAFETY: the page is the VP's control page, which hv writes only while a dispatch runs.
-    unsafe { page(CONTROL).cast::<ControlPage>().read_volatile() }
-}
-
-/// The run page's register page.
-fn registers() -> *mut RegisterPage {
-    page(REGISTERS).cast()
-}
-
-/// The VP's RIP, from its register page.
-fn registers_rip() -> u64 {
-    // SAFETY: as in `control`.
-    unsafe { (&raw const (*registers()).rip).read_volatile() }
-}
-
-/// Sets the VP's RIP through its register page, as a VMM that completes an instruction does.
-fn set_rip(rip: u64) {
-    let registers = registers();
-    // SAFETY: as in `db_loop`.
-    unsafe {
-        (&raw mut (*registers).rip).write_volatile(rip);
-        let dirty = (&raw const (*registers).dirty).read_volatile();
-        (&raw mut (*registers).dirty)
-            .write_volatile(dirty | RegisterPage::DIRTY_INSTRUCTION_POINTER);
-    }
 }

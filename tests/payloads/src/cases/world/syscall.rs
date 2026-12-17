@@ -16,7 +16,8 @@
 use hv_abi::hypercall::Status;
 use hv_abi::register::RegisterName;
 
-use super::{GP_BYTE, XSTATE_IP, dispatch, real_mode, register, set_register, written};
+use super::{GP_BYTE, PORT, RUN, XSTATE_IP, real_mode};
+use crate::child::{dispatch, register, set_register};
 use crate::harness::Harness;
 use crate::x86;
 
@@ -98,7 +99,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
 /// does the VP after its next entry.
 fn own(h: &mut Harness, child: u64) {
     let reset = real_mode(child, OWN_IP);
-    let wrote = reset && written(dispatch(child)) == Some(OWN_WRITTEN);
+    let wrote = reset && RUN.written(PORT, dispatch(child, 0)) == Some(OWN_WRITTEN);
     let read: [Result<u64, Status>; OWN.len()] =
         core::array::from_fn(|k| register(child, OWN[k].1));
     let what = "GetVpRegisters reads back the SYSCALL MSRs and KERNEL_GS_BASE that the VP wrote, \
@@ -113,7 +114,7 @@ fn own(h: &mut Harness, child: u64) {
     }
     // A VP whose WRMSR faulted spins in the #GP handler, and no exit would end its next run.
     let seen: [Option<u64>; 2 * OWN.len()] = if wrote {
-        core::array::from_fn(|_| written(dispatch(child)))
+        core::array::from_fn(|_| RUN.written(PORT, dispatch(child, 0)))
     } else {
         [None; 2 * OWN.len()]
     };
@@ -137,7 +138,7 @@ fn star(h: &mut Harness, child: u64) {
     let before = register(child, RegisterName::STAR);
     let reset = real_mode(child, STAR_IP);
     let wrote = if reset {
-        written(dispatch(child))
+        RUN.written(PORT, dispatch(child, 0))
     } else {
         None
     };
@@ -166,8 +167,8 @@ fn star(h: &mut Harness, child: u64) {
     let wrote = wrote == Some(STAR_LOW & 0xffff_ffff);
     let read = register(child, RegisterName::STAR);
     // As in `own`, the next run follows only a write that didn't fault.
-    let again = (wrote && read == Ok(STAR_LOW)).then(|| dispatch(child));
-    let ran = again.is_some_and(|again| written(again).is_some());
+    let again = (wrote && read == Ok(STAR_LOW)).then(|| dispatch(child, 0));
+    let ran = again.is_some_and(|again| RUN.written(PORT, again).is_some());
     let restored = set_register(child, RegisterName::STAR, STAR_LOW) == Status::SUCCESS;
     if ran && restored {
         h.check(what, true);
