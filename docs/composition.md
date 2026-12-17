@@ -666,9 +666,10 @@ the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679
 `Partitions::census`. So is DispatchVp (#774).
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
-  1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` or `amdvi::start`, and
-     `root::build` or `root::build_npt`: `vtd::bound` or `amdvi::bound` takes the root's identity-domain bound from
-     the frame table through hv-mm's verified `FrameTable::domain_bound`, then `frames::start` sizes the deposit pool
+  1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` or `amdvi::start`, whose
+     driver keeps the root's identity-domain bound that `vtd::bound` or `amdvi::bound` takes from the frame table
+     through hv-mm's verified `FrameTable::domain_bound` (#2336), and `root::build` or `root::build_npt`:
+     `frames::start` sizes the deposit pool
      with hv-mm's verified `frames::pool_size` (#1367), takes the table and returns the run-time frames.
   2. After the APs are online and `vmx::share` or `svm::share`, before `root::share`: `vtd::log_faults` or
      `amdvi::log_faults`, then `hypercall::start`.
