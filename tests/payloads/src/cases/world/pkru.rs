@@ -21,12 +21,11 @@ use core::arch::asm;
 use core::fmt::Debug;
 
 use hv_abi::hypercall::{CallCode, Control, Status};
-use hv_abi::policy::CpuidEntry;
 use hv_abi::register::RegisterName;
 use hv_abi::vp::StateType;
 
 use super::{PORT, RUN, SHARED, VP1_RUN, XSAVE_STATE, real_mode};
-use crate::child::{dispatch, fast, status, vp_register};
+use crate::child::{dispatch, fast, set_cpuid, status, vp_register};
 use crate::harness::Harness;
 use crate::{catch, hypercall, x86};
 
@@ -160,14 +159,14 @@ pub(super) fn setup(h: &mut Harness, child: u64) -> Vp1 {
         report(h, CREATED, false, made);
         return Vp1::Missing;
     }
-    let alone = set_cpuid(child, &[LEAF_7]);
+    let alone = set_cpuid(child, 1, &[LEAF_7]);
     report(
         h,
         REFUSED,
         alone == Status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
         alone,
     );
-    let set = set_cpuid(child, &[LEAF_D, LEAF_7]);
+    let set = set_cpuid(child, 1, &[LEAF_D, LEAF_7]);
     report(h, CREATED, set == Status::SUCCESS, set);
     Vp1::Created(set == Status::SUCCESS)
 }
@@ -273,23 +272,6 @@ fn report(h: &mut Harness, what: &str, ok: bool, detail: impl Debug) {
     } else {
         h.check(format_args!("{what} ({detail:x?})"), false);
     }
-}
-
-/// SetVpCpuid of `entries`, each for its subleaf alone, for VP 1 of `child`.
-fn set_cpuid(child: u64, entries: &[[u32; 6]]) -> Status {
-    let pair = |low: u32, high: u32| u64::from(low) | u64::from(high) << 32;
-    let header = [child, pair(1, entries.len() as u32)];
-    let words = entries.iter().flat_map(|&[leaf, subleaf, a, b, c, d]| {
-        [
-            pair(leaf, subleaf),
-            pair(CpuidEntry::SUBLEAF_SIGNIFICANT, a),
-            pair(b, c),
-            pair(d, 0),
-        ]
-    });
-    let control = Control::simple(CallCode::SET_VP_CPUID);
-    // SAFETY: SetVpCpuid writes none of the root's memory.
-    status(unsafe { hypercall::paged(control, header.into_iter().chain(words)) })
 }
 
 /// GetVpState of VP 1's XSAVE state into [`XSAVE_STATE`]: the state's size, or the call's status.

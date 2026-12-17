@@ -10,7 +10,7 @@
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::register::RegisterName;
 
-use super::status;
+use crate::child::status;
 use crate::harness::Harness;
 use crate::{hypercall, x86};
 

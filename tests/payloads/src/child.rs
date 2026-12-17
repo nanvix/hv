@@ -7,9 +7,11 @@
 
 use core::cell::UnsafeCell;
 
+use hv_abi::event::{TranslateFlags, TranslateResult};
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::WITHDRAW_MAX_REPS;
 use hv_abi::message::{IoPortIntercept, MessageType};
+use hv_abi::policy::CpuidEntry;
 use hv_abi::register::RegisterName;
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::DispatchOutcome;
@@ -248,6 +250,42 @@ pub fn set_registers(child: u64, registers: &[(RegisterName, u64, u64)]) -> Stat
     // pages that a register enables in the child's memory, such as the hypercall page, which are
     // the case's [`Pages`].
     status(unsafe { hypercall::paged(set, header.into_iter().chain(words)) })
+}
+
+/// SetVpCpuid of `entries`, as (leaf, subleaf, EAX, EBX, ECX, EDX), each for its subleaf alone,
+/// for VP `vp` of `child`.
+pub fn set_cpuid(child: u64, vp: u32, entries: &[[u32; 6]]) -> Status {
+    let pair = |low: u32, high: u32| u64::from(low) | u64::from(high) << 32;
+    let header = [child, pair(vp, entries.len() as u32)];
+    let words = entries.iter().flat_map(|&[leaf, subleaf, a, b, c, d]| {
+        [
+            pair(leaf, subleaf),
+            pair(CpuidEntry::SUBLEAF_SIGNIFICANT, a),
+            pair(b, c),
+            pair(d, 0),
+        ]
+    });
+    let control = Control::simple(CallCode::SET_VP_CPUID);
+    // SAFETY: SetVpCpuid writes none of the root's memory.
+    status(unsafe { hypercall::paged(control, header.into_iter().chain(words)) })
+}
+
+/// TranslateGva of guest-virtual page `page` of VP 0 of `child`, with `flags`: the walk's result
+/// code and guest-physical page, or the status that the call failed with.
+pub fn translate(
+    child: u64,
+    page: u64,
+    flags: TranslateFlags,
+) -> Result<(TranslateResult, u64), Status> {
+    let input = [child, 0, flags.0, page];
+    // SAFETY: TranslateGva writes only the output page.
+    match status(unsafe { hypercall::paged(Control::simple(CallCode::TRANSLATE_GVA), input) }) {
+        Status::SUCCESS => Ok((
+            TranslateResult(hypercall::output(0) as u32),
+            hypercall::output(1),
+        )),
+        status => Err(status),
+    }
 }
 
 /// Withdraws hv's pool until it's empty: the status that ended it, NO_RESOURCES unless a call
