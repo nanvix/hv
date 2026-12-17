@@ -27,6 +27,7 @@ mod sleep;
 mod smp;
 mod supported;
 mod translate;
+mod translate_long;
 mod tsc_offset;
 mod world;
 mod zeroing;
@@ -60,6 +61,7 @@ pub const BSP: [&[Case]; 3] = [
         ("memory", memory::run),
         ("dispatch", dispatch::run),
         ("translate", translate::run),
+        ("translate_long", translate_long::run),
         ("zeroing", zeroing::run),
         ("isolation", isolation::run),
         ("world", world::run),

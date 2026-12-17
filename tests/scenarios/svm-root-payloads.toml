@@ -47,6 +47,8 @@ com2 = [
     "PASS: memory: the root reaches a withdrawn page again",
     "PASS: dispatch: WithdrawMemory empties the pool again",
     "PASS: translate: WithdrawMemory gives the root its pages back",
+    "PASS: translate_long: through a PML4E with bit 8 set, the walk ends with INVALID_PAGE_TABLE_FLAGS: AMD's and Hygon's processors reserve the bit",
+    "PASS: translate_long: WithdrawMemory gives the root its pages back",
     "PASS: world: GetVpRegisters reads the VP's last CR0, and IA32_EFER.LMA stays clear",
     "PASS: world: a VP's fetch from a page that it may read and write, but not execute, exits to the VMM with GPA_INTERCEPT",
     "PASS: world: GetVpRegisters reads back the SYSCALL MSRs and KERNEL_GS_BASE that the VP wrote, SFMASK included",
