@@ -8,11 +8,11 @@
 # that its CPU is online, prints its marker, and powers off, which ends its OpenVMM, with no
 # `hvctl stop`. The root's command line starts child-linux/driver.sh from hv's ESP, which creates
 # and starts the four through hvctl, and relays each child's console to the root's (COM2) after its
-# partition's name. The driver checks that all four ran at once: each one's kernel started while
-# every one still ran; that each one's console reached the root's and names that child, and no
-# other; that each one powered off; and that hv then holds as many children as before (`hvctl
-# stats`). hv.toml's partition cap, 5, admits the four and the root. The driver ends the run
-# through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that says what failed.
+# partition's name. The driver checks that each one's console reached the root's and names that
+# child, and no other; that each one powered off; that all four ran at once: by the root's journal,
+# every one's kernel started before any one was up; and that hv then holds as many children as
+# before (`hvctl stats`). hv.toml's partition cap, 5, admits the four and the root. The driver ends
+# the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that says what failed.
 #
 # This needs what child-linux needs, and hv's room for four children.
 timeout-secs = 900
@@ -55,11 +55,11 @@ com2 = [
     "hv-test: children-4x: started child-2",
     "hv-test: children-4x: started child-3",
     "hv-test: children-4x: started child-4",
-    "hv-test: children-4x: 4 children run at once",
     "hv-test: children-4x: child-1 is up, and powered off",
     "hv-test: children-4x: child-2 is up, and powered off",
     "hv-test: children-4x: child-3 is up, and powered off",
     "hv-test: children-4x: child-4 is up, and powered off",
+    "hv-test: children-4x: 4 children run at once",
     "hv-test: children-4x: hv holds as many children as before",
     "hv-test: children-4x: passed",
 ]

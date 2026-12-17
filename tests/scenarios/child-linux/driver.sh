@@ -113,6 +113,21 @@ hv_stat() {
     done
 }
 
+# seen_at <name> <text> [<more>]: when the first line of the partition's output that has <text>,
+# and <more> if given, reached the root's journal, in microseconds of the root's monotonic clock.
+seen_at() {
+    local line
+    line=$(journalctl --no-pager --quiet --output short-monotonic --unit "hv-partition@$1.service" \
+        --invocation=0 | grep -F -- "$2" | grep -F -m 1 -- "${3-$2}")
+    [[ $line =~ ^\[\ *([0-9]+)\.([0-9]{6})\] ]] || return 1
+    echo $((10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]}))
+}
+
+# secs <microseconds>: the time in seconds, to the millisecond.
+secs() {
+    printf '%d.%03d' $(($1 / 1000000)) $(($1 % 1000000 / 1000))
+}
+
 if [[ -n $at_once ]]; then
     # hv.toml's partition cap must admit the children and the root, and no more.
     max=$(hv_stat partitions_max)
@@ -174,30 +189,6 @@ done
 for name in "${children[@]}"; do
     relay "$name" &
 done
-
-# Children that power off `at_once` must all run at once: once each one's kernel has named its child
-# on its console, every one must still run. Each pass reads every child's output first and then
-# every child's state, so a child that still runs ran since its kernel started, as all the others
-# then had. Passes come every 5 s, as the wait's below.
-if [[ -n $at_once ]]; then
-    deadline=$((SECONDS + timeout))
-    while :; do
-        quiet=()
-        for name in "${children[@]}"; do
-            [[ $(output "$name") == *"hv_test.child=$name"* ]] || quiet+=("$name")
-        done
-        for name in "${children[@]}"; do
-            now=$(status "$name")
-            [[ $now == running* ]] ||
-                fail "$name ended ($now) before every child's kernel had started," \
-                    "so they didn't all run at once: $(last "$name")"
-        done
-        ((${#quiet[@]})) || break
-        ((SECONDS < deadline)) || fail "no kernel started in ${quiet[*]} after $timeout s"
-        sleep 5
-    done
-    say "${#children[@]} children run at once"
-fi
 
 # Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
 # child, also one that's up already, so that one that fails while the others come up shows at once.
@@ -295,6 +286,29 @@ for name in "${children[@]}"; do
     fi
     say "$name is up${powers_off:+, and powered off}"
 done
+
+# Children that power off `at_once` must all have run at once: every one's kernel must have started
+# before any one was up, which is the last that it prints before it powers off. The times are when
+# the lines reached the root's journal, on the root's monotonic clock, which all the children's
+# lines share, so the check doesn't depend on catching the overlap while it lasts.
+if [[ -n $at_once ]]; then
+    started=0 ended=
+    for name in "${children[@]}"; do
+        t=$(seen_at "$name" "Kernel command line:" "hv_test.child=$name") ||
+            fail "can't tell when $name's kernel started: $(last "$name")"
+        if ((t > started)); then
+            started=$t latest=$name
+        fi
+        t=$(seen_at "$name" "$up") || fail "can't tell when $name was up: $(last "$name")"
+        if [[ -z $ended ]] || ((t < ended)); then
+            ended=$t earliest=$name
+        fi
+    done
+    ((started < ended)) ||
+        fail "$latest's kernel started (at $(secs "$started") s) after $earliest was up and" \
+            "powering off (at $(secs "$ended") s), so they didn't all run at once"
+    say "${#children[@]} children run at once (from $(secs "$started") s to $(secs "$ended") s)"
+fi
 
 # Children that run until `hvctl stop` must all run now, at once, right before it stops them, and
 # OpenVMM mustn't have stopped any of them.
