@@ -30,6 +30,7 @@ use crate::root::complete;
 #[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, long_mode};
 
+pub mod flush;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
