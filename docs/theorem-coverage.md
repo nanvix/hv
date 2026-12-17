@@ -99,11 +99,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   as the model's, and WithdrawMemory and DepositMemory, which refine their transitions (#492, #493, #494). The
   refinement leaves the IOTLBs to the drain, and the dispatcher knows which frames are the root's RAM (#495, #497).
   hv-iommu's identity domain: DMA through the tables reaches exactly the identity of the mapped frames, never hv's
-  (#374, #392, #397), and hiding a frame takes it out of the domain (#399, #409). The units, the tables, and the
-  domain tied into hv-iommu's `Iommu`, with the drain after a hide (#415), and the checks on the DMAR's units before
-  hv takes any of them over, verified to accept exactly the valid lists (#422), vtd-iommu. The DMAR's windows decoded
-  into frames (#1105), and the boot table built from the DMAR's records in verified code, so that the glue only copies
-  their fields, refusing an RMRR that shares a frame with a remapping unit's registers (#1106), frame-ownership.
+  (#374, #392, #397), and a request with a PASID, which legacy mode blocks, reaches nothing (VT-d Table 30's RTA.2,
+  `vtd::proofs::lemma_pasid_blocked`, #2395), and hiding a frame takes it out of the domain (#399, #409). The units,
+  the tables, and the domain tied into hv-iommu's `Iommu`, with the drain after a hide (#415), and the checks on the
+  DMAR's units before hv takes any of them over, verified to accept exactly the valid lists (#422), vtd-iommu. The
+  DMAR's windows decoded into frames (#1105), and the boot table built from the DMAR's records in verified code, so
+  that the glue only copies their fields, refusing an RMRR that shares a frame with a remapping unit's registers
+  (#1106), frame-ownership.
   VT-d's bring-up at boot in verified code, vtd-iommu: the root's identity domain maps every frame that hv doesn't
   keep below the bound that hv's boot gives it, and none past it, the lowest of the frame table's limit, the addresses
   that both the units and the domain's tables translate, and the end of the memory that the platform describes: the

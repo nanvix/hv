@@ -243,8 +243,9 @@ pub open spec fn accesses_frame(o: DmaOutcome, pa: PhysAddr) -> bool {
 /// Whether request `req` may access the frame that contains `pa`, with the tags of domain-id
 /// `did`, when the remapping unit has the root table at `rta` and caches `cache` (§6.2.7):
 /// through a context entry that the hardware may use and a translation that it may compute,
-/// or, for an untranslated request, through a usable IOTLB entry. An untranslated request to
-/// the interrupt address range never accesses memory (§3.15).
+/// or, for an untranslated request, through a usable IOTLB entry. A request with PASID never
+/// accesses memory, whatever the caches hold (Table 30: RTA.2), and neither does an untranslated
+/// request to the interrupt address range (§3.15).
 pub open spec fn dma_may_access(
     mem: PhysMem,
     caps: VtdCaps,
@@ -254,6 +255,7 @@ pub open spec fn dma_may_access(
     did: u64,
     pa: PhysAddr,
 ) -> bool {
+    &&& !req.pasid
     &&& req.translated || !in_interrupt_range(req.addr)
     &&& {
         ||| exists|ctx: ContextEntry, t: Option<SsTranslation>| #[trigger]

@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas that evaluate the capability layout.
+//! Lemmas that evaluate the capability layout, and that legacy mode blocks requests with PASID.
 
 use vstd::prelude::*;
 
@@ -9,6 +9,27 @@ use super::*;
 use crate::iotlb::*;
 
 verus! {
+
+/// A request with PASID is blocked whatever its source-id, address, and context entry, and
+/// accesses no memory whatever the unit caches (Table 30: RTA.2).
+pub proof fn lemma_pasid_blocked(
+    mem: PhysMem,
+    caps: VtdCaps,
+    rta: PhysAddr,
+    cache: VtdCache,
+    req: DmaRequest,
+    did: u64,
+    pa: PhysAddr,
+)
+    requires
+        req.pasid,
+    ensures
+        dma_outcome(mem, caps, rta, req) == DmaOutcome::Blocked,
+        forall|ctx: ContextEntry, t: Option<SsTranslation>| #[trigger]
+            dma_outcome_with(caps, ctx, req, t) == DmaOutcome::Blocked,
+        !dma_may_access(mem, caps, rta, cache, req, did, pa),
+{
+}
 
 /// The capabilities of QEMU's intel-iommu, from the registers that docs/nested-probe.md records:
 /// VT-d 1.0 with read and write draining, so an IOTLB invalidation that sets DR and DW drains
