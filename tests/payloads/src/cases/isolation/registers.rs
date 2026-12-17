@@ -12,7 +12,7 @@ use hv_abi::register::RegisterName;
 
 use super::status;
 use crate::harness::Harness;
-use crate::hypercall;
+use crate::{hypercall, x86};
 
 /// A present code segment's attributes (type 0Bh, S, and P), with reserved bit 8 set too.
 const CS_RESERVED: u128 = 0x019b;
@@ -82,9 +82,15 @@ const INVALID: [(&str, RegisterName, u128); 20] = [
 ];
 
 /// SetVpRegisters refuses invalid values for VP 0 of `child`, a child in setup, and leaves the
-/// VP's registers as they were; it still sets valid values afterwards.
+/// VP's registers as they were; it still sets valid values afterwards. A STAR with bits 31:0 set
+/// is invalid only where the VP's processors reserve them, as Intel 64 processors do and AMD's
+/// don't (the world case's `reserved_star`).
 pub fn check(h: &mut Harness, child: u64) {
+    let star_valid = x86::vmmcall();
     for (what, name, value) in INVALID {
+        if name == RegisterName::STAR && star_valid {
+            continue;
+        }
         let before = get(child, name);
         let refused = set(child, &[(name, value)]) == Status::INVALID_REGISTER_VALUE;
         h.check(

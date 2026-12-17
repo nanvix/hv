@@ -43,10 +43,11 @@ use vstd::raw_ptr::PointsTo;
 const P: u16 = 1;
 const IDS: u16 = 2;
 const CPUS: u64 = 4;
-/// The switched MSRs' rules of the CPUs that run the VPs: Intel's, with 4-level paging.
+/// The switched MSRs' rules of the CPUs that run the VPs: AMD's, with 4-level paging, which take
+/// STAR's bits 31:0 as legacy mode's SYSCALL target.
 const RULES: MsrRules = MsrRules {
     la57: false,
-    star_low_reserved: true,
+    star_low_reserved: false,
 };
 const CPU: u64 = 2;
 /// The root of the child's nested tables (SVM: its NPT), and the run pages of VPs 0 and 1.
@@ -269,6 +270,13 @@ fn block<T>(directory: &VpDirectory, i: u32, look: impl FnOnce(&SvmBlock) -> T) 
     let seen = look(&claim.get().block);
     slot.park(claim);
     seen
+}
+
+#[test]
+fn a_vmm_sets_a_star_with_bits_31_0_which_amds_cpus_take() {
+    let (mut port, _) = vps(1);
+    set(&mut port, 0, name::STAR.0, 0x0023_0010_0003_0004);
+    assert_eq!(port.get(P, 0, name::STAR.0), 0x0023_0010_0003_0004);
 }
 
 #[test]

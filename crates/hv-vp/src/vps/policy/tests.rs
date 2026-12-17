@@ -17,12 +17,14 @@ const WIDE: Limits = Limits {
     tsc_aux: true,
 };
 
+/// Whether a new VP's register `n` may hold `value`, on Intel's CPUs, which reserve STAR's bits
+/// 31:0.
 fn new_vp(n: u32, value: u128) -> bool {
-    check(&RESET_LIMITS, n, value, Ghost::assume_new())
+    check(&RESET_LIMITS, n, value, true, Ghost::assume_new())
 }
 
 fn wide(n: u32, value: u128) -> bool {
-    check(&WIDE, n, value, Ghost::assume_new())
+    check(&WIDE, n, value, true, Ghost::assume_new())
 }
 
 #[test]
@@ -73,6 +75,25 @@ fn segments_and_pending_events_are_checked() {
     assert!(!new_vp(name::PENDING_EVENT1.0, 1));
     assert!(new_vp(name::PENDING_DEBUG_EXCEPTION.0, 0x1f));
     assert!(!new_vp(name::PENDING_DEBUG_EXCEPTION.0, 0x20));
+}
+
+#[test]
+fn star_holds_bits_31_0_only_where_the_cpus_take_them() {
+    let star = |value, reserved| {
+        check(
+            &RESET_LIMITS,
+            name::STAR.0,
+            value,
+            reserved,
+            Ghost::assume_new(),
+        )
+    };
+    assert!(
+        !star(0x0023_0010_0003_0004, true),
+        "Intel's CPUs reserve them"
+    );
+    assert!(star(0x0023_0010_0003_0004, false), "AMD's CPUs take them");
+    assert!(!star(1 << 64, false), "STAR holds 64 bits");
 }
 
 #[test]

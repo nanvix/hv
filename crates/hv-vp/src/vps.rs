@@ -749,7 +749,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// `P` with entry capabilities `caps` accept, and whose switched MSRs the directory's CPUs take
     /// by its rules (`record::spec::enterable`, `Directory::rules`): the children's CPUs' shared
     /// capabilities, and the rules that hv fixes when it starts the directory, which DispatchVp
-    /// checks the VPs by.
+    /// checks the VPs by. The set calls check STAR by the same rules (`abi::star_low_reserved`).
     pub fn new<P: Processor>(
         directory: &'static Directory<Record<B>, M>,
         capacity: u16,
@@ -758,6 +758,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         requires
             directory.wf(),
             directory.cpus() <= MAX_CPUS,
+            directory.rules().star_low_reserved == abi::star_low_reserved(),
             capacity <= directory.len(),
             forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps()),
         ensures
@@ -2811,7 +2812,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(self.entry_wf(p as nat, i as nat));
         }
         let limits = self.limits(p, i);
-        policy::check(&limits, n, value, Ghost(self.vps_of(p as nat)[i as nat].cpuid))
+        let star_low_reserved = self.directory.msr_rules().star_low_reserved;
+        policy::check(
+            &limits,
+            n,
+            value,
+            star_low_reserved,
+            Ghost(self.vps_of(p as nat)[i as nat].cpuid),
+        )
     }
 
     fn set(&mut self, p: u16, i: u32, n: u32, value: u128) {
