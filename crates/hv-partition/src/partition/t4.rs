@@ -105,7 +105,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// (`unrun`), and each child's VPs are the table's but for what a dispatch changes (`ran`),
     /// and exactly the table's in setup, when no dispatch runs them: `st` is the table's view with
     /// the VPs that the dispatches run `Running`, the CPUs that run them inside them, and each VP's
-    /// registers, activity, events, and window request the dispatches'.
+    /// registers, activity, events, and window request the dispatches'. It is a compatibility check:
+    /// it bounds which fields may differ from the table's, not that a dispatch made them differ (it
+    /// takes an idle VP of a finalized child with another window request, say). That `st`'s VPs
+    /// are the dispatches' is the run loop's glue's obligation, still open.
     pub open(super) spec fn runs(&self, st: State) -> bool {
         &&& self.refines(self.unrun(st))
         &&& forall|p: PartitionId| #[trigger]

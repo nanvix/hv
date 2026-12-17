@@ -419,10 +419,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     through a hold since A8d, #2037): the traces stay assumptions of the proofs.
 - **Open.**
   - The rest of the run loop's induction. Of the running clause, the glue still owes: the order of the other CPUs' VP
-    switches during a hold, each taken at its `enter`, where hv-spec enables it, with the VPs that hv-spec's state has
-    `Running` those between a dispatch's entry and its exit, the dispatch claiming the VP's slot throughout (a dispatch
-    can claim a slot and be refused without entering); a dispatch's exit taken at its park, where its slot is
-    released, rather than at the CPU's next enter (#2438); the calls' view of that state, since a call takes
+    switches during a hold, each taken at its `enter`, where hv-spec enables it, with the child VPs that hv-spec's
+    state has `Running` those between a dispatch's entry and its exit (a dispatch can claim a slot and be refused
+    without entering); a dispatch's exit taken at its park, where its slot is released, rather than at the CPU's next
+    enter (#2438), after which the dispatch claims a `Running` VP's slot throughout (until then, the VP stays `Running`
+    after the park releases its slot); that `st`'s VPs are the dispatches', which `runs` doesn't say (it bounds only
+    which fields may differ from the table's); the calls' view of that state, since a call takes
     `refines(pre)` and `inv(pre)`, which no state meets while a CPU is inside a child, and its relation to the state
     that the hold runs; each CPU's case, stayed or switched,
     with a CPU's context being its last VM entry's until `shootdown::enter` puts it inside the next partition; and a
