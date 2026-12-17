@@ -283,6 +283,18 @@ selects: erased for plain builds, and through the Verus driver for verification,
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
   passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
   builds on it.
+- **Margins:** a proof that passes with little budget to spare fails on the next small change or seed
+  (#2347). The nightly runs also re-verify under the default seed, and all five run with `--margins`,
+  which measures each function's largest query as a share of its crate's budget: Verus's report gives
+  each function's resource count over all of its queries, and a replay of Verus's SMT log in Z3 gives
+  the largest query's exactly. Two lines: each run's summary lists every function above **70%**, and
+  the run fails for one above **80%**, with its function, variant and share. A function above 80%
+  that an open issue brings back under is named in its crate's `[package.metadata.hv.above-margin]`
+  table, as `"<function>" = <issue>`: the summary shows the issue, the run doesn't fail for it, and
+  the entry goes with the fix. To reproduce a row locally, run the variant on its crate, and on the
+  function's module for speed: `cargo xtask verify --margins --crate <crate> [--verify-module <module>]
+  [-- <options>]`, as `cargo xtask verify --margins --crate hv-partition --verify-module
+  dispatch::vp::registers -- --smt-option smt.random_seed=2`.
 - **Hiding a definition costs a query its budget:** a function-level `hide(f)` makes Verus state the fuel of
   the function's whole query with an axiom of its own, in place of its default fact, and Z3 instantiates that
   axiom once for each spec function in the query's context, and again after each backtrack. A `reveal(f)`
