@@ -200,7 +200,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// holds the side's activity too, which isn't halted if the view shows the VP shut down: the
     /// hold that refreshes the view of a VP that shut down leaves its side not halted
     /// (`apic::shut::refresh`), and the port's later holds find the side clean, keeping the mark
-    /// (`apic::history::keeps`), or stop hv (`check_clean`).
+    /// (`apic::history::keeps`), or stop hv (`check_clean`). The side's seal
+    /// (`apic::history::LocalHistory::sealed`) is the setup claim's, and the entry's once the
+    /// child is finalized, while the port holds the VP or parked it shut.
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -234,6 +236,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 == e.deadline as int
             &&& c.record().apic ==> tpr_class(vp.regs) == e.cr8 as int
             &&& c.record().apic == e.apic
+            &&& if phase == directory::Phase::Setup {
+                c.sealed() is Some
+            } else {
+                c.sealed() is None && e.seal@ is Some
+            }
         })
         &&& limits_ok(vp.cpuid, e.limits)
         &&& distinct(e.frames)
@@ -257,6 +264,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& phase == directory::Phase::Finalized && !self.holds_vp(p, i) && vp.activity is Shutdown
             ==> e.shut && !e.stale
         &&& e.mark@.instance_id() == e.slot.apic_id()
+        &&& e.seal@ matches Some(t) ==> t.instance_id() == e.slot.apic_id()
+        &&& e.shut ==> e.seal@ is Some
         &&& e.apic && phase == directory::Phase::Finalized && (e.claim is Some || (e.shut
             && !e.stale)) ==> {
             &&& e.mark@.value().events == vp.events

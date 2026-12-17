@@ -205,7 +205,9 @@ that stays unproven; see each path's "Nothing checks".
   parked it shut, no dispatch makes its side dirty: a dispatch writes another VP's side only to deliver its VP's IPIs,
   which `grow` the side and leave it as clean as it was (`LocalHistory`), and its other writes are all of the side of
   the slot that it holds, the one that its APIC bus names (#2195), which its `HeldBus` keeps them to (#2302). The
-  stop stays, as a guard.
+  stop stays, as a guard. The side's seal (`LocalHistory::sealed`) goes with the slot's holder: the run claim, or
+  the port while it holds the VP or has parked it shut, and the slot's word while no claim holds the slot; the
+  side's writes don't require it yet (#2293).
   Before a dispatch hands back a VP that shut down, it writes the VP's side once more: a halted side becomes active
   (hv-vp's `apic::shut::unhalt`, `child::Host::unhalted`), so that no destination-based call's wake set names a
   shut-down VP. Only the record holds the shutdown, which the model's VP takes as its activity either way, so that

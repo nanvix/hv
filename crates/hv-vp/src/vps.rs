@@ -140,7 +140,9 @@ pub const VP_FRAMES: u64 = 4;
 /// and gets back from DeleteVp: each hold of a stage B VP's side marks the side with the events
 /// that the view then takes (`apic::history::LocalHistory::clean`), so that the side of a VP that
 /// the port holds, or parked shut, keeps the view's events, but a latched SIPI, while it isn't
-/// dirty.
+/// dirty. And it keeps the seal of the side (`seal`, `apic::history::LocalHistory::sealed`) while
+/// the lock holder holds a finalized VP, or the VP is parked shut; in setup, the claim keeps it,
+/// and while the VP is parked, its slot does.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
@@ -154,6 +156,7 @@ struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     deadline: u64,
     cr8: u64,
     mark: Tracked<LocalHistory::mark>,
+    seal: Tracked<Option<LocalHistory::sealed>>,
 }
 
 /// A partition slot's synthetic MSRs, which the directory mirrors for DispatchVp: the hypercall
@@ -1199,6 +1202,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         &&& self.present(p, i)
         &&& self.entry(p, i).slot.owns(c)
         &&& M::parked(c.record())
+        &&& c.sealed() is Some
     }
 
     closed spec fn parked_shut(&self, p: nat, i: nat) -> bool {
@@ -1879,6 +1883,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             deadline: 0,
                             cr8: 0,
                             mark,
+                            seal: Tracked(None),
                         },
                     ),
                 );
@@ -1976,8 +1981,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             deadline: dl,
             cr8: c8,
             mark: mk,
+            seal: sl,
         } = e;
-        let claim = match cl {
+        let mut claim = match cl {
             Some(c) => c,
             None => if sh {
                 let Tracked(opt) = tok;
@@ -2003,6 +2009,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                                     deadline: dl,
                                     cr8: c8,
                                     mark: mk,
+                                    seal: sl,
                                 },
                             ),
                         );
@@ -2019,6 +2026,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 }
             },
         };
+        // The claim takes the seal of the VP's APIC side from the entry, unless it has it, as in
+        // setup, and gives it back to the slot.
+        claim.fill_seal(sl);
         let apic = claim.get().apic;
         let _ = s.discard(claim, mk);
         if apic {
@@ -2085,6 +2095,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 deadline: mut dl,
                 cr8: mut c8,
                 mark: mark_token,
+                seal: seal_token,
             } = e;
             let Tracked(opt) = tok;
             let tracked t = opt.tracked_unwrap();
@@ -2142,6 +2153,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         deadline: dl,
                         cr8: c8,
                         mark: Tracked(mk),
+                        seal: seal_token,
                     },
                 ),
             );
@@ -2158,7 +2170,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             return Ok(());
         }
         match e.slot.hold(me as u64) {
-            Ok(c) => {
+            Ok(mut c) => {
+                // The port keeps the seal of the VP's APIC side while it holds the VP.
+                let Tracked(t) = c.take_seal();
+                e.seal = Tracked(Some(t));
                 // As above, for a record that a dispatch parked.
                 if !c.get().limits.same(&e.limits) || c.get().apic != e.apic {
                     M::stop();
@@ -2245,6 +2260,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 e.stale = false;
                 e.token = Tracked(Some(t));
             } else {
+                // The seal of the VP's APIC side goes back to its slot with the record.
+                let mut c = c;
+                let tracked t = e.seal.borrow_mut().tracked_take();
+                c.put_seal(Tracked(t));
                 e.slot.park(c);
             }
         }
@@ -2276,6 +2295,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             // A dispatch ran the VP, so it wasn't parked shut.
             M::stop();
         }
+        let mut c = c;
+        // The entry keeps the seal of the VP's APIC side, which the dispatch's claim carried,
+        // while the VP is parked shut.
+        let Tracked(sl) = c.take_seal();
+        e.seal = Tracked(Some(sl));
         let Tracked(t) = e.slot.park_shut(c);
         e.shut = true;
         e.stale = true;
