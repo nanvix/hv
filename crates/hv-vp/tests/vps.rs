@@ -74,6 +74,10 @@ thread_local! {
     static ALLOCATED: Cell<usize> = const { Cell::new(0) };
     /// The CPUs for which the port requested a timer rearm during this call.
     static REARMS: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
+    static RUNNER_KICKS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// The VP of `P` whose APIC side each runner kick takes, as the kicked runner would: the take
+    /// waits for a held lock, and the kick checks that the side already holds the event.
+    static KICKED_VP: Cell<Option<u64>> = const { Cell::new(None) };
     /// The bytes that the port last wrote to the root's RAM: a VP's register page.
     static WRITTEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The directory of this thread's port.
@@ -165,6 +169,18 @@ impl Blocks<Block> for Host {
 
     fn tsc_frequency() -> u64 {
         GHZ
+    }
+
+    fn kick_runner(cpu: usize) {
+        RUNNER_KICKS.with_borrow_mut(|kicks| kicks.push(cpu));
+        if let Some(i) = KICKED_VP.get() {
+            on_side(DIRECTORY.get().unwrap(), i, |l| {
+                assert!(
+                    l.nmi || l.vlapic.pending().is_some(),
+                    "kicked before the event"
+                )
+            });
+        }
     }
 
     fn defer_tsc_rearms(words: &[u64], _: hv_vp::directory::rearm::RearmCpus) {
@@ -721,7 +737,7 @@ fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
     // A VP-addressed NMI bypasses even the globally disabled APIC. Re-enabling it resets
     // the IRR, not the NMI; the stage A slot word must never receive a copy.
     assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0000)]).0);
-    port.assert(P, 1, 2);
+    port.assert(P, 1, 2, ME);
     assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0800)]).0);
     assert!(!directory.slot(P.into(), 1).events().nmi);
     let state = port.get_apic_state(P, 1);
@@ -730,6 +746,53 @@ fn a_setup_nmi_follows_the_addressed_vps_side_through_finalize() {
     port.finalize(P);
     on_side(directory, 0, |l| assert!(!l.nmi));
     on_side(directory, 1, |l| assert!(l.nmi));
+}
+
+#[test]
+fn finalized_addressed_interrupts_use_the_side_and_kick_only_an_accepted_remote_runner() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    assert!(port.set_apic(P, 1, &[(name::APIC_BASE.0, 0xfee0_0000)]).0);
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 1);
+    let run = slot.run(slot.hold(CPU).unwrap(), CPU);
+    on_side(directory, 1, |l| assert!(l.dirty));
+    KICKED_VP.set(Some(1));
+    port.assert(P, 1, 0x51, ME);
+    on_side(directory, 1, |l| {
+        assert!(!l.dirty && l.vlapic.pending().is_none())
+    });
+    assert!(RUNNER_KICKS.take().is_empty(), "a named fixed drop");
+    port.assert(P, 1, 2, ME);
+    on_side(directory, 1, |l| {
+        assert!(l.nmi, "an NMI pends even off the bus");
+        assert!(l.vlapic.set_apic_base(0xfee0_0800, 39));
+        assert_eq!(l.vlapic.xapic_write(0xf, 0x1ff), Some(Effect::None));
+        l.nmi = false;
+    });
+    assert_eq!(RUNNER_KICKS.take(), [CPU as usize]);
+    // With nothing else pending, the remote runner's kick must find this fresh vector.
+    port.assert(P, 1, 0x50, ME);
+    on_side(directory, 1, |l| assert_eq!(l.vlapic.pending(), Some(0x50)));
+    assert_eq!(RUNNER_KICKS.take(), [CPU as usize]);
+    port.assert(P, 1, 0x51, CPU as u32);
+    on_side(directory, 1, |l| assert_eq!(l.vlapic.pending(), Some(0x51)));
+    assert!(RUNNER_KICKS.take().is_empty(), "the caller is the runner");
+    port.assert(P, 1, 0x51, ME);
+    assert_eq!(
+        RUNNER_KICKS.take(),
+        [CPU as usize],
+        "already pending is still accepted"
+    );
+    slot.park(run);
+    port.assert(P, 1, 0x52, ME);
+    on_side(directory, 1, |l| {
+        assert_eq!(l.vlapic.xapic_read(0x22), Some(0x7_0000), "IRR");
+        assert_eq!(l.vlapic.xapic_read(0x1a), Some(0), "edge-triggered");
+    });
+    assert!(RUNNER_KICKS.take().is_empty(), "no runner");
+    let words = slot.events();
+    assert!(!words.nmi && words.interrupt.is_none());
 }
 
 fn setup_interrupt(port: &mut impl SetupInterrupts, q: Request) -> Option<Outcome> {
@@ -979,10 +1042,10 @@ fn setup_bus_nmis_match_claimed_records_before_their_slots_have_sides() {
 fn a_setup_fixed_interrupt_never_reaches_the_stage_a_slot() {
     let (mut port, directory, mut frames) = port(1..=4);
     assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
-    port.assert(P, 1, 2);
+    port.assert(P, 1, 2, ME);
     let before = port.get_apic_state(P, 1);
     assert_eq!((before[4], before[21]), (0xff, 4));
-    port.assert(P, 1, 0x30);
+    port.assert(P, 1, 0x30, ME);
     assert_eq!(
         port.get_apic_state(P, 1),
         before,
@@ -1266,10 +1329,14 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     claim.get_mut().block.set_activity(Activity::Shutdown);
     port.park_shut(P, 0, claim);
     on_side(directory, 0, |l| assert!(l.dirty));
+    port.assert(P, 0, 2, ME);
+    on_side(directory, 0, |l| assert!(!l.dirty && l.nmi));
     assert_eq!(port.hold(P, 0, ME), Ok(()));
     on_side(directory, 0, |l| assert!(!l.dirty));
     assert_eq!(port.get_apic(P, 0), apic_regs(0xfee0_0900, 0, 0, 0, 0));
     port.release();
+    // The pending NMI does not revive it: a dispatch still finds it shut down.
+    assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
 }
 
 #[test]
@@ -1497,7 +1564,7 @@ fn a_setup_apic_restore_updates_only_the_claimed_side_and_its_cached_registers()
         Ok(())
     );
     let other = port.get_apic_state(P, 0);
-    port.assert(P, 1, 2);
+    port.assert(P, 1, 2, ME);
     let mut armed = port.get_apic_state(P, 1);
     (armed[4], armed[32]) = (0x1ff, 0x4_0040); // Enabled, in TSC-deadline mode.
     assert!(port.set_apic_state(P, 1, &armed, true).0);

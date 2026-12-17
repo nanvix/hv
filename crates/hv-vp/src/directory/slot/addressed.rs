@@ -4,9 +4,9 @@
 //! The VP port's AssertInterrupt, under the addressed slot's APIC lock.
 
 use hv_spec::prim::VpRef;
-#[cfg(verus_only)]
-use hv_spec::state::IrqSource;
 use hv_spec::state::Receipt;
+#[cfg(verus_only)]
+use hv_spec::state::{IrqSource, Vp};
 use vstd::prelude::*;
 
 use super::{Records, Slot};
@@ -71,6 +71,7 @@ impl<R, M: Records<R>> Slot<R, M> {
                 &&& grows(b.events, a.events)
                 &&& final(mark).value() == marks(a)
                 &&& sourced(b.events, vp.partition) && sourced(a.events, vp.partition)
+                &&& forall|v: Vp| #[trigger] spec::applied(v, vp, vector, b, a, h.receipt@)
                 &&& if h.receipt@ is Dropped {
                     r.1@.1 == r.1@.0
                 } else {
@@ -99,6 +100,9 @@ impl<R, M: Records<R>> Slot<R, M> {
         };
         let was_dirty = l.dirty;
         proof {
+            crate::apic::proofs::lemma_tied_view(l);
+            l.vlapic.lemma_wf();
+            l.vlapic.lemma_ids();
             if !was_dirty {
                 instance.borrow().kept(&clock, &*mark);
             }
@@ -120,6 +124,9 @@ impl<R, M: Records<R>> Slot<R, M> {
             took.is_some()
         };
         let ghost after = view_of(Some(l))->Some_0;
+        proof {
+            proofs::lemma_applied(vp, vector, before, after, receipt);
+        }
         let tracked last = if receipt is Dropped {
             found
         } else {

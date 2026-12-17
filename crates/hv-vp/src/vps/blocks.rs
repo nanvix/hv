@@ -138,6 +138,11 @@ pub trait Blocks<B: ControlBlock> {
     /// reports (hv-spec's `Platform::tsc_frequency`).
     fn tsc_frequency() -> u64;
 
+    /// Interrupts directory CPU `cpu`, a remote runner observed after an accepted addressed
+    /// delivery released the side. It only signals `cpu` and returns without waiting for it: the
+    /// partition table may still be locked, and `cpu` may need that lock to leave its run.
+    fn kick_runner(cpu: usize);
+
     /// Adds the mask to the kicks deferred until the table unlocks. Bit `b` of word `w` names
     /// directory CPU `64*w + b`. The offset is published and no APIC lock is held.
     fn defer_tsc_rearms(words: &[u64], observed: RearmCpus)
