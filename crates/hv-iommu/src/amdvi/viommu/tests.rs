@@ -1,6 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_mm::table::iommu::register_bytes;
+
 use super::*;
 use crate::amdvi::sim::Sim;
 
@@ -109,4 +111,56 @@ fn refuses_a_block_whose_registers_the_ports_dont_reach() {
             offset: 0xec,
         })
     );
+}
+
+#[test]
+fn keeps_each_enabled_region_whole() {
+    let kept = units(0x10, &[BOTH]).unwrap();
+    assert_eq!(
+        kept,
+        [
+            Unit {
+                base: 0x1_3000_0000,
+                size: VF_UNIT,
+            },
+            Unit {
+                base: 0x1_3800_0000,
+                size: VF_UNIT,
+            },
+            Unit {
+                base: 0xfd40_0000,
+                size: CNTL_UNIT,
+            },
+        ]
+    );
+    let bytes: Vec<u64> = kept.iter().map(|unit| register_bytes(unit.size)).collect();
+    assert_eq!(bytes, [0x800_0000, 0x800_0000, 0x40_0000]);
+    // A disabled region doesn't decode, whatever its base: hv keeps nothing for it.
+    let control = Block {
+        vf: 0,
+        vf_enabled: false,
+        ..BOTH
+    };
+    let off = Block {
+        cntl_enabled: false,
+        ..control
+    };
+    assert_eq!(units(0x10, &[off, control]), Ok(vec![kept[2]]));
+}
+
+#[test]
+fn refuses_an_enabled_region_at_base_0() {
+    let cases = [
+        (Block { vf: 0, ..BOTH }, false),
+        (Block { cntl: 0, ..BOTH }, true),
+    ];
+    for (block, control) in cases {
+        assert_eq!(
+            units(0x10, &[BOTH, block]),
+            Err(Refusal::Base {
+                device_id: 0x10,
+                control,
+            })
+        );
+    }
 }
