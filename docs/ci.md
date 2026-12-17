@@ -236,9 +236,9 @@ below the Xeon Platinum 8573C and 6973P-C runners and the AMD EPYC ones, and KVM
 QEMU and the firmware, and each scenario's result and firmware retries. On the 8573C runners, `map-stress` fails
 now and then on a stale read or write, which a trace of the runner's KVM placed below hv ([testing](testing.md),
 "Stale translations in map-stress"). Only the 6975P-C runners show protection keys (PKU) to hv's root, as the root
-payloads' `control` case finds, so the `world` case's PKRU checks run on their jobs and skip on the 8573C, 8370C,
-and 6973P-C jobs, and on the AMD EPYC ones, which run `svm-root-payloads`. Its artifact holds each
-scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
+payloads' `control` case finds, so the `world` case's PKRU checks, and the `translate_long` case's, run on their jobs
+and skip on the 8573C, 8370C, and 6973P-C jobs, and on the AMD EPYC ones, which run `svm-root-payloads`. Its artifact
+holds each scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
 reads; a failed `root-smoke`'s `root.log` names the check that failed and the CPU that found it ([testing](testing.md),
 "root-smoke's failures"). The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
 organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where

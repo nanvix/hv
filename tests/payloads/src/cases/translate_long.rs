@@ -11,7 +11,10 @@
 //! - through a PML4E without bit 8, a page of a 2 MB page translates to its guest-physical page;
 //! - through a PML4E with bit 8 set, to the same tables, the same page translates as well on
 //!   Intel's processors, and the walk ends with INVALID_PAGE_TABLE_FLAGS, a reserved-bit fault,
-//!   on AMD's and Hygon's.
+//!   on AMD's and Hygon's;
+//! - where the CPUs have protection keys, the walk honours the VP's PKRU (`pkru`).
+
+mod pkru;
 
 use core::cell::UnsafeCell;
 
@@ -32,13 +35,13 @@ static POOL: Frames<16> = Frames::new();
 struct Page([u8; PAGE_SIZE]);
 
 /// The root pages that the case shares with hv and the child: the VP's run page, then the child's
-/// PML4, PDPT, and page directory.
-struct Shared(UnsafeCell<[Page; 5]>);
+/// PML4, PDPT, and page directory, and the VP's XSAVE state, which `pkru` gets and sets.
+struct Shared(UnsafeCell<[Page; 6]>);
 
 // SAFETY: only the BSP's cases use the pages, one call at a time.
 unsafe impl Sync for Shared {}
 
-static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 5]));
+static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 6]));
 
 /// The pages of [`SHARED`].
 const CONTROL: usize = 0;
@@ -46,6 +49,7 @@ const REGISTERS: usize = 1;
 const PML4: usize = 2;
 const PDPT: usize = 3;
 const PD: usize = 4;
+const XSAVE_STATE: usize = 5;
 
 /// The guest pages of the PML4, the PDPT, and the page directory, each with its page of
 /// [`SHARED`].
@@ -81,6 +85,7 @@ pub fn run(h: &mut Harness) {
     let (child, built) = setup(h);
     if let Some(child) = child.filter(|_| built) {
         walks(h, child);
+        pkru::run(h, child);
     }
     if let Some(child) = child {
         teardown(h, child);
@@ -107,6 +112,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write_entry(PML4, 1, PDPT_PAGE << 12 | P | RW | BIT8);
     write_entry(PDPT, 0, PD_PAGE << 12 | P | RW);
     write_entry(PD, 0, LARGE_PAGE << 12 | P | RW | PS);
+    pkru::write_entries();
     let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
     // SAFETY: CreateVp makes the run page's frames the VP's, which the case only names.
     let created = status(unsafe { hypercall::paged(Control::simple(CallCode::CREATE_VP), input) });
@@ -131,19 +137,15 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         "MapGpaPages maps the child's PML4, PDPT, and page directory",
         mapped,
     );
-    let long = [
-        (RegisterName::CR0, LONG_CR0),
-        (RegisterName::CR3, PML4_PAGE << 12),
-        (RegisterName::CR4, LONG_CR4),
-        (RegisterName::EFER, LONG_EFER),
-    ];
-    let header = [child, (long.len() as u64) << 32];
-    let words = long
-        .into_iter()
-        .flat_map(|(name, value)| [u64::from(name.0), 0, value, 0]);
-    let set = Control::simple(CallCode::SET_VP_REGISTERS);
-    // SAFETY: SetVpRegisters writes none of the root's memory but the VP's register page.
-    let paged = status(unsafe { hypercall::paged(set, header.into_iter().chain(words)) });
+    let paged = set_registers(
+        child,
+        &[
+            (RegisterName::CR0, LONG_CR0, 0),
+            (RegisterName::CR3, PML4_PAGE << 12, 0),
+            (RegisterName::CR4, LONG_CR4, 0),
+            (RegisterName::EFER, LONG_EFER, 0),
+        ],
+    );
     h.check(
         "SetVpRegisters puts the VP in 4-level paging, through the PML4",
         paged == Status::SUCCESS,
@@ -213,6 +215,18 @@ fn translate(
         )),
         status => Err(status),
     }
+}
+
+/// SetVpRegisters of VP 0 of `child`, with each register's name and the low and high quadwords of
+/// its value: the call's status.
+fn set_registers(child: u64, registers: &[(RegisterName, u64, u64)]) -> Status {
+    let header = [child, (registers.len() as u64) << 32];
+    let words = registers
+        .iter()
+        .flat_map(|&(name, low, high)| [u64::from(name.0), 0, low, high]);
+    let set = Control::simple(CallCode::SET_VP_REGISTERS);
+    // SAFETY: SetVpRegisters writes none of the root's memory but the VP's register page.
+    status(unsafe { hypercall::paged(set, header.into_iter().chain(words)) })
 }
 
 /// The fast call `code` with `rdx` and `r8`.
