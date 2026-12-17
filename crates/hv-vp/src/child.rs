@@ -111,13 +111,17 @@ use crate::vps::regs::spec::{at, kept, placed};
 use crate::vps::xsave::spec::{features_hosted, xcr0_ok, xstate_ok};
 
 pub mod call;
+mod fast;
 mod held;
+pub mod mtrr;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
 pub use held::HeldBus;
+
+use call::CallRegs;
 
 verus! {
 
@@ -813,6 +817,11 @@ pub trait Host<B: ControlBlock> {
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM.
     fn covered(&self, msr: u32) -> bool;
 
+    /// Whether the CPUs that run children have AMD's SYSCFG (C001_0010h), as AMD's and Hygon's do,
+    /// on which hv runs children under SVM: a child then reads it as 0 where hv answers it
+    /// (`mtrr::access`). It never changes once hv runs partitions.
+    fn syscfg(&self) -> bool;
+
     /// The value of the synthetic MSR `msr` that places a page, `MSR_GUEST_OS_ID`,
     /// `MSR_HYPERCALL`, or `MSR_REFERENCE_TSC`, of the VP's partition, as the VP directory's mirror
     /// holds it, which the run reads without the partition table's lock. A write stores the mirror
@@ -835,6 +844,22 @@ pub trait Host<B: ControlBlock> {
     /// they refused: they changed meanwhile, as widening a large page's rights does entry by
     /// entry. The VP then just runs again.
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
+
+    /// The partition's hypercall policy lists call code `code` (hv-spec's `Exit::FastCall`): hv
+    /// serves the VP's VMCALL of it in the run (`fast::flush_call`), rather than its VMM. No
+    /// policy lists one until the hypercall policy's item (#2346), so it's false until then.
+    fn fast_call(&self, code: u16) -> bool;
+
+    /// The VP's XMM0 to XMM5, which the CPU holds while the run runs the VP, as `enter` loaded them
+    /// and the VP's exit left them, and which a fast call's input continues in. The run reads them
+    /// only for a call that the policy lists (`fast_call`).
+    fn xmm(&self) -> [u128; 6];
+
+    /// Reads the `len` bytes at guest-physical address `gpa`, within one page, of a call's input
+    /// (`call::input_span`) into the start of `input`: false, reading nothing, where the VP's
+    /// partition doesn't map them as readable RAM. The run reads them only for a call that the
+    /// policy lists (`fast_call`).
+    fn read_input(&mut self, gpa: u64, len: u64, input: &mut [u8; 4096]) -> bool;
 
     /// Handles exit `info`, which hv handles itself, other than an exception, a write to
     /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
@@ -1964,9 +1989,10 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
 /// sends to `disposition`, with `held` the delivery that the entry held back, `carried` the PIC's
 /// vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
 /// vLAPIC, and `left` the PIC's vector in its run page (`Pic::left`), which a stage B VP's HLT
-/// reads (`halt_exit`): hv handles the exit itself and the VP runs again (None), or the run stops,
-/// for the reason that it returns, and with whether hv handled this exit itself first. It keeps a
-/// ready block ready, so `run`'s loop sees only these ensures of each exit's handling.
+/// reads (`halt_exit`), and `served` the registers of a VMCALL that hv serves (`fast::served`):
+/// hv handles the exit itself and the VP runs again (None), or the run stops, for the reason that
+/// it returns, and with whether hv handled this exit itself first. It keeps a ready block ready,
+/// so `run`'s loop sees only these ensures of each exit's handling.
 #[allow(clippy::too_many_arguments, reason = "the exit, its route, and the run's deliveries")]
 #[verifier::spinoff_prover]
 fn handle_exit<P: Processor, H: Host<P::Block>>(
@@ -1979,6 +2005,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     held: Option<Injection>,
     carried: Option<u8>,
     left: Option<u8>,
+    served: Option<CallRegs>,
     wake: &mut Option<WakeSet>,
 ) -> (r: Option<(Stop, bool)>)
     requires
@@ -1986,6 +2013,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         info.wf(),
         left matches Some(v) ==> 16 <= v,
         *old(wake) == None,
+        served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
     ensures
         *final(wake) != None ==> r == Some((Stop::Interrupted, true)),
         *final(wake) matches Some(w) ==> bits(w).contains(true),
@@ -2056,6 +2084,15 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             // The synthetic MSRs that hv answers in the run: those that place a page, which the
             // partition holds for all its VPs, and those that the guest only reads.
             let page = synthetic(info.exit);
+            // The MTRRs, IA32_MTRRCAP, and SYSCFG, which hv answers in the run too.
+            let mtrrs = match info.exit {
+                Exit::Msr { msr, write } => if mtrr::answered(msr) {
+                    Some((msr, write))
+                } else {
+                    None
+                },
+                _ => None,
+            };
             // A stage B VP's accesses to its vLAPIC, which hv serves whatever the policy holds.
             let apic = if rec.apic {
                 vlapic_op(info.exit)
@@ -2090,9 +2127,14 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             } else if spec_ctrl {
                 Handled::Raise { vector: 13, error_code: Some(0) }
             } else if let Exit::Hypercall = info.exit {
-                // Only a VMCALL that the TLFS refuses reaches here (`vmcall_refused`): #UD, with RIP
-                // where it is.
-                Handled::Raise { vector: 6, error_code: None }
+                if let Some(r) = served {
+                    // A call that the partition's hypercall policy lists, which hv serves.
+                    fast::flush_call(&mut rec.block, host, bus, r, info.insn_len)
+                } else {
+                    // Otherwise only a VMCALL that the TLFS refuses reaches here
+                    // (`vmcall_refused`): #UD, with RIP where it is.
+                    Handled::Raise { vector: 6, error_code: None }
+                }
             } else if let Some((msr, write)) = page {
                 // The VP's index comes from `bus` in `synthetic_access`, which keeps the bus's
                 // invariant out of this query.
@@ -2104,6 +2146,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     write,
                     info.insn_len,
                 )
+            } else if let Some((msr, write)) = mtrrs {
+                mtrr::access(rec, msr, write, info.insn_len, host.syscfg())
             } else if let Exit::CrAccess { cr, op } = info.exit {
                 cr_access(rec, cr, op, info.insn_len)
             } else {
@@ -2429,19 +2473,28 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // A VMCALL that the TLFS refuses is hv's to refuse while hv keeps the partition's hypercall
         // page, which it does where the partition's MSR policy covers both of the page's MSRs
         // (hv-spec's `Exit::VmcallRefused`), by the hypercall MSR's mirror (`Host::page_read`).
-        // Every other VMCALL goes to the VMM, which hv-spec's child `Exit::Vmcall` allows, while hv
-        // keeps the page, only for a call outside the partition's hypercall policy. That holds
-        // while hypercall policies are empty, as `fast_path::hypercall_policy_valid` keeps them
-        // while no fast path that hv has takes a hypercall (bits 1 and 2 clear). The fast calls'
-        // item lifts it, by handing the policy's calls to hv. `route` sends a refused VMCALL to
-        // hv, and hv-virt's `lemma_route` takes both facts as its premises.
+        // Otherwise a call that the partition's hypercall policy lists is hv's to serve (hv-spec's
+        // `Exit::FastCall`, `fast::served`). Every other VMCALL goes to the VMM, which hv-spec's
+        // child `Exit::Vmcall` allows, while hv keeps the page, only for a call outside the
+        // policy. No policy lists one until the hypercall policy's item (#2346), and
+        // `fast_path::hypercall_policy_valid` keeps them empty while no fast path that hv has takes
+        // a hypercall (bits 1 and 2 clear). `route` sends a refused or served VMCALL to hv, and
+        // hv-virt's `lemma_route` takes the refusal and the empty policy as its premises.
         let refused = match info.exit {
             Exit::Hypercall => host.covered(MSR_GUEST_OS_ID) && host.covered(MSR_HYPERCALL)
                 && vmcall_refused(&rec.block, host.page_read(MSR_HYPERCALL)),
             _ => false,
         };
+        let served = fast::served(&rec.block, host, info.exit, refused);
         // A stage B VP's HLT is hv's (`halt_exit`); a stage A VP's goes to its VMM.
-        let disposition = route(info.exit, false, covered, vmm_window, refused, rec.apic);
+        let disposition = route(
+            info.exit,
+            false,
+            covered,
+            vmm_window,
+            refused || served.is_some(),
+            rec.apic,
+        );
         let mut wake = None;
         let r = handle_exit(
             cpu,
@@ -2453,6 +2506,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             held,
             pic.carried,
             pic.left,
+            served,
             &mut wake,
         );
         // A PIC's vector that the handling displaced goes back to the run page.

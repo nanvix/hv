@@ -337,7 +337,10 @@ pub struct Switch {
     pub host_spec_ctrl: u64,
     /// The guest's IA32_DEBUGCTL, with `debugctl`: the entry loads it, and the exit saves the
     /// guest's value here and loads hv's, 0, back. The guest's writes to the MSR exit, so only its
-    /// #DBs change the value, each by clearing BTF (APM Vol. 2 §13.1.6.2).
+    /// #DBs change the value: a delivered #DB, an injected one included, clears BTF (APM Vol. 2
+    /// §13.1.6.2, §15.20). §15.12.2 is silent on the MSR for a #DB that hv intercepts, but none runs
+    /// with BTF loaded: the root intercepts #DB only while hv's own single step is armed, which
+    /// loads BTF clear and so switches nothing, and a child's value is 0.
     pub guest_debugctl: u64,
     /// The selector that VERW checks, with `verw`: one of hv's GDT's. The trampoline clears its
     /// table indicator, since VERW runs with the guest's LDTR loaded. Any GDT selector works, and a

@@ -135,7 +135,8 @@ impl Block {
     }
 
     /// Runs the block's guest on this processor until its next #VMEXIT, as `run_raw` describes:
-    /// the VMCB holds what `spec::run_frame` allows, the view's registers change, and nothing else
+    /// the VMCB holds what `spec::run_frame` allows, the view's registers change, but for
+    /// IA32_DEBUGCTL, which only the exit's take-back changes (`conclude_switch`), and nothing else
     /// that hv-virt, the entry checks, or the events layer read does. A gated entry changes
     /// nothing. A canonical block keeps `exited`'s form, but after a shutdown, whose state-save
     /// area is undefined: the run path puts that block back.
@@ -152,6 +153,7 @@ impl Block {
     ) -> (e: Entry)
         ensures
             final(self).guest() == (Guest { regs: final(self).guest().regs, ..old(self).guest() }),
+            final(self).guest().reg(Reg::DebugCtl) == old(self).guest().reg(Reg::DebugCtl),
             final(self).placement() == old(self).placement(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
             final(self).entry_rip() == old(self).entry_rip(),
@@ -171,6 +173,8 @@ impl Block {
         // SAFETY: the caller's.
         let e = unsafe { self.run_raw(host, gate, switch, kick) };
         proof {
+            proofs::lemma_reg(*self, Reg::DebugCtl);
+            proofs::lemma_reg(*old(self), Reg::DebugCtl);
             let (b, a) = (old(self).page()@, self.page()@);
             if e is Exited {
                 // #VMEXIT keeps the TSC offset, nCR3, the maps' addresses, and the other controls
@@ -271,6 +275,7 @@ impl Block {
             final(self).guest() == (Guest { regs: final(self).guest().regs, ..old(self).guest() }),
             final(self).guest().reg(Reg::Cr0) == old(self).guest().reg(Reg::Cr0),
             final(self).guest().reg(Reg::Cr4) == old(self).guest().reg(Reg::Cr4),
+            final(self).guest().reg(Reg::DebugCtl) == old(self).guest().reg(Reg::DebugCtl),
             rflags_fixed(final(self).guest().reg(Reg::Rflags)),
             vm_ok(
                 final(self).guest().reg(Reg::Rflags),
@@ -328,6 +333,8 @@ impl Block {
             ;
             proofs::lemma_reg(*old(self), Reg::Cr0);
             proofs::lemma_reg(*old(self), Reg::Cr4);
+            proofs::lemma_reg(*self, Reg::DebugCtl);
+            proofs::lemma_reg(*old(self), Reg::DebugCtl);
             proofs::lemma_reg(taken, Reg::Cr0);
             proofs::lemma_reg(taken, Reg::Cr4);
         }

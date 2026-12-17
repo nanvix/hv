@@ -99,11 +99,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   as the model's, and WithdrawMemory and DepositMemory, which refine their transitions (#492, #493, #494). The
   refinement leaves the IOTLBs to the drain, and the dispatcher knows which frames are the root's RAM (#495, #497).
   hv-iommu's identity domain: DMA through the tables reaches exactly the identity of the mapped frames, never hv's
-  (#374, #392, #397), and hiding a frame takes it out of the domain (#399, #409). The units, the tables, and the
-  domain tied into hv-iommu's `Iommu`, with the drain after a hide (#415), and the checks on the DMAR's units before
-  hv takes any of them over, verified to accept exactly the valid lists (#422), vtd-iommu. The DMAR's windows decoded
-  into frames (#1105), and the boot table built from the DMAR's records in verified code, so that the glue only copies
-  their fields, refusing an RMRR that shares a frame with a remapping unit's registers (#1106), frame-ownership.
+  (#374, #392, #397), and a request with a PASID, which legacy mode blocks, reaches nothing (VT-d Table 30's RTA.2,
+  `vtd::proofs::lemma_pasid_blocked`, #2395), and hiding a frame takes it out of the domain (#399, #409). The units,
+  the tables, and the domain tied into hv-iommu's `Iommu`, with the drain after a hide (#415), and the checks on the
+  DMAR's units before hv takes any of them over, verified to accept exactly the valid lists (#422), vtd-iommu. The
+  DMAR's windows decoded into frames (#1105), and the boot table built from the DMAR's records in verified code, so
+  that the glue only copies their fields, refusing an RMRR that shares a frame with a remapping unit's registers
+  (#1106), frame-ownership.
   VT-d's bring-up at boot in verified code, vtd-iommu: the root's identity domain maps every frame that hv doesn't
   keep below the bound that hv's boot gives it, and none past it, the lowest of the frame table's limit, the addresses
   that both the units and the domain's tables translate, and the end of the memory that the platform describes: the
@@ -405,32 +407,41 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     start. The composition accounts for the base's premises from boot's state, in `main`'s order (#1533),
     world-switch; review of that order stays open, and H1 and its IOMMU analog at the start, and the empty cache of a
     listed CPU that never runs a guest, stay hypotheses. The running clause's hv-spec side at a hold's end: the run
-    loop may take each CPU inside a partition to be the protocol's (`settle`), and the table refines that state,
-    which keeps hv-spec's invariant (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544), world-switch.
+    loop may take each CPU inside the partition that it runs to be the protocol's (`settle`), and the table runs that
+    state, which keeps hv-spec's invariant (`lemma_settle`, over hv-shootdown's per-CPU `cpu_tlbs_ok`, #1544),
+    world-switch. hv-spec's state there is the table's view, which keeps every child VP `Idle` and as the lock holder
+    last read it, with what the dispatches run and ran laid over it: their VPs `Running`, their CPUs in the child, and
+    each VP's registers, activity, events, and window request theirs, the table keeping their run pages and CPUID
+    tables (`runs`, which `unrun` undoes, #2438). A dispatch's exit is taken at its park, where its slot is released
+    (`exit::to_root`, `lemma_system_exit`), and the running clause asks nothing of a CPU's context from then until its
+    next `shootdown::enter`, while the protocol still has it inside the child (`running_ok`), as #1199 relaxed it
+    between two partitions (#2438).
     The running clause's assembly at a hold's end, from hv-spec's state that the call and the other CPUs' VP switches
-    give, settled to the protocol's view (`lemma_running_hold`, #1563), world-switch. Trusted rows vouch for each
-    CPU's trace through a hold, naming `o1::hold::build`'s steps (hv's caches through a hold, #1534, world-switch),
-    and for each IOMMU's, naming `o1::hold::units`' `unit_step` and `traced` (hv's IOMMUs through a hold, #1535,
-    vtd-iommu, and hv's AMD IOMMUs through a hold since A8d, #2037): the traces stay assumptions of the proofs. Part
-    of the run loop's glue (#2233), world-switch: a trusted row (hv's run loop through a hold) states that hv-spec's
-    CPUs are the listed ones, of which only the protocol's members that run guests make steps, the rest staying in
-    `init`'s root VP outside every partition, as the 2026-12-05 ruling asked; and which hv-spec steps the root's MTRR
-    holds take, which `lemma_system_hold` takes as a VMCALL's, since each keeps `kept` (#1273): an MTRR write's two
-    `Invalidate` steps of the root, which keep hv-spec's invariant (hv-partition's `lemma_retyped_run`), and an MTRR
-    read's none. The rows of the root partition and of the DispatchVp glue link the block that a CPU enters to its
-    partition's EPT root: the root's run loop enters the CPU's own root vCPU, whose nested root is the root EPT's,
+    and parks give, settled to the protocol's view (`lemma_running_hold`, #1563, #2438), world-switch. Trusted rows
+    vouch for each CPU's trace through a hold, naming `o1::hold::build`'s steps (hv's caches through a hold, #1534,
+    world-switch), and for each IOMMU's, naming `o1::hold::units`' `unit_step` and `traced` (hv's IOMMUs through a hold,
+    #1535, vtd-iommu, and hv's AMD IOMMUs through a hold since A8d, #2037): the traces stay assumptions of the proofs.
+    Part of the run loop's glue (#2233), world-switch: a trusted row (hv's run loop through a hold) states that
+    hv-spec's CPUs are the listed ones, of which only the protocol's members that run guests make steps, the rest
+    staying in `init`'s root VP outside every partition, as the 2026-12-05 ruling asked; and which hv-spec steps the
+    root's MTRR holds take, which `lemma_system_hold` takes as a VMCALL's, since each keeps `kept` (#1273): an MTRR
+    write's two `Invalidate` steps of the root, which keep hv-spec's invariant (hv-partition's `lemma_retyped_run`), and
+    an MTRR read's none. The rows of the root partition and of the DispatchVp glue link the block that a CPU enters to
+    its partition's EPT root: the root's run loop enters the CPU's own root vCPU, whose nested root is the root EPT's,
     and DispatchVp's `refresh` enters the dispatched VP of the child that it names, whose nested root CreateVp set to
     that child's EPT root, which the child keeps while it lives.
 - **Open.**
   - The rest of the run loop's induction. The running clause's VP switches during a hold, each CPU's case at the
-    hold's end, and DispatchVp's holds (`page_msr`, `park_shut`), world-switch (#2438): as they stand,
-    `lemma_running_hold`'s premises can't be met while a CPU is inside a child at a hold's end, since the table's
-    view keeps every child VP Idle, so no state that it refines with hv-spec's invariant has a CPU in a child's VP;
-    and hv-vp's `dispatch` releases the VP's slot before the root's next `shootdown::enter`, where the exit to the
-    root is taken. #2438 closes them as ruled provisionally on #2233
-    ([options](https://github.com/nanvix/hv/issues/2233#issuecomment-7795876479)): it lays the dispatched VPs'
-    Running state over the refined state and takes the exit at the park, and the slot's release stays where it is. H1
-    and the two timeline premises stay hypotheses. What other CPUs' fills read during a call needs no software walk
+    hold's end, and DispatchVp's holds (`page_msr`, `park_shut`), world-switch: the glue still owes the order of the
+    other CPUs' VP switches during a hold, each entry taken at its `enter` and each exit at its dispatch's park, where
+    hv-spec enables them, with the child VPs that hv-spec's state has `Running` those whose slots the dispatches claim
+    between an entry and its park (a dispatch can claim a slot and be refused without entering), so that the table
+    runs the state after a park (`lemma_system_exit`'s premise); each CPU's case at the hold's end, stayed, switched
+    or parked, as `lemma_running_hold` takes it; that `st`'s VPs are the dispatches', which `runs` doesn't say (it
+    bounds only which fields may differ from the table's); and the calls' view of that state, since a call takes
+    `refines(pre)` and `inv(pre)`, which no state meets while a CPU is inside a child, and its relation to the state
+    that the hold runs.
+    H1 and the two timeline premises stay hypotheses. What other CPUs' fills read during a call needs no software walk
     of a child's EPT by hv to span an acknowledgment of an unmap's wait, which the walk's shootdown hold-off gives
     (`shootdown::withheld`, #929, world-switch). Physical memory changes only by the writes that a model allows; for
     guests' writes and their walks', hv-partition derives it from the hardware models: over a trace of the CPUs' write
@@ -866,7 +877,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and `page_regs_valid` say (#2360, #2361). hv writes each of the two pages into the frame that the child maps with
     write access at the guest page that the page's MSR names, in the model's address space of the child:
     `page_target` and `tsc_target` return that frame, and SetVpRegisters' path carries it, in both stages, to
-    `regs::write_page_regs` (`targets_mapped`, #2341).
+    `regs::write_page_regs` (`targets_mapped`, #2341). It answers a child's RDMSR and WRMSR of its MTRRs,
+    IA32_MTRRCAP, and SYSCFG where its MSR policy holds them, in verified code (`child::mtrr::access`): an MTRR reads
+    the VP's register of its TLFS name, which GetVpRegisters reads, and a write takes the values that
+    SetVpRegisters takes, hv-spec's `registers::mtrr_valid` by the VP's limits (`vps::policy::lemma_mtrr_allowed`),
+    or raises #GP; in the model, each access is a handled exit, with an effect on the VP's own state alone. No
+    policy holds those MSRs until fast path 5 makes them handleable (#2457).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
     (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC

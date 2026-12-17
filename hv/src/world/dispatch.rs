@@ -29,6 +29,7 @@ use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
 use hv_ept::child as ept;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
+use hv_partition::root::msr::Vendor;
 use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -862,6 +863,12 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
                 .is_some_and(|bit| self.policy & (1 << bit) != 0)
     }
 
+    fn syscfg(&self) -> bool {
+        // The root's backend runs children on its own CPUs: SVM's on AMD's and Hygon's, which have
+        // SYSCFG, and VMX's on Intel's, which don't (`backend::pick`).
+        matches!(K::VENDOR, Vendor::Amd)
+    }
+
     fn page_read(&self, msr: u32) -> u64 {
         let partition = u64::from(self.partition);
         if msr == MSR_GUEST_OS_ID {
@@ -909,6 +916,20 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
                 false
             }
         }
+    }
+
+    // No partition's hypercall policy lists a call until the policy's item (#2346), so the run
+    // serves none, and reads neither the VP's XMM registers nor a call's input until then.
+    fn fast_call(&self, _: u16) -> bool {
+        false
+    }
+
+    fn xmm(&self) -> [u128; 6] {
+        [0; 6]
+    }
+
+    fn read_input(&mut self, _: u64, _: u64, _: &mut [u8; 4096]) -> bool {
+        false
     }
 
     fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {

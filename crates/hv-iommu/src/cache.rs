@@ -55,7 +55,7 @@ verus! {
 
 /// Whether every request to a unit with capabilities `caps` and the root table at `rta`, which
 /// reads its tables from physical memory `pm` and caches nothing, accesses only frames in
-/// `allowed`.
+/// `allowed`, requests with PASID included, which legacy mode blocks.
 pub open spec fn confined(pm: PhysMem, caps: VtdCaps, rta: PhysAddr, allowed: Set<nat>) -> bool {
     forall|req: DmaRequest, pa: PhysAddr| #[trigger]
         accesses_frame(dma_outcome(pm, caps, rta, req), pa) ==> allowed.contains(

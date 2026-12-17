@@ -35,6 +35,7 @@ use hv_vp::exits::MsrRules;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use hv_vp::root::complete;
+use hv_vp::vps::policy::{Limits, RESET_LIMITS};
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
@@ -168,6 +169,10 @@ struct Hv<'a> {
     read_only: bool,
     /// The partition's MSR policy holds the reference TSC MSR.
     tsc_page: bool,
+    /// The partition's MSR policy holds the MTRRs, IA32_MTRRCAP, and SYSCFG.
+    mtrrs: bool,
+    /// The CPUs have AMD's SYSCFG.
+    syscfg: bool,
     /// The TSC's frequency, in Hz.
     hz: u64,
     /// The partition's guest OS ID and hypercall MSR, as the VP directory's mirror holds them.
@@ -203,6 +208,14 @@ struct Hv<'a> {
     /// The deadline that each dispatch left in the run page.
     deadlines: Vec<u64>,
     wakes: Vec<WakeSet>,
+    /// The partition's hypercall policy lists every call.
+    calls: bool,
+    /// The VP's XMM0 to XMM5.
+    xmm: [u128; 6],
+    /// The partition's RAM that a call's input reads from, at guest-physical address 0, and the
+    /// reads that reached it, by address and length.
+    ram: Vec<u8>,
+    reads: Vec<(u64, u64)>,
 }
 
 /// The notification of the tests' APIC buses: the CPU that it kicked, at most once.
@@ -383,6 +396,11 @@ impl Host<Block> for Hv<'_> {
             || (msr >> 1 == GUEST_OS_ID >> 1 && self.page)
             || (READ_ONLY.contains(&msr) && self.read_only)
             || (msr == REFERENCE_TSC && self.tsc_page)
+            || (hv_vp::child::mtrr::answered(msr) && self.mtrrs)
+    }
+
+    fn syscfg(&self) -> bool {
+        self.syscfg
     }
 
     fn page_read(&self, msr: u32) -> u64 {
@@ -408,6 +426,26 @@ impl Host<Block> for Hv<'_> {
 
     fn spurious(&mut self, _: u64, _: Rights) -> bool {
         self.widened
+    }
+
+    fn fast_call(&self, _: u16) -> bool {
+        self.calls
+    }
+
+    fn xmm(&self) -> [u128; 6] {
+        self.xmm
+    }
+
+    fn read_input(&mut self, gpa: u64, len: u64, input: &mut [u8; 4096]) -> bool {
+        self.reads.push((gpa, len));
+        let (start, end) = (gpa as usize, (gpa + len) as usize);
+        match self.ram.get(start..end) {
+            Some(bytes) => {
+                input[..bytes.len()].copy_from_slice(bytes);
+                true
+            }
+            None => false,
+        }
     }
 
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
@@ -1601,6 +1639,90 @@ fn hv_reads_the_reference_tsc_msr_from_the_mirror_and_writes_it_through_the_part
     assert_eq!(rec.block.reg(Reg::Rip), 0);
 }
 
+/// IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, IA32_MTRR_PHYSMASK1, IA32_MTRR_FIX4K_F8000, and AMD's SYSCFG.
+const MTRRCAP: u32 = 0xfe;
+const MTRR_DEF_TYPE: u32 = 0x2ff;
+const MTRR_PHYSMASK1: u32 = 0x203;
+const MTRR_FIX4K_F8000: u32 = 0x26f;
+const SYSCFG: u32 = 0xc001_0010;
+
+/// The value of IA32_MTRR_PHYSMASK1, at index 10 of a VP's record's `mtrrs`, in `mtrr_access`.
+const MASK1: u64 = 0xf_c000_0800;
+
+/// Runs a protected-mode child through its RDMSR of `msr`, or its WRMSR of `write`, where the
+/// partition's MSR policy holds the MTRRs, its CPUID table reports them if `mtrr` (with a 36-bit
+/// physical address), and the CPUs have SYSCFG if `syscfg`, up to its next exit, which the VMM
+/// takes. Returns the VP's record.
+fn mtrr_access(msr: u32, write: Option<u64>, mtrr: bool, syscfg: bool) -> Record<Block> {
+    let access = match write {
+        Some(value) => with_edx_eax(value, msr_exit(msr, true), 2),
+        None => Run::exit(msr_exit(msr, false), 2),
+    };
+    let (mut cpu, mut rec) = child([access, Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    rec.block.set_reg(Reg::Gpr(0), u64::MAX);
+    rec.block.set_reg(Reg::Gpr(2), u64::MAX);
+    rec.mtrrs[10] = MASK1;
+    if mtrr {
+        rec.set_limits(Limits {
+            mtrr: true,
+            ..RESET_LIMITS
+        });
+    }
+    let mut hv = Hv {
+        mtrrs: true,
+        syscfg,
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+    rec
+}
+
+#[test]
+fn hv_answers_a_childs_mtrrs_mtrrcap_and_syscfg_where_the_policy_holds_them() {
+    // Reads give an MTRR from its slot in the ABI's order; IA32_MTRRCAP's 8 variable ranges, fixed
+    // ranges, and write combining; and SYSCFG's 0 on CPUs that have it.
+    for (msr, value) in [(MTRR_PHYSMASK1, MASK1), (MTRRCAP, 0x508), (SYSCFG, 0)] {
+        let rec = mtrr_access(msr, None, true, true);
+        let regs = [0, 2].map(|n| rec.block.reg(Reg::Gpr(n)));
+        assert_eq!(regs, [value & 0xffff_ffff, value >> 32], "MSR {msr:#x}");
+        assert_eq!(rec.block.reg(Reg::Rip), 2);
+    }
+    // A write that SetVpRegisters would take sets the MTRR, and completes.
+    let rec = mtrr_access(MTRR_FIX4K_F8000, Some(0x0505_0505_0606_0606), true, false);
+    assert_eq!(
+        (rec.mtrrs[27], rec.block.reg(Reg::Rip)),
+        (0x0505_0505_0606_0606, 2)
+    );
+    // #GP, which changes nothing: a write of an undefined memory type, of a mask beyond MAXPHYADDR,
+    // or of anything but 0 where the CPUID table doesn't report the MTRRs; a write to IA32_MTRRCAP
+    // or SYSCFG; and any access to SYSCFG on CPUs without it.
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    let mut kept = [0; 28];
+    kept[10] = MASK1;
+    for (msr, write, mtrr, syscfg) in [
+        (MTRR_DEF_TYPE, Some(0xc02), true, true),
+        (MTRR_PHYSMASK1, Some(0x10_0000_0800), true, true),
+        (MTRR_DEF_TYPE, Some(0xc06), false, true),
+        (MTRRCAP, Some(0x508), true, true),
+        (SYSCFG, Some(0), true, true),
+        (SYSCFG, None, true, false),
+    ] {
+        let rec = mtrr_access(msr, write, mtrr, syscfg);
+        assert_eq!(rec.block.injected, [gp], "MSR {msr:#x} {write:x?}");
+        assert_eq!((rec.mtrrs, rec.block.reg(Reg::Rip)), (kept, 0));
+    }
+    // Without them in the policy, the VMM gets the access.
+    let (mut cpu, mut rec) = child([Run::exit(msr_exit(MTRR_DEF_TYPE, true), 2)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        (exit(msr_exit(MTRR_DEF_TYPE, true), 2), 0, true)
+    );
+}
+
 #[test]
 fn hv_raises_ud_for_a_vmcall_that_the_tlfs_refuses_while_it_keeps_the_page() {
     const ENABLED: u64 = 0x1001;
@@ -1645,6 +1767,51 @@ fn hv_raises_ud_for_a_vmcall_that_the_tlfs_refuses_while_it_keeps_the_page() {
             "page {page}"
         );
         assert!(rec.block.injected.is_empty());
+    }
+}
+
+#[test]
+fn hv_serves_a_flush_call_that_the_policy_lists_and_drops_the_callers_translations() {
+    // A 32-bit flush of the VP's address space (code 0x0002), whose input at 0x100 names the
+    // address space, the flags, and the processor mask; hv returns from it past the VMCALL.
+    let input = |flags: u64, mask: u64| {
+        let mut ram = vec![0u8; 0x100];
+        for word in [0xabcd_0000, flags, mask] {
+            ram.extend_from_slice(&u64::to_le_bytes(word));
+        }
+        ram
+    };
+    // The caller in its mask, all processors, another VP only, and an input that isn't RAM.
+    for (ram, status, flushes) in [
+        (input(0, 1), 0, 1),
+        (input(1, 0), 0, 1),
+        (input(0, 2), 0, 0),
+        (vec![0u8; 0x100], 3, 0),
+    ] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Hypercall, 3), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.block.set_reg(Reg::Gpr(0), 0x0002);
+        rec.block.set_reg(Reg::Gpr(1), 0x100);
+        rec.block.set_reg(Reg::Rip, 0x1000);
+        let mut hv = Hv {
+            page: true,
+            page_msrs: (0, 0x1001),
+            calls: true,
+            ram,
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        assert_eq!(hv.reads, [(0x100, 24)]);
+        assert!(rec.block.injected.is_empty());
+        assert_eq!(
+            (
+                rec.block.reg(Reg::Gpr(0)),
+                rec.block.reg(Reg::Gpr(2)),
+                rec.block.reg(Reg::Rip)
+            ),
+            (status, 0, 0x1003)
+        );
+        assert_eq!(cpu.vp_flushes.len(), flushes, "status {status}");
     }
 }
 
