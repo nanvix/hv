@@ -107,8 +107,10 @@ that stays unproven; see each path's "Nothing checks".
   agree in their x2APIC IDs above CPUID leaf 0x0B's SMT shift. It puts each CPU that runs guests first among its core's
   threads, so the SMT clause holds (`lemma_threads`). `o1`'s `lemma_system_boot` then gives `system_ok` at the record's
   state, through `lemma_system_base`. With the development-only override of the lock check, `locked` is false, and the
-  lemma doesn't apply. hv isn't verified, so no code fills the record: that each field is what hv's boot has, and that
-  `hypercall::start` passes `Partitions::new` the record's parameters, is review, like `main`'s order.
+  lemma doesn't apply. hv isn't verified, and `hypercall::start` builds no record, so the lemmas hold of a record, not
+  of hv's run: that each field is what hv's boot has, and that `hypercall::start` passes `Partitions::new` the record's
+  parameters, stays part of the trusted composition in v0, which review checks, like `main`'s order. What's proven is
+  that `Partitions::new`'s refinement and `Boot::starts` take the same parameters (`spec::boot_params`).
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;

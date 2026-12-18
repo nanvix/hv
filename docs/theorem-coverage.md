@@ -1160,11 +1160,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   states: `lemma_state` proves that the record's state is one, with the parameters that `Partitions::new`'s refinement
   takes, where boot's checks passed (`Boot::checked`) and the CPUs' x2APIC IDs number their cores as the SDM and AMD's
   APM say (`Boot::topology`, the one premise that no check establishes), and `lemma_system_boot` gives `system_ok`
-  there. hv isn't verified, so that the record's fields are what hv's boot has is review, part of the composition above
-  ([Composition](composition.md), "The start"). With the development-only override of the lock check, the record isn't
-  locked, and the lemma doesn't apply. Such a state exists on SMT hardware: the SMT clause constrains only the CPUs that
-  run guests (`Platform::guest_cpus`), not the siblings that hv parks, and `lemma_init_exists` builds one with two
-  threads of one core (#2521).
+  there. hv isn't verified, and `hypercall::start` builds no record: that the record's fields are what hv's boot has
+  stays part of the trusted composition in v0, which review checks ([Composition](composition.md), "The start"). With
+  the development-only override of the lock check, the record isn't locked, and the lemma doesn't apply. Such a state
+  exists on SMT hardware: the SMT clause constrains only the CPUs that run guests (`Platform::guest_cpus`), not the
+  siblings that hv parks, and `lemma_init_exists` builds one with two threads of one core (#2521).
 - **Liveness and timing** are out of scope: lock fairness, the end of a shootdown's wait, and whether the INIT and
   SIPI states and the root's CR0 mode switches pass the checks.
 - **Validation on hardware.** On real nested VT-x (an Intel host, 2026-12-04 and 2026-12-05): Linux, Linux SMP, Azure

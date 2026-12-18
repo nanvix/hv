@@ -626,7 +626,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// where boot's checks passed and the CPUs' x2APIC IDs number their cores as the SDM says, the
     /// record's state is one of hv-spec's initial states with the parameters that `new`'s
     /// refinement takes (`boot::proofs::lemma_state`), so the table that `new` built from the
-    /// record's parameters refines it, and `lemma_system_base` gives the rest.
+    /// record's parameters refines it, and `lemma_system_base` gives the rest. The refinement that
+    /// this lemma takes is `new`'s ensures where `new` took the record's parameters: both state
+    /// those parameters by `spec::boot_params`.
     pub proof fn lemma_system_boot<C: CacheModel>(
         &self,
         b: Boot,

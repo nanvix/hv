@@ -16,7 +16,7 @@ use vstd::prelude::*;
 
 use super::Boot;
 use crate::partition::fast_paths_at;
-use crate::partition::spec::{frame_of, ones_ok};
+use crate::partition::spec::{boot_params, frame_of, ones_ok};
 use crate::root::proofs::{backend, hidden, intercepts};
 
 verus! {
@@ -115,21 +115,23 @@ impl Boot {
     }
 
     /// What the record's state has of boot's parameters, those that `Partitions::new`'s refinement
-    /// takes: the record's frames, cap, generations, CPUs, enterable states, frame of all ones,
-    /// ECAM frame, and hidden functions, and the fast paths at its TSC's frequency, with no APIC of
-    /// the root's.
+    /// takes (`boot_params`, which `new`'s contract states): the record's frames, cap,
+    /// generations, CPUs, enterable states, frame of all ones, ECAM frame, and hidden functions,
+    /// and the fast paths at its TSC's frequency, with no APIC of the root's.
     pub open spec fn starts(self, s: State) -> bool {
-        &&& s.frames == self.frames
-        &&& s.platform.partition_cap == self.cap
-        &&& s.last_gen == self.last
-        &&& s.partitions[ROOT].ept_gen == self.root_gen
-        &&& s.cpus.dom() == Set::<nat>::range(0, self.ids.len())
-        &&& s.platform.fast_paths == fast_paths_at(self.tsc_hz as nat)
-        &&& !s.platform.apic
-        &&& s.platform.enterable == self.enterable
-        &&& s.platform.ones == frame_of(self.ones)
-        &&& s.platform.ecam == frame_of(self.ecam)
-        &&& s.platform.root_intercepts.hidden == self.io.hidden@.map_values(|d: u16| d as nat)
+        boot_params(
+            s,
+            self.frames,
+            self.cap,
+            self.last,
+            self.root_gen,
+            self.ids.len(),
+            self.tsc_hz as nat,
+            self.enterable,
+            self.ones,
+            self.ecam,
+            self.io.hidden@,
+        )
     }
 
     /// What boot's checks establish, each from where it comes:
