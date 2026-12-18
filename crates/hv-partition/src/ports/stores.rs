@@ -8,7 +8,10 @@
 //! A [`Stores`] starts empty, and nothing but the glue's trusted store (hv-vp's
 //! `Blocks::write_root_word`, docs/TRUSTED.md) adds to its log, since its fields are private to
 //! this module. So a writer that returns one whose log holds a page's stores made those stores,
-//! in that order: one that dropped a store, or added one, wouldn't verify.
+//! in that order, through it: one that dropped a store, reordered them, or added one through it
+//! wouldn't verify. The log doesn't see stores through another `Stores` for the same page, or
+//! through the glue's other root writes (`Blocks::write_root`): that the writers make none, so
+//! that the log is every store to the page while they write it, is review's (docs/TRUSTED.md).
 
 use vstd::prelude::*;
 

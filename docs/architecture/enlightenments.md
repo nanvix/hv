@@ -318,11 +318,13 @@ sequenceDiagram
 ```
 
 - **What hv writes into the pages is proved.** Verified code builds each page and stores it word by word through one
-  trusted 8-byte store, which logs each store in ghost evidence that nothing else adds to. hv-spec names the stores:
-  for the hypercall page, the code with the CPU's hypercall instruction, then INT3s to the page's end; for the
-  reference TSC page, the invalid sequence first, then the scale, an offset of 0 and zeros, and the new sequence last.
-  hv-spec also proves the page that those stores leave, whatever the frame held before. The model's state doesn't
-  hold the pages, since the guest may overwrite them.
+  trusted 8-byte store, whose contract logs each store in ghost evidence that the writer passes in and returns. Review
+  checks the rest: each writer makes its stores through one such evidence only, and nothing else writes the page
+  meanwhile, since the model has no history of the root's memory. hv-spec names the stores: for the hypercall page,
+  the code with the CPU's hypercall instruction, then INT3s to the page's end; for the reference TSC page, the invalid
+  sequence first, then the scale, an offset of 0 and zeros, and the new sequence last. hv-spec also proves the page
+  that those stores leave, whatever the frame held before. The model's state doesn't hold the pages, since the guest
+  may overwrite them.
 - **The offset moves the guest's TSC, not the page.** When the VMM changes the TSC offset, the guest's TSC jumps, and
   reference time with it, on the page and in the counter alike, so hv never rewrites the page while it stays
   enabled. hv-spec proves that the counter agrees with the page's formula, and that the counter is monotone in the

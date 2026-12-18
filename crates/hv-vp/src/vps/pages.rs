@@ -4,8 +4,9 @@
 //! The pages that the port writes for a child's guest into the root's frames that the guest maps,
 //! through hv's glue's one trusted store (`Blocks::write_root_word`), word by word, in the order
 //! that the guest's reads need: the hypercall page, which the verified code builds whole first, and
-//! the reference TSC page. Each writer returns the evidence of its stores (hv-partition's
-//! `ports::Stores`), which only that store adds to, and hv-spec's `abi::pages` names them.
+//! the reference TSC page. Each writer makes all its stores through one evidence (hv-partition's
+//! `ports::Stores`), which only that store adds to, and returns it, and hv-spec's `abi::pages`
+//! names them.
 
 use vstd::prelude::*;
 

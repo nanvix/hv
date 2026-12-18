@@ -933,13 +933,16 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     with the CPU's hypercall instruction and then INT3s to the page's end, and the reference TSC page, its sequence,
     its scale and an offset of 0 (`tlfs::ReferenceTscPage`), the invalid sequence first and the new one last, word
     by word through the glue's one trusted 8-byte store, `Blocks::write_root_word`. Each store adds to the writer's
-    evidence, hv-partition's `ports::Stores`, which nothing else adds to, so a writer that dropped, added or reordered
-    a store wouldn't verify. hv-spec's `abi::pages` names the stores (`hypercall_stores`, `tsc_stores`) and proves the
-    page that they leave, whatever it held before (`pages::proofs`), and the VP port's `write_hypercall_page` and
-    `set_page_msrs` ensure them. The model's state doesn't hold the pages, since the child maps each writable and
-    may overwrite it. The instruction rests on the glue's `hypercall_instruction`, and the scale on its
-    `tsc_frequency`, in the glue's trusted row. It answers a child's RDMSR and WRMSR of its MTRRs,
-    IA32_MTRRCAP, and SYSCFG where its MSR policy holds them, in verified code (`child::mtrr::access`): an MTRR reads
+    evidence, hv-partition's `ports::Stores`, which nothing else adds to, so a writer that dropped or reordered a
+    store, or added one through its evidence, wouldn't verify. That each writer stores through one evidence only, and
+    that nothing else writes the page meanwhile (another `Stores` for it, or `Blocks::write_root`), is review's, in
+    the glue's trusted row: the model has no history of the root's memory. hv-spec's `abi::pages` names the stores
+    (`hypercall_stores`, `tsc_stores`) and proves the page that they leave, whatever it held before
+    (`pages::proofs`), and the VP port's `write_hypercall_page` and `set_page_msrs` ensure them. The model's state
+    doesn't hold the pages, since the child maps each writable and may overwrite it. The instruction rests on the
+    glue's `hypercall_instruction`, and the scale on its `tsc_frequency`, in the glue's trusted row. It answers a
+    child's RDMSR and WRMSR of its MTRRs, IA32_MTRRCAP, and SYSCFG where its MSR policy holds them, in verified code
+    (`child::mtrr::access`): an MTRR reads
     the VP's register of its TLFS name, which GetVpRegisters reads, and a write takes the values that
     SetVpRegisters takes, hv-spec's `registers::mtrr_valid` by the VP's limits (`vps::policy::lemma_mtrr_allowed`),
     or raises #GP; in the model, each access is a handled exit, with an effect on the VP's own state alone. No

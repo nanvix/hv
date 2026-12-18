@@ -102,8 +102,8 @@ pub trait Blocks<B: ControlBlock> {
 
     /// Stores `value`, in one 8-byte store, in word `index` of the root's page `stores.page()`, by
     /// page number, and records the store in `stores`'s log: the only way to add to one
-    /// (hv-partition's `ports::Stores`), so that a writer's log is the stores that it made. The
-    /// verified writers in `pages` order their stores, which x86's store order keeps.
+    /// (hv-partition's `ports::Stores`), so that a writer's log is the stores that it made through
+    /// it. The verified writers in `pages` order their stores, which x86's store order keeps.
     ///
     /// # Safety
     ///
