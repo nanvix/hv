@@ -87,9 +87,21 @@ there. It offers:
 - `say` and `fail`, which log through the kernel log, cut to what `/dev/kmsg` takes, and `finish`, which ends
   the run;
 - `root_booted`, and `need_hv`, which waits for hvdrv's `/dev/hv`;
-- for a partition: `status` and `output`, from `hvctl list` and its service's journal; `relay`, which relays its
-  console to the root's after its name; and `halted`, OpenVMM's lines when it stops a child;
+- for a partition: `status` and `output`, from `hvctl list` and its service's journal; for an OpenVMM partition,
+  `joined`, its output with its child's lines whole (`rejoin`), and `relay`, which relays its console to the root's,
+  a line at a time, after its name, with its child's lines whole too; and `halted`, OpenVMM's lines when it stops a
+  child;
 - `oops`: the root's kernel oops, if any.
+
+A child's lines reach the root's console, and so `root.log`, through `relay`, as `<name>: <line>`, where
+`[serial] com2`'s markers match them as text, within a line of the child's. OpenVMM writes the child's serial output and
+its own log lines to its service's output, and the journal can end a record in the middle of a child's line, with
+OpenVMM's lines between the pieces. `rejoin` makes such a line whole again: each of the child's serial lines ends with a
+carriage return, OpenVMM's own records start with its elapsed time and level, as in
+`18.902113456s  INFO vmbus_server::...`, and systemd's about the service name it, so any other record is a piece, which
+waits for the rest of its line, at most until nothing comes for 2 s. OpenVMM's lines between the pieces reach the root's
+console first. `child-linux`'s driver checks, before it starts its children, that `rejoin` makes such a split line
+whole, and it looks for each child's up line in `joined`.
 
 The bare-metal stick runs some of these drivers as its child tests, with `HV_BM_STAGE` set, through
 `root/hv-bm/child-test.sh` (docs/bare-metal.md, "Tests"). Then `say` also prints each line, `finish` exits with the

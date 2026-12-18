@@ -7,14 +7,25 @@
 //! work that hv does before each VMRUN that `Processor::enter` makes again by itself, after an exit
 //! that hv-svm handled without returning to hv: the same work that the root's run loop, or
 //! DispatchVp's, does before each of its entries.
+//!
+//! It also keeps what the root's run knew of an exit with which it ended unsupported
+//! (`Reentry::refused`), which a put-back leaves nothing of, with the root's fetch port's last read,
+//! if the port refused it, for the root's run loop to log before hv stops (`log_refused`).
+
+use core::cell::Cell;
 
 use hv_hwspec::addr::GuestPhysAddr;
 use hv_svm::fetch::Port;
 use hv_svm::processor::Reentry;
+use hv_svm::processor::refused::{Cause, Refused};
 
-use crate::root::fetch::RootPort;
+use crate::log::error;
+use crate::root::fetch::{RootPort, Unread};
 use crate::world::fetch::ChildPort;
 use crate::{shootdown, stop, watchdog};
+
+/// A read that the root's fetch port refused: the word's address, and why.
+type UnreadWord = (GuestPhysAddr, Unread);
 
 /// hv's wiring of a CPU's SVM runs, for the partition whose vCPU runs, `partition`, which hv's
 /// glue sets before it runs a block of another partition.
@@ -24,6 +35,12 @@ use crate::{shootdown, stop, watchdog};
 )]
 pub struct Wiring {
     pub partition: u16,
+    /// What the root's run knew of the exit with which it ended unsupported, with the fetch port's
+    /// last read, if the port refused it (`Reentry::refused`).
+    refused: Cell<Option<(Refused, Option<UnreadWord>)>>,
+    /// The root's fetch port's last read since the run's last entry that it made again by itself,
+    /// if the port refused it.
+    unread: Cell<Option<UnreadWord>>,
 }
 
 #[allow(
@@ -35,6 +52,35 @@ impl Wiring {
     pub const fn root() -> Self {
         Self {
             partition: hv_vp::shootdown::ROOT,
+            refused: Cell::new(None),
+            unread: Cell::new(None),
+        }
+    }
+
+    /// Logs what the root's run knew of the exit with which it ended unsupported, on the CPU with
+    /// index `index`: the exit's line, and why (`hv_svm::processor::refused`), with the fetch port's
+    /// last read, if the port refused it. A fetch that read a byte made that read, but one that read
+    /// none may have read nothing at all, and the read may then be from before the exit, such as an
+    /// earlier exit's fetch or the one for the step of the exit's own entry, which the line says.
+    /// Some runs keep no record of the exit, which the line says too: one that VMRUN's checks
+    /// refused, one whose exit broke the bound on the VP's IA32_SPEC_CTRL or hv's bits of CR0 and
+    /// CR4, and one that refused a pending debug exception. It changes no state.
+    pub fn log_refused(&self, index: usize) {
+        let Some((refused, unread)) = self.refused.get() else {
+            error!("root vCPU {index}: the run kept no record of the exit");
+            return;
+        };
+        error!("root vCPU {index}: {refused}");
+        error!("root vCPU {index}: {}", Cause(refused));
+        if let Some((gpa, why)) = unread {
+            let whose = if refused.fetched.len > 0 {
+                ""
+            } else {
+                ", maybe from before this exit,"
+            };
+            error!(
+                "root vCPU {index}: the fetch port refused its last read{whose} at {gpa:#x}: {why}"
+            );
         }
     }
 }
@@ -42,11 +88,14 @@ impl Wiring {
 impl Port for Wiring {
     /// The memory of the partition whose blocks run (`partition`): the root's where the root's
     /// block runs, through `RootPort`, which reads only at the root's identity NPT's root and gives
-    /// no word elsewhere; and a child's while DispatchVp runs one of the child's VPs
+    /// no word elsewhere, and says why it refuses a word, which the wiring keeps until the next
+    /// read (`unread`); and a child's while DispatchVp runs one of the child's VPs
     /// (`Backend::wire`), through `ChildPort`, at the nested root of the block that runs.
     fn read_u64(&self, root: u64, gpa: GuestPhysAddr) -> Option<u64> {
         if self.partition == hv_vp::shootdown::ROOT {
-            RootPort.read_u64(root, gpa)
+            let word = RootPort.read(root, gpa);
+            self.unread.set(word.err().map(|why| (gpa, why)));
+            word.ok()
         } else {
             // SAFETY: hv's glue sets a child's partition only for the dispatch of one of the
             // child's VPs on this CPU (`Backend::wire`), and the processor reads at the nested
@@ -63,8 +112,10 @@ impl Reentry for Wiring {
     /// watchdog), which the CPU publishes before it checks what it caches of it
     /// (`shootdown::reenter`, which keeps the nested root that the run's own entry handed), and hv
     /// may be stopping. Returns false where the partition is closing, so that `enter` returns hv's
-    /// NMI and the loop handles the closed partition as it does before its own entries.
+    /// NMI and the loop handles the closed partition as it does before its own entries. The fetch
+    /// port's reads before it were for earlier exits.
     fn reenter(&mut self) -> bool {
+        self.unread.set(None);
         watchdog::enter();
         watchdog::check();
         if !shootdown::reenter(self.partition) {
@@ -73,5 +124,13 @@ impl Reentry for Wiring {
         stop::park_if_stopping();
         watchdog::leave();
         true
+    }
+
+    /// Keeps the root's `r` for `log_refused`, with the fetch port's last read, if the port refused
+    /// it. A child's unsupported exit ends its dispatch, which reports it.
+    fn refused(&self, r: &Refused) {
+        if self.partition == hv_vp::shootdown::ROOT {
+            self.refused.set(Some((*r, self.unread.get())));
+        }
     }
 }

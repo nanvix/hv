@@ -23,6 +23,7 @@
 //! instruction doesn't raise it; an instruction that v0 doesn't support; or an exit that both
 //! interrupted a delivery and needs another.
 
+use hv_guest::fetch::Fetched;
 use hv_hwspec::insn::Mode;
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_IOIO, VMEXIT_IRET, VMEXIT_NMI};
@@ -31,9 +32,9 @@ use hv_hwspec::svm::exit::{rip_defined, save_defined};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
-use hv_virt::guest::Reg;
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::{Guest, ran};
+use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
@@ -44,6 +45,7 @@ use super::events::spec::rewinds;
 use crate::decode::decode;
 use crate::exits::decode::{Decoded, decode as decode_exit};
 use crate::exits::{Handled, insn};
+use crate::processor::refused::{Refusal, Refused};
 use crate::step::{self, Armed, Finished};
 
 #[cfg(verus_keep_ghost)]
@@ -417,6 +419,52 @@ impl Block {
         } else {
             f.port_exits(port) || (size >= 2 && f.port_exits(port + 1)) || (size >= 4 && (
             f.port_exits(port + 2) || f.port_exits(port + 3)))
+        }
+    }
+
+    /// The guest's RIP as the VMCB holds it, which the run path reads at an exit for its record
+    /// (`refused`). It promises nothing more, so that the run path's queries carry no fact of it.
+    pub fn exit_rip(&self) -> u64 {
+        proof {
+            use_type_invariant(self);
+        }
+        ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip
+    }
+
+    /// What the run path knows of the block's exit, with which it ends unsupported for `why`, after
+    /// an entry that stepped the guest if `stepped`, where the guest's RIP at the exit was `rip`,
+    /// with the bytes `fetched` at RIP (`Refused`): the exit's words, and the guest's registers as
+    /// the exit pipeline left them.
+    pub fn refused(&self, why: Refusal, stepped: bool, rip: u64, fetched: Fetched) -> Refused {
+        proof {
+            use_type_invariant(self);
+        }
+        let c = &ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control;
+        let (long, big) = match self.mode() {
+            Mode::Long => (true, false),
+            Mode::Legacy { d } => (false, d),
+        };
+        Refused {
+            why,
+            code: c.exit_code,
+            info1: c.exit_info1,
+            info2: c.exit_info2,
+            events: c.exit_int_info,
+            stepped,
+            cs: self.reg(Reg::Selector(Segment::Cs)),
+            rip,
+            long,
+            big,
+            rip_after: self.reg(Reg::Rip),
+            rflags: self.reg(Reg::Rflags),
+            rax: self.reg(Reg::Gpr(0)),
+            rcx: self.reg(Reg::Gpr(1)),
+            rdx: self.reg(Reg::Gpr(2)),
+            cr0: self.reg(Reg::Cr0),
+            cr3: self.reg(Reg::Cr3),
+            cr4: self.reg(Reg::Cr4),
+            efer: self.reg(Reg::Efer),
+            fetched,
         }
     }
 }

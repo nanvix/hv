@@ -22,6 +22,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
+use hv_virt::guest::{Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::Cpu;
@@ -453,6 +454,14 @@ pub trait RootBackend: Backend {
         processor: &mut Self::Cpu,
         record: &root::Record<Self::Filter>,
     ) -> Self::Block;
+
+    /// Logs what the backend knows of the unsupported exit with which `processor`'s last run of
+    /// `block`, the root vCPU on the CPU with index `index`, ended, beyond its reason, before hv
+    /// stops: VMX's block holds the guest state that the exit saved, so VMX logs its CS:RIP and the
+    /// registers that an MSR access or CPUID reads, while SVM logs what the run knew of the exit
+    /// (`svm::Wiring::log_refused`), since the run puts the block back as it was before its last
+    /// VMRUN where it gives up on an exit.
+    fn log_unsupported(processor: &Self::Cpu, block: &Self::Block, index: usize);
 }
 
 impl RootBackend for Vmx {
@@ -507,6 +516,17 @@ impl RootBackend for Vmx {
 
     fn root_block(index: usize, vmx: &mut Cpu, record: &root::Record<Filter>) -> Block {
         root::vmx_block(index, vmx, record)
+    }
+
+    fn log_unsupported(_: &Cpu, block: &Block, index: usize) {
+        error!(
+            "root vCPU {index}: at CS:RIP {:#x}:{:#x}, RAX {:#x}, RCX {:#x}, RDX {:#x}",
+            block.reg(Reg::Selector(Segment::Cs)),
+            block.reg(Reg::Rip),
+            block.reg(Reg::Gpr(0)),
+            block.reg(Reg::Gpr(1)),
+            block.reg(Reg::Gpr(2)),
+        );
     }
 }
 
@@ -572,5 +592,9 @@ impl RootBackend for Svm {
         record: &root::Record<hv_svm::filter::Filter>,
     ) -> hv_svm::block::Block {
         root::svm::block(index, runner, record)
+    }
+
+    fn log_unsupported(runner: &Runner<Wiring>, _: &hv_svm::block::Block, index: usize) {
+        runner.wiring.log_refused(index);
     }
 }

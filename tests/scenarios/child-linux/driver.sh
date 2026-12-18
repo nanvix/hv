@@ -10,9 +10,10 @@
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
 # services run OpenVMM with hv's backend. It relays each child's console, as `hvctl console`
 # follows it, to the root's console through the kernel log, a line at a time, after the
-# partition's name, as "<name>: <line>". It ends the run through isa-debug-exit: "r" (0x72) once
-# every child is up and, if it powers off, OpenVMM has exited, or else `hvctl stop` has stopped
-# it; "f" (0x66) after a line that says what failed.
+# partition's name, as "<name>: <line>", each of the child's lines whole even where the journal
+# split it. It ends the run through isa-debug-exit: "r" (0x72) once every child is up and, if it
+# powers off, OpenVMM has exited, or else `hvctl stop` has stopped it; "f" (0x66) after a line that
+# says what failed.
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
 # child-linux-concurrent, children-4x, child-azurelinux, or windows-server
@@ -23,7 +24,7 @@ scenario=${1-}
 esp=/run/hv-esp/hv-test
 
 # The drivers' helpers: say, fail, finish, root_booted, need_hv, and the partitions' status,
-# output, last, relay, relayed, halted, and the root's oops (lib/hv-test.sh).
+# output, last, rejoin, joined, relay, relayed, halted, and the root's oops (lib/hv-test.sh).
 # shellcheck source=../lib/hv-test.sh
 if ! source "$esp/lib/hv-test.sh"; then
     echo "hv-test: $scenario: FAIL: hv's ESP has no hv-test/lib/hv-test.sh" >/dev/kmsg
@@ -181,6 +182,21 @@ snapshot() {
     done
 }
 
+# The relay, and the checks below, take each child's line whole, even one that reached the journal in
+# pieces, with the VMM's own lines between them, as Azure Linux's VMBus line once did under load: the
+# child's serial lines end with a carriage return, and the VMM's and systemd's lines don't (`rejoin`).
+split=$(printf '%s\n' 'Started hv-partition@split.service - hv child partition split.' \
+    $'[   19.401225] hv_vmbus: registering driver hid_hyperv\r' '[   19.487635] hv_vmbus: Vmb' \
+    '   18.902113456s  INFO vmbus_server::channels: sending offer to guest' \
+    '   18.902201789s ERROR vmbus_server::channels: an error' $'us version:5.3\r' | rejoin split)
+whole=$(printf '%s\n' 'Started hv-partition@split.service - hv child partition split.' \
+    '[   19.401225] hv_vmbus: registering driver hid_hyperv' \
+    '   18.902113456s  INFO vmbus_server::channels: sending offer to guest' \
+    '   18.902201789s ERROR vmbus_server::channels: an error' \
+    '[   19.487635] hv_vmbus: Vmbus version:5.3')
+[[ $split == "$whole" ]] || fail "the relay doesn't rejoin a split line: ${split//$'\n'/|}"
+say "the relay rejoins a line that the journal split"
+
 snapshot "before the children"
 for name in "${children[@]}"; do
     hvctl start "$name" || fail "hvctl start $name failed"
@@ -207,14 +223,14 @@ while :; do
         # then the new run's.
         [[ $now != *restart* ]] ||
             fail "$name restarted ($now): $(relayed "$name" | tail -n 2 | paste -s -d '|')"
-        out=$(output "$name")
+        out=$(joined "$name")
         case $now in
         failed* | stopped)
             # journald can take the VMM's last lines after systemd has seen it end.
             for _ in {1..5}; do
                 [[ $out == *"$up"* || $out == *"$failed"* ]] && break
                 sleep 1
-                out=$(output "$name")
+                out=$(joined "$name")
             done
             ;;
         esac
@@ -327,7 +343,7 @@ if [[ -z $powers_off ]]; then
         now=$(status "$name")
         [[ $now == running* ]] || fail "$name ended by itself before hvctl stop ($now)"
         [[ $now != *restart* ]] || fail "$name restarted before hvctl stop ($now)"
-        [[ -z $fatal || $(output "$name") != *"$fatal"* ]] ||
+        [[ -z $fatal || $(joined "$name") != *"$fatal"* ]] ||
             fail "$name failed before hvctl stop: its output has $fatal"
         why=$(halted "$name")
         [[ -z $why ]] || fail "$name: OpenVMM stopped the child before hvctl stop ($now): $why"

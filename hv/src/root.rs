@@ -628,7 +628,12 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
                     // has written a hidden function through the ports.
                     #[cfg(feature = "test-root")]
                     smoke::observe();
-                    stop::fatal(|| error!("root vCPU {index}: exit {exit:?}: resetting"))
+                    stop::fatal(|| {
+                        error!("root vCPU {index}: exit {exit:?}: resetting");
+                        if matches!(exit, Exit::Unsupported { .. }) {
+                            K::log_unsupported(processor, &block, index);
+                        }
+                    })
                 }
             },
             Next::Other => {
