@@ -300,12 +300,18 @@ through exits. Either way the guest sees the same values.
   stopped, and fails rather than wait while it isn't. Reference time is the child's TSC: saving it reads the clock,
   and restoring each VP's TSC, after the partition's state, carries it. The emulator's copies of the MSRs that hv
   owns stay at their reset values, and nothing reads them.
-- **A floor on periodic timers, for slow hosts:** periodic synthetic timers fire at the guest's own period. Where a
-  child's exits take longer than a short period, a UEFI child's timer handler nests until its stack overflows, so
-  OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` holds periodic timers to at least `n` ms, and a partition's
-  manifest can pass it ([hvctl](../hvctl.md#the-vmms-command-lines)). One-shot timers, which Linux uses, keep their
-  deadlines. The backend's default of 50 ms (2026-12-04) retired on 2026-12-05, once the Azure Linux child booted
-  without a floor, under nested virtualization too.
+- **A floor on periodic timers:** periodic synthetic timers fire at the guest's own period. OpenVMM's
+  `--hypervisor hv:stimer_floor_ms=<n>` holds them to at least `n` ms, and a partition's manifest can pass it
+  ([hvctl](../hvctl.md#the-vmms-command-lines)). One-shot timers, which Linux uses, keep their deadlines. The
+  backend's default of 50 ms (2026-12-04) retired on 2026-12-05, once the Azure Linux child booted without a floor,
+  under nested virtualization too, so there is no floor by default.
+- **No remedy for a slow host:** where a child's exits make a tick outlast a short period, a UEFI child's ticks nest
+  in its firmware until its DXE stack overflows. A floor only makes the nesting less likely: on a nested Intel host,
+  the Azure Linux child failed with a floor of 50 ms and with one of 1000 ms, which only delayed the failure, and no
+  value is known to be enough (#2108). The cause is the firmware's timer path. mu_msvm acknowledges a tick before it
+  handles it, and turns interrupts back on while it runs the tick's timer events, without nested-interrupt
+  protection like OVMF's NestedInterruptTplLib; and a tick's path is stack-heavy, with one frame of about 20 KiB.
+  The overflow is the same under SVM (#2372).
 
 The rest of the interface's fast paths come later ([enlightenments](enlightenments.md)).
 
