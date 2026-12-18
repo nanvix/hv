@@ -471,12 +471,12 @@ The bootstrap processor lists the CPUs from the MADT: itself first, then the oth
 vCPUs, then the SMT siblings. The first hardware thread of each core, by the SMT field of the x2APIC ID (CPUID leaf
 0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread of that core is a
 sibling. If CPUID doesn't give that field, which threads share a core is unknown, so only the bootstrap processor
-runs a root vCPU. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*. hv-smp proves that the
-list holds each CPU once, with those that run root vCPUs first (`topology::spec::listed`). So, as the threads of a
-core share their x2APIC IDs' bits above the SMT field (SDM Vol. 3A §11.9), each CPU that runs a root vCPU is its
-core's first on the list (#2390). For now, hv runs on at most 64 CPUs. The bootstrap processor lists the CPUs, and
-calibrates the TSC, before it moves onto its own page tables: until then, the entry page tables' identity map reaches
-the ACPI tables and the HPET's registers.
+runs a root vCPU. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*. hv-smp proves that the list
+holds each CPU once, with those that run root vCPUs first (`topology::spec::listed`). So, as the threads of a core share
+their x2APIC IDs' bits above the SMT field (SDM Vol. 3A §11.9; AMD's APM Vol. 3, §E.3.8), each CPU that runs a root vCPU
+is its core's first on the list (#2390). For now, hv runs on at most 64 CPUs. The bootstrap processor lists the CPUs,
+and calibrates the TSC, before it moves onto its own page tables: until then, the entry page tables' identity map
+reaches the ACPI tables and the HPET's registers.
 
 hv then starts each AP in turn, on its own page tables, following the SDM's MP initialization sequence: INIT,
 10 ms, a start-up IPI, 200 µs, and a second start-up IPI. The start-up IPI points at the page below 1 MiB that

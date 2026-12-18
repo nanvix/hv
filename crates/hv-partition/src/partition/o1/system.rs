@@ -24,7 +24,7 @@
 //!
 //! It holds at the run loop's start, where no CPU caches anything (`lemma_system_start`), and
 //! from boot's state (`lemma_system_base`): the protocol at its start, and boot's takeover of
-//! each IOMMU.
+//! each IOMMU; and so at the state of boot's record (`lemma_system_boot`).
 
 use hv_hwspec::addr::PhysMem;
 use hv_paging::cache::lemma_dead_ok_none;
@@ -39,6 +39,8 @@ use hv_spec::system::init;
 use hv_spec::system::proofs::lemma_init;
 use vstd::prelude::*;
 
+use super::super::boot::Boot;
+use super::super::boot::proofs::lemma_state;
 use super::super::spec::pends;
 use super::memory::{hardware_write, hardware_writes};
 use super::takeover::{Takeover, taken};
@@ -617,6 +619,73 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(c < cpus);
         }
         self.lemma_system_start::<C>(st, s, tlbs, ctxs, pm, caches, caps, eptp);
+    }
+
+    /// The machine at the run loop's start is between calls (`system_ok`) at the state of boot's
+    /// record `b` (`boot::Boot`), with the shootdown protocol at its start on the record's CPUs:
+    /// where boot's checks passed, the CPUs' x2APIC IDs number their cores as the SDM says, and
+    /// only CPUs that run guests have root vCPUs in the record, the record's state is one of
+    /// hv-spec's initial states with the parameters that `new`'s refinement takes
+    /// (`boot::proofs::lemma_state`), so the table that `new` built from the record's parameters
+    /// refines it, and `lemma_system_base` gives the rest. The refinement that this lemma takes is
+    /// `new`'s ensures where `new` took the record's parameters: both state those parameters by
+    /// `spec::boot_params`.
+    pub proof fn lemma_system_boot<C: CacheModel>(
+        &self,
+        b: Boot,
+        ids: nat,
+        tlbs: spec_fn(CpuId) -> C::State,
+        ctxs: spec_fn(CpuId) -> C::Ctx,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> I::Cache,
+        caps: C::Caps,
+        eptp: spec_fn(PartitionId) -> u64,
+        d: I,
+        tks: spec_fn(nat) -> Takeover<I>,
+    )
+        requires
+            b.checked(),
+            b.topology(),
+            b.recorded(),
+            forall|s: State| #![trigger self.refines(s)] init(s) && b.starts(s) ==> self.refines(s),
+            self.settled(ROOT),
+            1 <= ids,
+            self.agrees(start_state(b.ids.len(), ids)),
+            forall|c: CpuId| c < b.ids.len() ==> C::tagged(#[trigger] tlbs(c), |r: u64| false),
+            self.eptps_ok::<C>(eptp, caps),
+            d.wf(),
+            agrees(pm, self.ept_history(ROOT).last()),
+            agrees(pm, self.domain().memory()),
+            taken(tks, d, self.domain(), pm, caches),
+        ensures
+            init(b.state()),
+            self.refines(b.state()),
+            self.system_ok::<C>(
+                b.state(),
+                start_state(b.ids.len(), ids),
+                tlbs,
+                ctxs,
+                pm,
+                caches,
+                caps,
+                eptp,
+            ),
+    {
+        lemma_state(b);
+        assert(self.refines(b.state()));
+        self.lemma_system_base::<C>(
+            b.state(),
+            b.ids.len(),
+            ids,
+            tlbs,
+            ctxs,
+            pm,
+            caches,
+            caps,
+            eptp,
+            d,
+            tks,
+        );
     }
 }
 

@@ -1152,16 +1152,20 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   vendor-neutral form (#1605).
   From them, hv-mm's verified `FrameTable::boot` builds exactly the model's initial frame table, or refuses, and
   `FrameTable::from_platform` (#1142), through `boot_iommu` and `boot`, is the glue's entry point, which main's boot
-  calls through vtd-iommu's `frames::table` (#544, #1235), and root-vmx's root EPT at boot takes its runs from the
-  table (#607). The rest of the model's initial state has no such proof yet:
-  verified code builds the root's EPT, its identity domain, and its VMCSs, but no statement ties hv's whole state at
-  boot, with the root's VPs, the CPUs, and
-  the platform facts that the invariant records (the lock bits, SMT and the CPUs that run guests, the TSC frequency,
-  the partition cap, the VP
-  states that the CPUs can enter, and the root's intercepts), to one of the model's initial states (#2390). It's part
-  of the composition above. Such a state exists on SMT hardware: the SMT clause constrains only the CPUs that run
-  guests (`Platform::guest_cpus`), not the siblings that hv parks, and `lemma_init_exists` builds one with two
-  threads of one core (#2521).
+  calls through vtd-iommu's `frames::table` (#544, #1235), and root-vmx's root EPT at boot takes its runs from the table
+  (#607). Verified code builds the root's EPT, its identity domain, and its VMCSs, and boot's record (hv-partition's
+  `partition::boot::Boot`, #2390) ties hv's whole state at boot, with the root's VPs (the bootstrap processor's active,
+  the others waiting for a SIPI after INIT), the CPUs, and the platform facts that the invariant records (the lock bits,
+  SMT and the CPUs that run guests, the TSC frequency, the partition cap, the VP states that the CPUs can enter, and the
+  root's intercepts), to one of the model's initial states: `lemma_state` proves that the record's state is one, with
+  the parameters that `Partitions::new`'s refinement takes, where boot's checks passed (`Boot::checked`) and the CPUs'
+  x2APIC IDs number their cores as the SDM and AMD's APM say (`Boot::topology`, the one premise that no check
+  establishes), and `lemma_system_boot` gives `system_ok` there. hv isn't verified, and `hypercall::start` builds no
+  record: that the record's fields are what hv's boot has stays part of the trusted composition in v0, which review
+  checks ([Composition](composition.md), "The start"). With the development-only override of the lock check, the record
+  isn't locked, and the lemma doesn't apply. Such a state exists on SMT hardware: the SMT clause constrains only the
+  CPUs that run guests (`Platform::guest_cpus`), not the siblings that hv parks, and `lemma_init_exists` builds one with
+  two threads of one core (#2521).
 - **Liveness and timing** are out of scope: lock fairness, the end of a shootdown's wait, and whether the INIT and
   SIPI states and the root's CR0 mode switches pass the checks.
 - **Validation on hardware.** On real nested VT-x (an Intel host, 2026-12-04 and 2026-12-05): Linux, Linux SMP, Azure
