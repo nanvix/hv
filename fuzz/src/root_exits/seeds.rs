@@ -292,9 +292,22 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         ("hlt-active", active),
         ("cr0-real-mode", run(ap, real_to_paging)),
         ("cr0-long-mode", run(trampoline, long_mode)),
-        // PG with CR4.PAE but without IA32_EFER.LME, which would switch to PAE paging, and with
-        // LME but without PAE; and PG cleared in 64-bit mode.
-        ("cr0-pae-paging", run(pae, vec![to_cr0(0, 0x8000_0031)])),
+        // PG with CR4.PAE but without IA32_EFER.LME, which would switch to PAE paging or keep it,
+        // and with LME but without PAE; and PG cleared in 64-bit mode.
+        (
+            "cr0-pae-paging",
+            run(pae.clone(), vec![to_cr0(0, 0x8000_0031)]),
+        ),
+        (
+            "cr0-keep-pae-paging",
+            run(
+                Start {
+                    cr0: 0x8000_0031,
+                    ..pae
+                },
+                vec![to_cr0(0, 0xe000_0031)],
+            ),
+        ),
         ("cr0-without-pae", run(no_pae, vec![to_cr0(0, 0x8000_0031)])),
         ("cr0-64-bit-mode", run(ROOT, vec![to_cr0(0, 0x33)])),
     ]
