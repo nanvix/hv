@@ -115,6 +115,28 @@ pub struct Serial {
     pub com1: Vec<String>,
     #[serde(default)]
     pub com2: Vec<String>,
+    /// Markers of `com1`'s or `com2`'s that runs under KVM don't check, for what KVM's nesting
+    /// can't show, each spelled as there.
+    #[serde(default, rename = "kvm-skip")]
+    pub kvm_skip: Vec<String>,
+}
+
+impl Serial {
+    /// The markers that a run checks, under KVM if `kvm`: those of `com1` and `com2` that aren't
+    /// in `kvm-skip` there, else all of them.
+    pub fn for_run(&self, kvm: bool) -> Serial {
+        let kept = |markers: &[String]| {
+            (markers.iter())
+                .filter(|marker| !kvm || !self.kvm_skip.contains(marker))
+                .cloned()
+                .collect()
+        };
+        Serial {
+            com1: kept(&self.com1),
+            com2: kept(&self.com2),
+            kvm_skip: Vec::new(),
+        }
+    }
 }
 
 /// The ESP's contents besides hv.
@@ -311,6 +333,7 @@ impl Scenario {
         self.serial = Serial {
             com1: Vec::new(),
             com2: vec!["reboot: Power down".to_owned()],
+            kvm_skip: Vec::new(),
         };
         Ok(())
     }
@@ -335,17 +358,16 @@ impl Scenario {
                 "debug-exit must be in 0x01..=0x7f"
             ),
             // A guest that dies early ends QEMU with status 0 too: only its markers show that the
-            // run got where it should. An empty marker is in every log, so it shows nothing.
-            (None, true) => ensure!(
-                scenario
-                    .serial
-                    .com1
-                    .iter()
-                    .chain(&scenario.serial.com2)
-                    .any(|marker| !marker.is_empty()),
-                "a shutdown scenario needs serial markers, one of them not empty: they tell its \
-                 power-off or reset from a guest that died"
-            ),
+            // run got where it should, under KVM too. An empty marker is in every log, so it shows
+            // nothing.
+            (None, true) => {
+                let kvm = scenario.serial.for_run(true);
+                ensure!(
+                    (kvm.com1.iter().chain(&kvm.com2)).any(|marker| !marker.is_empty()),
+                    "a shutdown scenario needs serial markers, one of them not empty and not in \
+                     kvm-skip: they tell its power-off or reset from a guest that died"
+                )
+            }
             (Some(_), true) => bail!("a scenario passes through debug-exit or shutdown, not both"),
             (None, false) => bail!("a scenario needs debug-exit, or shutdown = true"),
         }
@@ -365,6 +387,12 @@ impl Scenario {
                 kvm > scenario.timeout_secs,
                 "kvm-timeout-secs must be longer than timeout-secs"
             );
+        }
+        let serial = &scenario.serial;
+        if let Some(marker) = (serial.kvm_skip.iter())
+            .find(|marker| !serial.com1.contains(marker) && !serial.com2.contains(marker))
+        {
+            bail!("[serial] kvm-skip: {marker:?} isn't a marker of com1's or com2's");
         }
         if let Some(kernel) = &scenario.kernel {
             let boots = [&kernel.package, &kernel.image, &kernel.manifest];
