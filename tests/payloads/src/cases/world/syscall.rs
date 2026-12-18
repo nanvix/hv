@@ -8,6 +8,9 @@
 //! entry. That second read-back checks hv's WRMSRs of the five before an entry under VMX, but not
 //! hv's copy into the VMCB under SVM, since VMSAVE left the VP's own values there: the world case's
 //! `msrs_and_xstate`, whose VP reads the values that SetVpRegisters gave it, checks that copy.
+//! hv writes LSTAR, CSTAR, and only the other MSRs whose root and VP values differ, so the root
+//! holds the VP's values as the VP writes its own: hv's entry writes none of the five under VMX but
+//! LSTAR and CSTAR, and its exit still gives the root its own back.
 //! Under SVM, a VP may also set STAR's bits 31:0, which AMD's processors take as legacy mode's
 //! SYSCALL target: DispatchVp still runs it, and SetVpRegisters sets the STAR that it read back.
 //! Intel 64 processors reserve them, and the VP's WRMSR raises #GP there, but under KVM's nested
@@ -19,7 +22,7 @@ use hv_abi::register::RegisterName;
 use super::{GP_BYTE, PORT, RUN, XSTATE_IP, real_mode};
 use crate::child::{dispatch, register, set_register};
 use crate::harness::Harness;
-use crate::x86;
+use crate::{catch, x86};
 
 /// The MSRs that the VP writes, with the values that it writes: their index, their name, and the
 /// value, other than what SetVpRegisters gave it, in the order that `XSTATE_CODE` reads them. STAR
@@ -96,10 +99,42 @@ pub(super) fn run(h: &mut Harness, child: u64) {
 }
 
 /// The VP writes [`OWN`] itself: GetVpRegisters reads the values back, SFMASK's included, and so
-/// does the VP after its next entry.
+/// does the VP after its next entry. The root holds the VP's values as the VP writes its own, so
+/// that hv's entry writes none of them but LSTAR and CSTAR (hv-vp's `switch::msrs::enter` skips
+/// the others whose values are the same): hv's exit must still read the VP's, and give the root its
+/// own back.
 fn own(h: &mut Harness, child: u64) {
+    let vp: [Result<u64, Status>; OWN.len()] = core::array::from_fn(|k| register(child, OWN[k].1));
+    let saved: [Result<u64, _>; OWN.len()] = core::array::from_fn(|k| catch::rdmsr(OWN[k].0));
+    // SAFETY: the root's values of these MSRs only matter to SYSCALL and SWAPGS, which the payload
+    // doesn't use.
+    let held = vp.iter().all(Result::is_ok)
+        && unsafe {
+            OWN.iter()
+                .zip(vp)
+                .try_for_each(|(&(index, ..), value)| catch::wrmsr(index, value.unwrap_or(0)))
+        }
+        .is_ok();
     let reset = real_mode(child, OWN_IP);
-    let wrote = reset && RUN.written(PORT, dispatch(child, 0)) == Some(OWN_WRITTEN);
+    let wrote = held && reset && RUN.written(PORT, dispatch(child, 0)) == Some(OWN_WRITTEN);
+    let root: [Result<u64, _>; OWN.len()] = core::array::from_fn(|k| catch::rdmsr(OWN[k].0));
+    for (&(index, ..), value) in OWN.iter().zip(saved) {
+        if let Ok(value) = value {
+            // SAFETY: as above, putting back the root's own values.
+            let _ = unsafe { catch::wrmsr(index, value) };
+        }
+    }
+    let what = "the root gets back its SYSCALL MSRs and KERNEL_GS_BASE, which were the VP's as the \
+                VP wrote its own";
+    let root = root.map(Result::ok);
+    if wrote && root == vp.map(Result::ok) {
+        h.check(what, true);
+    } else {
+        h.check(
+            format_args!("{what} (held {held}, wrote {wrote}, VP's {vp:x?}, root's {root:x?})"),
+            false,
+        );
+    }
     let read: [Result<u64, Status>; OWN.len()] =
         core::array::from_fn(|k| register(child, OWN[k].1));
     let what = "GetVpRegisters reads back the SYSCALL MSRs and KERNEL_GS_BASE that the VP wrote, \

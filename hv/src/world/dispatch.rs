@@ -49,6 +49,7 @@ use hv_vp::exits::{self, IA32_PRED_CMD, PredCmd};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
+use hv_vp::switch::msrs::{self, CSTAR_SLOT, LSTAR_SLOT, Msrs, XSS_SLOT};
 use hv_vp::switch::{
     CHILD_XSTATE, ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_STAR,
     IA32_XSS, SWITCHED_MSRS,
@@ -285,6 +286,36 @@ const _: () = assert!(
         && SWITCHED_MSRS[3] == IA32_FMASK
         && SWITCHED_MSRS[4] == IA32_KERNEL_GS_BASE
 );
+
+// hv-vp's `switch::msrs::leave` takes the record's IA32_XSS from place `XSS_SLOT`, which the
+// handling of a VP's accesses to it reads and writes (`Child::handle`), and `enter` and `leave`
+// always write LSTAR and CSTAR, at `LSTAR_SLOT` and `CSTAR_SLOT` (`switch::msrs::always_written`).
+const _: () = assert!(
+    SWITCHED_MSRS[XSS_SLOT] == IA32_XSS
+        && XSS_SLOT == 6
+        && SWITCHED_MSRS[LSTAR_SLOT] == IA32_LSTAR
+        && SWITCHED_MSRS[CSTAR_SLOT] == IA32_CSTAR
+);
+
+/// The CPU's `SWITCHED_MSRS`, which hv-vp's `switch::msrs` switches between the root's values and
+/// a VP's.
+struct CpuMsrs;
+
+impl Msrs for CpuMsrs {
+    fn read(&mut self, slot: usize) -> u64 {
+        // SAFETY: the CPU has these MSRs (`world::xsave` refuses children where it lacks
+        // IA32_TSC_AUX or XSAVES, and so IA32_XSS), and reading one changes nothing.
+        unsafe { msr::read(SWITCHED_MSRS[slot]) }
+    }
+
+    fn write(&mut self, slot: usize, value: u64) {
+        // SAFETY: the CPU has these MSRs, as in `read`, and takes the values that hv-vp's switch
+        // writes: the VP's, which hv-vp's dispatch checked with the directory's rules
+        // (`Directory::msr_rules`, `exits::msrs_loadable`), or the root's, the ones that the CPU
+        // had. hv uses none of them itself.
+        unsafe { msr::write(SWITCHED_MSRS[slot], value) }
+    }
+}
 
 /// The root's state that hv switches in software, while a child runs.
 struct Saved {
@@ -724,11 +755,16 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             }
             cpu::xsavec(self.root_area(), all);
             cpu::xrstor(memory::virt(rec.xsave), self.switched());
-            cpu::xsetbv(rec.xcr0);
+            if rec.xcr0 != all {
+                cpu::xsetbv(rec.xcr0);
+            }
         }
         // Where the world switch loads the SYSCALL MSRs and KernelGsBase from the VP's block (SVM's
         // VMLOAD), the block takes the record's values, which hv-vp's dispatch checked as it
-        // checks the others, and the root's stay where the switch keeps them; hv switches the rest.
+        // checks the others, and the root's stay where the switch keeps them; hv switches the rest,
+        // writing LSTAR and CSTAR always, so that a dispatch's duration doesn't depend on the
+        // root's kernel addresses, and the others only where their values differ
+        // (`switch::msrs::enter`).
         let first = if K::SYSCALL_IN_BLOCK {
             let m = &rec.msrs;
             K::set_syscall_msrs(&mut rec.block, [m[0], m[1], m[2], m[3], m[4]]);
@@ -736,38 +772,29 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         } else {
             0
         };
-        for (i, &m) in SWITCHED_MSRS.iter().enumerate().skip(first) {
-            // SAFETY: the CPU has these MSRs, takes the VP's values, which hv-vp's dispatch
-            // checked with the directory's rules (`Directory::msr_rules`, `exits::msrs_loadable`),
-            // and hv uses none of them itself.
-            unsafe {
-                self.root.msrs[i] = msr::read(m);
-                msr::write(m, rec.msrs[i]);
-            }
-        }
+        msrs::enter(&mut CpuMsrs, first, &rec.msrs, &mut self.root.msrs);
     }
 
     fn leave(&mut self, rec: &mut Record<K::Block>) {
         // As in `enter`: where the world switch saved the SYSCALL MSRs and KernelGsBase in the VP's
-        // block, the record takes them from there.
+        // block, the record takes them from there. hv switches the rest back, writing LSTAR and
+        // CSTAR always and the others only where their values differ, and takes the VP's IA32_XSS
+        // from the record rather than the CPU, which holds the same value: `enter` loaded it, and
+        // the VP's accesses to it exit to `handle`, which writes both (`switch::msrs::leave`).
         let first = if K::SYSCALL_IN_BLOCK {
             rec.msrs[..5].copy_from_slice(&K::syscall_msrs(&rec.block));
             5
         } else {
             0
         };
-        for (i, &m) in SWITCHED_MSRS.iter().enumerate().skip(first) {
-            // SAFETY: as in `enter`; the root's values are the ones that the CPU had.
-            unsafe {
-                rec.msrs[i] = msr::read(m);
-                msr::write(m, self.root.msrs[i]);
-            }
-        }
+        msrs::leave(&mut CpuMsrs, first, &self.root.msrs, &mut rec.msrs);
         let all = self.root.xcr0 | self.switched();
         // SAFETY: as in `enter`: XSAVEC keeps the VP's area compacted for its components, which
         // it fits, and the root's area holds what `enter` saved.
         unsafe {
-            cpu::xsetbv(all);
+            if cpu::xgetbv() != all {
+                cpu::xsetbv(all);
+            }
             cpu::xsavec(memory::virt(rec.xsave), self.enabled);
             cpu::xrstor(self.root_area(), all);
             if all != self.root.xcr0 {
