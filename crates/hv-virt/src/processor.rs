@@ -18,7 +18,7 @@ use crate::flush::Flush;
 #[cfg(verus_only)]
 use crate::flush::spec::{flushed, linear_flushed};
 #[cfg(verus_only)]
-use crate::guest::spec::{Guest, GuestState, ran};
+use crate::guest::spec::{Guest, GuestState, cr0_switch, ran};
 #[cfg(verus_only)]
 use crate::guest::{Activity, Reg};
 #[cfg(verus_only)]
@@ -129,6 +129,27 @@ pub trait Processor {
             controls_wf(block, self.caps()),
         ensures
             self.controls_ok(block),
+    ;
+
+    /// The backend's entry checks refuse a CR3 with any of bits 63:32 set outside IA-32e mode
+    /// (SVM: hv-hwspec's `svm::vmrun::cr3_ok`, a conservative reading of the APM, #2563), so a
+    /// switch out of IA-32e mode passes them only with such a CR3 (`lemma_cr0_switch`). VMX's
+    /// checks read CR3 alike in every mode.
+    spec fn cr3_narrow() -> bool;
+
+    /// A mode switch that the guest makes at CPL 0 by an LMSW or a MOV to CR0 that the processor
+    /// would complete (`cr0_switch`) keeps the guest's state one that the entry checks accept, on
+    /// CPUs whose IA32_VMX_CR0_FIXED1 lets MP, EM, TS, WP, and AM be 1, as discovery requires
+    /// (VMX). Where the backend reads CR3 narrowly outside IA-32e mode (`cr3_narrow`), a switch out
+    /// of that mode needs CR3's bits 63:32 clear.
+    proof fn lemma_cr0_switch(&self, s: GuestState, t: GuestState)
+        requires
+            Self::accepts(self.entry_caps(), s),
+            cr0_switch(s, t),
+            Self::cr3_narrow() && (s.reg)(Reg::Efer) & 0x400 != 0 && (t.reg)(Reg::Efer) & 0x400 == 0
+                ==> (s.reg)(Reg::Cr3) >> 32 == 0,
+        ensures
+            Self::accepts(self.entry_caps(), t),
     ;
 
     fn capabilities(&self) -> (caps: Caps)

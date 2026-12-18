@@ -193,11 +193,18 @@ pub open spec fn controls(s: GuestState) -> VmcsControls {
 }
 
 /// The VM-entry checks on the guest state accept view `s` on a processor with capabilities
-/// `caps` (`Processor::accepts`). It's opaque, so that the proofs that don't read the checks, the
-/// entry's among them, carry it over unexamined.
+/// `caps` (`Processor::accepts`), where those are capabilities that hv runs on
+/// (`caps::spec::requirements_met`), as every CPU's are: on others, which no `Cpu` has, it holds
+/// of every view, so that what it takes of hv's requirements holds of the capabilities that a
+/// proof reads (`proofs::lemma_cr0_switch`). It's opaque, so that the proofs that don't read the
+/// checks, the entry's among them, carry it over unexamined.
 #[verifier::opaque]
 pub open spec fn accepts(caps: VmxCaps, s: GuestState) -> bool {
-    guest_modeled(guest(s)) && guest_state_ok(caps, controls(s), guest(s))
+    requirements_met(caps) ==> guest_modeled(guest(s)) && guest_state_ok(
+        caps,
+        controls(s),
+        guest(s),
+    )
 }
 
 /// What hv-virt's `Processor::enter` promises of a child's run, on its guest state before the run

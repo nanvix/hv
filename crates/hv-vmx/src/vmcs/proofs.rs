@@ -171,11 +171,12 @@ pub proof fn lemma_real_crs(caps: VmxCaps, cache: u64)
     let (f0, f1, g0, g1) = (caps.cr0_fixed0, caps.cr0_fixed1, caps.cr4_fixed0, caps.cr4_fixed1);
     let cr0 = 0x30 | cache;
     assert(CR0_NW_CD | 0x8000_0001u64 == 0xe000_0001u64) by (compute);
+    assert(0x30u64 | 0x5_000eu64 == 0x5_003eu64) by (bit_vector);
     assert(f0 & !cr0 & !0xe000_0001u64 == 0 && cr0 & !f1 & !0xe000_0001u64 == 0 && cr0 & (1u64
         << 0u64) == 0 && cr0 & (1u64 << 31u64) == 0) by (bit_vector)
         requires
             f0 & !0x8000_0031u64 == 0,
-            f1 & 0x30u64 == 0x30,
+            f1 & 0x5_003eu64 == 0x5_003e,
             cache & !0x6000_0000u64 == 0,
             cr0 == 0x30 | cache,
     ;
@@ -208,11 +209,12 @@ pub proof fn lemma_fixed_crs(caps: VmxCaps)
     let cr0 = ((f0 & !0x8000_0001u64) | 0x10u64) & f1;
     let cr4 = g0 & g1;
     assert(CR0_NW_CD | 0x8000_0001u64 == 0xe000_0001u64) by (compute);
+    assert(0x30u64 | 0x5_000eu64 == 0x5_003eu64) by (bit_vector);
     assert(f0 & !cr0 & !0xe000_0001u64 == 0 && cr0 & !f1 & !0xe000_0001u64 == 0 && cr0 & (1u64
         << 0u64) == 0 && cr0 & (1u64 << 31u64) == 0) by (bit_vector)
         requires
             f0 & !0x8000_0031u64 == 0,
-            f1 & 0x30u64 == 0x30,
+            f1 & 0x5_003eu64 == 0x5_003e,
             cr0 == ((f0 & !0x8000_0001u64) | 0x10u64) & f1,
     ;
     assert(g0 & !cr4 == 0 && cr4 & !g1 == 0 && cr4 & (1u64 << 17u64) == 0 && cr4 & (1u64 << 23u64)

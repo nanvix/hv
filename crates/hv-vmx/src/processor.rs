@@ -744,6 +744,19 @@ impl Processor for Cpu {
         spec::accepts(caps, s)
     }
 
+    /// VMX's checks read CR3 alike in every mode (§29.3.1.1).
+    open spec fn cr3_narrow() -> bool {
+        false
+    }
+
+    proof fn lemma_cr0_switch(&self, s: GuestState, t: GuestState) {
+        if crate::caps::spec::requirements_met(self.caps@) {
+            proofs::lemma_cr0_switch(self.caps@, s, t);
+        } else {
+            reveal(spec::accepts);
+        }
+    }
+
     open spec fn controls_ok(&self, block: &Block) -> bool {
         self.spec_controls_ok(block)
     }

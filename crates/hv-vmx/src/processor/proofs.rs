@@ -21,7 +21,7 @@ use hv_hwspec::vmx::controls::{
 use hv_hwspec::vmx::entry::{Vmcs, vm_entry_checks_pass};
 use hv_hwspec::vmx::guest::{
     VmcsGuest, guest_control_registers_ok, guest_modeled, guest_non_register_state_ok,
-    guest_pdptes_ok, guest_rip_rflags_ok, guest_segments_ok, guest_state_ok,
+    guest_pdptes_ok, guest_rip_rflags_ok, guest_segments_ok, guest_state_ok, pdpte_ok,
 };
 use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
 use hv_virt::block::ControlBlock;
@@ -29,12 +29,13 @@ use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
 use hv_virt::event::Injection;
 use hv_virt::guest::proofs::lemma_regs;
+use hv_virt::guest::spec::{GuestState, cr0_switch};
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
 use super::spec::{
-    accepts, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok, guest, plain,
-    unblocked,
+    accepts, access_rights, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok, guest,
+    plain, unblocked,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
@@ -807,6 +808,244 @@ pub(crate) proof fn lemma_unblocked(g: VmcsGuest, planned: Option<Injection>)
     let x = g.interruptibility;
     assert((x & !8u32) & !0xbu32 == x & !0xbu32 && (x & !8u32) & 3 == x & 3 && (x & !8u32) & 1 == x
         & 1 && (x & !8u32) & 8 == 0) by (bit_vector);
+}
+
+/// Bit `i` of `v`, for the bits that a mode switch changes or reads, as a mask (`bit`), and the
+/// masks of a segment's type and DPL.
+proof fn lemma_switch_masks()
+    ensures
+        1u64 << 8u64 == 0x100 && 1u64 << 10u64 == 0x400 && 1u64 << 13u64 == 0x2000,
+        1u64 << 17u64 == 0x2_0000 && 1u64 << 23u64 == 0x80_0000,
+        mask(3, 0) == 0xf && mask(6, 5) == 0x60,
+{
+    assert(1u64 << 8u64 == 0x100 && 1u64 << 10u64 == 0x400 && 1u64 << 13u64 == 0x2000)
+        by (bit_vector);
+    assert(1u64 << 17u64 == 0x2_0000 && 1u64 << 23u64 == 0x80_0000) by (bit_vector);
+    assert(mask(3, 0) == 0xf && mask(6, 5) == 0x60) by (compute);
+}
+
+/// The access rights that attributes `a` stand for (`spec::access_rights`) keep their L bit, their
+/// type, and their DPL.
+proof fn lemma_switch_rights(a: u64)
+    ensures
+        (access_rights(a) as u64) & 0x2000 == a & 0x2000,
+        ((access_rights(a) as u64) & 0xf) >> 0u64 == a & 0xf,
+        a & 0x60 == 0 ==> ((access_rights(a) as u64) & 0x60) >> 5u64 == 0,
+{
+    let r = access_rights(a);
+    assert({
+        &&& (r as u64) & 0x2000 == a & 0x2000
+        &&& ((r as u64) & 0xf) >> 0u64 == a & 0xf
+        &&& a & 0x60 == 0 ==> ((r as u64) & 0x60) >> 5u64 == 0
+    }) by (bit_vector)
+        requires
+            r == if a & 0x80 == 0 {
+                (a as u32) | 0x1_0000
+            } else {
+                a as u32
+            },
+    ;
+}
+
+/// A mode switch (`cr0_switch`) takes CR0 from `o` to `p` and IA32_EFER from `f` to `e`, by an
+/// LMSW or a MOV to CR0, with CR4 `c4`, CS.L `csl`, and TR's type `tr`. Where the guest-state
+/// checks pass with `o` and `f`, on a processor whose CR0 fixed bits are as hv requires
+/// (`caps::spec::fixed_ok`) and whose defined IA32_EFER bits are `d`, they pass with `p` and `e`,
+/// with IA-32e mode as `e`'s LMA: the switch activates IA-32e mode only with PAE, outside 64-bit
+/// code and with a 32-bit TSS, leaves it only outside 64-bit code, and keeps 64-bit mode as it was.
+proof fn lemma_switch_bits(
+    fixed0: u64,
+    fixed1: u64,
+    d: u64,
+    o: u64,
+    p: u64,
+    f: u64,
+    e: u64,
+    c4: u64,
+    csl: bool,
+    tr: u64,
+)
+    requires
+        fixed0 & !0x8000_0031 == 0 && fixed1 & 0x5_003e == 0x5_003e,
+        d == 0x501 || d == 0xd01,
+        fixed0 & !o & !0xe000_0001 == 0 && o & !fixed1 & !0xe000_0001 == 0,
+        o & 0x8000_0000 != 0 ==> o & 1 != 0,
+        c4 & 0x80_0000 != 0 ==> o & 0x1_0000 != 0,
+        f & 0x400 != 0 ==> o & 0x8000_0000 != 0 && c4 & 0x20 != 0,
+        f & 0x400 == 0 ==> c4 & 0x2_0000 == 0,
+        f & !d == 0,
+        o & 0x8000_0000 != 0 ==> (f & 0x400 != 0) == (f & 0x100 != 0),
+        if f & 0x400 != 0 {
+            tr == 11
+        } else {
+            tr == 3 || tr == 11
+        },
+        ({
+            ||| p & !0xf == o & !0xf && (o & 1 != 0 ==> p & 1 != 0) && e == f
+            ||| {
+                &&& p & !0xc005_000f == 0x30
+                &&& p & 0x8000_0000 != 0 ==> p & 1 != 0
+                &&& c4 & 0x80_0000 != 0 ==> p & 0x1_0000 != 0
+                &&& e & !0x400 == f & !0x400
+                &&& (e & 0x400 != 0) == (f & 0x100 != 0 && p & 0x8000_0000 != 0)
+                &&& f & 0x100 != 0 && o & 0x8000_0000 == 0 && p & 0x8000_0000 != 0 ==> {
+                    &&& c4 & 0x20 != 0 && !csl
+                    &&& tr != 1 && tr != 3
+                }
+                &&& p & 0x8000_0000 == 0 ==> c4 & 0x2_0000 == 0 && !(f & 0x400 != 0 && csl)
+            }
+        }),
+    ensures
+        fixed0 & !p & !0xe000_0001 == 0 && p & !fixed1 & !0xe000_0001 == 0,
+        p & 0x8000_0000 != 0 ==> p & 1 != 0,
+        c4 & 0x80_0000 != 0 ==> p & 0x1_0000 != 0,
+        e & 0x400 != 0 ==> p & 0x8000_0000 != 0 && c4 & 0x20 != 0,
+        e & 0x400 == 0 ==> c4 & 0x2_0000 == 0,
+        e & !d == 0,
+        p & 0x8000_0000 != 0 ==> (e & 0x400 != 0) == (e & 0x100 != 0),
+        (e & 0x400 != 0 && csl) == (f & 0x400 != 0 && csl),
+        if e & 0x400 != 0 {
+            tr == 11
+        } else {
+            tr == 3 || tr == 11
+        },
+{
+    if p & !0xf == o & !0xf && (o & 1 != 0 ==> p & 1 != 0) && e == f {
+        assert({
+            &&& fixed0 & !p & !0xe000_0001 == 0 && p & !fixed1 & !0xe000_0001 == 0
+            &&& (p & 0x8000_0000 != 0) == (o & 0x8000_0000 != 0)
+            &&& (p & 0x1_0000 != 0) == (o & 0x1_0000 != 0)
+        }) by (bit_vector)
+            requires
+                fixed0 & !0x8000_0031 == 0 && fixed1 & 0x5_003e == 0x5_003e,
+                fixed0 & !o & !0xe000_0001 == 0 && o & !fixed1 & !0xe000_0001 == 0,
+                p & !0xf == o & !0xf,
+        ;
+    } else {
+        assert(fixed0 & !p & !0xe000_0001 == 0 && p & !fixed1 & !0xe000_0001 == 0) by (bit_vector)
+            requires
+                fixed0 & !0x8000_0031 == 0 && fixed1 & 0x5_003e == 0x5_003e,
+                p & !0xc005_000f == 0x30,
+        ;
+        assert(e & !d == 0 && (e & 0x100 != 0) == (f & 0x100 != 0)) by (bit_vector)
+            requires
+                e & !0x400 == f & !0x400,
+                f & !d == 0,
+                d == 0x501 || d == 0xd01,
+        ;
+    }
+}
+
+/// The guest-state checks pass with controls `ct` and guest state `gt`, which are `cs` and `gs`
+/// but for the IA-32e mode control, CR0, and IA32_EFER, if they pass with `cs` and `gs` and
+/// those three are as a mode switch at CPL 0 leaves them (`lemma_switch_bits`): the checks that
+/// read none of the three read the same fields, and the PDPTEs are 0.
+#[verifier::spinoff_prover]
+proof fn lemma_switch_checks(
+    caps: VmxCaps,
+    cs: VmcsControls,
+    ct: VmcsControls,
+    gs: VmcsGuest,
+    gt: VmcsGuest,
+)
+    requires
+        guest_state_ok(caps, cs, gs),
+        ct == (VmcsControls { entry: ct.entry, ..cs }),
+        gt == (VmcsGuest { cr0: gt.cr0, efer: gt.efer, ..gs }),
+        cs.unrestricted_guest(),
+        cs.ia32e_guest() == (gs.efer & 0x400 != 0) && ct.ia32e_guest() == (gt.efer & 0x400 != 0),
+        cs.load_debug_controls() && ct.load_debug_controls(),
+        cs.entry_load_pat() && ct.entry_load_pat(),
+        cs.entry_load_efer() && ct.entry_load_efer(),
+        gs.ss.dpl() == 0 && !bit(gs.rflags, 17),
+        gs.pdpte0 == 0 && gs.pdpte1 == 0 && gs.pdpte2 == 0 && gs.pdpte3 == 0,
+        ({
+            let (p, e, c4, d) = (
+                gt.cr0,
+                gt.efer,
+                gs.cr4,
+                0x501u64 | if caps.nx {
+                    0x800u64
+                } else {
+                    0
+                },
+            );
+            &&& caps.cr0_fixed0 & !p & !0xe000_0001 == 0 && p & !caps.cr0_fixed1 & !0xe000_0001 == 0
+            &&& p & 0x8000_0000 != 0 ==> p & 1 != 0
+            &&& c4 & 0x80_0000 != 0 ==> p & 0x1_0000 != 0
+            &&& e & 0x400 != 0 ==> p & 0x8000_0000 != 0 && c4 & 0x20 != 0
+            &&& e & 0x400 == 0 ==> c4 & 0x2_0000 == 0
+            &&& e & !d == 0
+            &&& p & 0x8000_0000 != 0 ==> (e & 0x400 != 0) == (e & 0x100 != 0)
+            &&& (e & 0x400 != 0 && gs.cs.l()) == (gs.efer & 0x400 != 0 && gs.cs.l())
+            &&& if e & 0x400 != 0 {
+                gs.tr.kind() == 11
+            } else {
+                gs.tr.kind() == 3 || gs.tr.kind() == 11
+            }
+        }),
+    ensures
+        guest_state_ok(caps, ct, gt),
+{
+    lemma_bit_masks();
+    lemma_switch_masks();
+    assert(0x6000_0000u64 | 0x8000_0001u64 == 0xe000_0001u64 && 0u64 & 1 == 0) by (bit_vector);
+    assert(guest_control_registers_ok(caps, ct, gt));
+    assert(guest_segments_ok(caps, ct, gt));
+    assert(guest_rip_rflags_ok(caps, ct, gt));
+    assert(guest_non_register_state_ok(caps, ct, gt));
+    assert(pdpte_ok(caps, 0));
+}
+
+/// `Processor::lemma_cr0_switch` for capabilities that hv runs on: the entry checks accept the
+/// guest state that a mode switch at CPL 0 leaves (`cr0_switch`) if they accepted the one that it
+/// left (`lemma_switch_bits`, `lemma_switch_checks`).
+pub(crate) proof fn lemma_cr0_switch(caps: VmxCaps, s: GuestState, t: GuestState)
+    requires
+        requirements_met(caps),
+        accepts(caps, s),
+        cr0_switch(s, t),
+    ensures
+        accepts(caps, t),
+{
+    reveal(accepts);
+    lemma_bit_masks();
+    lemma_switch_masks();
+    let (gs, gt, cs, ct) = (guest(s), guest(t), controls(s), controls(t));
+    lemma_switch_rights((s.reg)(Reg::Attributes(Segment::Cs)));
+    lemma_switch_rights((s.reg)(Reg::Attributes(Segment::Ss)));
+    lemma_switch_rights((s.reg)(Reg::Attributes(Segment::Tr)));
+    assert({
+        &&& 0x8000_0000u64 & (1u64 << 31u64) != 0 && 0x80u64 & (1u64 << 7u64) != 0
+        &&& 0xc004u64 & (1u64 << 2u64) != 0 && 0xc004u64 & (1u64 << 14u64) != 0
+        &&& 0xc004u64 & (1u64 << 15u64) != 0 && 0xc004u64 & (1u64 << 9u64) == 0
+        &&& 0xc204u64 & (1u64 << 2u64) != 0 && 0xc204u64 & (1u64 << 14u64) != 0
+        &&& 0xc204u64 & (1u64 << 15u64) != 0 && 0xc204u64 & (1u64 << 9u64) != 0
+        &&& 0x30u64 | 0x5_000eu64 == 0x5_003eu64
+        &&& 0x6000_0000u64 | 0x8000_0001u64 == 0xe000_0001u64
+    }) by (bit_vector);
+    let d = 0x501u64 | if caps.nx {
+        0x800u64
+    } else {
+        0
+    };
+    assert(d == 0x501 || d == 0xd01) by (bit_vector)
+        requires
+            d == 0x501u64 | 0x800u64 || d == 0x501u64 | 0u64,
+    ;
+    lemma_switch_bits(
+        caps.cr0_fixed0,
+        caps.cr0_fixed1,
+        d,
+        gs.cr0,
+        gt.cr0,
+        gs.efer,
+        gt.efer,
+        gs.cr4,
+        gs.cs.l(),
+        gs.tr.kind(),
+    );
+    lemma_switch_checks(caps, cs, ct, gs, gt);
 }
 
 } // verus!
