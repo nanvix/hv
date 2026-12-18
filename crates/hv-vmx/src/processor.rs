@@ -59,6 +59,7 @@ use crate::vmcs::Vmcs;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+pub mod refused;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -654,6 +655,35 @@ impl Cpu {
             None
         }
     }
+
+    /// Keeps what `enter` knows of the exit (`ran`) with which it ends unsupported (`r`), which the
+    /// decoder took as `info` before `exits::confirm_cr`, for hv's log (`refused`), or `None` where
+    /// it ends otherwise, or no exit reached the processor. A put-back reports reason `u32::MAX`.
+    fn keep_refused(&mut self, ran: Result<run::Exit, run::NotRun>, info: &ExitInfo, r: &ExitInfo)
+        ensures
+            *final(self) == (Cpu { refused: final(self).refused, ..*old(self) }),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.refused = match (ran, r.exit) {
+            (Ok(exit), Exit::Unsupported { reason }) => {
+                let why = if reason == u32::MAX {
+                    refused::Refusal::PutBack
+                } else if matches!(info.exit, Exit::CrAccess { .. }) {
+                    refused::Refusal::Cr
+                } else {
+                    refused::Refusal::Reported
+                };
+                let instruction_info = match run::instruction_info() {
+                    Ok(v) => Some(v as u32),
+                    Err(_) => None,
+                };
+                Some(refused::Refused { why, exit, instruction_info })
+            },
+            _ => None,
+        };
+    }
 }
 
 impl Processor for Cpu {
@@ -845,7 +875,9 @@ impl Processor for Cpu {
             );
         }
         // The decoder checked the controls; an access to CR0 or CR4 must also be one that exits.
-        exits::confirm_cr(info, block)
+        let r = exits::confirm_cr(info, block);
+        self.keep_refused(ran, &info, &r);
+        r
     }
 
     /// INVEPT and INVVPID single-context, falling back to all-context for a tag that they can't

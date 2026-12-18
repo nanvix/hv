@@ -33,8 +33,15 @@ flowchart TD
 
 The backend decodes each exit from the processor's raw exit information into one of hv's own exit kinds, the same for
 every backend; an exit that hv never enables keeps the backend's raw reason, and stops the VP like a triple fault
-([virtualization interface](virtualization-interface.md#exits-and-routing)). The exit counters count exits by their
-VMX basic exit reason ([crash diagnostics](crash-diagnostics.md#counters)).
+([virtualization interface](virtualization-interface.md#exits-and-routing)). The root's unsupported exit resets the
+platform, and hv first logs what the backend knows of it: under VMX, the processor keeps the raw fields of the exit
+with which its last entry ended unsupported (the exit reason and qualification, the instruction length and
+information, the interruption and IDT-vectoring information with their error codes, and the guest-linear and
+guest-physical addresses), with why: the decoder reported it, it's a CR access that the block's controls say doesn't
+exit, or the entry put back the state from before it, which leaves no trace of the exit in the block. Under SVM, the
+run hands hv's wiring its record of the exit
+([refusal](svm-events-and-paging.md#instruction-lengths-and-operands-without-next-rip)). The exit counters count
+exits by their VMX basic exit reason ([crash diagnostics](crash-diagnostics.md#counters)).
 
 **Handled inside hv:**
 - CPUID, from the CPUID policy that the VMM pushes for each VP;
