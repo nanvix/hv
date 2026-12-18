@@ -271,12 +271,12 @@ jobs' image list once the root's CPUID view stopped reporting the TSC-deadline t
 answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's opt-ins for them;
 `svm-child-linux-hv1`, which #2144 no longer blocks, isn't on the lane yet. `svm-child-azurelinux`, `child-azurelinux`
 under SVM, an HV#1 child booted through UEFI from a disk on VMBus, joined the AMD jobs' image list non-blocking
-(#2553) once lane run 50344162957, at 62bdce32f, had run it on its five AMD jobs, with each of hv's builds. With hv's
-release build, it passed on all five, its firmware through DXE where `child-azurelinux`'s isn't on the Intel jobs
-(below): the firmware's ReadyToBoot came at 51 to 98 s on OpenVMM's clock, and the child was up 148 to 294 s after
-the driver started it. With hv's dev build, which the list runs, it passed on the three EPYC
-9V74 and 9V45 runners, the child up in 179 to 205 s; on both EPYC 7763 runners, the firmware overflowed its DXE
-stack (`PAGE FAULT STACK OVERFLOW`) at 7 and 8 s on OpenVMM's clock, and the child triple-faulted, as
+(#2553) once a manual trial, lane run 50344162957 at 62bdce32f, had run it on its five AMD jobs, with each of hv's
+builds through `svm-images`. With hv's release build, it passed on all five, its firmware through DXE where
+`child-azurelinux`'s isn't on the Intel jobs (below): the firmware's ReadyToBoot came at 51 to 98 s on OpenVMM's clock,
+and the child was up 148 to 294 s after the driver started it. With hv's dev build, which the list runs, it passed on
+the three EPYC 9V74 and 9V45 runners, the child up in 179 to 205 s; on both EPYC 7763 runners, the firmware overflowed
+its DXE stack (`PAGE FAULT STACK OVERFLOW`) at 7 and 8 s on OpenVMM's clock, and the child triple-faulted, as
 `child-azurelinux`'s did on the 8573C runners with that build (below). That overflow is why it joined non-blocking;
 like the other scenarios new to the lane, it counts from its first clean day on `main`.
 `children-4x`, four minimal children
