@@ -79,8 +79,11 @@ impl TableMem for VtdMem {
         if self.flush {
             // SAFETY: `slot` is mapped (see above), and `new`'s caller vouched that CPUID reports
             // `clflush` when `flush` is set. `clflush` writes the line back to memory and drops
-            // it from the CPU caches, ordered with respect to later writes, so the line reaches
-            // memory before hv's next register write tells a unit to look.
+            // it from the CPU caches. Intel's processors order it with later writes (SDM Vol.
+            // 2A), so the line reaches memory before hv's next register write tells a unit to
+            // look. AMD's don't order it with writes to other lines (APM Vol. 3), but AMD's
+            // IOMMUs read hv's tables and command buffers coherently, so they don't need the
+            // flush (docs/TRUSTED.md).
             unsafe { hv_intrinsics::cpu::clflush(slot as u64) };
         }
     }
