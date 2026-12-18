@@ -999,6 +999,7 @@ fn give_back<B: ControlBlock, H: Host<B>>(
         untake(
             lock,
             instance,
+            bus.seal(),
             Ghost(hv_spec::state::Event { source: hv_spec::state::IrqSource::Vmm, vector }),
             e,
         );
@@ -1541,7 +1542,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         rec.limits.physical as u64
     };
     let (lock, instance) = bus.local();
-    let (o, _) = apply(lock, instance, Ghost(lock.pred().vp), access, operand, width);
+    let (o, _) = apply(lock, instance, bus.seal(), Ghost(lock.pred().vp), access, operand, width);
     let ghost before = rec.block;
     match o {
         Outcome::Read(value) => {
@@ -1806,6 +1807,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
     let (r, Tracked(entries)) = plan_take(
         lock,
         instance,
+        bus.seal(),
         Ghost(vp),
         rec.redo,
         state,
@@ -1915,7 +1917,17 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
         window,
     };
     let guest = host.tsc().wrapping_add(host.tsc_offset());
-    let (r, Tracked(entries)) = hold(lock, instance, Ghost(vp), nmi, halting, w, pic, guest);
+    let (r, Tracked(entries)) = hold(
+        lock,
+        instance,
+        bus.seal(),
+        Ghost(vp),
+        nmi,
+        halting,
+        w,
+        pic,
+        guest,
+    );
     match r {
         None => Some(Stop::Interrupted),
         Some(None) => None,

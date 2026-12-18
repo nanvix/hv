@@ -110,10 +110,12 @@ tokenized_state_machine! {
             #[sharding(variable)]
             pub mark: Mark,
 
-            /// The side's seal, which only the side's slot's holder carries, while it holds the
-            /// slot: the slot's run claim (`crate::directory::slot::Claim`), or the VP port, which
-            /// keeps it while it holds the VP, or parked it shut. The slot's word keeps it while no
-            /// claim holds the slot.
+            /// The side is sealed: no write that marks it dirty comes until its holder unseals
+            /// it. Only the side's slot's holder carries it, while it holds the slot: the slot's
+            /// run claim (`crate::directory::slot::Claim`), or the VP port, which keeps it while
+            /// it holds the VP, or parked it shut. The slot's word keeps it while no claim holds
+            /// the slot. So only the slot's holder, the VP port or a dispatch, writes the side but
+            /// for deliveries (`grow`).
             #[sharding(variable)]
             pub sealed: bool,
         }
@@ -128,9 +130,10 @@ tokenized_state_machine! {
         }
 
         // A write under the lock makes the APIC side `v`, which may drop pending events: it marks
-        // the side dirty.
+        // the side dirty, so it needs the side unsealed.
         transition! {
             write(v: Option<LocalView>) {
+                require !pre.sealed;
                 update clock = Clock { time: pre.clock.time + 1, now: v, dirty: true };
                 add history (union)= [pre.clock.time + 1 => v];
             }
@@ -164,6 +167,21 @@ tokenized_state_machine! {
             }
         }
 
+        // The VP port seals a side that isn't dirty, under the lock.
+        transition! {
+            seal() {
+                require !pre.clock.dirty;
+                update sealed = true;
+            }
+        }
+
+        // The seal's holder unseals the side, for its writes.
+        transition! {
+            unseal() {
+                update sealed = false;
+            }
+        }
+
         // An entry of the history is from a time until now, and the entry for now is the APIC side
         // now.
         property! {
@@ -182,6 +200,14 @@ tokenized_state_machine! {
             }
         }
 
+        // A sealed side keeps the mark, as one that isn't dirty does.
+        property! {
+            kept_sealed() {
+                require pre.sealed;
+                assert pre.clock.now matches Some(n) && keeps(pre.mark, n);
+            }
+        }
+
         /// The history holds every time until now, and now's APIC side.
         #[invariant]
         pub fn recorded(&self) -> bool {
@@ -194,6 +220,12 @@ tokenized_state_machine! {
         #[invariant]
         pub fn marked(&self) -> bool {
             !self.clock.dirty ==> (self.clock.now matches Some(n) && keeps(self.mark, n))
+        }
+
+        /// A sealed side isn't dirty.
+        #[invariant]
+        pub fn clean_sealed(&self) -> bool {
+            self.sealed ==> !self.clock.dirty
         }
 
         #[inductive(initialize)]
@@ -234,6 +266,14 @@ tokenized_state_machine! {
 
         #[inductive(clean)]
         fn clean_inductive(pre: Self, post: Self) {
+        }
+
+        #[inductive(seal)]
+        fn seal_inductive(pre: Self, post: Self) {
+        }
+
+        #[inductive(unseal)]
+        fn unseal_inductive(pre: Self, post: Self) {
         }
     }
 }

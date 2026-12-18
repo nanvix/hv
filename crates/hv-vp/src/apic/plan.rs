@@ -83,6 +83,7 @@ pub struct Taken {
 pub fn plan_take(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
+    Tracked(seal): Tracked<&LocalHistory::sealed>,
     Ghost(vp): Ghost<VpRef>,
     redo: Option<Injection>,
     state: Interruptibility,
@@ -92,6 +93,8 @@ pub fn plan_take(
 ) -> (r: (Option<Taken>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
+        seal.instance_id() == instance@.id(),
+        !seal.value(),
         vp == lock.pred().vp,
     ensures
         r.1@.0.instance_id() == instance@.id(),
@@ -131,7 +134,7 @@ pub fn plan_take(
     let mut l = match held {
         Some(l) => l,
         None => {
-            let tracked after = instance.borrow().write(None, &mut clock);
+            let tracked after = instance.borrow().write(None, &mut clock, seal);
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
             return (None, Tracked((start, start, after)));
         },
@@ -141,7 +144,7 @@ pub fn plan_take(
         super::proofs::lemma_latched(l);
     }
     if !matches!(l.activity, Activity::Active) || l.init || l.sipi.is_some() {
-        let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+        let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock, seal);
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
         return (None, Tracked((start, start, after)));
     }
@@ -158,7 +161,7 @@ pub fn plan_take(
             super::proofs::lemma_written_sourced(found.events, l.vlapic@.1, vp);
             super::proofs::lemma_written_latches(found.events, l.vlapic@.1, vp);
             proofs::lemma_expiry_tied(found, vp, tsc->Some_0, after_expiry);
-            before = instance.borrow().write(Some(after_expiry), &mut clock);
+            before = instance.borrow().write(Some(after_expiry), &mut clock, seal);
         }
     }
     let ghost read = view_of(Some(l))->Some_0;
@@ -225,7 +228,7 @@ pub fn plan_take(
     }
     let ghost left = view_of(Some(l));
     let deadline = l.vlapic.armed_deadline();
-    let tracked after = instance.borrow().write(left, &mut clock);
+    let tracked after = instance.borrow().write(left, &mut clock, seal);
     proof {
         super::proofs::lemma_same_latches(read.events, l.events@, first.events@);
         super::proofs::lemma_tied_kept(first, l);

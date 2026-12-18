@@ -112,6 +112,7 @@ fn at(
     let (r, _) = hold(
         lock,
         Tracked::assume_new(),
+        Tracked::assume_new(),
         Ghost::assume_new(),
         nmi,
         halting,

@@ -234,8 +234,9 @@ pub fn read(
 /// and SIPI as events, which a state that the side takes drops with its `init` and `sipi` fields.
 /// The deadline comes with CR8, the TPR's class, as the VP port keeps both (`regs::Cached`). As
 /// `regs::write` does, it also returns whether the side was dirty as the hold found it, and marks
-/// the side that it leaves with the VP port's `mark`.
-// Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
+/// the side that it leaves with the VP port's `mark`, and writes it with the port's `seal` of it,
+/// which it unseals first.
+// Only ghost code reads `instance`, `mark` and `seal`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(
     lock: &RwLock<LocalCell, LocalPred>,
@@ -243,14 +244,17 @@ pub fn write(
     s: &[u32; STATE_DWORDS],
     take: bool,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
+    Tracked(seal): Tracked<&mut LocalHistory::sealed>,
 ) -> (r: (Option<(bool, Cached, bool)>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
         old(mark).instance_id() == instance@.id(),
+        old(seal).instance_id() == instance@.id(),
     ensures
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),
         final(mark).instance_id() == instance@.id(),
+        final(seal).instance_id() == instance@.id(),
         r.0 is None <==> r.1@.0.value() is None,
         (take && r.0 matches Some((true, _, _))) ==> r.1@.1.key() == r.1@.0.key() + 1,
         !(take && r.0 matches Some((true, _, _))) ==> r.1@.1 == r.1@.0,
@@ -292,7 +296,8 @@ pub fn write(
     let ok = l.restore_state(s, take, Ghost(lock.pred().vp.partition));
     let d = l.cached();
     let tracked after = if take && ok {
-        instance.borrow().write(view_of(Some(l)), &mut clock)
+        instance.borrow().unseal(&mut *seal);
+        instance.borrow().write(view_of(Some(l)), &mut clock, &*seal)
     } else {
         found
     };
