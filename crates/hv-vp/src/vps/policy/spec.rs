@@ -139,7 +139,10 @@ pub open spec fn bit_holds(w: u64, k: int, msrs: Set<nat>) -> bool {
 }
 
 /// Policy word `w` holds the MSRs of `msrs` that hv can handle: bit `k` for hv-abi's
-/// `HANDLEABLE_MSRS[k]`, and no bit past the list's.
+/// `HANDLEABLE_MSRS[k]`, and no bit past the list's. It's opaque, so that only this module's
+/// functions, which reveal it, see hv-abi's list: the `vps` module, which stores the words that
+/// they return as they are, doesn't see the list, and its queries don't change when it grows.
+#[verifier::opaque]
 pub open spec fn policy_holds(w: u64, msrs: Set<nat>) -> bool {
     &&& w >> (HANDLEABLE_MSRS@.len() as u64) == 0
     &&& forall|k: int| 0 <= k < HANDLEABLE_MSRS@.len() ==> #[trigger] bit_holds(w, k, msrs)

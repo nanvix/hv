@@ -15,6 +15,7 @@ use hv_spec::hypercall::InterruptKind;
 use hv_spec::hypercall::fast_path::{msrs as fast_path_msrs, page_msrs};
 use hv_spec::hypercall::interrupt::{addressed, fits, named};
 use hv_spec::hypercall::partition::default_msrs;
+use hv_spec::hypercall::partition::proofs::lemma_default_msrs_hypervisor;
 use hv_spec::prim::{Frame, RegId, VpIndex};
 use hv_spec::state::{CpuidKey, Partition};
 use hv_virt::caps::Caps;
@@ -215,7 +216,7 @@ pub proof fn lemma_default_keeps_no_page()
     ensures
         !keeps_page_of(None),
 {
-    reveal(default_msrs);
+    lemma_default_msrs_hypervisor();
     lemma_page_msrs();
     assert(page_msrs().contains(MSR_GUEST_OS_ID as nat));
     assert(!default_msrs().contains(MSR_GUEST_OS_ID as nat));
@@ -244,7 +245,7 @@ pub proof fn lemma_default_keeps_no_tsc_page()
     ensures
         !keeps_tsc_page_of(None),
 {
-    reveal(default_msrs);
+    lemma_default_msrs_hypervisor();
     lemma_tsc_page_msrs();
     assert(fast_path_msrs(4).contains(MSR_TIME_REF_COUNT as nat));
     assert(!default_msrs().contains(MSR_TIME_REF_COUNT as nat));

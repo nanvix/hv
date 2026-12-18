@@ -454,6 +454,9 @@ pub fn default() -> (w: u64)
         }
         k += 1;
     }
+    proof {
+        reveal(policy_holds);
+    }
     w
 }
 
@@ -484,6 +487,9 @@ pub fn bits(ranges: &[(u32, u32)]) -> (w: u64)
             lemma_bits_step(before, w, k as u64, held, msr_set(ranges@));
         }
         k += 1;
+    }
+    proof {
+        reveal(policy_holds);
     }
     w
 }
