@@ -237,6 +237,10 @@ sequenceDiagram
   it back, `enter` returns hv's NMI (`Exit::Nmi`, reason 0), with the event that the run path planned as the
   interrupted one, so hv does its work as after any NMI exit: it serves its mailbox and enters the root again, or
   returns a child's CPU to the root, which dispatches the VP again.
+- Where the run gives up on an exit that the pipeline took, and puts back the state from before the entry, which
+  leaves nothing of the exit, it first hands hv's wiring what it knew of the exit (`Reentry::refused`): why, the
+  exit's code and words, the guest's registers as the pipeline left them, and the bytes that it fetched at RIP. hv
+  logs the root's as it stops ([refusal](svm-events-and-paging.md#instruction-lengths-and-operands-without-next-rip)).
 - A machine check while GIF is 0 waits if the CPU can hold it, and otherwise shuts the CPU down (Table 15-10). One
   that waited is taken right after VMRUN, in the guest. Every block intercepts machine checks, which the capabilities
   report as a forced exit: a CPU with HOST_MCE_OVERRIDE makes the machine checks that it can contain exit anyway,
