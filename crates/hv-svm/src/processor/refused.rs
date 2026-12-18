@@ -34,9 +34,8 @@ pub enum Refusal {
     Kept,
     /// The pipeline reported an exit that didn't enter the guest.
     NotEntered,
-    /// The pipeline reported the exit as unsupported (`Exit::Unsupported`), such as an intercepted
-    /// #TS, a window's exit that the block didn't ask for, or an exit code that the backend doesn't
-    /// know. The run ends with it as it is, without a put-back.
+    /// The pipeline reported the exit as unsupported (`Exit::Unsupported`): an intercepted #TS, or an
+    /// exit code that the backend doesn't know. The run ends with it as it is, without a put-back.
     Reported,
 }
 
@@ -73,8 +72,8 @@ pub struct Refused {
 /// Why the run ended with its exit, `Refused`, for the second of its lines in hv's log.
 pub struct Cause(pub Refused);
 
-/// The exit's line in hv's log: its code and words, and where the guest was, with RDMSR's or
-/// WRMSR's MSR and value for an MSR exit, as EXITINFO1 tells them apart, and RAX, RCX, and RDX
+/// The exit's line in hv's log: its code and words, and where the guest was, with RDMSR's MSR, or
+/// WRMSR's MSR and EDX:EAX, for an MSR exit, as EXITINFO1 tells them apart, and RAX, RCX, and RDX
 /// otherwise. Verus has no model of `core::fmt`, so it skips this (docs/TRUSTED.md).
 #[verifier::external]
 impl fmt::Display for Refused {
