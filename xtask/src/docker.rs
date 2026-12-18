@@ -168,6 +168,16 @@ pub fn run(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
 
 /// [`run`], for a caller that already holds the checkout's lock.
 pub fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
+    run_mounted(workspace, &[], command, args)
+}
+
+/// [`run_locked`], with the `--volume` arguments `volumes` too.
+fn run_mounted(
+    workspace: &Workspace,
+    volumes: &[OsString],
+    command: &str,
+    args: &[&str],
+) -> Result<()> {
     let script = workspace
         .root
         .join("docker")
@@ -198,6 +208,9 @@ pub fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result
     docker.args(["--volume", &format!("{root}:/src:ro")]);
     docker.arg("--volume").arg(cache_mount(&checkout)?);
     docker.args(["--volume", &format!("{}:/out", out.display())]);
+    for volume in volumes {
+        docker.arg("--volume").arg(volume);
+    }
     docker.args([&tag, "bash", &format!("/src/docker/scripts/{command}.sh")]);
     docker.args(args);
     process::run(&mut docker)
@@ -208,8 +221,8 @@ pub fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result
 #[derive(clap::Args)]
 pub struct ImagesArgs {
     /// Install hv's packages from the RPMs in DIR, such as the linux-artifacts artifact's rpms/,
-    /// rather than from those of `cargo xtask rpms`. The Image Customizer indexes DIR in place, so
-    /// it must be writable
+    /// rather than from those of `cargo xtask rpms`. The build copies DIR's *.rpm into a
+    /// repository of its own, and leaves DIR as it is, repodata/ included
     #[arg(long, value_name = "DIR")]
     rpms: Option<PathBuf>,
     /// Publish DIR's vmlinuz and initramfs.img as the minimal child, such as the linux-artifacts
@@ -248,12 +261,20 @@ pub fn images(workspace: &Workspace, args: &ImagesArgs) -> Result<()> {
     ]
     .join("@");
     let names = configs(&workspace.root.join("images").join("azurelinux"))?;
-    let stage: &[&str] = if rpms.is_some() {
-        &["stage", "--external-rpms"]
-    } else {
-        &["stage"]
+    // `images.sh stage` copies `--rpms`' RPMs into the cache's own repository, which the Image
+    // Customizer indexes in place.
+    let source = match &rpms {
+        Some(dir) => {
+            let mut mount = dir.clone().into_os_string();
+            mount.push(":/rpms:ro");
+            run_mounted(workspace, &[mount], "images", &["stage", "--external-rpms"])?;
+            "/cache/images/rpms"
+        }
+        None => {
+            run_locked(workspace, "images", &["stage"])?;
+            "/cache/rpms"
+        }
     };
-    run_locked(workspace, "images", stage)?;
     let checkout = checkout(&workspace.root);
     let cache = cache_mount(&checkout)?;
     for name in names {
@@ -270,15 +291,6 @@ pub fn images(workspace: &Workspace, args: &ImagesArgs) -> Result<()> {
             docker.args(["--volume", "/dev:/dev"]);
         }
         docker.arg("--volume").arg(&cache);
-        let source = match &rpms {
-            Some(dir) => {
-                let mut mount = dir.clone().into_os_string();
-                mount.push(":/rpms");
-                docker.arg("--volume").arg(mount);
-                "/rpms"
-            }
-            None => "/cache/rpms",
-        };
         docker.args([&customizer, "--build-dir", "/build"]);
         docker.args(["--image-file", "/cache/images/base.vhdx"]);
         docker.args([
