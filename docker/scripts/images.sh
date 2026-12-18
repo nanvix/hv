@@ -7,7 +7,8 @@
 # around its runs:
 #   images.sh stage [--external-rpms]   fetch the base image and stage the
 #                                       configurations; the RPMs come from
-#                                       /cache/rpms, or from images --rpms
+#                                       /cache/rpms, or from images --rpms,
+#                                       which stage copies from /rpms
 #   images.sh finish [--no-minimal]     publish the disks, the root's boot
 #                                       files, and the minimal child to /out;
 #                                       images --minimal publishes that child
@@ -48,6 +49,14 @@ stage() {
     if [[ ! -f $images/ssh/id_ed25519 ]]; then
         mkdir -p "$images/ssh"
         ssh-keygen -q -t ed25519 -N '' -C hv-root -f "$images/ssh/id_ed25519"
+    fi
+    # images --rpms' RPMs (/rpms), in a repository of their own: the Image
+    # Customizer indexes its RPM source in place, and Docker Desktop's bind
+    # mounts can't rewrite the repodata/ that a downloaded rpms/ already holds.
+    rm -rf "$images/rpms"
+    if [[ ${1-} == --external-rpms ]]; then
+        mkdir "$images/rpms"
+        cp /rpms/*.rpm "$images/rpms/"
     fi
     rm -rf "$images/config"
     cp -r /src/images/azurelinux "$images/config"
