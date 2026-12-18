@@ -316,7 +316,10 @@ selects: erased for plain builds, and through the Verus driver for verification,
   whose ensures state only what the router needs, not the case's whole effect. hv-vp's `child::handle_exit` took
   72.5% of rlimit 10 while five callees' ensures restated the guest state (92% of its quantifier instances were
   vstd's `Map` and `Set` axioms), and 29.1% with each exit kind's handling in a function that ensures only the
-  record's frame, as `halt_exit` does (#2483).
+  record's frame, as `halt_exit` does (#2483). The steps before a call count too: hv-svm's `Runner::enter_once`
+  took 74.6% while its query held the composed VMCB's terms, from the callees that compose the entry, and
+  38.1% at most, with no `spinoff_prover`, once those steps went to `prepare_entry`, which ensures only what
+  the run and the exit read (#2524).
 - **An invariant keeps its definitions' bodies out of the queries that don't change what they say:** a
   quantifier in an invariant fires in every query that assumes the invariant and holds a term that matches
   its trigger. hv-vp's port invariant said of every record `r` that `M::parked(r) ==
