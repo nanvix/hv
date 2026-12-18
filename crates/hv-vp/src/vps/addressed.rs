@@ -122,6 +122,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, post);
+            Self::lemma_keeps_writers_kept(before, *self);
             assert(crate::directory::slot::addressed::spec::applied(
                 prior,
                 target,
