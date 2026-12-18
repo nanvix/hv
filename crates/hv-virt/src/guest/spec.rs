@@ -69,6 +69,51 @@ impl GuestState {
     }
 }
 
+/// An LMSW that takes CR0 from `o` to `p` with IA32_EFER from `f` to `e`: it writes only bits 3:0,
+/// never clears PE, and leaves IA32_EFER alone (SDM Vol. 2A, LMSW).
+pub open spec fn lmsw_switch(o: u64, p: u64, f: u64, e: u64) -> bool {
+    &&& p & !0xf == o & !0xf
+    &&& o & 1 != 0 ==> p & 1 != 0
+    &&& e == f
+}
+
+/// A MOV to CR0 that doesn't fault takes guest state `s`'s CR0 to `p` and its IA32_EFER to `e`
+/// (SDM Vol. 3A §2.5, §11.8.5; Vol. 2B, MOV to control registers), with NE and ET set, NW clear, as
+/// hv keeps it, and bits 63:32 clear:
+/// - PG (bit 31) only with PE (bit 0), and WP (bit 16) where CR4.CET (bit 23) is set;
+/// - IA32_EFER.LMA (bit 10) becomes LME (bit 8) ANDed with PG, and its other bits stay;
+/// - IA-32e mode's activation, PG set with LME and the old PG clear, needs CR4.PAE (bit 5), CS.L
+///   (bit 13 of its attributes) clear, and a TSS in TR that isn't 16-bit (type 1 or 3);
+/// - clearing PG needs CR4.PCIDE (bit 17) clear, and not 64-bit mode (LMA with CS.L).
+pub open spec fn mov_cr0_switch(s: GuestState, p: u64, e: u64) -> bool {
+    let (o, f, cr4) = ((s.reg)(Reg::Cr0), (s.reg)(Reg::Efer), (s.reg)(Reg::Cr4));
+    let cs_l = (s.reg)(Reg::Attributes(Segment::Cs)) & 0x2000 != 0;
+    let tr = (s.reg)(Reg::Attributes(Segment::Tr)) & 0xf;
+    &&& p & !0xc005_000f == 0x30
+    &&& p & 0x8000_0000 != 0 ==> p & 1 != 0
+    &&& cr4 & 0x80_0000 != 0 ==> p & 0x1_0000 != 0
+    &&& e & !0x400 == f & !0x400
+    &&& (e & 0x400 != 0) == (f & 0x100 != 0 && p & 0x8000_0000 != 0)
+    &&& f & 0x100 != 0 && o & 0x8000_0000 == 0 && p & 0x8000_0000 != 0 ==> {
+        &&& cr4 & 0x20 != 0 && !cs_l
+        &&& tr != 1 && tr != 3
+    }
+    &&& p & 0x8000_0000 == 0 ==> cr4 & 0x2_0000 == 0 && !(f & 0x400 != 0 && cs_l)
+}
+
+/// Guest state `t` is the one that a mode switch leaves of `s` at CPL 0, outside virtual-8086 mode
+/// (`Guest::cpl0`): an LMSW or a MOV to CR0 that the processor would complete
+/// (`lmsw_switch`, `mov_cr0_switch`), which changes CR0 and IA32_EFER and nothing else
+/// (`Processor::lemma_cr0_switch`).
+pub open spec fn cr0_switch(s: GuestState, t: GuestState) -> bool {
+    let (o, p) = ((s.reg)(Reg::Cr0), (t.reg)(Reg::Cr0));
+    let (f, e) = ((s.reg)(Reg::Efer), (t.reg)(Reg::Efer));
+    &&& t.activity == s.activity && t.shadow == s.shadow && t.nmi_blocked == s.nmi_blocked
+    &&& forall|r: Reg| r != Reg::Cr0 && r != Reg::Efer ==> #[trigger] (t.reg)(r) == (s.reg)(r)
+    &&& (s.reg)(Reg::Attributes(Segment::Ss)) & 0x60 == 0 && (s.reg)(Reg::Rflags) & 0x2_0000 == 0
+    &&& lmsw_switch(o, p, f, e) || mov_cr0_switch(s, p, e)
+}
+
 impl Guest {
     pub open spec fn reg(self, r: Reg) -> u64 {
         if self.regs.contains_key(r) {

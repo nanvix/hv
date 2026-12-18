@@ -98,7 +98,7 @@ pub struct Caps {
 impl Caps {
     /// What discovery checked: nested paging, an ASID for guests, a physical-address width of 36 to
     /// 52 bits, after what memory encryption takes, and a linear one of 48 or 57, and CR4 and EFER
-    /// bits that the architecture defines.
+    /// bits that the architecture defines, EFER.LMA (bit 10) among the supported ones.
     #[verifier::type_invariant]
     pub closed spec fn inv(&self) -> bool {
         &&& hv_hwspec::svm::caps::np(self.svm)
@@ -106,6 +106,7 @@ impl Caps {
         &&& 36 <= self.svm.phys_width <= 52
         &&& self.svm.linear_width == 48 || self.svm.linear_width == 57
         &&& hv_hwspec::svm::caps::wf(self.svm)
+        &&& self.svm.efer_supported & 0x400 != 0
     }
 
     /// The capabilities that VMRUN's checks depend on, which discovery checked (`inv`).
@@ -117,6 +118,7 @@ impl Caps {
             36 <= svm.phys_width <= 52,
             svm.linear_width == 48 || svm.linear_width == 57,
             hv_hwspec::svm::caps::wf(*svm),
+            svm.efer_supported & 0x400 != 0,
     {
         proof {
             use_type_invariant(self);
