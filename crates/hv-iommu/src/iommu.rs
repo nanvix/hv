@@ -172,6 +172,18 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.tables.contents().union_prefer_right(self.domain.contents())
     }
 
+    /// How many writes to the domain's tables took this VT-d's to `new`'s.
+    pub closed spec fn writes(&self, new: &Self) -> nat {
+        self.domain.writes(&new.domain)
+    }
+
+    /// The memory of every table that the units walk after the first `j` writes that took this
+    /// VT-d's tables to `new`'s: the domain's tables as those writes left them, and the root and
+    /// context tables, which hides and reveals keep (`lemma_written_ends`).
+    pub closed spec fn memory_after(&self, new: &Self, j: nat) -> Map<u64, Seq<u64>> {
+        self.domain.after(&new.domain, j).union_prefer_right(self.tables.contents())
+    }
+
     /// The frames that the domain's allocator handed out and that haven't come back: those of
     /// every table that the units walk, among others.
     pub closed spec fn used(&self) -> Set<u64> {
