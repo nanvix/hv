@@ -23,8 +23,9 @@
 //!   IA32_EFER.LMA becomes LME ANDed with PG. NW goes to CR0's read shadow only, with PE and PG,
 //!   where the root reads it back: the CPU never has it, since with CD it would stop the caches'
 //!   coherency (SDM Vol. 3A, table 12-5). It raises #GP where the processor does, and where it
-//!   would clear NE, which VMX operation fixes; a switch to PAE paging resets the platform, and a
-//!   write that toggles PG has hv flush the VP's translations. LMSW loads PE, MP, EM, and TS, but
+//!   would clear NE, which VMX operation fixes; a write that would leave the root in PAE paging,
+//!   switching to it or keeping it, resets the platform, and a write that toggles PG has hv flush
+//!   the VP's translations. LMSW loads PE, MP, EM, and TS, but
 //!   never clears PE;
 //! - a CR4 write that exits raises #GP, and any other control-register access that exits resets
 //!   the platform;
@@ -578,8 +579,9 @@ fn model(vp: &mut Vp, info: ExitInfo, p: &Policy, step: &Step) -> (Next, Vec<Cal
 /// (SDM Vol. 2B, MOV, and Vol. 3A, on IA-32e mode): #GP for a reserved bit, PG without PE, NW
 /// without CD, IA-32e mode activated without CR4.PAE, from 64-bit code, or with a 16-bit TSS, PG
 /// cleared in 64-bit mode or under CR4.PCIDE, or WP cleared under CR4.CET, and for NE cleared,
-/// since VMX operation fixes it. A switch to PAE paging resets the platform. Any other write
-/// completes, and hv flushes the VP's translations if it toggles PG.
+/// since VMX operation fixes it. A write that would leave the root in PAE paging, switching to it
+/// or keeping it, resets the platform. Any other write completes, and hv flushes the VP's
+/// translations if it toggles PG.
 fn mov_to_cr0(vp: &mut Vp, len: u8, gpr: u8) -> Next {
     let (cr0, cr4, efer) = (vp.reg(Reg::Cr0), vp.reg(Reg::Cr4), vp.reg(Reg::Efer));
     let cs_l = vp.reg(Reg::Attributes(Segment::Cs)) & CS_L != 0;
@@ -601,7 +603,7 @@ fn mov_to_cr0(vp: &mut Vp, len: u8, gpr: u8) -> Next {
     if gp {
         return vp.fault(13, true);
     }
-    if !paging && set(PG) && cr4 & PAE != 0 && efer & LME == 0 {
+    if set(PG) && cr4 & PAE != 0 && efer & LME == 0 {
         return Next::Reset;
     }
     vp.complete(len);

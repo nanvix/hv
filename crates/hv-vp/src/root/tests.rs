@@ -760,6 +760,13 @@ fn cr0_writes_leave_64_bit_mode_and_refuse_pae_paging() {
     block.set_reg(Reg::Cr4, 0x20);
     assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), Next::Reset);
     assert_eq!(block.reg(Reg::Cr0), 0x31);
+    // Nor does hv keep the root there once a native MOV to CR4 has set PAE under 32-bit paging: a
+    // write that keeps PG, here setting CD and NW, resets too.
+    let mut block = real_mode(0xe000_0031);
+    block.set_reg(Reg::Cr0, 0x8000_0031);
+    block.set_reg(Reg::Cr4, 0x20);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), Next::Reset);
+    assert_eq!(block.reg(Reg::Cr0), 0x8000_0031);
 }
 
 #[test]
