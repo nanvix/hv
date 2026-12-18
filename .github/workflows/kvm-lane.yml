@@ -69,7 +69,7 @@ env:
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-dma-isolation' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux svm-root-payloads svm-root-dma-isolation
+  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux svm-root-payloads svm-root-dma-isolation svm-child-azurelinux
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, and children-4x boot
   # minimal Linux children, and wait longer under KVM (kvm-timeout-secs). child-linux-hv1 stays
   # non-blocking while one runner model's slow exits keep its child from coming up (docs/ci.md).
@@ -77,8 +77,11 @@ env:
   # (docs/ci.md), stays out: a dispatch can name it.
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart' }}
   # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
-  # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144).
-  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux' }}
+  # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144), and so does the
+  # Azure Linux child under SVM, svm-child-azurelinux, whose UEFI firmware gets through DXE there.
+  # It stays non-blocking while its firmware's DXE stack overflows with hv's dev build on one
+  # runner model (docs/ci.md).
+  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux' }}
 
 jobs:
   # The Linux images for the jobs' image-based scenarios, built once for the run on any

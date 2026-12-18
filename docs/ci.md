@@ -269,9 +269,16 @@ boots no Linux, so it didn't wait for #2144. `svm-root-azurelinux`, the Azure Li
 jobs' image list once the root's CPUID view stopped reporting the TSC-deadline timer, whose MSR AMD's table denies
 (#2144). `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface, whose VP index and reference time hv
 answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's opt-ins for them;
-`svm-child-linux-hv1`, which #2144 no longer blocks, isn't on the lane yet. Nor is `svm-child-azurelinux`,
-`child-azurelinux` under SVM, which stays out of the AMD jobs' image list as `child-azurelinux` stays out of the
-Intel jobs' (below): a dispatch can name it in `svm-images`. `children-4x`, four minimal children
+`svm-child-linux-hv1`, which #2144 no longer blocks, isn't on the lane yet. `svm-child-azurelinux`, `child-azurelinux`
+under SVM, an HV#1 child booted through UEFI from a disk on VMBus, joined the AMD jobs' image list non-blocking
+(#2553) once lane run 50344162957, at 62bdce32f, had run it on its five AMD jobs, with each of hv's builds. With hv's
+release build, it passed on all five, its firmware through DXE where `child-azurelinux`'s isn't on the Intel jobs
+(below): the firmware's ReadyToBoot came at 51 to 98 s on OpenVMM's clock, and the child was up 148 to 294 s after
+the driver started it. With hv's dev build, which the list runs, it passed on the three EPYC
+9V74 and 9V45 runners, the child up in 179 to 205 s; on both EPYC 7763 runners, the firmware overflowed its DXE
+stack (`PAGE FAULT STACK OVERFLOW`) at 7 and 8 s on OpenVMM's clock, and the child triple-faulted, as
+`child-azurelinux`'s did on the 8573C runners with that build (below). It stays non-blocking while that lasts, with
+the other runners' passes as its signal. `children-4x`, four minimal children
 that each power off on their own while all four run, joined the image list non-blocking on its own PR (#2396),
 before any lane run of it. `svm-root-dma-isolation`, the root
 payloads' DMA case under SVM over QEMU's AMD IOMMU, joined the SVM list once the AMD jobs had a QEMU that it runs on
@@ -288,7 +295,7 @@ boot them as snapshots. Every Intel job runs the whole image list, as it does th
 jobs, often of two models, boots the images on both, for up to about 200 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
-`svm-root-azurelinux` by default);
+`svm-root-azurelinux` and `svm-child-azurelinux` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
