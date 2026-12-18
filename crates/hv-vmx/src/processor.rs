@@ -53,7 +53,9 @@ use crate::cpu::{Cpu, copy_host, stall};
 use crate::exits;
 use crate::run;
 use crate::view;
-use crate::vmcs::{self, Vmcs};
+use crate::vmcs;
+#[cfg(verus_only)]
+use crate::vmcs::Vmcs;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -64,26 +66,32 @@ mod tests;
 
 verus! {
 
-/// The guest state of a VMCS shadow, which `enter` restores if an exit ever saved one that fails
-/// the entry checks.
+/// The guest's state in a block that a run may change, which `enter` puts back if the guest
+/// didn't run, or if an exit ever saved a state that fails the entry checks: the guest state, the
+/// general registers, the soft registers, and IA32_SPEC_CTRL.
 struct Saved {
     guest: hv_hwspec::vmx::guest::VmcsGuest,
     gprs: [u64; 16],
     rsp: u64,
     sysenter_cs: u32,
+    soft: vmcs::Soft,
+    spec_ctrl: u64,
 }
 
-/// The guest state of `v`.
-fn save(v: &Vmcs) -> (s: Saved)
+/// The guest's state in `b` that a run may change.
+fn save(b: &Block) -> (s: Saved)
     ensures
-        s.guest == v.checked.guest && s.gprs == v.gprs,
-        s.rsp == v.unchecked.rsp && s.sysenter_cs == v.unchecked.guest_sysenter_cs,
+        s.guest == b.vmcs.checked.guest && s.gprs == b.vmcs.gprs,
+        s.rsp == b.vmcs.unchecked.rsp && s.sysenter_cs == b.vmcs.unchecked.guest_sysenter_cs,
+        s.soft == b.vmcs.soft && s.spec_ctrl == b.spec_ctrl,
 {
     Saved {
-        guest: crate::vmcs::copy_guest(&v.checked.guest),
-        gprs: v.gprs,
-        rsp: v.unchecked.rsp,
-        sysenter_cs: v.unchecked.guest_sysenter_cs,
+        guest: crate::vmcs::copy_guest(&b.vmcs.checked.guest),
+        gprs: b.vmcs.gprs,
+        rsp: b.vmcs.unchecked.rsp,
+        sysenter_cs: b.vmcs.unchecked.guest_sysenter_cs,
+        soft: b.vmcs.soft,
+        spec_ctrl: b.spec_ctrl,
     }
 }
 
@@ -297,22 +305,17 @@ impl Cpu {
     }
 
     /// Hands back a block whose entry ran nothing, because the gate held it back or a machine check
-    /// failed it: the state
-    /// that `enter` prepared (`prepared`, whose guest state `saved` and soft registers `soft`
-    /// hold), but for the injection, which stays pending, and which this takes out of the controls.
-    fn hold(
-        &self,
-        block: &mut Block,
-        saved: &Saved,
-        soft: vmcs::Soft,
-        Ghost(prepared): Ghost<Block>,
-    )
+    /// failed it: the state that `enter` prepared (`prepared`, whose guest state, general and soft
+    /// registers, and IA32_SPEC_CTRL `saved` holds), but for the injection, which stays pending,
+    /// and which this takes out of the controls.
+    fn hold(&self, block: &mut Block, saved: &Saved, Ghost(prepared): Ghost<Block>)
         requires
             saved.guest == prepared.vmcs.checked.guest,
             saved.gprs == prepared.vmcs.gprs,
             saved.rsp == prepared.vmcs.unchecked.rsp,
             saved.sysenter_cs == prepared.vmcs.unchecked.guest_sysenter_cs,
-            soft == prepared.vmcs.soft,
+            saved.soft == prepared.vmcs.soft,
+            saved.spec_ctrl == prepared.spec_ctrl,
             old(block).vmcs.unchecked == (vmcs::Unchecked {
                 rsp: old(block).vmcs.unchecked.rsp,
                 guest_sysenter_cs: old(block).vmcs.unchecked.guest_sysenter_cs,
@@ -343,9 +346,10 @@ impl Cpu {
                     checked: final(block).vmcs.checked,
                     gprs: saved.gprs,
                     unchecked: prepared.vmcs.unchecked,
-                    soft,
+                    soft: prepared.vmcs.soft,
                     ..old(block).vmcs
                 },
+                spec_ctrl: prepared.spec_ctrl,
                 ..*old(block)
             }),
             self.spec_valid(final(block)),
@@ -357,7 +361,8 @@ impl Cpu {
         block.vmcs.gprs = saved.gprs;
         block.vmcs.unchecked.rsp = saved.rsp;
         block.vmcs.unchecked.guest_sysenter_cs = saved.sysenter_cs;
-        block.vmcs.soft = soft;
+        block.vmcs.soft = saved.soft;
+        block.spec_ctrl = saved.spec_ctrl;
         if !self.passes(block) {
             stall();
         }
@@ -368,15 +373,14 @@ impl Cpu {
     }
 
     /// The rest of `enter` once the run is over (`outcome`): hands back the block that `enter`
-    /// prepared (`prepared`, whose guest state `saved` and soft registers `soft` hold) if the
-    /// gate held the entry back or a machine check failed it, so that the guest didn't run, and
-    /// leaves the rest to `finish` otherwise.
+    /// prepared (`prepared`, whose state that a run may change `saved` holds) if the gate held the
+    /// entry back or a machine check failed it, so that the guest didn't run, and leaves the rest
+    /// to `finish` otherwise.
     fn conclude(
         &self,
         block: &mut Block,
         outcome: Result<run::Exit, run::NotRun>,
         saved: Saved,
-        soft: vmcs::Soft,
         planned: Option<Injection>,
         Ghost(prepared): Ghost<Block>,
     ) -> (info: ExitInfo)
@@ -399,7 +403,8 @@ impl Cpu {
             saved.gprs == prepared.vmcs.gprs,
             saved.rsp == prepared.vmcs.unchecked.rsp,
             saved.sysenter_cs == prepared.vmcs.unchecked.guest_sysenter_cs,
-            soft == prepared.vmcs.soft,
+            saved.soft == prepared.vmcs.soft,
+            saved.spec_ctrl == prepared.spec_ctrl,
             planned == prepared.guest().injection,
         ensures
             spec::concluded(prepared, *final(block), info),
@@ -417,7 +422,7 @@ impl Cpu {
         if checked_out || gated {
             // The injection that the entry planned is still pending, and goes first at the next
             // entry.
-            self.hold(block, &saved, soft, Ghost(prepared));
+            self.hold(block, &saved, Ghost(prepared));
             let (exit, reason) = if gated {
                 (Exit::Gated, 0)
             } else {
@@ -429,19 +434,20 @@ impl Cpu {
             }
             return ExitInfo { exit, insn_len: 0, interrupted: planned, reason };
         }
-        self.finish(block, outcome, saved, Ghost(prepared))
+        self.finish(block, outcome, saved, planned, Ghost(prepared))
     }
 
     /// The rest of `conclude` once the guest ran, or the shadow failed the checks so that it
     /// didn't: decodes the exit and checks the state that it saved (`take`), and hands back the
     /// block with that state if it passes and keeps what a child's run keeps (`child_kept`), or
-    /// with the state that `enter` prepared (`prepared`, whose guest state `saved` holds)
-    /// otherwise (`restore`).
+    /// with the state that `enter` prepared (`prepared`, whose state that a run may change `saved`
+    /// holds, and whose injection `planned` is) otherwise (`restore`).
     fn finish(
         &self,
         block: &mut Block,
         outcome: Result<run::Exit, run::NotRun>,
         saved: Saved,
+        planned: Option<Injection>,
         Ghost(prepared): Ghost<Block>,
     ) -> (info: ExitInfo)
         requires
@@ -464,6 +470,9 @@ impl Cpu {
             saved.gprs == prepared.vmcs.gprs,
             saved.rsp == prepared.vmcs.unchecked.rsp,
             saved.sysenter_cs == prepared.vmcs.unchecked.guest_sysenter_cs,
+            saved.soft == prepared.vmcs.soft,
+            saved.spec_ctrl == prepared.spec_ctrl,
+            planned == prepared.guest().injection,
         ensures
             spec::concluded(prepared, *final(block), info),
             self.spec_valid(final(block)),
@@ -499,24 +508,29 @@ impl Cpu {
                 return info;
             }
         }
-        self.restore(block, saved, reason, Ghost(prepared), Ghost(entered))
+        self.restore(block, saved, planned, reason, Ghost(prepared), Ghost(entered))
     }
 
-    /// Puts back the guest state that `enter` prepared (`prepared`, whose guest state `saved`
-    /// holds) in a block that `finish` took from `entered`: the shadow failed the checks, so the
-    /// guest didn't run, or the state that its exit saved fails them, falls outside the form that
-    /// hv-virt's view reads, or breaks what a child's run keeps. Only what `saved` holds comes back
-    /// (the checked guest-state fields, the general registers, RSP, and IA32_SYSENTER_CS): every
-    /// other field stays as `finish` passed it, the soft registers (CR2, DR0 to DR3, and DR6) and
-    /// IA32_SPEC_CTRL included, which for a child hold what its run left in them. Nor does the
-    /// entry's planned injection come back: `finish` took it out of the controls, and the exit
-    /// reports no interrupted event. The exit is unsupported, with reason `u32::MAX`. hv's
-    /// statistics count `reason` instead: the processor's exit reason, or 0 where the shadow failed
-    /// the checks, so that no exit reached it.
+    /// Puts back the state that `enter` prepared (`prepared`, whose state that a run may change
+    /// `saved` holds) in a block that `finish` took from `entered`: the shadow failed the checks,
+    /// so the guest didn't run, or the state that its exit saved fails them, falls outside the form
+    /// that hv-virt's view reads, or breaks what a child's run keeps. All that a run may change
+    /// comes back, as `hold` puts it back: the checked guest-state fields, the general registers,
+    /// RSP, IA32_SYSENTER_CS, the soft registers (CR2, DR0 to DR3, and DR6), and IA32_SPEC_CTRL.
+    /// A child's soft registers are all in its shadow; the root's own stay in the processor, as
+    /// the run left them, and its shadow holds only what hv set (`Vmcs::soft`), which comes back.
+    /// What the entry itself did stays: the block is launched, hv's writes of soft registers are
+    /// loaded (`Vmcs::soft_set`), and the planned injection (`planned`) is out of the controls. The
+    /// exit reports that injection as interrupted, for hv to deliver again, with NMIs unblocked
+    /// where it's an NMI, whose handler doesn't run yet (`spec::unblocked`), as hv-svm's put-back
+    /// does. The exit is unsupported, with reason `u32::MAX`. hv's statistics count `reason`
+    /// instead: the processor's exit reason, or 0 where the shadow failed the checks, so that no
+    /// exit reached it.
     fn restore(
         &self,
         block: &mut Block,
         saved: Saved,
+        planned: Option<Injection>,
         reason: u32,
         Ghost(prepared): Ghost<Block>,
         Ghost(entered): Ghost<Block>,
@@ -545,40 +559,53 @@ impl Cpu {
             saved.gprs == prepared.vmcs.gprs,
             saved.rsp == prepared.vmcs.unchecked.rsp,
             saved.sysenter_cs == prepared.vmcs.unchecked.guest_sysenter_cs,
+            saved.soft == prepared.vmcs.soft,
+            saved.spec_ctrl == prepared.spec_ctrl,
+            planned == prepared.guest().injection,
         ensures
             *final(block) == (Block {
                 vmcs: Vmcs {
                     checked: vmcs::Checked {
-                        guest: prepared.vmcs.checked.guest,
-                        ..old(block).vmcs.checked
+                        controls: VmcsControls {
+                            event: 0,
+                            event_error_code: 0,
+                            entry_instruction_length: 0,
+                            ..prepared.vmcs.checked.controls
+                        },
+                        guest: spec::unblocked(prepared.vmcs.checked.guest, planned),
+                        ..prepared.vmcs.checked
                     },
-                    gprs: prepared.vmcs.gprs,
-                    unchecked: vmcs::Unchecked {
-                        rsp: prepared.vmcs.unchecked.rsp,
-                        guest_sysenter_cs: prepared.vmcs.unchecked.guest_sysenter_cs,
-                        ..old(block).vmcs.unchecked
-                    },
-                    ..old(block).vmcs
+                    soft_set: old(block).vmcs.soft_set,
+                    launched: old(block).vmcs.launched,
+                    ..prepared.vmcs
                 },
-                ..*old(block)
+                launched: true,
+                ..prepared
             }),
             info == (ExitInfo {
                 exit: Exit::Unsupported { reason: u32::MAX },
                 insn_len: 0,
-                interrupted: None,
+                interrupted: planned,
                 reason,
             }),
             spec::concluded(prepared, *final(block), info),
             self.spec_valid(final(block)),
     {
         block.vmcs.checked.guest = saved.guest;
+        if let Some(Injection::Nmi) = planned {
+            let intr = block.vmcs.checked.guest.interruptibility;
+            block.vmcs.checked.guest.interruptibility = intr & !8;
+        }
         block.vmcs.gprs = saved.gprs;
         block.vmcs.unchecked.rsp = saved.rsp;
         block.vmcs.unchecked.guest_sysenter_cs = saved.sysenter_cs;
+        block.vmcs.soft = saved.soft;
+        block.spec_ctrl = saved.spec_ctrl;
         if !self.passes(block) {
             stall();
         }
         proof {
+            proofs::lemma_unblocked(prepared.vmcs.checked.guest, planned);
             proofs::lemma_kept_view(prepared, *block);
             let ghost d = prepared.vmcs.checked.guest.debugctl;
             assert(d & !d == 0) by (bit_vector);
@@ -587,7 +614,7 @@ impl Cpu {
         ExitInfo {
             exit: Exit::Unsupported { reason: u32::MAX },
             insn_len: 0,
-            interrupted: None,
+            interrupted: planned,
             reason,
         }
     }
@@ -771,8 +798,7 @@ impl Processor for Cpu {
         let ghost entered = block.vmcs.checked.controls;
         self.ready(block);
         let ghost prepared = *block;
-        let saved = save(&block.vmcs);
-        let soft = block.vmcs.soft;
+        let saved = save(block);
         let controls = &block.vmcs.checked.controls;
         let planned = view::injection(
             controls.event,
@@ -806,7 +832,7 @@ impl Processor for Cpu {
             assert forall|b: Block| #[trigger]
                 self.spec_controls_ok(&b) == old(self).spec_controls_ok(&b) by {}
         }
-        let info = self.conclude(block, ran, saved, soft, planned, Ghost(prepared));
+        let info = self.conclude(block, ran, saved, planned, Ghost(prepared));
         proof {
             proofs::lemma_adopted_again(
                 self.caps@,
