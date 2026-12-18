@@ -46,6 +46,7 @@ com2 = [
     "minimal-hv1: hv-minimal: hv1: VP index: cpu0 0 cpu1 1",
     "minimal-hv1: hv-minimal: hv1: TSC frequency: nonzero",
     "minimal-hv1: hv-minimal: hv1: sleep 5 on hyperv_clocksource_tsc_page: ",
+    "Hyper-V: Using hypercall for remote TLB flush",
     "minimal-hv1: hv-minimal: hv1: no unstable or skewed clock",
     "minimal-hv1: HV_MINIMAL_SHELL_READY",
     "hv-test: child-linux-hv1: passed",
