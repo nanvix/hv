@@ -211,9 +211,11 @@ debug-exit port with success and the log lines that its layer's owner names appe
      XSAVES, without which hv runs no child through DispatchVp, since it switches a child's XSAVE state in the
      compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator, 2026-12-05, provisionally).
      The KVM lane's AMD jobs run `svm-root-payloads`, which boots no Linux, in their default list, non-blocking while
-     it's new there (#2152), but not the others: their Linux root gets its timer there since #2144, but they haven't
-     run there yet, and `svm-child-azurelinux` stays out as `child-azurelinux` stays out of the Intel jobs' list,
-     where its firmware fails in DXE ([CI](../ci.md#the-kvm-lane)).
+     it's new there (#2152), and `svm-child-azurelinux` in their image list, non-blocking because its firmware's DXE
+     stack overflowed with hv's dev build on one runner model in the manual trial run before it joined (#2553). Its
+     VMX twin, `child-azurelinux`, stays off the Intel jobs' list, since its firmware fails in DXE there
+     ([CI](../ci.md#the-kvm-lane)). The others haven't run there yet, though their Linux root gets its timer there
+     since #2144.
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
   WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows

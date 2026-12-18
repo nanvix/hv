@@ -20,7 +20,8 @@
 # hypercall_page case checks that.
 #
 # It runs under WHPX on an AMD host: TCG has neither XSAVEC nor XSAVES, without which hv runs no
-# children. Like child-azurelinux, it's in none of the KVM lane's lists (docs/ci.md).
+# children. Unlike child-azurelinux, it's on the KVM lane, in the AMD jobs' image list, non-blocking,
+# where its 900 s are enough (docs/ci.md).
 timeout-secs = 900
 debug-exit = 0x72
 svm = true
