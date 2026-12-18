@@ -28,6 +28,7 @@ use hv_hypercall::page::Page;
 use hv_intrinsics::cpu::{cpuid, read_tsc};
 use hv_paging::hv::DIRECT_BASE;
 use hv_paging::mem::DirectRam;
+use hv_partition::ports::Stores;
 use hv_virt::caps::{Intercepts, Native};
 use hv_vmx::block::Block;
 use hv_vmx::caps::{Caps, discover};
@@ -114,38 +115,23 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
         }
     }
 
-    unsafe fn write_hypercall_page(page: u64) {
-        let instruction = if mitigation::amd() {
+    unsafe fn write_root_word(stores: &mut Stores, index: usize, value: u64) {
+        if index >= PAGE_BYTES / 8 {
+            stop::fatal(|| error!("world: a store to word {index} of a root page"));
+        }
+        let target = memory::virt(stores.page() << 12).cast::<u64>();
+        // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps, at a
+        // page-aligned address, and the word is in it. The child's VPs may read the page
+        // meanwhile, so the word is stored once, whole, in the order of the caller's stores, which
+        // x86's store order keeps.
+        unsafe { target.add(index).write_volatile(value) };
+    }
+
+    fn hypercall_instruction() -> [u8; 3] {
+        if mitigation::amd() {
             tlfs::VMMCALL
         } else {
             tlfs::VMCALL
-        };
-        let code = tlfs::hypercall_code(instruction);
-        let target = memory::virt(page << 12);
-        for i in 0..PAGE_BYTES {
-            let byte = code.get(i).copied().unwrap_or(tlfs::INT3);
-            // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps. The
-            // child's VPs may run the page meanwhile, so each byte is stored once.
-            unsafe { target.add(i).write_volatile(byte) };
-        }
-    }
-
-    unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64) {
-        // hv-abi's `tlfs::ReferenceTscPage`, whose layout hv-abi checks at compile time: the
-        // sequence and a reserved word in its first 8 bytes, the scale in the next 8, the offset in
-        // the next 8, and zeros to the end.
-        let target = memory::virt(page << 12).cast::<u64>();
-        let invalid = u64::from(tlfs::ReferenceTscPage::SEQUENCE_INVALID);
-        // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps, at a
-        // page-aligned address. The child's VPs may read the page meanwhile, so each word is stored
-        // once, the invalid sequence first and the new one last, which x86's store order keeps.
-        unsafe {
-            target.write_volatile(invalid);
-            target.add(1).write_volatile(scale);
-            for i in 2..PAGE_BYTES / 8 {
-                target.add(i).write_volatile(0);
-            }
-            target.write_volatile(u64::from(sequence));
         }
     }
 

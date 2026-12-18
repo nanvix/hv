@@ -27,12 +27,14 @@ use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
+use hv_virt::event::Injection;
 use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
 use super::spec::{
     accepts, apic_unvirtualized, child_kept, controls, controls_pass, cpu_ok, guest, plain,
+    unblocked,
 };
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights};
@@ -792,6 +794,19 @@ pub(crate) proof fn lemma_child_kept(pre: Block, post: Block)
         pre.guest().activity != Activity::Halted ==> post.guest().activity != Activity::Halted,
 {
     lemma_regs(Reg::DebugCtl);
+}
+
+/// Unblocking NMIs in guest state `g` where `planned` is an NMI's injection (`spec::unblocked`)
+/// keeps it canonical, and leaves NMIs unblocked there.
+pub(crate) proof fn lemma_unblocked(g: VmcsGuest, planned: Option<Injection>)
+    ensures
+        canonical_guest(g) ==> canonical_guest(unblocked(g, planned)),
+        planned == Some(Injection::Nmi) ==> unblocked(g, planned).interruptibility & 8 == 0,
+{
+    reveal(canonical_guest);
+    let x = g.interruptibility;
+    assert((x & !8u32) & !0xbu32 == x & !0xbu32 && (x & !8u32) & 3 == x & 3 && (x & !8u32) & 1 == x
+        & 1 && (x & !8u32) & 8 == 0) by (bit_vector);
 }
 
 } // verus!

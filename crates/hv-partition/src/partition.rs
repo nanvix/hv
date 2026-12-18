@@ -60,8 +60,8 @@ use hv_spec::state::{hidden_pages, root_domain, root_space};
 use hv_spec::system::init;
 #[cfg(verus_only)]
 use spec::{
-    abi_properties, boot_platform, frame_of, incarnated, map_refused, ones_ok, pended, pends,
-    pool_moves, released, retyped, root_ram, started, unlink,
+    abi_properties, boot_params, boot_platform, frame_of, incarnated, map_refused, ones_ok, pended,
+    pends, pool_moves, released, retyped, root_ram, started, unlink,
 };
 
 pub mod boot;
@@ -557,13 +557,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 && ones_ok(frames@, ones, ecam, hidden@),
             table is Some ==> forall|s: State|
                 #![trigger table->0.refines(s)]
-                init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
-                    == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
-                    && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) && s.platform.fast_paths
-                    == fast_paths_at(tsc_hz as nat) && !s.platform.apic && s.platform.enterable
-                    == vps.enterable() && s.platform.ones == frame_of(ones) && s.platform.ecam
-                    == frame_of(ecam) && s.platform.root_intercepts.hidden == hidden@.map_values(
-                    |d: u16| d as nat,
+                init(s) && boot_params(
+                    s,
+                    frames@,
+                    capacity as nat,
+                    cpus.last(),
+                    cpus.generation(ROOT)->0,
+                    vps.cpus(),
+                    tsc_hz as nat,
+                    vps.enterable(),
+                    ones,
+                    ecam,
+                    hidden@,
                 ) ==> table->0.refines(s),
             table is Some ==> table->0.settled(ROOT),
             table is Some ==> forall|s: ShootdownProtocol::State|
@@ -630,16 +635,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == table.frames@ && s.platform.partition_cap == capacity
-                    && s.last_gen == table.cpus.last() && s.partitions[ROOT].ept_gen
-                    == table.cpus.generation(ROOT)->0 && s.cpus.dom() == Set::<nat>::range(
-                    0,
+                init(s) && boot_params(
+                    s,
+                    table.frames@,
+                    capacity as nat,
+                    table.cpus.last(),
+                    table.cpus.generation(ROOT)->0,
                     table.vps.cpus(),
-                ) && s.platform.fast_paths == fast_paths_at(table.tsc_hz as nat) && !s.platform.apic
-                    && s.platform.enterable == table.vps.enterable() && s.platform.ones == frame_of(
+                    table.tsc_hz as nat,
+                    table.vps.enterable(),
                     ones,
-                ) && s.platform.ecam == frame_of(ecam) && s.platform.root_intercepts.hidden
-                    == hidden@.map_values(|d: u16| d as nat) implies table.refines(s) by {
+                    ecam,
+                    hidden@,
+                ) implies table.refines(s) by {
                 proofs::lemma_boot_platform(table.frames@, s.platform, ones, ecam, hidden@);
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table, s.platform);

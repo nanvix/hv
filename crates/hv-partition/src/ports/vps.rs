@@ -19,6 +19,8 @@
 use hv_abi_verus::diag::VpStats;
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
+#[cfg(verus_only)]
+use hv_abi_verus::tlfs::reference_tsc_page::SEQUENCE_INVALID;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
@@ -36,6 +38,8 @@ use hv_spec::abi::decode::vp::{known_register, xsave_regs, xsave_size};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::xsave_state;
 #[cfg(verus_only)]
+use hv_spec::abi::pages;
+#[cfg(verus_only)]
 use hv_spec::exit::is_sipi;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
@@ -48,7 +52,9 @@ use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, page_registers, pk
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, RegId, Regs, VpRef};
 #[cfg(verus_only)]
-use hv_spec::state::{Activity, CpuidKey, Event, HypercallPage, IrqSource, Phase, RunState};
+use hv_spec::state::{
+    Activity, Backend, CpuidKey, Event, HypercallPage, IrqSource, Phase, RunState,
+};
 use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::*;
 
@@ -60,7 +66,7 @@ use super::spec::{
 use super::spec::{
     cpuid_of, keeps_page_of, keeps_tsc_page_of, msr_set, pool_of, retabled, root_page,
 };
-use super::{AddressSpace, NoMemory};
+use super::{AddressSpace, NoMemory, Stores};
 #[cfg(verus_only)]
 use crate::partition::vp::page::shows;
 #[cfg(verus_only)]
@@ -234,6 +240,10 @@ pub trait Vps: Sized {
     /// The bound below which the root of a child's nested tables must lie for hv's CPUs to load
     /// it (`create`): 2 to the physical-address width that they share.
     spec fn nested_bound() -> u64;
+
+    /// The backend of hv's processors, whose hypercall instruction the hypercall page holds
+    /// (`write_hypercall_page`).
+    spec fn backend() -> Backend;
 
     /// Whether hv accepts `result` for `key` in a child VP's CPUID table (hv-abi's
     /// `cpuid_allowed`): any results in the hypervisor leaves, 4000_0000h to 4FFF_FFFFh (hv-spec's
@@ -1053,11 +1063,17 @@ pub trait Vps: Sized {
 
     /// Writes the hypercall page over root page `page`, by page number, which is the root's RAM: the
     /// code that a child's guest finds in the page that it enables (hv-abi's
-    /// `tlfs::hypercall_code`, with the processor's hypercall instruction, then INT3s). The model
-    /// leaves memory contents out.
-    fn write_hypercall_page(&self, frames: &Frames, page: u64)
+    /// `tlfs::hypercall_code`, with the processor's hypercall instruction, then INT3s). It returns
+    /// the evidence of the 8-byte stores that it made there, in order (hv-spec's
+    /// `pages::hypercall_stores`), which leave the page holding those bytes, whatever it held
+    /// before (`pages::proofs::lemma_hypercall_stores`). The guest may overwrite them later, so the
+    /// model's state doesn't hold them.
+    fn write_hypercall_page(&self, frames: &Frames, page: u64) -> (r: Stores)
         requires
             root_page(frames@, page as nat),
+        ensures
+            r.page() == page,
+            r.log() == pages::hypercall_stores(pages::hypercall_instruction(Self::backend())),
     ;
 
     /// Writes the XSAVE state of VP `i` of child `p`, which is still, with the registers `dirty`,
@@ -1200,8 +1216,12 @@ pub trait Vps: Sized {
     /// `reference_tsc`; and its TSC offset to `offset`, if given. It first writes the reference TSC
     /// page over root page `tsc_page`, by page number, if any, which is the root's RAM: the
     /// partition's next sequence number, the scale for the TSC's frequency, and an offset of 0
-    /// (hv-abi's `tlfs::ReferenceTscPage`). Then one write, which the dispatches see whole, stores
-    /// the MSRs and the offset. The model leaves memory contents out.
+    /// (hv-abi's `tlfs::ReferenceTscPage`). It returns the evidence of the 8-byte stores that it
+    /// made there, in order (hv-spec's `pages::tsc_stores`): the invalid sequence number first and
+    /// the new one, which is valid, last, which leave the page holding them, whatever it held
+    /// before (`pages::proofs::lemma_tsc_stores`). Then one write, which the dispatches see whole,
+    /// stores the MSRs and the offset. The guest may overwrite the page later, so the model's state
+    /// doesn't hold it.
     fn set_page_msrs(
         &mut self,
         frames: &Frames,
@@ -1210,12 +1230,18 @@ pub trait Vps: Sized {
         reference_tsc: u64,
         tsc_page: Option<u64>,
         offset: Option<u64>,
-    )
+    ) -> (r: Option<Stores>)
         requires
             old(self).wf(),
             old(self).phase(p as nat) is Some,
             tsc_page matches Some(f) ==> root_page(frames@, f as nat),
         ensures
+            tsc_page is None <==> r is None,
+            r matches Some(s) ==> tsc_page == Some(s.page()) && exists|sequence: u32, scale: u64|
+                sequence != SEQUENCE_INVALID && s.log() == #[trigger] pages::tsc_stores(
+                    sequence,
+                    scale,
+                ),
             final(self).cpus() == old(self).cpus(),
             final(self).enterable() == old(self).enterable(),
             final(self).wf(),

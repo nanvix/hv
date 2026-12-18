@@ -7,7 +7,8 @@
 //! checks enabled where the processor has them, since the trampoline takes CR4 over from the
 //! bootstrap processor: a broadcast machine check that finds CR4.MCE clear on any thread shuts the
 //! machine down. One whose SMRR isn't the bootstrap processor's stays offline (`locks`). Then it
-//! parks.
+//! parks. If one that runs a root vCPU stays offline, for whatever reason, hv refuses to start
+//! (`check_root_cpus`), so each of those runs `root::run`.
 //!
 //! An AP claims its start once it has left the trampoline, and the bootstrap processor gives up on
 //! an AP that doesn't claim it in time, with the same atomic exchange. So exactly one of them
@@ -113,10 +114,13 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
     // The bootstrap processor checked that the processor has an x2APIC.
     if apic::enable().is_ok() {
         sipi::check_ldr(cpu);
-        // SAFETY: this is the CPU's own data, it isn't online yet, it has moved onto hv's page
-        // tables, which it keeps, and the bootstrap processor recorded where hv's image is before
-        // it started the APs.
-        unsafe { vmx::start(cpu) };
+        // VMX only where the bootstrap processor didn't pick SVM, as it does itself.
+        if !backend::svm_root() {
+            // SAFETY: this is the CPU's own data, it isn't online yet, it has moved onto hv's page
+            // tables, which it keeps, and the bootstrap processor recorded where hv's image is
+            // before it started the APs.
+            unsafe { vmx::start(cpu) };
+        }
         // SAFETY: as for `vmx::start`, and the CPU loaded hv's IDT.
         unsafe { svm::start(cpu) };
         #[cfg(feature = "test-vmx")]

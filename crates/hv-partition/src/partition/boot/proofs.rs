@@ -12,9 +12,8 @@ use hv_spec::system::proofs::lemma_threads;
 use vstd::prelude::*;
 
 use super::Boot;
-use crate::partition::fast_paths_at;
 use crate::partition::proofs::lemma_fast_paths_platform;
-use crate::partition::spec::{boot_platform, frame_of};
+use crate::partition::spec::boot_platform;
 use crate::root::proofs::lemma_confines;
 
 verus! {
@@ -45,32 +44,20 @@ proof fn lemma_first_threads(b: Boot)
     }
 }
 
-/// The record's state is one of hv-spec's initial states where boot's checks passed and the CPUs'
-/// x2APIC IDs number their cores as the SDM says, with the parameters that `Partitions::new`'s
-/// refinement takes: the record's frames, cap, generations, CPUs, enterable states, frame of all
-/// ones, ECAM frame, and hidden functions, and the fast paths at its TSC's frequency. Its CPUs are
-/// those that hv runs on, which `o1`'s `lemma_system_base` takes as the shootdown protocol's.
+/// The record's state is one of hv-spec's initial states where boot's checks passed, the CPUs'
+/// x2APIC IDs number their cores as the SDM says, and only CPUs that run guests have root vCPUs in
+/// the record (`recorded`), with the parameters that `Partitions::new`'s refinement takes
+/// (`starts`). Its CPUs are those that hv runs on, which `o1`'s `lemma_system_base` takes as the
+/// shootdown protocol's.
 pub proof fn lemma_state(b: Boot)
     requires
         b.checked(),
         b.topology(),
+        b.recorded(),
     ensures
-        ({
-            let s = b.state();
-            &&& init(s)
-            &&& s.frames == b.frames
-            &&& s.platform.partition_cap == b.cap
-            &&& s.last_gen == b.last
-            &&& s.partitions[ROOT].ept_gen == b.root_gen
-            &&& s.cpus.dom() == Set::<nat>::range(0, b.ids.len())
-            &&& s.platform.fast_paths == fast_paths_at(b.tsc_hz as nat)
-            &&& !s.platform.apic
-            &&& s.platform.enterable == b.enterable
-            &&& s.platform.ones == frame_of(b.ones)
-            &&& s.platform.ecam == frame_of(b.ecam)
-            &&& s.platform.root_intercepts.hidden == b.io.hidden@.map_values(|d: u16| d as nat)
-            &&& forall|c: CpuId| #[trigger] s.cpus.contains_key(c) ==> c < b.ids.len()
-        }),
+        init(b.state()),
+        b.starts(b.state()),
+        forall|c: CpuId| #[trigger] b.state().cpus.contains_key(c) ==> c < b.ids.len(),
 {
     let s = b.state();
     let p = s.platform;

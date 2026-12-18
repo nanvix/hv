@@ -6,7 +6,8 @@
 //! guest maps each of them writable, and the root keeps its frame, so either may overwrite it
 //! later: the model's state doesn't hold what a page holds. What hv stores when it writes one is
 //! fixed, though: these name its 8-byte stores, in order, and the page that they leave, whatever it
-//! held before (`proofs`), which hv-partition's VP port is to ensure of its writes (#2388).
+//! held before (`proofs`), which hv-partition's VP port ensures of its writes
+//! (`write_hypercall_page`, `set_page_msrs`).
 
 use vstd::prelude::*;
 
@@ -50,7 +51,10 @@ pub open spec fn hypercall_words(i: [u8; 3]) -> Seq<u64> {
 }
 
 /// The 8-byte stores, in order, by word index and value, with which hv writes the hypercall page
-/// with hypercall instruction `i`: each word once, from the first.
+/// with hypercall instruction `i`: each word once, from the first. It's opaque, so that the page's
+/// definition stays out of the modules that only pass the stores on, as hv-vp's `vps` does:
+/// `proofs` and hv-vp's `vps::pages` reveal it.
+#[verifier::opaque]
 pub open spec fn hypercall_stores(i: [u8; 3]) -> Seq<(nat, u64)> {
     Seq::new(PAGE_WORDS, |k: int| (k as nat, hypercall_words(i)[k]))
 }
@@ -77,7 +81,8 @@ pub open spec fn tsc_page(sequence: u32, scale: u64) -> Seq<u64> {
 /// page with sequence number `sequence` and scale `scale`: the invalid sequence number (hv-abi's
 /// `ReferenceTscPage::SEQUENCE_INVALID`) first, so that a guest that reads the page meanwhile
 /// retries; then the scale, the offset, and the zeros; and `sequence` last, which publishes the
-/// page.
+/// page. It's opaque, as `hypercall_stores` is.
+#[verifier::opaque]
 pub open spec fn tsc_stores(sequence: u32, scale: u64) -> Seq<(nat, u64)> {
     seq![(0nat, SEQUENCE_INVALID as u64), (1nat, scale)] + Seq::new(
         (PAGE_WORDS - 2) as nat,

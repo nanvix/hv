@@ -25,7 +25,7 @@ use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
 use hv_paging::mem::DirectMem;
-use hv_partition::ports::{HostRam, Vps};
+use hv_partition::ports::{HostRam, Stores, Vps};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Interruptibility, Plan};
@@ -180,11 +180,11 @@ impl Blocks<SvmBlock> for Host {
         unreachable!()
     }
 
-    unsafe fn write_hypercall_page(_: u64) {
+    unsafe fn write_root_word(_: &mut Stores, _: usize, _: u64) {
         unreachable!()
     }
 
-    unsafe fn write_tsc_page(_: u64, _: u32, _: u64) {
+    fn hypercall_instruction() -> [u8; 3] {
         unreachable!()
     }
 

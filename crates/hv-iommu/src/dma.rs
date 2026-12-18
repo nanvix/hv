@@ -29,6 +29,10 @@ use hv_hwspec::addr::PhysMem;
 #[cfg(verus_only)]
 use hv_hwspec::bits::bit;
 #[cfg(verus_only)]
+use hv_hwspec::iotlb::proofs::no_cache;
+#[cfg(verus_only)]
+use hv_hwspec::vtd::proofs::lemma_pasid_blocked;
+#[cfg(verus_only)]
 use hv_hwspec::vtd::{
     DmaOutcome, DmaRequest, VtdCaps, dma_outcome, in_interrupt_range, input_width,
 };
@@ -68,7 +72,8 @@ pub open spec fn outcome(mapped: Set<nat>, width: u64, req: DmaRequest) -> DmaOu
 /// A unit with capabilities `caps` that translates with `tables`, whose context entries
 /// reference `domain`, reading both from physical memory `pm`, does with every request what
 /// `outcome` says. The tables and the domain's pages must lie below `limit`, at most 2^HAW, and
-/// the unit must support 4-level tables and the domain's page sizes.
+/// the unit must support 4-level tables and the domain's page sizes. A request with PASID is
+/// blocked, since the root table is in legacy mode (hwspec's `lemma_pasid_blocked`).
 pub proof fn lemma_outcome<M: TableMem, N: TableMem, A: FrameAlloc>(
     pm: PhysMem,
     caps: VtdCaps,
@@ -102,7 +107,9 @@ pub proof fn lemma_outcome<M: TableMem, N: TableMem, A: FrameAlloc>(
         requires
             slptp % 0x1000 == 0,
     ;
-    if !req.pasid && !(!req.translated && in_interrupt_range(req.addr)) {
+    if req.pasid {
+        lemma_pasid_blocked(pm, caps, tables.spec_root(), no_cache(), req, ROOT_DID, 0);
+    } else if !(!req.translated && in_interrupt_range(req.addr)) {
         tables.lemma_requesters(pm, caps, limit, req.source_id);
         let haw = caps.haw;
         assert(slptp >> haw == 0) by (bit_vector)
