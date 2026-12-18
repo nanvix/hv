@@ -58,6 +58,21 @@ impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
         }
     }
 
+    /// How many changes `new`'s history adds to this domain's.
+    pub open spec fn writes(&self, new: &Self) -> nat {
+        (new.history().len() - self.history().len()) as nat
+    }
+
+    /// What the memory of the tables held after the first `j` changes that `new`'s history adds
+    /// to this domain's: this domain's tables before the first one.
+    pub open spec fn after(&self, new: &Self, j: nat) -> Map<u64, Seq<u64>> {
+        if j == 0 {
+            self.contents()
+        } else {
+            new.history()[self.history().len() + j - 1]
+        }
+    }
+
     /// Change `k` of `new`'s history took memory that holds the tables of `d` to memory that
     /// holds those of `e`, which keeps `d`'s tables. Both are domains like this one, and `e`
     /// maps only frames that this domain or `new` maps.
