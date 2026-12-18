@@ -269,7 +269,9 @@ boots no Linux, so it didn't wait for #2144. `svm-root-azurelinux`, the Azure Li
 jobs' image list once the root's CPUID view stopped reporting the TSC-deadline timer, whose MSR AMD's table denies
 (#2144). `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface, whose VP index and reference time hv
 answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's opt-ins for them;
-`svm-child-linux-hv1`, which #2144 no longer blocks, isn't on the lane yet. `children-4x`, four minimal children
+`svm-child-linux-hv1`, which #2144 no longer blocks, isn't on the lane yet. Nor is `svm-child-azurelinux`,
+`child-azurelinux` under SVM, which stays out of the AMD jobs' image list as `child-azurelinux` stays out of the
+Intel jobs' (below): a dispatch can name it in `svm-images`. `children-4x`, four minimal children
 that each power off on their own while all four run, joined the image list non-blocking on its own PR (#2396),
 before any lane run of it. `svm-root-dma-isolation`, the root
 payloads' DMA case under SVM over QEMU's AMD IOMMU, joined the SVM list once the AMD jobs had a QEMU that it runs on

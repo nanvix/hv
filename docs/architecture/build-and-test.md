@@ -168,9 +168,10 @@ flowchart LR
   development host, and all but `child-azurelinux` in the KVM lane's image list ([CI](../ci.md#the-kvm-lane)).
   So does `children-4x` (`child-tests`), whose four minimal children each power off on their own while all four run.
   `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
-  `svm-child-linux` and `svm-child-linux-hv1` run those minimal children with the root under SVM instead, under WHPX
-  on an AMD host. The root's command line starts the scenario's script as a service, which checks for `/dev/hv` and
-  OpenVMM, then creates and starts each child through `hvctl`, whose service for the partition runs OpenVMM
+  `svm-child-linux` and `svm-child-linux-hv1` run those minimal children with the root under SVM instead, and
+  `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host. The root's command line starts the
+  scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and starts each child through
+  `hvctl`, whose service for the partition runs OpenVMM
   ([partitions as services](root-software.md#partitions-as-services)). The script relays each child's console to the
   root's, after the partition's name, and ends the run through the exit device: after the children's markers, or with
   a line that says what failed. The minimal child comes from hv's ESP; the Azure Linux child's disk is attached as one
