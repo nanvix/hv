@@ -34,6 +34,10 @@ use proofs::*;
 use spec::*;
 use values::*;
 
+use crate::child::mtrr::answered;
+#[cfg(verus_only)]
+use crate::child::mtrr::proofs::lemma_answered;
+
 pub mod cpuid;
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -420,9 +424,9 @@ fn handleable(m: u32) -> (r: bool)
     false
 }
 
-/// The policy word of a new child, which holds every MSR that hv can handle outside the hypervisor
-/// range (hv-spec's `default_msrs`): a bit for each of hv-abi's `HANDLEABLE_MSRS` but the fast
-/// paths' synthetic MSRs, which a VMM opts into.
+/// The policy word of a new child, which holds every MSR that hv can handle but the fast paths'
+/// (hv-spec's `default_msrs`): a bit for each of hv-abi's `HANDLEABLE_MSRS` but the synthetic MSRs
+/// in the hypervisor range and fast path 5's MSRs (`child::mtrr::answered`), which a VMM opts into.
 // The comparisons spell the hypervisor range as `default_msrs` states it.
 #[allow(clippy::manual_range_contains)]
 pub fn default() -> (w: u64)
@@ -442,13 +446,14 @@ pub fn default() -> (w: u64)
         decreases HANDLEABLE_MSRS@.len() - k,
     {
         let m = HANDLEABLE_MSRS[k];
-        let held = m < HYPERVISOR_MSRS.first || m > HYPERVISOR_MSRS.last;
+        let held = (m < HYPERVISOR_MSRS.first || m > HYPERVISOR_MSRS.last) && !answered(m);
         let ghost before = w;
         if held {
             w |= 1 << k as u64;
         }
         proof {
             lemma_handleable_msrs(m as nat);
+            lemma_answered(m);
             reveal(default_msrs);
             reveal(handleable_at);
             lemma_bits_step(before, w, k as u64, held, default_msrs());

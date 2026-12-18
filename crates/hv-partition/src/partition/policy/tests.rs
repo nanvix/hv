@@ -81,9 +81,9 @@ fn policies_take_the_vp_index_and_reference_time_whole() {
 }
 
 #[test]
-fn policies_refuse_the_mtrrs_while_hv_doesnt_have_fast_path_5() {
+fn policies_take_the_mtrrs_whole() {
     let mut t = child();
-    // Fast path 5's MSRs, which the double handles: whole, and in part.
+    // Fast path 5's MSRs, which the double handles: part of them fails, and all of them don't.
     let whole = [
         (0xfe, 0xfe),
         (0x200, 0x20f),
@@ -93,13 +93,15 @@ fn policies_refuse_the_mtrrs_while_hv_doesnt_have_fast_path_5() {
         (0x2ff, 0x2ff),
         (0xc001_0010, 0xc001_0010),
     ];
-    for ranges in [&whole[..], &whole[1..], &whole[5..6]] {
+    for ranges in [&whole[1..], &whole[5..6]] {
         assert_eq!(
             set_msr_policy(&mut t, 1, ranges),
             Err(Error::Invalid(Reason::Parameter))
         );
     }
     assert!(!t.vps.msr_policies.contains_key(&1));
+    assert_eq!(set_msr_policy(&mut t, 1, &whole), Ok(()));
+    assert_eq!(t.vps.msr_policies[&1], whole);
 }
 
 #[test]

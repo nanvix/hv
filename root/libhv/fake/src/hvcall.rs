@@ -21,7 +21,7 @@ use libhv::hv_abi::policy::{
 use libhv::hv_abi::register::{PendingInterruption, RegisterName};
 use libhv::uapi;
 
-use crate::partition::{Partition, VirtualInterruptCall, hypervisor_msr};
+use crate::partition::{Partition, VirtualInterruptCall, fast_path_msr};
 use crate::registers::HOST_TSC;
 use crate::{State, fail};
 
@@ -442,13 +442,12 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             }
             let paths = state.fast_paths;
             let partition = state.partition(partition)?;
-            // hv can handle v0's MSRs, outside the hypervisor range, and the synthetic MSRs of its
-            // fast paths.
+            // hv can handle v0's MSRs, which no fast path takes, and the MSRs of its fast paths.
             let plain = HANDLEABLE_MSRS
                 .into_iter()
-                .filter(|&msr| !hypervisor_msr(msr));
-            let synthetic = fast_paths(paths).flat_map(|path| path.msrs.iter().copied());
-            let handleable: Vec<_> = plain.chain(synthetic).collect();
+                .filter(|&msr| !fast_path_msr(msr));
+            let taken = fast_paths(paths).flat_map(|path| path.msrs.iter().copied());
+            let handleable: Vec<_> = plain.chain(taken).collect();
             // A range must be in order, and hold only MSRs that hv can handle.
             let valid = |range: &MsrRange| {
                 let msrs = range.first..=range.last;

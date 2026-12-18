@@ -24,7 +24,7 @@ pub const MSR_POLICY_MAX: u32 = 510;
 
 pub const HYPERCALL_POLICY_MAX: u32 = 2040;
 
-pub const HANDLEABLE_MSRS: [u32; 23] = [
+pub const HANDLEABLE_MSRS: [u32; 53] = [
     0x174,
     0x175,
     0x176,
@@ -48,6 +48,36 @@ pub const HANDLEABLE_MSRS: [u32; 23] = [
     0x4000_0022,
     0x4000_0020,
     0x4000_0021,
+    0xfe,
+    0x200,
+    0x201,
+    0x202,
+    0x203,
+    0x204,
+    0x205,
+    0x206,
+    0x207,
+    0x208,
+    0x209,
+    0x20a,
+    0x20b,
+    0x20c,
+    0x20d,
+    0x20e,
+    0x20f,
+    0x250,
+    0x258,
+    0x259,
+    0x268,
+    0x269,
+    0x26a,
+    0x26b,
+    0x26c,
+    0x26d,
+    0x26e,
+    0x26f,
+    0x2ff,
+    0xc001_0010,
 ];
 
 pub const LEAF_1_FEATURES: [u32; 4] = [0, 0, 0x77ff_ffff, 0xffff_ffff];
