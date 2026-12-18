@@ -16,17 +16,23 @@
 //!
 //! The VP's code is a `wrmsr` and a `rdmsr`, which writes the value that it reads to a port. Each
 //! check enters it at either, with the MSR and the value in the VP's registers; the first enters
-//! through the reset vector, whose jump gives CS a base of 0. Where hv would wrongly let an
-//! instruction through, the code goes on to write to the port rather than spin, so the dispatch
-//! ends and the check fails. A write that hv must refuse runs a `wrmsr` of its own instead, which
-//! an OUT that reports the write as taken follows at once: no later instruction's #GP, such as a
-//! `rdmsr` of `SYSCFG` under VMX, can then pass for the write's.
+//! through the reset vector, whose jump gives CS a base of 0. A read starts from a sentinel in
+//! EDX:EAX that no MSR here reads as, so a `rdmsr` that didn't run can't pass. Where hv would
+//! wrongly let an instruction through, the code goes on to write to the port rather than spin, so
+//! the dispatch ends and the check fails. A write that hv must refuse runs a `wrmsr` of its own
+//! instead, which an OUT that reports the write as taken follows at once: no later instruction's
+//! #GP, such as a `rdmsr` of `SYSCFG` under VMX, can then pass for the write's.
 //!
-//! For `IA32_MTRRCAP`, for `SYSCFG`'s 0 under SVM, and for the #GP of their writes, the case shows
-//! only that no exit reached the VMM: under KVM, a native access gives the same results. What
-//! attributes the answers to hv is `SYSCFG`'s #GP under VMX, and the root's reads and sets of the
-//! MTRRs through GetVpRegisters and SetVpRegisters. That the accesses reach hv rather than run
-//! natively rests on verification (hv-vp's `switch::proofs::lemma_policy_exits`).
+//! On the KVM lanes, these are hv's answers: the writes of `IA32_MTRR_DEF_TYPE` and
+//! `IA32_MTRR_PHYSMASK1`, which the root's GetVpRegisters sees; their reads, each from the
+//! sentinel, `IA32_MTRR_DEF_TYPE`'s returning the value that SetVpRegisters set and
+//! `IA32_MTRR_PHYSMASK1`'s the value written; the refused write of type 2; and every access to
+//! `SYSCFG` under VMX, which exits to hv whatever the bitmaps hold, since C001_0010h is outside
+//! VMX's MSR-bitmap ranges. They don't show it for `IA32_MTRRCAP`'s read and write, or for
+//! `SYSCFG` under SVM: a native access under KVM gives the same results, 508h and 0 for the reads
+//! and, by KVM's default, #GP for the writes. Those checks show that the `rdmsr` wrote the value,
+//! or the `wrmsr` faulted, without an exit to the VMM; that they reach hv rather than run natively
+//! rests on verification (hv-vp's `switch::proofs::lemma_policy_exits`).
 
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::memory::Access;
@@ -96,6 +102,9 @@ const DEF_TYPE: u64 = 0xc06;
 const MASK1: u64 = 0xf_c000_0800;
 const UNDEFINED_DEF_TYPE: u64 = 0xc02;
 const SET_DEF_TYPE: u64 = 0x806;
+/// What EDX:EAX holds when a read reaches the `rdmsr`, which no MSR here reads as: a `rdmsr` that
+/// didn't run can't pass for one that did (xcheck-8).
+const SENTINEL: u64 = 0xa5a5_a5a5_a5a5_a5a5;
 
 /// The reset page's code at F000:F000, `jmp far 0000:0602`, and the reset vector at F000:FFF0,
 /// `jmp near F000h`.
@@ -245,22 +254,34 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
 
 /// The VP's read of IA32_MTRRCAP, and its writes and reads of IA32_MTRR_DEF_TYPE and
 /// IA32_MTRR_PHYSMASK1, don't exit to the VMM, and GetVpRegisters reads the two MTRRs as the VP
-/// wrote them, which attributes the writes to hv. IA32_MTRRCAP's 508h shows only that no exit
-/// reached the VMM: a native read under KVM gives the same value.
+/// wrote them, which attributes the writes to hv. IA32_MTRRCAP's 508h shows only that the `rdmsr`
+/// wrote it without an exit to the VMM: a native read under KVM gives the same value.
 fn answered(h: &mut Harness, child: u64) {
-    RUN.set_gp([(1, MTRRCAP_MSR), (4, STACK)]);
+    RUN.set_gp([
+        (0, SENTINEL & 0xffff_ffff),
+        (1, MTRRCAP_MSR),
+        (2, SENTINEL >> 32),
+        (4, STACK),
+    ]);
     let cap = read(child);
     enter(DEF_TYPE_MSR, Some(DEF_TYPE));
     let def_type = read(child);
     enter(PHYSMASK1_MSR, Some(MASK1));
     let mask1 = read(child);
+    // That read-back's `rdmsr` starts from the value written, so the mask is read once more, from
+    // the sentinel.
+    enter(PHYSMASK1_MSR, None);
+    let again = read(child);
     h.check(
         format_args!(
             "a VP's read of IA32_MTRRCAP returns {MTRRCAP:#x}, and its writes of \
              IA32_MTRR_DEF_TYPE and IA32_MTRR_PHYSMASK1 read back, without an exit to the VMM \
-             ({cap:x?}, {def_type:x?}, {mask1:x?})"
+             ({cap:x?}, {def_type:x?}, {mask1:x?}, {again:x?})"
         ),
-        cap == Some(MTRRCAP) && def_type == Some(DEF_TYPE) && mask1 == Some(MASK1),
+        cap == Some(MTRRCAP)
+            && def_type == Some(DEF_TYPE)
+            && mask1 == Some(MASK1)
+            && again == Some(MASK1),
     );
     let mask1 = RegisterName(RegisterName::MTRR_PHYS_MASK0.0 + 1);
     h.check(
@@ -272,8 +293,8 @@ fn answered(h: &mut Harness, child: u64) {
 
 /// The VP's read of SYSCFG returns 0 where hv runs children under SVM, on AMD's and Hygon's
 /// processors, and raises #GP under VMX, on Intel's, as OpenVMM's backend answers it. The #GP
-/// attributes the answer to hv; the 0 shows only that no exit reached the VMM, since a native read
-/// under KVM gives the same value.
+/// attributes the answer to hv; the 0 shows only that the `rdmsr` wrote it without an exit to the
+/// VMM, since a native read under KVM gives the same value.
 fn syscfg(h: &mut Harness, child: u64) {
     enter(SYSCFG_MSR, None);
     if x86::vmmcall() {
@@ -287,9 +308,10 @@ fn syscfg(h: &mut Harness, child: u64) {
 }
 
 /// The VP's write of a memory type that the MTRRs don't take to IA32_MTRR_DEF_TYPE raises #GP, and
-/// the MTRR keeps its value; and its writes of IA32_MTRRCAP and SYSCFG, even of the values that it
-/// reads, raise #GP on both backends. Each write runs [`REFUSED_CODE`], so that only the `wrmsr`
-/// can raise the #GP that the check sees.
+/// the MTRR keeps its value; and its writes of IA32_MTRRCAP and SYSCFG raise #GP on both backends,
+/// even of the values that it reads: IA32_MTRRCAP's 508h, and SYSCFG's 0 under SVM, the one
+/// backend where it reads SYSCFG. Each write runs [`REFUSED_CODE`], so that only the `wrmsr` can
+/// raise the #GP that the check sees.
 fn refused(h: &mut Harness, child: u64) {
     enter_refused(DEF_TYPE_MSR, UNDEFINED_DEF_TYPE);
     h.check(
@@ -350,10 +372,11 @@ fn read(child: u64) -> Option<u64> {
 }
 
 /// Enters the code at its `wrmsr`, with EDX:EAX = the value that `write` holds, if it holds one,
-/// else at its `rdmsr`; with ECX = `msr` and RSP = [`STACK`] either way.
+/// else at its `rdmsr`, with EDX:EAX = [`SENTINEL`]; with ECX = `msr` and RSP = [`STACK`] either
+/// way.
 fn enter(msr: u64, write: Option<u64>) {
     let ip = if write.is_some() { WRMSR_IP } else { RDMSR_IP };
-    enter_at(ip, msr, write.unwrap_or(0));
+    enter_at(ip, msr, write.unwrap_or(SENTINEL));
 }
 
 /// Enters [`REFUSED_CODE`] at its `wrmsr`, with ECX = `msr`, EDX:EAX = `value`, and RSP =
