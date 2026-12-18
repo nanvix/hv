@@ -174,18 +174,27 @@ impl RunPage {
         }
     }
 
-    /// Sets the VP's RSP through its register page, the other general registers as they are.
-    pub fn set_rsp(&self, rsp: u64) {
+    /// Sets the VP's general registers through its register page: each `(index, value)` sets the
+    /// register at `index` in the page's order, RAX 0, RCX 1, RDX 2, RBX 3, RSP 4, and so on, and
+    /// the others stay as they are.
+    pub fn set_gp<const N: usize>(&self, values: [(usize, u64); N]) {
         let registers = self.registers();
         // SAFETY: as in `set_rip`.
         unsafe {
             let mut gp = (&raw const (*registers).gp).read_volatile();
-            gp[4] = rsp;
+            for (index, value) in values {
+                gp[index] = value;
+            }
             (&raw mut (*registers).gp).write_volatile(gp);
             let dirty = (&raw const (*registers).dirty).read_volatile();
             (&raw mut (*registers).dirty)
                 .write_volatile(dirty | RegisterPage::DIRTY_GENERAL_PURPOSE);
         }
+    }
+
+    /// Sets the VP's RSP through its register page, the other general registers as they are.
+    pub fn set_rsp(&self, rsp: u64) {
+        self.set_gp([(4, rsp)]);
     }
 }
 
