@@ -721,6 +721,7 @@ fn markers_tell_a_power_off_from_a_reset() {
     let serial = Serial {
         com1: Vec::new(),
         com2: vec!["reboot: Power down".to_owned()],
+        kvm_skip: Vec::new(),
     };
     let logs = |root: &str| [String::new(), root.to_owned()];
     assert!(check_markers(&logs("reboot: Power down\r\n"), &serial).is_ok());

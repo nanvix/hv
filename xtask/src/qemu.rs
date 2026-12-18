@@ -339,8 +339,14 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
+    let markers = scenario.serial.for_run(kvm);
+    if kvm {
+        for marker in &scenario.serial.kvm_skip {
+            println!("{name}: not checking {marker:?} under KVM ([serial] kvm-skip)");
+        }
+    }
     let outcome = outcome
-        .and_then(|()| check_markers(&logs, &scenario.serial))
+        .and_then(|()| check_markers(&logs, &markers))
         .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
     let outcome = match (outcome, extracted) {
         (Ok(()), extracted) => extracted
