@@ -243,7 +243,11 @@ payloads' `control` case finds, so the `world` case's PKRU checks, and the `tran
 and skip on the 8573C, 8370C, and 6973P-C jobs, and on the AMD EPYC ones, which run `svm-root-payloads`. Its artifact
 holds each scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
 reads; a failed `root-smoke`'s `root.log` names the check that failed and the CPU that found it ([testing](testing.md),
-"root-smoke's failures"). The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
+"root-smoke's failures"). The Intel jobs don't check `root-smoke`'s CR0.CD marker (`[serial] kvm-skip`): KVM's nested VMX
+loads L1's whole CR0, CD included, from vmcs12's host CR0 at each VM exit that it emulates (`load_vmcs12_host_state`),
+where a VM exit leaves CR0.CD and CR0.NW as they are (SDM Vol. 3C, section 28.5.1), so an AP's next exit clears the
+CD that hv set before the INIT that logs it (#2541). WHPX and hardware still check it.
+The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
 organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where
 by default each new run would cancel the one that waits, whoever dispatched it; GitHub cancels a run that finds 100
 waiting. A run takes this from its own branch's `kvm-lane.yml`, so the queue has a group of its own, `kvm-lane-queue`:

@@ -25,7 +25,12 @@
 # 32-bit trampoline does, and checks the CR0 that hv applied, with MP and TS, and that a second
 # LMSW can't clear PE. Then the guest ends the run with 0x20, or with 0x21 if a check failed, once
 # it has named the check and its CPU on COM2, in root.log (docs/testing.md, "root-smoke's failures").
-# It needs VT-x, so it runs only on WHPX.
+# It needs VT-x, so it runs on WHPX, and on the KVM lane's Intel jobs, which don't check the CR0.CD
+# marker (kvm-skip): KVM's nested VMX loads L1's whole CR0, CD included, from vmcs12's host CR0 at
+# each VM exit that it emulates (load_vmcs12_host_state in Linux's arch/x86/kvm/vmx/nested.c),
+# where a VM exit leaves CR0.CD and CR0.NW as they are (SDM Vol. 3C, section 28.5.1). So the AP's
+# next exit after its first CR0 write clears CD again, and the INIT finds it clear. hv isn't at
+# fault, and WHPX and hardware still check the marker.
 timeout-secs = 120
 debug-exit = 0x20
 vmx = true
@@ -50,3 +55,4 @@ com1 = [
     "hv: root-smoke: root vCPU 1's CPU runs with CR0.CD set",
     "hv: root vCPU 1: SIPI to ",
 ]
+kvm-skip = ["hv: root-smoke: root vCPU 1's CPU runs with CR0.CD set"]

@@ -182,6 +182,34 @@ fn kvm_runs_take_their_own_esp_files() {
 }
 
 #[test]
+fn kvm_runs_skip_their_own_markers() {
+    let scenario = Scenario::parse(
+        "timeout-secs = 1\ndebug-exit = 0x20\n[serial]\ncom1 = [\"a\", \"b\", \"c\", \"b\"]\n\
+         com2 = [\"d\"]\nkvm-skip = [\"b\", \"d\"]\n",
+    )
+    .unwrap();
+    let elsewhere = scenario.serial.for_run(false);
+    assert_eq!(elsewhere.com1, ["a", "b", "c", "b"]);
+    assert_eq!(elsewhere.com2, ["d"]);
+    let kvm = scenario.serial.for_run(true);
+    assert_eq!(kvm.com1, ["a", "c"]);
+    assert!(kvm.com2.is_empty());
+    // A skipped marker must be one of the ports': a misspelled one would skip nothing.
+    let error = |text: &str| {
+        let error = Scenario::parse(text).err();
+        error.map(|error| error.to_string()).unwrap_or_default()
+    };
+    let typo =
+        "timeout-secs = 1\ndebug-exit = 0x20\n[serial]\ncom1 = [\"a\"]\nkvm-skip = [\"A\"]\n";
+    assert!(error(typo).contains("isn't a marker"), "{:?}", error(typo));
+    // Under KVM too, a shutdown scenario's markers must tell its power-off from a guest that died.
+    let shutdown = "timeout-secs = 1\nshutdown = true\n[serial]\ncom2 = [\"off\"]\n";
+    assert!(Scenario::parse(&format!("{shutdown}kvm-skip = []\n")).is_ok());
+    let skipped = error(&format!("{shutdown}kvm-skip = [\"off\"]\n"));
+    assert!(skipped.contains("not in kvm-skip"), "{skipped:?}");
+}
+
+#[test]
 fn kernel_scenarios_boot_without_an_esp() {
     let kernel = "timeout-secs = 1\ndebug-exit = 0x20\n[kernel]\npackage = \"payloads\"\n";
     assert!(Scenario::parse(kernel).is_ok());

@@ -13,15 +13,17 @@ use hv_virt::filter::FilterPolicy;
 
 use super::spec::*;
 use super::{ChildFilter, IA32_SPEC_CTRL, IA32_XSS};
+use crate::child::mtrr::spec::answered;
 use crate::exits::IA32_PRED_CMD;
 
 verus! {
 
 /// Of the MSRs that a partition's MSR policy can hold (hv-abi's `HANDLEABLE_MSRS`), a child's
 /// accesses exit to IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, IA32_SPEC_CTRL where hv doesn't switch
-/// it, and the fast paths' synthetic MSRs, and to no other. So the glue's `child::Host::covered`,
-/// which asks the children's filter (`ChildFilter::any_exits`) and the policy, is the policy's
-/// membership of exactly these, as hv-virt's `lemma_route` assumes.
+/// it, the fast paths' synthetic MSRs, and fast path 5's, which hv answers in the run
+/// (`child::mtrr::answered`), and to no other. So the glue's `child::Host::covered`, which asks the
+/// children's filter (`ChildFilter::any_exits`) and the policy, is the policy's membership of
+/// exactly these, as hv-virt's `lemma_route` assumes.
 pub proof fn lemma_policy_exits(f: ChildFilter, i: int)
     requires
         0 <= i < HANDLEABLE_MSRS@.len(),
@@ -33,11 +35,20 @@ pub proof fn lemma_policy_exits(f: ChildFilter, i: int)
             ||| m == MSR_GUEST_OS_ID || m == MSR_HYPERCALL
             ||| m == MSR_VP_INDEX || m == MSR_TSC_FREQUENCY
             ||| m == MSR_TIME_REF_COUNT || m == MSR_REFERENCE_TSC
+            ||| answered(m)
         },
 {
-    assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i == 8
-        || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15 || i == 16 || i
-        == 17 || i == 18 || i == 19 || i == 20 || i == 21 || i == 22);
+    reveal(answered);
+    if i < 23 {
+        assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i
+            == 8 || i == 9 || i == 10 || i == 11 || i == 12 || i == 13 || i == 14 || i == 15 || i
+            == 16 || i == 17 || i == 18 || i == 19 || i == 20 || i == 21 || i == 22);
+    } else {
+        assert(i == 23 || i == 24 || i == 25 || i == 26 || i == 27 || i == 28 || i == 29 || i == 30
+            || i == 31 || i == 32 || i == 33 || i == 34 || i == 35 || i == 36 || i == 37 || i == 38
+            || i == 39 || i == 40 || i == 41 || i == 42 || i == 43 || i == 44 || i == 45 || i == 46
+            || i == 47 || i == 48 || i == 49 || i == 50 || i == 51 || i == 52);
+    }
 }
 
 /// Under hv's child controls, every register that a child reaches without an exit is switched on

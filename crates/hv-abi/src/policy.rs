@@ -21,8 +21,9 @@
 //! - **MSRs** are per partition: hv handles a child's accesses to the MSRs in its partition's
 //!   policy, natively or through an exit to hv, and the others exit to the VMM, but for the
 //!   accesses that a child makes natively in v0. hv can handle [`HANDLEABLE_MSRS`]: those whose
-//!   state it switches, and `IA32_PRED_CMD`, which it emulates. A new child's policy holds all of
-//!   them outside [`HYPERVISOR_MSRS`]. In v0, every child runs with the same MSR filter, so a
+//!   state it switches, and `IA32_PRED_CMD`, which it emulates, and the MSRs of the fast paths
+//!   that it has (below). A new child's policy holds all of them but the fast paths' MSRs, v0's
+//!   handleable MSRs. In v0, every child runs with the same MSR filter, so a
 //!   child always reaches some of them natively, whatever its policy: the SYSENTER and SYSCALL
 //!   MSRs, `IA32_PAT`, `IA32_SPEC_CTRL`, `IA32_EFER`, the FS, GS, and kernel GS bases,
 //!   `IA32_TSC_AUX`, and `IA32_DEBUGCTL`'s reads. The policy decides for the accesses that exit:
@@ -210,9 +211,9 @@ pub const HYPERCALL_POLICY_MAX: u32 =
 /// every world switch, and `IA32_PRED_CMD`, a command MSR that hv emulates. A child's write of 1
 /// to `IA32_PRED_CMD` runs IBPB, and a write of 0 does nothing. Any other value, and every read,
 /// raise #GP, as do all its accesses on a CPU without IBPB. A new child's MSR policy holds all of
-/// them outside [`HYPERVISOR_MSRS`], and `SET_MSR_POLICY` takes only these. The list only grows,
-/// at its end, with the MSRs of the fast paths that hv has among the additions.
-pub const HANDLEABLE_MSRS: [u32; 23] = [
+/// them but the fast paths' MSRs, v0's first 17, and `SET_MSR_POLICY` takes only these. The list
+/// only grows, at its end, with the MSRs of the fast paths that hv has among the additions.
+pub const HANDLEABLE_MSRS: [u32; 53] = [
     0x174,       // IA32_SYSENTER_CS
     0x175,       // IA32_SYSENTER_ESP
     0x176,       // IA32_SYSENTER_EIP
@@ -236,6 +237,36 @@ pub const HANDLEABLE_MSRS: [u32; 23] = [
     0x4000_0022, // HV_X64_MSR_TSC_FREQUENCY, the VP index's (fast path 3)
     0x4000_0020, // HV_X64_MSR_TIME_REF_COUNT, reference time's (fast path 4)
     0x4000_0021, // HV_X64_MSR_REFERENCE_TSC, reference time's (fast path 4)
+    0xfe,        // IA32_MTRRCAP, the MTRRs' (fast path 5)
+    0x200,       // IA32_MTRR_PHYSBASE0 (fast path 5)
+    0x201,       // IA32_MTRR_PHYSMASK0 (fast path 5)
+    0x202,       // IA32_MTRR_PHYSBASE1 (fast path 5)
+    0x203,       // IA32_MTRR_PHYSMASK1 (fast path 5)
+    0x204,       // IA32_MTRR_PHYSBASE2 (fast path 5)
+    0x205,       // IA32_MTRR_PHYSMASK2 (fast path 5)
+    0x206,       // IA32_MTRR_PHYSBASE3 (fast path 5)
+    0x207,       // IA32_MTRR_PHYSMASK3 (fast path 5)
+    0x208,       // IA32_MTRR_PHYSBASE4 (fast path 5)
+    0x209,       // IA32_MTRR_PHYSMASK4 (fast path 5)
+    0x20a,       // IA32_MTRR_PHYSBASE5 (fast path 5)
+    0x20b,       // IA32_MTRR_PHYSMASK5 (fast path 5)
+    0x20c,       // IA32_MTRR_PHYSBASE6 (fast path 5)
+    0x20d,       // IA32_MTRR_PHYSMASK6 (fast path 5)
+    0x20e,       // IA32_MTRR_PHYSBASE7 (fast path 5)
+    0x20f,       // IA32_MTRR_PHYSMASK7 (fast path 5)
+    0x250,       // IA32_MTRR_FIX64K_00000 (fast path 5)
+    0x258,       // IA32_MTRR_FIX16K_80000 (fast path 5)
+    0x259,       // IA32_MTRR_FIX16K_A0000 (fast path 5)
+    0x268,       // IA32_MTRR_FIX4K_C0000 (fast path 5)
+    0x269,       // IA32_MTRR_FIX4K_C8000 (fast path 5)
+    0x26a,       // IA32_MTRR_FIX4K_D0000 (fast path 5)
+    0x26b,       // IA32_MTRR_FIX4K_D8000 (fast path 5)
+    0x26c,       // IA32_MTRR_FIX4K_E0000 (fast path 5)
+    0x26d,       // IA32_MTRR_FIX4K_E8000 (fast path 5)
+    0x26e,       // IA32_MTRR_FIX4K_F0000 (fast path 5)
+    0x26f,       // IA32_MTRR_FIX4K_F8000 (fast path 5)
+    0x2ff,       // IA32_MTRR_DEF_TYPE (fast path 5)
+    0xc001_0010, // SYSCFG, AMD's (fast path 5)
 ];
 
 /// The hypervisor range of MSRs, where the Hyper-V interface's synthetic MSRs are. A new child's
