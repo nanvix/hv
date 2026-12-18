@@ -44,14 +44,16 @@ proof fn lemma_first_threads(b: Boot)
     }
 }
 
-/// The record's state is one of hv-spec's initial states where boot's checks passed and the CPUs'
-/// x2APIC IDs number their cores as the SDM says, with the parameters that `Partitions::new`'s
-/// refinement takes (`starts`). Its CPUs are those that hv runs on, which `o1`'s
-/// `lemma_system_base` takes as the shootdown protocol's.
+/// The record's state is one of hv-spec's initial states where boot's checks passed, the CPUs'
+/// x2APIC IDs number their cores as the SDM says, and the record holds the root vCPU of each CPU
+/// that runs guests (`recorded`), with the parameters that `Partitions::new`'s refinement takes
+/// (`starts`). Its CPUs are those that hv runs on, which `o1`'s `lemma_system_base` takes as the
+/// shootdown protocol's.
 pub proof fn lemma_state(b: Boot)
     requires
         b.checked(),
         b.topology(),
+        b.recorded(),
     ensures
         init(b.state()),
         b.starts(b.state()),

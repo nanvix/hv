@@ -48,6 +48,33 @@ impl Boot {
         Set::<nat>::range(0, self.ids.len())
     }
 
+    /// Every CPU that runs guests has its root vCPU's registers and activity in the record
+    /// (`root_vps`), since it enters the root's loop.
+    pub open spec fn recorded(self) -> bool {
+        self.guest_cpus.subset_of(self.root_vps.dom())
+    }
+
+    /// The registers of the root's VP on CPU `c` at boot: those recorded (`root_vps`), or none on a
+    /// CPU that never enters the root's loop, a parked SMT sibling or one without VMX or SVM, whose
+    /// VP makes no step.
+    pub open spec fn root_regs(self, c: CpuId) -> Regs {
+        if self.root_vps.contains_key(c) {
+            self.root_vps[c].0
+        } else {
+            Map::empty()
+        }
+    }
+
+    /// The activity of the root's VP on CPU `c` at boot: that recorded (`root_vps`), or waiting
+    /// for a SIPI on a CPU that never enters the root's loop, whose root vCPU never starts.
+    pub open spec fn root_activity(self, c: CpuId) -> Activity {
+        if self.root_vps.contains_key(c) {
+            self.root_vps[c].1
+        } else {
+            Activity::WaitForSipi
+        }
+    }
+
     /// The platform that boot found and set up. SMT is off, which hv doesn't let a user change, and
     /// hv keeps no APIC of the root's. The CPUs that run children are those that run guests and
     /// can. The backend is the MSR policy's vendor's, the root's intercepts are hv-partition's
@@ -100,7 +127,7 @@ impl Boot {
             large: Set::empty(),
             vps: Map::new(
                 self.cpus(),
-                |c: CpuId| root_vp(c, self.root_vps[c].0, self.root_vps[c].1),
+                |c: CpuId| root_vp(c, self.root_regs(c), self.root_activity(c)),
             ),
             ept_gen: self.root_gen,
             apic: false,
