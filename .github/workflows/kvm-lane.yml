@@ -79,7 +79,7 @@ env:
   # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
   # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144), and so does the
   # Azure Linux child under SVM, svm-child-azurelinux, whose UEFI firmware gets through DXE there.
-  # It stays non-blocking while its firmware's DXE stack overflows with hv's dev build on one
+  # It joined non-blocking because its firmware's DXE stack overflowed with hv's dev build on one
   # runner model (docs/ci.md).
   SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux' }}
 

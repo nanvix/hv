@@ -277,8 +277,9 @@ release build, it passed on all five, its firmware through DXE where `child-azur
 the driver started it. With hv's dev build, which the list runs, it passed on the three EPYC
 9V74 and 9V45 runners, the child up in 179 to 205 s; on both EPYC 7763 runners, the firmware overflowed its DXE
 stack (`PAGE FAULT STACK OVERFLOW`) at 7 and 8 s on OpenVMM's clock, and the child triple-faulted, as
-`child-azurelinux`'s did on the 8573C runners with that build (below). It stays non-blocking while that lasts, with
-the other runners' passes as its signal. `children-4x`, four minimal children
+`child-azurelinux`'s did on the 8573C runners with that build (below). That overflow is why it joined non-blocking;
+like the other scenarios new to the lane, it counts from its first clean day on `main`.
+`children-4x`, four minimal children
 that each power off on their own while all four run, joined the image list non-blocking on its own PR (#2396),
 before any lane run of it. `svm-root-dma-isolation`, the root
 payloads' DMA case under SVM over QEMU's AMD IOMMU, joined the SVM list once the AMD jobs had a QEMU that it runs on
