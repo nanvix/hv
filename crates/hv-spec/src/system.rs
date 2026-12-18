@@ -120,7 +120,8 @@ pub open spec fn runs(s: State, steps: Seq<Step>, t: State) -> bool
 }
 
 /// The states hv starts the root in (§4.2), on a platform that meets the boot preconditions:
-/// closed lock bits, and SMT off unless enabled explicitly. The frame table holds only hv, root,
+/// closed lock bits, and SMT off unless enabled explicitly, with at most one thread per core among
+/// the CPUs that run guests. The frame table holds only hv, root,
 /// and reserved frames, with the frame of all ones, if any, reserved, and the ECAM pages of the
 /// PCI functions that hv hides hv's. The only partition is the root, and the only domain is its
 /// identity domain. The root is finalized and stage A, with the default properties, its address

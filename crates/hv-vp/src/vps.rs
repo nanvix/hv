@@ -891,6 +891,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             writers: Tracked(writers),
         };
         proof {
+            reveal(spec::parks_parkable);
             assert forall|q: nat, i: nat| !#[trigger] c.present(q, i) by {
                 if q < c.phases@.len() && i < MAX_VPS {
                     proofs::lemma_key_range(q, i, c.phases@.len());
@@ -1104,11 +1105,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             before.vps@.insert(p as nat, before.vps_of(p as nat).insert(i as nat, after)),
         );
         proof {
-            proofs::lemma_side_moved::<B, M>(rec, side, M::caps());
+            proofs::lemma_side_moved::<B, M>(rec, side);
             proofs::lemma_side_agrees(rec, side);
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, after);
+            Self::lemma_keeps_writers_kept(before, *self);
         }
         (took, Ghost(receipt))
     }
@@ -1411,7 +1413,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         }
                     }
                     proof {
-                        proofs::lemma_side_moved::<B, M>(rec, None, M::caps());
+                        proofs::lemma_side_moved::<B, M>(rec, None);
                     }
                     e.slot.park(c);
                 }
@@ -1959,6 +1961,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             assert(pool_of(fbefore, q).contains(t[m] as nat));
                         }
                     }
+                    proofs::lemma_parked::<B, M>(rec);
                     assert(self.entry_wf(q, j));
                     Self::lemma_bounds_grown(before, *self, q, j);
                     Self::lemma_created(before, *self, q, j, vp);
@@ -2046,6 +2049,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         proof {
                             assert(self.entries@ =~= before.entries@);
                             Self::lemma_unchanged(before, *self);
+                            Self::lemma_keeps_writers_kept(before, *self);
                         }
                         return Err(Running { cpu: cpu as u32 });
                     },
@@ -2199,7 +2203,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             proof {
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
-                Self::lemma_writers_kept(before, *self);
+                Self::lemma_keeps_writers_kept(before, *self);
                 proofs::lemma_from_child(vp2.events, p as nat);
             }
             return Ok(());
@@ -2246,7 +2250,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proof {
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
-                    Self::lemma_writers_kept(before, *self);
+                    Self::lemma_keeps_writers_kept(before, *self);
                     proofs::lemma_from_child(vp2.events, p as nat);
                 }
                 Ok(())
@@ -2256,6 +2260,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 proof {
                     assert(self.entries@ =~= before.entries@);
                     Self::lemma_unchanged(before, *self);
+                    Self::lemma_keeps_writers_kept(before, *self);
                 }
                 Err(Running { cpu: cpu as u32 })
             },
@@ -2310,6 +2315,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         proof {
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp);
+            Self::lemma_keeps_writers_kept(before, *self);
             Self::lemma_same_view(before, p as nat, i as nat);
         }
     }
@@ -2346,6 +2352,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         proof {
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp);
+            Self::lemma_keeps_writers_kept(before, *self);
             Self::lemma_same_view(before, p as nat, i as nat);
         }
     }
@@ -2369,6 +2376,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
         }
         let rec = self.record(p, i);
+        proof {
+            proofs::lemma_parked::<B, M>(*rec);
+        }
         // A stage B VP's CR8 is the class of the TPR that its APIC side holds, which its entry
         // keeps as the view has it, rather than its record's.
         let cr8 = if rec.apic {
@@ -2401,6 +2411,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let features = self.features(p, i);
         let rec = self.record(p, i);
+        proof {
+            proofs::lemma_parked::<B, M>(*rec);
+        }
         if n == name::TSC_DEADLINE.0 && rec.apic {
             // A stage B VP's deadline isn't its record's: the entry keeps it as the view has it.
             return match &self.entries[key(p, i)] {
@@ -2497,6 +2510,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_keeps_writers_kept(before, *self);
             proofs::lemma_from_child(vp2.events, p as nat);
         }
         values
@@ -2559,7 +2573,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     }
                     c.get_mut().set_side(Some(l));
                     proof {
-                        proofs::lemma_side_moved::<B, M>(mid, Some(side), M::caps());
+                        proofs::lemma_side_moved::<B, M>(mid, Some(side));
                         proofs::lemma_side_agrees(mid, Some(side));
                     }
                     (ok, Ghost(start), Ghost(end))
@@ -2587,7 +2601,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 Self::lemma_held_frame(before, *self);
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
-                Self::lemma_writers_kept(before, *self);
+                Self::lemma_keeps_writers_kept(before, *self);
                 proofs::lemma_from_child(vp.events, p as nat);
             }
             return (ok, Ghost(vp));
@@ -2637,12 +2651,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             *deadline = d;
             *cr8 = class;
             if ok && revive {
+                proof {
+                    proofs::lemma_parked::<B, M>(c.record());
+                }
                 regs::activate::<B, M>(
                     c.get_mut(),
                     limits.features,
                     Ghost(refreshed_side(vp, features, rec, after)),
                 );
                 proof {
+                    proofs::lemma_parked::<B, M>(c.record());
                     let x = refreshed_side(vp, features, rec, after);
                     regs::spec::lemma_agrees_activity(
                         Vp { activity: hv_spec::state::Activity::Active, ..x },
@@ -2660,7 +2678,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
-            Self::lemma_writers_kept(before, *self);
+            Self::lemma_keeps_writers_kept(before, *self);
             proofs::lemma_from_child(found_view.events, p as nat);
         }
         (ok, Ghost(found_view))
@@ -2727,6 +2745,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_keeps_writers_kept(before, *self);
             proofs::lemma_from_child(vp2.events, p as nat);
         }
         state
@@ -2761,7 +2780,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     *deadline = d;
                     *cr8 = class;
                     proof {
-                        proofs::lemma_side_moved::<B, M>(rec, Some(*l), M::caps());
+                        proofs::lemma_side_moved::<B, M>(rec, Some(*l));
                         proofs::lemma_side_agrees(rec, Some(*l));
                     }
                     (ok, Ghost(view_of(Some(*l))->Some_0))
@@ -2787,7 +2806,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 assert(self.entry_wf(p as nat, i as nat));
                 Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
                 proofs::lemma_from_child(vp.events, p as nat);
-                Self::lemma_writers_kept(before, *self);
+                Self::lemma_keeps_writers_kept(before, *self);
             }
             return (ok, Ghost(vp));
         }
@@ -2836,7 +2855,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
-            Self::lemma_writers_kept(before, *self);
+            Self::lemma_keeps_writers_kept(before, *self);
             proofs::lemma_from_child(found_view.events, p as nat);
         }
         (ok, Ghost(found_view))
@@ -2862,6 +2881,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let features = self.features(p, i);
         let rec = self.record(p, i);
+        proof {
+            proofs::lemma_parked::<B, M>(*rec);
+        }
         let mem = SpaceMemory::new(space, M::ram());
         let ghost vp = self.vps_of(p as nat)[i as nat];
         let pkru = xsave::pkru::<B, M>(rec, features, Ghost(vp));
@@ -2986,7 +3008,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let k = key(p, i);
         if let Some(Entry { claim: Some(c), limits, deadline, .. }) = &mut self.entries[k] {
+            proof {
+                proofs::lemma_parked::<B, M>(c.record());
+            }
             regs::set::<B, M>(c.get_mut(), limits.features, n, value, Ghost(vp));
+            proof {
+                proofs::lemma_parked::<B, M>(c.record());
+            }
             if n == name::TSC_DEADLINE.0 {
                 proof {
                     regs::proofs::lemma_valid_fits(vp.cpuid, n as nat, value as int);
@@ -3005,7 +3033,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 let ghost after = side;
                 c.get_mut().set_side(side);
                 proof {
-                    proofs::lemma_side_moved::<B, M>(mid, after, M::caps());
+                    proofs::lemma_side_moved::<B, M>(mid, after);
                     proofs::lemma_side_agrees(mid, after);
                     if before.phases@[p as int] == directory::Phase::Setup {
                         if let Some(l) = mid.side {
@@ -3033,6 +3061,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             }
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_keeps_writers_kept(before, *self);
         }
     }
 
@@ -3048,8 +3077,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let k = key(p, i);
         if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            proof {
+                proofs::lemma_parked::<B, M>(c.record());
+            }
             regs::activate::<B, M>(c.get_mut(), limits.features, Ghost(vp));
             proof {
+                proofs::lemma_parked::<B, M>(c.record());
                 reveal(side_wf);
                 proofs::lemma_view_none(vp2.regs, vp2.activity);
             }
@@ -3059,7 +3092,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
-            Self::lemma_writers_kept(before, *self);
+            Self::lemma_keeps_writers_kept(before, *self);
             assert(self.wf());
         }
     }
@@ -3098,7 +3131,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let ghost side = Some(l);
             c.get_mut().set_side(Some(l));
             proof {
-                proofs::lemma_side_moved::<B, M>(rec, side, M::caps());
+                proofs::lemma_side_moved::<B, M>(rec, side);
                 proofs::lemma_side_agrees(rec, side);
                 reveal(side_view);
                 reveal(side_wf);
@@ -3123,6 +3156,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            Self::lemma_keeps_writers_kept(before, *self);
         }
         Ghost((vp, Receipt::Pend))
     }
@@ -3172,6 +3206,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(self.entry_wf(p as nat, i as nat));
         }
         let rec = self.record(p, i);
+        proof {
+            proofs::lemma_parked::<B, M>(*rec);
+        }
         xsave::keeps_pkru::<B, M>(rec, entries, Ghost(self.vps_of(p as nat)[i as nat]))
     }
 
@@ -3190,6 +3227,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let k = key(p, i);
         let mut result: Option<Limits> = None;
         if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            proof {
+                proofs::lemma_parked::<B, M>(c.record());
+            }
             result = xsave::set_cpuid::<B, M>(c.get_mut(), limits.features, entries, Ghost(vp));
             if let Some(l) = result {
                 *limits = l;
@@ -3197,6 +3237,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     proofs::lemma_limits_kept(c.record(), l);
                 }
                 c.get_mut().set_limits(l);
+            }
+            proof {
+                proofs::lemma_parked::<B, M>(c.record());
             }
         }
         match result {
@@ -3227,7 +3270,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     }
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
-                    Self::lemma_writers_kept(before, *self);
+                    Self::lemma_keeps_writers_kept(before, *self);
                     assert(self.wf());
                     let m = before.owners_of(p as nat).dom();
                     assert(retabled(frames@, frames@, p as nat, m, m));
@@ -3243,7 +3286,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     assert(self.entry_wf(p as nat, i as nat));
                     Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp);
                     Self::lemma_same_view(before, p as nat, i as nat);
-                    Self::lemma_writers_kept(before, *self);
+                    Self::lemma_keeps_writers_kept(before, *self);
                     assert(self.wf());
                 }
                 Err(NoMemory)
@@ -3289,6 +3332,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let features = self.features(p, i);
         let rec = self.record(p, i);
+        proof {
+            proofs::lemma_parked::<B, M>(*rec);
+        }
         // SAFETY: the partition table checked that `page` is the root's RAM.
         unsafe {
             xsave::write::<B, M>(rec, features, dirty, page, Ghost(self.vps_of(p as nat)[i as nat]))
@@ -3329,7 +3375,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         }
         let k = key(p, i);
         if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            proof {
+                proofs::lemma_parked::<B, M>(c.record());
+            }
             xsave::set_state::<B, M>(c.get_mut(), limits.features, state, Ghost(vp));
+            proof {
+                proofs::lemma_parked::<B, M>(c.record());
+            }
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
         proof {
@@ -3345,10 +3397,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             }
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
-            // Spelled out, as the module's solver missed them under seed 2 (#2291).
-            assert(self.keeps@ == before.keeps@ && self.msrs@ == before.msrs@);
-            assert(self.writers@ == before.writers@);
-            assert(self.keeps_wf() && self.writers_wf());
+            Self::lemma_keeps_writers_kept(before, *self);
         }
     }
 }

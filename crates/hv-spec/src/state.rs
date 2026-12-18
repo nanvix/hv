@@ -262,10 +262,17 @@ pub struct Platform {
     /// ECAM) and the SMI command port.
     pub locked: bool,
     /// SMT is on, which takes an explicit opt-in. It's off by default: hv then starts every sibling
-    /// thread once and parks it, so only one hardware thread per core runs partitions.
+    /// thread once and parks it, so only one hardware thread per core runs partitions: no two of
+    /// the CPUs that run guests (`guest_cpus`) share a core.
     pub smt: bool,
-    /// The physical core of each CPU.
+    /// The physical core of each CPU: a core's threads, the siblings that hv parks included, all
+    /// map to that core.
     pub cores: Map<CpuId, nat>,
+    /// The CPUs that run guests: the root's VPs, and children on those of them that can run
+    /// children (`child_cpus`). They're the bootstrap processor and the APs that run root VPs, as
+    /// hv's `sipi::root_cpus` counts them. Every other CPU, such as an SMT sibling that hv parks,
+    /// stays in its root VP, which never runs, so it makes no step.
+    pub guest_cpus: Set<CpuId>,
     /// The TSC's frequency, in Hz, which hv calibrates at boot (from CPUID leaves 15h and 16h, or
     /// by counting TSC ticks against the PM timer or the HPET) and reports in its discovery leaves.
     pub tsc_frequency: nat,
@@ -300,7 +307,8 @@ pub struct Platform {
     /// IA32_SPEC_CTRL's controls, and the facts about speculation that a child's CPUID offers (hv's
     /// `world::xsave_same` and hv-vp's `mitigation`). On AMD on bare metal, a CPU must also be at
     /// or above v0's floor, Zen 2 (hv-vp's `Enumerated::runs_children`). Each CPU's answer is fixed
-    /// by its CPUID.
+    /// by its CPUID. Only CPUs that run guests (`guest_cpus`) are among them: DispatchVp is a
+    /// root VP's call, and a parked CPU's root VP makes none.
     pub child_cpus: Set<CpuId>,
     /// The virtualization extension that hv runs its guests with.
     pub backend: Backend,

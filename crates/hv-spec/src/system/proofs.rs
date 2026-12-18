@@ -40,13 +40,36 @@ pub proof fn lemma_init(s: State)
     assert(inv_tlbs(s));
 }
 
-/// The model has initial states, so the invariant isn't vacuous: here, one CPU, an hv frame, a
-/// root frame, and a device, on a locked platform with SMT off.
+/// Whatever the platform's topology, the CPUs that run guests can be one thread per core, as
+/// `threads` requires while SMT is off: the first thread of each core (`first_threads`), with the
+/// CPUs that run children among them. `cores` maps each core's other threads, the siblings that hv
+/// parks, to their core too, and they stay CPUs of the model.
+pub proof fn lemma_threads(p: Platform)
+    requires
+        p.child_cpus.subset_of(p.guest_cpus),
+        p.guest_cpus.subset_of(first_threads(p.cores)),
+    ensures
+        threads(p),
+{
+    reveal(threads);
+    assert forall|c1: CpuId, c2: CpuId|
+        #![trigger p.cores[c1], p.cores[c2]]
+        p.guest_cpus.contains(c1) && p.guest_cpus.contains(c2) && p.cores.contains_key(c1)
+            && p.cores.contains_key(c2) && p.cores[c1] == p.cores[c2] implies c1 == c2 by {
+        assert(first_threads(p.cores).contains(c1));
+        assert(first_threads(p.cores).contains(c2));
+    }
+}
+
+/// The model has initial states, so the invariant isn't vacuous: here, two CPUs, an hv frame, a
+/// root frame, and a device, on a locked platform with SMT off, where the CPUs are the two threads
+/// of one core, and only the first runs guests, as hv parks the other.
 pub proof fn lemma_init_exists()
     ensures
         exists|s: State| init(s),
 {
     let cpu: CpuId = 0;
+    let sibling: CpuId = 1;
     let core: nat = 0;
     let hv_frame: Frame = 0;
     let root_frame: Frame = 1;
@@ -61,6 +84,7 @@ pub proof fn lemma_init_exists()
         run_page: Set::empty(),
         window: false,
     };
+    let parked = Vp { run: RunState::Running { cpu: sibling }, ..vp };
     let root = Partition {
         phase: Phase::Finalized,
         props: crate::hypercall::partition::default_props(),
@@ -71,7 +95,7 @@ pub proof fn lemma_init_exists()
         flushes: Map::empty(),
         aspace: root_identity(frames, Perms::all()),
         large: Set::empty(),
-        vps: map![cpu => vp],
+        vps: map![cpu => vp, sibling => parked],
         ept_gen: 0,
         apic: false,
     };
@@ -96,19 +120,21 @@ pub proof fn lemma_init_exists()
         iommus: Seq::empty(),
         hidden: Seq::empty(),
     };
+    let idle = Cpu { mode: CpuMode::Root, flushed: Map::empty(), tlb: Set::empty() };
     let s = State {
         frames,
         partitions: map![ROOT => root],
         domains: map![ROOT_DOMAIN => domain],
         devices: map![device => ROOT_DOMAIN],
         routes: Set::empty(),
-        cpus: map![cpu => Cpu { mode: CpuMode::Root, flushed: Map::empty(), tlb: Set::empty() }],
+        cpus: map![cpu => idle, sibling => idle],
         iotlb: Set::empty(),
         last_gen: 0,
         platform: Platform {
             locked: true,
             smt: false,
-            cores: map![cpu => core],
+            cores: map![cpu => core, sibling => core],
+            guest_cpus: set![cpu],
             tsc_frequency: 1_000_000_000,
             partition_cap: 256,
             enterable: ISet::empty(),
@@ -121,6 +147,8 @@ pub proof fn lemma_init_exists()
             apic: false,
         },
     };
+    assert(first_threads(s.platform.cores).contains(cpu));
+    lemma_threads(s.platform);
     assert(CR4_CONFINED & CR4_CONFINED == CR4_CONFINED) by (compute);
     assert(CR0_CONFINED & CR0_CONFINED == CR0_CONFINED) by (compute);
     reveal(confines);
