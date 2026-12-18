@@ -88,7 +88,7 @@ pub fn unhalt(
 /// port keeps them (`regs::Cached`), and the history's entries for the side that it found, whose
 /// activity is never a shutdown and whose events come from sources that hv-spec permits at the VP,
 /// and for the side that it left, which the mark takes. It writes the side with the port's `seal`
-/// of it, which it unseals first.
+/// of it, which it unseals first, and seals the side once it marks it.
 // Only ghost code reads `instance`, `mark` and `seal`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn refresh(
@@ -114,6 +114,7 @@ pub fn refresh(
             &&& !(b.activity is Shutdown)
             &&& sourced(b.events, lock.pred().vp.partition)
             &&& final(mark).value() == marks(unhalted(b))
+            &&& final(seal).value()
         },
 {
     let (cell, handle) = lock.acquire_write();
@@ -137,6 +138,7 @@ pub fn refresh(
     }
     proof {
         instance.borrow().clean(&mut clock, &mut *mark);
+        instance.borrow().seal(&clock, &mut *seal);
     }
     l.dirty = false;
     let cached = l.cached();
