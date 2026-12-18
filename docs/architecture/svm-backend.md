@@ -163,6 +163,9 @@ on TSA's VERW, and the DE_CFG bit that makes LFENCE dispatch-serializing.
   VMMCALL, and the test that picks AMD's speculation mitigations and the hypercall pages' VMMCALL), and VMX where
   it's GenuineIntel, each after its own feature checks: a processor that lacks what its backend needs, such as one
   whose firmware disabled SVM, leaves hv no root to run. v0 refuses other vendors, where hv runs no root either.
+  Where it picked SVM, no CPU tries VMX, which AMD's and Hygon's processors don't have, so none logs VMX as
+  unusable; elsewhere each CPU tries both, and SVM's start stays quiet where CPUID doesn't enumerate SVM, as on
+  Intel's.
   hv's glue reaches the backend through one trait, `Backend` (`hv/src/backend.rs`), with an instance for each: the
   children's glue (the VP directory and DispatchVp) is generic over it, and the root's glue (`root::run`) over
   `RootBackend`, which extends it with each CPU's processor, readied for the root's vCPU, that vCPU's control block,
