@@ -270,10 +270,10 @@ tests create stage B partitions. For such a partition:
 With OpenVMM's `--hv` option, the HV#1 interface's synthetic MSRs are hv's or `hv1`'s, the emulator's, by the
 [fast paths](enlightenments.md#step-2-verified-fast-paths) that hv's discovery reports: OpenVMM opts the child into
 each of fast paths 0, 1, 3, and 4 that hv has, in its MSR and hypercall policies at setup, and `hv1` handles
-whatever hv forwards, through exits. Either way the guest sees the same values. Every child, with `--hv` or without,
-also gets fast path 5, the MTRRs, where hv has it, since the MTRRs aren't the interface's. The MSR policy that
-OpenVMM sets holds every MSR that hv can handle but the fast paths' MSRs, plus those of the fast paths that the child
-gets, so an hv without one of them still takes it.
+whatever hv forwards, through exits. Every child, with `--hv` or without, also gets fast path 5, the MTRRs, where hv
+has it, since the MTRRs aren't the interface's; the backend answers them elsewhere. Either way the guest sees the same
+values. The MSR policy that OpenVMM sets holds every MSR that hv can handle but the fast paths' MSRs, plus those of
+the fast paths that the child gets, so an hv without one of them still takes it.
 
 | MSRs | Where hv reports the fast path | Elsewhere |
 |---|---|---|
