@@ -8,9 +8,9 @@
 //! entry. That second read-back checks hv's WRMSRs of the five before an entry under VMX, but not
 //! hv's copy into the VMCB under SVM, since VMSAVE left the VP's own values there: the world case's
 //! `msrs_and_xstate`, whose VP reads the values that SetVpRegisters gave it, checks that copy.
-//! hv writes only the MSRs whose root and VP values differ, so the root holds the VP's values as
-//! the VP writes its own: hv's entry writes none of the five under VMX, and its exit still gives
-//! the root its own back.
+//! hv writes LSTAR, CSTAR, and only the other MSRs whose root and VP values differ, so the root
+//! holds the VP's values as the VP writes its own: hv's entry writes none of the five under VMX but
+//! LSTAR and CSTAR, and its exit still gives the root its own back.
 //! Under SVM, a VP may also set STAR's bits 31:0, which AMD's processors take as legacy mode's
 //! SYSCALL target: DispatchVp still runs it, and SetVpRegisters sets the STAR that it read back.
 //! Intel 64 processors reserve them, and the VP's WRMSR raises #GP there, but under KVM's nested
@@ -100,8 +100,9 @@ pub(super) fn run(h: &mut Harness, child: u64) {
 
 /// The VP writes [`OWN`] itself: GetVpRegisters reads the values back, SFMASK's included, and so
 /// does the VP after its next entry. The root holds the VP's values as the VP writes its own, so
-/// that hv's entry writes none of them (hv-vp's `switch::msrs::enter` skips those whose values are
-/// the same): hv's exit must still read the VP's, and give the root its own back.
+/// that hv's entry writes none of them but LSTAR and CSTAR (hv-vp's `switch::msrs::enter` skips
+/// the others whose values are the same): hv's exit must still read the VP's, and give the root its
+/// own back.
 fn own(h: &mut Harness, child: u64) {
     let vp: [Result<u64, Status>; OWN.len()] = core::array::from_fn(|k| register(child, OWN[k].1));
     let saved: [Result<u64, _>; OWN.len()] = core::array::from_fn(|k| catch::rdmsr(OWN[k].0));

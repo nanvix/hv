@@ -122,9 +122,12 @@ each set's medians, and the lowest and highest of them, in TSC cycles:
 - **What it shows.** A round trip to the VMM costs about 3% to 4% less, about 0.1 to 0.15 million cycles, and an
   exit that hv completes, which switches nothing, costs the same. Each RDMSR and WRMSR of a switched MSR exits to
   the hypervisor below hv, and here the child's CSTAR, KERNEL_GS_BASE, and IA32_XSS match the root's, so the
-  switch skips their writes both ways, and IA32_XSS's read as the VP leaves: 7 of its 28 accesses. A child whose
-  values match the root's in more MSRs, such as a Linux child's, saves more. An unverified prototype that switched
-  no MSRs at all, which T6 doesn't allow, put the most that the MSRs could save at about 11%.
+  measured switch skipped their writes both ways, and IA32_XSS's read as the VP leaves: 7 of its 28 accesses. The
+  merged switch always writes LSTAR and CSTAR, which hold the root's kernel addresses, so that a dispatch's
+  duration doesn't depend on them (docs/threat-model.md, "Residual risks"): on this host it skips 5 of the 28, and
+  its gain is somewhat smaller than the one shown, which these runs didn't re-measure. A child whose values match
+  the root's in more MSRs, such as a Linux child's, saves more. An unverified prototype that switched no MSRs at
+  all, which T6 doesn't allow, put the most that the MSRs could save at about 11%.
 - **What it can't say.** The host was shared, so some runs' medians are far from the others (the ranges' upper
   ends); the medians of the sets, and the runs whose `cpuid` stayed near 1.55 million, agree.
 
@@ -216,7 +219,7 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
 - **What a round trip costs.** An exit that goes to the root and back costs about 340: two such runs, 338 to 340,
   and the child's VMCLEAR as it parks, the root's VMPTRLD, and the child's VMCLEAR and VMPTRLD as it's loaded
   again. It also costs two entries and the XCR0 and MSR switches (`world::dispatch`'s `Host::enter` and `leave`),
-  which write only the registers whose values differ (#2407, measured above).
+  which write LSTAR and CSTAR always and the other registers only where their values differ (#2407, measured above).
   That covers an external interrupt as well as an exit for the VMM.
 - **Why the child's run ends at each external interrupt.** Every external interrupt is the root's, since hv's own
   signals are NMIs.

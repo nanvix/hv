@@ -52,20 +52,20 @@ const VP: [u64; 7] = [
 ];
 
 #[test]
-fn enter_reads_each_msr_and_writes_only_those_whose_values_differ() {
+fn enter_reads_each_msr_and_writes_lstar_cstar_and_those_whose_values_differ() {
     let mut cpu = Cpu::new(ROOT);
     let mut root = [0xdead; 7];
     enter(&mut cpu, 0, &VP, &mut root);
     assert_eq!((cpu.held, root), (VP, ROOT));
     assert_eq!(cpu.reads, 0b111_1111);
     assert_eq!(
-        cpu.writes, 0b011_0011,
-        "STAR, LSTAR, KERNEL_GS_BASE, and TSC_AUX"
+        cpu.writes, 0b011_0111,
+        "STAR, LSTAR, CSTAR, KERNEL_GS_BASE, and TSC_AUX"
     );
 }
 
 #[test]
-fn leave_reads_each_msr_but_ia32_xss_and_writes_only_those_whose_values_differ() {
+fn leave_reads_each_msr_but_ia32_xss_and_writes_lstar_cstar_and_those_whose_values_differ() {
     let mut ran = VP;
     ran[2] = 0x7fff_0000_2000;
     let mut cpu = Cpu::new(ran);
@@ -74,7 +74,28 @@ fn leave_reads_each_msr_but_ia32_xss_and_writes_only_those_whose_values_differ()
     assert_eq!(cpu.held, ROOT);
     assert_eq!(vp, ran, "the VP keeps the CSTAR that it wrote natively");
     assert_eq!(cpu.reads, 0b011_1111, "no RDMSR of IA32_XSS");
-    assert_eq!(cpu.writes, 0b011_0111, "CSTAR too, which the VP changed");
+    assert_eq!(
+        cpu.writes, 0b011_0111,
+        "STAR, LSTAR, CSTAR, KERNEL_GS_BASE, and TSC_AUX"
+    );
+}
+
+#[test]
+fn lstar_and_cstar_are_written_both_ways_where_the_roots_and_the_vps_are_equal() {
+    let mut vp = ROOT;
+    vp[0] = VP[0];
+    let mut cpu = Cpu::new(ROOT);
+    let mut root = [0; 7];
+    enter(&mut cpu, 0, &vp, &mut root);
+    assert_eq!(
+        cpu.writes, 0b000_0111,
+        "STAR, which differs, and LSTAR and CSTAR"
+    );
+    let mut cpu = Cpu::new(vp);
+    let mut saved = vp;
+    leave(&mut cpu, 0, &ROOT, &mut saved);
+    assert_eq!(cpu.writes, 0b000_0111);
+    assert_eq!((cpu.held, saved), (ROOT, vp));
 }
 
 #[test]

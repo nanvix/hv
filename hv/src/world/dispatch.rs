@@ -49,7 +49,7 @@ use hv_vp::exits::{self, IA32_PRED_CMD, PredCmd};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
-use hv_vp::switch::msrs::{self, Msrs, XSS_SLOT};
+use hv_vp::switch::msrs::{self, CSTAR_SLOT, LSTAR_SLOT, Msrs, XSS_SLOT};
 use hv_vp::switch::{
     CHILD_XSTATE, ChildFilter, IA32_CSTAR, IA32_FMASK, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_STAR,
     IA32_XSS, SWITCHED_MSRS,
@@ -288,8 +288,14 @@ const _: () = assert!(
 );
 
 // hv-vp's `switch::msrs::leave` takes the record's IA32_XSS from place `XSS_SLOT`, which the
-// handling of a VP's accesses to it reads and writes (`Child::handle`).
-const _: () = assert!(SWITCHED_MSRS[XSS_SLOT] == IA32_XSS && XSS_SLOT == 6);
+// handling of a VP's accesses to it reads and writes (`Child::handle`), and `enter` and `leave`
+// always write LSTAR and CSTAR, at `LSTAR_SLOT` and `CSTAR_SLOT` (`switch::msrs::always_written`).
+const _: () = assert!(
+    SWITCHED_MSRS[XSS_SLOT] == IA32_XSS
+        && XSS_SLOT == 6
+        && SWITCHED_MSRS[LSTAR_SLOT] == IA32_LSTAR
+        && SWITCHED_MSRS[CSTAR_SLOT] == IA32_CSTAR
+);
 
 /// The CPU's `SWITCHED_MSRS`, which hv-vp's `switch::msrs` switches between the root's values and
 /// a VP's.
@@ -756,7 +762,9 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // Where the world switch loads the SYSCALL MSRs and KernelGsBase from the VP's block (SVM's
         // VMLOAD), the block takes the record's values, which hv-vp's dispatch checked as it
         // checks the others, and the root's stay where the switch keeps them; hv switches the rest,
-        // writing only those whose values differ (`switch::msrs::enter`).
+        // writing LSTAR and CSTAR always, so that a dispatch's duration doesn't depend on the
+        // root's kernel addresses, and the others only where their values differ
+        // (`switch::msrs::enter`).
         let first = if K::SYSCALL_IN_BLOCK {
             let m = &rec.msrs;
             K::set_syscall_msrs(&mut rec.block, [m[0], m[1], m[2], m[3], m[4]]);
@@ -769,10 +777,10 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
 
     fn leave(&mut self, rec: &mut Record<K::Block>) {
         // As in `enter`: where the world switch saved the SYSCALL MSRs and KernelGsBase in the VP's
-        // block, the record takes them from there. hv switches the rest back, writing only those
-        // whose values differ, and takes the VP's IA32_XSS from the record rather than the CPU,
-        // which holds the same value: `enter` loaded it, and the VP's accesses to it exit to
-        // `handle`, which writes both (`switch::msrs::leave`).
+        // block, the record takes them from there. hv switches the rest back, writing LSTAR and
+        // CSTAR always and the others only where their values differ, and takes the VP's IA32_XSS
+        // from the record rather than the CPU, which holds the same value: `enter` loaded it, and
+        // the VP's accesses to it exit to `handle`, which writes both (`switch::msrs::leave`).
         let first = if K::SYSCALL_IN_BLOCK {
             rec.msrs[..5].copy_from_slice(&K::syscall_msrs(&rec.block));
             5
