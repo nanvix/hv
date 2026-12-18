@@ -15,7 +15,10 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Root test payloads | Bare-metal payloads booted as the root instead of Linux, in the style of kvm-unit-tests | QEMU scenarios |
 | QEMU scenarios | End-to-end behavior under QEMU | On a development host under WHPX, with `cargo xtask qemu <name>`: those that need VT-x on an Intel development host, and the SVM scenarios under nested SVM on an AMD host without VT-x; the scenarios that don't need VT-x also run in CI under TCG |
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
-| Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
+| Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval. Deferred to v2 (owner, 2026-12-18): every physical check is unverified until then, tracked by an issue labeled `deferred: v2` (#2053) |
+
+Every QEMU result names where hv ran, nested under QEMU/WHPX, under KVM on CI's KVM lane, or under TCG; none stands
+in for a physical check.
 
 `cargo xtask lint` runs clippy, `verusfmt --check`, and, when everything is in scope, actionlint on the workflows.
 `cargo xtask trust-report` lists every `external_body`, `assume_specification`, `#[verifier::external]` item, and
@@ -43,9 +46,10 @@ without them everywhere, so its scenarios run there. TCG's `max` model is AMD's,
 without the flags, so hv, which picks its backend by the CPU's vendor, takes SVM in every TCG scenario: those with a
 placeholder kernel, such as `boot-smoke`, build the root's NPT and then run no root. TCG also flushes its TLB on
 every VMRUN, so a missing TLB invalidation shows only on AMD hardware: a manual run on an AMD machine checks the
-backend's TLB behavior. TCG has neither XSAVEC nor XSAVES, without which hv runs no child through DispatchVp, so the
-SVM scenarios that do (`svm-root-payloads`, `svm-root-dma-isolation`, `svm-child-payload`, `svm-child-linux`,
-`svm-child-linux-hv1`, and `svm-child-azurelinux`) run under WHPX on an AMD host.
+backend's TLB behavior, which is deferred to v2 and unverified until then (#2073). TCG has neither XSAVEC nor
+XSAVES, without which hv runs no child through DispatchVp, so the SVM scenarios that do (`svm-root-payloads`,
+`svm-root-dma-isolation`, `svm-child-payload`, `svm-child-linux`, `svm-child-linux-hv1`, and `svm-child-azurelinux`)
+run under WHPX on an AMD host.
 
 **Nested SVM under WHPX.** WHPX's nested SVM never completes the root's own write of its x2APIC's TPR (MSR 808h),
 which Linux makes once as each CPU starts (`setup_local_APIC()`): the vCPU stays on the WRMSR, and no exit reaches
@@ -117,7 +121,7 @@ either form can fail it too, with the payload's or hv-testvmm's last lines rathe
 that outlived hv's flush on the VP's CPU. Counted across both scenarios and both forms, every stale translation on
 the lane so far came on an 8573C runner. Such a run still fails, since a stale translation would let a child reach a
 page that its unmap gave away. The same stress on a VT-x machine without nesting, where neither form may ever show
-up, is owed ([#2111](https://github.com/nanvix/hv/issues/2111)).
+up, is deferred to v2, and unverified until then ([#2111](https://github.com/nanvix/hv/issues/2111)).
 
 **root-smoke's failures.** Before root-smoke's guest, which svm-root-smoke and amdvi-boot run too, ends the run with
 0x21, the CPU that found a failed check writes a line to COM2, the root's console, which a run keeps as `root.log`
@@ -200,16 +204,16 @@ their own.
 | `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy. So far the root test payloads' `isolation` case, which `vmx-root-payloads` runs: the VP calls' refusals of partitions, VPs, and run pages that they may not name, SetVpRegisters' refusals of values that are invalid on their own, which set none of a call's registers, a page that one child maps kept from another, and a new child that still gets a VP and a mapping afterwards; and `isolation-probes`, below, a child's probes of addresses that another child maps in its own partition |
 | `isolation-probes` | `child-tests` | A flat test partition, `hv-testvmm` running `probe-payload` under its GPA probes (`--probe`), reads and writes the guest-physical addresses from 16 MiB, above its memory, to 1 GiB, while another runs `map-payload` under the map stress, with its memory and window at some of those addresses in its own partition: every access exits to the VMM, which answers it, so none reaches memory (T1, T10), and the other partition keeps running. The driver and the payloads come from hv's ESP |
 | `child-triple-fault` | `child-tests` | A flat test partition triple-faults on purpose (`fault-payload`: an empty IDT, then UD2) while another one, `hv-testvmm` running `child-payload`, runs: hv stops the faulty VP, and its VMM reports the triple fault and ends, while the other child ticks on to its exit, the root runs on, and hv holds as many children as before once both are gone. The driver and both payloads come from hv's ESP |
-| `root-reboot-children` | `child-tests` | The root reboots at once, with no service stopped, while two flat test partitions, `hv-testvmm` running `map-payload` under its map stress, run: the firmware boots hv again, which replays the first boot's last lines from its persistent log region (`hvctl log` shows them) and holds no child, and a new child, `child-payload`, runs to its exit. The driver runs from hv's ESP on each boot, and tells the second by a mark on the root disk. The bare-metal stick runs it too, as a test that asks its runner to reboot and run it again ([bare metal](bare-metal.md#tests)) |
+| `root-reboot-children` | `child-tests` | The root reboots at once, with no service stopped, while two flat test partitions, `hv-testvmm` running `map-payload` under its map stress, run: the firmware boots hv again, which replays the first boot's last lines from its persistent log region (`hvctl log` shows them) and holds no child, and a new child, `child-payload`, runs to its exit. The driver runs from hv's ESP on each boot, and tells the second by a mark on the root disk. The bare-metal stick runs it too, as a test that asks its runner to reboot and run it again ([bare metal](bare-metal.md#tests)); its run on the test machine is deferred to v2, and unverified until then (#2071) |
 | `child-tests-stick` | `child-tests` | The bare-metal stick's child tests run as its runner runs them ([bare metal](bare-metal.md#tests)): `child-test.sh` under each test's name, with the runner's environment, from a tree on hv's ESP as `hv-tools-tests` lays it out. A failing driver exits with status 1 and its reason last, and never writes port 0xf4; `child-test.sh` refuses a native boot; `child-triple-fault` passes over a stale partition of its own and leaves none; `map-stress`, stopped with SIGTERM while its child runs, leaves no partition but its child's output; and `root-reboot-children`'s first run asks to run again, with status 75, and leaves both of its children running |
 | `child-perf` | `perf-hardening` | The exit-latency microbenchmarks (`perf-payload` under `hv-testvmm --bench`) and the guest-memory benchmark (`hv-testvmm --bench-map 256`) run, and every `perf:` line reaches the root's console, with the medians of the exits in nanoseconds; the numbers go to [performance](perf.md), and only a benchmark that fails fails the run. The driver and the payload come from hv's ESP |
-| `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule. So far, a child boots from the image that `tools\new-windows-image.ps1` installs ([Windows images](windows-images.md)), which the scenario's `[local-disk]` gives the root, until SAC starts on its COM1; `hvctl stop` stops it. `child-linux`'s driver runs it, and fails the run if the partition restarts, which it does on a reset (`on_reset`). Without the image, xtask skips the scenario, so it's in no CI list. It needs VT-x, as the other child scenarios do |
+| `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule. So far, a child boots from the image that `tools\new-windows-image.ps1` installs ([Windows images](windows-images.md)), which the scenario's `[local-disk]` gives the root, until SAC starts on its COM1; `hvctl stop` stops it. `child-linux`'s driver runs it, and fails the run if the partition restarts, which it does on a reset (`on_reset`). Without the image, xtask skips the scenario, so it's in no CI list. It needs VT-x, as the other child scenarios do. The install and the first boot under hv are deferred to v2 (owner, 2026-12-18; #2069), so it hasn't run |
 
 ## Fixtures
 
 - **ACPI tables** from QEMU's q35 machine with `intel-iommu`, and from real hardware: the bare-metal test machine
-  once it's available, and the development host's tables captured on Windows with ACPICA's `acpidump`, which needs
-  administrator rights and may not show DMAR while Hyper-V runs.
+  once it's available, which is deferred to v2 (#2053), and the development host's tables captured on Windows with
+  ACPICA's `acpidump`, which needs administrator rights and may not show DMAR while Hyper-V runs.
 - **Memory maps** from QEMU and from real hardware, for the frame ownership tests.
 - Fixtures from real hardware identify the machine: OEM IDs, model strings, serial numbers. The repository is
   public, so a real-hardware fixture is committed only after scrubbing: identifying strings replaced, and checksums

@@ -1182,7 +1182,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   two threads of one core (#2521).
 - **Liveness and timing** are out of scope: lock fairness, the end of a shootdown's wait, and whether the INIT and
   SIPI states and the root's CR0 mode switches pass the checks.
-- **Validation on hardware.** On real nested VT-x (an Intel host, 2026-12-04 and 2026-12-05): Linux, Linux SMP, Azure
+- **Validation on hardware.** So far nested runs only, and none counts as a physical check, which v2 makes (owner,
+  2026-12-18). On nested VT-x under WHPX (an Intel host, 2026-12-04 and 2026-12-05): Linux, Linux SMP, Azure
   Linux and concurrent children run under hv with the DispatchVp chain on main, and so does hvdrv's stress run, now a
   repository scenario (`hvdrv-stress`, #1747, hvdrv-module), which the KVM lane runs; the
   root's Azure Linux boot passes, with CPU offline and online; of child-tests' five scenarios, lifecycle-churn,
@@ -1203,7 +1204,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   #2070); its AMD jobs also run svm-guest, svm-root-smoke, and svm-child-smoke. The entry-check model has no
   real-CPU probe, VT-d takeover is unvalidated on bare metal, where hv refuses to start if the firmware's invalidation
   queue won't stop (#990, owner-confirmed on 2026-12-03), and the ACPI layouts are checked against QEMU's fixtures
-  only. These wait for the test machine, which isn't named yet (#2053). The owner approved a plan for it on
+  only. These wait for the test machine, and physical validation is deferred to v2 (owner, 2026-12-18), so they stay
+  unverified until then (#2053, #2111). The owner approved a plan for it on
   2026-12-04: a USB stick that runs each iteration's experiments
   unattended, under one standing approval per iteration (docs/bare-metal.md's safety rules and unattended runs, #1353,
   #1360), and nothing boots real hardware until the owner approves an iteration. The plan changes no theorem's
