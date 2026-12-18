@@ -94,7 +94,7 @@ use regs::spec::{
     lemma_refreshed_side, new_vp, refreshed, refreshed_b, refreshed_side, side_base,
 };
 #[cfg(verus_only)]
-use spec::{distinct, frame_set, keeps_of, side_view, side_wf, unclaimed, with_frames};
+use spec::{distinct, frame_set, keeps_of, sealed, side_view, side_wf, unclaimed, with_frames};
 #[cfg(verus_only)]
 use xsave::spec::{features_ok, lemma_limits_features};
 
@@ -269,8 +269,12 @@ fn side<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
         forall|ev: Event| #[trigger] r.1@.events.contains(ev) ==> from_child(ev, p),
         final(mark).instance_id() == s.apic_id(),
         final(mark).value() == marks(r.1@),
-        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id() && t.value(),
+        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
+        sealed(final(seal)@),
 {
+    proof {
+        reveal(sealed);
+    }
     let (lock, history) = s.local();
     proof {
         proofs::lemma_key(lock.pred().vp.partition, lock.pred().vp.index, p, i);
@@ -346,9 +350,13 @@ fn side_values<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 's
         forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> from_child(ev, p),
         final(mark).instance_id() == s.apic_id(),
         final(mark).value() == marks(r.2@),
-        old(seal)@->Some_0.value() ==> keeps(old(mark).value(), r.2@),
-        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id() && t.value(),
+        sealed(old(seal)@) ==> keeps(old(mark).value(), r.2@),
+        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
+        sealed(final(seal)@),
 {
+    proof {
+        reveal(sealed);
+    }
     let (lock, history) = s.local();
     let tracked mut t = seal.borrow_mut().tracked_take();
     let (read, Tracked(found)) = crate::apic::regs::read(
@@ -385,7 +393,8 @@ fn side_values<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 's
 /// sources that hv-spec permits at the VP; the found one's events are tied. As in `side`, a slot
 /// that holds no side contradicts the port, and the deadline comes with CR8, and the hold marks
 /// the side that it left with the VP's `mark`. It writes the side with the VP's `seal` of it, and
-/// seals it again: as in `side_values`, a side that the port sealed kept the mark.
+/// seals it again: as in `side_values`, a side that the port sealed kept the mark, which only a
+/// caller that passes `shut` gets, as only a shut-down VP's view needs it.
 #[allow(clippy::too_many_arguments, reason = "the side's slot, the VP, the write, mark and seal")]
 fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static>(
     s: &'static Slot<Record<B>, M>,
@@ -393,6 +402,7 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
     Ghost(i): Ghost<nat>,
     entries: &[(u32, u128)],
     width: u64,
+    Ghost(shut): Ghost<bool>,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
     seal: &mut Tracked<Option<LocalHistory::sealed>>,
 ) -> (r: (bool, Cached, Ghost<LocalView>, Ghost<LocalView>))
@@ -417,9 +427,13 @@ fn side_write<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
         forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> !(ev.source is Pic),
         final(mark).instance_id() == s.apic_id(),
         final(mark).value() == marks(r.3@),
-        old(seal)@->Some_0.value() ==> keeps(old(mark).value(), r.2@),
-        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id() && t.value(),
+        shut && sealed(old(seal)@) ==> keeps(old(mark).value(), r.2@),
+        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
+        sealed(final(seal)@),
 {
+    proof {
+        reveal(sealed);
+    }
     let (lock, history) = s.local();
     let tracked mut t = seal.borrow_mut().tracked_take();
     let (wrote, Tracked(seen)) = crate::apic::regs::write(
@@ -481,9 +495,13 @@ fn side_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'st
         forall|ev: Event| #[trigger] r.2@.events.contains(ev) ==> from_child(ev, p),
         final(mark).instance_id() == s.apic_id(),
         final(mark).value() == marks(r.2@),
-        old(seal)@->Some_0.value() ==> keeps(old(mark).value(), r.2@),
-        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id() && t.value(),
+        sealed(old(seal)@) ==> keeps(old(mark).value(), r.2@),
+        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
+        sealed(final(seal)@),
 {
+    proof {
+        reveal(sealed);
+    }
     let (lock, history) = s.local();
     let tracked mut t = seal.borrow_mut().tracked_take();
     let (read, Tracked(found)) = crate::apic::state::read(
@@ -552,9 +570,13 @@ fn side_set_state<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> +
         forall|ev: Event| #[trigger] r.3@.events.contains(ev) ==> from_child(ev, p),
         final(mark).instance_id() == s.apic_id(),
         final(mark).value() == marks(r.3@),
-        old(seal)@->Some_0.value() ==> keeps(old(mark).value(), r.2@),
-        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id() && t.value(),
+        sealed(old(seal)@) ==> keeps(old(mark).value(), r.2@),
+        final(seal)@ matches Some(t) && t.instance_id() == s.apic_id(),
+        sealed(final(seal)@),
 {
+    proof {
+        reveal(sealed);
+    }
     let (lock, history) = s.local();
     let tracked mut t = seal.borrow_mut().tracked_take();
     let (wrote, Tracked(seen)) = crate::apic::state::write(
@@ -2588,6 +2610,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 Ghost(i as nat),
                 entries,
                 width,
+                Ghost(shut),
                 Tracked(e.mark.borrow_mut()),
                 &mut e.seal,
             ),

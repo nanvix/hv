@@ -69,6 +69,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             assert(before.present(p as nat, i as nat));
             assert(before.entry_wf(p as nat, i as nat));
             super::proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+            reveal(super::spec::sealed);
         }
         let k = key(p, i);
         let e = self.entries[k].as_mut().unwrap();

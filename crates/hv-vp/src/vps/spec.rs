@@ -68,6 +68,14 @@ pub open spec fn side_wf(side: Option<Local>, apic: bool, p: nat) -> bool {
     &&& side matches Some(l) ==> tied(l) && sourced(l.events@, p)
 }
 
+/// The seal of an APIC side (`apic::history::LocalHistory::sealed`) that an entry keeps, `seal`, is
+/// there, and sealed. It's opaque, so that the port's proofs that keep an entry's seal don't
+/// unfold the token's value.
+#[verifier::opaque]
+pub open spec fn sealed(seal: Option<LocalHistory::sealed>) -> bool {
+    seal matches Some(t) && t.value()
+}
+
 /// The view of a stage B VP whose partition is in setup, with registers `regs` and activity
 /// `activity`, holds the APIC side that its record holds, `side`: its registers hold the side as
 /// hv-spec's model reads them (`apic::regs::spec::reads_side`), and its activity is the side's.
@@ -261,7 +269,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             && !e.stale)) ==> {
             &&& e.mark@.value().events == vp.events
             &&& vp.activity is Shutdown ==> !(e.mark@.value().activity is Halted)
-            &&& e.seal@ is Some && e.seal@->Some_0.value()
+            &&& sealed(e.seal@)
         }
     }
 
