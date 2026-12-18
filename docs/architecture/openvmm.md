@@ -307,11 +307,11 @@ through exits. Either way the guest sees the same values.
   under nested virtualization too, so there is no floor by default.
 - **No remedy for a slow host:** where a child's exits make a tick outlast a short period, a UEFI child's ticks nest
   in its firmware until its DXE stack overflows. A floor only makes the nesting less likely: on a nested Intel host,
-  the Azure Linux child failed with a floor of 50 ms and with one of 1000 ms, which only delayed the failure, and no
-  value is known to be enough (#2108). The cause is the firmware's timer path. mu_msvm acknowledges a tick before it
-  handles it, and turns interrupts back on while it runs the tick's timer events, without nested-interrupt
-  protection like OVMF's NestedInterruptTplLib; and a tick's path is stack-heavy, with one frame of about 20 KiB.
-  The overflow is the same under SVM (#2372).
+  the Azure Linux child's firmware still overflowed its stack with a floor of 50 ms, and with one of 1000 ms the child
+  still failed later in DXE, its exception unlogged, so no value is known to be enough (#2108). The cause is the
+  firmware's timer path. mu_msvm acknowledges a tick before it handles it, and turns interrupts back on while it runs
+  the tick's timer events, without nested-interrupt protection like OVMF's NestedInterruptTplLib; and a tick's path
+  is stack-heavy, with one frame of about 20 KiB. The overflow is the same under SVM (#2372).
 
 The rest of the interface's fast paths come later ([enlightenments](enlightenments.md)).
 
