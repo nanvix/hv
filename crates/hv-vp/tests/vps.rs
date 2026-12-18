@@ -337,7 +337,7 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
 #[test]
 fn the_hypercall_page_is_stored_word_by_word_from_the_first() {
     let (port, _, frames) = port(0..0);
-    port.write_hypercall_page(&frames, 9);
+    port.write_hypercall_page(&frames, 9, Ghost::assume_new(), Ghost::assume_new());
     let code = tlfs::hypercall_code(tlfs::VMCALL);
     let mut bytes = [tlfs::INT3; 4096];
     bytes[..code.len()].copy_from_slice(&code);
@@ -357,9 +357,25 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
     // A page at root page 5, a write that disables it, which writes no page, and one at 6. The
     // port writes each page before the directory's words take its MSR, so that a VP that reads the
     // MSR there finds the page written.
-    port.set_page_msrs(&frames, P, (0, 0), 0x5001, Some(5), None);
-    port.set_page_msrs(&frames, P, (0, 0), 0x5000, None, None);
-    port.set_page_msrs(&frames, P, (0, 0), 0x6001, Some(6), None);
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0, 0),
+        0x5001,
+        Some(5),
+        None,
+        Ghost::assume_new(),
+    );
+    port.set_page_msrs(&frames, P, (0, 0), 0x5000, None, None, Ghost::assume_new());
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0, 0),
+        0x6001,
+        Some(6),
+        None,
+        Ghost::assume_new(),
+    );
     assert_eq!(TSC_PAGES.take(), [(5, 1, scale, 0), (6, 2, scale, 0x5000)]);
     assert_eq!(port.tsc_page_msr(P), 0x6001);
     assert_eq!(directory.reference_tsc(P.into()), 0x6001);
@@ -367,7 +383,15 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
     // page, as the partition table's callers do: the MSR and its mirror stay, no page is written,
     // and the next page takes the next sequence number.
     let page = (0x8100_0000_0000_0000, 0x1001);
-    port.set_page_msrs(&frames, P, page, port.tsc_page_msr(P), None, None);
+    port.set_page_msrs(
+        &frames,
+        P,
+        page,
+        port.tsc_page_msr(P),
+        None,
+        None,
+        Ghost::assume_new(),
+    );
     assert!(TSC_PAGES.take().is_empty());
     assert_eq!(
         (
@@ -377,7 +401,7 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         ),
         (page, 0x6001, 0x6001)
     );
-    port.set_page_msrs(&frames, P, page, 0x6001, Some(6), None);
+    port.set_page_msrs(&frames, P, page, 0x6001, Some(6), None, Ghost::assume_new());
     assert_eq!(TSC_PAGES.take(), [(6, 3, scale, 0x6001)]);
     // A new child in the slot starts over.
     port.close(P);
@@ -386,7 +410,15 @@ fn each_reference_tsc_page_takes_the_partitions_next_sequence() {
         (port.tsc_page_msr(P), directory.reference_tsc(P.into())),
         (0, 0)
     );
-    port.set_page_msrs(&frames, P, (0, 0), 0x7001, Some(7), None);
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0, 0),
+        0x7001,
+        Some(7),
+        None,
+        Ghost::assume_new(),
+    );
     assert_eq!(TSC_PAGES.take(), [(7, 1, scale, 0)]);
 }
 
@@ -483,6 +515,7 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
         0,
         None,
         Some(300),
+        Ghost::assume_new(),
     );
     assert_eq!(directory.tsc_offset(P.into()), 300);
     assert_eq!(REARMS.take(), [1 << 1, 0]);
@@ -493,6 +526,7 @@ fn a_changed_offset_rearms_only_this_partitions_running_stage_b_vps() {
         0,
         None,
         Some(300),
+        Ghost::assume_new(),
     );
     assert_eq!(REARMS.take(), [0, 0]);
     b0.park(c0);
@@ -601,7 +635,15 @@ fn empty_destinations_belong_to_one_lifetime_of_one_child() {
 fn a_childs_hypercall_page_msrs_start_cleared_and_the_directory_mirrors_them() {
     let (mut port, directory, frames) = port([]);
     assert_eq!(port.page_msrs(P), (0, 0));
-    port.set_page_msrs(&frames, P, (0x8100_0000_0000_0000, 0x1001), 0, None, None);
+    port.set_page_msrs(
+        &frames,
+        P,
+        (0x8100_0000_0000_0000, 0x1001),
+        0,
+        None,
+        None,
+        Ghost::assume_new(),
+    );
     assert_eq!(port.page_msrs(P), (0x8100_0000_0000_0000, 0x1001));
     // DispatchVp reads the directory's copy without the lock.
     let mirror = |d: &VpDirectory| (d.guest_os_id(P.into()), d.hypercall_msr(P.into()));
