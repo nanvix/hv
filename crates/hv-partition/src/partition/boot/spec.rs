@@ -114,6 +114,24 @@ impl Boot {
         }
     }
 
+    /// What the record's state has of boot's parameters, those that `Partitions::new`'s refinement
+    /// takes: the record's frames, cap, generations, CPUs, enterable states, frame of all ones,
+    /// ECAM frame, and hidden functions, and the fast paths at its TSC's frequency, with no APIC of
+    /// the root's.
+    pub open spec fn starts(self, s: State) -> bool {
+        &&& s.frames == self.frames
+        &&& s.platform.partition_cap == self.cap
+        &&& s.last_gen == self.last
+        &&& s.partitions[ROOT].ept_gen == self.root_gen
+        &&& s.cpus.dom() == Set::<nat>::range(0, self.ids.len())
+        &&& s.platform.fast_paths == fast_paths_at(self.tsc_hz as nat)
+        &&& !s.platform.apic
+        &&& s.platform.enterable == self.enterable
+        &&& s.platform.ones == frame_of(self.ones)
+        &&& s.platform.ecam == frame_of(self.ecam)
+        &&& s.platform.root_intercepts.hidden == self.io.hidden@.map_values(|d: u16| d as nat)
+    }
+
     /// What boot's checks establish, each from where it comes:
     /// - every frame is hv's, the root's, or reserved: hv-mm's `FrameTable::from_platform`;
     /// - the frame of all ones and the hidden functions' ECAM pages are as hv-spec's initial
@@ -151,7 +169,8 @@ impl Boot {
 
     /// What the record rests on that no check establishes: `cores` maps each CPU that hv runs on
     /// to its physical core, and threads of one core have x2APIC IDs that agree above the bits
-    /// that number a core's threads, where CPUID gives them (SDM Vol. 3A §11.9).
+    /// that number a core's threads, where CPUID gives them (SDM Vol. 3A §11.9; AMD's APM Vol. 3,
+    /// §E.3.8, defines CPUID leaf 0x0B's shift alike).
     pub open spec fn topology(self) -> bool {
         &&& self.cores.dom() == self.cpus()
         &&& forall|c: CpuId, d: CpuId|
