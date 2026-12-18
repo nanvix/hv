@@ -10,7 +10,8 @@
 //!   the VP wrote them;
 //! - its read of AMD's `SYSCFG` returns 0 where hv runs children under SVM, and raises #GP under
 //!   VMX;
-//! - its write of an undefined memory type to `IA32_MTRR_DEF_TYPE` raises #GP and changes nothing;
+//! - its write of an undefined memory type to `IA32_MTRR_DEF_TYPE` raises #GP and changes nothing,
+//!   and its writes of `IA32_MTRRCAP` and `SYSCFG` raise #GP on both backends;
 //! - its read of `IA32_MTRR_DEF_TYPE` returns the value that SetVpRegisters set.
 //!
 //! The VP's code is a `wrmsr` and a `rdmsr`, which writes the value that it reads to a port. Each
@@ -18,6 +19,12 @@
 //! through the reset vector, whose jump gives CS a base of 0. Where hv would wrongly let an
 //! instruction through, the code goes on to write to the port rather than spin, so the dispatch
 //! ends and the check fails.
+//!
+//! For `IA32_MTRRCAP`, for `SYSCFG`'s 0 under SVM, and for the #GP of their writes, the case shows
+//! only that no exit reached the VMM: under KVM, a native access gives the same results. What
+//! attributes the answers to hv is `SYSCFG`'s #GP under VMX, and the root's reads and sets of the
+//! MTRRs through GetVpRegisters and SetVpRegisters. That the accesses reach hv rather than run
+//! natively rests on verification (hv-vp's `switch::proofs::lemma_policy_exits`).
 
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::memory::Access;
@@ -222,7 +229,9 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
 }
 
 /// The VP's read of IA32_MTRRCAP, and its writes and reads of IA32_MTRR_DEF_TYPE and
-/// IA32_MTRR_PHYSMASK1, run in hv, and GetVpRegisters reads the two MTRRs as the VP wrote them.
+/// IA32_MTRR_PHYSMASK1, don't exit to the VMM, and GetVpRegisters reads the two MTRRs as the VP
+/// wrote them, which attributes the writes to hv. IA32_MTRRCAP's 508h shows only that no exit
+/// reached the VMM: a native read under KVM gives the same value.
 fn answered(h: &mut Harness, child: u64) {
     RUN.set_gp([(1, MTRRCAP_MSR), (4, STACK)]);
     let cap = read(child);
@@ -247,7 +256,9 @@ fn answered(h: &mut Harness, child: u64) {
 }
 
 /// The VP's read of SYSCFG returns 0 where hv runs children under SVM, on AMD's and Hygon's
-/// processors, and raises #GP under VMX, on Intel's, as OpenVMM's backend answers it.
+/// processors, and raises #GP under VMX, on Intel's, as OpenVMM's backend answers it. The #GP
+/// attributes the answer to hv; the 0 shows only that no exit reached the VMM, since a native read
+/// under KVM gives the same value.
 fn syscfg(h: &mut Harness, child: u64) {
     enter(SYSCFG_MSR, None);
     if x86::vmmcall() {
@@ -261,7 +272,8 @@ fn syscfg(h: &mut Harness, child: u64) {
 }
 
 /// The VP's write of a memory type that the MTRRs don't take to IA32_MTRR_DEF_TYPE raises #GP, and
-/// the MTRR keeps its value.
+/// the MTRR keeps its value; and its writes of IA32_MTRRCAP and SYSCFG, even of the values that it
+/// reads, raise #GP on both backends.
 fn refused(h: &mut Harness, child: u64) {
     enter(DEF_TYPE_MSR, Some(UNDEFINED_DEF_TYPE));
     h.check(
@@ -269,6 +281,10 @@ fn refused(h: &mut Harness, child: u64) {
          nothing",
         faulted(child) && register(child, RegisterName::MTRR_DEF_TYPE) == Ok(DEF_TYPE),
     );
+    enter(MTRRCAP_MSR, Some(MTRRCAP));
+    h.check("a VP's write of IA32_MTRRCAP raises #GP", faulted(child));
+    enter(SYSCFG_MSR, Some(0));
+    h.check("a VP's write of SYSCFG raises #GP", faulted(child));
 }
 
 /// SetVpRegisters sets IA32_MTRR_DEF_TYPE, and the VP's next read returns that value.
