@@ -53,7 +53,7 @@ use hv_spec::hypercall::supported_cpuid;
 use hv_spec::hypercall::vp::{cpuid_reset_regs, page_registers};
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
-use hv_spec::prim::{Frame, Regs};
+use hv_spec::prim::{Frame, Gfn, Mapping, Regs};
 use hv_spec::state::{Activity, Receipt, Vp};
 #[cfg(verus_only)]
 use hv_spec::state::{Backend, CpuidKey, Event, FrameState, HypercallPage, IrqSource};
@@ -2943,7 +2943,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         reference_tsc: u64,
         tsc_page: Option<u64>,
         offset: Option<u64>,
+        aspace: Ghost<Map<Gfn, Mapping>>,
     ) -> (r: Option<Stores>) {
+        let _ = aspace;
         let ghost before = *self;
         let mut msrs = self.pages[p as usize];
         let mut stores = None;
@@ -3315,8 +3317,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         M::read_root(page, out);
     }
 
-    fn write_hypercall_page(&self, frames: &Frames, page: u64) -> (r: Stores) {
-        let _ = frames;
+    fn write_hypercall_page(
+        &self,
+        frames: &Frames,
+        page: u64,
+        aspace: Ghost<Map<Gfn, Mapping>>,
+        msr: Ghost<nat>,
+    ) -> (r: Stores) {
+        let _ = (frames, aspace, msr);
         // SAFETY: the partition table checked that `page` is the root's RAM.
         unsafe { pages::write_hypercall_page::<B, M>(page) }
     }

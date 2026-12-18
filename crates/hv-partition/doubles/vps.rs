@@ -26,8 +26,9 @@ use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
 use hv_partition::ports::vps::*;
 use hv_partition::ports::{AddressSpace, NoMemory, Stores};
+use hv_spec::prim::{Gfn, Mapping};
 use hv_spec::state::{Receipt, Vp};
-use vstd::prelude::{Ghost, Seq};
+use vstd::prelude::{Ghost, Map, Seq, nat};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and the root of its child's nested tables.
@@ -605,7 +606,13 @@ impl Vps for Directory {
         *out = self.root.borrow().get(&page).copied().unwrap_or([0; 4096]);
     }
 
-    fn write_hypercall_page(&self, _frames: &Frames, page: u64) -> Stores {
+    fn write_hypercall_page(
+        &self,
+        _frames: &Frames,
+        page: u64,
+        _aspace: Ghost<Map<Gfn, Mapping>>,
+        _msr: Ghost<nat>,
+    ) -> Stores {
         let code = tlfs::hypercall_code(tlfs::VMCALL);
         let mut bytes = [tlfs::INT3; 4096];
         bytes[..code.len()].copy_from_slice(&code);
@@ -731,6 +738,7 @@ impl Vps for Directory {
         reference_tsc: u64,
         tsc_page: Option<u64>,
         offset: Option<u64>,
+        _aspace: Ghost<Map<Gfn, Mapping>>,
     ) -> Option<Stores> {
         assert!(self.phases.contains_key(&p));
         if let Some(tsc_page) = tsc_page {

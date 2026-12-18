@@ -13,7 +13,9 @@
 use super::spec::mapped_writable;
 use super::*;
 #[cfg(verus_only)]
-use crate::ports::spec::root_page;
+use crate::ports::spec::{
+    hypercall_frame, lemma_hypercall_frame, lemma_tsc_frame, root_page, tsc_frame,
+};
 use hv_abi_verus::policy::hypercall_msr::{ENABLE, LOCKED, PAGE_SHIFT, RESERVED};
 use hv_abi_verus::policy::reference_tsc_msr;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC};
@@ -205,7 +207,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
             match self.page_target(p, old, value, pre) {
                 Ok(Some(frame)) => {
-                    self.vps.write_hypercall_page(&self.frames, frame);
+                    let ghost aspace = pre@.partitions[p as nat].aspace;
+                    assert(hypercall_frame(aspace, value as nat, frame as nat)) by {
+                        lemma_hypercall_frame(aspace, value as nat, frame as nat);
+                    }
+                    self.vps.write_hypercall_page(
+                        &self.frames,
+                        frame,
+                        Ghost(aspace),
+                        Ghost(value as nat),
+                    );
                 },
                 Ok(None) => {},
                 Err(()) => return (false, pre),
@@ -213,8 +224,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let reference_tsc = self.vps.tsc_page_msr(slot);
         let ghost before = *self;
+        proof {
+            lemma_tsc_frame(pre@.partitions[p as nat].aspace, reference_tsc as nat, None);
+        }
         if msr == MSR_GUEST_OS_ID {
-            self.vps.set_page_msrs(&self.frames, slot, (value, old), reference_tsc, None, None);
+            self.vps.set_page_msrs(
+                &self.frames,
+                slot,
+                (value, old),
+                reference_tsc,
+                None,
+                None,
+                Ghost(pre@.partitions[p as nat].aspace),
+            );
         } else {
             self.vps.set_page_msrs(
                 &self.frames,
@@ -223,6 +245,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 reference_tsc,
                 None,
                 None,
+                Ghost(pre@.partitions[p as nat].aspace),
             );
         }
         let ghost page = self.vps.hypercall_page(p as nat);
@@ -287,7 +310,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         };
         let msrs = self.vps.page_msrs(slot);
         let ghost before = *self;
-        self.vps.set_page_msrs(&self.frames, slot, msrs, value, page, None);
+        let ghost aspace = pre@.partitions[p as nat].aspace;
+        assert(tsc_frame(aspace, value as nat, page)) by {
+            lemma_tsc_frame(aspace, value as nat, page);
+        }
+        self.vps.set_page_msrs(&self.frames, slot, msrs, value, page, None, Ghost(aspace));
         let ghost page = self.vps.hypercall_page(p as nat);
         proof {
             proofs::lemma_page_set(before, *self, pre@, p as nat, page);
@@ -327,7 +354,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         match self.page_target(p, old, msr, _pre) {
             Ok(Some(page)) => {
-                self.vps.write_hypercall_page(&self.frames, page);
+                let ghost aspace = _pre@.partitions[p as nat].aspace;
+                assert(hypercall_frame(aspace, msr as nat, page as nat)) by {
+                    lemma_hypercall_frame(aspace, msr as nat, page as nat);
+                }
+                self.vps.write_hypercall_page(&self.frames, page, Ghost(aspace), Ghost(msr as nat));
                 true
             },
             Ok(None) => true,

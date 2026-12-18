@@ -51,6 +51,7 @@ use hv_spec::hypercall::translate;
 use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, page_registers, pkru_saved};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, RegId, Regs, VpRef};
+use hv_spec::prim::{Gfn, Mapping};
 #[cfg(verus_only)]
 use hv_spec::state::{
     Activity, Backend, CpuidKey, Event, HypercallPage, IrqSource, Phase, RunState,
@@ -64,7 +65,8 @@ use super::spec::{
 };
 #[cfg(verus_only)]
 use super::spec::{
-    cpuid_of, keeps_page_of, keeps_tsc_page_of, msr_set, pool_of, retabled, root_page,
+    cpuid_of, hypercall_frame, keeps_page_of, keeps_tsc_page_of, msr_set, pool_of, retabled,
+    root_page, tsc_frame,
 };
 use super::{AddressSpace, NoMemory, Stores};
 #[cfg(verus_only)]
@@ -1061,16 +1063,24 @@ pub trait Vps: Sized {
             root_page(frames@, page as nat),
     ;
 
-    /// Writes the hypercall page over root page `page`, by page number, which is the root's RAM: the
-    /// code that a child's guest finds in the page that it enables (hv-abi's
-    /// `tlfs::hypercall_code`, with the processor's hypercall instruction, then INT3s). It returns
-    /// the evidence of the 8-byte stores that it made there, in order (hv-spec's
-    /// `pages::hypercall_stores`), which leave the page holding those bytes, whatever it held
-    /// before (`pages::proofs::lemma_hypercall_stores`). The guest may overwrite them later, so the
-    /// model's state doesn't hold them.
-    fn write_hypercall_page(&self, frames: &Frames, page: u64) -> (r: Stores)
+    /// Writes the hypercall page over root page `page`, by page number, which is the root's RAM and
+    /// the frame that the child whose address space is `aspace` maps with write access at the guest
+    /// page that hypercall MSR value `msr` names (`spec::hypercall_frame`): the code that a child's
+    /// guest finds in the page that it enables (hv-abi's `tlfs::hypercall_code`, with the
+    /// processor's hypercall instruction, then INT3s). It returns the evidence of the 8-byte stores
+    /// that it made there, in order (hv-spec's `pages::hypercall_stores`), which leave the page
+    /// holding those bytes, whatever it held before (`pages::proofs::lemma_hypercall_stores`). The
+    /// guest may overwrite them later, so the model's state doesn't hold them.
+    fn write_hypercall_page(
+        &self,
+        frames: &Frames,
+        page: u64,
+        aspace: Ghost<Map<Gfn, Mapping>>,
+        msr: Ghost<nat>,
+    ) -> (r: Stores)
         requires
             root_page(frames@, page as nat),
+            hypercall_frame(aspace@, msr@, page as nat),
         ensures
             r.page() == page,
             r.log() == pages::hypercall_stores(pages::hypercall_instruction(Self::backend())),
@@ -1214,14 +1224,19 @@ pub trait Vps: Sized {
     /// Sets child `p`'s synthetic MSRs, which its VPs' dispatches read from then on: the hypercall
     /// page's, `page`, the guest OS ID and the hypercall MSR, and the reference TSC MSR,
     /// `reference_tsc`; and its TSC offset to `offset`, if given. It first writes the reference TSC
-    /// page over root page `tsc_page`, by page number, if any, which is the root's RAM: the
-    /// partition's next sequence number, the scale for the TSC's frequency, and an offset of 0
-    /// (hv-abi's `tlfs::ReferenceTscPage`). It returns the evidence of the 8-byte stores that it
-    /// made there, in order (hv-spec's `pages::tsc_stores`): the invalid sequence number first and
-    /// the new one, which is valid, last, which leave the page holding them, whatever it held
-    /// before (`pages::proofs::lemma_tsc_stores`). Then one write, which the dispatches see whole,
-    /// stores the MSRs and the offset. The guest may overwrite the page later, so the model's state
-    /// doesn't hold it.
+    /// page over root page `tsc_page`, by page number, if any, which is the root's RAM and the frame
+    /// that the child whose address space is `aspace` maps with write access at the guest page that
+    /// `reference_tsc` names (`spec::tsc_frame`): the partition's next sequence number, the scale
+    /// for the TSC's frequency, and an offset of 0 (hv-abi's `tlfs::ReferenceTscPage`). It returns
+    /// the evidence of the 8-byte stores that it made there, in order (hv-spec's `pages::tsc_stores`):
+    /// the invalid sequence number first and the new one, which is valid, last, which leave the page
+    /// holding them, whatever it held before (`pages::proofs::lemma_tsc_stores`). Then one write,
+    /// which the dispatches see whole, stores the MSRs and the offset. The guest may overwrite the
+    /// page later, so the model's state doesn't hold it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the MSRs, the TSC page and offset, and the address space that maps the page"
+    )]
     fn set_page_msrs(
         &mut self,
         frames: &Frames,
@@ -1230,11 +1245,13 @@ pub trait Vps: Sized {
         reference_tsc: u64,
         tsc_page: Option<u64>,
         offset: Option<u64>,
+        aspace: Ghost<Map<Gfn, Mapping>>,
     ) -> (r: Option<Stores>)
         requires
             old(self).wf(),
             old(self).phase(p as nat) is Some,
             tsc_page matches Some(f) ==> root_page(frames@, f as nat),
+            tsc_frame(aspace@, reference_tsc as nat, tsc_page),
         ensures
             tsc_page is None <==> r is None,
             r matches Some(s) ==> tsc_page == Some(s.page()) && exists|sequence: u32, scale: u64|

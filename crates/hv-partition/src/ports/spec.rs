@@ -6,6 +6,8 @@ use hv_spec::abi::apic::{derived, kept, set_irr};
 use hv_spec::abi::decode::vp::{apic_entry, known_register};
 use hv_spec::abi::registers::pending_external;
 use hv_spec::abi::{reg, reg_value, value_valid};
+use hv_spec::exit::page_gfn;
+use hv_spec::exit::time::tsc_page_gfn;
 use hv_spec::hypercall::vp::{page_registers, unlatched};
 use hv_spec::prim::*;
 use hv_spec::state::*;
@@ -33,6 +35,50 @@ pub open spec fn pool_of(m: Map<Frame, FrameState>, p: PartitionId) -> Set<Frame
 /// hv may copy a page that the root lists from it, or into it.
 pub open spec fn root_page(m: Map<Frame, FrameState>, f: Frame) -> bool {
     m.contains_key(f) && (m[f] is Root || m[f] is Shared)
+}
+
+/// Frame `f` is the one that a child whose address space is `aspace` maps with write access at the
+/// guest page that hypercall MSR value `msr` names (as `partition::spec::mapped_writable` says of
+/// the child): where the VP port's `write_hypercall_page` may write the page. It takes the address
+/// space, not the child, and is closed, so that the port's queries take neither hv-spec's
+/// `Partition` nor the definition (#2370); `lemma_hypercall_frame` establishes it.
+pub closed spec fn hypercall_frame(aspace: Map<Gfn, Mapping>, msr: nat, f: Frame) -> bool {
+    writable_at(aspace, page_gfn(msr), f)
+}
+
+/// Frame `page`, if any, is the one that a child whose address space is `aspace` maps with write
+/// access at the guest page that reference TSC MSR value `msr` names: where the VP port's
+/// `set_page_msrs` may write the reference TSC page. Closed, as `hypercall_frame` is;
+/// `lemma_tsc_frame` establishes it.
+pub closed spec fn tsc_frame(aspace: Map<Gfn, Mapping>, msr: nat, page: Option<u64>) -> bool {
+    page matches Some(f) ==> writable_at(aspace, tsc_page_gfn(msr), f as nat)
+}
+
+/// `aspace` maps guest page `gfn` to frame `f` with write access.
+pub open spec fn writable_at(aspace: Map<Gfn, Mapping>, gfn: Gfn, f: Frame) -> bool {
+    &&& aspace.contains_key(gfn)
+    &&& aspace[gfn].frame == f
+    &&& aspace[gfn].perms.write
+}
+
+/// The frame that `aspace` maps with write access at the guest page that hypercall MSR value `msr`
+/// names is where `write_hypercall_page` may write the page.
+pub proof fn lemma_hypercall_frame(aspace: Map<Gfn, Mapping>, msr: nat, f: Frame)
+    requires
+        writable_at(aspace, page_gfn(msr), f),
+    ensures
+        hypercall_frame(aspace, msr, f),
+{
+}
+
+/// The frame that `aspace` maps with write access at the guest page that reference TSC MSR value
+/// `msr` names is where `set_page_msrs` may write the reference TSC page.
+pub proof fn lemma_tsc_frame(aspace: Map<Gfn, Mapping>, msr: nat, page: Option<u64>)
+    requires
+        page matches Some(f) ==> writable_at(aspace, tsc_page_gfn(msr), f as nat),
+    ensures
+        tsc_frame(aspace, msr, page),
+{
 }
 
 /// hv keeps the hypercall page of a child whose VMM set MSR policy `msrs`, if any (hv-spec's

@@ -17,7 +17,10 @@ use super::spec::{
 };
 use crate::ports::Vps;
 #[cfg(verus_only)]
-use crate::ports::spec::{origin_kept, set_regs, stage_b};
+use crate::ports::spec::{
+    hypercall_frame, lemma_hypercall_frame, lemma_tsc_frame, origin_kept, set_regs, stage_b,
+    tsc_frame,
+};
 use crate::ports::vps::{GUEST_OS_ID, HYPERCALL, INTERRUPT_STATE, REFERENCE_TSC, TSC};
 #[cfg(verus_only)]
 use hv_abi_verus::register::register_name as name;
@@ -517,7 +520,8 @@ pub fn write<V: Vps>(
 /// `target`, and the reference TSC page over root page `tsc_target`, if the pairs move them
 /// (`Ok(Some(_))`), first: each the frame that the child, `part`, maps with write access at the
 /// guest page that `regs` names in the page's MSR (`targets_mapped`), which this hands to the
-/// port's writer unchanged. The TSC offset goes to `offset`, if the call sets the TSC, in the same
+/// port's writer unchanged, as the writer requires (`ports::spec::hypercall_frame`,
+/// `ports::spec::tsc_frame`). The TSC offset goes to `offset`, if the call sets the TSC, in the same
 /// write as the MSRs, which the child's dispatches see whole. A call that sets none of them keeps
 /// them. Both stages' writers call it, so that the pages' cases are a query of their own (#2354).
 #[allow(clippy::too_many_arguments, reason = "the pairs' MSRs, both pages' targets and the child that maps them, and the TSC offset")]
@@ -569,7 +573,12 @@ pub fn write_page_regs<V: Vps>(
         reveal(targets_rooted);
     }
     if let Ok(Some(frame)) = target {
-        vps.write_hypercall_page(frames, frame);
+        let ghost msr = regs[HYPERCALL as nat] as nat;
+        assert(hypercall_frame(part.aspace, msr, frame as nat)) by {
+            reveal(targets_mapped);
+            lemma_hypercall_frame(part.aspace, msr, frame as nat);
+        }
+        vps.write_hypercall_page(frames, frame, Ghost(part.aspace), Ghost(msr));
     }
     let tsc_page = match tsc_target {
         Ok(Some(page)) => Some(page),
@@ -594,7 +603,11 @@ pub fn write_page_regs<V: Vps>(
         Some(value) => value as u64,
         None => vps.tsc_page_msr(p),
     };
-    vps.set_page_msrs(frames, p, (id, msr), reference_tsc, tsc_page, offset);
+    assert(tsc_frame(part.aspace, reference_tsc as nat, tsc_page)) by {
+        reveal(targets_mapped);
+        lemma_tsc_frame(part.aspace, reference_tsc as nat, tsc_page);
+    }
+    vps.set_page_msrs(frames, p, (id, msr), reference_tsc, tsc_page, offset, Ghost(part.aspace));
 }
 
 } // verus!
