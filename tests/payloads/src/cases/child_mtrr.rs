@@ -16,12 +16,14 @@
 //!
 //! The VP's code is a `wrmsr` and a `rdmsr`, which writes the value that it reads to a port. Each
 //! check enters it at either, with the MSR and the value in the VP's registers; the first enters
-//! through the reset vector, whose jump gives CS a base of 0. A read starts from a sentinel in
-//! EDX:EAX that no MSR here reads as, so a `rdmsr` that didn't run can't pass. Where hv would
-//! wrongly let an instruction through, the code goes on to write to the port rather than spin, so
-//! the dispatch ends and the check fails. A write that hv must refuse runs a `wrmsr` of its own
-//! instead, which an OUT that reports the write as taken follows at once: no later instruction's
-//! #GP, such as a `rdmsr` of `SYSCFG` under VMX, can then pass for the write's.
+//! through the reset vector, whose jump gives CS a base of 0. A read that enters at the `rdmsr`
+//! starts from a sentinel in EDX:EAX that no MSR here reads as, so it passes only if the `rdmsr`
+//! writes the value. A read-back, right after the VP's own `wrmsr`, starts from the value written,
+//! so each MSR that the case reads back is read from the sentinel too. Where hv would wrongly let
+//! an instruction through, the code goes on to write to the port rather than spin, so the dispatch
+//! ends and the check fails. A write that hv must refuse runs a `wrmsr` of its own instead, which
+//! an OUT that reports the write as taken follows at once: no later instruction's #GP, such as a
+//! `rdmsr` of `SYSCFG` under VMX, can pass for the write's.
 //!
 //! On the KVM lanes, these are hv's answers: the writes of `IA32_MTRR_DEF_TYPE` and
 //! `IA32_MTRR_PHYSMASK1`, which the root's GetVpRegisters sees; their reads, each from the
@@ -102,8 +104,8 @@ const DEF_TYPE: u64 = 0xc06;
 const MASK1: u64 = 0xf_c000_0800;
 const UNDEFINED_DEF_TYPE: u64 = 0xc02;
 const SET_DEF_TYPE: u64 = 0x806;
-/// What EDX:EAX holds when a read reaches the `rdmsr`, which no MSR here reads as: a `rdmsr` that
-/// didn't run can't pass for one that did (xcheck-8).
+/// What EDX:EAX holds when a read enters at the `rdmsr`, which no MSR here reads as: such a read
+/// passes only if the `rdmsr` writes the value. A read-back starts from the value written instead.
 const SENTINEL: u64 = 0xa5a5_a5a5_a5a5_a5a5;
 
 /// The reset page's code at F000:F000, `jmp far 0000:0602`, and the reset vector at F000:FFF0,
