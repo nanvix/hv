@@ -18,7 +18,9 @@
 //! check enters it at either, with the MSR and the value in the VP's registers; the first enters
 //! through the reset vector, whose jump gives CS a base of 0. Where hv would wrongly let an
 //! instruction through, the code goes on to write to the port rather than spin, so the dispatch
-//! ends and the check fails.
+//! ends and the check fails. A write that hv must refuse runs a `wrmsr` of its own instead, which
+//! an OUT that reports the write as taken follows at once: no later instruction's #GP, such as a
+//! `rdmsr` of `SYSCFG` under VMX, can then pass for the write's.
 //!
 //! For `IA32_MTRRCAP`, for `SYSCFG`'s 0 under SVM, and for the #GP of their writes, the case shows
 //! only that no exit reached the VMM: under KVM, a native access gives the same results. What
@@ -116,6 +118,18 @@ const CODE: (usize, [u8; 17]) = (
         0xeb, 0xfe, // jmp $
     ],
 );
+/// The code at 0000:0620 for a write that hv must refuse: `wrmsr`, then at once `mov al, AAh; out
+/// E9h, al; jmp $`, which reports the write as taken, so that only the `wrmsr` can fault.
+const REFUSED_IP: u64 = 0x620;
+const REFUSED_CODE: (usize, [u8; 8]) = (
+    0x620,
+    [
+        0x0f, 0x30, // wrmsr
+        0xb0, 0xaa, // mov al, aah
+        0xe6, 0xe9, // out e9h, al
+        0xeb, 0xfe, // jmp $
+    ],
+);
 /// The IVT's #GP entry, at linear address 34h, which points to its handler at 0000:0510, `mov al,
 /// 0Dh; out E9h, al; jmp $`. Every other entry points to the stray handler at 0000:0520, `mov al,
 /// FFh; out E9h, al; jmp $`, so that a vector that hv shouldn't raise shows rather than run the
@@ -194,6 +208,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     SHARED.write(LOW, GP_HANDLER);
     SHARED.write(LOW, STRAY_HANDLER);
     SHARED.write(LOW, CODE);
+    SHARED.write(LOW, REFUSED_CODE);
     SHARED.write(RESET, JUMP);
     SHARED.write(RESET, RESET_VECTOR);
     let created = RUN.create_vp(child, 0);
@@ -273,17 +288,18 @@ fn syscfg(h: &mut Harness, child: u64) {
 
 /// The VP's write of a memory type that the MTRRs don't take to IA32_MTRR_DEF_TYPE raises #GP, and
 /// the MTRR keeps its value; and its writes of IA32_MTRRCAP and SYSCFG, even of the values that it
-/// reads, raise #GP on both backends.
+/// reads, raise #GP on both backends. Each write runs [`REFUSED_CODE`], so that only the `wrmsr`
+/// can raise the #GP that the check sees.
 fn refused(h: &mut Harness, child: u64) {
-    enter(DEF_TYPE_MSR, Some(UNDEFINED_DEF_TYPE));
+    enter_refused(DEF_TYPE_MSR, UNDEFINED_DEF_TYPE);
     h.check(
         "a VP's write of an undefined memory type to IA32_MTRR_DEF_TYPE raises #GP and changes \
          nothing",
         faulted(child) && register(child, RegisterName::MTRR_DEF_TYPE) == Ok(DEF_TYPE),
     );
-    enter(MTRRCAP_MSR, Some(MTRRCAP));
+    enter_refused(MTRRCAP_MSR, MTRRCAP);
     h.check("a VP's write of IA32_MTRRCAP raises #GP", faulted(child));
-    enter(SYSCFG_MSR, Some(0));
+    enter_refused(SYSCFG_MSR, 0);
     h.check("a VP's write of SYSCFG raises #GP", faulted(child));
 }
 
@@ -336,12 +352,23 @@ fn read(child: u64) -> Option<u64> {
 /// Enters the code at its `wrmsr`, with EDX:EAX = the value that `write` holds, if it holds one,
 /// else at its `rdmsr`; with ECX = `msr` and RSP = [`STACK`] either way.
 fn enter(msr: u64, write: Option<u64>) {
-    let value = write.unwrap_or(0);
+    let ip = if write.is_some() { WRMSR_IP } else { RDMSR_IP };
+    enter_at(ip, msr, write.unwrap_or(0));
+}
+
+/// Enters [`REFUSED_CODE`] at its `wrmsr`, with ECX = `msr`, EDX:EAX = `value`, and RSP =
+/// [`STACK`].
+fn enter_refused(msr: u64, value: u64) {
+    enter_at(REFUSED_IP, msr, value);
+}
+
+/// Enters the VP's code at `ip`, with ECX = `msr`, EDX:EAX = `value`, and RSP = [`STACK`].
+fn enter_at(ip: u64, msr: u64, value: u64) {
     RUN.set_gp([
         (0, value & 0xffff_ffff),
         (1, msr),
         (2, value >> 32),
         (4, STACK),
     ]);
-    RUN.set_rip(if write.is_some() { WRMSR_IP } else { RDMSR_IP });
+    RUN.set_rip(ip);
 }
