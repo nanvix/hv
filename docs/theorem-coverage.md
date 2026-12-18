@@ -809,7 +809,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     only where hv has the fast path (`fast_path::fast_msrs`, `lemma_msr_policy_valid`), hyperv-enlightenments. hv has
     it: DispatchVp's run answers the 30 MSRs (#2460), they're among the handleable ones and out of a new child's
     policy (`default_msrs`, `vps::policy::default`), the run's `child::mtrr::answered` names exactly them
-    (`child::mtrr::proofs::lemma_answered`), and discovery reports the bit (#2457), hyperv-enlightenments.
+    (`child::mtrr::proofs::lemma_answered`), and discovery reports the bit (#2457); the root payloads' `child_mtrr`
+    case runs a child with it under hv (#2457), hyperv-enlightenments.
   - The glue's pieces: the root VMCALL glue, which hands a root VMCALL to the verified dispatcher and applies the
     result (#679), and the adapters for children's EPTs and the root's identity domain
     (#678), hypercall-core; the root EPT's adapter (#680), root-vmx; and the VP records' state, the slots' events, and
@@ -953,7 +954,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     which GetVpRegisters reads, and a write takes the values that SetVpRegisters takes, hv-spec's
     `registers::mtrr_valid` by the VP's limits (`vps::policy::lemma_mtrr_allowed`), or raises #GP; in the model, each
     access is a handled exit, with an effect on the VP's own state alone. A policy holds those MSRs where its VMM opts
-    into fast path 5 (#2457).
+    into fast path 5, as the fork does for every child (#2457).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
     (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC
@@ -1017,8 +1018,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     table's refined state as the ghost pre-state; and after LogRead and Stats, it logs up to 64 recorded DMA faults
     through the table's verified fault drain.
   - The fast path that hv doesn't have yet: the IPI fast path, fast path 2, which needs hv's own APICs (stage B,
-    #2025; #2385). Fast paths 0, 1, 3, 4, and 5 are hv's (above), with the fork's opt-ins for fast path 1 in #2369
-    and for fast path 5 under #2457.
+    #2025; #2385). Fast paths 0, 1, 3, 4, and 5 are hv's (above); the fork opts its HV#1 children into 0, 1, 3, and 4
+    (#2059, #2369), and every child into 5 (#2457).
 
 ## T8: VM-entry validity
 
