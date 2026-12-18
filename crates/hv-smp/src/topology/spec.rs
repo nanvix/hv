@@ -107,4 +107,19 @@ pub open spec fn listing(processors: Seq<u32>, bsp: u32, thread_bits: Option<u32
     pass(processors, false, bsp, thread_bits, cap, roots)
 }
 
+/// What a list of the CPUs that hv runs on, by x2APIC ID, as `listing` gives it, is: the bootstrap
+/// processor, `bsp`, first, each ID once, and those that run root vCPUs before the others.
+pub open spec fn listed(ids: Seq<u32>, bsp: u32, thread_bits: Option<u32>) -> bool {
+    &&& ids.len() >= 1
+    &&& ids[0] == bsp
+    &&& ids.no_duplicates()
+    &&& forall|i: int, j: int|
+        #![trigger ids[i], ids[j]]
+        0 <= i < j < ids.len() && runs_root_with(ids[j], bsp, thread_bits) ==> runs_root_with(
+            ids[i],
+            bsp,
+            thread_bits,
+        )
+}
+
 } // verus!
