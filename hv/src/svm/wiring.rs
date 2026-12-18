@@ -60,9 +60,11 @@ impl Wiring {
     /// Logs what the root's run knew of the exit that it gave up on, on the CPU with index `index`,
     /// whose root vCPU's exit is unsupported: the exit's line, and why the run gave up
     /// (`hv_svm::processor::refused`), with the fetch port's last read, if the port refused it. A
-    /// run that gave up on no exit that its pipeline took refused it before: VMRUN's checks did, or
-    /// the run's own on what the exit left, the bound on the VP's IA32_SPEC_CTRL and hv's bits of
-    /// CR0 and CR4.
+    /// fetch that read a byte made that read, but one that read none may have read nothing at all,
+    /// and the read may then be an earlier exit's, from before the run's first VMRUN, which the line
+    /// says. A run that gave up on no exit that its pipeline took refused it before: VMRUN's checks
+    /// did, or the run's own on what the exit left, the bound on the VP's IA32_SPEC_CTRL and hv's
+    /// bits of CR0 and CR4.
     pub fn log_refused(&self, index: usize) {
         let Some((refused, unread)) = self.refused.take() else {
             error!(
@@ -74,7 +76,14 @@ impl Wiring {
         error!("root vCPU {index}: {refused}");
         error!("root vCPU {index}: {}", Cause(refused));
         if let Some((gpa, why)) = unread {
-            error!("root vCPU {index}: the fetch port refused its last read, at {gpa:#x}: {why}");
+            let whose = if refused.fetched.len > 0 {
+                ""
+            } else {
+                ", maybe an earlier exit's,"
+            };
+            error!(
+                "root vCPU {index}: the fetch port refused its last read{whose} at {gpa:#x}: {why}"
+            );
         }
     }
 }
