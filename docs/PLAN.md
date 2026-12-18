@@ -525,7 +525,7 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   guest/host mask, only a MOV to CR0 that toggles one of them exits, and so does an LMSW that sets PE. hv applies
   the write as the processor would, to CR0 and EFER.LMA, and the IA-32e-mode entry control follows LMA (#623). It
   raises #GP where the hardware model says, and for clearing NE, as a write that doesn't exit would get; it flushes
-  the vCPU's TLB after a change of PG and after INIT; and it resets the platform on a switch to legacy PAE paging,
+  the vCPU's TLB after a change of PG and after INIT; and it resets the platform on a CR0 write that would leave it in legacy PAE paging,
   which needs the PDPTEs loaded and which a 64-bit Linux never uses. Under WHPX, a root AP's `mov cr0` that sets
   PG with EFER.LME set kills the VP at L0 unless hv intercepts it.
 - **Under nested VMX** (§7.5):
