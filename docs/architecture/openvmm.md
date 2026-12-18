@@ -317,7 +317,9 @@ the fast paths that the child gets, so an hv without one of them still takes it.
   still failed later in DXE, its exception unlogged, so no value is known to be enough (#2108). The cause is the
   firmware's timer path. mu_msvm acknowledges a tick before it handles it, and turns interrupts back on while it runs
   the tick's timer events, without nested-interrupt protection like OVMF's NestedInterruptTplLib; and a tick's path
-  is stack-heavy, with one frame of about 20 KiB. The overflow is the same under SVM (#2372).
+  is stack-heavy, with one frame of about 20 KiB. The overflow is the same under SVM (#2372). Fast path 5, hv's
+  answers to the firmware's MTRR reads, halves the firmware's time on the AMD development host, but leaves the
+  nesting, which is the firmware's ([enlightenments](enlightenments.md#the-mtrrs)).
 
 The rest of the interface's fast paths come later ([enlightenments](enlightenments.md)).
 

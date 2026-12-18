@@ -353,10 +353,12 @@ sequenceDiagram
 
 ### The MTRRs
 
-A UEFI child's firmware reads `IA32_MTRRCAP`, `SYSCFG`, `IA32_MTRR_DEF_TYPE`, and the variable MTRRs in each of its
-timer ticks, twice, and each read exits to the VMM, which answers it from hv's registers through `GetVpRegisters`
-(#2372). Under nested virtualization a tick can then outlast its period, and the next one nests in the firmware's
-handler (#2108). Fast path 5 takes these MSRs into hv ([ABI](../abi.md#the-mtrrs)):
+A UEFI child's firmware reads `IA32_MTRRCAP`, `SYSCFG`, `IA32_MTRR_DEF_TYPE`, and the variable MTRRs in pairs of
+sweeps, 42 reads a pair (#2372). In DXE, most of its timer ticks have at least one pair before the next, though a
+tick can have none ([performance](../perf.md#results)). Without fast path 5, each read exits to the VMM, which
+answers it from hv's registers through `GetVpRegisters`. Under nested virtualization a tick can then outlast its
+period, and the next one nests in the firmware's handler (#2108). Fast path 5 takes these MSRs into hv
+([ABI](../abi.md#the-mtrrs)):
 - **No new state.** hv keeps each VP's MTRRs already, as registers of their TLFS names, with the write rule of
   hv-spec's `registers::mtrr_valid`, which `SetVpRegisters` applies. hv answers a guest's RDMSR from those registers,
   in verified code, and takes its WRMSR by the same rule, so the guest's view and the VMM's are one set of registers,
@@ -371,6 +373,10 @@ handler (#2108). Fast path 5 takes these MSRs into hv ([ABI](../abi.md#the-mtrrs
   every child into fast path 5 where discovery reports it, with the interface or without, and its MSR policy's
   default leaves out every fast path's MSRs, so that an hv without fast path 5 still takes the policy
   ([OpenVMM](openvmm.md#the-hyper-v-interface)).
+- **What it saves.** On the AMD development host, nested under WHPX, the firmware's exits to the VMM fall by about
+  84%, and it hands off to Linux in about half the time. Its ticks still nest, since its handler turns interrupts
+  back on before it returns (#2108), and on the KVM lane's Intel runners, where each read still costs an exit that
+  hv completes, the child still fails in DXE ([performance](../perf.md#results)).
 
 ### The other fast paths
 

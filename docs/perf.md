@@ -131,6 +131,62 @@ each set's medians, and the lowest and highest of them, in TSC cycles:
 - **What it can't say.** The host was shared, so some runs' medians are far from the others (the ranges' upper
   ends); the medians of the sets, and the runs whose `cpuid` stayed near 1.55 million, agree.
 
+**A UEFI child's timer ticks, nested under QEMU/WHPX (2026-12-18).** The Azure Linux child under SVM, on the AMD
+development host (an AMD host without VT-x, 16 logical CPUs), nested under QEMU/WHPX: `cargo xtask qemu --release` of a
+local variant of `child-azurelinux` under SVM, as `svm-child-linux` mirrors `child-linux` (#2157 adds it). hv was main's
+760e4876c, which has fast path 5, the MTRRs ([enlightenments](architecture/enlightenments.md#the-mtrrs)), and the root's
+RPMs came from #2547's `linux-artifacts`, as main's run 50301773202 builds them, with OpenVMM 0.5.0-11, which opts every
+child into it. In the runs with fast path 5 hidden, a local change kept its bit out of hv's discovery leaf, so that
+OpenVMM answered the MTRRs from hv's registers, as before #2547. A local count in hv-vp's run, not in the tree either,
+tallied the exits of the child's VP 0, by kind and by who completed them, from each injection of the firmware's timer
+vector, 40h, to the next: a tick. A tick nests where its injection comes at the same RIP as the last one's, with RSP at
+most a page lower. Some runs had a Verus job beside QEMU, `cargo xtask verify --crate hv-partition --threads 4`, the
+load of #2372's run 9. Each run's counts cover whole hundreds of ticks, up to the firmware's hand-off to Linux or its
+failure:
+
+| Fast path 5 | Beside QEMU | Result | Ticks | Exits | To the VMM | MTRR and SYSCFG reads to the VMM | Longest chain of nested ticks | Hand-off to Linux |
+|---|---|---|---|---|---|---|---|---|
+| Hidden | Nothing | Passed | 4,000 | 359,772 | 253,051 | 206,895 | 4 | 58.2 s |
+| On | Nothing | Passed | 1,700 | 330,108 | 40,188 | 0 | 5 | 31.7 s |
+| On | Nothing | Passed | 1,500 | 335,056 | 38,975 | 0 | 3 | 27.9 s |
+| Hidden | Verus job | Passed | 4,300 | 365,005 | 255,751 | 208,617 | 23 | 71.1 s |
+| Hidden | Verus job | Passed | 5,500 | 370,206 | 258,041 | 210,171 | 15 | 91.0 s |
+| On | Verus job | Passed | 2,000 | 337,178 | 39,675 | 0 | 3 | 39.5 s |
+| On | Verus job | Failed | 3,500 | 235,159 | 29,783 | 0 | 13 | None |
+
+The hand-off is OpenVMM's clock, from the child's start, when it logs the firmware's diagnostics at
+ExitBootServices.
+
+- **What it shows.**
+  - Fast path 5 takes every MTRR and SYSCFG read off the VMM. Without it, about 207,000 to 210,000 of them a boot
+    went to OpenVMM; with it, none did, and hv answered about 197,000 to 204,000 in each run that passed. The
+    firmware's exits to the VMM fell by about 84%, and alone, it handed off to Linux in about half the time.
+  - The reads come in pairs of sweeps of 21 (`IA32_MTRRCAP` three times, `SYSCFG`, `IA32_MTRR_DEF_TYPE`, and the 16
+    variable MTRRs), 42 reads a pair: the 42 of a tick's 44 exits to the VMM that #2372 counted. In the first 600
+    ticks of two runs alone, one with fast path 5 and one without, 90 to 100 of each 100 had at least one pair
+    before the next tick. But a tick can read none: after the first 100 ticks, each 100's fewest-exit tick had 8 or
+    9 exits, 3 of them to the VMM, the `IA32_APIC_BASE` read, the EOI and an interrupt window.
+  - Alone, the ticks nested no deeper without fast path 5 than with it. Beside the Verus job, they nested 15 and 23
+    deep without it, and 3 deep with it, in the run that passed. In the one that failed, the root took 74 s to start
+    the child, where it took 18 to 27 s in the others, so the host was busier: after chains of up to 13, the child
+    triple-faulted at 99 s, before its firmware's hand-off and unlogged, as its tick's vector, 40h, entered the
+    handler (RSP 0x3F3FF278). #2372's overflow, `PAGE FAULT STACK OVERFLOW` on the DXE stack, came in none of these
+    runs.
+- **Without the count.** Two runs with fast path 5 and the Verus job ran without the count. One passed, with the
+  hand-off at 79.2 s, and the root took 51 s to start the child. The other ended when hv stopped on one of the root's
+  own exits (`Unsupported { reason: 124 }`), while the child's firmware was in DXE.
+- **History.** On 2026-12-17, at main's 898b2cd97 with OpenVMM 0.5.0-9, the same count had the firmware hand off at
+  132 s alone, with chains of up to 65, and #2372's runs beside Verus jobs reached 78, and 83 beside this one, where
+  the stack overflowed. So main's other changes since then, or the host's load that day, made the firmware about
+  twice as fast without fast path 5 as it was then.
+- **On the KVM lane.** `child-azurelinux` still fails on the lane's Intel jobs with fast path 5: with hv's dev build,
+  its firmware's stack overflowed on Xeon Platinum 8573C runners, and with its release build, its watchdog fired
+  while it was in DXE on Xeon 6975P-C and 6973P-C ones ([ci](ci.md#the-kvm-lane)). There each MTRR read still costs
+  an exit that hv completes, about 1.4 to 1.7 ms, so a pair of sweeps takes about 60 to 70 ms, against a 10 ms tick.
+- **What it can't say.** These are one or two runs a case on a shared host, whose other load varies from run to
+  run, as the hand-offs beside the Verus job show (39.5 to 91 s). The count logs on hv's serial console every 100
+  ticks, which stalls the VP, so its runs' times and chains include those stalls.
+
 ## Known costs
 
 **A child's start under nested virtualization (suspected; fix 2 measured on the KVM lane).** Starting a Linux
