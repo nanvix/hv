@@ -133,19 +133,30 @@ pub proof fn lemma_limits_reset()
     assert(efer_allowed(t) == 0);
 }
 
+/// hv-abi's `HANDLEABLE_MSRS[k]`, the MSR of bit `k` of a policy word. It's opaque, as is
+/// `handleable_len`, so that the `vps` module, which takes the words' contract as it is, sees
+/// neither the list nor its length, and its queries don't change when the list grows.
+#[verifier::opaque]
+pub open spec fn handleable_at(k: int) -> nat {
+    HANDLEABLE_MSRS@[k] as nat
+}
+
+/// The length of hv-abi's `HANDLEABLE_MSRS`: the bits that a policy word uses.
+#[verifier::opaque]
+pub open spec fn handleable_len() -> nat {
+    HANDLEABLE_MSRS@.len()
+}
+
 /// Bit `k` of policy word `w` says whether `msrs` holds hv-abi's `HANDLEABLE_MSRS[k]`.
 pub open spec fn bit_holds(w: u64, k: int, msrs: Set<nat>) -> bool {
-    ((w >> k as u64) & 1 == 1) == msrs.contains(HANDLEABLE_MSRS@[k] as nat)
+    ((w >> k as u64) & 1 == 1) == msrs.contains(handleable_at(k))
 }
 
 /// Policy word `w` holds the MSRs of `msrs` that hv can handle: bit `k` for hv-abi's
-/// `HANDLEABLE_MSRS[k]`, and no bit past the list's. It's opaque, so that only this module's
-/// functions, which reveal it, see hv-abi's list: the `vps` module, which stores the words that
-/// they return as they are, doesn't see the list, and its queries don't change when it grows.
-#[verifier::opaque]
+/// `HANDLEABLE_MSRS[k]`, and no bit past the list's.
 pub open spec fn policy_holds(w: u64, msrs: Set<nat>) -> bool {
-    &&& w >> (HANDLEABLE_MSRS@.len() as u64) == 0
-    &&& forall|k: int| 0 <= k < HANDLEABLE_MSRS@.len() ==> #[trigger] bit_holds(w, k, msrs)
+    &&& w >> (handleable_len() as u64) == 0
+    &&& forall|k: int| 0 <= k < handleable_len() ==> #[trigger] bit_holds(w, k, msrs)
 }
 
 } // verus!
