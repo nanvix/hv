@@ -213,7 +213,7 @@ debug-exit port with success and the log lines that its layer's owner names appe
      The KVM lane's AMD jobs run `svm-root-payloads`, which boots no Linux, in their default list, non-blocking while
      it's new there (#2152), but not the others: their Linux root gets its timer there since #2144, but they haven't
      run there yet, and `svm-child-azurelinux` stays out as `child-azurelinux` stays out of the Intel jobs' list,
-     where its firmware's watchdog fires ([CI](../ci.md#the-kvm-lane)).
+     where its firmware fails in DXE ([CI](../ci.md#the-kvm-lane)).
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
   WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows
