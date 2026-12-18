@@ -177,7 +177,10 @@ Image Customizer 1.7.0 needs three workarounds for Azure Linux 4 inputs:
   drops the `ttyS0` defaults.
 
 It also indexes the `--rpm-source` directory in place, so the directory must be writable, and the
-build runs it with `--disable-telemetry`.
+build runs it with `--disable-telemetry`. `cargo xtask images --rpms <dir>` takes a downloaded
+`linux-artifacts` `rpms/` folder as-is, `repodata/` included: the build copies the folder's RPMs
+into a repository of its own in the build cache and leaves the folder untouched, since Docker
+Desktop's Windows bind mounts can't rewrite an existing `repodata/`.
 
 The `minimal-os` artifact is an ORAS-style OCI artifact: an index whose linux/amd64 manifest (the
 pinned digest) has three layers, the disk (`image.vhdx.xz`), its SPDX SBOM, and the SBOM's
