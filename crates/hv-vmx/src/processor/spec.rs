@@ -208,6 +208,17 @@ pub open spec fn child_kept(before: VmcsGuest, after: VmcsGuest) -> bool {
     &&& before.activity != 1 ==> after.activity != 1
 }
 
+/// Guest state `g`, with no blocking by NMI (interruptibility bit 3) where `planned` is an NMI's
+/// injection, which an exit that puts `g` back reports as interrupted (`Cpu::restore`): its
+/// handler doesn't run yet.
+pub open spec fn unblocked(g: VmcsGuest, planned: Option<Injection>) -> VmcsGuest {
+    if planned == Some(Injection::Nmi) {
+        VmcsGuest { interruptibility: g.interruptibility & !8u32, ..g }
+    } else {
+        g
+    }
+}
+
 /// What `Cpu::conclude` hands back once an entry is over, against the block that `enter` prepared
 /// (`prepared`): the block (`block`), whose view keeps what hv-virt's `Processor::enter` promises,
 /// and the exit (`info`). Each of its paths ends here (`Cpu::finish`, `Cpu::restore`).

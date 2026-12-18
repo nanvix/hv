@@ -16,19 +16,20 @@ use vstd::prelude::*;
 
 use super::Boot;
 use crate::partition::fast_paths_at;
-use crate::partition::spec::{frame_of, ones_ok};
+use crate::partition::spec::{boot_params, frame_of, ones_ok};
 use crate::root::proofs::{backend, hidden, intercepts};
 
 verus! {
 
-/// The root's VP on CPU `c` at boot: running there, with no pending event and no run page. hv-spec
-/// leaves its registers free in an initial state, and `Partitions::new`'s refinement holds
-/// whatever they are, so the record leaves them empty.
-pub open spec fn root_vp(c: CpuId) -> Vp {
+/// The root's VP on CPU `c` at boot: running there, with registers `regs` and activity `activity`
+/// (`Boot::root_vps`), no pending event and no run page. hv-spec leaves its registers and activity
+/// free in an initial state, and `Partitions::new`'s refinement holds whatever they are, but the
+/// root's next steps read them: a SIPI exit takes only a VP that waits for one.
+pub open spec fn root_vp(c: CpuId, regs: Regs, activity: Activity) -> Vp {
     Vp {
         run: RunState::Running { cpu: c },
-        activity: Activity::Active,
-        regs: Map::empty(),
+        activity,
+        regs,
         events: Set::empty(),
         cpuid: Map::empty(),
         run_page: Set::empty(),
@@ -45,6 +46,34 @@ impl Boot {
     /// hv-spec's CPUs: those that hv runs on, by index.
     pub open spec fn cpus(self) -> Set<CpuId> {
         Set::<nat>::range(0, self.ids.len())
+    }
+
+    /// Only CPUs that run guests have root vCPUs in the record (`root_vps`): hv calls `root::run`
+    /// only on the root's CPUs, not on parked SMT siblings, and it returns before the INIT on one
+    /// that doesn't run guests.
+    pub open spec fn recorded(self) -> bool {
+        self.root_vps.dom().subset_of(self.guest_cpus)
+    }
+
+    /// The registers of the root's VP on CPU `c` at boot: those recorded (`root_vps`), or none on a
+    /// CPU whose root vCPU boot didn't initialize, a parked SMT sibling, one without VMX or SVM, or
+    /// one whose loop stopped before the INIT, whose VP makes no step.
+    pub open spec fn root_regs(self, c: CpuId) -> Regs {
+        if self.root_vps.contains_key(c) {
+            self.root_vps[c].0
+        } else {
+            Map::empty()
+        }
+    }
+
+    /// The activity of the root's VP on CPU `c` at boot: that recorded (`root_vps`), or waiting
+    /// for a SIPI on a CPU whose root vCPU boot didn't initialize, which never starts.
+    pub open spec fn root_activity(self, c: CpuId) -> Activity {
+        if self.root_vps.contains_key(c) {
+            self.root_vps[c].1
+        } else {
+            Activity::WaitForSipi
+        }
     }
 
     /// The platform that boot found and set up. SMT is off, which hv doesn't let a user change, and
@@ -80,10 +109,11 @@ impl Boot {
     }
 
     /// The state that boot leaves: the frame table; the root alone, finalized, with the default
-    /// properties, its space on the platform, and its VP on each CPU, running there; its identity
-    /// domain, which every device uses; each CPU idle; the shootdown port's generations; and the
-    /// platform. What hv-spec's initial states leave free, the root's policies and hypercall page
-    /// among them, the record leaves empty: `Partitions::new`'s refinement holds whatever it is.
+    /// properties, its space on the platform, and its VP on each CPU, running there, with the
+    /// registers and activity that boot left it (`root_vps`); its identity domain, which every
+    /// device uses; each CPU idle; the shootdown port's generations; and the platform. What
+    /// hv-spec's initial states leave free, the root's policies and hypercall page among them,
+    /// the record leaves empty: `Partitions::new`'s refinement holds whatever it is.
     pub open spec fn state(self) -> State {
         let platform = self.platform();
         let root = Partition {
@@ -96,7 +126,10 @@ impl Boot {
             flushes: Map::empty(),
             aspace: root_space(self.frames, platform),
             large: Set::empty(),
-            vps: Map::new(self.cpus(), |c: CpuId| root_vp(c)),
+            vps: Map::new(
+                self.cpus(),
+                |c: CpuId| root_vp(c, self.root_regs(c), self.root_activity(c)),
+            ),
             ept_gen: self.root_gen,
             apic: false,
         };
@@ -112,6 +145,26 @@ impl Boot {
             last_gen: self.last,
             platform,
         }
+    }
+
+    /// What the record's state has of boot's parameters, those that `Partitions::new`'s refinement
+    /// takes (`boot_params`, which `new`'s contract states): the record's frames, cap,
+    /// generations, CPUs, enterable states, frame of all ones, ECAM frame, and hidden functions,
+    /// and the fast paths at its TSC's frequency, with no APIC of the root's.
+    pub open spec fn starts(self, s: State) -> bool {
+        boot_params(
+            s,
+            self.frames,
+            self.cap,
+            self.last,
+            self.root_gen,
+            self.ids.len(),
+            self.tsc_hz as nat,
+            self.enterable,
+            self.ones,
+            self.ecam,
+            self.io.hidden@,
+        )
     }
 
     /// What boot's checks establish, each from where it comes:
@@ -151,7 +204,8 @@ impl Boot {
 
     /// What the record rests on that no check establishes: `cores` maps each CPU that hv runs on
     /// to its physical core, and threads of one core have x2APIC IDs that agree above the bits
-    /// that number a core's threads, where CPUID gives them (SDM Vol. 3A §11.9).
+    /// that number a core's threads, where CPUID gives them (SDM Vol. 3A §11.9; AMD's APM Vol. 3,
+    /// §E.3.8, defines CPUID leaf 0x0B's shift alike).
     pub open spec fn topology(self) -> bool {
         &&& self.cores.dom() == self.cpus()
         &&& forall|c: CpuId, d: CpuId|

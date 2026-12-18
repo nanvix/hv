@@ -7,7 +7,9 @@ use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::intercepts::RootIntercepts;
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, FrameState, Partition, Platform, Policy, State, Vp, hidden_pages};
+use hv_spec::state::{
+    Activity, Domain, FrameState, Partition, Platform, Policy, State, Vp, hidden_pages,
+};
 use vstd::prelude::*;
 
 use super::*;
@@ -125,6 +127,38 @@ pub open spec fn boot_platform(ones: Option<u64>, ecam: Option<u64>, hidden: Seq
         },
         ..arbitrary()
     }
+}
+
+/// The parameters of hv-spec's state `s` that `Partitions::new`'s refinement takes, and boot's
+/// record states (`Boot::starts`): hv's frames `frames`, the partition cap `cap`, the port's last
+/// generation `last` and the root's `root_gen`, CPUs 0 to `cpus`, the enlightenments' fast paths
+/// for a TSC of `tsc_hz` Hz, no APIC of the root's, the VP states that the CPUs can enter
+/// `enterable`, the frame of all ones `ones`, the ECAM frame `ecam`, and the hidden functions
+/// `hidden`.
+pub open spec fn boot_params(
+    s: State,
+    frames: Map<Frame, FrameState>,
+    cap: nat,
+    last: nat,
+    root_gen: nat,
+    cpus: nat,
+    tsc_hz: nat,
+    enterable: ISet<(Regs, Activity)>,
+    ones: Option<u64>,
+    ecam: Option<u64>,
+    hidden: Seq<u16>,
+) -> bool {
+    &&& s.frames == frames
+    &&& s.platform.partition_cap == cap
+    &&& s.last_gen == last
+    &&& s.partitions[ROOT].ept_gen == root_gen
+    &&& s.cpus.dom() == Set::<nat>::range(0, cpus)
+    &&& s.platform.fast_paths == fast_paths_at(tsc_hz)
+    &&& !s.platform.apic
+    &&& s.platform.enterable == enterable
+    &&& s.platform.ones == frame_of(ones)
+    &&& s.platform.ecam == frame_of(ecam)
+    &&& s.platform.root_intercepts.hidden == hidden.map_values(|d: u16| d as nat)
 }
 
 /// What hv-spec's initial states say of the frame of all ones `ones` and of the ECAM pages of the
