@@ -104,8 +104,11 @@ when it runs with the HV#1 interface.
 
 `args` can name the backend too, to give it options, as `--hypervisor hv:<key>=<value>,...`; `hvctl` then leaves
 out its own `--hypervisor hv`. The backend's `stimer_floor_ms=<n>` sets the shortest period of the guest's periodic
-synthetic timers, which mu_msvm's tick uses: none by default; a floor for a host whose exits are slow enough to let the
-ticks nest ([OpenVMM on hv](architecture/openvmm.md)).
+synthetic timers, which mu_msvm's tick uses; there is none by default. On a host whose exits are slow enough to let
+the ticks nest, a floor only makes the nesting less likely. On a nested Intel host, the firmware's stack still
+overflowed with a 50 ms floor, and with 1000 ms the child still failed later in DXE, its exception unlogged, so no
+value is known to be enough. The cause is the firmware's timer path (#2108, #2372;
+[OpenVMM on hv](architecture/openvmm.md)).
 The root runs no other backend, so a manifest that names another is invalid.
 
 The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service

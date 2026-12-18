@@ -61,6 +61,18 @@ pub proof fn lemma_default_msrs()
     assert forall|m: nat| default_msrs().contains(m) implies handleable_msrs().contains(m) by {}
 }
 
+/// A new child's MSR policy holds none of the hypervisor range's MSRs, the synthetic ones, which a
+/// VMM opts into with the fast paths that they belong to. It's what hv-vp's `vps` proofs need of
+/// the default, so that they don't reveal `default_msrs`.
+pub proof fn lemma_default_msrs_hypervisor()
+    ensures
+        forall|m: nat|
+            HYPERVISOR_MSRS.first as nat <= m <= HYPERVISOR_MSRS.last as nat
+                ==> !#[trigger] default_msrs().contains(m),
+{
+    reveal(default_msrs);
+}
+
 pub proof fn lemma_create(s: State, id: PartitionId, apic: bool)
     requires
         inv(s),

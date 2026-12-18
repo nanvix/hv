@@ -180,6 +180,11 @@ flowchart LR
   the frames that VPs' run pages may take, so the root's calls on one child's behalf can change the outcomes of its
   calls on another's. They carry only the root's decisions, never register state, and T6 leaves them out, as it does
   timing ([verification](architecture/verification.md#what-the-proofs-dont-cover)).
+- **A dispatch's duration:** `world::dispatch` writes the MSRs that it switches, and XCR0, only where the root's
+  value and the child's differ, so how long a child's round trip to its VMM takes depends on whether the root's and
+  the child's STAR, SFMASK, KERNEL_GS_BASE, TSC_AUX, IA32_XSS, and XCR0 are equal, which a child can time. None of
+  them holds the root's kernel addresses; LSTAR and CSTAR, which do, are always written (hv-vp's
+  `switch::msrs::always_written`, #2407).
 - **Machine checks stop the machine:** under option A, a recoverable machine check that hits a child, or a CPU while
   it runs hv, still takes the whole machine down. Forwarding recoverable errors to the root is to be revisited on
   the bare-metal test machine.

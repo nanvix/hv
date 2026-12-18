@@ -302,9 +302,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-svm")]
     svm_guest::build();
     // The bootstrap processor enters VMX operation on hv's page tables, which it keeps, as each AP
-    // does once it has moved onto them, so that its host state holds their CR3.
-    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
-    unsafe { vmx::start(cpu) };
+    // does once it has moved onto them, so that its host state holds their CR3. Where it picked SVM,
+    // no CPU tries VMX, which AMD's processors don't have, so none logs it as unusable; SVM's start
+    // is already quiet where CPUID doesn't enumerate SVM, as on Intel's.
+    if !svm_root {
+        // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+        unsafe { vmx::start(cpu) };
+    }
     // SVM in its place, on a processor that has it.
     // SAFETY: this is the bootstrap processor's data, it isn't online yet, and it loaded hv's IDT.
     unsafe { svm::start(cpu) };

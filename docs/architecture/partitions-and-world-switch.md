@@ -228,7 +228,10 @@ The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switc
 each of the child's entries and saves them after the exit, and the root gets its own back at its next entry. hv
 switches the rest that a child can reach in software: the other general registers, XCR0, the XSAVE components that a
 child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`,
-which XSAVES and XRSTORS use.
+which XSAVES and XRSTORS use. Each dispatch reads the MSRs and writes LSTAR and CSTAR always, since they hold the root's kernel
+addresses, and the others only where the CPU doesn't already hold their value, through hv-vp's verified `switch::msrs`, which proves that the CPU holds the VP's values as the VP runs and the
+root's after it; `leave` takes the VP's `IA32_XSS` from its record, since a child's accesses to it exit. XSETBV runs
+only where XCR0 holds another value.
 Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
 below. The proof checks the split against the hardware model of VM transitions (T6). It also checks that each
 register that a child reaches, while the child runs, holds its VP's value in hv-spec's model, read from the VP's
