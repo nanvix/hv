@@ -68,10 +68,12 @@ use crate::caps::Caps;
 use crate::cpu::{Cpu, Mitigations, Paging};
 use crate::fetch::Port;
 use crate::step::{self, Armed};
+use refused::Refused;
 
 mod enter;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+pub mod refused;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -103,12 +105,19 @@ pub struct Runner<H> {
     pub(crate) paging: Paging,
 }
 
-/// What hv's wiring does before each entry that `Processor::enter` makes again by itself, after an
-/// exit that it took without returning to hv: the work that hv must do before the guest runs
-/// again, such as its TLB shootdown's for the partition, and whether the guest may run again. Where
-/// it may not, `enter` returns as hv's NMI (`Exit::Nmi`, reason 0).
+/// What hv's wiring does around the entries that `Processor::enter` makes again by itself, after an
+/// exit that it took without returning to hv: before each of them, the work that hv must do before
+/// the guest runs again, such as its TLB shootdown's for the partition, and whether the guest may
+/// run again (`reenter`). Where it may not, `enter` returns as hv's NMI (`Exit::Nmi`, reason 0).
+/// And where the run ends unsupported after an exit that its pipeline took, what it knows of the
+/// exit (`refused`).
 pub trait Reentry {
     fn reenter(&mut self) -> bool;
+
+    /// Hears of an exit with which the run ends unsupported, `r`: one that it gives up on, right
+    /// before it puts the block back, which leaves hv's glue nothing of the exit to read, or one that
+    /// its pipeline reports as unsupported.
+    fn refused(&self, r: &Refused);
 }
 
 /// How one of an entry's VMRUNs ended (`Runner::enter_once`).

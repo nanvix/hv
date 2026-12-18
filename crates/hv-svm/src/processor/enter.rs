@@ -40,6 +40,7 @@ use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
 use vstd::slice::slice_subrange;
 
+use super::refused::Refusal;
 #[cfg(verus_only)]
 use super::spec::{child_kept, looping, ran_on, same_runner};
 use super::{Ran, Reentry, Runner};
@@ -321,7 +322,7 @@ impl<H: Port + Reentry> Runner<H> {
 
     /// Routes an exit that the run's last VMRUN took (`Ran::Exited`) from block `taken` through the
     /// exit pipeline (`Block::route`), with the bytes at RIP where it asks for them, and returns the
-    /// route with the exit's code.
+    /// route with the exit's code and those bytes.
     #[verifier::spinoff_prover]
     fn route_exit(
         &self,
@@ -329,7 +330,7 @@ impl<H: Port + Reentry> Runner<H> {
         armed: Option<Armed>,
         Ghost(taken): Ghost<Block>,
         Ghost(b0): Ghost<Block>,
-    ) -> (rc: (Route, u64))
+    ) -> (rc: (Route, u64, Fetched))
         requires
             ran(b0.guest(), Guest { injection: None, ..taken.guest() }),
             save_defined(old(block).page().control.exit_code),
@@ -370,15 +371,16 @@ impl<H: Port + Reentry> Runner<H> {
                 assert(Guest { injection: None, ..ex }.allows_exit(info.exit));
             }
         }
-        (route, code)
+        (route, code, f)
     }
 
     /// After an exit that the run's last VMRUN took (`Ran::Exited`) from block `taken`, which
     /// snapshot `s` holds: routes it through the exit pipeline (`Block::route`), with the bytes at
     /// RIP where it asks for them. Once the block passes the entry checks, and a child's guest keeps
     /// what the interface promises since `start`, the run ends with a report of an exit that
-    /// entered the guest, or enters again on `Again` and `Step`. Otherwise it puts back the
-    /// snapshot and ends with an unsupported exit.
+    /// entered the guest, or enters again on `Again` and `Step`. Otherwise hv's wiring hears why
+    /// (`Reentry::refused`), and the run puts back the snapshot and ends with an unsupported exit.
+    /// The wiring hears of a reported exit that's unsupported too.
     #[allow(clippy::too_many_arguments, reason = "the snapshot, the step, the start, and ghosts")]
     #[verifier::spinoff_prover]
     fn after_exit(
@@ -411,13 +413,16 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& child_kept(start.child, start.debugctl, start.halted, final(block).guest())
             },
     {
-        let (route, code) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
-        let ok = self.passes(block) && start.kept(block);
+        let rip = block.exit_rip();
+        let (route, code, fetched) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
+        let (checked, kept) = (self.passes(block), start.kept(block));
+        let ok = checked && kept;
         match route {
             Route::Report(info) => {
                 let entered =
                     !matches!(info.exit, Exit::Gated | Exit::MachineCheck { entry: true });
                 if ok && entered {
+                    self.reported(block, &info, armed.is_some(), rip, fetched);
                     block.set_launched();
                     proof {
                         super::proofs::lemma_valid_controls(self, *block);
@@ -444,7 +449,28 @@ impl<H: Port + Reentry> Runner<H> {
             },
             Route::PutBack => {},
         }
+        let why = if matches!(route, Route::PutBack) {
+            Refusal::Route
+        } else if !checked {
+            Refusal::Checks
+        } else if !kept {
+            Refusal::Kept
+        } else {
+            Refusal::NotEntered
+        };
+        self.wiring.refused(&block.refused(why, armed.is_some(), rip, fetched));
         Next::Done(self.give_up(block, s, Ghost(taken), armed, code, Ghost(r0), Ghost(b0)))
+    }
+
+    /// Hands hv's wiring what the run knew of the exit that it reports, `info`, where it's
+    /// unsupported (`Reentry::refused`), after an entry that stepped the guest if `stepped`, where
+    /// the guest's RIP at the exit was `rip`, with the bytes `fetched` at RIP. It's a function of
+    /// its own, whose branch `after_exit`'s query then leaves out.
+    #[verifier::spinoff_prover]
+    fn reported(&self, block: &Block, info: &ExitInfo, stepped: bool, rip: u64, fetched: Fetched) {
+        if let Exit::Unsupported { .. } = info.exit {
+            self.wiring.refused(&block.refused(Refusal::Reported, stepped, rip, fetched));
+        }
     }
 
     /// Takes the guest's pending debug exception before an entry that no step holds

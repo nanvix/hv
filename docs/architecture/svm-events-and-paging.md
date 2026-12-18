@@ -31,7 +31,11 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
     runs in v0 uses them, and ModRM's addressing forms can join the decoder if one does.
   - On AMD, LOCK MOV CR0 is the alternate encoding of MOV CR8, so a CR8 exit may carry LOCK.
 - **Refusal:** if the fetch fails, or the bytes aren't an instruction of the kind that the exit names, the exit is
-  unsupported. The guest runs no further, and nothing outside it is affected.
+  unsupported. The guest runs no further, and nothing outside it is affected. The run hands hv's wiring what it knew
+  of the exit before it puts the state back, so for the root's, which stops hv, hv logs the exit's code and
+  EXITINFO words, the root's CS:RIP and code size, an MSR exit's MSR and direction, why the run gave up, the bytes
+  that it fetched and what they decode to, and, where the root's fetch port refused its last read, the word's
+  address and why: no NPT leaf there, a write-combining leaf, or memory that isn't the root's RAM.
 - **Checks that the intercept comes before:** some intercepts precede an invalid LOCK's #UD, or the checks of the
   CPL and of virtual-8086 mode, which VMX makes before its exits (Table 15-7; hv-hwspec's
   `svm::intercepts::lock_may_exit` and `privilege_may_exit`). For an instruction that hv completes, the backend

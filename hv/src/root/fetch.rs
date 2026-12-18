@@ -10,7 +10,8 @@
 //! so a frame that the walk finds stays the root's until the load ends: a deposit hides the frame
 //! from the NPT, and hands it on only once every CPU that publishes the root has acked, which a
 //! CPU that holds back hasn't. A read after a deposit has hidden the frame finds no page, which
-//! stops the fetch.
+//! stops the fetch. Each word that the port refuses comes with why (`Unread`), which hv logs where
+//! the root's exit that needed it is unsupported (`svm::Wiring`).
 //!
 //! It reads only the root's RAM: never MMIO, whose reads may have side effects, nor firmware
 //! memory, which hv's direct map doesn't cover. Outside RAM, the root runs no code: it gets no UEFI
@@ -31,10 +32,12 @@
 //! the root rewrites an instruction between its exit and the fetch, or refuses where it doesn't
 //! match the exit, which stops the root.
 
+use core::fmt;
+
 use hv_abi::boot::PAGE_SIZE;
 use hv_ept::child::lookup_in;
 use hv_ept::mtrr::Kind;
-use hv_paging::nested::Nested;
+use hv_paging::nested::{MemType, Nested};
 use hv_paging::npt::Npt;
 use hv_svm::fetch::readable_type;
 
@@ -44,11 +47,41 @@ use crate::{memory, shootdown};
 /// The root's memory, for hv-svm's instruction fetch: its RAM, as its identity NPT maps it.
 pub struct RootPort;
 
+/// Why the root's fetch port refuses a word (`RootPort::read`), which hv logs where the root's
+/// exit that needed it is unsupported.
+#[derive(Clone, Copy, Debug)]
+pub enum Unread {
+    /// The address isn't 8-byte aligned.
+    Unaligned,
+    /// The nested root isn't the root's identity tables'.
+    OtherRoot,
+    /// The root's identity tables map no page there.
+    Unmapped,
+    /// The leaf's memory type, which the port doesn't read under (`readable_type`).
+    Type(Option<MemType>),
+    /// What the page's frame is (`frame_kind`): not the root's RAM.
+    Frame(Option<Kind>),
+}
+
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unread::Unaligned => f.write_str("it isn't 8-byte aligned"),
+            Unread::OtherRoot => f.write_str("the nested root isn't the root's NPT"),
+            Unread::Unmapped => f.write_str("the root's NPT maps no page there"),
+            Unread::Type(Some(t)) => write!(f, "its NPT leaf's memory type is {t:?}"),
+            Unread::Type(None) => f.write_str("its NPT leaf has no memory type"),
+            Unread::Frame(Some(k)) => write!(f, "its frame is {k:?}, not RAM"),
+            Unread::Frame(None) => f.write_str("its frame is none that the root reaches"),
+        }
+    }
+}
+
 impl RootPort {
     /// The 8 bytes at the guest-physical address `gpa` of the partition whose nested root is
-    /// `root`, with `hv_svm::fetch::Port::read_u64`'s contract: `gpa` is 8-byte aligned; the
-    /// result is `Some` if and only if the word is readable, and then it's the word that the
-    /// partition's memory holds at `gpa`, read once.
+    /// `root`, with `hv_svm::fetch::Port::read_u64`'s contract, but for an `Err` in place of
+    /// `None`, which says why: `gpa` is 8-byte aligned; the result is `Ok` if and only if the word
+    /// is readable, and then it's the word that the partition's memory holds at `gpa`, read once.
     ///
     /// A word is readable if `root` is the root table of the root's identity tables
     /// (`tables_root`), and they map `gpa` to a frame of the root's RAM (`frame_kind`) with a type
@@ -56,19 +89,25 @@ impl RootPort {
     /// contract excludes, isn't.
     ///
     /// It must not run inside another `shootdown::withheld`, which stops hv where uses nest.
-    pub fn read_u64(&self, root: u64, gpa: u64) -> Option<u64> {
-        if gpa & 7 != 0 || tables_root() != Some(root) {
-            return None;
+    pub fn read(&self, root: u64, gpa: u64) -> Result<u64, Unread> {
+        if gpa & 7 != 0 {
+            return Err(Unread::Unaligned);
+        }
+        if tables_root() != Some(root) {
+            return Err(Unread::OtherRoot);
         }
         shootdown::withheld(|| {
             // SAFETY: the walk starts at the root table that `tables_root` gives, and the frame
             // that it finds is read in the same `withheld` (`tables_load`'s contract).
             let loads = unsafe { tables_load() };
-            let (pa, attrs) = lookup_in::<Npt, _>(&loads, root, gpa)?;
-            if !readable_type(Npt::memtype_of(attrs))
-                || frame_kind(pa / PAGE_SIZE) != Some(Kind::Ram)
-            {
-                return None;
+            let (pa, attrs) = lookup_in::<Npt, _>(&loads, root, gpa).ok_or(Unread::Unmapped)?;
+            let memtype = Npt::memtype_of(attrs);
+            if !readable_type(memtype) {
+                return Err(Unread::Type(memtype));
+            }
+            let kind = frame_kind(pa / PAGE_SIZE);
+            if kind != Some(Kind::Ram) {
+                return Err(Unread::Frame(kind));
             }
             // SAFETY: `pa` is 8-byte aligned, since a page maps `gpa` at the same offset in it. Its
             // frame is the root's RAM, which hv's direct map covers: hv-mm gives the root only the
@@ -76,7 +115,7 @@ impl RootPort {
             // none of the root's frames. The CPU holds back its side of the shootdown protocol, so
             // the frame stays the root's until the load ends. The root may write the word
             // meanwhile, so it's loaded once, volatile.
-            Some(unsafe { memory::virt(pa).cast::<u64>().read_volatile() })
+            Ok(unsafe { memory::virt(pa).cast::<u64>().read_volatile() })
         })
     }
 }

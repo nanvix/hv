@@ -12,6 +12,7 @@ use hv_hwspec::addr::GuestPhysAddr;
 use hv_svm::block::{Block, GuestBits};
 use hv_svm::fetch::Port;
 use hv_svm::filter::{Filter, Maps};
+use hv_svm::processor::refused::Refused;
 use hv_svm::processor::{Reentry, Runner};
 use hv_svm::vmcb::Vmcb;
 use hv_virt::block::ControlBlock;
@@ -72,6 +73,9 @@ impl Reentry for SmokeWiring {
     fn reenter(&mut self) -> bool {
         true
     }
+
+    /// Nothing: the test checks each run's exit itself.
+    fn refused(&self, _: &Refused) {}
 }
 
 /// The bits of a nested table entry that hold the address of the frame that it maps.
