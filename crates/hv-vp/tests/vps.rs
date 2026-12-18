@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 
 use hv_abi_verus::boot::PARTITION_BYTES;
 use hv_abi_verus::register::register_name as name;
+use hv_abi_verus::tlfs;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
@@ -22,7 +23,7 @@ use hv_mm::table::{FrameTable, Owner};
 use hv_paging::mem::DirectMem;
 use hv_partition::ports::interrupt::{Kind, Outcome, Request, SetupInterrupts};
 use hv_partition::ports::vps::{ApicRegs, Running};
-use hv_partition::ports::{HostRam, NoMemory, Vps};
+use hv_partition::ports::{HostRam, NoMemory, Stores, Vps};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
@@ -85,6 +86,9 @@ thread_local! {
     /// The reference TSC pages that the port wrote: their root page, sequence, and scale, and the
     /// reference TSC MSR that `P`'s directory words held as the port wrote the page.
     static TSC_PAGES: RefCell<Vec<(u64, u32, u64, u64)>> = const { RefCell::new(Vec::new()) };
+    /// The word stores to the root's pages since the last one that published a reference TSC
+    /// page: their root page, word, and value.
+    static WORD_STORES: RefCell<Vec<(u64, usize, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The system's allocator, which counts the bytes that it hands out on each thread.
@@ -150,13 +154,33 @@ impl Blocks<Block> for Host {
         WRITTEN.with(|written| *written.borrow_mut() = bytes.to_vec());
     }
 
-    unsafe fn write_hypercall_page(_: u64) {
-        unreachable!()
+    unsafe fn write_root_word(stores: &mut Stores, index: usize, value: u64) {
+        let page = stores.page();
+        let stores = WORD_STORES.with_borrow_mut(|stores| {
+            stores.push((page, index, value));
+            // The store of a valid sequence number, which comes last, publishes a TSC page, whose
+            // invalid one came first.
+            if index == 0 && value != 0 && stores.first() == Some(&(page, 0, 0)) {
+                std::mem::take(stores)
+            } else {
+                Vec::new()
+            }
+        });
+        if let [first, scale, zeros @ .., last] = &stores[..] {
+            // The invalid sequence number first, then the scale and zeros, word by word.
+            assert_eq!(*first, (page, 0, 0));
+            assert_eq!((scale.0, scale.1), (page, 1));
+            assert_eq!(zeros.len(), 510);
+            for (n, zero) in zeros.iter().enumerate() {
+                assert_eq!(*zero, (page, n + 2, 0));
+            }
+            let mirror = DIRECTORY.get().unwrap().reference_tsc(P.into());
+            TSC_PAGES.with_borrow_mut(|pages| pages.push((page, last.2 as u32, scale.2, mirror)));
+        }
     }
 
-    unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64) {
-        let mirror = DIRECTORY.get().unwrap().reference_tsc(P.into());
-        TSC_PAGES.with_borrow_mut(|pages| pages.push((page, sequence, scale, mirror)));
+    fn hypercall_instruction() -> [u8; 3] {
+        tlfs::VMCALL
     }
 
     fn cpuid(_: u32, _: u32) -> [u32; 4] {
@@ -308,6 +332,22 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     assert_eq!(slot.hold(CPU).err(), Some(Observed::Empty));
     port.close(P);
     assert_eq!(directory.phase(P.into()), Phase::None);
+}
+
+#[test]
+fn the_hypercall_page_is_stored_word_by_word_from_the_first() {
+    let (port, _, frames) = port(0..0);
+    port.write_hypercall_page(&frames, 9);
+    let code = tlfs::hypercall_code(tlfs::VMCALL);
+    let mut bytes = [tlfs::INT3; 4096];
+    bytes[..code.len()].copy_from_slice(&code);
+    let words: Vec<_> = bytes
+        .chunks(8)
+        .enumerate()
+        .map(|(k, word)| (9, k, u64::from_le_bytes(word.try_into().unwrap())))
+        .collect();
+    assert_eq!(WORD_STORES.take(), words);
+    assert!(TSC_PAGES.take().is_empty());
 }
 
 #[test]

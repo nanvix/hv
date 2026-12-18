@@ -6,7 +6,8 @@
 //! guest maps each of them writable, and the root keeps its frame, so either may overwrite it
 //! later: the model's state doesn't hold what a page holds. What hv stores when it writes one is
 //! fixed, though: these name its 8-byte stores, in order, and the page that they leave, whatever it
-//! held before (`proofs`), which hv-partition's VP port is to ensure of its writes (#2388).
+//! held before (`proofs`), which hv-partition's VP port ensures of its writes
+//! (`write_hypercall_page`, `set_page_msrs`).
 
 use vstd::prelude::*;
 
