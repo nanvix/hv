@@ -185,12 +185,13 @@ fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
     )
 }
 
-/// The port's hold that reads the side (`super::read`), with a mark that the tests don't keep.
+/// The port's hold that reads the side (`super::read`), with a mark and a seal that the tests don't
+/// keep.
 fn read(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
 ) -> (Option<(Values, u64, bool)>, Tracked<LocalHistory::history>) {
-    super::read(lock, instance, Tracked::assume_new())
+    super::read(lock, instance, Tracked::assume_new(), Tracked::assume_new())
 }
 
 /// The port's hold that writes the side (`super::write`), with a mark that the tests don't keep.
@@ -200,7 +201,14 @@ fn write(
     entries: &[(u32, u128)],
     width: u64,
 ) -> (Option<(bool, Cached, bool)>, Tracked<Entries>) {
-    super::write(lock, instance, entries, width, Tracked::assume_new())
+    super::write(
+        lock,
+        instance,
+        entries,
+        width,
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    )
 }
 
 /// Sets the side's dirty bit, as a dispatch's hold or FinalizePartition's `store` leaves it.

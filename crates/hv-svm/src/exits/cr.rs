@@ -9,7 +9,9 @@
 //! `clts_exits`): reads, which see the shadow's bits where hv owns them, and writes that leave
 //! every owned bit as its shadow has it. Every other access to CR0 or CR4, and every access to
 //! another control register, is the interface's CR-access exit (`proofs::lemma_exits`), and one
-//! that hv-virt's interface allows (`Guest::cr_exit_ok`, `proofs::lemma_cr_exit_ok`).
+//! that hv-virt's interface allows (`Guest::cr_exit_ok`, `proofs::lemma_cr_exit_ok`), but for an
+//! access to CR0 outside CPL 0 (`Guest::cpl0`), where the processor faults before the intercept
+//! (APM Vol. 2 Table 15-7), which hv refuses.
 //!
 //! A completed write does what the processor would have done, by hv-hwspec's model of a guest's
 //! CR0 and CR4 writes under SVM (`svm::cr`), against the VMCB's registers, which the processor
@@ -86,6 +88,15 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
     }
     match access(caps, &r, owned, mode, insn, gpr, size) {
         Access::Exit(e) => {
+            // An access to CR0 exits only at CPL 0 (`Guest::cr_exit_ok`): the processor checks
+            // the CPL before the intercepts, so hv refuses one that reports another.
+            let cr0 = match e {
+                Exit::CrAccess { cr, .. } => cr == 0,
+                _ => false,
+            };
+            if cr0 && !cpl0(block) {
+                return Handled::Unsupported;
+            }
             proof {
                 proofs::lemma_cr_exit_ok(*caps, r, g, insn, n, size);
             }
@@ -122,6 +133,15 @@ pub fn complete(block: &mut Block, caps: &SvmCaps, insn: Insn, len: u8, size: u8
             Handled::Completed
         },
     }
+}
+
+/// Whether `block`'s guest runs at CPL 0, outside virtual-8086 mode (`Guest::cpl0`): SS's DPL is
+/// the VMCB's CPL field.
+fn cpl0(block: &Block) -> (r: bool)
+    ensures
+        r == block.guest().cpl0(),
+{
+    block.reg(Reg::Attributes(Segment::Ss)) & 0x60 == 0 && block.reg(Reg::Rflags) & 0x2_0000 == 0
 }
 
 /// The VMCB's registers that completing an access to CR0 or CR4 reads.

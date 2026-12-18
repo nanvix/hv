@@ -316,7 +316,21 @@ selects: erased for plain builds, and through the Verus driver for verification,
   whose ensures state only what the router needs, not the case's whole effect. hv-vp's `child::handle_exit` took
   72.5% of rlimit 10 while five callees' ensures restated the guest state (92% of its quantifier instances were
   vstd's `Map` and `Set` axioms), and 29.1% with each exit kind's handling in a function that ensures only the
-  record's frame, as `halt_exit` does (#2483).
+  record's frame, as `halt_exit` does (#2483). The steps before a call count too: hv-svm's `Runner::enter_once`
+  took 74.6% while its query held the composed VMCB's terms, from the callees that compose the entry, and
+  38.1% at most, with no `spinoff_prover`, once those steps went to `prepare_entry`, which ensures only what
+  the run and the exit read (#2524).
+- **An invariant keeps its definitions' bodies out of the queries that don't change what they say:** a
+  quantifier in an invariant fires in every query that assumes the invariant and holds a term that matches
+  its trigger. hv-vp's port invariant said of every record `r` that `M::parked(r) ==
+  r.parkable::<M>(M::caps())`: each entry's `M::parked` term unfolded `Record::parkable`, and with it the
+  record's XSAVE and CPUID conditions, in each of the port's queries. With the conjunct behind an opaque
+  `parks_parkable`, revealed only by lemmas that the record-changing proofs call, `Children::hold`'s query
+  went from 28% of rlimit 10 to 13% and `Children::delete`'s from 17% to 4%. A function whose
+  postcondition is a closed `wf` spells out each of its conjuncts with a lemma, as `lemma_keeps_writers_kept`
+  does, rather than leaving the solver to find them: under two of seeds 0 to 13,
+  `Children::get_apic_state`'s query alone (`-V spinoff-all`) found its `wf` unknown with every conjunct
+  proved (#2487).
 
 ## Unsafe code
 

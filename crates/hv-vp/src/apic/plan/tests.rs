@@ -47,6 +47,7 @@ fn take(
     plan_take(
         lock,
         Tracked::assume_new(),
+        Tracked::assume_new(),
         Ghost::assume_new(),
         redo,
         state,

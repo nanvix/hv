@@ -275,26 +275,32 @@ impl Local {
 /// side was dirty (`Local::dirty`). The VP port's GetVpRegisters refreshes the VP's view from that
 /// side, as does its hold of the VP, so the hold marks the side with the port's `mark`
 /// (`history::LocalHistory::clean`), and is a write hold for it: the mark takes the side's events
-/// and activity, which kept the mark (`history::keeps`) if the side wasn't dirty.
-// Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
+/// and activity, which kept the mark (`history::keeps`) if the side wasn't dirty. The port holds
+/// the VP, so it then seals the side with its `seal` of it (`history::LocalHistory::seal`): a
+/// side that the hold found sealed took no write but deliveries since, so it kept the mark too.
+// Only ghost code reads `instance`, `mark` and `seal`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn read(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
+    Tracked(seal): Tracked<&mut LocalHistory::sealed>,
 ) -> (r: (Option<(Values, u64, bool)>, Tracked<LocalHistory::history>))
     requires
         lock.pred().inst == instance@.id(),
         old(mark).instance_id() == instance@.id(),
+        old(seal).instance_id() == instance@.id(),
     ensures
         r.1@.instance_id() == instance@.id(),
         final(mark).instance_id() == instance@.id(),
+        final(seal).instance_id() == instance@.id(),
         r.0 is None <==> r.1@.value() is None,
         r.0 matches Some((v, d, dirty)) ==> {
             &&& d == r.1@.value()->Some_0.deadline
             &&& forall|n: nat| #[trigger]
                 held(n) ==> v.value(n) == read_value(r.1@.value()->Some_0, n)
-            &&& !dirty ==> keeps(old(mark).value(), r.1@.value()->Some_0)
+            &&& !dirty || old(seal).value() ==> keeps(old(mark).value(), r.1@.value()->Some_0)
+            &&& final(seal).value()
         },
         r.1@.value() matches Some(l) ==> {
             &&& !(l.activity is Shutdown)
@@ -316,10 +322,14 @@ pub fn read(
     let d = l.vlapic.deadline();
     let dirty = l.dirty;
     proof {
-        if !dirty {
+        if seal.value() {
+            instance.borrow().sealed_clean(&clock, &*seal);
+        }
+        if !dirty || seal.value() {
             instance.borrow().kept(&clock, &*mark);
         }
         instance.borrow().clean(&mut clock, &mut *mark);
+        instance.borrow().seal(&clock, &mut *seal);
     }
     l.dirty = false;
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
@@ -388,8 +398,9 @@ pub fn cr8(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory:
 /// It also returns whether the side was dirty as the hold found it (`Local::dirty`), and marks the
 /// side that it leaves with the VP port's `mark` (`history::LocalHistory::clean`), which then takes
 /// that side's events and activity: the found side kept the mark (`history::keeps`) if it wasn't
-/// dirty.
-// Only ghost code reads `instance` and `mark`, and plain builds erase ghost code.
+/// dirty. It writes the side with the VP port's `seal` of it, which it unseals first, and seals the
+/// side again once it marks it, as `read` does: a side that the hold found sealed kept the mark.
+// Only ghost code reads `instance`, `mark` and `seal`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn write(
     lock: &RwLock<LocalCell, LocalPred>,
@@ -397,23 +408,27 @@ pub fn write(
     entries: &[(u32, u128)],
     width: u64,
     Tracked(mark): Tracked<&mut LocalHistory::mark>,
+    Tracked(seal): Tracked<&mut LocalHistory::sealed>,
 ) -> (r: (Option<(bool, Cached, bool)>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
         width < 64,
         old(mark).instance_id() == instance@.id(),
+        old(seal).instance_id() == instance@.id(),
     ensures
         r.1@.0.instance_id() == instance@.id(),
         r.1@.1.instance_id() == instance@.id(),
         final(mark).instance_id() == instance@.id(),
+        final(seal).instance_id() == instance@.id(),
         r.0 is None <==> r.1@.0.value() is None,
         r.0 matches Some((true, _, _)) ==> r.1@.1.key() == r.1@.0.key() + 1,
         !(r.0 matches Some((true, _, _))) ==> r.1@.1 == r.1@.0,
         r.0 matches Some((_, d, _)) ==> d == cached(r.1@.1.value()->Some_0),
-        r.0 matches Some((_, _, dirty)) ==> !dirty ==> keeps(
+        r.0 matches Some((_, _, dirty)) ==> !dirty || old(seal).value() ==> keeps(
             old(mark).value(),
             r.1@.0.value()->Some_0,
         ),
+        r.0 is Some ==> final(seal).value(),
         r.1@.1.value() matches Some(after) ==> {
             &&& !(after.activity is Shutdown)
             &&& final(mark).value() == marks(after)
@@ -438,7 +453,10 @@ pub fn write(
     };
     let dirty = l.dirty;
     proof {
-        if !dirty {
+        if seal.value() {
+            instance.borrow().sealed_clean(&clock, &*seal);
+        }
+        if !dirty || seal.value() {
             instance.borrow().kept(&clock, &*mark);
         }
     }
@@ -447,6 +465,7 @@ pub fn write(
         let d = l.cached();
         proof {
             instance.borrow().clean(&mut clock, &mut *mark);
+            instance.borrow().seal(&clock, &mut *seal);
         }
         l.dirty = false;
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
@@ -456,9 +475,13 @@ pub fn write(
         proofs::lemma_entries_sourced(start, width, entries@, lock.pred().vp.partition);
     }
     let d = l.cached();
-    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+    proof {
+        instance.borrow().unseal(&mut *seal);
+    }
+    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock, &*seal);
     proof {
         instance.borrow().clean(&mut clock, &mut *mark);
+        instance.borrow().seal(&clock, &mut *seal);
     }
     l.dirty = false;
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });

@@ -68,6 +68,14 @@ pub open spec fn side_wf(side: Option<Local>, apic: bool, p: nat) -> bool {
     &&& side matches Some(l) ==> tied(l) && sourced(l.events@, p)
 }
 
+/// The seal of an APIC side (`apic::history::LocalHistory::sealed`) that an entry keeps, `seal`, is
+/// there, and sealed. It's opaque, so that the port's proofs that keep an entry's seal don't
+/// unfold the token's value.
+#[verifier::opaque]
+pub open spec fn sealed(seal: Option<LocalHistory::sealed>) -> bool {
+    seal matches Some(t) && t.value()
+}
+
 /// The view of a stage B VP whose partition is in setup, with registers `regs` and activity
 /// `activity`, holds the APIC side that its record holds, `side`: its registers hold the side as
 /// hv-spec's model reads them (`apic::regs::spec::reads_side`), and its activity is the side's.
@@ -96,6 +104,15 @@ pub open spec fn agrees_side(vp: Vp, l: LocalView) -> bool {
 /// `msrs`, if its VMM set one.
 pub open spec fn keeps_of(msrs: Option<Set<nat>>) -> (bool, bool) {
     (keeps_page_of(msrs), keeps_tsc_page_of(msrs))
+}
+
+/// `M` deems a record parked exactly when it's parkable (`Record::parkable`), as `Children::new`
+/// requires. It's opaque, so that the port's invariant, whose entries each name a parked record,
+/// brings `parkable`'s idle, XSAVE, and area conditions only into the proofs that read or change a
+/// record's state, through `proofs::lemma_parked`, and not into every query of the module (#2487).
+#[verifier::opaque]
+pub open spec fn parks_parkable<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>() -> bool {
+    forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps())
 }
 
 /// Entry `o` without its claim.
@@ -157,18 +174,6 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         self.present(p, i) && self.entry(p, i).shut
     }
 
-    /// The port's view of VP `i` of partition `p` is fresh: the partition is finalized, and the
-    /// lock holder holds the VP, whose hold refreshed the view, or the port parked the VP shut
-    /// itself, with a view that isn't stale. No dispatch has run the VP since, so only then may a
-    /// dirty APIC side stop hv (`check_clean`). A VP that FinalizePartition parked, until the
-    /// port's first hold of it, and one whose run shut it down, which the glue parks shut with a
-    /// stale view (`park_shut`), aren't fresh.
-    pub(super) open spec fn fresh(&self, p: nat, i: nat) -> bool {
-        &&& self.present(p, i)
-        &&& self.phases@[p as int] == directory::Phase::Finalized
-        &&& self.holds_vp(p, i) || (self.entry(p, i).shut && !self.entry(p, i).stale)
-    }
-
     /// The port owns the record of VP `i` of partition `p`: the partition is in setup, or the
     /// lock holder holds the VP.
     pub(super) open spec fn owned(&self, p: nat, i: nat) -> bool {
@@ -199,10 +204,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// pending events: every hold of the side marks it with the events that the view takes. It
     /// holds the side's activity too, which isn't halted if the view shows the VP shut down: the
     /// hold that refreshes the view of a VP that shut down leaves its side not halted
-    /// (`apic::shut::refresh`), and the port's later holds find the side clean, keeping the mark
-    /// (`apic::history::keeps`), or stop hv (`check_clean`). The side's seal
-    /// (`apic::history::LocalHistory::sealed`) is the setup claim's, and the entry's once the
-    /// child is finalized, while the port holds the VP or parked it shut.
+    /// (`apic::shut::refresh`). The side's seal (`apic::history::LocalHistory::sealed`) is the
+    /// setup claim's, and the entry's once the child is finalized, while the port holds the VP or
+    /// parked it shut. While the port holds a finalized stage B VP, or parked it shut with a view
+    /// that isn't stale, the side is sealed: the port's holds of the side seal it, and only the
+    /// slot's holder unseals it, which no dispatch is then. So the port's later holds find the side
+    /// clean (`apic::history::LocalHistory::sealed_clean`), keeping the mark
+    /// (`apic::history::keeps`).
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -270,6 +278,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             && !e.stale)) ==> {
             &&& e.mark@.value().events == vp.events
             &&& vp.activity is Shutdown ==> !(e.mark@.value().activity is Halted)
+            &&& sealed(e.seal@)
         }
     }
 
@@ -345,7 +354,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& self.offsets@.len() == self.phases@.len()
         &&& self.pages@.len() == self.phases@.len()
         &&& self.entries@.len() == self.phases@.len() * MAX_VPS
-        &&& forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps())
+        &&& parks_parkable::<B, M>()
         &&& forall|p: nat| #[trigger] self.part_wf(p)
         &&& self.held_wf()
         &&& self.bounds_wf()

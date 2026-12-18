@@ -219,7 +219,8 @@ struct_with_invariants! {
 
 /// The ownership of a VP's record: the partition calls' while they set the VP up or hold it, or a
 /// dispatching CPU's. It carries the seal of the slot's APIC side
-/// (`crate::apic::history::LocalHistory::sealed`), unless the VP port took it (`take_seal`).
+/// (`crate::apic::history::LocalHistory::sealed`), which every write of the side but a delivery
+/// needs, unless the VP port took it (`take_seal`).
 pub struct Claim<R, M: Records<R>> {
     frame: u64,
     // Only ghost code reads them, and plain builds erase ghost code.
@@ -894,6 +895,31 @@ impl<R, M: Records<R>> Slot<R, M> {
             use_type_invariant(self);
         }
         (&self.local, Tracked(self.apic.borrow()))
+    }
+
+    /// Takes the seal of the slot's APIC side from `claim`, which the slot owns, and unseals it,
+    /// for the claim holder's writes of the side.
+    pub fn take_unsealed(&self, claim: &mut Claim<R, M>) -> (s: Tracked<LocalHistory::sealed>)
+        requires
+            self.owns(*old(claim)),
+            old(claim).sealed() is Some,
+        ensures
+            self.owns(*final(claim)),
+            final(claim).frame() == old(claim).frame(),
+            final(claim).status() == old(claim).status(),
+            final(claim).record() == old(claim).record(),
+            final(claim).sealed() is None,
+            s@.instance_id() == self.apic_id(),
+            !s@.value(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let Tracked(mut s) = claim.take_seal();
+        proof {
+            self.apic.borrow().unseal(&mut s);
+        }
+        Tracked(s)
     }
 
     /// The CPU that runs the slot's VP, if the slot's word names one when the call reads it.

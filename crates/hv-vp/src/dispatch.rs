@@ -332,7 +332,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     // side stays as the run left it.
     if rec.apic && matches!(rec.block.activity(), Activity::Shutdown) {
         let (lock, instance) = bus.local();
-        let Tracked(entries) = crate::apic::shut::unhalt(lock, instance);
+        let Tracked(entries) = crate::apic::shut::unhalt(lock, instance, bus.seal());
         proof {
             wrote = Some((entries.0, entries.1));
             inst = instance@.id();
@@ -449,7 +449,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
             return (Err(Refusal::Slot(o)), None);
         },
     };
-    let bus = HeldBus::new(bus, Ghost(claim));
+    // The dispatch writes the VP's APIC side with the claim's seal, which it unseals, and gives
+    // back to the claim before it parks the VP, or returns it.
+    let Tracked(seal) = slot.take_unsealed(&mut claim);
+    let bus = HeldBus::new(bus, Ghost(claim), Tracked(&seal));
     // The PIC's vector in a stage B VP's run page, which stays there until the VP's run injects
     // it (`take_injection`).
     let mut pic: Option<u8> = None;
@@ -502,6 +505,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                     host,
                                     lock,
                                     instance,
+                                    bus.seal(),
                                     nmi,
                                     pic,
                                     window,
@@ -570,6 +574,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         }
     };
     if let Some(refused) = refusal {
+        claim.put_seal(Tracked(seal));
         if let Refusal::Shutdown = refused {
             return (Err(refused), Some(slot.run(claim, binding.cpu)));
         }
@@ -636,6 +641,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         }
         (stop, run_page_deadline::<P::Block, H>(host, &bus, rec.apic), wake)
     };
+    claim.put_seal(Tracked(seal));
     binding.last = Some(key);
     // A shutdown may supersede the interrupted stop, but not a receiver's completed delivery.
     host.ended(stop, pic, deadline, wake.unwrap_or(WakeSet([0;32])));

@@ -1164,9 +1164,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   table (#607). The rest of the model's initial state has no such proof yet:
   verified code builds the root's EPT, its identity domain, and its VMCSs, but no statement ties hv's whole state at
   boot, with the root's VPs, the CPUs, and
-  the platform facts that the invariant records (the lock bits, SMT, the TSC frequency, the partition cap, the VP
+  the platform facts that the invariant records (the lock bits, SMT and the CPUs that run guests, the TSC frequency,
+  the partition cap, the VP
   states that the CPUs can enter, and the root's intercepts), to one of the model's initial states (#2390). It's part
-  of the composition above.
+  of the composition above. Such a state exists on SMT hardware: the SMT clause constrains only the CPUs that run
+  guests (`Platform::guest_cpus`), not the siblings that hv parks, and `lemma_init_exists` builds one with two
+  threads of one core (#2521).
 - **Liveness and timing** are out of scope: lock fairness, the end of a shootdown's wait, and whether the INIT and
   SIPI states and the root's CR0 mode switches pass the checks.
 - **Validation on hardware.** On real nested VT-x (an Intel host, 2026-12-04 and 2026-12-05): Linux, Linux SMP, Azure
@@ -1375,7 +1378,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     #1545 adds to hv-virt, and hv-vmx proves it equal to VMX's model (#1559), root-vmx; hv-partition gives the root's
     CR ownership as hv-virt's `Owned` (#1569), root-vmx. `Processor::enter`'s promise is on main (#1571, root-vmx): a
     CR0 or CR4 access exits only as the interface says (`Guest::cr_exit_ok`, with the operand's low 32 bits outside
-    64-bit mode and no read), and hv-vmx checks it after each run (`exits::confirm_cr`). hv-svm's exit layer (V8)
+    64-bit mode and no read, and one to CR0 only at CPL 0 outside virtual-8086 mode, #2389), and hv-vmx checks it
+    after each run (`exits::confirm_cr`). hv-svm's exit layer (V8)
     meets it, completing a CR write as the processor would, by hv-hwspec's control-register model (#1552, hwspec;
     #1549, #1554, design), on main. T3's statement takes the backend (#1451): under SVM, the root's
     intercepts keep EFER.SVME hv's and refuse the SVM instructions and INVLPGB. hv-partition's description follows the

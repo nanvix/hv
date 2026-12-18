@@ -208,11 +208,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             before.vps@.insert(p as nat, before.vps_of(p as nat).insert(i as nat, after)),
         );
         proof {
-            super::proofs::lemma_side_moved::<B, M>(rec, side, M::caps());
+            super::proofs::lemma_side_moved::<B, M>(rec, side);
             super::proofs::lemma_side_agrees(rec, side);
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
             Self::lemma_entry_changed(before, *self, p as nat, i as nat, after);
+            Self::lemma_keeps_writers_kept(before, *self);
         }
         (activity, Ghost(t))
     }
