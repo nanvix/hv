@@ -249,7 +249,8 @@ fn addressed(
     vector: u8,
     _mark: &mut Tracked<LocalHistory::mark>,
 ) -> Option<addressed::AddressedReceipt> {
-    slot.assert_addressed(target(), vector, Tracked(_mark.borrow_mut())).0
+    let tracked none: Option<LocalHistory::sealed> = None;
+    slot.assert_addressed(target(), vector, Tracked(_mark.borrow_mut()), Tracked(&none)).0
 }
 
 } // verus!
