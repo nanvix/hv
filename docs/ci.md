@@ -325,15 +325,15 @@ that lasts, with the 8573C runners' passes as its signal. `child-azurelinux` sta
 of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
 121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). It still fails
 with fast path 5 (#2457), where hv answers the firmware's MTRR reads, each of which still costs an exit that hv
-completes, 1.4 to 1.7 ms here. At d766beedd, the firmware overflowed its DXE stack (`PAGE FAULT STACK OVERFLOW`) at 89
-and 105 s, on both Intel jobs of run 50305183506, Xeon Platinum 8573C runners under Hyper-V. With hv's release build,
-on all three Intel jobs of run 50310218826, two Xeon 6975P-C runners under KVM and a Xeon 6973P-C under Hyper-V, it
-was still in DXE when the watchdog fired, at 121.5 to 121.7 s, with no overflow logged. Its log, the same on all three,
-ends where SynicTimerDxe, the driver of the firmware's 10 ms tick, installs the timer protocol, and at the triple
-fault that followed, the 6973P-C's stack was about 5 KiB from the end that the 8573C runners overran
-([performance](perf.md#results)). The firmware's timer path is #2108's, and a remedy for the lane #2093's. The lane
-is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own validation is under SVM on an
-AMD host, and on Intel hardware.
+completes, about 1.4 to 1.7 ms here if it costs what a CPUID exit does (above). At d766beedd, the firmware overflowed
+its DXE stack (`PAGE FAULT STACK OVERFLOW`) at 89 and 105 s, on both Intel jobs of run 50305183506, Xeon Platinum 8573C
+runners under Hyper-V. With hv's release build, on all three Intel jobs of run 50310218826, two Xeon 6975P-C runners
+under KVM and a Xeon 6973P-C under Hyper-V, it was still in DXE when the watchdog fired, at 121.5 to 121.7 s, with no
+overflow logged. Its log, the same on all three, ends where SynicTimerDxe, the driver of the firmware's 10 ms tick,
+installs the timer protocol, and at the triple fault that followed, the 6973P-C's stack was about 5 KiB from the end
+that the 8573C runners overran ([performance](perf.md#results)). The firmware's timer path is #2108's, and a remedy
+for the lane #2093's. The lane is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own
+validation is under SVM on an AMD host, and on Intel hardware.
 
 #### The AMD jobs' QEMU
 

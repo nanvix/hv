@@ -353,12 +353,12 @@ sequenceDiagram
 
 ### The MTRRs
 
-A UEFI child's firmware reads `IA32_MTRRCAP`, `SYSCFG`, `IA32_MTRR_DEF_TYPE`, and the variable MTRRs in pairs of
-sweeps, 42 reads a pair (#2372). In DXE, most of its timer ticks have at least one pair before the next, though a
-tick can have none ([performance](../perf.md#results)). Without fast path 5, each read exits to the VMM, which
-answers it from hv's registers through `GetVpRegisters`. Under nested virtualization a tick can then outlast its
-period, and the next one nests in the firmware's handler (#2108). Fast path 5 takes these MSRs into hv
-([ABI](../abi.md#the-mtrrs)):
+A UEFI child's firmware reads `IA32_MTRRCAP`, `SYSCFG`, `IA32_MTRR_DEF_TYPE`, and the variable MTRRs in sweeps of 21
+reads, two to a tick in #2372's count. In DXE, most of its timer ticks have at least one such read before the next,
+though a tick can have none ([performance](../perf.md#results)). Without fast path 5, each read exits to the VMM,
+which answers 17 of a sweep's 21 from hv's registers through `GetVpRegisters`, and `IA32_MTRRCAP` and `SYSCFG`
+itself. Under nested virtualization a tick can then outlast its period, and the next one nests in the firmware's
+handler (#2108). Fast path 5 takes these MSRs into hv ([ABI](../abi.md#the-mtrrs)):
 - **No new state.** hv keeps each VP's MTRRs already, as registers of their TLFS names, with the write rule of
   hv-spec's `registers::mtrr_valid`, which `SetVpRegisters` applies. hv answers a guest's RDMSR from those registers,
   in verified code, and takes its WRMSR by the same rule, so the guest's view and the VMM's are one set of registers,

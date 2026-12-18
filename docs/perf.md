@@ -140,9 +140,9 @@ child into it. In the runs with fast path 5 hidden, a local change kept its bit 
 OpenVMM answered the MTRRs from hv's registers, as before #2547. A local count in hv-vp's run, not in the tree either,
 tallied the exits of the child's VP 0, by kind and by who completed them, from each injection of the firmware's timer
 vector, 40h, to the next: a tick. A tick nests where its injection comes at the same RIP as the last one's, with RSP at
-most a page lower. Some runs had a Verus job beside QEMU, `cargo xtask verify --crate hv-partition --threads 4`, the
-load of #2372's run 9. Each run's counts cover whole hundreds of ticks, up to the firmware's hand-off to Linux or its
-failure:
+most a page lower. Some runs had a 4-thread Verus job beside QEMU, `cargo xtask verify --crate hv-partition --threads
+4`, as #2372's run 9 had a 4-thread build job beside it. Each run's counts cover whole hundreds of ticks, up to the
+firmware's hand-off to Linux or its failure:
 
 | Fast path 5 | Beside QEMU | Result | Ticks | Exits | To the VMM | MTRR and SYSCFG reads to the VMM | Longest chain of nested ticks | Hand-off to Linux |
 |---|---|---|---|---|---|---|---|---|
@@ -163,30 +163,40 @@ under "History", are history only.
     went to OpenVMM; with it, none did, and hv answered about 197,000 to 204,000 in each run that passed. The
     firmware's exits to the VMM fell by about 84%, and it handed off to Linux in about half the time: 28 to 32 s
     against 58 s alone, and 39.5 s against 71.1 and 91.0 s beside the Verus job.
-  - The reads come in pairs of sweeps of 21 (`IA32_MTRRCAP` three times, `SYSCFG`, `IA32_MTRR_DEF_TYPE`, and the 16
-    variable MTRRs), 42 reads a pair: the 42 of a tick's 44 exits to the VMM that #2372 counted. In the first 600
-    ticks of two runs alone, one with fast path 5 and one without, 90 to 100 of each 100 had at least one pair
-    before the next tick. But a tick can read none: after the first 100 ticks, each 100's fewest-exit tick had 8 or
-    9 exits, 3 of them to the VMM, the `IA32_APIC_BASE` read, the EOI and an interrupt window.
+  - The reads come in sweeps of 21 (`IA32_MTRRCAP` three times, `SYSCFG`, `IA32_MTRR_DEF_TYPE`, and the 16 variable
+    MTRRs), two to a tick in #2372's count, which made them 42 of a tick's 44 exits to the VMM. With fast path 5, the
+    most reads in one tick was a multiple of 42 in each 100 ticks; with it hidden, it was also 105, five sweeps, or
+    108. In the first 600 ticks of two runs alone, one with fast path 5 and one without, 90 to 100 of each 100 had at
+    least one MTRR or SYSCFG read before the next tick. But a tick can read none: after the first 100 ticks, each
+    100's fewest-exit tick in those runs had 9 exits, 3 of them to the VMM, the `IA32_APIC_BASE` read, the EOI and an
+    interrupt window; beside the Verus job, it had 8 or 9, the 8 the same without the root's external interrupt. The
+    window would go with #2406's synthetic timers, and the EOI with #2405's synthetic EOI MSR if the firmware used it
+    rather than the x2APIC one; the `IA32_APIC_BASE` read leaves the VMM only with stage B's own APIC (#2050).
   - Fast path 5 isn't what shortened the ticks' chains since 2026-12-17: with it hidden, they were already short, 4
     deep alone and 15 and 23 beside the Verus job, and with it, 3 to 5 alone and 3 and 13 beside it. #2372's
     overflow, `PAGE FAULT STACK OVERFLOW` on the DXE stack, came in none of these runs, nor in the two below.
   - One run with fast path 5 beside the Verus job failed, on a busier host: the root took 74 s to start the child,
-    where it took 18 to 27 s in the others. After chains of up to 13, the child triple-faulted in DXE at 99 s, before
-    its firmware's hand-off, with nothing logged, as its tick's vector, 40h, entered its entry stub (RSP
-    0x3F3FF278). That failure is the firmware's (#2108), as its unlogged one later in DXE on the Intel host was.
+    where it took 17 to 27 s in the others. After chains of up to 13, the child triple-faulted in DXE at 99 s, before
+    its firmware's hand-off. Its cause is unknown. Nothing was logged. Its RSP, 0x3F3FF278, is far from the DXE stack
+    that #2372's overflow hit (a 128 KiB allocation at 0x41E5000), and about 1 MiB above the stack's end that the
+    lane's overflows reached (0x3F300000). Its RIP, 0x4206678, was at the tick's entry stub, on a `sub rsp, 8`, which
+    can't fault, followed by `mov qword [rsp], 40h`: not at the firmware's panic `ud2`, where #2372's failures, the
+    lane's and #2108's all ended. The same loaded runs also hit hv's #2551. #2108 tracks it
+    (issuecomment-7843890046).
 - **Without the count.** Two runs with fast path 5 and the Verus job ran without the count. One passed, with the
   hand-off at 79.2 s, and the root took 51 s to start the child. In the other, hv stopped on one of the root's own
-  exits, `Unsupported { reason: 124 }`, a separate bug in hv, while the child's firmware was in DXE.
+  exits, `Unsupported { reason: 124 }`, while the child's firmware was in DXE: hv's bug #2551.
 - **History.** History only, from runs that the pairs above replace: on 2026-12-17, at main's 898b2cd97 with OpenVMM
-  0.5.0-9, the same count had the firmware hand off at 132 s alone, with chains of up to 65, and #2372's runs beside
-  Verus jobs reached 78, and 83 beside this one, where the stack overflowed. So main's other changes since then, or
-  the host's load that day, made the firmware about twice as fast without fast path 5 as it was then.
+  0.5.0-9, the same count had the firmware hand off at 132 s alone, with chains of up to 65. #2372's run 8, with a
+  4-thread build job beside QEMU, reached a chain of 78, and its run 9, beside another, overflowed the stack at about
+  80 levels (issuecomment-7800876404). So main's other changes since then, or the host's load that day, made the
+  firmware about twice as fast without fast path 5 as it was then.
 - **On the KVM lane.** `child-azurelinux` still fails on the lane's Intel jobs with fast path 5. With hv's dev build,
   its firmware's stack overflowed on Xeon Platinum 8573C runners. With its release build, on Xeon 6975P-C runners
   under KVM and a Xeon 6973P-C under Hyper-V, its watchdog fired in DXE, with no overflow logged, where its log ends
   as SynicTimerDxe starts the tick ([ci](ci.md#the-kvm-lane)). There each MTRR read still costs an exit that hv
-  completes, about 1.4 to 1.7 ms, so a pair of sweeps takes about 60 to 70 ms, against a 10 ms tick.
+  completes. Estimated from `child-perf`'s medians for a CPUID exit, which hv completes too, 1.4 to 1.7 ms, a pair of
+  sweeps would take about 60 to 70 ms, against a 10 ms tick.
 - **What it can't say.** These are one or two runs a case on a shared host, whose other load varies from run to
   run, as the hand-offs beside the Verus job show (39.5 to 91 s). The count logs on hv's serial console every 100
   ticks, which stalls the VP, so its runs' times and chains include those stalls.
