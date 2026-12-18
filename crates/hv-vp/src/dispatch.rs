@@ -451,13 +451,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     };
     // The dispatch writes the VP's APIC side with the claim's seal, which it unseals, and gives
     // back to the claim before it parks the VP, or returns it.
-    let Tracked(mut seal) = claim.take_seal();
-    // Only ghost code reads `history`, and plain builds erase ghost code.
-    #[allow(unused_variables)]
-    let (_, history) = slot.local();
-    proof {
-        history.borrow().unseal(&mut seal);
-    }
+    let Tracked(seal) = slot.take_unsealed(&mut claim);
     let bus = HeldBus::new(bus, Ghost(claim), Tracked(&seal));
     // The PIC's vector in a stage B VP's run page, which stays there until the VP's run injects
     // it (`take_injection`).

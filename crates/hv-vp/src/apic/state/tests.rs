@@ -147,7 +147,14 @@ fn write(
     s: &[u32; STATE_DWORDS],
     take: bool,
 ) -> (Option<(bool, Cached, bool)>, Tracked<Entries>) {
-    super::write(lock, instance, s, take, Tracked::assume_new(), Tracked::assume_new())
+    super::write(
+        lock,
+        instance,
+        s,
+        take,
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    )
 }
 
 /// Sets the side's dirty bit, as a dispatch's hold or FinalizePartition's `store` leaves it.

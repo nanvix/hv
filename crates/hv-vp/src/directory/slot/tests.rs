@@ -211,7 +211,12 @@ fn a_deleted_vp_leaves_its_slot_empty() {
 fn a_delivery_names_the_cpu_that_runs_the_vp_once_its_hold_ended() {
     let s = slots::<u64, Frames>(1, Ghost::assume_new());
     let (lock, history) = s[0].local();
-    store(lock, history, Some(Local::power_up(0)), Tracked::assume_new());
+    store(
+        lock,
+        history,
+        Some(Local::power_up(0)),
+        Tracked::assume_new(),
+    );
     s[0].park(create(&s[0], frame()));
     let nmi = || {
         s[0].deliver(

@@ -2057,9 +2057,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             },
         };
         // The claim takes the seal of the VP's APIC side from the entry, unless it has it, as in
-        // setup. The side's write of none comes before the slot's
-        // discard, which gives the slot back the seal: the port holds the slot until then, so no
-        // dispatch runs the VP, and senders find no side either way.
+        // setup. The side's write of none comes before the slot's discard, which gives the slot
+        // back the seal: the port holds the slot until then, so no dispatch runs the VP, and
+        // senders find no side either way.
         claim.fill_seal(sl);
         let apic = claim.get().apic;
         if apic {

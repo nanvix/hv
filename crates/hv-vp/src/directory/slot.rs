@@ -897,6 +897,31 @@ impl<R, M: Records<R>> Slot<R, M> {
         (&self.local, Tracked(self.apic.borrow()))
     }
 
+    /// Takes the seal of the slot's APIC side from `claim`, which the slot owns, and unseals it,
+    /// for the claim holder's writes of the side.
+    pub fn take_unsealed(&self, claim: &mut Claim<R, M>) -> (s: Tracked<LocalHistory::sealed>)
+        requires
+            self.owns(*old(claim)),
+            old(claim).sealed() is Some,
+        ensures
+            self.owns(*final(claim)),
+            final(claim).frame() == old(claim).frame(),
+            final(claim).status() == old(claim).status(),
+            final(claim).record() == old(claim).record(),
+            final(claim).sealed() is None,
+            s@.instance_id() == self.apic_id(),
+            !s@.value(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let Tracked(mut s) = claim.take_seal();
+        proof {
+            self.apic.borrow().unseal(&mut s);
+        }
+        Tracked(s)
+    }
+
     /// The CPU that runs the slot's VP, if the slot's word names one when the call reads it.
     pub fn runner(&self) -> (r: Option<u64>)
         ensures

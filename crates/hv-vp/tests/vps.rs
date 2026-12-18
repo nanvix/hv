@@ -1291,7 +1291,15 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
     // The run's MOV to CR8 writes the side, which marks it dirty, and an IPI pends a vector. Then a
     // triple fault shuts the VP down, and hv's glue parks it shut.
     let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
-    let (wrote, _) = apply(lock, history, Tracked::assume_new(), Ghost::assume_new(), Access::Cr8Write, 3, 39);
+    let (wrote, _) = apply(
+        lock,
+        history,
+        Tracked::assume_new(),
+        Ghost::assume_new(),
+        Access::Cr8Write,
+        3,
+        39,
+    );
     assert!(matches!(wrote, access::Outcome::Written(_)));
     ipi(0x41);
     claim.get_mut().block.set_activity(Activity::Shutdown);

@@ -485,8 +485,13 @@ fn exit(exit: Exit, insn_len: u8) -> Stop {
 /// `child::run` of a VP whose run page holds no PIC vector, which it leaves so.
 fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool) {
     let bus = hv.apic_bus(0);
-    let (stop, handled, entered, pic, wake) =
-        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()), None);
+    let (stop, handled, entered, pic, wake) = hv_vp::child::run(
+        cpu,
+        rec,
+        hv,
+        &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
+        None,
+    );
     assert_eq!(pic, None);
     assert_eq!(wake, None);
     (stop, handled, entered)
@@ -836,8 +841,13 @@ fn run_b(
     pic: Option<u8>,
 ) -> (Stop, Option<u8>) {
     let bus = hv.apic_bus(0);
-    let (stop, _, _, left, _) =
-        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()), pic);
+    let (stop, _, _, left, _) = hv_vp::child::run(
+        cpu,
+        rec,
+        hv,
+        &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
+        pic,
+    );
     (stop, left)
 }
 
@@ -2194,7 +2204,12 @@ fn a_dispatch_holds_and_serves_the_slot_that_its_apic_bus_names() {
     let (named, other) = (idle(vp), idle(vp));
     for (dir, vector) in [(&named, 0x51), (&other, 0x52)] {
         let (lock, history) = dir.slot(0, 0).local();
-        store(lock, history, Some(x2apic(&[vector])), Tracked::assume_new());
+        store(
+            lock,
+            history,
+            Some(x2apic(&[vector])),
+            Tracked::assume_new(),
+        );
     }
     // The dispatch on a bus that names one runs that directory's VP, from its slot's side.
     let mut cpu = Cpu::new(0, caps());
