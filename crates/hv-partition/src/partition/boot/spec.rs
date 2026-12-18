@@ -48,15 +48,16 @@ impl Boot {
         Set::<nat>::range(0, self.ids.len())
     }
 
-    /// Every CPU that runs guests has its root vCPU's registers and activity in the record
-    /// (`root_vps`), since it enters the root's loop.
+    /// Only CPUs that run guests have root vCPUs in the record (`root_vps`): hv calls `root::run`
+    /// only on the root's CPUs, not on parked SMT siblings, and it returns before the INIT on one
+    /// that doesn't run guests.
     pub open spec fn recorded(self) -> bool {
-        self.guest_cpus.subset_of(self.root_vps.dom())
+        self.root_vps.dom().subset_of(self.guest_cpus)
     }
 
     /// The registers of the root's VP on CPU `c` at boot: those recorded (`root_vps`), or none on a
-    /// CPU that never enters the root's loop, a parked SMT sibling or one without VMX or SVM, whose
-    /// VP makes no step.
+    /// CPU whose root vCPU boot didn't initialize, a parked SMT sibling, one without VMX or SVM, or
+    /// one whose loop stopped before the INIT, whose VP makes no step.
     pub open spec fn root_regs(self, c: CpuId) -> Regs {
         if self.root_vps.contains_key(c) {
             self.root_vps[c].0
@@ -66,7 +67,7 @@ impl Boot {
     }
 
     /// The activity of the root's VP on CPU `c` at boot: that recorded (`root_vps`), or waiting
-    /// for a SIPI on a CPU that never enters the root's loop, whose root vCPU never starts.
+    /// for a SIPI on a CPU whose root vCPU boot didn't initialize, which never starts.
     pub open spec fn root_activity(self, c: CpuId) -> Activity {
         if self.root_vps.contains_key(c) {
             self.root_vps[c].1
