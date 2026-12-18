@@ -809,7 +809,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     only where hv has the fast path (`fast_path::fast_msrs`, `lemma_msr_policy_valid`), hyperv-enlightenments. hv has
     it: DispatchVp's run answers the 30 MSRs (#2460), they're among the handleable ones and out of a new child's
     policy (`default_msrs`, `vps::policy::default`), the run's `child::mtrr::answered` names exactly them
-    (`child::mtrr::proofs::lemma_answered`), and discovery reports the bit (#2457), hyperv-enlightenments.
+    (`child::mtrr::proofs::lemma_answered`), and discovery reports the bit (#2457); the root payloads' `child_mtrr`
+    case runs a child with it under hv (#2457), hyperv-enlightenments.
   - The glue's pieces: the root VMCALL glue, which hands a root VMCALL to the verified dispatcher and applies the
     result (#679), and the adapters for children's EPTs and the root's identity domain
     (#678), hypercall-core; the root EPT's adapter (#680), root-vmx; and the VP records' state, the slots' events, and

@@ -7,6 +7,7 @@
 
 mod acpi;
 mod boot;
+mod child_mtrr;
 mod control;
 mod cpuid;
 mod dispatch;
@@ -67,6 +68,7 @@ pub const BSP: [&[Case]; 3] = [
         ("world", world::run),
         ("hypercall_page", hypercall_page::run),
         ("reference_time", reference_time::run),
+        ("child_mtrr", child_mtrr::run),
         ("tsc_offset", tsc_offset::run),
         ("dma", dma::run),
         ("sleep", sleep::run),
