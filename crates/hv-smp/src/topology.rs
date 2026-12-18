@@ -20,7 +20,7 @@ use core::fmt;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -129,7 +129,11 @@ pub fn list(processors: &[u32], bsp: u32, thread_bits: Option<u32>, cpus: &mut [
             thread_bits,
             old(cpus).len() as nat,
         ),
+        spec::listed(final(cpus)@.take(r.0 as int), bsp, thread_bits),
 {
+    proof {
+        proofs::lemma_listing(processors@, bsp, thread_bits, cpus.len() as nat);
+    }
     cpus[0] = bsp;
     assert(cpus@.take(1) =~= seq![bsp]);
     let (count, more) = pass(processors, true, bsp, thread_bits, cpus, 1, 0);

@@ -64,6 +64,7 @@ use spec::{
     pool_moves, released, retyped, root_ram, started, unlink,
 };
 
+pub mod boot;
 #[cfg(verus_keep_ghost)]
 mod coverage;
 mod hypercall_page;

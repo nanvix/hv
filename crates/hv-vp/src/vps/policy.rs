@@ -450,9 +450,13 @@ pub fn default() -> (w: u64)
         proof {
             lemma_handleable_msrs(m as nat);
             reveal(default_msrs);
+            reveal(handleable_at);
             lemma_bits_step(before, w, k as u64, held, default_msrs());
         }
         k += 1;
+    }
+    proof {
+        reveal(handleable_len);
     }
     w
 }
@@ -481,9 +485,13 @@ pub fn bits(ranges: &[(u32, u32)]) -> (w: u64)
             w |= 1 << k as u64;
         }
         proof {
+            reveal(handleable_at);
             lemma_bits_step(before, w, k as u64, held, msr_set(ranges@));
         }
         k += 1;
+    }
+    proof {
+        reveal(handleable_len);
     }
     w
 }
