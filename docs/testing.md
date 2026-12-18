@@ -44,8 +44,8 @@ without the flags, so hv, which picks its backend by the CPU's vendor, takes SVM
 placeholder kernel, such as `boot-smoke`, build the root's NPT and then run no root. TCG also flushes its TLB on
 every VMRUN, so a missing TLB invalidation shows only on AMD hardware: a manual run on an AMD machine checks the
 backend's TLB behavior. TCG has neither XSAVEC nor XSAVES, without which hv runs no child through DispatchVp, so the
-SVM scenarios that do (`svm-root-payloads`, `svm-child-payload`, `svm-child-linux`, `svm-child-linux-hv1`, and
-`svm-child-azurelinux`) run under WHPX on an AMD host.
+SVM scenarios that do (`svm-root-payloads`, `svm-root-dma-isolation`, `svm-child-payload`, `svm-child-linux`,
+`svm-child-linux-hv1`, and `svm-child-azurelinux`) run under WHPX on an AMD host.
 
 **Nested SVM under WHPX.** WHPX's nested SVM never completes the root's own write of its x2APIC's TPR (MSR 808h),
 which Linux makes once as each CPU starts (`setup_local_APIC()`): the vCPU stays on the WRMSR, and no exit reaches

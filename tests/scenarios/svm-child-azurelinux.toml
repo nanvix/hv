@@ -8,9 +8,9 @@
 # DispatchVp over hv-svm, and child-azurelinux's driver, with its lines, checks each step.
 #
 # The child's lines also check the HV#1 interface where it differs under SVM:
-# - its kernel flushes remote TLBs by hypercall, which OpenVMM recommends only where hv serves the
-#   flush (fast path 1), and so keeps the child's hypercall page (fast path 0), which holds VMMCALL
-#   under SVM: every hypercall after that line goes through hv's page;
+# - its kernel says that it flushes remote TLBs by hypercall, which OpenVMM recommends only where hv
+#   serves the flush (fast path 1), and so keeps the child's hypercall page (fast path 0), which
+#   holds VMMCALL under SVM: every hypercall after that line goes through hv's page;
 # - VMBus's version, which the child negotiates with HvPostMessage, which hv forwards to OpenVMM,
 #   and whose reply comes through the SynIC, whose synthetic MSRs lie outside SVM's MSR permission
 #   map, so that every access to them exits to hv, which forwards them too;
