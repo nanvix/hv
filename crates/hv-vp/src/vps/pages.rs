@@ -84,11 +84,13 @@ pub unsafe fn write_hypercall_page<B: ControlBlock, M: Blocks<B>>(page: u64) -> 
         // SAFETY: as the caller guarantees; each word is in the page.
         unsafe { M::write_root_word(&mut stores, k, value) };
         proof {
+            reveal(pages::hypercall_stores);
             assert(stores.log() =~= stores_of.take(k + 1));
         }
         k += 1;
     }
     proof {
+        reveal(pages::hypercall_stores);
         assert(stores.log() =~= stores_of);
     }
     stores
@@ -143,6 +145,7 @@ pub unsafe fn write_tsc_page<B: ControlBlock, M: Blocks<B>>(
     // SAFETY: as above.
     unsafe { M::write_root_word(&mut stores, 0, sequence as u64) };
     proof {
+        reveal(pages::tsc_stores);
         assert(stores.log() =~= pages::tsc_stores(sequence, scale));
     }
     stores

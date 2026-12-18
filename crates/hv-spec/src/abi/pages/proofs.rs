@@ -74,6 +74,7 @@ pub proof fn lemma_tsc_stores(page: Seq<u64>, sequence: u32, scale: u64)
         tsc_stores(sequence, scale)[0] == (0nat, SEQUENCE_INVALID as u64),
         tsc_stores(sequence, scale).last() == (0nat, sequence as u64),
 {
+    reveal(tsc_stores);
     let stores = tsc_stores(sequence, scale);
     assert(stores.drop_last() =~= tsc_prefix(scale, (PAGE_WORDS - 2) as nat));
     lemma_tsc_prefix(page, scale, (PAGE_WORDS - 2) as nat);
@@ -124,6 +125,7 @@ pub proof fn lemma_hypercall_stores(page: Seq<u64>, i: [u8; 3])
     ensures
         stored(page, hypercall_stores(i)) == hypercall_words(i),
 {
+    reveal(hypercall_stores);
     lemma_stored_run(page, hypercall_stores(i), 0);
     assert(stored(page, hypercall_stores(i)) =~= hypercall_words(i));
 }
