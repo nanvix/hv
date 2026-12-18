@@ -3,23 +3,20 @@
 
 //! Lemmas: hides, reveals, and drains keep what hv-hwspec's `amdvi` reads of each IOMMU
 //! (`AmdVi::lemma_regs_kept`); hides and reveals keep each IOMMU's caches holding only what hv
-//! allows, through each of their writes to the domain's tables (`AmdVi::lemma_cache_kept` and
-//! `AmdVi::lemma_write`): every DeviceID keeps its entry, a walk keeps reaching the page directory
-//! entries that it reached, and an entry at which a walk faulted is harmless, since hv writes
-//! absent entries as zero.
+//! allows, through each of their writes to the domain's tables (`AmdVi::lemma_cache_kept`, which
+//! `within`'s `AmdVi::lemma_write` takes write by write): every DeviceID keeps its entry, a walk
+//! keeps reaching the page directory entries that it reached, and an entry at which a walk
+//! faulted is harmless, since hv writes absent entries as zero.
 
 use vstd::prelude::*;
 
-use super::lemma_like_refl;
 use crate::amdvi::cache::{cache_ok, same_dtes, tables_ok, translation_ok};
 use crate::amdvi::dte::DOMAIN;
 use crate::amdvi::dte::proofs::lemma_entry;
-use crate::amdvi::io_table::AmdIo;
 use crate::amdvi::mmio::Bus;
 use crate::amdvi::platform::AmdVi;
 use crate::amdvi::platform::spec::regs_of;
 use crate::amdvi::queue::spec::kept;
-use crate::domain::Domain;
 use hv_hwspec::addr::{DmaAddr, Perms, PhysMem};
 use hv_hwspec::amdvi::cache::proofs::{
     lemma_well_formed_faults_harmless, lemma_well_formed_not_open, no_cache, nonpresent_inert,
@@ -32,7 +29,6 @@ use hv_hwspec::amdvi::cache::{
 use hv_hwspec::amdvi::{AmdViRegs, Dte, dte, dte_mode, dte_perms, dte_unmodeled};
 use hv_hwspec::bits::mask;
 use hv_paging::mem::{FrameAlloc, TableMem};
-use hv_paging::table::proofs::lemma_agrees_submap;
 use hv_paging::table::spec::agrees;
 
 verus! {
@@ -211,77 +207,6 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
                 translation_may_cache(m, regs, no_cache(), e) && same_dtes(m, pm, regs)
                     && tables_ok(m, regs, allowed);
             assert(same_dtes(m, pn, regs));
-        }
-    }
-
-    /// Each write of hides and reveals keeps IOMMU `i`'s caches holding only what hv allows, if
-    /// the allowed frames include those that this AMD-Vi or `new`, this AMD-Vi after them, maps.
-    /// Change `k` of `new`'s history took the domain's tables from memory `pm` to memory `pn`,
-    /// both of which hold the device table: caches that held only what hv allows, for registers
-    /// `regs`, in `pm` do so in `pn`, which holds tables like hv's, through which DMA reaches only
-    /// allowed frames. A reveal's write turns present a leaf that the caches may hold as the entry
-    /// at which a walk faulted, which grants nothing and leads no walk further (`lemma_pde_kept`).
-    pub proof fn lemma_write(
-        &self,
-        new: &Self,
-        k: int,
-        i: int,
-        pm: PhysMem,
-        pn: PhysMem,
-        regs: AmdViRegs,
-        cache: AmdViCache,
-        allowed: Set<nat>,
-    )
-        requires
-            self.wf(),
-            self.written(new),
-            self.history().len() <= k < new.history().len(),
-            0 <= i < self.units().len(),
-            regs_of(self.units()[i], regs),
-            agrees(pm, self.dev_tab_contents()),
-            agrees(pm, self.before(new, k)),
-            agrees(pn, self.dev_tab_contents()),
-            agrees(pn, new.history()[k]),
-            self.mapped() + new.mapped() <= allowed,
-            cache_ok(pm, regs, cache, allowed),
-        ensures
-            cache_ok(pn, regs, cache, allowed),
-            tables_ok(pn, regs, allowed),
-    {
-        assert(self.domain.written_at(&new.domain, k));
-        let (d, e) = choose|d: Domain<AmdIo, M, A>, e: Domain<AmdIo, M, A>| #[trigger]
-            self.domain.write_by(&new.domain, k, d, e);
-        lemma_agrees_submap(pm, self.before(new, k), d.contents());
-        lemma_agrees_submap(pn, new.history()[k], e.contents());
-        lemma_agrees_union(pm, self.dev_tab.contents(), d.contents());
-        lemma_agrees_union(pn, self.dev_tab.contents(), e.contents());
-        // `wf` asks that the stale frames be hidden ones, and `d` may not hide them; `cache_ok`
-        // takes the allowed frames as a parameter, so emptying the stale ones drops nothing.
-        let before = AmdVi { domain: d, stale: Ghost(Set::empty()), ..*self };
-        let after = AmdVi { domain: e, ..before };
-        lemma_like_refl(self.units@);
-        before.lemma_cache_kept(&after, i, pm, pn, regs, cache, allowed);
-        after.lemma_memory(pn, i, regs, allowed);
-    }
-}
-
-/// Physical memory that holds the frames of `a` and those of `b`, with their entries, holds those
-/// of their union.
-proof fn lemma_agrees_union(pm: PhysMem, a: Map<u64, Seq<u64>>, b: Map<u64, Seq<u64>>)
-    requires
-        agrees(pm, a),
-        agrees(pm, b),
-    ensures
-        agrees(pm, a.union_prefer_right(b)),
-{
-    let u = a.union_prefer_right(b);
-    assert forall|t: u64, i: u64|
-        #![trigger u[t][i as int]]
-        u.contains_key(t) && i < 512 implies pm(t | (i << 3)) == u[t][i as int] by {
-        if b.contains_key(t) {
-            assert(u[t][i as int] == b[t][i as int]);
-        } else {
-            assert(u[t][i as int] == a[t][i as int]);
         }
     }
 }
