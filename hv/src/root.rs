@@ -617,11 +617,11 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
                     exits::complete(&mut block, info.insn_len);
                 }
             }
-            // Of the root's CR0 accesses that exit, the dispatcher resets only on a switch to PAE
-            // paging, which hv doesn't run the root in.
+            // Of the root's CR0 accesses that exit, the dispatcher resets only on a write that would
+            // leave the root in PAE paging, which hv doesn't run it in.
             Next::Reset => match info.exit {
                 Exit::CrAccess { cr: 0, .. } => {
-                    reset(index, "its CR0 write would switch to PAE paging")
+                    reset(index, "its CR0 write would leave it in PAE paging")
                 }
                 exit => {
                     // root-smoke ends its hiding checks with such a root failure, once the root
