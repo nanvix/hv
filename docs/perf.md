@@ -104,6 +104,30 @@ lowest and highest of them, in TSC cycles:
   they compare hv's exits with one another on this host, not what they cost on hardware. The runs are
   functional ones, on a shared host, and their 99th percentiles are several times their medians.
 
+**A dispatch's MSR switch, nested under QEMU/WHPX (2026-12-17).** `cargo xtask qemu child-perf --release` on an
+Intel server-class host, nested under QEMU/WHPX, with hv's release build at bc9bc5746 (main) before #2407's switch
+of only the MSRs that differ, and with it after. The root's tools came from main's nightly `linux-artifacts` RPMs,
+and `hv-testvmm` ran pinned to one CPU (`taskset -c 1`), which the scenario's driver doesn't do, to cut the spread
+between runs. Eight runs before and four after passed, interleaved, each on its own; the table gives the median of
+each set's medians, and the lowest and highest of them, in TSC cycles:
+
+| Metric | Before, median | Before, runs' medians | After, median | After, runs' medians |
+|---|---|---|---|---|
+| `cpuid` | 1.57 million | 1.54 to 1.66 million | 1.57 million | 1.52 to 2.21 million |
+| `pio` | 3.70 million | 3.62 to 5.12 million | 3.54 million | 3.46 to 3.69 million |
+| `mmio` | 3.67 million | 3.62 to 5.28 million | 3.56 million | 3.50 to 5.06 million |
+| `run-vp-pio` | 3.69 million | 3.62 to 5.09 million | 3.55 million | 3.46 to 3.81 million |
+| `run-vp-mmio` | 3.66 million | 3.63 to 5.26 million | 3.56 million | 3.50 to 5.05 million |
+
+- **What it shows.** A round trip to the VMM costs about 3% to 4% less, about 0.1 to 0.15 million cycles, and an
+  exit that hv completes, which switches nothing, costs the same. Each RDMSR and WRMSR of a switched MSR exits to
+  the hypervisor below hv, and here the child's CSTAR, KERNEL_GS_BASE, and IA32_XSS match the root's, so the
+  switch skips their writes both ways, and IA32_XSS's read as the VP leaves: 7 of its 28 accesses. A child whose
+  values match the root's in more MSRs, such as a Linux child's, saves more. An unverified prototype that switched
+  no MSRs at all, which T6 doesn't allow, put the most that the MSRs could save at about 11%.
+- **What it can't say.** The host was shared, so some runs' medians are far from the others (the ranges' upper
+  ends); the medians of the sets, and the runs whose `cpuid` stayed near 1.55 million, agree.
+
 ## Known costs
 
 **A child's start under nested virtualization (suspected; fix 2 measured on the KVM lane).** Starting a Linux
@@ -191,7 +215,8 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
   (PLAN's "VMCS writes"). So an exit that hv completes costs 169 or 170 VMCS accesses.
 - **What a round trip costs.** An exit that goes to the root and back costs about 340: two such runs, 338 to 340,
   and the child's VMCLEAR as it parks, the root's VMPTRLD, and the child's VMCLEAR and VMPTRLD as it's loaded
-  again. It also costs two entries and the XCR0 and MSR switches (`world::dispatch`'s `Host::enter` and `leave`).
+  again. It also costs two entries and the XCR0 and MSR switches (`world::dispatch`'s `Host::enter` and `leave`),
+  which write only the registers whose values differ (#2407, measured above).
   That covers an external interrupt as well as an exit for the VMM.
 - **Why the child's run ends at each external interrupt.** Every external interrupt is the root's, since hv's own
   signals are NMIs.

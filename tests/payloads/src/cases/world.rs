@@ -29,7 +29,8 @@
 //!   as a GPA intercept, once hv's walk of the partition's nested tables, EPT or NPT, finds that
 //!   the rights deny it;
 //! - the SYSCALL MSRs and KERNEL_GS_BASE that a VP writes itself stay its own: GetVpRegisters reads
-//!   them back, SFMASK included, and so does the VP after its next entry; and under SVM, a VP that
+//!   them back, SFMASK included, and so does the VP after its next entry, while the root, which
+//!   held the VP's values as the VP wrote its own, gets its own back; and under SVM, a VP that
 //!   sets STAR's bits 31:0, which AMD's processors take as legacy mode's SYSCALL target, runs
 //!   again, and SetVpRegisters sets that STAR back, while under VMX, the VP's WRMSR raises #GP,
 //!   but under KVM's nested VMX (`syscall`);
