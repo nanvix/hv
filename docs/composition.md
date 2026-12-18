@@ -622,6 +622,11 @@ and hv-svm's runner enters the block, as TRUSTED.md's rows for hv's SVM root and
     debug exceptions as 0 with DR7 at 400H, which a SIPI keeps, so their bit 12 is clear. The entry check that the
     loop runs before every entry then passes on them. That's liveness: T8 itself rests on `check` before every
     entry.
+  - A MOV to CR0 or an LMSW that hv-vp's `root::handle` applies, at CPL 0 as the backend checks, leaves a state that
+    the entry checks accept where the completed instruction's state is one (`root::proofs::lemma_cr0_accepted`,
+    #2389), with CR3 below 4 GiB under SVM where the switch leaves IA-32e mode (#2563). The block, canonical and
+    with no injection, then passes `check` where its controls do (`lemma_cr0_valid`). That completing an
+    instruction keeps a state that the checks accept is liveness too.
 
 | Obligation | Checked by |
 |---|---|
