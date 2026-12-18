@@ -12,7 +12,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 
@@ -448,6 +448,12 @@ impl Processor for Cpu {
         assert!(
             !block.child || block.reg(Reg::DebugCtl) & !debugctl == 0,
             "a run that sets a child's DEBUGCTL bits"
+        );
+        assert!(
+            !matches!(run.exit.exit, Exit::CrAccess { cr: 0, .. })
+                || (block.reg(Reg::Attributes(Segment::Ss)) & 0x60 == 0
+                    && block.reg(Reg::Rflags) & 0x2_0000 == 0),
+            "an access to CR0 that exits outside CPL 0"
         );
         assert!(
             !block.child || halted || block.activity != Activity::Halted,

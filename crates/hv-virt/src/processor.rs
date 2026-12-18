@@ -219,9 +219,10 @@ pub trait Processor {
     /// hold the entry back when hv has work for the CPU (`Exit::Gated`), and a machine check may
     /// fail it (`Exit::MachineCheck` with `entry`): then nothing runs, the block keeps its launch
     /// state, and the planned injection comes back as interrupted (`Exit::entered`). An access to
-    /// CR0 or CR4 exits only as the interface says (`Guest::cr_exit_ok`), which a backend can also
-    /// check without trusting the hardware, in the state that the exit saved: VMX's exits are
-    /// those (SDM Vol. 3C §28.1.3), and SVM completes the other accesses itself.
+    /// CR0 or CR4 exits only as the interface says (`Guest::cr_exit_ok`), and one to CR0 only at
+    /// CPL 0 (`Guest::cpl0`), which a backend can also check without trusting the hardware, in the
+    /// state that the exit saved: VMX's exits are those (SDM Vol. 3C §28.1.3), and SVM completes
+    /// the other accesses itself.
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),

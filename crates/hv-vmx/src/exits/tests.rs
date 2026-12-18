@@ -255,6 +255,31 @@ fn cr_accesses_exit_only_as_the_interface_says() {
 }
 
 #[test]
+fn cr0_accesses_exit_only_at_cpl_0() {
+    let mut block = block();
+    let unsupported = Exit::Unsupported { reason: 28 };
+    // hv owns CR0's TS, which the guest reads set, so CLTS exits, at CPL 0 only.
+    let owned = Owned {
+        mask: 0x8,
+        shadow: 0x8,
+    };
+    block.set_cr_ownership(owned, owned);
+    let clts = Exit::CrAccess {
+        cr: 0,
+        op: CrOp::Clts,
+    };
+    assert_eq!(confirmed(raw(28, 0x20), &block), clts);
+    // SS's DPL, the CPL, is 3.
+    let ss = block.reg(Reg::Attributes(Segment::Ss));
+    block.set_reg(Reg::Attributes(Segment::Ss), ss | 0x60);
+    assert_eq!(confirmed(raw(28, 0x20), &block), unsupported);
+    // Virtual-8086 mode (RFLAGS.VM) runs at CPL 3, whatever SS's DPL says.
+    block.set_reg(Reg::Attributes(Segment::Ss), ss);
+    block.set_reg(Reg::Rflags, 0x2_0002);
+    assert_eq!(confirmed(raw(28, 0x20), &block), unsupported);
+}
+
+#[test]
 fn an_interrupted_delivery_comes_back_for_redelivery() {
     let mut ept_violation = raw(48, 0x2);
     ept_violation.guest_physical = 0xfee0_0000;

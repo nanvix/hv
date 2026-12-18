@@ -21,7 +21,9 @@
 //! The VP port marks a stage B VP's side at its holds of the side (`clean`), and keeps the side's
 //! `mark`, the pending events and the activity that it found there. While the side isn't dirty,
 //! only `grow`s came since, so the side keeps the mark (`kept`): its events keep the mark's, but a
-//! latched SIPI, and its activity is the mark's.
+//! latched SIPI, and its activity is the mark's. The port also seals the side (`seal`) at the end
+//! of each hold of a VP that it holds, and only the side's slot's holder unseals it (`sealed`), so
+//! while the port holds the VP, or keeps it parked shut, the side stays clean.
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]
@@ -115,7 +117,9 @@ tokenized_state_machine! {
             /// run claim (`crate::directory::slot::Claim`), or the VP port, which keeps it while
             /// it holds the VP, or parked it shut. The slot's word keeps it while no claim holds
             /// the slot. So only the slot's holder, the VP port or a dispatch, writes the side but
-            /// for deliveries (`grow`).
+            /// for deliveries (`grow`). The port seals the side at the end of each of its holds of
+            /// a VP that it holds, after it marks the side, so its next hold finds the side clean
+            /// (`sealed_clean`) unless a dispatch unsealed it since.
             #[sharding(variable)]
             pub sealed: bool,
         }
@@ -200,11 +204,11 @@ tokenized_state_machine! {
             }
         }
 
-        // A sealed side keeps the mark, as one that isn't dirty does.
+        // A sealed side isn't dirty: no write but deliveries came since the port sealed it.
         property! {
-            kept_sealed() {
+            sealed_clean() {
                 require pre.sealed;
-                assert pre.clock.now matches Some(n) && keeps(pre.mark, n);
+                assert !pre.clock.dirty;
             }
         }
 

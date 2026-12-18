@@ -18,8 +18,8 @@ verus! {
 /// instruction, the view changes only as a run of the guest could (hv-virt's `ran`); otherwise the
 /// view stays as the exit left it, for hv's handlers, for the backend's delivery of the fault, or
 /// for the put-back of a refusal. An exit that it reports is well formed (hv-virt's `Exit::wf`), and
-/// an access to CR0 or CR4 exits only as the interface says (`Guest::cr_exit_ok`), as
-/// `Processor::enter` promises of every exit.
+/// an access to CR0 or CR4 exits only as the interface says (`Guest::cr_exit_ok`, one to CR0 only
+/// at CPL 0), as `Processor::enter` promises of every exit.
 pub open spec fn handled(old: Block, new: Block, h: Handled) -> bool {
     &&& new.placement() == old.placement()
     &&& old.canonical() ==> new.canonical()
