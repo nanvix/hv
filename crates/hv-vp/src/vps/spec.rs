@@ -106,6 +106,15 @@ pub open spec fn keeps_of(msrs: Option<Set<nat>>) -> (bool, bool) {
     (keeps_page_of(msrs), keeps_tsc_page_of(msrs))
 }
 
+/// `M` deems a record parked exactly when it's parkable (`Record::parkable`), as `Children::new`
+/// requires. It's opaque, so that the port's invariant, whose entries each name a parked record,
+/// brings `parkable`'s idle, XSAVE, and area conditions only into the proofs that read or change a
+/// record's state, through `proofs::lemma_parked`, and not into every query of the module (#2487).
+#[verifier::opaque]
+pub open spec fn parks_parkable<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>() -> bool {
+    forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps())
+}
+
 /// Entry `o` without its claim.
 pub(super) open spec fn unclaimed<B: 'static, M: Records<Record<B>> + 'static>(
     o: Option<Entry<B, M>>,
@@ -345,7 +354,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& self.offsets@.len() == self.phases@.len()
         &&& self.pages@.len() == self.phases@.len()
         &&& self.entries@.len() == self.phases@.len() * MAX_VPS
-        &&& forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps())
+        &&& parks_parkable::<B, M>()
         &&& forall|p: nat| #[trigger] self.part_wf(p)
         &&& self.held_wf()
         &&& self.bounds_wf()

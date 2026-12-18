@@ -1156,9 +1156,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   table (#607). The rest of the model's initial state has no such proof yet:
   verified code builds the root's EPT, its identity domain, and its VMCSs, but no statement ties hv's whole state at
   boot, with the root's VPs, the CPUs, and
-  the platform facts that the invariant records (the lock bits, SMT, the TSC frequency, the partition cap, the VP
+  the platform facts that the invariant records (the lock bits, SMT and the CPUs that run guests, the TSC frequency,
+  the partition cap, the VP
   states that the CPUs can enter, and the root's intercepts), to one of the model's initial states (#2390). It's part
-  of the composition above.
+  of the composition above. Such a state exists on SMT hardware: the SMT clause constrains only the CPUs that run
+  guests (`Platform::guest_cpus`), not the siblings that hv parks, and `lemma_init_exists` builds one with two
+  threads of one core (#2521).
 - **Liveness and timing** are out of scope: lock fairness, the end of a shootdown's wait, and whether the INIT and
   SIPI states and the root's CR0 mode switches pass the checks.
 - **Validation on hardware.** On real nested VT-x (an Intel host, 2026-12-04 and 2026-12-05): Linux, Linux SMP, Azure
