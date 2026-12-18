@@ -17,7 +17,7 @@ use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Owned, Reg, Segment};
 use vstd::prelude::*;
 
-use super::spec::{access, clts_exits, lmsw_exits, smsw, write_exits, written};
+use super::spec::{access, clts_exits, lmsw_exits, outside_cpl0, smsw, write_exits, written};
 use super::{Access, Regs};
 use crate::block::complete::mode;
 
@@ -160,7 +160,8 @@ pub proof fn lemma_low_cr0_writes(
 }
 
 /// What hv-svm reports as an access to CR0 or CR4 exits where hv-virt's interface says it does
-/// (`Guest::cr_exit_ok`), which `Processor::enter` promises of every exit: for guest `g`, in its
+/// (`Guest::cr_exit_ok`), which `Processor::enter` promises of every exit, unless it's an access
+/// to CR0 outside CPL 0 (`spec::outside_cpl0`), which `complete` refuses: for guest `g`, in its
 /// code mode, with the general register that `insn` names, `n`, as `g` holds it. This stack's
 /// predicates (`spec::write_exits`, `lmsw_exits`, and `clts_exits`) are `Owned`'s, and the
 /// operand that `cr_moved` takes in `g`'s code mode is `Guest::cr_operand`'s.
@@ -176,7 +177,7 @@ pub proof fn lemma_cr_exit_ok(caps: SvmCaps, r: Regs, g: Guest, insn: Insn, n: u
             insn,
             g.reg(Reg::Gpr(n)),
             size,
-        ) matches Access::Exit(e) ==> g.cr_exit_ok(e),
+        ) matches Access::Exit(e) ==> g.cr_exit_ok(e) || outside_cpl0(g, e),
 {
     let (efer, cs) = (g.reg(Reg::Efer), g.reg(Reg::Attributes(Segment::Cs)));
     assert((efer & (1u64 << 10u64) != 0) == (efer & 0x400 != 0)) by (bit_vector);

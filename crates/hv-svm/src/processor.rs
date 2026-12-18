@@ -35,7 +35,7 @@ use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::exit::save_defined;
 use hv_hwspec::svm::exit::{VMEXIT_INVALID, VMEXIT_SHUTDOWN};
-use hv_intrinsics::svm::{Entry, Kick, clgi};
+use hv_intrinsics::svm::{Entry, Kick, Switch, clgi};
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
@@ -54,6 +54,7 @@ use hv_virt::guest::spec::GuestState;
 use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
+use crate::asid::Assigned;
 use crate::bits::bit;
 use crate::block::Block;
 #[cfg(verus_only)]
@@ -401,6 +402,70 @@ impl<H> Runner<H> {
         self.vp_tags = Ghost(linear_flushed(self.vp_tags@, f));
     }
 
+    /// Steps 1 to 3 of `enter_once`, up to its VMRUN, with step `armed` and with a kick for an NMI
+    /// window where `kicked`. It returns the block's ASID, the snapshot, the block that it holds,
+    /// the trampoline's switch, and whether the switch takes IA32_DEBUGCTL. Its contract says only
+    /// what the rest of `enter_once` reads of the entry, so that `enter_once`'s proof doesn't carry
+    /// the composed VMCB's terms, which made its query costly.
+    fn prepare_entry(&mut self, block: &mut Block, armed: bool, kicked: bool) -> (r: (
+        Assigned,
+        Snapshot,
+        Ghost<Block>,
+        Switch,
+        bool,
+    ))
+        requires
+            old(self).spec_valid(old(block)),
+        ensures
+            final(self).id() == old(self).id(),
+            final(self).spec_offer() == old(self).spec_offer(),
+            final(self).spec_entry_caps() == old(self).spec_entry_caps(),
+            final(self).spec_current() == old(self).spec_current(),
+            final(self).spec_cached() == old(self).spec_cached(),
+            final(self).spec_linear() == old(self).spec_linear(),
+            forall|b: Block| #[trigger] final(self).spec_valid(&b) == old(self).spec_valid(&b),
+            forall|b: Block| #[trigger]
+                final(self).spec_controls_ok(&b) == old(self).spec_controls_ok(&b),
+            final(self).kick == old(self).kick,
+            r.2@.guest() == old(block).guest(),
+            r.2@.placement() == old(block).placement(),
+            old(block).canonical() ==> r.2@.canonical(),
+            forall|c: virt::Caps| #[trigger] r.2@.filter_ok(c) == old(block).filter_ok(c),
+            final(self).spec_valid(&r.2@),
+            r.2@.spec_iret_step() == old(block).spec_iret_step(),
+            holds(r.1, r.2@),
+            final(block).guest() == (Guest { regs: final(block).guest().regs, ..r.2@.guest() }),
+            final(block).guest().reg(Reg::DebugCtl) == r.2@.guest().reg(Reg::DebugCtl),
+            final(block).placement() == r.2@.placement(),
+            r.2@.canonical() ==> final(block).canonical(),
+            forall|c: virt::Caps| #[trigger] final(block).filter_ok(c) == r.2@.filter_ok(c),
+            final(block).page().reserved_6e8 == r.2@.page().reserved_6e8,
+            final(block).spec_iret_step() == r.2@.spec_iret_step(),
+            r.4 == r.3.debugctl,
+            armed ==> !r.4,
+    {
+        block.adopt_spec_ctrl(bit(self.cpu.caps().svm().features as u64, 20));
+        // SAFETY: the processor has SVM enabled (`cpu::enable`), and every path from here reaches
+        // the trampoline's VMRUN without waiting on anything: only the run path's own steps come
+        // before it.
+        unsafe { clgi() };
+        self.cpu.take_flush_request();
+        let a = block.assign_asid(&mut self.cpu);
+        let invlpgb = self.cpu.caps().invlpgb();
+        let caps = self.cpu.caps().svm();
+        block.compose(caps, invlpgb, step::vectors(armed), a.asid, a.tlb_control);
+        let snapshot = block.snapshot();
+        let ghost taken = *block;
+        let mut switch = self.cpu.switch(block.child(), block.spec_ctrl());
+        block.prepare_switch(caps, armed, &mut switch);
+        // `vmrun` says nothing of the switch's flags after the run, so the exit takes back
+        // IA32_DEBUGCTL only where this run switched it (`Block::conclude_switch`).
+        let debugctl = switch.debugctl;
+        block.advance_for_injection(caps);
+        block.note_entry(kicked);
+        (a, snapshot, Ghost(taken), switch, debugctl)
+    }
+
     /// Enters `block`'s guest once, as each of `Processor::enter`'s VMRUNs does, with step `armed`
     /// over its first instruction, if any, and kicking the processor itself for an NMI window if
     /// `kick` and hv gave it a kick:
@@ -421,7 +486,6 @@ impl<H> Runner<H> {
     /// It returns the snapshot from before the VMRUN, which the run path puts back where the exit's
     /// routing asks, and the block that it holds: as the caller left it, but for where the VP's
     /// IA32_SPEC_CTRL lives, its ASID, and the entry's words.
-    #[verifier::spinoff_prover]
     pub fn enter_once(&mut self, block: &mut Block, armed: Option<Armed>, kick: bool) -> (r: (
         Ran,
         Snapshot,
@@ -467,30 +531,17 @@ impl<H> Runner<H> {
             r.0 matches Ran::Broken(e) ==> e is TripleFault || e is Unsupported,
             r.0 is Broken ==> final(block).asid_given_up(),
     {
-        block.adopt_spec_ctrl(bit(self.cpu.caps().svm().features as u64, 20));
-        // SAFETY: the processor has SVM enabled (`cpu::enable`), and every path from here reaches
-        // the trampoline's VMRUN without waiting on anything: only the run path's own steps come
-        // before it.
-        unsafe { clgi() };
-        self.cpu.take_flush_request();
-        let a = block.assign_asid(&mut self.cpu);
-        let invlpgb = self.cpu.caps().invlpgb();
-        let caps = self.cpu.caps().svm();
-        block.compose(caps, invlpgb, step::vectors(armed.is_some()), a.asid, a.tlb_control);
-        let snapshot = block.snapshot();
-        let ghost taken = *block;
-        let mut switch = self.cpu.switch(block.child(), block.spec_ctrl());
-        block.prepare_switch(caps, armed.is_some(), &mut switch);
-        // `vmrun` says nothing of the switch's flags after the run, so the exit takes back
-        // IA32_DEBUGCTL only where this run switched it (`Block::conclude_switch`).
-        let debugctl = switch.debugctl;
-        block.advance_for_injection(caps);
-        let kick = if kick {
+        let kicked = kick && self.kick.is_some();
+        let (a, snapshot, Ghost(taken), mut switch, debugctl) = self.prepare_entry(
+            block,
+            armed.is_some(),
+            kicked,
+        );
+        let kick = if kicked {
             self.kick.as_ref()
         } else {
             None
         };
-        block.note_entry(kick.is_some());
         // SAFETY: SVM is on with this processor's host save area (`cpu::enable`), and hv runs with
         // RFLAGS.IF clear. The block's controls keep its guest within what hv gave it, with NMIs
         // intercepted, and no other processor runs it. The host VMCB holds hv's state,

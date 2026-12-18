@@ -123,7 +123,9 @@ than a VMCB field:
     every other write as the interface's CR-access exit, which hv's handlers take as on VMX. So it meets
     `Processor::enter`'s promise (`Guest::cr_exit_ok`): an access to CR0 or CR4 exits only where
     `Guest::cr_access_exits` holds, with a MOV's operand the register's low 32 bits outside 64-bit mode, and never a
-    read. This costs exits that VMX avoids, only for the registers where hv owns bits.
+    read. An access to CR0 that reports a CPL other than 0, or virtual-8086 mode, where the processor faults before
+    the intercept (Table 15-7), it refuses (`Guest::cpl0`). This costs exits that VMX avoids, only for the registers
+    where hv owns bits.
   - A completed write does what the processor would have, by hv-hwspec's model of control-register writes
     ([models](svm-backend.md#hardware-models), item 10), evaluated on the VMCB's state with the guest's operand. The
     processor checks a write's faults there before the intercept (Table 15-7), so the backend raises no #GP itself:
