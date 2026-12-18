@@ -100,8 +100,10 @@ that stays unproven; see each path's "Nothing checks".
   which hv doesn't read; the CPUs that run guests, and those that can run children; whether the lock check passed; the
   TSC's frequency; the partition cap; the enterable states; the port policy, the FADT's SMI command port and S4BIOS
   request, and the IOMMUs that are PCI functions; the MSR policy's configuration; the frame of all ones and the ECAM
-  frame; the PCI devices; and the protocol's generations. `lemma_state` proves that the record's state (`Boot::state`)
-  is an `init` state with the parameters that `Partitions::new`'s refinement takes (`Boot::starts`), where boot's checks
+  frame; the PCI devices; the protocol's generations; and each root vCPU's registers and activity as boot leaves them,
+  which `signal::apply`'s INIT leaves waiting for a SIPI and the bootstrap processor's `start` then makes active
+  (`root_vps`), since the root's next steps read them. `lemma_state` proves that the record's state (`Boot::state`) is
+  an `init` state with the parameters that `Partitions::new`'s refinement takes (`Boot::starts`), where boot's checks
   passed (`Boot::checked`, each conjunct with the check that gives it) and the CPUs' x2APIC IDs number their cores as
   the SDM and AMD's APM say (`Boot::topology`). That's the one premise that no check establishes: threads of one core
   agree in their x2APIC IDs above CPUID leaf 0x0B's SMT shift. It puts each CPU that runs guests first among its core's

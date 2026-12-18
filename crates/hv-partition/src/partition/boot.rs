@@ -68,6 +68,11 @@ pub struct Boot {
     /// The shootdown port's last generation and the root's generation.
     pub last: nat,
     pub root_gen: nat,
+    /// Each root vCPU's registers and activity when its CPU first enters the root's loop, by CPU
+    /// index: hv's `root::run` applies an INIT to each (`signal::apply`), which leaves it waiting
+    /// for a SIPI with INIT's registers; on the bootstrap processor, `start` then sets the root's
+    /// entry registers and makes it active (hv-spec's `Vp::regs` and `Vp::activity`).
+    pub root_vps: Map<CpuId, (Regs, Activity)>,
 }
 
 } // verus!

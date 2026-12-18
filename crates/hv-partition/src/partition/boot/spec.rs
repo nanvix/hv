@@ -21,14 +21,15 @@ use crate::root::proofs::{backend, hidden, intercepts};
 
 verus! {
 
-/// The root's VP on CPU `c` at boot: running there, with no pending event and no run page. hv-spec
-/// leaves its registers free in an initial state, and `Partitions::new`'s refinement holds
-/// whatever they are, so the record leaves them empty.
-pub open spec fn root_vp(c: CpuId) -> Vp {
+/// The root's VP on CPU `c` at boot: running there, with registers `regs` and activity `activity`
+/// (`Boot::root_vps`), no pending event and no run page. hv-spec leaves its registers and activity
+/// free in an initial state, and `Partitions::new`'s refinement holds whatever they are, but the
+/// root's next steps read them: a SIPI exit takes only a VP that waits for one.
+pub open spec fn root_vp(c: CpuId, regs: Regs, activity: Activity) -> Vp {
     Vp {
         run: RunState::Running { cpu: c },
-        activity: Activity::Active,
-        regs: Map::empty(),
+        activity,
+        regs,
         events: Set::empty(),
         cpuid: Map::empty(),
         run_page: Set::empty(),
@@ -80,10 +81,11 @@ impl Boot {
     }
 
     /// The state that boot leaves: the frame table; the root alone, finalized, with the default
-    /// properties, its space on the platform, and its VP on each CPU, running there; its identity
-    /// domain, which every device uses; each CPU idle; the shootdown port's generations; and the
-    /// platform. What hv-spec's initial states leave free, the root's policies and hypercall page
-    /// among them, the record leaves empty: `Partitions::new`'s refinement holds whatever it is.
+    /// properties, its space on the platform, and its VP on each CPU, running there, with the
+    /// registers and activity that boot left it (`root_vps`); its identity domain, which every
+    /// device uses; each CPU idle; the shootdown port's generations; and the platform. What
+    /// hv-spec's initial states leave free, the root's policies and hypercall page among them,
+    /// the record leaves empty: `Partitions::new`'s refinement holds whatever it is.
     pub open spec fn state(self) -> State {
         let platform = self.platform();
         let root = Partition {
@@ -96,7 +98,10 @@ impl Boot {
             flushes: Map::empty(),
             aspace: root_space(self.frames, platform),
             large: Set::empty(),
-            vps: Map::new(self.cpus(), |c: CpuId| root_vp(c)),
+            vps: Map::new(
+                self.cpus(),
+                |c: CpuId| root_vp(c, self.root_vps[c].0, self.root_vps[c].1),
+            ),
             ept_gen: self.root_gen,
             apic: false,
         };
