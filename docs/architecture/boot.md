@@ -300,7 +300,11 @@ same steps:
    control register, before hv writes either. The third bypass, memory address routing (MarcEn), stays off with the
    control register's other unused features (step 4).
 2. Point it at hv's device table, its command buffer, and its event log (§3.4.1).
-3. Set Coherent, so that its device-table reads snoop the CPU caches. SD clear does the same for its walks.
+3. Set Coherent, so that its device-table reads snoop the CPU caches. SD clear does the same for its walks, and it
+   reads its command buffer coherently too (§2.4). So AMD-Vi doesn't rely on CLFLUSH, which AMD's processors don't
+   order with writes to other lines (APM Vol. 3): hv's table memory still flushes each changed line, as for VT-d, but
+   what puts hv's stores before the register write that tells the IOMMU to look is AMD64's store order (APM Vol. 2
+   §7.4.2).
 4. Turn on the event log, the command buffer, and translation (IommuEn), with the event interrupt off. hv polls the
    event log, as it polls VT-d's fault records. The control register's other features stay off, device table
    segmentation, guest translation, PPR, MARC, the virtualized IOMMU, and interrupt remapping's among them, as `amdvi`
