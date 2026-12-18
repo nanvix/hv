@@ -113,12 +113,64 @@ last() {
     output "$1" | grep -v -F "hv-partition@$1.service" | tail -n 3 | paste -s -d '|'
 }
 
-# relay <name>: relays the partition's console, as `hvctl console` follows it, to the root's
-# console, a line at a time, after the partition's name, without the carriage returns that end the
-# child's serial lines. A driver runs it in the background.
+# rejoin <name>: the records of an OpenVMM partition's output, from the standard input, with each of
+# its child's console lines whole, without the carriage return that ends each of them. OpenVMM writes
+# its own lines to the same stream, and a child's line can reach the journal in pieces, with the
+# VMM's lines between them. A record that ends with a carriage return ends a child's line; the VMM's
+# own records, which start with OpenVMM's elapsed time and level, and systemd's about the partition's
+# service, which name it, go out at once; any other record is a piece of a child's line, which waits
+# for the rest of it. A piece goes out as it is once nothing comes for 2 s, as after a prompt, at the
+# end of the input, or once it's as long as a kernel-log line can be (`kmsg`).
+rejoin() {
+    local vmm='^ *[0-9]+\.[0-9]+s +(TRACE|DEBUG|INFO|WARN|ERROR) '
+    local more='' record='' piece='' status
+    while :; do
+        IFS= read -r -t 2 more
+        status=$?
+        # A read that times out keeps what it got of a record, whose rest comes next.
+        record+=$more
+        if ((status > 128)); then
+            if [[ -z $record && -n $piece ]]; then
+                printf '%s\n' "$piece"
+                piece=
+            fi
+            continue
+        fi
+        if ((status == 0)) || [[ -n $record ]]; then
+            if [[ $record == *$'\r' ]]; then
+                printf '%s\n' "$piece${record%$'\r'}"
+                piece=
+            elif [[ $record =~ $vmm || $record == *"hv-partition@$1.service"* ]]; then
+                printf '%s\n' "$record"
+            else
+                piece+=$record
+                if ((${#piece} >= 1000)); then
+                    printf '%s\n' "$piece"
+                    piece=
+                fi
+            fi
+            record=
+        fi
+        if ((status != 0)); then
+            [[ -z $piece ]] || printf '%s\n' "$piece"
+            return 0
+        fi
+    done
+}
+
+# joined <name>: an OpenVMM partition's output, as `output` has it, with its child's console lines
+# whole (`rejoin`).
+joined() {
+    journalctl --no-pager --quiet --output cat --unit "hv-partition@$1.service" --invocation=0 |
+        rejoin "$1" | tr -d '\r'
+}
+
+# relay <name>: relays an OpenVMM partition's console, as `hvctl console` follows it, to the root's
+# console, a line at a time, after the partition's name, with its child's lines whole (`rejoin`). A
+# driver runs it in the background.
 relay() {
-    hvctl console "$1" | while IFS= read -r line; do
-        kmsg "$1: ${line%$'\r'}"
+    hvctl console "$1" | rejoin "$1" | while IFS= read -r line; do
+        kmsg "$1: $line"
     done
 }
 
