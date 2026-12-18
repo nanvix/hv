@@ -1370,7 +1370,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     #1545 adds to hv-virt, and hv-vmx proves it equal to VMX's model (#1559), root-vmx; hv-partition gives the root's
     CR ownership as hv-virt's `Owned` (#1569), root-vmx. `Processor::enter`'s promise is on main (#1571, root-vmx): a
     CR0 or CR4 access exits only as the interface says (`Guest::cr_exit_ok`, with the operand's low 32 bits outside
-    64-bit mode and no read), and hv-vmx checks it after each run (`exits::confirm_cr`). hv-svm's exit layer (V8)
+    64-bit mode and no read, and one to CR0 only at CPL 0 outside virtual-8086 mode, #2389), and hv-vmx checks it
+    after each run (`exits::confirm_cr`). hv-svm's exit layer (V8)
     meets it, completing a CR write as the processor would, by hv-hwspec's control-register model (#1552, hwspec;
     #1549, #1554, design), on main. T3's statement takes the backend (#1451): under SVM, the root's
     intercepts keep EFER.SVME hv's and refuse the SVM instructions and INVLPGB. hv-partition's description follows the

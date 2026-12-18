@@ -12,6 +12,7 @@ use hv_hwspec::svm::cr::{
 };
 use hv_virt::exit::{CrOp, Exit};
 use hv_virt::guest::Owned;
+use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 
 use super::{Access, Regs};
@@ -38,6 +39,12 @@ pub open spec fn lmsw_exits(owned: Owned, source: u16) -> bool {
 /// the guest reads it set (hv-virt's `Owned::clts_exits`, #1545).
 pub open spec fn clts_exits(owned: Owned) -> bool {
     owned.mask & 8 != 0 && owned.shadow & 8 != 0
+}
+
+/// Whether exit `e` is an access to CR0 by guest `g` outside CPL 0 (`Guest::cpl0`), where the
+/// processor faults before the intercept (APM Vol. 2 Table 15-7), so `complete` refuses it.
+pub open spec fn outside_cpl0(g: Guest, e: Exit) -> bool {
+    e matches Exit::CrAccess { cr, .. } && cr == 0 && !g.cpl0()
 }
 
 /// The state that the processor checks a write against before the intercept: the VMCB's registers

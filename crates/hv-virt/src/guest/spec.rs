@@ -184,11 +184,23 @@ impl Guest {
         }
     }
 
+    /// The guest runs at CPL 0, outside virtual-8086 mode: SS's DPL (bits 6:5 of its attributes),
+    /// which is the CPL, is 0, and RFLAGS.VM (bit 17) is clear. MOV to CR0, LMSW, and CLTS fault
+    /// anywhere else before they can exit (SDM Vol. 3C §28.1.1; APM Vol. 2 Table 15-7).
+    pub open spec fn cpl0(self) -> bool {
+        self.reg(Reg::Attributes(Segment::Ss)) & 0x60 == 0 && self.reg(Reg::Rflags) & 0x2_0000 == 0
+    }
+
     /// Exit `e`, where it's an access to CR0 or CR4, is one that exits as the interface says
-    /// (`cr_access_exits`), with the guest state that the exit saved.
+    /// (`cr_access_exits`), with the guest state that the exit saved, and an access to CR0 exits
+    /// only at CPL 0 (`cpl0`), as the processor's own checks have it, which the backend checks
+    /// rather than trusts.
     pub open spec fn cr_exit_ok(self, e: Exit) -> bool {
         match e {
-            Exit::CrAccess { cr, op } => (cr == 0 || cr == 4) ==> self.cr_access_exits(cr, op),
+            Exit::CrAccess { cr, op } => {
+                &&& (cr == 0 || cr == 4) ==> self.cr_access_exits(cr, op)
+                &&& cr == 0 ==> self.cpl0()
+            },
             _ => true,
         }
     }
