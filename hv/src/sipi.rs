@@ -36,14 +36,13 @@ pub fn latch(cpu: &PerCpu) -> &'static Latch {
 
 /// The x2APIC IDs of the root's vCPUs by CPU index, written to `ids`: `None` for the SMT siblings,
 /// which run none, and for a root CPU that doesn't run guests under backend `K`
-/// (`RootBackend::runs_guests`), which runs none either: one that didn't come online, or whose
-/// setup of the backend failed or whose capabilities aren't the bootstrap processor's. INIT and
-/// SIPI to such a CPU's ID start nothing, as for a sibling, and the root gives up on it as on a CPU
-/// that fails to start; hv never kicks a CPU that can't ack. hv calls this once the bootstrap
-/// processor has published the CPUs that run guests, which never change after that, so every vCPU's
-/// table is the same: an AP that comes online only later, after `ap::start` gave up on it, stays
-/// out of it. `RootCpus` checks what the ICR emulation needs of the IDs, distinct IDs and no
-/// broadcast one, which hv's CPU list guarantees.
+/// (`RootBackend::runs_guests`), which runs none either: one whose setup of the backend failed or
+/// whose capabilities aren't the bootstrap processor's (each root CPU is online, since hv refuses
+/// to start otherwise, `check_root_cpus`). INIT and SIPI to such a CPU's ID start nothing, as for a
+/// sibling, and the root gives up on it as on a CPU that fails to start; hv never kicks a CPU that
+/// can't ack. hv calls this once the bootstrap processor has published the CPUs that run guests,
+/// which never change after that, so every vCPU's table is the same. `RootCpus` checks what the ICR
+/// emulation needs of the IDs, distinct IDs and no broadcast one, which hv's CPU list guarantees.
 pub fn root_cpus<K: RootBackend>(ids: &mut [Option<u32>; MAX_CPUS]) -> RootCpus<'_> {
     let cpus = percpu::cpus();
     for cpu in cpus {

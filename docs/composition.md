@@ -29,18 +29,21 @@ that stays unproven; see each path's "Nothing checks".
 - **The start** is the state in which boot has handed every root CPU that runs guests to its root VP (#607, #608,
   and #610, on main):
   - the bootstrap processor is about to enter the root;
-  - each AP with the root role (`Role::Root`) that runs guests (the backend's `runs_guests`: `vmx::runs_guests`, or
+  - each AP with the root role (`Role::Root`) came online and entered its root VP's loop (`root::run`): hv refuses to
+    start where one isn't online once the APs are started (`check_root_cpus`, with hv-boot's verified
+    `cpus::offline_root`, #2540), so no CPU that the root's MADT lists stays offline;
+  - each AP with the root role that runs guests (the backend's `runs_guests`: `vmx::runs_guests`, or
     `svm::runs_guests` under SVM), as `sipi::root_cpus` counts them, runs its root VP, parked in wait-for-SIPI, and
-    any other AP, such as an SMT sibling, halts in `ap::park`;
+    any other AP, such as an SMT sibling, online or not, halts in `ap::park`;
   - nothing is cached yet: no TLB or IOTLB entries, and no flushed generations.
 
   That state abstracts to `init`: one running root VP per listed CPU, with no events and no run pages. The model's
   CPUs are the listed ones, which `Partitions::new` refines and the EPT invalidation protocol starts on. `init`
   leaves the activity open, so parked APs count. Only the protocol's members that run guests, the root CPUs above,
   ever enter a guest, so only they make steps; every other listed CPU, a parked SMT sibling, one that wasn't online
-  when the protocol started, or one that can't run guests, stays in `init`'s mode, in its root VP, and outside every
-  partition in the protocol, for good (TRUSTED: hv's run loop through a hold, its clause (1)). `init`'s platform
-  holds the boot facts that hv checked or set:
+  when the protocol started (only a sibling can be, as above), or one that can't run guests, stays in `init`'s mode,
+  in its root VP, and outside every partition in the protocol, for good (TRUSTED: hv's run loop through a hold, its
+  clause (1)). `init`'s platform holds the boot facts that hv checked or set:
   - the lock bits are closed (`locked`). hv refuses to start while one is open, or while it doesn't know the host
     bridge (#1254, #1257), and a lock MSR that the processor lacks counts as open (#1262). hv-boot's table lists the
     host bridges of the IA_UNTRUSTED families that v0 supports and the 12 locks that each needs (#1264, owner-approved

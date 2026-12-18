@@ -108,10 +108,12 @@ probe](../nested-probe.md), fallback 9).
 - Under SVM and another hypervisor but KVM, the root's TPR writes exit too, and hv makes each of them on the same
   CPU, since WHPX's nested SVM never completes the root's own ([intercepts](#intercepts)). The TPR stays the root's.
 - hv keeps one table of the root's CPUs, by CPU index: each root vCPU's x2APIC ID, or none for a parked sibling or
-  for a CPU that didn't come online at boot. The ICR emulation and the root's CPUID view both use it, so the IPIs
-  that the root can address and the processors that its CPUID reports always agree. An INIT or SIPI to a CPU
-  without a root vCPU starts nothing, so hv never kicks a CPU that can't acknowledge. In v0, the root's MADT still
-  lists a CPU that didn't come online, so Linux waits out its start-up timeout for it.
+  for a root CPU that doesn't run guests (one without VMX or SVM, or whose capabilities aren't the bootstrap
+  processor's). The ICR emulation and the root's CPUID view both use it, so the IPIs that the root can address and
+  the processors that its CPUID reports always agree. An INIT or SIPI to a CPU without a root vCPU starts nothing, so
+  hv never kicks a CPU that can't acknowledge. hv refuses to start if a root CPU didn't come online at boot (#2540),
+  so every CPU that the root's MADT lists came online. In v0, the MADT still lists a root CPU that came online but
+  doesn't run guests, so Linux waits out its start-up timeout for it.
 - The root owns the physical LAPIC timer, the LVTs, and the TPR.
 - Children never touch the physical LAPIC: their APIC is virtual, with a TPR shadow or CR8 exiting. So the root's
   LAPIC state survives child execution.

@@ -65,6 +65,7 @@ mod vtd;
 mod watchdog;
 mod world;
 
+use alloc::vec::Vec;
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
 use core::{slice, str};
@@ -72,6 +73,7 @@ use core::{slice, str};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, LogLevel};
 use hv_acpi::lookup::{self, Tables};
 use hv_acpi::madt::{self, MadtEntry};
+use hv_boot::cpus::{Started, offline_root};
 use hv_boot::info::Layout;
 use hv_boot::regions::Region;
 use hv_intrinsics::{cpu, cr};
@@ -338,6 +340,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
     locks::check_cpus(boot.unsafe_settings);
+    check_root_cpus();
     mitigation::share();
     // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
     // comes after this: none holds its VMX state yet.
@@ -620,6 +623,30 @@ fn start_aps(boot: &BootInfo) {
         }
     }
     info!("{online} of {} CPUs online", cpus.len());
+}
+
+/// Refuses to start, once the APs are started and their SMRR checked, if a CPU with the root role
+/// isn't online (hv-boot's verified `cpus::offline_root`): the root's MADT lists it, but it would
+/// never run its root vCPU (`ap::ap_main`). So every CPU with the root role runs `root::run`. An SMT
+/// sibling that isn't online parks in hv as it would online, and hv starts without it.
+fn check_root_cpus() {
+    let cpus = percpu::cpus();
+    let started: Vec<Started> = cpus
+        .iter()
+        .map(|cpu| Started {
+            root: cpu.role == Role::Root,
+            online: cpu.online.load(Ordering::Acquire),
+        })
+        .collect();
+    if let Some(index) = offline_root(&started) {
+        let cpu = &cpus[index];
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: CPU {} (x2APIC ID {}) runs a root vCPU but isn't online",
+                cpu.index, cpu.apic_id
+            )
+        });
+    }
 }
 
 /// Logs what `boot` describes, with the frames that validation found for its ranges in `layout`.

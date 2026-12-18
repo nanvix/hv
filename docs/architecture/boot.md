@@ -497,8 +497,12 @@ The AP then:
 An AP claims its start when it leaves the trampoline. One that doesn't claim it within a second gets INIT again,
 which stops it before the next AP reuses the page. One that claims it no longer needs the page, and gets ten seconds
 to come online: milliseconds suffice on hardware, but an emulator on a busy host can take more than a second. The
-startup tables stay in place until it has moved onto hv's. hv logs every AP that isn't
-online by then, and goes on. Every AP, siblings included, then parks in hv, where NMI kicks reach it.
+startup tables stay in place until it has moved onto hv's. hv logs every AP that isn't online by then. If one of them
+runs a root vCPU, hv refuses to start (#2540): the root's MADT lists that CPU, but it would never run its vCPU.
+hv-boot's verified `cpus::offline_root` decides that, after the SMRR check, so an AP whose SMRR differs is refused
+for that first. An SMT sibling that isn't online parks as it would online, and hv goes on without it. So every CPU
+that runs a root vCPU comes online and enters its root vCPU's loop (`root::run`), and every other AP parks in hv,
+where NMI kicks reach those online.
 
 ## Root construction
 
