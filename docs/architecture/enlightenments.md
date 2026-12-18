@@ -159,7 +159,7 @@ So are the next, the VP index and reference time, and the MTRRs. hv implements t
 remote flush, fast path 1, the VP index, fast path 3, reference time, fast path 4, and the MTRRs, fast path 5, and
 not yet the others ([ABI](../abi.md#enlightenment-fast-paths)). OpenVMM opts an HV#1 child into each of fast paths 0,
 1, 3, and 4 that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)), fast path 1 only with fast path 0,
-which it needs.
+which it needs, and every child, with the HV#1 interface or without, into fast path 5 where discovery reports it.
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -367,6 +367,10 @@ handler (#2108). Fast path 5 takes these MSRs into hv ([ABI](../abi.md#the-mtrrs
   write-back, with its PAT, or with IPAT where the processor doesn't self-snoop
   ([memory](memory.md)), since an uncached alias of the root's write-back RAM wouldn't stay coherent. The processor
   ignores a guest's MTRRs under EPT and NPT too, so the registers are the guest's view alone.
+- **Every child.** The MTRRs aren't the HV#1 interface's: any child's firmware or kernel reads them. So OpenVMM opts
+  every child into fast path 5 where discovery reports it, with the interface or without, and its MSR policy's
+  default leaves out every fast path's MSRs, so that an hv without fast path 5 still takes the policy
+  ([OpenVMM](openvmm.md#the-hyper-v-interface)).
 
 ### The other fast paths
 

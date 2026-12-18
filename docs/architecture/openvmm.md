@@ -172,15 +172,15 @@ flowchart TB
     consult the map;
   - MSRs: hv answers those that the VMM's MSR policy covers, without an exit, and forwards the rest
     ([exit routing](exits-and-interrupts.md#exit-routing)). Of those, the backend answers the MSRs that Linux reads
-    at boot, as OpenVMM answers its guests elsewhere. The MTRRs go to hv's MTRR registers, and the others, such as
-    the feature-control and machine-check MSRs, read as a processor without VMX or machine-check banks would. On
-    AMD's and Hygon's processors, the backend also answers the AMD MSRs that guests read there whatever CPUID
-    offers, as OpenVMM's WHP backend does: they read as zero, but HWCR has TscFreqSel set, and writes to them go
-    nowhere, since the registers are the host's, except that SYSCFG's and the OS-visible workarounds' raise #GP.
-    LS_CFG isn't among them, so that Linux doesn't take it for its control of speculative store bypass. The
-    user-mode APIC answers `IA32_APIC_BASE` and the x2APIC MSRs, and with `--hv`, the APIC timer's frequency, while
-    `hv1` answers the other synthetic MSRs. Every other forwarded MSR gets #GP, raised through hv's pending-event
-    register, with RIP left on the instruction;
+    at boot, as OpenVMM answers its guests elsewhere. The MTRRs go to hv's MTRR registers, where hv doesn't take them
+    itself ([fast path 5](#the-hyper-v-interface)), and the others, such as the feature-control and machine-check
+    MSRs, read as a processor without VMX or machine-check banks would. On AMD's and Hygon's processors, the backend
+    also answers the AMD MSRs that guests read there whatever CPUID offers, as OpenVMM's WHP backend does: they read
+    as zero, but HWCR has TscFreqSel set, and writes to them go nowhere, since the registers are the host's, except
+    that SYSCFG's and the OS-visible workarounds' raise #GP. LS_CFG isn't among them, so that Linux doesn't take it
+    for its control of speculative store bypass. The user-mode APIC answers `IA32_APIC_BASE` and the x2APIC MSRs,
+    and with `--hv`, the APIC timer's frequency, while `hv1` answers the other synthetic MSRs. Every other forwarded
+    MSR gets #GP, raised through hv's pending-event register, with RIP left on the instruction;
   - with `--hv`, hypercalls from the child's kernel (VMCALL, or VMMCALL on AMD's and Hygon's processors) go to
     `hv1`'s hypercall dispatcher once the guest has enabled the hypercall page. As the TLFS has it, and as hv does
     for the calls that it handles itself, one outside protected mode, from user mode, while the page is disabled, or
@@ -270,13 +270,17 @@ tests create stage B partitions. For such a partition:
 With OpenVMM's `--hv` option, the HV#1 interface's synthetic MSRs are hv's or `hv1`'s, the emulator's, by the
 [fast paths](enlightenments.md#step-2-verified-fast-paths) that hv's discovery reports: OpenVMM opts the child into
 each of fast paths 0, 1, 3, and 4 that hv has, in its MSR and hypercall policies at setup, and `hv1` handles
-whatever hv forwards, through exits. Either way the guest sees the same values.
+whatever hv forwards, through exits. Either way the guest sees the same values. Every child, with `--hv` or without,
+also gets fast path 5, the MTRRs, where hv has it, since the MTRRs aren't the interface's. The MSR policy that
+OpenVMM sets holds every MSR that hv can handle but the fast paths' MSRs, plus those of the fast paths that the child
+gets, so an hv without one of them still takes it.
 
 | MSRs | Where hv reports the fast path | Elsewhere |
 |---|---|---|
 | `GUEST_OS_ID` and `HYPERCALL`, with the hypercall page | hv (fast path 0) | `hv1` |
 | `VP_INDEX` and `TSC_FREQUENCY` | hv (fast path 3) | `hv1` |
 | `TIME_REF_COUNT` and `REFERENCE_TSC`, with the reference TSC page | hv (fast path 4, where the TSC runs faster than 10 MHz) | `hv1` |
+| The MTRRs, `IA32_MTRRCAP`, and `SYSCFG`, for every child | hv (fast path 5) | The backend, with the MTRRs in hv's registers |
 | The SynIC's and the synthetic timers', and the invariant-TSC control | — | `hv1` |
 | `APIC_FREQUENCY` | — | The user-mode APIC |
 

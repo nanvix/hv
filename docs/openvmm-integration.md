@@ -564,7 +564,8 @@ each one opted into per partition at setup: the VP index, the reference TSC page
 synthetic timers, the SynIC, the VP assist page, and the flush and IPI hypercalls. Their state then
 moves into `GetVpState`, as in `virt_mshv` ([enlightenments](architecture/enlightenments.md)).
 `virt_hv` opts a child into the hypercall page, the remote flush, the VP index, and reference time
-wherever hv has them, and recommends the flush hypercalls only there
+wherever hv has them, and recommends the flush hypercalls only there, and every child, with `--hv`
+or without, into the MTRRs, fast path 5
 ([OpenVMM](architecture/openvmm.md#the-hyper-v-interface)).
 
 ## 10. Guest memory, GVA translation, and APIC state
