@@ -3,10 +3,9 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::policy::HANDLEABLE_MSRS;
 use hv_partition::ports::spec::msr_set;
 
-use super::spec::bit_holds;
+use super::spec::{bit_holds, handleable_at};
 
 verus! {
 
@@ -30,7 +29,7 @@ pub proof fn lemma_bits_step(w: u64, next: u64, k: u64, held: bool, msrs: Set<na
         k < 64,
         w >> k == 0,
         forall|j: int| 0 <= j < k ==> #[trigger] bit_holds(w, j, msrs),
-        held == msrs.contains(HANDLEABLE_MSRS@[k as int] as nat),
+        held == msrs.contains(handleable_at(k as int)),
         next == if held {
             w | (1u64 << k)
         } else {
