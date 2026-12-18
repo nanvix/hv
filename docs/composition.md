@@ -48,6 +48,13 @@ that stays unproven; see each path's "Nothing checks".
     no lock bit, so `locked` is checked on every host bridge that hv starts on without the development-only override,
     which every QEMU scenario sets but `platform-locks`. SMRR must cover TSEG, and each AP's SMRR must match the
     bootstrap processor's (#1265);
+  - the CPUs that run guests (`guest_cpus`) are the root CPUs above, as `sipi::root_cpus` counts them, and with SMT
+    off (`smt`, which v0 never enables), no two of them are threads of one core (`invariant::threads`, #2521).
+    `cores` maps every listed CPU to its core, the parked siblings included, and the clause constrains only the CPUs
+    that run guests, so it holds on SMT hardware: hv lists each core's first thread, by the SMT field of the x2APIC
+    ID, before every sibling, and runs guests only on those (or only on the bootstrap processor, where CPUID doesn't
+    give that field), which are the lowest-indexed threads of their cores (`first_threads`), and any set of those
+    meets the clause (`lemma_threads`); `lemma_init_exists` builds an `init` state with two threads of one core;
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
     that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268), which hv-acpi's
@@ -69,7 +76,8 @@ that stays unproven; see each path's "Nothing checks".
     the root can't set CR4.CET, whose state v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD,
     beside the sealed and pinned MSRs, which list both vendors'. hv-partition's proof covers both, each backend with
     its vendor's table (`lemma_confines`);
-  - the CPUs that can run children (`child_cpus`), on which alone DispatchVp runs a VP (`hypercall::unavailable`):
+  - the CPUs that can run children (`child_cpus`), among the CPUs that run guests, on which alone DispatchVp runs a
+    VP (`hypercall::unavailable`):
     those that hv-vp's verified `Enumerated::runs_children` lets run children when the CPU applies its mitigations
     (`mitigation::runs_children`): their IA32_SPEC_CTRL controls, and the facts about speculation that a child's CPUID
     offers, are the boot CPU's, and on AMD on bare metal they're at or above v0's floor, Zen 2 (#1497); and that
