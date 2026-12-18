@@ -132,6 +132,7 @@ pub fn run() -> bool {
     };
     probe.exits();
     probe.invalid();
+    probe.legacy();
     probe.tlb();
     probe.vmload_vmsave();
     probe.gif();
@@ -289,6 +290,55 @@ impl Probe {
             change(self.vmcb);
             let e = self.run();
             self.check(e.code == EXIT_INVALID, what, e);
+        }
+    }
+
+    /// Sets the VMCB up as `setup` does, from `guest_cpuid`'s CPUID, but for L2 in 32-bit protected
+    /// mode with CR3 `cr3`: with 32-bit paging on [`svm::pd32`]'s 4 MiB pages and EFER.LME clear if
+    /// `paging`, and otherwise with paging off and EFER.LME set. EFER.LMA is clear either way.
+    fn legacy_setup(&self, paging: bool, cr3: u64) {
+        let v = self.vmcb;
+        self.setup(at(guest::guest_cpuid_at));
+        let efer = v.get::<u64>(svm::EFER) & !x86::LMA;
+        if paging {
+            v.set(svm::EFER, efer & !x86::LME);
+            v.set(CR4, (v.get::<u64>(CR4) & !x86::PAE) | x86::PSE);
+        } else {
+            v.set(svm::EFER, efer);
+            v.set(CR0, v.get::<u64>(CR0) & !x86::PG);
+        }
+        v.set(CR3, cr3);
+        segment(v, CS, 0x08, 0xc9b);
+    }
+
+    /// VMRUN outside long mode, where CR3 holds 32 bits (APM Vol. 2 §5.2.1), and where the APM
+    /// doesn't say which of its bits 63:32 count among the "MBZ bit[s] of CR3" that VMRUN refuses
+    /// (§15.5.1). L2 starts at a CPUID, which exits, with paging off and EFER.LME set, as right after
+    /// the step out of long mode that clears CR0.PG, and then with 32-bit paging. Each runs with a CR3
+    /// below 4 GiB, which VMRUN must accept, and then with bit 32, the first bit at or above the
+    /// physical-address width, and bit 63 set in turn, which the INFO lines report.
+    fn legacy(&mut self) {
+        let width = x86::cpuid(0x8000_0008, 0)[0] & 0xff;
+        let pd = svm::pd32();
+        for (mode, paging) in [("paging off, EFER.LME set", false), ("32-bit paging", true)] {
+            self.legacy_setup(paging, pd);
+            let e = self.run();
+            let ran = e.code == EXIT_CPUID && e.rip == at(guest::guest_cpuid_at);
+            let detail = format_args!("{mode}, {e}");
+            self.check(ran, "VMRUN runs L2 outside long mode", detail);
+            for bit in [32, width, 63] {
+                let cr3 = pd | 1 << bit;
+                self.legacy_setup(paging, cr3);
+                let e = self.run();
+                let verdict = if e.code == EXIT_INVALID {
+                    "refused"
+                } else {
+                    "ran L2"
+                };
+                say!(
+                    "INFO: VMRUN outside long mode, {mode}, CR3 bit {bit} set ({cr3:#x}): {verdict}, {e}"
+                );
+            }
         }
     }
 
