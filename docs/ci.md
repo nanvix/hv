@@ -9,7 +9,7 @@ checks run on a development machine.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, svm-probe, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, vendor-refusal, svm-probe, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in five runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
@@ -30,6 +30,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target, and a package with `lint-features` with each of its feature sets too), and verusfmt (the verified crates) are clean; so is actionlint (the workflows, and the local actions that they use) when everything is checked, as it is whenever `.github/` changes |
 | `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes. TCG's CPU model is AMD's, with SVM, so hv picks SVM there, builds the root's NPT, and runs no root, since the scenario's kernel is a placeholder; the KVM lane's Intel jobs run it under VMX |
+| `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Non-blocking until its first clean day on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
 | `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
@@ -48,8 +49,9 @@ touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec`
 `docs/` checks no package at all. Every package is checked instead when the diff includes an input that they all
 share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
 `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
-`cargo fmt --check` always covers the workspace, and `trust-report`, `boot-smoke`, the SVM scenarios, and `hvloader`
-always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check everything.
+`cargo fmt --check` always covers the workspace, and `trust-report`, `boot-smoke`, `vendor-refusal`, the SVM
+scenarios, and `hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check
+everything.
 
 The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
 and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each
@@ -64,8 +66,8 @@ fail the job until its first clean day on `main`, when a PR drops that and recor
 own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
-since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, the SVM scenarios,
-`hvloader`, and the work of `verify`. Each
+since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, `vendor-refusal`, the SVM
+scenarios, `hvloader`, and the work of `verify`. Each
 job's first step after the checkout finds that out from the same diff, and the jobs then report success, so the
 required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs, because
 it reads `docs/TRUSTED.md`.
@@ -165,6 +167,7 @@ cargo xtask build
 cargo xtask test
 cargo xtask verify
 cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
+cargo xtask qemu vendor-refusal --accel tcg  # no root on another vendor's CPU with SVM, as in CI
 cargo xtask qemu svm-probe --accel tcg    # nested SVM under TCG, as in CI
 cargo xtask qemu svm-smoke --accel tcg    # hv on four SVM CPUs under TCG, as in CI
 cargo xtask qemu svm-guest --accel tcg    # a guest on every SVM CPU, as in CI
