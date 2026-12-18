@@ -950,7 +950,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     which GetVpRegisters reads, and a write takes the values that SetVpRegisters takes, hv-spec's
     `registers::mtrr_valid` by the VP's limits (`vps::policy::lemma_mtrr_allowed`), or raises #GP; in the model, each
     access is a handled exit, with an effect on the VP's own state alone. A policy holds those MSRs where its VMM opts
-    into fast path 5 (#2457).
+    into fast path 5, as the fork does for every child (#2457).
     `lemma_route` covers a child's accesses to the hypercall page's MSRs, hv-spec's `page_access`, and the VMCALLs
     that hv refuses itself, `VmcallRefused`, so it no longer assumes that no child's MSR policy holds the page's MSRs
     (#1959), and its accesses to the VP index's and reference time's MSRs, `time::time_access`, at the host's TSC
@@ -1015,7 +1015,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     through the table's verified fault drain.
   - The fast path that hv doesn't have yet: the IPI fast path, fast path 2, which needs hv's own APICs (stage B,
     #2025; #2385). Fast paths 0, 1, 3, 4, and 5 are hv's (above); the fork opts its HV#1 children into 0, 1, 3, and 4
-    (#2059, #2369), and its opt-in for fast path 5 is under #2457.
+    (#2059, #2369), and every child into 5 (#2457).
   - The pages that hv writes for the fast paths, the hypercall page and the reference TSC page: what hv stores in
     them is proved (above, #2388), and which frame each goes to too, up to its use by the WRMSR's handling and its
     hand-off to the VP port's writers, which review and the tests check (#2370).
