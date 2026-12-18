@@ -34,9 +34,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// SetMsrPolicy: child `p`, which is in setup, handles the MSRs of `ranges`, each from its first
     /// MSR to its last, which hv must be able to handle; its VPs' accesses to every other MSR exit
     /// to the VMM. The ranges hold a fast path's MSRs whole or not at all, and only where hv has the
-    /// fast path. A new child handles hv-abi's default MSRs, every MSR that hv can handle
-    /// outside the hypervisor range, and its VMM leaves out those that it wants to intercept. The
-    /// decoding refuses a range whose last MSR is below its first.
+    /// fast path. A new child handles hv-abi's default MSRs, every MSR that hv can handle but the
+    /// fast paths' MSRs, and its VMM leaves out those that it wants to intercept. The decoding
+    /// refuses a range whose last MSR is below its first.
     pub fn set_msr_policy(&mut self, p: u64, ranges: &[(u32, u32)], pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
