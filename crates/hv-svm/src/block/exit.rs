@@ -422,6 +422,15 @@ impl Block {
         }
     }
 
+    /// The guest's RIP as the VMCB holds it, which the run path reads at an exit for its record
+    /// (`refused`). It promises nothing more, so that the run path's queries carry no fact of it.
+    pub fn exit_rip(&self) -> u64 {
+        proof {
+            use_type_invariant(self);
+        }
+        ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip
+    }
+
     /// What the run path knows of the block's exit, with which it ends unsupported for `why`, after
     /// an entry that stepped the guest if `stepped`, where the guest's RIP at the exit was `rip`,
     /// with the bytes `fetched` at RIP (`Refused`): the exit's words, and the guest's registers as

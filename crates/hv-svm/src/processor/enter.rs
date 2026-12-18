@@ -413,7 +413,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& child_kept(start.child, start.debugctl, start.halted, final(block).guest())
             },
     {
-        let rip = block.reg(Reg::Rip);
+        let rip = block.exit_rip();
         let (route, code, fetched) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
         let (checked, kept) = (self.passes(block), start.kept(block));
         let ok = checked && kept;
@@ -422,10 +422,7 @@ impl<H: Port + Reentry> Runner<H> {
                 let entered =
                     !matches!(info.exit, Exit::Gated | Exit::MachineCheck { entry: true });
                 if ok && entered {
-                    if matches!(info.exit, Exit::Unsupported { .. }) {
-                        let r = block.refused(Refusal::Reported, armed.is_some(), rip, fetched);
-                        self.wiring.refused(&r);
-                    }
+                    self.reported(block, &info, armed.is_some(), rip, fetched);
                     block.set_launched();
                     proof {
                         super::proofs::lemma_valid_controls(self, *block);
@@ -463,6 +460,17 @@ impl<H: Port + Reentry> Runner<H> {
         };
         self.wiring.refused(&block.refused(why, armed.is_some(), rip, fetched));
         Next::Done(self.give_up(block, s, Ghost(taken), armed, code, Ghost(r0), Ghost(b0)))
+    }
+
+    /// Hands hv's wiring what the run knew of the exit that it reports, `info`, where it's
+    /// unsupported (`Reentry::refused`), after an entry that stepped the guest if `stepped`, where
+    /// the guest's RIP at the exit was `rip`, with the bytes `fetched` at RIP. It's a function of
+    /// its own, whose branch `after_exit`'s query then leaves out.
+    #[verifier::spinoff_prover]
+    fn reported(&self, block: &Block, info: &ExitInfo, stepped: bool, rip: u64, fetched: Fetched) {
+        if let Exit::Unsupported { .. } = info.exit {
+            self.wiring.refused(&block.refused(Refusal::Reported, stepped, rip, fetched));
+        }
     }
 
     /// Takes the guest's pending debug exception before an entry that no step holds
