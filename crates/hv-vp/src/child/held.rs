@@ -25,19 +25,29 @@ verus! {
 /// The APIC bus of a dispatch that holds the bus's slot (`ApicBus::holds`) and checked the bus well
 /// formed (`ApicBus::wf`), for the holds of the VP's APIC side and the ICR sends of the dispatch
 /// and of the run that it starts while it holds the slot. They take from it only the held slot's
-/// side (`local`), the VP's index (`vp`), its stale mark (`take_stale`), its remote TLB flushes
-/// (`flush`, `finish_flush`), and sends within the bus's partition (`send_ipi`), with no proof of
-/// their own that it's well formed, and never the bus itself, whose fields are private: so verified
-/// code can't point them at another slot's side, or another partition. It doesn't borrow the claim,
-/// from which the dispatch takes the VP's record for the run, so it mustn't outlive it (#2301).
+/// side (`local`), with the seal that the dispatch took from its claim, unsealed (`seal`), the
+/// VP's index (`vp`), its stale mark (`take_stale`), its remote TLB flushes (`flush`,
+/// `finish_flush`), and sends within the bus's partition (`send_ipi`), with no proof of their own
+/// that it's well formed, and never the bus itself, whose fields are private: so verified code
+/// can't point them at another slot's side, or another partition. It doesn't borrow the claim,
+/// from which the dispatch takes the VP's record for the run, so it mustn't outlive it (#2301), but
+/// it borrows the claim's seal, which the dispatch gives back to the claim before it parks the VP.
 pub struct HeldBus<'b, 'a, R, M: Records<R>, K: Kick> {
     bus: &'b ApicBus<'a, R, M, K>,
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    seal: Tracked<&'b LocalHistory::sealed>,
 }
 
 impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
     #[verifier::type_invariant]
     spec fn inv(self) -> bool {
-        self.bus.wf()
+        &&& self.bus.wf()
+        &&& self.seal@.instance_id() == self.bus.directory().history_id(
+            self.bus.partition() as nat,
+            self.bus.vp() as nat,
+        )
+        &&& !self.seal@.value()
     }
 
     /// The bus.
@@ -45,15 +55,25 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         *self.bus
     }
 
-    /// Bus `bus`, which is well formed, for the dispatch that holds its slot, with claim `claim`.
-    pub fn new(bus: &'b ApicBus<'a, R, M, K>, Ghost(claim): Ghost<Claim<R, M>>) -> (h: Self)
+    /// Bus `bus`, which is well formed, for the dispatch that holds its slot, with claim `claim`,
+    /// and the seal of the slot's APIC side, unsealed, which the dispatch took from the claim.
+    pub fn new(
+        bus: &'b ApicBus<'a, R, M, K>,
+        Ghost(claim): Ghost<Claim<R, M>>,
+        seal: Tracked<&'b LocalHistory::sealed>,
+    ) -> (h: Self)
         requires
             bus.wf(),
             bus.holds(claim),
+            seal@.instance_id() == bus.directory().history_id(
+                bus.partition() as nat,
+                bus.vp() as nat,
+            ),
+            !seal@.value(),
         ensures
             h@ == *bus,
     {
-        HeldBus { bus }
+        HeldBus { bus, seal }
     }
 
     /// The APIC side of the held slot, the bus's VP's, and its history.
@@ -69,6 +89,21 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             use_type_invariant(self);
         }
         self.bus.local()
+    }
+
+    /// The seal of the held slot's APIC side, unsealed, for the dispatch's writes of the side.
+    pub fn seal(&self) -> (r: Tracked<&'b LocalHistory::sealed>)
+        ensures
+            r@.instance_id() == self@.directory().history_id(
+                self@.partition() as nat,
+                self@.vp() as nat,
+            ),
+            !r@.value(),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.seal
     }
 
     /// The bus's VP's index in its partition.

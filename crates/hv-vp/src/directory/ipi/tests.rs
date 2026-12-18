@@ -29,7 +29,7 @@ fn install(d: &Directory<u64, Frames>, p: u64, i: u8, activity: Activity, enable
         assert!(l.vlapic.set_apic_base(base & !0x800, 39));
     }
     l.activity = activity;
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), vstd::prelude::Tracked::assume_new());
     slot.park(create(d, p, i.into()));
 }
 

@@ -194,6 +194,7 @@ pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64)
 pub fn apply(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
+    Tracked(seal): Tracked<&LocalHistory::sealed>,
     Ghost(vp): Ghost<VpRef>,
     access: Access,
     operand: u64,
@@ -201,6 +202,8 @@ pub fn apply(
 ) -> (r: (Outcome, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
+        seal.instance_id() == instance@.id(),
+        !seal.value(),
         vp == lock.pred().vp,
         width < 64,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
@@ -261,7 +264,7 @@ pub fn apply(
                 result,
             );
         }
-        let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock);
+        let tracked written = instance.borrow().write(view_of(Some(l)), &mut clock, seal);
         proof {
             super::proofs::lemma_apic_events_latches(before.events, result, vp);
             super::proofs::lemma_tied_kept(first, l);

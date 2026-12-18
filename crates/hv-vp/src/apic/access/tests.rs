@@ -139,6 +139,7 @@ fn apply_to(lock: &RwLock<LocalCell, LocalPred>, access: Access, operand: u64) -
     apply(
         lock,
         Tracked::assume_new(),
+        Tracked::assume_new(),
         Ghost::assume_new(),
         access,
         operand,
