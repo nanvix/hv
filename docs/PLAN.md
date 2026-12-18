@@ -1319,12 +1319,14 @@ its first results (#2425).
 Nothing has run on bare metal: iteration 0 waits for the owner to name the test machine (#2053).
 Since 2026-12-06 02:24 UTC, CI's KVM lane runs the VT-x scenarios on hosted Intel runners, and since 06:46 UTC it
 boots the Linux images too. The Linux children run there again since 15:32 UTC, non-blocking, with the minimal child
-at 100 Hz, and `child-linux-hv1` joined them on 2026-12-15; the Azure Linux child under VMX stays an Intel-hardware
-run, since its firmware outlasts OpenVMM's UEFI watchdog under the lane's nesting (#2070). The lane's AMD jobs run
-`svm-probe`, `svm-smoke` and `svm-guest` since 2026-12-06, `svm-root-smoke` and `svm-child-smoke` since 2026-12-07, and
-`svm-root-payloads`, `svm-root-azurelinux` and `svm-root-dma-isolation` since 2026-12-17 (#2431, #2430, #2449), and
-the Azure Linux child under SVM, `svm-child-azurelinux`, since #2553, whose lane run passed it on all five AMD jobs
-with hv's release build and on three with its dev build; all but the first two run non-blocking; since #2449 they
+at 100 Hz, and `child-linux-hv1` joined them on 2026-12-15; the Azure Linux child under VMX, `child-azurelinux`, stays
+off the Intel jobs' default list, though a dispatch can name it, since its firmware fails in DXE under the lane's
+nesting: it outlasts OpenVMM's UEFI watchdog (#2070), or on the 8573C runners overflows its DXE stack (`docs/ci.md`).
+The lane's AMD jobs run `svm-probe`, `svm-smoke` and `svm-guest` since 2026-12-06, `svm-root-smoke` and
+`svm-child-smoke` since 2026-12-07, and `svm-root-payloads`, `svm-root-azurelinux` and `svm-root-dma-isolation` since
+2026-12-17 (#2431, #2430, #2449), and
+the Azure Linux child under SVM, `svm-child-azurelinux`, since #2553, whose manual trial run passed it on all five AMD
+jobs with hv's release build and on three with its dev build; all but the first two run non-blocking; since #2449 they
 run under a QEMU that they build. The lane's nightly of 2026-12-17 drew AMD runners for all six of its jobs, and
 passed the eight scenarios before `svm-child-azurelinux` on each; it ran no VT-x scenario, so the
 Intel jobs' latest nightly is 2026-12-16's. The AMD development host runs children only under SVM, nested under WHPX
