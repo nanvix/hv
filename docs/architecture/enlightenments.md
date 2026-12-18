@@ -156,10 +156,10 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 
 Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec.
 So are the next, the VP index and reference time, and the MTRRs. hv implements the hypercall page, fast path 0, the
-remote flush, fast path 1, the VP index, fast path 3, and reference time, fast path 4, and not yet the others
-([ABI](../abi.md#enlightenment-fast-paths)). OpenVMM opts an HV#1 child into each of fast paths 0, 1, 3, and 4
-that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)), fast path 1 only with fast path 0, which it
-needs.
+remote flush, fast path 1, the VP index, fast path 3, reference time, fast path 4, and the MTRRs, fast path 5, and
+not yet the others ([ABI](../abi.md#enlightenment-fast-paths)). OpenVMM opts an HV#1 child into each of fast paths 0,
+1, 3, and 4 that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)), fast path 1 only with fast path 0,
+which it needs.
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):

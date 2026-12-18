@@ -309,7 +309,7 @@ child always reaches some of them natively, with its own values, which hv switch
 - IA32_DEBUGCTL's reads.
 
 The policy decides for the accesses that exit: IA32_XSS's, IA32_PRED_CMD's, IA32_DEBUGCTL's writes, IA32_SPEC_CTRL's
-where hv doesn't switch it, and, once hv has them, those to the synthetic MSRs of the
+where hv doesn't switch it, and, once hv has them, those to the MSRs of the
 [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv handles them if the policy holds the MSR, and
 forwards them to the VMM otherwise. hv accepts a child's write of IA32_DEBUGCTL's LBR and BTF and ignores both, so the
 register reads back 0, and raises #GP for any other bit, so a child's single steps over branches only (Linux's
@@ -721,9 +721,8 @@ no kick call.
 ## Enlightenment fast paths
 
 > **Status: defined in hv-abi; hv has fast paths 0, the hypercall page, 1, the remote TLB flushes, 3, the VP index,
-> and 4, reference time, where the TSC runs faster than 10 MHz, and serves `SetHypercallPolicy`; fast path 2 isn't
-> implemented yet, and fast path 5 isn't switched on yet. ABI: v0, additive.** These additions let a VMM have hv
-> handle parts of the
+> 4, reference time, where the TSC runs faster than 10 MHz, and 5, the MTRRs, and serves `SetHypercallPolicy`; fast
+> path 2 isn't implemented yet. ABI: v0, additive.** These additions let a VMM have hv handle parts of the
 > Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)). A VMM that
 > doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
 > `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
@@ -849,9 +848,8 @@ VMM opts in during setup: synthetic MSRs, or MSRs that v0 doesn't let a policy h
 
 ### The MTRRs
 
-> **Status: defined in hv-abi, and not switched on yet: hv's run answers these MSRs (#2460), but SetMsrPolicy
-> doesn't take them yet, and discovery doesn't report bit 5. Its bit and MSRs are
-> approved provisionally on 2026-12-17 (the orchestrator, for the owner's review). ABI: v0, additive.** hv answers
+> **Status: available: hv has fast path 5, and discovery reports it. Its bit and MSRs are approved provisionally on
+> 2026-12-17 (the orchestrator, for the owner's review). ABI: v0, additive.** hv answers
 > these MSRs itself for a child whose MSR policy holds them ([enlightenments](architecture/enlightenments.md)), with
 > the values that OpenVMM's backend gives a child whose accesses exit to it, so a guest sees no difference.
 

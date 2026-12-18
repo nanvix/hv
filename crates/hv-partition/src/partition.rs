@@ -94,15 +94,15 @@ pub const TSC_OFFSET: u32 = 1;
 
 /// The enlightenments' fast paths that hv has on a platform whose TSC runs at `hz` Hz, by bit
 /// (hv-abi's `discovery::FastPaths`, and hv-spec's `Platform::fast_paths`): fast path 0, the
-/// hypercall page; 1, the remote TLB flush; 3, the VP index; and 4, reference time, only where the
-/// TSC runs faster than reference time's 10 MHz (hv-abi's `tlfs::REFERENCE_TIME_HZ`), so that the
-/// reference TSC page's scale fits in 64 bits (hv-spec's `inv_platform`). Their MSRs are among
-/// hv-abi's handleable ones, and only the flush takes hypercalls.
+/// hypercall page; 1, the remote TLB flush; 3, the VP index; 4, reference time, only where the TSC
+/// runs faster than reference time's 10 MHz (hv-abi's `tlfs::REFERENCE_TIME_HZ`), so that the
+/// reference TSC page's scale fits in 64 bits (hv-spec's `inv_platform`); and 5, the MTRRs. Their
+/// MSRs are among hv-abi's handleable ones, and only the flush takes hypercalls.
 pub open spec fn fast_paths_at(hz: nat) -> nat {
     if hz > REFERENCE_TIME_HZ as nat {
-        0x1b
+        0x3b
     } else {
-        0xb
+        0x2b
     }
 }
 
@@ -111,12 +111,12 @@ pub open spec fn fast_paths_at(hz: nat) -> nat {
 pub fn fast_paths(hz: u64) -> (r: u64)
     ensures
         r as nat == fast_paths_at(hz as nat),
-        r < 0x20,
+        r < 0x40,
 {
     if hz > REFERENCE_TIME_HZ {
-        0x1b
+        0x3b
     } else {
-        0xb
+        0x2b
     }
 }
 

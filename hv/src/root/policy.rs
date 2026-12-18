@@ -203,7 +203,7 @@ fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 7] {
         regs(Privileges::ROOT.0, 0, 0, 0),
         regs(MAX_VPS, GUEST_WIDTH, partition_cap, 0),
         regs(tsc_hz as u32, (tsc_hz >> 32) as u32, 0, 0),
-        // The fast-path leaf's EAX holds every fast path's bit: `fast_paths` keeps to hv-abi's five.
+        // The fast-path leaf's EAX holds every fast path's bit: `fast_paths` keeps to hv-abi's list.
         regs(paths as u32, 0, 0, 0),
     ]
 }
