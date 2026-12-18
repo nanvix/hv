@@ -269,8 +269,8 @@ tests create stage B partitions. For such a partition:
 
 With OpenVMM's `--hv` option, the HV#1 interface's synthetic MSRs are hv's or `hv1`'s, the emulator's, by the
 [fast paths](enlightenments.md#step-2-verified-fast-paths) that hv's discovery reports: OpenVMM opts the child into
-each of fast paths 0, 3, and 4 that hv has, in its MSR policy at setup, and `hv1` handles whatever hv forwards,
-through exits. Either way the guest sees the same values.
+each of fast paths 0, 1, 3, and 4 that hv has, in its MSR and hypercall policies at setup, and `hv1` handles
+whatever hv forwards, through exits. Either way the guest sees the same values.
 
 | MSRs | Where hv reports the fast path | Elsewhere |
 |---|---|---|
@@ -286,7 +286,9 @@ through exits. Either way the guest sees the same values.
   SINT past the last is dropped, with a warning. The SynIC's state isn't saved yet, so saving a child with `--hv`
   fails with an error.
 - **Hypercalls:** the two that VMBus uses, `HvPostMessage` and `HvSignalEvent`; others fail with
-  `HV_STATUS_INVALID_HYPERCALL_CODE`. In v0, `virt_hv` offers no monitor pages, so VMBus turns its monitored
+  `HV_STATUS_INVALID_HYPERCALL_CODE`. Where hv has fast path 1, with fast path 0, hv serves the remote flush's four
+  hypercalls itself, and the interface recommends them (leaf 4000_0004h's EAX bits 2 and 11); elsewhere it doesn't,
+  and they fail as the others do. In v0, `virt_hv` offers no monitor pages, so VMBus turns its monitored
   notifications off, and a child signals a channel with `HvSignalEvent` instead.
 - **Reference time:** hv reports the TSC frequency and applies one TSC offset per partition, which the VMM sets as a
   partition property or by writing any of its VPs' TSC registers, as in Hyper-V. Reference time is the child's TSC,

@@ -7,9 +7,10 @@
 # that the TSC's frequency isn't 0, its clocksources and clockevent device, a sleep on the TSC and on
 # the reference TSC page, each as the reference counter measures it too, the synthetic timers'
 # interrupts, what a read of the counter, of the VP index, and of an MSR that the VMM answers costs,
-# and no unstable or skewed clock over the run. OpenVMM opts the child into hv's VP index and
-# reference time where hv's discovery reports them (docs/architecture/openvmm.md), so these come
-# from hv, and the synthetic timers from OpenVMM's emulator. The root's command line starts
+# and no unstable or skewed clock over the run. OpenVMM opts the child into hv's VP index, reference
+# time, and remote TLB flush where hv's discovery reports them (docs/architecture/openvmm.md), so
+# these come from hv, and the synthetic timers from OpenVMM's emulator; with the flush recommended,
+# the kernel flushes remote TLBs by hypercall, and says so. The root's command line starts
 # child-linux/driver.sh from hv's ESP, which creates and starts the child through hvctl, relays its
 # console to the root's (COM2), and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66
 # ("f") after a line that says what failed.
@@ -51,6 +52,7 @@ com2 = [
     "minimal-hv1: hv-minimal: hv1: VP index: cpu0 0 cpu1 1",
     "minimal-hv1: hv-minimal: hv1: TSC frequency: nonzero",
     "minimal-hv1: hv-minimal: hv1: sleep 5 on hyperv_clocksource_tsc_page: ",
+    "Hyper-V: Using hypercall for remote TLB flush",
     "minimal-hv1: hv-minimal: hv1: no unstable or skewed clock",
     "minimal-hv1: HV_MINIMAL_SHELL_READY",
     "hv-test: child-linux-hv1: passed",
