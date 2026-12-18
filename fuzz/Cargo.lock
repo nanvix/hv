@@ -195,6 +195,7 @@ dependencies = [
  "hv-mm",
  "hv-paging",
  "hv-shootdown",
+ "hv-smp",
  "hv-spec",
  "hv-virt",
  "vstd",
@@ -205,6 +206,15 @@ name = "hv-shootdown"
 version = "0.1.0"
 dependencies = [
  "hv-spec",
+ "verus_state_machines_macros",
+ "vstd",
+]
+
+[[package]]
+name = "hv-smp"
+version = "0.1.0"
+dependencies = [
+ "hv-intrinsics",
  "verus_state_machines_macros",
  "vstd",
 ]
