@@ -434,6 +434,13 @@ each names its owners here:
   VMX, a VM exit loads DR7 with 400H, which clears GD. Intercepting debug-register accesses while the guest's GD is
   set, as KVM does, would give the guest GD's protection without that #DB. It waits for a need, such as debugging a
   guest from its VMM.
+- **CR3 outside long mode, hwspec (the owner's choice, #2563):** the model of VMRUN's checks reads the APM's "MBZ
+  bit of CR3" conservatively outside long mode, as any of bits 63:32. So the entry checks refuse the root's step out
+  of long mode that clears CR0.PG while CR3 still holds page tables at or above 4 GiB, and hv resets the platform; the
+  proof of the root's CR0 switch takes CR3 below 4 GiB as its premise there (#2389). The nested-SVM probe found that
+  Hyper-V's nested SVM refuses such a state, while QEMU's TCG and KVM's nested SVM run it
+  ([the probe's results](../nested-svm-probe.md#cr3-outside-long-mode)): the conservative reading is the one under
+  which T8 holds wherever hv runs under Hyper-V. Whether AMD's processors refuse it waits for v2's physical runs.
 - **The partitions' ports and T4's calls, paging-ept, with root-vmx and hypercall-dispatch:** they become generic over
   the nested format after the chain, and the root's identity NPT is built against them
   ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache

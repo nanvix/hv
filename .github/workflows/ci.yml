@@ -121,11 +121,14 @@ jobs:
         run: cargo xtask qemu vendor-refusal --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
-      # The nested-SVM probe: TCG runs SVM with nested paging, which M8's SVM scenarios need here.
+      # The nested-SVM probe: TCG runs SVM with nested paging, which M8's SVM scenarios need here. Its
+      # log's lines on VMRUN outside long mode record TCG's answer on CR3's bits 63:32 there (#2563).
       - name: svm-probe
         id: svm-probe
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        run: cargo xtask qemu svm-probe --accel tcg
+        run: |
+          cargo xtask qemu svm-probe --accel tcg
+          grep -F 'outside long mode' target/qemu/svm-probe/hv.log
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # The SVM backend's smoke scenario: hv on four CPUs with SVM and nested paging.

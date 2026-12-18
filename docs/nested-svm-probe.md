@@ -68,6 +68,9 @@ qemu-system-x86_64.exe -accel tcg -machine q35 -cpu max,+svm,+npt -smp 1 -m 256M
   checks remap.
 - L2 runs short snippets that end in HLT. The probe's VMRUN wrapper keeps only RAX and RSP of L2's registers, which the
   VMCB holds, so a snippet sets the registers that it needs after an exit that L1 resumes.
+- For VMRUN outside long mode, L2 runs in 32-bit protected mode instead, from a CPUID that exits: with paging off and
+  EFER.LME set, and with 32-bit paging on a page directory that maps the first GiB in 4 MiB pages
+  ([below](#cr3-outside-long-mode)).
 - L1 masks the 8259 PICs and LINT0, so that only its self-IPIs, on vector 40h, interrupt it.
 
 ## Results
@@ -93,3 +96,39 @@ The results are the same on all three QEMU builds.
 | 15 | TSC offset | PASS | With TSC_OFFSET = 2^40, L2's RDTSC lies between L1's before and after VMRUN, plus the offset |
 | 16 | TSC scaling | not offered | TscRateMsr is clear |
 | 17 | Exit cost | info | 40,000 to 104,000 TSC ticks for a CPUID exit's round trip, over 100,000 of them |
+
+## CR3 outside long mode
+
+hv-hwspec's model of VMRUN's checks reads the APM's "Any MBZ bit of CR3 is set" (Vol. 2 §15.5.1) conservatively
+outside long mode, where CR3 holds 32 bits (§5.2.1): there, it refuses a CR3 that sets any of bits 63:32. So hv's
+entry checks refuse the root's step out of long mode that clears CR0.PG while CR3 still holds page tables at or above
+4 GiB, and the APM doesn't say whether VMRUN refuses that state (#2563). The probe runs L2 in 32-bit protected mode,
+from a CPUID that exits, with paging off and EFER.LME set, as right after that step, and then with 32-bit paging. Each
+runs first with a CR3 below 4 GiB, which every environment below ran (a check), and then with bit 32, the first bit at
+or above the physical-address width that CPUID reports, and bit 63 set in turn, which INFO lines report. An
+environment's answer is its own emulation of VMRUN's checks, not the processor's:
+
+| Environment | Kind | Bit 32 | The width's bit | Bit 63 | Evidence |
+|---|---|---|---|---|---|
+| QEMU's TCG: 11.1.90, the pin, and CI's Ubuntu 26.04 build | Emulated | Runs L2 | Refused (bit 40) | Refused | Local runs; CI's `svm-probe` step prints the lines |
+| KVM's nested SVM, on the KVM lane's AMD runners | Nested | Runs L2 | Refused (bit 48) | Refused | KVM lane run [50407691411](https://github.com/nanvix/hv/actions/runs/50407691411), its four AMD jobs |
+| Hyper-V's nested SVM, under WHPX on an AMD host | Nested | Refused | Refused (bit 40) | Refused | A local run |
+| AMD's processors | Hardware | Unverified until v2's physical runs | | | |
+
+Each environment answered the same in both modes. With 32-bit paging and bit 32 set, L2 reached its CPUID, so its walk
+used CR3's low 32 bits. The emulations' sources say as much:
+- QEMU's `helper_vmrun` refuses a CR3 that sets a bit at or above the width if `env->efer & MSR_EFER_LMA`, a test that
+  comes before it loads the guest's EFER, and so reads L1's, which a 64-bit hypervisor has set: TCG makes that check
+  in every guest mode, and none below the width
+  ([v11.2.0](https://github.com/qemu/qemu/blob/v11.2.0/target/i386/tcg/system/svm_helper.c#L317-L320); 10.2.1's is
+  the same).
+- KVM's checks of the guest's state test CR3 only with EFER.LME and CR0.PG set
+  ([v7.3](https://github.com/torvalds/linux/blob/v7.3/arch/x86/kvm/svm/nested.c#L457-L460)), but loading it refuses
+  a bit at or above the guest's width in every mode
+  ([`nested_svm_load_cr3`](https://github.com/torvalds/linux/blob/v7.3/arch/x86/kvm/svm/nested.c#L714-L718)), which
+  KVM's VMRUN reports as VMEXIT_INVALID.
+- Hyper-V's refusal is known upstream as "an overly strict CR3 VMCB check done by Hyper-V"
+  ([KVM RFC](https://lore.kernel.org/kvm/20240319163456.133942-1-vkuznets@redhat.com/)). Ubuntu's Azure kernels work
+  around it: before KVM's own VMRUN, they clear the bits of a guest's CR3 from 32 to below the width outside long mode
+  ([LP #2106673](https://bugs.launchpad.net/bugs/2106673)). The KVM lane's answer is KVM's, whatever Azure's
+  hypervisor below it would make of the bits.
