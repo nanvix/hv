@@ -13,7 +13,7 @@ use hv_spec::state::{Receipt, Vp};
 use hv_virt::block::ControlBlock;
 use vstd::prelude::*;
 
-use super::{Blocks, Children, Record, Records, check_clean, key, unreached};
+use super::{Blocks, Children, Record, Records, key, unreached};
 use crate::apic::send::Entries;
 #[cfg(verus_only)]
 use crate::directory::slot::addressed::spec::at;
@@ -76,6 +76,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             Ghost(target),
             vector,
             Tracked(e.mark.borrow_mut()),
+            Tracked(e.seal.borrow()),
         );
         let hit = match hit {
             Some(h) => h,
@@ -85,17 +86,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 unreached()
             },
         };
-        // A first assertion after FinalizePartition or a run's park_shut may find a dirty side, so
-        // only a fresh view, parked shut by the port itself, may stop hv on one (`check_clean`).
-        if e.shut && !e.stale {
-            check_clean::<B, M>(
-                e.shut,
-                hit.was_dirty,
-                Ghost(before),
-                Ghost(p as nat),
-                Ghost(i as nat),
-            );
-        }
+        // A first assertion after FinalizePartition or a run's park_shut may find a dirty side,
+        // but the side of a VP that the port parked shut itself, with a view that isn't stale, is
+        // sealed, so its history isn't dirty, and it keeps the mark.
         e.deadline = hit.cached.0;
         e.cr8 = hit.cached.1;
         let ghost b = entries.0.value()->Some_0;

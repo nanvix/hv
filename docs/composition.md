@@ -197,17 +197,17 @@ that stays unproven; see each path's "Nothing checks".
   the port's next hold finds the side clean, with the mark's events but a latched SIPI, and the mark's activity
   (`LocalHistory::kept`). A VP that its dispatch's run shut down gets there too: the run leaves the side
   dirty, but the glue parks the VP shut with a view that hasn't seen the run, and the port's first hold of it
-  refreshes the view from the side, which marks the side. The port stops hv on a dirty one, as on a slot that holds no
-  APIC side, but only for a VP whose view in the port is fresh: the port holds the VP, or parked it shut itself, with
-  a view that isn't stale (hv-vp's `vps::spec::fresh`). `check_clean` requires that of a caller that passes a shut-down
-  VP, so that a call for a VP that the port hasn't held since FinalizePartition parked it, or since its run shut it
-  down, fails verification, since such a VP's side may rightly be dirty. While the port holds a shut-down VP or has
-  parked it shut, no dispatch makes its side dirty: a dispatch writes another VP's side only to deliver its VP's IPIs,
-  which `grow` the side and leave it as clean as it was (`LocalHistory`), and its other writes are all of the side of
-  the slot that it holds, the one that its APIC bus names (#2195), which its `HeldBus` keeps them to (#2302). The
-  stop stays, as a guard. The side's seal (`LocalHistory::sealed`) goes with the slot's holder: the run claim, or
-  the port while it holds the VP or has parked it shut, and the slot's word while no claim holds the slot. Every
-  write of the side but a delivery needs it unsealed, so only the slot's holder makes the side dirty (#2293).
+  refreshes the view from the side, which marks the side. A dispatch writes another VP's side only to deliver its VP's
+  IPIs, which `grow` the side and leave it as clean as it was (`LocalHistory`), and its other writes are all of the
+  side of the slot that it holds, the one that its APIC bus names (#2195), which its `HeldBus` keeps them to (#2302).
+  The side's seal (`LocalHistory::sealed`) goes with the slot's holder: the run claim, or the port while it holds the
+  VP or has parked it shut, and the slot's word while no claim holds the slot. Every write of the side but a delivery
+  needs it unsealed, and the port seals it at the end of each of its holds of a VP that it holds, so a VP that the
+  port holds, or parked shut itself with a view that isn't stale, has a sealed side (hv-vp's `vps::spec::entry_wf`),
+  whose history isn't dirty (`LocalHistory::sealed_clean`): the port's next hold finds that the side kept the mark,
+  with no run-time check (#2293). A VP whose view is stale, since FinalizePartition parked it or its run shut it down,
+  has no such seal, and the port's first hold refreshes it. The side's dirty bit (`Local::dirty`) stays an upper
+  bound on its history's, which some of a dispatch's holds set without a write.
   Before a dispatch hands back a VP that shut down, it writes the VP's side once more: a halted side becomes active
   (hv-vp's `apic::shut::unhalt`, `child::Host::unhalted`), so that no destination-based call's wake set names a
   shut-down VP. Only the record holds the shutdown, which the model's VP takes as its activity either way, so that
