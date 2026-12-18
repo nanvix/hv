@@ -211,7 +211,12 @@ fn a_deleted_vp_leaves_its_slot_empty() {
 fn a_delivery_names_the_cpu_that_runs_the_vp_once_its_hold_ended() {
     let s = slots::<u64, Frames>(1, Ghost::assume_new());
     let (lock, history) = s[0].local();
-    store(lock, history, Some(Local::power_up(0)));
+    store(
+        lock,
+        history,
+        Some(Local::power_up(0)),
+        Tracked::assume_new(),
+    );
     s[0].park(create(&s[0], frame()));
     let nmi = || {
         s[0].deliver(
@@ -257,7 +262,7 @@ fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
     let (lock, history) = slot.local();
     let l = Local::power_up(0);
     let before = l.state();
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     slot.park(claim);
     let running = slot.run(slot.hold(0).ok().unwrap(), 1);
     let dropped = addressed(slot, 0x41, &mut mark).unwrap();
@@ -282,7 +287,7 @@ fn addressed_fixed_on_a_runner_takes_a_pending_vector_edge_triggered() {
     assert!(l.vlapic.set_apic_base(0xfee0_0d00, 39));
     assert!(l.vlapic.wrmsr(0x80f, 0x1ff).is_some());
     assert!(l.vlapic.wrmsr(0x808, 0x70).is_some());
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     slot.park(claim);
     let running = slot.run(slot.hold(0).ok().unwrap(), 1);
     let sent = slot.deliver(
@@ -316,7 +321,7 @@ fn addressed_nmi_pends_off_bus_and_marks_even_a_repeated_receipt() {
     let (lock, history) = slot.local();
     let mut l = Local::power_up(0);
     assert!(l.vlapic.set_apic_base(0xfee0_0000, 39));
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     slot.park(claim);
     let shut = slot.park_shut(slot.hold(0).ok().unwrap());
 
@@ -351,7 +356,7 @@ fn a_bus_fixed_receipt_distinguishes_no_match_from_a_disabled_match() {
     let mut l = Local::power_up(0);
     assert!(l.vlapic.set_apic_base(0xfee0_0d00, 39));
     l.activity = Activity::Halted;
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     assert!(matches!(deliver(2), Receipt::NotNamed));
     let dropped = deliver(1);
     assert!(!dropped.wakes());
@@ -395,7 +400,7 @@ fn pin_pulses_match_the_full_id_and_can_reach_an_apic_off_the_bus() {
     assert!(matches!(pulse(0x107, Lint1), Receipt::NotNamed));
     let mut l = Local::power_up(0x107);
     l.activity = Activity::Halted;
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     // Neither the xAPIC low byte, either bus broadcast, nor a truncated destination is the pin ID.
     for miss in [7, 0xff, u32::MAX.into(), 0x1_0000_0107] {
         assert!(matches!(pulse(miss, Lint1), Receipt::NotNamed));
@@ -430,7 +435,7 @@ fn a_bus_nmi_requires_a_match_but_not_software_enable() {
     let mut l = Local::power_up(0);
     l.activity = Activity::WaitForSipi;
     assert!(l.vlapic.set_apic_base(0xfee0_0100, 39));
-    store(lock, history, Some(l));
+    store(lock, history, Some(l), Tracked::assume_new());
     slot.park(create(slot, frame()));
     let nmi = || slot.deliver_to(Ghost::assume_new(), 0, false, Pend::Nmi).0;
     assert!(matches!(nmi(), Receipt::NotNamed), "off the bus");

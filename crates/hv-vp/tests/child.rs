@@ -378,7 +378,7 @@ impl Host<Block> for Hv<'_> {
         self.reasons.push(info.reason);
         if self.drops {
             let (lock, history) = self.held_slot().local();
-            store(lock, history, None);
+            store(lock, history, None, Tracked::assume_new());
         }
         if let Some((init, sipi)) = self.latches {
             let (mut cell, handle) = self.held_slot().local().0.acquire_write();
@@ -485,8 +485,13 @@ fn exit(exit: Exit, insn_len: u8) -> Stop {
 /// `child::run` of a VP whose run page holds no PIC vector, which it leaves so.
 fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool) {
     let bus = hv.apic_bus(0);
-    let (stop, handled, entered, pic, wake) =
-        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus, Ghost::assume_new()), None);
+    let (stop, handled, entered, pic, wake) = hv_vp::child::run(
+        cpu,
+        rec,
+        hv,
+        &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
+        None,
+    );
     assert_eq!(pic, None);
     assert_eq!(wake, None);
     (stop, handled, entered)
@@ -715,7 +720,7 @@ fn x2apic(vectors: &[u8]) -> Local {
 fn stage_b(rec: &mut Record<Block>, hv: &Hv, local: Option<Local>) {
     rec.apic = true;
     let (lock, history) = hv.held_slot().local();
-    store(lock, history, local);
+    store(lock, history, local, Tracked::assume_new());
 }
 
 /// What `f` reads of the APIC side in `hv`'s slot.
@@ -836,8 +841,13 @@ fn run_b(
     pic: Option<u8>,
 ) -> (Stop, Option<u8>) {
     let bus = hv.apic_bus(0);
-    let (stop, _, _, left, _) =
-        hv_vp::child::run(cpu, rec, hv, &HeldBus::new(&bus, Ghost::assume_new()), pic);
+    let (stop, _, _, left, _) = hv_vp::child::run(
+        cpu,
+        rec,
+        hv,
+        &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
+        pic,
+    );
     (stop, left)
 }
 
@@ -2194,7 +2204,12 @@ fn a_dispatch_holds_and_serves_the_slot_that_its_apic_bus_names() {
     let (named, other) = (idle(vp), idle(vp));
     for (dir, vector) in [(&named, 0x51), (&other, 0x52)] {
         let (lock, history) = dir.slot(0, 0).local();
-        store(lock, history, Some(x2apic(&[vector])));
+        store(
+            lock,
+            history,
+            Some(x2apic(&[vector])),
+            Tracked::assume_new(),
+        );
     }
     // The dispatch on a bus that names one runs that directory's VP, from its slot's side.
     let mut cpu = Cpu::new(0, caps());
@@ -2225,7 +2240,7 @@ fn a_completed_icr_wakes_its_receivers_even_if_the_sender_shuts_down() {
         let dir = idle(|rec| rec.apic = true);
         add(&dir, 9, |rec| rec.apic = true);
         let (lock, history) = dir.slot(0, 0).local();
-        store(lock, history, Some(x2apic(&[])));
+        store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
         let receiver = dir.slot(0, 9);
         let (lock, history) = receiver.local();
         let mut local = Local::power_up(9);
@@ -2236,7 +2251,7 @@ fn a_completed_icr_wakes_its_receivers_even_if_the_sender_shuts_down() {
         );
         assert!(local.vlapic.wrmsr(0x80f, 0x1ff).is_some());
         local.activity = activity;
-        store(lock, history, Some(local));
+        store(lock, history, Some(local), Tracked::assume_new());
         let active = activity == Side::Active;
         let remote = active.then(|| receiver.run(receiver.hold(1).unwrap(), 1));
         let mut hv = Hv {
@@ -2293,7 +2308,7 @@ fn a_stage_b_vp_starts_another_with_init_and_sipi() {
         rec.block.set_reg(Reg::Rip, 0x1234);
     });
     let (lock, history) = dir.slot(0, 0).local();
-    store(lock, history, Some(x2apic(&[])));
+    store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
     let (lock, history) = dir.slot(0, 9).local();
     let mut local = Local::power_up(9);
     assert!(
@@ -2302,7 +2317,7 @@ fn a_stage_b_vp_starts_another_with_init_and_sipi() {
             .set_apic_base(local.vlapic.apic_base() | 0x400, 39)
     );
     local.activity = Side::Halted;
-    store(lock, history, Some(local));
+    store(lock, history, Some(local), Tracked::assume_new());
     let latches = || {
         let hold = lock.acquire_read();
         let l = hold.borrow().local.as_ref().unwrap();
@@ -2376,7 +2391,7 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
         rec.block.set_reg(Reg::Rip, 0x1234);
     });
     let (lock, history) = dir.slot(0, 0).local();
-    store(lock, history, Some(x2apic(&[])));
+    store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
     let (lock, history) = dir.slot(0, 9).local();
     let mut local = Local::power_up(9);
     assert!(
@@ -2385,7 +2400,7 @@ fn a_sipi_wakes_a_stage_b_vp_that_its_init_left_waiting_for_one() {
             .set_apic_base(local.vlapic.apic_base() | 0x400, 39)
     );
     local.activity = Side::Halted;
-    store(lock, history, Some(local));
+    store(lock, history, Some(local), Tracked::assume_new());
     let latches = || {
         let hold = lock.acquire_read();
         let l = hold.borrow().local.as_ref().unwrap();
@@ -2453,7 +2468,7 @@ fn a_stage_a_icr_still_goes_to_the_vmm_without_waking_anyone() {
     // Both slots hold x2APIC sides, so VP 9 would take the ICR's vector, were it sent.
     add(&dir, 9, |_| {});
     let (lock, history) = dir.slot(0, 0).local();
-    store(lock, history, Some(x2apic(&[])));
+    store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
     let (lock, history) = dir.slot(0, 9).local();
     let mut local = Local::power_up(9);
     assert!(
@@ -2462,7 +2477,7 @@ fn a_stage_a_icr_still_goes_to_the_vmm_without_waking_anyone() {
             .set_apic_base(local.vlapic.apic_base() | 0x400, 39)
     );
     assert!(local.vlapic.wrmsr(0x80f, 0x1ff).is_some());
-    store(lock, history, Some(local));
+    store(lock, history, Some(local), Tracked::assume_new());
     let mut hv = Hv::default();
     let mut cpu = Cpu::new(0, caps());
     let mut binding = Binding { cpu: 0, last: None };
@@ -2489,7 +2504,7 @@ fn a_stage_b_vp_that_shut_down_takes_the_vmms_interrupts_without_a_wake() {
     for (exit, garbles, halts) in [(Exit::Hlt, true, false), (Exit::TripleFault, false, true)] {
         let dir = idle(|rec| rec.apic = true);
         let (lock, history) = dir.slot(0, 0).local();
-        store(lock, history, Some(x2apic(&[])));
+        store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
         let mut hv = Hv {
             garbles,
             halts,
@@ -2737,7 +2752,7 @@ fn a_dispatch_takes_the_run_pages_event_as_its_vps_stage_says() {
             ..Hv::default()
         };
         let (lock, history) = hv.held_slot().local();
-        store(lock, history, Some(local));
+        store(lock, history, Some(local), Tracked::assume_new());
         cpu.script([Run::exit(IO, 1)]);
         assert_eq!(
             go_with(&mut cpu, &mut binding, &dir, &mut hv),
@@ -2795,7 +2810,7 @@ fn a_dispatch_reports_its_vps_timer_deadline_in_the_run_page() {
             ..Hv::default()
         };
         let (lock, history) = hv.held_slot().local();
-        store(lock, history, Some(timed(&[], 1000)));
+        store(lock, history, Some(timed(&[], 1000)), Tracked::assume_new());
         let stop = if armed == 0 {
             Stop::Interrupted
         } else {
@@ -2880,7 +2895,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
             ..Hv::default()
         };
         let (lock, history) = hv.held_slot().local();
-        store(lock, history, Some(local));
+        store(lock, history, Some(local), Tracked::assume_new());
         let wakes = !injected.is_empty();
         if wakes {
             cpu.script([Run::exit(IO, 1)]);
@@ -2918,7 +2933,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         let mut local = timed(&[], 1000);
         local.activity = Side::Halted;
         let (lock, history) = hv.held_slot().local();
-        store(lock, history, Some(local));
+        store(lock, history, Some(local), Tracked::assume_new());
         if stop != Stop::Halted {
             cpu.script([Run::exit(IO, 1)]);
         }
@@ -2947,7 +2962,7 @@ fn a_halted_vps_dispatch_runs_it_only_if_it_wakes() {
         let mut local = x2apic(&[]);
         local.activity = activity;
         let (lock, history) = hv.held_slot().local();
-        store(lock, history, Some(local));
+        store(lock, history, Some(local), Tracked::assume_new());
         let wakes = stop != Stop::Halted;
         if wakes {
             cpu.script([Run::exit(IO, 1)]);
@@ -3025,7 +3040,7 @@ fn a_dispatch_applies_a_stage_b_vps_latched_init_and_sipi_before_it_decides() {
     let mut local = x2apic(&[0x51]);
     local.init = true;
     let (lock, history) = hv.held_slot().local();
-    store(lock, history, Some(local));
+    store(lock, history, Some(local), Tracked::assume_new());
     assert_eq!(
         go_with(&mut cpu, &mut binding, &dir, &mut hv),
         Ok(Stop::Halted)
@@ -3099,7 +3114,7 @@ fn a_stage_b_vps_dispatch_shows_its_tprs_class_as_cr8() {
     local.activity = Side::Halted;
     assert!(local.vlapic.set_cr8(5));
     let (lock, history) = hv.held_slot().local();
-    store(lock, history, Some(local));
+    store(lock, history, Some(local), Tracked::assume_new());
     // A halted VP that doesn't wake shows the class as its dispatch returns, without a run.
     assert_eq!(
         go_with(&mut cpu, &mut binding, &dir, &mut hv),
@@ -3155,7 +3170,7 @@ fn a_dispatch_refuses_a_latched_state_that_fails_the_checks_and_changes_nothing(
     let mut local = x2apic(&[0x51]);
     local.init = true;
     let (lock, history) = hv.held_slot().local();
-    store(lock, history, Some(local));
+    store(lock, history, Some(local), Tracked::assume_new());
     // The state that the INIT gives fails the entry checks: the dispatch fails as for an invalid
     // state, and the record, the VMM's fields, and the APIC side stay as they were.
     cpu.invalid_rip = Some(0xfff0);
@@ -3215,7 +3230,7 @@ fn a_dispatch_refuses_a_sipi_state_that_fails_the_checks_and_keeps_both_latches(
     let mut local = x2apic(&[0x51]);
     (local.init, local.sipi) = (true, Some(0x9a));
     let (lock, history) = hv.held_slot().local();
-    store(lock, history, Some(local));
+    store(lock, history, Some(local), Tracked::assume_new());
     // INIT's state passes the entry checks, but the SIPI's, at RIP 0, fails them: the dispatch
     // fails as for an invalid state, and the record and the APIC side stay as they were, with both
     // latches still latched.
@@ -3253,7 +3268,7 @@ fn an_init_that_applies_flushes_the_vps_translations_on_the_cpu_that_ran_it_last
         ..Hv::default()
     };
     let (lock, history) = hv.held_slot().local();
-    store(lock, history, Some(x2apic(&[])));
+    store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
     // The VP runs on CPU 0, and then again there, unchanged, without a flush.
     for _ in 0..2 {
         cpu.flushes.clear();

@@ -319,20 +319,24 @@ impl RwLockPredicate<LocalCell> for LocalPred {
 
 /// Puts `local` in the lock of a VP's slot, whose history is `instance`'s, as one write of the
 /// history, which the returned entry records and which marks the side dirty: FinalizePartition's
-/// APIC side, which the VP's record held in setup, or DeleteVp's none.
-// Only ghost code reads `instance`, and plain builds erase ghost code.
+/// APIC side, which the VP's record held in setup, or DeleteVp's none. It writes the side with the
+/// port's `seal` of it, which it unseals first.
+// Only ghost code reads `instance` and `seal`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn store(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
     local: Option<Local>,
+    Tracked(seal): Tracked<&mut LocalHistory::sealed>,
 ) -> (entry: Tracked<LocalHistory::history>)
     requires
         lock.pred().inst == instance@.id(),
         local matches Some(l) ==> tied(l) && sourced(l.events@, lock.pred().vp.partition),
+        old(seal).instance_id() == instance@.id(),
     ensures
         entry@.instance_id() == instance@.id(),
         entry@.value() == view_of(local),
+        final(seal).instance_id() == instance@.id(),
 {
     let (cell, handle) = lock.acquire_write();
     let LocalCell { local: _, clock: Tracked(mut clock) } = cell;
@@ -341,7 +345,10 @@ pub fn store(
         l.dirty = true;
     }
     let ghost v = view_of(local);
-    let tracked entry = instance.borrow().write(v, &mut clock);
+    proof {
+        instance.borrow().unseal(&mut *seal);
+    }
+    let tracked entry = instance.borrow().write(v, &mut clock, &*seal);
     handle.release_write(LocalCell { local, clock: Tracked(clock) });
     Tracked(entry)
 }

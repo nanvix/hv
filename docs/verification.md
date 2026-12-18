@@ -151,6 +151,10 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 - **Comparisons** use the fields, as in `t.0 == memory_type::CONVENTIONAL.0`: `==` on an hv-abi type calls
   its derived `PartialEq`, which Verus knows nothing about, so it proves nothing.
 - **Methods** of hv-abi have no specifications, and verified code doesn't call them.
+- **Functions** whose output verified code models are defined again as verified functions, whose
+  postconditions give the model that the module's `spec.rs` defines, next to a compile-time assertion that
+  checks each against hv-abi's for every input hv uses: `tlfs::hypercall_code`, for both hypercall
+  instructions.
 - **A new hv-abi type or constant** that verified code needs gets its specification or verified copy in
   `hv-abi-verus`, and each specification a row under "Library specifications" in [TRUSTED.md](TRUSTED.md).
 

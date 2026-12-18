@@ -126,6 +126,7 @@ pub(crate) fn decide(l: &Local, w: Waiting, pic: Option<u8>) -> (d: Halt)
 pub fn hold(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
+    Tracked(seal): Tracked<&LocalHistory::sealed>,
     Ghost(vp): Ghost<VpRef>,
     nmi: bool,
     halting: bool,
@@ -135,6 +136,8 @@ pub fn hold(
 ) -> (r: (Option<Option<Halt>>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
+        seal.instance_id() == instance@.id(),
+        !seal.value(),
         vp == lock.pred().vp,
     ensures
         r.1@.0.instance_id() == instance@.id(),
@@ -168,7 +171,7 @@ pub fn hold(
     let mut l = match held {
         Some(l) => l,
         None => {
-            let tracked after = instance.borrow().write(None, &mut clock);
+            let tracked after = instance.borrow().write(None, &mut clock, seal);
             handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
             return (None, Tracked((start, start, after)));
         },
@@ -183,7 +186,7 @@ pub fn hold(
             super::proofs::lemma_written_sourced(found.events, l.vlapic@.1, vp);
             super::proofs::lemma_written_latches(found.events, l.vlapic@.1, vp);
             super::plan::proofs::lemma_expiry_tied(found, vp, tsc, expired);
-            before = instance.borrow().write(Some(expired), &mut clock);
+            before = instance.borrow().write(Some(expired), &mut clock, seal);
         }
     }
     let ghost read = view_of(Some(l))->Some_0;
@@ -229,7 +232,7 @@ pub fn hold(
         Some(Halt::Wake) => Activity::Active,
         _ => asleep,
     };
-    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock);
+    let tracked after = instance.borrow().write(view_of(Some(l)), &mut clock, seal);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (Some(d), Tracked((start, before, after)))
 }

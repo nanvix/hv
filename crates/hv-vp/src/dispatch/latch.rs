@@ -113,6 +113,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     host: &H,
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
+    Tracked(seal): Tracked<&LocalHistory::sealed>,
     nmi: bool,
     pic: Option<u8>,
     window: bool,
@@ -121,6 +122,8 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
 ) -> (r: (Option<Option<Halt>>, bool, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
+        seal.instance_id() == instance@.id(),
+        !seal.value(),
         old(rec).areas::<M>(),
         xstate_ok(*old(rec)),
         pic matches Some(v) ==> 16 <= v,
@@ -209,7 +212,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
                 );
             assert(expire_allows(start.apic, start.deadline, mid, expired.deadline));
             lemma_expiry_tied(start, vp, tsc, expired);
-            before = instance.borrow().write(Some(expired), &mut clock);
+            before = instance.borrow().write(Some(expired), &mut clock, seal);
         }
     }
     proof {
@@ -316,7 +319,7 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
             reveal(spec::latch_holds);
         }
     }
-    let tracked last = instance.borrow().write(view_of(Some(l)), &mut clock);
+    let tracked last = instance.borrow().write(view_of(Some(l)), &mut clock, seal);
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     proof {
         if let Some(decision) = d {
