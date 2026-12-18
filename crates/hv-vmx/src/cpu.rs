@@ -287,6 +287,9 @@ pub struct Cpu {
     pub(crate) current: Option<u64>,
     /// The EPT roots under which the processor may cache translations (`Processor::cached`).
     pub(crate) tags: Ghost<Set<u64>>,
+    /// The VPIDs under which the processor may cache combined translations
+    /// (`Processor::linear`).
+    pub(crate) vp_tags: Ghost<Set<u64>>,
     /// The processor's gate (`set_gate`), if it has one.
     pub(crate) gate: Option<&'static AtomicU32>,
     /// The mitigations around the processor's guest runs (`set_mitigations`).
@@ -478,7 +481,8 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
     Unusable,
 >)
     ensures
-        r is Ok ==> r->Ok_0.spec_current() is None && r->Ok_0.spec_cached() == Set::<u64>::empty(),
+        r is Ok ==> r->Ok_0.spec_current() is None && r->Ok_0.spec_cached() == Set::<u64>::empty()
+            && r->Ok_0.spec_linear() == Set::<u64>::empty(),
 {
     let caps = prepare()?;
     region.0[0] = caps.revision();
@@ -512,6 +516,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             shared,
             current: None,
             tags: Ghost(Set::empty()),
+            vp_tags: Ghost(Set::empty()),
             gate: None,
             mitigations: Mitigations {
                 spec_ctrl: None,

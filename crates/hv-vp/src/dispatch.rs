@@ -18,7 +18,8 @@
 //! children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the translations that it
 //! cached itself: a dispatch flushes the tag on its CPU unless that CPU last ran this VP, and the
 //! VP's translations there are still current, with no stale mark that a remote TLB flush left for
-//! it, which the dispatch takes (`Directory::take_stale`).
+//! it, which the dispatch takes (`Directory::take_stale`). So the VP enters with the tag dropped
+//! from the CPU's guest-linear tags (`Processor::linear`) unless the binding finds them current.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
@@ -630,6 +631,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         }
         proof {
             assert(ok ==> checkable(*rec, caps));
+            // So the VP enters with no guest-linear translation under the children's tag on the
+            // CPU (`Processor::linear`) unless the CPU ran it last and they're still current.
+            assert(stale ==> !cpu.linear().contains(CHILD_VP_TAG));
         }
         let (stop, handled, entered, untaken, wake) = match asleep {
             Some(stop) => (stop, 0, false, pic, None),

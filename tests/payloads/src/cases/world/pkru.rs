@@ -21,16 +21,11 @@ use core::arch::asm;
 use core::fmt::Debug;
 
 use hv_abi::hypercall::{CallCode, Control, Status};
-use hv_abi::message::{IoPortIntercept, MessageType};
-use hv_abi::policy::CpuidEntry;
 use hv_abi::register::RegisterName;
-use hv_abi::run_page::{ControlPage, RegisterPage};
-use hv_abi::vp::{DispatchOutcome, StateType};
+use hv_abi::vp::StateType;
 
-use super::{
-    PORT, VP1_CONTROL, VP1_REGISTERS, XSAVE_STATE, dispatch, fast, frame, page, real_mode, status,
-    written,
-};
+use super::{PORT, RUN, SHARED, VP1_RUN, XSAVE_STATE, real_mode};
+use crate::child::{dispatch, fast, set_cpuid, status, vp_register};
 use crate::harness::Harness;
 use crate::{catch, hypercall, x86};
 
@@ -159,22 +154,19 @@ pub(super) fn setup(h: &mut Harness, child: u64) -> Vp1 {
         h.skip(CREATED, NO_KEYS);
         return Vp1::Absent;
     }
-    let input = [child, 1, frame(VP1_CONTROL), frame(VP1_REGISTERS)];
-    // SAFETY: CreateVp makes the run page's frames VP 1's, which the case only reads and writes as
-    // hv's run page.
-    let made = status(unsafe { hypercall::paged(Control::simple(CallCode::CREATE_VP), input) });
+    let made = VP1_RUN.create_vp(child, 1);
     if made != Status::SUCCESS {
         report(h, CREATED, false, made);
         return Vp1::Missing;
     }
-    let alone = set_cpuid(child, &[LEAF_7]);
+    let alone = set_cpuid(child, 1, &[LEAF_7]);
     report(
         h,
         REFUSED,
         alone == Status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
         alone,
     );
-    let set = set_cpuid(child, &[LEAF_D, LEAF_7]);
+    let set = set_cpuid(child, 1, &[LEAF_D, LEAF_7]);
     report(h, CREATED, set == Status::SUCCESS, set);
     Vp1::Created(set == Status::SUCCESS)
 }
@@ -207,7 +199,7 @@ pub(super) fn run(h: &mut Harness, child: u64, vp1: Vp1) {
     // SAFETY: as above.
     unsafe { wrpkru(ROOT) };
     let reset = real_mode(child, VP0_IP);
-    vp1_rip(VP1_IP);
+    VP1_RUN.set_rip(VP1_IP);
     let mut seen = [None; STEPS.len()];
     let mut ok = [false; STEPS.len()];
     let (mut own, mut held, mut given) = (true, None, None);
@@ -227,14 +219,14 @@ pub(super) fn run(h: &mut Harness, child: u64, vp1: Vp1) {
             given = state.ok().map(|_| give(child, STATE));
         }
         seen[k] = if vp == 0 {
-            written(dispatch(child))
+            RUN.written(PORT, dispatch(child, 0))
         } else {
-            vp1_dispatch(child)
+            VP1_RUN.written(PORT, dispatch(child, 1))
         };
         // SAFETY: CR4.PKE is set.
         own &= unsafe { rdpkru() } == ROOT;
         let xcr0 = match shows {
-            Shows::Kept(xcr0) => vp1_xcr0(child) == Ok(u64::from(xcr0)),
+            Shows::Kept(xcr0) => vp_register(child, 1, RegisterName::XFEM) == Ok(u64::from(xcr0)),
             _ => true,
         };
         ok[k] = seen[k] == Some(u64::from(want)) && xcr0;
@@ -282,74 +274,9 @@ fn report(h: &mut Harness, what: &str, ok: bool, detail: impl Debug) {
     }
 }
 
-/// SetVpCpuid of `entries`, each for its subleaf alone, for VP 1 of `child`.
-fn set_cpuid(child: u64, entries: &[[u32; 6]]) -> Status {
-    let pair = |low: u32, high: u32| u64::from(low) | u64::from(high) << 32;
-    let header = [child, pair(1, entries.len() as u32)];
-    let words = entries.iter().flat_map(|&[leaf, subleaf, a, b, c, d]| {
-        [
-            pair(leaf, subleaf),
-            pair(CpuidEntry::SUBLEAF_SIGNIFICANT, a),
-            pair(b, c),
-            pair(d, 0),
-        ]
-    });
-    let control = Control::simple(CallCode::SET_VP_CPUID);
-    // SAFETY: SetVpCpuid writes none of the root's memory.
-    status(unsafe { hypercall::paged(control, header.into_iter().chain(words)) })
-}
-
-/// DispatchVp of VP 1 of `child`: the doubleword that it wrote to port E9h, if the run ended there,
-/// as `written` gives VP 0's; the VMM then completes the write, moving RIP past it.
-fn vp1_dispatch(child: u64) -> Option<u64> {
-    let exited = fast(CallCode::DISPATCH_VP, child, 1).is_ok_and(|regs| {
-        regs.result.status() == Status::SUCCESS
-            && DispatchOutcome(regs.rdx) == DispatchOutcome::EXIT
-    });
-    // SAFETY: the page is VP 1's control page, which hv writes only while a dispatch runs.
-    let message = unsafe { page(VP1_CONTROL).cast::<ControlPage>().read_volatile() }.message;
-    // SAFETY: the payload holds at least an IoPortIntercept, which is plain data.
-    let io = unsafe {
-        message
-            .payload
-            .as_ptr()
-            .cast::<IoPortIntercept>()
-            .read_unaligned()
-    };
-    let wrote =
-        exited && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT && io.port == PORT;
-    if wrote {
-        vp1_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
-    }
-    wrote.then_some(io.rax & 0xffff_ffff)
-}
-
-/// Sets VP 1's RIP through its register page, as `set_rip` sets VP 0's.
-fn vp1_rip(rip: u64) {
-    let registers = page(VP1_REGISTERS).cast::<RegisterPage>();
-    // SAFETY: the page is VP 1's register page, which hv rewrote when its last dispatch ended, if
-    // it ran, and no dispatch runs now.
-    unsafe {
-        (&raw mut (*registers).rip).write_volatile(rip);
-        let dirty = (&raw const (*registers).dirty).read_volatile();
-        (&raw mut (*registers).dirty)
-            .write_volatile(dirty | RegisterPage::DIRTY_INSTRUCTION_POINTER);
-    }
-}
-
-/// VP 1's XCR0, from GetVpRegisters, or the call's status.
-fn vp1_xcr0(child: u64) -> Result<u64, Status> {
-    let input = [child, 1 | 1 << 32, u64::from(RegisterName::XFEM.0)];
-    // SAFETY: GetVpRegisters writes only the output page.
-    match status(unsafe { hypercall::paged(Control::simple(CallCode::GET_VP_REGISTERS), input) }) {
-        Status::SUCCESS => Ok(hypercall::output(0)),
-        status => Err(status),
-    }
-}
-
 /// GetVpState of VP 1's XSAVE state into [`XSAVE_STATE`]: the state's size, or the call's status.
 fn get_state(child: u64) -> Result<u64, Status> {
-    let input = [child, state_header(), 1, frame(XSAVE_STATE)];
+    let input = [child, state_header(), 1, SHARED.frame(XSAVE_STATE)];
     // SAFETY: GetVpState writes only the output page and the state's page, which the case reads
     // once the call returns.
     match status(unsafe { hypercall::paged(Control::simple(CallCode::GET_VP_STATE), input) }) {
@@ -362,13 +289,13 @@ fn get_state(child: u64) -> Result<u64, Status> {
 /// 1 that state with SetVpState: the call's status.
 fn give(child: u64, pkru: u32) -> Status {
     let bv = read(XSTATE_BV) | 1 << 9;
-    let state = page(XSAVE_STATE);
+    let state = SHARED.page(XSAVE_STATE);
     // SAFETY: the page is the case's, and no call uses it now.
     unsafe {
         state.add(XSTATE_BV).cast::<u64>().write_volatile(bv);
         state.add(PKRU_AT).cast::<u32>().write_volatile(pkru);
     }
-    let input = [child, state_header(), 1, frame(XSAVE_STATE)];
+    let input = [child, state_header(), 1, SHARED.frame(XSAVE_STATE)];
     // SAFETY: SetVpState only reads the state's page.
     status(unsafe { hypercall::paged(Control::simple(CallCode::SET_VP_STATE), input) })
 }
@@ -381,7 +308,13 @@ fn state_header() -> u64 {
 /// The quadword at byte `at` of [`XSAVE_STATE`], a multiple of 8.
 fn read(at: usize) -> u64 {
     // SAFETY: the page is the case's, and no call writes it now.
-    unsafe { page(XSAVE_STATE).add(at).cast::<u64>().read_volatile() }
+    unsafe {
+        SHARED
+            .page(XSAVE_STATE)
+            .add(at)
+            .cast::<u64>()
+            .read_volatile()
+    }
 }
 
 /// The root's PKRU.

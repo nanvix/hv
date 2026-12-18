@@ -316,6 +316,8 @@ pub struct Cpu {
     pub current: Option<u64>,
     /// The tags under which the CPU may cache translations.
     pub cached: Vec<u64>,
+    /// The VP tags under which the CPU may cache guest-linear translations.
+    pub linear: Vec<u64>,
     /// The VP tags whose guest-linear translations the CPU dropped (`Flush::Vp`), in order.
     pub vp_flushes: Vec<u64>,
     /// The flushes that the CPU executed, in order.
@@ -333,6 +335,7 @@ impl Cpu {
             caps,
             current: None,
             cached: Vec::new(),
+            linear: Vec::new(),
             vp_flushes: Vec::new(),
             flushes: Vec::new(),
             invalid_rip: None,
@@ -408,6 +411,9 @@ impl Processor for Cpu {
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
+        if !self.linear.contains(&block.vp_tag) {
+            self.linear.push(block.vp_tag);
+        }
         // Nothing runs after a gated entry or a machine check that fails the entry: the block keeps
         // its launch state, and the planned injection comes back.
         if matches!(
@@ -464,8 +470,14 @@ impl Processor for Cpu {
         self.flushes.push(f);
         match f {
             Flush::Partition(tag) => self.cached.retain(|&t| t != tag),
-            Flush::Vp(tag) => self.vp_flushes.push(tag),
-            Flush::All => self.cached.clear(),
+            Flush::Vp(tag) => {
+                self.linear.retain(|&t| t != tag);
+                self.vp_flushes.push(tag);
+            }
+            Flush::All => {
+                self.cached.clear();
+                self.linear.clear();
+            }
         }
     }
 }

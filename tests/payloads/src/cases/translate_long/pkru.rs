@@ -16,14 +16,14 @@ use core::fmt::Debug;
 
 use hv_abi::event::{TranslateFlags, TranslateResult};
 use hv_abi::hypercall::{CallCode, Control, Status};
-use hv_abi::policy::CpuidEntry;
 use hv_abi::register::RegisterName;
 use hv_abi::vp::StateType;
 
 use super::{
     CLEAR_PAGE, LARGE_PAGE, LONG_CR4, OFFSET, P, PD, PD_PAGE, PDPT, PDPT_PAGE, PML4, PS, RW,
-    XSAVE_STATE, frame, page, set_registers, status, translate, write_entry,
+    SHARED, XSAVE_STATE, write_entry,
 };
+use crate::child::{set_cpuid, set_registers, status, translate};
 use crate::harness::Harness;
 use crate::{hypercall, x86};
 
@@ -84,7 +84,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         }
         return;
     }
-    let cpuid = set_cpuid(child, &[LEAF_D, LEAF_7]);
+    let cpuid = set_cpuid(child, 0, &[LEAF_D, LEAF_7]);
     let registers = set_registers(
         child,
         &[
@@ -121,35 +121,18 @@ fn report(h: &mut Harness, what: &str, ok: bool, detail: impl Debug) {
     }
 }
 
-/// SetVpCpuid of `entries`, each for its subleaf alone, for VP 0 of `child`.
-fn set_cpuid(child: u64, entries: &[[u32; 6]]) -> Status {
-    let pair = |low: u32, high: u32| u64::from(low) | u64::from(high) << 32;
-    let header = [child, pair(0, entries.len() as u32)];
-    let words = entries.iter().flat_map(|&[leaf, subleaf, a, b, c, d]| {
-        [
-            pair(leaf, subleaf),
-            pair(CpuidEntry::SUBLEAF_SIGNIFICANT, a),
-            pair(b, c),
-            pair(d, 0),
-        ]
-    });
-    let control = Control::simple(CallCode::SET_VP_CPUID);
-    // SAFETY: SetVpCpuid writes none of the root's memory.
-    status(unsafe { hypercall::paged(control, header.into_iter().chain(words)) })
-}
-
 /// Gives VP 0 of `child` PKRU `pkru`: gets its XSAVE state into [`XSAVE_STATE`] with GetVpState,
 /// puts `pkru` in it as its PKRU component, and sets it with SetVpState. Fails with the name and
 /// status of the call that failed.
 fn give(child: u64, pkru: u32) -> Result<(), (&'static str, Status)> {
-    let input = [child, state_header(), 1, frame(XSAVE_STATE)];
+    let input = [child, state_header(), 1, SHARED.frame(XSAVE_STATE)];
     // SAFETY: GetVpState writes only the output page and the state's page, which no other call
     // uses now.
     let got = status(unsafe { hypercall::paged(Control::simple(CallCode::GET_VP_STATE), input) });
     if got != Status::SUCCESS {
         return Err(("GetVpState", got));
     }
-    let state = page(XSAVE_STATE);
+    let state = SHARED.page(XSAVE_STATE);
     // SAFETY: the page is the case's, and no call uses it now; both offsets are within it, and
     // XSTATE_BV's is a multiple of 8.
     unsafe {

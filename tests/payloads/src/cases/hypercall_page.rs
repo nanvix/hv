@@ -27,53 +27,45 @@
 //! Where hv would wrongly let an instruction through, the VP writes what AL holds to the port
 //! rather than spin, so the dispatch ends and the check fails.
 
-use core::cell::UnsafeCell;
-
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
-use hv_abi::memory::{Access, WITHDRAW_MAX_REPS};
-use hv_abi::message::{IoPortIntercept, MessageType};
+use hv_abi::memory::Access;
+use hv_abi::message::MessageType;
 use hv_abi::policy::FAST_PATHS;
 use hv_abi::register::RegisterName;
-use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::tlfs;
 use hv_abi::vp::DispatchOutcome;
 
+use crate::child::{
+    Pages, RunPage, dispatch, fast, register, set_register, set_registers, status, unmap, withdraw,
+};
 use crate::harness::Harness;
-use crate::hypercall::{self, Frames, Regs};
-use crate::{catch, x86};
+use crate::hypercall::{self, Frames};
+use crate::x86;
 
 /// The pages that the case deposits in hv's pool, for the child's metadata: its EPT tables, and
 /// its VP's control block, XSAVE area, and CPUID table.
 static POOL: Frames<POOL_PAGES> = Frames::new();
 const POOL_PAGES: usize = 32;
 
-#[repr(C, align(4096))]
-struct Page([u8; PAGE_SIZE]);
-
-/// The root pages that the case shares with hv and the child: the VP's run page, then the child's
-/// low page, its reset page, the page where the child enables its hypercall page, and its 64-bit
-/// pages: its page tables, its code, its flush's input, and the two pages that a 2 MB page of its
-/// maps first and last.
-struct Shared(UnsafeCell<[Page; 12]>);
-
-// SAFETY: only the BSP's cases use the pages, one call at a time.
-unsafe impl Sync for Shared {}
-
-static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 12]));
+/// The root pages that the case shares with hv and the child: the child's low page, its reset
+/// page, the page where the child enables its hypercall page, and its 64-bit pages: its page
+/// tables, its code, its flush's input, and the two pages that a 2 MB page of its maps first and
+/// last.
+static SHARED: Pages<10> = Pages::new();
+/// The VP's run page.
+static RUN: RunPage = RunPage::new();
 
 /// The pages of [`SHARED`].
-const CONTROL: usize = 0;
-const REGISTERS: usize = 1;
-const LOW: usize = 2;
-const RESET: usize = 3;
-const HYPERCALL: usize = 4;
-const PML4: usize = 5;
-const PDPT: usize = 6;
-const PD: usize = 7;
-const LONG: usize = 8;
-const INPUT: usize = 9;
-const OLD: usize = 10;
-const NEW: usize = 11;
+const LOW: usize = 0;
+const RESET: usize = 1;
+const HYPERCALL: usize = 2;
+const PML4: usize = 3;
+const PDPT: usize = 4;
+const PD: usize = 5;
+const LONG: usize = 6;
+const INPUT: usize = 7;
+const OLD: usize = 8;
+const NEW: usize = 9;
 
 /// The guest pages of the low page, which holds the real-mode IVT, the handlers, the lock's and the
 /// read's code, and the stack, of the reset page, which holds the code, and of the hypercall page.
@@ -296,7 +288,7 @@ pub fn run(h: &mut Harness) {
     match child {
         Some(child) => teardown(h, child),
         // CreatePartition failed, but the pool still holds the deposit.
-        None => withdraw(h),
+        None => withdraw(h, &POOL),
     }
 }
 
@@ -340,38 +332,35 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         part == Status::INVALID_PARAMETER && calls == Status::SUCCESS,
     );
     for vector in 0..256 {
-        write(LOW, (4 * vector, STRAY_ENTRY));
+        SHARED.write(LOW, (4 * vector, STRAY_ENTRY));
     }
-    write(LOW, UD_ENTRY);
-    write(LOW, GP_ENTRY);
-    write(LOW, UD_HANDLER);
-    write(LOW, GP_HANDLER);
-    write(LOW, STRAY_HANDLER);
-    write(LOW, LOCK_CODE);
-    write(LOW, READ_CODE);
-    write(RESET, CODE);
-    write(RESET, RESET_VECTOR);
-    write(PML4, (0, (PDPT_PAGE << 12 | TABLE).to_le_bytes()));
-    write(PDPT, (0, (PD_PAGE << 12 | TABLE).to_le_bytes()));
-    write(PD, (0, LARGE.to_le_bytes()));
-    write(PD, (8, (OLD_PAGE << 12 | LARGE).to_le_bytes()));
-    write(LONG, LONG_CODE);
+    SHARED.write(LOW, UD_ENTRY);
+    SHARED.write(LOW, GP_ENTRY);
+    SHARED.write(LOW, UD_HANDLER);
+    SHARED.write(LOW, GP_HANDLER);
+    SHARED.write(LOW, STRAY_HANDLER);
+    SHARED.write(LOW, LOCK_CODE);
+    SHARED.write(LOW, READ_CODE);
+    SHARED.write(RESET, CODE);
+    SHARED.write(RESET, RESET_VECTOR);
+    SHARED.write(PML4, (0, (PDPT_PAGE << 12 | TABLE).to_le_bytes()));
+    SHARED.write(PDPT, (0, (PD_PAGE << 12 | TABLE).to_le_bytes()));
+    SHARED.write(PD, (0, LARGE.to_le_bytes()));
+    SHARED.write(PD, (8, (OLD_PAGE << 12 | LARGE).to_le_bytes()));
+    SHARED.write(LONG, LONG_CODE);
     for (k, word) in LIST_INPUT.into_iter().enumerate() {
-        write(INPUT, (8 * k, word.to_le_bytes()));
+        SHARED.write(INPUT, (8 * k, word.to_le_bytes()));
     }
-    write(OLD, (0, OLD_MARK.to_le_bytes()));
-    write(NEW, (0, NEW_MARK.to_le_bytes()));
+    SHARED.write(OLD, (0, OLD_MARK.to_le_bytes()));
+    SHARED.write(NEW, (0, NEW_MARK.to_le_bytes()));
     if x86::vmmcall() {
         let (i, offset) = HYPERCALL_LAST;
-        write(i, (offset, [tlfs::VMMCALL[2]]));
+        SHARED.write(i, (offset, [tlfs::VMMCALL[2]]));
         for offset in LONG_HYPERCALLS {
-            write(LONG, (offset, [tlfs::VMMCALL[2]]));
+            SHARED.write(LONG, (offset, [tlfs::VMMCALL[2]]));
         }
     }
-    let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
-    // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
-    // writes as hv's run page.
-    let created = status(unsafe { hypercall::paged(Control::simple(CallCode::CREATE_VP), input) });
+    let created = RUN.create_vp(child, 0);
     h.check(
         "CreateVp creates VP 0 in its reset state, with its run page",
         created == Status::SUCCESS,
@@ -388,7 +377,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let all = Access::READ.0 | Access::WRITE.0 | Access::EXECUTE.0;
     let mapped = PAGES
         .into_iter()
-        .all(|(page, i)| map(child, page, frame(i), all) == Status::SUCCESS);
+        .all(|(page, i)| SHARED.map(child, page, i, all) == Status::SUCCESS);
     h.check(
         "MapGpaPages maps the child's low page, reset page, hypercall page, and 64-bit pages",
         mapped,
@@ -432,7 +421,7 @@ fn enable(h: &mut Harness, child: u64) {
     );
     let written = (0..PAGE_SIZE).map(|k| {
         // SAFETY: the page is the case's, and hv wrote it during a dispatch, which has ended.
-        unsafe { page(HYPERCALL).add(k).read_volatile() }
+        unsafe { SHARED.page(HYPERCALL).add(k).read_volatile() }
     });
     let expected = code
         .into_iter()
@@ -447,9 +436,9 @@ fn enable(h: &mut Harness, child: u64) {
 /// The VP's VMCALL in real mode, the next instruction, raises #UD from hv, whose handler writes
 /// [`UD_BYTE`]: no hypercall intercept reaches the VMM. The #UD's delivery needs a stack.
 fn refused_vmcall(h: &mut Harness, child: u64) {
-    set_rsp(STACK);
-    let outcome = dispatch(child);
-    let io = port_write();
+    RUN.set_rsp(STACK);
+    let outcome = dispatch(child, 0);
+    let io = RUN.port_write(PORT);
     h.check(
         "a VP's VMCALL in real mode raises #UD from hv, as the TLFS says",
         outcome == Ok(DispatchOutcome::EXIT)
@@ -469,9 +458,9 @@ fn registers(h: &mut Harness, child: u64) {
 /// The VP sets the lock bit, and its next write raises #GP and changes nothing. A VMM's
 /// SetVpRegisters still sets the register, and the VP then reads the new value.
 fn lock(h: &mut Harness, child: u64) {
-    set_rip(LOCK_IP);
-    let outcome = dispatch(child);
-    let io = port_write();
+    RUN.set_rip(LOCK_IP);
+    let outcome = dispatch(child, 0);
+    let io = RUN.port_write(PORT);
     h.check(
         "a VP's write of the hypercall MSR after it sets the lock bit raises #GP",
         outcome == Ok(DispatchOutcome::EXIT)
@@ -486,7 +475,7 @@ fn lock(h: &mut Harness, child: u64) {
         set_register(child, RegisterName::HYPERCALL, ENABLED) == Status::SUCCESS
             && register(child, RegisterName::HYPERCALL) == Ok(ENABLED),
     );
-    set_rip(READ_IP);
+    RUN.set_rip(READ_IP);
     h.check(
         "a VP's read of the hypercall MSR returns the value that SetVpRegisters set",
         outs::<2>(child, 3) == Some([ENABLED, 0]),
@@ -507,13 +496,7 @@ fn flush(h: &mut Harness, child: u64) {
         (RegisterName::CS, 0, LONG_CS),
         (RegisterName::RIP, LONG_PAGE << 12, 0),
     ];
-    let header = [child, (long.len() as u64) << 32];
-    let input = long
-        .into_iter()
-        .flat_map(|(name, low, high)| [u64::from(name.0), 0, low, high]);
-    let set = Control::simple(CallCode::SET_VP_REGISTERS);
-    // SAFETY: SetVpRegisters writes none of the root's memory but the VP's register page.
-    let set = status(unsafe { hypercall::paged(set, header.into_iter().chain(input)) });
+    let set = set_registers(child, &long);
     h.check(
         "SetVpRegisters puts the VP in 64-bit mode",
         set == Status::SUCCESS,
@@ -538,11 +521,11 @@ fn flush(h: &mut Harness, child: u64) {
          page",
         read.is_some_and(|read| read[5] == OLD_MARK),
     );
-    let outcome = dispatch(child);
+    let outcome = dispatch(child, 0);
     h.check(
         "a VP's call that its hypercall policy doesn't list still exits to the VMM",
         outcome == Ok(DispatchOutcome::EXIT)
-            && control().message.header.kind == MessageType::HYPERCALL_INTERCEPT,
+            && RUN.control().message.header.kind == MessageType::HYPERCALL_INTERCEPT,
     );
 }
 
@@ -556,43 +539,7 @@ fn teardown(h: &mut Harness, child: u64) {
     h.check("UnmapGpaPages unmaps the child's pages", unmapped);
     let gone = status(fast(CallCode::DELETE_PARTITION, child, 0));
     h.check("DeletePartition deletes the child", gone == Status::SUCCESS);
-    withdraw(h);
-}
-
-/// Withdraws the pool's pages, which must be exactly the case's.
-fn withdraw(h: &mut Harness) {
-    let (status, withdrawn, exact) = withdraw_all();
-    h.check(
-        format_args!(
-            "WithdrawMemory gives back exactly the pages that the case deposited ({withdrawn} of \
-             {POOL_PAGES}, then {status:?})"
-        ),
-        status == Status::NO_RESOURCES && exact,
-    );
-}
-
-/// Withdraws hv's pool until it's empty: the status that ended it, NO_RESOURCES unless a call
-/// failed otherwise, how many pages came back, and whether they're exactly [`POOL`]'s pages, each
-/// once, as the isolation case checks its own.
-fn withdraw_all() -> (Status, usize, bool) {
-    let mut back = [false; POOL_PAGES];
-    let mut exact = true;
-    let mut withdrawn = 0;
-    for _ in 0..=POOL_PAGES / usize::from(WITHDRAW_MAX_REPS) + 1 {
-        let (status, reps) = hypercall::withdraw(WITHDRAW_MAX_REPS);
-        for i in 0..usize::from(reps) {
-            let frame = hypercall::output(i);
-            match (0..POOL_PAGES).find(|&k| POOL.frame(k) == frame) {
-                Some(k) if !back[k] => back[k] = true,
-                _ => exact = false,
-            }
-        }
-        withdrawn += usize::from(reps);
-        if status != Status::SUCCESS {
-            return (status, withdrawn, exact && back.iter().all(|&back| back));
-        }
-    }
-    (Status::SUCCESS, withdrawn, false)
+    withdraw(h, &POOL);
 }
 
 /// The values that the VP writes to [`PORT`] with its next `N` OUTs, each `len` bytes long,
@@ -600,144 +547,12 @@ fn withdraw_all() -> (Status, usize, bool) {
 fn outs<const N: usize>(child: u64, len: u64) -> Option<[u64; N]> {
     let mut values = [0; N];
     for value in &mut values {
-        if dispatch(child) != Ok(DispatchOutcome::EXIT) {
+        if dispatch(child, 0) != Ok(DispatchOutcome::EXIT) {
             return None;
         }
-        let (rip, rax, wrote) = port_write()?;
-        // In real mode, only the code's `out e9h, eax` has three bytes. A handler's or a
-        // fallback's two-byte `out e9h, al` means that something faulted or got through, and
-        // completing it would leave the VP spinning for the next dispatch.
-        if wrote != len {
-            return None;
-        }
-        *value = rax & 0xffff_ffff;
-        set_rip(rip + len);
+        // In real mode, only the code's `out e9h, eax` has three bytes, and a handler's or a
+        // fallback's `out e9h, al` two.
+        *value = RUN.complete(PORT, len)?;
     }
     Some(values)
-}
-
-/// The last dispatch's exit, if it's a write to [`PORT`]: the OUT's IP, RAX, and length.
-fn port_write() -> Option<(u64, u64, u64)> {
-    let message = control().message;
-    // SAFETY: the payload holds at least an IoPortIntercept, which is plain data.
-    let io = unsafe {
-        message
-            .payload
-            .as_ptr()
-            .cast::<IoPortIntercept>()
-            .read_unaligned()
-    };
-    (message.header.kind == MessageType::X64_IO_PORT_INTERCEPT && io.port == PORT).then_some((
-        io.header.rip,
-        io.rax,
-        u64::from(io.header.instruction_length_and_cr8 & 0xf),
-    ))
-}
-
-/// Register `name` of VP 0 of `child`, through GetVpRegisters.
-fn register(child: u64, name: RegisterName) -> Result<u64, Status> {
-    let input = [child, 1 << 32, u64::from(name.0)];
-    // SAFETY: GetVpRegisters writes only the output page.
-    match status(unsafe { hypercall::paged(Control::simple(CallCode::GET_VP_REGISTERS), input) }) {
-        Status::SUCCESS => Ok(hypercall::output(0)),
-        status => Err(status),
-    }
-}
-
-/// Sets register `name` of VP 0 of `child` to `value`, through SetVpRegisters.
-fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
-    let input = [child, 1 << 32, u64::from(name.0), 0, value, 0];
-    // SAFETY: SetVpRegisters writes none of the root's memory but the VP's register page and, for
-    // the hypercall register, the hypercall page, which the case gave the child.
-    status(unsafe { hypercall::paged(Control::simple(CallCode::SET_VP_REGISTERS), input) })
-}
-
-/// DispatchVp of VP 0 of `child`: its outcome, or the status that it failed with.
-fn dispatch(child: u64) -> Result<DispatchOutcome, Status> {
-    match fast(CallCode::DISPATCH_VP, child, 0) {
-        Ok(regs) if regs.result.status() == Status::SUCCESS => Ok(DispatchOutcome(regs.rdx)),
-        regs => Err(status(regs)),
-    }
-}
-
-/// The fast call `code` with `rdx` and `r8`.
-fn fast(code: CallCode, rdx: u64, r8: u64) -> Result<Regs, catch::Exception> {
-    // SAFETY: the fast VP and partition calls touch only the run page, which the case shares with
-    // hv as its run page.
-    unsafe { hypercall::call(Control::fast(code), rdx, r8) }
-}
-
-/// A call's status.
-fn status(regs: Result<Regs, catch::Exception>) -> Status {
-    hypercall::outcome(regs).0
-}
-
-/// MapGpaPages of root frame `frame` at guest page `page` of `child`, with rights `rights`.
-fn map(child: u64, page: u64, frame: u64, rights: u64) -> Status {
-    let Some(control) = Control::rep(CallCode::MAP_GPA_PAGES, 1) else {
-        return hypercall::RAISED;
-    };
-    // SAFETY: the case gives the child its own pages, which it writes only before it maps
-    // them.
-    status(unsafe { hypercall::paged(control, [child, page, rights, frame]) })
-}
-
-/// UnmapGpaPages of guest page `page` of `child`.
-fn unmap(child: u64, page: u64) -> Status {
-    let Some(control) = Control::rep(CallCode::UNMAP_GPA_PAGES, 1) else {
-        return hypercall::RAISED;
-    };
-    // SAFETY: UnmapGpaPages touches none of the root's memory.
-    status(unsafe { hypercall::paged(control, [child, page, 0]) })
-}
-
-/// Page `i` of [`SHARED`].
-fn page(i: usize) -> *mut u8 {
-    SHARED.0.get().cast::<Page>().wrapping_add(i).cast()
-}
-
-/// The frame number of page `i` of [`SHARED`].
-fn frame(i: usize) -> u64 {
-    hypercall::physical(page(i)) >> 12
-}
-
-/// Writes `bytes` at `offset` in page `i` of [`SHARED`].
-fn write<const N: usize>(i: usize, (offset, bytes): (usize, [u8; N])) {
-    assert!(offset + N <= PAGE_SIZE);
-    for (k, byte) in bytes.into_iter().enumerate() {
-        // SAFETY: the page is the case's, and the child doesn't run yet.
-        unsafe { page(i).add(offset + k).write_volatile(byte) };
-    }
-}
-
-/// The run page's control page, as hv left it.
-fn control() -> ControlPage {
-    // SAFETY: the page is the VP's control page, which hv writes only while a dispatch runs.
-    unsafe { page(CONTROL).cast::<ControlPage>().read_volatile() }
-}
-
-/// Sets the VP's RIP through its register page, as a VMM that completes an instruction does.
-fn set_rip(rip: u64) {
-    let registers = page(REGISTERS).cast::<RegisterPage>();
-    // SAFETY: the register page is the VP's, which hv rewrote when the last dispatch ended, and no
-    // dispatch runs now.
-    unsafe {
-        (&raw mut (*registers).rip).write_volatile(rip);
-        let dirty = (&raw const (*registers).dirty).read_volatile();
-        (&raw mut (*registers).dirty)
-            .write_volatile(dirty | RegisterPage::DIRTY_INSTRUCTION_POINTER);
-    }
-}
-
-/// Sets the VP's RSP through its register page, the other general registers as they are.
-fn set_rsp(rsp: u64) {
-    let registers = page(REGISTERS).cast::<RegisterPage>();
-    // SAFETY: as in `set_rip`.
-    unsafe {
-        let mut gp = (&raw const (*registers).gp).read_volatile();
-        gp[4] = rsp;
-        (&raw mut (*registers).gp).write_volatile(gp);
-        let dirty = (&raw const (*registers).dirty).read_volatile();
-        (&raw mut (*registers).dirty).write_volatile(dirty | RegisterPage::DIRTY_GENERAL_PURPOSE);
-    }
 }
