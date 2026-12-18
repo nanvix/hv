@@ -204,7 +204,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 return (false, pre);
             }
             match self.page_target(p, old, value, pre) {
-                Ok(Some(frame)) => self.vps.write_hypercall_page(&self.frames, frame),
+                Ok(Some(frame)) => {
+                    self.vps.write_hypercall_page(&self.frames, frame);
+                },
                 Ok(None) => {},
                 Err(()) => return (false, pre),
             }

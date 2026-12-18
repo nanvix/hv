@@ -36,7 +36,7 @@ use hv_partition::ports::spec::{
     marked, msr_set, pool_of, retabled, set_regs, stage_b,
 };
 use hv_partition::ports::vps::{APIC_STATE_DWORDS, ApicRegs, CpuidEntry, Running, Vps};
-use hv_partition::ports::{AddressSpace, NoMemory};
+use hv_partition::ports::{AddressSpace, NoMemory, Stores};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -56,7 +56,7 @@ use hv_spec::prim::VpRef;
 use hv_spec::prim::{Frame, Regs};
 use hv_spec::state::{Activity, Receipt, Vp};
 #[cfg(verus_only)]
-use hv_spec::state::{CpuidKey, Event, FrameState, HypercallPage, IrqSource};
+use hv_spec::state::{Backend, CpuidKey, Event, FrameState, HypercallPage, IrqSource};
 use hv_virt::block::ControlBlock;
 use hv_virt::processor::Processor;
 
@@ -102,6 +102,7 @@ mod addressed;
 pub mod blocks;
 pub mod interrupt;
 pub mod page;
+pub mod pages;
 pub mod policy;
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -1195,6 +1196,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         } else {
             0
         }
+    }
+
+    open spec fn backend() -> Backend {
+        M::backend()
     }
 
     open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
@@ -2938,14 +2943,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         reference_tsc: u64,
         tsc_page: Option<u64>,
         offset: Option<u64>,
-    ) {
+    ) -> (r: Option<Stores>) {
         let ghost before = *self;
         let mut msrs = self.pages[p as usize];
+        let mut stores = None;
         if let Some(tsc_page) = tsc_page {
             let _ = frames;
             msrs.sequence = time::next_sequence(msrs.sequence);
+            let scale = time::scale(M::tsc_frequency());
             // SAFETY: the partition table checked that `tsc_page` is the root's RAM.
-            unsafe { M::write_tsc_page(tsc_page, msrs.sequence, time::scale(M::tsc_frequency())) }
+            let written = unsafe { pages::write_tsc_page::<B, M>(tsc_page, msrs.sequence, scale) };
+            assert(written.log() == abi::pages::tsc_stores(msrs.sequence, scale));
+            stores = Some(written);
         }
         self.set_words(p, offset, Some(page), Some(reference_tsc));
         match offset {
@@ -2962,6 +2971,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         proof {
             Self::lemma_unchanged(before, *self);
         }
+        stores
     }
 
     fn tsc_page_msr(&self, p: u16) -> (r: u64) {
@@ -3305,10 +3315,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         M::read_root(page, out);
     }
 
-    fn write_hypercall_page(&self, frames: &Frames, page: u64) {
+    fn write_hypercall_page(&self, frames: &Frames, page: u64) -> (r: Stores) {
         let _ = frames;
         // SAFETY: the partition table checked that `page` is the root's RAM.
-        unsafe { M::write_hypercall_page(page) }
+        unsafe { pages::write_hypercall_page::<B, M>(page) }
     }
 
     fn write_root(&self, frames: &Frames, page: u64, bytes: &[u8]) -> (r: Ghost<Seq<u8>>) {

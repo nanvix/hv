@@ -7,9 +7,11 @@
 use vstd::prelude::*;
 
 use hv_hypercall::page::Page;
-use hv_partition::ports::HostRam;
+use hv_partition::ports::{HostRam, Stores};
 #[cfg(verus_only)]
 use hv_spec::abi;
+#[cfg(verus_only)]
+use hv_spec::state::Backend;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::controls_wf;
@@ -28,6 +30,9 @@ use crate::directory::rearm::RearmCpus;
 use crate::directory::rearm::spec::marked;
 use crate::dispatch::CHILD_VP_TAG;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
+
+#[cfg(verus_only)]
+use super::pages::PAGE_WORDS;
 
 verus! {
 
@@ -95,25 +100,32 @@ pub trait Blocks<B: ControlBlock> {
     /// `page` is the root's RAM, which the partition table checks against its frame table.
     unsafe fn write_root(page: u64, bytes: &[u8]);
 
-    /// Writes the hypercall page over the root's page `page`, by page number, for a child's guest:
-    /// hv-abi's `tlfs::hypercall_code` with the processor's hypercall instruction (`VMMCALL` on
-    /// AMD's and Hygon's processors, `VMCALL` on the others), then INT3s to the end of the page, one
-    /// store per byte.
+    /// Stores `value`, in one 8-byte store, in word `index` of the root's page `stores.page()`, by
+    /// page number, and records the store in `stores`'s log: the only way to add to one
+    /// (hv-partition's `ports::Stores`), so that a writer's log is the stores that it made through
+    /// it. The verified writers in `pages` order their stores, which x86's store order keeps.
     ///
     /// # Safety
     ///
-    /// `page` is the root's RAM, which the partition table checks against its frame table.
-    unsafe fn write_hypercall_page(page: u64);
+    /// `stores.page()` is the root's RAM, which the partition table checks against its frame
+    /// table.
+    unsafe fn write_root_word(stores: &mut Stores, index: usize, value: u64)
+        requires
+            index < PAGE_WORDS,
+        ensures
+            final(stores).page() == old(stores).page(),
+            final(stores).log() == old(stores).log().push((index as nat, value)),
+    ;
 
-    /// Writes a reference TSC page over the root's page `page`, by page number, for a child's
-    /// guest (hv-abi's `tlfs::ReferenceTscPage`): sequence number `sequence`, scale `scale`, an
-    /// offset of 0, and zeros in the rest of the page. It stores the invalid sequence number, 0,
-    /// first and `sequence` last, so that a guest that reads the page meanwhile retries.
-    ///
-    /// # Safety
-    ///
-    /// `page` is the root's RAM, which the partition table checks against its frame table.
-    unsafe fn write_tsc_page(page: u64, sequence: u32, scale: u64);
+    /// The backend of hv's processors, which gives their hypercall instruction.
+    spec fn backend() -> Backend;
+
+    /// The hypercall instruction of hv's processors (hv-spec's `pages::hypercall_instruction`):
+    /// `VMMCALL` on AMD's and Hygon's, `VMCALL` on the others.
+    fn hypercall_instruction() -> (i: [u8; 3])
+        ensures
+            i == abi::pages::hypercall_instruction(Self::backend()),
+    ;
 
     /// CPUID leaf `leaf`, subleaf `subleaf`, as hv's CPUs give it to a child before hv's own
     /// choices (hv-spec's `abi::host_cpuid`): EAX, EBX, ECX, and EDX. hv's CPUs report the same

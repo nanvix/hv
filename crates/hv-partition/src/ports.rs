@@ -34,10 +34,12 @@ pub mod interrupt;
 pub mod ram;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+pub mod stores;
 pub mod vps;
 
 pub use hv_hwspec::iommu::IommuModel;
 pub use ram::HostRam;
+pub use stores::Stores;
 pub use vps::Vps;
 
 verus! {

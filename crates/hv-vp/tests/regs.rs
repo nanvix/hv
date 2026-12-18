@@ -12,7 +12,7 @@ use std::mem::MaybeUninit;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::Page;
-use hv_partition::ports::HostRam;
+use hv_partition::ports::{HostRam, Stores};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
@@ -91,11 +91,11 @@ impl Blocks<Block> for Heap {
         unreachable!()
     }
 
-    unsafe fn write_hypercall_page(_: u64) {
+    unsafe fn write_root_word(_: &mut Stores, _: usize, _: u64) {
         unreachable!()
     }
 
-    unsafe fn write_tsc_page(_: u64, _: u32, _: u64) {
+    fn hypercall_instruction() -> [u8; 3] {
         unreachable!()
     }
 
