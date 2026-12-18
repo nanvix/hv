@@ -111,6 +111,16 @@ jobs:
         run: cargo xtask qemu boot-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      # boot-smoke on a CPU that keeps SVM under another vendor's name: hv names the vendor and runs no
+      # root rather than take SVM. New to CI, so its failures don't fail the job until its first clean
+      # day on main (docs/ci.md).
+      - name: vendor-refusal
+        id: vendor-refusal
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: cargo xtask qemu vendor-refusal --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # The nested-SVM probe: TCG runs SVM with nested paging, which M8's SVM scenarios need here.
       - name: svm-probe
         id: svm-probe
@@ -182,7 +192,7 @@ jobs:
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs
-        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.svm-child-smoke.outcome == 'failure' || steps.amdvi-boot.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.vendor-refusal.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.svm-child-smoke.outcome == 'failure' || steps.amdvi-boot.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scenario-logs
@@ -201,6 +211,7 @@ jobs:
             echo "| build | $BUILD |"
             echo "| test | $TEST |"
             echo "| boot-smoke | $BOOT_SMOKE |"
+            echo "| vendor-refusal (non-blocking) | $VENDOR_REFUSAL |"
             echo "| svm-probe | $SVM_PROBE |"
             echo "| svm-smoke | $SVM_SMOKE |"
             echo "| svm-guest | $SVM_GUEST |"
@@ -215,6 +226,7 @@ jobs:
           BUILD: ${{ steps.build.outcome }}
           TEST: ${{ steps.test.outcome }}
           BOOT_SMOKE: ${{ steps.boot-smoke.outcome }}
+          VENDOR_REFUSAL: ${{ steps.vendor-refusal.outcome }}
           SVM_PROBE: ${{ steps.svm-probe.outcome }}
           SVM_SMOKE: ${{ steps.svm-smoke.outcome }}
           SVM_GUEST: ${{ steps.svm-guest.outcome }}
