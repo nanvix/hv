@@ -69,8 +69,11 @@ hv-testvmm --bench-map 256
 
 ## Results
 
-Each set of results names its host, whether hv ran nested, and hv's commit. A set on bare metal comes once the
-test machine exists (#2053).
+Each set of results names its host, whether hv ran nested, and hv's commit. Physical validation is deferred to v2
+(owner, 2026-12-18), so every set here is nested, with hv under QEMU/WHPX or under KVM on CI's KVM lane, and the
+sets on bare metal, the benchmarks against KVM, and lazy VMCLEAR's physical timings are unmeasured until then (#2053,
+#2401, #2397). For VMCS option B, nested Intel evidence, labeled as nested, informs the owner's final land-or-close
+decision (#2084).
 
 **Nested under QEMU/WHPX (2026-12-16).** `cargo xtask qemu child-perf --release` on an Intel server-class host,
 nested under QEMU/WHPX, with hv's release build at 771377267 (main). The root's tools came from main's nightly
@@ -229,7 +232,7 @@ The fixes, in order:
    frames unused until then.
 
 **Measurement plan.** On an Intel host with VT-x, before and after each fix, with hv nested under a hypervisor and
-on bare metal:
+on bare metal (the bare-metal runs are deferred to v2, #2053):
 
 - A child's start: the time from the VMM's start to the child kernel's first console line, and each `MAP_GPA`'s
   duration (`strace -T -e trace=ioctl` on the VMM).
@@ -275,7 +278,8 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
   HV#1 children use, OpenVMM's new pin among them, and child-linux's driver, which only gained child-linux-hv1. None
   is on the minimal child's path.
 - **What it can't say.** The lane validates rather than measures (PLAN §7.6): its runners vary from run to run, and
-  a few jobs per model show only large effects. The plan's runs on bare metal, and its measures per call, remain.
+  a few jobs per model show only large effects. The plan's runs on bare metal, deferred to v2 (#2053), and its
+  measures per call, remain.
 - **History.** Lane trial 47647149539, on an 8573C runner before fix 2, had T1−T0 3.31 s and T2−T0 26.32 s. #2060's
   3.6 s for it took the first line that starts with `minimal: [`, the child's second. The 33 s that "Under nesting"
   gives below is the driver's span in the same run, from its "started minimal" to its "minimal is up, and powered
@@ -323,5 +327,6 @@ again then, without the extra round (#2104). A halted VP's thread doesn't sleep 
 VP never halts in its control block. Each HLT ends the dispatch: hv completes it, and the VMM gets `X64_HALT`. The
 VMM then parks the VP until its user-mode APIC has an interrupt that the VP can take, and dispatches it again. So
 each halt of an idle child is a round trip to the VMM, and each wake-up costs the VMM's scan and kick. Under nested
-VMX, HLT exiting was forced anyway, so only bare metal changes. To measure, on an Intel host on bare metal, with an
-idle Linux child: the `X64_HALT` messages that its VMM gets per second, and the CPU time of the VMM's VP threads.
+VMX, HLT exiting was forced anyway, so only bare metal changes. To measure, on an Intel host on bare metal, which is
+deferred to v2 (#2053), with an idle Linux child: the `X64_HALT` messages that its VMM gets per second, and the CPU
+time of the VMM's VP threads.

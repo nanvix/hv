@@ -6,6 +6,9 @@ Platform (WHP), unattended, as a standard user, and then booted under hv
 owner supplies the evaluation ISO (PLAN §8.3). This page describes the pieces as they land: the answer file, its ISO,
 and the install now, then the hand-off to hv's scenarios.
 
+> **Deferred to v2** (owner, 2026-12-18): "Defer the Windows installation work to v2." The pieces below stay as
+> they landed, and no install runs before v2 (#2069).
+
 ## Where it lives
 
 Nothing of the image goes into the repository. Under `%LOCALAPPDATA%\hv\`:

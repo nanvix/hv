@@ -1,5 +1,12 @@
 # Bare metal
 
+> **Deferred to v2** (owner, 2026-12-18): "Defer all physical validation to v2. Use virtualized infrastructure now;
+> keep physical checks tracked as unverified." No iteration is authorized before then. Every physical check on this
+> page is unverified until it runs on hardware, tracked by an issue labeled `deferred: v2`: iteration 0 (#2053),
+> `root-reboot-children` across a real reboot (#2071), the TCO watchdog on newer chipsets (#2072), the AMD checks
+> (#2073), the probe's MCFG on AMD (#2095), and the VT-x and VT-d checks that nesting can't make (#2111). A run nested
+> under QEMU/WHPX or KVM never stands in for one.
+
 The bring-up checklist for running hv on real hardware. It follows PLAN.md §3.3, §8.4, and §10, and the
 `baremetal-laptop` todo fills it in (the todo keeps its ID, but targets the bare-metal test machine).
 
