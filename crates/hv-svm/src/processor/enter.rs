@@ -380,6 +380,7 @@ impl<H: Port + Reentry> Runner<H> {
     /// what the interface promises since `start`, the run ends with a report of an exit that
     /// entered the guest, or enters again on `Again` and `Step`. Otherwise hv's wiring hears why
     /// (`Reentry::refused`), and the run puts back the snapshot and ends with an unsupported exit.
+    /// The wiring hears of a reported exit that's unsupported too.
     #[allow(clippy::too_many_arguments, reason = "the snapshot, the step, the start, and ghosts")]
     #[verifier::spinoff_prover]
     fn after_exit(
@@ -412,6 +413,7 @@ impl<H: Port + Reentry> Runner<H> {
                 &&& child_kept(start.child, start.debugctl, start.halted, final(block).guest())
             },
     {
+        let rip = block.reg(Reg::Rip);
         let (route, code, fetched) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
         let (checked, kept) = (self.passes(block), start.kept(block));
         let ok = checked && kept;
@@ -420,6 +422,10 @@ impl<H: Port + Reentry> Runner<H> {
                 let entered =
                     !matches!(info.exit, Exit::Gated | Exit::MachineCheck { entry: true });
                 if ok && entered {
+                    if matches!(info.exit, Exit::Unsupported { .. }) {
+                        let r = block.refused(Refusal::Reported, armed.is_some(), rip, fetched);
+                        self.wiring.refused(&r);
+                    }
                     block.set_launched();
                     proof {
                         super::proofs::lemma_valid_controls(self, *block);
@@ -455,7 +461,7 @@ impl<H: Port + Reentry> Runner<H> {
         } else {
             Refusal::NotEntered
         };
-        self.wiring.refused(&block.refused(why, armed.is_some(), fetched));
+        self.wiring.refused(&block.refused(why, armed.is_some(), rip, fetched));
         Next::Done(self.give_up(block, s, Ghost(taken), armed, code, Ghost(r0), Ghost(b0)))
     }
 

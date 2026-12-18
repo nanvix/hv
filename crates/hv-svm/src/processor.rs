@@ -109,12 +109,14 @@ pub struct Runner<H> {
 /// exit that it took without returning to hv: before each of them, the work that hv must do before
 /// the guest runs again, such as its TLB shootdown's for the partition, and whether the guest may
 /// run again (`reenter`). Where it may not, `enter` returns as hv's NMI (`Exit::Nmi`, reason 0).
-/// And where the run gives up on an exit, what it knows of the exit (`refused`).
+/// And where the run ends unsupported after an exit that its pipeline took, what it knows of the
+/// exit (`refused`).
 pub trait Reentry {
     fn reenter(&mut self) -> bool;
 
-    /// Hears of an exit that the run gives up on, `r`, right before the run puts the block back and
-    /// ends with an unsupported exit, which leaves hv's glue nothing of the exit to read.
+    /// Hears of an exit with which the run ends unsupported, `r`: one that it gives up on, right
+    /// before it puts the block back, which leaves hv's glue nothing of the exit to read, or one that
+    /// its pipeline reports as unsupported.
     fn refused(&self, r: &Refused);
 }
 

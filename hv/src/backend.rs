@@ -458,9 +458,9 @@ pub trait RootBackend: Backend {
     /// Logs what the backend knows of the unsupported exit with which `processor`'s last run of
     /// `block`, the root vCPU on the CPU with index `index`, ended, beyond its reason, before hv
     /// stops: VMX's block holds the guest state that the exit saved, so VMX logs its CS:RIP and the
-    /// registers that an MSR access or CPUID reads, while SVM's run puts the block back as it was
-    /// before its last VMRUN, so SVM logs what the run knew of the exit before then
-    /// (`svm::Wiring::log_refused`).
+    /// registers that an MSR access or CPUID reads, while SVM logs what the run knew of the exit
+    /// (`svm::Wiring::log_refused`), since the run puts the block back as it was before its last
+    /// VMRUN where it gives up on an exit.
     fn log_unsupported(processor: &Self::Cpu, block: &Self::Block, index: usize);
 }
 

@@ -6,7 +6,7 @@ extern crate std;
 use std::string::ToString;
 
 use hv_guest::fetch::Fetched;
-use hv_hwspec::svm::exit::{VMEXIT_CPUID, VMEXIT_MSR};
+use hv_hwspec::svm::exit::VMEXIT_MSR;
 
 use super::{Cause, Refusal, Refused};
 
@@ -28,6 +28,7 @@ fn refused(why: Refusal, code: u64, info1: u64, bytes: &[u8]) -> Refused {
         rip: 0xffff_ffff_8100_1000,
         long: true,
         big: false,
+        rip_after: 0xffff_ffff_8100_1000,
         rflags: 0x46,
         rax: 0xffff_ffff_0000_08fd,
         rcx: 0x830,
@@ -55,32 +56,37 @@ fn an_msr_exits_lines_name_the_access_and_what_the_bytes_at_rip_decode_to() {
          decode to WRMSR (3 bytes); RFLAGS 0x46, CR0 0x80050033, CR3 0x102000, CR4 0x3506f0, EFER \
          0xd01"
     );
-    let read = refused(Refusal::Checks, VMEXIT_MSR, 0, &[0x0f, 0x32]);
+    // An RDMSR that the pipeline completed, which moved RIP past it, before the checks refused the
+    // state.
+    let read = Refused {
+        rip_after: 0xffff_ffff_8100_1002,
+        ..refused(Refusal::Checks, VMEXIT_MSR, 0, &[0x0f, 0x32])
+    };
     assert!(read.to_string().ends_with(": RDMSR of MSR 0x830"));
-    assert!(
-        Cause(read).to_string().starts_with(
-            "the run gave up: the state after the exit fails the entry checks; 2 bytes"
-        )
-    );
+    assert!(Cause(read).to_string().starts_with(
+        "the run gave up: the state after the exit fails the entry checks, which moved RIP to \
+         0xffffffff81001002; 2 bytes"
+    ));
 }
 
 #[test]
 fn the_lines_of_another_exit_give_its_registers_and_a_fetch_that_found_nothing() {
+    // An exit code that the backend doesn't know, which the pipeline reports as unsupported.
     let r = Refused {
         stepped: true,
         long: false,
         big: true,
-        ..refused(Refusal::NotEntered, VMEXIT_CPUID, 0, &[])
+        ..refused(Refusal::Reported, 0x500, 0, &[])
     };
     assert_eq!(
         r.to_string(),
-        "unsupported exit 0x72, EXITINFO1 0x0, EXITINFO2 0x0, EXITINTINFO 0x0, at CS:RIP \
+        "unsupported exit 0x500, EXITINFO1 0x0, EXITINFO2 0x0, EXITINTINFO 0x0, at CS:RIP \
          0x10:0xffffffff81001000 in 32-bit code, RAX 0xffffffff000008fd, RCX 0x830, RDX 0x3"
     );
     assert_eq!(
         Cause(r).to_string(),
-        "the run gave up: the exit that it reported didn't enter, after a step; 0 bytes at RIP, \
-         which decode to no instruction; RFLAGS 0x46, CR0 0x80050033, CR3 0x102000, CR4 \
-         0x3506f0, EFER 0xd01"
+        "the exit pipeline reported the exit as unsupported, after a step; 0 bytes at RIP, which \
+         decode to no instruction; RFLAGS 0x46, CR0 0x80050033, CR3 0x102000, CR4 0x3506f0, EFER \
+         0xd01"
     );
 }

@@ -8,9 +8,9 @@
 //! that hv-svm handled without returning to hv: the same work that the root's run loop, or
 //! DispatchVp's, does before each of its entries.
 //!
-//! It also keeps what the root's run knew of an exit that it gave up on (`Reentry::refused`), which
-//! the put-back leaves nothing of, with the root's fetch port's last read, if the port refused it,
-//! for the root's run loop to log before hv stops (`log_refused`).
+//! It also keeps what the root's run knew of an exit with which it ended unsupported
+//! (`Reentry::refused`), which a put-back leaves nothing of, with the root's fetch port's last read,
+//! if the port refused it, for the root's run loop to log before hv stops (`log_refused`).
 
 use core::cell::Cell;
 
@@ -35,8 +35,8 @@ type UnreadWord = (GuestPhysAddr, Unread);
 )]
 pub struct Wiring {
     pub partition: u16,
-    /// What the root's run knew of the exit that it gave up on, with the fetch port's last read, if
-    /// the port refused it (`Reentry::refused`).
+    /// What the root's run knew of the exit with which it ended unsupported, with the fetch port's
+    /// last read, if the port refused it (`Reentry::refused`).
     refused: Cell<Option<(Refused, Option<UnreadWord>)>>,
     /// The root's fetch port's last read since the run's last entry that it made again by itself,
     /// if the port refused it.
@@ -57,20 +57,17 @@ impl Wiring {
         }
     }
 
-    /// Logs what the root's run knew of the exit that it gave up on, on the CPU with index `index`,
-    /// whose root vCPU's exit is unsupported: the exit's line, and why the run gave up
-    /// (`hv_svm::processor::refused`), with the fetch port's last read, if the port refused it. A
-    /// fetch that read a byte made that read, but one that read none may have read nothing at all,
-    /// and the read may then be an earlier exit's, from before the run's first VMRUN, which the line
-    /// says. A run that gave up on no exit that its pipeline took refused it before: VMRUN's checks
-    /// did, or the run's own on what the exit left, the bound on the VP's IA32_SPEC_CTRL and hv's
-    /// bits of CR0 and CR4.
+    /// Logs what the root's run knew of the exit with which it ended unsupported, on the CPU with
+    /// index `index`: the exit's line, and why (`hv_svm::processor::refused`), with the fetch port's
+    /// last read, if the port refused it. A fetch that read a byte made that read, but one that read
+    /// none may have read nothing at all, and the read may then be from before the exit, such as an
+    /// earlier exit's fetch or the one for the step of the exit's own entry, which the line says.
+    /// Some runs keep no record of the exit, which the line says too: one that VMRUN's checks
+    /// refused, one whose exit broke the bound on the VP's IA32_SPEC_CTRL or hv's bits of CR0 and
+    /// CR4, and one that refused a pending debug exception. It changes no state.
     pub fn log_refused(&self, index: usize) {
-        let Some((refused, unread)) = self.refused.take() else {
-            error!(
-                "root vCPU {index}: the run refused the exit before its pipeline: VMRUN's checks, \
-                 IA32_SPEC_CTRL's bound, or hv's bits of CR0 and CR4"
-            );
+        let Some((refused, unread)) = self.refused.get() else {
+            error!("root vCPU {index}: the run kept no record of the exit");
             return;
         };
         error!("root vCPU {index}: {refused}");
@@ -79,7 +76,7 @@ impl Wiring {
             let whose = if refused.fetched.len > 0 {
                 ""
             } else {
-                ", maybe an earlier exit's,"
+                ", maybe from before this exit,"
             };
             error!(
                 "root vCPU {index}: the fetch port refused its last read{whose} at {gpa:#x}: {why}"
@@ -133,7 +130,7 @@ impl Reentry for Wiring {
     /// it. A child's unsupported exit ends its dispatch, which reports it.
     fn refused(&self, r: &Refused) {
         if self.partition == hv_vp::shootdown::ROOT {
-            self.refused.set(Some((*r, self.unread.take())));
+            self.refused.set(Some((*r, self.unread.get())));
         }
     }
 }

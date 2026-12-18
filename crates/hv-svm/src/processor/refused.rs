@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a run knows of an exit that it gives up on (`Refused`), which it hands hv's wiring right
-//! before it puts the block back and ends with an unsupported exit (`Reentry::refused`): the
-//! put-back leaves nothing of that exit for hv's glue to read afterwards. hv logs the root's
-//! (`Refused`'s line, then `Cause`'s).
+//! What a run knows of an exit with which it ends unsupported (`Refused`): an exit that it gives up
+//! on, which it hands hv's wiring right before it puts the block back (`Reentry::refused`), since
+//! the put-back leaves nothing of that exit for hv's glue to read afterwards, or one that its
+//! pipeline reports as unsupported. hv logs the root's (`Refused`'s line, then `Cause`'s).
 
 use core::fmt;
 
@@ -20,7 +20,8 @@ mod tests;
 
 verus! {
 
-/// Why a run gives up on an exit that it routed (`Runner::after_exit`).
+/// Why a run ends with an unsupported exit after an exit that its pipeline took
+/// (`Runner::after_exit`): it gives up on the exit, or the pipeline reports the exit as unsupported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The exit pipeline asked for the state from before the entry back (`Route::PutBack`): the
@@ -33,12 +34,17 @@ pub enum Refusal {
     Kept,
     /// The pipeline reported an exit that didn't enter the guest.
     NotEntered,
+    /// The pipeline reported the exit as unsupported (`Exit::Unsupported`), such as an intercepted
+    /// #TS, a window's exit that the block didn't ask for, or an exit code that the backend doesn't
+    /// know. The run ends with it as it is, without a put-back.
+    Reported,
 }
 
-/// An exit that a run gives up on, as the run knows it before it puts the block back
-/// (`Block::refused`): why, the exit's code and words, whether the entry stepped the guest, the
-/// guest's registers as the pipeline left them, its code's mode (64-bit if `long`, and otherwise
-/// 32-bit if `big`), and the bytes at RIP that the run fetched for the exit.
+/// An exit with which a run ends unsupported, as the run knows it before it puts the block back,
+/// if it does (`Block::refused`): why, the exit's code and words, whether the entry stepped the
+/// guest, the guest's RIP at the exit, its code's mode (64-bit if `long`, and otherwise 32-bit if
+/// `big`), its other registers as the pipeline left them, with RIP there too (`rip_after`), and
+/// the bytes at RIP that the run fetched for the exit.
 #[derive(Clone, Copy)]
 pub struct Refused {
     pub why: Refusal,
@@ -52,6 +58,7 @@ pub struct Refused {
     pub rip: u64,
     pub long: bool,
     pub big: bool,
+    pub rip_after: u64,
     pub rflags: u64,
     pub rax: u64,
     pub rcx: u64,
@@ -63,7 +70,7 @@ pub struct Refused {
     pub fetched: Fetched,
 }
 
-/// Why the run gave up on its exit, `Refused`, for the second of its lines in hv's log.
+/// Why the run ended with its exit, `Refused`, for the second of its lines in hv's log.
 pub struct Cause(pub Refused);
 
 /// The exit's line in hv's log: its code and words, and where the guest was, with RDMSR's or
@@ -92,7 +99,8 @@ impl fmt::Display for Refused {
     }
 }
 
-/// The second line: why the run gave up, the bytes that it fetched at RIP and the instruction that
+/// The second line: why the run gave up, or that the pipeline reported the exit as unsupported,
+/// where the pipeline moved RIP, the bytes that the run fetched at RIP and the instruction that
 /// they decode to in the guest's mode, and the guest's RFLAGS, CR0, CR3, CR4, and EFER. Verus has
 /// no model of `core::fmt`, so it skips this (docs/TRUSTED.md).
 #[verifier::external]
@@ -100,14 +108,18 @@ impl fmt::Display for Cause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let r = &self.0;
         let why = match r.why {
-            Refusal::Route => "the exit pipeline refused the exit",
-            Refusal::Checks => "the state after the exit fails the entry checks",
-            Refusal::Kept => "the child gained a bit of IA32_DEBUGCTL, or halted",
-            Refusal::NotEntered => "the exit that it reported didn't enter",
+            Refusal::Route => "the run gave up: the exit pipeline refused the exit",
+            Refusal::Checks => "the run gave up: the state after the exit fails the entry checks",
+            Refusal::Kept => "the run gave up: the child gained a bit of IA32_DEBUGCTL, or halted",
+            Refusal::NotEntered => "the run gave up: the exit that it reported didn't enter",
+            Refusal::Reported => "the exit pipeline reported the exit as unsupported",
         };
-        write!(f, "the run gave up: {why}")?;
+        f.write_str(why)?;
         if r.stepped {
             f.write_str(", after a step")?;
+        }
+        if r.rip_after != r.rip {
+            write!(f, ", which moved RIP to {:#x}", r.rip_after)?;
         }
         let bytes = &r.fetched.bytes[..r.fetched.len.min(MAX_INSTRUCTION_LEN)];
         write!(f, "; {} bytes at RIP", bytes.len())?;
