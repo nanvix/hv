@@ -37,11 +37,10 @@ fn the_line_gives_the_exits_fields_and_why_the_entry_ended_with_it() {
          information 0x80000b0e (error code 0x2), guest-linear address 0xffffffff81001000, \
          guest-physical address 0xfee00030: the decoder reported the exit as unsupported"
     );
-    assert!(
-        refused(Refusal::Cr, Some(0))
-            .to_string()
-            .ends_with(": the exit is a CR access that the block's controls say doesn't exit")
-    );
+    assert!(refused(Refusal::Cr, Some(0)).to_string().ends_with(
+        ": the exit is a CR access that the block's controls say doesn't exit, or a CR0 access \
+         outside CPL 0 or in virtual-8086 mode"
+    ));
 }
 
 #[test]

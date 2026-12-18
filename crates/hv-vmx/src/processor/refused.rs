@@ -24,7 +24,8 @@ pub enum Refusal {
     /// doesn't take, or a delivery that the exit interrupted and that hv can't redeliver.
     Reported,
     /// The decoder took the exit as an access to CR0 or CR4, which the block's guest/host mask and
-    /// read shadow say doesn't exit, or as an access to CR0 outside CPL 0 (`exits::confirm_cr`).
+    /// read shadow say doesn't exit, or as an access to CR0 outside CPL 0 or in virtual-8086 mode
+    /// (`exits::confirm_cr`).
     Cr,
     /// The entry put back the state from before it (`Cpu::restore`): the state that the exit saved
     /// isn't canonical, fails the entry checks, or breaks what a child's run keeps.
@@ -72,7 +73,10 @@ impl fmt::Display for Refused {
         )?;
         let why = match self.why {
             Refusal::Reported => "the decoder reported the exit as unsupported",
-            Refusal::Cr => "the exit is a CR access that the block's controls say doesn't exit",
+            Refusal::Cr => {
+                "the exit is a CR access that the block's controls say doesn't exit, or a CR0 \
+                 access outside CPL 0 or in virtual-8086 mode"
+            },
             Refusal::PutBack => {
                 "the entry put back the state from before it: the state that the exit saved isn't \
                  canonical, fails the entry checks, or breaks what a child's run keeps"
