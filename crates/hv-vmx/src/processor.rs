@@ -668,6 +668,8 @@ impl Cpu {
         }
         self.refused = match (ran, r.exit) {
             (Ok(exit), Exit::Unsupported { reason }) => {
+                // Only a put-back reports `u32::MAX`: the processor keeps the exit reason's bit
+                // 30 and bits 26:16 clear, so no reason it reports is `u32::MAX`.
                 let why = if reason == u32::MAX {
                     refused::Refusal::PutBack
                 } else if matches!(info.exit, Exit::CrAccess { .. }) {
