@@ -457,8 +457,10 @@ pub trait RootBackend: Backend {
 
     /// Logs what the backend knows of the unsupported exit with which `processor`'s last run of
     /// `block`, the root vCPU on the CPU with index `index`, ended, beyond its reason, before hv
-    /// stops: VMX's block holds the guest state that the exit saved, so VMX logs its CS:RIP and the
-    /// registers that an MSR access or CPUID reads, while SVM logs what the run knew of the exit
+    /// stops: VMX's block holds the guest state that the exit saved, or the state from before the
+    /// entry where the entry put that back, so VMX logs its CS:RIP and the registers that an MSR
+    /// access or CPUID reads, and the exit's raw fields, which the processor keeps
+    /// (`hv_vmx::cpu::Cpu::refused`), while SVM logs what the run knew of the exit
     /// (`svm::Wiring::log_refused`), since the run puts the block back as it was before its last
     /// VMRUN where it gives up on an exit.
     fn log_unsupported(processor: &Self::Cpu, block: &Self::Block, index: usize);
@@ -518,7 +520,7 @@ impl RootBackend for Vmx {
         root::vmx_block(index, vmx, record)
     }
 
-    fn log_unsupported(_: &Cpu, block: &Block, index: usize) {
+    fn log_unsupported(vmx: &Cpu, block: &Block, index: usize) {
         error!(
             "root vCPU {index}: at CS:RIP {:#x}:{:#x}, RAX {:#x}, RCX {:#x}, RDX {:#x}",
             block.reg(Reg::Selector(Segment::Cs)),
@@ -527,6 +529,10 @@ impl RootBackend for Vmx {
             block.reg(Reg::Gpr(1)),
             block.reg(Reg::Gpr(2)),
         );
+        match vmx.refused() {
+            Some(refused) => error!("root vCPU {index}: {refused}"),
+            None => error!("root vCPU {index}: no exit reached the processor"),
+        }
     }
 }
 
