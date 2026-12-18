@@ -330,3 +330,29 @@ fn the_hook_retires_a_write_that_leaves_protected_mode_in_the_mode_that_it_ran_i
     assert_eq!(b.reg(Reg::Cr0), 0x10);
     assert_eq!(b.reg(Reg::Rip), 0x1_0003);
 }
+
+#[test]
+fn the_hook_refuses_an_access_to_cr0_that_exits_outside_cpl_0() {
+    let to_hv = Exit::CrAccess {
+        cr: 0,
+        op: CrOp::Write { gpr: 1 },
+    };
+    let mov = || Insn::MovToCr { cr: 0, gpr: 1 };
+    for (reg, v) in [(Reg::Attributes(Name::Ss), 0x60), (Reg::Rflags, 0x2_0002)] {
+        let mut b = block();
+        b.set_reg(Reg::Gpr(1), long().cr0 | 0x4000_0000);
+        b.set_reg(reg, v);
+        assert_eq!(
+            complete(&mut b, &caps(), mov(), 3, 64),
+            Handled::Unsupported
+        );
+        assert_eq!(b.reg(Reg::Cr0), long().cr0);
+        assert_eq!(b.reg(Reg::Rip), 0x1000);
+    }
+    let mut b = block();
+    b.set_reg(Reg::Gpr(1), long().cr0 | 0x4000_0000);
+    assert_eq!(
+        complete(&mut b, &caps(), mov(), 3, 64),
+        Handled::Exit(to_hv)
+    );
+}
