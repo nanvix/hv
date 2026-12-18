@@ -2305,7 +2305,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 lemma_agrees(before.vps_of(p as nat)[i as nat], e.limits.features, c.record());
             }
             if let hv_virt::guest::Activity::Shutdown = a {
-                let Tracked(t) = e.slot.park_shut(c);
+                let Tracked(t) = e.slot.park_shut(c, Tracked(e.mark.borrow()));
                 e.shut = true;
                 e.stale = false;
                 e.token = Tracked(Some(t));
@@ -2351,7 +2351,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         // claim, while the VP is parked shut.
         let Tracked(sl) = c.take_seal();
         e.seal = Tracked(Some(sl));
-        let Tracked(t) = e.slot.park_shut(c);
+        let Tracked(t) = e.slot.park_shut(c, Tracked(e.mark.borrow()));
         e.shut = true;
         e.stale = true;
         e.token = Tracked(Some(t));
