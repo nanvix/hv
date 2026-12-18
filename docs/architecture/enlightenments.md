@@ -15,7 +15,8 @@ hv takes the interface on in two steps (owner decision, 2026-12-03):
    none. The VMM doesn't recommend the paravirtual remote TLB flush or IPI, so guests flush their TLBs and send IPIs
    as they do on hardware.
 2. **Verified fast paths.** hv takes over the hot paths in verified code, the flush and IPI hypercalls among them,
-   for each partition whose VMM opts in at setup, and keeps forwarding the rest.
+   for each partition whose VMM opts in at setup, and keeps forwarding the rest. The VMM then recommends a fast
+   path's hypercalls, as it does the remote flush's where hv has fast path 1.
 
 ## Step 1: forwarding
 
@@ -42,11 +43,12 @@ Periodic synthetic timers fire at the guest's own period, unless the VMM sets a 
 doesn't stop a UEFI child's ticks from nesting on a slow host (#2108). hv pins a commit of `hv/main` that has these
 layers, and the root's `openvmm-hv` package builds it.
 
-Its hypervisor leaves don't recommend the hypercalls for remote TLB flushes or for IPIs (owner decision, 2026-12-03).
-A guest then shoots down its TLBs with IPIs, and sends IPIs through its APIC's ICR, as on hardware, so the only
-hypercalls that the VMM serves in this step are VMBus's. Without `--hv`, children run unenlightened: they get no
-hypervisor leaves, and the VMM raises #GP for their synthetic MSR accesses and #UD for their VMCALLs. The hypercall
-page's state isn't saved or restored yet.
+In this step, its hypervisor leaves don't recommend the hypercalls for remote TLB flushes or for IPIs (owner decision,
+2026-12-03). A guest then shoots down its TLBs with IPIs, and sends IPIs through its APIC's ICR, as on hardware, so
+the only hypercalls that the VMM serves are VMBus's. Step 2 recommends the remote flush's where hv serves them
+([the opt-in](#the-opt-in)). Without `--hv`, children run unenlightened: they get no hypervisor leaves, and the VMM
+raises #GP for their synthetic MSR accesses and #UD for their VMCALLs. The hypercall page's state isn't saved or
+restored yet.
 
 **OpenVMM's emulator** provides the whole interface wherever the host lacks it: in OpenVMM's emulated mode on
 Windows, in its macOS backend, and in OpenHCL's paravisor for confidential VMs. It covers:
@@ -156,7 +158,8 @@ Step 2 is designed, and its first slice, the hypercall page and the remote flush
 So are the next, the VP index and reference time, and the MTRRs. hv implements the hypercall page, fast path 0, the
 remote flush, fast path 1, the VP index, fast path 3, reference time, fast path 4, and the MTRRs, fast path 5, and
 not yet the others ([ABI](../abi.md#enlightenment-fast-paths)). OpenVMM opts an HV#1 child into each of fast paths 0,
-3, and 4 that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)), and into fast path 1 once #2369 lands.
+1, 3, and 4 that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)), fast path 1 only with fast path 0,
+which it needs.
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -203,8 +206,9 @@ sequenceDiagram
   TLFS's rules to every VMCALL of the child: outside protected mode, above CPL 0, or while the page is disabled, a
   VMCALL raises #UD, and the VMM sees only the calls that the TLFS allows. Every fast path with hypercalls needs it,
   since hv can't apply those rules without the page's state, and a guest gets the same #UD whoever would serve the
-  call. OpenVMM opts an HV#1 child into the page when discovery reports bit 0; this does not opt it into any
-  hypercalls. For a forwarded call it checks the emulator's enable bit only if the emulator owns the page.
+  call. OpenVMM opts an HV#1 child into the page when discovery reports bit 0; the page alone opts it into no
+  hypercalls, and the remote flush, with bit 1, into the flush's four. For a forwarded call it checks the emulator's
+  enable bit only if the emulator owns the page.
 - **What hv handles.** hv runs a child's VMCALL itself when the TLFS allows it and its call code is in the
   partition's hypercall policy. It takes the call in either TLFS form, 64-bit or 32-bit, checks its control word and
   inputs as OpenVMM's hypercall dispatcher does, so the two paths agree, and completes it as the VMM would: the
@@ -279,6 +283,10 @@ sequenceDiagram
 - SetHypercallPolicy keeps the flush's four codes, all or none, in the partition table (`Child::flush`), and the VP
   directory publishes them to the VPs' dispatches (`Vps::set_hypercall_policy`), which read them without the
   table's lock: the policy changes only in setup, before any VP runs. Discovery reports fast path 1.
+- OpenVMM opts an HV#1 child into it, with the hypercall page, where discovery reports both: its hypercall policy
+  holds the four codes, and leaf 4000_0004h recommends the flush hypercalls (EAX bit 2), without which Linux flushes
+  with IPIs, and the `Ex` forms' VP sets (bit 11), without which it does so for VPs from 64 up. Elsewhere it
+  recommends neither. `child-linux-hv1` checks that the kernel takes the hypercalls.
 - It needs no vLAPIC, so this fast path comes first, with the hypercall page.
 
 ### IPIs

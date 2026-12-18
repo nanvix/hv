@@ -1014,8 +1014,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     table's refined state as the ghost pre-state; and after LogRead and Stats, it logs up to 64 recorded DMA faults
     through the table's verified fault drain.
   - The fast path that hv doesn't have yet: the IPI fast path, fast path 2, which needs hv's own APICs (stage B,
-    #2025; #2385). Fast paths 0, 1, 3, 4, and 5 are hv's (above), with the fork's opt-ins for fast path 1 in #2369
-    and for fast path 5 under #2457.
+    #2025; #2385). Fast paths 0, 1, 3, 4, and 5 are hv's (above); the fork opts its HV#1 children into 0, 1, 3, and 4
+    (#2059, #2369), and its opt-in for fast path 5 is under #2457.
   - The pages that hv writes for the fast paths, the hypercall page and the reference TSC page: what hv stores in
     them is proved (above, #2388), and which frame each goes to too, up to its use by the WRMSR's handling and its
     hand-off to the VP port's writers, which review and the tests check (#2370).
