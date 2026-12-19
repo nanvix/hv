@@ -485,12 +485,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     protocol. hv-hwspec's combined mappings carry no VP identity either, so the model can't tell two VPs under one
     VPID apart. When a VP's own tag passes to another VP, each CPU drops its old translations under the tag and the
     nested root before the new VP uses them there: a VP created again in its slot flushes the tag on each CPU at its
-    first dispatch there, since its new record's `last_cpu` is none (both are proven: `build`'s contract names the
-    new record's `last_cpu`), and another partition's VPs use theirs only under their own nested root, which hv
-    reuses only after the retire protocol has purged it from every CPU, as for any EPT root. That's the form in
-    which T4's clause, that VPID tags are reused only after every CPU has invalidated them, holds for VPIDs. A
-    mistake in the flush rule could confuse only one partition's VPs about their own memory, never break isolation,
-    since the EPT root keeps partitions apart, those whose VPs share VPIDs included (world-switch).
+    first dispatch there, since its new record's `last_cpu` is none (each is proven: the flush where `last_cpu`
+    doesn't name the CPU, and the new record's `last_cpu`, which `build`'s contract names; that nothing but a
+    dispatch on a CPU sets `last_cpu` to that CPU in between is part of the per-record relation that stays argued
+    above), and another partition's VPs use theirs only under their own nested root, which hv reuses only after the
+    retire protocol has purged it from every CPU, as for any EPT root. That's the form in which T4's clause, that
+    VPID tags are reused only after every CPU has invalidated them, holds for VPIDs. A mistake in the flush rule
+    could confuse only one partition's VPs about their own memory, never break isolation, since the EPT root keeps
+    partitions apart, those whose VPs share VPIDs included (world-switch).
   - That a shootdown's wait ends rests on NMI delivery and trusted kick glue; liveness is out of scope.
 
 ## T5: interrupt isolation
