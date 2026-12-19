@@ -125,7 +125,9 @@ impl Binding {
     /// `vps::regs::build` gives a new VP its slot's tag and a record whose `last_cpu` is none; and
     /// the slots' run-owner protocol parks and hands out a VP's record only under its slot's tag
     /// (`directory::Records::parked`), which DispatchVp's run keeps through each iteration of its
-    /// loop (`record::Record::keeps_areas`), so a VP keeps its tag for its life.
+    /// loop (`record::Record::keeps_areas`), so a VP keeps its tag for its life. Within one
+    /// iteration, that the entry runs under the tag rests on hv-virt's specs of the block's setters
+    /// between, which no assertion checks.
     pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool, own: bool) -> (s: bool)
         ensures
             s == (marked || !(last_cpu == Some(self.cpu) && (own || self.last == Some(key)))),

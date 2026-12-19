@@ -467,8 +467,10 @@ stateDiagram-v2
   once the VP directory is told that VPs take VPIDs of their own (under VMX, the backend's constant tells it so, by
   construction), so no two VPs of a partition share one, CreateVp gives a new VP its slot's VPID and a record that
   no CPU's translations are current for, and the slots' run-owner protocol hands out and takes back a VP's state
-  only under its slot's VPID. That the CPU's translations under a VP's VPID are then the VP's own and current stays
-  argued, not proven ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
+  only under its slot's VPID, which a dispatch's run keeps from each of its entries to the next. That each entry
+  itself runs under it rests on the virtualization interface's specs of what the run sets in the control block
+  before it, which no assertion checks. That the CPU's translations under a VP's VPID are then the VP's own and
+  current stays argued, not proven ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
 - Partitions don't rely on the VPID to stay apart: the CPU tags guest-physical translations with the partition's
   EPT root (the EPTRTA) alone, and combined translations with the VPID and the EPTRTA, and an EPT root is reused
   only after the retire protocol has invalidated it on every CPU (T4). So the VPs of partitions 255 identifiers
