@@ -16,6 +16,8 @@ use super::Vps;
 use super::spec::stage_b;
 
 #[cfg(verus_keep_ghost)]
+pub mod finalized;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 
 verus! {
