@@ -221,14 +221,15 @@ four AMD jobs.
   processor flushed its VP tag 0 times, and the test's dispatches flushed VP tags 6 times. Its four AMD jobs, two
   EPYC 7763 and two EPYC 9V74 runners under Hyper-V, passed `svm-child-smoke`, which logs the same line without
   checking it: under the shared tag, that return flushed the tag once, as v0's rule does, and the test's dispatches 4
-  times, one more than under QEMU's TCG, which skips the second VP's #DB delivery loop (`delivery_loop`); each of the
-  test's stages has a new binding, so its first dispatch flushes the shared tag. Run 50426555337's two Intel jobs
-  passed every VMX scenario and every image scenario, among them `child-smoke` (before its count),
-  `vmx-root-payloads`, `map-stress`, and the Linux children's, but the non-blocking `child-linux-hv1` on the Xeon
-  6975P-C, which wasn't up in time there, as [ci](ci.md#the-kvm-lane) records for that model. Its four AMD jobs,
-  where children keep the shared tag, passed their lists but one non-blocking scenario: `svm-child-azurelinux` passed
-  on the EPYC 9V45 runner and failed on the three EPYC 7763 ones with its firmware's DXE stack overflow under hv's
-  dev build, as [ci](ci.md#the-kvm-lane) records for those runners.
+  times. Under SVM the bootstrap processor runs the test's four stages alone, and each stage has a new binding, so
+  its first dispatch flushes the shared tag; QEMU's TCG skips the third stage, the second VP's #DB delivery loop
+  (`delivery_loop`), so it gives 3. Run 50426555337's two Intel jobs passed every VMX scenario and every image
+  scenario, among them `child-smoke` (before its count), `vmx-root-payloads`, `map-stress`, and the Linux children's,
+  but the non-blocking `child-linux-hv1` on the Xeon 6975P-C, which wasn't up in time there, as
+  [ci](ci.md#the-kvm-lane) records for that model. Its four AMD jobs, where children keep the shared tag, passed
+  their lists but one non-blocking scenario: `svm-child-azurelinux` passed on the EPYC 9V45 runner and failed on the
+  three EPYC 7763 ones with its firmware's DXE stack overflow under hv's dev build, as [ci](ci.md#the-kvm-lane)
+  records for those runners.
 - **What it can't say.** The count shows only that hv skips an INVVPID, not what that saves nor what the CPUs' TLBs
   keep. KVM's nesting runs all of an L1 vCPU's L2 VPIDs under one VPID of its own (`vpid02`), flushes it whenever
   the L2 VPID changes, and emulates INVVPID by flushing it whole, so a nested run neither saves the invalidations
