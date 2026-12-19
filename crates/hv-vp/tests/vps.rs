@@ -1043,9 +1043,10 @@ fn a_finalized_scan_holds_only_the_ports_vps_and_kicks_only_a_remote_runner() {
     assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
     port.finalize(P);
     on_side(directory, 1, |l| *l = halted_side(1));
-    // Slot 2 holds a side, but the port has no VP 2: the scan never holds it.
-    let (lock, history) = directory.slot(P.into(), 2).local();
-    store(lock, history, Some(halted_side(2)), Tracked::assume_new());
+    // Slot 0 holds a side, but the port has no VP 0. The scan reaches index 0, below the child's
+    // high-water mark, and never holds it.
+    let (lock, history) = directory.slot(P.into(), 0).local();
+    store(lock, history, Some(halted_side(0)), Tracked::assume_new());
     let fixed = |dest, vector| Request {
         kind: Kind::Fixed,
         dest,
@@ -1054,13 +1055,13 @@ fn a_finalized_scan_holds_only_the_ports_vps_and_kicks_only_a_remote_runner() {
         level: false,
     };
     let (out, _) = port
-        .deliver_finalized_interrupt(P, ME.into(), fixed(0b110, 0x52))
+        .deliver_finalized_interrupt(P, ME.into(), fixed(0b11, 0x52))
         .unwrap();
     let mut wake = [0; 32];
     wake[0] = 2;
     assert_eq!((out.wake.0, out.empty_destination), (wake, false));
     on_side(directory, 1, |l| assert_eq!(l.vlapic.pending(), Some(0x52)));
-    on_side(directory, 2, |l| assert_eq!(l.vlapic.pending(), None));
+    on_side(directory, 0, |l| assert_eq!(l.vlapic.pending(), None));
     assert!(RUNNER_KICKS.take().is_empty(), "no runner");
     // A runner on another CPU is kicked after the hold, and the caller's own CPU never is. A fresh
     // side drops 0x52, so the kick finds an event only if the scan's 0x53 is already there.
