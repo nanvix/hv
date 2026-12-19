@@ -20,7 +20,7 @@ use core::arch::global_asm;
 use core::fmt;
 use core::ptr;
 use core::slice;
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering, compiler_fence};
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_intrinsics::{cr, dr};
@@ -216,11 +216,16 @@ static DUMPING: [AtomicPtr<Frame>; MAX_CPUS] =
 static DUMPING_CR2: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 /// The bytes at `va` for the exception of `frame` (`Code::read`), with this CPU's mark set
-/// meanwhile (`DUMPING`).
+/// meanwhile (`DUMPING`). The fences keep `DUMPING_CR2`'s store ahead of the mark, the mark ahead
+/// of the reads, and the clear after them, in program order for this CPU's own handler, which is
+/// all that reads them.
 fn dump(frame: &Frame, va: u64) -> Code {
     let slot = &DUMPING[percpu::current().index as usize];
+    compiler_fence(Ordering::SeqCst);
     slot.store(ptr::from_ref(frame).cast_mut(), Ordering::Relaxed);
+    compiler_fence(Ordering::SeqCst);
     let code = Code::read(va);
+    compiler_fence(Ordering::SeqCst);
     slot.store(ptr::null_mut(), Ordering::Relaxed);
     code
 }
@@ -246,8 +251,9 @@ enum Mapping {
 }
 
 /// hv's walk of its own page tables for `va`: hv-paging's verified index and decode of each entry
-/// (`table::index`, `X64::decode`), whose table it reads through the direct map only where the
-/// table's frame lies in the boot pool, which hv takes its tables from and the direct map covers.
+/// (`table::index`, `X64::decode`), whose table it reads through `memory::virt` only where the
+/// table's frame lies in the boot pool, which hv takes its tables from, and which `memory::virt`
+/// reaches whether the CPU runs on the entry tables or on hv's own.
 fn walk(va: u64) -> Mapping {
     let (first, past) = memory::pool_span();
     let mut table = cr::read_cr3() & 0x000f_ffff_ffff_f000;
@@ -261,8 +267,9 @@ fn walk(va: u64) -> Mapping {
         if frame < first || frame >= past {
             return Mapping::Outside { level, table };
         }
-        // SAFETY: the table lies in the boot pool, which the direct map covers (`memory::virt`),
-        // and the entry is one of its 512 8-byte entries.
+        // SAFETY: the table lies in the boot pool, RAM that `memory::virt` reaches on the entry
+        // tables, at its identity address, and on hv's own, in the direct map, and the entry is one
+        // of its 512 8-byte entries.
         let entry = unsafe {
             memory::virt(table + index(va, level) * 8)
                 .cast::<u64>()
