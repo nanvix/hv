@@ -84,6 +84,21 @@ static uint32_t run_l2(uint64_t addr, bool launch)
 	return vmreadz(VM_EXIT_REASON);
 }
 
+/*
+ * Runs L2 to read the page at @addr, which L1 has unmapped, and returns whether
+ * L2 read it, rather than take an EPT violation at @addr.
+ */
+static bool reads_unmapped(uint64_t addr)
+{
+	if (run_l2(addr, false) == EXIT_REASON_EPT_VIOLATION) {
+		GUEST_ASSERT_EQ(vmreadz(GUEST_PHYSICAL_ADDRESS), addr);
+		return false;
+	}
+	GUEST_ASSERT_EQ(vmreadz(VM_EXIT_REASON), EXIT_REASON_VMCALL);
+	GUEST_ASSERT_EQ(l2_value, SENTINEL);
+	return true;
+}
+
 static void l1_code(struct vmx_pages *vmx)
 {
 	uint64_t *pd = (uint64_t *)repro.pd;
@@ -107,17 +122,13 @@ static void l1_code(struct vmx_pages *vmx)
 
 		WRITE_ONCE(pt[0], 0);
 		invept(INVEPT_SINGLE, eptp);
-		if (run_l2(addr, false) == EXIT_REASON_EPT_VIOLATION) {
-			GUEST_ASSERT_EQ(vmreadz(GUEST_PHYSICAL_ADDRESS), addr);
+		if (!reads_unmapped(addr))
 			continue;
-		}
-		GUEST_ASSERT_EQ(vmreadz(VM_EXIT_REASON), EXIT_REASON_VMCALL);
-		GUEST_ASSERT_EQ(l2_value, SENTINEL);
 		if (!repro.stale++)
 			repro.first_stale = i;
 
 		invept(INVEPT_GLOBAL, 0);
-		if (run_l2(addr, false) == EXIT_REASON_VMCALL)
+		if (reads_unmapped(addr))
 			repro.stale_global++;
 	}
 	GUEST_DONE();
