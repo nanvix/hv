@@ -105,7 +105,7 @@ fn record() -> Record<Block> {
 }
 
 /// A child's control block: the intercepts that a child can't turn off, hv owning the child's bits
-/// of CR0 and CR4, and the children's VP tag.
+/// of CR0 and CR4, and the children's shared VP tag.
 fn block() -> Block {
     use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
@@ -113,6 +113,11 @@ fn block() -> Block {
     block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
     block.set_translation(0, CHILD_VP_TAG);
     block
+}
+
+/// The VP tag of its own of VP `i` of the tests' partition, which no other of its VPs has.
+fn own_tag(i: u64) -> u64 {
+    CHILD_VP_TAG + 1 + i
 }
 
 /// hv's side of a run: the VP's asserted events and its VMM's windows, and handlers that answer
@@ -1301,11 +1306,12 @@ fn mov_to_cr(cr: u8) -> Run {
 fn a_cr0_write_that_switches_paging_drops_the_vps_translations() {
     let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(Exit::Hlt, 1)]);
     rec.block.set_reg(Reg::Gpr(0), 0x8000_0011);
+    rec.block.set_translation(0, own_tag(3));
     assert_eq!(
         run(&mut cpu, &mut rec, &mut Hv::default()).0,
         exit(Exit::Hlt, 1)
     );
-    assert_eq!(cpu.vp_flushes, [CHILD_VP_TAG]);
+    assert_eq!(cpu.vp_flushes, [own_tag(3)], "the VP's own tag");
 }
 
 #[test]
@@ -3571,6 +3577,52 @@ fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged
         "the same VP, unchanged, on the same CPU, after a remote TLB flush marked it stale"
     );
     assert!(!flushes(0, 0), "the dispatch took the mark");
+    held(&dir, |rec| rec.last_cpu = None);
+    assert!(
+        flushes(0, 0),
+        "a VP whose registers were set since its last run"
+    );
+}
+
+#[test]
+fn a_dispatch_flushes_a_vps_own_tag_only_where_its_translations_under_it_may_be_stale() {
+    let own = |i| move |rec: &mut Record<Block>| rec.block.set_translation(0, own_tag(i));
+    let dir = idle(own(0));
+    add(&dir, 1, own(1));
+    let mut cpus = [Cpu::new(0, caps()), Cpu::new(1, caps())];
+    let mut bindings = [0, 1].map(|cpu| Binding { cpu, last: None });
+    // Dispatches VP `vp` on CPU `c`, and returns whether the dispatch flushed the VP's own tag.
+    let mut flushes = |c: usize, vp: u64| {
+        cpus[c].script([Run::exit(Exit::Hlt, 1)]);
+        cpus[c].flushes.clear();
+        let mut hv = Hv {
+            vp: vp as u8,
+            ..Hv::default()
+        };
+        let (outcome, shut) = dispatch_in(&mut cpus[c], &mut bindings[c], &dir, &mut hv);
+        assert!(shut.is_none());
+        assert_eq!(outcome, Ok(exit(Exit::Hlt, 1)));
+        match cpus[c].flushes.as_slice() {
+            [] => false,
+            [Flush::Vp(tag)] if *tag == own_tag(vp) => true,
+            other => panic!("a dispatch flushes only the VP's own tag, once: {other:?}"),
+        }
+    };
+    assert!(flushes(0, 0), "the VP's first run");
+    assert!(flushes(0, 1), "another VP's first run");
+    assert!(
+        !flushes(0, 0),
+        "back on the CPU that ran it last, though another VP ran there since"
+    );
+    assert!(!flushes(0, 1));
+    assert!(flushes(1, 0), "a CPU that didn't run the VP last");
+    assert!(
+        flushes(0, 0),
+        "a VP back on a CPU that it left, after it ran on another one"
+    );
+    assert!(!flushes(0, 0));
+    dir.mark_stale(0, 0);
+    assert!(flushes(0, 0), "after a remote TLB flush marked it stale");
     held(&dir, |rec| rec.last_cpu = None);
     assert!(
         flushes(0, 0),

@@ -434,6 +434,10 @@ impl ControlBlock for Block {
         0
     }
 
+    fn vp_tag(&self) -> u64 {
+        0
+    }
+
     fn set_translation(&mut self, _: u64, _: u64) {}
 
     fn set_tsc_offset(&mut self, _: u64) {}

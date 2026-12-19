@@ -132,6 +132,10 @@ impl ControlBlock for SvmBlock {
         self.0.nested_root()
     }
 
+    fn vp_tag(&self) -> u64 {
+        self.0.vp_tag()
+    }
+
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
         self.0.set_translation(nested_root, vp_tag);
     }
