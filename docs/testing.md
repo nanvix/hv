@@ -59,6 +59,30 @@ So under another hypervisor but KVM, hv makes the root's TPR writes for it under
 build there too (`svm-root-azurelinux`). The root's native TPR reads under WHPX return a TPR of WHPX's own, which
 hv's writes don't reach; Linux reads its TPR only to write it. On bare metal the root writes its TPR natively.
 
+**Wrong reads under nested WHPX.** In the nested WHPX setup, on an AMD host whose CPUs are saturated, the platform
+below hv (QEMU's WHPX accelerator, Hyper-V's nested SVM, or the host; which one isn't established) can show hv a
+page's contents as other bytes for a moment, zeros among them, and the right ones a moment later through the same
+translation ([#2551](https://github.com/nanvix/hv/issues/2551)). It's a known failure of the test platform, and its
+signature is a transient read: the same bytes, read twice a moment apart through the same, unchanged translation,
+once wrong and once right. A stop shows it in one of two ways:
+- hv stops with an unsupported root exit, `exit Unsupported { reason: <code> }` for an instruction exit, such as 124
+  (an MSR exit) or 129 (VMMCALL), whose record (`the run gave up: the exit pipeline refused the exit; N bytes at RIP
+  ...`) shows bytes that aren't the root's instruction there, or none, and a read of the same bytes a moment later
+  gives the root's instruction, as #2551's probe showed;
+- hv takes an exception at code that can't raise it, such as a #UD at a valid instruction or a page fault from
+  executing zeros, and the bytes at RIP, read when the exception was taken and again a moment later, differ
+  ([#2570](https://github.com/nanvix/hv/issues/2570)).
+
+Bytes that aren't the instruction, or an exception at valid code, aren't the signature on their own. A stop whose log
+gives the fetch port's reason for refusing a read doesn't count as the platform's; nor does one whose bytes a write
+of the guest's could explain, since the root may rewrite an instruction between its exit and the fetch
+([stability](architecture/svm-events-and-paging.md#instruction-lengths-and-operands-without-next-rip)), as Linux's
+`text_poke` does; and a regression in hv's fetch would look the same. Without a transient read, the stop is
+unclassified: it's run again on a quieter host, and investigated as a possible bug in hv. With one, the run breaks
+the platform assumption that all of hv's guarantees rest on, so hv's behavior in it isn't defined, and it counts as
+evidence neither way: it's the platform's, and it's run again on a quieter host. #2551's loaded runs of
+`svm-child-azurelinux` caught it twice, both with other agents' builds and Verus jobs beside the scenario's own.
+
 **QEMU's AMD IOMMU.** Since QEMU 10.2, `amd-iommu` translates an emulated device's DMA only with `dma-remap=on`, which
 xtask sets, and only once software has invalidated the device's device table entry (INVALIDATE_DEVTAB_ENTRY), which an
 INVALIDATE_IOMMU_ALL doesn't do there. Earlier QEMUs have no `dma-remap`, so every scenario with an AMD IOMMU needs
