@@ -6,9 +6,10 @@
 //! all-ones ENCLS-exiting bitmap: every leaf exits, and hv raises #UD. A processor without SGX1
 //! raises #UD itself, before the exit, so the case counts hv's exits for ENCLS too (basic exit
 //! reason 60, in Stats' exits scope): two ENCLS, at leaves that take bits 62 and 63 of the bitmap,
-//! must each exit once and raise #UD. Where neither exits, the processor doesn't let hv intercept
-//! ENCLS, or raises #UD first, and the case says so and skips, as under KVM's nested VMX, which
-//! reflects no ENCLS exit to a guest without SGX. AMD's processors have no SGX.
+//! must each exit once and raise #UD. Where neither exits, the case skips, and its reason says
+//! whether ENCLS raised #UD, as without SGX1 (under KVM's nested VMX too, which reflects no ENCLS
+//! exit to a guest without SGX), or ran past its #UD checks, on a processor that has SGX1 but
+//! doesn't let hv intercept ENCLS. AMD's processors have no SGX.
 
 use hv_abi::diag::StatsScope;
 use hv_abi::hypercall::{CallCode, Control, Status};
@@ -20,7 +21,7 @@ use crate::{hypercall, x86};
 /// ENCLS's basic exit reason (Intel SDM Vol. 3D, Appendix C): its index in Stats' exits scope.
 const ENCLS_EXIT: usize = 60;
 /// Leaves that SGX doesn't define, whose exits take bits 62 and 63 of the ENCLS-exiting bitmap:
-/// bit 63 holds every leaf from 63 on (SDM Vol. 3C §27.6.16).
+/// bit 63 holds every leaf from 63 on (SDM Vol. 3C §28.1.3; Vol. 3D, Appendix C, reason 60).
 const LEAVES: [u32; 2] = [62, 0xffff_ffff];
 
 pub fn run(h: &mut Harness) {
@@ -35,18 +36,23 @@ pub fn run(h: &mut Harness) {
     let before = root_encls_exits();
     let raised = LEAVES.map(catch::encls);
     let after = root_encls_exits();
+    let all_ud = raised
+        .iter()
+        .all(|raised| matches!(raised, Err(exception) if exception.vector == UD));
     match (before, after) {
         (Ok(before), Ok(after)) if after == before => h.skip(
             what,
-            "no ENCLS exit: the processor doesn't let hv intercept ENCLS, or raises #UD first, \
-             without SGX1",
+            if all_ud {
+                "no ENCLS exit, and ENCLS raised #UD: the processor raises it first, without SGX1"
+            } else {
+                "no ENCLS exit, and ENCLS didn't raise #UD: the processor has SGX1 but doesn't \
+                 let hv intercept ENCLS, a regression where hv's boot line says that the root's \
+                 ENCLS exits"
+            },
         ),
         (Ok(before), Ok(after)) => h.check(
             what,
-            after.checked_sub(before) == Some(LEAVES.len() as u64)
-                && raised
-                    .iter()
-                    .all(|raised| matches!(raised, Err(exception) if exception.vector == UD)),
+            after.checked_sub(before) == Some(LEAVES.len() as u64) && all_ud,
         ),
         _ => h.check(what, false),
     }

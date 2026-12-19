@@ -46,9 +46,10 @@ The `encls` case, under hv on Intel's processors, executes ENCLS at two leaves t
 define, which take bits 62 and 63 of the ENCLS-exiting bitmap: where the processor lets hv's VMCS
 intercept ENCLS, each exits to hv, which raises #UD. A native #UD, from a processor without SGX1,
 looks the same, so the case counts hv's ENCLS exits in Stats' exits scope too, and skips, saying
-so, where none comes, as under KVM's nested VMX. hv's boot line `vmx: the root's ENCLS ...` on COM1
-says which applies: where hv intercepts ENCLS on a processor with SGX1, the case must pass, and a
-skip there is a regression.
+so, where none comes, as under KVM's nested VMX. The skip's reason says whether ENCLS raised #UD,
+as a processor without SGX1 does, or ran past its #UD checks without an exit. hv's boot line
+`vmx: the root's ENCLS ...` on COM1 says which applies: where hv intercepts ENCLS on a processor
+with SGX1, the case must pass, and a skip there is a regression.
 The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.
