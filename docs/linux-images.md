@@ -43,11 +43,12 @@ flowchart LR
    root disk and the Azure Linux child disk (`images/azurelinux/`). It runs in its own privileged
    container, between two build-container steps that stage its inputs and then extract and check
    its outputs; `cargo xtask images` runs all three. Besides `kernel-hv`, `hvdrv-kmod`, and
-   `hv-tools`, the root disk gets `openvmm-hv`, and the Intel Wi-Fi firmware and regulatory database
-   that the bare-metal client drivers need. For the bare-metal stick, it also gets a persistent
-   journal, `curl`, the OpenSSH clients, `dosfstools`, `tar`, `ethtool`, `hv-stick.service`, which
-   mounts the stick's results volume, and `hv-bm.service`, its runner, which starts only on the
-   stick's command lines ([bare metal](bare-metal.md#the-usb-image)).
+   `hv-tools`, the root disk gets `openvmm-hv`, `util-linux`, whose `coresched` the scenarios with SMT
+   on read core-scheduling cookies with ([hvctl](hvctl.md#core-scheduling)), and the Intel Wi-Fi
+   firmware and regulatory database that the bare-metal client drivers need. For the bare-metal
+   stick, it also gets a persistent journal, `curl`, the OpenSSH clients, `dosfstools`, `tar`,
+   `ethtool`, `hv-stick.service`, which mounts the stick's results volume, and `hv-bm.service`, its
+   runner, which starts only on the stick's command lines ([bare metal](bare-metal.md#the-usb-image)).
 4. **Minimal child.** A small kernel from the same kernel source (`x86_64_defconfig` plus
    `images/minimal/kernel.config`) and a busybox initramfs, built in the build container.
 
