@@ -21,7 +21,10 @@
 #
 # It runs under WHPX on an AMD host: TCG has neither XSAVEC nor XSAVES, without which hv runs no
 # children. Unlike child-azurelinux, it's on the KVM lane, in the AMD jobs' image list, non-blocking,
-# where its 900 s are enough (docs/ci.md).
+# where its 900 s are enough (docs/ci.md). Beside a heavy job on the host, such as a Verus job, the
+# platform below hv can show hv other bytes for a moment, and hv may stop on them or take an
+# exception: docs/testing.md, "Wrong reads under nested WHPX", says how hv's log shows that (#2551,
+# #2570).
 timeout-secs = 900
 debug-exit = 0x72
 svm = true

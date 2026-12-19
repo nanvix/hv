@@ -16,8 +16,11 @@
 //! extension that hv's backend drives (`state::Backend`). hv sets the intercepts at boot, and no
 //! step changes them (`Platform::root_intercepts`).
 //!
-//! Two instructions stay outside the intercepts: PCONFIG raises #UD, since hv's backend never
-//! enables it, and ENCLS runs natively in v0 (an owner decision; the root's CPUID hides SGX).
+//! PCONFIG stays outside the intercepts: it raises #UD, since hv's backend never enables it. ENCLS
+//! stays outside them too where the processor doesn't let hv intercept it: it runs natively there,
+//! as in v0 (an owner decision; the root's CPUID hides SGX). Where the processor allows "enable
+//! ENCLS exiting", hv's VMCSs for the root set it with an all-ones ENCLS-exiting bitmap, so every
+//! leaf exits, and hv raises #UD, as it does for the VMX instructions (`RootIntercepts::vmx`).
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -89,7 +92,8 @@ pub struct RootIntercepts {
     /// The EFER bits that the root can't change on the processor: the root reads and writes its
     /// own copy of them, and the processor's EFER keeps hv's.
     pub efer_owned: u64,
-    /// What hv does with the VMX instructions other than VMCALL, the hypercall.
+    /// What hv does with the VMX instructions other than VMCALL, the hypercall, and with ENCLS
+    /// where hv's VMCSs for the root intercept it.
     pub vmx: Answer,
     pub getsec: Answer,
     /// What hv does with the SVM instructions other than VMMCALL, the hypercall on SVM: VMRUN,

@@ -135,7 +135,8 @@ pub open spec fn hidden(c: io::Config) -> Seq<nat> {
 /// Both extensions' instructions raise #UD, other than their hypercall instructions, VMCALL and
 /// VMMCALL, which hv-vp hands to the hypercall dispatcher (`Exit::Hypercall`). hv decides the exits
 /// of the others, and of GETSEC, alike (`Exit::Vmx`, which hv-vp's dispatcher gives for hv-virt's
-/// `VirtInstruction`). hv-svm intercepts every SVM instruction and INVLPGB, as it intercepts INVD,
+/// `VirtInstruction`), and of ENCLS, which hv-vmx reports as `VirtInstruction` too where the root's
+/// VMCSs intercept it. hv-svm intercepts every SVM instruction and INVLPGB, as it intercepts INVD,
 /// and each vendor's processors raise #UD for the other's. hv owns EFER.SVME under SVM
 /// (`EFER_SVME`), and no EFER bit under VMX.
 pub open spec fn intercepts(

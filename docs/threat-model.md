@@ -154,8 +154,11 @@ flowchart LR
 - **Merged root NMIs:** a root NMI that coincides with a kick is lost.
 - **iTLB multihit in the root:** on CPUs affected by it, the root's identity EPT keeps its large pages, so the root
   could lock up a CPU the way a child no longer can. That's denial of service by the root, which is out of scope.
-- **SGX in the root:** hv hides SGX from the root but doesn't trap ENCLS in v0, so where firmware enabled SGX, a root
-  that ignores its CPUID could still use it. Trapping ENCLS is later hardening (`perf-hardening`).
+- **SGX in the root:** hv hides SGX from the root, and wherever the processor allows ENCLS exiting, no leaf of the
+  root's ENCLS runs: one that gets past ENCLS's own checks exits, and hv raises #UD (`perf-hardening`, #2400). On a
+  processor that doesn't, where firmware enabled SGX, a root that ignores its CPUID could still use it. The trap's
+  check on a processor that offers the control is physical, deferred to v2 (#2111): the nested setups that hv's
+  tests use deliver no ENCLS exit to hv.
 - **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, and cache
   timing across cores isn't mitigated.
 - **The root's performance counters and RAPL:** they keep counting while a child, or hv, runs on the root's CPU, so

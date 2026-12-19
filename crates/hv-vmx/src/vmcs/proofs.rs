@@ -3,7 +3,8 @@
 
 //! VM entry accepts the real-mode guest states (`spec::real_mode`) under unrestricted guest. Also
 //! what an entry's controls, which it takes from the processor that runs it (`spec::adopted`),
-//! show hv-virt of a block (`lemma_adopted_view`).
+//! show hv-virt of a block (`lemma_adopted_view`), and that a root VP's set ENCLS exiting wherever
+//! the processor allows it (`lemma_encls`).
 
 use hv_hwspec::bits::{bit, bits, mask};
 use hv_hwspec::memtype::pat_memory_type;
@@ -252,7 +253,7 @@ pub proof fn lemma_adopted_view(
     c: VmcsControls,
     root: u64,
     tag: u64,
-    user_wait: bool,
+    root_vp: bool,
     efer: u64,
     exceptions: u32,
 )
@@ -261,7 +262,7 @@ pub proof fn lemma_adopted_view(
         forced(caps).within(view::intercepts(c.pin, c.proc1, c.proc2, exceptions)),
     ensures
         ({
-            let a = view::in_mode(adopted(caps, c, root, tag, user_wait), efer);
+            let a = view::in_mode(adopted(caps, c, root, tag, root_vp), efer);
             &&& view::intercepts(a.pin, a.proc1, a.proc2, exceptions) == view::intercepts(
                 c.pin,
                 c.proc1,
@@ -276,8 +277,8 @@ pub proof fn lemma_adopted_view(
 {
     let (fp, f1, f2) = (caps.pinbased, caps.procbased, caps.procbased2);
     let (pin, proc1, proc2) = (c.pin, c.proc1, c.proc2);
-    let a = adopted(caps, c, root, tag, user_wait);
-    let (ap, a1, a2, n) = (a.pin, a.proc1, a.proc2, native(user_wait));
+    let a = adopted(caps, c, root, tag, root_vp);
+    let (ap, a1, a2, n) = (a.pin, a.proc1, a.proc2, optional(root_vp));
     assert({
         &&& (ap & 1 != 0) == (pin & 1 != 0) && (ap & 8 != 0) == (pin & 8 != 0)
         &&& (a1 & 0x80 != 0) == (proc1 & 0x80 != 0) && (a1 & 0x400 != 0) == (proc1 & 0x400 != 0)
@@ -297,7 +298,7 @@ pub proof fn lemma_adopted_view(
                 0
             })) as u32,
             a2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
-            n == 0x0410_1008u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            n == 0x0410_1008u64 | 0x8000u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
             fp & (1u64 << 0u64) != 0 ==> pin & 1 != 0,
             fp & (1u64 << 3u64) != 0 ==> pin & 8 != 0,
             f1 & (1u64 << 7u64) != 0 ==> proc1 & 0x80 != 0,
@@ -306,6 +307,53 @@ pub proof fn lemma_adopted_view(
             f1 & (1u64 << 29u64) != 0 ==> proc1 & 0x2000_0000 != 0,
             f1 & (1u64 << 30u64) != 0 ==> proc1 & 0x4000_0000 != 0,
             f1 & 0xffff_ffff & !0xf600_65f2u64 == 0,
+            f2 & 0xffff_ffff & !0xa2u64 == 0,
+    ;
+}
+
+/// A root VP's entries set "enable ENCLS exiting", with the secondary controls active, exactly
+/// where the processor allows it (IA32_VMX_PROCBASED_CTLS2[47], `Caps::encls_exiting`), and a
+/// child's never do, since the processors that hv runs on force no secondary control but its own
+/// (`caps::PROC2_USED`). With it, `run` writes the all-ones ENCLS-exiting bitmap, under which every
+/// leaf of ENCLS exits (`run::proofs::lemma_encls_exits`).
+pub proof fn lemma_encls(
+    caps: VmxCaps,
+    c: VmcsControls,
+    root: u64,
+    tag: u64,
+    root_vp: bool,
+    efer: u64,
+)
+    requires
+        requirements_met(caps),
+    ensures
+        view::in_mode(adopted(caps, c, root, tag, root_vp), efer).encls_exiting() == (root_vp
+            && bit(caps.procbased2, 47)),
+{
+    let (f1, f2, proc1, proc2) = (caps.procbased, caps.procbased2, c.proc1, c.proc2);
+    let a = view::in_mode(adopted(caps, c, root, tag, root_vp), efer);
+    let (a1, a2, n) = (a.proc1, a.proc2, optional(root_vp));
+    if root_vp {
+        assert(n & 0x8000 != 0) by (bit_vector)
+            requires
+                n == 0x0410_1008u64 | 0x8000u64,
+        ;
+    } else {
+        assert(n & 0x8000 == 0) by (bit_vector)
+            requires
+                n == 0x0410_1008u64 & !0x0400_0000u64,
+        ;
+    }
+    assert((a1 as u64) & (1u64 << 31u64) != 0 && ((a2 as u64) & (1u64 << 15u64) != 0) == (n & 0x8000
+        != 0 && f2 & (1u64 << 47u64) != 0)) by (bit_vector)
+        requires
+            a1 == ((f1 & 0xffff_ffff) | 0x9200_0008 | (proc1 as u64 & 0x6040_0c84) | (if proc1
+                & 0x18_0000 == 0x18_0000 {
+                0x18_0000u64
+            } else {
+                0
+            })) as u32,
+            a2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
             f2 & 0xffff_ffff & !0xa2u64 == 0,
     ;
 }

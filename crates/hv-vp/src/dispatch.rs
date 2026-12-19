@@ -21,7 +21,7 @@
 //! combined mappings, under the VPID and the EPT root; SVM: hv-svm takes an ASID of the CPU's own
 //! for the pair), and uses only where it cached them itself; the guest-physical ones, which VMX
 //! tags with the nested root alone, are T4's flushes' concern. A dispatch flushes the VP's tag on
-//! its CPU unless that CPU last ran this VP, and the VP's translations there are still current,
+//! its CPU unless the VP last ran on that CPU, and its translations there are still current,
 //! with no stale mark that a remote TLB flush left for it, which the dispatch takes
 //! (`Directory::take_stale`), and, under the shared tag, no other VP ran on the CPU since. So the
 //! VP enters with its tag dropped from the CPU's guest-linear tags (`Processor::linear`) unless
@@ -116,15 +116,16 @@ impl Binding {
     /// tag passes to another VP, each CPU drops its old translations under the tag and the nested
     /// root before the new VP uses them there: for a nested root that another partition had, the
     /// retire protocol's purge did so on every CPU before hv reused the root (T4); for a VP created
-    /// again in the slot, whose `last_cpu` is none, its first dispatch on each CPU flushes the tag
-    /// there before it enters. CreateVp's tags (`tags`) meet those by construction, which is tested
-    /// and argued, not proven: CreateVp's `vps::regs::build` gives VP `i` of partition `p` the tag
-    /// `tags::own_vp_tag(p, i)`, which `tags::proofs::lemma_own_apart` proves no other VP index of
-    /// the partition maps to, and a new record whose `last_cpu` is none, though `build`'s contract
-    /// names neither; and a VP keeps its tag for its life, since only CreateVp's
-    /// `vps::blocks::child_block` sets a child's tag and hv-virt's specs keep it through every
-    /// other change to the block and every entry. Naming both in `build`'s contract, and a
-    /// per-slot ghost tag through the slot protocol, would prove them (#2584).
+    /// again in the slot, its first dispatch on each CPU flushes the tag there before it enters,
+    /// since its `last_cpu` is none on the first CPU and names another CPU on each one after.
+    /// CreateVp meets the first and its part of the last, which is proven: its `vps::regs::build`
+    /// gives VP `i` of partition `p` its tag (`tags::spec_child_vp_tag`), its own
+    /// `tags::own_vp_tag(p, i)`, which no other VP index of the partition takes as its own
+    /// (`tags::proofs::lemma_child_apart`), or the shared one, and a new record whose `last_cpu` is
+    /// none. That a VP keeps its tag for its life is tested and argued, not proven: only CreateVp's
+    /// `vps::blocks::child_block` sets a child's tag, and hv-virt's specs keep it through every
+    /// other change to the block and every entry; a per-slot ghost tag through the slot protocol
+    /// would prove it (#2584).
     pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool, own: bool) -> (s: bool)
         ensures
             s == (marked || !(last_cpu == Some(self.cpu) && (own || self.last == Some(key)))),

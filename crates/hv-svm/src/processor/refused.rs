@@ -43,7 +43,8 @@ pub enum Refusal {
 /// if it does (`Block::refused`): why, the exit's code and words, whether the entry stepped the
 /// guest, the guest's RIP at the exit, its code's mode (64-bit if `long`, and otherwise 32-bit if
 /// `big`), its other registers as the pipeline left them, with RIP there too (`rip_after`), and
-/// the bytes at RIP that the run fetched for the exit.
+/// the bytes at RIP that the run fetched for the exit, if the exit pipeline asked for them
+/// (`asked`, as `Block::needs_bytes` says): they're empty otherwise, with nothing read.
 #[derive(Clone, Copy)]
 pub struct Refused {
     pub why: Refusal,
@@ -66,6 +67,7 @@ pub struct Refused {
     pub cr3: u64,
     pub cr4: u64,
     pub efer: u64,
+    pub asked: bool,
     pub fetched: Fetched,
 }
 

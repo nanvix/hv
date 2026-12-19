@@ -37,6 +37,7 @@ fn refused(why: Refusal, code: u64, info1: u64, bytes: &[u8]) -> Refused {
         cr3: 0x10_2000,
         cr4: 0x3506f0,
         efer: 0xd01,
+        asked: true,
         fetched,
     }
 }
