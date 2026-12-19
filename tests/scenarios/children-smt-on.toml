@@ -5,13 +5,14 @@
 # docs/hvctl.md, "Core scheduling"): hv.toml sets `smt`, so every hardware thread of QEMU's two
 # cores of two threads each runs a root vCPU, and the root brings the SMT siblings online. The
 # root's command line starts child-linux/driver.sh from hv's ESP, which checks that the root runs
-# on SMT siblings, then creates and starts minimal-1 and minimal-2 through hvctl, each in its own
-# OpenVMM, from child-linux/concurrent.toml, as child-linux-concurrent does. Once both are up, it
-# checks with util-linux's coresched that each VMM's threads, its VP threads among them, share one
-# core-scheduling cookie, which hvctl gave it, and that the two VMMs' cookies differ: the cookies'
-# assignment, not how the siblings run, which on real siblings is a physical check (#2111). Then
-# `hvctl stop` stops each one. It ends the run through isa-debug-exit with 0x72 ("r"), or 0x66
-# ("f") after a line that says what failed.
+# on SMT siblings and that the driver itself has no core-scheduling cookie, then creates and starts
+# minimal-1 and minimal-2 through hvctl, each in its own OpenVMM, from child-linux/concurrent.toml,
+# as child-linux-concurrent does. Once both are up, it checks with util-linux's coresched that
+# each VMM's threads, its VP threads among them, share one core-scheduling cookie, which hvctl gave
+# it, and that the two VMMs' cookies differ: the cookies' assignment, not how the siblings run,
+# which on real siblings is a physical check (#2111). Then `hvctl stop` stops each one. It ends
+# the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that says what
+# failed.
 #
 # This needs what child-linux needs, and VT-x: it runs on the KVM lane's Intel jobs.
 timeout-secs = 600

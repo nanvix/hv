@@ -108,6 +108,9 @@ if [[ -n $cookies ]]; then
     [[ $(</sys/devices/system/cpu/smt/active) == 1 ]] ||
         fail "the root has no SMT siblings online (smt/control: $control)"
     say "the root runs on SMT siblings (smt/control: $control)"
+    # The driver itself has none, so that the VMMs' cookies can only be hvctl's.
+    line=$(coresched get -s $$ 2>&1) || fail "coresched get -s $$ (the driver) failed: $line"
+    [[ $line =~ is\ 0x0$ ]] || fail "the driver has a core-scheduling cookie: $line"
 fi
 
 # hv's TSC rate, from hvdrv's line about hv ("..., TSC at <Hz> Hz"), in kHz. Linux only warns
@@ -325,13 +328,16 @@ done
 
 # Each VMM's threads, in all its processes, its VP threads among them, must share one
 # core-scheduling cookie, which hvctl created for it: no other child's thread has it. coresched
-# reads a thread's cookie as a hash, "cookie of pid <tid> is 0x<hash>", or 0x0 for none.
+# reads a thread's cookie as a hash, "cookie of pid <tid> is 0x<hash>", or 0x0 for none. The
+# threads are those of the service's cgroup and of any cgroup below it.
 if [[ -n $cookies ]]; then
+    shopt -s globstar nullglob
     seen=()
     for name in "${children[@]}"; do
         cgroup=$(systemctl show --property ControlGroup --value "hv-partition@$name.service")
-        [[ -n $cgroup && -r /sys/fs/cgroup$cgroup/cgroup.threads ]] ||
-            fail "can't find $name's VMM's threads (cgroup: ${cgroup:-none})"
+        [[ -n $cgroup ]] || fail "can't find $name's VMM's cgroup"
+        lists=("/sys/fs/cgroup$cgroup"/**/cgroup.threads)
+        ((${#lists[@]})) || fail "can't find $name's VMM's threads (cgroup: $cgroup)"
         cookie= threads=0
         while read -r tid; do
             line=$(coresched get -s "$tid" 2>&1) || {
@@ -345,7 +351,7 @@ if [[ -n $cookies ]]; then
             [[ -z $cookie || ${BASH_REMATCH[1]} == "$cookie" ]] ||
                 fail "$name's threads have two cookies, $cookie and ${BASH_REMATCH[1]}"
             cookie=${BASH_REMATCH[1]} threads=$((threads + 1))
-        done <"/sys/fs/cgroup$cgroup/cgroup.threads"
+        done < <(cat "${lists[@]}")
         [[ -n $cookie ]] || fail "$name's VMM has no threads"
         for other in "${seen[@]}"; do
             [[ $other != "$cookie" ]] || fail "$name's cookie, $cookie, is another child's too"
@@ -353,6 +359,7 @@ if [[ -n $cookies ]]; then
         seen+=("$cookie")
         say "$name's threads share a cookie of their own ($threads threads)"
     done
+    shopt -u globstar nullglob
 fi
 
 # Children that power off `at_once` must all have run at once: every one's kernel must have started
