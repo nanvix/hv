@@ -53,8 +53,8 @@ flowchart LR
 - **Side channels.** A child may try to observe microarchitectural state that another partition or hv left
   behind: branch predictors, return stack buffers, CPU fill and store buffers, branch history.
 - **SMT siblings.** A child may run on the sibling hyperthread of another partition's VP, or of hv while it
-  handles another partition's exit. SMT is off, and an explicit opt-in to it comes later (`perf-hardening`), so this
-  applies only once SMT can be enabled.
+  handles another partition's exit, and observe what the two threads share: caches, buffers, TLBs, and branch
+  predictors. SMT is off by default, so this applies only with the explicit opt-in (`smt` in `hv.toml`).
 
 ## The trusted root
 
@@ -96,7 +96,8 @@ flowchart LR
 - The boot medium and hvloader are authentic: there's no Secure Boot signing or measured launch for hv yet.
 - The trusted base in [TRUSTED.md](TRUSTED.md) is correct, as are Verus, Z3, rustc, and the linker.
 - The root is configured as planned: no NMI watchdog at first, s2idle as its only sleep state, and, if SMT is
-  enabled, core scheduling of VP threads.
+  enabled, core scheduling: a kernel with `CONFIG_SCHED_CORE`, and each VMM started under a core-scheduling cookie of
+  its own, as `hvctl` starts them, which no other partition's VMM shares.
 
 ## Out of scope
 
@@ -132,7 +133,7 @@ flowchart LR
 | A child uses VMX | VMX is hidden, and VMX instructions raise #UD | Verified exit handlers |
 | Speculation across partitions, such as branch target injection (Spectre v2) | IBPB in both directions of every dispatch, root to child and child to root, since enhanced IBRS doesn't separate guests and the root is a guest of hv too; VERW where needed, an RSB fill, and the BHI mitigation on every partition change | Tested, not proven |
 | A child locks up a CPU with a machine check, by changing a code page's size so that an instruction fetch hits two instruction-TLB entries (iTLB multihit, CVE-2018-12207) | On CPUs that don't enumerate PSCHANGE_MC_NO (`IA32_ARCH_CAPABILITIES` bit 6, or no such MSR), hv backs each large mapping of a child with 512 4 KiB EPT entries, each with the mapping's rights, so no child translation is larger than 4 KiB | Not proven: the models don't cover the erratum |
-| SMT siblings | SMT off: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit SMT opt-in, which comes later (`perf-hardening`), Linux core scheduling of VP threads | hv's default; the root's configuration with SMT on |
+| SMT siblings | SMT off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit opt-in (`smt` in `hv.toml`), every thread runs a root vCPU, and Linux's core scheduling in the root keeps each core's threads to one partition at a time: `hvctl` starts each VMM under a core-scheduling cookie of its own, which its VP threads inherit, and Linux runs a core's threads only with tasks of one cookie at a time, or idle | hv's default. With SMT on, the root's core scheduling (TRUSTED: `hvctl`), checked on QEMU's sibling threads under nesting; on real siblings, a physical check deferred to v2 (#2111) |
 | A root process calls hv directly | VMCALL from root user mode gets #UD; `/dev/hv` is root-only, and each open file manages only its own partitions. No root frame comes from user space: `hvdrv` names them, from memory that it pinned for the caller or from its own deposit allocator. `hvdrv` pins a range for a child only if the caller could make it writable itself, a range that the child may only read included, so a child never reaches memory that its VMM couldn't write (owner decision, 2026-12-03) | Verified exit handler; `hvdrv` |
 | The root misuses MTRRs, microcode, sleep states, cache control, the APIC base, or `IA32_MISC_ENABLE` | Virtualized MTRRs; blocked microcode loads; every sleep request but S5 (soft-off) dropped, firmware's S4BIOS request at the SMI command port included, and no start where a sleep register isn't an I/O port that hv polices ([root partition](architecture/root-partition.md#intercepts)); INVD, which would discard hv's dirty cache lines too, executed as WBINVD, and CR0.NW kept off the CPU, since with CD it would stop the caches' coherency, on which hv relies; refused APIC relocation; an x2APIC presented as locked, so the root can't leave x2APIC mode to bypass the ICR intercept; the `IA32_MISC_ENABLE` bits that hv depends on pinned, such as the one that would turn off execute-disable for hv too | Verified exit handlers |
 
@@ -159,8 +160,13 @@ flowchart LR
   processor that doesn't, where firmware enabled SGX, a root that ignores its CPUID could still use it. The trap's
   check on a processor that offers the control is physical, deferred to v2 (#2111): the nested setups that hv's
   tests use deliver no ENCLS exit to hv.
-- **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, and cache
-  timing across cores isn't mitigated.
+- **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, which keeps
+  two partitions' VMMs, and so their VPs, and a VMM and the root's other tasks, off one core's threads at once, but
+  not the root's kernel contexts: an interrupt, softirq, or system call that the root's kernel handles on one thread,
+  and hv's handling of the root's exits there, may run beside a child's VP on the sibling, which Linux's core
+  scheduling doesn't protect. On a processor that cross-thread data sampling (MDS, TAA, MMIO stale data) or L1TF
+  affects, the child may then observe data that those contexts move, such as another child's I/O. hv's speculation
+  mitigations, and the models that its proofs use, act on each thread alone. Cache timing across cores isn't mitigated.
 - **The root's performance counters and RAPL:** they keep counting while a child, or hv, runs on the root's CPU, so
   the root can observe a child's activity, and hv's. That's accepted, since the root is trusted by its children.
   Children reach neither: CPUID hides the PMU, RDPMC raises #GP, and their accesses to the PMU's and RAPL's MSRs exit to

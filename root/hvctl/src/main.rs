@@ -7,6 +7,7 @@
 
 mod diag;
 mod manifest;
+mod sched;
 mod systemd;
 mod vmm;
 
@@ -290,12 +291,14 @@ fn console(name: &str) -> Result<()> {
     Err(error).context("failed to run journalctl")
 }
 
-/// Replaces hvctl with the partition's VMM, on the partition's CPUs.
+/// Replaces hvctl with the partition's VMM, on the partition's CPUs, under a core-scheduling cookie
+/// of its own where the root's CPUs may have SMT siblings (`sched::isolate`).
 fn exec(dir: &Path, name: &str) -> Result<()> {
     let manifest = Manifest::load(dir, name)?;
     if let Some(cpus) = manifest.vp_cpus()? {
         pin(&cpus)?;
     }
+    sched::isolate()?;
     let (program, args) = vmm::command(&manifest);
     let mut command = Command::new(program);
     command.args(args);
