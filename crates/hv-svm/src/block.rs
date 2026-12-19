@@ -1197,6 +1197,10 @@ impl ControlBlock for Block {
         ptr_ref(self.vmcb, Tracked(self.perm.borrow())).control.nested_cr3
     }
 
+    fn vp_tag(&self) -> (t: u64) {
+        self.controls.vp_tag
+    }
+
     /// nCR3 is `nested_root` itself. hv enters a block only with controls that hv-virt's
     /// `controls_wf` accepts, whose root is 4-KByte aligned and addressable, so nCR3's bits 11:0,
     /// PWT and PCD among them, are 0, and the root is the tag under which the processor caches the

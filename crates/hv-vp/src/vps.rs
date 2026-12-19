@@ -1887,6 +1887,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             regs::build::<B, M>(
                 block_at,
                 nested_root,
+                p,
+                i,
                 run_page,
                 xsave_at,
                 xsave_perm,
@@ -2524,6 +2526,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         values
     }
 
+    #[verifier::spinoff_prover]
     fn set_apic(&mut self, p: u16, i: u32, entries: &[(u32, u128)]) -> (r: (bool, Ghost<Vp>)) {
         let ghost before = *self;
         let ghost vp = self.vps_of(p as nat)[i as nat];

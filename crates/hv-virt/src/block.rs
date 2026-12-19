@@ -218,6 +218,12 @@ pub trait ControlBlock {
             r == self.guest().nested_root,
     ;
 
+    /// The VP's tag (`set_translation`).
+    fn vp_tag(&self) -> (t: u64)
+        ensures
+            t == self.guest().vp_tag,
+    ;
+
     /// Sets the root of the partition's nested tables and the VP's tag.
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64)
         ensures
