@@ -58,8 +58,8 @@ that stays unproven; see each path's "Nothing checks".
     thread, by the SMT field of the x2APIC ID, before every sibling, and runs guests only on those (or only on the
     bootstrap processor, where CPUID doesn't give that field), which are the lowest-indexed threads of their cores
     (`first_threads`), and any set of those meets the clause (`lemma_threads`); `lemma_init_exists` builds an `init`
-    state with two threads of one core. With SMT on, every listed CPU runs a root vCPU (hv-smp's `runs_root_smt`), and
-    the clause doesn't apply;
+    state with two threads of one core. With SMT on, every listed CPU has the root role (hv-smp's `runs_root_smt`), so
+    any of them may run guests, and the clause doesn't apply;
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
     that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268), which hv-acpi's

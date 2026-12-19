@@ -176,8 +176,8 @@ impl Boot {
     ///   override waives it, which leaves the record unlocked;
     /// - the CPUs are the bootstrap processor's, then those that would run root vCPUs with SMT
     ///   off, then the others, each once, with SMT on or off: hv-smp's `topology::list`;
-    /// - the CPUs that run guests run root vCPUs, with SMT as the record says: hv's CPU roles,
-    ///   which hv-smp's `topology::runs_root_smt` gives, and `sipi::root_cpus`;
+    /// - the CPUs that run guests run root vCPUs by hv-smp's role rule, with SMT as the record says
+    ///   (`topology::spec::runs_root_smt`): hv's CPU roles and `sipi::root_cpus`;
     /// - the root's port policy has PM1 control registers with SLP_EN's byte, polices the FADT's
     ///   SMI command port against its S4BIOS request, and hides the IOMMUs that are PCI functions:
     ///   `root::io_policy` and the IOMMUs' discovery.
