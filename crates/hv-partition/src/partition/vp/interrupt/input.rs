@@ -5,7 +5,6 @@
 
 use hv_abi_verus::hypercall::{Status, status};
 use hv_hypercall::page::Page;
-use hv_shootdown::partition::Kick;
 use hv_spec::hypercall::Output;
 use hv_spec::state::State;
 use vstd::prelude::*;
@@ -34,12 +33,11 @@ impl<
 > Partitions<A, S, E, I, V> {
     /// Keep the table borrow through selection and delivery. Only setup has a single-state
     /// reply; the finalized return needs the observations from this scan.
-    pub fn start_virtual_interrupt<K: Kick>(
+    pub fn start_virtual_interrupt(
         &mut self,
         input: &Page,
         reply: &mut Page,
         cpu: u64,
-        kicks: &K,
         pre: Ghost<State>,
     ) -> (r: Start<V::Trace>)
         requires
@@ -91,7 +89,7 @@ impl<
                     super::proofs::lemma_child(*self, pre@, p as nat);
                 }
                 let partition = i as u16;
-                let (out, trace) = self.vps.scan_interrupt(partition, cpu, q, kicks);
+                let (out, trace) = self.vps.scan_interrupt(partition, cpu, q);
                 Start::Scanned { partition, request: q, out, trace }
             },
         }

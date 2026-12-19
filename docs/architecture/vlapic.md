@@ -112,8 +112,12 @@ flowchart LR
   the first software-enabled match by VP index, or the first match if all are disabled, then delivers once
   on that record. A disabled fallback drops the vector without incrementing the empty-destination counter.
 
-  For finalized children, the directory delivers fixed interrupts, lowest-priority interrupts, NMIs, and
-  LINT pulses to the slot-owned APIC sides.
+  For finalized children, the VP port delivers fixed interrupts, lowest-priority interrupts, NMIs, and
+  LINT pulses to the slot-owned APIC sides of its own VPs of the child. It visits them in ascending index
+  and holds each one once in its slot (`Slot::assert_at`), with its mark and seal of the side. So the
+  holds are exactly the child's VPs, not every slot that holds a side, and the hold of a VP that the port
+  parked shut shows that its side kept the port's mark. A VP whose slot holds no side contradicts the
+  port, which stops hv.
   A bus NMI needs a destination match, even though a VP-addressed NMI does not. Every match takes the NMI,
   even with the SVR disabled. For NMI and fixed delivery, the receiver's hold supplies the model receipt:
   vector 2 for a taken NMI, the post-delivery APIC for a taken fixed vector, and a dropped receipt for a
@@ -128,13 +132,15 @@ flowchart LR
   The scan visits a parked-shut VP like any other: the receipt reads only its APIC, and its step keeps
   its own activity, a shutdown, which only its record holds. Its APIC side is never halted then
   ([below](#halts-and-wakes)), so its wake bit is clear, as the model's wake set leaves it out.
+  A receiver that took the interrupt and runs on another CPU than the caller's gets a kick after its
+  hold, through the VP-runner adapter (`Blocks::kick_runner`), as for the VP-addressed call.
   All four paths return the wake bitmap and whether no destination matched. In that case the scan increments
   the child's `Stats` counter once, after the last hold. The counter starts at zero when the partition ID is
   allocated to a new child. The finalized VP port validates the full request before touching a receiver,
-  then returns the selected scan's outcome and ordered holds without rereading the VPs or counting another
-  miss. Its empty-destination result depends only on the APICs observed in the visited prefix, not on
-  their activity or wake bits. A named drop is still a match, even when lowest priority passes it over.
-  The table runs the selected scan before releasing its membership hold. It hands back the scan's
+  then returns the scan's outcome and its holds, by VP index and in order, without rereading the VPs or
+  counting another miss. Its empty-destination result depends only on the APICs observed in the visited
+  prefix, not on their activity or wake bits. A named drop is still a match, even when lowest priority
+  passes it over. The table runs the scan before releasing its membership hold. It hands back the scan's
   actual result internally; the finalized `0303h` ABI return is not yet wired.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before

@@ -5,7 +5,6 @@
 
 use hv_abi_verus::vp::WakeSet;
 pub use hv_hypercall::call::event::{Kind, Request};
-use hv_shootdown::partition::Kick;
 #[cfg(verus_only)]
 use hv_spec::hypercall::interrupt::input_valid;
 use hv_spec::prim::VpIndex;
@@ -67,10 +66,7 @@ pub trait FinalizedInterrupts: Vps {
 
     /// The caller has validated the request and keeps membership stable through this call.
     /// The port owns delivery, runner kicks and empty-destination accounting.
-    fn scan_interrupt<K: Kick>(&self, p: u16, cpu: u64, q: Request, kicks: &K) -> (r: (
-        Outcome,
-        Ghost<Self::Trace>,
-    ))
+    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (r: (Outcome, Ghost<Self::Trace>))
         requires
             self.wf(),
             self.phase(p as nat) == Some(hv_spec::state::Phase::Finalized),

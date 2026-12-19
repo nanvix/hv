@@ -11,19 +11,22 @@
 use vstd::pervasive::unreached;
 use vstd::prelude::*;
 
+use hv_partition::ports::interrupt::{Kind, Request};
 #[cfg(verus_only)]
 use hv_partition::ports::spec::stage_b;
 #[cfg(verus_only)]
 use hv_partition::ports::vps::Vps;
 #[cfg(verus_only)]
+use hv_spec::hypercall::interrupt::input_valid;
+#[cfg(verus_only)]
 use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
 use hv_spec::state::Phase::Finalized;
 use hv_virt::block::ControlBlock;
-use hv_vlapic::local::PinReceipt;
+use hv_vlapic::local::{Pin, PinReceipt};
 
 use super::{Blocks, Children, Record, Records, key};
-use crate::apic::send::{Entries, Receipt};
+use crate::apic::send::{Entries, Pend, Receipt};
 use crate::directory::interrupt::{Outcome, Route};
 use crate::directory::ipi::{empty_wake, mark_wake};
 use crate::directory::slot::Received;
@@ -36,6 +39,27 @@ mod proofs;
 pub mod spec;
 
 verus! {
+
+/// The route of valid request `q`: a fixed vector, which it narrows, or an NMI, on the APIC bus, or
+/// a pulse of the pin that it names.
+pub(crate) fn route(q: Request) -> (r: Route)
+    requires
+        input_valid(q@.kind, q.logical, q.vector as nat),
+    ensures
+        r == Route::of(q),
+        routed(r),
+{
+    match q.kind {
+        Kind::Fixed | Kind::LowestPriority => Route::Bus {
+            dest: q.dest,
+            logical: q.logical,
+            pend: Pend::Fixed { vector: q.vector as u8, level: q.level },
+        },
+        Kind::Nmi => Route::Bus { dest: q.dest, logical: q.logical, pend: Pend::Nmi },
+        Kind::Lint0 => Route::Pin { dest: q.dest, pin: Pin::Lint0 },
+        Kind::Lint1 => Route::Pin { dest: q.dest, pin: Pin::Lint1 },
+    }
+}
 
 /// One VP's hold in a scan: its position among the scan's holds (`at`), the receipt that it gave,
 /// with the runner to kick, the entries of the side's history at its start and end, and a pulse's

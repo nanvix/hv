@@ -30,9 +30,9 @@ use hv_virt::event::Injection;
 use hv_virt::guest::{Activity, Reg};
 use hv_vlapic::registers::Effect;
 use hv_vlapic::regs::VERSION;
-use hv_vp::apic::Local;
 use hv_vp::apic::access::{self, Access, apply};
 use hv_vp::apic::send::{Pend, Sender};
+use hv_vp::apic::{Local, store};
 use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Phase, Records};
 use hv_vp::exits::MsrRules;
@@ -934,7 +934,7 @@ fn invalid_finalized_requests_neither_touch_a_side_nor_count_a_miss() {
                     vector,
                     ..base
                 };
-                assert!(port.deliver_finalized_interrupt(P, 0, q, &NoKick).is_none());
+                assert!(port.deliver_finalized_interrupt(P, 0, q).is_none());
             }
         }
         for kind in [Kind::Lint0, Kind::Lint1] {
@@ -944,7 +944,7 @@ fn invalid_finalized_requests_neither_touch_a_side_nor_count_a_miss() {
                 logical: true,
                 ..base
             };
-            assert!(port.deliver_finalized_interrupt(P, 0, q, &NoKick).is_none());
+            assert!(port.deliver_finalized_interrupt(P, 0, q).is_none());
         }
     }
     on_side(directory, 1, |l| {
@@ -957,7 +957,7 @@ fn invalid_finalized_requests_neither_touch_a_side_nor_count_a_miss() {
     });
     assert_eq!(port.empty_destinations(P), 0);
     let q = Request { dest: 7, ..base };
-    let (out, _) = port.deliver_finalized_interrupt(P, 0, q, &NoKick).unwrap();
+    let (out, _) = port.deliver_finalized_interrupt(P, 0, q).unwrap();
     assert!(out.empty_destination);
     assert_eq!(out.wake.0, [0; 32]);
     assert_eq!(port.empty_destinations(P), 1);
@@ -998,9 +998,7 @@ fn finalized_port_routes_bus_requests_and_physical_pins_to_their_own_scans() {
             vector,
             level: true,
         };
-        let (out, _) = port
-            .deliver_finalized_interrupt(P, CPU, q, &NoKick)
-            .unwrap();
+        let (out, _) = port.deliver_finalized_interrupt(P, CPU, q).unwrap();
         assert!(!out.empty_destination);
         out.wake.0
     };
@@ -1028,6 +1026,72 @@ fn finalized_port_routes_bus_requests_and_physical_pins_to_their_own_scans() {
     assert_eq!(send(Kind::Lint1, 9, false, u32::MAX), wake);
     on_side(directory, 9, |l| assert!(l.nmi));
     assert_eq!(port.empty_destinations(P), 0);
+}
+
+/// A software-enabled, halted x2APIC side with ID `id`.
+fn halted_side(id: u32) -> Local {
+    let mut l = Local::power_up(id);
+    assert!(l.vlapic.set_apic_base(0xfee0_0c00, 39));
+    assert!(l.vlapic.wrmsr(0x80f, 0x1ff).is_some());
+    l.activity = hv_vp::apic::Activity::Halted;
+    l
+}
+
+#[test]
+fn a_finalized_scan_holds_only_the_ports_vps_and_kicks_only_a_remote_runner() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    port.finalize(P);
+    on_side(directory, 1, |l| *l = halted_side(1));
+    // Slot 2 holds a side, but the port has no VP 2: the scan never holds it.
+    let (lock, history) = directory.slot(P.into(), 2).local();
+    store(lock, history, Some(halted_side(2)), Tracked::assume_new());
+    let fixed = |dest, vector| Request {
+        kind: Kind::Fixed,
+        dest,
+        logical: true,
+        vector,
+        level: false,
+    };
+    let (out, _) = port
+        .deliver_finalized_interrupt(P, ME.into(), fixed(0b110, 0x52))
+        .unwrap();
+    let mut wake = [0; 32];
+    wake[0] = 2;
+    assert_eq!((out.wake.0, out.empty_destination), (wake, false));
+    on_side(directory, 1, |l| assert_eq!(l.vlapic.pending(), Some(0x52)));
+    on_side(directory, 2, |l| assert_eq!(l.vlapic.pending(), None));
+    assert!(RUNNER_KICKS.take().is_empty(), "no runner");
+    // A runner on another CPU is kicked after the hold, and the caller's own CPU never is.
+    let slot = directory.slot(P.into(), 1);
+    let run = slot.run(slot.hold(CPU).unwrap(), CPU);
+    KICKED_VP.set(Some(1));
+    port.deliver_finalized_interrupt(P, ME.into(), fixed(0b10, 0x53))
+        .unwrap();
+    assert_eq!(RUNNER_KICKS.take(), [CPU as usize]);
+    port.deliver_finalized_interrupt(P, CPU, fixed(0b10, 0x54))
+        .unwrap();
+    assert!(RUNNER_KICKS.take().is_empty(), "the caller is the runner");
+    slot.park(run);
+    assert_eq!(port.empty_destinations(P), 0);
+}
+
+#[test]
+#[should_panic(expected = "hv stops")]
+fn a_finalized_scan_stops_hv_at_a_vp_whose_slot_holds_no_side() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 1, EPT, RUN_PAGE, true), Ok(()));
+    port.finalize(P);
+    let (lock, history) = directory.slot(P.into(), 1).local();
+    store(lock, history, None, Tracked::assume_new());
+    let q = Request {
+        kind: Kind::Nmi,
+        dest: 1,
+        logical: false,
+        vector: 0,
+        level: false,
+    };
+    port.deliver_finalized_interrupt(P, ME.into(), q);
 }
 
 #[test]
@@ -1360,7 +1424,7 @@ fn the_ports_refresh_of_a_shut_down_stage_b_vp_leaves_its_side_not_halted() {
             vector,
             level: false,
         };
-        let (out, _) = port.deliver_finalized_interrupt(P, 0, q, &NoKick).unwrap();
+        let (out, _) = port.deliver_finalized_interrupt(P, 0, q).unwrap();
         assert!(!out.empty_destination);
         assert_eq!(out.wake.0, [0; 32]);
     }
