@@ -5,7 +5,7 @@
 
 use hv_mm::table::PARTITIONS;
 use hv_mm::table::build::spec::booting;
-use hv_smp::topology::spec::{listed, may_share_core, runs_root_with};
+use hv_smp::topology::spec::{listed, may_share_core, runs_root_smt};
 use hv_spec::hypercall::partition::default_props;
 use hv_spec::prim::*;
 use hv_spec::state::{
@@ -76,16 +76,16 @@ impl Boot {
         }
     }
 
-    /// The platform that boot found and set up. SMT is off, which hv doesn't let a user change, and
-    /// hv keeps no APIC of the root's. The CPUs that run children are those that run guests and
-    /// can. The backend is the MSR policy's vendor's, the root's intercepts are hv-partition's
-    /// description of its policies (`root::proofs::intercepts`) on a platform whose PM1 control
-    /// registers are its only sleep registers, since hv stops at start otherwise, and the fast
-    /// paths are those that hv has at the TSC's frequency.
+    /// The platform that boot found and set up. SMT is as the record says (`smt`), and hv keeps no
+    /// APIC of the root's. The CPUs that run children are those that run guests and can. The
+    /// backend is the MSR policy's vendor's, the root's intercepts are hv-partition's description
+    /// of its policies (`root::proofs::intercepts`) on a platform whose PM1 control registers are
+    /// its only sleep registers, since hv stops at start otherwise, and the fast paths are those
+    /// that hv has at the TSC's frequency.
     pub open spec fn platform(self) -> Platform {
         Platform {
             locked: self.locked,
-            smt: false,
+            smt: self.smt,
             cores: self.cores,
             guest_cpus: self.guest_cpus,
             tsc_frequency: self.tsc_hz as nat,
@@ -174,9 +174,10 @@ impl Boot {
     ///   is at most the last: `Partitions::new`, which refuses otherwise, and its premises;
     /// - the host bridge's lock bits are closed: hv's lock check, unless the development-only
     ///   override waives it, which leaves the record unlocked;
-    /// - the CPUs are the bootstrap processor's, then those that run root vCPUs, then the others,
-    ///   each once: hv-smp's `topology::list`;
-    /// - the CPUs that run guests run root vCPUs: hv's CPU roles and `sipi::root_cpus`;
+    /// - the CPUs are the bootstrap processor's, then those that would run root vCPUs with SMT
+    ///   off, then the others, each once, with SMT on or off: hv-smp's `topology::list`;
+    /// - the CPUs that run guests run root vCPUs, with SMT as the record says: hv's CPU roles,
+    ///   which hv-smp's `topology::runs_root_smt` gives, and `sipi::root_cpus`;
     /// - the root's port policy has PM1 control registers with SLP_EN's byte, polices the FADT's
     ///   SMI command port against its S4BIOS request, and hides the IOMMUs that are PCI functions:
     ///   `root::io_policy` and the IOMMUs' discovery.
@@ -188,10 +189,11 @@ impl Boot {
         &&& self.locked
         &&& listed(self.ids, self.bsp, self.thread_bits)
         &&& forall|c: CpuId| #[trigger]
-            self.guest_cpus.contains(c) ==> c < self.ids.len() && runs_root_with(
+            self.guest_cpus.contains(c) ==> c < self.ids.len() && runs_root_smt(
                 self.ids[c as int],
                 self.bsp,
                 self.thread_bits,
+                self.smt,
             )
         &&& self.io.pm1a matches Some(b) ==> b.len >= 2
         &&& self.io.pm1b matches Some(b) ==> b.len >= 2
