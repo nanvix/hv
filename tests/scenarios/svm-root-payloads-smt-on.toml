@@ -1,0 +1,47 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# vmx-root-payloads-smt-on under SVM (docs/PLAN.md section 9.4, `perf-hardening`): the root test
+# payloads run as hv's root partition under SVM, in hv's default build, which picks SVM on AMD's
+# processors, on four cores of two threads each with SMT on, so every thread runs a root vCPU and
+# the root's MADT lists x2APIC IDs 0 to 7. The payloads start the seven APs, run every CPU's checks
+# on all eight, and, as in svm-root-payloads, run a child's VP through DispatchVp on two CPUs in
+# turn.
+#
+# It runs under WHPX on an AMD host, and on the KVM lane's AMD jobs: TCG has neither XSAVEC nor
+# XSAVES, without which hv runs no children.
+timeout-secs = 300
+debug-exit = 0x20
+svm = true
+smp = 8
+qemu-args = ["-smp", "cores=4,threads=2"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads-smt-on/hv.toml"
+
+[esp.kvm-files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads-smt-on/hv-kvm.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = [
+    "hv: warning: hv.toml's smt is set: every hardware thread runs a root vCPU",
+    "hv: 8 CPUs, SMT on: each runs a root vCPU",
+    "hv: SVM enabled on 8 of 8 CPUs",
+    "hv: starting the root",
+]
+com2 = [
+    "payloads: booted through the Linux boot protocol",
+    "env hv",
+    "PASS: smp: cpu 1 runs the cases",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 3 runs the cases",
+    "PASS: smp: cpu 4 runs the cases",
+    "PASS: smp: cpu 5 runs the cases",
+    "PASS: smp: cpu 6 runs the cases",
+    "PASS: smp: cpu 7 runs the cases",
+    "PASS: world: one VP runs on two CPUs in turn, each run going on where the last one stopped",
+    "payloads: passed",
+]
