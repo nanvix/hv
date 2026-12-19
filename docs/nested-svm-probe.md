@@ -122,8 +122,8 @@ paging and bit 32 set, what the run to the CPUID shows differs by environment:
 - under TCG, that its walk used CR3's bits 31:12, as QEMU's 32-bit walk does
   ([`excp_helper.c`](https://github.com/qemu/qemu/blob/v11.2.0/target/i386/tcg/system/excp_helper.c#L313));
 - on the lane, only that KVM accepted the state: KVM's own VMRUN runs under Azure's hypervisor, for which Ubuntu's
-  Azure kernels clear those bits of a guest's CR3 first (below), so the run doesn't show how KVM or a processor would
-  walk such a CR3.
+  Azure kernels first clear a guest's CR3 bits from 32 up to below the width (below), so the run doesn't show how KVM
+  or a processor would walk such a CR3.
 
 The emulations' sources say as much:
 - QEMU's `helper_vmrun` refuses a CR3 that sets a bit at or above the width if `env->efer & MSR_EFER_LMA`, a test that
@@ -137,6 +137,7 @@ The emulations' sources say as much:
   ([`nested_svm_load_cr3`](https://github.com/torvalds/linux/blob/v7.3/arch/x86/kvm/svm/nested.c#L714-L718)), which
   KVM's VMRUN reports as VMEXIT_INVALID.
 - Hyper-V's refusal is known upstream as "an overly strict CR3 VMCB check done by Hyper-V"
-  ([KVM RFC](https://lore.kernel.org/kvm/20240319163456.133942-1-vkuznets@redhat.com/)). Ubuntu's Azure kernels work
-  around it: before KVM's own VMRUN, they clear the bits of a guest's CR3 from 32 to below the width outside long mode
+  ([KVM RFC](https://lore.kernel.org/kvm/20240319163456.133942-1-vkuznets@redhat.com/)), though the RFC's example CR3
+  also sets PCID bits; the WHPX run above isolates bit 32. Ubuntu's Azure kernels work around it: before KVM's own
+  VMRUN, they clear the bits of a guest's CR3 from 32 to below the width outside long mode
   ([LP #2106673](https://bugs.launchpad.net/bugs/2106673)).
