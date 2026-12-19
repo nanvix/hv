@@ -4,8 +4,8 @@
 # A reproducer without hv, for a report upstream, of the stale nested EPT translations that map-stress
 # meets where the runner's KVM runs under Hyper-V (docs/ci.md, "The KVM EPT reproducer"). Each job
 # names its runner's CPU and the hypervisor below it, and on an Intel runner builds
-# tests/probes/kvm-stale-ept's KVM selftest in the source of the runner's kernel, and runs it three
-# ways. On demand only.
+# tests/probes/kvm-stale-ept's KVM selftest in Ubuntu's linux-source package for the runner's kernel
+# version, and runs it three ways. On demand only.
 name: KVM EPT reproducer
 
 on:
@@ -96,7 +96,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Install the kernel's source
+      - name: Install the source of the kernel's version
         if: steps.runner.outputs.intel == 'true'
         uses: $/.github/actions/apt-install
         with:

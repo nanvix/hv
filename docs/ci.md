@@ -15,7 +15,7 @@ checks run on a development machine.
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
 | `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv`, and `openvmm_windows`, which doesn't block yet |
 | `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the nightly RPMs, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
-| `kvm-ept-repro.yml` | On demand, with its number of jobs | `repro`: 4 to 20 jobs, two at a time, each of which runs a KVM selftest of nested EPT on an Intel runner ([below](#the-kvm-ept-reproducer)) |
+| `kvm-ept-repro.yml` | On demand, with its number of jobs | `repro`: 4 to 20 jobs, two at a time, each of which, on an Intel runner, runs a KVM selftest of nested EPT ([below](#the-kvm-ept-reproducer)) |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
 ready for review runs them. `main` requires `ci.yml`'s two checks, `checks` and `verify`, and resolved review
@@ -376,11 +376,12 @@ spares its later runs the build. The runner's QEMU package still installs, for t
 `kvm-ept-repro.yml` runs a reproducer without hv of the stale nested EPT translations that `map-stress` meets on the
 lane's runners whose KVM runs under Hyper-V ([testing](testing.md), "Stale translations in map-stress"), for a report
 upstream (#2322). Each of its jobs names its runner's CPU and the hypervisor below it, as the lane's jobs do. On an
-Intel runner, the job builds `tests/probes/kvm-stale-ept`'s KVM selftest in the source of the runner's kernel, the
-Ubuntu package `linux-source-<version>`, and runs it three ways: as it comes, with a second vCPU parked in L1 (`-p`),
-and with its EPT tables in memory that KVM maps with 4 KiB pages (`-s anonymous`). A run that finds a stale round
-fails the job. The job's summary gives each run's stale rounds, and its artifact keeps the runs' output, the kernel
-log's lines on Hyper-V and KVM, and KVM's parameters. An AMD job, whose KVM nests SVM, stops after naming its runner.
-The workflow runs on demand only, two jobs at a time and one run at a time, so dispatch it when the lane isn't
-running: `gh workflow run kvm-ept-repro.yml -f jobs=<4 to 20> -f args='<more arguments>' -f trace=true`, where
+Intel runner, the job builds `tests/probes/kvm-stale-ept`'s KVM selftest in Ubuntu's `linux-source-<version>` for its
+kernel's version, and runs it three ways: as it comes, with a second vCPU parked in L1 (`-p`), and with its EPT tables
+in memory that KVM maps with 4 KiB pages (`-s anonymous`). A stale round fails the job, and so does a run that ends
+without the selftest's `Stale:` line, such as one given a bad argument. The job's summary gives each run's stale
+rounds, and its artifact keeps the runs' output, the kernel log's lines on Hyper-V and KVM, and KVM's parameters. An
+AMD job, whose KVM nests SVM, stops after naming its runner. The workflow runs on demand only, two jobs at a time and
+one run at a time, so dispatch it when the lane isn't running:
+`gh workflow run kvm-ept-repro.yml -f jobs=<4, 8, 12, 16 or 20> -f args='<more arguments>' -f trace=true`, where
 `trace` also records the runner's KVM MMU, and KVM's flushes through Hyper-V, over two short runs.
