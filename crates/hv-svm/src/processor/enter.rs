@@ -137,13 +137,14 @@ spec fn routed_from(b0: Block, b: Block, r: Route) -> bool {
 }
 
 impl<H: Port + Reentry> Runner<H> {
-    /// The bytes at the guest's RIP, where the exit pipeline asks for them (`Block::needs_bytes`),
-    /// as the guest's own fetch could read them through hv's wiring, and none otherwise.
-    fn bytes(&self, block: &Block) -> (f: Fetched)
+    /// The bytes at the guest's RIP if `asked`, as the exit pipeline asks for them
+    /// (`Block::needs_bytes`), as the guest's own fetch could read them through hv's wiring, and
+    /// none otherwise.
+    fn bytes(&self, block: &Block, asked: bool) -> (f: Fetched)
         ensures
             f.len <= MAX_INSTRUCTION_LEN,
     {
-        if block.needs_bytes() {
+        if asked {
             fetch::fetch(block, &self.wiring, self.paging.features())
         } else {
             Fetched { bytes: [0u8;MAX_INSTRUCTION_LEN], len: 0 }
@@ -322,7 +323,7 @@ impl<H: Port + Reentry> Runner<H> {
 
     /// Routes an exit that the run's last VMRUN took (`Ran::Exited`) from block `taken` through the
     /// exit pipeline (`Block::route`), with the bytes at RIP where it asks for them, and returns the
-    /// route with the exit's code and those bytes.
+    /// route with the exit's code, those bytes, and whether it asked for them.
     #[verifier::spinoff_prover]
     fn route_exit(
         &self,
@@ -330,7 +331,7 @@ impl<H: Port + Reentry> Runner<H> {
         armed: Option<Armed>,
         Ghost(taken): Ghost<Block>,
         Ghost(b0): Ghost<Block>,
-    ) -> (rc: (Route, u64, Fetched))
+    ) -> (rc: (Route, u64, Fetched, bool))
         requires
             ran(b0.guest(), Guest { injection: None, ..taken.guest() }),
             save_defined(old(block).page().control.exit_code),
@@ -353,7 +354,8 @@ impl<H: Port + Reentry> Runner<H> {
             lemma_ran_allows(b0.guest(), Guest { injection: None, ..ex });
         }
         let code = block.exit_code();
-        let f = self.bytes(block);
+        let asked = block.needs_bytes();
+        let f = self.bytes(block, asked);
         let route = block.route(self.cpu.caps().svm(), armed, slice_subrange(&f.bytes, 0, f.len));
         proof {
             if !(route is PutBack) {
@@ -371,7 +373,7 @@ impl<H: Port + Reentry> Runner<H> {
                 assert(Guest { injection: None, ..ex }.allows_exit(info.exit));
             }
         }
-        (route, code, f)
+        (route, code, f, asked)
     }
 
     /// After an exit that the run's last VMRUN took (`Ran::Exited`) from block `taken`, which
@@ -414,7 +416,7 @@ impl<H: Port + Reentry> Runner<H> {
             },
     {
         let rip = block.exit_rip();
-        let (route, code, fetched) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
+        let (route, code, fetched, asked) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
         let (checked, kept) = (self.passes(block), start.kept(block));
         let ok = checked && kept;
         match route {
@@ -422,7 +424,7 @@ impl<H: Port + Reentry> Runner<H> {
                 let entered =
                     !matches!(info.exit, Exit::Gated | Exit::MachineCheck { entry: true });
                 if ok && entered {
-                    self.reported(block, &info, armed.is_some(), rip, fetched);
+                    self.reported(block, &info, armed.is_some(), rip, asked, fetched);
                     block.set_launched();
                     proof {
                         super::proofs::lemma_valid_controls(self, *block);
@@ -458,18 +460,27 @@ impl<H: Port + Reentry> Runner<H> {
         } else {
             Refusal::NotEntered
         };
-        self.wiring.refused(&block.refused(why, armed.is_some(), rip, fetched));
+        self.wiring.refused(&block.refused(why, armed.is_some(), rip, asked, fetched));
         Next::Done(self.give_up(block, s, Ghost(taken), armed, code, Ghost(r0), Ghost(b0)))
     }
 
     /// Hands hv's wiring what the run knew of the exit that it reports, `info`, where it's
     /// unsupported (`Reentry::refused`), after an entry that stepped the guest if `stepped`, where
-    /// the guest's RIP at the exit was `rip`, with the bytes `fetched` at RIP. It's a function of
-    /// its own, whose branch `after_exit`'s query then leaves out.
+    /// the guest's RIP at the exit was `rip`, with the bytes `fetched` at RIP, which the run
+    /// fetched if the exit pipeline asked for them, `asked`. It's a function of its own, whose
+    /// branch `after_exit`'s query then leaves out.
     #[verifier::spinoff_prover]
-    fn reported(&self, block: &Block, info: &ExitInfo, stepped: bool, rip: u64, fetched: Fetched) {
+    fn reported(
+        &self,
+        block: &Block,
+        info: &ExitInfo,
+        stepped: bool,
+        rip: u64,
+        asked: bool,
+        fetched: Fetched,
+    ) {
         if let Exit::Unsupported { .. } = info.exit {
-            self.wiring.refused(&block.refused(Refusal::Reported, stepped, rip, fetched));
+            self.wiring.refused(&block.refused(Refusal::Reported, stepped, rip, asked, fetched));
         }
     }
 

@@ -75,6 +75,41 @@ the log ring, or, before hv starts its consoles, as when BootInfo's magic or ver
 The exception scenarios, crash-reboot, oneshot, watchdog-hang, and the refusals that platform-locks,
 vtd-catch-all, and vtd-queue-stays-on check, all expect it before the report.
 
+## The bytes at RIP
+
+After the registers, an exception's report gives the 16 bytes at RIP, read twice: when the handler takes the
+exception, before it stops the other CPUs, and again a moment later, in the report, which says whether they're the
+same (#2570). Before the first read's bytes, it gives where hv's page tables mapped RIP for that read, and before the
+second's, if the tables map it elsewhere now, where. It logs the first read's lines before it reads again:
+
+```text
+hv: error: RIP's physical address 0x1c327fc8, in a 4 KiB page
+hv: error: bytes at RIP when taken: 0f 0b c3 cc cc cc cc cc 48 81 ec a8 00 00 00 48
+hv: error: bytes at RIP a moment later: 0f 0b c3 cc cc cc cc cc 48 81 ec a8 00 00 00 48 (the same)
+```
+
+The handler walks hv's own page tables for RIP with hv-paging's verified index and decode of their entries, and reads
+each table through the direct map only where its frame lies in the boot pool, which hv takes its tables from. It
+reads the bytes through hv's own mapping of RIP, and only as far as the tables map them; where they don't map RIP, as
+after a jump to 0, the report says at which level the walk found no entry, and reads none, and where the walk reaches a
+table outside the boot pool, it says at which level (`the walk of RIP ... leaves the boot pool`), and reads none
+either. Bytes that differ between the two reads, through the same translation, in a page that nothing writes, such as
+hv's read-only text, show that the platform below hv showed hv other bytes for a moment ([testing](../testing.md),
+"Wrong reads under nested WHPX"). Elsewhere, another CPU may have written them in between, since the first read comes
+before hv stops the other CPUs.
+
+A fault while the handler reads them, which a wrong read of hv's own tables could cause, doesn't recur: each CPU
+marks the exception whose bytes it reads, and an exception that comes meanwhile skips the reads. hv then stops for the
+marked exception and reports it, with the CR2 that the handler read first, and names the exception that cut the first
+read short, without reading again; for a machine check, it reports the machine-check registers too. A fault in the
+second read, within the report, ends the run after the first read's lines: `stop::fatal` lets the CPU that reports
+report once, and its second fatal error goes straight to the end. For a machine check (#MC), the handler reads
+neither the bytes nor hv's tables, which the machine check may have come from: another one while it's in progress
+shuts the processor down, past any handler. The report says so, and gives the machine-check registers. Nor does it
+read them for a double fault (#DF), whose saved RIP is undefined. So the exceptions whose bytes it reads use no IST
+stack, and one that comes during the reads can't overwrite their frame.
+`exception-ud` checks the bytes of its UD2 (`0f 0b`) in both reads, and `exception-pf` RIP's physical address.
+
 ## The persistent log region
 
 The persistent log is a region of RAM, a header page and a log ring of 64 KiB, that keeps hv's log across a

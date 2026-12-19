@@ -265,6 +265,7 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-ept",
+ "hv-guest",
  "hv-hwspec",
  "hv-hypercall",
  "hv-intrinsics",

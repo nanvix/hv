@@ -14,11 +14,15 @@
 
 use core::cell::Cell;
 
+use hv_guest::fetch::{CodeSegment, Fetched};
+use hv_guest::regs::Regs;
 use hv_hwspec::addr::GuestPhysAddr;
-use hv_svm::fetch::Port;
+use hv_svm::cpu::Paging;
+use hv_svm::fetch::{Partition, Port};
 use hv_svm::processor::Reentry;
 use hv_svm::processor::refused::{Cause, Refused};
 
+use crate::exception::Bytes;
 use crate::log::error;
 use crate::root::fetch::{RootPort, Unread};
 use crate::world::fetch::ChildPort;
@@ -62,9 +66,15 @@ impl Wiring {
     /// last read, if the port refused it. A fetch that read a byte made that read, but one that read
     /// none may have read nothing at all, and the read may then be from before the exit, such as an
     /// earlier exit's fetch or the one for the step of the exit's own entry, which the line says.
-    /// Some runs keep no record of the exit, which the line says too: one that VMRUN's checks
-    /// refused, one whose exit broke the bound on the VP's IA32_SPEC_CTRL or hv's bits of CR0 and
-    /// CR4, and one that refused a pending debug exception. It changes no state.
+    /// Then it fetches the bytes again (`refetch`), a moment later, and says whether they differ
+    /// from the run's, if the run fetched them for the exit (`Refused::asked`): they do, through
+    /// the same translation, where the platform below hv showed the fetch other bytes for a moment
+    /// (docs/testing.md, "Wrong reads under nested WHPX"), or where the root wrote them meanwhile.
+    /// Where the port refuses the re-read, it says why. Some runs keep no record of the exit, which
+    /// the line says too: one that VMRUN's checks refused, one whose exit broke the bound on the
+    /// VP's IA32_SPEC_CTRL or hv's bits of CR0 and CR4, and one that refused a pending debug
+    /// exception. It changes no state but the port's last read (`unread`), which it clears before
+    /// the re-read.
     pub fn log_refused(&self, index: usize) {
         let Some((refused, unread)) = self.refused.get() else {
             error!("root vCPU {index}: the run kept no record of the exit");
@@ -82,6 +92,75 @@ impl Wiring {
                 "root vCPU {index}: the fetch port refused its last read{whose} at {gpa:#x}: {why}"
             );
         }
+        // The re-read's own refusal, if the port refuses it, is then the port's last read.
+        self.unread.set(None);
+        let again = match self.refetch(&refused) {
+            Ok(again) => again,
+            Err(why) => {
+                error!("root vCPU {index}: the fetch isn't read again: {why}");
+                return;
+            }
+        };
+        let after = &again.bytes[..again.len];
+        let verdict = if !refused.asked {
+            "no first fetch to compare: the exit didn't ask for them"
+        } else if refused.fetched.bytes[..refused.fetched.len] == *after {
+            "the same"
+        } else {
+            "they differ"
+        };
+        error!(
+            "root vCPU {index}: the bytes at RIP a moment later: {} ({verdict})",
+            Bytes(after)
+        );
+        if let Some((gpa, why)) = self.unread.get() {
+            error!(
+                "root vCPU {index}: the fetch port refused the re-read's last read at {gpa:#x}: \
+                 {why}"
+            );
+        }
+    }
+
+    /// The fetch of the record `r`'s exit again: through this wiring's port, at the root's identity
+    /// NPT, and hv-guest's walk, with this processor's paging features (`Paging::read`, which the
+    /// runner's fetch takes too), from the registers that the record holds, at the CPL of CS's RPL,
+    /// which is the CPL in protected mode. Only in 64-bit mode, EFER.LMA with CS.L, where CS is
+    /// flat: elsewhere the fetch would need CS's base and limit, which the record doesn't hold. And
+    /// only while the wiring is the root's, whose port reads at the root's identity NPT.
+    fn refetch(&self, r: &Refused) -> Result<Fetched, &'static str> {
+        if self.partition != hv_vp::shootdown::ROOT {
+            return Err("the wiring isn't the root's");
+        }
+        // EFER.LMA.
+        if !r.long || r.efer & (1 << 10) == 0 {
+            return Err("the exit isn't in 64-bit mode");
+        }
+        let root = RootPort::nested_root().ok_or("hv hasn't built the root's tables")?;
+        let paging = Paging::read();
+        let regs = Regs {
+            cr0: r.cr0,
+            cr3: r.cr3,
+            cr4: r.cr4,
+            efer: r.efer,
+            pdptes: [0; 4],
+            pkru: 0,
+            pkrs: 0,
+        };
+        let cs = CodeSegment {
+            base: 0,
+            limit: u32::MAX,
+            long: true,
+            default_big: false,
+        };
+        let mem = Partition { port: self, root };
+        Ok(hv_guest::fetch::fetch(
+            &mem,
+            paging.features(),
+            &regs,
+            &cs,
+            r.rip,
+            r.cs & 3 == 3,
+        ))
     }
 }
 

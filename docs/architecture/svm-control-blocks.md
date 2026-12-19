@@ -240,7 +240,8 @@ sequenceDiagram
 - Where the run gives up on an exit that the pipeline took, and puts back the state from before the entry, which
   leaves nothing of the exit, it first hands hv's wiring what it knew of the exit (`Reentry::refused`): why, the
   exit's code and words, the guest's RIP at the exit and its registers as the pipeline left them, and the bytes that
-  it fetched at RIP. It does the same for an exit that the pipeline reports as unsupported. hv logs the root's as it
+  it fetched at RIP, with whether the pipeline asked for them (`Block::needs_bytes`), since it fetches none
+  otherwise. It does the same for an exit that the pipeline reports as unsupported. hv logs the root's as it
   stops ([refusal](svm-events-and-paging.md#instruction-lengths-and-operands-without-next-rip)).
 - A machine check while GIF is 0 waits if the CPU can hold it, and otherwise shuts the CPU down (Table 15-10). One
   that waited is taken right after VMRUN, in the guest. Every block intercepts machine checks, which the capabilities
