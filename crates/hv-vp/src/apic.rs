@@ -151,8 +151,10 @@ pub struct Local {
     /// before it releases the side. A new side has it set, and some holds set it and then write
     /// nothing: a write access that faults, and a dispatch whose checks refuse its latches while
     /// its timer isn't due. So it's an upper bound. A hold that only reads and a sender's delivery
-    /// leave it, and the port's holds of the side, its writes among them, clear it as they mark
-    /// the side (`history::LocalHistory::clean`).
+    /// leave it. The port's holds of the side, its writes among them, clear it as they mark the side
+    /// (`history::LocalHistory::clean`), but the finalized scan's holds
+    /// (`directory::slot::Slot::assert_at`) mark the side and leave the bit: the lock needs it set
+    /// only while the clock is dirty, which the mark clears.
     pub dirty: bool,
 }
 
