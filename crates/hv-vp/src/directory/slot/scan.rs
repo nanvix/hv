@@ -10,11 +10,9 @@
 
 use vstd::prelude::*;
 
-#[cfg(verus_only)]
-use hv_spec::abi::apic::{irr, vlapic_events};
 use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
-use hv_spec::state::{IrqSource, Vp};
+use hv_spec::state::IrqSource;
 use hv_vlapic::local::PinReceipt;
 use hv_vlapic::vlapic::Destination;
 
@@ -24,20 +22,16 @@ use crate::apic::history::LocalHistory;
 #[cfg(verus_only)]
 use crate::apic::history::keeps;
 #[cfg(verus_only)]
-use crate::apic::regs::fold::lemma_side_regs;
-#[cfg(verus_only)]
 use crate::apic::send::Sender;
 use crate::apic::send::{Entries, Pend, Receipt};
-#[cfg(verus_only)]
-use crate::apic::state::model::{lemma_apic_of, lemma_holds_reads};
 #[cfg(verus_only)]
 use crate::apic::view_of;
 use crate::directory::interrupt::Route;
 #[cfg(verus_only)]
-use crate::directory::slot::addressed::spec::{agrees, at};
-#[cfg(verus_only)]
 use crate::directory::{MAX_VPS, spec::key};
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -113,27 +107,16 @@ impl<R, M: Records<R>> Slot<R, M> {
             },
         };
         proof {
-            crate::apic::proofs::lemma_tied_view(l);
-            l.vlapic.lemma_wf();
-            l.vlapic.lemma_ids();
-            // The lock keeps the side tied to its events, with a well-formed vLAPIC, so every VP
-            // that the side overlays reads it back.
-            let b = view_of(Some(l))->Some_0;
-            assert forall|v: Vp| #[trigger] agrees(at(v, b), b) by {
-                let x = at(v, b);
-                lemma_side_regs(v.regs, b);
-                lemma_holds_reads(x.regs, b);
-                assert(vlapic_events(x.events) =~= b.events);
-                assert(vlapic_events(b.events) =~= b.events);
-                assert(irr(x.events) =~= irr(b.events));
-                lemma_apic_of(x, b);
-            }
+            proofs::lemma_formed(l);
         }
         if !l.vlapic.is_destination(route.destination()) {
             handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
             return (Some(Receipt::NotNamed), Tracked((found, found)), Ghost(None));
         }
         let ghost first = l;
+        proof {
+            crate::apic::proofs::lemma_tied_view(first);
+        }
         let (took, actual) = match route {
             Route::Bus { pend: Pend::Fixed { vector, level }, .. } => (
                 l.pend_fixed(vector, level, Ghost(vp), Ghost(Sender::Vmm)),
