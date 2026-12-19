@@ -569,9 +569,11 @@ flowchart LR
 - **Only the root vCPUs in the MADT.** The MADT copy drops the local APIC and local x2APIC structures of every
   processor that isn't a root vCPU, such as the SMT siblings that hv starts once and then parks while SMT is off; with
   SMT on, they're root vCPUs and stay. Its list of root vCPUs, by x2APIC ID, is the one that the ICR intercept uses,
-  with one exception in v0: it still lists a root CPU that hv failed to start. That CPU runs no root vCPU, so an INIT
-  or SIPI to it starts nothing, and Linux gives up on it after its start-up timeout. Every other structure stays as it
-  is, so the root sees the physical APIC IDs.
+  with one exception in v0: it still lists a CPU with the root role that came online but doesn't run guests, because
+  it isn't in the backend's operation or the bootstrap processor left it out of the shared capabilities
+  (`RootBackend::runs_guests`). That CPU runs no root vCPU, so an INIT or SIPI to it starts nothing, and Linux gives
+  up on it after its start-up timeout. A CPU with the root role that doesn't come online stops hv's boot instead
+  ([above](#starting-hvs-cpus)). Every other structure stays as it is, so the root sees the physical APIC IDs.
 - **Validated table addresses.** Every firmware table in the view, whether the root's RSDT and XSDT list it or
   the FADT points at it as the DSDT or the FACS, lies whole within one of the memory map's ACPI regions, with a
   valid checksum if it has one. Otherwise hv stops the boot: in v0 it refuses an invalid table rather than leave it
