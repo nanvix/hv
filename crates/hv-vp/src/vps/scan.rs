@@ -34,6 +34,8 @@ use crate::directory::slot::Received;
 use crate::directory::slot::scan::spec::routed;
 
 #[cfg(verus_keep_ghost)]
+pub mod account;
+#[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;

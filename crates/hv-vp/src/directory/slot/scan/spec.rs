@@ -5,10 +5,12 @@ use vstd::prelude::*;
 use vstd::tokens::InstanceId;
 
 use hv_spec::prim::VpRef;
+use hv_spec::state::Vp;
 use hv_vlapic::local::PinReceipt;
 use hv_vlapic::vlapic::Destination;
 
 use super::super::Received;
+use super::super::addressed::spec::{agrees, at};
 use super::super::spec::at_receiver;
 use crate::apic::pin::spec::held as pulse_held;
 use crate::apic::send::spec::receipt;
@@ -89,6 +91,14 @@ pub open spec fn held(
 pub open spec fn sourced_entries(entries: Entries, p: nat) -> bool {
     &&& entries.0.value() matches Some(b) ==> sourced(b.events, p)
     &&& entries.1.value() matches Some(a) ==> sourced(a.events, p)
+}
+
+/// Every VP that the APIC side at the start of `entries`, if any, overlays (`addressed::spec::at`)
+/// reads the side back: its vLAPIC, IA32_APIC_BASE, IA32_TSC_DEADLINE and vLAPIC events are the
+/// side's (`agrees`), as they are for a side tied to its events, with a well-formed vLAPIC, which
+/// the lock's invariant keeps.
+pub open spec fn formed(entries: Entries) -> bool {
+    entries.0.value() matches Some(b) ==> forall|v: Vp| #[trigger] agrees(at(v, b), b)
 }
 
 } // verus!

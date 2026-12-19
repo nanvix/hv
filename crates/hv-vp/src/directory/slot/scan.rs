@@ -31,6 +31,8 @@ use crate::directory::interrupt::Route;
 use crate::directory::{MAX_VPS, spec::key};
 
 #[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
@@ -76,6 +78,7 @@ impl<R, M: Records<R>> Slot<R, M> {
         ensures
             spec::held(self.apic_id(), vp, route, r.0, r.1@, r.2@),
             spec::sourced_entries(r.1@, vp.partition),
+            spec::formed(r.1@),
             (seal matches Some(t) && t.value()) ==> (r.1@.0.value() matches Some(b) && keeps(
                 mark.value(),
                 b,
@@ -103,6 +106,9 @@ impl<R, M: Records<R>> Slot<R, M> {
                 return (None, Tracked((found, found)), Ghost(None));
             },
         };
+        proof {
+            proofs::lemma_formed(l);
+        }
         if !l.vlapic.is_destination(route.destination()) {
             handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
             return (Some(Receipt::NotNamed), Tracked((found, found)), Ghost(None));
