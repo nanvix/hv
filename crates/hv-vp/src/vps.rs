@@ -3421,3 +3421,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 }
 
 } // verus!
+
+// Last in the crate: Verus orders a module's declarations by a walk of the crate's call graph, and
+// the scan's specs, declared under `vps::interrupt`, moved the declarations of the port's other
+// proofs enough to break `set_page_msrs` (#2487). Declared last, they leave those proofs under 70%
+// of their budget.
+pub mod scan;
