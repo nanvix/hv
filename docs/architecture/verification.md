@@ -283,10 +283,11 @@ T4's clause, that VPID tags are reused only after every CPU has invalidated them
 nested roots, and hv-hwspec's `vpids_within` lemmas tie it to VMX's combined mappings. hv-vp's dispatch is proven to
 enter a VP with its tag dropped from `linear` wherever the flush rule finds the VP stale, the VPID formula to give
 no two VPs of a partition the same VPID, and CreateVp to build each VP's record with its formula's VPID, current on
-no CPU; that the VP keeps that VPID for its life is tested and argued, not proven (#2584). That the rule catches
-every VP whose translations on the CPU under its tag aren't its own and current is argued, not proven: it relates
-each CPU's translations to every VP's record, which needs a per-CPU ghost record kept through the slots' run-owner
-protocol, and a mistake there could only confuse one partition's VPs about their own memory
+no CPU, once it's told that VPs take VPIDs of their own (under VMX, the backend's constant tells it so, by
+construction); that the VP keeps that VPID for its life is tested and argued, not proven (#2584). That the rule
+catches every VP whose translations on the CPU under its tag aren't its own and current is argued, not proven: it
+relates each CPU's translations to every VP's record, which needs a per-CPU ghost record kept through the slots'
+run-owner protocol, and a mistake there could only confuse one partition's VPs about their own memory
 ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
 
 VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table
