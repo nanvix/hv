@@ -463,9 +463,10 @@ stateDiagram-v2
   identifier again or are 255 identifiers apart, use a VPID only under their own partition's EPT root, which hv
   reuses only after the retire protocol has invalidated it on every CPU (T4). The proofs show that a dispatch enters
   with the VP's VPID dropped from the CPU's guest-linear tags (`Processor::linear`) wherever the rule finds the VP
-  stale, and that no two VPs of a partition take the same VPID; that the CPU's translations under a VP's VPID are
-  then the VP's own and current is argued, not proven
-  ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
+  stale, and that the formula gives no two VPs of a partition the same VPID. That CreateVp gives each VP its
+  formula's VPID and a record that no CPU's translations are current for, and that the VP keeps that VPID, is
+  tested and argued, not proven, and so is that the CPU's translations under a VP's VPID are then the VP's own and
+  current ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
 - Partitions don't rely on the VPID to stay apart: the CPU tags guest-physical translations with the partition's
   EPT root (the EPTRTA) alone, and combined translations with the VPID and the EPTRTA, and an EPT root is reused
   only after the retire protocol has invalidated it on every CPU (T4). So the VPs of partitions 255 identifiers
