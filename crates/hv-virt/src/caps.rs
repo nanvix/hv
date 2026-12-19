@@ -88,13 +88,22 @@ impl Intercepts {
     /// hidden from children (hv injects #GP). CR8 accesses exit too, so that a child never reads or
     /// sets the CPU's TPR, which belongs to the root. HLT exits as well, so that hv completes it
     /// and the VMM, which owns a child's halts, learns of each one (`X64_HALT`): a child's VP never
-    /// halts in its control block. MONITOR and MWAIT exit too, and raise #UD, as on a processor
-    /// without them, since a child's CPUID hides them, so no child takes its CPU out of C0 itself:
-    /// on AMD's Family 17h and Hygon's Family 18h processors, a thread that leaves C0 lets its SMT
-    /// sibling use the return predictions that it left (CVE-2022-27672).
+    /// halts in its control block. MONITOR and MWAIT exit too (`idle_exits`).
     pub open spec fn spec_child_safe(self) -> bool {
-        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.hlt && self.mwait
-            && self.monitor && self.exceptions & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
+        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.hlt
+            && self.idle_exits() && self.exceptions & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
+    }
+
+    /// MONITOR and MWAIT exit (VMX: MONITOR and MWAIT exiting; SVM: their intercepts, which catch
+    /// MONITORX and MWAITX too), and hv raises #UD for them in a child, as on a processor without
+    /// them, since a child's CPUID hides them: so no child takes its CPU out of C0 itself. On AMD's
+    /// Family 17h and Hygon's Family 18h processors, a thread that leaves C0 lets its SMT sibling
+    /// use the return predictions that it left (CVE-2022-27672). Opaque, so that the proofs that
+    /// only carry a child's intercepts, as hv-vp's run loop does, don't unfold it: only `for_child`
+    /// and `child_safe` reveal it.
+    #[verifier::opaque]
+    pub open spec fn idle_exits(self) -> bool {
+        self.mwait && self.monitor
     }
 
     #[verifier::when_used_as_spec(spec_child_safe)]
@@ -102,6 +111,9 @@ impl Intercepts {
         ensures
             r == self.child_safe(),
     {
+        proof {
+            reveal(Intercepts::idle_exits);
+        }
         self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.hlt && self.mwait
             && self.monitor && self.exceptions & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
     }
@@ -126,6 +138,7 @@ impl Intercepts {
     {
         proof {
             proofs::lemma_add_child_exceptions(self.exceptions);
+            reveal(Intercepts::idle_exits);
         }
         Intercepts {
             external_interrupt: true,
