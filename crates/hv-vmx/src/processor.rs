@@ -526,7 +526,8 @@ impl Cpu {
     /// where it's an NMI, whose handler doesn't run yet (`spec::unblocked`), as hv-svm's put-back
     /// does. The exit is unsupported, with reason `u32::MAX`. hv's statistics count `reason`
     /// instead: the processor's exit reason, or 0 where the shadow failed the checks, so that no
-    /// exit reached it.
+    /// exit reached it. The VMCS's model stays as the run left it (`Vmcs::held`): it's the VMCS's,
+    /// which keeps what the run wrote, not the shadow's.
     fn restore(
         &self,
         block: &mut Block,
@@ -578,6 +579,7 @@ impl Cpu {
                     },
                     soft_set: old(block).vmcs.soft_set,
                     launched: old(block).vmcs.launched,
+                    held: old(block).vmcs.held,
                     ..prepared.vmcs
                 },
                 launched: true,
