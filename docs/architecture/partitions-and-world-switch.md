@@ -454,9 +454,13 @@ stateDiagram-v2
   drops combined translations and needn't touch guest-physical ones) unless the VP last ran on this CPU and, since
   then, hasn't had its registers or state set by a call. Such a call can change the VP's paging state (CR3, for
   example) without the invalidation that the guest's own change would bring, and a VM entry doesn't invalidate
-  either. The other VPs that ran on the CPU meanwhile don't matter: they cached under other VPIDs, or under another
-  partition's EPT root. Under the shared tag, the dispatch also invalidates it where another VP ran on the CPU last.
-  So no VP runs with another VP's translations, nor with stale ones of its own.
+  either, so each such call leaves the VP current on no CPU, which the proofs check of the setters of its registers,
+  its XSAVE state and its activity. A write of hv's own PIC-origin register keeps it, and so do the VP's other writes
+  from outside, none of which reaches its paging state: its TSC sets its partition's offset, its partition's page
+  MSRs are the partition's, and a stage B VP's APIC registers are its virtual local APIC's. The other VPs that ran on
+  the CPU meanwhile don't matter: they cached under other VPIDs, or under another partition's EPT root. Under the
+  shared tag, the dispatch also invalidates it where another VP ran on the CPU last. So no VP runs with another VP's
+  translations, nor with stale ones of its own.
 - A VPID passes to another VP in two ways, and each CPU drops its old translations under the VPID and the nested
   root before the new VP uses them there. A VP that is deleted and created again counts as a new one: its first
   dispatch on each CPU invalidates its VPID there before it runs. And another partition's VPs, those that take the

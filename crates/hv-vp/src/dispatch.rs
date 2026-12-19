@@ -107,8 +107,9 @@ pub enum Refusal {
 impl Binding {
     /// The CPU may hold guest-linear translations under the tag of the VP of key `key`, which last
     /// ran on `last_cpu`, that aren't current for the VP: a remote TLB flush marked the VP stale
-    /// (`marked`), or the VP ran elsewhere since, or its registers were set, or, under the shared
-    /// tag (`!own`), another VP ran on the CPU last. Under a tag of its own (`own`), the
+    /// (`marked`), or the VP ran elsewhere since, or its registers were set, which leaves its
+    /// `last_cpu` none (`vps::regs::set`, `regs::activate`, `vps::xsave::set_state`), or, under
+    /// the shared tag (`!own`), another VP ran on the CPU last. Under a tag of its own (`own`), the
     /// guest-linear translations that other VPs cached on the CPU since are none that the VP can
     /// use: none of its partition's VPs has the tag, and another partition's carry that partition's
     /// nested root. That needs a tag that no other VP of the partition has; that stays the VP's for
