@@ -11,6 +11,7 @@
 //! deposit_mib = 1024          # the most the root may deposit, in MiB (1/64 of its RAM by default)
 //! partitions = 256            # the most partitions, the root's included (256 by default)
 //! panic_seconds = 30          # how long hv shows its panic screen before it resets (30 by default)
+//! smt = false                 # a root vCPU on every hardware thread: see below
 //! unsafe_vtd_without_catch_all = false  # development only, unsafe: see below
 //! unsafe_unlocked_platform = false      # development only, unsafe: see below
 //!
@@ -33,6 +34,13 @@
 //! which resets at once, to 65535. The file is UTF-8, possibly with a
 //! byte-order mark, in the TOML subset of [`crate::toml`]. Unknown and repeated tables and keys
 //! are errors.
+//!
+//! `smt = true` runs a root vCPU on every hardware thread, and so the root and its children, where
+//! by default hv runs one on a single thread of each core and parks the others after starting them
+//! once. Two partitions' VPs may then run at once on the threads of one core, which share its
+//! caches, buffers, and branch predictors, so isolation between them rests on the root's core
+//! scheduling: hvctl starts each partition's VMM under a core-scheduling cookie of its own
+//! (docs/threat-model.md). hv logs a warning on every boot with it, whatever `log` says.
 //!
 //! `unsafe_vtd_without_catch_all = true` is for development platforms only, such as QEMU, whose
 //! DMAR lists every device in a VT-d unit's device scope. It weakens hv's protections: hv then
@@ -87,6 +95,8 @@ pub struct Hv {
     pub partitions: u32,
     /// How long hv shows its panic screen before it resets the platform, in seconds.
     pub panic_seconds: u16,
+    /// Whether every hardware thread runs a root vCPU, SMT siblings included.
+    pub smt: bool,
     /// Whether hv starts when no VT-d unit has INCLUDE_PCI_ALL set: development only, and unsafe.
     pub unsafe_vtd_without_catch_all: bool,
     /// Whether hv starts when it can't tell that firmware closed the platform's lock bits:
@@ -198,6 +208,7 @@ struct Draft {
     deposit_mib: Option<u32>,
     partitions: Option<u32>,
     panic_seconds: Option<u16>,
+    smt: Option<bool>,
     unsafe_vtd_without_catch_all: Option<bool>,
     unsafe_unlocked_platform: Option<bool>,
     kernel: Option<String>,
@@ -234,6 +245,11 @@ impl Draft {
             "hv.deposit_mib" => put(&mut self.deposit_mib, &name, mebibytes(value)),
             "hv.partitions" => put(&mut self.partitions, &name, partitions(value)),
             "hv.panic_seconds" => put(&mut self.panic_seconds, &name, seconds(value)),
+            "hv.smt" => put(
+                &mut self.smt,
+                &name,
+                boolean(value).ok_or("`true` or `false`"),
+            ),
             "hv.unsafe_vtd_without_catch_all" => put(
                 &mut self.unsafe_vtd_without_catch_all,
                 &name,
@@ -284,6 +300,7 @@ impl Draft {
                 deposit_mib: self.deposit_mib,
                 partitions: self.partitions.unwrap_or(DEFAULT_PARTITIONS),
                 panic_seconds: self.panic_seconds.unwrap_or(DEFAULT_PANIC_SECONDS),
+                smt: self.smt.unwrap_or(false),
                 unsafe_vtd_without_catch_all: self.unsafe_vtd_without_catch_all.unwrap_or(false),
                 unsafe_unlocked_platform: self.unsafe_unlocked_platform.unwrap_or(false),
             },

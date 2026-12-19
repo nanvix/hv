@@ -31,7 +31,7 @@
 pub const BOOT_INFO_MAGIC: u64 = u64::from_le_bytes(*b"hvbootin");
 
 /// [`BootInfo::version`] of the layout in this module.
-pub const BOOT_INFO_VERSION: u32 = 5;
+pub const BOOT_INFO_VERSION: u32 = 6;
 
 /// The UEFI page size: the unit of memory-map descriptors and of hvloader's allocations.
 pub const PAGE_SIZE: u64 = 4096;
@@ -88,6 +88,8 @@ pub struct BootInfo {
     pub root: RootPayloads,
     /// Development-only settings that weaken hv's protections.
     pub unsafe_settings: UnsafeSettings,
+    /// Settings that choose how hv runs.
+    pub settings: Settings,
 }
 
 /// A physical memory range, `[base, base + size)`.
@@ -327,6 +329,23 @@ impl UnsafeSettings {
     pub const UNLOCKED_PLATFORM: u32 = 1 << 1;
 }
 
+/// Settings from `hv.toml` that choose how hv runs. Every flag is clear by default.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// The flags that `hv.toml` set, from the constants below; the other bits are zero.
+    pub flags: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+impl Settings {
+    /// `smt` in `hv.toml`: every hardware thread runs a root vCPU, the SMT siblings included,
+    /// instead of one thread per core while hv parks the others. Isolation between the partitions
+    /// that a core's threads run then rests on the root's core scheduling.
+    pub const SMT: u32 = 1 << 0;
+}
+
 const _: () = {
     assert!(size_of::<PhysRange>() == 16);
     assert!(size_of::<Console>() == 8);
@@ -338,6 +357,7 @@ const _: () = {
     assert!(size_of::<EntryState>() == 48);
     assert!(size_of::<RootPayloads>() == 48);
     assert!(size_of::<UnsafeSettings>() == 8);
-    assert!(size_of::<BootInfo>() == 304);
+    assert!(size_of::<Settings>() == 8);
+    assert!(size_of::<BootInfo>() == 312);
     assert!(align_of::<BootInfo>() == 8);
 };

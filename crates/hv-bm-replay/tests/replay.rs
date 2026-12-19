@@ -5,7 +5,8 @@
 
 use hv_abi::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, EntryState, FirmwareTables, Framebuffer,
-    HvMemory, LogLevel, MemoryMap, PERSISTENT_LOG_PAGES, PhysRange, RootPayloads, UnsafeSettings,
+    HvMemory, LogLevel, MemoryMap, PERSISTENT_LOG_PAGES, PhysRange, RootPayloads, Settings,
+    UnsafeSettings,
 };
 use hv_bm_format::bootinfo::{self, Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit, Writer};
 use hv_bm_replay::{Census, Replay, Verdict, replay};
@@ -113,6 +114,7 @@ fn platform() -> Platform {
             cmdline: range(0xf0_0000, 9),
         },
         unsafe_settings: UnsafeSettings::default(),
+        settings: Settings::default(),
     };
     Platform {
         native: false,

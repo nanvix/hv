@@ -7,7 +7,8 @@ use std::string::ToString;
 use std::vec::Vec;
 
 use super::{
-    More, NoSmtLevel, apic_id_from_cpuid, list, runs_root, runs_root_with, thread_bits_from_cpuid,
+    More, NoSmtLevel, apic_id_from_cpuid, list, runs_root, runs_root_smt, runs_root_with,
+    thread_bits_from_cpuid,
 };
 
 /// Leaf 0x0B's ECX for subleaf 0 when its level is the SMT level, type 1 (SDM Vol. 2A, CPUID).
@@ -72,6 +73,15 @@ fn with_an_unknown_topology_only_the_bootstrap_processor_runs_a_root_vcpu() {
 #[test]
 fn with_a_known_topology_the_rule_is_runs_roots() {
     assert!((0..8).all(|id| runs_root_with(id, 1, Some(1)) == runs_root(id, 1, 1)));
+}
+
+#[test]
+fn with_smt_on_every_cpu_runs_a_root_vcpu() {
+    // Four cores of two threads each, and a topology that CPUID doesn't give.
+    for bits in [Some(1), None] {
+        assert!((0..8).all(|id| runs_root_smt(id, 3, bits, true)));
+        assert!((0..8).all(|id| runs_root_smt(id, 3, bits, false) == runs_root_with(id, 3, bits)));
+    }
 }
 
 /// `list`'s CPUs and how many more processors there were, with room for `cap` CPUs.
