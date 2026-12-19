@@ -67,21 +67,30 @@ signature is a transient read: the same bytes, read twice a moment apart through
 once wrong and once right. A stop shows it in one of two ways:
 - hv stops with an unsupported root exit, `exit Unsupported { reason: <code> }` for an instruction exit, such as 124
   (an MSR exit) or 129 (VMMCALL), whose record (`the run gave up: the exit pipeline refused the exit; N bytes at RIP
-  ...`) shows bytes that aren't the root's instruction there, or none, and a read of the same bytes a moment later
-  gives the root's instruction, as #2551's probe showed;
+  ...`) shows bytes that aren't the root's instruction there, or none, and whose next line, hv's fetch of the same
+  bytes a moment later through the same walk and port (`the bytes at RIP a moment later: ... (they differ)`), gives
+  the root's instruction, as #2551's probe showed. hv fetches them again only in 64-bit mode, and compares them only
+  where the run fetched them for the exit; it logs the port's reason where the port refuses the second fetch. For
+  each of the two fetches, it also logs RIP's guest-physical address, whether the translation denies the fetch, and
+  the fetch's own reads, in order, page-table entries included (`the run's fetch: ...; its reads: ...` and `the
+  re-read: ...`). So the log shows whether both went through the same translation, the same addresses and
+  page-table words, and other words only at RIP, and a word that changed within one fetch shows as two words at one
+  address;
 - hv takes an exception at code that can't raise it, such as a #UD at a valid instruction or a page fault from
-  executing zeros, and the bytes at RIP, read when the exception was taken and again a moment later, differ
-  ([#2570](https://github.com/nanvix/hv/issues/2570)).
+  executing zeros, and the bytes at RIP, which hv's report reads when it takes the exception and again a moment later
+  through the same mapping, in a page that nothing writes, such as hv's read-only text, differ (`bytes at RIP a moment
+  later: ... (they differ)`, with no second line on RIP's mapping; [#2570](https://github.com/nanvix/hv/issues/2570)).
 
 Bytes that aren't the instruction, or an exception at valid code, aren't the signature on their own. A stop whose log
 gives the fetch port's reason for refusing a read doesn't count as the platform's; nor does one whose bytes a write
-of the guest's could explain, since the root may rewrite an instruction between its exit and the fetch
+could explain: the root may rewrite an instruction between its exit and the fetch
 ([stability](architecture/svm-events-and-paging.md#instruction-lengths-and-operands-without-next-rip)), as Linux's
-`text_poke` does; and a regression in hv's fetch would look the same. Without a transient read, the stop is
-unclassified: it's run again on a quieter host, and investigated as a possible bug in hv. With one, the run breaks
-the platform assumption that all of hv's guarantees rest on, so hv's behavior in it isn't defined, and it counts as
-evidence neither way: it's the platform's, and it's run again on a quieter host. #2551's loaded runs of
-`svm-child-azurelinux` caught it twice, both with other agents' builds and Verus jobs beside the scenario's own.
+`text_poke` does, and hv's other CPUs run until hv stops them, after the exception's first read. A regression in
+hv's fetch would look the same too. Without a transient read, the stop is unclassified: it's run again on a quieter
+host, and investigated as a possible bug in hv. With one, the run breaks the platform assumption that all of hv's
+guarantees rest on, so hv's behavior in it isn't defined, and it counts as evidence neither way: it's the platform's,
+and it's run again on a quieter host. #2551's loaded runs of `svm-child-azurelinux` caught it twice, both with other
+agents' builds and Verus jobs beside the scenario's own.
 
 **QEMU's AMD IOMMU.** Since QEMU 10.2, `amd-iommu` translates an emulated device's DMA only with `dma-remap=on`, which
 xtask sets, and only once software has invalidated the device's device table entry (INVALIDATE_DEVTAB_ENTRY), which an
@@ -198,7 +207,7 @@ their own.
 | `vendor-refusal` | `svm-backend` | hv picks the root's backend by the processor's vendor (#2143): on TCG's CPU given the vendor "CentaurHauls", which keeps its SVM and nested paging, every CPU enables SVM, but hv names the vendor, runs no root, and exits with 0x10, as in `boot-smoke`. Under TCG |
 | `svm-guest` | `svm-backend` | As in `svm-smoke`, then every CPU runs a trivial real-mode guest through the VMRUN trampoline (`test-svm`), on nested page tables that map only its code page: gated once, kicked by its own CPU once, which makes it exit with an NMI before its first instruction, then run to its CPUID and to its VMMCALL, with every mitigation that the CPU supports, after the CPU's mitigations are settled. Where the CPU takes a guest IA32_SPEC_CTRL other than hv's, the guest reads the value that its entry loaded, writes another, which its exit saves while hv gets its own back, and reads that one after its next entry. TCG's MSR takes no write, so CI doesn't run that check; WHPX's CPU doesn't list the MSR and doesn't keep its values, so there a round of those runs that lost values to 0 goes again, and the test reports WHPX's losses as its limit ([SVM backend](architecture/svm-backend.md#scenarios-and-ci)). In CI under TCG; on the development host under WHPX, on an AMD host |
 | `amdvi-boot` | `vtd-iommu` | On q35 with QEMU's AMD IOMMU (`iommu = "amd"`), on two CPUs with SVM, hv picks AMD-Vi from the IVRS, checks the IOMMU's PCI function through the configuration ports and its ECAM page, takes its read-only capability block, which stays unlocked, with `unsafe_unlocked_platform`'s warning, and brings the IOMMU up with the root identity domain, which hides the function from the root. With test-root, on a CPU whose vendor picks SVM, hv's root test guest then runs as the root over the domain, as in svm-root-smoke, and checks that it can't reach the function: no function on bus 0 has an IOMMU's class through the ports or ECAM, and the function reads all ones through the ports, in every doubleword, with CONFIG_ADDRESS reading back as written, in each byte and word of CONFIG_DATA at its first register, and in AMD's extended form of CONFIG_ADDRESS, and through its ECAM page, before and after the guest writes it through the ports, among those writes a value for its command register that hv picks to differ from the register's. The guest says so on COM2, then writes the function's command register through its ECAM page, which faults: before hv's fatal path ends the run with 0x11, as for any root failure, a test-root-only hook in hv reads the command register back itself, and the scenario checks that it holds its value from before the root ran, so that a build that forwarded the root's port writes fails. In CI under TCG |
-| `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT. The world case's child reaches its VMM with a GPA_INTERCEPT of the right access type: a write for its store to a page that it may only read, and an execute for its fetch from a page that it may read and write, but not execute |
+| `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT. The world case's child reaches its VMM with a GPA_INTERCEPT of the right access type: a write for its store to a page that it may only read, and an execute for its fetch from a page that it may read and write, but not execute. The encls case passes only where the processor has SGX1 and lets hv intercept ENCLS, and skips elsewhere, as under KVM's nested VMX |
 | `vmx-root-payloads-smt` | `root-test-payloads` | The same on four cores of two threads each, where hv parks one thread of each core and the root runs on the other |
 | `vmx-root-payloads-no-spec-ctrl` | `root-test-payloads` | The same on CPUs that hide IA32_SPEC_CTRL (`kvm-cpu-flags`), where hv leaves the MSR alone and says so. KVM runs only, on Intel's CPUs |
 | `svm-root-payloads` | `svm-backend` | As `vmx-root-payloads`, with the root under SVM in hv's default build, which picks SVM on AMD's processors, and AMD's expectations where they differ: IA32_MISC_ENABLE and IA32_BIOS_UPDT_TRIG are Intel's, so they raise #GP, while hv drops the writes to AMD's microcode loader; IA32_DEBUGCTL takes BTF alone; SVM's nested page faults give the memory messages no guest-linear address; TranslateGva's walk through a PML4E with bit 8 set, which AMD's processors reserve, fails with INVALID_PAGE_TABLE_FLAGS, where Intel's ignore the bit; the `child_mtrr` case's child reads SYSCFG as 0, where under VMX its read raises #GP; and the `hypercall_page` case's VP calls hv with VMMCALL, the instruction that hv writes in its hypercall page there, rather than VMCALL. The world case's checks pass too, through DispatchVp over `hv-svm`, those that only SVM runs among them: its VP sets STAR's bits 31:0 and runs again, and SetVpRegisters sets them too, where under VMX it refuses them and the VP's own WRMSR raises #GP, but under KVM's nested VMX, which takes them. Its VP also runs on two CPUs in turn, a fetch from a page without the execute right reaches the VMM, and the SYSCALL MSRs that the VP writes read back, SFMASK included, as under VMX. Under WHPX on an AMD host, and on the KVM lane's AMD jobs ([CI](ci.md#the-kvm-lane)) |

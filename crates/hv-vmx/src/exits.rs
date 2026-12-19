@@ -237,6 +237,9 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         49 => Exit::NestedMisconfig { gpa: raw.guest_physical },
         54 => when(c.proc2 & 0x40 != 0, Exit::Wbinvd, unsupported),
         55 => Exit::Xsetbv,
+        // ENCLS, which a root VP's VMCS intercepts where the processor allows it, and which hv
+        // refuses as it does the VMX instructions, with #UD.
+        60 => when(c.proc2 & 0x8000 != 0, Exit::VirtInstruction, unsupported),
         _ => unsupported,
     }
 }

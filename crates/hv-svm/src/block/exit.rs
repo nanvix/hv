@@ -433,9 +433,17 @@ impl Block {
 
     /// What the run path knows of the block's exit, with which it ends unsupported for `why`, after
     /// an entry that stepped the guest if `stepped`, where the guest's RIP at the exit was `rip`,
-    /// with the bytes `fetched` at RIP (`Refused`): the exit's words, and the guest's registers as
-    /// the exit pipeline left them.
-    pub fn refused(&self, why: Refusal, stepped: bool, rip: u64, fetched: Fetched) -> Refused {
+    /// with the bytes `fetched` at RIP, which the run fetched if the exit pipeline asked for them,
+    /// `asked` (`Refused`): the exit's words, and the guest's registers as the exit pipeline left
+    /// them.
+    pub fn refused(
+        &self,
+        why: Refusal,
+        stepped: bool,
+        rip: u64,
+        asked: bool,
+        fetched: Fetched,
+    ) -> Refused {
         proof {
             use_type_invariant(self);
         }
@@ -464,6 +472,7 @@ impl Block {
             cr3: self.reg(Reg::Cr3),
             cr4: self.reg(Reg::Cr4),
             efer: self.reg(Reg::Efer),
+            asked,
             fetched,
         }
     }

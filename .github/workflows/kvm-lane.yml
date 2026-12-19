@@ -65,11 +65,11 @@ env:
   # The lists. boot-smoke and smp-smoke are the firmware's and the boot's baselines. The root
   # payloads take `nested=kvm` under KVM, where MONITOR's leaf passes through (#1753).
   # svm-root-dma-isolation needs the AMD jobs' own QEMU (below).
-  VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt root-dma-isolation' }}
-  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-dma-isolation' }}
+  VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt root-dma-isolation exception-ud' }}
+  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-dma-isolation exception-ud' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux svm-root-payloads svm-root-dma-isolation svm-child-azurelinux
+  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux svm-root-payloads svm-root-dma-isolation svm-child-azurelinux exception-ud
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, and children-4x boot
   # minimal Linux children, and wait longer under KVM (kvm-timeout-secs). child-linux-hv1 stays
   # non-blocking while one runner model's slow exits keep its child from coming up (docs/ci.md).
