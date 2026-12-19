@@ -75,6 +75,16 @@ A `[root]` scenario's root skips Linux's boot-time check that the PIT's ticks re
 (`no_timer_check`): under nested virtualization on a loaded host, QEMU's ticks can come too late for the check,
 and the root then panics although the route works. The bare-metal image (`cargo xtask image usb`) keeps the check.
 
+The SVM scenarios that run under WHPX on an AMD host can fail on the platform itself when the host's CPUs are
+saturated: the platform below hv can show hv a page's contents as other bytes for a moment, so hv may stop with an
+unsupported root exit whose logged bytes aren't the root's instruction, or take an exception at code that can't
+raise it; where it hits hv's own code or data, hv's behavior isn't defined. Such a stop is the platform's only with a
+transient read, the same bytes read twice a moment apart through the same translation, once wrong and once right;
+without one, or with a refusal that the fetch port logs, or with a guest write that could explain the bytes, it's
+unclassified, run again on a quieter host, and investigated as a possible bug in hv (docs/testing.md, "Wrong reads
+under nested WHPX"; [#2551](https://github.com/nanvix/hv/issues/2551)). `svm-child-azurelinux` beside a Verus job
+hit it.
+
 ## Drivers in the root
 
 A `[root]` scenario can run a test driver in the root without a new root image: its `[root] cmdline` has systemd

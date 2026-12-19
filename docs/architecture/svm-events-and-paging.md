@@ -35,7 +35,12 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
   of the exit before it puts the state back, so for the root's, which stops hv, hv logs the exit's code and
   EXITINFO words, the root's CS:RIP and code size, an MSR exit's MSR and direction, why the run gave up, the bytes
   that it fetched and what they decode to, and, where the root's fetch port refused its last read, the word's
-  address and why: no NPT leaf there, a write-combining leaf, or memory that isn't the root's RAM.
+  address and why: no NPT leaf there, a write-combining leaf, or memory that isn't the root's RAM. In the nested WHPX
+  setup, on an AMD host whose CPUs are saturated, the platform below hv can show the fetch other bytes than the
+  root's for a moment. Where that hits the root's fetch, bytes that aren't an instruction of the exit's kind are
+  refused, the exit is unsupported, and hv stops the root and logs them; bytes that are one are completed on the
+  root's state, as an older instruction would be. A stop is the platform's only where the same bytes read as the
+  root's a moment later through the same translation ([testing](../testing.md), "Wrong reads under nested WHPX").
 - **Checks that the intercept comes before:** some intercepts precede an invalid LOCK's #UD, or the checks of the
   CPL and of virtual-8086 mode, which VMX makes before its exits (Table 15-7; hv-hwspec's
   `svm::intercepts::lock_may_exit` and `privilege_may_exit`). For an instruction that hv completes, the backend
