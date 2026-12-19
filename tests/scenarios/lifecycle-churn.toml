@@ -26,6 +26,7 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 [esp.files]
 'hv-test/driver.sh' = "tests/scenarios/lifecycle-churn/driver.sh"
 'hv-test/churn.toml' = "tests/scenarios/lifecycle-churn/churn.toml"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
 
 [esp.payloads]
 'hv-test/child-payload.bin' = "child-payload"

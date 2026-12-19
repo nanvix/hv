@@ -51,6 +51,28 @@ pub enum Error {
     FirmwareQueue { iqa: u64, head: u64, tail: u64 },
 }
 
+/// The checks of a unit's capabilities `caps` that `Unit::start` makes before it changes the
+/// unit's state, in its order: what hv requires of every unit (`Caps::check`), then
+/// fault-recording registers in the page of registers that hv maps, which it returns. Tools make
+/// them on capabilities read elsewhere, such as a record of the unit's registers.
+pub fn check(caps: &Caps) -> (r: Result<Records, Error>)
+    ensures
+        r matches Ok(records) ==> {
+            &&& supported(*caps)
+            &&& records.wf()
+            &&& records.spec_offset() == caps.fro
+            &&& records.spec_count() == caps.nfr
+        },
+{
+    if let Err(e) = caps.check() {
+        return Err(Error::Unsupported(e));
+    }
+    match Records::new(caps) {
+        Some(records) => Ok(records),
+        None => Err(Error::FaultRecords),
+    }
+}
+
 /// A unit that translates with hv's root table and invalidates through hv's queue.
 pub struct Unit<B: Bus, M: TableMem> {
     regs: Regs<B>,
@@ -141,13 +163,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         }
         let mut regs = Regs::new(bus, haw);
         let caps = Caps::new(haw_field, regs.ver(), regs.cap(), regs.ecap());
-        if let Err(e) = caps.check() {
-            return Err(Error::Unsupported(e));
-        }
-        let records = match Records::new(&caps) {
-            Some(records) => records,
-            None => return Err(Error::FaultRecords),
-        };
+        let records = check(&caps)?;
         regs.mask_fault_events();
         drop_faults(&mut regs, &records);
         if regs.status() & IRE != 0 {

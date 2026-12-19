@@ -2,9 +2,10 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# cargo xtask image usb's test-lab options (docs/bare-metal.md): edits the root partition of the
-# USB image /out/<image> in place, with debugfs, before xtask publishes the image.
-#   usb.sh <image> [--autologin-tty1] [--ssh-key <file in /out>]
+# cargo xtask image usb's test-lab options and the stick's update key (docs/bare-metal.md): edits
+# the root partition of the USB image /out/<image> in place, with debugfs, before xtask publishes
+# the image.
+#   usb.sh <image> [--autologin-tty1] [--ssh-key <file in /out>] [--update-key <file in /out>]
 set -euo pipefail
 
 image=/out/$1
@@ -78,6 +79,23 @@ EOF
     check "$keys" "$work/authorized_keys"
 }
 
+# --update-key <file>: the stick's self-update key, /etc/hv/bm/allowed_signers, for the file's one
+# ssh-ed25519 public key, in ssh-keygen -Y verify's format.
+update_key() {
+    local dir=/etc/hv/bm
+    printf 'hv-bm-update namespaces="hv-bm-update" %s\n' "$(cat "/out/$1")" >"$work/allowed_signers"
+    edit <<EOF
+mkdir /etc/hv
+mkdir $dir
+cd $dir
+write $work/allowed_signers allowed_signers
+sif allowed_signers mode 0100644
+sif allowed_signers uid 0
+sif allowed_signers gid 0
+EOF
+    check "$dir/allowed_signers" "$work/allowed_signers"
+}
+
 while (($#)); do
     case $1 in
     --autologin-tty1) autologin ;;
@@ -85,8 +103,12 @@ while (($#)); do
         ssh_key "$2"
         shift
         ;;
+    --update-key)
+        update_key "$2"
+        shift
+        ;;
     *)
-        echo "usage: usb.sh <image> [--autologin-tty1] [--ssh-key <file>]" >&2
+        echo "usage: usb.sh <image> [--autologin-tty1] [--ssh-key <file>] [--update-key <file>]" >&2
         exit 2
         ;;
     esac

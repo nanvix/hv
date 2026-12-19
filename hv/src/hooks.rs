@@ -7,9 +7,16 @@
 //! over from firmware; or aims a device's DMA at hv's memory, so that a scenario checks that VT-d
 //! stops it.
 
-#[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-mce"))]
+#[cfg(any(
+    feature = "test-ud",
+    feature = "test-pf",
+    feature = "test-mce",
+    feature = "test-db"
+))]
 use core::arch::asm;
-#[cfg(feature = "test-crash")]
+#[cfg(feature = "test-hang")]
+use core::sync::atomic::AtomicBool;
+#[cfg(any(feature = "test-crash", feature = "test-hang", feature = "test-db"))]
 use core::sync::atomic::Ordering;
 
 #[cfg(feature = "test-dma")]
@@ -20,10 +27,12 @@ pub mod takeover;
 #[cfg(feature = "test-gp")]
 use hv_intrinsics::msr;
 
-#[cfg(feature = "test-crash")]
-use crate::log::error;
-#[cfg(any(feature = "test-gp", feature = "test-crash"))]
+#[cfg(feature = "test-db")]
+use crate::exception::RESUMED_AT;
+#[cfg(any(feature = "test-gp", feature = "test-crash", feature = "test-db"))]
 use crate::log::info;
+#[cfg(feature = "test-crash")]
+use crate::log::{error, warning};
 #[cfg(feature = "test-crash")]
 use crate::{percpu, smp, tsc};
 
@@ -74,6 +83,142 @@ pub fn recover_general_protection() {
     info!("try_read: x2APIC DFR refused: {refused}, IA32_PAT and IA32_EFER read: {read}");
 }
 
+/// DR7's GD (bit 13), and DR7's value at reset, which enables no breakpoint.
+#[cfg(feature = "test-db")]
+const DR7_GD: u64 = 1 << 13;
+#[cfg(feature = "test-db")]
+const DR7_RESET: u64 = 0x400;
+
+/// DR6's value at reset, which hv's #DB handler writes after a general-detect #DB.
+#[cfg(feature = "test-db")]
+const DR6_RESET: u64 = 0xffff_0ff0;
+
+/// Whether the MOV of DR0 at `at`, after which DR7 and DR6 read `dr7` and `dr6`, raised a
+/// general-detect #DB that hv's handler resumed: the handler resumed one there (`RESUMED_AT`),
+/// delivering it cleared DR7.GD, and the handler wrote DR6's reset value.
+#[cfg(feature = "test-db")]
+fn resumed(at: u64, dr7: u64, dr6: u64) -> bool {
+    RESUMED_AT.load(Ordering::Relaxed) == at && dr7 & DR7_GD == 0 && dr6 == DR6_RESET
+}
+
+/// Sets DR7.GD, then writes `value` to DR0 through RAX, or with `rex` through R8, which takes a REX
+/// prefix. Gives whether the write raised a general-detect #DB that hv's handler resumed.
+#[cfg(feature = "test-db")]
+fn write_dr0(value: u64, rex: bool) -> bool {
+    let (at, dr7, dr6): (u64, u64, u64);
+    RESUMED_AT.store(0, Ordering::Relaxed);
+    // Not `nomem`, since the handler writes `RESUMED_AT`.
+    // SAFETY: GD arms only the general-detect #DB of the MOV that follows, which hv's handler
+    // resumes, and DR7 enables no breakpoint, so DR0 arms nothing.
+    unsafe {
+        if rex {
+            asm!(
+                "lea {at}, [rip + 2f]",
+                "mov dr7, {gd}",
+                "2:",
+                "mov dr0, r8",
+                "mov {dr7}, dr7",
+                "mov {dr6}, dr6",
+                gd = in(reg) DR7_RESET | DR7_GD,
+                at = out(reg) at,
+                dr7 = out(reg) dr7,
+                dr6 = out(reg) dr6,
+                in("r8") value,
+                options(nostack, preserves_flags),
+            );
+        } else {
+            asm!(
+                "lea {at}, [rip + 2f]",
+                "mov dr7, {gd}",
+                "2:",
+                "mov dr0, rax",
+                "mov {dr7}, dr7",
+                "mov {dr6}, dr6",
+                gd = in(reg) DR7_RESET | DR7_GD,
+                at = out(reg) at,
+                dr7 = out(reg) dr7,
+                dr6 = out(reg) dr6,
+                in("rax") value,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+    resumed(at, dr7, dr6)
+}
+
+/// Sets DR7.GD, then reads DR0 through RAX, or with `rex` through R8, which takes a REX prefix.
+/// Gives whether the read raised a general-detect #DB that hv's handler resumed, and what it read.
+#[cfg(feature = "test-db")]
+fn read_dr0(rex: bool) -> (bool, u64) {
+    let (at, dr7, dr6, value): (u64, u64, u64, u64);
+    RESUMED_AT.store(0, Ordering::Relaxed);
+    // Not `nomem`, since the handler writes `RESUMED_AT`.
+    // SAFETY: GD arms only the general-detect #DB of the MOV that follows, which hv's handler
+    // resumes, and reading DR0 has no side effects.
+    unsafe {
+        if rex {
+            asm!(
+                "lea {at}, [rip + 2f]",
+                "mov dr7, {gd}",
+                "2:",
+                "mov r8, dr0",
+                "mov {dr7}, dr7",
+                "mov {dr6}, dr6",
+                gd = in(reg) DR7_RESET | DR7_GD,
+                at = out(reg) at,
+                dr7 = out(reg) dr7,
+                dr6 = out(reg) dr6,
+                out("r8") value,
+                options(nostack, preserves_flags),
+            );
+        } else {
+            asm!(
+                "lea {at}, [rip + 2f]",
+                "mov dr7, {gd}",
+                "2:",
+                "mov rax, dr0",
+                "mov {dr7}, dr7",
+                "mov {dr6}, dr6",
+                gd = in(reg) DR7_RESET | DR7_GD,
+                at = out(reg) at,
+                dr7 = out(reg) dr7,
+                dr6 = out(reg) dr6,
+                out("rax") value,
+                options(nostack, preserves_flags),
+            );
+        }
+    }
+    (resumed(at, dr7, dr6), value)
+}
+
+/// Raises a general-detect #DB at four MOVs of DR0, with DR7.GD set before each: a write and a read
+/// through RAX, and a write and a read through R8, which takes a REX prefix. hv's #DB handler
+/// resumes each at the MOV (`exception::general_detect`). Logs how many were resumed so, each at
+/// its own MOV's address, and whether each read gave what the write before it wrote.
+#[cfg(feature = "test-db")]
+pub fn recover_general_detect() {
+    let first = write_dr0(0x1000, false);
+    let (second, rax) = read_dr0(false);
+    let third = write_dr0(0x2000, true);
+    let (fourth, r8) = read_dr0(true);
+    let resumed = [first, second, third, fourth]
+        .iter()
+        .filter(|&&r| r)
+        .count();
+    let kept = rax == 0x1000 && r8 == 0x2000;
+    // SAFETY: DR7 and DR0 get their values at reset back, which arm nothing.
+    unsafe {
+        asm!(
+            "mov dr7, {dr7}",
+            "mov dr0, {dr0}",
+            dr7 = in(reg) DR7_RESET,
+            dr0 = in(reg) 0u64,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    info!("general detect: {resumed} of 4 MOVs of DR0 resumed, values kept: {kept}");
+}
+
 /// Raises #UD.
 #[cfg(feature = "test-ud")]
 pub fn raise_undefined_opcode() {
@@ -98,15 +243,27 @@ pub fn raise_page_fault(address: u64) {
 
 /// Panics on the first boot of a run, the persistent log region's boot 0, after making the fatal
 /// path reset the platform instead of ending the run, so that the next boot logs the report again.
-/// The bootstrap processor calls it once the APs are online, which the panic must stop. Later boots
-/// go on.
+/// It panics in the middle of a record, whose line the report must not run on (`stop::fatal`'s
+/// first line). The bootstrap processor calls it once the APs are online, which the panic must
+/// stop. Later boots go on.
 #[cfg(feature = "test-crash")]
 pub fn crash_on_first_boot(boot: Option<u64>) {
     if boot == Some(0) {
         crate::stop::reset_in_tests();
         // As hv does right before it starts the root: the panic screen must take the screen back.
         crate::log::hand_over_screen();
-        panic!("test-crash: the first boot of the run panics on purpose");
+        warning!("test-crash: the first boot of the run panics in this record: {Panic}");
+    }
+}
+
+/// Panics when a record formats it, before the record's line ends.
+#[cfg(feature = "test-crash")]
+struct Panic;
+
+#[cfg(feature = "test-crash")]
+impl core::fmt::Display for Panic {
+    fn fmt(&self, _: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        panic!("test-crash: the first boot of the run panics on purpose")
     }
 }
 
@@ -139,11 +296,27 @@ pub fn check_stopped() {
     }
 }
 
+/// Whether this boot is the run's first, the persistent log region's boot 0, on which test-hang
+/// hangs. Later boots go on, so that they replay the watchdog's report.
+#[cfg(feature = "test-hang")]
+static FIRST_BOOT: AtomicBool = AtomicBool::new(false);
+
+/// Notes the persistent log region's boot, `boot`, before the APs start. On boot 0, test-hang's
+/// hooks hang, and the watchdog's fatal error resets the platform instead of ending the run, as on
+/// bare metal, so that the next boot replays its report.
+#[cfg(feature = "test-hang")]
+pub fn note_boot(boot: Option<u64>) {
+    if boot == Some(0) {
+        crate::stop::reset_in_tests();
+        FIRST_BOOT.store(true, Ordering::Release);
+    }
+}
+
 /// Makes CPU 1, once it's online, hang in hv as if it handled a partition's exit, with NMIs still
-/// enabled, so that the watchdog catches it.
+/// enabled, so that the watchdog catches it: on the run's first boot only.
 #[cfg(feature = "test-hang")]
 pub fn hang(cpu: &crate::percpu::PerCpu) {
-    if cpu.index == 1 {
+    if cpu.index == 1 && FIRST_BOOT.load(Ordering::Acquire) {
         crate::watchdog::enter();
         loop {
             hv_intrinsics::cpu::pause();
@@ -151,11 +324,14 @@ pub fn hang(cpu: &crate::percpu::PerCpu) {
     }
 }
 
-/// Has the bootstrap processor check the other CPUs, as a CPU in hv does, for up to 30 s: the
-/// watchdog stops hv long before, even with the longer threshold under a hypervisor (10 s), unless
-/// it fails to catch the hang.
+/// Has the bootstrap processor check the other CPUs, as a CPU in hv does, for up to 30 s, on the
+/// run's first boot: the watchdog stops hv long before, even with the longer threshold under a
+/// hypervisor (10 s), unless it fails to catch the hang.
 #[cfg(feature = "test-hang")]
 pub fn watch() {
+    if !FIRST_BOOT.load(Ordering::Acquire) {
+        return;
+    }
     let _ = crate::tsc::wait(30_000_000, || {
         crate::watchdog::check();
         false

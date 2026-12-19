@@ -1,0 +1,50 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The trampoline's switch for a run on a processor, from the processor's mitigations.
+
+use hv_hwspec::bits::bit;
+use hv_hwspec::svm::caps::SvmCaps;
+use hv_intrinsics::svm::Switch;
+use vstd::prelude::*;
+
+use super::Mitigations;
+
+verus! {
+
+/// The processor moves a guest's IA32_SPEC_CTRL itself at VMRUN and #VMEXIT, between the CPU and
+/// the VMCB's save area (2E0h), and its writes outside a guest reach only hv's copy: GuestSpecCtrl,
+/// CPUID Fn8000_000A_EDX[20], which has no enable bit.
+pub open spec fn moves_spec_ctrl(svm: SvmCaps) -> bool {
+    bit(svm.features as u64, 20)
+}
+
+/// What the trampoline does around a run of a guest, a child's if `child`, whose IA32_SPEC_CTRL is
+/// `spec_ctrl`, on a processor with mitigations `m` that moves that value itself if `moved`
+/// (`Cpu::switch`): hv's IA32_SPEC_CTRL, if `m` has one, switched with the guest's for every guest,
+/// or, where the processor moves the guest's, written after every exit; the other mitigations for
+/// children only; and IA32_DEBUGCTL unswitched, for the guest's block to fill in.
+pub open spec fn switch(m: Mitigations, moved: bool, child: bool, spec_ctrl: u64) -> Switch {
+    let host = match m.spec_ctrl {
+        Some(value) => value,
+        None => 0,
+    };
+    Switch {
+        guest_spec_ctrl: if moved {
+            host
+        } else {
+            spec_ctrl
+        },
+        host_spec_ctrl: host,
+        guest_debugctl: 0,
+        verw_selector: m.verw_selector,
+        spec_ctrl: m.spec_ctrl is Some,
+        debugctl: false,
+        clear_divider: child && m.clear_divider,
+        verw: child && m.verw,
+        fill_rsb: child && m.fill_rsb,
+        ibpb: child && m.ibpb,
+    }
+}
+
+} // verus!

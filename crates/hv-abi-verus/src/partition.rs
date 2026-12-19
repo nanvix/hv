@@ -5,6 +5,7 @@
 pub use hv_abi::partition::*;
 
 pub mod call_code;
+pub mod create_partition_input;
 pub mod partition_id;
 pub mod property;
 #[cfg(verus_keep_ghost)]

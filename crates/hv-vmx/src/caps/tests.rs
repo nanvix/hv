@@ -105,7 +105,7 @@ type Case = (fn(&mut Raw), Missing);
 
 #[test]
 fn every_requirement_is_checked() {
-    let cases: [Case; 24] = [
+    let cases: [Case; 26] = [
         (|r| r.cpuid_1_ecx &= !(1 << 5), Missing::Vmx),
         (|r| r.basic &= !(0xf << 50), Missing::Vmcs),
         (|r| r.basic |= 1 << 48, Missing::Vmcs),
@@ -150,6 +150,8 @@ fn every_requirement_is_checked() {
         (|r| r.cpuid_80000008_eax = 0, Missing::AddressWidths),
         (|r| r.cr0_fixed0 |= 1 << 16, Missing::FixedBits),
         (|r| r.cr0_fixed1 &= !0x10, Missing::FixedBits),
+        (|r| r.cr0_fixed1 &= !(1 << 16), Missing::FixedBits),
+        (|r| r.cr0_fixed1 &= !(1 << 2), Missing::FixedBits),
         (|r| r.cr4_fixed0 |= 1 << 5, Missing::FixedBits),
         (|r| r.cr4_fixed1 &= !0x2000, Missing::FixedBits),
     ];

@@ -36,7 +36,10 @@
 //! `Iommu::lemma_dma_drain`, and `Iommu::lemma_dma_kept`), and calls that keep each unit's
 //! capabilities and the root table, such as `Iommu::next_fault` (`Iommu::lemma_dma_same`). It
 //! holds from a unit's takeover on, once the unit completes its global IOTLB invalidation
-//! (`Iommu::lemma_dma_global`).
+//! (`Iommu::lemma_dma_global`), for which the takeover's global context-cache invalidation and
+//! the fills after it ready the unit's caches (`Iommu::lemma_ready_begins`,
+//! `Iommu::lemma_ready_step`). hv-partition's `Iommu` port names these steps as `iommu::port`
+//! does.
 
 use crate::context::ROOT_DID;
 use hv_hwspec::addr::{DmaAddr, PhysAddr, PhysMem, frame_number};
@@ -52,7 +55,7 @@ verus! {
 
 /// Whether every request to a unit with capabilities `caps` and the root table at `rta`, which
 /// reads its tables from physical memory `pm` and caches nothing, accesses only frames in
-/// `allowed`.
+/// `allowed`, requests with PASID included, which legacy mode blocks.
 pub open spec fn confined(pm: PhysMem, caps: VtdCaps, rta: PhysAddr, allowed: Set<nat>) -> bool {
     forall|req: DmaRequest, pa: PhysAddr| #[trigger]
         accesses_frame(dma_outcome(pm, caps, rta, req), pa) ==> allowed.contains(

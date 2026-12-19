@@ -10,6 +10,7 @@
 #include <linux/preempt.h>
 #include <linux/sched/signal.h>
 #include <linux/shmem_fs.h>
+#include <linux/wait.h>
 
 unsigned long hvdrv_page_to_pfn(struct page *page);
 void *hvdrv_page_address(struct page *page);
@@ -24,6 +25,7 @@ void hvdrv_local_irq_disable(void);
 void hvdrv_local_irq_enable(void);
 void hvdrv_xfer_to_guest_mode_prepare(void);
 bool hvdrv_xfer_to_guest_mode_work_pending(void);
+void hvdrv_init_waitqueue_head(struct wait_queue_head *wq_head);
 
 unsigned long hvdrv_page_to_pfn(struct page *page)
 {
@@ -89,4 +91,10 @@ void hvdrv_xfer_to_guest_mode_prepare(void)
 bool hvdrv_xfer_to_guest_mode_work_pending(void)
 {
 	return xfer_to_guest_mode_work_pending();
+}
+
+// With the lock class that the macro defines for hvdrv's queues.
+void hvdrv_init_waitqueue_head(struct wait_queue_head *wq_head)
+{
+	init_waitqueue_head(wq_head);
 }

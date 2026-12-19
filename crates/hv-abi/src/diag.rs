@@ -100,6 +100,8 @@ pub struct PartitionStats {
     pub mapped_pages: u64,
     /// The pool frames that hold the child's metadata.
     pub pool_frames: u64,
+    /// The `ASSERT_VIRTUAL_INTERRUPT` calls whose destination named no VP.
+    pub empty_destinations: u64,
 }
 
 #[repr(C)]
@@ -119,20 +121,26 @@ pub struct VpStats {
 
 /// The VM exits that hv has taken since it started, by VMX basic exit reason: bits 15:0 of the
 /// exit reason (SDM Vol. 3D, Appendix C), so a VM-entry failure counts under its own (33, 34, or
-/// 41). hv adds up each CPU's counts without stopping the CPUs, so while VPs run, the counts aren't
-/// a snapshot.
+/// 41). Under SVM, hv counts each exit that its backend reports at the basic reason that VMX gives
+/// the same kind of exit, and one of a kind that VMX has no reason for in `other`. hv adds up each
+/// CPU's counts without stopping the CPUs, so while VPs run, the counts aren't a snapshot.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitStats {
     /// The counts of each basic exit reason below [`EXIT_REASONS`], at its index. hv counts no
     /// reason at or above it.
     pub reasons: [ExitCounts; EXIT_REASONS],
+    /// The exits of a kind that VMX has no basic reason for, at index [`EXIT_OTHER`]: under SVM,
+    /// the SVM instructions, RDPRU, and the exits that hv doesn't support. Under VMX, every exit
+    /// has its basic reason, so this stays 0.
+    pub other: ExitCounts,
 }
 
 impl Default for ExitStats {
     fn default() -> Self {
         Self {
             reasons: [ExitCounts::default(); EXIT_REASONS],
+            other: ExitCounts::default(),
         }
     }
 }
@@ -150,6 +158,10 @@ pub struct ExitCounts {
 /// The basic exit reasons that [`ExitStats`] counts, from 0. A later hv may count more, in entries
 /// after these.
 pub const EXIT_REASONS: usize = 128;
+
+/// The index of [`ExitStats`]' `other`, right after the basic exit reasons: its counts are at 16
+/// times it in the `EXITS` scope's output.
+pub const EXIT_OTHER: usize = EXIT_REASONS;
 
 /// The frames that hv's frame table covers, by owner. Each frame is in exactly one class, so the
 /// classes add up to `frames`. hv counts them under the table's lock, so they're one consistent
@@ -182,9 +194,11 @@ const _: () = {
     assert!(size_of::<StatsInput>() == 16);
     assert!(size_of::<StatsScope>() == 4);
     assert!(size_of::<HvStats>() == 32);
-    assert!(size_of::<PartitionStats>() == 24);
+    assert!(size_of::<PartitionStats>() == 32);
+    assert!(core::mem::offset_of!(PartitionStats, empty_destinations) == 24);
     assert!(size_of::<VpStats>() == 32);
     assert!(size_of::<ExitCounts>() == 16);
-    assert!(size_of::<ExitStats>() == 2048);
+    assert!(size_of::<ExitStats>() == 2064);
+    assert!(core::mem::offset_of!(ExitStats, other) == 16 * EXIT_OTHER);
     assert!(size_of::<FrameStats>() == 56);
 };

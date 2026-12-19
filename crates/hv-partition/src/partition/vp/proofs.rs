@@ -1,13 +1,19 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::env::{runs_settle, vps_run};
+use hv_abi_verus::register::register_name as name;
+use hv_spec::abi::apic::{derived, vlapic_names};
+use hv_spec::abi::{reg, register_value_valid, value_valid};
+use hv_spec::env::{runs_settle, shut_run, vps_run};
+use hv_spec::exit::time::tsc_page_mapped;
+use hv_spec::exit::{is_sipi, page_mapped};
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::proofs::lemma_dispatch;
 use hv_spec::hypercall::vp::{
-    create, delete, dispatch, own_regs, page_registers, set_state, tsc_register,
+    create, delete, dispatch, idle_child_vp, own_regs, page_registers, page_regs, page_regs_valid,
+    set_page, set_state, tsc_register, values_valid,
 };
-use hv_spec::hypercall::{Call, valid};
+use hv_spec::hypercall::{Call, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::proofs::lemma_vp_update;
@@ -16,47 +22,166 @@ use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
-use super::spec::{hold_failed, last, lists, names_of, only_vps, refreshed, regs_of, written};
+use super::page::dirty_name;
+use super::spec::{
+    hold_failed, last, lists, names_of, only_vps, refreshed, reg_value, regs_of, set_registers,
+    state_out, targets_mapped, written,
+};
 use super::*;
-use crate::ports::spec::{pool_of, retabled};
+use crate::ports::spec::{apic_held, apic_name, apic_read, pool_of, retabled, stage_b};
+use crate::ports::vps::from_child;
 
 verus! {
 
-/// The registers that `names` name aren't the hypercall page's: they're v0's.
-pub(super) proof fn lemma_names_no_page<V: Vps>(names: Seq<u32>)
+/// The lock holder's table at the start of a register call. Only this slot and its VP directory
+/// matter to the call; in particular, it need not unfold the refinement of EPTs and IOMMUs.
+pub(super) proof fn lemma_register_slot<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(t: Partitions<A, S, E, I, V>, s: State, v: VpRef)
     requires
-        forall|k: int| 0 <= k < names.len() ==> V::known(#[trigger] names[k] as nat),
+        t.refines(s),
     ensures
-        names_of(names).disjoint(page_registers()),
-    decreases names.len(),
+        t.wf(),
+        t.frames.wf(),
+        t.vps.wf(),
+        t.vps.held() is None,
+        s.frames == t.frames@,
+        s.is_child(v.partition) == t.live(v.partition),
+        t.live(v.partition) ==> {
+            let p = v.partition;
+            &&& p <= u16::MAX
+            &&& s.partitions[p] == t.child_view(p)
+            &&& t.vps.phase(p) == Some(t.child(p).phase@)
+            &&& t.vps.tsc_offset(p) == tsc_offset_of(t.child(p).tsc_offset)
+            &&& t.vps.vps(p).contains_key(v.index) ==> t.vps.vps(p)[v.index].run is Idle
+        },
+{
+}
+
+/// On a stage A child, validating the VP's values and the partition's page validates SetVpState;
+/// the only result it may report is a TSC offset.
+pub(super) proof fn lemma_set_call(s: State, v: VpRef, regs: Regs, activity: Activity, out: Output)
+    requires
+        idle_child_vp(s, v),
+        !s.partitions[v.partition].apic,
+        values_valid(s.vp(v), regs),
+        page_regs_valid(s.partitions[v.partition], regs),
+        if regs.contains_key(tsc_register()) {
+            out is Value
+        } else {
+            out is None
+        },
+    ensures
+        valid(s, Call::SetVpState { vp: v, regs, activity }),
+        output(s, Call::SetVpState { vp: v, regs, activity }, out),
+{
+}
+
+/// What GetVpState's output in `s`, `state_out(s, v, ids, dirty, tsc)`, holds for a name `n` of
+/// `ids` that's v0's, one of the synthetic MSRs', or, for a stage B VP, one that only a stage B VP
+/// has (`ports::spec::apic_name`): the TSC as `tsc`, the synthetic MSRs as the partition's, a
+/// register that a stage B VP's APIC side holds as hv-spec derives it (`ports::spec::apic_read`),
+/// and any other register, the PIC origin among them, as the VP's, with the register page's dirty
+/// fields over them. Those fields hold neither IA32_APIC_BASE nor `InitialApicId`, and a stage B
+/// VP's reads derive its others.
+pub(super) proof fn lemma_name_read<V: Vps>(
+    s: State,
+    v: VpRef,
+    ids: Set<RegId>,
+    dirty: Regs,
+    tsc: int,
+    n: RegId,
+)
+    requires
+        tsc_register() == TSC as nat,
+        ids.contains(n),
+        V::known(n) || page_registers().contains(n) || apic_name(n),
+        s.partitions[v.partition].apic ==> stage_b(s.vp(v)),
+        !dirty.contains_key(reg(name::APIC_BASE)),
+        !dirty.contains_key(reg(name::INITIAL_APIC_ID)),
+    ensures
+        ({
+            let page = s.partitions[v.partition].hypercall_page;
+            reg_value::<V>(state_out(s, v, ids, dirty, tsc), n) == if n == TSC as nat {
+                tsc
+            } else if n == HYPERCALL as nat {
+                page.msr as int
+            } else if n == GUEST_OS_ID as nat {
+                page.guest_os_id as int
+            } else if n == REFERENCE_TSC as nat {
+                page.reference_tsc as int
+            } else if s.partitions[v.partition].apic && apic_held(n) {
+                apic_read(s.vp(v), n)
+            } else {
+                reg_value::<V>(s.vp(v).regs.union_prefer_right(dirty), n)
+            }
+        }),
 {
     V::lemma_known_pages();
-    if names.len() > 0 {
-        let rest = names.drop_last();
-        assert forall|k: int| 0 <= k < rest.len() implies V::known(#[trigger] rest[k] as nat) by {
-            assert(rest[k] == names[k]);
-        }
-        lemma_names_no_page::<V>(rest);
-        assert(V::known(names[names.len() - 1] as nat));
+    let own = if s.partitions[v.partition].apic {
+        s.vp(v).regs.union_prefer_right(dirty).union_prefer_right(derived(s.vp(v)))
+    } else {
+        s.vp(v).regs.union_prefer_right(dirty)
+    };
+    let page = page_regs(s.partitions[v.partition]);
+    if !ids.disjoint(page_registers()) {
+        assert(!page.contains_key(n) ==> own.union_prefer_right(page).contains_key(n)
+            == own.contains_key(n));
     }
 }
 
-/// The registers that `pairs` give aren't the hypercall page's, when each pair names one of v0's.
-pub(super) proof fn lemma_pairs_no_page<V: Vps>(pairs: Seq<(u32, u128)>)
+/// The synthetic MSRs' registers of `regs`, which a VP may hold (hv-spec's `values_valid`), hold
+/// 64-bit values: hv-spec's `registers::valid` takes any for them, but the hypercall MSR's with a
+/// reserved bit.
+pub(super) proof fn lemma_page_values(vp: Vp, regs: Regs)
     requires
-        forall|k: int| 0 <= k < pairs.len() ==> V::known(#[trigger] pairs[k].0 as nat),
+        values_valid(vp, regs),
     ensures
-        regs_of(pairs).dom().disjoint(page_registers()),
+        regs.contains_key(HYPERCALL as nat) ==> 0 <= regs[HYPERCALL as nat] <= u64::MAX as int,
+        regs.contains_key(GUEST_OS_ID as nat) ==> 0 <= regs[GUEST_OS_ID as nat] <= u64::MAX as int,
+        regs.contains_key(REFERENCE_TSC as nat) ==> 0 <= regs[REFERENCE_TSC as nat]
+            <= u64::MAX as int,
 {
-    V::lemma_known_pages();
-    assert forall|n: RegId| #[trigger]
-        regs_of(pairs).contains_key(n) implies !page_registers().contains(n) by {
-        let k = lemma_regs_of_present(pairs, n);
+    reveal(values_valid);
+    reveal(register_value_valid);
+    if regs.contains_key(HYPERCALL as nat) {
+        assert(value_valid(vp, HYPERCALL as nat, regs[HYPERCALL as nat]));
+    }
+    if regs.contains_key(GUEST_OS_ID as nat) {
+        assert(value_valid(vp, GUEST_OS_ID as nat, regs[GUEST_OS_ID as nat]));
+    }
+    if regs.contains_key(REFERENCE_TSC as nat) {
+        assert(value_valid(vp, REFERENCE_TSC as nat, regs[REFERENCE_TSC as nat]));
     }
 }
 
-/// The registers that SetVpRegisters writes aren't the hypercall page's: its lists name v0's.
-pub(super) proof fn lemma_written_no_page<V: Vps>(
+/// The write loop's optional interrupt state represents exactly the shadow that a dirty RIP clears.
+/// With no input pairs, the loop writes just what the call takes from the register page.
+pub(super) proof fn lemma_taken_written<V: Vps>(
+    vp: Vp,
+    dirty: Regs,
+    shadow: Option<u128>,
+    pairs: Regs,
+)
+    requires
+        shadow is Some == dirty.contains_key(RIP as nat),
+        shadow matches Some(value) ==> value as int == super::spec::without_shadow(
+            reg_value::<V>(vp.regs, INTERRUPT_STATE as nat),
+        ),
+    ensures
+        written(dirty, shadow, pairs) == taken::<V>(dirty, vp).union_prefer_right(pairs),
+        written(dirty, shadow, Map::empty()) == taken::<V>(dirty, vp),
+{
+    assert(written(dirty, shadow, Map::empty()) =~= taken::<V>(dirty, vp));
+}
+
+/// Only the input pairs, not the dirty register page or the interrupt shadow, can change the
+/// partition's TSC offset or hypercall page registers.
+pub(super) proof fn lemma_partition_registers_written<V: Vps>(
     pairs: Seq<(u32, u128)>,
     dirty: Seq<(u32, u128)>,
     state: Option<u128>,
@@ -64,17 +189,88 @@ pub(super) proof fn lemma_written_no_page<V: Vps>(
     requires
         lists::<V>(pairs, dirty),
     ensures
-        written(regs_of(dirty), state, regs_of(pairs)).dom().disjoint(page_registers()),
+        ({
+            let (w, pr) = (written(regs_of(dirty), state, regs_of(pairs)), regs_of(pairs));
+            &&& w.contains_key(TSC as nat) == pr.contains_key(TSC as nat)
+            &&& w.contains_key(HYPERCALL as nat) == pr.contains_key(HYPERCALL as nat)
+            &&& w.contains_key(GUEST_OS_ID as nat) == pr.contains_key(GUEST_OS_ID as nat)
+            &&& pr.contains_key(HYPERCALL as nat) ==> w[HYPERCALL as nat] == pr[HYPERCALL as nat]
+            &&& pr.contains_key(GUEST_OS_ID as nat) ==> w[GUEST_OS_ID as nat]
+                == pr[GUEST_OS_ID as nat]
+            &&& w.contains_key(REFERENCE_TSC as nat) == pr.contains_key(REFERENCE_TSC as nat)
+            &&& pr.contains_key(REFERENCE_TSC as nat) ==> w[REFERENCE_TSC as nat]
+                == pr[REFERENCE_TSC as nat]
+        }),
 {
     V::lemma_known_pages();
-    lemma_pairs_no_page::<V>(pairs);
-    lemma_pairs_no_page::<V>(dirty);
-    let w = written(regs_of(dirty), state, regs_of(pairs));
-    assert forall|n: RegId| #[trigger] w.contains_key(n) implies !page_registers().contains(n) by {
-        if !regs_of(pairs).contains_key(n) && !regs_of(dirty).contains_key(n) {
-            assert(n == INTERRUPT_STATE as nat);
-        }
+    assert(page_registers().contains(HYPERCALL as nat));
+    assert(page_registers().contains(GUEST_OS_ID as nat));
+    assert(page_registers().contains(REFERENCE_TSC as nat));
+    lemma_regs_of_absent(dirty, TSC as nat);
+    lemma_regs_of_absent(dirty, HYPERCALL as nat);
+    lemma_regs_of_absent(dirty, GUEST_OS_ID as nat);
+    lemma_regs_of_absent(dirty, REFERENCE_TSC as nat);
+}
+
+/// SetVpRegisters' lists (`spec::lists`): the input's `pairs`, as the call takes them, and the
+/// register page's dirty fields `changed`, which name distinct registers of the page's
+/// (`spec::dirty_list`), which v0 knows.
+pub(super) proof fn lemma_dirty_lists<V: Vps>(pairs: Seq<(u32, u128)>, changed: Seq<(u32, u128)>)
+    requires
+        lists::<V>(pairs, Seq::empty()),
+        dirty_list(changed),
+        forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n),
+    ensures
+        lists::<V>(pairs, changed),
+        lists::<V>(Seq::empty(), changed),
+{
+    assert forall|k: int| #![trigger changed[k]] 0 <= k < changed.len() implies V::known(
+        changed[k].0 as nat,
+    ) && changed[k].0 != TSC && changed[k].0 != INTERRUPT_STATE && changed[k].0
+        != name::PENDING_INTERRUPTION.0 by {
+        assert(dirty_name(changed[k].0 as nat));
     }
+}
+
+/// The pages' targets that the input `pairs` place where child `part` maps them
+/// (`targets_mapped`) are placed so by the registers that SetVpRegisters writes too, the dirty
+/// register page's fields `dirty` and the interrupt state `state` below the pairs: only the pairs
+/// set the hypercall MSR and the reference TSC MSR (`lemma_partition_registers_written`).
+pub(super) proof fn lemma_targets_written<V: Vps>(
+    part: Partition,
+    pairs: Seq<(u32, u128)>,
+    dirty: Seq<(u32, u128)>,
+    state: Option<u128>,
+    target: Result<Option<u64>, ()>,
+    tsc_target: Result<Option<u64>, ()>,
+)
+    requires
+        lists::<V>(pairs, dirty),
+        targets_mapped(part, regs_of(pairs), target, tsc_target),
+    ensures
+        targets_mapped(part, written(regs_of(dirty), state, regs_of(pairs)), target, tsc_target),
+{
+    reveal(targets_mapped);
+    lemma_partition_registers_written::<V>(pairs, dirty, state);
+}
+
+/// Whether VP `v`'s partition takes the synthetic MSRs' registers of `regs` (hv-spec's
+/// `page_regs_valid`) doesn't depend on the partition's VPs: a hold that finds the VP as `vp`
+/// keeps it.
+pub(super) proof fn lemma_page_regs_valid(pre: State, v: VpRef, vp: Vp, regs: Regs)
+    ensures
+        page_regs_valid(pre.with_vp(v, vp).partitions[v.partition], regs) == ({
+            let part = pre.partitions[v.partition];
+            &&& regs.contains_key(HYPERCALL as nat) ==> page_mapped(
+                part,
+                regs[HYPERCALL as nat] as nat,
+            )
+            &&& regs.contains_key(REFERENCE_TSC as nat) ==> tsc_page_mapped(
+                part,
+                regs[REFERENCE_TSC as nat] as nat,
+            )
+        }),
+{
 }
 
 /// A table whose VP directory changed nothing that hv-spec sees, such as when a CreateVp that found
@@ -91,9 +287,11 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         after.frames@ == before.frames@,
         after.vps.wf(),
         after.vps.cpus() == before.vps.cpus(),
+        after.vps.enterable() == before.vps.enterable(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -131,7 +329,10 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
 /// `pre`, only the VP's registers, activity, and pending events changed, which other CPUs'
 /// dispatches may do while the call runs on CPU `me`. A VP of a child in setup doesn't run, so
 /// its call doesn't refresh it, and a VP that a triple fault shut down doesn't run either, so its
-/// refresh only adds pending events.
+/// refresh only adds pending events, from the sources that the view holds (`from_child`), none of
+/// them the PIC, or, once a stage B VP's read of its APIC side refreshed it, changes only what
+/// `shut_run` lets IPIs change there: its vLAPIC's registers, and its pending events, which keep all
+/// but a latched SIPI and gain none of the PIC's.
 pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
     requires
         inv(pre),
@@ -141,8 +342,13 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
         pre.vp(v).run is Idle,
         pre.partitions[v.partition].phase is Setup ==> lin.vp(v) == pre.vp(v),
         pre.vp(v).activity is Shutdown ==> {
-            &&& lin.vp(v) == (Vp { events: lin.vp(v).events, ..pre.vp(v) })
-            &&& pre.vp(v).events.subset_of(lin.vp(v).events)
+            ||| {
+                &&& lin.vp(v) == (Vp { events: lin.vp(v).events, ..pre.vp(v) })
+                &&& pre.vp(v).events.subset_of(lin.vp(v).events)
+                &&& lin.vp(v).events == pre.vp(v).events || forall|e: Event| #[trigger]
+                    lin.vp(v).events.contains(e) ==> from_child(e, v.partition)
+            }
+            ||| shut_run(pre.partitions[v.partition].apic, pre.vp(v), lin.vp(v))
         },
     ensures
         runs_settle(pre, lin, me),
@@ -166,10 +372,9 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
         }
         assert forall|i: VpIndex|
             #![trigger b.vps[i]]
-            b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown implies {
-            &&& b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] }
-            &&& a.vps[i].events.subset_of(b.vps[i].events)
-        } by {
+            b.vps.contains_key(i) && a.vps[i].run is Idle
+                && a.vps[i].activity is Shutdown implies shut_run(a.apic, a.vps[i], b.vps[i]) by {
+            reveal(from_child);
             if p != v.partition || i != v.index {
                 assert(b.vps[i] == a.vps[i]);
             }
@@ -178,6 +383,60 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
     // The VP that `me` runs isn't `v`, which is idle.
     if pre.cpus.contains_key(me) && pre.cpus[me].mode is Child {
         assert(pre.vp(pre.running(me)).run == (RunState::Running { cpu: me }));
+    }
+}
+
+/// An addressed APIC hold may refresh the receiver even when it did not pend the fixed vector.
+pub(super) proof fn lemma_addressed_settles(s: State, v: VpRef, x: Vp, me: CpuId)
+    requires
+        inv(s),
+        s.is_child(v.partition),
+        s.has_vp(v),
+        s.vp(v).run is Idle,
+        s.partitions[v.partition].apic,
+        s.partitions[v.partition].phase is Finalized,
+        x == (Vp { regs: x.regs, events: x.events, ..s.vp(v) }),
+        forall|e: Event| #[trigger] x.events.contains(e) ==> from_child(e, v.partition),
+        s.vp(v).activity is Shutdown ==> shut_run(true, s.vp(v), x),
+    ensures
+        super::spec::addressed_at(s, s.with_vp(v, x), v),
+        runs_settle(s, s.with_vp(v, x), me),
+{
+    assert forall|e: Event| #[trigger] x.events.contains(e) implies s.permitted_source(v, e.source)
+        && !(e.source is Pic) by {
+        reveal(from_child);
+    }
+    lemma_vp_update(s, v, x);
+    lemma_settles(s, s.with_vp(v, x), v, me);
+}
+
+/// A stage B VP that a triple fault shut down, `x` in the view, changes only as `vps_run` lets
+/// other CPUs' runs change it (`shut_run`) once its hold, which found it as `m`, and a read of its
+/// APIC side, which refreshed it to `y`, took it: the hold kept its view but for its pending
+/// events, which only grew, and the read changed only its vLAPIC's registers and its pending
+/// events, which kept all but a latched SIPI, and which come from the sources that the view of a VP
+/// of child `p` holds (`from_child`), none of them the PIC.
+pub(super) proof fn lemma_shut_read(x: Vp, m: Vp, y: Vp, p: nat)
+    requires
+        x.activity is Shutdown ==> m == (Vp { events: m.events, ..x }),
+        x.activity is Shutdown ==> x.events.subset_of(m.events),
+        y == (Vp { regs: y.regs, activity: y.activity, events: y.events, ..m }),
+        (y.activity is Shutdown) == (m.activity is Shutdown),
+        m.activity is Shutdown ==> y.regs.remove_keys(vlapic_names()) == m.regs.remove_keys(
+            vlapic_names(),
+        ),
+        m.activity is Shutdown ==> forall|e: Event| #[trigger]
+            m.events.contains(e) && !is_sipi(e) ==> y.events.contains(e),
+        forall|e: Event| #[trigger] y.events.contains(e) ==> from_child(e, p),
+    ensures
+        x.activity is Shutdown ==> shut_run(true, x, y),
+{
+    reveal(from_child);
+    if x.activity is Shutdown {
+        assert forall|e: Event| #[trigger]
+            x.events.contains(e) && !is_sipi(e) implies y.events.contains(e) by {
+            assert(m.events.contains(e));
+        }
     }
 }
 
@@ -233,10 +492,8 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
         } by {}
         assert forall|i: VpIndex|
             #![trigger b.vps[i]]
-            b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown implies {
-            &&& b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] }
-            &&& a.vps[i].events.subset_of(b.vps[i].events)
-        } by {
+            b.vps.contains_key(i) && a.vps[i].run is Idle
+                && a.vps[i].activity is Shutdown implies shut_run(a.apic, a.vps[i], b.vps[i]) by {
             if p != v.partition || i != v.index {
                 assert(b.vps[i] == a.vps[i]);
             }
@@ -266,9 +523,11 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.frames.wf(),
         after.vps.wf(),
         after.vps.cpus() == before.vps.cpus(),
+        after.vps.enterable() == before.vps.enterable(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -278,10 +537,15 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
             Vp {
                 run: RunState::Idle,
                 activity: Activity::Active,
-                regs: Map::empty(),
+                regs: if before.child(v.partition).apic {
+                    hv_spec::abi::apic::defaults(v.index)
+                } else {
+                    Map::empty()
+                },
                 events: Set::empty(),
                 cpuid: Map::empty(),
                 run_page: pages,
+                window: false,
             },
         ),
         before.vps.metadata(v.partition) <= after.vps.metadata(v.partition),
@@ -348,9 +612,12 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         assert(before.vps.phase(q) == before.phase(q));
     }
     assert(after.vps.vps(p).contains_key(v.index));
+    // The new VP is a stage B one exactly if its child is: CreateVp gives it IA32_APIC_BASE and
+    // `InitialApicId` then (hv-spec's `abi::apic::defaults`).
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS
+        && stage_b(after.vps.vps(q)[i]) == after.child(q).apic by {
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
         }
@@ -403,9 +670,11 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.frames.wf(),
         after.vps.wf(),
         after.vps.cpus() == before.vps.cpus(),
+        after.vps.enterable() == before.vps.enterable(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -541,6 +810,66 @@ pub(super) proof fn lemma_regs_of_absent(pairs: Seq<(u32, u128)>, n: RegId)
         lemma_regs_of_absent(rest, n);
         assert(pairs.last() == pairs[pairs.len() - 1]);
     }
+}
+
+/// The register page's dirty fields, the first `n` of `fields`, give neither IA32_APIC_BASE nor
+/// `InitialApicId`, which no field of the page holds.
+pub(super) proof fn lemma_dirty_unmarked(fields: Seq<(u32, u128)>, n: int)
+    requires
+        0 <= n <= fields.len(),
+        forall|k: int| 0 <= k < n ==> dirty_name(#[trigger] fields[k].0 as nat),
+    ensures
+        !regs_of(fields.take(n)).contains_key(reg(name::APIC_BASE)),
+        !regs_of(fields.take(n)).contains_key(reg(name::INITIAL_APIC_ID)),
+{
+    let pairs = fields.take(n);
+    assert forall|j: int| #![trigger pairs[j]] 0 <= j < pairs.len() implies pairs[j].0 as nat
+        != reg(name::APIC_BASE) && pairs[j].0 as nat != reg(name::INITIAL_APIC_ID) by {
+        assert(dirty_name(fields[j].0 as nat));
+    }
+    lemma_regs_of_absent(pairs, reg(name::APIC_BASE));
+    lemma_regs_of_absent(pairs, reg(name::INITIAL_APIC_ID));
+}
+
+/// The registers that SetVpRegisters writes to VP `v` in `s` (`set_registers`), from the input's
+/// pairs and the register page's dirty fields that `lists` names, are v0's or the hypercall page's,
+/// so neither IA32_APIC_BASE nor `InitialApicId`, which mark a stage B VP (`ports::spec::stage_b`).
+pub(super) proof fn lemma_written_unmarked<V: Vps>(
+    s: State,
+    v: VpRef,
+    pairs: Seq<(u32, u128)>,
+    dirty: Seq<(u32, u128)>,
+)
+    requires
+        lists::<V>(pairs, dirty),
+    ensures
+        !set_registers::<V>(s, v, regs_of(pairs), regs_of(dirty))->regs.contains_key(
+            reg(name::APIC_BASE),
+        ),
+        !set_registers::<V>(s, v, regs_of(pairs), regs_of(dirty))->regs.contains_key(
+            reg(name::INITIAL_APIC_ID),
+        ),
+{
+    V::lemma_known_only();
+    assert(!hv_spec::abi::decode::vp::known_register(reg(name::APIC_BASE)));
+    assert(!hv_spec::abi::decode::vp::known_register(reg(name::INITIAL_APIC_ID)));
+    assert(!page_registers().contains(reg(name::APIC_BASE)));
+    assert(!page_registers().contains(reg(name::INITIAL_APIC_ID)));
+    lemma_regs_of_absent(pairs, reg(name::APIC_BASE));
+    lemma_regs_of_absent(pairs, reg(name::INITIAL_APIC_ID));
+    lemma_regs_of_absent(dirty, reg(name::APIC_BASE));
+    lemma_regs_of_absent(dirty, reg(name::INITIAL_APIC_ID));
+}
+
+/// A write of registers `regs`, none of which marks a stage B VP, keeps VP `vp`'s stage
+/// (`ports::spec::stage_b`).
+pub(super) proof fn lemma_unmarked(vp: Vp, regs: Regs)
+    requires
+        !regs.contains_key(reg(name::APIC_BASE)),
+        !regs.contains_key(reg(name::INITIAL_APIC_ID)),
+    ensures
+        stage_b(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }) == stage_b(vp),
+{
 }
 
 /// `regs_of` gives register `n` the value of the last pair that names it, pair `k`.
@@ -682,7 +1011,8 @@ pub(super) proof fn lemma_unrefreshed(s: State, v: VpRef)
 
 /// A table whose VP directory refreshed VP `v` from its record, once the lock holder held it,
 /// refines `pre` with the VP refreshed, which meets the invariant: only the VP's registers,
-/// activity, and pending events changed, and the VMM is the source of the events.
+/// activity, and pending events changed, and the events come from the sources that hv-spec permits
+/// at the VP (`from_child`).
 pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -697,9 +1027,11 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after == (Partitions { vps: after.vps, ..before }),
         after.vps.wf(),
         after.vps.cpus() == before.vps.cpus(),
+        after.vps.enterable() == before.vps.enterable(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -708,7 +1040,8 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
             let vp = a[v.index];
             &&& a == b.insert(v.index, vp)
             &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[v.index] })
-            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+            &&& stage_b(vp) == stage_b(b[v.index])
+            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> from_child(e, v.partition)
         }),
     ensures
         ({
@@ -728,7 +1061,9 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
     assert forall|e: Event| #[trigger] vp.events.contains(e) implies pre.permitted_source(
         v,
         e.source,
-    ) by {}
+    ) && !(e.source is Pic) by {
+        reveal(from_child);
+    }
     lemma_vp_update(pre, v, vp);
     assert(lin.vp(v) == vp);
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
@@ -760,7 +1095,8 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
     }
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS
+        && stage_b(after.vps.vps(q)[i]) == after.child(q).apic by {
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
         }
@@ -801,7 +1137,7 @@ pub(super) proof fn lemma_held<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
             let vp = a[v.index];
             &&& a == b.insert(v.index, vp)
             &&& vp == (Vp { regs: vp.regs, activity: vp.activity, events: vp.events, ..b[v.index] })
-            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+            &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> from_child(e, v.partition)
         }),
     ensures
         refreshed(pre, pre.with_vp(v, mid.vps.vps(v.partition)[v.index]), v),
@@ -814,15 +1150,62 @@ pub(super) proof fn lemma_held<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     assert forall|e: Event| #[trigger] vp.events.contains(e) implies pre.permitted_source(
         v,
         e.source,
-    ) by {}
+    ) && !(e.source is Pic) by {
+        reveal(from_child);
+    }
     lemma_vp_update(pre, v, vp);
     assert(pre.with_vp(v, vp).vp(v) == vp);
 }
 
-/// A table whose VP directory gave VP `v` the registers `regs`, but the TSC, over those of `vp`,
-/// where the call found it, and the activity `activity`, and whose child `v.partition` has TSC
-/// offset `offset` if it's set, refines the state after SetVpState on `pre` with the VP as found,
-/// with output offset `o`.
+/// What a write's hold of VP `index` of child `p` hands over (`held_at`), as the write's checks
+/// need it: the table `mid`, its VP directory, and the VP as the hold found it, and where the
+/// write takes effect, `lin`.
+pub(super) proof fn lemma_held_at<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    pre: State,
+    lin: State,
+    p: nat,
+    index: nat,
+    held: bool,
+)
+    requires
+        before.held_at(mid, pre, lin, p, index, held),
+    ensures
+        ({
+            let v = VpRef { partition: p, index };
+            let vp = mid.vps.vps(p)[index];
+            &&& before.refines(pre)
+            &&& p <= u16::MAX
+            &&& mid.vps.wf()
+            &&& mid.vps.vps(p).contains_key(index)
+            &&& mid.vps.phase(p) == Some(hv_spec::state::Phase::Setup) || mid.vps.held() == Some(v)
+            &&& mid.vps.held() is Some == held
+            &&& lin == pre.with_vp(v, vp)
+            &&& lin.vp(v) == vp
+            &&& refreshed(pre, lin, v)
+            &&& inv(lin)
+            &&& lin.is_child(p)
+            &&& vp.run is Idle
+            &&& lin.partitions[p].apic == before.child(p).apic
+            &&& (lin.partitions[p].phase is Finalized) == held
+            &&& (pre.partitions[p].phase is Finalized) == held
+            &&& stage_b(vp) == before.child(p).apic
+        }),
+{
+    let v = VpRef { partition: p, index };
+    lemma_register_slot(before, pre, v);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(stage_b(before.vps.vps(p)[index]) == before.child(p).apic) by {
+        reveal(Partitions::wf);
+    }
+    assert(lin.vp(v) == mid.vps.vps(p)[index]);
+}
+
+/// A table whose VP directory gave VP `v` of a stage A child the registers `regs`, none of which
+/// marks a stage B VP, but the TSC, over those of `vp`, where the call found it, and the activity
+/// `activity`, and whose child `v.partition` has TSC offset `offset` if it's set, refines the
+/// state after SetVpState on `pre` with the VP as found, with output offset `o`.
 pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -857,6 +1240,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         }),
         after.vps.wf(),
         after.vps.cpus() == before.vps.cpus(),
+        after.vps.enterable() == before.vps.enterable(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
@@ -864,14 +1248,30 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         forall|q: nat|
             q != v.partition ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat|
+            q != v.partition ==> #[trigger] after.vps.hypercall_page(q)
+                == before.vps.hypercall_page(q),
+        after.vps.hypercall_page(v.partition) == set_page(
+            before.vps.hypercall_page(v.partition),
+            regs,
+        ),
         after.vps.tsc_offset(v.partition) == tsc_offset_of(after.child(v.partition).tsc_offset),
         after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(
             v.index,
-            Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp },
+            Vp {
+                regs: vp.regs.union_prefer_right(
+                    regs.remove(TSC as nat).remove_keys(page_registers()),
+                ),
+                activity,
+                ..vp
+            },
         ),
         regs.contains_key(TSC as nat) == offset is Some,
         offset is Some ==> o == offset->0 as int,
-        regs.dom().disjoint(page_registers()),
+        stage_b(vp) == stage_b(before.vps.vps(v.partition)[v.index]),
+        !regs.contains_key(reg(name::APIC_BASE)),
+        !regs.contains_key(reg(name::INITIAL_APIC_ID)),
+        !before.child(v.partition).apic,
     ensures
         after.refines(set_state(pre.with_vp(v, vp), v, regs, activity, o)),
         crate::partition::o1::call::kept(after, before),
@@ -884,10 +1284,16 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
     let lin = pre.with_vp(v, vp);
-    let x = Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp };
+    let x = Vp {
+        regs: vp.regs.union_prefer_right(regs.remove(TSC as nat).remove_keys(page_registers())),
+        activity,
+        ..vp
+    };
     let post = set_state(lin, v, regs, activity, o);
-    // The call writes none of the hypercall page's registers, which v0 doesn't know.
-    assert(own_regs(regs) == regs);
+    // The VP keeps its own registers, and the page's go to the partition.
+    assert(own_regs(regs).remove(tsc_register()) =~= regs.remove(TSC as nat).remove_keys(
+        page_registers(),
+    ));
     let written = pre.with_vp(v, x);
     crate::partition::stats::proofs::lemma_counted_slot(before, p);
     crate::partition::stats::proofs::lemma_counted_same(before.child(p), after.child(p));
@@ -897,6 +1303,14 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.children@[p as int],
     );
     assert(pre.partitions[p] == before.child_view(p));
+    assert(before.vps.hypercall_page(p) == lin.partitions[p].hypercall_page);
+    if regs.dom().disjoint(page_registers()) {
+        // A write of none of the synthetic MSRs' registers keeps them.
+        assert(page_registers().contains(HYPERCALL as nat));
+        assert(page_registers().contains(GUEST_OS_ID as nat));
+        assert(page_registers().contains(REFERENCE_TSC as nat));
+        assert(set_page(before.vps.hypercall_page(p), regs) == before.vps.hypercall_page(p));
+    }
     assert(lin.vp(v) == vp);
     assert(lin.with_vp(v, x).partitions[p].vps =~= written.partitions[p].vps);
     assert(lin.with_vp(v, x).partitions =~= written.partitions);
@@ -931,7 +1345,9 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     }
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS
+        && stage_b(after.vps.vps(q)[i]) == after.child(q).apic by {
+        assert(before.live(q));
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
         }
@@ -955,6 +1371,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         assert(before.live(q));
         if q == p {
             assert(post.partitions[q].vps =~= after.vps.vps(q));
+            assert(post.partitions[q].hypercall_page == after.vps.hypercall_page(q));
             if offset is Some {
                 assert(post.partitions[q].props =~= props(after.child(q).tsc_offset));
             }
@@ -969,8 +1386,8 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
-/// A table whose VP directory changed only VP `v`, to `vp`, with the same run state, refines `pre`
-/// with the VP so.
+/// A table whose VP directory changed only VP `v`, to `vp`, with the same run state and stage,
+/// refines `pre` with the VP so.
 pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -986,13 +1403,44 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
         only_vps(before.vps, after.vps, v.partition),
         after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(v.index, vp),
         vp.run == before.vps.vps(v.partition)[v.index].run,
+        stage_b(vp) == stage_b(before.vps.vps(v.partition)[v.index]),
     ensures
         after.refines(pre.with_vp(v, vp)),
         crate::partition::o1::call::kept(after, before),
 {
-    crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
-    let post = pre.with_vp(v, vp);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert(after.vps.vps(p).dom() =~= before.vps.vps(p).dom());
+    lemma_vps_changed(before, after, pre, p);
+}
+
+/// Changing one child's VP views, but not its membership, run states or stage, replaces just its
+/// VP map in the table's model. Setup delivery may update several of these VPs in one call.
+pub(super) proof fn lemma_vps_changed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    pre: State,
+    p: PartitionId,
+)
+    requires
+        before.refines(pre),
+        before.live(p),
+        after == (Partitions { vps: after.vps, ..before }),
+        only_vps(before.vps, after.vps, p),
+        after.vps.vps(p).dom() == before.vps.vps(p).dom(),
+        forall|i: nat| #[trigger]
+            after.vps.vps(p).contains_key(i) ==> {
+                &&& after.vps.vps(p)[i].run == before.vps.vps(p)[i].run
+                &&& stage_b(after.vps.vps(p)[i]) == stage_b(before.vps.vps(p)[i])
+            },
+    ensures
+        after.refines(
+            pre.with_partition(p, Partition { vps: after.vps.vps(p), ..pre.partitions[p] }),
+        ),
+        crate::partition::o1::call::kept(after, before),
+{
+    crate::partition::o1::call::lemma_kept_root(before, after);
+    let post = pre.with_partition(p, Partition { vps: after.vps.vps(p), ..pre.partitions[p] });
     assert(pre.partitions[p] == before.child_view(p));
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
@@ -1003,13 +1451,10 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
     assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
         assert(before.vps.phase(q) == before.phase(q));
     }
-    assert(after.vps.vps(p).dom() =~= before.vps.vps(p).dom());
     assert forall|q: PartitionId|
         #![trigger after.vps.vps(q)]
         after.vps.vps(q).is_empty() implies after.vps.metadata(q).is_empty() by {
-        if q == p {
-            assert(after.vps.vps(q).contains_key(v.index));
-        }
+        assert(before.vps.vps(q).is_empty());
     }
     assert forall|q: PartitionId| #![trigger after.vps.vps(q)] !after.live(q) implies after.vps.vps(
         q,
@@ -1023,10 +1468,10 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
     }
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
-        if q != p || i != v.index {
-            assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
-        }
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS
+        && stage_b(after.vps.vps(q)[i]) == after.child(q).apic by {
+        assert(before.vps.vps(q).contains_key(i));
+        assert(before.vps.vps(q)[i].run is Idle);
     }
     assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
         <==> after.live(q)) by {

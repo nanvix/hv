@@ -45,9 +45,16 @@ pub const DEFAULT_PARTITIONS: u32 = 256;
 pub const MAX_PARTITIONS: u32 = 0x4000;
 
 /// The bytes of the boot pool that hv sets aside for each partition that it can host: the slots
-/// of the partition's VPs in the directory that DispatchVp reads without a lock, about 20 KiB, and
-/// the partition's state in the EPT invalidation protocol and in the partition table.
-pub const PARTITION_BYTES: u64 = 21 << 10;
+/// of the partition's VPs in the directory that DispatchVp reads without a lock, about 72 KiB, each
+/// with the lock of a stage B VP's APIC side, whether or not the partition is a stage B one; the VP
+/// port's entries for them, 28 KiB (256 entries of 112 bytes); and the partition's state in the EPT
+/// invalidation protocol, the partition table, and the VP port.
+pub const PARTITION_BYTES: u64 = 104 << 10;
+
+/// The bytes of the boot pool that hv sets aside for the hv-ctl device: its ECAM range, a
+/// 1-MiB-aligned MiB, and its register window, an 8-KiB-aligned 8 KiB, with what their alignment
+/// may waste of the pool (docs/architecture/hv-ctl.md).
+pub const HVCTL_BYTES: u64 = (2 << 20) + (16 << 10);
 
 /// The size of [`HvMemory::persistent_log`], in pages: a header and a log ring of 64 KiB.
 pub const PERSISTENT_LOG_PAGES: u64 = 17;
@@ -236,7 +243,8 @@ pub struct HvMemory {
     /// hv's image: its ELF segments, physically contiguous and at the same offsets from each other
     /// as in the virtual address space.
     pub image: PhysRange,
-    /// The boot-time memory pool (`reserve_mib` in `hv.toml`).
+    /// The boot-time memory pool: `reserve_mib` in `hv.toml`, [`PARTITION_BYTES`] for each
+    /// partition, and [`HVCTL_BYTES`]. hvloader places it below 4 GiB where it fits.
     pub pool: PhysRange,
     /// Two pages below 1 MiB for starting the APs. The first holds the startup trampoline, whose
     /// SIPI vector is `base >> 12`. The second is for the PML4 that hv fills in and that the APs
@@ -314,7 +322,8 @@ impl UnsafeSettings {
     /// `unsafe_unlocked_platform` in `hv.toml`: hv starts even if it can't tell that firmware
     /// closed the platform's lock bits, on a host bridge whose locks it doesn't know or with a lock
     /// left open. Then the root may remap memory around hv, or write SMM code, which runs above
-    /// hv. QEMU's q35 has none of these locks.
+    /// hv. QEMU's q35 has none of these locks. hv also takes an AMD IOMMU whose capability block
+    /// doesn't lock, with Enable clear after hv writes it, as on QEMU's AMD IOMMU.
     pub const UNLOCKED_PLATFORM: u32 = 1 << 1;
 }
 

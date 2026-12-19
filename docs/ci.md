@@ -1,18 +1,20 @@
 # CI
 
 hv's CI runs on GitHub-hosted Ubuntu runners (`ubuntu-26.04`). There's no self-hosted runner, so the QEMU scenarios
-that need VT-x run locally, under WHPX (docs/PLAN.md §2.1). Every check runs one `cargo xtask` command, so the same
+that need VT-x run in the KVM lane, on the hosted runners whose CPUs are Intel's ([The KVM lane](#the-kvm-lane)), and
+locally, under WHPX (docs/PLAN.md §2.1). Every check runs one `cargo xtask` command, so the same
 checks run on a development machine.
 
 ## What runs when
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, and boot-smoke, as steps), `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, vendor-refusal, svm-probe, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
-| `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
+| `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in five runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
-| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` |
+| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv`, and `openvmm_windows`, which doesn't block yet |
+| `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the nightly RPMs, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
 ready for review runs them. `main` requires `ci.yml`'s two checks, `checks` and `verify`, and resolved review
@@ -25,9 +27,17 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | Check | Command | Passes when |
 |---|---|---|
 | `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`; every trusted item has exactly one `docs/TRUSTED.md` entry, and no entry is stale; the verified crates keep their code inside `verus!`, and build only on workspace packages and Verus's crates; only the files that `docs/TRUSTED.md` lists use a restricted name, such as VMLAUNCH and its wrapper (T8) ([docs/TRUSTED.md](TRUSTED.md), "Policy") |
-| `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target), and verusfmt (the verified crates) are clean; so is actionlint (the workflows, and the local actions that they use) when everything is checked, as it is whenever `.github/` changes |
+| `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target, and a package with `lint-features` with each of its feature sets too), and verusfmt (the verified crates) are clean; so is actionlint (the workflows, and the local actions that they use) when everything is checked, as it is whenever `.github/` changes |
 | `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
-| `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
+| `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes. TCG's CPU model is AMD's, with SVM, so hv picks SVM there, builds the root's NPT, and runs no root, since the scenario's kernel is a placeholder; the KVM lane's Intel jobs run it under VMX |
+| `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Non-blocking until its first clean day on `main` (below) |
+| `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
+| `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
+| `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
+| `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Non-blocking until its first clean day on `main` (below) |
+| `svm-child-smoke` | `cargo xtask qemu svm-child-smoke --accel tcg` | The `svm-child-smoke` scenario passes: hv's test child runs through hv-vp's dispatch over hv-svm, and then the root as in `svm-root-smoke`, the backend's fourth stage. Under TCG, which loses the #DB deliveries that hv reflects into a data breakpoint, the child skips its #DB delivery loop, which WHPX and the KVM lane run. Non-blocking until its first clean day on `main` (below) |
+| `amdvi-boot` | `cargo xtask qemu amdvi-boot --accel tcg` | The `amdvi-boot` scenario passes: hv brings AMD-Vi up on QEMU's AMD IOMMU, and its real-mode test guest runs as the root over it under SVM, as in `svm-root-smoke`, finds the IOMMU's PCI function hidden through the configuration ports and ECAM, with hv reading back that the guest's port writes to it were dropped, and ends the run with a write to the function's ECAM page, which hv takes as a root failure. Non-blocking until its first clean day on `main` (below) |
+| `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, `ladder`, and `watchdog-reset` | The six scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, powers the machine off when that fails, and arms the platform's watchdog, which resets a machine that hangs ([testing](testing.md)) |
 | `test` | `cargo xtask test` | The host tests pass |
 | `verify` | `cargo xtask verify` | Verus verifies every verified crate ([docs/verification.md](verification.md)) |
 
@@ -39,19 +49,25 @@ touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec`
 `docs/` checks no package at all. Every package is checked instead when the diff includes an input that they all
 share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
 `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
-`cargo fmt --check` always covers the workspace, and `trust-report` and `boot-smoke` always run in full. Pushes to
-`main`, runs on demand, and the nightly stability runs check everything.
+`cargo fmt --check` always covers the workspace, and `trust-report`, `boot-smoke`, `vendor-refusal`, the SVM
+scenarios, and `hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check
+everything.
 
 The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
 and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each
 of the six jobs that `ci.yml` had then waited a median 9.5 minutes (p90 32) and ran a median 0.4 to 0.8 minutes.
 In one job, they queue once and share one setup and one compile cache. Each step runs even after another fails, so
 a run shows every check's result, and the job's summary lists their outcomes. `boot-smoke` joined the job because it
-never failed in that day's runs, so being required with the rest costs nothing; Verus, the slowest check, keeps a job
-of its own.
+never failed in that day's runs, so being required with the rest costs nothing; `svm-probe` and `svm-smoke` joined
+it for M8, since each takes seconds and needs no job of its own, and so did `hvloader` for the bare-metal ladder's
+loader. A scenario new to CI starts with `continue-on-error`: the summary shows its outcome, but a failure doesn't
+fail the job until its first clean day on `main`, when a PR drops that and records the date here.
+`svm-root-smoke` started so on 2026-12-07, and so did `svm-child-smoke`. Verus, the slowest check, keeps a job of its
+own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
-since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, and the work of `verify`. Each
+since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, `vendor-refusal`, the SVM
+scenarios, `hvloader`, and the work of `verify`. Each
 job's first step after the checkout finds that out from the same diff, and the jobs then report success, so the
 required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs, because
 it reads `docs/TRUSTED.md`.
@@ -65,15 +81,18 @@ checks every package, does every job's work, and reports the same two checks, in
 It gives `main` a result when GitHub drops the event of a push, as it does during an Actions outage.
 
 `verify-stability.yml` checks that the proofs don't depend on luck ([docs/verification.md](verification.md),
-"Budgets and proof stability"). Its `stability` job runs `cargo xtask verify` once with each of the Z3 seeds 1, 2,
-and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance per function
-(`-- -V spinoff-all`). A failure shows up in the workflow's runs: the proof is fixed before more code builds on it.
+"Budgets and proof stability"). Its `stability` job runs `cargo xtask verify --margins` once under the default seed,
+once with each of the Z3 seeds 1, 2, and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance
+per function (`-- -V spinoff-all`). Each run's summary lists the functions whose largest query is above 70% of their
+crate's budget, and the run fails for one above 80% that no `above-margin` entry names. A failure shows up in the
+workflow's runs: the proof is fixed before more code builds on it.
 
 `linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image`, tests
 `hv-abi` and `libhv` in it, and builds the RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)). It uploads
-`target/images/` as the `linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, and the
-RPMs. A cold `kernel-hv` build takes 1 to 1.5 hours on the runner's 4 CPUs (59 to 94 minutes in its first
-three runs), so the job's timeout is 3 hours, and the built RPMs are cached under a key that covers what `rpms.sh`
+`target/images/` as the `linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, the
+RPMs, and the minimal child (`cargo xtask images --minimal-only`), which the KVM lane's images job takes. A cold
+`kernel-hv` build takes 1 to 1.5 hours on the runner's 4 CPUs (59 to 94 minutes in its first three runs), so the
+job's timeout is 3 hours, and the built RPMs are cached under a key that covers what `rpms.sh`
 rebuilds for: the source RPM, the image's packages, and `packaging/rpm/kernel-hv`. A run whose inputs match an earlier
 one's restores its RPMs and skips the build. `openvmm-hv` is cached the same way, keyed on OpenVMM's pinned commit
 and toolchain, mu_msvm's release, the image's packages, and `packaging/rpm/openvmm-hv`, so the job checks out the
@@ -105,19 +124,32 @@ rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes f
 clippy (`-D warnings`) and rustdoc of `virt_hv`, and the tests of `virt_hv` and of `hv1_emulator` and `hv1_hypercall`,
 which the fork changes for `virt_hv` too, with OpenVMM's toolchain and `--locked`. A `virt_hv` pull request's body
 links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its pull requests if its workflows
-come back. The run executes the commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so the job
-has no cache step, and so it can't write cache entries that hv's CI would restore; dispatch it only on commits that the
-fleet wrote and that you've read.
+come back. A second job, `openvmm_windows`, runs `cargo check --locked --target x86_64-pc-windows-msvc -p openvmm`
+on a Windows runner (`windows-2025`) with the toolchain and protoc that `tools/versions.toml` pins
+(`[openvmm] rust-toolchain`, `[protoc]`), which must be the versions that the commit's flowey uses, so a fork change
+to either fails it until the pins follow. That's the binary that `tools\install-openvmm.ps1` builds for the Windows
+children's images ([development setup](dev-setup.md)). `virt_hv` doesn't build on Windows, but the fork's changes to
+OpenVMM's shared crates do. The job checks rather than builds, so a link error would show only in the script's
+build. It has `continue-on-error`, so a failure shows in the run without failing it, until it has passed at three
+fork commits; then a pull request drops `continue-on-error`, and this section records the date. The run executes the
+commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so neither job has a cache step, and so
+they can't write cache entries that hv's CI would restore; dispatch it only on commits that the fleet wrote and that
+you've read.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus, verusfmt, and actionlint are the Linux releases
   that `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
-  `checks` job's QEMU step prints their versions.
+  `checks` job's QEMU step prints their versions. The KVM lane's AMD jobs build their own QEMU
+  ([The AMD jobs' QEMU](#the-amd-jobs-qemu)).
+- The workflows install Ubuntu's packages through `.github/actions/apt-install`. `apt-get update` exits 0 even when
+  it fetched only part of the package lists, and the install then can't locate a package, so the action updates
+  the lists again and retries, three attempts in all, and then fails naming the packages that apt still can't
+  locate. It prints the installed packages' versions.
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
   by digest, and actionlint (2 MB) downloads on each run. Pull requests start from `main`'s caches, and only runs
   on `main` save cargo caches: a pull request's own entries, one per job, would fill the repository's 10 GB of
-  caches, and GitHub would evict `main`'s, the `kernel-hv` RPMs among them. `virt_hv` has no cache: it runs another
-  repository's code in `main`'s scope.
+  caches, and GitHub would evict `main`'s, the `kernel-hv` RPMs among them. `virt-hv.yml`'s jobs have no cache: they
+  run another repository's code in `main`'s scope.
 - `fuzz.yml` keeps two caches, which only its runs on `main` save. The nightly toolchain, cargo-fuzz, and the build
   of `fuzz/` (about 1 GB) are one entry, keyed on `[fuzz]`'s pins and `fuzz/Cargo.lock` and saved only when that key
   is new, so no other pin's change drops it. The corpora, a few MB that can't be rebuilt, are saved after every run
@@ -135,13 +167,25 @@ cargo xtask build
 cargo xtask test
 cargo xtask verify
 cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
+cargo xtask qemu vendor-refusal --accel tcg  # no root on another vendor's CPU with SVM, as in CI
+cargo xtask qemu svm-probe --accel tcg    # nested SVM under TCG, as in CI
+cargo xtask qemu svm-smoke --accel tcg    # hv on four SVM CPUs under TCG, as in CI
+cargo xtask qemu svm-guest --accel tcg    # a guest on every SVM CPU, as in CI
+cargo xtask qemu svm-root-smoke --accel tcg  # the root under SVM, as in CI
+cargo xtask qemu svm-child-smoke --accel tcg  # a child under SVM, then the root, as in CI
+cargo xtask qemu oneshot --accel tcg      # hvloader's one-shot, as in CI
+cargo xtask qemu oneshot-fallback --accel tcg
+cargo xtask qemu oneshot-fresh --accel tcg
+cargo xtask qemu native --accel tcg       # hvloader's native mode, as in CI
+cargo xtask qemu ladder --accel tcg       # hvloader under [ladder], as in CI
+cargo xtask qemu watchdog-reset --accel tcg
 cargo xtask verify -- -V spinoff-all      # one of the nightly stability runs
 cargo xtask test --affected origin/main   # a pull request's scope: what your branch's changes affect
 ```
 
 CI hands xtask its tools through `HV_VERUS_DIR`, `HV_VERUSFMT_DIR`, `HV_ACTIONLINT_DIR`, and `HV_QEMU_DIR`; set
 them to use other installs. CI's QEMU (Ubuntu's, 10.2 today) differs from the QEMU for Windows build that
-`tools/versions.toml` pins.
+`tools/versions.toml` pins, and so does the KVM lane's AMD jobs' (11.2).
 CI leaves Verus at one solver thread per CPU; on a shared machine, `HV_VERUS_THREADS=<n>` or `--threads <n>` limits
 it.
 
@@ -155,5 +199,170 @@ Azure and 2 on AWS; 18 AMD EPYC and 6 Intel Xeon):
 - under KVM, OVMF hung early in 33 of 172 boots, with one or two CPUs, and with or without `intel-iommu`;
 - under TCG, all 52 boots passed, and they were as fast: about 1.4 s for `boot-smoke`'s payload.
 
-Scenarios that don't need VT-x therefore run in CI under TCG. Those that need it run locally: TCG can't emulate
-VT-x, most runners are AMD, and boots under KVM aren't reliable.
+Scenarios that don't need VT-x therefore run in `ci.yml` under TCG. Those that need it run in the KVM lane (below),
+and locally: TCG can't emulate VT-x, and most runners are AMD. Boots under KVM hung until OVMF's variables went
+read-only (below).
+
+### KVM
+
+OVMF's hangs came from its writes to the flash that holds its UEFI variables, under nested KVM: hung boots stopped
+at the boot manager, or in hvloader's `SetVariable`. A probe on 2026-12-05 (#1695) found no hang in 142 boots on
+Intel Xeon and AMD EPYC runners with the variables read-only. With them writable, about 30% of the Intel runners'
+boots hung, up to 60% on one runner, and 5% to 30% of the AMD runners', depending on SMM. hv's nine scenarios that
+need no Linux image, seven of them VT-x ones, passed on the Intel runners. The root payloads passed without their
+`nested` word, whose MONITOR check expects WHPX's forced MWAIT and MONITOR exits.
+
+`cargo xtask qemu <scenario> --accel kvm` boots so, on a Linux host:
+- the guest gets the host's CPU (`-cpu host`), and a scenario that needs VT-x or SVM runs only where the host's KVM
+  nests it: the host's CPUs have the flag, and KVM's module has `nested` on;
+- OVMF's variables are read-only, so OVMF and hvloader go on without saving them, and xtask refuses the scenarios
+  that need them to persist from one boot to the next (`persistent-variables`);
+- a scenario's `kvm-cpu-flags` hide CPU features from hv (`-cpu host,<flags>`), as
+  `vmx-root-payloads-no-spec-ctrl`'s hide IA32_SPEC_CTRL, and the other accelerators refuse such a scenario;
+- a boot from the ESP whose COM1 shows nothing of hvloader's within 30 s is a firmware hang: xtask boots again, up to
+  three boots in all, and says "retrying after a firmware hang (2 of 3)". The hung boot's COM1 stays as
+  `hv.firmware-hang-<boot>.log`. Nothing after hvloader starts is retried.
+
+### The KVM lane
+
+`kvm-lane.yml` runs hv's scenarios with `--accel kvm` on hosted runners, whose KVM nests VMX on the Intel CPUs
+(about 28% of jobs in the probe: Granite Rapids and Emerald Rapids) and SVM on the AMD ones. Each of its six jobs
+reads its runner's vendor, and runs the lane's VMX scenarios on an Intel runner, or its SVM ones on an AMD runner,
+those that need no Linux image and then those that boot the images (below), with QEMU's own edk2 build at the
+runner's QEMU version (the runner's OVMF if the download fails); the AMD jobs run a QEMU of their own, with its edk2
+build ([below](#the-amd-jobs-qemu)). Six jobs give a run about 86% odds of at least one
+Intel job, so a run without one is dispatched again:
+`gh workflow run kvm-lane.yml -f vmx='<scenarios>' -f svm='<scenarios>' -f images='<scenarios>' -f svm-images='<scenarios>'`
+(an empty list takes the lane's own, and `none` runs none of it). Each
+job's summary names its CPU, the hypervisor below the runner, as its kernel log names it (so far Microsoft Hyper-V
+below the Xeon Platinum 8573C and 6973P-C runners and the AMD EPYC ones, and KVM below the Xeon 6975P-C ones), its
+QEMU and the firmware, and each scenario's result and firmware retries. On the 8573C runners, `map-stress` fails
+now and then on a stale read or write, which a trace of the runner's KVM placed below hv ([testing](testing.md),
+"Stale translations in map-stress"). Only the 6975P-C runners show protection keys (PKU) to hv's root, as the root
+payloads' `control` case finds, so the `world` case's PKRU checks, and the `translate_long` case's, run on their jobs
+and skip on the 8573C, 8370C, and 6973P-C jobs, and on the AMD EPYC ones, which run `svm-root-payloads`. Its artifact
+holds each scenario's serial logs, a hung boot's among them, xtask's output, and HVRESULTS, whose records `hv-bm-replay`
+reads; a failed `root-smoke`'s `root.log` names the check that failed and the CPU that found it ([testing](testing.md),
+"root-smoke's failures"). The Intel jobs don't check `root-smoke`'s CR0.CD marker (`[serial] kvm-skip`): KVM's nested VMX
+loads L1's whole CR0, CD included, from vmcs12's host CR0 at each VM exit that it emulates (`load_vmcs12_host_state`),
+where a VM exit leaves CR0.CD and CR0.NW as they are (SDM Vol. 3C, section 28.5.1), so an AP's next exit clears the
+CD that hv set before the INIT that logs it (#2541). WHPX and hardware still check it.
+The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
+organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where
+by default each new run would cancel the one that waits, whoever dispatched it; GitHub cancels a run that finds 100
+waiting. A run takes this from its own branch's `kvm-lane.yml`, so the queue has a group of its own, `kvm-lane-queue`:
+in the old one, `kvm-lane`, a run from a branch that predates the queue cancelled a running run that had come
+through the queue. Such a branch's runs still replace each other's, and can run alongside the queue's, so dispatch
+from a branch that has `main`'s lane. A scenario new to the lane starts in `kvm-lane.yml`'s `NONBLOCKING`: the job's
+summary shows its failures as non-blocking, and they don't fail the job, until its first clean day on `main`; a PR
+then takes it out of the list and records that date here. `svm-guest`, which `ci.yml` runs under TCG, joined the SVM
+list so on 2026-12-06. `root-reboot-children` joined the image list so the same day: the root resets within one QEMU
+run, which keeps hvloader's variable, so the scenario needs no persistent variables. `child-tests-stick`, which runs
+the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Tests"), joined it on 2026-12-06 too, and
+`child-linux` and `child-linux-smp` did so the same day, once their minimal child ticked at 100 Hz, and
+`child-linux-concurrent` too, once its three such children were up in a trial. `child-restart`, which runs hvctl's
+restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, non-blocking in `ci.yml` too, joined
+the SVM list on 2026-12-07, and so did `svm-child-smoke`, whose AMD runners run its #DB delivery loop, which TCG
+skips. `svm-root-payloads`, the root test payloads under SVM, whose world case runs a child's VP through DispatchVp
+over `hv-svm`, joined the SVM list once lane run 48159874880 had passed it on all four of its AMD jobs (#2152); it
+boots no Linux, so it didn't wait for #2144. `svm-root-azurelinux`, the Azure Linux root under SVM, joined the AMD
+jobs' image list once the root's CPUID view stopped reporting the TSC-deadline timer, whose MSR AMD's table denies
+(#2144). `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface, whose VP index and reference time hv
+answers, joined the image list on 2026-12-15, once `main`'s RPMs had OpenVMM's opt-ins for them;
+`svm-child-linux-hv1`, which #2144 no longer blocks, isn't on the lane yet. `svm-child-azurelinux`, `child-azurelinux`
+under SVM, an HV#1 child booted through UEFI from a disk on VMBus, joined the AMD jobs' image list non-blocking
+(#2553) once a manual trial, lane run 50344162957 at 62bdce32f, had run it on its five AMD jobs, with each of hv's
+builds through `svm-images`. With hv's release build, it passed on all five, its firmware through DXE where
+`child-azurelinux`'s isn't on the Intel jobs (below): the firmware's ReadyToBoot came at 51 to 98 s on OpenVMM's clock,
+and the child was up 148 to 294 s after the driver started it. With hv's dev build, which the list runs, it passed on
+the three EPYC 9V74 and 9V45 runners, the child up in 179 to 205 s; on both EPYC 7763 runners, the firmware overflowed
+its DXE stack (`PAGE FAULT STACK OVERFLOW`) at 7 and 8 s on OpenVMM's clock, and the child triple-faulted, as
+`child-azurelinux`'s did on the 8573C runners with that build (below). That overflow is why it joined non-blocking;
+like the other scenarios new to the lane, it counts from its first clean day on `main`.
+`children-4x`, four minimal children
+that each power off on their own while all four run, joined the image list non-blocking on its own PR (#2396),
+before any lane run of it. `svm-root-dma-isolation`, the root
+payloads' DMA case under SVM over QEMU's AMD IOMMU, joined the SVM list once the AMD jobs had a QEMU that it runs on
+([below](#the-amd-jobs-qemu)) and lane runs 49995299371, 49997997978, and 50000442379 had passed it on all their AMD
+jobs (#2335).
+
+
+The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
+the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
+request's, whose head branch a fork can name `main` too, and runs `cargo xtask images --rpms` on its RPMs, with
+`--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
+jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
+boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
+jobs, often of two models, boots the images on both, for up to about 200 minutes each.
+`-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
+`-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
+`svm-root-azurelinux` and `svm-child-azurelinux` by default);
+a name with `:release`, such as `child-azurelinux:release`, boots hv's
+release build. The lists that need no images run even when the images can't be built or downloaded; a job
+then fails, with its image-based scenarios listed as not run. Neither the images nor the
+scenarios' disks go into `setup-rust`'s cache.
+
+The images job builds what the run's configurations in `images/` name, from the RPMs of the last `linux-artifacts`
+run on `main`, so a package that a merge adds to them fails the job until `linux-artifacts` runs again: dispatch it
+(`gh workflow run linux-artifacts.yml --ref main`) rather than wait for the nightly, which GitHub may start hours
+late. The root's kernel and tools come from those RPMs too (hvdrv, hv-tools' hvctl, their tests, and OpenVMM), while
+hv and the scenarios' scripts come from the run's ref. So a change to one of those tools reaches the lane only once
+`linux-artifacts` has run on `main` with it, and until then a change to hv's interface with one runs at once, against
+the tools of that last run, which may not match it.
+
+Linux children are slow on the lane. Under the hosted runners' nesting (KVM in an Azure VM, then hv, then the
+child, which the root's OpenVMM serves), each of a child's exits that goes to the root, every external interrupt on
+its CPU among them, is a switch to the root and back of about 340 VMCS accesses, each of which hv's VMREAD or
+VMWRITE makes an exit to the runner's KVM. `child-perf`'s medians there (run 47624504950) were 1.4 to 1.7 ms for a
+CPUID exit, which hv completes, and 2.9 to 3.6 ms for a port or MMIO exit, which goes to the VMM. Each of a child's
+timer ticks costs it a few such exits, and until its TSC's clocksource takes over at boot, its time moves only with
+the ticks that come. At x86_64_defconfig's 1000 Hz, the minimal child got 22 to 70 ticks a second, and after its APIC
+timer's calibration it often stalled: `child-linux` was up within 1200 s on 3 of 8 Intel jobs (runs 47624504950,
+47634196453, and 47636020742). So the minimal child ticks at 100 Hz, its console is quiet, and it's given its TSC's
+rate ([Linux images](linux-images.md)): trial run 47647149539 then had `child-linux` up in 33 s and
+`child-linux-smp` in 71 s, and trial run 47652000911 had them up in 49 s and in 130 to 158 s on two more Intel jobs.
+Both are in the lane's image list, and under KVM they still wait longer (`kvm-timeout-secs`, 900 s, and their
+driver's `timeouts-kvm-short.sh`, twice as long). So does `child-linux-concurrent`, whose three minimal children
+were up in 51 to 72 s on three Intel jobs of trial run 47657544003. On 17 Intel jobs of the lane's runs on main from
+2026-12-10 to 2026-12-16, `child-linux` passed in 50 to 100 s, `child-linux-smp` in 61 to 171 s, and
+`child-linux-concurrent` in 61 to 103 s. `child-linux-hv1`, whose child takes its TSC's rate from the HV#1 interface
+instead, waits 4 times as long (`timeouts-kvm.sh`) and 1500 s: on 6 of those jobs it passed in 143 to 943 s, or
+wasn't up after the driver's 1200 s. On the 6975P-C runners, that
+child isn't up in time, whether hv or OpenVMM's emulator answers its VP index and reference time (runs 49518040771
+and 49526445484): each tick of its synthetic timers, which the root's OpenVMM emulates, costs it several exits to
+the root, which are slowest there, and leaves its CPUs little time for anything else. It stays non-blocking while
+that lasts, with the 8573C runners' passes as its signal. `child-azurelinux` stays out
+of the list, and a dispatch can still name it: its UEFI firmware is still in DXE when OpenVMM's watchdog fires, after
+121 s, with or without a 50 ms floor on its synthetic timer's tick (runs 47619492533 and 47657544003). It still fails
+with fast path 5 (#2457), where hv answers the firmware's MTRR reads, each of which still costs an exit that hv
+completes, about 1.4 to 1.7 ms here if it costs what a CPUID exit does (above). At d766beedd, the firmware overflowed
+its DXE stack (`PAGE FAULT STACK OVERFLOW`) at 89 and 105 s, on both Intel jobs of run 50305183506, Xeon Platinum 8573C
+runners under Hyper-V. With hv's release build, on all three Intel jobs of run 50310218826, two Xeon 6975P-C runners
+under KVM and a Xeon 6973P-C under Hyper-V, it was still in DXE when the watchdog fired, at 121.5 to 121.7 s, with no
+overflow logged. Its log, the same on all three, ends where SynicTimerDxe, the driver of the firmware's 10 ms tick,
+installs the timer protocol, and at the triple fault that followed, the 6973P-C's stack was about 5 KiB from the end
+that the 8573C runners overran ([performance](perf.md#results)). The firmware's timer path is #2108's, and a remedy
+for the lane #2093's. The lane is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own
+validation is under SVM on an AMD host, and on Intel hardware.
+
+#### The AMD jobs' QEMU
+
+The lane's AMD jobs run QEMU 11.2.0-rc4, with its own edk2 build, which they build from QEMU's source release, as
+`tools/versions.toml`'s `[kvm-lane-qemu]` pins it; the Intel jobs keep Ubuntu's. Ubuntu 26.04's QEMU, 10.2.1, has two
+bugs in its AMD IOMMU that `svm-root-dma-isolation` trips ([testing](testing.md), "QEMU's AMD IOMMU"):
+- it walks an entry that maps one of hv's 2 MiB pages as a 4 KiB page, so edu's copy can land in the wrong page
+  without a fault; QEMU commit 786550e2d3 fixes it, in 10.2.4, 11.0.2, and 11.1. xtask refuses the scenario on a QEMU
+  without the fix;
+- it writes every event's address as 0, so hv's lines read `IO_PAGE_FAULT at 0x0`, which the scenario's checks
+  accept; commit 4adfb431c0 fixes it from 11.2.0-rc0 on, and no earlier stable release has it (11.1.4, 11.0.5, and
+  10.2.4 don't).
+
+So only 11.2 has both. 11.2.0-rc4 differs from 11.2.0 only in its version, and 11.2.0's tarball wasn't out when it
+was pinned: pin 11.2.0 once it is. 11.2 also dropped `edk2-i386-vars.fd`, the template of OVMF's variables that its
+x86_64 edk2 still boots with (QEMU commit 403337f1e6), so the build takes 11.1.0's, which `[kvm-lane-qemu]` pins too,
+as `tools/install-qemu.ps1` does for local runs. An AMD job builds the emulator alone (`x86_64-softmmu`, with KVM and
+the user-mode network, without debug information or tools) from the pinned tarball, checked against its SHA-256
+digest, and caches the build, keyed on the pins, the build's options, and the runner's Ubuntu release. A build takes
+about 4 minutes, and the entry is about 21 MB compressed (280 MB unpacked). Unlike the cargo caches, a run on any
+ref saves it: the lane doesn't run on pull requests, and a branch that dispatches it makes one entry per pin, which
+spares its later runs the build. The runner's QEMU package still installs, for the libraries that the build links.

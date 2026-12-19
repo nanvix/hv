@@ -11,22 +11,32 @@ use std::slice;
 
 use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
 use libhv::hv_abi::discovery::FastPaths;
-use libhv::hv_abi::event::{InterruptType, TranslateFlags};
+use libhv::hv_abi::event::{InterruptControl, InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
 use libhv::hv_abi::policy::{
     CpuidEntry, FAST_PATHS, FastPath, HANDLEABLE_MSRS, HYPERCALL_POLICY_MAX, MsrRange,
     TlfsCallCode, XSAVE_COMPONENTS, child_features, feature_bits,
 };
-use libhv::hv_abi::register::RegisterName;
+use libhv::hv_abi::register::{PendingInterruption, RegisterName};
 use libhv::uapi;
 
-use crate::partition::Partition;
+use crate::partition::{Partition, VirtualInterruptCall, fast_path_msr};
 use crate::registers::HOST_TSC;
 use crate::{State, fail};
 
 /// An input, whose little-endian fields the fake reads in order.
 struct Input<'a>(&'a [u8]);
+
+/// The pending interruption, and hv's own register that says whether a stage B VP's is the PIC's
+/// (docs/abi.md, "Stage B").
+const PENDING: RegisterName = RegisterName::PENDING_INTERRUPTION;
+const ORIGIN: RegisterName = RegisterName::PENDING_INTERRUPTION_ORIGIN;
+
+/// CPUID.01H:ECX's TSC-deadline mode, which hv never offers through `GET_SUPPORTED_CPUID`, but
+/// which a stage B partition's VPs may report, since the timer is hv's vLAPIC's (docs/abi.md,
+/// "Stage B").
+const TSC_DEADLINE: u32 = 1 << 24;
 
 impl Input<'_> {
     fn take<const N: usize>(&mut self) -> io::Result<[u8; N]> {
@@ -92,13 +102,18 @@ fn supported_cpuid(cpu: &BTreeMap<(u32, u32), [u32; 4]>, leaf: u32, subleaf: u32
 
 /// Why hv refuses a CPUID entry, with its leaf, subleaf, and flags, given what the CPU reports, if
 /// it does (docs/abi.md, "Policy"). An entry without the subleaf-significant flag has subleaf 0.
+/// A stage B partition's (`apic`) may also report the TSC-deadline mode.
 fn cpuid_refusal(
     cpu: &BTreeMap<(u32, u32), [u32; 4]>,
     (leaf, subleaf, flags): (u32, u32, u32),
     entry: [u32; 4],
+    apic: bool,
 ) -> Option<Status> {
     let significant = flags & CpuidEntry::SUBLEAF_SIGNIFICANT != 0;
-    let supported = supported_cpuid(cpu, leaf, subleaf);
+    let mut supported = supported_cpuid(cpu, leaf, subleaf);
+    if apic && leaf == 1 {
+        supported[2] |= TSC_DEADLINE;
+    }
     let [eax, _, ecx, edx] = entry;
     let (valid, refusal) = match leaf {
         0x4000_0000..=0x4fff_ffff => return None,
@@ -129,10 +144,65 @@ fn cpuid_refusal(
     (!valid).then_some(refusal)
 }
 
+/// What CPUID table `table`, by leaf, subleaf, and flags, gives for `leaf` and `subleaf`: the
+/// subleaf's entry, else the leaf's entry for every subleaf, else zeros.
+fn table_result(table: &BTreeMap<(u32, u32, u32), [u32; 4]>, leaf: u32, subleaf: u32) -> [u32; 4] {
+    let exact = table.get(&(leaf, subleaf, CpuidEntry::SUBLEAF_SIGNIFICANT));
+    exact
+        .or_else(|| table.get(&(leaf, 0, 0)))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Whether CPUID table `table` reports protection keys (CPUID.(07H,0):ECX.PKU) only with XSAVE's
+/// PKRU component, as hv requires of the table that each SET_VP_CPUID leaves (docs/abi.md,
+/// "Policy").
+fn pkru_saved(table: &BTreeMap<(u32, u32, u32), [u32; 4]>) -> bool {
+    let pku = table_result(table, 7, 0)[2] & 1 << 3 != 0;
+    let components = (3 | u64::from(table_result(table, 0xd, 0)[0])) & XSAVE_COMPONENTS;
+    !pku || components & 1 << 9 != 0
+}
+
 /// hv's fast paths among hv-abi's: those in `paths`.
 fn fast_paths(paths: FastPaths) -> impl Iterator<Item = &'static FastPath> + Clone {
     let all: &'static [FastPath] = &FAST_PATHS;
     all.iter().filter(move |path| paths.0 & path.bit.0 != 0)
+}
+
+/// Fails a register call on a VP of a stage A partition (`!apic`) that names the PIC origin, which
+/// only a stage B VP has, with `UNKNOWN_REGISTER_NAME`, before it reads or writes anything. The
+/// fake checks no other name.
+fn origin_known(
+    status: &mut u16,
+    apic: bool,
+    mut names: impl Iterator<Item = u32>,
+) -> io::Result<()> {
+    if !apic && names.any(|name| name == ORIGIN.0) {
+        let invalid = io::ErrorKind::InvalidInput;
+        return fail(status, invalid, Status::UNKNOWN_REGISTER_NAME);
+    }
+    Ok(())
+}
+
+/// Fails a `SET_VP_REGISTERS` with `INVALID_REGISTER_VALUE`, before it writes anything, unless each
+/// of its `registers` for the PIC origin sets it to 0, or to 1 while the pending interruption, as
+/// the earlier registers leave the VP's `pending`, is an external interrupt from vector 16. So a
+/// VMM restores the pending interruption first.
+fn origins_valid(status: &mut u16, mut pending: u128, registers: &[(u32, u128)]) -> io::Result<()> {
+    for &(name, value) in registers {
+        if name == PENDING.0 {
+            pending = value;
+        }
+        let interruption = PendingInterruption(pending as u64);
+        let external = interruption.is_pending()
+            && interruption.kind() == PendingInterruption::EXTERNAL_INTERRUPT
+            && interruption.vector() >= 16;
+        if name == ORIGIN.0 && value != 0 && (value != 1 || !external) {
+            let invalid = io::ErrorKind::InvalidInput;
+            return fail(status, invalid, Status::INVALID_REGISTER_VALUE);
+        }
+    }
+    Ok(())
 }
 
 /// Whether a policy, which holds the `items` of fast path `path` that `held` says, takes the fast
@@ -153,7 +223,12 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             slice::from_raw_parts_mut(output, arg.output_size as usize),
         )
     };
-    let (mut input, status) = (Input(input), &mut arg.status);
+    // hvdrv copies the caller's input into a zeroed page, so hv reads zeros past its end: the fake
+    // decodes a page too.
+    let mut page = [0; PAGE_SIZE];
+    let length = input.len().min(PAGE_SIZE);
+    page[..length].copy_from_slice(&input[..length]);
+    let (mut input, status) = (Input(&page), &mut arg.status);
     match CallCode(arg.code) {
         CallCode::GET_PARTITION_PROPERTY => {
             let (partition, property) = (input.u64()?, Property(input.u32()?));
@@ -190,16 +265,15 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             let (partition, vp) = input.target(state)?;
             let count = input.u32()?;
             let tsc = HOST_TSC.wrapping_add(partition.tsc_offset);
+            let apic = partition.apic;
             let vp = partition.vp(vp)?.idle()?;
+            let values = output.as_chunks_mut::<16>().0;
+            let names = values.iter().take(count as usize).map(|_| input.u32());
+            let names = names.collect::<io::Result<Vec<_>>>()?;
+            origin_known(status, apic, names.iter().copied())?;
             // SAFETY: The request is on the VP, which is idle.
             unsafe { vp.check_dirty(status) }?;
-            for value in output
-                .as_chunks_mut::<16>()
-                .0
-                .iter_mut()
-                .take(count as usize)
-            {
-                let name = input.u32()?;
+            for (value, name) in values.iter_mut().zip(names) {
                 let register = match name {
                     _ if name == RegisterName::TSC.0 => tsc.into(),
                     // SAFETY: As above.
@@ -216,9 +290,12 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 registers.push((name, value));
             }
             let missing = io::ErrorKind::NotFound;
+            let apic = partition.apic;
             let vp = partition.vps.get_mut(&vp).ok_or(missing)?.idle()?;
+            origin_known(status, apic, registers.iter().map(|&(name, _)| name))?;
             // SAFETY: The request is on the VP, which is idle.
             unsafe { vp.check_dirty(status) }?;
+            origins_valid(status, vp.register(PENDING.0), &registers)?;
             // The call's values go over the dirty fields that it takes.
             // SAFETY: As above.
             unsafe { vp.take_dirty() };
@@ -228,6 +305,10 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                     partition.tsc_offset = (value as u64).wrapping_sub(HOST_TSC);
                 } else {
                     vp.set_register(name, value);
+                }
+                // A pending interruption that the VMM sets is the vLAPIC's.
+                if name == PENDING.0 {
+                    vp.set_register(ORIGIN.0, 0);
                 }
             }
             // SAFETY: As above.
@@ -254,7 +335,12 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 StatsScope::PARTITION => {
                     let partition = state.partition(partition)?;
                     let mapped = partition.mappings.iter().map(|m| m.size / PAGE_SIZE as u64);
-                    vec![partition.vps.len() as u64, mapped.sum(), 0]
+                    vec![
+                        partition.vps.len() as u64,
+                        mapped.sum(),
+                        0,
+                        partition.empty_destinations,
+                    ]
                 }
                 StatsScope::VP => {
                     let vp = state.partition(partition)?.vp(vp)?;
@@ -262,6 +348,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 }
                 // The hv-wide scopes, which name no partition or VP.
                 StatsScope::EXITS if partition == 0 && vp == 0 => (state.exits.reasons.iter())
+                    .chain([&state.exits.other])
                     .flat_map(|counts| [counts.root, counts.children])
                     .collect(),
                 StatsScope::FRAMES if partition == 0 && vp == 0 => {
@@ -318,8 +405,9 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 valid &= entries.insert((leaf, subleaf, flags), registers).is_none();
             }
             let cpu = &state.host_cpuid;
+            let apic = (state.partitions.get(&partition)).is_some_and(|partition| partition.apic);
             let refusal =
-                (entries.iter()).find_map(|(&key, &entry)| cpuid_refusal(cpu, key, entry));
+                (entries.iter()).find_map(|(&key, &entry)| cpuid_refusal(cpu, key, entry, apic));
             let partition = state.partition(partition)?;
             // hvdrv claims the VP before hv checks the call.
             partition.vp(vp)?.idle()?;
@@ -337,7 +425,13 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             if let Some(refusal) = refusal {
                 return fail(status, io::ErrorKind::InvalidInput, refusal);
             }
-            partition.vp(vp)?.cpuid.extend(entries);
+            let mut table = partition.vp(vp)?.cpuid.clone();
+            table.extend(entries);
+            if !pkru_saved(&table) {
+                let refusal = Status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR;
+                return fail(status, io::ErrorKind::InvalidInput, refusal);
+            }
+            partition.vp(vp)?.cpuid = table;
         }
         CallCode::SET_MSR_POLICY => {
             let (partition, count, reserved) = (input.u64()?, input.u32()?, input.u32()?);
@@ -348,9 +442,12 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             }
             let paths = state.fast_paths;
             let partition = state.partition(partition)?;
-            // hv can handle v0's MSRs, and the synthetic MSRs of its fast paths.
-            let synthetic = fast_paths(paths).flat_map(|path| path.msrs.iter().copied());
-            let handleable: Vec<_> = HANDLEABLE_MSRS.into_iter().chain(synthetic).collect();
+            // hv can handle v0's MSRs, which no fast path takes, and the MSRs of its fast paths.
+            let plain = HANDLEABLE_MSRS
+                .into_iter()
+                .filter(|&msr| !fast_path_msr(msr));
+            let taken = fast_paths(paths).flat_map(|path| path.msrs.iter().copied());
+            let handleable: Vec<_> = plain.chain(taken).collect();
             // A range must be in order, and hold only MSRs that hv can handle.
             let valid = |range: &MsrRange| {
                 let msrs = range.first..=range.last;
@@ -425,6 +522,48 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 );
             }
             vp.interrupts.push((kind, vector));
+        }
+        CallCode::ASSERT_VIRTUAL_INTERRUPT => {
+            let partition = state.partition(input.u64()?)?;
+            let (control, destination, vector) = (input.u64()?, input.u64()?, input.u32()?);
+            let [vtl, reserved @ ..] = input.take::<4>()?;
+            if !partition.apic {
+                let unsupported = io::ErrorKind::Unsupported;
+                return fail(status, unsupported, Status::FEATURE_UNAVAILABLE);
+            }
+            let kind = InterruptType((control & InterruptControl::TYPE) as u32);
+            let logical = control & InterruptControl::LOGICAL_DESTINATION != 0;
+            let valid = control & InterruptControl::RESERVED == 0
+                && vtl == 0
+                && reserved == [0; 3]
+                && match kind {
+                    InterruptType::FIXED | InterruptType::LOWEST_PRIORITY => {
+                        (16..=255).contains(&vector)
+                    }
+                    InterruptType::NMI => true,
+                    InterruptType::LOCAL_INT0 | InterruptType::LOCAL_INT1 => !logical,
+                    _ => false,
+                };
+            if !valid {
+                return fail(
+                    status,
+                    io::ErrorKind::InvalidInput,
+                    Status::INVALID_PARAMETER,
+                );
+            }
+            partition.virtual_interrupts.push(VirtualInterruptCall {
+                control: InterruptControl(control),
+                destination,
+                vector,
+            });
+            if partition.wake.is_none() {
+                partition.empty_destinations = partition.empty_destinations.wrapping_add(1);
+            }
+            // hvdrv copies the prefix of hv's output page that the caller asks for.
+            let wake = partition.wake.unwrap_or_default().0;
+            let length = output.len().min(wake.len());
+            output[..length].copy_from_slice(&wake[..length]);
+            output[length..].fill(0);
         }
         CallCode::TRANSLATE_GVA => {
             let (partition, vp) = input.target(state)?;

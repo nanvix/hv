@@ -95,9 +95,9 @@ pub open spec fn out_value(rax: u64, size: u32) -> u32 {
 }
 
 /// What CPUID leaf `leaf`, subleaf `subleaf`, returns to the root: hv's discovery leaves for
-/// 4000_0000H to 4000_0005H, and otherwise the root's view of the CPU's results `native`.
+/// 4000_0000H to 4000_0006H, and otherwise the root's view of the CPU's results `native`.
 pub open spec fn cpuid_answer(g: Guest, leaf: u32, subleaf: u32, native: Regs, p: Policy) -> Regs {
-    if 0x4000_0000 <= leaf < 0x4000_0006 {
+    if 0x4000_0000 <= leaf < 0x4000_0007 {
         p.discovery[leaf - 0x4000_0000]
     } else {
         view(leaf, subleaf, native, g.reg(Reg::Cr4), p.cpuid)
@@ -155,6 +155,11 @@ pub open spec fn cpuid_step(g: Guest, len: u8, p: Policy, o: Observed) -> (Guest
     done(g, len)
 }
 
+/// The root's RDMSR, or WRMSR if `write`, of MSR `m`, by the root's MSR policy. A WRMSR to
+/// IA32_DEBUGCTL retires before hv writes the MSR, so the single-step trap after it goes by BTF as
+/// it was, as hv-svm's completion of a guest's write has it: the state at an instruction's start
+/// decides its single step, as the SDM says of TF (Vol. 3B §18.3.1.4). Which BTF the hardware uses
+/// is one of #2073's checks.
 pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: Observed) -> (
     Guest,
     Next,
@@ -164,15 +169,15 @@ pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: 
     } else {
         None
     };
-    if !msr::exits(m, write) {
+    if !msr::exits(m, write, p.msr_config) {
         (g, Next::Other)
     } else {
-        match msr::handle(m, value, p.msr) {
+        match msr::handle(m, value, p.msr, p.msr_config) {
             hv_partition::root::msr::Outcome::Value(v) => done(with_edx_eax(g, v), len),
             hv_partition::root::msr::Outcome::Done => done(g, len),
-            hv_partition::root::msr::Outcome::DebugCtl(v) => done(
-                g.with_reg(Reg::DebugCtl, v),
-                len,
+            hv_partition::root::msr::Outcome::DebugCtl(v) => (
+                completed(g, len).with_reg(Reg::DebugCtl, v),
+                Next::Enter { raise: None },
             ),
             hv_partition::root::msr::Outcome::WriteMsr(_) => if o.taken {
                 done(g, len)
@@ -181,6 +186,11 @@ pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: 
             },
             hv_partition::root::msr::Outcome::Mtrr => (g, Next::Mtrr { msr: m, value }),
             hv_partition::root::msr::Outcome::Icr => (g, Next::Icr(edx_eax(g))),
+            hv_partition::root::msr::Outcome::ReadMsr => if o.taken {
+                done(with_edx_eax(g, o.read), len)
+            } else {
+                (faulted(g), gp(g))
+            },
             hv_partition::root::msr::Outcome::Gp => (faulted(g), gp(g)),
         }
     }
@@ -219,6 +229,14 @@ pub open spec fn io_step(
                 ),
                 hv_partition::root::io::Outcome::Dropped => done(g, len),
                 hv_partition::root::io::Outcome::Forward => if write {
+                    done(g, len)
+                } else {
+                    done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
+                },
+                // hv's configuration lock completes the access (`Platform::config_port`), as
+                // `io::config` decides: an IN gets its value, which is all ones from a hidden
+                // function.
+                hv_partition::root::io::Outcome::Config => if write {
                     done(g, len)
                 } else {
                     done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
@@ -263,6 +281,15 @@ pub open spec fn cr_state(g: Guest) -> CrState {
         efer: g.reg(Reg::Efer),
         cs_l: g.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
         tr_16bit: tr == 1 || tr == 3,
+    }
+}
+
+/// hv enters the root VP again with nothing to raise in it: the instruction completed.
+pub open spec fn resumes(n: Next) -> bool {
+    match n {
+        Next::Enter { raise } => raise is None,
+        Next::Flush => true,
+        _ => false,
     }
 }
 

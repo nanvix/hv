@@ -4,7 +4,9 @@ Plan: §4.8 and §5, with details from the `hypercall-core`, `vp-calls`, and `wo
 that the root sees, and what each call guarantees, are on the [hypercall interface](hypercall-interface.md) page.
 
 This page describes hv's side of a hypercall: how a root VMCALL reaches the verified dispatcher, how the dispatcher
-decodes and checks it, and how the components that hold hv's state carry it out.
+decodes and checks it, and how the components that hold hv's state carry it out. On AMD's and Hygon's processors,
+the instruction is VMMCALL, so this page's VMCALL means either
+([hypercall interface](hypercall-interface.md#calling-convention)).
 
 ## From a VMCALL to hv's components
 
@@ -26,8 +28,9 @@ flowchart TB
 - **The glue** is the only unverified step on the path, part of hv's wiring in the [trusted base](../TRUSTED.md).
   It reads the control word, the page addresses, and the caller's privilege level, gives the dispatcher the CPU's
   own input and output buffers, and applies the result: a status and the reps completed, with a fast call's outputs
-  and RIP past the VMCALL; a new rep start index, with RIP left at the VMCALL, so that the root executes it again;
-  or an invalid-opcode fault.
+  and RIP past the VMCALL, which completes it as the processor completes an instruction
+  ([hypercall interface](hypercall-interface.md#calling-convention)); a new rep start index, with RIP left at the
+  VMCALL, so that the root executes it again; or an invalid-opcode fault.
 - **The lock:** the glue takes hv's lock at the dispatcher's first use of the partition table and releases it when
   the VMCALL execution ends, after its shootdown and drain. A page check uses the table, since the table knows which
   frames are the root's RAM, so every call with pages takes the lock, `LogRead` and `Stats` included, and they read
@@ -58,7 +61,12 @@ flowchart TB
 - **The diagnostics** are the dispatcher's own: `LogRead` reads the log ring. `Stats` for hv as a whole combines the
   partition table's counts with the log's size; its exits scope adds up each CPU's counts of its VM exits, and its
   frames scope is the frame table's census of its frames by owner. For a child or one of its VPs, `Stats` comes from
-  the table, which fails it if that child or VP doesn't exist.
+  the table, which fails it if that child or VP doesn't exist. After either call, the glue logs the DMA faults that
+  the IOMMUs recorded since, in VT-d's fault-recording registers or AMD-Vi's event logs (an owner decision: hv
+  collects run-time DMA faults whenever the root asks for stats or reads the log). It takes them through the
+  partition table's root identity domain, under the same hold of the lock, which the table's refinement survives,
+  and at most 64 a call: a device that keeps faulting refills the records as hv clears them, and the rest wait for
+  the next call. The next read of the log returns them.
 - **`DispatchVp`:** the dispatcher checks its control word, as any call's, but leaves the call itself to the glue,
   which hands it to the world switch without the lock. The world switch reads its arguments, and completes the
   VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).
@@ -92,6 +100,16 @@ flowchart TD
 - **Handlers by class:** the partition table handles the partition and memory calls with typed arguments, and checks
   the state's preconditions. The VP, event, and policy calls decode their own inputs, since some come from a VP's
   own pages, such as its run page. The diagnostics calls, `LogRead` and `Stats`, are the dispatcher's own.
+  `AssertInterrupt` names one VP. The dispatcher uses the state returned by the table for that receiver's
+  model step, including its fixed-vector receipt; it writes no output bytes. Stage A and setup use the
+  table's entry state. Finalized stage B supplies the receiver's state and receipt from the same APIC hold.
+  For `AssertVirtualInterrupt`, the input-page reader and both VP delivery paths share one request type.
+  The table checks the request and its child before touching a receiver. In setup it writes the
+  delivery's 32 wake bytes to the dispatcher's output buffer, leaving the rest alone. Refusals write
+  nothing. For a finalized child the table keeps membership stable, and its own state unchanged, while the VP
+  port runs the [ordered receiver scan](vlapic.md). That port owns the kicks and counts an empty destination once.
+  The table returns the scan's outcome and hold trace internally, not a single post-state or a successful
+  ABI reply. The output buffer stays untouched and `0303h` stays disabled pending the finalized return.
 - **One write out:** at the end of the execution, hv writes the call's outputs once. A simple call writes all of
   them, such as the new partition's ID or the log records; a rep call writes only the output elements of the reps
   that this execution completed, so an earlier execution's elements stay. For an output page, hv re-checks the
@@ -108,8 +126,11 @@ vCPUs start. The table takes over the frame ownership table and the deposit pool
 VT-d domain. It has a slot for each partition up to the cap that `hv.toml` sets, the root's included, and each slot
 comes with its entry in the VP directory and its shootdown state ([boot](boot.md),
 [memory](memory.md#deposits-and-withdrawals)). If hv's boot-time memory lacks their share, hv stops, naming the
-settings that size it. The table never grows after that: a deleted partition's slot serves a new one, which it may
-do at once, because the deletion flushed the slot's tags from every CPU ([memory](memory.md#unmap-and-tlb-shootdown)).
+settings that size it. Where children can't run on the platform, since its CPUs lack what a child's VPs need, the
+table has the root's slot alone, and discovery reports a cap of 1, so every `CreatePartition` fails with
+`NO_RESOURCES` rather than any later call stopping hv; hv logs why. The table never grows after that: a deleted
+partition's slot serves a new one, which it may do at once, because the deletion flushed the slot's tags from every
+CPU ([memory](memory.md#unmap-and-tlb-shootdown)).
 While every slot is taken, `CreatePartition` fails with `NO_RESOURCES`, which no deposit can change
 ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)).
 

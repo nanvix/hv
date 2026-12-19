@@ -28,6 +28,7 @@ fn counts_of(t: &Table, p: u64, mapped_pages: u64) {
             vps: 0,
             mapped_pages,
             pool_frames: metadata(t, p as u16),
+            empty_destinations: 0,
         })
     );
 }
@@ -105,6 +106,7 @@ fn a_childs_counts_include_its_vps_and_their_records() {
             vps: 2,
             mapped_pages: 0,
             pool_frames: 7,
+            empty_destinations: 0,
         })
     );
 }

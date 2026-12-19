@@ -4,13 +4,14 @@
 //! hv's CPUID discovery leaves, from 4000_0000h. Only the root sees them: a child's hypervisor
 //! leaves are its VMM's (`policy`). The root's CPUID keeps the hypervisor-present bit
 //! (CPUID.01H:ECX bit 31) clear, so the root probes [`LEAF_VENDOR`] directly and checks
-//! [`SIGNATURE`]. For the root, the leaves ignore the subleaf, the leaves after [`LEAF_MAX`] in the
-//! hypervisor range, up to 4FFF_FFFFh, read as zeros, and so do the registers that a leaf doesn't
-//! describe.
+//! [`SIGNATURE`]. For the root, the leaves ignore the subleaf, the leaves after the highest one
+//! ([`LEAF_VENDOR`]'s EAX) in the hypervisor range, up to 4FFF_FFFFh, read as zeros, and so do the
+//! registers that a leaf doesn't describe.
 
 use super::hypercall::CallCode;
 
-/// EAX: [`LEAF_MAX`]; EBX, ECX, and EDX: [`SIGNATURE`].
+/// EAX: the highest leaf, [`LEAF_MAX`], or [`LEAF_FAST_PATHS`] in an hv with a fast path; EBX,
+/// ECX, and EDX: [`SIGNATURE`].
 pub const LEAF_VENDOR: u32 = 0x4000_0000;
 /// EAX: the ABI version, [`VERSION`].
 pub const LEAF_VERSION: u32 = 0x4000_0001;
@@ -21,8 +22,9 @@ pub const LEAF_PRIVILEGES: u32 = 0x4000_0003;
 /// EAX: the most VPs that a partition can have, above every VP index ([`MAX_VPS`]). EBX: the
 /// width of a child's guest-physical addresses, in bits ([`GUEST_WIDTH`]), which bounds the guest
 /// pages that `MAP_GPA_PAGES` maps. ECX: the most partitions that hv hosts, the root's included,
-/// which `hv.toml` sets at boot (from 1 to `boot::MAX_PARTITIONS`, 256 by default): a VMM can
-/// create at most ECX - 1 children, and `CREATE_PARTITION` fails with `NO_RESOURCES` beyond that.
+/// which `hv.toml` sets at boot (from 1 to `boot::MAX_PARTITIONS`, 256 by default), or 1, the root
+/// alone, where children can't run on the platform: a VMM can create at most ECX - 1 children, and
+/// `CREATE_PARTITION` fails with `NO_RESOURCES` beyond that.
 pub const LEAF_LIMITS: u32 = 0x4000_0004;
 /// EAX and EBX: the low and high halves of the TSC's frequency, in Hz, at which a child's TSC
 /// counts too (its `TSC_OFFSET` only shifts it).
@@ -32,7 +34,8 @@ pub const LEAF_TSC_FREQUENCY: u32 = 0x4000_0005;
 /// [`LEAF_TSC_FREQUENCY`] as its highest leaf, so this leaf reads as zeros, and an hv with one
 /// reports this leaf instead.
 pub const LEAF_FAST_PATHS: u32 = 0x4000_0006;
-/// The highest discovery leaf.
+/// The highest discovery leaf of an hv without fast paths. An hv with one reports
+/// [`LEAF_FAST_PATHS`] instead.
 pub const LEAF_MAX: u32 = LEAF_TSC_FREQUENCY;
 
 /// The vendor signature, "Nanvix hv" padded with NULs, in EBX, ECX, and EDX.
@@ -60,13 +63,15 @@ pub const GUEST_WIDTH: u32 = 48;
 pub struct Features(pub u32);
 
 impl Features {
-    /// hv's own local APIC for children (stage B), and with it the `APIC` state of
-    /// `GET_VP_STATE` and `SET_VP_STATE`. v0 doesn't offer it.
+    /// hv's own local APIC for children (stage B): set when hv runs stage B partitions, which
+    /// `CREATE_PARTITION` makes with `CreatePartitionInput::FLAG_APIC`. Such a partition has the
+    /// `APIC` state of `GET_VP_STATE` and `SET_VP_STATE`, `ASSERT_VIRTUAL_INTERRUPT`, and
+    /// `DispatchOutcome::HALTED` (docs/abi.md, "Stage B").
     pub const APIC: Self = Self(1 << 0);
 }
 
 /// The Hyper-V enlightenment fast paths that hv has ([`LEAF_FAST_PATHS`]): bit `n` for fast path
-/// `n` of `policy::FAST_PATHS`. v0 has none.
+/// `n` of `policy::FAST_PATHS`.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FastPaths(pub u32);
@@ -79,6 +84,15 @@ impl FastPaths {
     pub const REMOTE_FLUSH: Self = Self(1 << 1);
     /// The synthetic cluster IPI hypercalls, into hv's own local APICs ([`Features::APIC`]).
     pub const IPI: Self = Self(1 << 2);
+    /// The VP index and the TSC's frequency: hv answers both MSRs, which the guest only reads.
+    pub const VP_INDEX: Self = Self(1 << 3);
+    /// Reference time: hv answers the reference counter and keeps the reference TSC page, which it
+    /// writes in place. An hv has it only where the TSC runs faster than 10 MHz
+    /// ([`LEAF_TSC_FREQUENCY`]), so that the page's scale fits in 64 bits.
+    pub const REFERENCE_TIME: Self = Self(1 << 4);
+    /// The MTRRs: hv answers a child's accesses to its MTRRs, which are the VP's registers, to
+    /// IA32_MTRRCAP, and to AMD's SYSCFG.
+    pub const MTRRS: Self = Self(1 << 5);
 }
 
 /// The call classes that a partition may use: bit `n` for class `n` ([`CallCode::class`]).

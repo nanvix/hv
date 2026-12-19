@@ -51,15 +51,26 @@ pub open spec fn init_gprs(g: Guest, signature: u32) -> Guest {
     ).with_reg(Reg::Gpr(15), 0)
 }
 
+impl Init {
+    /// What hv-virt's `real_mode` and the root's CR policy take: the backend fixes no CR4 bit but
+    /// VMXE (hv-virt's `ControlBlock::lemma_fixed`, `proofs::lemma_init_wf`), and CS's attributes
+    /// are 93H or 9BH.
+    pub open spec fn wf(self) -> bool {
+        &&& self.cr4 == CR4_VMXE || self.cr4 == 0
+        &&& self.cs == SEGMENT_ATTRIBUTES || self.cs == CODE_ATTRIBUTES
+    }
+}
+
 /// RIP, RFLAGS, and the control and debug registers after INIT: RIP FFF0H, RFLAGS 2, CR0 with
 /// ET and the old CD and NW, CR2 to CR4 0, DR0 to DR3 0, DR6 FFFF_0FF0H, DR7 400H, no pending
 /// debug exceptions, and IA32_EFER 0, as the root sees them. The control block holds the CR0 and
-/// CR4 that the root runs with, which also have NE and VMXE.
-pub open spec fn init_control(g: Guest) -> Guest {
+/// CR4 that the root runs with, which also have NE, and the CR4 bits that its backend fixes
+/// (`i.cr4`).
+pub open spec fn init_control(g: Guest, i: Init) -> Guest {
     g.with_reg(Reg::Rip, 0xfff0).with_reg(Reg::Rflags, 2).with_reg(
         Reg::Cr0,
         actual_cr0(0x10 | (g.reg(Reg::Cr0) & CR0_CACHE)),
-    ).with_reg(Reg::Cr2, 0).with_reg(Reg::Cr3, 0).with_reg(Reg::Cr4, actual_cr4(0)).with_reg(
+    ).with_reg(Reg::Cr2, 0).with_reg(Reg::Cr3, 0).with_reg(Reg::Cr4, actual_cr4(0, i.cr4)).with_reg(
         Reg::Dr(0),
         0,
     ).with_reg(Reg::Dr(1), 0).with_reg(Reg::Dr(2), 0).with_reg(Reg::Dr(3), 0).with_reg(
@@ -68,11 +79,11 @@ pub open spec fn init_control(g: Guest) -> Guest {
     ).with_reg(Reg::Dr7, 0x400).with_reg(Reg::PendingDebug, 0).with_reg(Reg::Efer, 0)
 }
 
-/// The segment and descriptor-table registers after INIT: CS F000H with base FFFF_0000H, the
-/// other segments 0 with base 0, all with limit FFFFH, and GDTR and IDTR with base 0 and limit
-/// FFFFH.
-pub open spec fn init_segments(g: Guest) -> Guest {
-    let g = with_segment(g, Segment::Cs, 0xf000, 0xffff_0000, 0xffff, SEGMENT_ATTRIBUTES);
+/// The segment and descriptor-table registers after INIT: CS F000H with base FFFF_0000H and the
+/// attributes `i.cs`, the other segments 0 with base 0, all with limit FFFFH, and GDTR and IDTR
+/// with base 0 and limit FFFFH.
+pub open spec fn init_segments(g: Guest, i: Init) -> Guest {
+    let g = with_segment(g, Segment::Cs, 0xf000, 0xffff_0000, 0xffff, i.cs);
     let g = with_segment(g, Segment::Ss, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
     let g = with_segment(g, Segment::Ds, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
     let g = with_segment(g, Segment::Es, 0, 0, 0xffff, SEGMENT_ATTRIBUTES);
@@ -86,29 +97,22 @@ pub open spec fn init_segments(g: Guest) -> Guest {
     ).with_reg(Reg::IdtrLimit, 0xffff)
 }
 
-/// A vCPU's guest state after INIT, on a processor whose signature is `signature`: the INIT state,
-/// waiting for a SIPI, with nothing in delivery and nothing blocked. INIT keeps the other state,
-/// such as hv's intercepts and the vCPU's translation.
-pub open spec fn after_init(g: Guest, signature: u32) -> Guest {
-    let r = init_segments(init_control(init_gprs(g, signature)));
+/// A vCPU's guest state after INIT, on a processor whose signature is `signature`, with what its
+/// backend decides, `i`: the INIT state, waiting for a SIPI, with nothing in delivery and nothing
+/// blocked. INIT keeps the other state, such as hv's intercepts and the vCPU's translation.
+pub open spec fn after_init(g: Guest, signature: u32, i: Init) -> Guest {
+    let r = init_segments(init_control(init_gprs(g, signature), i), i);
     Guest { activity: Activity::WaitForSipi, shadow: false, nmi_blocked: false, ..r }.with_plan(
         Plan { inject: None, interrupt_window: false, nmi_window: false },
     )
 }
 
-/// A vCPU's guest state after a SIPI with `vector`: a vCPU that waits for one starts in real mode
-/// at physical address `vector << 12`, and any other ignores it.
-pub open spec fn after_sipi(g: Guest, vector: u8) -> Guest {
+/// A vCPU's guest state after a SIPI with `vector`, with what its backend decides, `i`: a vCPU that
+/// waits for one starts in real mode at physical address `vector << 12`, and any other ignores it.
+pub open spec fn after_sipi(g: Guest, vector: u8, i: Init) -> Guest {
     if g.activity is WaitForSipi {
         let page = vector as u64;
-        let s = with_segment(
-            g,
-            Segment::Cs,
-            page << 8u64,
-            page << 12u64,
-            0xffff,
-            SEGMENT_ATTRIBUTES,
-        );
+        let s = with_segment(g, Segment::Cs, page << 8u64, page << 12u64, 0xffff, i.cs);
         Guest { activity: Activity::Active, ..s.with_reg(Reg::Rip, 0) }
     } else {
         g
@@ -116,21 +120,21 @@ pub open spec fn after_sipi(g: Guest, vector: u8) -> Guest {
 }
 
 /// A root AP's vCPU after signal `s`.
-pub open spec fn step(g: Guest, s: ApSignal, signature: u32) -> Guest {
+pub open spec fn step(g: Guest, s: ApSignal, signature: u32, i: Init) -> Guest {
     match s {
-        ApSignal::Init => after_init(g, signature),
-        ApSignal::Sipi { vector } => after_sipi(g, vector),
+        ApSignal::Init => after_init(g, signature, i),
+        ApSignal::Sipi { vector } => after_sipi(g, vector, i),
     }
 }
 
 /// A root AP's vCPU after the signals `signals`, in order, with no instruction in between.
-pub open spec fn run(g: Guest, signals: Seq<ApSignal>, signature: u32) -> Guest
+pub open spec fn run(g: Guest, signals: Seq<ApSignal>, signature: u32, i: Init) -> Guest
     decreases signals.len(),
 {
     if signals.len() == 0 {
         g
     } else {
-        step(run(g, signals.drop_last(), signature), signals.last(), signature)
+        step(run(g, signals.drop_last(), signature, i), signals.last(), signature, i)
     }
 }
 
@@ -146,41 +150,42 @@ pub open spec fn summary(signals: Seq<ApSignal>) -> Pending
 }
 
 /// A root AP's vCPU after `apply` applies `p`: INIT if `p` has one, then the SIPI if it has one.
-pub open spec fn applied(g: Guest, p: Pending, signature: u32) -> Guest {
+pub open spec fn applied(g: Guest, p: Pending, signature: u32, i: Init) -> Guest {
     let g = if p.init {
-        after_init(g, signature)
+        after_init(g, signature, i)
     } else {
         g
     };
     match p.sipi {
-        Some(vector) => after_sipi(g, vector),
+        Some(vector) => after_sipi(g, vector, i),
         None => g,
     }
 }
 
 /// What a CPU does once it has applied `p` to its root vCPU, whose state is `g`.
-pub open spec fn next(g: Guest, bsp: bool, p: Pending, signature: u32) -> Next {
+pub open spec fn next(g: Guest, bsp: bool, p: Pending, signature: u32, i: Init) -> Next {
     if bsp && p.init {
         Next::Reset
-    } else if applied(g, p, signature).activity is WaitForSipi {
+    } else if applied(g, p, signature, i).activity is WaitForSipi {
         Next::Park
     } else {
         Next::Enter
     }
 }
 
-/// The bits that a root vCPU's actual CR0 and CR4 keep set under VMX with unrestricted guest
-/// (`actual_cr0`, `actual_cr4`): CR0.NE, which VMX fixes to 1 and which the root sees, since hv
-/// doesn't shadow it, and CR4.VMXE, which hv owns, so the root reads it clear. IA32_EFER has none.
-pub open spec fn root_fixed() -> Fixed {
-    Fixed { cr0: CR0_NE, cr4: CR4_VMXE, efer: 0 }
+/// The bits that a root vCPU's actual CR0 and CR4 keep set (`actual_cr0`, `actual_cr4`): CR0.NE on
+/// every backend, which VMX fixes to 1 and hv's root CR policy keeps set under SVM too, and which
+/// the root sees, since its read shadow keeps it set; and the CR4 bits that its backend fixes,
+/// `i.cr4`, VMXE under VMX, which hv owns, so the root reads it clear. IA32_EFER has none.
+pub open spec fn root_fixed(i: Init) -> Fixed {
+    Fixed { cr0: CR0_NE, cr4: i.cr4, efer: 0 }
 }
 
 /// A root vCPU that INIT left waiting for its SIPI: in real mode as hv-virt's `real_mode` says,
 /// but waiting.
-pub open spec fn waiting(g: Guest) -> bool {
+pub open spec fn waiting(g: Guest, i: Init) -> bool {
     &&& g.activity is WaitForSipi
-    &&& real_mode(Guest { activity: Activity::Active, ..g }, root_fixed())
+    &&& real_mode(Guest { activity: Activity::Active, ..g }, root_fixed(i))
 }
 
 /// The control-block segment register for hv-hwspec's segment register `s`.

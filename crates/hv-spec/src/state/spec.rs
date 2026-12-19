@@ -52,12 +52,69 @@ impl Cpu {
     }
 }
 
+/// The CPUs with the lowest index among the threads of their core under `cores`: one thread per
+/// core, whatever the topology. hv's boot picks the CPUs that run guests among them, since it
+/// lists each core's first thread before every sibling (docs/architecture/boot.md), and a set of
+/// them meets `invariant::threads` with SMT off (`system::proofs::lemma_threads`).
+pub open spec fn first_threads(cores: Map<CpuId, nat>) -> Set<CpuId> {
+    cores.dom().filter(
+        |c: CpuId|
+            forall|d: CpuId| #[trigger] cores.contains_key(d) && cores[d] == cores[c] ==> c <= d,
+    )
+}
+
 /// The identity map, with rights `perms`, over the frames the root may access (§4.2).
 pub open spec fn root_identity(frames: Map<Frame, FrameState>, perms: Perms) -> Map<Gfn, Mapping> {
     Map::new(
         frames.dom().filter(|f: Frame| frames[f].root_accessible()),
         |f: Frame| Mapping { frame: f, perms },
     )
+}
+
+/// The frames of the ECAM pages of the PCI functions that hv hides from the root
+/// (`RootIntercepts::hidden`), on segment 0 (`Platform::ecam`).
+pub open spec fn hidden_pages(platform: Platform) -> Set<Frame> {
+    match platform.ecam {
+        Some(e) => ecam_pages(e, platform.root_intercepts.hidden).to_set(),
+        None => Set::empty(),
+    }
+}
+
+/// The frames of the ECAM pages of the PCI functions with DeviceIDs `ids`, from segment 0's
+/// ECAM frame `e` for bus 0, device 0, and function 0 (`Platform::ecam`).
+pub open spec fn ecam_pages(e: nat, ids: Seq<nat>) -> Seq<Frame> {
+    ids.map_values(|d: nat| (e + d) as nat)
+}
+
+/// The root's address space (§4.2): the identity map, with all rights, over the frames the root
+/// may access, but the frame of all ones (`Platform::ones`), which it maps read-only at the hidden
+/// functions' ECAM pages instead, and nowhere else. Those pages' own frames are hv's, so the
+/// identity leaves them out.
+pub open spec fn root_space(frames: Map<Frame, FrameState>, platform: Platform) -> Map<
+    Gfn,
+    Mapping,
+> {
+    match platform.ones {
+        Some(o) => root_identity(frames, Perms::all()).remove(o).union_prefer_right(
+            Map::new(
+                hidden_pages(platform),
+                |g: Gfn| Mapping { frame: o, perms: Perms::read_only() },
+            ),
+        ),
+        None => root_identity(frames, Perms::all()),
+    }
+}
+
+/// The root's identity domain (§4.2): the identity map, with a device domain's rights, over the
+/// frames the root may access, but the frame of all ones, so that no device rewrites it.
+pub open spec fn root_domain(frames: Map<Frame, FrameState>, platform: Platform) -> Map<
+    Gfn,
+    Mapping,
+> {
+    match platform.ones {
+        Some(o) => root_identity(frames, Perms::dma()).remove(o),
+        None => root_identity(frames, Perms::dma()),
+    }
 }
 
 impl State {
@@ -135,13 +192,14 @@ impl State {
     }
 
     /// An interrupt from `source` may be pending for VP `v` (T5): it comes from `v`'s own
-    /// partition, from its VMM, from a device assigned to its partition, or, for the root only,
-    /// from the platform.
+    /// partition, from its VMM or the VMM's PIC, from a device assigned to its partition, or, for
+    /// the root only, from the platform.
     #[verifier::inline]
     pub open spec fn permitted_source(self, v: VpRef, source: IrqSource) -> bool {
         match source {
             IrqSource::Vp { from } => from.partition == v.partition,
             IrqSource::Vmm => v.partition != ROOT,
+            IrqSource::Pic => v.partition != ROOT,
             IrqSource::Device { device } => {
                 self.devices.contains_key(device) && self.device_owner(device) == v.partition
             },
@@ -186,6 +244,28 @@ impl State {
             },
         )
     }
+}
+
+/// Pending events `events` hold at most one of the VMM's PIC's (`IrqSource::Pic`), with an
+/// external interrupt's vector, from 16 to 255: the run page holds one vector, which DispatchVp
+/// makes a stage B VP's PIC event (`hypercall::vp::input_events`).
+pub open spec fn pic_one(events: Set<Event>) -> bool {
+    forall|e: Event| #[trigger] events.contains(e) && e.source is Pic ==> pic_lone(events, e)
+}
+
+/// PIC event `e` is the only one that pending events `events` hold, and its vector is an external
+/// interrupt's, from 16 to 255.
+pub open spec fn pic_lone(events: Set<Event>, e: Event) -> bool {
+    &&& 16 <= e.vector < 256
+    &&& forall|f: Event| #[trigger] events.contains(f) && f.source is Pic ==> f == e
+}
+
+/// The PIC events of pending events `after` are `before`'s, or one alone (`pic_lone`), as a step
+/// leaves them that drops events, adds events from other sources, or makes the run page's vector
+/// the VP's only PIC event.
+pub open spec fn pic_from(before: Set<Event>, after: Set<Event>) -> bool {
+    forall|e: Event| #[trigger]
+        after.contains(e) && e.source is Pic ==> before.contains(e) || pic_lone(after, e)
 }
 
 } // verus!

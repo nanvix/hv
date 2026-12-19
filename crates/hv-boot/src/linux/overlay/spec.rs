@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The pieces that an overlay cuts out of a region, and what a sequence of overlays leaves.
+//! The pieces that an overlay or an omission cuts out of a region, and what a sequence of overlays
+//! leaves.
 
 use vstd::prelude::*;
 

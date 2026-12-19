@@ -105,11 +105,6 @@ pub fn handle<H, C: Clock>(
         ),
         r.0 is Continue ==> final(clock).passed(),
 {
-    hide(decode);
-    hide(generic_failure);
-    hide(hv_spec::abi::decode::form);
-    hide(spec::handled);
-    hide(spec::handled_in);
     proof {
         h.lemma_kept_refl();
     }
@@ -121,11 +116,16 @@ pub fn handle<H, C: Clock>(
         Err(m) => {
             let ret = complete(m.status, m.reps);
             proof {
-                let i = spec::inputs(regs, input@);
-                proofs::lemma_malformed(pre@, i, m.status, m.reps);
-                let outcome = spec::failed(m.status, m.reps);
-                proofs::lemma_handled(pre@, pre@, pre@, regs, i, outcome, output@, ret);
-                proofs::lemma_still(pre@, pre@, cpu as nat, regs, input@, output@, ret);
+                proofs::lemma_rejected(
+                    pre@,
+                    cpu as nat,
+                    regs,
+                    input@,
+                    output@,
+                    m.status,
+                    m.reps,
+                    ret,
+                );
             }
             return (ret, pre);
         },
@@ -148,10 +148,16 @@ pub fn handle<H, C: Clock>(
                 proof {
                     let i = spec::inputs(regs, input@);
                     assert(generic_failure(pre@, i) == Some(status::ACCESS_DENIED));
-                    proofs::lemma_malformed(pre@, i, status::ACCESS_DENIED, d.start);
-                    let outcome = spec::failed(status::ACCESS_DENIED, d.start);
-                    proofs::lemma_handled(pre@, pre@, pre@, regs, i, outcome, output@, ret);
-                    proofs::lemma_still(pre@, pre@, cpu as nat, regs, input@, output@, ret);
+                    proofs::lemma_rejected(
+                        pre@,
+                        cpu as nat,
+                        regs,
+                        input@,
+                        output@,
+                        status::ACCESS_DENIED,
+                        d.start,
+                        ret,
+                    );
                 }
                 return (ret, pre);
             }
@@ -173,6 +179,7 @@ pub fn handle<H, C: Clock>(
 /// hv's copy of the input page `input`, and writes its output to `output` and, if the call has an
 /// output page, to the root's output page. Returns how hv returns to the root, and the state after
 /// the call.
+#[verifier::spinoff_prover]
 fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
     h: &mut H,
     pre: Ghost<State>,
@@ -194,13 +201,6 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
         r.0 is Complete,
         spec::handled(pre@, r.1@, cpu as nat, regs, input@, final(output)@, r.0),
 {
-    hide(decode);
-    hide(generic_failure);
-    hide(hv_spec::abi::decode::form);
-    hide(hv_spec::abi::decode::partition::decode);
-    hide(hv_spec::abi::decode::diag::decode);
-    hide(spec::handled);
-    hide(spec::handled_in);
     let ghost i = spec::inputs(regs, input@);
     let ghost start = *h;
     proof {
@@ -302,11 +302,6 @@ fn run_reps<H: MemoryCalls + RootPages, C: Clock>(
         spec::handled_in(pre@, r.1@, regs, input@, final(output)@, r.0),
         r.0 is Continue ==> final(clock).passed(),
 {
-    hide(decode);
-    hide(generic_failure);
-    hide(hv_spec::abi::decode::form);
-    hide(hv_spec::abi::decode::memory::decode);
-    hide(spec::handled_in);
     let ghost i = spec::inputs(regs, input@);
     let ghost start = *h;
     proof {

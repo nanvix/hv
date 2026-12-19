@@ -6,8 +6,9 @@
 //!
 //! hv reads the firmware's tables through [`AcpiMemory`], and validates every table that an
 //! address in a table leads to before the root's view lists it, down to the DSDT and the FACS that
-//! the FADT points at. The root doesn't see the DMAR, because hv owns the IOMMU: its RSDT and XSDT
-//! list every other table that the firmware's list, with the root's MADT in place of the firmware's.
+//! the FADT points at. The root doesn't see the DMAR or the IVRS, because hv owns the IOMMUs: its
+//! RSDT and XSDT list every other table that the firmware's list, with the root's MADT in place of
+//! the firmware's.
 pub mod fadt;
 pub mod madt;
 #[cfg(verus_keep_ghost)]
@@ -18,6 +19,8 @@ pub mod rsdp;
 pub mod spec;
 #[cfg(test)]
 mod tests;
+
+use core::fmt;
 
 use crate::Error;
 use crate::bytes::{read_u32, read_u64, starts_with};
@@ -180,7 +183,11 @@ pub fn copy_root<M: AcpiMemory>(
         };
         proof { proofs::lemma_listed(mem, t@, pos as int, wide) }
         let listed = checked(mem, address)?;
-        if !starts_with(listed, 0, &crate::dmar::SIGNATURE) {
+        if !starts_with(listed, 0, &crate::dmar::SIGNATURE) && !starts_with(
+            listed,
+            0,
+            &crate::ivrs::SIGNATURE,
+        ) {
             let ghost before = out@;
             let ghost entry;
             if starts_with(listed, 0, &crate::madt::SIGNATURE) {
@@ -460,5 +467,18 @@ fn reachable(apic_ids: &[u32]) -> (r: bool)
 
 /// The end of the physical memory that the RSDT's 32-bit addresses reach.
 const LIMIT: u64 = 0x1_0000_0000;
+
+/// Why hv can't build the root's view, which leaves it running no root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refusal(pub Error);
+
+/// The reason that hv logs, within `hv_boot::linux::NoRoot`'s line, which the bare-metal probe's
+/// predictions must match. Verus has no model of `core::fmt`, so it skips this (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the root's ACPI view: {:?}", self.0)
+    }
+}
 
 } // verus!

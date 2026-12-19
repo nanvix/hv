@@ -151,6 +151,10 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 - **Comparisons** use the fields, as in `t.0 == memory_type::CONVENTIONAL.0`: `==` on an hv-abi type calls
   its derived `PartialEq`, which Verus knows nothing about, so it proves nothing.
 - **Methods** of hv-abi have no specifications, and verified code doesn't call them.
+- **Functions** whose output verified code models are defined again as verified functions, whose
+  postconditions give the model that the module's `spec.rs` defines, next to a compile-time assertion that
+  checks each against hv-abi's for every input hv uses: `tlfs::hypercall_code`, for both hypercall
+  instructions.
 - **A new hv-abi type or constant** that verified code needs gets its specification or verified copy in
   `hv-abi-verus`, and each specification a row under "Library specifications" in [TRUSTED.md](TRUSTED.md).
 
@@ -158,10 +162,10 @@ which re-exports each hv-abi module under the same name, and depend on that crat
 
 | Task | Command |
 |---|---|
-| Verify a crate, alone, under its budget | `cargo verus focus -p <crate> --check-toolchain --target x86_64-unknown-none -- --expand-errors --rlimit <budget>` |
+| Verify a crate, alone, under its budget | `cargo verus focus -p <crate> --all-features --check-toolchain --target x86_64-unknown-none -- --expand-errors --rlimit <budget>` |
 | Verify a crate and its verified dependencies | `cargo verus verify -p <crate> --check-toolchain --target x86_64-unknown-none` |
-| Verify one module | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-module <module>` |
-| Verify one function | `cargo verus focus -p <crate> --target x86_64-unknown-none -- --verify-only-module <module> --verify-function <name>` |
+| Verify one module | `cargo verus focus -p <crate> --all-features --target x86_64-unknown-none -- --verify-module <module>` |
+| Verify one function | `cargo verus focus -p <crate> --all-features --target x86_64-unknown-none -- --verify-only-module <module> --verify-function <name>` |
 | Build | `cargo build -p <package> --target <target>`: plain cargo |
 | Test | `cargo test -p <crate>`: plain cargo, on the host |
 | Lint | `cargo clippy -p <crate> --all-targets -- -D warnings` on the host, and `cargo clippy -p <crate> --target x86_64-unknown-none -- -D warnings` (no `--all-targets`: that target has no `test` crate) |
@@ -231,8 +235,9 @@ Both pass with WHPX and with `-accel tcg`, and print
 
 **Builds and tests use plain cargo, which erases the ghost code. Verification is a separate gate that every
 PR passes: `cargo xtask verify`.** It runs one `cargo verus focus` per verified crate, under that crate's
-budget ([Budgets](#budgets-and-proof-stability)). `cargo verus build` works too, for both bare-metal
-targets, but hv doesn't use it.
+budget ([Budgets](#budgets-and-proof-stability)), with all of the crate's features, so that code that a
+feature gates is verified too (hv-iommu's `test-dma`, which only hv's test builds turn on). `cargo verus
+build` works too, for both bare-metal targets, but hv doesn't use it.
 
 - **The `verus!` macro erases ghost code under plain rustc.** Without `verus_keep_ghost`,
   `verus_builtin_macros` drops spec and proof functions, contracts, `proof` blocks, and ghost variables,
@@ -282,6 +287,50 @@ selects: erased for plain builds, and through the Verus driver for verification,
   one solver instance per function (`-V spinoff-all`), through `cargo xtask verify -- <options>`, which
   passes the options after `--` on to Verus. A proof that fails any of these is fixed before more code
   builds on it.
+- **Margins:** a proof that passes with little budget to spare fails on the next small change or seed
+  (#2347). The nightly runs also re-verify under the default seed, and all five run with `--margins`,
+  which measures each function's largest query as a share of its crate's budget: Verus's report gives
+  each function's resource count over all of its queries, and a replay of Verus's SMT log in Z3 gives
+  the largest query's exactly. Two lines: each run's summary lists every function above **70%**, and
+  the run fails for one above **80%**, with its function, variant and share. A function above 80%
+  that an open issue brings back under is named in its crate's `[package.metadata.hv.above-margin]`
+  table, as `"<function>" = <issue>`: the summary shows the issue, the run doesn't fail for it, and
+  the entry goes with the fix. To reproduce a row locally, run the variant on its crate, and on the
+  function's module for speed: `cargo xtask verify --margins --crate <crate> [--verify-module <module>]
+  [-- <options>]`, as `cargo xtask verify --margins --crate hv-partition --verify-module
+  dispatch::vp::registers -- --smt-option smt.random_seed=2`.
+- **Hiding a definition costs a query its budget:** a function-level `hide(f)` makes Verus state the fuel of
+  the function's whole query with an axiom of its own, in place of its default fact, and Z3 instantiates that
+  axiom once for each spec function in the query's context, and again after each backtrack. A `reveal(f)`
+  doesn't: Verus states it as a fact local to its proof. In hv-hypercall, whose queries hold about 800 spec
+  functions, the axiom made 379,875 of the 451,283 quantifier instances of `vmcall::simple`'s query, which
+  took 98.97% of rlimit 10; stated as ground facts, the same fuel took it 0.90%, and with only `inv` hidden it
+  still took 101.6% (#2312). So keep a crate's own definitions out of its proofs with `#[verifier::opaque]` on
+  the definition, and `reveal(f)` in the proofs that use its body. A `hide` of another crate's definition
+  costs the same: measure the query with and without it. A `hide` may stay where nothing cheaper replaces it,
+  because the query costs more with the definition visible and, for a crate's own definition, as much with it
+  opaque, and the PR that keeps it records those measurements (#2314). Without a `hide`, a step that fails can make
+  Z3 unfold the visible definitions until the rlimit stops it, and Verus then reports the rlimit rather than the
+  step: to find it, hide the definitions whose bodies the proof doesn't need, for that run only.
+- **A function that routes keeps its query to the routing:** each case's handling goes to a function of its own,
+  whose ensures state only what the router needs, not the case's whole effect. hv-vp's `child::handle_exit` took
+  72.5% of rlimit 10 while five callees' ensures restated the guest state (92% of its quantifier instances were
+  vstd's `Map` and `Set` axioms), and 29.1% with each exit kind's handling in a function that ensures only the
+  record's frame, as `halt_exit` does (#2483). The steps before a call count too: hv-svm's `Runner::enter_once`
+  took 74.6% while its query held the composed VMCB's terms, from the callees that compose the entry, and
+  38.1% at most, with no `spinoff_prover`, once those steps went to `prepare_entry`, which ensures only what
+  the run and the exit read (#2524).
+- **An invariant keeps its definitions' bodies out of the queries that don't change what they say:** a
+  quantifier in an invariant fires in every query that assumes the invariant and holds a term that matches
+  its trigger. hv-vp's port invariant said of every record `r` that `M::parked(r) ==
+  r.parkable::<M>(M::caps())`: each entry's `M::parked` term unfolded `Record::parkable`, and with it the
+  record's XSAVE and CPUID conditions, in each of the port's queries. With the conjunct behind an opaque
+  `parks_parkable`, revealed only by lemmas that the record-changing proofs call, `Children::hold`'s query
+  went from 28% of rlimit 10 to 13% and `Children::delete`'s from 17% to 4%. A function whose
+  postcondition is a closed `wf` spells out each of its conjuncts with a lemma, as `lemma_keeps_writers_kept`
+  does, rather than leaving the solver to find them: under two of seeds 0 to 13,
+  `Children::get_apic_state`'s query alone (`-V spinoff-all`) found its `wf` unknown with every conjunct
+  proved (#2487).
 
 ## Unsafe code
 
@@ -333,7 +382,7 @@ T8's proof reaches the hardware through two facts that Verus can't check
   in the VMCS shadow matched its encoding's width. `crates/hv-vmx/tests/field_encodings.rs` (#1110) checks each
   encoding in `vmcs::field` against a second transcription of SDM Vol. 3D Appendix B, by width, type, and
   index, with the reserved bits clear, so that a typo in either one shows. A field that `vmcs::field` gains
-  needs a row there: review checks that, since the test can't tell that a constant has none.
+  needs a row there, and the test reads the module's source and fails on a public constant without one.
 
 ## Timings
 

@@ -5,6 +5,7 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::invariant::*;
+use crate::state::proofs::lemma_root_space_frame;
 
 pub mod t6;
 
@@ -46,7 +47,6 @@ proof fn lemma_root_reaches_accessible(s: State, f: Frame)
         s.frames.contains_key(f),
         s.frames[f].root_accessible(),
 {
-    let ident = root_identity(s.frames, Perms::all());
     let g = if s.cpu_reaches(ROOT, f) {
         choose|g: Gfn| #[trigger] s.aspace(ROOT).contains_key(g) && s.aspace(ROOT)[g].frame == f
     } else {
@@ -61,7 +61,7 @@ proof fn lemma_root_reaches_accessible(s: State, f: Frame)
         assert(s.domains[d].map[g].frame == f);
         g
     };
-    assert(ident.contains_key(g) && ident[g].frame == g);
+    lemma_root_space_frame(s.frames, s.platform, g);
 }
 
 pub proof fn lemma_inv_t1(s: State)
@@ -137,6 +137,16 @@ pub proof fn lemma_inv_t3(s: State)
         let f = s.domains[d].map[g].frame;
         assert(s.dma_reaches(ROOT, f));
         lemma_root_reaches_accessible(s, f);
+    }
+    assert forall|f: Frame| #[trigger] hidden_pages(s.platform).contains(f) implies {
+        &&& s.frames.contains_key(f)
+        &&& s.frames[f] is Hv
+        &&& s.aspace(ROOT).contains_key(f) ==> (s.platform.ones matches Some(o) && s.aspace(ROOT)[f]
+            == (Mapping { frame: o, perms: Perms::read_only() }))
+    } by {
+        if s.aspace(ROOT).contains_key(f) {
+            lemma_root_space_frame(s.frames, s.platform, f);
+        }
     }
 }
 

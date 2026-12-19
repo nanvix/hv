@@ -16,9 +16,9 @@ use crate::event::Injection;
 use crate::exit::ExitInfo;
 use crate::flush::Flush;
 #[cfg(verus_only)]
-use crate::flush::spec::flushed;
+use crate::flush::spec::{flushed, linear_flushed};
 #[cfg(verus_only)]
-use crate::guest::spec::{Guest, GuestState, ran};
+use crate::guest::spec::{Guest, GuestState, cr0_switch, ran};
 #[cfg(verus_only)]
 use crate::guest::{Activity, Reg};
 #[cfg(verus_only)]
@@ -50,11 +50,47 @@ pub trait Processor {
     /// adds the block's, and a flush removes what it names.
     spec fn cached(&self) -> Set<u64>;
 
+    /// The VP tags (`Guest::vp_tag`) under which the CPU may cache guest-linear translations
+    /// (VMX: VPIDs, which tag combined mappings; SVM: the VP tags that its ASIDs stand for). Each
+    /// operation updates them exactly, as for `cached`: an entry adds the block's, and a flush
+    /// removes what it names (`flush::spec::linear_flushed`).
+    spec fn linear(&self) -> Set<u64>;
+
     /// An entry of `block` on this CPU passes the backend's entry checks (T8; VMX: hv-hwspec's
     /// `vm_entry_checks_pass` for the CPU's capabilities, with VMLAUNCH or VMRESUME as the block's
     /// launch state says). No operation changes it for a block that it leaves alone, so a block
     /// checked once stays checked until something changes it.
     spec fn valid(&self, block: &Self::Block) -> bool;
+
+    /// The CPU virtualizes none of the local APIC for `block`'s guest when it enters the block
+    /// here: it keeps no virtual TPR, APIC page, or APIC registers for the guest, and delivers it
+    /// no virtual interrupt itself. The controls that the block enters with have these features'
+    /// enables clear:
+    /// - VMX: "use TPR shadow"; "activate tertiary controls", and with them IPI virtualization;
+    ///   "virtualize APIC accesses"; "virtualize x2APIC mode"; "APIC-register virtualization";
+    ///   "virtual-interrupt delivery"; and "process posted interrupts" (SDM Vol. 3C Chapter 32);
+    /// - SVM: the AVIC's and the x2AVIC's (APM §15.29). hv sets V_IRQ only for its interrupt
+    ///   window, with V_IGN_TPR and the VINTR intercept, so the CPU never delivers that virtual
+    ///   interrupt and never consults V_TPR (§15.21).
+    ///
+    /// Neither hardware model covers these features, so this states hv's controls only. What they
+    /// mean is the vendors' specifications' reading: with its enable clear, a feature is off,
+    /// whatever the CPUs offer (`Caps::apic_virtualization`, `Caps::posted_interrupts`). With
+    /// CR8's exits (`Intercepts::cr8`) and the APIC MSRs' (hv-vp's `ChildFilter`), a child's APIC
+    /// is then what hv makes of it: its vLAPIC, under stage B (docs/architecture/vlapic.md).
+    spec fn apic_unvirtualized(&self, block: &Self::Block) -> bool;
+
+    /// A block that passes the entry checks enters with the APIC unvirtualized: the checks cover
+    /// only the controls that the hardware models do, which leave these features out (VMX:
+    /// hv-hwspec's `controls_modeled`; SVM: its `vmcb_modeled`). Every entry needs them to pass
+    /// (`enter`), so no guest runs with any of these features on. A model that comes to cover one
+    /// breaks this lemma, and the vLAPIC's reliance on it needs a second look then.
+    proof fn lemma_apic_unvirtualized(&self, block: &Self::Block)
+        requires
+            self.valid(block),
+        ensures
+            self.apic_unvirtualized(block),
+    ;
 
     /// The backend's entry checks accept a guest in state `s` on a CPU whose capabilities are
     /// `caps`, whatever hv's controls (`controls_ok`). Acceptance is a function of the guest's
@@ -95,6 +131,27 @@ pub trait Processor {
             self.controls_ok(block),
     ;
 
+    /// The backend's entry checks refuse a CR3 with any of bits 63:32 set outside IA-32e mode
+    /// (SVM: hv-hwspec's `svm::vmrun::cr3_ok`, a conservative reading of the APM, #2563), so a
+    /// switch out of IA-32e mode passes them only with such a CR3 (`lemma_cr0_switch`). VMX's
+    /// checks read CR3 alike in every mode.
+    spec fn cr3_narrow() -> bool;
+
+    /// A mode switch that the guest makes at CPL 0 by an LMSW or a MOV to CR0 that the processor
+    /// would complete (`cr0_switch`) keeps the guest's state one that the entry checks accept, on
+    /// CPUs whose IA32_VMX_CR0_FIXED1 lets MP, EM, TS, WP, and AM be 1, as discovery requires
+    /// (VMX). Where the backend reads CR3 narrowly outside IA-32e mode (`cr3_narrow`), a switch out
+    /// of that mode needs CR3's bits 63:32 clear.
+    proof fn lemma_cr0_switch(&self, s: GuestState, t: GuestState)
+        requires
+            Self::accepts(self.entry_caps(), s),
+            cr0_switch(s, t),
+            Self::cr3_narrow() && (s.reg)(Reg::Efer) & 0x400 != 0 && (t.reg)(Reg::Efer) & 0x400 == 0
+                ==> (s.reg)(Reg::Cr3) >> 32 == 0,
+        ensures
+            Self::accepts(self.entry_caps(), t),
+    ;
+
     fn capabilities(&self) -> (caps: Caps)
         ensures
             caps == self.caps(),
@@ -119,6 +176,7 @@ pub trait Processor {
             final(self).caps() == old(self).caps(),
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).cached() == old(self).cached(),
+            final(self).linear() == old(self).linear(),
             final(self).current() == Some(old(block).placement().id),
             final(block).guest() == old(block).guest(),
             final(block).placement() == (Placement {
@@ -144,6 +202,7 @@ pub trait Processor {
             final(self).caps() == old(self).caps(),
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).cached() == old(self).cached(),
+            final(self).linear() == old(self).linear(),
             final(self).current() == if old(self).current() == Some(old(block).placement().id) {
                 None
             } else {
@@ -180,7 +239,11 @@ pub trait Processor {
     /// from before the entry and reports an unsupported exit, as for the other checks. A backend may
     /// hold the entry back when hv has work for the CPU (`Exit::Gated`), and a machine check may
     /// fail it (`Exit::MachineCheck` with `entry`): then nothing runs, the block keeps its launch
-    /// state, and the planned injection comes back as interrupted (`Exit::entered`).
+    /// state, and the planned injection comes back as interrupted (`Exit::entered`). An access to
+    /// CR0 or CR4 exits only as the interface says (`Guest::cr_exit_ok`), and one to CR0 only at
+    /// CPL 0 (`Guest::cpl0`), which a backend can also check without trusting the hardware, in the
+    /// state that the exit saved: VMX's exits are those (SDM Vol. 3C §28.1.3), and SVM completes
+    /// the other accesses itself.
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),
@@ -197,6 +260,7 @@ pub trait Processor {
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == old(self).cached().insert(old(block).guest().nested_root),
+            final(self).linear() == old(self).linear().insert(old(block).guest().vp_tag),
             final(block).placement() == (Placement {
                 launched: old(block).placement().launched || info.exit.entered(),
                 ..old(block).placement()
@@ -222,6 +286,7 @@ pub trait Processor {
                 final(self).controls_ok(&b) == old(self).controls_ok(&b),
             info.wf(),
             old(block).guest().allows_exit(info.exit),
+            final(block).guest().cr_exit_ok(info.exit),
     ;
 
     /// Drops the translations that `f` names (VMX: INVEPT or INVVPID; SVM: ASID flushes).
@@ -232,6 +297,7 @@ pub trait Processor {
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == flushed(old(self).cached(), f),
+            final(self).linear() == linear_flushed(old(self).linear(), f),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
             forall|b: Self::Block| #[trigger]
                 final(self).controls_ok(&b) == old(self).controls_ok(&b),

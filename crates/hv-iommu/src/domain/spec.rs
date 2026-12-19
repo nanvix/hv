@@ -34,7 +34,7 @@ pub open spec fn frames(start: nat, pages: nat) -> Set<nat> {
     Set::<nat>::range(start, start + pages)
 }
 
-impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
+impl<F: IdentityFormat, M: TableMem, A: FrameAlloc> Domain<F, M, A> {
     /// `d` is a well-formed domain with this domain's root, largest pages, and bound, whose
     /// allocator handed out the same frames for other uses.
     pub open spec fn like(&self, d: &Self) -> bool {
@@ -55,6 +55,21 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             self.contents()
         } else {
             new.history()[k - 1]
+        }
+    }
+
+    /// How many changes `new`'s history adds to this domain's.
+    pub open spec fn writes(&self, new: &Self) -> nat {
+        (new.history().len() - self.history().len()) as nat
+    }
+
+    /// What the memory of the tables held after the first `j` changes that `new`'s history adds
+    /// to this domain's: this domain's tables before the first one.
+    pub open spec fn after(&self, new: &Self, j: nat) -> Map<u64, Seq<u64>> {
+        if j == 0 {
+            self.contents()
+        } else {
+            new.history()[self.history().len() + j - 1]
         }
     }
 

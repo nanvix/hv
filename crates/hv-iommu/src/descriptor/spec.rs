@@ -27,7 +27,7 @@ pub open spec fn drain_all() -> DrainHints {
 }
 
 /// What a unit does with descriptor `d`, for the descriptors that hv submits (§6.5.2.1,
-/// §6.5.2.3, §6.5.2.8): global context-cache invalidations (type 1, G = 01b), global and
+/// §6.5.2.3, §6.5.2.9): global context-cache invalidations (type 1, G = 01b), global and
 /// domain-selective IOTLB invalidations (type 2, G = 01b or 10b) with the drain hints in bits 7
 /// (DR) and 6 (DW), and invalidation waits (type 5) with a status write (SW, bit 5), the status
 /// data in bits 63:32 and its address in bits 127:66, no interrupt (IF, bit 4) or page-request

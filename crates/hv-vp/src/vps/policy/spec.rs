@@ -6,6 +6,8 @@ use vstd::arithmetic::power2::{lemma_pow2_pos, pow2};
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::HANDLEABLE_MSRS;
+use hv_abi_verus::register::register_name as name;
+use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::field;
 use hv_spec::abi::registers::*;
 use hv_spec::abi::xsave::{area_size, features};
@@ -50,6 +52,38 @@ pub proof fn lemma_limits_ok(cpuid: Table, limits: Limits)
                 22,
             ))
         },
+{
+}
+
+/// Whether MTRR `n` of a VP whose CPUID table sets `limits` may hold the 64-bit value `v`, by its
+/// limits alone: only 0 without the MTRRs; IA32_MTRR_DEF_TYPE, a type (bits 7:0) and its FE and E
+/// flags (bits 11:10); a variable range's base, a type and bits 11:8 clear, and its mask, bits 10:0
+/// clear, both below 2^MAXPHYADDR; and a fixed range's, eight types, none UC-.
+pub open spec fn mtrr_allowed(limits: Limits, n: u32, v: u64) -> bool {
+    if !limits.mtrr {
+        v == 0
+    } else if n == name::MTRR_DEF_TYPE.0 {
+        v & !0xcffu64 == 0 && memory_types(v as int, 1, false)
+    } else if n < name::MTRR_PHYS_MASK0.0 {
+        v & 0xf00 == 0 && memory_types(v as int, 1, false) && (v as int) < pow2(
+            limits.physical as nat,
+        )
+    } else if n < name::MTRR_FIX64K_00000.0 {
+        v & 0x7ff == 0 && (v as int) < pow2(limits.physical as nat)
+    } else {
+        memory_types(v as int, 8, false)
+    }
+}
+
+/// For a VP whose CPUID table `cpuid` sets `limits`, `mtrr_allowed` is hv-spec's
+/// `registers::mtrr_valid`: the values that the set calls take.
+pub proof fn lemma_mtrr_allowed(cpuid: Table, limits: Limits, n: u32, v: u64)
+    requires
+        limits_ok(cpuid, limits),
+        known_register(n as nat),
+        name::MTRR_DEF_TYPE.0 <= n < name::TSC_AUX.0,
+    ensures
+        mtrr_allowed(limits, n, v) == mtrr_valid(cpuid, n as nat, v as int),
 {
 }
 
@@ -99,16 +133,30 @@ pub proof fn lemma_limits_reset()
     assert(efer_allowed(t) == 0);
 }
 
+/// hv-abi's `HANDLEABLE_MSRS[k]`, the MSR of bit `k` of a policy word. It's opaque, as is
+/// `handleable_len`, so that the `vps` module, which takes the words' contract as it is, sees
+/// neither the list nor its length, and its queries don't change when the list grows.
+#[verifier::opaque]
+pub open spec fn handleable_at(k: int) -> nat {
+    HANDLEABLE_MSRS@[k] as nat
+}
+
+/// The length of hv-abi's `HANDLEABLE_MSRS`: the bits that a policy word uses.
+#[verifier::opaque]
+pub open spec fn handleable_len() -> nat {
+    HANDLEABLE_MSRS@.len()
+}
+
 /// Bit `k` of policy word `w` says whether `msrs` holds hv-abi's `HANDLEABLE_MSRS[k]`.
 pub open spec fn bit_holds(w: u64, k: int, msrs: Set<nat>) -> bool {
-    ((w >> k as u64) & 1 == 1) == msrs.contains(HANDLEABLE_MSRS@[k] as nat)
+    ((w >> k as u64) & 1 == 1) == msrs.contains(handleable_at(k))
 }
 
 /// Policy word `w` holds the MSRs of `msrs` that hv can handle: bit `k` for hv-abi's
 /// `HANDLEABLE_MSRS[k]`, and no bit past the list's.
 pub open spec fn policy_holds(w: u64, msrs: Set<nat>) -> bool {
-    &&& w >> (HANDLEABLE_MSRS@.len() as u64) == 0
-    &&& forall|k: int| 0 <= k < HANDLEABLE_MSRS@.len() ==> #[trigger] bit_holds(w, k, msrs)
+    &&& w >> (handleable_len() as u64) == 0
+    &&& forall|k: int| 0 <= k < handleable_len() ==> #[trigger] bit_holds(w, k, msrs)
 }
 
 } // verus!

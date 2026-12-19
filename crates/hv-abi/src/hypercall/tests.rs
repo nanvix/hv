@@ -45,3 +45,8 @@ fn result_fields_round_trip() {
     );
     assert_eq!(CallCode(0x0502).class(), 5);
 }
+
+#[test]
+fn the_calls_are_listed_once_in_code_order() {
+    assert!(CallCode::CALLS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+}

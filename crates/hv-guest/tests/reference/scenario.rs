@@ -91,16 +91,17 @@ fn canonical(v: u64, width: u32) -> u64 {
     (((v << (64 - width)) as i64) >> (64 - width)) as u64
 }
 
-/// A random scenario. Paging is on 9 times in 10, and the paging mode, its controls, and the
-/// protection keys are uniformly random.
+/// A random scenario. Paging is on 9 times in 10, and the paging mode, its controls, the
+/// processor's vendor, and the protection keys are uniformly random.
 pub fn scenario(src: &mut impl Source) -> Scenario {
     let world = World { seed: src.next() };
     let maxphyaddr = [32, 36, 39, 40, 46, 48, 52][src.below(7) as usize];
-    let (page_1g, pse36) = (src.chance(1, 2), src.chance(1, 2));
+    let (page_1g, pse36, amd) = (src.chance(1, 2), src.chance(1, 2), src.chance(1, 2));
     let features = Features {
         maxphyaddr,
         page_1g,
         pse36,
+        amd,
     };
     let paging = (1 << 31) * u64::from(src.chance(9, 10));
     let pae = src.some(1 << 5);

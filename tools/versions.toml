@@ -59,6 +59,21 @@ fallback-installer = "qemu-w64-setup-20260811.exe"
 fallback-installer-sha512 = "5bcf9eed634e8575a37b74f445af41a2fe4106da512d0c30c368301d4c105037fdfab40a5287367a28a957624cddebbc8c07e16c88ab6634f554cdf3d16bf543"
 fallback-build = "v11.1.0-12130-ge470268ff4"
 
+[kvm-lane-qemu]
+# QEMU for the KVM lane's AMD jobs (kvm-lane.yml), which build it from its source release
+# (https://download.qemu.org/<source>) and cache the build. Its AMD IOMMU walks hv's 2 MiB pages
+# as such (QEMU commit 786550e2d3) and writes an event's address (4adfb431c0, from 11.2.0-rc0),
+# which svm-root-dma-isolation needs and Ubuntu 26.04's QEMU lacks (docs/ci.md). 11.2.0-rc4 differs
+# from 11.2.0 only in its version; pin 11.2.0 once its tarball ships. Verified: 2026-12-16.
+version = "11.2.0-rc4"
+source = "qemu-11.2.0-rc4.tar.xz"
+source-sha256 = "de3ea59681f7550beb5bca6d14ae1eb690ddfd812bfe9bdbf9dd6a8330f51d40"
+# 11.2 dropped edk2-i386-vars.fd (QEMU commit 403337f1e6), the variables' template that its x86_64
+# edk2 still boots with, so the build takes this release's pc-bios/edk2-i386-vars.fd.bz2 from
+# QEMU's repository, as [qemu]'s fallback-files do. Verified: 2026-12-16.
+vars-version = "11.1.0"
+vars-sha256 = "83470f393b9a200838b2292a65ca5708a109005d65a6422f3fa23cb21c8179b9"
+
 [7zip]
 # Unpacks the QEMU installer, which requires admin rights to run (https://github.com/ip7z/7zip).
 version = "26.06"
@@ -89,7 +104,7 @@ kernel-srpm = "kernel-6.18.64-1.1.azl4"
 # (docs/openvmm-integration.md). Bump `commit` together with the submodule.
 repository = "https://github.com/nanvix/openvmm.git"
 branch = "hv/main"
-commit = "e5f135d3d23dd156b473ef7e956ede85ccc34029"
+commit = "511b7f3d317dc990ccdfd7bd83040d2f7e7aa6f7"
 # The microsoft/openvmm main commit that hv/main is based on, or last merged from.
 upstream-base = "0f1f0f08d3010e83a1e102f59b67dc032dde3088"
 upstream-date = "2026-12-01"
@@ -107,7 +122,15 @@ mu-msvm-sha256 = "11de0809a9ce7b18d35b302dce4198bccf26f2e681ffd63c54cafe9ec843bb
 # packaging/rpm/openvmm-hv, so that the package's version always increases. The release ends with
 # the fork's commit, for provenance only, since commit hashes don't order. It's a string, like every
 # pin here, since tools/HvTools.psm1 reads only strings.
-rpm-release = "4"
+rpm-release = "11"
+
+[protoc]
+# protoc, which OpenVMM's Windows build (tools/install-openvmm.ps1) runs on its .proto files: the version
+# that OpenVMM's flowey uses (PROTOC in flowey/flowey_lib_hvlite/src/_jobs/cfg_versions.rs), its win64
+# release asset, and that asset's SHA-256. Check it at each bump of [openvmm] commit.
+version = "27.1"
+asset = "protoc-27.1-win64.zip"
+sha256 = "da531c51ccd1290d8d34821f0ce4e219c7fbaa6f9825f5a3fb092a9d03fe6206"
 
 [fuzz]
 # cargo-fuzz runs the fuzz targets in fuzz/ in a Linux container, through `cargo xtask fuzz`

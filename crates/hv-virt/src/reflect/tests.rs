@@ -263,6 +263,23 @@ fn the_roots_machine_check_goes_ahead_of_what_its_failed_entry_planned() {
         reflection(machine_check(true, df), CLEAN, true),
         inject(None)
     );
+    // A machine check that a run takes, which SVM's blocks intercept, cuts short the delivery that
+    // the exit reports: #MC goes first, an NMI or interrupt waits, and an exception is discarded,
+    // since its instruction runs again.
+    for interrupted in [interrupt, Some(Injection::Nmi)] {
+        assert_eq!(
+            reflection(machine_check(false, interrupted), CLEAN, true),
+            inject(interrupted)
+        );
+    }
+    let pf = Some(Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    });
+    assert_eq!(
+        reflection(machine_check(false, pf), CLEAN, true),
+        inject(None)
+    );
     // A machine check during a double fault's delivery shuts the root down.
     assert_eq!(
         reflection(machine_check(false, df), CLEAN, true),

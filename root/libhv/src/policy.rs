@@ -66,7 +66,10 @@ impl Vp {
     /// [`Hv::supported_cpuid`] reports, as hv-abi's
     /// [`feature_bits`](hv_abi::policy::feature_bits) and
     /// [`XSAVE_COMPONENTS`](hv_abi::policy::XSAVE_COMPONENTS) name them, and an entry for leaf 7 or
-    /// 0Dh names its subleaf.
+    /// 0Dh names its subleaf. The table, with the entries merged into it, may report protection
+    /// keys only with XSAVE's PKRU component. hv checks the table that each call leaves, whatever
+    /// the order of the entries within it, so when `entries` take several calls, leaf 0Dh's
+    /// subleaf 0 goes in the call of a leaf 7 entry that reports PKU, or in an earlier one.
     pub fn set_cpuid(&self, entries: &[CpuidEntry]) -> Result<()> {
         const MAX: usize = SET_CPUID_MAX as usize;
         #[repr(C)]
@@ -107,7 +110,9 @@ impl Vp {
 impl Partition {
     /// Replaces the partition's MSR policy during setup: hv handles the MSRs in `ranges`, up to
     /// [`MSR_POLICY_MAX`] of them, and forwards the others to the VMM. The ranges may hold only
-    /// [`HANDLEABLE_MSRS`](hv_abi::policy::HANDLEABLE_MSRS), which a new child's policy holds.
+    /// [`HANDLEABLE_MSRS`](hv_abi::policy::HANDLEABLE_MSRS), a fast path's MSRs all or none. A new
+    /// child's policy holds those that no fast path takes, v0's
+    /// ([`FAST_PATHS`](hv_abi::policy::FAST_PATHS)).
     pub fn set_msr_policy(&self, ranges: &[MsrRange]) -> Result<()> {
         const NAME: &str = "SET_MSR_POLICY";
         const MAX: usize = MSR_POLICY_MAX as usize;

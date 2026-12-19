@@ -119,6 +119,34 @@ pub enum MadtEntry {
     Other { kind: u8 },
 }
 
+impl MadtEntry {
+    /// The x2APIC ID of the enabled processor that the entry describes, if it describes one: a
+    /// local APIC or x2APIC entry with `ENABLED`, whose ID isn't the broadcast ID, 0xff for an
+    /// xAPIC and 0xffff_ffff for an x2APIC, which no processor has.
+    pub fn enabled_processor(&self) -> (r: Option<u32>)
+        ensures
+            r matches Some(id) ==> id != u32::MAX,
+    {
+        match *self {
+            MadtEntry::LocalApic { apic_id, flags, .. } => {
+                if apic_id != u8::MAX && flags & ENABLED != 0 {
+                    Some(apic_id as u32)
+                } else {
+                    None
+                }
+            },
+            MadtEntry::LocalX2Apic { x2apic_id, flags, .. } => {
+                if x2apic_id != u32::MAX && flags & ENABLED != 0 {
+                    Some(x2apic_id)
+                } else {
+                    None
+                }
+            },
+            _ => None,
+        }
+    }
+}
+
 /// The interrupt controller structures of a MADT.
 #[derive(Debug)]
 pub struct MadtKind;

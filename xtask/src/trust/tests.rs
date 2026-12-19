@@ -195,6 +195,8 @@ fn verus_marks_the_files_of_the_modules_that_it_declares() {
         os: None,
         verified: true,
         rlimit: None,
+        above_margin: Default::default(),
+        lint_features: Vec::new(),
         verus_sync: false,
         dependencies: Vec::new(),
         builds_on: Vec::new(),
@@ -225,6 +227,8 @@ fn verified_crates_build_only_on_the_workspace_and_verus() {
             os: None,
             verified,
             rlimit: None,
+            above_margin: Default::default(),
+            lint_features: Vec::new(),
             verus_sync: false,
             dependencies: Vec::new(),
             builds_on: (builds_on.iter())
@@ -284,6 +288,8 @@ fn a_crate_reaches_the_workspace_packages_that_it_builds_on() {
         os: None,
         verified,
         rlimit: None,
+        above_margin: Default::default(),
+        lint_features: Vec::new(),
         verus_sync: false,
         dependencies: Vec::new(),
         builds_on: (builds_on.iter())

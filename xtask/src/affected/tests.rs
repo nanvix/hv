@@ -17,6 +17,8 @@ fn workspace() -> Vec<Package> {
         os: None,
         verified: false,
         rlimit: None,
+        above_margin: Default::default(),
+        lint_features: Vec::new(),
         verus_sync: false,
         dependencies: dependencies.iter().map(|&d| d.to_owned()).collect(),
         builds_on: Vec::new(),

@@ -57,6 +57,7 @@ fn four_level() -> (Racy, Features, Regs) {
         maxphyaddr: 39,
         page_1g: true,
         pse36: true,
+        amd: false,
     };
     let regs = Regs {
         cr0: (1 << 31) | 1,

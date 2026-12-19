@@ -20,7 +20,7 @@ impl Kick for Kicks {
 struct Empty;
 
 impl Tlb for Empty {
-    fn flush(&mut self, _p: u16) {}
+    fn flush(&mut self, _root: u64) {}
 
     fn flush_all(&mut self) {}
 }

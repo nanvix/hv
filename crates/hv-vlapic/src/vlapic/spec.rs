@@ -6,10 +6,25 @@
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::msr::apic_mode;
 
-use super::Vlapic;
+use super::{Destination, Vlapic};
+use crate::ipi::spec::explicit_match;
 
 verus! {
+
+impl Destination {
+    /// The exact per-receiver VMM match. A bus broadcast is not a pin broadcast.
+    pub open spec fn names(self, base: u64, a: Apic) -> bool {
+        let mode = apic_mode(base);
+        let bus = mode is XApic || mode is X2Apic;
+        match self {
+            Destination::Pin(id) => id == a.x2apic_id as u64,
+            Destination::Physical(id) => bus && explicit_match(a, id, false, mode is X2Apic),
+            Destination::Logical(id) => bus && explicit_match(a, id, true, mode is X2Apic),
+        }
+    }
+}
 
 impl View for Vlapic {
     type V = (u64, Apic, u64);

@@ -7,19 +7,22 @@ use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::spec::le_bytes;
+use hv_partition::ports::spec::marked;
 use hv_partition::ports::vps::TSC;
-use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u16, le_u32, le_u64, le_u128};
 use hv_spec::abi::registers::{
-    EAX, EBX, ECX, Table, cr4_allowed, gate, interruption_valid, reports,
+    EAX, EBX, ECX, Table, cr4_allowed, gate, interruption_valid, pending_external, reports,
 };
 use hv_spec::abi::xsave::{XSAVE_REST, area_size, mxcsr_byte};
 use hv_spec::abi::{reg_value, register_value_valid, reset_value, segment, table};
 use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
+use hv_virt::block::spec::controls_wf;
+use hv_virt::caps::Caps;
+use hv_virt::event::Injection;
+use hv_virt::guest::spec::{Guest, real_mode};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 
 use super::super::blocks::RESET_CR0;
 use super::super::policy::value_valid;
@@ -30,6 +33,7 @@ use super::Loc;
 use super::spec::*;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
+use crate::record::spec::ready;
 
 verus! {
 
@@ -98,7 +102,9 @@ pub proof fn lemma_sse_bit(s: Seq<u8>, off: int)
 
 /// Writing XMM register `k`'s bytes, as `regs::write_xmm` does, from area `before`: `cleared` is
 /// `before` with SSE's bit of XSTATE_BV set, and the XMM registers zeroed if it was clear; `mid`
-/// and `after` write the value's halves.
+/// and `after` write the value's halves. It has a solver of its own: in the module's, its cost
+/// moved with the other lemmas', past rlimit 10 under some seeds.
+#[verifier::spinoff_prover]
 pub proof fn lemma_xmm_written(
     before: Seq<u8>,
     cleared: Seq<u8>,
@@ -206,35 +212,41 @@ pub proof fn lemma_xmm_moved<B: ControlBlock>(old: Record<B>, new: Record<B>, k:
     }
 }
 
-/// Writing `v` to CR0, as `regs::write` does, makes CR0 read as `v`, and hv still owns the bits
-/// that a child must not change.
-pub proof fn lemma_cr0_written(v: u64)
+/// Writing `v` to CR0, as `regs::write` does, with the backend's fixed bits `f`, at most NE, makes
+/// CR0 read as `v`, and hv still owns the bits that a child must not change.
+pub proof fn lemma_cr0_written(v: u64, f: u64)
+    requires
+        f & !0x20u64 == 0,
     ensures
-        (Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }).visible((v & !CHILD_CR0) | CR0_NE) == v,
+        (Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }).visible((v & !CHILD_CR0) | f) == v,
         OWNED_CR0 & CHILD_CR0 == CHILD_CR0,
 {
-    assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20 && OWNED_CR0 == 0x6000_0020)
-        by (compute_only);
-    assert((((v & !0x6000_0000u64) | 0x20u64) & !0x6000_0020u64) | ((v & 0x6000_0020u64)
-        & 0x6000_0020u64) == v) by (bit_vector);
-    assert(0x6000_0020u64 & 0x6000_0000u64 == 0x6000_0000u64) by (bit_vector);
-}
-
-/// Writing `v`, which sets no bit that hv owns, to CR4, as `regs::write` does, makes CR4 read as
-/// `v`, and hv still owns the bits that a child must not change.
-pub proof fn lemma_cr4_written(v: u64)
-    requires
-        v & OWNED_CR4 == 0,
-    ensures
-        (Owned { mask: OWNED_CR4, shadow: 0 }).visible((v & !OWNED_CR4) | CR4_VMXE) == v,
-        OWNED_CR4 & CHILD_CR4 == CHILD_CR4,
-{
-    assert(CR4_VMXE == 0x2000 && OWNED_CR4 == 0x1_0388_6000 && CHILD_CR4 == 0x1_0388_0000)
-        by (compute_only);
-    assert((((v & !0x1_0388_6000u64) | 0x2000u64) & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)
+    assert(CHILD_CR0 == 0x6000_0000 && OWNED_CR0 == 0xe000_0020) by (compute_only);
+    assert((((v & !0x6000_0000u64) | f) & !0xe000_0020u64) | ((v & 0xe000_0020u64) & 0xe000_0020u64)
         == v) by (bit_vector)
         requires
+            f & !0x20u64 == 0,
+    ;
+    assert(0xe000_0020u64 & 0x6000_0000u64 == 0x6000_0000u64) by (bit_vector);
+}
+
+/// Writing `v`, which sets no bit that hv owns, to CR4, as `regs::write` does, with the backend's
+/// fixed bits `f`, at most VMXE, makes CR4 read as `v`, and hv still owns the bits that a child
+/// must not change.
+pub proof fn lemma_cr4_written(v: u64, f: u64)
+    requires
+        v & OWNED_CR4 == 0,
+        f & !0x2000u64 == 0,
+    ensures
+        (Owned { mask: OWNED_CR4, shadow: 0 }).visible((v & !OWNED_CR4) | f) == v,
+        OWNED_CR4 & CHILD_CR4 == CHILD_CR4,
+{
+    assert(OWNED_CR4 == 0x1_0388_6000 && CHILD_CR4 == 0x1_0388_0000) by (compute_only);
+    assert((((v & !0x1_0388_6000u64) | f) & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64) == v)
+        by (bit_vector)
+        requires
             v & 0x1_0388_6000u64 == 0,
+            f & !0x2000u64 == 0,
     ;
     assert(0x1_0388_6000u64 & 0x1_0388_0000u64 == 0x1_0388_0000u64) by (bit_vector);
 }
@@ -383,6 +395,17 @@ pub proof fn lemma_loc_injective(m: nat, n: nat)
 {
     lemma_loc(m);
     lemma_loc(n);
+}
+
+/// The TLFS name by which hv answers a child's access to the MTRR at slot `k` in the run
+/// (`child::mtrr::spec::tlfs_name`) is the name of the register at that slot, which GetVpRegisters
+/// and SetVpRegisters read and write.
+pub proof fn lemma_mtrr_name(k: usize)
+    requires
+        k < 28,
+    ensures
+        crate::child::mtrr::spec::tlfs_name(k as int) == name_of(Loc::Mtrr(k)),
+{
 }
 
 /// A feature gate within `mask` stays within it.
@@ -582,7 +605,9 @@ pub proof fn lemma_valid_fits(t: Table, n: nat, value: int)
 }
 
 /// Setting register `n` to `x` in a record that holds `regs` gives one that holds `regs` with `n`
-/// at `x`, whatever the CPU that ran it last.
+/// at `x`, whatever the CPU that ran it last. A write of a stage B VP's pending interruption also
+/// clears the record's mark of the PIC's delivery (`regs::write`), and so its PIC origin, as the VP
+/// port's writes leave the VP (hv-partition's `ports::spec::set_regs`).
 pub proof fn lemma_set<B: ControlBlock>(
     old: Record<B>,
     mid: Record<B>,
@@ -595,17 +620,33 @@ pub proof fn lemma_set<B: ControlBlock>(
     requires
         holds(old, features, regs),
         written(old, mid, n, x),
+        mid.redo_pic == (old.redo_pic && loc(n) != Loc::Pending),
         new == (Record { last_cpu: new.last_cpu, ..mid }),
         known_register(n),
         n != TSC,
         area_size(features) <= 4096,
     ensures
-        holds(new, features, regs.insert(n, x)),
+        holds(
+            new,
+            features,
+            if old.apic && n == name::PENDING_INTERRUPTION.0 {
+                regs.insert(n, x).insert(name::PENDING_INTERRUPTION_ORIGIN.0 as nat, 0)
+            } else {
+                regs.insert(n, x)
+            },
+        ),
 {
-    let after = regs.insert(n, x);
-    assert forall|m: nat| known_register(m) && m != TSC implies #[trigger] value(new, m)
-        == reg_value(after, m) by {
+    let o = name::PENDING_INTERRUPTION_ORIGIN.0 as nat;
+    let after = if old.apic && n == name::PENDING_INTERRUPTION.0 {
+        regs.insert(n, x).insert(o, 0)
+    } else {
+        regs.insert(n, x)
+    };
+    assert forall|m: nat|
+        known_register(m) && m != TSC && !(new.apic && m
+            == name::TSC_DEADLINE.0) implies #[trigger] value(new, m) == reg_value(after, m) by {
         assert(value(new, m) == value(mid, m));
+        assert(m != o);
         if m != n {
             lemma_loc(m);
             if !(loc(m) is Zero) && loc(m) == loc(n) {
@@ -616,7 +657,117 @@ pub proof fn lemma_set<B: ControlBlock>(
         }
     }
     lemma_rest_kept(features, area(old), area(mid));
-    assert(n != XSAVE_REST);
+    assert(n != XSAVE_REST && o != XSAVE_REST);
+    // The origin reads the pending interruption, which only its own write changes.
+    let pi = name::PENDING_INTERRUPTION.0 as nat;
+    lemma_loc(n);
+    lemma_loc(pi);
+    if loc(n) == Loc::Pending {
+        lemma_loc_injective(n, pi);
+    } else {
+        assert(at(mid, Loc::Pending) == at(old, Loc::Pending));
+    }
+    assert(n != o);
+}
+
+/// Setting a stage B VP's PIC origin to `x` in a record that holds `regs` gives one that holds
+/// `regs` with the origin that the write marks (hv-partition's `ports::spec::marked`): the record
+/// marks its delivery to redo the PIC's if `x` is 1 (`regs::write_origin`), which the origin reads
+/// as 1 only over an external interrupt from vector 16.
+pub proof fn lemma_origin_set<B: ControlBlock>(
+    old: Record<B>,
+    new: Record<B>,
+    features: u64,
+    regs: Regs,
+    x: int,
+)
+    requires
+        holds(old, features, regs),
+        old.apic,
+        new == (Record { redo_pic: x == 1, ..old }),
+    ensures
+        holds(
+            new,
+            features,
+            regs.insert(name::PENDING_INTERRUPTION_ORIGIN.0 as nat, marked(regs, x)),
+        ),
+{
+    let (o, pi) = (name::PENDING_INTERRUPTION_ORIGIN.0 as nat, name::PENDING_INTERRUPTION.0 as nat);
+    let after = regs.insert(o, marked(regs, x));
+    assert forall|m: nat|
+        known_register(m) && m != TSC && !(new.apic && m
+            == name::TSC_DEADLINE.0) implies #[trigger] value(new, m) == reg_value(after, m) by {
+        assert(value(new, m) == value(old, m));
+        assert(m != o);
+    }
+    lemma_loc(pi);
+    assert(known_register(pi));
+    assert(value(old, pi) == reg_value(regs, pi));
+    assert(o != XSAVE_REST);
+}
+
+/// A record's PIC origin reads 1 (`spec::origin`) exactly when it's a stage B VP's that owes the
+/// PIC's external interrupt from vector 16: its delivery to redo is one, which the record marks the
+/// PIC's (`Record::redo_pic`), as the run tests it (`child::pic_of`). Otherwise it reads 0.
+pub proof fn lemma_origin_pic<B: ControlBlock>(rec: Record<B>)
+    ensures
+        origin(rec) == 0 || origin(rec) == 1,
+        origin(rec) == 1 <==> rec.apic && rec.redo_pic && (rec.redo matches Some(
+            Injection::Interrupt { vector },
+        ) && vector >= 16),
+{
+    lemma_origin_delivery(rec.redo);
+}
+
+/// Delivery `redo` is an external interrupt from vector 16 exactly when its pending-interruption
+/// value is one (hv-spec's `registers::pending_external`), as the PIC origin reads it
+/// (`spec::origin`, `regs::origin_of`).
+pub proof fn lemma_origin_delivery(redo: Option<Injection>)
+    ensures
+        pending_external(interruption(redo) as int) == (redo matches Some(
+            Injection::Interrupt { vector },
+        ) && vector >= 16),
+{
+    reveal(pending_external);
+    let v = interruption(redo);
+    assert(v % 2 == v & 1 && (v / 2) % 8 == (v >> 1u64) & 7 && (v / 0x1_0000) % 0x1_0000 == (v
+        >> 16u64) & 0xffff) by (bit_vector);
+    if let Some(e) = redo {
+        let (kind, vector, code, len) = match e {
+            Injection::Interrupt { vector } => (0u64, vector, None, 0u8),
+            Injection::Nmi => (2u64, 2u8, None, 0u8),
+            Injection::Exception { vector, error_code } => (3u64, vector, error_code, 0u8),
+            Injection::Software { vector, insn_len, exception } => (
+                if !exception {
+                    4u64
+                } else if vector == 1 {
+                    5u64
+                } else {
+                    6u64
+                },
+                vector,
+                None,
+                insn_len,
+            ),
+        };
+        assert(v == pending_bits(kind, vector, code, len));
+        let b = event_bits(kind, vector, len);
+        assert(b & 1 == 1 && (b >> 1u64) & 7 == kind && (b >> 16u64) & 0xffff == vector as u64)
+            by (bit_vector)
+            requires
+                kind < 8,
+                b == 1u64 | (kind << 1u64) | (((len & 0xf) as u64) << 5u64) | ((vector as u64)
+                    << 16u64),
+        ;
+        if let Some(c) = code {
+            let w = b | 0x10u64 | ((c as u64) << 32u64);
+            assert(w & 1 == b & 1 && (w >> 1u64) & 7 == (b >> 1u64) & 7 && (w >> 16u64) & 0xffff
+                == (b >> 16u64) & 0xffff) by (bit_vector)
+                requires
+                    w == b | 0x10u64 | ((c as u64) << 32u64),
+            ;
+        }
+    }
 }
 
 /// A record that differs from `old` only in its activity and the CPU that ran it last holds the
@@ -638,8 +789,8 @@ pub proof fn lemma_activated<B: ControlBlock>(
         holds(new, features, regs),
 {
     assert forall|n: nat|
-        hv_spec::abi::decode::vp::known_register(n) && n
-            != hv_partition::ports::vps::TSC implies #[trigger] value(new, n)
+        hv_spec::abi::decode::vp::known_register(n) && n != hv_partition::ports::vps::TSC && !(
+        new.apic && n == name::TSC_DEADLINE.0) implies #[trigger] value(new, n)
         == hv_spec::abi::reg_value(regs, n) by {
         assert(value(new, n) == value(old, n));
     }
@@ -668,12 +819,16 @@ pub proof fn lemma_segments_reset(g: Guest)
     }
 }
 
-/// What a new VP's record holds, as `regs::build` makes it.
+/// What a new VP's record holds, as `regs::build` makes it: among the rest, CR0 and CR4 hold their
+/// reset values with the bits that the backend keeps set (`ControlBlock::fixed`), and the VP is
+/// active with nothing to inject.
 pub open spec fn reset_record<B: ControlBlock>(r: Record<B>) -> bool {
     let g = r.block.guest();
     &&& forall|x: Reg| #[trigger] resettable(x) ==> g.reg(x) == reset_reg(x)
     &&& g.cr0_owned.visible(g.reg(Reg::Cr0)) == RESET_CR0
     &&& g.cr4_owned.visible(g.reg(Reg::Cr4)) == 0
+    &&& g.reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0 && g.reg(Reg::Cr4) == B::spec_fixed().cr4
+    &&& g.activity == hv_virt::guest::Activity::Active && g.injection is None
     &&& !g.shadow && !g.nmi_blocked
     &&& r.redo is None && r.event0 == 0 && r.cr8 == 0 && r.xcr0 == 1
     &&& forall|k: int| 0 <= k < 7 ==> #[trigger] r.msrs[k] == 0
@@ -764,7 +919,7 @@ proof fn lemma_reset_msrs<B: ControlBlock>(r: Record<B>, n: nat)
 }
 
 /// A new VP's record holds the reset state: each register of v0's but the TSC, and the rest of the
-/// XSAVE state, reads as its reset value.
+/// XSAVE state, reads as its reset value, and nothing pending marks a PIC origin.
 pub proof fn lemma_reset_record<B: ControlBlock>(r: Record<B>)
     requires
         reset_record(r),
@@ -786,6 +941,93 @@ pub proof fn lemma_reset_record<B: ControlBlock>(r: Record<B>)
         }
     }
     lemma_reset_rest(area(r));
+    hv_spec::abi::registers::proofs::lemma_none_external();
+}
+
+/// Segment register `s` of a new VP's control block is in its reset state.
+proof fn lemma_reset_segment<B: ControlBlock>(r: Record<B>, s: Segment)
+    requires
+        reset_record(r),
+    ensures
+        segment_reset(r.block.guest(), s),
+{
+    assert(resettable(Reg::Base(s)) && resettable(Reg::Limit(s)));
+    assert(resettable(Reg::Selector(s)) && resettable(Reg::Attributes(s)));
+}
+
+/// A new VP's control block is in real mode as RESET leaves a processor (hv-virt's `real_mode`),
+/// with the bits that the backend keeps set. That's only the producer's premise: before VM entry
+/// accepts the block, hv-vmx's bridge (`block::proofs::lemma_view_passes`) also needs valid
+/// IA32_PAT, SYSENTER MSRs, and IA32_DEBUGCTL, the block's state beyond the view, and the entry's
+/// controls.
+pub proof fn lemma_reset_real_mode<B: ControlBlock>(r: Record<B>)
+    requires
+        reset_record(r),
+    ensures
+        real_mode(r.block.guest(), B::spec_fixed()),
+{
+    assert(resettable(Reg::Rip) && resettable(Reg::Rflags) && resettable(Reg::Cr3));
+    assert(resettable(Reg::Dr7) && resettable(Reg::Efer) && resettable(Reg::PendingDebug));
+    assert(resettable(Reg::GdtrBase) && resettable(Reg::GdtrLimit));
+    assert(resettable(Reg::IdtrBase) && resettable(Reg::IdtrLimit));
+    lemma_reset_segment(r, Segment::Cs);
+    lemma_reset_segment(r, Segment::Ss);
+    lemma_reset_segment(r, Segment::Ds);
+    lemma_reset_segment(r, Segment::Es);
+    lemma_reset_segment(r, Segment::Fs);
+    lemma_reset_segment(r, Segment::Gs);
+    lemma_reset_segment(r, Segment::Ldtr);
+    lemma_reset_segment(r, Segment::Tr);
+    let f = B::spec_fixed().cr0;
+    B::lemma_fixed();
+    assert((0x10u64 | f) & !0x6000_0000u64 == 0x10u64 | f) by (bit_vector)
+        requires
+            f & !0x20u64 == 0,
+    ;
+}
+
+/// A new VP's control block as `build` makes it (`block`), from `child_block`'s (`made`), then
+/// the reset state and IA32_DEBUGCTL clear: canonical, with controls that every CPU with
+/// capabilities `caps` accepts, CR0's and CR4's bits that hv owns as hv sets them, and nothing to
+/// inject, so DispatchVp can check it (`record::spec::ready`, T7).
+pub proof fn lemma_built_ready<B: ControlBlock>(made: B, block: B, caps: Caps)
+    requires
+        made.canonical(),
+        controls_wf(&made, caps),
+        made.guest().cr0_owned == (Owned { mask: OWNED_CR0, shadow: RESET_CR0 & OWNED_CR0 }),
+        made.guest().cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 }),
+        made.guest().reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0,
+        made.guest().reg(Reg::Cr4) == B::spec_fixed().cr4,
+        made.guest().injection is None,
+        block.canonical(),
+        block.filter_ok(caps) == made.filter_ok(caps),
+        block.guest() == (Guest {
+            regs: block.guest().regs,
+            activity: Activity::Active,
+            shadow: false,
+            nmi_blocked: false,
+            ..made.guest()
+        }),
+        block.guest().reg(Reg::Cr0) == made.guest().reg(Reg::Cr0),
+        block.guest().reg(Reg::Cr4) == made.guest().reg(Reg::Cr4),
+        block.guest().reg(Reg::DebugCtl) == 0,
+    ensures
+        ready(block, caps),
+{
+    let (f0, f4) = (B::spec_fixed().cr0, B::spec_fixed().cr4);
+    B::lemma_fixed();
+    assert(OWNED_CR0 == 0xe000_0020 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(RESET_CR0 == 0x6000_0010 && CHILD_CR0 == 0x6000_0000) by (compute_only);
+    assert(((((0x10u64 | f0) & !0xe000_0020u64) | ((0x6000_0010u64 & 0xe000_0020u64)
+        & 0xe000_0020u64)) & !0x6000_0000u64) | f0 == 0x10u64 | f0) by (bit_vector)
+        requires
+            f0 & !0x20u64 == 0,
+    ;
+    assert((((f4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | f4 == f4)
+        by (bit_vector)
+        requires
+            f4 & !0x2000u64 == 0,
+    ;
 }
 
 } // verus!

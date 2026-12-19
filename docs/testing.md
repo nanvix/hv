@@ -13,9 +13,12 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Nightly in CI (`fuzz.yml`), and locally with `cargo xtask fuzz` |
 | Differential tests | The guest page-table walker against a reference model; Hyper-V fast paths in hv against the forwarded path | With the unit tests |
 | Root test payloads | Bare-metal payloads booted as the root instead of Linux, in the style of kvm-unit-tests | QEMU scenarios |
-| QEMU scenarios | End-to-end behavior under QEMU | On the development host under WHPX, with `cargo xtask qemu <name>`; the scenarios that don't need VT-x also run in CI under TCG |
+| QEMU scenarios | End-to-end behavior under QEMU | On a development host under WHPX, with `cargo xtask qemu <name>`: those that need VT-x on an Intel development host, and the SVM scenarios under nested SVM on an AMD host without VT-x; the scenarios that don't need VT-x also run in CI under TCG |
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
-| Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
+| Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval. Deferred to v2 (owner, 2026-12-18): every physical check is unverified until then, tracked by an issue labeled `deferred: v2` (#2053) |
+
+Every QEMU result names where hv ran, nested under QEMU/WHPX, under KVM on CI's KVM lane, or under TCG; none stands
+in for a physical check.
 
 `cargo xtask lint` runs clippy, `verusfmt --check`, and, when everything is in scope, actionlint on the workflows.
 `cargo xtask trust-report` lists every `external_body`, `assume_specification`, `#[verifier::external]` item, and
@@ -31,45 +34,192 @@ port, and QEMU exits with `(value << 1) | 1`. Hooks that make hv itself fail on 
 fault or a page fault in hv, are cargo features that scenarios enable and normal builds leave off.
 
 CI runs the scenarios that don't need VT-x on hosted runners under TCG, starting with `boot-smoke`; KVM there hangs
-OVMF too often to rely on (`docs/ci.md`). The scenarios that need VT-x run on the development host under WHPX,
-because there's no self-hosted runner: a PR that affects one runs it and reports the result under "How verified".
+OVMF too often to rely on (`docs/ci.md`). TCG also runs SVM with nested paging, so M8's SVM scenarios, starting with
+`svm-probe`, run in CI too. The scenarios that need VT-x run under WHPX on an Intel development host, because
+there's no self-hosted runner: a PR that affects one runs it there and reports the result under "How verified", or
+says that the run is still owed.
+
+**SVM on TCG.** Unlike VT-x, TCG emulates AMD's SVM with nested paging (`-cpu max,+svm,+npt`), so hosted runners run
+the SVM backend's scenarios (M8). Its probe passed on CI's QEMU ([nested-svm-probe.md](nested-svm-probe.md)). TCG
+doesn't save the next RIP and has no decode assists, flush by ASID, or vNMI; as the owner decided, the backend does
+without them everywhere, so its scenarios run there. TCG's `max` model is AMD's, with SVM and nested paging even
+without the flags, so hv, which picks its backend by the CPU's vendor, takes SVM in every TCG scenario: those with a
+placeholder kernel, such as `boot-smoke`, build the root's NPT and then run no root. TCG also flushes its TLB on
+every VMRUN, so a missing TLB invalidation shows only on AMD hardware: a manual run on an AMD machine checks the
+backend's TLB behavior, which is deferred to v2 and unverified until then (#2073). TCG has neither XSAVEC nor
+XSAVES, without which hv runs no child through DispatchVp, so the SVM scenarios that do (`svm-root-payloads`,
+`svm-root-dma-isolation`, `svm-child-payload`, `svm-child-linux`, `svm-child-linux-hv1`, and `svm-child-azurelinux`)
+run under WHPX on an AMD host.
+
+**Nested SVM under WHPX.** WHPX's nested SVM never completes the root's own write of its x2APIC's TPR (MSR 808h),
+which Linux makes once as each CPU starts (`setup_local_APIC()`): the vCPU stays on the WRMSR, and no exit reaches
+hv, not even for an NMI that QEMU's monitor sends. KVM's nested SVM completes it, as the KVM lane's AMD jobs showed.
+So under another hypervisor but KVM, hv makes the root's TPR writes for it under SVM, on the same CPU
+([root partition](architecture/root-partition.md#intercepts)), and a Linux root boots under SVM with hv's production
+build there too (`svm-root-azurelinux`). The root's native TPR reads under WHPX return a TPR of WHPX's own, which
+hv's writes don't reach; Linux reads its TPR only to write it. On bare metal the root writes its TPR natively.
+
+**QEMU's AMD IOMMU.** Since QEMU 10.2, `amd-iommu` translates an emulated device's DMA only with `dma-remap=on`, which
+xtask sets, and only once software has invalidated the device's device table entry (INVALIDATE_DEVTAB_ENTRY), which an
+INVALIDATE_IOMMU_ALL doesn't do there. Earlier QEMUs have no `dma-remap`, so every scenario with an AMD IOMMU needs
+10.2 or later. hv needs no such invalidation on hardware, where the INVALIDATE_IOMMU_ALL of its bring-up covers every
+entry, so it sends one only with test-dma, for edu (`hooks::dma::remap`, hv-iommu's `AmdVi::invalidate_entry`). The
+translation then needs a QEMU that walks hv's large pages. QEMU 10.2.0 to 10.2.3, 11.0.0, and 11.0.1 walk an entry
+that maps a 2 MiB page with Next Level 0, as hv's identity domain writes them, as a 4 KiB page, and one that maps a
+1 GiB page as a 2 MiB page, so a DMA into the large page reaches its first 4 KiB or 2 MiB, without a fault, until QEMU
+commit 786550e2d3 (in 10.2.4, 11.0.2, and 11.1).
+There, the dma case's first copy fails whenever the payloads' layout leaves its pages in a 2 MiB page that no earlier
+deposit has split. So xtask refuses a scenario with an AMD IOMMU and test-dma on those QEMUs, among them Ubuntu
+26.04's 10.2.1, which the KVM lane's Intel jobs run; its AMD jobs run 11.2 ([CI](ci.md#the-amd-jobs-qemu)). QEMU's
+event log also differs from 48882's in ways that hv's log shows but that aren't hv's:
+- its IO_PAGE_FAULT sets I (bit 51), so hv reports the request as an interrupt request, and it puts the access's
+  read or write permission in bits 48 and 49, where 48882 has GN and NX;
+- before 11.2 (commit 4adfb431c0), it builds the mask of an event's address field with a shift by 64, which C leaves
+  undefined: Ubuntu 26.04's 10.2.1 writes every event's address as 0, so hv's lines there read
+  `IO_PAGE_FAULT at 0x0`;
+- it names the device by its devfn alone, which is its DeviceID only on bus 0;
+- it sets EventOverflow only with EventIntEn, which hv leaves clear, so hv never reports an overflow there.
+
+**Stale translations in map-stress.** When map-stress's payload reads a page's sentinel after the page's unmap (a
+stale translation, T4), it probes the read before it fails: it flags the sentinel's round, so that hv-testvmm keeps
+the page unmapped if that round still has it unmapped, rereads the page for about half a millisecond, after INVLPG
+and after a CR3 reload, and reports the read. If the round still has the page, hv-testvmm then unmaps and maps back a
+page of its own, in another of hv's tables, from the VP's thread, which stays on its CPU, so that hv flushes that CPU
+for the unmap (INVEPT under VMX) before the VP runs again, and the payload reads the page once more. The driver
+fails with the payload's verdict, which says only which of two things happened. A translation that outlived hv's
+flush on the VP's CPU, whose read still finds the same sentinel, means that the flush didn't take there ("hv's EPT
+invalidation glue", [TRUSTED.md](TRUSTED.md)), or that the processor or the hypervisor below kept the translation;
+the verdict can't tell those apart. One that's gone after the flush outlived the page's unmap on that CPU, and was
+dropped by then: by hv's flush, by the processor, which may drop a cached translation at any time, or, nested, by
+the hypervisor below. It points to hv's shootdown at the page's unmap having missed that CPU, but doesn't show it.
+The verdict is `unchecked` if the VMM doesn't answer reports, as an hv-testvmm older than the probe doesn't, or if
+the round had mapped the page again by the report. On the KVM lane, stale reads come only on Xeon Platinum 8573C
+runners, whose KVM runs under Hyper-V (each job's summary names the hypervisor below the runner): about one run in
+30 there, none in 48 on Xeon 6973P-C runners, which run under Hyper-V too, and none in over 250 on runners whose KVM
+runs under KVM, with the same hv ([#2317](https://github.com/nanvix/hv/issues/2317)). There, a trace of KVM's MMU
+through a read that outlived hv's flush shows the stack below hv keeping the translation: hv's writes to an EPT
+table that KVM had just started to shadow didn't fault into KVM for 78 ms, so KVM didn't resync its shadow at hv's
+INVEPTs.
+
+The same stale translations show up as writes. hv-testvmm checks an unmapped page for writes before it puts the
+page's contents back, and fails the stress if a word changed: the payload wrote to the page after its unmap returned,
+through a translation that outlived the unmap. The driver then fails with a line that names a stale write, and says
+no more: the write has no probe, so the line doesn't show whether hv's flush missed the translation, on the VP's CPU
+or through a shootdown that missed another CPU, or whether the processor or the hypervisor below kept it. The KVM
+lane's run [49070515776](https://github.com/nanvix/hv/actions/runs/49070515776) `lane (1)`, on an 8573C runner
+under Hyper-V, failed this way before the driver named it:
+
+```
+hv-test: map-stress: FAIL: the stress failed: map-payload: reading and writing 16 pages that the VMM unmaps and maps again|map-payload: stopped after 109248 writes|hv-testvmm: round 0: word 0 of the window's page 0 changed after its unmap returned
+```
+
+The driver now fails such a run with `hv-test: map-stress: FAIL: round 0: word 0 of the window's page 0 changed after
+its unmap returned: a stale write, through a translation that outlived the page's unmap, ...`: the write side of the
+stale reads above, on the same kind of runner. isolation-probes runs the same stress in its other partition, so
+either form can fail it too, with the payload's or hv-testvmm's last lines rather than a named verdict: its run
+[49417709454](https://github.com/nanvix/hv/actions/runs/49417709454) `lane (3)`, on an 8573C runner, failed on a read
+that outlived hv's flush on the VP's CPU. Counted across both scenarios and both forms, every stale translation on
+the lane so far came on an 8573C runner. Such a run still fails, since a stale translation would let a child reach a
+page that its unmap gave away. The same stress on a VT-x machine without nesting, where neither form may ever show
+up, is deferred to v2, and unverified until then ([#2111](https://github.com/nanvix/hv/issues/2111)).
+
+**root-smoke's failures.** Before root-smoke's guest, which svm-root-smoke and amdvi-boot run too, ends the run with
+0x21, the CPU that found a failed check writes a line to COM2, the root's console, which a run keeps as `root.log`
+and whose tail xtask prints when a scenario fails, as the KVM lane's artifact keeps it:
+`root-smoke: check 0xCC failed on APIC ID 0xAA`, where `AA` is that CPU's initial APIC ID (CPUID leaf 1's EBX[31:24],
+which the root sees as the processor reports it) and `CC` names the check. Only the first CPU to fail writes one,
+since QEMU ends the run at the first write to isa-debug-exit
+([#2193](https://github.com/nanvix/hv/issues/2193)). The hiding checks, which amdvi-boot adds, write lines of
+their own.
+
+| Code | Check that failed |
+|---|---|
+| 0x10 | An AP's x2APIC ID is 256 or more, past the guest's bitmap of IDs |
+| 0x20 | CPUID leaf 1 shows the hypervisor or VMX |
+| 0x21 | CPUID leaf 8000_0001h shows SVM, on AMD's and Hygon's processors |
+| 0x22 | hv's discovery leaf lacks its signature |
+| 0x23 | The variable-range MTRR reads back other than as written |
+| 0x24 | IA32_MTRR_DEF_TYPE, read while the MTRRs are off, reads back other than as written |
+| 0x25 | CR0, after the LMSW that sets PE, isn't PE, MP, and TS |
+| 0x26 | A second LMSW cleared PE |
+| 0x30 | An AP's EBX isn't 0 after INIT |
+| 0x31 | An AP's EDX after INIT isn't CPUID leaf 1's EAX |
+| 0x32 | An AP's CR2 isn't 0 after INIT |
+| 0x33 | An AP's DR0 to DR3 aren't 0 after INIT |
+| 0x34 | An AP's DR6 isn't its INIT value |
+| 0x35 | An AP's DR7 isn't its INIT value |
+| 0x40 | IA32_EFER reads SVME set (T3's checks, under SVM only, as 0x41 to 0x49) |
+| 0x41 | IA32_XAPIC_DISABLE_STATUS doesn't show the x2APIC locked |
+| 0x42 | An access up to IA32_APIC_BASE's read, that read included, raised #GP |
+| 0x43 | IA32_APIC_BASE took a write that leaves x2APIC mode |
+| 0x44 | TSC_RATIO's read didn't raise #GP |
+| 0x45 | TSC_RATIO's write didn't raise #GP |
+| 0x46 | SYSCFG's write wasn't dropped |
+| 0x47 | HWCR's write wasn't dropped |
+| 0x48 | Something before the SVM instructions raised #UD |
+| 0x49 | The SVM instructions, VMMCALL aside, didn't each raise #UD |
 
 | Scenario | Introduced by | Passes when |
 |---|---|---|
 | `boot-smoke` | `uefi-loader`, `hv-early` | hvloader starts hv; hv prints its banner and a BootInfo summary, then exits with the success code |
+| `oneshot` | `baremetal-laptop` | hvloader follows the one-shot (`\EFI\hv\oneshot`, [bare metal](bare-metal.md)): it reads and deletes it, and boots hv with the variant's `hv.toml`, whose panic delay hv then shows; hv panics on purpose (`test-crash`) and resets, and the next boot, with the one-shot gone, boots hv with `\EFI\hv\hv.toml`, which replays the previous boot's report and logs that configuration's command line. That file's `[ladder]` has hvloader make each boot's directory in HVRESULTS, `boot\0000` and then `boot\0001`, pass its number to hv as `hv.bm.seq=`, and keep its `hvloader.log` there; the second boot's directory also gets `prevlog.bin`, the region with the first boot's log. Each boot's directory gets `bootinfo.bin`, the record of what hv got, with QEMU's DMAR and its VT-d unit's registers, the CPUID leaves that hv reads, and the MSR and host-bridge readings of its VMX discovery, its lock check, and the MTRRs, whose BootInfo xtask checks against the record's memory map and command line. In CI under TCG |
+| `oneshot-fallback` | `baremetal-laptop` | The one-shot names a variant without an `hv.toml`: hvloader deletes it, logs the failure, and boots hv with `\EFI\hv\hv.toml` instead of returning to the firmware, with the boot's directory in HVRESULTS, as in `oneshot`. In CI under TCG |
+| `oneshot-fresh` | `baremetal-laptop` | QEMU's loader devices write a persistent log region header that checks out, the region's boot 41, on every reset. The one-shot `hv crash fresh` has hvloader copy the region to `prevlog.bin` and then clear the header, so hv starts the region over at boot 0 and panics on purpose (`test-crash`); the next boot, without `fresh`, copies the rewritten header again, and hv goes on from boot 41 to boot 42 and ends the run. In CI under TCG |
+| `native` | `baremetal-laptop` | The one-shot chooses `native`, so hvloader starts the root's kernel itself, without hv: a stand-in for Linux's EFI stub (`efi-stub`, through `[esp.apps]`) prints the command line from its load options, with `hv.bm.stage=native` and `hv.bm.seq=0000` added, and the initramfs that it reads through LoadFile2 on Linux's initrd device path, then exits. hvloader keeps its log in HVRESULTS first, and `bootinfo.bin`, with the memory map as it is right before the start, QEMU's DMAR, and the CPUID leaves that hv reads. In CI under TCG |
+| `ladder` | `baremetal-laptop` | `\EFI\hv\hv.toml` has `[ladder]` without `default`, so the default stage is native. The one-shot names a variant without an `hv.toml`, so hvloader boots the default, which fails too, for want of the root's kernel: hvloader keeps its log in HVRESULTS, and powers the machine off rather than return to the firmware. In CI under TCG |
+| `watchdog-reset` | `baremetal-laptop` | `[ladder]`'s default stage is native, with a watchdog of 6 seconds. hvloader arms QEMU's ICH9 TCO right before it starts the stand-in for Linux's stub, which hangs on the boot whose directory is `0000` (`efi-stub.hang=0000`), and the TCO's second timeout resets the machine. The next boot's hvloader finds TCO2_STS's SECOND_TO_STS and logs the second timeout, which reset the machine since hvloader had cleared NO_REBOOT, keeps the TCO's status in `bootinfo.bin`'s section 11, and arms it again; the stub then ends the run. In CI under TCG |
+| `svm-probe` | `svm-backend` | The nested-SVM probe (`tests/probes/svm-probe`), booted directly with `-kernel` on a CPU with SVM and nested paging (`svm = true`), runs a guest under SVM: CPUID, HLT, I/O, nested-page-fault, and CR3-write exits; VMRUN's consistency checks; a guest outside long mode, with paging off and with 32-bit paging, and INFO lines on whether VMRUN runs it with CR3's bit 32, the physical-address width's bit, or bit 63 set ([nested-svm-probe.md](nested-svm-probe.md#cr3-outside-long-mode)); nested remaps with TLB_CONTROL and ASIDs, and INVLPGA; VMLOAD and VMSAVE; CLGI and STGI; the INTR and VINTR intercepts and V_IRQ; EXITINTINFO; and TSC_OFFSET. Each is checked, then it exits with 0x10. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `smp-smoke` | `smp-bringup` | All `-smp N` CPUs come online in hv; a mailbox + NMI-kick round trip works on every CPU |
-| `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT |
+| `svm-smoke` | `svm-backend` | hv boots on four CPUs with SVM and nested paging (`svm = true`), without VT-x: every CPU enables SVM, comes online, and answers an NMI kick, and hv, with no root to run, exits with 0x10. The SVM backend's later stages add their lines as they land. In CI under TCG; on the development host under WHPX, on an AMD host |
+| `vendor-refusal` | `svm-backend` | hv picks the root's backend by the processor's vendor (#2143): on TCG's CPU given the vendor "CentaurHauls", which keeps its SVM and nested paging, every CPU enables SVM, but hv names the vendor, runs no root, and exits with 0x10, as in `boot-smoke`. Under TCG |
+| `svm-guest` | `svm-backend` | As in `svm-smoke`, then every CPU runs a trivial real-mode guest through the VMRUN trampoline (`test-svm`), on nested page tables that map only its code page: gated once, kicked by its own CPU once, which makes it exit with an NMI before its first instruction, then run to its CPUID and to its VMMCALL, with every mitigation that the CPU supports, after the CPU's mitigations are settled. Where the CPU takes a guest IA32_SPEC_CTRL other than hv's, the guest reads the value that its entry loaded, writes another, which its exit saves while hv gets its own back, and reads that one after its next entry. TCG's MSR takes no write, so CI doesn't run that check; WHPX's CPU doesn't list the MSR and doesn't keep its values, so there a round of those runs that lost values to 0 goes again, and the test reports WHPX's losses as its limit ([SVM backend](architecture/svm-backend.md#scenarios-and-ci)). In CI under TCG; on the development host under WHPX, on an AMD host |
+| `amdvi-boot` | `vtd-iommu` | On q35 with QEMU's AMD IOMMU (`iommu = "amd"`), on two CPUs with SVM, hv picks AMD-Vi from the IVRS, checks the IOMMU's PCI function through the configuration ports and its ECAM page, takes its read-only capability block, which stays unlocked, with `unsafe_unlocked_platform`'s warning, and brings the IOMMU up with the root identity domain, which hides the function from the root. With test-root, on a CPU whose vendor picks SVM, hv's root test guest then runs as the root over the domain, as in svm-root-smoke, and checks that it can't reach the function: no function on bus 0 has an IOMMU's class through the ports or ECAM, and the function reads all ones through the ports, in every doubleword, with CONFIG_ADDRESS reading back as written, in each byte and word of CONFIG_DATA at its first register, and in AMD's extended form of CONFIG_ADDRESS, and through its ECAM page, before and after the guest writes it through the ports, among those writes a value for its command register that hv picks to differ from the register's. The guest says so on COM2, then writes the function's command register through its ECAM page, which faults: before hv's fatal path ends the run with 0x11, as for any root failure, a test-root-only hook in hv reads the command register back itself, and the scenario checks that it holds its value from before the root ran, so that a build that forwarded the root's port writes fails. In CI under TCG |
+| `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT. The world case's child reaches its VMM with a GPA_INTERCEPT of the right access type: a write for its store to a page that it may only read, and an execute for its fetch from a page that it may read and write, but not execute |
 | `vmx-root-payloads-smt` | `root-test-payloads` | The same on four cores of two threads each, where hv parks one thread of each core and the root runs on the other |
+| `vmx-root-payloads-no-spec-ctrl` | `root-test-payloads` | The same on CPUs that hide IA32_SPEC_CTRL (`kvm-cpu-flags`), where hv leaves the MSR alone and says so. KVM runs only, on Intel's CPUs |
+| `svm-root-payloads` | `svm-backend` | As `vmx-root-payloads`, with the root under SVM in hv's default build, which picks SVM on AMD's processors, and AMD's expectations where they differ: IA32_MISC_ENABLE and IA32_BIOS_UPDT_TRIG are Intel's, so they raise #GP, while hv drops the writes to AMD's microcode loader; IA32_DEBUGCTL takes BTF alone; SVM's nested page faults give the memory messages no guest-linear address; TranslateGva's walk through a PML4E with bit 8 set, which AMD's processors reserve, fails with INVALID_PAGE_TABLE_FLAGS, where Intel's ignore the bit; the `child_mtrr` case's child reads SYSCFG as 0, where under VMX its read raises #GP; and the `hypercall_page` case's VP calls hv with VMMCALL, the instruction that hv writes in its hypercall page there, rather than VMCALL. The world case's checks pass too, through DispatchVp over `hv-svm`, those that only SVM runs among them: its VP sets STAR's bits 31:0 and runs again, and SetVpRegisters sets them too, where under VMX it refuses them and the VP's own WRMSR raises #GP, but under KVM's nested VMX, which takes them. Its VP also runs on two CPUs in turn, a fetch from a page without the execute right reaches the VMM, and the SYSCALL MSRs that the VP writes read back, SFMASK included, as under VMX. Under WHPX on an AMD host, and on the KVM lane's AMD jobs ([CI](ci.md#the-kvm-lane)) |
 | `root-azurelinux` | `linux-direct-boot`, `root-linux-boot` | Azure Linux 4 boots from its NVMe disk, on q35 with `intel-iommu`, to `multi-user.target` with no failed unit, and a script from hv's ESP finds: every CPU online; no DMAR and no ACPI table with a bad checksum; the virtio and e1000e NICs getting DHCP addresses, the virtio disk reading; hv's pool reserved, and three quarters of the free RAM writable; each CPU taken offline and brought back. From M4 on, `hvdrv` also loads |
+| `svm-root-azurelinux` | `svm-backend` | As `root-azurelinux`, with the root under SVM in hv's default build: Azure Linux 4 boots to `multi-user.target` on four CPUs, and the same script's checks pass. Under WHPX on an AMD host, where hv makes the root's TPR writes (above); and on the KVM lane's AMD jobs ([CI](ci.md#the-kvm-lane)) |
 | `root-dma-isolation` | `root-linux-boot` | A device DMA aimed at an hv frame is blocked and reported by hv's VT-d fault handler |
+| `svm-root-dma-isolation` | `svm-backend` | As `root-dma-isolation`, with the root under SVM, over QEMU's AMD IOMMU (`iommu = "amd"`), and test-dma's invalidation of edu's device table entry (below): edu copies the root's pages by DMA, and a DMA read and a DMA write of a page in hv's pool fault. The IOMMU logs IO_PAGE_FAULTs in its event log, which hv reports in its log (`AMD-Vi IOMMU 0: IO_PAGE_FAULT at … by 0x0020: …`, edu in slot 4, since the IOMMU's function and the ESP's disk take slots 2 and 3), and the payloads' dma case finds them there. Under WHPX on an AMD host, as `svm-root-payloads`. It needs a QEMU whose AMD IOMMU walks hv's large pages (below), and xtask refuses it on any other, such as Ubuntu's 10.2.1, so the KVM lane's AMD jobs run it under their own QEMU, 11.2 ([CI](ci.md#the-amd-jobs-qemu)) |
 | `root-poweroff` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then powers off: Linux enters S5, which hv lets through, and QEMU exits by itself |
 | `root-reboot` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots: the machine resets, the firmware boots hv again, and the root boots to `multi-user.target` a second time |
 | `root-triple-fault` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots by triple-faulting (`reboot=t`): hv logs the triple fault and takes its fatal path, which resets the platform, and under QEMU ends the run with 0x11 |
 | `child-payload` | `libhv-hvctl` | `hvctl` runs a flat test payload through `hv-testvmm`; it prints and exits cleanly |
+| `svm-child-payload` | `svm-backend` | As `child-payload`, with the root under SVM in hv's default build: `hvdrv` makes the root's hypercalls with VMMCALL, and DispatchVp runs the child's VP over `hv-svm`. Under WHPX on an AMD host |
 | `image-minimal` | `linux-child` | The minimal child's image boots under plain QEMU, without hv, on 2 CPUs: its init sees both online, prints its shell marker, and powers off |
 | `child-linux` | `linux-child` | A minimal Linux child boots to its shell marker through OpenVMM, and powers off. In the root, a driver from hv's ESP starts it with `hvctl`, whose service runs OpenVMM with hv's backend, and relays its console to the root's COM2 |
+| `svm-child-linux` | `svm-backend` | As `child-linux`, with the Azure Linux root under SVM in hv's default build: OpenVMM's hv backend runs the minimal child's VP through DispatchVp over `hv-svm`. Under WHPX on an AMD host |
 | `child-linux-smp` | `linux-child` | As `child-linux`, on two VPs: the minimal child brings both of its CPUs online |
+| `child-linux-hv1` | `hyperv-enlightenments` | As `child-linux-smp`, with OpenVMM's HV#1 interface (`--hv`), which takes hv's VP index, reference time, and remote TLB flush where hv's discovery reports them: the minimal child's init (`hv_minimal.hv1`, [Linux images](linux-images.md)) finds each CPU's VP index to be its number, the TSC's frequency not 0, and the synthetic timers as its clockevent device, sleeps on the TSC and on the reference TSC page with the reference counter agreeing and the synthetic timers interrupting, reports its clocksources and what a read of the counter, of the VP index, and of an MSR that the VMM answers costs, and finds no unstable or skewed clock over the run; and the kernel reports that it flushes remote TLBs by hypercall, which hv serves |
+| `svm-child-linux-hv1` | `hyperv-enlightenments` | As `child-linux-hv1`, with the Azure Linux root under SVM in hv's default build, as in `svm-child-linux`. Under WHPX on an AMD host |
 | `child-linux-concurrent` | `linux-child` | Three minimal children run at once, each from its own `hvctl` manifest, until `hvctl stop` stops them: each one's console reaches the root's after its partition's name, and names that child alone |
 | `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target`, from the root's second disk, which holds `cargo xtask images`' `child.raw`; `hvctl stop` stops it. `child-linux`'s driver runs it |
-| `children-4x` | `child-tests` | Four concurrent children run a workload to completion |
+| `svm-child-azurelinux` | `svm-backend` | As `child-azurelinux`, with the Azure Linux root under SVM in hv's default build, as in `svm-child-linux`: an HV#1 child under SVM. The child's kernel also reports that it flushes remote TLBs by hypercall, which OpenVMM recommends only where hv keeps the child's hypercall page, which holds VMMCALL under SVM. VMBus's HvPostMessage and storvsc's HvSignalEvent then go through that page to hv, which forwards them to OpenVMM, as it forwards the SynIC's synthetic MSRs, which lie outside SVM's MSR permission map, so that every access to them exits. The child makes no VMMCALL that the TLFS refuses: `svm-root-payloads`' `hypercall_page` case checks hv's #UD for one. Under WHPX on an AMD host; and on the KVM lane's AMD jobs, non-blocking because its firmware's DXE stack overflowed with hv's dev build on one runner model in the manual trial run before it joined ([CI](ci.md#the-kvm-lane), #2553) |
+| `children-4x` | `child-tests` | Four children run a workload to completion at once, each from its own `hvctl` manifest: four minimal children, each of which boots, finds its CPU online, prints its shell marker, and powers off, with no `hvctl stop`. By the root's journal, every one's kernel starts before any one is up, and each one's console reaches the root's after its partition's name, and names that child alone. `hv.toml`'s partition cap, 5 (`[root] partitions`), admits the four and the root (`partitions_max` in `hvctl stats`), and hv holds as many children afterwards as before. `child-linux`'s driver runs it |
 | `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children as before the first (`hvctl stats`), and its frame census is back where it was, class by class, so that no frame leaked or stayed shared with the destroyed child (`hvctl stats --frames`). The driver runs from hv's ESP, as `child-linux`'s does, and so does the payload, built from the tree (`[esp.payloads]`) |
-| `map-stress` | `child-tests` | A flat test partition, `hv-testvmm` running `map-payload` under its map stress (`--map-stress`), reads and writes a window of 16 guest pages while another thread unmaps them one at a time and maps them back, 256 times, and the VP's thread moves to the next CPU at each exit for an unmapped page: no write reaches a page once its unmap has returned (`hv-testvmm` fills the page with a sentinel and checks it before it maps the page back) and no read does (the payload checks for the sentinel), and `hv-testvmm`'s summary shows all 256 rounds, exits for an unmapped page, and more than one CPU. The driver and the payload come from hv's ESP |
+| `child-restart` | `child-tests` | `hvctl` restarts a partition when its guest resets, where its manifest asks ([hvctl](hvctl.md#restarts)). Two flat test partitions run `reset-payload` under `hv-testvmm`: the payload resets its machine at once through port 0xCF9, so that `hv-testvmm` exits with status 3. One, with `on_reset = "restart"` and `max_restarts = 2`, runs three times and fails at its restart limit, as `failed (status 3, restart limit) (restarted 2 times)`, and runs three times more after `hvctl start`, and a stop while it waits to restart leaves it stopped, with its start limit spent, which `hvctl start` clears (its manifest enables it, so that systemd keeps the limit); the other, with the default `on_reset = "stop"`, fails with status 3 after one run. `hvctl` writes the first one's drop-in and removes it with the partition, and hv holds as many children as before once both are gone. The driver and the payload come from hv's ESP |
+| `map-stress` | `child-tests` | A flat test partition, `hv-testvmm` running `map-payload` under its map stress (`--map-stress`), reads and writes a window of 16 guest pages while another thread unmaps them one at a time and maps them back, 256 times, and the VP's thread moves to the next CPU at each exit for an unmapped page: no write reaches a page once its unmap has returned (`hv-testvmm` fills the page with a sentinel and checks it before it maps the page back) and no read does (the payload checks for the sentinel, and probes a read that finds it: [stale translations](#qemu-scenarios)), and `hv-testvmm`'s summary shows all 256 rounds, exits for an unmapped page, and more than one CPU. The driver and the payload come from hv's ESP |
+| `hvdrv-stress` | `hvdrv-module` | hvdrv's run-loop stress test (`hvdrv-test stress`, from the root image's `hvdrv-kmod-tests`) runs against hv with the installed hvdrv for 30 seconds: a VP on each of the root's four CPUs, spinning in hv, while signals, migrations, timer interrupts, and CPU hotplug cut its dispatches short. Every VP keeps dispatching, every hotplug operation succeeds, the partition tears down whole, and the kernel logs no warning, bug, oops, or stack dump, nor hvdrv an error, meanwhile. The driver comes from hv's ESP |
 | `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy. So far the root test payloads' `isolation` case, which `vmx-root-payloads` runs: the VP calls' refusals of partitions, VPs, and run pages that they may not name, SetVpRegisters' refusals of values that are invalid on their own, which set none of a call's registers, a page that one child maps kept from another, and a new child that still gets a VP and a mapping afterwards; and `isolation-probes`, below, a child's probes of addresses that another child maps in its own partition |
 | `isolation-probes` | `child-tests` | A flat test partition, `hv-testvmm` running `probe-payload` under its GPA probes (`--probe`), reads and writes the guest-physical addresses from 16 MiB, above its memory, to 1 GiB, while another runs `map-payload` under the map stress, with its memory and window at some of those addresses in its own partition: every access exits to the VMM, which answers it, so none reaches memory (T1, T10), and the other partition keeps running. The driver and the payloads come from hv's ESP |
 | `child-triple-fault` | `child-tests` | A flat test partition triple-faults on purpose (`fault-payload`: an empty IDT, then UD2) while another one, `hv-testvmm` running `child-payload`, runs: hv stops the faulty VP, and its VMM reports the triple fault and ends, while the other child ticks on to its exit, the root runs on, and hv holds as many children as before once both are gone. The driver and both payloads come from hv's ESP |
-| `root-reboot-children` | `child-tests` | The root reboots at once, with no service stopped, while two flat test partitions, `hv-testvmm` running `child-payload`, run: the firmware boots hv again, which replays the first boot's last lines from its persistent log region (`hvctl log` shows them) and holds no child, and a new child runs to its exit. The driver runs from hv's ESP on each boot, and tells the second by a mark on the root disk |
+| `root-reboot-children` | `child-tests` | The root reboots at once, with no service stopped, while two flat test partitions, `hv-testvmm` running `map-payload` under its map stress, run: the firmware boots hv again, which replays the first boot's last lines from its persistent log region (`hvctl log` shows them) and holds no child, and a new child, `child-payload`, runs to its exit. The driver runs from hv's ESP on each boot, and tells the second by a mark on the root disk. The bare-metal stick runs it too, as a test that asks its runner to reboot and run it again ([bare metal](bare-metal.md#tests)); its run on the test machine is deferred to v2, and unverified until then (#2071) |
+| `child-tests-stick` | `child-tests` | The bare-metal stick's child tests run as its runner runs them ([bare metal](bare-metal.md#tests)): `child-test.sh` under each test's name, with the runner's environment, from a tree on hv's ESP as `hv-tools-tests` lays it out. A failing driver exits with status 1 and its reason last, and never writes port 0xf4; `child-test.sh` refuses a native boot; `child-triple-fault` passes over a stale partition of its own and leaves none; `map-stress`, stopped with SIGTERM while its child runs, leaves no partition but its child's output; and `root-reboot-children`'s first run asks to run again, with status 75, and leaves both of its children running |
 | `child-perf` | `perf-hardening` | The exit-latency microbenchmarks (`perf-payload` under `hv-testvmm --bench`) and the guest-memory benchmark (`hv-testvmm --bench-map 256`) run, and every `perf:` line reaches the root's console, with the medians of the exits in nanoseconds; the numbers go to [performance](perf.md), and only a benchmark that fails fails the run. The driver and the payload come from hv's ESP |
-| `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule |
+| `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule. So far, a child boots from the image that `tools\new-windows-image.ps1` installs ([Windows images](windows-images.md)), which the scenario's `[local-disk]` gives the root, until SAC starts on its COM1; `hvctl stop` stops it. `child-linux`'s driver runs it, and fails the run if the partition restarts, which it does on a reset (`on_reset`). Without the image, xtask skips the scenario, so it's in no CI list. It needs VT-x, as the other child scenarios do. The install and the first boot under hv are deferred to v2 (owner, 2026-12-18; #2069), so it hasn't run |
 
 ## Fixtures
 
 - **ACPI tables** from QEMU's q35 machine with `intel-iommu`, and from real hardware: the bare-metal test machine
-  once it's available, and the development host's tables captured on Windows with ACPICA's `acpidump`, which needs
-  administrator rights and may not show DMAR while Hyper-V runs.
+  once it's available, which is deferred to v2 (#2053), and the development host's tables captured on Windows with
+  ACPICA's `acpidump`, which needs administrator rights and may not show DMAR while Hyper-V runs.
 - **Memory maps** from QEMU and from real hardware, for the frame ownership tests.
 - Fixtures from real hardware identify the machine: OEM IDs, model strings, serial numbers. The repository is
   public, so a real-hardware fixture is committed only after scrubbing: identifying strings replaced, and checksums
-  fixed. Raw dumps stay local and are never committed.
+  fixed. Raw dumps stay local and are never committed. A fixture or test from the bare-metal test machine also uses
+  made-up IDs in place of the machine's own, such as its CPU signature and host bridge IDs, which reveal its
+  generation ([bare metal](bare-metal.md#machine-record)).
 - Fixtures are small binary files, marked binary in `.gitattributes`. Disk images and ISOs are never committed.
 
 ## Fuzzing
@@ -86,8 +236,8 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
   the exits that hv decides, XSETBV, the MSRs, with the shadow MTRRs, and port I/O) on what the root does and what
   its CPU reports, and checks what root-partition.md says the root may see and do; its seeds are the policy tests'
   cases and CPUID fixtures.
-- `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
-  ([CI](ci.md)).
+- `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, a minute each at least, and on demand; no
+  pull request runs them ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
   change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally. CI checks
   `fuzz/` with `--locked`: until the update is committed, `lint` and `test` there leave `fuzz/` out, run the rest,
@@ -104,6 +254,14 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
   It checks what the handler does with the root policies' answers against the SDM's instructions: the registers that
   it writes, the instruction that it completes or faults, what it asks of the CPU, and that no other register
   changes. Its seeds are hv-vp's tests.
+- `child-call` runs hv-vp's decoding of a child's TLFS hypercall and its result value (`hv_vp::child::call`) on
+  the registers, input page, and word count that the fuzzer picks, against an independent reading of the TLFS's
+  calling convention and of `hv1_hypercall`'s input checks: both forms, a fast call's words, and the input page's
+  room and alignment, in that order. Verus proves the decoding against hv-spec's; this checks both against the
+  convention, which the run follows for fast path 1's flush calls.
+- `amdvi-ivrs` runs hv-iommu's take of the IVRS (`hv_iommu::amdvi::ivrs::take`) on the fuzzer's tables, and checks
+  each DeviceID's SysMgt against an independent model of Linux's parse of the device entries, and each range that hv
+  refuses against the model's first. Its seeds are hv-iommu's tests and the QEMU fixtures' IVRS.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.

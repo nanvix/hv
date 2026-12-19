@@ -18,6 +18,7 @@ impl View for Features {
             maxphyaddr: self.maxphyaddr as u64,
             page_1g: self.page_1g,
             pse36: self.pse36,
+            amd: self.amd,
         }
     }
 }
@@ -57,6 +58,7 @@ impl View for Controls {
             smap: self.smap,
             maxphyaddr: self.maxphyaddr,
             page_1g: self.page_1g,
+            amd: self.amd,
         }
     }
 }

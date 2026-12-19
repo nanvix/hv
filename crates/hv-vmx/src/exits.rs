@@ -7,12 +7,15 @@
 //! The decoder doesn't trust the processor to honor the block's controls: it reports an exit that
 //! they don't enable, or one that it can't decode, as `Exit::Unsupported` with the exit reason.
 //! So every exit it reports is well formed and one that the block allows (`Guest::allows_exit`),
-//! by its proof alone.
+//! by its proof alone. `confirm_cr` refuses, the same way, an access to CR0 or CR4 that the
+//! guest/host mask and read shadow say doesn't exit, and an access to CR0 above CPL 0 or in
+//! virtual-8086 mode, where the processor faults first (`Guest::cr_exit_ok`).
 
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo, Linear};
+use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 use vstd::prelude::*;
@@ -58,6 +61,93 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         },
         interrupted,
         reason: raw.reason,
+    }
+}
+
+/// `info`, or an unsupported exit with its reason if `info` reports an access to CR0 or CR4 that
+/// hv-virt's interface says doesn't exit (`Guest::cr_exit_ok`), by `block`'s guest/host mask and
+/// read shadow for the register and the guest state that the exit saved there, or an access to CR0
+/// outside CPL 0 (`cpl0`). The processor exits on no other access (§28.1.1, §28.1.3), so this
+/// trusts it no more than `decode` does.
+pub fn confirm_cr(info: ExitInfo, block: &Block) -> (r: ExitInfo)
+    requires
+        info.wf(),
+    ensures
+        block.guest().cr_exit_ok(r.exit),
+        r == info || (info.exit is CrAccess && r == (ExitInfo {
+            exit: Exit::Unsupported { reason: info.reason },
+            ..info
+        })),
+        r.wf(),
+        r.exit.entered() == info.exit.entered(),
+{
+    let refused = match info.exit {
+        Exit::CrAccess { cr, op } => {
+            let unmasked = (cr == 0 || cr == 4) && !cr_exits(block, cr, op);
+            unmasked || (cr == 0 && !cpl0(block))
+        },
+        _ => false,
+    };
+    if refused {
+        ExitInfo { exit: Exit::Unsupported { reason: info.reason }, ..info }
+    } else {
+        info
+    }
+}
+
+/// Whether `block`'s guest runs at CPL 0, outside virtual-8086 mode (`Guest::cpl0`), in the state
+/// that the exit saved: MOV to CR0, LMSW, and CLTS fault elsewhere before they exit (§28.1.1).
+fn cpl0(block: &Block) -> (r: bool)
+    ensures
+        r == block.guest().cpl0(),
+{
+    proof {
+        hv_virt::guest::proofs::lemma_regs(Reg::Attributes(Segment::Ss));
+        hv_virt::guest::proofs::lemma_regs(Reg::Rflags);
+    }
+    block.read(Reg::Attributes(Segment::Ss)) & 0x60 == 0 && block.read(Reg::Rflags) & 0x2_0000 == 0
+}
+
+/// Whether access `op` to CR0 (`cr` 0) or CR4 exits as hv-virt's interface says
+/// (`Guest::cr_access_exits`), by the register's guest/host mask and read shadow (§28.1.3) and,
+/// for a MOV, the operand in the general register that the exit saved.
+fn cr_exits(block: &Block, cr: u8, op: CrOp) -> (r: bool)
+    requires
+        op matches CrOp::Write { gpr } ==> gpr < 16,
+    ensures
+        r == block.guest().cr_access_exits(cr, op),
+{
+    let u = &block.vmcs.unchecked;
+    let (mask, shadow) = if cr == 0 {
+        (u.cr0_mask, u.cr0_read_shadow)
+    } else {
+        (u.cr4_mask, u.cr4_read_shadow)
+    };
+    match op {
+        CrOp::Write { gpr } => {
+            proof {
+                hv_virt::guest::proofs::lemma_regs(Reg::Gpr(gpr));
+                hv_virt::guest::proofs::lemma_regs(Reg::Efer);
+                hv_virt::guest::proofs::lemma_regs(Reg::Attributes(Segment::Cs));
+            }
+            let source = block.read(Reg::Gpr(gpr));
+            let mode64 = block.read(Reg::Efer) & 0x400 != 0 && block.read(
+                Reg::Attributes(Segment::Cs),
+            ) & 0x2000 != 0;
+            let operand = if mode64 {
+                source
+            } else {
+                source & 0xffff_ffff
+            };
+            (operand ^ shadow) & mask != 0
+        },
+        CrOp::Read { .. } => false,
+        CrOp::Lmsw { source } => {
+            let v = source as u64;
+            cr == 0 && (mask & 1 != 0 && v & 1 != 0 && shadow & 1 == 0 || (v ^ shadow) & mask & 0xe
+                != 0)
+        },
+        CrOp::Clts => cr == 0 && mask & 8 != 0 && shadow & 8 != 0,
     }
 }
 

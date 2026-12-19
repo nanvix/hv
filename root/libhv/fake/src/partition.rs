@@ -6,11 +6,13 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use libhv::hv_abi::event::InterruptControl;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::memory::Access;
 use libhv::hv_abi::policy::{
-    HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode,
+    FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode,
 };
+use libhv::hv_abi::vp::WakeSet;
 use libhv::uapi;
 
 use crate::fail;
@@ -18,30 +20,63 @@ use crate::vp::{RunPagePtr, Vp};
 
 pub(crate) struct Partition {
     pub(crate) finalized: bool,
+    /// Stage B: hv keeps the VPs' APICs (`CreatePartitionInput::FLAG_APIC`).
+    pub(crate) apic: bool,
     pub(crate) tsc_offset: u64,
     pub(crate) msr_policy: Vec<MsrRange>,
     /// The TLFS hypercalls that hv handles for the child: none when it's created.
     pub(crate) hypercall_policy: Vec<TlfsCallCode>,
     pub(crate) mappings: Vec<Mapping>,
+    /// The ranges that `UNMAP_GPA` unmapped, in order: guest-physical address and size.
+    pub(crate) unmaps: Vec<(u64, u64)>,
     pub(crate) vps: BTreeMap<u32, Vp>,
+    /// Stage B: the interrupts that `ASSERT_VIRTUAL_INTERRUPT` took, in order.
+    pub(crate) virtual_interrupts: Vec<VirtualInterruptCall>,
+    /// Simulated destination match and its wake set. A named VP need not wake.
+    pub(crate) wake: Option<WakeSet>,
+    pub(crate) empty_destinations: u64,
+}
+
+/// A destination-based interrupt that the fake took: `ASSERT_VIRTUAL_INTERRUPT`'s input, after
+/// the partition, as hv-abi encodes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VirtualInterruptCall {
+    pub control: InterruptControl,
+    pub destination: u64,
+    pub vector: u32,
 }
 
 impl Default for Partition {
-    /// A new child, whose MSR policy holds every MSR that hv can handle.
+    /// A new child, in stage A, whose MSR policy holds every MSR that hv can handle but the fast
+    /// paths' MSRs, v0's.
     fn default() -> Self {
         let msr = |msr| MsrRange {
             first: msr,
             last: msr,
         };
+        let plain = HANDLEABLE_MSRS
+            .into_iter()
+            .filter(|&msr| !fast_path_msr(msr));
         Self {
             finalized: false,
+            apic: false,
             tsc_offset: 0,
-            msr_policy: HANDLEABLE_MSRS.map(msr).to_vec(),
+            msr_policy: plain.map(msr).collect(),
             hypercall_policy: Vec::new(),
             mappings: Vec::new(),
+            unmaps: Vec::new(),
             vps: BTreeMap::new(),
+            virtual_interrupts: Vec::new(),
+            wake: None,
+            empty_destinations: 0,
         }
     }
+}
+
+/// Whether `msr` is one of a fast path's MSRs, which a new child's policy doesn't hold: the
+/// synthetic MSRs, and fast path 5's MTRRs.
+pub(crate) fn fast_path_msr(msr: u32) -> bool {
+    FAST_PATHS.iter().any(|path| path.msrs.contains(&msr))
 }
 
 /// A guest-physical range that maps the caller's memory.
@@ -133,6 +168,7 @@ impl Partition {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.mappings.retain(|m| !inside(m));
+        self.unmaps.push((gpa, arg.size));
         Ok(())
     }
 

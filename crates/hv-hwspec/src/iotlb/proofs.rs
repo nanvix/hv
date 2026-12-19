@@ -782,7 +782,7 @@ pub proof fn lemma_vtd_fill_keeps_fresh(
 }
 
 /// Addresses that agree above bit `s` agree above every higher bit.
-proof fn lemma_shift_more(x: u64, y: u64, s: u64, t: u64)
+pub proof fn lemma_shift_more(x: u64, y: u64, s: u64, t: u64)
     requires
         x >> s == y >> s,
         s <= t < 64,

@@ -5,7 +5,9 @@
 
 use vstd::prelude::*;
 
-use super::FrameAlloc;
+use super::{ContiguousAlloc, FrameAlloc};
+#[cfg(verus_only)]
+use super::{frames, run};
 
 verus! {
 
@@ -80,6 +82,43 @@ impl FrameAlloc for Bump {
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     fn release(&mut self, frame: u64) {
         self.used = Ghost(self.used@.remove(frame));
+    }
+}
+
+impl ContiguousAlloc for Bump {
+    fn alloc_run(&mut self, n: u64) -> (base: Option<u64>) {
+        let left = (self.end - self.next) / 0x1000;
+        if n > left {
+            return None;
+        }
+        let base = self.next;
+        proof {
+            assert(n * 0x1000 <= self.end - base) by (nonlinear_arith)
+                requires
+                    n <= left,
+                    left == (self.end - base) / 0x1000,
+            ;
+            assert((base + n * 0x1000) % 0x1000 == 0) by (nonlinear_arith)
+                requires
+                    base % 0x1000 == 0,
+            ;
+        }
+        self.next = base + n * 0x1000;
+        let ghost before = self.used@;
+        self.used = Ghost(self.used@.union(run(base, n)));
+        proof {
+            let s = frames(base, n);
+            s.to_set_ensures();
+            assert forall|f: u64| #[trigger] run(base, n).contains(f) implies !before.contains(f)
+                && base <= f < self.next by {
+                let k = choose|k: int| 0 <= k < s.len() && s[k] == f;
+                assert(base + k * 0x1000 < base + n * 0x1000) by (nonlinear_arith)
+                    requires
+                        0 <= k < n,
+                ;
+            }
+        }
+        Some(base)
     }
 }
 

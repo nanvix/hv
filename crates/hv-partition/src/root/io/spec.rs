@@ -27,13 +27,28 @@ pub open spec fn in_smi(smi: Option<Smi>, port: int, size: int) -> bool {
     smi matches Some(s) && overlaps(port, size, s.port as int, 1)
 }
 
+/// Whether an access of `size` bytes at `port` touches a configuration port that hv polices where
+/// `hidden` names any function: CONFIG_ADDRESS's first port, the one whose dword access addresses
+/// configuration space, or one of CONFIG_DATA's four. The other ports of CONFIG_ADDRESS's dword,
+/// CF9H (the reset register) among them, run natively alone.
+pub open spec fn in_config(hidden: Seq<u16>, port: int, size: int) -> bool {
+    &&& hidden.len() > 0
+    &&& overlaps(port, size, CONFIG_ADDRESS as int, 1) || overlaps(
+        port,
+        size,
+        CONFIG_DATA as int,
+        4,
+    )
+}
+
 /// The root's accesses to `port` that exit: the UART of hv's serial console, the PM1 control
-/// registers, and the SMI command port.
+/// registers, the SMI command port, and the configuration ports where hv hides PCI functions.
 pub open spec fn exits(port: u16, c: Config) -> bool {
     ||| in_uart(c.console, port as int, 1)
     ||| in_pm1(c.pm1a, port as int, 1)
     ||| in_pm1(c.pm1b, port as int, 1)
     ||| in_smi(c.smi, port as int, 1)
+    ||| in_config(c.hidden@, port as int, 1)
 }
 
 /// Byte `i` of `value`.
@@ -88,9 +103,10 @@ pub open spec fn ones(size: u32) -> u32
 /// every filter intercepts it, and the ports that it reaches from 0 again could be ones that hv
 /// owns or polices. Otherwise, an access that touches the UART of hv's serial console reads all
 /// ones or is dropped; a write to a PM1 control register that requests a sleep state other than S5
-/// is dropped, as is a write of the S4BIOS request to the SMI command port; hv performs any other
-/// access as the root issued it. String I/O to the console's UART, a PM1 control register, or the
-/// SMI command port raises #GP too, since hv doesn't emulate INS and OUTS.
+/// is dropped, as is a write of the S4BIOS request to the SMI command port; hv's glue completes an
+/// access to the configuration ports that hv polices (`config`); and hv performs any other access
+/// as the root issued it. String I/O to the console's UART, a PM1 control register, the SMI command
+/// port, or a policed configuration port raises #GP too, since hv doesn't emulate INS and OUTS.
 pub open spec fn handle(
     port: u16,
     size: u32,
@@ -105,6 +121,7 @@ pub open spec fn handle(
         Some(s5) => (Some(s5.0), Some(s5.1)),
         None => (None, None),
     };
+    let pci = in_config(c.hidden@, port as int, size as int);
     if port as int + size as int > PORTS as int {
         Outcome::Gp
     } else if in_uart(c.console, port as int, size as int) {
@@ -117,7 +134,7 @@ pub open spec fn handle(
         }
     } else if string {
         if in_pm1(c.pm1a, port as int, size as int) || in_pm1(c.pm1b, port as int, size as int)
-            || in_smi(c.smi, port as int, size as int) {
+            || in_smi(c.smi, port as int, size as int) || pci {
             Outcome::Gp
         } else {
             Outcome::Forward
@@ -130,8 +147,48 @@ pub open spec fn handle(
         v,
     )) {
         Outcome::Dropped
+    } else if pci {
+        Outcome::Config
     } else {
         Outcome::Forward
+    }
+}
+
+/// The function that CONFIG_ADDRESS value `address` names, by its DeviceID: its bits 23:8, the bus,
+/// the device, and the function. AMD's processors may take bits 27:24 as the register number's
+/// high bits (NB_CFG's EnableCf8ExtCfg), which don't change the function.
+pub open spec fn function(address: u32) -> u16 {
+    ((address >> 8u32) & 0xffff) as u16
+}
+
+/// What hv's glue does with an access to the configuration ports that `handle` answered with
+/// `Outcome::Config`, while CONFIG_ADDRESS holds `address`: a dword at CONFIG_ADDRESS latches or
+/// reads it; an access to CONFIG_DATA while `address` has its enable bit and names a function in
+/// `hidden` reads all ones or is dropped; and the glue forwards any other access, after it writes
+/// `address` to CONFIG_ADDRESS.
+pub open spec fn config(
+    address: u32,
+    port: u16,
+    size: u32,
+    write: Option<u32>,
+    hidden: Seq<u16>,
+) -> PciOutcome
+    recommends
+        size == 1 || size == 2 || size == 4,
+{
+    if port == CONFIG_ADDRESS && size == 4 {
+        match write {
+            Some(value) => PciOutcome::Latch(value),
+            None => PciOutcome::Value(address),
+        }
+    } else if overlaps(port as int, size as int, CONFIG_DATA as int, 4) && address & CONFIG_ENABLE
+        != 0 && hidden.contains(function(address)) {
+        match write {
+            Some(_) => PciOutcome::Dropped,
+            None => PciOutcome::Value(ones(size)),
+        }
+    } else {
+        PciOutcome::Forward
     }
 }
 

@@ -6,10 +6,13 @@
 use hv_abi::diag::{
     ExitStats, FrameStats, HvStats, LogReadInput, PartitionStats, StatsInput, VpStats,
 };
-use hv_abi::event::{AssertInterruptInput, TranslateGvaInput, TranslateGvaOutput};
+use hv_abi::event::{
+    AssertInterruptInput, AssertVirtualInterruptInput, TranslateGvaInput, TranslateGvaOutput,
+};
 use hv_abi::hypercall::CallCode;
 use hv_abi::partition::{GetPropertyInput, PropertyOutput, SetPropertyInput};
 use hv_abi::policy::CpuidResult;
+use hv_abi::vp::{InterruptControllerState, WakeSet};
 use hvdrv_uapi as uapi;
 
 use crate::{Device, Error, Ioctl, Result};
@@ -49,6 +52,12 @@ unsafe impl Plain for FrameStats {}
 unsafe impl Plain for CpuidResult {}
 // SAFETY: As above.
 unsafe impl Plain for AssertInterruptInput {}
+// SAFETY: As above.
+unsafe impl Plain for AssertVirtualInterruptInput {}
+// SAFETY: As above.
+unsafe impl Plain for WakeSet {}
+// SAFETY: As above.
+unsafe impl Plain for InterruptControllerState {}
 // SAFETY: As above.
 unsafe impl Plain for TranslateGvaInput {}
 // SAFETY: As above.

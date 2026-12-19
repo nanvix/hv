@@ -4,7 +4,12 @@ Bare-metal test payloads for hv's root partition, in the style of kvm-unit-tests
 sections 4.3 and 8.2). The same image runs natively, which gives every check a baseline, and as
 hv's root, where the `vmx-root-payloads` scenario runs it on every CPU. `vmx-root-payloads-smt`
 does the same on four cores of two threads each, where hv parks one thread of each core as an SMT
-sibling, and the root sees only the other.
+sibling, and the root sees only the other. `svm-root-payloads` runs it under SVM, where the checks
+expect what hv does on AMD's processors when it differs from Intel's: the MSRs that AMD's MSR table
+has, a child's SYSCFG, which reads 0 rather than raise #GP, a child's hypercalls with VMMCALL, the
+instruction that hv writes in the hypercall page there, the memory messages without a
+guest-linear address, which SVM's nested page faults don't report, and a child that sets STAR's
+bits 31:0, which AMD's processors take, and that hv runs again, as SetVpRegisters sets them too.
 
 The payload is a static executable for `x86_64-unknown-none`, linked at a fixed virtual address in
 the top 2 GiB (`payloads.ld`), that runs from any 2 MiB-aligned physical address; `cargo xtask
@@ -20,8 +25,12 @@ among them, which must start nothing.
 Last, the `ipi` case sends fixed IPIs between every CPU, with each destination mode and shorthand.
 
 The BSP then makes the root's hypercalls (docs/abi.md), under hv only, and only once hv takes
-them: until then VMCALL raises #UD, and the cases report a skip. `src/hypercall.rs` makes the
-calls with hv-abi's encodings, through one input and one output page. The `partitions` case
+them: until then the hypercall instruction raises #UD, and the cases report a skip. The hypercall
+instruction is VMCALL, or VMMCALL on AMD's and Hygon's processors, which the payload picks from
+CPUID's vendor as it starts. `src/hypercall.rs` makes the calls with hv-abi's encodings, through one
+input and one output page, and `src/child.rs` holds what a case needs to drive a child: the pages
+that it shares with hv and the child, a VP's run page, and the calls that map the pages, dispatch
+the VP, and complete its port writes. The `partitions` case
 creates a child from a page that it deposits in hv's pool, sets and reads the child's properties,
 finalizes and deletes it, and withdraws the page again, and checks the calls' failures on the way.
 Then it fills hv's partition table up to the cap that discovery leaf 4000_0004h reports: one more
@@ -44,6 +53,22 @@ RAM that it may use (in hv's pool, above RAM, mapped by a child, another VP's, o
 and a run page can't be mapped or deposited; a page that one child maps stays out of another; and
 after that a new child still gets a VP and a mapping, and hv's pool gives back exactly the
 deposited pages.
+The `translate_long` case puts a child's idle VP in 4-level paging and has hv translate a page
+through a PML4E with bit 8 set: Intel's processors ignore the bit, so the page translates, and
+AMD's and Hygon's reserve it, so the walk ends with INVALID_PAGE_TABLE_FLAGS. The payload picks the
+expectation from CPUID's vendor, as it does the hypercall instruction. Where the CPUs have
+protection keys, the case then gives the VP protection keys, CR4.PKE, and user mode, checks that
+user mode can't read the supervisor page it translated before, and checks that a read of a user
+page whose key the VP's PKRU disables, which SetVpState gives it, is a privilege violation, and
+that the page translates once PKRU allows the key.
+The `tsc_offset` case gives a child a TSC_OFFSET far from 0 both ways modulo 2^64, and checks that
+its VP's RDTSC returns the host's TSC plus that offset, modulo 2^64, between the root's reads of
+the TSC around the dispatch that ran it; a window too wide to tell the offset from 0 fails the
+check, and the case prints no counter values.
+The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
+a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
+read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
+log. Once withdrawn, the page takes the device's DMA again.
 
 ## Command line
 
@@ -53,6 +78,7 @@ deposited pages.
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
 | `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol at 16 MiB, as hv's root loader would, instead of running the cases. The payload that boots runs them |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
+| `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 
 The payload ignores every other word.
 
@@ -92,3 +118,4 @@ A case is a module in `src/cases/` with a `run(&mut Harness)` function, listed i
 `cases::EVERY_CPU`, which every CPU runs, or in `cases::BSP`. It reports each check with
 `Harness::check`, `check_under_hv` (native runs skip it), or `skip`, and asks `Harness::env` for
 the expectations that depend on where it runs, and `Harness::bsp` for those that depend on the CPU.
+A case that drives a child takes its pages, run page, and calls from `src/child.rs`.

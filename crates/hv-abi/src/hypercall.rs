@@ -5,7 +5,9 @@
 //! semantics are hv's own.
 //!
 //! Only the root kernel calls hv, with `VMCALL` at CPL 0: at any other CPL, `VMCALL` raises #UD,
-//! and a child's `VMCALL` goes to its VMM.
+//! and a child's `VMCALL` goes to its VMM. On a processor whose CPUID.0 vendor is `AuthenticAMD`
+//! or `HygonGenuine`, where `VMCALL` raises #UD, the hypercall instruction is `VMMCALL`, with the
+//! same convention, so these docs' `VMCALL` means either.
 //! - `RCX` holds the [`Control`] word: the [`CallCode`], whether the call is fast, and, for a rep
 //!   call, its rep count and rep start index.
 //! - `RDX` and `R8` hold the guest-physical addresses of the input and output pages: page aligned,
@@ -209,6 +211,38 @@ impl CallCode {
     pub const fn class(self) -> u8 {
         (self.0 >> 8) as u8
     }
+
+    /// Every call that hv serves, in code order (docs/abi.md, "Calls"). A new call joins this list,
+    /// which hv-hypercall's tests check against the dispatcher's control-word forms, and from which
+    /// the root payloads take the codes that name no call.
+    pub const CALLS: [CallCode; 26] = [
+        CallCode::CREATE_PARTITION,
+        CallCode::DELETE_PARTITION,
+        CallCode::GET_PARTITION_PROPERTY,
+        CallCode::SET_PARTITION_PROPERTY,
+        CallCode::FINALIZE_PARTITION,
+        CallCode::DEPOSIT_MEMORY,
+        CallCode::WITHDRAW_MEMORY,
+        CallCode::MAP_GPA_PAGES,
+        CallCode::UNMAP_GPA_PAGES,
+        CallCode::PROTECT_GPA_PAGES,
+        CallCode::QUERY_GPA_PAGES,
+        CallCode::CREATE_VP,
+        CallCode::DELETE_VP,
+        CallCode::DISPATCH_VP,
+        CallCode::GET_VP_REGISTERS,
+        CallCode::SET_VP_REGISTERS,
+        CallCode::GET_VP_STATE,
+        CallCode::SET_VP_STATE,
+        CallCode::TRANSLATE_GVA,
+        CallCode::ASSERT_INTERRUPT,
+        CallCode::GET_SUPPORTED_CPUID,
+        CallCode::SET_VP_CPUID,
+        CallCode::SET_MSR_POLICY,
+        CallCode::SET_HYPERCALL_POLICY,
+        CallCode::LOG_READ,
+        CallCode::STATS,
+    ];
 }
 
 const _: () = {

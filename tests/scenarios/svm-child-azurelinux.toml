@@ -1,0 +1,68 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-azurelinux under SVM (docs/architecture/svm-backend.md, "Scenarios and CI", stage 4): the
+# Azure Linux 4 child, an HV#1 child, boots through UEFI from a disk on VMBus as in
+# child-azurelinux, with the Azure Linux root under SVM in hv's default build, which picks SVM on
+# AMD's processors, as in svm-child-linux. OpenVMM's hv backend runs the child's VP through
+# DispatchVp over hv-svm, and child-azurelinux's driver, with its lines, checks each step.
+#
+# The child's lines also check the HV#1 interface where it differs under SVM:
+# - its kernel says that it flushes remote TLBs by hypercall, which OpenVMM recommends only where hv
+#   serves the flush (fast path 1), and so keeps the child's hypercall page (fast path 0), which
+#   holds VMMCALL under SVM: every hypercall after that line goes through hv's page;
+# - VMBus's version, which the child negotiates with HvPostMessage, which hv forwards to OpenVMM,
+#   and whose reply comes through the SynIC, whose synthetic MSRs lie outside SVM's MSR permission
+#   map, so that every access to them exits to hv, which forwards them too;
+# - storvsc's disk, whose channel the child signals with HvSignalEvent, since hv's backend gives
+#   VMBus no monitor pages.
+# The child makes no VMMCALL that the TLFS refuses, for which hv raises #UD: svm-root-payloads'
+# hypercall_page case checks that.
+#
+# It runs under WHPX on an AMD host: TCG has neither XSAVEC nor XSAVES, without which hv runs no
+# children. Unlike child-azurelinux, it's on the KVM lane, in the AMD jobs' image list, non-blocking,
+# where its 900 s are enough (docs/ci.md).
+timeout-secs = 900
+debug-exit = 0x72
+svm = true
+smp = 4
+memory-mib = 4096
+# As in child-azurelinux: a NIC, and the child's disk. QEMU runs in target/qemu/svm-child-azurelinux.
+qemu-args = [
+    "-netdev",
+    "user,id=net0",
+    "-device",
+    "virtio-net-pci,netdev=net0",
+    "-drive",
+    "if=none,id=child,format=raw,file=../../images/child.raw,snapshot=on",
+    "-device",
+    "nvme,serial=hvchild,drive=child",
+]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/azurelinux.toml' = "tests/scenarios/child-linux/azurelinux.toml"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-azurelinux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-azurelinux'\""
+
+[serial]
+com1 = ["hv: root kernel at ", "hv: SVM enabled on 4 of 4 CPUs", "hv: starting the root"]
+# As in child-azurelinux, with the flush's line.
+com2 = [
+    "hv-test: child-azurelinux: the root booted",
+    "hv-test: child-azurelinux: /dev/hv is there",
+    "hv-test: child-azurelinux: started azurelinux",
+    "Hyper-V: Using hypercall for remote TLB flush",
+    "hv_vmbus: Vmbus version:",
+    "scsi host0: storvsc_host_t",
+    "EXT4-fs (sda2): mounted filesystem",
+    "hv_vmbus: registering driver hv_netvsc",
+    "HV_CHILD_READY: running",
+    "hv-test: child-azurelinux: stopped azurelinux",
+    "hv-test: child-azurelinux: passed",
+]

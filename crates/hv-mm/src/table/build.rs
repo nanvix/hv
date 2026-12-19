@@ -8,7 +8,7 @@ use core::fmt;
 
 use super::*;
 use crate::region::{Region, RegionKind};
-use crate::table::dmar::{Rmrr, Unit};
+use crate::table::iommu::{Reserved, Unit};
 #[cfg(verus_only)]
 use crate::table::spec::{state_of, valid_code, with_range};
 #[cfg(verus_only)]
@@ -46,18 +46,22 @@ pub enum Refusal {
     /// A firmware range that the root may access holds hv's memory, or ends beyond the platform's
     /// physical addresses.
     Firmware(Range),
-    /// MMIO that hv keeps from the root holds RAM.
+    /// MMIO that hv keeps from the root holds RAM: the root's, or hv's own, which the MMIO would
+    /// shadow once it decodes.
     KeptRam(Range),
     /// MMIO that hv keeps from the root lies above the table's span, frames `0..span`: the table
     /// can't make it hv's, and the root would reach it as reserved.
     KeptAboveSpan { range: Range, span: u64 },
-    /// The DMAR's RMRR ends before it begins.
-    Rmrr(Rmrr),
-    /// The DMAR's RMRR shares a frame with a remapping unit's registers, which hv keeps from the
-    /// root and its devices.
-    RmrrUnit { rmrr: Rmrr, unit: Unit },
-    /// The DMAR's remapping unit has registers that run past the end of the address space.
+    /// Memory that devices keep using for DMA ends before it begins.
+    Reserved(Reserved),
+    /// Memory that devices keep using for DMA shares a frame with MMIO that hv keeps from the root
+    /// and its devices for the IOMMU, such as a remapping unit's registers.
+    ReservedUnit { memory: Reserved, unit: Unit },
+    /// MMIO that hv keeps for the IOMMU runs past the end of the address space.
     Unit(Unit),
+    /// The frame of all ones that the root is to read at the configuration pages of the PCI
+    /// functions that hv hides isn't in hv's boot pool, or holds MMIO that hv keeps.
+    Ones(u64),
 }
 
 impl FrameTable {
@@ -157,6 +161,31 @@ impl FrameTable {
         }
         assert(firmware@.take(firmware@.len() as int) =~= firmware@);
         let ghost reserved = table@;
+        // Kept MMIO mustn't lie over hv's memory either, such as its image or its boot pool, which
+        // the MMIO would shadow once it decodes; `claim` refuses the root's RAM. This reads the
+        // table before any claim, so a range that `kept` lists twice still claims its frames twice.
+        let mut i = 0;
+        while i < kept.len()
+            invariant
+                i <= kept@.len(),
+                table.wf(),
+                table.spec_frames() == limit,
+                spec::booting(table@),
+                table@ == reserved,
+                spec::hv_ranges(table@, hv@, hv@.len() as int),
+                forall|j: int| 0 <= j < firmware@.len() ==> #[trigger] firmware@[j].end() <= limit,
+            decreases kept@.len() - i,
+        {
+            let range = kept[i];
+            let span = table.codes.len() as u64;
+            if range.pages > span || range.start > span - range.pages {
+                return Err(Refusal::KeptAboveSpan { range, span });
+            }
+            if table.has_code(range.start, range.start + range.pages, HV) {
+                return Err(Refusal::KeptRam(range));
+            }
+            i += 1;
+        }
         let mut i = 0;
         while i < kept.len()
             invariant
@@ -381,6 +410,36 @@ impl FrameTable {
         Ok(())
     }
 
+    /// Marks frame `frame`, one of hv's, reserved: a frame that hv gives the root to read, such as
+    /// the frame of all ones that the root reads at the configuration pages of the PCI functions
+    /// that hv hides. Fails, changing nothing, unless the frame has a code and is hv's.
+    pub(super) fn lend(&mut self, frame: u64) -> (result: Result<(), Error>)
+        requires
+            old(self).wf(),
+            spec::booting(old(self)@),
+        ensures
+            final(self).wf(),
+            final(self).spec_frames() == old(self).spec_frames(),
+            spec::booting(final(self)@),
+            result is Ok <==> frame < old(self).spec_span() && old(self)@[frame as nat] is Hv,
+            match result {
+                Ok(()) => final(self)@ == with_range(
+                    old(self)@,
+                    frame as nat,
+                    (frame + 1) as nat,
+                    FrameState::Reserved,
+                ),
+                Err(_) => final(self)@ == old(self)@,
+            },
+    {
+        let span = self.codes.len() as u64;
+        if frame >= span || !self.all_code(frame, frame + 1, HV) {
+            return Err(Error::Invalid);
+        }
+        self.set_range(frame, frame + 1, RESERVED);
+        Ok(())
+    }
+
     /// Whether every frame in `start..end` has code `code`.
     fn all_code(&self, start: u64, end: u64, code: u16) -> (all: bool)
         requires
@@ -479,7 +538,8 @@ impl fmt::Display for Range {
     }
 }
 
-/// Says why hv refuses to start, for its log. Verus skips this, as it does `Range`'s.
+/// Says why hv refuses to start, for its log. Verus skips this, as it does `Range`'s. The IOMMU's
+/// records go by VT-d's names, the only IOMMU that hv drives yet.
 #[verifier::external]
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -513,16 +573,16 @@ impl fmt::Display for Refusal {
                     u128::from(*span) << 12
                 )
             },
-            Refusal::Rmrr(rmrr) => {
-                write!(f, "the DMAR's RMRR {:#x}..={:#x} ends before it begins", rmrr.base, rmrr.last)
+            Refusal::Reserved(memory) => {
+                write!(f, "the DMAR's RMRR {:#x}..={:#x} ends before it begins", memory.base, memory.last)
             },
-            Refusal::RmrrUnit { rmrr, unit } => {
+            Refusal::ReservedUnit { memory, unit } => {
                 write!(
                     f,
                     "the DMAR's RMRR {:#x}..={:#x} shares a frame with the registers of the \
                      remapping unit at {:#x}",
-                    rmrr.base,
-                    rmrr.last,
+                    memory.base,
+                    memory.last,
                     unit.base
                 )
             },
@@ -533,6 +593,14 @@ impl fmt::Display for Refusal {
                      run past the end of the address space",
                     unit.base,
                     unit.size
+                )
+            },
+            Refusal::Ones(frame) => {
+                write!(
+                    f,
+                    "the frame of all ones at {:#x}, which hides PCI functions from the root, isn't \
+                     in hv's boot pool, or holds MMIO that hv keeps",
+                    u128::from(*frame) << 12
                 )
             },
         }

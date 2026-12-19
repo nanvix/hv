@@ -4,9 +4,10 @@
 //! Doubles of the ports for host tests: an address space whose translations are a map, with a
 //! pool frame for its root and one for each run of 512 guest frames that it maps, the root's
 //! identity maps as the frames that they hid, and CPUs and IOMMUs that record the invalidations
-//! they're asked for; and memory for the pool to zero frames in. The identity maps' failures are
-//! [`Switch`]es and their hidden frames a [`Hidden`] set, which a test keeps clones of, so that it
-//! can turn the failures on and off and read the sets while the partition table owns the maps.
+//! they're asked for; memory for the pool to zero frames in; and host RAM whose words are a map.
+//! The identity maps' failures are [`Switch`]es and their hidden frames a [`Hidden`] set, which a
+//! test keeps clones of, so that it can turn the failures on and off and read the sets while the
+//! partition table owns the maps.
 
 extern crate std;
 
@@ -33,6 +34,17 @@ pub fn ram() -> DirectMem {
     unsafe { DirectMem::new(base as u64) }
 }
 
+/// Host RAM that holds the 8-byte words of its map, by address, and 0 elsewhere.
+#[derive(Default)]
+pub struct Words(pub BTreeMap<u64, u64>);
+
+impl HostRam for Words {
+    fn load(&self, addr: u64) -> u64 {
+        assert!(addr.is_multiple_of(8) && addr < 1 << 52);
+        self.0.get(&addr).copied().unwrap_or(0)
+    }
+}
+
 pub struct Space {
     /// The frame of the root table, which `root` gives the address of.
     pub root: u64,
@@ -54,6 +66,8 @@ impl Space {
 }
 
 impl AddressSpace for Space {
+    type F = hv_paging::ept::Ept;
+
     fn new(frames: &mut Frames, p: u16) -> Result<Self, NoMemory> {
         let root = frames.take(p).map_err(|_| NoMemory)?;
         Ok(Space {
@@ -197,13 +211,32 @@ impl FromIterator<u64> for Hidden {
     }
 }
 
-/// The root's identity map, in its EPT or its device domain: the frames that it hid, and in the
-/// EPT, the address of its root table, how many frames after the root table's its reserve holds,
-/// and the MTRR values that its memory types follow. While `full` is on, hides and splits fail, as
-/// when a split finds no table. While `splits` is on, new MTRR values cut a large page.
+/// The frames that the root's identity map maps when it's built, by number: every frame unless a
+/// test says which.
+#[derive(Clone, Default)]
+pub struct Reach(Option<Rc<dyn Fn(u64) -> bool>>);
+
+impl Reach {
+    pub fn new(reached: impl Fn(u64) -> bool + 'static) -> Self {
+        Reach(Some(Rc::new(reached)))
+    }
+
+    fn contains(&self, frame: u64) -> bool {
+        self.0.as_ref().is_none_or(|reached| reached(frame))
+    }
+}
+
+/// The root's identity map, in its EPT or its device domain: the frames that it maps when it's
+/// built (`reach`) and the frames that it hid since, and in the EPT, its aliases, each a page onto
+/// a target frame, readable only, the address of its root table, how many frames after the root
+/// table's its reserve holds, and the MTRR values that its memory types follow. While `full` is
+/// on, hides and splits fail, as when a split finds no table. While `splits` is on, new MTRR
+/// values cut a large page.
 #[derive(Default)]
 pub struct RootMap {
+    pub reach: Reach,
     pub hidden: Hidden,
+    pub aliases: Vec<(u64, u64)>,
     pub root: u64,
     pub reserve: u64,
     pub mtrrs: u64,
@@ -228,6 +261,7 @@ impl RootMap {
 impl RootEpt for RootMap {
     /// The memory types, one value for all of them.
     type Mtrrs = u64;
+    type F = hv_paging::ept::Ept;
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.hide_frame(frame)
@@ -243,6 +277,25 @@ impl RootEpt for RootMap {
 
     fn root(&self) -> u64 {
         self.root
+    }
+
+    /// Each alias's page onto its target, readable only, and each frame that it reaches and hasn't
+    /// hidden, onto itself, with every right.
+    fn translate(&self, gfn: u64) -> Option<(u64, Rights)> {
+        if let Some(&(_, target)) = self.aliases.iter().find(|&&(page, _)| page == gfn) {
+            let read = Rights {
+                read: true,
+                write: false,
+                execute: false,
+            };
+            return Some((target, read));
+        }
+        let all = Rights {
+            read: true,
+            write: true,
+            execute: true,
+        };
+        (self.reach.contains(gfn) && !self.hidden.contains(&gfn)).then_some((gfn, all))
     }
 
     /// The root table's frame and the `reserve` frames after it: a map that never splits takes no
@@ -265,19 +318,32 @@ impl RootEpt for RootMap {
     }
 }
 
+/// The IOMMUs' model in the host tests, which don't read the IOMMUs' registers or caches.
+pub struct Unmodeled;
+
+impl IommuModel for Unmodeled {
+    type Caps = ();
+    type Cache = ();
+}
+
 /// The root's identity domain, which counts its drains and records no faults, with the frames of
 /// its reserve from `reserve.0` up to `reserve.1`, none by default. While `stuck` is on, drains
-/// time out.
+/// time out. Its reveals drain if `R` is true, as AMD-Vi's do.
 #[derive(Default)]
-pub struct Domain {
+pub struct Domain<const R: bool = false> {
     pub map: RootMap,
     pub reserve: (u64, u64),
     pub drains: usize,
     pub stuck: Switch,
 }
 
-impl Iommu for Domain {
+impl<const R: bool> Iommu for Domain<R> {
     type Fault = u64;
+    type Caps = ();
+    type Cache = ();
+    type Model = Unmodeled;
+
+    const REVEAL_DRAINS: bool = R;
 
     /// The double's domain takes no table from its reserve, but `Partitions::new` checks it all.
     fn reserve_span(&self) -> (u64, u64) {

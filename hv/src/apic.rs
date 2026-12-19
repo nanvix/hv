@@ -5,16 +5,18 @@
 //! sends its IPIs through the x2APIC ICR, whose values `hv_smp::x2apic` composes. hv runs with
 //! interrupts disabled, so it takes only NMIs, and the root gets the local APIC's other functions.
 
+use hv_boot::apic::{NoX2apic, check_x2apic};
 use hv_intrinsics::{cpu, msr};
 use hv_smp::x2apic::{
     APIC_BASE_ENABLE, APIC_BASE_EXTD, APIC_BASE_MSR, ICR_MSR, Icr, SVR_ENABLE, SVR_MSR,
 };
 
-/// CPUID.01H:ECX\[21\]: the processor supports x2APIC mode.
-const CPUID_X2APIC: u32 = 1 << 21;
-
 /// The spurious-interrupt vector, which hv never takes: it runs with interrupts disabled.
 const SPURIOUS_VECTOR: u64 = 0xff;
+
+/// The logical destination register (LDR), which x2APIC mode makes read-only (SDM Vol. 3A Table
+/// 13-6).
+const LDR_MSR: u32 = 0x80d;
 
 /// The x2APIC registers that `reset` uses (SDM Vol. 3A Table 13-6).
 const VERSION_MSR: u32 = 0x803;
@@ -38,12 +40,10 @@ const LVT_MASKED: u64 = 1 << 16;
 /// The words of the in-service register, 32 vectors each.
 const ISR_WORDS: u32 = 8;
 
-/// Switches this CPU's local APIC to x2APIC mode and enables it. Returns `false`, changing
-/// nothing, if the processor has no x2APIC.
-pub fn enable() -> bool {
-    if cpu::cpuid(1, 0).ecx & CPUID_X2APIC == 0 {
-        return false;
-    }
+/// Switches this CPU's local APIC to x2APIC mode and enables it. Fails, changing nothing, if the
+/// processor has no x2APIC (hv-boot's verified `check_x2apic`).
+pub fn enable() -> Result<(), NoX2apic> {
+    check_x2apic(cpu::cpuid(1, 0).ecx)?;
     // SAFETY: IA32_APIC_BASE exists on every processor with a local APIC, and reading it has no
     // side effect.
     let base = unsafe { msr::read(APIC_BASE_MSR) };
@@ -62,7 +62,15 @@ pub fn enable() -> bool {
     // SAFETY: in x2APIC mode the spurious-interrupt vector register is an MSR, and enabling the
     // APIC only lets it accept and send IPIs; it holds none of hv's running state.
     unsafe { msr::write(SVR_MSR, SVR_ENABLE | SPURIOUS_VECTOR) };
-    true
+    Ok(())
+}
+
+/// This CPU's logical x2APIC ID, as its LDR reads, once `enable` put its local APIC in x2APIC mode,
+/// or None if the read faults, as it may under a host whose x2APIC lacks the register.
+pub fn ldr() -> Option<u64> {
+    // SAFETY: in x2APIC mode the LDR is a read-only MSR, and reading it has no side effect; every
+    // caller runs on hv's IDT, whose #GP handler resumes after a read that faults.
+    unsafe { msr::try_read(LDR_MSR) }
 }
 
 /// Sends the IPI that `icr` describes. What it does to its targets is the caller's concern. Every
