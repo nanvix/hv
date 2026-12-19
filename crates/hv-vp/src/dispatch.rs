@@ -390,6 +390,7 @@ fn flush_stale<P: Processor>(
         final(cpu).current() == old(cpu).current(),
         marked ==> stale,
         rec.last_cpu != Some(binding.cpu) ==> stale,
+        rec.block.guest().vp_tag == CHILD_VP_TAG && binding.last != Some(key) ==> stale,
         stale ==> !final(cpu).linear().contains(rec.block.guest().vp_tag),
 {
     let tag = rec.block.vp_tag();

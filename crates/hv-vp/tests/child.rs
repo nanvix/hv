@@ -1808,37 +1808,45 @@ fn hv_serves_a_flush_call_that_the_policy_lists_and_drops_the_callers_translatio
         }
         ram
     };
-    // The caller in its mask, all processors, another VP only, and an input that isn't RAM.
-    for (ram, status, flushes) in [
-        (input(0, 1), 0, 1),
-        (input(1, 0), 0, 1),
-        (input(0, 2), 0, 0),
-        (vec![0u8; 0x100], 3, 0),
-    ] {
-        let (mut cpu, mut rec) = child([Run::exit(Exit::Hypercall, 3), Run::exit(IO, 1)]);
-        rec.block.set_reg(Reg::Cr0, 0x11);
-        rec.block.set_reg(Reg::Gpr(0), 0x0002);
-        rec.block.set_reg(Reg::Gpr(1), 0x100);
-        rec.block.set_reg(Reg::Rip, 0x1000);
-        let mut hv = Hv {
-            page: true,
-            page_msrs: (0, 0x1001),
-            calls: true,
-            ram,
-            ..Hv::default()
-        };
-        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
-        assert_eq!(hv.reads, [(0x100, 24)]);
-        assert!(rec.block.injected.is_empty());
-        assert_eq!(
-            (
-                rec.block.reg(Reg::Gpr(0)),
-                rec.block.reg(Reg::Gpr(2)),
-                rec.block.reg(Reg::Rip)
-            ),
-            (status, 0, 0x1003)
-        );
-        assert_eq!(cpu.vp_flushes.len(), flushes, "status {status}");
+    // The caller in its mask, all processors, another VP only, and an input that isn't RAM, under
+    // the children's shared tag and under a tag of the VP's own: a flush drops the VP's tag.
+    for tag in [CHILD_VP_TAG, own_tag(3)] {
+        for (ram, status, flushes) in [
+            (input(0, 1), 0, 1),
+            (input(1, 0), 0, 1),
+            (input(0, 2), 0, 0),
+            (vec![0u8; 0x100], 3, 0),
+        ] {
+            let (mut cpu, mut rec) = child([Run::exit(Exit::Hypercall, 3), Run::exit(IO, 1)]);
+            rec.block.set_translation(0, tag);
+            rec.block.set_reg(Reg::Cr0, 0x11);
+            rec.block.set_reg(Reg::Gpr(0), 0x0002);
+            rec.block.set_reg(Reg::Gpr(1), 0x100);
+            rec.block.set_reg(Reg::Rip, 0x1000);
+            let mut hv = Hv {
+                page: true,
+                page_msrs: (0, 0x1001),
+                calls: true,
+                ram,
+                ..Hv::default()
+            };
+            assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+            assert_eq!(hv.reads, [(0x100, 24)]);
+            assert!(rec.block.injected.is_empty());
+            assert_eq!(
+                (
+                    rec.block.reg(Reg::Gpr(0)),
+                    rec.block.reg(Reg::Gpr(2)),
+                    rec.block.reg(Reg::Rip)
+                ),
+                (status, 0, 0x1003)
+            );
+            assert_eq!(
+                cpu.vp_flushes,
+                vec![tag; flushes],
+                "status {status}, tag {tag}"
+            );
+        }
     }
 }
 
