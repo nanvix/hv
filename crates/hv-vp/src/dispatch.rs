@@ -124,7 +124,7 @@ impl Binding {
     /// names neither; and a VP keeps its tag for its life, since only CreateVp's
     /// `vps::blocks::child_block` sets a child's tag and hv-virt's specs keep it through every
     /// other change to the block and every entry. Naming both in `build`'s contract, and a
-    /// per-slot ghost tag through the slot protocol, would prove them.
+    /// per-slot ghost tag through the slot protocol, would prove them (#2584).
     pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool, own: bool) -> (s: bool)
         ensures
             s == (marked || !(last_cpu == Some(self.cpu) && (own || self.last == Some(key)))),
