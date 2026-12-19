@@ -69,14 +69,146 @@ hv-testvmm --bench-map 256
 
 ## Results
 
-None yet: the first baseline needs hv to run children, on an Intel host with VT-x, nested under a hypervisor or
-on bare metal. Each set of results names its host, whether hv ran nested, and hv's commit.
+Each set of results names its host, whether hv ran nested, and hv's commit. Physical validation is deferred to v2
+(owner, 2026-12-18), so every set here is nested, with hv under QEMU/WHPX or under KVM on CI's KVM lane, and the
+sets on bare metal, the benchmarks against KVM, and lazy VMCLEAR's physical timings are unmeasured until then (#2053,
+#2401, #2397). For VMCS option B, nested Intel evidence, labeled as nested, informs the owner's final land-or-close
+decision (#2084).
+
+**Nested under QEMU/WHPX (2026-12-16).** `cargo xtask qemu child-perf --release` on an Intel server-class host,
+nested under QEMU/WHPX, with hv's release build at 771377267 (main). The root's tools came from main's nightly
+`linux-artifacts` RPMs, at eba493372, whose `hv-tools` inputs differ from 771377267's only in comments and in
+libhv's fake. Three runs passed, each on its own; the table gives the median of their three medians, and the
+lowest and highest of them, in TSC cycles:
+
+| Metric | Median, cycles | Runs' medians, cycles |
+|---|---|---|
+| `tsc` | 58 | 44 to 58 |
+| `cpuid` | 2.28 million | 1.87 to 2.36 million |
+| `pio` | 5.41 million | 4.85 to 5.52 million |
+| `mmio` | 5.41 million | 5.13 to 5.45 million |
+| `run-vp-pio` | 5.42 million | 4.85 to 5.59 million |
+| `run-vp-mmio` | 5.38 million | 5.15 to 5.46 million |
+| `map-large-first` | 296 million | 291 to 309 million |
+| `map-large` | 286 million | 274 to 296 million |
+| `unmap-large` | 284 million | 279 to 295 million |
+| `map-small-first` | 353 million | 342 to 399 million |
+| `map-small` | 305 million | 286 to 313 million |
+| `unmap-small` | 350 million | 336 to 369 million |
+
+`map-size` was 256 MiB in each run.
+
+- **What it shows.** An exit that hv completes, CPUID, costs about 2.3 million cycles here, and one that goes to
+  the VMM and back, port I/O or MMIO, about 2.4 times that. The root's `RUN_VP` round trips match the child's
+  `pio` and `mmio` within the runs' spread. Mapping 256 MiB, or unmapping it, costs a few hundred million cycles
+  either way, with large pages or 4 KiB ones, and a partition's first map within a sixth of its later ones.
+- **What it can't say.** Under QEMU/WHPX, hv runs on nested VMX, whose VMX instructions the hypervisor below it
+  handles (see "A child's round trip to the root under nesting" below), so the nesting dominates these numbers:
+  they compare hv's exits with one another on this host, not what they cost on hardware. The runs are
+  functional ones, on a shared host, and their 99th percentiles are several times their medians.
+
+**A dispatch's MSR switch, nested under QEMU/WHPX (2026-12-17).** `cargo xtask qemu child-perf --release` on an
+Intel server-class host, nested under QEMU/WHPX, with hv's release build at bc9bc5746 (main) before #2407's switch
+of only the MSRs that differ, and with it after. The root's tools came from main's nightly `linux-artifacts` RPMs,
+and `hv-testvmm` ran pinned to one CPU (`taskset -c 1`), which the scenario's driver doesn't do, to cut the spread
+between runs. Eight runs before and four after passed, interleaved, each on its own; the table gives the median of
+each set's medians, and the lowest and highest of them, in TSC cycles:
+
+| Metric | Before, median | Before, runs' medians | After, median | After, runs' medians |
+|---|---|---|---|---|
+| `cpuid` | 1.57 million | 1.54 to 1.66 million | 1.57 million | 1.52 to 2.21 million |
+| `pio` | 3.70 million | 3.62 to 5.12 million | 3.54 million | 3.46 to 3.69 million |
+| `mmio` | 3.67 million | 3.62 to 5.28 million | 3.56 million | 3.50 to 5.06 million |
+| `run-vp-pio` | 3.69 million | 3.62 to 5.09 million | 3.55 million | 3.46 to 3.81 million |
+| `run-vp-mmio` | 3.66 million | 3.63 to 5.26 million | 3.56 million | 3.50 to 5.05 million |
+
+- **What it shows.** A round trip to the VMM costs about 3% to 4% less, about 0.1 to 0.15 million cycles, and an
+  exit that hv completes, which switches nothing, costs the same. Each RDMSR and WRMSR of a switched MSR exits to
+  the hypervisor below hv, and here the child's CSTAR, KERNEL_GS_BASE, and IA32_XSS match the root's, so the
+  measured switch skipped their writes both ways, and IA32_XSS's read as the VP leaves: 7 of its 28 accesses. The
+  merged switch always writes LSTAR and CSTAR, which hold the root's kernel addresses, so that a dispatch's
+  duration doesn't depend on them (docs/threat-model.md, "Residual risks"): on this host it skips 5 of the 28, and
+  its gain is somewhat smaller than the one shown, which these runs didn't re-measure. A child whose values match
+  the root's in more MSRs, such as a Linux child's, saves more. An unverified prototype that switched no MSRs at
+  all, which T6 doesn't allow, put the most that the MSRs could save at about 11%.
+- **What it can't say.** The host was shared, so some runs' medians are far from the others (the ranges' upper
+  ends); the medians of the sets, and the runs whose `cpuid` stayed near 1.55 million, agree.
+
+**A UEFI child's timer ticks, nested under QEMU/WHPX (2026-12-18).** The Azure Linux child under SVM, on the AMD
+development host (an AMD host without VT-x, 16 logical CPUs), nested under QEMU/WHPX: `cargo xtask qemu --release` of a
+local variant of `child-azurelinux` under SVM, as `svm-child-linux` mirrors `child-linux` (#2157 adds it). hv was main's
+760e4876c, which has fast path 5, the MTRRs ([enlightenments](architecture/enlightenments.md#the-mtrrs)), and the root's
+RPMs came from #2547's `linux-artifacts`, as main's run 50301773202 builds them, with OpenVMM 0.5.0-11, which opts every
+child into it. In the runs with fast path 5 hidden, a local change kept its bit out of hv's discovery leaf, so that
+OpenVMM answered the MTRRs from hv's registers, as before #2547. A local count in hv-vp's run, not in the tree either,
+tallied the exits of the child's VP 0, by kind and by who completed them, from each injection of the firmware's timer
+vector, 40h, to the next: a tick. A tick nests where its injection comes at the same RIP as the last one's, with RSP at
+most a page lower. Some runs had a 4-thread Verus job beside QEMU, `cargo xtask verify --crate hv-partition --threads
+4`, as #2372's run 9 had a 4-thread build job beside it. Each run's counts cover whole hundreds of ticks, up to the
+firmware's hand-off to Linux or its failure:
+
+| Fast path 5 | Beside QEMU | Result | Ticks | Exits | To the VMM | MTRR and SYSCFG reads to the VMM | Longest chain of nested ticks | Hand-off to Linux |
+|---|---|---|---|---|---|---|---|---|
+| Hidden | Nothing | Passed | 4,000 | 359,772 | 253,051 | 206,895 | 4 | 58.2 s |
+| On | Nothing | Passed | 1,700 | 330,108 | 40,188 | 0 | 5 | 31.7 s |
+| On | Nothing | Passed | 1,500 | 335,056 | 38,975 | 0 | 3 | 27.9 s |
+| Hidden | Verus job | Passed | 4,300 | 365,005 | 255,751 | 208,617 | 23 | 71.1 s |
+| Hidden | Verus job | Passed | 5,500 | 370,206 | 258,041 | 210,171 | 15 | 91.0 s |
+| On | Verus job | Passed | 2,000 | 337,178 | 39,675 | 0 | 3 | 39.5 s |
+| On | Verus job | Failed | 3,500 | 235,159 | 29,783 | 0 | 13 | None |
+
+The hand-off is OpenVMM's clock, from the child's start, when it logs the firmware's diagnostics at
+ExitBootServices. The same-day pairs, with fast path 5 on and hidden, are the comparison; the numbers of 2026-12-17,
+under "History", are history only.
+
+- **What it shows.**
+  - Fast path 5 takes every MTRR and SYSCFG read off the VMM. Without it, about 207,000 to 210,000 of them a boot
+    went to OpenVMM; with it, none did, and hv answered about 197,000 to 204,000 in each run that passed. The
+    firmware's exits to the VMM fell by about 84%, and it handed off to Linux in about half the time: 28 to 32 s
+    against 58 s alone, and 39.5 s against 71.1 and 91.0 s beside the Verus job.
+  - The reads come in sweeps of 21 (`IA32_MTRRCAP` three times, `SYSCFG`, `IA32_MTRR_DEF_TYPE`, and the 16 variable
+    MTRRs), two to a tick in #2372's count, which made them 42 of a tick's 44 exits to the VMM. With fast path 5, the
+    most reads in one tick was a multiple of 42 in each 100 ticks; with it hidden, it was also 105, five sweeps, or
+    108. In the first 600 ticks of two runs alone, one with fast path 5 and one without, 90 to 100 of each 100 had at
+    least one MTRR or SYSCFG read before the next tick. But a tick can read none: after the first 100 ticks, each
+    100's fewest-exit tick in those runs had 9 exits, 3 of them to the VMM, the `IA32_APIC_BASE` read, the EOI and an
+    interrupt window; beside the Verus job, it had 8 or 9, the 8 the same without the root's external interrupt. The
+    window would go with #2406's synthetic timers, and the EOI with #2405's synthetic EOI MSR if the firmware used it
+    rather than the x2APIC one; the `IA32_APIC_BASE` read leaves the VMM only with stage B's own APIC (#2050).
+  - Fast path 5 isn't what shortened the ticks' chains since 2026-12-17: with it hidden, they were already short, 4
+    deep alone and 15 and 23 beside the Verus job, and with it, 3 to 5 alone and 3 and 13 beside it. #2372's
+    overflow, `PAGE FAULT STACK OVERFLOW` on the DXE stack, came in none of these runs, nor in the two below.
+  - One run with fast path 5 beside the Verus job failed, on a busier host: the root took 74 s to start the child,
+    where it took 17 to 27 s in the others. After chains of up to 13, the child triple-faulted in DXE at 99 s, before
+    its firmware's hand-off. Its cause is unknown. Nothing was logged. Its RSP, 0x3F3FF278, is far from the DXE stack
+    that #2372's overflow hit (a 128 KiB allocation at 0x41E5000), and about 1 MiB above the stack's end that the
+    lane's overflows reached (0x3F300000). Its RIP, 0x4206678, was at the tick's entry stub, on a `sub rsp, 8`, which
+    can't fault, followed by `mov qword [rsp], 40h`: not at the firmware's panic `ud2`, where #2372's failures, the
+    lane's and #2108's all ended. The same loaded runs also hit hv's #2551. #2108 tracks it
+    (issuecomment-7843890046).
+- **Without the count.** Two runs with fast path 5 and the Verus job ran without the count. One passed, with the
+  hand-off at 79.2 s, and the root took 51 s to start the child. In the other, hv stopped on one of the root's own
+  exits, `Unsupported { reason: 124 }`, while the child's firmware was in DXE: hv's bug #2551.
+- **History.** History only, from runs that the pairs above replace: on 2026-12-17, at main's 898b2cd97 with OpenVMM
+  0.5.0-9, the same count had the firmware hand off at 132 s alone, with chains of up to 65. #2372's run 8, with a
+  4-thread build job beside QEMU, reached a chain of 78, and its run 9, beside another, overflowed the stack at about
+  80 levels (issuecomment-7800876404). So main's other changes since then, or the host's load that day, made the
+  firmware about twice as fast without fast path 5 as it was then.
+- **On the KVM lane.** `child-azurelinux` still fails on the lane's Intel jobs with fast path 5. With hv's dev build,
+  its firmware's stack overflowed on Xeon Platinum 8573C runners. With its release build, on Xeon 6975P-C runners
+  under KVM and a Xeon 6973P-C under Hyper-V, its watchdog fired in DXE, with no overflow logged, where its log ends
+  as SynicTimerDxe starts the tick ([ci](ci.md#the-kvm-lane)). There each MTRR read still costs an exit that hv
+  completes. Estimated from `child-perf`'s medians for a CPUID exit, which hv completes too, 1.4 to 1.7 ms, a pair of
+  sweeps would take about 60 to 70 ms, against a 10 ms tick.
+- **What it can't say.** These are one or two runs a case on a shared host, whose other load varies from run to
+  run, as the hand-offs beside the Verus job show (39.5 to 91 s). The count logs on hv's serial console every 100
+  ticks, which stalls the VP, so its runs' times and chains include those stalls.
 
 ## Known costs
 
-**A child's start under nested virtualization (suspected, unmeasured).** Starting a Linux child took about 15
-seconds before its kernel loaded, and mapping 1 GiB of guest RAM about 30 seconds, under nested virtualization. A
-reading of the code suggests where the time goes:
+**A child's start under nested virtualization (suspected; fix 2 measured on the KVM lane).** Starting a Linux
+child took about 15 seconds before its kernel loaded, and mapping 1 GiB of guest RAM about 30 seconds, under nested
+virtualization. A reading of the code suggests where the time goes:
 
 - `MapGpaPages` waits for no CPU. Its tables come from hv's pool, which hvdrv's deposits fill, and each deposit
   takes frames from the root: hv removes them from the root's EPT, and every CPU that runs the root must flush its
@@ -86,16 +218,21 @@ reading of the code suggests where the time goes:
   deposit's rep updates the root's EPT and IOMMU tables, which a hypervisor below hv may trap, so an execution may
   complete few reps: a child's start would then take about one round per deposited frame, a few hundred in all.
 
+On the KVM lane's Intel runners now, the minimal child's VM, its 256 MiB of RAM mapped, is built 0.37 to 0.62 s
+after its VMM starts, and its kernel's first line comes 2.7 to 4.6 s after its service starts (below), so there the
+start's deposits and their rounds come within that build.
+
 The fixes, in order:
 
 1. A rep call's bound of 1 ms when hv runs under a hypervisor, and about 50 µs on bare metal (`hypercall-core`,
    #679 and #749).
-2. INVEPT of the flushed partition's EPT alone, rather than of every context (`world-switch`).
+2. INVEPT of the flushed partition's EPT alone, rather than of every context (`world-switch`). Done (#2375): on the
+   KVM lane's Intel runners, a child's start didn't change beyond the noise (below).
 3. Deferred until measured: a deposit's root round that waits for its call's last execution, with the deposited
    frames unused until then.
 
 **Measurement plan.** On an Intel host with VT-x, before and after each fix, with hv nested under a hypervisor and
-on bare metal:
+on bare metal (the bare-metal runs are deferred to v2, #2053):
 
 - A child's start: the time from the VMM's start to the child kernel's first console line, and each `MAP_GPA`'s
   duration (`strace -T -e trace=ioctl` on the VMM).
@@ -104,9 +241,92 @@ on bare metal:
 - One round's cost: `--bench-map`'s `map-large-first` against `map-large`, the same map once hv's pool holds its
   tables, divided by the rounds between the two.
 
+**Fix 2 on the KVM lane (measured, 2026-12-15).** The lane's Intel runners run hv nested under KVM, itself in a VM:
+[ci](ci.md) names the hypervisor below the other runner models, and the 8370C runners' jobs name Microsoft Hyper-V.
+There, child-linux's minimal child was timed from the root's log:
+
+- T0 is `minimal: Starting hv-partition@minimal.service`.
+- T1 is the child's first console line, at the first `minimal: [`, which can follow the root's shell prompt on its
+  line.
+- T2 is `minimal: HV_MINIMAL_SHELL_READY`.
+
+"Before" comes from main's nightly lane runs before #2375, which run the whole lane. "After" comes from #2375's own
+whole-lane run, at a8d708528, whose code runs as dfd7384da's, and from runs of child-linux alone on main at #2375's
+merge (dfd7384da). Each run counts every attempt whose child-linux passed, a re-run job's first attempt included.
+T1−T0 and T2−T0, in seconds, per job, with each job's run:
+
+| Runner's CPU | Before fix 2, whole lane | After, whole lane | After, child-linux alone |
+|---|---|---|---|
+| Xeon 6975P-C | 3.82, 37.39 (49417709454) | 3.75, 35.86 (49547559001) | 3.98, 30.64 and 3.80, 32.77 (49599085049) |
+| Xeon Platinum 8573C | 3.09, 24.11 (48385006020); 2.91, 16.69 and 3.09, 22.32 (48888015100); 2.77, 17.02 and 3.10, 21.90 (49025563115); 3.02, 18.88 (49158556412); 2.81, 17.67 (49417709454) | 2.74, 18.13 (49547559001) | 3.36, 24.69 (49599085049); 2.80, 17.53 (49599184540) |
+| Xeon 6973P-C | 3.27, 26.13 (49025563115); 3.41, 22.65 (49417709454) | none | 3.21, 24.93 (49599184540) |
+| Xeon Platinum 8370C | 4.57, 45.26 (49158556412); 3.91, 58.80 (49417709454) | none | none |
+
+- **No gain beyond the noise.** On the 8573C, with seven jobs before and three after, the ranges overlap: T1−T0 2.8
+  to 3.1 s before and 2.7 to 3.4 s after, and T2−T0 16.7 to 24.1 s before and 17.5 to 24.7 s after. On the
+  6975P-C, the whole-lane job after, 3.75 and 35.86 s, is close to the one before, 3.82 and 37.39 s. Runs of
+  child-linux alone may finish faster than whole-lane ones, so like-for-like comparisons take whole-lane runs: the
+  6975P-C's lower T2−T0 alone, 30.6 and 32.8 s, needn't be fix 2's. The 6973P-C's one job after is in line with its
+  two before.
+- **What that says.** Fix 2 didn't shorten a child's start beyond the noise. On these runners, the start's flush
+  rounds come with the mapping of the child's RAM as the VMM builds the VM, which OpenVMM's log puts 0.37 to 0.62 s
+  after its start in every job here, and most of the start is the child's own boot under nesting. So the lane can't
+  size INVEPT's share of a round, nor what fix 3, a deposit's one round per call, would save. Fix 3 stays deferred
+  until a measurement isolates the rounds' cost, such as each round's own time, on bare metal or on a host whose
+  exits are slow.
+- **What else changed.** Between the last run before (e806d96c3) and dfd7384da, main's other merges touch only what
+  HV#1 children use, OpenVMM's new pin among them, and child-linux's driver, which only gained child-linux-hv1. None
+  is on the minimal child's path.
+- **What it can't say.** The lane validates rather than measures (PLAN §7.6): its runners vary from run to run, and
+  a few jobs per model show only large effects. The plan's runs on bare metal, deferred to v2 (#2053), and its
+  measures per call, remain.
+- **History.** Lane trial 47647149539, on an 8573C runner before fix 2, had T1−T0 3.31 s and T2−T0 26.32 s. #2060's
+  3.6 s for it took the first line that starts with `minimal: [`, the child's second. The 33 s that "Under nesting"
+  gives below is the driver's span in the same run, from its "started minimal" to its "minimal is up, and powered
+  off", which adds the child's power-off and the driver's polls.
+
+**A child's round trip to the root under nesting (counted, 2026-12-06).**
+- **What an exit costs.** hv-vmx's `run` writes every VMCS field at each entry, 103 of them, or 104 where the
+  processor lets guests run XSAVES (the XSS-exiting bitmap), and the entry trampoline writes HOST_RSP too. It
+  reads the exit's 9 fields and the whole guest state's 56 after it, until option B's skips and option A land
+  (PLAN's "VMCS writes"). So an exit that hv completes costs 169 or 170 VMCS accesses.
+- **What a round trip costs.** An exit that goes to the root and back costs about 340: two such runs, 338 to 340,
+  and the child's VMCLEAR as it parks, the root's VMPTRLD, and the child's VMCLEAR and VMPTRLD as it's loaded
+  again. It also costs two entries and the XCR0 and MSR switches (`world::dispatch`'s `Host::enter` and `leave`),
+  which write LSTAR and CSTAR always and the other registers only where their values differ (#2407, measured above).
+  That covers an external interrupt as well as an exit for the VMM.
+- **Why the child's run ends at each external interrupt.** Every external interrupt is the root's, since hv's own
+  signals are NMIs.
+- **Under nesting.** Under a hypervisor without VMCS shadowing, each of those accesses traps. On the KVM lane's
+  runners (KVM nested in a VM), a minimal Linux child's VP took about 250 external interrupts a second, each a
+  round trip, and the child wasn't up after 300 seconds (lane trial 47619492533). At 100 Hz rather than
+  x86_64_defconfig's 1000 (#1934), the child has a tenth of the ticks to take, each a kick from its VMM and exits:
+  the minimal child was up 33 s after its start, and child-linux-smp's child 71 s after its own, on an Intel runner
+  (lane trial 47647149539).
+- **What the lane is for.** It validates and doesn't measure (PLAN §7.6), and the cuts to the round trip wait for
+  the owner (PLAN's "VMCS writes").
+- **Future work, outside v0.** Where hv runs under KVM or Hyper-V, the enlightened VMCS that they offer a nested
+  hypervisor would make VMREAD and VMWRITE memory accesses.
+
+**A stage B VP's timer tick (fixed in hvdrv, unmeasured until stage B runs).** When the guest's TSC reaches a stage
+B VP's deadline, hvdrv's timer ends the VP's run, and hv reports the deadline as passed (1), since it expires the
+timer only in the next dispatch's hold. hvdrv used to arm its timer there, in the past, and tell hv so in `armed`:
+the next dispatch expired the timer and entered the VP, which then exited at once for that timer's interrupt, one
+entry and one exit more per tick. hvdrv now arms nothing for a deadline that has passed, and reports `armed` as 0, so
+that the next dispatch expires the timer, and enters the VP with the tick, or returns first if the deadline is set
+again then, without the extra round (#2104). A halted VP's thread doesn't sleep for such a deadline either.
+
+- **What's checked.** hvdrv's test against its fake hv checks that a deadline that has passed reaches hv's next
+  dispatch as `armed` 0, and that a halted VP's thread doesn't sleep for it.
+- **What remains.** No child runs in stage B until S15 turns it on (#2050), so no child's tick has been measured
+  yet. To measure, with a stage B Linux child that keeps its CPU busy, under QEMU/WHPX or on the KVM lane: the child
+  VP's external-interrupt exits per second (`hvctl stats --exits`), against the child's timer ticks, which should
+  come to one exit per tick, where the old hvdrv took two.
+
 **A child's halts (by design, unmeasured).** hv forces HLT exiting for children on every platform, so that a child's
 VP never halts in its control block. Each HLT ends the dispatch: hv completes it, and the VMM gets `X64_HALT`. The
 VMM then parks the VP until its user-mode APIC has an interrupt that the VP can take, and dispatches it again. So
 each halt of an idle child is a round trip to the VMM, and each wake-up costs the VMM's scan and kick. Under nested
-VMX, HLT exiting was forced anyway, so only bare metal changes. To measure, on an Intel host on bare metal, with an
-idle Linux child: the `X64_HALT` messages that its VMM gets per second, and the CPU time of the VMM's VP threads.
+VMX, HLT exiting was forced anyway, so only bare metal changes. To measure, on an Intel host on bare metal, which is
+deferred to v2 (#2053), with an idle Linux child: the `X64_HALT` messages that its VMM gets per second, and the CPU
+time of the VMM's VP threads.

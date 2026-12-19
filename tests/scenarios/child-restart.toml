@@ -1,0 +1,56 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hvctl restarts a partition when its guest resets, where its manifest asks (docs/hvctl.md,
+# "Restarts"; docs/PLAN.md section 9.4, `child-tests`). hv boots the Azure Linux root, and the
+# root's command line starts child-restart/driver.sh from hv's ESP once the root has booted. The
+# driver runs flat test partitions, hv-testvmm running reset-payload, which resets its machine at
+# once, so that hv-testvmm exits with status 3, as OpenVMM does on a guest's reset. One partition
+# says `on_reset = "restart"` and `max_restarts = 2`: it must run three times and then fail at its
+# restart limit, and run three times more after `hvctl start`; a stop while it waits to restart must
+# leave it stopped, with its start limit spent, which systemd keeps, since its manifest enables its
+# service, and which `hvctl start` must clear. The other keeps `on_reset = "stop"`: it must fail
+# after one run. Once both are gone, with looping's drop-in, hv must hold as many children as
+# before. The driver ends the run through isa-debug-exit with 0x30, or 0x31 after a line that says
+# what failed.
+#
+# This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and DispatchVp
+# (`hypercall-core`, `world-switch`), hvdrv (`hvdrv-module`), and the root image's hv-tools with
+# hvctl's restarts (#1952), its start's reset of a stopped service (#1979), and hv-testvmm's reset
+# status (#1950); reset-payload's flat image comes on hv's ESP, built from this tree.
+timeout-secs = 600
+debug-exit = 0x30
+vmx = true
+smp = 2
+memory-mib = 2048
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-restart/driver.sh"
+'hv-test/looping.toml' = "tests/scenarios/child-restart/looping.toml"
+'hv-test/once.toml' = "tests/scenarios/child-restart/once.toml"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+
+[esp.payloads]
+'hv-test/reset-payload.bin' = "reset-payload"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# systemd boots to multi-user.target, and its kernel-command-line unit starts the driver as a unit
+# of its own (child-linux.toml). printk.devkmsg=on lets the driver write every line to the kernel
+# log, which /dev/kmsg's rate limit would thin out.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-restart'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: child-restart: the root booted",
+    "hv-test: child-restart: /dev/hv is there",
+    "hv-test: child-restart: looping reset 3 times: it was restarted twice, and then failed at its restart limit",
+    "hv-test: child-restart: hvctl start cleared the limit: looping ran 3 more times",
+    "hv-test: child-restart: a stop while looping waited to restart left it stopped, and hvctl start cleared its limit",
+    "hv-test: child-restart: once failed with its guest's reset, and wasn't restarted",
+    "hv-test: child-restart: passed",
+]

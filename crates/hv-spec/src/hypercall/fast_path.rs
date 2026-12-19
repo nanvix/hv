@@ -2,16 +2,16 @@
 // Licensed under the MIT License.
 
 //! The enlightenments' fast paths (docs/abi.md, "Enlightenment fast paths"): the TLFS
-//! hypercalls and synthetic MSRs that hv takes over from a child's VMM, all or none per fast path,
-//! for a child whose VMM opts in during setup. The hypercall policy names the fast paths' calls,
-//! and the MSR policy their MSRs. Both are fixed at finalization, and each fast path that they
-//! use must have what it needs. hv-abi lists the fast paths, by bit: 0 the hypercall page, 1 the
-//! remote TLB flush, and 2 the IPI.
+//! hypercalls and MSRs that hv takes over from a child's VMM, all or none per fast path, for a
+//! child whose VMM opts in during setup. The hypercall policy names the fast paths' calls, and the
+//! MSR policy their MSRs. Both are fixed at finalization, and each fast path that they use must
+//! have what it needs. hv-abi lists the fast paths, by bit: 0 the hypercall page, 1 the remote TLB
+//! flush, 2 the IPI, 3 the VP index, 4 reference time, and 5 the MTRRs.
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::{
-    FAST_PATH_NEEDS, FAST_PATH_NEEDS_APIC, HYPERCALL_PAGE_MSRS, IPI_HYPERCALLS,
-    REMOTE_FLUSH_HYPERCALLS,
+    FAST_PATH_NEEDS, FAST_PATH_NEEDS_APIC, HYPERCALL_PAGE_MSRS, IPI_HYPERCALLS, MTRR_MSRS,
+    REFERENCE_TIME_MSRS, REMOTE_FLUSH_HYPERCALLS, VP_INDEX_MSRS,
 };
 
 use crate::abi::field;
@@ -42,9 +42,35 @@ pub open spec fn calls(f: nat) -> Set<nat> {
 pub open spec fn msrs(f: nat) -> Set<nat> {
     if f == 0 {
         HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat).to_set()
+    } else if f == 3 {
+        VP_INDEX_MSRS@.map_values(|m: u32| m as nat).to_set()
+    } else if f == 4 {
+        REFERENCE_TIME_MSRS@.map_values(|m: u32| m as nat).to_set()
     } else {
         Set::empty()
     }
+}
+
+/// The MSRs of fast path `f`: its synthetic MSRs (`msrs`), or fast path 5's, IA32_MTRRCAP, the
+/// MTRRs, and SYSCFG (`mtrr_msrs`). The policies' rules take a fast path's MSRs from here; the
+/// queries that need only the synthetic ones, such as hv-vp's `vps` module's through `page_msrs`,
+/// see `msrs` alone, so fast path 5 changes nothing in them. It's opaque, so that the queries that
+/// only carry the rules, such as T6's, don't unfold it: the proofs that need its body reveal it.
+#[verifier::opaque]
+pub open spec fn fast_msrs(f: nat) -> Set<nat> {
+    if f == 5 {
+        mtrr_msrs()
+    } else {
+        msrs(f)
+    }
+}
+
+/// Fast path 5's MSRs: hv-abi's `MTRR_MSRS`. It's opaque, so that the proofs that unfold `fast_msrs`
+/// for every fast path, such as those of a call's validity, don't unfold its 30 MSRs:
+/// `proofs::lemma_mtrr_msrs` states them where a proof needs them.
+#[verifier::opaque]
+pub open spec fn mtrr_msrs() -> Set<nat> {
+    MTRR_MSRS@.map_values(|m: u32| m as nat).to_set()
 }
 
 /// Fast path `f` needs fast path `g`.
@@ -67,9 +93,10 @@ pub open spec fn has(platform: Platform, f: nat) -> bool {
     f < count() && field(platform.fast_paths, f, 2) == 1
 }
 
-/// hv keeps partition `part`'s APICs (stage B, vlapic-hv). No partition has them yet.
+/// hv keeps partition `part`'s APICs (stage B, vlapic-hv), as its VMM asked when it created it
+/// (`Partition::apic`).
 pub open spec fn has_apic(part: Partition) -> bool {
-    false
+    part.apic
 }
 
 /// Partition `part` can have fast path `f`: hv keeps its APICs if `f` needs them.
@@ -81,7 +108,7 @@ pub open spec fn supported(part: Partition, f: nat) -> bool {
 /// holds `f`'s MSRs.
 pub open spec fn uses(part: Partition, f: nat) -> bool {
     ||| !calls(f).is_empty() && calls(f).subset_of(part.hypercall_policy)
-    ||| !msrs(f).is_empty() && msrs(f).subset_of(part.policy.msrs)
+    ||| !fast_msrs(f).is_empty() && fast_msrs(f).subset_of(part.policy.msrs)
 }
 
 /// Codes `codes` can be child `p`'s hypercall policy: each is a call of a fast path that hv has,
@@ -98,9 +125,10 @@ pub open spec fn hypercall_policy_valid(s: State, p: PartitionId, codes: Set<nat
 /// MSRs `set` can be child `p`'s MSR policy, as far as fast paths go: they hold each fast path's
 /// MSRs whole or not at all, and only of fast paths that hv has and `p` can have.
 pub open spec fn msr_policy_valid(s: State, p: PartitionId, set: Set<nat>) -> bool {
-    &&& forall|f: nat| f < count() ==> #[trigger] msrs(f).disjoint(set) || msrs(f).subset_of(set)
     &&& forall|f: nat|
-        f < count() && !#[trigger] msrs(f).disjoint(set) ==> has(s.platform, f) && supported(
+        f < count() ==> #[trigger] fast_msrs(f).disjoint(set) || fast_msrs(f).subset_of(set)
+    &&& forall|f: nat|
+        f < count() && !#[trigger] fast_msrs(f).disjoint(set) ==> has(s.platform, f) && supported(
             s.partitions[p],
             f,
         )

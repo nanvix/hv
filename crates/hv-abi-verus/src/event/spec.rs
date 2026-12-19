@@ -24,4 +24,10 @@ pub struct ExAssertInterruptInput(hv_abi::event::AssertInterruptInput);
 #[verifier::external_type_specification]
 pub struct ExInterruptType(hv_abi::event::InterruptType);
 
+#[verifier::external_type_specification]
+pub struct ExAssertVirtualInterruptInput(hv_abi::event::AssertVirtualInterruptInput);
+
+#[verifier::external_type_specification]
+pub struct ExInterruptControl(hv_abi::event::InterruptControl);
+
 } // verus!

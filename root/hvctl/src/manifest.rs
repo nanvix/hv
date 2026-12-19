@@ -30,6 +30,13 @@ pub struct Manifest {
     /// Whether the partition starts at boot.
     #[serde(default)]
     pub autostart: bool,
+    /// What the partition's service does when the guest resets: end, or start the partition
+    /// again (docs/hvctl.md, "Restarts").
+    #[serde(default)]
+    pub on_reset: OnReset,
+    /// With `on_reset = "restart"`, the restart limit: within any hour, systemd starts the service
+    /// at most `max_restarts + 1` times, the start that was asked for included, then fails it.
+    pub max_restarts: Option<u32>,
     pub boot: Boot,
     #[serde(default, rename = "disk")]
     pub disks: Vec<Disk>,
@@ -49,6 +56,22 @@ pub enum Vmm {
     /// hv-testvmm, which runs flat test payloads.
     Testvmm,
 }
+
+/// What a partition's service does when the guest resets, which its VMM reports by exiting with
+/// `vmm::RESET_STATUS`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OnReset {
+    /// The service ends, and fails with the VMM's status.
+    #[default]
+    Stop,
+    /// systemd starts the partition again, a new one, within `max_restarts`' limit.
+    Restart,
+}
+
+/// The restart limit of a partition with `on_reset = "restart"`, unless its manifest
+/// says otherwise: a Windows update's reboots fit, and a boot loop stops within the hour.
+pub const MAX_RESTARTS: u32 = 5;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
@@ -120,6 +143,12 @@ impl Manifest {
         self.vp_cpus.as_deref().map(cpu_list).transpose()
     }
 
+    /// The restart limit when the guest resets (`max_restarts`): none, unless
+    /// `on_reset = "restart"`.
+    pub fn restarts(&self) -> Option<u32> {
+        (self.on_reset == OnReset::Restart).then(|| self.max_restarts.unwrap_or(MAX_RESTARTS))
+    }
+
     /// The backend that `args` names for OpenVMM, with its options, such as
     /// `hv:stimer_floor_ms=0`, from `--hypervisor <spec>` or `--hypervisor=<spec>`.
     pub fn hypervisor(&self) -> Result<Option<&str>> {
@@ -143,6 +172,16 @@ impl Manifest {
         ensure!(self.vcpus >= 1, "vcpus must be at least 1");
         ensure!(self.memory_mib >= 1, "memory_mib must be at least 1");
         self.vp_cpus()?;
+        if let Some(restarts) = self.max_restarts {
+            ensure!(
+                self.on_reset == OnReset::Restart,
+                "max_restarts needs on_reset = \"restart\""
+            );
+            ensure!(
+                (1..=100).contains(&restarts),
+                "max_restarts must be 1 to 100"
+            );
+        }
         match (self.vmm, &self.boot) {
             (Vmm::Testvmm, Boot::Flat { .. }) => {
                 ensure!(self.vcpus == 1, "hv-testvmm runs one VP");

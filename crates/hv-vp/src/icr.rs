@@ -8,7 +8,9 @@
 //! each root vCPU that it addresses, in physical destination mode, so shorthands, broadcasts, and
 //! logical destinations are expanded over the root's vCPUs. The root's IPIs thus never reach a
 //! CPU without a root vCPU, such as a parked SMT sibling, and the root never sends INIT or SIPI to
-//! a CPU itself.
+//! a CPU itself. A logical destination names the logical x2APIC IDs that x2APIC mode derives from
+//! the x2APIC IDs (`ldr_of`). hv checks each root CPU's LDR against them at boot, and where one
+//! differs, it refuses the root's IPIs to logical IDs (`logical_ids`) with #GP instead.
 
 use vstd::prelude::*;
 
@@ -27,9 +29,13 @@ use spec::*;
 
 verus! {
 
-/// The ICR bits that x2APIC mode reserves: 31:20, 17:16, and 13. Bit 12, xAPIC mode's delivery
-/// status, is ignored on writes, and hv never forwards it.
+/// The ICR bits that x2APIC mode reserves on Intel's processors: 31:20, 17:16, and 13. Bit 12,
+/// xAPIC mode's delivery status, is ignored on writes there, and hv never forwards it.
 const RESERVED: u64 = 0xfff3_2000;
+
+/// The ICR bits that x2APIC mode reserves on AMD's processors: Intel's and bit 12, which is MBZ
+/// there (hv-hwspec's `svm::ipi`).
+const RESERVED_AMD: u64 = 0xfff3_3000;
 
 /// The root wrote a value that sets a reserved ICR bit, for which WRMSR raises #GP.
 #[derive(Debug, PartialEq, Eq)]
@@ -59,25 +65,31 @@ pub trait Sink {
     ;
 }
 
-/// Emulates the write of `icr` to the ICR of the root vCPU of CPU `sender`. `cpus` holds, for each
+/// Emulates the write of `icr` to the ICR of the root vCPU of CPU `sender`, on an AMD processor if
+/// `amd`, whose WRMSR checks one more reserved bit (`spec::reserved_clear`). `cpus` holds, for each
 /// CPU index, the x2APIC ID of the root vCPU that runs there, or `None` for a CPU without one.
-pub fn write<S: Sink>(cpus: &[Option<u32>], sender: usize, icr: u64, sink: &mut S) -> (r: Result<
-    (),
-    Reserved,
->)
+pub fn write<S: Sink>(cpus: &[Option<u32>], sender: usize, icr: u64, amd: bool, sink: &mut S) -> (r:
+    Result<(), Reserved>)
     requires
         cpus_wf(cpus@),
         sender < cpus.len(),
         cpus@[sender as int] is Some,
     ensures
-        (r is Ok) == icr_reserved_clear(icr),
-        final(sink).log() == old(sink).log() + effects(cpus@, sender as nat, icr),
+        (r is Ok) == reserved_clear(amd, icr),
+        r is Ok ==> final(sink).log() == old(sink).log() + effects(cpus@, sender as nat, icr),
+        r is Err ==> final(sink).log() == old(sink).log(),
 {
     proof {
         proofs::lemma_fields(icr);
+        proofs::lemma_reserved(amd, icr);
         proofs::lemma_append(sink.log(), Seq::empty(), Effect::Send(icr));
     }
-    if icr & RESERVED != 0 {
+    let reserved = if amd {
+        RESERVED_AMD
+    } else {
+        RESERVED
+    };
+    if icr & reserved != 0 {
         return Err(Reserved);
     }
     let mode = (icr >> 8u64) & 7;
@@ -140,13 +152,11 @@ fn addresses(cpus: &[Option<u32>], sender: u32, icr: u64, cpu: usize) -> (r: boo
     };
     proof {
         proofs::lemma_fields(icr);
-        proofs::lemma_logical_id(target);
     }
     let dest = icr >> 32u64;
     match (icr >> 18u64) & 3 {
         0 => {
-            let id = target as u64;
-            let ldr = (((id >> 4u64) & 0xffff) << 16u64) | (1u64 << (id & 0xf));
+            let (id, ldr) = (target as u64, ldr_of(target));
             if dest == 0xffff_ffff {
                 true
             } else if icr & 0x800 == 0 {
@@ -159,6 +169,33 @@ fn addresses(cpus: &[Option<u32>], sender: u32, icr: u64, cpu: usize) -> (r: boo
         2 => true,
         _ => target != sender,
     }
+}
+
+/// Whether the IPI of ICR value `icr` addresses logical x2APIC IDs: a logical-mode destination
+/// without a shorthand, other than the broadcast FFFF_FFFFH, which addresses every local APIC in
+/// either mode (hv-hwspec's `apic::ipi_addresses`).
+pub fn logical_ids(icr: u64) -> (r: bool)
+    ensures
+        r == (icr_shorthand(icr) == 0 && icr_logical(icr) && icr_destination(icr) != 0xffff_ffff),
+{
+    proof {
+        proofs::lemma_fields(icr);
+    }
+    (icr >> 18u64) & 3 == 0 && icr & 0x800 != 0 && icr >> 32u64 != 0xffff_ffff
+}
+
+/// The logical x2APIC ID that x2APIC mode derives from x2APIC ID `id`, as its LDR reads
+/// (hv-hwspec's `apic::logical_id`): the one by which the emulation decodes logical destinations.
+/// hv checks at boot that each root CPU's LDR reads it.
+pub fn ldr_of(id: u32) -> (r: u64)
+    ensures
+        r == logical_id(id),
+{
+    proof {
+        proofs::lemma_logical_id(id);
+    }
+    let id = id as u64;
+    (((id >> 4u64) & 0xffff) << 16u64) | (1u64 << (id & 0xf))
 }
 
 } // verus!

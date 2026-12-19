@@ -17,6 +17,7 @@ use vstd::prelude::*;
 
 use crate::caps::{Caps, Controls, Missing, Raw, discover};
 use crate::offer;
+use crate::processor::refused::Refused;
 use crate::run::SoftSwitch;
 use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
@@ -287,12 +288,18 @@ pub struct Cpu {
     pub(crate) current: Option<u64>,
     /// The EPT roots under which the processor may cache translations (`Processor::cached`).
     pub(crate) tags: Ghost<Set<u64>>,
+    /// The VPIDs under which the processor may cache combined translations
+    /// (`Processor::linear`).
+    pub(crate) vp_tags: Ghost<Set<u64>>,
     /// The processor's gate (`set_gate`), if it has one.
     pub(crate) gate: Option<&'static AtomicU32>,
     /// The mitigations around the processor's guest runs (`set_mitigations`).
     pub(crate) mitigations: Mitigations,
     /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
     pub(crate) soft: SoftSwitch,
+    /// The exit with which the processor's last entry ended unsupported, if an exit reached it
+    /// (`refused`).
+    pub(crate) refused: Option<Refused>,
 }
 
 impl Cpu {
@@ -322,6 +329,13 @@ impl Cpu {
     /// hv's index of the processor.
     pub fn index(&self) -> u32 {
         self.index
+    }
+
+    /// What the processor kept of the exit with which its last entry (`Processor::enter`) ended
+    /// unsupported: `None` if that entry ended otherwise, or if no exit reached the processor,
+    /// since the shadow failed the entry checks. hv logs the root's as it stops.
+    pub fn refused(&self) -> Option<Refused> {
+        self.refused
     }
 
     /// The host state that the processor's VMCSs return to, and its IA32_SYSENTER_CS.
@@ -478,7 +492,8 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
     Unusable,
 >)
     ensures
-        r is Ok ==> r->Ok_0.spec_current() is None && r->Ok_0.spec_cached() == Set::<u64>::empty(),
+        r is Ok ==> r->Ok_0.spec_current() is None && r->Ok_0.spec_cached() == Set::<u64>::empty()
+            && r->Ok_0.spec_linear() == Set::<u64>::empty(),
 {
     let caps = prepare()?;
     region.0[0] = caps.revision();
@@ -512,6 +527,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             shared,
             current: None,
             tags: Ghost(Set::empty()),
+            vp_tags: Ghost(Set::empty()),
             gate: None,
             mitigations: Mitigations {
                 spec_ctrl: None,
@@ -521,6 +537,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
                 clear_bhb: None,
             },
             soft: SoftSwitch::new(),
+            refused: None,
         },
     )
 }

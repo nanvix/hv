@@ -3,7 +3,7 @@
 
 //! The table that hv boots with, from the platform's description (§4.2): the memory map's
 //! regions, as hv-boot sorts them; the layout of hv's memory, as hv-boot validates it from
-//! BootInfo; the processor's physical-address width; and the DMAR's records. hv's glue only
+//! BootInfo; the processor's physical-address width; and the IOMMU's records. hv's glue only
 //! reads these out of the firmware's structures and CPUID: which frames are hv's, the root's, or
 //! reserved is decided here. The table holds only hv's, root, and reserved frames, as hv-spec's
 //! initial states do (`frames::refinement::lemma_initial`).
@@ -16,7 +16,7 @@ use hv_boot::map::Kind;
 #[cfg(verus_only)]
 use super::build::LOW_FRAMES;
 use super::build::{Range, Refusal};
-use super::dmar::{Rmrr, Unit};
+use super::iommu::{Reserved, Unit};
 use super::*;
 use crate::region::{Region, RegionKind};
 
@@ -48,18 +48,25 @@ impl FrameTable {
     /// map's `regions`, as hv-boot sorts them, over the frames that the processor's physical
     /// addresses reach ([`frame_limit`] of CPUID 80000008H:EAX, `address_sizes`); with hv's
     /// ranges in `layout` (`Layout::hv`: its own memory, and the memory that hvloader hands over
-    /// with it) made hv's for good; and with the DMAR's `rmrrs` reserved and its `units`'
-    /// registers made hv's, as [`FrameTable::boot_dmar`] does. hv refuses to start on an error.
+    /// with it) made hv's for good; and with the IOMMU's `reserved` memory reserved and its `units`
+    /// made hv's, as [`FrameTable::boot_iommu`] does. Where hv hides PCI functions from the root,
+    /// `ones` is the frame of all ones that the root reads at their configuration pages: a frame
+    /// of hv's boot pool, outside the units, which the table reserves. The caller takes it from
+    /// the boot pool's allocator first, which the table doesn't see, so that nothing else of hv's
+    /// gets it. hv refuses to start on an error.
     ///
-    /// So only hv's frames are out of the root's reach: hv's ranges and the units' registers are
-    /// hv's (T2), the RMRRs stay reserved, which the root and its devices reach (T3), and a frame
-    /// is the root's only if the memory map lists it as RAM.
+    /// So only hv's frames are out of the root's reach: hv's ranges but `ones` and the units'
+    /// registers are hv's (T2), the reserved memory and `ones` are reserved, which the root and
+    /// its devices may reach (T3), and a frame is the root's only if the memory map lists it as
+    /// RAM. T3 is only a bound: by design, the root reads `ones` only at the hidden functions'
+    /// configuration pages, read-only, and no device reaches it (docs/architecture/boot.md).
     pub fn from_platform(
         regions: &[hv_boot::regions::Region],
         layout: &Layout,
         address_sizes: u32,
-        rmrrs: &[Rmrr],
+        reserved: &[Reserved],
         units: &[Unit],
+        ones: Option<u64>,
     ) -> (result: Result<FrameTable, Refusal>)
         ensures
             match result {
@@ -67,23 +74,42 @@ impl FrameTable {
                     &&& table.wf()
                     &&& table.spec_frames() == spec::frame_limit(address_sizes)
                     &&& build::spec::booting(table@)
-                    &&& table@ == spec::platform(regions@, *layout, address_sizes, rmrrs@, units@)
-                    &&& spec::hv_frames(table@, layout.hv())
+                    &&& table@ == spec::platform(
+                        regions@,
+                        *layout,
+                        address_sizes,
+                        reserved@,
+                        units@,
+                        ones,
+                    )
+                    &&& spec::hv_frames(table@, layout.hv(), ones)
                     &&& build::spec::hv_ranges(
                         table@,
-                        dmar::spec::unit_ranges(units@),
+                        iommu::spec::unit_ranges(units@),
                         units@.len() as int,
                     )
-                    &&& dmar::spec::reserved(table@, rmrrs@)
+                    &&& iommu::spec::reserved(table@, reserved@)
                     &&& spec::root_ram(table@, regions@)
+                    &&& ones matches Some(f) ==> {
+                        &&& layout.pool.contains(f as nat)
+                        &&& table@.contains_key(f as nat)
+                        &&& table@[f as nat] is Reserved
+                    }
                 },
-                Err(Refusal::Rmrr(rmrr)) => rmrrs@.contains(rmrr) && !rmrr.valid(),
-                Err(Refusal::RmrrUnit { rmrr, unit }) => {
-                    &&& rmrrs@.contains(rmrr)
+                Err(Refusal::Reserved(memory)) => reserved@.contains(memory) && !memory.valid(),
+                Err(Refusal::ReservedUnit { memory, unit }) => {
+                    &&& reserved@.contains(memory)
                     &&& units@.contains(unit)
-                    &&& dmar::spec::share(rmrr, unit)
+                    &&& iommu::spec::share(memory, unit)
                 },
                 Err(Refusal::Unit(unit)) => units@.contains(unit) && !unit.valid(),
+                Err(Refusal::Ones(f)) => {
+                    &&& ones == Some(f)
+                    &&& !layout.pool.contains(f as nat) || build::spec::covered(
+                        iommu::spec::unit_ranges(units@),
+                        f as nat,
+                    )
+                },
                 Err(refusal) => refusal is Map ==> !(spec::frame_limit(address_sizes) <= usize::MAX
                     && crate::region::spec::valid(
                     spec::table_regions(regions@),
@@ -94,11 +120,11 @@ impl FrameTable {
         let limit = frame_limit(address_sizes);
         let described = table_regions(regions);
         let hv = hv_ranges(layout);
-        let table = FrameTable::boot_dmar(
+        let mut table = FrameTable::boot_iommu(
             described.as_slice(),
             limit,
             hv.as_slice(),
-            rmrrs,
+            reserved,
             units,
         )?;
         proof {
@@ -108,12 +134,63 @@ impl FrameTable {
                 regions@,
                 limit as nat,
                 hv@,
-                dmar::spec::rmrr_ranges(rmrrs@),
-                dmar::spec::unit_ranges(units@),
+                iommu::spec::reserved_ranges(reserved@),
+                iommu::spec::unit_ranges(units@),
             );
+        }
+        let ghost booted = table@;
+        if let Some(frame) = ones {
+            let pool = layout.pool;
+            if frame < pool.start || frame >= pool.end || kept(units, frame) {
+                return Err(Refusal::Ones(frame));
+            }
+            proof {
+                assert(layout.hv()[1] == layout.pool);
+                assert(layout.hv()[1].contains(frame as nat) && booted.contains_key(frame as nat)
+                    && booted[frame as nat] is Hv);
+                // Frames past the codes are reserved, so this one has a code, and `lend` takes it.
+                assert(table@[frame as nat] == table.state(frame as nat));
+            }
+            if table.lend(frame).is_err() {
+                return Err(Refusal::Ones(frame));
+            }
+            proof {
+                proofs::lemma_lent(booted, layout.hv(), regions@, reserved@, units@, frame);
+            }
         }
         Ok(table)
     }
+}
+
+/// Whether the MMIO of one of `units`, which are all valid, holds frame `frame`.
+fn kept(units: &[Unit], frame: u64) -> (held: bool)
+    requires
+        forall|k: int| 0 <= k < units@.len() ==> (#[trigger] units@[k]).valid(),
+    ensures
+        held == build::spec::covered(iommu::spec::unit_ranges(units@), frame as nat),
+{
+    let ghost ranges = iommu::spec::unit_ranges(units@);
+    let mut i = 0;
+    while i < units.len()
+        invariant
+            i <= units@.len(),
+            ranges == iommu::spec::unit_ranges(units@),
+            ranges.len() == units@.len(),
+            forall|k: int| 0 <= k < units@.len() ==> (#[trigger] units@[k]).valid(),
+            forall|k: int| 0 <= k < i ==> !(ranges[k].start <= frame < #[trigger] ranges[k].end()),
+        decreases units@.len() - i,
+    {
+        assert(ranges[i as int] == units@[i as int].spec_frames());
+        let inside = match units[i].frames() {
+            Some(range) => range.start <= frame && frame - range.start < range.pages,
+            None => false,
+        };
+        if inside {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// The kind, in the table, of memory that hv-boot classifies as `kind`.

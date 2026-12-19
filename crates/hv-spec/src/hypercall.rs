@@ -1,8 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Hypercalls (§4.8): the root's calls, each execution of VMCALL a transition of the abstract
-//! state.
+//! Hypercalls (§4.8): the root's calls. A successful finalized AssertVirtualInterrupt has one
+//! step per visited VP and a return (`interrupt::scan`); other VMCALLs use `hypercall`.
 //!
 //! The calling convention follows the TLFS (hv-abi-v0 defines the encoding). A simple call is
 //! one operation. A rep call is a list of reps, which hv processes in order from the rep start
@@ -13,11 +13,15 @@
 //! the root's registers, is the whole continuation state: hv keeps nothing between executions.
 use vstd::prelude::*;
 
+use hv_hwspec::lapic::local::Pin;
+
 use crate::prim::*;
 use crate::state::*;
 
 #[cfg(verus_keep_ghost)]
 pub mod fast_path;
+#[cfg(verus_keep_ghost)]
+pub mod interrupt;
 #[cfg(verus_keep_ghost)]
 pub mod memory;
 #[cfg(verus_keep_ghost)]
@@ -37,7 +41,8 @@ verus! {
 
 /// A simple call and its inputs.
 pub enum Call {
-    CreatePartition,
+    /// A child, which hv keeps the APICs of (stage B) if `apic`.
+    CreatePartition { apic: bool },
     DeletePartition { partition: PartitionId },
     GetProperty { partition: PartitionId, prop: nat },
     SetProperty { partition: PartitionId, prop: nat, value: int },
@@ -50,9 +55,13 @@ pub enum Call {
     CreateVp { vp: VpRef, run_page: Set<Frame> },
     DeleteVp { vp: VpRef },
     /// Hands the root VP's CPU to VP `vp`, with the inputs that the VMM left in its run page: the
-    /// register-page fields that it changed, `dirty`, and the vector of an event to inject, if
-    /// any.
-    DispatchVp { vp: VpRef, dirty: Regs, event: Option<nat> },
+    /// register-page fields that it changed, `dirty`, the vector of an event to inject, if any,
+    /// and whether it asks for the interrupt window, `window`. `inputs_wf` says whether those
+    /// inputs are well formed: a valid injection, windows of 0 or 1, a priority class up to 15,
+    /// and no reserved dirty bit. hv reads them only once the partition, the VP, and the calling
+    /// CPU pass its checks, so ill-formed inputs fail the call with INVALID_PARAMETER beside its
+    /// other refusals (`abi::explain::vp_explains`), not before them.
+    DispatchVp { vp: VpRef, dirty: Regs, event: Option<nat>, window: bool, inputs_wf: bool },
     /// Reads registers `ids` of VP `vp` as its register page shows them, with the fields that the
     /// VMM changed there, `dirty`.
     GetVpState { vp: VpRef, ids: Set<RegId>, dirty: Regs },
@@ -68,7 +77,19 @@ pub enum Call {
     /// with the register-page fields that the VMM changed, `dirty`, through the child's memory as
     /// the walk read it, `memory` (`translate::gva`).
     TranslateGva { vp: VpRef, gva: nat, flags: nat, dirty: Regs, memory: Map<nat, nat> },
-    AssertInterrupt { vp: VpRef, vector: nat },
+    /// Vector 2 denotes the VMM's NMI. The per-VP wire call asserts fixed interrupts as edges.
+    AssertInterrupt { vp: VpRef, vector: nat, level: bool },
+    /// Asserts the VMM's interrupt `kind` at APIC destination `destination`, logical if `logical`,
+    /// in stage B partition `partition`: level-triggered if `level`, with `vector` for a fixed or
+    /// lowest-priority interrupt (`interrupt`).
+    AssertVirtualInterrupt {
+        partition: PartitionId,
+        kind: InterruptKind,
+        level: bool,
+        logical: bool,
+        destination: u64,
+        vector: nat,
+    },
     /// Reads hv's log ring from `position` on.
     LogRead { position: nat },
     /// Reads hv's counters for `scope`.
@@ -84,6 +105,27 @@ pub enum StatsScope {
     Exits,
     /// The census of the frames that hv's frame table covers.
     Frames,
+}
+
+/// The type of an interrupt that a VMM asserts at an APIC destination in a stage B partition
+/// (TLFS `HV_INTERRUPT_TYPE`, `interrupt`).
+pub enum InterruptKind {
+    Fixed,
+    /// One of the VPs that the destination names takes it (`interrupt::lowest`).
+    LowestPriority,
+    Nmi,
+    /// A pulse of local interrupt pin `pin`, which the pin's LVT entry delivers, or, at a globally
+    /// disabled vLAPIC, the VP's INTR input (LINT0) or NMI input (LINT1).
+    Lint { pin: Pin },
+}
+
+/// The destination and interrupt carried through all the holds of one finalized 0303h call.
+pub struct InterruptRequest {
+    pub kind: InterruptKind,
+    pub vector: nat,
+    pub level: bool,
+    pub logical: bool,
+    pub dest: u64,
 }
 
 /// One rep of a rep call: an element of the call's list, with the inputs that its header gives
@@ -125,6 +167,15 @@ pub enum Output {
     /// TranslateGva's result code (hv-abi's `TranslateResult`) and guest-physical page.
     Translation { result: nat, page: nat },
     Bytes { bytes: Seq<u8> },
+    /// What DispatchVp does with a stage B VP that is halted or waits for a SIPI (`exit::Halt`):
+    /// enter it, or return at once with the window's exit, `halted`, or `interrupted`.
+    Halt { decision: crate::exit::Halt },
+    /// Model-only result of a stage B fixed assertion. The wire call has no output page.
+    Interrupt { receipt: Receipt },
+    /// What each receiver of AssertVirtualInterrupt takes, by VP index: the vector of the VMM's
+    /// event and its receipt (`interrupt::takes`). Only the wake set goes on the wire. The
+    /// empty-destination flag records when to count the call, independently of dropped receipts.
+    Interrupts { took: Map<VpIndex, (nat, Receipt)>, wake: Set<VpIndex>, empty_destination: bool },
 }
 
 /// How a call completes.
@@ -193,9 +244,7 @@ pub open spec fn hypercall(
     outcome: Outcome,
     len: nat,
 ) -> bool {
-    &&& pre.cpus.contains_key(cpu)
-    &&& pre.cpus[cpu].mode is Root
-    &&& cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0
+    &&& root_caller(pre, cpu)
     &&& match call {
         Hypercall::Simple { call } => simple(pre, post, cpu, call, outcome, len),
         Hypercall::Rep { reps, start } => rep::rep_call(pre, post, cpu, reps, start, outcome, len),
@@ -208,10 +257,18 @@ pub open spec fn hypercall(
     }
 }
 
+pub open spec fn root_caller(s: State, cpu: CpuId) -> bool {
+    &&& s.cpus.contains_key(cpu)
+    &&& s.cpus[cpu].mode is Root
+    &&& cpl(s.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0
+}
+
 /// A simple call completes. A valid call succeeds, with its effect and output, except that one
 /// that needs hv metadata may fail with `InsufficientMemory`; an invalid one fails with
-/// `Invalid`, and a status code that says why. A failed call has no effect. DispatchVp's root VP
-/// resumes only when the VP exits (`exit::to_root`), with the exit message.
+/// `Invalid`, and a status code that says why. DispatchVp runs a VP only on a CPU that can run
+/// children, and fails with FEATURE_UNAVAILABLE on the others (`unavailable`). A failed call has
+/// no effect. DispatchVp's root VP resumes only when the VP exits (`exit::to_root`), with the
+/// exit message, or at once for a stage B VP that it doesn't enter (`vp::halt_now`).
 pub open spec fn simple(
     pre: State,
     post: State,
@@ -226,6 +283,7 @@ pub open spec fn simple(
     &&& match outcome.status {
         Some(Status::Success) => {
             &&& valid(pre, call)
+            &&& call is DispatchVp ==> pre.platform.child_cpus.contains(cpu)
             &&& out.len() == 1
             &&& output(pre, call, out[0])
             &&& post == if call is DispatchVp {
@@ -234,7 +292,13 @@ pub open spec fn simple(
                 returned(effect(pre, cpu, call, out[0], len), cpu, outcome, len)
             }
         },
-        Some(Status::Invalid { code }) => !valid(pre, call) && explains(pre, call, code) && failed,
+        Some(Status::Invalid { code }) => {
+            &&& {
+                ||| !valid(pre, call) && explains(pre, call, code)
+                ||| unavailable(pre, cpu, call, code)
+            }
+            &&& failed
+        },
         Some(Status::InsufficientMemory) => valid(pre, call) && needs_memory(call) && failed,
         None => false,
     }
@@ -250,6 +314,23 @@ pub open spec fn needs_memory(call: Call) -> bool {
 #[verifier::opaque]
 pub open spec fn explains(s: State, call: Call, code: nat) -> bool {
     crate::abi::explain::call_explains(s, call, code)
+}
+
+/// Whether status `code` is DispatchVp's refusal of call `call` on CPU `cpu`, one that can't run
+/// children (`Platform::child_cpus`): FEATURE_UNAVAILABLE, once hv has found the VP's partition a
+/// finalized child and the VP's index in range, whether or not the call is otherwise valid.
+#[verifier::opaque]
+pub open spec fn unavailable(s: State, cpu: CpuId, call: Call, code: nat) -> bool {
+    match call {
+        Call::DispatchVp { vp, .. } => {
+            &&& !s.platform.child_cpus.contains(cpu)
+            &&& s.is_child(vp.partition)
+            &&& s.partitions[vp.partition].phase is Finalized
+            &&& vp.index < vp::max_vps()
+            &&& crate::abi::explain::is(code, hv_abi_verus::hypercall::status::FEATURE_UNAVAILABLE)
+        },
+        _ => false,
+    }
 }
 
 /// Whether ABI status `code` says why rep `r` isn't valid in `s`: the status of one of the rep's
@@ -274,7 +355,7 @@ pub open spec fn supported_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
 /// When simple call `call` is valid in `s`.
 pub open spec fn valid(s: State, call: Call) -> bool {
     match call {
-        Call::CreatePartition => partition::has_room(s),
+        Call::CreatePartition { apic } => partition::has_room(s) && (apic ==> s.platform.apic),
         Call::DeletePartition { partition } => partition::deletable(s, partition),
         Call::GetProperty { partition, prop } => {
             s.partitions.contains_key(partition) && s.partitions[partition].props.contains_key(prop)
@@ -295,7 +376,9 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             )
         },
         Call::FinalizePartition { partition } => {
-            partition::in_setup(s, partition) && fast_path::needs_met(s.partitions[partition])
+            &&& partition::in_setup(s, partition)
+            &&& fast_path::needs_met(s.partitions[partition])
+            &&& crate::abi::apic::ids_unique(s.partitions[partition])
         },
         Call::CreateVp { vp, run_page } => {
             &&& partition::in_setup(s, vp.partition)
@@ -304,7 +387,8 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& vp::run_page_valid(s, run_page)
         },
         Call::DeleteVp { vp } => vp::idle_child_vp(s, vp),
-        Call::DispatchVp { vp, dirty, event } => {
+        Call::DispatchVp { vp, dirty, event, window, inputs_wf } => {
+            &&& inputs_wf
             &&& vp::idle_child_vp(s, vp)
             &&& s.partitions[vp.partition].phase is Finalized
             &&& !(s.vp(vp).activity is Shutdown)
@@ -316,13 +400,17 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& vp::state_valid(
                 s.platform,
                 s.vp(vp).regs.union_prefer_right(dirty),
-                s.vp(vp).activity,
+                vp::entry_activity(s.partitions[vp.partition], s.vp(vp)),
             )
+            &&& vp::latched_valid(s, vp, dirty, event, window)
         },
         Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
         Call::SetVpState { vp, regs, activity: _ } => {
             &&& vp::idle_child_vp(s, vp)
-            &&& vp::values_valid(s.vp(vp), regs)
+            &&& vp::values_valid(
+                s.vp(vp),
+                crate::abi::apic::checked(s.partitions[vp.partition].apic, regs),
+            )
             &&& vp::page_regs_valid(s.partitions[vp.partition], regs)
         },
         Call::SetVpCpuid { vp, entries } => {
@@ -330,13 +418,19 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& s.has_vp(vp)
             &&& forall|k: CpuidKey| #[trigger]
                 entries.contains_key(k) ==> vp::cpuid_allowed(k, entries[k])
+            &&& vp::pkru_saved(s.vp(vp).cpuid.union_prefer_right(entries))
         },
         Call::GetSupportedCpuid { queries: _ } => true,
         Call::TranslateGva { vp, .. } => vp::idle_child_vp(s, vp),
-        Call::AssertInterrupt { vp, vector } => {
+        Call::AssertInterrupt { vp, vector, .. } => {
             &&& s.is_child(vp.partition)
             &&& s.has_vp(vp)
             &&& (vector == 2 || 16 <= vector <= 255)
+        },
+        Call::AssertVirtualInterrupt { partition, kind, logical, vector, .. } => {
+            &&& s.is_child(partition)
+            &&& s.partitions[partition].apic
+            &&& interrupt::input_valid(kind, logical, vector)
         },
         Call::LogRead { position: _ } => true,
         Call::Stats { scope } => match scope {
@@ -350,10 +444,11 @@ pub open spec fn valid(s: State, call: Call) -> bool {
 }
 
 /// The effect of valid simple call `call` on `s`, by the root VP on `cpu`, with output `out`.
-/// DispatchVp hands the CPU to the VP, and the CPU keeps the length of the VMCALL, `len`.
+/// DispatchVp hands the CPU to the VP, and the CPU keeps the length of the VMCALL, `len`, unless
+/// the VP sleeps in stage B and the call returns at once (`out`'s `Halt`, `vp::halt_now`).
 pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat) -> State {
     match call {
-        Call::CreatePartition => partition::create(s, out->id),
+        Call::CreatePartition { apic } => partition::create(s, out->id, apic),
         Call::DeletePartition { partition } => partition::delete(s, partition),
         Call::SetProperty { partition, prop, value } => partition::set_property(
             s,
@@ -370,15 +465,20 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
         Call::FinalizePartition { partition } => partition::finalize(s, partition),
         Call::CreateVp { vp, run_page } => vp::create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::delete(s, vp),
-        Call::DispatchVp { vp, dirty, event } => vp::dispatch(
-            vp::take_inputs(s, vp, dirty, event),
-            cpu,
-            vp,
-            len,
-        ),
+        Call::DispatchVp { vp, dirty, event, window, .. } => {
+            let t = vp::apply_latches(vp::take_inputs(s, vp, dirty, event, window), vp);
+            match out {
+                Output::Halt { decision } => vp::halt_now(t, cpu, vp, decision, len),
+                _ => vp::dispatch(t, cpu, vp, len),
+            }
+        },
         Call::SetVpState { vp, regs, activity } => vp::set_state(s, vp, regs, activity, out->value),
         Call::SetVpCpuid { vp, entries } => vp::set_cpuid(s, vp, entries),
-        Call::AssertInterrupt { vp, vector } => vp::assert_interrupt(s, vp, vector),
+        Call::AssertInterrupt { vp, vector, .. } => vp::assert_interrupt(s, vp, vector, out),
+        Call::AssertVirtualInterrupt { partition, .. } => s.with_partition(
+            partition,
+            interrupt::delivered(s.partitions[partition], partition, out->took),
+        ),
         _ => s,
     }
 }
@@ -388,9 +488,46 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
 /// hv's log and counters, which the model leaves out. A VP's TSC is the host's TSC plus its
 /// partition's offset, so GetVpState may read any TSC, and SetVpState reports the offset it sets.
 /// GetVpState reads the hypercall page's registers from the VP's partition (`vp::read_regs`).
+/// DispatchVp of a stage B VP that is halted or waits for a SIPI reports what hv does with it,
+/// once it took the VMM's inputs and applied the VP's latches (`vp::apply_latches`,
+/// `exit::halt_decision`). Only setup admits a single-state AssertVirtualInterrupt output;
+/// the finalized call relates its output to the visits instead (`interrupt::scan`).
 pub open spec fn output(s: State, call: Call, out: Output) -> bool {
     match call {
-        Call::CreatePartition => out is Partition && partition::unused(s, out->id),
+        Call::DispatchVp { vp, dirty, event, window, .. } => {
+            let u = vp::apply_latches(vp::take_inputs(s, vp, dirty, event, window), vp).vp(vp);
+            if vp::sleeps(s.partitions[vp.partition], u) {
+                out == (Output::Halt { decision: crate::exit::halt_decision(u) })
+            } else {
+                out is None
+            }
+        },
+        Call::AssertInterrupt { vp, vector, level } => if s.partitions[vp.partition].apic && vector
+            != crate::exit::NMI_VECTOR {
+            out matches Output::Interrupt { receipt } && crate::env::fixed_receipt(
+                s.vp(vp),
+                vector as u8,
+                level,
+                receipt,
+            )
+        } else {
+            out is None
+        },
+        Call::AssertVirtualInterrupt { partition, kind, level, logical, destination, vector } => {
+            let part = s.partitions[partition];
+            &&& part.phase is Setup
+            &&& out matches Output::Interrupts { took, wake, empty_destination } && {
+                &&& interrupt::results(part, kind, vector, level, logical, destination, took)
+                &&& wake == interrupt::woken(part, took)
+                &&& empty_destination == interrupt::named(
+                    part,
+                    kind,
+                    destination,
+                    logical,
+                ).is_empty()
+            }
+        },
+        Call::CreatePartition { .. } => out is Partition && partition::unused(s, out->id),
         Call::GetProperty { partition, prop } => {
             out == (Output::Value { value: s.partitions[partition].props[prop] })
         },

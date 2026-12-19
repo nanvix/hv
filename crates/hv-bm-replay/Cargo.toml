@@ -1,0 +1,25 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "hv-bm-replay"
+description = "A host replay of hv's boot checks over a bare-metal run's record of a boot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hv-abi = { path = "../hv-abi" }
+hv-bm-format = { path = "../hv-bm-format" }
+hv-boot = { path = "../hv-boot" }
+hv-iommu = { path = "../hv-iommu" }
+hv-mm = { path = "../hv-mm" }
+hv-paging = { path = "../hv-paging" }
+hv-partition = { path = "../hv-partition" }
+hv-vmx = { path = "../hv-vmx" }
+
+[lints]
+workspace = true

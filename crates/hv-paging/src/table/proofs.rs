@@ -5,6 +5,7 @@
 
 use vstd::prelude::*;
 
+use hv_hwspec::addr::PhysMem;
 use hv_hwspec::table::table_index;
 
 use super::spec::*;
@@ -12,6 +13,22 @@ use super::*;
 use crate::format::{MAX_PHYS, encodable, page_size};
 
 verus! {
+
+/// Physical memory that holds the frames of `big` with their entries holds those of `small`,
+/// which `big` holds.
+pub proof fn lemma_agrees_submap(pm: PhysMem, big: Map<u64, Seq<u64>>, small: Map<u64, Seq<u64>>)
+    requires
+        agrees(pm, big),
+        small.submap_of(big),
+    ensures
+        agrees(pm, small),
+{
+    assert forall|t: u64, i: u64|
+        #![trigger small[t][i as int]]
+        small.contains_key(t) && i < 512 implies pm(t | (i << 3)) == small[t][i as int] by {
+        assert(big[t][i as int] == small[t][i as int]);
+    }
+}
 
 /// Every index selects one of a table's 512 entries.
 pub proof fn lemma_index(va: u64, level: nat)
@@ -1986,6 +2003,111 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             self.spec_max_leaf() as nat,
             self.spec_max_phys(),
         );
+    }
+
+    /// A change that adopts frame `child` (`adopted`, which ends with `allocated`), fills it
+    /// (`filled`), and then writes one entry that keeps every entry that references a table, into
+    /// `post`, as `split` makes it: until the write, every memory holds the tree's frames with
+    /// their entries, and a synced table's history stays disciplined and growing from its current
+    /// memory.
+    pub(super) proof fn lemma_steps_link(
+        &self,
+        post: Self,
+        child: u64,
+        allocated: Map<u64, Seq<u64>>,
+        adopted: Seq<Map<u64, Seq<u64>>>,
+        filled: Seq<Map<u64, Seq<u64>>>,
+    )
+        requires
+            self.wf(),
+            post.wf(),
+            post.same_shape(self),
+            allocated.remove(child) == self.contents(),
+            adopted == self.history().push(allocated),
+            filled.len() == adopted.len() + 512,
+            filled.subrange(0, adopted.len() as int) == adopted,
+            forall|k: int|
+                adopted.len() <= k < filled.len() ==> allocated.remove(child).submap_of(
+                    #[trigger] filled[k],
+                ),
+            forall|k: int|
+                adopted.len() <= k < filled.len() ==> #[trigger] filled[k].dom() == allocated.dom(),
+            post.contents().dom() == allocated.dom(),
+            post.history() == filled.push(post.contents()),
+            self.keeps_links(post.contents()),
+        ensures
+            steps(self.history(), post.history(), self.contents(), post.contents()),
+            self.synced() ==> disciplined::<F>(
+                post.history(),
+                self.history().len() - 1,
+                self.spec_root(),
+                self.spec_levels() as nat,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            ),
+            self.synced() ==> growing(post.history(), self.history().len() - 1),
+    {
+        let n = self.history().len();
+        let h = post.history();
+        assert forall|k: int| n <= k < h.len() - 1 implies self.contents().submap_of(
+            #[trigger] h[k],
+        ) by {
+            assert(h[k] == filled[k]);
+            if k == n {
+                assert(filled[k] == adopted[k]);
+            }
+        }
+        assert forall|k: int| 0 <= k < n implies #[trigger] h[k] == self.history()[k] by {
+            assert(filled[k] == adopted[k]);
+        }
+        assert(h.subrange(0, n as int) =~= self.history());
+        // Each change but the link only adds or fills the new frame; the link keeps the tables.
+        if self.synced() {
+            self.lemma_disciplined_start();
+            assert forall|k: int| n - 1 <= k < h.len() - 1 implies #[trigger] step_ok::<F>(
+                h,
+                k,
+                self.spec_root(),
+                self.spec_levels() as nat,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            ) by {
+                if k < h.len() - 2 {
+                    if k == n - 1 {
+                        assert(h[k] == self.history()[k]);
+                    }
+                    self.lemma_step_supermap(h, k);
+                } else {
+                    self.lemma_step_core(post, h, k);
+                }
+            }
+            lemma_disciplined_extend::<F>(
+                self.history(),
+                n - 1,
+                h,
+                self.spec_root(),
+                self.spec_levels() as nat,
+                self.spec_max_leaf() as nat,
+                self.spec_max_phys(),
+            );
+            // Adopting `child` adds it, and filling it and linking it keep the frames.
+            assert forall|j: int| n - 1 <= j < h.len() - 1 implies #[trigger] h[j].dom() <= h[j
+                + 1].dom() by {
+                if j == n - 1 {
+                    assert(h[j] == self.history()[j]);
+                    assert(h[j + 1] == allocated) by {
+                        assert(filled[j + 1] == adopted[j + 1]);
+                    }
+                } else if j < filled.len() - 1 {
+                    assert(h[j] == filled[j] && h[j + 1] == filled[j + 1]);
+                    if j == n {
+                        assert(filled[j] == adopted[j]);
+                    }
+                } else {
+                    assert(h[j] == filled[j] && h[j + 1] == post.contents());
+                }
+            }
+        }
     }
 
     /// A table whose last memory is the current one has a history that's disciplined from there.

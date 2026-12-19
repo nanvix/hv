@@ -3,20 +3,22 @@
 
 use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::translate_flags;
-use hv_abi_verus::hypercall::status::UNKNOWN_REGISTER_NAME;
+use hv_abi_verus::hypercall::status::{INVALID_PARTITION_STATE, UNKNOWN_REGISTER_NAME};
 use hv_abi_verus::hypercall::{PAGE_SIZE, Status};
 use hv_abi_verus::policy::call_code::{
     GET_SUPPORTED_CPUID, SET_HYPERCALL_POLICY, SET_MSR_POLICY, SET_VP_CPUID,
 };
+use hv_abi_verus::register::register_name;
 use hv_abi_verus::run_page::register_page::DIRTY_RESERVED;
-use hv_abi_verus::vp::GET_REGISTERS_MAX;
 use hv_abi_verus::vp::call_code::{
     CREATE_VP, DELETE_VP, DISPATCH_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS,
     SET_VP_STATE,
 };
+use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
+use hv_hypercall::vmcall::VmcallRegs;
 use hv_spec::abi::code;
 use hv_spec::abi::decode::event::decode as decode_event;
 use hv_spec::abi::decode::policy::decode as decode_policy;
@@ -24,41 +26,52 @@ use hv_spec::abi::decode::policy::{
     cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
 };
 use hv_spec::abi::decode::vp::{
-    assocs, decode as decode_vp, dirty_wf, entry_valid, has_run_page, known_register,
-    names as decode_names, vp_dirty, vp_register,
+    apic_partition, assoc_reserved_zero, assocs, decode as decode_vp, dirty, dirty_wf, entry_valid,
+    folded, has_run_page, known_register, merged, names as decode_names, names_initial_id,
+    page_regs, vp_dirty, vp_register, vp_taken, written as decode_written, xmm,
 };
 use hv_spec::abi::decode::{
     Inputs, decode as abi_decode, form, generic_failure, header_vp, invalid, le_u16, le_u32,
-    malformed, value,
+    le_u64, malformed, simple, value,
 };
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
 use hv_spec::abi::encode::{reg_bytes, register_values};
 use hv_spec::abi::explain::in_use;
-use hv_spec::abi::{U64_RANGE, reg_value, value_valid as abi_value_valid};
+use hv_spec::abi::{U64_RANGE, apic, reg, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::env::runs_settle;
-use hv_spec::exit::proofs::lemma_no_page_kept;
+use hv_spec::env::{runs_settle, vps_run};
+use hv_spec::exit::keeps_page;
+use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::partition::in_setup;
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, tsc_register, values_valid};
+use hv_spec::hypercall::vp::{
+    cpuid_allowed, idle_child_vp, max_vps, page_regs_valid, pkru_saved, tsc_register, values_valid,
+};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::Regs;
 use hv_spec::prim::{CpuId, Frame, RegId, VpRef};
-use hv_spec::state::{CpuidKey, State, Vp};
+use hv_spec::state::{Activity, CpuidKey, State, Vp};
 use vstd::arithmetic::div_mod::lemma_div_denominator;
 use vstd::arithmetic::power::{lemma_pow_positive, pow};
 use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{assoc_at, entry_at, range_at, refused, result_bytes, result_status};
+use super::super::spec::{vp_checked, vp_ran};
+use super::Translated;
+use super::registers::Ran;
+use super::state::{StateRan, got, set_ran};
 use crate::partition::spec::{code_set, pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
-use crate::partition::vp::spec::{names_of, pairs_valid, regs_of, valid_all};
+use crate::partition::vp::spec::{
+    hold_failed, names_of, page_named, pairs_valid, refreshed, regs_of, set_registers, taken,
+    valid_all,
+};
 use crate::partition::{Error, Reason};
 use crate::ports::Vps;
-use crate::ports::spec::{cpuid_of, msr_set};
-use crate::ports::vps::{CpuidEntry, MAX_VPS};
+use crate::ports::spec::{apic_name, cpuid_of, msr_set};
+use crate::ports::vps::{CpuidEntry, INTERNAL_ACTIVITY_STATE, MAX_VPS};
 
 verus! {
 
@@ -162,8 +175,9 @@ pub(super) proof fn lemma_cpuid_refused(
             Reason::VpIndex => in_setup(s, v.partition) && !s.has_vp(v),
             Reason::Cpuid => exists|key: CpuidKey| #[trigger]
                 table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf != 0xd,
-            Reason::CpuidXsave => exists|key: CpuidKey| #[trigger]
-                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf == 0xd,
+            Reason::CpuidXsave => (exists|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf == 0xd) || (
+            s.has_vp(v) && !pkru_saved(s.vp(v).cpuid.union_prefer_right(table))),
             _ => false,
         },
     ensures
@@ -176,7 +190,9 @@ pub(super) proof fn lemma_cpuid_refused(
     if let Err(Error::Invalid(reason)) = r {
         let call = Call::SetVpCpuid { vp: v, entries: table };
         assert(call->entries == table);
-        if reason is Cpuid || reason is CpuidXsave {
+        if (reason is Cpuid || reason is CpuidXsave) && exists|key: CpuidKey| #[trigger]
+            table.contains_key(key) && !cpuid_allowed(key, table[key]) && (key.leaf == 0xd
+                <==> reason is CpuidXsave) {
             let key = choose|key: CpuidKey| #[trigger]
                 table.contains_key(key) && !cpuid_allowed(key, table[key]) && (key.leaf == 0xd
                     <==> reason is CpuidXsave);
@@ -230,6 +246,186 @@ pub(super) proof fn lemma_translation_bytes(
     ));
 }
 
+/// TRANSLATE_GVA from input page `p` that sets its reserved field or a reserved flag doesn't
+/// decode in `s`: it fails there with INVALID_PARAMETER, changes nothing, and writes nothing into
+/// output buffer `out_page`.
+pub(super) proof fn lemma_translate_malformed(s: State, p: Seq<u8>, out_page: Seq<u8>)
+    requires
+        le_u32(p, 12) != 0 || le_u64(p, 16) & translate_flags::RESERVED != 0,
+    ensures
+        forall|i: Inputs|
+            i.page == p && code(i.rcx) == value(TRANSLATE_GVA) ==> {
+                &&& simple_ran(
+                    s,
+                    s,
+                    #[trigger] decode_event(s, i),
+                    hv_abi_verus::hypercall::status::INVALID_PARAMETER,
+                    Output::None,
+                )
+                &&& simple_wrote(
+                    s,
+                    i,
+                    decode_event(s, i),
+                    hv_abi_verus::hypercall::status::INVALID_PARAMETER,
+                    Output::None,
+                    out_page,
+                    0,
+                )
+            },
+{
+}
+
+/// TRANSLATE_GVA from input page `p`, with no reserved field or flag set, which the table's
+/// `translate_gva` ran as it does when it succeeds (its `Ok` arm), in `lin`, with register page
+/// `page` and the child's memory as the walk read it, `memory`, giving the walk's `result` and
+/// guest-physical page `gpa`, and which then wrote the translation into output buffer `out_page`,
+/// ran as hv-spec decodes it there.
+pub(super) proof fn lemma_translated(
+    lin: State,
+    p: Seq<u8>,
+    page: Seq<u8>,
+    memory: Map<nat, nat>,
+    result: u32,
+    gpa: u64,
+    out_page: Seq<u8>,
+)
+    requires
+        le_u32(p, 12) == 0,
+        le_u64(p, 16) & translate_flags::RESERVED == 0,
+        dirty_wf(page),
+        ({
+            let call = Call::TranslateGva {
+                vp: header_vp(p),
+                gva: le_u64(p, 24) as nat,
+                flags: le_u64(p, 16) as nat,
+                dirty: dirty(page),
+                memory,
+            };
+            &&& valid(lin, call)
+            &&& output(lin, call, Output::Translation { result: result as nat, page: gpa as nat })
+        }),
+        out_page.len() >= 16,
+        out_page.take(16) == le_bytes(result as nat, 4) + le_bytes(0, 4) + le_bytes(gpa as nat, 8),
+    ensures
+        forall|i: Inputs|
+            i.page == p && i.registers == page && i.guest == memory && code(i.rcx) == value(
+                TRANSLATE_GVA,
+            ) ==> {
+                &&& simple_ran(
+                    lin,
+                    lin,
+                    #[trigger] decode_event(lin, i),
+                    hv_abi_verus::hypercall::status::SUCCESS,
+                    Output::Translation { result: result as nat, page: gpa as nat },
+                )
+                &&& simple_wrote(
+                    lin,
+                    i,
+                    decode_event(lin, i),
+                    hv_abi_verus::hypercall::status::SUCCESS,
+                    Output::Translation { result: result as nat, page: gpa as nat },
+                    out_page,
+                    16,
+                )
+            },
+{
+    lemma_pool_moves_refl(lin);
+    assert(lin.has_vp(header_vp(p)));
+}
+
+/// TRANSLATE_GVA from input page `p`, with no reserved field or flag set, whose table call failed
+/// with `e`, as the table's `translate_gva` says (its `Err` arms), in `lin`, from `pre`, on CPU
+/// `me`, with register page `page` and the child's memory as the walk read it, `memory`, ending in
+/// `post`, ran as hv-spec decodes it there, and it wrote nothing into output buffer `out_page`: a
+/// VP that a dispatch runs fails in `lin`, a malformed register page fails the decoding, and a
+/// partition or VP that doesn't exist fails in `pre`.
+pub(super) proof fn lemma_translate_failed(
+    pre: State,
+    lin: State,
+    post: State,
+    me: CpuId,
+    e: Error,
+    p: Seq<u8>,
+    page: Seq<u8>,
+    memory: Map<nat, nat>,
+    out_page: Seq<u8>,
+)
+    requires
+        le_u32(p, 12) == 0,
+        le_u64(p, 16) & translate_flags::RESERVED == 0,
+        ({
+            let v = header_vp(p);
+            match e {
+                Error::Invalid(Reason::Parameter) => {
+                    &&& lin == post
+                    &&& !dirty_wf(page)
+                    &&& refreshed(pre, post, v)
+                    &&& post.is_child(v.partition)
+                },
+                _ => {
+                    &&& post == pre
+                    &&& dirty_wf(page)
+                    &&& match e {
+                        Error::Invalid(Reason::Partition) => lin == pre && !pre.is_child(
+                            v.partition,
+                        ),
+                        Error::Invalid(Reason::VpIndex) => lin == pre && pre.is_child(v.partition)
+                            && !pre.has_vp(v),
+                        Error::Invalid(Reason::VpState) => hold_failed(pre, lin, v, me),
+                        _ => false,
+                    }
+                },
+            }
+        }),
+    ensures
+        forall|i: Inputs|
+            i.page == p && i.registers == page && i.guest == memory && code(i.rcx) == value(
+                TRANSLATE_GVA,
+            ) ==> {
+                &&& simple_ran(
+                    lin,
+                    if e == Error::Invalid(Reason::VpState) {
+                        lin
+                    } else {
+                        post
+                    },
+                    #[trigger] decode_event(lin, i),
+                    crate::dispatch::spec::status(e),
+                    Output::None,
+                )
+                &&& simple_wrote(
+                    lin,
+                    i,
+                    decode_event(lin, i),
+                    crate::dispatch::spec::status(e),
+                    Output::None,
+                    out_page,
+                    0,
+                )
+            },
+{
+    let v = header_vp(p);
+    let call = Call::TranslateGva {
+        vp: v,
+        gva: le_u64(p, 24) as nat,
+        flags: le_u64(p, 16) as nat,
+        dirty: if has_run_page(lin, v) {
+            dirty(page)
+        } else {
+            Map::empty()
+        },
+        memory,
+    };
+    if e == Error::Invalid(Reason::VpState) {
+        assert(lin.has_vp(v) && dirty_wf(page));
+        lemma_ran(lin, lin, call, Err(e));
+    } else if e == Error::Invalid(Reason::Parameter) {
+        assert(lin.has_vp(v));
+    } else {
+        lemma_ran(pre, post, call, Err(e));
+    }
+}
+
 /// The MSRs of the first `n` ranges of `ranges`, which are the first `n` ranges of policy input
 /// page `p`, are the MSRs of the page's first `n` ranges.
 pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat)
@@ -277,25 +473,6 @@ pub(super) proof fn lemma_cpuid_entries(p: Seq<u8>, entries: Seq<CpuidEntry>, n:
         lemma_cpuid_entries(p, entries, (n - 1) as nat);
         assert(entries.take(n as int).drop_last() =~= entries.take(n - 1));
     }
-}
-
-/// The bytes of `v`, lowest first, are hv-spec's 4 little-endian bytes of `v`.
-pub(super) proof fn lemma_le_u32_bytes(v: u32)
-    ensures
-        seq![v as u8, (v >> 8u32) as u8, (v >> 16u32) as u8, (v >> 24u32) as u8] == le_bytes(
-            v as nat,
-            4,
-        ),
-{
-    reveal_with_fuel(le_bytes, 5);
-    assert(v as u8 == (v % 256) as u8) by (bit_vector);
-    assert((v >> 8u32) as u8 == (v / 256 % 256) as u8) by (bit_vector);
-    assert((v >> 16u32) as u8 == (v / 256 / 256 % 256) as u8) by (bit_vector);
-    assert((v >> 24u32) as u8 == (v / 256 / 256 / 256 % 256) as u8) by (bit_vector);
-    assert(seq![v as u8, (v >> 8u32) as u8, (v >> 16u32) as u8, (v >> 24u32) as u8] =~= le_bytes(
-        v as nat,
-        4,
-    ));
 }
 
 /// GET_SUPPORTED_CPUID's results take 16 bytes each.
@@ -426,22 +603,60 @@ pub(super) proof fn lemma_names(p: Seq<u8>, names: Seq<u32>, n: nat)
     }
 }
 
-/// The registers that the register calls name for VP `v` in `s` are v0's: hv keeps no child's
-/// hypercall page (hv-spec's `lemma_no_page_kept`), whose registers a VP could name otherwise.
-pub(super) proof fn lemma_vp_registers(s: State, v: VpRef)
+/// VP `v`'s partition, a stage A one in `pre`, is still one in `lin`, `pre` once other CPUs ran,
+/// since runs change only VPs, so the decoding's and the validity's stage B branches fall away.
+pub(super) proof fn lemma_vp_stage_a(pre: State, lin: State, v: VpRef, me: CpuId)
+    requires
+        !apic_partition(pre, v),
+        runs_settle(pre, lin, me),
+    ensures
+        !apic_partition(lin, v),
+        lin.partitions.contains_key(v.partition) ==> !lin.partitions[v.partition].apic,
+{
+    if lin.partitions.contains_key(v.partition) {
+        assert(vps_run(pre.partitions[v.partition], lin.partitions[v.partition]));
+    }
+}
+
+/// The registers that the register calls name for VP `v` in `s`: v0's; IA32_APIC_BASE,
+/// `InitialApicId`, and the PIC origin if `v`'s partition is a stage B child, as `apic` says; and
+/// the synthetic MSRs' of `v`'s partition, a child, while hv keeps their page, as `kept` says of the
+/// hypercall page and the reference TSC page. The root is a stage A partition (hv-spec's
+/// `inv_root`), so `apic` says whether `v`'s partition is a stage B one.
+pub(super) proof fn lemma_vp_registers_named(s: State, v: VpRef, kept: (bool, bool), apic: bool)
     requires
         inv(s),
+        kept == (
+            s.is_child(v.partition) && keeps_page(s.partitions[v.partition]),
+            s.is_child(v.partition) && keeps_tsc_page(s.partitions[v.partition]),
+        ),
+        apic == (s.is_child(v.partition) && s.partitions[v.partition].apic),
     ensures
-        forall|n: nat| #[trigger] vp_register(s, v, n) == known_register(n),
+        apic == apic_partition(s, v),
+        forall|n: nat| #[trigger]
+            vp_register(s, v, n) == (known_register(n) || (apic && apic_name(n)) || page_named(
+                kept,
+                n,
+            )),
 {
-    if s.is_child(v.partition) {
-        lemma_no_page_kept(s, v.partition);
+}
+
+/// The registers that the register calls name for VP `v` stay the same while other CPUs run VPs:
+/// runs change only VPs, not the partitions or their MSR policies.
+pub(super) proof fn lemma_vp_registers_settle(pre: State, lin: State, v: VpRef, me: CpuId)
+    requires
+        runs_settle(pre, lin, me),
+    ensures
+        forall|n: nat| #[trigger] vp_register(lin, v, n) == vp_register(pre, v, n),
+{
+    if pre.partitions.contains_key(v.partition) {
+        assert(vps_run(pre.partitions[v.partition], lin.partitions[v.partition]));
     }
 }
 
 /// GET_VP_REGISTERS' decoding in `s` of input `i`, whose count is at most `GET_REGISTERS_MAX` and
-/// whose names are v0's: invalid for a malformed register page of a VP with a run page, and
-/// otherwise a read of the names' registers, with the register page's dirty ones.
+/// whose names are its VP's registers: invalid for a malformed register page of a VP with a run
+/// page, and otherwise a read of the names' registers, with the register page's dirty ones.
 pub open spec fn get_registers_call(s: State, i: Inputs) -> Hypercall {
     let v = header_vp(i.page);
     if has_run_page(s, v) && !dirty_wf(i.registers) {
@@ -479,18 +694,235 @@ pub(super) proof fn lemma_get_registers_unknown(s: State, i: Inputs, k: int)
 {
 }
 
-/// GET_VP_REGISTERS whose names are all v0's decodes as `get_registers_call`.
+/// GET_VP_REGISTERS whose names are all its VP's registers decodes as `get_registers_call`.
 pub(super) proof fn lemma_get_registers_known(s: State, i: Inputs)
     requires
         code(i.rcx) == value(GET_VP_REGISTERS),
         le_u32(i.page, 12) <= GET_REGISTERS_MAX,
         forall|k: int|
-            0 <= k < le_u32(i.page, 12) ==> known_register(
+            0 <= k < le_u32(i.page, 12) ==> vp_register(
+                s,
+                header_vp(i.page),
                 #[trigger] le_u32(i.page, 16 + 4 * k) as nat,
             ),
     ensures
         decode_vp(s, i) == get_registers_call(s, i),
 {
+}
+
+/// SET_VP_REGISTERS' decoding in `s` of input `i`, whose count is at most `SET_REGISTERS_MAX`,
+/// whose `RegisterAssoc`s have zero reserved fields, and whose names are its VP's registers:
+/// invalid for a malformed register page of a VP with a run page, and otherwise a write of the
+/// entries' registers (`written`) over the register page's dirty ones.
+pub open spec fn set_registers_call(s: State, i: Inputs) -> Hypercall {
+    let v = header_vp(i.page);
+    let regs = decode_written(s.vp(v), i.page, le_u32(i.page, 12) as nat);
+    if has_run_page(s, v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else {
+        Hypercall::Simple {
+            call: Call::SetVpState {
+                vp: v,
+                regs: merged(s.vp(v), vp_taken(s, i, v), regs),
+                activity: if regs.contains_key(reg(register_name::INTERNAL_ACTIVITY_STATE)) {
+                    Activity::Active
+                } else {
+                    s.vp(v).activity
+                },
+            },
+        }
+    }
+}
+
+/// SET_VP_REGISTERS with more entries than `SET_REGISTERS_MAX`, or whose entry `k` has a reserved
+/// field that isn't zero, doesn't decode.
+pub(super) proof fn lemma_set_registers_invalid(s: State, i: Inputs, k: int)
+    requires
+        code(i.rcx) == value(SET_VP_REGISTERS),
+        le_u32(i.page, 12) > SET_REGISTERS_MAX || (0 <= k < le_u32(i.page, 12)
+            && !assoc_reserved_zero(i.page, 16 + 32 * k)),
+    ensures
+        decode_vp(s, i) == invalid(i),
+{
+}
+
+/// SET_VP_REGISTERS whose entries are well formed but whose entry `k` doesn't name one of its VP's
+/// registers fails with `UNKNOWN_REGISTER_NAME`.
+pub(super) proof fn lemma_set_registers_unknown(s: State, i: Inputs, k: int)
+    requires
+        code(i.rcx) == value(SET_VP_REGISTERS),
+        0 <= k < le_u32(i.page, 12) <= SET_REGISTERS_MAX,
+        forall|j: int|
+            0 <= j < le_u32(i.page, 12) ==> #[trigger] assoc_reserved_zero(i.page, 16 + 32 * j),
+        !vp_register(s, header_vp(i.page), le_u32(i.page, 16 + 32 * k) as nat),
+    ensures
+        decode_vp(s, i) == malformed(i.rcx, UNKNOWN_REGISTER_NAME),
+{
+}
+
+/// SET_VP_REGISTERS whose entries are well formed and name its VP's registers decodes as
+/// `set_registers_call`, for a VP of a stage A partition, which v0's rules govern.
+pub(super) proof fn lemma_set_registers_known(s: State, i: Inputs)
+    requires
+        code(i.rcx) == value(SET_VP_REGISTERS),
+        le_u32(i.page, 12) <= SET_REGISTERS_MAX,
+        forall|j: int|
+            0 <= j < le_u32(i.page, 12) ==> #[trigger] assoc_reserved_zero(i.page, 16 + 32 * j),
+        forall|j: int|
+            0 <= j < le_u32(i.page, 12) ==> vp_register(
+                s,
+                header_vp(i.page),
+                #[trigger] le_u32(i.page, 16 + 32 * j) as nat,
+            ),
+        !apic_partition(s, header_vp(i.page)),
+    ensures
+        decode_vp(s, i) == set_registers_call(s, i),
+{
+}
+
+/// SET_VP_REGISTERS' decoding in `s` of input `i` for a VP of a stage B partition, whose count is
+/// at most `SET_REGISTERS_MAX`, whose `RegisterAssoc`s have zero reserved fields, and whose names
+/// are its VP's registers: invalid for a malformed register page of a VP with a run page;
+/// INVALID_PARTITION_STATE for an idle VP of a finalized child if an entry names
+/// `InitialApicId`; and otherwise the write that the entries' fold gives (`folded`) over the
+/// register page's dirty ones, or, if the fold fails, one that fails with INVALID_REGISTER_VALUE
+/// (`apic::INVALID`).
+pub open spec fn apic_set_call(s: State, i: Inputs) -> Hypercall {
+    let v = header_vp(i.page);
+    let count = le_u32(i.page, 12) as nat;
+    let low = vp_taken(s, i, v);
+    if has_run_page(s, v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else if idle_child_vp(s, v) && names_initial_id(i.page, count) && !in_setup(s, v.partition) {
+        malformed(i.rcx, INVALID_PARTITION_STATE)
+    } else {
+        match folded(s.vp(v), i.page, count) {
+            Some((w, activity)) => simple(
+                Call::SetVpState { vp: v, regs: merged(s.vp(v), low, w), activity },
+            ),
+            None => simple(
+                Call::SetVpState {
+                    vp: v,
+                    regs: merged(s.vp(v), low, map![apic::INVALID => 0]),
+                    activity: s.vp(v).activity,
+                },
+            ),
+        }
+    }
+}
+
+/// SET_VP_REGISTERS whose entries are well formed and name its VP's registers decodes as
+/// `apic_set_call`, for a VP of a stage B partition.
+pub(super) proof fn lemma_apic_set_known(s: State, i: Inputs)
+    requires
+        code(i.rcx) == value(SET_VP_REGISTERS),
+        le_u32(i.page, 12) <= SET_REGISTERS_MAX,
+        forall|j: int|
+            0 <= j < le_u32(i.page, 12) ==> #[trigger] assoc_reserved_zero(i.page, 16 + 32 * j),
+        forall|j: int|
+            0 <= j < le_u32(i.page, 12) ==> vp_register(
+                s,
+                header_vp(i.page),
+                #[trigger] le_u32(i.page, 16 + 32 * j) as nat,
+            ),
+        apic_partition(s, header_vp(i.page)),
+    ensures
+        decode_vp(s, i) == apic_set_call(s, i),
+{
+}
+
+/// Registers `first` to `first + n - 1` are the ones that `page_regs` gives.
+proof fn lemma_page_regs_names(p: Seq<u8>, first: RegId, n: nat, off: int, width: int)
+    ensures
+        forall|k: RegId| #[trigger]
+            page_regs(p, first, n, off, width).contains_key(k) ==> first <= k < first + n,
+    decreases n,
+{
+    if n > 0 {
+        let m = (n - 1) as nat;
+        lemma_page_regs_names(p, first, m, off, width);
+        assert(page_regs(p, first, n, off, width).dom() =~= page_regs(
+            p,
+            first,
+            m,
+            off,
+            width,
+        ).dom().insert(first + m));
+    }
+}
+
+/// The registers that a call takes from register page `p` for VP `vp` (`decode::vp::taken`), the
+/// page's fields and the interrupt state that a dirty RIP takes, are none that stage B's decoding
+/// folds (`abi::apic::folded_name`), so a stage B call's validity checks them one by one, as the
+/// register and state calls' lemmas need.
+pub(super) proof fn lemma_page_unfolded(p: Seq<u8>, vp: Vp)
+    ensures
+        forall|n: RegId| #[trigger]
+            hv_spec::abi::decode::vp::taken(p, vp).contains_key(n) ==> !apic::folded_name(n),
+{
+    lemma_page_regs_names(p, reg(register_name::RAX), 16, 8, 8);
+    lemma_page_regs_names(p, reg(register_name::RIP), 1, 136, 8);
+    lemma_page_regs_names(p, reg(register_name::RFLAGS), 1, 144, 8);
+    lemma_page_regs_names(p, xmm(0), 6, 160, 16);
+    lemma_page_regs_names(p, reg(register_name::ES), 6, 256, 16);
+}
+
+/// SET_VP_REGISTERS' table call that refuses a value, or a hypercall MSR that the child can't take
+/// (`Reason::RegisterValue`), as its contract says, refuses `call`, the call that hv-spec
+/// decodes in `lin` for VP `v` of a stage A partition from the `count` entries of input page `p`,
+/// which `pairs` holds, over the dirty fields `low` that it takes from register page `page`.
+pub(super) proof fn lemma_set_registers_refused<V: Vps>(
+    lin: State,
+    v: VpRef,
+    p: Seq<u8>,
+    count: nat,
+    pairs: Seq<(u32, u128)>,
+    page: Seq<u8>,
+    low: Regs,
+    call: Call,
+)
+    requires
+        forall|vp: Vp, regs: Regs| #[trigger]
+            values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        pairs.len() == count,
+        forall|j: int| 0 <= j < count ==> #[trigger] pairs[j] == assoc_at(p, j),
+        regs_of(pairs) == assocs(p, count),
+        lin.is_child(v.partition),
+        lin.has_vp(v),
+        !lin.partitions[v.partition].apic,
+        low == taken::<V>(dirty(page), lin.vp(v)),
+        call == (Call::SetVpState {
+            vp: v,
+            regs: merged(lin.vp(v), low, decode_written(lin.vp(v), p, count)),
+            activity: if decode_written(lin.vp(v), p, count).contains_key(
+                INTERNAL_ACTIVITY_STATE as nat,
+            ) {
+                Activity::Active
+            } else {
+                lin.vp(v).activity
+            },
+        }),
+        ({
+            let regs = set_registers::<V>(lin, v, regs_of(pairs), dirty(page))->regs;
+            !(pairs_valid::<V>(lin.vp(v).cpuid, pairs) && valid_all::<V>(lin.vp(v).cpuid, low)
+                && values_valid(lin.vp(v), regs) && page_regs_valid(
+                lin.partitions[v.partition],
+                regs,
+            ))
+        }),
+    ensures
+        !valid(lin, call) && refused(lin, call, Reason::RegisterValue),
+{
+    let regs = decode_written(lin.vp(v), p, count);
+    lemma_pairs_valid::<V>(lin.vp(v), p, pairs, count);
+    hv_spec::abi::decode::vp::lemma_written(lin.vp(v), p, count);
+    hv_spec::abi::decode::vp::lemma_merged(lin.vp(v), low, regs);
+    if pairs_valid::<V>(lin.vp(v).cpuid, pairs) && valid_all::<V>(lin.vp(v).cpuid, low) {
+        assert(regs == assocs(p, count));
+        assert(call == set_registers::<V>(lin, v, regs_of(pairs), dirty(page)));
+    } else {
+        assert(!values_valid(lin.vp(v), call->regs));
+    }
 }
 
 /// The registers that the first `n` of `pairs` give, which are the first `n` `RegisterAssoc`s of
@@ -687,6 +1119,285 @@ pub(super) proof fn lemma_vp_ran(
         hv_spec::abi::decode::root_ram(s, f) == hv_spec::abi::decode::root_ram(pre, f) by {}
     assert(generic_failure(s, w) == generic_failure(pre, w));
     assert(abi_decode(s, w) == hc);
+}
+
+/// The inputs of a policy call (class 4) with VMCALL registers `regs` and input page `input`: the
+/// calls read no state, control or register page, and no guest memory.
+pub(super) open spec fn policy_inputs(regs: VmcallRegs, input: Seq<u8>) -> Inputs {
+    Inputs {
+        rcx: regs.rcx as nat,
+        rdx: regs.rdx as nat,
+        r8: regs.r8 as nat,
+        page: input,
+        state: Seq::empty(),
+        control: Seq::empty(),
+        registers: Seq::empty(),
+        guest: Map::empty(),
+    }
+}
+
+/// A policy call's run `r` (class 4), whose VMCALL registers `regs` passed the generic checks in
+/// `pre`, from CPU `cpu`, with input page `input`, which left `output` in the output buffer, ran
+/// as `vp_call` says (`vp_ran`): it ran from `pre` as the class's decoding says (`decode_policy`).
+/// Its contract names no other class's decoding, so `policy_call`'s proof doesn't unfold them.
+pub(super) proof fn lemma_policy_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>),
+)
+    requires
+        inv(pre),
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) / 0x100 == 4,
+        r.1 <= PAGE_SIZE,
+        r.4@ == pre,
+        r.5@ == r.2@,
+        simple_ran(pre, r.2@, decode_policy(policy_inputs(regs, input)), r.0, r.3@),
+        simple_wrote(
+            pre,
+            policy_inputs(regs, input),
+            decode_policy(policy_inputs(regs, input)),
+            r.0,
+            r.3@,
+            output,
+            r.1 as nat,
+        ),
+    ensures
+        vp_ran(pre, cpu, regs, input, output, r),
+{
+    let w = policy_inputs(regs, input);
+    hv_spec::env::proofs::lemma_runs_settle_refl(pre, cpu);
+    lemma_vp_codes(pre, w);
+    lemma_vp_ran(pre, pre, r.2@, cpu, w, decode_policy(w), r.0, r.3@, output, r.1 as nat);
+}
+
+/// `lemma_policy_ran` for the policy calls that write no output, SET_VP_CPUID, SET_MSR_POLICY and
+/// SET_HYPERCALL_POLICY, whatever output buffer `output` holds.
+pub(super) proof fn lemma_policy_set_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>),
+)
+    requires
+        inv(pre),
+        vp_checked(pre, regs),
+        ({
+            let c = code(regs.rcx as nat);
+            ||| c == value(SET_VP_CPUID)
+            ||| c == value(SET_MSR_POLICY)
+            ||| c == value(SET_HYPERCALL_POLICY)
+        }),
+        r.1 == 0,
+        r.3@ == Output::None,
+        r.4@ == pre,
+        r.5@ == r.2@,
+        simple_ran(pre, r.2@, decode_policy(policy_inputs(regs, input)), r.0, Output::None),
+    ensures
+        vp_ran(pre, cpu, regs, input, output, r),
+{
+    lemma_no_output(pre, policy_inputs(regs, input), r.0, Output::None, output);
+    lemma_policy_ran(pre, cpu, regs, input, output, r);
+}
+
+/// GET_VP_STATE's run `r` (`state::got`), whose VMCALL registers `regs` passed the generic checks
+/// in `pre`, from CPU `cpu`, with input page `input`, which left `output` in the output buffer, ran
+/// as `vp_call` says (`vp_ran`).
+pub(super) proof fn lemma_got_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: StateRan,
+)
+    requires
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) == value(GET_VP_STATE),
+        r.1 <= PAGE_SIZE,
+        runs_settle(pre, r.4@, cpu),
+        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        got(input, output, r),
+    ensures
+        vp_ran(pre, cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5)),
+{
+    let w = state_inputs(regs, input, r);
+    lemma_vp_ran(pre, r.4@, r.5@, cpu, w, decode_vp(r.4@, w), r.0, r.3@, output, r.1 as nat);
+}
+
+/// SET_VP_STATE's run `r` (`state::set_ran`), whose VMCALL registers `regs` passed the generic
+/// checks in `pre`, from CPU `cpu`, with input page `input`, ran as `vp_call` says (`vp_ran`),
+/// whatever output buffer `output` holds, since the call writes no output.
+pub(super) proof fn lemma_set_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: StateRan,
+)
+    requires
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) == value(SET_VP_STATE),
+        r.1 == 0,
+        runs_settle(pre, r.4@, cpu),
+        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        set_ran(input, r),
+    ensures
+        vp_ran(pre, cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5)),
+{
+    let w = state_inputs(regs, input, r);
+    lemma_no_output(r.4@, w, r.0, r.3@, output);
+    lemma_vp_ran(pre, r.4@, r.5@, cpu, w, decode_vp(r.4@, w), r.0, r.3@, output, 0);
+}
+
+/// GET_VP_REGISTERS' run `r` (`registers::get_vp_registers_call`), whose VMCALL registers `regs`
+/// passed the generic checks in `pre`, from CPU `cpu`, with input page `input`, which left `output`
+/// in the output buffer, ran as `vp_call` says (`vp_ran`).
+pub(super) proof fn lemma_registers_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: Ran,
+)
+    requires
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) == value(GET_VP_REGISTERS),
+        r.1 <= PAGE_SIZE,
+        runs_settle(pre, r.4@, cpu),
+        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        forall|i: Inputs|
+            i.page == input && i.registers == r.6@ && code(i.rcx) == value(GET_VP_REGISTERS) ==> {
+                &&& simple_ran(r.4@, r.5@, #[trigger] decode_vp(r.4@, i), r.0, r.3@)
+                &&& simple_wrote(r.4@, i, decode_vp(r.4@, i), r.0, r.3@, output, r.1 as nat)
+            },
+    ensures
+        vp_ran(pre, cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5)),
+{
+    let w = Inputs {
+        rcx: regs.rcx as nat,
+        rdx: regs.rdx as nat,
+        r8: regs.r8 as nat,
+        page: input,
+        state: Seq::empty(),
+        control: Seq::empty(),
+        registers: r.6@,
+        guest: Map::empty(),
+    };
+    lemma_vp_ran(pre, r.4@, r.5@, cpu, w, decode_vp(r.4@, w), r.0, r.3@, output, r.1 as nat);
+}
+
+/// TRANSLATE_GVA's run `r` (`translate_gva_call`), whose VMCALL registers `regs` passed the generic
+/// checks in `pre`, from CPU `cpu`, with input page `input`, which left `output` in the output
+/// buffer, ran as `vp_call` says (`vp_ran`).
+pub(super) proof fn lemma_translate_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: Translated,
+)
+    requires
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) == value(TRANSLATE_GVA),
+        r.1 <= PAGE_SIZE,
+        runs_settle(pre, r.4@, cpu),
+        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        forall|i: Inputs|
+            i.page == input && i.registers == r.6@ && i.guest == r.7@ && code(i.rcx) == value(
+                TRANSLATE_GVA,
+            ) ==> {
+                &&& simple_ran(r.4@, r.5@, #[trigger] decode_event(r.4@, i), r.0, r.3@)
+                &&& simple_wrote(r.4@, i, decode_event(r.4@, i), r.0, r.3@, output, r.1 as nat)
+            },
+    ensures
+        vp_ran(pre, cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5)),
+{
+    let w = Inputs {
+        rcx: regs.rcx as nat,
+        rdx: regs.rdx as nat,
+        r8: regs.r8 as nat,
+        page: input,
+        state: Seq::empty(),
+        control: Seq::empty(),
+        registers: r.6@,
+        guest: r.7@,
+    };
+    lemma_vp_ran(pre, r.4@, r.5@, cpu, w, decode_event(r.4@, w), r.0, r.3@, output, r.1 as nat);
+}
+
+/// ASSERT_INTERRUPT's run (`assert_interrupt_call`), with status `st`, which took effect in `lin`
+/// and left `post` with output `out`, whose VMCALL registers `regs` passed the generic checks in
+/// `pre`, from CPU `cpu`, with input page `input`, ran as `vp_call` says (`vp_ran`), whatever output
+/// buffer `output` holds, since the call writes no output.
+pub(super) proof fn lemma_interrupt_ran(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    st: Status,
+    post: State,
+    lin: State,
+    out: Output,
+)
+    requires
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) == value(ASSERT_INTERRUPT),
+        runs_settle(pre, lin, cpu),
+        forall|i: Inputs|
+            i.page == input && code(i.rcx) == value(ASSERT_INTERRUPT) ==> simple_ran(
+                lin,
+                post,
+                #[trigger] decode_event(lin, i),
+                st,
+                out,
+            ),
+    ensures
+        vp_ran(
+            pre,
+            cpu,
+            regs,
+            input,
+            output,
+            (st, 0, Ghost(post), Ghost(out), Ghost(lin), Ghost(post)),
+        ),
+{
+    let w = Inputs {
+        rcx: regs.rcx as nat,
+        rdx: regs.rdx as nat,
+        r8: regs.r8 as nat,
+        page: input,
+        state: Seq::empty(),
+        control: Seq::empty(),
+        registers: Seq::empty(),
+        guest: Map::empty(),
+    };
+    lemma_no_output(lin, w, st, out, output);
+    lemma_vp_ran(pre, lin, post, cpu, w, decode_event(lin, w), st, out, output, 0);
+}
+
+/// The inputs of a state call with VMCALL registers `regs` and input page `input`, with the
+/// registers and the state copy that its run `r` read.
+spec fn state_inputs(regs: VmcallRegs, input: Seq<u8>, r: StateRan) -> Inputs {
+    Inputs {
+        rcx: regs.rcx as nat,
+        rdx: regs.rdx as nat,
+        r8: regs.r8 as nat,
+        page: input,
+        state: r.7@,
+        control: Seq::empty(),
+        registers: r.6@,
+        guest: Map::empty(),
+    }
 }
 
 /// The VP calls without an output page, or whose decoding fails, write no output bytes, whatever

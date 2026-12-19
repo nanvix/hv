@@ -4,10 +4,67 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::hypercall::spec::drop_frame;
 use crate::invariant::*;
 use crate::state::proofs::*;
 
 verus! {
+
+/// A deposit of root frame `f` drops it from the root's space and identity domain, and keeps
+/// what `inv_root` says of the frame of all ones and of the hidden functions' ECAM pages.
+proof fn lemma_root_deposit(s: State, f: Frame)
+    requires
+        inv_root(s),
+        s.frames.contains_key(f),
+        s.frames[f] is Root,
+    ensures
+        ({
+            let frames = s.frames.insert(f, FrameState::HvPool { user: None });
+            &&& root_space(frames, s.platform) == drop_frame(root_space(s.frames, s.platform), f)
+            &&& root_domain(frames, s.platform) == drop_frame(root_domain(s.frames, s.platform), f)
+            &&& s.platform.ones matches Some(o) ==> frames.contains_key(o) && frames[o] is Reserved
+            &&& forall|h: Frame| #[trigger]
+                hidden_pages(s.platform).contains(h) ==> frames.contains_key(h) && frames[h] is Hv
+        }),
+{
+    let frames = s.frames.insert(f, FrameState::HvPool { user: None });
+    assert(root_space(frames, s.platform) =~= drop_frame(root_space(s.frames, s.platform), f));
+    assert(root_domain(frames, s.platform) =~= drop_frame(root_domain(s.frames, s.platform), f));
+}
+
+/// A withdrawal of pool frame `f` adds it to the root's space and identity domain, and keeps
+/// what `inv_root` says of the frame of all ones and of the hidden functions' ECAM pages.
+proof fn lemma_root_withdraw(s: State, f: Frame)
+    requires
+        inv_root(s),
+        s.frames.contains_key(f),
+        s.frames[f] is HvPool,
+    ensures
+        ({
+            let frames = s.frames.insert(f, FrameState::Root);
+            &&& root_space(frames, s.platform) == root_space(s.frames, s.platform).insert(
+                f,
+                Mapping { frame: f, perms: Perms::all() },
+            )
+            &&& root_domain(frames, s.platform) == root_domain(s.frames, s.platform).insert(
+                f,
+                Mapping { frame: f, perms: Perms::dma() },
+            )
+            &&& s.platform.ones matches Some(o) ==> frames.contains_key(o) && frames[o] is Reserved
+            &&& forall|h: Frame| #[trigger]
+                hidden_pages(s.platform).contains(h) ==> frames.contains_key(h) && frames[h] is Hv
+        }),
+{
+    let frames = s.frames.insert(f, FrameState::Root);
+    assert(root_space(frames, s.platform) =~= root_space(s.frames, s.platform).insert(
+        f,
+        Mapping { frame: f, perms: Perms::all() },
+    ));
+    assert(root_domain(frames, s.platform) =~= root_domain(s.frames, s.platform).insert(
+        f,
+        Mapping { frame: f, perms: Perms::dma() },
+    ));
+}
 
 pub proof fn lemma_deposit(s: State, f: Frame)
     requires
@@ -17,12 +74,16 @@ pub proof fn lemma_deposit(s: State, f: Frame)
         inv(deposit(s, f)),
 {
     let t = deposit(s, f);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_outside(s, t);
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.cpus.dom() =~= s.cpus.dom());
-    assert(t.aspace(ROOT) =~= root_identity(t.frames, Perms::all()));
-    assert(t.domains[ROOT_DOMAIN].map =~= root_identity(t.frames, Perms::dma()));
+    lemma_root_deposit(s, f);
+    assert(t.aspace(ROOT) == root_space(t.frames, t.platform));
+    assert(t.domains[ROOT_DOMAIN].map == root_domain(t.frames, t.platform));
     lemma_shared_kept(s, t);
     lemma_children_kept(s, t);
     assert forall|c: CpuId, p: PartitionId|
@@ -39,11 +100,15 @@ pub proof fn lemma_withdraw(s: State, f: Frame)
         inv(withdraw(s, f)),
 {
     let t = withdraw(s, f);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.domains.dom() =~= s.domains.dom());
-    assert(t.aspace(ROOT) =~= root_identity(t.frames, Perms::all()));
-    assert(t.domains[ROOT_DOMAIN].map =~= root_identity(t.frames, Perms::dma()));
+    lemma_root_withdraw(s, f);
+    assert(t.aspace(ROOT) == root_space(t.frames, t.platform));
+    assert(t.domains[ROOT_DOMAIN].map == root_domain(t.frames, t.platform));
     lemma_shared_kept(s, t);
 }
 
@@ -56,6 +121,9 @@ pub proof fn lemma_map(s: State, p: PartitionId, g: Gfn, f: Frame, perms: Perms)
 {
     let a = s.aspace(p);
     let t = map(s, p, g, f, perms);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_outside(s, t);
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
@@ -70,8 +138,7 @@ pub proof fn lemma_map(s: State, p: PartitionId, g: Gfn, f: Frame, perms: Perms)
             assert(s.aspace(q).contains_key(x) && s.aspace(q)[x] == t.aspace(q)[x]);
         }
     }
-    lemma_root_identity_eq(s.frames, t.frames, Perms::all());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::dma());
+    lemma_root_kept(s, t.frames);
     assert forall|h: Frame| #[trigger]
         t.frames.contains_key(h) && t.frames[h] is Shared implies t.cpu_reaches(
         t.frames[h]->child,
@@ -109,13 +176,15 @@ pub proof fn lemma_unmap(s: State, p: PartitionId, g: Gfn)
 {
     let a = s.aspace(p);
     let t = unmap(s, p, g);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_kept(s, t);
     lemma_outside_large(s, p, g);
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.cpus.dom() =~= s.cpus.dom());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::all());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::dma());
+    lemma_root_kept(s, t.frames);
     assert forall|f: Frame| #[trigger]
         t.frames.contains_key(f) && t.frames[f] is Shared implies t.cpu_reaches(
         t.frames[f]->child,
@@ -181,6 +250,9 @@ pub proof fn lemma_protect(s: State, p: PartitionId, g: Gfn, perms: Perms)
 {
     let a = s.aspace(p);
     let t = protect(s, p, g, perms);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_kept(s, t);
     lemma_outside_large(s, p, g);
     assert forall|q: PartitionId, x: Gfn|
@@ -388,6 +460,9 @@ pub proof fn lemma_map_large(s: State, p: PartitionId, g: Gfn, f: Frame, perms: 
 
     let a = s.aspace(p);
     let t = map_large(s, p, g, f, perms);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_outside(s, t);
     let b = t.aspace(p);
     // The page's guest frames translate to the frames from `f`; the other translations stay.
@@ -405,8 +480,7 @@ pub proof fn lemma_map_large(s: State, p: PartitionId, g: Gfn, f: Frame, perms: 
     }
     assert(t.frames.dom() =~= s.frames.dom());
     assert(t.partitions.dom() =~= s.partitions.dom());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::all());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::dma());
+    lemma_root_kept(s, t.frames);
     assert forall|h: Frame| #[trigger]
         t.frames.contains_key(h) && t.frames[h] is Shared implies t.cpu_reaches(
         t.frames[h]->child,
@@ -510,6 +584,9 @@ pub proof fn lemma_unmap_large(s: State, p: PartitionId, g: Gfn)
 
     let a = s.aspace(p);
     let t = unmap_large(s, p, g);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_kept(s, t);
     let b = t.aspace(p);
     // The page's guest frames lose their translations; the others keep theirs.
@@ -529,8 +606,7 @@ pub proof fn lemma_unmap_large(s: State, p: PartitionId, g: Gfn)
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.cpus.dom() =~= s.cpus.dom());
     assert(t.domains.dom() =~= s.domains.dom());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::all());
-    lemma_root_identity_eq(s.frames, t.frames, Perms::dma());
+    lemma_root_kept(s, t.frames);
     assert forall|h: Frame| #[trigger]
         t.frames.contains_key(h) && t.frames[h] is Shared implies t.cpu_reaches(
         t.frames[h]->child,
@@ -606,6 +682,9 @@ pub proof fn lemma_protect_large(s: State, p: PartitionId, g: Gfn, perms: Perms)
 {
     let a = s.aspace(p);
     let t = protect_large(s, p, g, perms);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     lemma_run_pages_kept(s, t);
     let b = t.aspace(p);
     lemma_large(a, g);

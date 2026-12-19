@@ -21,18 +21,19 @@
 //! - **MSRs** are per partition: hv handles a child's accesses to the MSRs in its partition's
 //!   policy, natively or through an exit to hv, and the others exit to the VMM, but for the
 //!   accesses that a child makes natively in v0. hv can handle [`HANDLEABLE_MSRS`]: those whose
-//!   state it switches, and `IA32_PRED_CMD`, which it emulates. A new child's policy holds all of
-//!   them outside [`HYPERVISOR_MSRS`]. In v0, every child runs with the same MSR filter, so a
+//!   state it switches, and `IA32_PRED_CMD`, which it emulates, and the MSRs of the fast paths
+//!   that it has (below). A new child's policy holds all of them but the fast paths' MSRs, v0's
+//!   handleable MSRs. In v0, every child runs with the same MSR filter, so a
 //!   child always reaches some of them natively, whatever its policy: the SYSENTER and SYSCALL
 //!   MSRs, `IA32_PAT`, `IA32_SPEC_CTRL`, `IA32_EFER`, the FS, GS, and kernel GS bases,
 //!   `IA32_TSC_AUX`, and `IA32_DEBUGCTL`'s reads. The policy decides for the accesses that exit:
-//!   `IA32_XSS`'s and `IA32_PRED_CMD`'s. `IA32_DEBUGCTL`'s writes exit too, but go to the VMM
-//!   until hv handles them.
-//! - **Hypercalls** are per partition too, once hv has Hyper-V enlightenment fast paths, which a
-//!   child's VMM opts into during setup ([`FAST_PATHS`]; not in v0, docs/abi.md, "Enlightenment
-//!   fast paths"). hv then handles a child's TLFS hypercalls in its partition's hypercall policy,
-//!   and the fast paths' synthetic MSRs in its MSR policy, and the VMM gets the others. A new
-//!   child's policies hold none of them.
+//!   `IA32_XSS`'s, `IA32_PRED_CMD`'s, and `IA32_DEBUGCTL`'s writes, of which hv accepts LBR and
+//!   BTF and ignores both, so the register reads back 0, and raises #GP for any other bit.
+//! - **Hypercalls** are per partition too, with hv's Hyper-V enlightenment fast paths, which a
+//!   child's VMM opts into during setup ([`FAST_PATHS`]; an addition to v0, docs/abi.md,
+//!   "Enlightenment fast paths"). hv then handles a child's TLFS hypercalls in its partition's
+//!   hypercall policy, and the fast paths' MSRs in its MSR policy, and the VMM gets the
+//!   others. A new child's policies hold none of them.
 
 use super::discovery::FastPaths;
 use super::hypercall::{CallCode, PAGE_SIZE};
@@ -58,16 +59,18 @@ impl CallCode {
     /// (an entry outside the hypervisor range sets a feature bit, as [`feature_bits`] names them,
     /// that `GET_SUPPORTED_CPUID` reports clear, widens leaf 8000_0008h's address widths, or
     /// doesn't name its subleaf in leaf 7), `CPUID_XSAVE_FEATURE_VALIDATION_ERROR` (the same for
-    /// leaf 0Dh, whose rules [`XSAVE_COMPONENTS`] gives), or `INSUFFICIENT_MEMORY`.
+    /// leaf 0Dh, whose rules [`XSAVE_COMPONENTS`] gives, or a table, once the entries are merged
+    /// into it, that reports protection keys, CPUID.(07H,0):ECX.PKU, without XSAVE's PKRU
+    /// component, which hv's world switch then wouldn't save), or `INSUFFICIENT_MEMORY`.
     pub const SET_VP_CPUID: Self = Self(0x0402);
     /// [`MsrPolicyHeader`], then `count` [`MsrRange`]s. Replaces the MSR policy of a child in
     /// setup with the MSRs in the ranges. In v0, the policy decides only for the accesses that
     /// exit, since a child makes some natively, whatever its policy (the module's doc). Fails with
     /// `INVALID_PARAMETER` (reserved bits, `count` above [`MSR_POLICY_MAX`], a range that ends
     /// before it starts, or an MSR outside [`HANDLEABLE_MSRS`]), `INVALID_PARTITION_ID` (not a
-    /// child), or `INVALID_PARTITION_STATE` (finalized). With fast paths (not in v0), it also
-    /// fails with `INVALID_PARAMETER` for part of a fast path's synthetic MSRs, or for those of a
-    /// fast path whose needs the partition doesn't meet ([`FastPath`]).
+    /// child), or `INVALID_PARTITION_STATE` (finalized). It also fails with `INVALID_PARAMETER` for
+    /// part of a fast path's MSRs, or for those of a fast path that discovery doesn't report or
+    /// whose needs the partition doesn't meet ([`FastPath`]).
     pub const SET_MSR_POLICY: Self = Self(0x0403);
     /// [`HypercallPolicyHeader`], then `count` [`TlfsCallCode`]s. Replaces the hypercall policy of
     /// a child in setup with the codes: the TLFS hypercalls that hv handles for the child rather
@@ -76,8 +79,8 @@ impl CallCode {
     /// [`HYPERCALL_POLICY_MAX`], a code of no fast path that discovery reports, part of a fast
     /// path's codes, or a fast path whose needs the partition doesn't meet),
     /// `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE` (finalized). An addition
-    /// to v0: while hv has no fast path, it takes only an empty list, and an hv from before the
-    /// call fails it with `INVALID_HYPERCALL_CODE`, as any unknown call.
+    /// to v0: while hv has no fast path with hypercalls, it takes only an empty list, and an hv
+    /// from before the call fails it with `INVALID_HYPERCALL_CODE`, as any unknown call.
     pub const SET_HYPERCALL_POLICY: Self = Self(0x0404);
 }
 
@@ -208,9 +211,9 @@ pub const HYPERCALL_POLICY_MAX: u32 =
 /// every world switch, and `IA32_PRED_CMD`, a command MSR that hv emulates. A child's write of 1
 /// to `IA32_PRED_CMD` runs IBPB, and a write of 0 does nothing. Any other value, and every read,
 /// raise #GP, as do all its accesses on a CPU without IBPB. A new child's MSR policy holds all of
-/// them outside [`HYPERVISOR_MSRS`], and `SET_MSR_POLICY` takes only these. The list only grows,
-/// at its end, with the synthetic MSRs of the fast paths that hv has among the additions.
-pub const HANDLEABLE_MSRS: [u32; 17] = [
+/// them but the fast paths' MSRs, v0's first 17, and `SET_MSR_POLICY` takes only these. The list
+/// only grows, at its end, with the MSRs of the fast paths that hv has among the additions.
+pub const HANDLEABLE_MSRS: [u32; 53] = [
     0x174,       // IA32_SYSENTER_CS
     0x175,       // IA32_SYSENTER_ESP
     0x176,       // IA32_SYSENTER_EIP
@@ -228,6 +231,42 @@ pub const HANDLEABLE_MSRS: [u32; 17] = [
     0xc000_0102, // IA32_KERNEL_GS_BASE
     0xc000_0103, // IA32_TSC_AUX
     0x49,        // IA32_PRED_CMD
+    0x4000_0000, // HV_X64_MSR_GUEST_OS_ID, the hypercall page's (fast path 0)
+    0x4000_0001, // HV_X64_MSR_HYPERCALL, the hypercall page's (fast path 0)
+    0x4000_0002, // HV_X64_MSR_VP_INDEX, the VP index's (fast path 3)
+    0x4000_0022, // HV_X64_MSR_TSC_FREQUENCY, the VP index's (fast path 3)
+    0x4000_0020, // HV_X64_MSR_TIME_REF_COUNT, reference time's (fast path 4)
+    0x4000_0021, // HV_X64_MSR_REFERENCE_TSC, reference time's (fast path 4)
+    0xfe,        // IA32_MTRRCAP, the MTRRs' (fast path 5)
+    0x200,       // IA32_MTRR_PHYSBASE0 (fast path 5)
+    0x201,       // IA32_MTRR_PHYSMASK0 (fast path 5)
+    0x202,       // IA32_MTRR_PHYSBASE1 (fast path 5)
+    0x203,       // IA32_MTRR_PHYSMASK1 (fast path 5)
+    0x204,       // IA32_MTRR_PHYSBASE2 (fast path 5)
+    0x205,       // IA32_MTRR_PHYSMASK2 (fast path 5)
+    0x206,       // IA32_MTRR_PHYSBASE3 (fast path 5)
+    0x207,       // IA32_MTRR_PHYSMASK3 (fast path 5)
+    0x208,       // IA32_MTRR_PHYSBASE4 (fast path 5)
+    0x209,       // IA32_MTRR_PHYSMASK4 (fast path 5)
+    0x20a,       // IA32_MTRR_PHYSBASE5 (fast path 5)
+    0x20b,       // IA32_MTRR_PHYSMASK5 (fast path 5)
+    0x20c,       // IA32_MTRR_PHYSBASE6 (fast path 5)
+    0x20d,       // IA32_MTRR_PHYSMASK6 (fast path 5)
+    0x20e,       // IA32_MTRR_PHYSBASE7 (fast path 5)
+    0x20f,       // IA32_MTRR_PHYSMASK7 (fast path 5)
+    0x250,       // IA32_MTRR_FIX64K_00000 (fast path 5)
+    0x258,       // IA32_MTRR_FIX16K_80000 (fast path 5)
+    0x259,       // IA32_MTRR_FIX16K_A0000 (fast path 5)
+    0x268,       // IA32_MTRR_FIX4K_C0000 (fast path 5)
+    0x269,       // IA32_MTRR_FIX4K_C8000 (fast path 5)
+    0x26a,       // IA32_MTRR_FIX4K_D0000 (fast path 5)
+    0x26b,       // IA32_MTRR_FIX4K_D8000 (fast path 5)
+    0x26c,       // IA32_MTRR_FIX4K_E0000 (fast path 5)
+    0x26d,       // IA32_MTRR_FIX4K_E8000 (fast path 5)
+    0x26e,       // IA32_MTRR_FIX4K_F0000 (fast path 5)
+    0x26f,       // IA32_MTRR_FIX4K_F8000 (fast path 5)
+    0x2ff,       // IA32_MTRR_DEF_TYPE (fast path 5)
+    0xc001_0010, // SYSCFG, AMD's (fast path 5)
 ];
 
 /// The hypervisor range of MSRs, where the Hyper-V interface's synthetic MSRs are. A new child's
@@ -244,10 +283,58 @@ pub const MSR_GUEST_OS_ID: u32 = 0x4000_0000;
 /// [`HypercallMsr`].
 pub const MSR_HYPERCALL: u32 = 0x4000_0001;
 
+/// `HV_X64_MSR_VP_INDEX`: the VP's index, which the guest only reads.
+pub const MSR_VP_INDEX: u32 = 0x4000_0002;
+/// `HV_X64_MSR_TIME_REF_COUNT`: the partition's reference time, in 100 ns units, which the guest
+/// only reads (docs/abi.md, "Enlightenment fast paths").
+pub const MSR_TIME_REF_COUNT: u32 = 0x4000_0020;
+/// `HV_X64_MSR_REFERENCE_TSC`: the reference TSC page's guest page, and whether it's enabled, as
+/// a [`ReferenceTscMsr`].
+pub const MSR_REFERENCE_TSC: u32 = 0x4000_0021;
+/// `HV_X64_MSR_TSC_FREQUENCY`: the TSC's frequency in Hz, which discovery reports too
+/// (`discovery::LEAF_TSC_FREQUENCY`), and which the guest only reads.
+pub const MSR_TSC_FREQUENCY: u32 = 0x4000_0022;
+
+/// Fast path 5's MSRs: IA32_MTRRCAP; the MTRRs that hv keeps for each VP, the registers of their
+/// TLFS names (docs/abi.md, "Registers"): the 8 variable ranges' bases and masks, the 11 fixed
+/// ranges, and IA32_MTRR_DEF_TYPE; and AMD's SYSCFG. None of them is among v0's handleable MSRs.
+pub const MTRR_MSRS: [u32; 30] = [
+    0xfe,        // IA32_MTRRCAP
+    0x200,       // IA32_MTRR_PHYSBASE0
+    0x201,       // IA32_MTRR_PHYSMASK0
+    0x202,       // IA32_MTRR_PHYSBASE1
+    0x203,       // IA32_MTRR_PHYSMASK1
+    0x204,       // IA32_MTRR_PHYSBASE2
+    0x205,       // IA32_MTRR_PHYSMASK2
+    0x206,       // IA32_MTRR_PHYSBASE3
+    0x207,       // IA32_MTRR_PHYSMASK3
+    0x208,       // IA32_MTRR_PHYSBASE4
+    0x209,       // IA32_MTRR_PHYSMASK4
+    0x20a,       // IA32_MTRR_PHYSBASE5
+    0x20b,       // IA32_MTRR_PHYSMASK5
+    0x20c,       // IA32_MTRR_PHYSBASE6
+    0x20d,       // IA32_MTRR_PHYSMASK6
+    0x20e,       // IA32_MTRR_PHYSBASE7
+    0x20f,       // IA32_MTRR_PHYSMASK7
+    0x250,       // IA32_MTRR_FIX64K_00000
+    0x258,       // IA32_MTRR_FIX16K_80000
+    0x259,       // IA32_MTRR_FIX16K_A0000
+    0x268,       // IA32_MTRR_FIX4K_C0000
+    0x269,       // IA32_MTRR_FIX4K_C8000
+    0x26a,       // IA32_MTRR_FIX4K_D0000
+    0x26b,       // IA32_MTRR_FIX4K_D8000
+    0x26c,       // IA32_MTRR_FIX4K_E0000
+    0x26d,       // IA32_MTRR_FIX4K_E8000
+    0x26e,       // IA32_MTRR_FIX4K_F0000
+    0x26f,       // IA32_MTRR_FIX4K_F8000
+    0x2ff,       // IA32_MTRR_DEF_TYPE
+    0xc001_0010, // SYSCFG, AMD's (APM Vol. 2, §3.2.1)
+];
+
 /// A value of `HV_X64_MSR_HYPERCALL`: TLFS `HV_X64_MSR_HYPERCALL_CONTENTS`. A write that sets a
 /// [`Self::RESERVED`] bit, or any write while [`Self::LOCKED`] is set, raises #GP. A write that
 /// enables the page, or moves it, writes the page into the frame that the child maps at its guest
-/// page, and raises #GP without a change if the child maps none there.
+/// page, and raises #GP without a change if the child maps none there that it can write.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HypercallMsr(pub u64);
@@ -263,18 +350,36 @@ impl HypercallMsr {
     pub const PAGE_SHIFT: u32 = 12;
 }
 
-/// A Hyper-V enlightenment fast path: TLFS hypercalls and synthetic MSRs that hv handles for a
-/// child, all of them or none, once its VMM puts them into the partition's hypercall and MSR
-/// policies during setup. A policy that names a fast path whose needs the partition doesn't meet
-/// fails, and so does `FINALIZE_PARTITION` with a hypercall policy that isn't empty while the MSR
-/// policy lacks the hypercall page's MSRs.
+/// A value of `HV_X64_MSR_REFERENCE_TSC`: TLFS `HV_REFERENCE_TSC_MSR`. A write that sets a
+/// [`Self::RESERVED`] bit raises #GP. A write that enables the page, or moves it, writes the page
+/// (`tlfs::ReferenceTscPage`) into the frame that the child maps at its guest page, and raises #GP
+/// without a change if the child maps none there that it can write. It has no lock bit.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReferenceTscMsr(pub u64);
+
+impl ReferenceTscMsr {
+    /// The page is enabled.
+    pub const ENABLE: u64 = 1 << 0;
+    /// The bits that must be zero.
+    pub const RESERVED: u64 = 0xffe;
+    /// The page's guest page number is the value shifted right by this.
+    pub const PAGE_SHIFT: u32 = 12;
+}
+
+/// A Hyper-V enlightenment fast path: TLFS hypercalls and MSRs that hv handles for a child, all of
+/// them or none, once its VMM puts them into the partition's hypercall and MSR policies during
+/// setup. A policy that names a fast path whose needs the partition doesn't meet fails, and so
+/// does `FINALIZE_PARTITION` with a hypercall policy that isn't empty while the MSR policy lacks
+/// the hypercall page's MSRs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FastPath {
     /// Its bit in the discovery leaf's EAX ([`super::discovery::LEAF_FAST_PATHS`]).
     pub bit: FastPaths,
     /// The TLFS hypercalls that hv handles.
     pub hypercalls: &'static [TlfsCallCode],
-    /// The synthetic MSRs that hv handles.
+    /// The MSRs that hv handles, which a new child's MSR policy doesn't hold: synthetic MSRs, or
+    /// MSRs that v0 doesn't let a policy hold.
     pub msrs: &'static [u32],
     /// The fast paths that the partition needs too.
     pub needs: FastPaths,
@@ -284,9 +389,8 @@ pub struct FastPath {
 }
 
 /// hv's Hyper-V enlightenment fast paths, fast path `n` at index `n` (docs/abi.md, "Enlightenment
-/// fast paths"). Discovery reports the ones that hv has, none in v0. The list only grows, at its
-/// end.
-pub const FAST_PATHS: [FastPath; 3] = [
+/// fast paths"). Discovery reports the ones that hv has. The list only grows, at its end.
+pub const FAST_PATHS: [FastPath; 6] = [
     // hv writes the hypercall page in place when the guest enables it, and raises #UD for a
     // VMCALL outside protected mode, above CPL 0, or while the page is disabled.
     FastPath {
@@ -321,21 +425,69 @@ pub const FAST_PATHS: [FastPath; 3] = [
         needs: FastPaths::HYPERCALL_PAGE,
         needs_apic: true,
     },
+    // A read gives the VP's index, or the TSC's frequency, and a write raises #GP.
+    FastPath {
+        bit: FastPaths::VP_INDEX,
+        hypercalls: &[],
+        msrs: &[MSR_VP_INDEX, MSR_TSC_FREQUENCY],
+        needs: FastPaths(0),
+        needs_apic: false,
+    },
+    // The counter reads the reference time, which the page that hv writes has the guest compute
+    // too: the guest's TSC in 100 ns units.
+    FastPath {
+        bit: FastPaths::REFERENCE_TIME,
+        hypercalls: &[],
+        msrs: &[MSR_TIME_REF_COUNT, MSR_REFERENCE_TSC],
+        needs: FastPaths(0),
+        needs_apic: false,
+    },
+    // An MTRR reads the VP's register, and a write sets it to a value that `SET_VP_REGISTERS`
+    // takes, or raises #GP. IA32_MTRRCAP reads 508h, and SYSCFG reads 0 on CPUs that have it; a
+    // write to either raises #GP, and so does any access to SYSCFG on other CPUs.
+    FastPath {
+        bit: FastPaths::MTRRS,
+        hypercalls: &[],
+        msrs: &MTRR_MSRS,
+        needs: FastPaths(0),
+        needs_apic: false,
+    },
 ];
 
-// Fast path `n` has bit `n`, needs only fast paths before it, and takes synthetic MSRs alone.
+/// How many of [`HANDLEABLE_MSRS`] v0 has, the list's first ones: those that a new child's MSR
+/// policy holds.
+const V0_HANDLEABLE: usize = 17;
+
+/// Whether `msr` is one of a fast path's MSRs.
+const fn fast_path_msr(msr: u32) -> bool {
+    let mut n = 0;
+    while n < FAST_PATHS.len() {
+        let mut i = 0;
+        while i < FAST_PATHS[n].msrs.len() {
+            if FAST_PATHS[n].msrs[i] == msr {
+                return true;
+            }
+            i += 1;
+        }
+        n += 1;
+    }
+    false
+}
+
+// Fast path `n` has bit `n`, and needs only fast paths before it. A new child's MSR policy, v0's
+// handleable MSRs, holds no fast path's MSR, and every handleable MSR after v0's is a fast path's.
 const _: () = {
     let mut n = 0;
     while n < FAST_PATHS.len() {
         let path = FAST_PATHS[n];
         assert!(path.bit.0 == 1 << n);
         assert!(path.needs.0 & !(path.bit.0 - 1) == 0);
-        let mut i = 0;
-        while i < path.msrs.len() {
-            assert!(HYPERVISOR_MSRS.first <= path.msrs[i] && path.msrs[i] <= HYPERVISOR_MSRS.last);
-            i += 1;
-        }
         n += 1;
+    }
+    let mut k = 0;
+    while k < HANDLEABLE_MSRS.len() {
+        assert!(fast_path_msr(HANDLEABLE_MSRS[k]) == (k >= V0_HANDLEABLE));
+        k += 1;
     }
 };
 
@@ -418,8 +570,13 @@ pub const LEAF_8000_0001_OFFERED: [u32; 4] = [0, 0, 0x121, 0x2c10_0800];
 /// Leaf 8000_0007h's features that hv offers a child: the invariant TSC.
 pub const LEAF_8000_0007_OFFERED: [u32; 4] = [0, 0, 0, 0x100];
 
-/// Leaf 8000_0008h's features that hv offers a child: WBNOINVD.
-pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x200, 0, 0];
+/// Leaf 8000_0008h's features that hv offers a child, in EBX: WBNOINVD; AMD's controls of
+/// `IA32_SPEC_CTRL` (IBRS, STIBP, SSBD, and PSFD), with the hints of IBRS's and STIBP's always-on
+/// modes, of IBRS's preference, and of its same-mode protection; IBPB, which hv runs for a child's
+/// `IA32_PRED_CMD`, and that IBPB also drops the return predictions (IBPB_RET); and that
+/// speculative store bypass and Branch Type Confusion don't affect the CPU (SSB_NO, BTC_NO), as
+/// leaf 7 offers Intel's. Not VIRT_SSBD, INVLPGB and TLBSYNC, RDPRU, IRPERF, PPIN, or the rest.
+pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x750f_d200, 0, 0];
 
 /// The features of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child, by register:
 /// an allowlist among [`feature_bits`], since a feature stays hidden until hv supports its state.

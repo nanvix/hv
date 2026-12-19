@@ -20,6 +20,8 @@ pub proof fn lemma_init(s: State)
     assert(inv_platform(s));
     // The root's VPs, one per CPU, run on their CPUs.
     assert(inv_root(s));
+    // The root, the only partition, is stage A.
+    assert(inv_stages(s));
     // No frame is shared or in the pool, and no VP has a run page.
     assert(inv_frames(s));
     // There are no children.
@@ -31,17 +33,43 @@ pub proof fn lemma_init(s: State)
     assert(inv_vps(s));
     // There are no routes and no pending events.
     assert(inv_interrupts(s));
+    assert(inv_pic(s)) by {
+        reveal(pics_alone);
+    }
     // Nothing is cached or flushed yet.
     assert(inv_tlbs(s));
 }
 
-/// The model has initial states, so the invariant isn't vacuous: here, one CPU, an hv frame, a
-/// root frame, and a device, on a locked platform with SMT off.
+/// Whatever the platform's topology, the CPUs that run guests can be one thread per core, as
+/// `threads` requires while SMT is off: the first thread of each core (`first_threads`), with the
+/// CPUs that run children among them. `cores` maps each core's other threads, the siblings that hv
+/// parks, to their core too, and they stay CPUs of the model.
+pub proof fn lemma_threads(p: Platform)
+    requires
+        p.child_cpus.subset_of(p.guest_cpus),
+        p.guest_cpus.subset_of(first_threads(p.cores)),
+    ensures
+        threads(p),
+{
+    reveal(threads);
+    assert forall|c1: CpuId, c2: CpuId|
+        #![trigger p.cores[c1], p.cores[c2]]
+        p.guest_cpus.contains(c1) && p.guest_cpus.contains(c2) && p.cores.contains_key(c1)
+            && p.cores.contains_key(c2) && p.cores[c1] == p.cores[c2] implies c1 == c2 by {
+        assert(first_threads(p.cores).contains(c1));
+        assert(first_threads(p.cores).contains(c2));
+    }
+}
+
+/// The model has initial states, so the invariant isn't vacuous: here, two CPUs, an hv frame, a
+/// root frame, and a device, on a locked platform with SMT off, where the CPUs are the two threads
+/// of one core, and only the first runs guests, as hv parks the other.
 pub proof fn lemma_init_exists()
     ensures
         exists|s: State| init(s),
 {
     let cpu: CpuId = 0;
+    let sibling: CpuId = 1;
     let core: nat = 0;
     let hv_frame: Frame = 0;
     let root_frame: Frame = 1;
@@ -54,61 +82,77 @@ pub proof fn lemma_init_exists()
         events: Set::empty(),
         cpuid: Map::empty(),
         run_page: Set::empty(),
+        window: false,
     };
+    let parked = Vp { run: RunState::Running { cpu: sibling }, ..vp };
     let root = Partition {
         phase: Phase::Finalized,
         props: crate::hypercall::partition::default_props(),
         policy: Policy { msrs: Set::empty() },
         hypercall_policy: Set::empty(),
-        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0, reference_tsc: 0 },
         stale: Set::empty(),
         flushes: Map::empty(),
         aspace: root_identity(frames, Perms::all()),
         large: Set::empty(),
-        vps: map![cpu => vp],
+        vps: map![cpu => vp, sibling => parked],
         ept_gen: 0,
+        apic: false,
     };
     let domain = Domain { owner: ROOT, map: root_identity(frames, Perms::dma()) };
     // The strictest intercepts: hv contains every MSR access, and the platform has no sleep
-    // register and no SMI command port.
+    // register, no SMI command port, and no IOMMU that is a PCI function.
     let intercepts = RootIntercepts {
         msrs: Seq::empty(),
         msr_default: MsrHandling::Contained,
         cr4_owned: CR4_CONFINED,
         cr0_clear: CR0_CONFINED,
+        efer_owned: EFER_CONFINED,
         vmx: Answer::Ud,
         getsec: Answer::Ud,
+        svm: Answer::Ud,
         invd: Answer::Wbinvd,
         pm1: Seq::empty(),
         pm1_only: true,
         smi_cmd: 0,
         s4bios_req: 0,
         smi: None,
+        iommus: Seq::empty(),
+        hidden: Seq::empty(),
     };
+    let idle = Cpu { mode: CpuMode::Root, flushed: Map::empty(), tlb: Set::empty() };
     let s = State {
         frames,
         partitions: map![ROOT => root],
         domains: map![ROOT_DOMAIN => domain],
         devices: map![device => ROOT_DOMAIN],
         routes: Set::empty(),
-        cpus: map![cpu => Cpu { mode: CpuMode::Root, flushed: Map::empty(), tlb: Set::empty() }],
+        cpus: map![cpu => idle, sibling => idle],
         iotlb: Set::empty(),
         last_gen: 0,
         platform: Platform {
             locked: true,
             smt: false,
-            cores: map![cpu => core],
+            cores: map![cpu => core, sibling => core],
+            guest_cpus: set![cpu],
             tsc_frequency: 1_000_000_000,
             partition_cap: 256,
             enterable: ISet::empty(),
+            child_cpus: Set::empty(),
+            backend: Backend::Vmx,
             root_intercepts: intercepts,
+            ecam: None,
+            ones: None,
             fast_paths: 0,
+            apic: false,
         },
     };
+    assert(first_threads(s.platform.cores).contains(cpu));
+    lemma_threads(s.platform);
     assert(CR4_CONFINED & CR4_CONFINED == CR4_CONFINED) by (compute);
     assert(CR0_CONFINED & CR0_CONFINED == CR0_CONFINED) by (compute);
     reveal(confines);
-    assert(confines(intercepts));
+    assert(confines(intercepts, Backend::Vmx));
     vstd::arithmetic::power2::lemma_pow2_pos(crate::hypercall::fast_path::count());
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
     assert(s.partitions.dom() =~= set![ROOT]);
@@ -134,8 +178,29 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
             outcome,
             len,
         ),
+        Step::InterruptVisit { vp, take, .. } => {
+            if let Some((vector, receipt)) = take {
+                env::proofs::lemma_received(
+                    pre,
+                    vp,
+                    Event { source: IrqSource::Vmm, vector },
+                    receipt,
+                );
+            }
+        },
+        Step::InterruptReturn { cpu, outcome, len, .. } => {
+            hypercall::proofs::lemma_returned(pre, cpu, outcome, len);
+        },
         Step::Exit { cpu, exit, info } => exit::proofs::lemma_exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::proofs::lemma_inject(pre, post, cpu, event),
+        Step::Expire { vp, apic, deadline } => exit::proofs::lemma_expire(
+            pre,
+            post,
+            vp,
+            apic,
+            deadline,
+        ),
+        Step::Untake { cpu, event } => exit::proofs::lemma_untake(pre, post, cpu, event),
         Step::Run { cpu, regs } => env::proofs::lemma_run(pre, post, cpu, regs),
         Step::TlbFill { cpu, gfn } => env::proofs::lemma_tlb_fill(pre, post, cpu, gfn),
         Step::TlbEvict { cpu, tlb_entry } => env::proofs::lemma_tlb_evict(
@@ -149,7 +214,14 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         Step::IotlbEvict { iotlb_entry } => env::proofs::lemma_iotlb_evict(pre, post, iotlb_entry),
         Step::DeviceInterrupt { route } => env::proofs::lemma_device_interrupt(pre, post, route),
         Step::PlatformNmi { cpu } => env::proofs::lemma_platform_nmi(pre, post, cpu),
-        Step::Ipi { cpu, target, vector } => env::proofs::lemma_ipi(pre, post, cpu, target, vector),
+        Step::Ipi { cpu, target, kind, receipt } => env::proofs::lemma_ipi(
+            pre,
+            post,
+            cpu,
+            target,
+            kind,
+            receipt,
+        ),
         Step::PoolTake { partition, frame } => env::proofs::lemma_pool_take(
             pre,
             post,

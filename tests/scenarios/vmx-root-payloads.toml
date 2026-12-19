@@ -8,6 +8,13 @@
 #
 # This needs `root-vmx`: until hv enters its root, the run ends without the payloads' exit value,
 # and the scenario fails.
+#
+# Under hv the hypercall cases don't skip, so the markers include the BSP's limits-leaf check and
+# each hypercall case's last check, and hv's start of the partition table with hv.toml's cap: a
+# case that skips, or ends early, fails the scenario. The world case's memory intercepts are
+# markers too: a VP's write to a page that it may only read, and its fetch from a page that it may
+# read and write, but not execute, each reach the VMM as a GPA_INTERCEPT of that access type, as
+# the fetch does under SVM in svm-root-payloads.
 timeout-secs = 300
 debug-exit = 0x20
 vmx = true
@@ -16,16 +23,32 @@ smp = 4
 [esp.files]
 'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv.toml"
 
+[esp.kvm-files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv-kvm.toml"
+
 [esp.kernels]
 'EFI/hv/vmlinuz' = "payloads"
 
 [serial]
-com1 = ["hv: starting the root"]
+com1 = [
+    "hv: partition table: 16 partition identifiers, the root's included",
+    "hv: starting the root",
+]
 com2 = [
     "payloads: booted through the Linux boot protocol",
     "env hv",
+    "PASS: cpuid: hv's limits leaf reports hv.toml's partition cap, the root's included",
     "PASS: smp: cpu 1 runs the cases",
     "PASS: smp: cpu 2 runs the cases",
     "PASS: smp: cpu 3 runs the cases",
+    "PASS: partitions: WithdrawMemory returns every page, then fails with NO_RESOURCES",
+    "PASS: supported: 8000_0002h, the brand string, isn't offered",
+    "PASS: memory: the root reaches a withdrawn page again",
+    "PASS: dispatch: WithdrawMemory empties the pool again",
+    "PASS: translate: WithdrawMemory gives the root its pages back",
+    "PASS: translate_long: through a PML4E with bit 8 set, the page translates as well: Intel's processors ignore the bit",
+    "PASS: translate_long: WithdrawMemory gives the root its pages back",
+    "PASS: world: a VP's write to a read-only page exits to the VMM with GPA_INTERCEPT",
+    "PASS: world: a VP's fetch from a page that it may read and write, but not execute, exits to the VMM with GPA_INTERCEPT",
     "payloads: passed",
 ]

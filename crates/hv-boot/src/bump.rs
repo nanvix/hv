@@ -51,6 +51,28 @@ impl Bump {
                 None => final(self).next() == old(self).next(),
             },
     {
+        self.alloc_below(size, align, u64::MAX)
+    }
+
+    /// Hands out `size` bytes at a multiple of `align` that end at or before the address `limit`,
+    /// as [`Bump::alloc`] does, or returns `None`, changing nothing, if the rest of the range has
+    /// no such block.
+    pub fn alloc_below(&mut self, size: u64, align: u64, limit: u64) -> (start: Option<u64>)
+        requires
+            align > 0,
+        ensures
+            final(self).end() == old(self).end(),
+            final(self).next() <= final(self).end(),
+            match start {
+                Some(start) => {
+                    &&& old(self).next() <= start
+                    &&& start as nat % align as nat == 0
+                    &&& start + size <= limit
+                    &&& final(self).next() == start + size
+                },
+                None => final(self).next() == old(self).next(),
+            },
+    {
         proof {
             use_type_invariant(&*self);
         }
@@ -62,6 +84,9 @@ impl Bump {
             return None;
         }
         let start = self.next + gap;
+        if size > limit || start > limit - size {
+            return None;
+        }
         proof {
             proofs::lemma_round_up(self.next as nat, align as nat);
         }

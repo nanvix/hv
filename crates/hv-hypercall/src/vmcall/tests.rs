@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::diag::{
-    EXIT_REASONS, ExitCounts, ExitStats, FrameStats, HvStats, PartitionStats, VpStats,
+    EXIT_OTHER, EXIT_REASONS, ExitCounts, ExitStats, FrameStats, HvStats, PartitionStats, VpStats,
 };
 use hv_abi_verus::hypercall::{CallCode as C, Control, PAGE_SIZE, Status};
 use hv_abi_verus::memory::{Access, GpaPagesHeader};
@@ -265,6 +265,10 @@ impl DiagCalls for Hv {
             root: 5,
             children: 6,
         };
+        stats.other = ExitCounts {
+            root: 7,
+            children: 8,
+        };
         stats
     }
 
@@ -290,6 +294,7 @@ impl DiagCalls for Hv {
                 vps: 1,
                 mapped_pages: 2,
                 pool_frames: 3,
+                empty_destinations: 4,
             }),
             _ => Err(Status::INVALID_PARTITION_ID),
         }
@@ -584,7 +589,16 @@ fn reads_the_log_and_the_counters() {
         completes(Status::SUCCESS, 0)
     );
     assert_eq!(read_u64(&hv.ram[2], 24), LOG.len() as u64);
-    // A child's counters, then a scope that doesn't exist.
+    // The child's three original words keep their offsets; the fourth counts empty destinations.
+    hv.ram[2] = [0xee; PAGE_SIZE];
+    hv.write(1, &[CHILD, 1 << 32]);
+    assert_eq!(
+        vmcall(&mut hv, &mut never(), stats, P, 2 * P),
+        completes(Status::SUCCESS, 0)
+    );
+    let out = &hv.ram[2];
+    assert_eq!(core::array::from_fn(|i| read_u64(out, i * 8)), [1, 2, 3, 4]);
+    assert!(out[32..].iter().all(|&b| b == 0xee));
     hv.write(1, &[CHILD + 1, 1 << 32]);
     let r = vmcall(&mut hv, &mut never(), stats, P, 2 * P);
     assert_eq!(r, completes(Status::INVALID_PARTITION_ID, 0));
@@ -607,8 +621,9 @@ fn reads_the_exits_and_the_frame_census() {
     let counts = |reason: usize| (read_u64(out, 16 * reason), read_u64(out, 16 * reason + 8));
     assert_eq!(counts(10), (3, 4));
     assert_eq!(counts(EXIT_REASONS - 1), (5, 6));
+    assert_eq!(counts(EXIT_OTHER), (7, 8));
     assert_eq!(counts(11), (0, 0));
-    assert!(out[16 * EXIT_REASONS..].iter().all(|&b| b == 0xee));
+    assert!(out[16 * (EXIT_OTHER + 1)..].iter().all(|&b| b == 0xee));
     hv.ram[2] = [0xee; PAGE_SIZE];
     hv.write(1, &[0, 4 << 32]);
     assert_eq!(

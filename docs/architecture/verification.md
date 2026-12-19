@@ -11,17 +11,20 @@ base. Every component lands with its proofs, so there's no separate verification
 ```mermaid
 flowchart TB
     SPEC["hv-spec: the abstract model<br/>partitions, VPs, frame ownership, address spaces,<br/>device domains, interrupt routes, ABI semantics,<br/>theorems T1–T10"]
-    HWS["hv-hwspec: trusted hardware models<br/>paging and EPT walks with memory types, VT-d tables,<br/>VM-entry checks, invalidation on a ghost TLB,<br/>LAPIC and IPI delivery, a register file"]
+    HWS["hv-hwspec: trusted hardware models<br/>paging, and EPT's and NPT's walks with memory types,<br/>VMX's and SVM's entry checks and control blocks,<br/>VT-d's and AMD-Vi's tables and caches,<br/>invalidation on ghost TLBs, the speculation controls,<br/>LAPIC and IPI delivery, a register file"]
     IMPL["Implementation crates<br/>executable code, contracts, and proofs"]
     IMPL -- "concrete tables and registers, read through the models" --> HWS
     HWS -- "equal the abstract maps" --> SPEC
     IMPL -- "each hypercall and exit refines a transition" --> SPEC
 ```
 
-1. **`hv-hwspec`** models the hardware that hv relies on: 4- and 5-level paging and the EPT walk with memory-type
-   rules; VT-d root, context, and second-level tables; the subset of VM-entry checks that hv relies on; how INVEPT,
-   INVVPID, and IOTLB invalidation act on a ghost TLB; LAPIC and IPI delivery; and a register-file model for world
-   switches. The models are trusted: they're reviewed against the Intel manuals, not proven.
+1. **`hv-hwspec`** models the hardware that hv relies on: 4- and 5-level paging, and the EPT and NPT walks, with
+   memory-type rules; the VMX capabilities and the subset of VM-entry checks that hv relies on; SVM's capabilities,
+   what enabling it takes, the VMCB, VMRUN's checks, the intercepts, and what #VMEXIT reports; VT-d's root, context,
+   and second-level tables, and AMD-Vi's device table, page tables, and caches; how INVEPT, INVVPID, TLB_CONTROL, and
+   the IOMMUs' invalidations act on ghost TLBs and caches; the speculation controls, such as which earlier branches
+   may steer an indirect branch's prediction under IBRS (`svm::predict`); LAPIC and IPI delivery; and a register-file
+   model for world switches. The models are trusted: they're reviewed against Intel's and AMD's manuals, not proven.
 2. **`hv-spec`** is the abstract system. Every hypercall and every exit is a state transition, and the ABI
    semantics live here too. The theorems are statements about this model.
 3. **The implementation crates** prove four things:
@@ -69,13 +72,18 @@ flowchart LR
   it, and the IOTLBs drain before the call returns. Deleting a partition drops its translations on every CPU, so a
   tag is reused only after every CPU has dropped its entries.
 - **Interrupts.** Pending events carry their source, and routes deliver a device's interrupts only to its own
-  partition's VPs. hv injects an event only once the VP can take it.
+  partition's VPs. hv injects an event only once the VP can take it. An event that hv took for an entry, and that an
+  exit's handling displaces before the VP ran any of its handler, pends again at that VP, from a source that the VP
+  may have, in a step of its own before the exit's.
 - **Hypercalls.** Only the root's kernel calls hv: VMCALL from the root's user mode gets #UD, and a child's VMCALL
-  goes to its VMM. A simple call is one transition. A rep call is a sequence of single-rep transitions, each of which
-  preserves the invariant, so hv may stop after any rep to bound its time: it returns with RIP still at the VMCALL and
-  the rep start index advanced, and the root re-executes the call. The start index is the only continuation state.
-  A call or rep fails as invalid exactly when its preconditions fail, and otherwise only for lack of hv memory. Every
-  call does bounded work: a partition is deleted only once the root has unmapped its memory and deleted its VPs.
+  goes to its VMM. While hv keeps the child's hypercall page, though, hv raises #UD itself for a call that the TLFS
+  refuses, and handles itself one that the child's hypercall policy names, a policy that stays empty while hv has no
+  fast path with hypercalls; every other call still goes to the VMM. A simple call is one transition. A rep call is a
+  sequence of single-rep transitions, each of which preserves the invariant, so hv may stop after any rep to bound its
+  time: it returns with RIP still at the VMCALL and the rep start index advanced, and the root re-executes the call.
+  The start index is the only continuation state. A call or rep fails as invalid exactly when its preconditions fail,
+  and otherwise only for lack of hv memory. Every call does bounded work: a partition is deleted only once the root
+  has unmapped its memory and deleted its VPs.
 
 The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
 the boot preconditions: firmware closed the host bridge's registers, which hv checks at boot, and SMT is off unless
@@ -135,13 +143,13 @@ root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this,
 
 **The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
 models describe. It refuses to start unless firmware closed the host bridge's registers, because the root could
-otherwise remap memory or move the IOMMU's registers underneath the models. It checks them by the host bridge's
-family: its lock bits, and on the families that have it, MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every
-host-bridge register read-only outside SMM. It refuses a family that it doesn't know, which, until its table of
-families lands, is every one. hv also refuses to start unless VT-d supports draining and needs no write-buffer
-flushing (RWBF = 0), as the VT-d models assume, and it refuses units in caching mode (CM = 1), which may cache
-non-present entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such locks, so an explicit, documented
-dev-only override lets hv start there, without that guarantee.
+otherwise remap memory or move the IOMMU's registers underneath the models. It checks them on the Intel Core lines
+that its table of host bridges lists: MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register
+read-only outside SMM, SMRR over TSEG on every CPU, and the lock bits that those lines still have. It refuses every
+other host bridge. hv also refuses to start unless VT-d supports draining and needs no write-buffer flushing
+(RWBF = 0), as the VT-d models assume, and it refuses units in caching mode (CM = 1), which may cache non-present
+entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such locks, so an explicit, documented dev-only
+override lets hv start there, without that guarantee.
 
 **Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so hv doesn't assume that it passes
 the entry checks again: the backend checks the saved state against an executable refinement of the entry checks, and
@@ -193,7 +201,7 @@ flowchart LR
 Code crosses from verified to trusted only through a specification. Each trusted item has a TRUSTED.md entry
 that says why it's trusted and how it's validated. Verified crates see the ABI crate, which is plain Rust, through
 `hv-abi-verus`: Verus specifications of its types, listed as library specifications, and verified copies of its
-constants, which a compile-time check keeps equal to the originals.
+constants and of the hypercall page's code, which a compile-time check keeps equal to the originals.
 
 ## Concurrency proofs
 
@@ -264,9 +272,16 @@ live pair, one that's current or whose partition the CPU runs or may enter witho
 the protocol, and of hv's calls keeps what the CPU really caches within the cache invariant from the memory at which
 the pair's generation began. A CPU whose pair went stale flushes the partition before it runs it again, so the
 tables that an unmap's wait releases meanwhile don't matter to it.
-For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
-EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
-([world switch](partitions-and-world-switch.md#vmcs-migration)).
+For VPIDs, the reuse rule holds trivially: all children share one VPID, which never passes to another owner, and
+the EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
+([world switch](partitions-and-world-switch.md#vmcs-migration)). Within that VPID, hv-virt's `Processor::linear`
+tracks the VP tags under which each CPU may cache guest-linear translations, as `cached` tracks nested roots, and
+hv-hwspec's `vpids_within` lemmas tie it to VMX's combined mappings. hv-vp's dispatch is proven to enter a VP with
+the children's tag dropped from `linear` wherever its CPU's binding finds the VP stale (`Binding::stale`). That the
+binding's rule catches every VP whose translations on the CPU aren't current is argued, not proven: it relates each
+CPU's binding to every VP's record, which needs a per-CPU ghost record kept through the slots' run-owner protocol,
+and a mistake there could only confuse one partition's VPs about their own memory
+([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
 
 VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table
 write, not only once a whole hide or reveal is done: in every intermediate state, whatever a unit may walk or cache
@@ -275,6 +290,123 @@ engine supports this: its memory records, in a ghost history, what the tables he
 operation that runs while hardware walks the tables says what that history went through. Unmapping, remapping, and
 changing a page's rights write one entry. Splitting a page fills a new table that nothing links yet, so every
 memory meanwhile holds the old tables unchanged, and then one write links it.
+
+## The IOMMU port over the vendors
+
+What the partition table proves of the IOMMUs for T4, its device side of O1, reads them through one port, the root's
+identity domain: the bound on each IOMMU's caches that the run loop carries (`memory_ok`), devices' writes between
+calls, each IOMMU's steps through a hold of the table's lock, and boot's takeover of each IOMMU. The port is generic
+over the vendor, as the CPU side is over each backend's cache model
+([T4's cache model over the backends](svm-events-and-paging.md#t4s-cache-model-over-the-backends)), so that AMD-Vi
+gets the same proofs over `amdvi`'s model as VT-d over `vtd` and `iotlb`. A platform's IOMMUs are one vendor's
+([boot](boot.md#amd-vi-first)), so the run loop's proofs take one port.
+
+```mermaid
+flowchart TB
+    subgraph GEN["Generic, in hv-partition"]
+        O1["T4's device side:<br/>the bound on each IOMMU's caches, devices' writes,<br/>each hold's traces, boot's takeover"]
+        PORT["The identity domain's port:<br/>each IOMMU's registers and caches, the bound,<br/>the hardware's steps, the forwarded lemmas"]
+        O1 -- "reads the IOMMUs only through" --> PORT
+    end
+    MT["hv-hwspec: the IOMMU model trait<br/>(the hardware's steps, without bodies)"]
+    PORT -- "takes the hardware's steps from" --> MT
+    subgraph VTD["VT-d"]
+        VG["hv's glue: the root domain<br/>over VT-d (trusted)"]
+        VX["hv-iommu: VT-d's model<br/>(its choice of relations trusted)"]
+        VI["hv-iommu: VT-d's cache invariant<br/>and its step lemmas (verified)"]
+        VM["hv-hwspec: vtd and iotlb (trusted models)"]
+        VG -- "forwards" --> VI
+        VG -- "names as the port's model" --> VX
+        VI -- "stated over" --> VX
+        VX -- "binds the steps to" --> VM
+    end
+    subgraph AMD["AMD-Vi"]
+        AG["hv's glue: the root domain<br/>over AMD-Vi (trusted)"]
+        AX["hv-iommu: AMD-Vi's model<br/>(its choice of relations trusted)"]
+        AI["hv-iommu: AMD-Vi's cache invariant, its step lemmas,<br/>and its ghost registers (verified)"]
+        AM["hv-hwspec: amdvi and its caches (trusted models)"]
+        AG -- "forwards" --> AI
+        AG -- "names as the port's model" --> AX
+        AI -- "stated over" --> AX
+        AX -- "binds the steps to" --> AM
+    end
+    PORT -- "implemented for VT-d by" --> VG
+    PORT -- "implemented for AMD-Vi by" --> AG
+    VX -- "implements" --> MT
+    AX -- "implements" --> MT
+```
+
+- **Registers and caches are the vendor's.** The port names what the vendor's model reads of IOMMU `i`'s registers,
+  which every call on the domain keeps, and what an IOMMU caches:
+  - VT-d: a unit's capabilities, with the address of the root table that it translates with; its context-cache,
+    IOTLB, and paging-structure caches.
+  - AMD-Vi: the registers that `amdvi` reads, the device table's base among them; its caches of device table
+    entries, page directory entries, and translations.
+
+  The bound on each IOMMU's caches (`dma_ok`) is stated over them. VT-d's root table is part of its registers, and
+  its domain-id part of its drain, which the generic proofs never read.
+- **The hardware's steps are the vendor's model's.** The port takes each from the vendor's model, an instance of
+  `hv-hwspec`'s IOMMU model trait in `hv-iommu`, and the run loop's statements are written over them:
+  - DMA that may reach a frame, for some request;
+  - a fill from the tables that memory holds, and evictions;
+  - the drain's invalidation: VT-d's domain-selective IOTLB invalidation, and AMD-Vi's INVALIDATE_IOMMU_PAGES over the
+    whole domain, with S and PDE set;
+  - boot's takeover (below).
+
+  For VT-d, each relation is the `iotlb` relation that the run loop's statements named before the port was generic,
+  so they say what they said. Verus checks the port's use of the model's relations, and that the model names
+  existing relations of the vendor's hardware model, over which `hv-iommu`'s lemmas hold; that rejects a relation too
+  weak for those lemmas. It doesn't check which relation stands for each step, since one stronger than the step, such
+  as `false`, still verifies: that choice is trusted, and docs/TRUSTED.md lists each model with it.
+- **The lemmas are forwarded:** DMA through caches within the bound reaches only frames that the domain translates to
+  themselves, or stale ones; and writes that miss the tables, fills, evictions, the drain's and the takeover's
+  invalidations, hides, reveals, and fault reads keep the bound. Each vendor proves them in `hv-iommu`, over its
+  model's relations, and hv's glue forwards them, under a trusted row per vendor.
+- **Boot's takeover** is a vendor's invalidations, which the IOMMU completes in order. VT-d's begins with the
+  context-cache's global invalidation. Through the window up to the IOTLB's global invalidation, the unit fills and
+  evicts, and its context-cache holds only entries that hv's tables give. AMD-Vi's INVALIDATE_IOMMU_ALL empties every
+  cache, the cache of device table entries included, so it needs no first invalidation, and nothing of the window. The
+  port names the first invalidation, what the window keeps, and the last one, and the run loop's traces of the
+  takeover read them.
+
+**AMD-Vi's ghost registers.** `amdvi` reads two things that hv doesn't program and leaves unconstrained: HtAtsResv
+(Capability Offset 10h, which IVinfo copies), and whether the IOMMU takes the MSI window as memory, which no
+register reports. `hv-iommu`'s link between an IOMMU that hv brought up and the model's registers pins every
+register that hv programs and leaves those two free, so its lemmas hold for every value of them. The bound can't
+quantify over them inside, though: an IOMMU fills under its one actual value, and a fill keeps the bound only under
+that value. So AMD-Vi keeps one register value per IOMMU as ghost state, fixed at bring-up from a ghost argument that
+leaves the two free, and the port's registers are that value. T4 then holds for every such value, the hardware's
+included, with no trusted assumption about the two (virt-arch, 2026-12-07).
+
+**Generic and per-vendor proofs.**
+- Generic, in `hv-partition`: the bound that the run loop carries, and what keeps it: hardware's writes between
+  calls, the IOMMUs' own steps, each hold's per-IOMMU traces, and the takeover's traces; `kept`'s clause on the
+  domain; and where the calls drain.
+- Per vendor, in `hv-iommu`: the vendor's model, which names the hardware model's relations as the port's steps;
+  each IOMMU's cache invariant and what keeps it, write by write; where DMA reaches; the tables' frames; and the
+  takeover's window.
+- Per vendor and trusted: the hardware models in `hv-hwspec`; which of their relations each vendor's model takes for
+  each of the port's steps; and hv's glue, which forwards hides, reveals, drains, and fault reads, with its rows: that
+  the vendor's contracts give the port's, and that each IOMMU's steps through a hold are the port's.
+
+**Reveals and the drain.** A reveal needs no invalidation for isolation, on either vendor. A VT-d unit caches no
+absent translation (CAP.CM clear, which hv requires). An AMD IOMMU may cache the walk that faulted on a hidden frame
+(§2.1.3). A faulting walk only denies access, so the revealed frame is safe, but a device's DMA to it may keep
+faulting until the next invalidation. So the port says, per vendor, whether reveals drain (`REVEAL_DRAINS`):
+AMD-Vi's do, and VT-d's don't. Where they do, a call that reveals frames, a withdrawal or a deposit that undoes its
+hide, leaves a drain for the end of its reps, as a deposit's hides do, and a drain that fails stops hv. No proof
+depends on it, since it's about liveness, not isolation.
+
+iommu-port built the port in five steps, with paging-ept and hypercall-core reviewing, and virt-arch on the design:
+the design (#2012), AMD-Vi's ghost registers (#2013), VT-d's side of the port in `hv-iommu` (#2014), the port generic
+over the vendor (#2015), and the reveals that drain (#2016). hv's glue implements it for both vendors (A8d): hv holds a
+partition table over each vendor's root domain under each backend, and boot starts the one over the platform's IOMMUs.
+AMD-Vi's glue binds the port to `amdvi`: `Caps` is the ghost registers, the relations are AMD-Vi's model's, and reveals
+drain. Since #2057, as virt-arch suggested on 2026-12-07, the bindings are stated once, in the vendors' models: each
+instance in `hv-iommu` of the model trait in `hv-hwspec`, which `hv-iommu` and `hv-partition` both see, names the
+vendor's relations, `hv-iommu`'s lemmas are stated over them, and the glue names the instance as the port's model.
+docs/TRUSTED.md lists the two models in place of the bindings that the glue's rows listed: the trusted content is
+unchanged.
 
 ## What the proofs don't cover
 

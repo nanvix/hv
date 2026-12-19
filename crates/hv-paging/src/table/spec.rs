@@ -232,6 +232,20 @@ pub open spec fn unvisited<F: Format>(
     forall|va: u64| !#[trigger] visits::<F>(mem, root, levels, va, t)
 }
 
+/// Whether the change from memory `k` of history `h` to memory `k + 1` drops the table at `t`: a
+/// walk from `root`, through `levels` levels, reaches it in memory `k`, and none does in memory
+/// `k + 1`.
+pub open spec fn dropped<F: Format>(
+    h: Seq<Map<u64, Seq<u64>>>,
+    k: int,
+    root: u64,
+    levels: nat,
+    t: u64,
+) -> bool {
+    &&& exists|va: u64| #[trigger] visits::<F>(h[k], root, levels, va, t)
+    &&& unvisited::<F>(h[k + 1], root, levels, t)
+}
+
 /// Whether every entry that the walk of `va` reads in `old`, from the table at `table` at
 /// `level`, and that references a table, is in `new` too, unless the table that it references
 /// is empty in `old`, stays in `new` as it was, and no walk from `root` reaches it in `new`. A

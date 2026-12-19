@@ -5,6 +5,7 @@
 pub use hv_abi::event::*;
 
 pub mod call_code;
+pub mod interrupt_control;
 pub mod interrupt_type;
 #[cfg(verus_keep_ghost)]
 mod spec;

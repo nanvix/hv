@@ -1,0 +1,46 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The unattended ladder's rehearsal (docs/bare-metal.md, "Unattended runs"): the stick that `cargo
+# xtask image usb --ladder tests/scenarios/rehearsal/plan.toml` makes, from the root disk and the
+# minimal child of `cargo xtask images`, boots under OVMF and reboots through its plan's steps
+# until its runner powers it off. HVRESULTS must then hold the run's records and its bundle, which
+# the report reads without a problem.
+#
+# The native step runs the probe and the root's checks, then reboots into its stage again, as an
+# hv step does on the machine. The hv step expects hv to refuse to start: the stick's hv.toml has
+# none of the development-only settings, and q35's host bridge isn't one that hv's lock table
+# knows. The runner finds the refusal in the next boot's copy of the persistent log region, so the
+# step passes only through the lost boot's evidence. No boot needs VT-x: it runs under TCG too.
+# Four boots under TCG, on a host that may be loaded.
+timeout-secs = 3600
+persistent-variables = true
+shutdown = true
+smp = 4
+memory-mib = 4096
+# The probe records a NIC, which must get an address by DHCP for the root's checks. The NVMe disk
+# stands for the machine's own, which the stick's command lines keep down: the root's checks fail
+# if it comes up.
+qemu-args = [
+    "-netdev", "user,id=lab", "-device", "e1000e,netdev=lab",
+    "-drive", "if=none,id=internal,driver=null-co,read-zeroes=on",
+    "-device", "nvme,drive=internal,serial=internal",
+]
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+
+[usb]
+child = "target/images/child.raw"
+results-mib = 256
+ladder = "tests/scenarios/rehearsal/plan.toml"
+
+[ladder]
+end = "plan-done"
+steps = { probe = "passed", hv-release = "passed" }
+
+[serial]
+com1 = ["hvloader: the one-shot chooses hv release"]
+# Kernel messages only: the probe's boot reboots into hv, and the last boot powers off.
+com2 = ["reboot: Restarting system", "reboot: Power down"]

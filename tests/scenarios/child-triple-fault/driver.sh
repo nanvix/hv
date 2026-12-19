@@ -10,6 +10,7 @@
 # its VMM reports the triple fault and ends, while the steady child ticks on to its exit, and the
 # root runs on. Once both are gone, hv must hold as many children as before. It ends the run
 # through isa-debug-exit: 0x30 once all of that holds, and 0x31 after a line that says what failed.
+# The bare-metal stick runs it too, as its test child-triple-fault (lib/hv-test.sh).
 #
 # Usage: driver.sh child-triple-fault
 set -uo pipefail
@@ -20,7 +21,7 @@ fail_code=1
 # The scenario's files on hv's ESP.
 esp=/run/hv-esp/hv-test
 # shellcheck source=../lib/hv-test.sh
-source "$esp/lib/hv-test.sh"
+source "$esp/lib/hv-test.sh" || exit 1
 
 # retry <what> <command>...: runs <command> until it succeeds, for up to a minute.
 retry() {

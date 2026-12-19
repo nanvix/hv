@@ -30,11 +30,13 @@ use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
 use crate::state::{CpuidKey, Platform, Vp};
 
+pub mod apic;
 pub mod child;
 pub mod cpuid;
 pub mod decode;
 pub mod encode;
 pub mod explain;
+pub mod pages;
 pub mod registers;
 pub mod xsave;
 
@@ -178,11 +180,19 @@ pub open spec fn long_mode(regs: Regs) -> bool {
     &&& field(reg_value(regs, reg(register_name::CS)) as nat, 125, 2) == 1
 }
 
+/// IA32_DEBUGCTL (MSR 1D9H), which the model holds for every VP, outside hv-abi's register names.
+/// A child's reads back 0, since hv accepts its LBR and BTF but ignores both (hv-abi's `policy`).
+/// The root's is its own: its WRMSR exits set it (`exit::handled_effect`), to LBR and BTF at most,
+/// BTF alone on AMD, and raise #GP for any other bit; and a #DB that it takes, which doesn't exit,
+/// clears BTF and LBR, so the root's run may leave it at any value (`env::run`).
+pub spec const DEBUGCTL: RegId = 0x1_0000_0005;
+
 /// `regs` once the VMCALL that they made, `len` bytes long, completes, as hv completes every
-/// instruction that it emulates for the root (hv-vp's `root::completed`): RIP past the
-/// instruction, wrapping at 2^64 in 64-bit mode and at 2^32 outside it, and the interrupt state
-/// without the blocking by STI or MOV SS that the instruction was under (TLFS `InterruptShadow`,
-/// bit 0).
+/// instruction that it emulates (hv-vp's `root::completed`): RIP past the instruction, wrapping at
+/// 2^64 in 64-bit mode and at 2^32 outside it; the interrupt state without the blocking by STI or
+/// MOV SS that the instruction was under (TLFS `InterruptShadow`, bit 0); RFLAGS.RF (bit 16) clear,
+/// as after every instruction that completes; and the single step that the VMCALL raises pending
+/// (`stepped`).
 pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
     let rip = reg(register_name::RIP);
     let width = if long_mode(regs) {
@@ -192,10 +202,29 @@ pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
     };
     let state = reg(register_name::INTERRUPT_STATE);
     let shadow = field(reg_value(regs, state) as nat, 0, 2);
-    regs.insert(rip, (reg_value(regs, rip) + len) % (width as int)).insert(
+    let rflags = reg(register_name::RFLAGS);
+    let flags = reg_value(regs, rflags) as nat;
+    stepped(regs).insert(rip, (reg_value(regs, rip) + len) % (width as int)).insert(
         state,
         reg_value(regs, state) - shadow,
-    )
+    ).insert(rflags, flags - field(flags, 16, 2) * pow2(16))
+}
+
+/// `regs` once an instruction that the VP executed completes: the pending debug exceptions (hv-abi's
+/// `PendingDebugException`) keep the breakpoints met, bits 3:0, and have a single step, bit 4,
+/// pending exactly when RFLAGS.TF (bit 8) is set and IA32_DEBUGCTL.BTF (bit 1, `DEBUGCTL`) is
+/// clear, as hv-vp's `root::spec::stepped` and `single_steps` have it: under BTF, the processor
+/// steps on branches only, and hv completes no branch. A child's BTF is always clear.
+pub open spec fn stepped(regs: Regs) -> Regs {
+    let pending = reg(register_name::PENDING_DEBUG_EXCEPTION);
+    let flags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
+    let btf = field(reg_value(regs, DEBUGCTL) as nat, 1, 2);
+    let step: nat = if field(flags, 8, 2) == 1 && btf == 0 {
+        0x10
+    } else {
+        0
+    };
+    regs.insert(pending, (field(reg_value(regs, pending) as nat, 0, 16) + step) as int)
 }
 
 /// The root VP's registers once hv returns `outcome` from its VMCALL, `len` bytes long
@@ -220,10 +249,12 @@ pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
 /// The exits that hv forwards to the VMM, each with its TLFS message in the run page: MMIO
 /// (`UNMAPPED_GPA`, `GPA_INTERCEPT`), an MSR outside the policy (`MSR_INTERCEPT`), a triple fault
 /// (`UNRECOVERABLE_EXCEPTION`), port I/O (`IO_PORT_INTERCEPT`), a child's VMCALL
-/// (`HYPERCALL_INTERCEPT`), HLT (`X64_HALT`), and an open window (`X64_INTERRUPTION_DELIVERABLE`).
+/// (`HYPERCALL_INTERCEPT`), HLT (`X64_HALT`), an open window (`X64_INTERRUPTION_DELIVERABLE`), and
+/// a stage B vLAPIC's EOI broadcast (`X64_APIC_EOI`).
 pub open spec fn for_vmm(exit: Exit) -> bool {
-    exit is Mmio || exit is UnknownMsr || exit is TripleFault || exit is PortIo || exit is Vmcall
-        || exit is Hlt || exit is Deliverable
+    ||| exit is Mmio || exit is UnknownMsr || exit is TripleFault || exit is PortIo
+        || exit is Vmcall || exit is Hlt || exit is Deliverable
+    ||| exit is Apic && crate::exit::eoi_broadcast(exit->result)
 }
 
 /// The root VP's registers once DispatchVp returns, after `exit` ended the child's run
@@ -243,6 +274,16 @@ pub open spec fn dispatch_return(root: Regs, exit: Exit, len: nat) -> Regs {
         reg(register_name::RAX),
         result_value(Status::Success, 0) as int,
     ).insert(reg(register_name::RDX), outcome as int)
+}
+
+/// The root VP's registers once DispatchVp returns `halted` (stage B): the call succeeds, past the
+/// VMCALL, `len` bytes long, with `HALTED` in RDX. The VP slept without an exit message: a halted
+/// VP with nothing to take, or one that waits for a SIPI (docs/abi.md, "Stage B", halts).
+pub open spec fn halted_return(root: Regs, len: nat) -> Regs {
+    past_vmcall(root, len).insert(
+        reg(register_name::RAX),
+        result_value(Status::Success, 0) as int,
+    ).insert(reg(register_name::RDX), dispatch_outcome::HALTED.0 as int)
 }
 
 /// The CPL of a VP with registers `regs` (`hypercall::cpl`): SS.DPL, bits 6:5 of SS's attributes,
@@ -271,16 +312,28 @@ pub proof fn lemma_max_gfn()
 
 /// What CPUID leaf and subleaf `query` returns to a child on hv's CPUs before hv's own choices
 /// (`cpu_support`): a table that hv's glue fills once at boot from the boot CPU's results, for
-/// leaves 1, 7 (subleaves 0 to 2), 0Dh (subleaves 0 and 1, the components' being
+/// leaves 0, 1, 7 (subleaves 0 to 2), 0Dh (subleaves 0 and 1, the components' being
 /// `xsave::layout`), 8000_0001h, 8000_0007h, and 8000_0008h, and that every CPU reads. It holds
 /// the fields that hv's CPUs agree on, their features and XSAVE layout: the fields that identify
 /// a CPU or its topology (leaf 1's EAX and EBX, and 8000_0008h's ECX) are zeros, as is 0Dh's EBX
 /// in subleaves 0 and 1, which follows XCR0 and IA32_XSS. It leaves out the instructions that
 /// hv's CPUs can't let a child run natively (RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS,
-/// as their VM-execution controls allow). Every other leaf is zeros.
+/// as their VM-execution controls allow), and XSAVES and XRSTORS where a CPU may lose the XMM
+/// registers in XSAVES (AMD's erratum 1386). Every other leaf is zeros.
 #[verifier::opaque]
 pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
+}
+
+/// Whether hv's CPUs reserve IA32_STAR's bits 31:0: Intel 64 processors do, and WRMSR raises #GP
+/// on them, while AMD's take them as legacy mode's SYSCALL target EIP (APM Vol. 2, 6.1.1). So the
+/// rule goes with hv's backend, reserved under VMX and not under SVM, and hv's glue fixes it at
+/// boot. It's the rule by which DispatchVp checks a VP's switched MSRs (hv-vp's
+/// `exits::MsrRules`), and the set calls check STAR by it too (`registers::valid`), so that a VMM
+/// can set a VP's STAR back to any value that hv read from it. The model leaves it open.
+#[verifier::opaque]
+pub open spec fn star_low_reserved() -> bool {
+    arbitrary()
 }
 
 /// The feature bits of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child, in EAX,
@@ -458,7 +511,7 @@ pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
     } else if leaf == 0x8000_0007 {
         assert(0x100u32 & !0xffff_ffffu32 == 0) by (bit_vector);
     } else if leaf == 0x8000_0008 {
-        assert(0x200u32 & !0xffff_ffffu32 == 0) by (bit_vector);
+        assert(0x750f_d200u32 & !0xffff_ffffu32 == 0) by (bit_vector);
     }
 }
 
@@ -503,9 +556,10 @@ pub open spec fn register_value_valid(
 
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
 /// on `platform`: the limits leaf reports the partition cap that hv set at boot, the root's
-/// included, and the TSC frequency leaf the frequency that hv calibrated then. v0 offers no
-/// features, and the root may make every call. The fast-path leaf reports the enlightenments'
-/// fast paths that hv has, and an hv that has any reports it as its highest leaf.
+/// included, and the TSC frequency leaf the frequency that hv calibrated then. The features leaf
+/// reports stage B where hv runs it, and the root may make every call. The fast-path leaf reports
+/// the enlightenments' fast paths that hv has, and an hv that has any reports it as its highest
+/// leaf.
 pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
@@ -520,6 +574,17 @@ pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat
         )
     } else if leaf == discovery::LEAF_VERSION as nat {
         (discovery::VERSION as nat, 0, 0, 0)
+    } else if leaf == discovery::LEAF_FEATURES as nat {
+        (
+            if platform.apic {
+                discovery::features::APIC.0 as nat
+            } else {
+                0
+            },
+            0,
+            0,
+            0,
+        )
     } else if leaf == discovery::LEAF_PRIVILEGES as nat {
         (privileges::ROOT.0 as nat, 0, 0, 0)
     } else if leaf == discovery::LEAF_LIMITS as nat {

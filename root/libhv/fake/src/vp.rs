@@ -17,13 +17,13 @@ use libhv::RunPage;
 use libhv::hv_abi::event::InterruptType;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::message::{
-    HypercallIntercept, InterceptHeader, InterruptionDeliverable, InvalidVpRegister,
+    ApicEoi, HypercallIntercept, InterceptHeader, InterruptionDeliverable, InvalidVpRegister,
     IoPortIntercept, MemoryIntercept, Message, MessageHeader, MessageType, MsrIntercept,
     PAYLOAD_SIZE,
 };
 use libhv::hv_abi::register::RegisterName;
 use libhv::hv_abi::run_page::RegisterPage;
-use libhv::hv_abi::vp::StateType;
+use libhv::hv_abi::vp::{InterruptControllerState, StateType};
 use libhv::uapi;
 
 use crate::fail;
@@ -54,6 +54,8 @@ pub(crate) struct Vp {
     pub(crate) interrupts: Vec<(InterruptType, u32)>,
     /// The XSAVE state.
     xsave: Vec<u8>,
+    /// Stage B: the APIC state, as `SET_VP_STATE` last set it, or zeros.
+    apic: Vec<u8>,
     /// Whether a thread runs the VP.
     running: Arc<AtomicBool>,
 }
@@ -61,6 +63,8 @@ pub(crate) struct Vp {
 /// The size of a VP's XSAVE state in the fake, which keeps it fixed: hv's follows the features
 /// that the VP's CPUID enables, and holds more than a page with AVX-512's.
 const XSAVE_SIZE: usize = 5096;
+/// The size of the APIC state: hv-abi's `InterruptControllerState`.
+const APIC_SIZE: usize = size_of::<InterruptControllerState>();
 /// Where the XSAVE state holds XMM0, in its legacy region as FXSAVE lays it out. XMM1 to XMM15
 /// follow it.
 const XSAVE_XMM0: usize = 160;
@@ -96,21 +100,39 @@ fn write_xmm(xsave: &mut [u8], index: usize, value: u128) {
     xsave[XSAVE_XMM0 + 16 * index..][..16].copy_from_slice(&value.to_le_bytes());
 }
 
-/// Fails a state request for a type other than XSAVE: v0's APIC state needs hv's APIC.
-fn xsave_only(status: &mut u16, state: u32) -> io::Result<()> {
-    match StateType(state) {
-        StateType::XSAVE => Ok(()),
+/// The state type that a request names: XSAVE's, or the APIC's in a stage B partition (`apic`).
+/// hv fails the APIC's in a stage A partition, which has no APIC of hv's, and any other type.
+fn state_type(status: &mut u16, state: u32, apic: bool) -> io::Result<StateType> {
+    let state = StateType(state);
+    match state {
+        StateType::XSAVE => {}
+        StateType::APIC if apic => {}
         StateType::APIC => fail(
             status,
             io::ErrorKind::Unsupported,
             Status::FEATURE_UNAVAILABLE,
-        ),
+        )?,
         _ => fail(
             status,
             io::ErrorKind::InvalidInput,
             Status::INVALID_PARAMETER,
-        ),
+        )?,
     }
+    Ok(state)
+}
+
+/// Copies `state` into the request's buffer. hvdrv reports the state's size even when the buffer
+/// is too small for it, to the byte, and then copies nothing.
+fn copy_out(arg: &mut uapi::VpState, state: &[u8]) -> io::Result<()> {
+    let size = mem::replace(&mut arg.size, state.len() as u64);
+    if state.len() as u64 > size {
+        let full = io::ErrorKind::StorageFull;
+        return fail(&mut arg.status, full, Status::INSUFFICIENT_BUFFER);
+    }
+    let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
+    // SAFETY: libhv passes a buffer that's valid for writes of its size.
+    unsafe { slice::from_raw_parts_mut(buffer, state.len()) }.copy_from_slice(state);
+    Ok(())
 }
 
 impl Vp {
@@ -124,6 +146,7 @@ impl Vp {
             cpuid: BTreeMap::new(),
             interrupts: Vec::new(),
             xsave: vec![0; XSAVE_SIZE],
+            apic: vec![0; APIC_SIZE],
             running: Arc::default(),
         }
     }
@@ -146,18 +169,14 @@ impl Vp {
         }
     }
 
-    /// Reads the XSAVE state, which sees the register page's dirty XMM0 to XMM5 in place of hv's.
+    /// Reads the XSAVE state, which sees the register page's dirty XMM0 to XMM5 in place of hv's,
+    /// or, in a stage B partition (`apic`), the APIC state.
     ///
     /// # Safety
     /// As for [`Vp::read`].
-    pub(crate) unsafe fn get_state(&self, arg: &mut uapi::VpState) -> io::Result<()> {
-        xsave_only(&mut arg.status, arg.state)?;
-        // hvdrv reports the state's size even when the buffer is too small for it, to the byte,
-        // and then copies nothing.
-        let size = mem::replace(&mut arg.size, XSAVE_SIZE as u64);
-        if XSAVE_SIZE as u64 > size {
-            let full = io::ErrorKind::StorageFull;
-            return fail(&mut arg.status, full, Status::INSUFFICIENT_BUFFER);
+    pub(crate) unsafe fn get_state(&self, arg: &mut uapi::VpState, apic: bool) -> io::Result<()> {
+        if state_type(&mut arg.status, arg.state, apic)? == StateType::APIC {
+            return copy_out(arg, &self.apic);
         }
         let mut xsave = self.xsave.clone();
         // SAFETY: As the caller vouches.
@@ -166,21 +185,24 @@ impl Vp {
                 write_xmm(&mut xsave, index, value);
             }
         }
-        let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
-        // SAFETY: libhv passes a buffer that's valid for writes of its size.
-        unsafe { slice::from_raw_parts_mut(buffer, XSAVE_SIZE) }.copy_from_slice(&xsave);
-        Ok(())
+        copy_out(arg, &xsave)
     }
 
-    /// Restores the XSAVE state, over the register page's dirty fields, which the restore takes.
-    /// The state's size follows the VP's CPUID, which a restore doesn't change, so hv refuses a
+    /// Restores the XSAVE state, or, in a stage B partition (`apic`), the APIC state, over the
+    /// register page's dirty fields, which the restore takes. The XSAVE state's size follows the
+    /// VP's CPUID, which a restore doesn't change, and the APIC state's is fixed, so hv refuses a
     /// state of another size as malformed.
     ///
     /// # Safety
     /// As for [`Vp::read`].
-    pub(crate) unsafe fn set_state(&mut self, arg: &mut uapi::VpState) -> io::Result<()> {
-        xsave_only(&mut arg.status, arg.state)?;
-        if arg.size != XSAVE_SIZE as u64 {
+    pub(crate) unsafe fn set_state(
+        &mut self,
+        arg: &mut uapi::VpState,
+        apic: bool,
+    ) -> io::Result<()> {
+        let apic = state_type(&mut arg.status, arg.state, apic)? == StateType::APIC;
+        let size = if apic { APIC_SIZE } else { XSAVE_SIZE };
+        if arg.size != size as u64 {
             let invalid = io::ErrorKind::InvalidInput;
             return fail(&mut arg.status, invalid, Status::INVALID_PARAMETER);
         }
@@ -188,8 +210,12 @@ impl Vp {
         unsafe { self.take_dirty() };
         let buffer = ptr::with_exposed_provenance(arg.buffer as usize);
         // SAFETY: libhv passes a buffer that's valid for reads of its size.
-        self.xsave
-            .copy_from_slice(unsafe { slice::from_raw_parts(buffer, XSAVE_SIZE) });
+        let state = unsafe { slice::from_raw_parts(buffer, size) };
+        if apic {
+            self.apic.copy_from_slice(state);
+        } else {
+            self.xsave.copy_from_slice(state);
+        }
         // SAFETY: As the caller vouches.
         unsafe { self.write_page() };
         Ok(())
@@ -296,5 +322,6 @@ payloads!(
     HypercallIntercept,
     InterruptionDeliverable,
     InvalidVpRegister,
+    ApicEoi,
     u64
 );

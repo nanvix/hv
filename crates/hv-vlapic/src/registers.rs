@@ -9,12 +9,17 @@ use vstd::prelude::*;
 
 use crate::fixed::Fixed;
 use crate::ipi::{Delivery, Dest, delivery_mode};
+use crate::local::{Pin, PinReceipt, Signal};
 use crate::regs::{Lvt, Reg, VERSION};
 
 #[cfg(verus_only)]
 use crate::fixed::proofs::lemma_fixed_wf;
 #[cfg(verus_only)]
+use crate::fixed::spec::undispatch;
+#[cfg(verus_only)]
 use crate::ipi::spec::dest_matches;
+#[cfg(verus_only)]
+use crate::local::spec::{lint_delivers, pin_received, view_signal};
 #[cfg(verus_only)]
 use crate::regs::spec::word_in_range;
 #[cfg(verus_only)]
@@ -26,9 +31,9 @@ use hv_hwspec::lapic::access::{
 #[cfg(verus_only)]
 use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::mode::{init, power_up, transition_allows};
+use hv_hwspec::lapic::local::error_allows;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::receive_fixed;
+use hv_hwspec::lapic::mode::{init, power_up, transition_allows};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::regs::{
     lvt_status_bits, lvt_writable_bits, rdmsr_faults, writable, wrmsr_faults, x2apic_reg, xapic_reg,
@@ -36,12 +41,19 @@ use hv_hwspec::lapic::regs::{
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::timer_mode;
 #[cfg(verus_only)]
+use hv_hwspec::lapic::{
+    cr8_from_tpr, dispatch, pending, receive_fixed, software_enabled, tpr_from_cr8,
+};
+#[cfg(verus_only)]
 use hv_hwspec::msr::ApicMode;
+#[cfg(verus_only)]
+use spec::to_x2apic;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
-mod spec;
+pub mod spec;
+pub mod state;
 #[cfg(test)]
 mod tests;
 
@@ -50,10 +62,11 @@ use proofs::*;
 
 verus! {
 
-/// The vLAPIC's registers, but the timer's. Their view is hv-hwspec's `lapic::access::Apic`.
+/// The vLAPIC's registers, but the timer's. Their view is hv-hwspec's `lapic::access::Apic`, whose
+/// xAPIC ID is the x2APIC ID's bits 7:0: the vLAPIC ignores writes to the xAPIC ID
+/// (docs/architecture/vlapic.md), which hv-hwspec allows, so the two never part.
 pub struct Registers {
     x2apic_id: u32,
-    xapic_id: u8,
     fixed: Fixed,
     esr: u32,
     ldr: u32,
@@ -131,7 +144,6 @@ impl Registers {
     {
         let r = Registers {
             x2apic_id: id,
-            xapic_id: id as u8,
             fixed: Fixed::power_up(),
             esr: 0,
             ldr: 0,
@@ -152,9 +164,7 @@ impl Registers {
         ensures
             final(self)@ == init(old(self)@),
     {
-        let xapic_id = self.xapic_id;
         *self = Registers::power_up(self.x2apic_id);
-        self.xapic_id = xapic_id;
     }
 
     /// The change from xAPIC to x2APIC mode: the registers keep their values, but the LDR, the
@@ -162,6 +172,7 @@ impl Registers {
     /// (§13.12.5.1).
     pub fn to_x2apic(&mut self)
         ensures
+            final(self)@ == to_x2apic(old(self)@),
             transition_allows(old(self)@, ApicMode::XApic, ApicMode::X2Apic, final(self)@),
     {
         proof {
@@ -169,7 +180,6 @@ impl Registers {
             lemma_fixed_wf(self.fixed);
         }
         self.ldr = 0;
-        self.xapic_id = self.x2apic_id as u8;
         self.icr &= 0xffff_ffff;
     }
 
@@ -182,6 +192,14 @@ impl Registers {
             lemma_timer_mode(self.lvt[0]);
         }
         (self.lvt[0] as u64 >> 17u64) & 3
+    }
+
+    /// LINT0's LVT entry.
+    pub fn lint0(&self) -> (r: u32)
+        ensures
+            r == self@.lvt[lvt_index(hv_hwspec::lapic::regs::Lvt::Lint0)],
+    {
+        self.lvt[3]
     }
 
     /// The timer's expiry, as the registers see it: unless the LVT timer entry is masked, the
@@ -209,6 +227,175 @@ impl Registers {
         }
     }
 
+    /// The errors detected since the ESR was last written, in its format.
+    pub fn errors(&self) -> (r: u32)
+        ensures
+            r == self@.ints.errors,
+    {
+        self.fixed.errors()
+    }
+
+    /// Takes an interrupt signaled at `pin` while the APIC is globally enabled, and returns what it
+    /// signals to the VP directly. A masked entry, or one with a reserved delivery mode, delivers
+    /// nothing. A fixed entry delivers its vector into the IRR, level-triggered if its trigger mode
+    /// says so, but LINT1, which doesn't support level-sensitive interrupts, delivers it
+    /// edge-triggered. The SMI, NMI, INIT, and ExtINT delivery modes deliver that signal.
+    pub fn lint(&mut self, pin: Pin) -> (r: Option<Signal>)
+        ensures
+            forall|mode: ApicMode|
+                (mode is XApic || mode is X2Apic) ==> #[trigger] lint_delivers(
+                    old(self)@,
+                    mode,
+                    pin@,
+                    final(self)@,
+                    view_signal(r),
+                ),
+    {
+        let r = self.pulse(pin);
+        assert forall|mode: ApicMode|
+            mode is XApic || mode is X2Apic implies #[trigger] lint_delivers(
+            old(self)@,
+            mode,
+            pin@,
+            self@,
+            view_signal(r.direct()),
+        ) by {
+            assert(pin_received(old(self)@, mode, pin@, self@, r));
+        }
+        r.signal()
+    }
+
+    /// Deliver the pulse and retain the distinction between an accepted fixed vector and no signal.
+    pub(crate) fn pulse(&mut self, pin: Pin) -> (r: PinReceipt)
+        ensures
+            forall|mode: ApicMode|
+                (mode is XApic || mode is X2Apic) ==> #[trigger] pin_received(
+                    old(self)@,
+                    mode,
+                    pin@,
+                    final(self)@,
+                    r,
+                ),
+            !(r is Fixed) ==> final(self)@ == old(self)@,
+    {
+        let entry = match pin {
+            Pin::Lint0 => self.lvt[3],
+            Pin::Lint1 => self.lvt[4],
+        };
+        proof {
+            lemma_lint_entry(entry);
+        }
+        if entry & 0x1_0000 != 0 {
+            return PinReceipt::Dropped;
+        }
+        let mode = (entry >> 8u32) & 7;
+        match mode {
+            0 => {
+                let vector = (entry & 0xff) as u8;
+                if vector >= 16 && !self.fixed.software_enabled() {
+                    return PinReceipt::Dropped;
+                }
+                let level = matches!(pin, Pin::Lint0) && entry & 0x8000 != 0;
+                self.fixed.receive(vector, level);
+                PinReceipt::Fixed(vector)
+            },
+            2 => PinReceipt::Signal(Signal::Smi),
+            4 => PinReceipt::Signal(Signal::Nmi),
+            5 => PinReceipt::Signal(Signal::Init),
+            7 => PinReceipt::Signal(Signal::ExtInt),
+            _ => PinReceipt::Dropped,
+        }
+    }
+
+    /// Raises the error interrupt if the operation just done detected the first error since the
+    /// last ESR write, `before` being the errors detected before it: the LVT error entry's vector,
+    /// as an edge-triggered fixed interrupt, unless the entry is masked.
+    pub fn raise_error(&mut self, before: u32)
+        ensures
+            error_allows(before, old(self)@, final(self)@),
+            !software_enabled(old(self)@.ints) ==> final(self)@.ints.irr == old(self)@.ints.irr
+                && final(self)@.ints.tmr == old(self)@.ints.tmr,
+    {
+        let entry = self.lvt[5];
+        if before == 0 && self.fixed.errors() != 0 && entry & 0x1_0000 == 0 {
+            self.fixed.receive((entry & 0xff) as u8, false);
+        }
+    }
+
+    /// Receives a fixed interrupt with `vector`, level-triggered if `level` holds, such as one
+    /// that the VMM asserts for its device models.
+    pub fn receive(&mut self, vector: u8, level: bool)
+        ensures
+            receive_fixed(old(self)@.ints, final(self)@.ints, vector, level),
+            final(self)@ == (Apic { ints: final(self)@.ints, ..old(self)@ }),
+            vector >= 16 && !software_enabled(old(self)@.ints) ==> final(self)@ == old(self)@,
+    {
+        self.fixed.receive(vector, level);
+    }
+
+    /// The vector that the vLAPIC dispatches to the VP next, once the VP can take an interrupt:
+    /// the highest one requested, if its class is above the processor-priority class.
+    pub fn pending(&self) -> (r: Option<u8>)
+        ensures
+            r == pending(self@.ints),
+    {
+        self.fixed.pending()
+    }
+
+    /// Dispatches `vector` to the VP: it moves from the IRR to the ISR.
+    pub fn dispatch(&mut self, vector: u8)
+        ensures
+            final(self)@ == (Apic { ints: dispatch(old(self)@.ints, vector), ..old(self)@ }),
+    {
+        self.fixed.dispatch(vector);
+    }
+
+    /// Undoes `dispatch(vector)`: the vector leaves the ISR, and a legal one is requested again
+    /// (`fixed::spec::undispatch`).
+    pub fn undispatch(&mut self, vector: u8)
+        ensures
+            final(self)@ == (Apic { ints: undispatch(old(self)@.ints, vector), ..old(self)@ }),
+    {
+        self.fixed.undispatch(vector);
+    }
+
+    /// What a MOV from CR8 reads: the task-priority class.
+    pub fn cr8(&self) -> (r: u64)
+        ensures
+            r == cr8_from_tpr(self@.ints.tpr),
+    {
+        self.fixed.cr8()
+    }
+
+    /// The x2APIC ID.
+    pub fn id(&self) -> (r: u32)
+        ensures
+            r == self@.x2apic_id,
+    {
+        self.x2apic_id
+    }
+
+    /// Sets the APIC ID to `id`: the x2APIC ID becomes `id`, and the xAPIC ID its bits 7:0, as at
+    /// power-up.
+    pub fn set_id(&mut self, id: u32)
+        ensures
+            final(self)@ == (Apic { x2apic_id: id, xapic_id: id as u8, ..old(self)@ }),
+    {
+        self.x2apic_id = id;
+    }
+
+    /// A MOV to CR8 of `value`, whose reserved bits 63:4 the caller checked: the TPR's class
+    /// becomes `value`, and its sub-class 0.
+    pub fn set_cr8(&mut self, value: u64)
+        ensures
+            final(self)@ == (Apic {
+                ints: Lapic { tpr: tpr_from_cr8(value), ..old(self)@.ints },
+                ..old(self)@
+            }),
+    {
+        self.fixed.set_cr8(value);
+    }
+
     /// What the IPI send path needs of this vLAPIC: its IDs, its LDR and DFR, and whether it's
     /// software-enabled.
     pub fn dest(&self) -> (r: Dest)
@@ -217,7 +404,7 @@ impl Registers {
     {
         Dest {
             x2apic_id: self.x2apic_id,
-            xapic_id: self.xapic_id,
+            xapic_id: self.x2apic_id as u8,
             ldr: self.ldr,
             dfr: self.dfr,
             enabled: self.fixed.software_enabled(),
@@ -288,13 +475,13 @@ impl Registers {
             read_allows(self@, r@, x2apic, value as u64),
     {
         proof {
-            lemma_reads(self.xapic_id, self.icr);
+            lemma_reads(self.x2apic_id as u8, self.icr);
         }
         match r {
             Reg::Id => if x2apic {
                 self.x2apic_id
             } else {
-                (self.xapic_id as u32) << 24u32
+                (self.x2apic_id as u8 as u32) << 24u32
             },
             Reg::Version => VERSION,
             Reg::Tpr => self.fixed.tpr() as u32,

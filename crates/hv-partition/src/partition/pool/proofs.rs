@@ -7,7 +7,8 @@ use hv_spec::hypercall::spec::drop_frame;
 use hv_spec::hypercall::{Output, Rep};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::{FrameState, State, root_identity};
+use hv_spec::state::proofs::lemma_root_space_frame;
+use hv_spec::state::{FrameState, Platform, State, hidden_pages, root_domain, root_space};
 use vstd::prelude::*;
 
 use super::*;
@@ -17,7 +18,8 @@ verus! {
 
 /// A rep that leaves what hv-spec sees as it was, such as one that hides a frame, fails, and
 /// reveals it again, leaves the table refining the same state: the root's maps still hide every
-/// pool frame, and the IOTLBs cache no more hidden frames than they did.
+/// pool frame, and the IOTLBs cache no more hidden frames than they did. It may leave a drain
+/// pending, as such a rep does on IOMMUs whose reveals drain.
 pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -31,7 +33,8 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.vps == before.vps,
-        after.root.drain == before.root.drain,
+        after.tsc_hz == before.tsc_hz,
+        before.root.drain ==> after.root.drain,
         after.root.ept.wf(),
         after.root.ept.root_table() == before.root.ept.root_table(),
         after.root.ept.reserve() == before.root.ept.reserve(),
@@ -66,17 +69,39 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
     }
 }
 
-/// An identity map translates each of its guest frames to itself, so dropping a frame's
-/// translations removes the translation of the guest frame with its number.
-proof fn lemma_drop_identity(frames: Map<Frame, FrameState>, perms: Perms, f: Frame)
+/// The root's space and identity domain translate root frame `f`, which is neither the frame of
+/// all ones nor a hidden function's ECAM page, at the guest frame with its number alone, to
+/// itself, so dropping `f`'s translations removes that guest frame's. Every other translation is
+/// an identity one or a hidden page's onto the frame of all ones (`lemma_root_space_frame`).
+proof fn lemma_drop_root(frames: Map<Frame, FrameState>, platform: Platform, f: Frame)
+    requires
+        frames.contains_key(f),
+        frames[f] is Root,
+        platform.ones != Some(f),
+        !hidden_pages(platform).contains(f),
     ensures
-        drop_frame(root_identity(frames, perms), f) == root_identity(frames, perms).remove(f),
+        root_space(frames, platform).contains_key(f),
+        root_space(frames, platform)[f] == (Mapping { frame: f, perms: Perms::all() }),
+        root_domain(frames, platform).contains_key(f),
+        root_domain(frames, platform)[f] == (Mapping { frame: f, perms: Perms::dma() }),
+        drop_frame(root_space(frames, platform), f) == root_space(frames, platform).remove(f),
+        drop_frame(root_domain(frames, platform), f) == root_domain(frames, platform).remove(f),
 {
-    assert(drop_frame(root_identity(frames, perms), f) =~= root_identity(frames, perms).remove(f));
+    let space = root_space(frames, platform);
+    assert forall|g: Gfn| #[trigger] space.contains_key(g) implies (space[g].frame == f <==> g
+        == f) by {
+        lemma_root_space_frame(frames, platform, g);
+    }
+    assert(drop_frame(space, f) =~= space.remove(f));
+    assert(drop_frame(root_domain(frames, platform), f) =~= root_domain(frames, platform).remove(
+        f,
+    ));
 }
 
-/// The root's EPT and identity domain translate root frame `f` to itself, as the identity maps
-/// that the invariant says the root's address space and identity domain are.
+/// The root's EPT and identity domain translate root frame `f` to itself, as the root's space and
+/// identity domain that the invariant says the root's address space and identity domain are: `f`
+/// is neither the frame of all ones, which is reserved, nor a hidden function's ECAM page, which
+/// is hv's.
 pub(super) proof fn lemma_identity<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
     s: State,
@@ -95,8 +120,8 @@ pub(super) proof fn lemma_identity<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         drop_frame(s.aspace(ROOT), f) == t.root.ept.view().remove(f),
         drop_frame(s.domains[ROOT_DOMAIN].map, f) == t.root.iommu.view().remove(f),
 {
-    lemma_drop_identity(s.frames, Perms::all(), f);
-    lemma_drop_identity(s.frames, Perms::dma(), f);
+    assert(!hidden_pages(s.platform).contains(f));
+    lemma_drop_root(s.frames, s.platform, f);
 }
 
 /// A deposit rep that hides root frame `f` in the root's EPT and identity domain, and puts it in
@@ -122,6 +147,7 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         mid.cpus == before.cpus,
         mid.pending == before.pending,
         mid.vps == before.vps,
+        mid.tsc_hz == before.tsc_hz,
         mid.root.drain,
         mid.root.ept.wf(),
         mid.root.ept.root_table() == before.root.ept.root_table(),
@@ -137,6 +163,7 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.root == mid.root,
         after.pending == Some(0u16),
         after.vps == mid.vps,
+        after.tsc_hz == mid.tsc_hz,
         after.cpus.last() == mid.cpus.last() + 1,
         after.cpus.generation(ROOT) == Some(after.cpus.last()),
         forall|q: nat| q != ROOT ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
@@ -175,7 +202,7 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
 
 /// A withdraw rep that returns free pool frame `f` to the root, and reveals it in the root's EPT
 /// and identity domain, refines hv-spec's withdraw: the root's address space and identity domain
-/// translate `f` again.
+/// translate `f` again. It may leave a drain pending, as it does on IOMMUs whose reveals drain.
 pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -191,7 +218,8 @@ pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.vps == before.vps,
-        after.root.drain == before.root.drain,
+        after.tsc_hz == before.tsc_hz,
+        before.root.drain ==> after.root.drain,
         after.root.ept.wf(),
         after.root.ept.root_table() == before.root.ept.root_table(),
         after.root.ept.reserve() == before.root.ept.reserve(),

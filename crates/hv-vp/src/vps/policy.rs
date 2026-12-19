@@ -7,10 +7,14 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::policy::HANDLEABLE_MSRS;
+use hv_abi_verus::policy::{HANDLEABLE_MSRS, HYPERVISOR_MSRS};
+use hv_abi_verus::policy::{
+    MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT, hypercall_msr,
+    reference_tsc_msr,
+};
 use hv_abi_verus::register::register_name as name;
 #[cfg(verus_only)]
-use hv_partition::ports::spec::msr_set;
+use hv_partition::ports::spec::{keeps_page_of, keeps_tsc_page_of, msr_set};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -18,15 +22,21 @@ use hv_spec::abi::decode::vp::known_register;
 #[cfg(verus_only)]
 use hv_spec::abi::registers;
 #[cfg(verus_only)]
-use hv_spec::hypercall::partition::handleable_msrs;
-#[cfg(verus_only)]
 use hv_spec::hypercall::partition::proofs::lemma_handleable_msrs;
+#[cfg(verus_only)]
+use hv_spec::hypercall::partition::{default_msrs, handleable_msrs};
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::page_registers;
 use hv_spec::state::CpuidKey;
 #[cfg(verus_only)]
 use proofs::*;
 #[cfg(verus_only)]
 use spec::*;
 use values::*;
+
+use crate::child::mtrr::answered;
+#[cfg(verus_only)]
+use crate::child::mtrr::proofs::lemma_answered;
 
 pub mod cpuid;
 #[cfg(verus_keep_ghost)]
@@ -93,21 +103,62 @@ pub const RESET_LIMITS: Limits = Limits {
     tsc_aux: false,
 };
 
-/// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`.
+impl Limits {
+    /// Whether these limits are `other`.
+    pub fn same(&self, other: &Limits) -> (r: bool)
+        ensures
+            r == (*self == *other),
+    {
+        self.features == other.features && self.cr4 == other.cr4 && self.efer == other.efer
+            && self.linear == other.linear && self.physical == other.physical && self.lam
+            == other.lam && self.mtrr == other.mtrr && self.tsc_aux == other.tsc_aux
+    }
+}
+
+/// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`: one of
+/// v0's registers, or of the partition's synthetic MSRs', which take any 64-bit value but the
+/// hypercall MSR's and the reference TSC MSR's reserved bits, or the pending interruption's PIC
+/// origin, which takes 0 or 1. STAR's bits 31:0 are reserved where `star_low_reserved` says, the
+/// rule of the CPUs that run the VPs.
 pub fn check(
     limits: &Limits,
     n: u32,
     value: u128,
+    star_low_reserved: bool,
     Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
 ) -> (ok: bool)
     requires
         limits_ok(cpuid, *limits),
-        known_register(n as nat),
+        star_low_reserved == abi::star_low_reserved(),
+        known_register(n as nat) || page_registers().contains(n as nat) || n
+            == name::PENDING_INTERRUPTION_ORIGIN.0,
     ensures
         ok == value_valid(cpuid, n as nat, value as int),
 {
     proof {
         lemma_limits_ok(cpuid, *limits);
+    }
+    if n == name::PENDING_INTERRUPTION_ORIGIN.0 {
+        proof {
+            registers::proofs::lemma_origin_valid(cpuid, value as int);
+        }
+        return value < 2;
+    }
+    if n == name::HYPERCALL.0 {
+        proof {
+            reveal(abi::register_value_valid);
+        }
+        return value <= u64::MAX as u128 && value as u64 & hypercall_msr::RESERVED == 0;
+    } else if n == name::GUEST_OS_ID.0 {
+        proof {
+            reveal(abi::register_value_valid);
+        }
+        return value <= u64::MAX as u128;
+    } else if n == name::REFERENCE_TSC.0 {
+        proof {
+            reveal(abi::register_value_valid);
+        }
+        return value <= u64::MAX as u128 && value as u64 & reference_tsc_msr::RESERVED == 0;
     }
     if n < name::XMM0.0 {
         check_events(n, value, Ghost(cpuid))
@@ -116,7 +167,7 @@ pub fn check(
     } else if n < name::TSC.0 {
         check_segments(limits.linear, n, value, Ghost(cpuid))
     } else {
-        check_msrs(limits, n, value, Ghost(cpuid))
+        check_msrs(limits, n, value, star_low_reserved, Ghost(cpuid))
     }
 }
 
@@ -235,10 +286,12 @@ fn check_msrs(
     limits: &Limits,
     n: u32,
     value: u128,
+    star_low_reserved: bool,
     Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
 ) -> (ok: bool)
     requires
         limits_ok(cpuid, *limits),
+        star_low_reserved == abi::star_low_reserved(),
         known_register(n as nat),
         name::TSC.0 <= n,
     ensures
@@ -265,7 +318,7 @@ fn check_msrs(
     } else if n == name::SYSENTER_CS.0 || n == name::SFMASK.0 {
         v < 0x1_0000_0000
     } else if n == name::STAR.0 {
-        v & 0xffff_ffff == 0
+        !star_low_reserved || v & 0xffff_ffff == 0
     } else if n == name::TSC.0 {
         true
     } else {
@@ -274,7 +327,7 @@ fn check_msrs(
 }
 
 /// Whether MTRR `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`
-/// (`registers::mtrr_valid`).
+/// (`registers::mtrr_valid`): a 64-bit value that `mtrr_allows` allows.
 fn mtrr(
     limits: &Limits,
     n: u32,
@@ -291,13 +344,26 @@ fn mtrr(
     proof {
         lemma_limits_ok(cpuid, *limits);
     }
-    if !limits.mtrr {
-        return value == 0;
-    } else if value >= BOUND64 {
+    if value >= BOUND64 {
         return false;
     }
-    let v = value as u64;
-    if n == name::MTRR_DEF_TYPE.0 {
+    proof {
+        lemma_mtrr_allowed(cpuid, *limits, n, value as u64);
+    }
+    mtrr_allows(limits, n, value as u64)
+}
+
+/// Whether MTRR `n` of a VP whose CPUID table sets `limits` may hold the 64-bit value `v`
+/// (`spec::mtrr_allowed`), which is hv-spec's `registers::mtrr_valid` for that table
+/// (`spec::lemma_mtrr_allowed`): the values that SetVpRegisters takes, and that a child's WRMSR
+/// takes where hv answers its MTRRs (`child::mtrr`).
+pub fn mtrr_allows(limits: &Limits, n: u32, v: u64) -> (ok: bool)
+    ensures
+        ok == mtrr_allowed(*limits, n, v),
+{
+    if !limits.mtrr {
+        v == 0
+    } else if n == name::MTRR_DEF_TYPE.0 {
         v & !0xcff == 0 && memory_types(v, 1, false)
     } else if n < name::MTRR_PHYS_MASK0.0 {
         v & 0xf00 == 0 && memory_types(v, 1, false) && below(v, limits.physical)
@@ -358,11 +424,14 @@ fn handleable(m: u32) -> (r: bool)
     false
 }
 
-/// The policy word of a new child, which holds every MSR that hv can handle (hv-abi's default
-/// policy): a bit for each of hv-abi's `HANDLEABLE_MSRS`.
-pub fn all() -> (w: u64)
+/// The policy word of a new child, which holds every MSR that hv can handle but the fast paths'
+/// (hv-spec's `default_msrs`): a bit for each of hv-abi's `HANDLEABLE_MSRS` but the synthetic MSRs
+/// in the hypervisor range and fast path 5's MSRs (`child::mtrr::answered`), which a VMM opts into.
+// The comparisons spell the hypervisor range as `default_msrs` states it.
+#[allow(clippy::manual_range_contains)]
+pub fn default() -> (w: u64)
     ensures
-        policy_holds(w, handleable_msrs()),
+        policy_holds(w, default_msrs()),
 {
     let mut w: u64 = 0;
     let mut k: usize = 0;
@@ -373,16 +442,26 @@ pub fn all() -> (w: u64)
         invariant
             k <= HANDLEABLE_MSRS@.len() <= 64,
             w >> k as u64 == 0,
-            forall|j: int| 0 <= j < k ==> #[trigger] bit_holds(w, j, handleable_msrs()),
+            forall|j: int| 0 <= j < k ==> #[trigger] bit_holds(w, j, default_msrs()),
         decreases HANDLEABLE_MSRS@.len() - k,
     {
+        let m = HANDLEABLE_MSRS[k];
+        let held = (m < HYPERVISOR_MSRS.first || m > HYPERVISOR_MSRS.last) && !answered(m);
         let ghost before = w;
-        w |= 1 << k as u64;
+        if held {
+            w |= 1 << k as u64;
+        }
         proof {
-            lemma_handleable_msrs(HANDLEABLE_MSRS@[k as int] as nat);
-            lemma_bits_step(before, w, k as u64, true, handleable_msrs());
+            lemma_handleable_msrs(m as nat);
+            lemma_answered(m);
+            reveal(default_msrs);
+            reveal(handleable_at);
+            lemma_bits_step(before, w, k as u64, held, default_msrs());
         }
         k += 1;
+    }
+    proof {
+        reveal(handleable_len);
     }
     w
 }
@@ -411,11 +490,40 @@ pub fn bits(ranges: &[(u32, u32)]) -> (w: u64)
             w |= 1 << k as u64;
         }
         proof {
+            reveal(handleable_at);
             lemma_bits_step(before, w, k as u64, held, msr_set(ranges@));
         }
         k += 1;
     }
+    proof {
+        reveal(handleable_len);
+    }
     w
+}
+
+/// Whether hv keeps the hypercall page of a child whose MSR policy is `ranges`, each from its first
+/// MSR to its last: whether they hold the page's MSRs (hv-partition's `keeps_page_of`).
+pub fn keeps_page(ranges: &[(u32, u32)]) -> (r: bool)
+    ensures
+        r == keeps_page_of(Some(msr_set(ranges@))),
+{
+    proof {
+        super::proofs::lemma_page_msrs();
+    }
+    holds(ranges, MSR_GUEST_OS_ID) && holds(ranges, MSR_HYPERCALL)
+}
+
+/// Whether hv keeps the reference TSC page of a child whose MSR policy is `ranges`, each from its
+/// first MSR to its last: whether they hold reference time's MSRs (hv-partition's
+/// `keeps_tsc_page_of`).
+pub fn keeps_tsc_page(ranges: &[(u32, u32)]) -> (r: bool)
+    ensures
+        r == keeps_tsc_page_of(Some(msr_set(ranges@))),
+{
+    proof {
+        super::proofs::lemma_tsc_page_msrs();
+    }
+    holds(ranges, MSR_TIME_REF_COUNT) && holds(ranges, MSR_REFERENCE_TSC)
 }
 
 /// Whether a range of `ranges` holds MSR `m`.

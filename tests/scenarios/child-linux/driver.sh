@@ -3,17 +3,20 @@
 # Licensed under the MIT License.
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
-# child-linux-concurrent.toml, and child-azurelinux.toml; docs/PLAN.md section 9.4, `linux-child`).
+# child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, child-azurelinux.toml, and
+# windows-server.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`, and `windows-child`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
 # services run OpenVMM with hv's backend. It relays each child's console, as `hvctl console`
 # follows it, to the root's console through the kernel log, a line at a time, after the
-# partition's name, as "<name>: <line>". It ends the run through isa-debug-exit: "r" (0x72) once
-# every child is up and, if it powers off, OpenVMM has exited, or else `hvctl stop` has stopped
-# it; "f" (0x66) after a line that says what failed.
+# partition's name, as "<name>: <line>", each of the child's lines whole even where the journal
+# split it. It ends the run through isa-debug-exit: "r" (0x72) once every child is up and, if it
+# powers off, OpenVMM has exited, or else `hvctl stop` has stopped it; "f" (0x66) after a line that
+# says what failed.
 #
-# Usage: driver.sh child-linux|child-linux-smp|child-linux-concurrent|child-azurelinux
+# Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
+# child-linux-concurrent, children-4x, child-azurelinux, or windows-server
 set -uo pipefail
 
 scenario=${1-}
@@ -21,7 +24,7 @@ scenario=${1-}
 esp=/run/hv-esp/hv-test
 
 # The drivers' helpers: say, fail, finish, root_booted, need_hv, and the partitions' status,
-# output, last, relay, relayed, halted, and the root's oops (lib/hv-test.sh).
+# output, last, journal, rejoin, joined, relay, relayed, halted, and the root's oops (lib/hv-test.sh).
 # shellcheck source=../lib/hv-test.sh
 if ! source "$esp/lib/hv-test.sh"; then
     echo "hv-test: $scenario: FAIL: hv's ESP has no hv-test/lib/hv-test.sh" >/dev/kmsg
@@ -30,13 +33,16 @@ if ! source "$esp/lib/hv-test.sh"; then
 fi
 
 # The scenario's partitions, which run at once; the manifest that they share on hv's ESP, if any,
-# in which each one's name replaces @NAME@, or else each one's own, <name>.toml; the line that each
+# or else each one's own, <name>.toml, in which the driver puts each one's name in place of @NAME@,
+# and hv's TSC rate in kHz in place of @TSC_KHZ@ (docs/linux-images.md); the line that each
 # child prints once it's up, and the start of the line that it prints instead when something
 # failed; whether the children then power off, which ends OpenVMM, or run until `hvctl stop`; and
 # how long they may take to be up, in seconds. The Azure Linux child reports its boot as
 # "HV_CHILD_READY: <state>" (images/azurelinux/child.yaml), after a "failed unit" line for each
-# unit that failed.
-shared=
+# unit that failed. A line that fails the child even once it's up, if any, is `fatal`: the driver
+# looks for it before the up line, and again right before `hvctl stop`. Children that power off
+# `at_once` must also all have run at once, and leave hv holding as many children as before.
+shared= fatal= at_once=
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
@@ -44,16 +50,43 @@ child-linux)
 child-linux-smp)
     children=(minimal-smp) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
     ;;
+child-linux-hv1)
+    children=(minimal-hv1) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    ;;
 child-linux-concurrent)
     children=(minimal-1 minimal-2 minimal-3) shared=concurrent
     up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off= timeout=300
+    ;;
+children-4x)
+    children=(child-1 child-2 child-3 child-4) shared=children-4x at_once=1
+    up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
     ;;
 child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
     timeout=600
     ;;
-*) fail "usage: driver.sh child-linux|child-linux-smp|child-linux-concurrent|child-azurelinux" ;;
+windows-server)
+    # Windows' Emergency Management Services start SAC on the child's COM1 once its kernel is up,
+    # and write their record of a bugcheck there, <INSTANCE CLASSNAME="BLUESCREEN">, which can
+    # follow SAC's banner, so it's fatal. The partition restarts on a reset (`on_reset`), as
+    # Windows' reboots need, but the image boots without one: a restart fails the run.
+    children=(windows) up="SAC started and initialized" failed=BLUESCREEN fatal=BLUESCREEN
+    powers_off= timeout=1800
+    ;;
+*)
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|child-azurelinux|windows-server"
+    ;;
 esac
+# A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
+# puts timeouts-kvm.sh there for KVM runs ([esp.kvm-files]), whose child exits cost milliseconds
+# under the KVM lane's nesting (docs/ci.md, "The KVM lane").
+timeout_scale=1
+if [[ -r $esp/timeouts.sh ]]; then
+    # shellcheck source=timeouts.sh
+    source "$esp/timeouts.sh" || fail "hv's ESP's hv-test/timeouts.sh doesn't run"
+fi
+[[ $timeout_scale =~ ^[1-9][0-9]*$ ]] || fail "timeout_scale isn't a whole number: $timeout_scale"
+timeout=$((timeout * timeout_scale))
 
 root_booted
 
@@ -63,15 +96,114 @@ command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
 say "OpenVMM is $(rpm -q openvmm-hv 2>/dev/null || echo 'not from openvmm-hv')"
 need_hv
 
+# hv's TSC rate, from hvdrv's line about hv ("..., TSC at <Hz> Hz"), in kHz. Linux only warns
+# about a `tsc_early_khz` that isn't a number, and then calibrates the TSC, slowly.
+hz=$(dmesg | sed -n 's/.*hvdrv: found hv: .*, TSC at \([0-9][0-9]*\) Hz$/\1/p' | tail -n 1)
+tsc_khz=$((${hz:-0} / 1000))
+((tsc_khz > 0)) ||
+    fail "can't find hv's TSC rate in hvdrv's log: $(dmesg | grep -F 'hvdrv: found hv' | tail -n 1)"
+
+# hv_stat <key>: the value that `hvctl stats` shows for the key: `partitions`, the children that hv
+# holds, or `partitions_max`, the most that it can. The root image has no awk.
+hv_stat() {
+    local key value
+    hvctl stats | while read -r key value; do
+        if [[ $key == "$1" ]]; then
+            echo "$value"
+        fi
+    done
+}
+
+# seen_at <name> <text> [<more>]: when the first line of the partition's output that has <text>,
+# and <more> if given, reached the root's journal, in microseconds of the root's monotonic clock.
+seen_at() {
+    local line
+    line=$(journalctl --no-pager --quiet --output short-monotonic --unit "hv-partition@$1.service" \
+        --invocation=0 | grep -F -- "$2" | grep -F -m 1 -- "${3-$2}")
+    [[ $line =~ ^\[\ *([0-9]+)\.([0-9]{6})\] ]] || return 1
+    echo $((10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]}))
+}
+
+# secs <microseconds>: the time in seconds, to the millisecond.
+secs() {
+    printf '%d.%03d' $(($1 / 1000000)) $(($1 % 1000000 / 1000))
+}
+
+if [[ -n $at_once ]]; then
+    # hv.toml's partition cap must admit the children and the root, and no more.
+    max=$(hv_stat partitions_max)
+    [[ $max == "${#children[@]}" ]] ||
+        fail "hv has room for ${max:-no} children (partitions_max), not ${#children[@]}"
+    say "hv has room for $max children"
+    before=$(hv_stat partitions)
+    [[ $before =~ ^[0-9]+$ ]] || fail "hvctl stats doesn't show partitions as a number"
+fi
+
+mkdir -p /run/hv-test || fail "can't create /run/hv-test"
 for name in "${children[@]}"; do
-    manifest=$esp/$name.toml
-    if [[ -n $shared ]]; then
-        manifest=/run/hv-test/$name.toml
-        mkdir -p /run/hv-test
-        sed "s/@NAME@/$name/g" "$esp/$shared.toml" >"$manifest" || fail "can't write $manifest"
-    fi
+    manifest=/run/hv-test/$name.toml
+    sed -e "s/@NAME@/$name/g" -e "s/@TSC_KHZ@/$tsc_khz/g" "$esp/${shared:-$name}.toml" \
+        >"$manifest" || fail "can't write $manifest"
     hvctl create "$manifest" || fail "hvctl create $name failed"
 done
+
+# snapshot <when>: logs what preempts and slows the children's VPs: hv's VM exits by reason, the
+# root's and the children's (`hvctl stats --exits`, counts since hv started), beside the root's
+# process starts (/proc/stat's `processes`), each of which costs the root dozens of CPUID exits in
+# the dynamic loader; the root's interrupts by CPU, each row of /proc/interrupts; and the CPU and
+# CPU time (in clock ticks) of each thread of the children's VMMs, the VPs' among them. Each
+# interrupt that comes while a child's VP runs on that CPU is an exit: hv switches to the root and
+# back, which is slow under nested virtualization. The driver logs one before it starts the
+# children and, if one isn't up in time, one at the deadline, whose differences cover the
+# children's run alone.
+snapshot() {
+    local name cgroup tid stat threads
+    hvctl stats --exits 2>&1 | while IFS= read -r line; do
+        say "exits $1: $line"
+    done
+    say "exits $1: $(grep '^processes ' /proc/stat)"
+    while IFS= read -r line; do
+        say "interrupts $1: $line"
+    done </proc/interrupts
+    for name in "${children[@]}"; do
+        # Every thread of the partition's service, in each of the VMM's processes: OpenVMM runs its
+        # VM, and so its VPs' threads, in a worker process of its own.
+        cgroup=$(systemctl show --property ControlGroup --value "hv-partition@$name.service")
+        [[ -n $cgroup && -r /sys/fs/cgroup$cgroup/cgroup.threads ]] || continue
+        threads=
+        while read -r tid; do
+            # The fields after the command, from the state on: utime and stime, then the CPU. The
+            # thread's own, from its task directory: /proc/<tid>/stat has its whole process's times.
+            read -r -a stat <<<"$(sed 's/.*) //' "/proc/$tid/task/$tid/stat" 2>/dev/null)" || continue
+            ((${#stat[@]} > 36)) || continue
+            threads+="${threads:+ }$(<"/proc/$tid/comm")@${stat[36]}:$((stat[11] + stat[12]))"
+        done <"/sys/fs/cgroup$cgroup/cgroup.threads"
+        say "threads $1: $name: $threads"
+    done
+}
+
+# The relay, and the checks below, take each child's line whole, even one that reached the journal in
+# pieces, with the VMM's own lines between them, as Azure Linux's VMBus line once did under load,
+# and keep apart the child's lines that came whole (`rejoin`). The records are as `journal` writes
+# them: the VM worker's lines in the middle of the child's ended its record with a PID change.
+split=$(printf '%s\n' \
+    '{"_PID":"1","MESSAGE":"Started hv-partition@split.service - hv child partition split."}' \
+    '{"_PID":"40","MESSAGE":"[   19.401225] hv_vmbus: registering driver hid_hyperv"}' \
+    '{"_PID":"40","MESSAGE":"hv-minimal: kernel 6.18.64.1, cpus 0-1"}' \
+    '{"_PID":"40","MESSAGE":"[   19.487635] hv_vmbus: Vmb","_LINE_BREAK":"pid-change"}' \
+    '{"_PID":"41","MESSAGE":"   18.902113456s  INFO vmbus_server::channels: sending offer to guest"}' \
+    '{"_PID":"41","MESSAGE":[27,91,48,109,32,79,75,13]}' \
+    '{"_PID":"40","MESSAGE":"us version:5.3"}' \
+    '{"_PID":"40","MESSAGE":"a \"quoted\" \\ \/ \u0041"}' | rejoin)
+whole=$(printf '%s\n' 'Started hv-partition@split.service - hv child partition split.' \
+    '[   19.401225] hv_vmbus: registering driver hid_hyperv' \
+    'hv-minimal: kernel 6.18.64.1, cpus 0-1' \
+    '   18.902113456s  INFO vmbus_server::channels: sending offer to guest' $'\e[0m OK' \
+    '[   19.487635] hv_vmbus: Vmbus version:5.3' 'a "quoted" \ / A')
+[[ $split == "$whole" ]] || fail "the relay doesn't rejoin a split line: ${split//$'\n'/|}"
+say "the relay rejoins a line that the journal split"
+
+snapshot "before the children"
 for name in "${children[@]}"; do
     hvctl start "$name" || fail "hvctl start $name failed"
     say "started $name"
@@ -82,26 +214,37 @@ done
 
 # Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
 # child, also one that's up already, so that one that fails while the others come up shows at once.
+# Passes come every 5 s. Each reads each child's state and output once, and every sixth checks the
+# root for an oops: each program that a pass starts costs the root dozens of CPUID exits in the
+# dynamic loader, which take milliseconds each under the KVM lane's nesting (docs/ci.md).
 deadline=$((SECONDS + timeout))
+pass=0
 while :; do
     # The children not up yet.
     left=()
     for name in "${children[@]}"; do
         # The state first: the output read after it holds whatever the VMM wrote before it ended.
         now=$(status "$name")
-        out=$(output "$name")
+        # A partition that restarts on a reset (`on_reset`) shows it in its state, and its output is
+        # then the new run's.
+        [[ $now != *restart* ]] ||
+            fail "$name restarted ($now): $(relayed "$name" | tail -n 2 | paste -s -d '|')"
+        out=$(joined "$name")
         case $now in
         failed* | stopped)
             # journald can take the VMM's last lines after systemd has seen it end.
             for _ in {1..5}; do
                 [[ $out == *"$up"* || $out == *"$failed"* ]] && break
                 sleep 1
-                out=$(output "$name")
+                out=$(joined "$name")
             done
             ;;
         esac
-        why=$(halted "$name")
+        why=$(halted "$name" "$out")
         [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
+        if [[ -n $fatal && $out == *"$fatal"* ]]; then
+            fail "$name failed: $(grep -o -e "$fatal.*" <<<"$out" | head -n 1)"
+        fi
         if [[ $out == *"$up"* ]]; then
             if [[ -n $powers_off ]]; then
                 [[ $now == stopped ]] && continue
@@ -124,10 +267,15 @@ while :; do
         left+=("$name")
     done
     ((${#left[@]})) || break
-    # A VMM that the root's kernel oopsed under never ends by itself.
-    oops=$(oops)
-    [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
-    if ((SECONDS >= deadline)); then
+    late=$((SECONDS >= deadline))
+    # A VMM that the root's kernel oopsed under never ends by itself. Every sixth pass checks for an
+    # oops, and so does the last, so that an oops still shows as such at the deadline.
+    if ((pass++ % 6 == 0 || late)); then
+        oops=$(oops)
+        [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
+    fi
+    if ((late)); then
+        snapshot "after $timeout s"
         # Each child's state and its VMM's last lines.
         why=
         for name in "${left[@]}"; do
@@ -136,8 +284,11 @@ while :; do
         done
         fail "not up after $timeout s: $why"
     fi
-    sleep 1
+    sleep 5
 done
+# The checks for an oops skip passes, so one runs once every child is up, too.
+oops=$(oops)
+[[ -z $oops ]] || fail "the root's kernel oopsed while the children came up: $oops"
 
 for name in "${children[@]}"; do
     # The relay writes independently of this loop: its copy of the child's line must be on the
@@ -158,6 +309,29 @@ for name in "${children[@]}"; do
     say "$name is up${powers_off:+, and powered off}"
 done
 
+# Children that power off `at_once` must all have run at once: every one's kernel must have started
+# before any one was up, which is the last that it prints before it powers off. The times are when
+# the lines reached the root's journal, on the root's monotonic clock, which all the children's
+# lines share, so the check doesn't depend on catching the overlap while it lasts.
+if [[ -n $at_once ]]; then
+    started=0 ended=
+    for name in "${children[@]}"; do
+        t=$(seen_at "$name" "Kernel command line:" "hv_test.child=$name") ||
+            fail "can't tell when $name's kernel started: $(last "$name")"
+        if ((t > started)); then
+            started=$t latest=$name
+        fi
+        t=$(seen_at "$name" "$up") || fail "can't tell when $name was up: $(last "$name")"
+        if [[ -z $ended ]] || ((t < ended)); then
+            ended=$t earliest=$name
+        fi
+    done
+    ((started < ended)) ||
+        fail "$latest's kernel started (at $(secs "$started") s) after $earliest was up and" \
+            "powering off (at $(secs "$ended") s), so they didn't all run at once"
+    say "${#children[@]} children run at once (from $(secs "$started") s to $(secs "$ended") s)"
+fi
+
 # Children that run until `hvctl stop` must all run now, at once, right before it stops them, and
 # OpenVMM mustn't have stopped any of them.
 if [[ -z $powers_off ]]; then
@@ -174,6 +348,9 @@ if [[ -z $powers_off ]]; then
         # which leaves its VMM, and so its service, running.
         now=$(status "$name")
         [[ $now == running* ]] || fail "$name ended by itself before hvctl stop ($now)"
+        [[ $now != *restart* ]] || fail "$name restarted before hvctl stop ($now)"
+        [[ -z $fatal || $(joined "$name") != *"$fatal"* ]] ||
+            fail "$name failed before hvctl stop: its output has $fatal"
         why=$(halted "$name")
         [[ -z $why ]] || fail "$name: OpenVMM stopped the child before hvctl stop ($now): $why"
         hvctl stop "$name" || fail "hvctl stop $name failed"
@@ -185,5 +362,17 @@ fi
 for name in "${children[@]}"; do
     hvctl destroy "$name" || fail "hvctl destroy $name failed"
 done
+if [[ -n $at_once ]]; then
+    # hvdrv tears a partition down when its VMM's /dev/hv file closes, which may come just after
+    # systemd sees the VMM end.
+    for _ in {1..600}; do
+        [[ $(hv_stat partitions) == "$before" ]] && break
+        sleep 0.1
+    done
+    after=$(hv_stat partitions)
+    [[ $after == "$before" ]] ||
+        fail "hv holds $after children a minute after the children went, not $before as before"
+    say "hv holds as many children as before ($before)"
+fi
 say passed
 finish r

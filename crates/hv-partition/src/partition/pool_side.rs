@@ -16,7 +16,8 @@
 use hv_shootdown::refinement::{covered, holds, old_or_new};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::{FrameState, State, root_identity};
+use hv_spec::state::proofs::lemma_root_space_frame;
+use hv_spec::state::{FrameState, Platform, State, root_space};
 use vstd::prelude::*;
 
 use super::spec::*;
@@ -114,14 +115,17 @@ pub(super) proof fn lemma_view_hidden<A: AddressSpace, S: Shootdown, E: RootEpt,
 }
 
 /// The table at boot hides the pool: the root was flushed at its generation, its EPT has one
-/// memory to read from that generation on, the identity map over the frames that the root may
-/// access, and no IOTLB caches a frame.
+/// memory to read from that generation on, the root's space on platform `p`, which maps the frames
+/// that the root may access and the frame of all ones, which is reserved, and no IOTLB caches a
+/// frame.
 pub(super) proof fn lemma_hidden_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
+    p: Platform,
 )
     requires
         t.root.ept.wf(),
-        t.root.ept.view() == root_identity(t.frames@, Perms::all()),
+        t.root.ept.view() == root_space(t.frames@, p),
+        p.ones matches Some(o) ==> t.frames@.contains_key(o) && t.frames@[o] is Reserved,
         t.root.iommu.stale().is_empty(),
         t.root_flushed() == t.generation(ROOT),
         forall|u: nat| #[trigger] t.start(ROOT, u) == t.root.ept.memories().len() - 1,
@@ -135,6 +139,7 @@ pub(super) proof fn lemma_hidden_new<A: AddressSpace, S: Shootdown, E: RootEpt, 
         t.root_flushed() <= u <= t.generation(ROOT) && t.start(ROOT, u) <= k < mems.len()
             && mems[k].contains_key(g) implies !holds_metadata(t.frames@, mems[k][g].frame) by {
         assert(mems[k] == t.root.ept.view());
+        lemma_root_space_frame(t.frames@, p, g);
     }
 }
 

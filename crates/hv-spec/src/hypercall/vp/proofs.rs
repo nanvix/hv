@@ -21,6 +21,19 @@ pub proof fn lemma_create(s: State, v: VpRef, run_page: Set<Frame>)
     let t = create(s, v, run_page);
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
+    }
+    // The new VP has no events, and the others keep theirs.
+    assert forall|w: VpRef, e: Event|
+        t.has_vp(w) && #[trigger] t.vp(w).events.contains(e) implies t.permitted_source(
+        w,
+        e.source,
+    ) by {
+        if w != v {
+            assert(s.vp(w).events.contains(e));
+        }
+    }
     // The new VP's run page is root-owned RAM (`run_page_valid`); the others keep theirs.
     assert forall|w: VpRef, f: Frame|
         t.has_vp(w) && #[trigger] t.vp(w).run_page.contains(f) implies t.frames.contains_key(f)
@@ -42,6 +55,10 @@ pub proof fn lemma_delete(s: State, v: VpRef)
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
+    }
 }
 
 pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef, len: nat)
@@ -75,6 +92,10 @@ pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
     assert(t.cpus.dom() =~= s.cpus.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_kept(s, t);
+    }
     assert forall|c: CpuId, q: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(q) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(q) <= s.last_gen);
@@ -93,22 +114,121 @@ pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
     }
 }
 
-pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>)
+pub proof fn lemma_take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>, window: bool)
+    requires
+        inv(s),
+        idle_child_vp(s, v),
+        event matches Some(vector) ==> vector == 2 || 16 <= vector <= 255,
+    ensures
+        inv(take_inputs(s, v, dirty, event, window)),
+        idle_child_vp(take_inputs(s, v, dirty, event, window), v),
+        take_inputs(s, v, dirty, event, window).partitions[v.partition].phase
+            == s.partitions[v.partition].phase,
+        take_inputs(s, v, dirty, event, window).cpus == s.cpus,
+{
+    let events = input_events(s.partitions[v.partition].apic, s.vp(v).events, event);
+    crate::invariant::pic::lemma_input_pic(s.partitions[v.partition].apic, s.vp(v).events, event);
+    lemma_vp_update(
+        s,
+        v,
+        Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, window, ..s.vp(v) },
+    );
+}
+
+/// Applying a VP's latches preserves the invariant: only the VP's registers, activity, and events
+/// change, and its events only lose some.
+/// DispatchVp's check of the state that a VP's latches give (`latched_valid`) reads only the
+/// platform, the stage of the VP's partition, and the VP itself.
+pub proof fn lemma_latched_valid_same(
+    a: State,
+    b: State,
+    v: VpRef,
+    dirty: Regs,
+    event: Option<nat>,
+    window: bool,
+)
+    requires
+        a.platform == b.platform,
+        a.partitions[v.partition].apic == b.partitions[v.partition].apic,
+        a.vp(v) == b.vp(v),
+    ensures
+        latched_valid(a, v, dirty, event, window) == latched_valid(b, v, dirty, event, window),
+{
+    reveal(latched_valid);
+    reveal(init_applied);
+    let (x, y) = (take_inputs(a, v, dirty, event, window), take_inputs(b, v, dirty, event, window));
+    assert(x.vp(v) == y.vp(v));
+    assert(cpuid_result(x, v, 1, 0) == cpuid_result(y, v, 1, 0));
+    assert(init_applied(x, v) == init_applied(y, v));
+}
+
+pub proof fn lemma_apply_latches(s: State, v: VpRef)
     requires
         inv(s),
         idle_child_vp(s, v),
     ensures
-        inv(take_inputs(s, v, dirty, event)),
-        idle_child_vp(take_inputs(s, v, dirty, event), v),
-        take_inputs(s, v, dirty, event).partitions[v.partition].phase
-            == s.partitions[v.partition].phase,
-        take_inputs(s, v, dirty, event).cpus == s.cpus,
+        inv(apply_latches(s, v)),
+        idle_child_vp(apply_latches(s, v), v),
+        apply_latches(s, v).partitions[v.partition].phase == s.partitions[v.partition].phase,
+        apply_latches(s, v).cpus == s.cpus,
 {
-    let events = match event {
-        Some(vector) => s.vp(v).events.insert(Event { source: IrqSource::Vmm, vector }),
-        None => s.vp(v).events,
-    };
-    lemma_vp_update(s, v, Vp { regs: s.vp(v).regs.union_prefer_right(dirty), events, ..s.vp(v) });
+    if s.partitions[v.partition].apic {
+        reveal(init_applied);
+        reveal(sipi_applied);
+        let vp = sipi_applied(init_applied(s, v));
+        assert(vp.events.subset_of(s.vp(v).events));
+        lemma_vp_update(s, v, vp);
+    }
+}
+
+/// DispatchVp's decision for a stage B VP that sleeps preserves the invariant: it enters the VP
+/// active (`lemma_dispatch`), or returns at once, changing only the VP's window request and the
+/// root VP's registers.
+pub proof fn lemma_halt_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.cpus[cpu].mode is Root,
+        idle_child_vp(s, v),
+        s.partitions[v.partition].phase is Finalized,
+    ensures
+        inv(halt_now(s, cpu, v, decision, len)),
+{
+    if decision is Wake {
+        let w = Vp { activity: Activity::Active, ..s.vp(v) };
+        lemma_vp_update(s, v, w);
+        lemma_dispatch(s.with_vp(v, w), cpu, v, len);
+    } else {
+        lemma_return_now(s, cpu, v, decision, len);
+    }
+}
+
+/// DispatchVp's return without entering a stage B VP preserves the invariant: only the VP's
+/// window request and the root VP's registers change.
+proof fn lemma_return_now(s: State, cpu: CpuId, v: VpRef, decision: Halt, len: nat)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.cpus[cpu].mode is Root,
+        idle_child_vp(s, v),
+        !(decision is Wake),
+    ensures
+        inv(halt_now(s, cpu, v, decision, len)),
+{
+    let r = VpRef { partition: ROOT, index: cpu };
+    let kept = s.with_vp(v, Vp { window: false, ..s.vp(v) });
+    lemma_vp_update(s, v, Vp { window: false, ..s.vp(v) });
+    crate::state::proofs::lemma_running(s, cpu);
+    assert(kept.vp(r) == s.vp(r));
+    lemma_vp_update(
+        kept,
+        r,
+        Vp { regs: halt_now(s, cpu, v, decision, len).vp(r).regs, ..kept.vp(r) },
+    );
+    assert(halt_now(s, cpu, v, decision, len) == kept.with_vp(
+        r,
+        Vp { regs: halt_now(s, cpu, v, decision, len).vp(r).regs, ..kept.vp(r) },
+    ));
 }
 
 /// Changing a partition's properties preserves the invariant, which doesn't read them.
@@ -123,6 +243,10 @@ pub proof fn lemma_props_update(s: State, p: PartitionId, props: Map<nat, int>)
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
+    lemma_events_kept(s, t);
+    assert(inv_pic(t)) by {
+        crate::invariant::pic::lemma_pic_vps(s, t);
+    }
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
 }
 
@@ -133,11 +257,34 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
     ensures
         inv(set_state(s, v, regs, activity, offset)),
 {
+    let apic = s.partitions[v.partition].apic;
+    let stored = if apic {
+        crate::abi::apic::kept(regs)
+    } else {
+        regs
+    };
+    let events = if apic {
+        crate::abi::apic::set_irr(unlatched(s.vp(v).events, regs), regs)
+    } else {
+        s.vp(v).events
+    };
     let vp = Vp {
-        regs: s.vp(v).regs.union_prefer_right(own_regs(regs).remove(tsc_register())),
+        regs: s.vp(v).regs.union_prefer_right(own_regs(stored).remove(tsc_register())),
         activity,
+        events,
         ..s.vp(v)
     };
+    // The VMM's events are a child's own (T5), and the others were the VP's, the PIC's among them.
+    assert forall|e: Event| #[trigger] vp.events.contains(e) implies s.permitted_source(v, e.source)
+        && (e.source is Pic ==> s.vp(v).events.contains(e)) by {
+        broadcast use vstd::set::Set::lemma_map_by_contains;
+
+        if !s.vp(v).events.contains(e) {
+            reveal(unlatched);
+            assert(!unlatched(s.vp(v).events, regs).contains(e));
+            assert(e.source == IrqSource::Vmm);
+        }
+    }
     lemma_vp_update(s, v, vp);
     let t = s.with_vp(v, vp);
     let u = if regs.contains_key(tsc_register()) {
@@ -160,6 +307,47 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
     }
 }
 
+/// A stage B SetVpState that writes the internal activity state or the `APIC` state drops each of
+/// its VP's latched INIT and SIPI, and one that writes neither keeps each of them, a SIPI with its
+/// vector, so the VP is `exit::latched` after it exactly when it was and the write keeps them: the
+/// IRR's words that it writes stand for vectors below 256, which no latch has.
+pub proof fn lemma_set_state_latches(
+    s: State,
+    v: VpRef,
+    regs: Regs,
+    activity: Activity,
+    offset: int,
+)
+    requires
+        s.has_vp(v),
+        s.partitions[v.partition].apic,
+    ensures
+        ({
+            let (was, now) = (s.vp(v), set_state(s, v, regs, activity, offset).vp(v));
+            let keeps = !clears_latches(regs);
+            &&& forall|e: Event|
+                #![trigger now.events.contains(e)]
+                #![trigger was.events.contains(e)]
+                is_init(e) || is_sipi(e) ==> (now.events.contains(e) <==> keeps
+                    && was.events.contains(e))
+            &&& crate::exit::latched(now) <==> keeps && crate::exit::latched(was)
+        }),
+{
+    broadcast use vstd::set::Set::lemma_map_by_contains;
+
+    reveal(unlatched);
+    let (was, now) = (s.vp(v).events, set_state(s, v, regs, activity, offset).vp(v).events);
+    let keeps = !clears_latches(regs);
+    assert(now == crate::abi::apic::set_irr(unlatched(was, regs), regs));
+    // The IRR's words neither add nor drop a latch, whose vector is above theirs.
+    assert forall|e: Event| is_init(e) || is_sipi(e) implies #[trigger] now.contains(e) == (keeps
+        && was.contains(e)) by {}
+    if keeps && crate::exit::latched(s.vp(v)) {
+        let e = choose|e: Event| #[trigger] was.contains(e) && (is_init(e) || is_sipi(e));
+        assert(now.contains(e));
+    }
+}
+
 pub proof fn lemma_set_cpuid(s: State, v: VpRef, entries: Map<CpuidKey, (nat, nat, nat, nat)>)
     requires
         inv(s),
@@ -172,16 +360,37 @@ pub proof fn lemma_set_cpuid(s: State, v: VpRef, entries: Map<CpuidKey, (nat, na
     lemma_vp_update(s, v, Vp { cpuid, regs, ..s.vp(v) });
 }
 
-pub proof fn lemma_assert_interrupt(s: State, v: VpRef, vector: nat)
+pub proof fn lemma_assert_interrupt(s: State, v: VpRef, vector: nat, out: Output)
     requires
         inv(s),
         s.is_child(v.partition),
         s.has_vp(v),
     ensures
-        inv(assert_interrupt(s, v, vector)),
+        inv(assert_interrupt(s, v, vector, out)),
 {
     let e = Event { source: IrqSource::Vmm, vector };
-    lemma_vp_update(s, v, Vp { events: s.vp(v).events.insert(e), ..s.vp(v) });
+    crate::env::proofs::lemma_received(s, v, e, assertion_receipt(out));
+}
+
+/// Global disable takes a stage B VP off the IPI bus, not off its VMM's NMI path.
+pub proof fn lemma_disabled_nmis(s: State, post: State, cpu: CpuId, v: VpRef, receipt: Receipt)
+    requires
+        s.partitions[v.partition].apic,
+        !crate::abi::apic::enabled(s.vp(v).regs),
+        crate::env::ipi(s, post, cpu, v, crate::system::IpiKind::Nmi, receipt),
+    ensures
+        post.vp(v) == s.vp(v),
+        crate::hypercall::output(
+            s,
+            crate::hypercall::Call::AssertInterrupt { vp: v, vector: 2, level: false },
+            Output::None,
+        ),
+        assert_interrupt(s, v, 2, Output::None) == crate::env::pend(
+            s,
+            v,
+            Event { source: IrqSource::Vmm, vector: 2 },
+        ),
+{
 }
 
 } // verus!

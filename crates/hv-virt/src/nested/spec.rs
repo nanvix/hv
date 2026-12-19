@@ -9,17 +9,15 @@ use super::*;
 
 verus! {
 
-impl View for Rights {
-    type V = Perms;
-
-    open spec fn view(&self) -> Perms {
-        Perms { read: self.read, write: self.write, execute: self.execute }
-    }
+/// Rights `r` as hv-spec's permissions.
+pub open spec fn perms(r: Rights) -> Perms {
+    Perms { read: r.read, write: r.write, execute: r.execute }
 }
 
-/// The hv-spec translation of a page that a leaf with `attrs` maps to host frame `frame`.
-pub open spec fn mapping<N: NestedPaging>(frame: Frame, attrs: N::Attrs) -> Mapping {
-    Mapping { frame, perms: N::rights(attrs)@ }
+/// The hv-spec translation of a page that a leaf of format `N` with `attrs` maps to host frame
+/// `frame`.
+pub open spec fn mapping<N: Nested>(frame: Frame, attrs: N::Attrs) -> Mapping {
+    Mapping { frame, perms: perms(N::rights(attrs)) }
 }
 
 } // verus!

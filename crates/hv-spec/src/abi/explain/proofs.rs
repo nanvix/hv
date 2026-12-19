@@ -102,7 +102,11 @@ proof fn lemma_partition(s: State, call: Call) -> (code: nat)
 {
     reveal(property_valid);
     match call {
-        Call::CreatePartition => status::NO_RESOURCES.0 as nat,
+        Call::CreatePartition { apic } => if apic && !s.platform.apic {
+            status::INVALID_PARAMETER.0 as nat
+        } else {
+            status::NO_RESOURCES.0 as nat
+        },
         Call::DeletePartition { partition } => if !s.is_child(partition) {
             status::INVALID_PARTITION_ID.0 as nat
         } else {
@@ -160,9 +164,11 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             lemma_frame(s, f);
             frame_code(s, f)
         },
-        Call::DispatchVp { vp: v, dirty: _, event } => if !idle_child_vp(s, v) {
+        Call::DispatchVp { vp: v, dirty: _, event, inputs_wf, .. } => if !idle_child_vp(s, v) {
             lemma_idle(s, v);
             idle_code(s, v)
+        } else if !inputs_wf {
+            status::INVALID_PARAMETER.0 as nat
         } else if !(s.partitions[v.partition].phase is Finalized) {
             status::INVALID_PARTITION_STATE.0 as nat
         } else if s.vp(v).activity is Shutdown {
@@ -183,10 +189,13 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             setup_code(s, v.partition)
         } else if !s.has_vp(v) {
             status::INVALID_VP_INDEX.0 as nat
-        } else {
+        } else if exists|k: CpuidKey| #[trigger]
+            entries.contains_key(k) && !cpuid_allowed(k, entries[k]) {
             let k = choose|k: CpuidKey| #[trigger]
                 entries.contains_key(k) && !cpuid_allowed(k, entries[k]);
             cpuid_status(k).0 as nat
+        } else {
+            status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR.0 as nat
         },
         Call::DeleteVp { vp: v } => {
             lemma_idle(s, v);
@@ -200,10 +209,17 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             lemma_idle(s, v);
             idle_code(s, v)
         },
-        Call::AssertInterrupt { vp: v, vector: _ } => if !s.is_child(v.partition) {
+        Call::AssertInterrupt { vp: v, .. } => if !s.is_child(v.partition) {
             status::INVALID_PARTITION_ID.0 as nat
         } else if !s.has_vp(v) {
             status::INVALID_VP_INDEX.0 as nat
+        } else {
+            status::INVALID_PARAMETER.0 as nat
+        },
+        Call::AssertVirtualInterrupt { partition, .. } => if !s.is_child(partition) {
+            status::INVALID_PARTITION_ID.0 as nat
+        } else if !s.partitions[partition].apic {
+            status::FEATURE_UNAVAILABLE.0 as nat
         } else {
             status::INVALID_PARAMETER.0 as nat
         },
@@ -230,7 +246,7 @@ pub proof fn lemma_explains(s: State, call: Call)
                 },
                 _ => status::INVALID_PARTITION_ID.0 as nat,
             },
-            Call::CreatePartition => lemma_partition(s, call),
+            Call::CreatePartition { .. } => lemma_partition(s, call),
             Call::DeletePartition { .. } => lemma_partition(s, call),
             Call::GetProperty { .. } => lemma_partition(s, call),
             Call::SetProperty { .. } => lemma_partition(s, call),
@@ -306,6 +322,10 @@ pub proof fn lemma_explains_pool_moves(a: State, b: State, call: Call, code: nat
         explains(a, call, code) == explains(b, call, code),
 {
     reveal(explains);
+    // DispatchVp's latched state reads the VP and its partition, which pool moves keep.
+    if let Call::DispatchVp { vp, dirty, event, window, .. } = call {
+        crate::hypercall::vp::proofs::lemma_latched_valid_same(a, b, vp, dirty, event, window);
+    }
     assert forall|f: Frame| #[trigger] frame_unusable(a, f, code) == frame_unusable(b, f, code) by {
         lemma_pool_moves_frame(a, b, f);
     }

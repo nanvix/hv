@@ -11,13 +11,13 @@ device goes to the child's VMM through the per-VP **run page**.
 flowchart TD
     X["VM exit from a child VP"] --> K{"Exit reason"}
     K -- "CPUID, XSETBV, CR access, policy-bound MSR" --> H["hv emulates it from the VMM's policies"]
-    K -- "VMX instruction, or MONITOR or MWAIT<br/>under nested VMX" --> UD["hv injects an invalid-opcode fault"]
+    K -- "VMX instruction, MONITOR or MWAIT under nested VMX,<br/>or a VMCALL that the TLFS refuses while hv keeps<br/>the partition's hypercall page" --> UD["hv injects an invalid-opcode fault"]
     K -- "alignment check or debug exception" --> RF["hv reflects the exception into the child"]
     K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
     K -- "NMI" --> NM["hv serves the cross-CPU requests that its kicks carry; an NMI that none<br/>explains becomes a virtual NMI pending for the root"]
     NM --> RN["return to the root"]
-    K -- "port I/O, MMIO to an unmapped GPA, an access that<br/>a page's rights deny, unknown MSR, VMCALL, HLT,<br/>a window the VMM asked for" --> FW["exit message in the run page"]
+    K -- "port I/O, MMIO to an unmapped GPA, an access that<br/>a page's rights deny, an MSR that neither the policy<br/>nor a stage B vLAPIC covers, any other VMCALL, HLT,<br/>a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
     K -- "EPT misconfiguration" --> RS["platform reset: hv's own tables are wrong,<br/>which the proofs rule out"]
     H --> RES["re-enter the child, or return to the root<br/>after 64 exits in a row that hv handled"]
@@ -33,15 +33,25 @@ flowchart TD
 
 The backend decodes each exit from the processor's raw exit information into one of hv's own exit kinds, the same for
 every backend; an exit that hv never enables keeps the backend's raw reason, and stops the VP like a triple fault
-([virtualization interface](virtualization-interface.md#exits-and-routing)). The exit counters count exits by their
-VMX basic exit reason ([crash diagnostics](crash-diagnostics.md#counters)).
+([virtualization interface](virtualization-interface.md#exits-and-routing)). The root's unsupported exit resets the
+platform, and hv first logs what the backend knows of it: under VMX, the processor keeps the raw fields of the exit
+with which its last entry ended unsupported (the exit reason and qualification, the instruction length and
+information, the interruption and IDT-vectoring information with their error codes, and the guest-linear and
+guest-physical addresses), with why: the decoder reported it, it's a CR access that the block's controls say doesn't
+exit or a CR0 access outside CPL 0, or the entry put back the state from before it, which leaves no trace of the exit
+in the block. Under SVM, the run hands hv's wiring its record of the exit
+([refusal](svm-events-and-paging.md#instruction-lengths-and-operands-without-next-rip)). The exit counters count
+exits by their VMX basic exit reason ([crash diagnostics](crash-diagnostics.md#counters)).
 
 **Handled inside hv:**
 - CPUID, from the CPUID policy that the VMM pushes for each VP;
-- XSETBV, CR accesses, and policy-bound MSRs;
+- XSETBV, CR accesses, and policy-bound MSRs, among them the synthetic MSRs of the enlightenments' fast paths that
+  the VMM opted the partition into ([enlightenments](enlightenments.md#the-opt-in));
 - external interrupts, the VMX preemption timer where the CPU offers it, and the interrupt and NMI windows that hv
   opens for its own injections;
 - VMX instructions, by injecting #UD, since partitions get no nested virtualization;
+- a VMCALL that the TLFS refuses, outside protected mode, above CPL 0, or while the hypercall page is disabled, by
+  injecting #UD, for a partition whose hypercall page hv keeps;
 - MONITOR and MWAIT under nested VMX, where their exits are forced on, by injecting #UD, since the child's CPUID
   hides them there;
 - #AC and #DB, which hv always intercepts and reflects back into the child. If the exception's exit interrupted
@@ -55,8 +65,8 @@ VMX basic exit reason ([crash diagnostics](crash-diagnostics.md#counters)).
 - RDPMC, by injecting #GP, since the PMU stays hidden from children;
 - EPT misconfigurations, by resetting the platform: one would mean that hv's own tables are wrong, which the proofs
   rule out;
-- machine checks, in review: a child's machine check, or one during an entry into the child, stops hv through the
-  fatal path, while one during an entry into the root reaches the root as #MC, as on bare metal
+- machine checks: one during an entry into the root reaches the root as #MC, as on bare metal, while a child's
+  machine check, or one during an entry into the child, stops hv through the fatal path
   ([crash diagnostics](crash-diagnostics.md#machine-checks)).
 
 hv applies the VMM's CPUID and MSR policy only within the allowlist of features it can switch
@@ -67,13 +77,15 @@ intercept messages, so `virt_hv` decodes them as OpenVMM's MSHV backend does. Th
 hv produces, the fields that it fills, and what the VMM completes before it dispatches the VP again, such as the
 registers that an emulated instruction changes and RIP ([ABI](../abi.md#exit-messages)):
 - port I/O;
-- MMIO to unmapped GPAs, with up to 15 instruction bytes and a register snapshot. In stage A, the APIC page stays
-  unmapped, so APIC accesses arrive this way;
+- MMIO to unmapped GPAs, with a register snapshot, and up to 15 instruction bytes once the glue fetches them (none
+  yet, [below](#the-mmio-emulation-path)). In stage A, the APIC page stays unmapped, so APIC accesses arrive this way;
 - an access that a mapped page's rights deny, such as a write to a page that the VMM protected, with the same
   details as MMIO;
-- unknown MSRs, including the Hyper-V synthetic MSRs, and in stage A `IA32_APIC_BASE` and the x2APIC MSRs;
-- VMCALL: Hyper-V hypercalls, which OpenVMM's `hv1` emulator handles;
-- HLT, which hv completes before it exits, so the VMM only has to wait for the VP's next event;
+- MSRs that neither the partition's MSR policy nor, in stage B, its vLAPIC covers, including every Hyper-V synthetic
+  MSR but those of the fast paths that the partition opted into, and in stage A `IA32_APIC_BASE` and the x2APIC MSRs;
+- VMCALL: Hyper-V hypercalls, which OpenVMM's `hv1` emulator handles, but those that hv refuses itself;
+- HLT, which hv completes before it exits, so the VMM only has to wait for the VP's next event. In stage B, a halted
+  VP sleeps in `hvdrv` instead, and the VMM never sees it ([vLAPIC](vlapic.md#halts-and-wakes));
 - an interrupt or NMI window that the VMM asked for, once the VP can take the event.
 
 ## The MMIO emulation path
@@ -88,6 +100,10 @@ most once per call and answers later reads of it from that first read, so the wa
 however the child's other VPs change theirs meanwhile. The fetch applies the child's code segment,
 then translates each 4-KByte page once, as an instruction fetch at the child's CPL. It stops at the first byte that
 the child couldn't fetch. The VMM decodes and emulates the instruction.
+
+The exit glue doesn't call the fetch yet. Today's IO and memory messages carry no instruction bytes (the count is 0),
+and the VMM fetches the instruction at RIP itself, as it does when a fetch stops early
+([ABI](../abi.md#exit-messages)).
 
 ```mermaid
 sequenceDiagram
@@ -124,7 +140,9 @@ flowchart TD
     I -- "yes" --> R{"Can the guest take it?"}
     R -- "yes" --> IN1["inject that event"]
     R -- "no" --> W1["hold it back, and open<br/>only its window"]
-    I -- "no" --> N{"Does an NMI wait that<br/>the guest can take?"}
+    I -- "no" --> D{"Does the entry deliver<br/>a debug exception first?"}
+    D -- "yes" --> NO
+    D -- "no" --> N{"Does an NMI wait that<br/>the guest can take?"}
     N -- "yes" --> IN2["inject the NMI"]
     N -- "no" --> X{"Does an interrupt wait that<br/>the guest can take?"}
     X -- "yes" --> IN3["inject the interrupt"]
@@ -143,6 +161,27 @@ flowchart TD
   CPU combines them, a double fault for example. An exception always goes; while hv holds back an interrupt or NMI
   whose delivery an exit cut short, it opens only that event's window: no other event can go first, so any other
   window would only bring the guest back to the same plan.
+- **An event that goes first displaces the one that hv took.** When an exception that hv reflects or raises, or a
+  delivery that an exit cut short, takes the place of an NMI or an external interrupt that hv had taken for the VP,
+  before the guest ran any of its handler, hv gives that event back to its source: the root's to the events that hv
+  owes the root, and a child's to the VP's pending events, as its VMM's in stage A, and to its vLAPIC in stage B,
+  where an NMI pends again and an interrupt's vector leaves the ISR for the IRR, but for the PIC's vector, which goes
+  back to the run page unless the VMM left another vector there ([vLAPIC](vlapic.md#running-a-stage-b-vp)). A
+  displaced exception or software event is dropped instead, since its instruction runs again. In hv-spec's model, the
+  give-back is a step of its own, before the exit's.
+- **A pending debug exception goes before fresh events.** A single step, or a breakpoint that DR7 enables, that the
+  guest's last instruction raised is a trap that the processor takes before NMIs and interrupts (Intel SDM Vol. 3A,
+  Table 7-2), such as the single-step trap that hv leaves when it completes an instruction under RFLAGS.TF. While one
+  is pending, hv injects no NMI or interrupt, and opens the window of each one that waits: the entry delivers the trap
+  (VMX: the pending debug exceptions; SVM: hv-svm injects it), a debug trap goes ahead of an NMI window's exit, and
+  its delivery through an interrupt gate clears RFLAGS.IF, so each event goes in after the trap, as on the processor.
+  - A delivery that an exit cut short never waits for it, and nothing assumes that a delivery to redo means no single
+    step: VM entry treats the pending debug exception as for any vectoring entry, keeping it only after a software
+    interrupt or exception under blocking by MOV SS, and otherwise losing it (SDM Vol. 3C §29.7.3).
+  - The exception that the VMM asks for (pending event 0) goes first as well, and the pending debug exception is then
+    lost, by VMX's rule for a vectoring entry. That's hv's choice: no window brings the guest back right after an
+    exception's delivery, so holding the VMM's exception for the trap would delay it until some later exit, and a VMM
+    that wants the trap first injects the #DB as pending event 0 itself.
 - **Whose window:** a window that hv opened for an event of its own brings the guest back to hv, which injects the
   event and enters again. In stage A, a child's interrupts and NMIs belong to its VMM, and a window that the VMM
   asked for returns to the VMM with an interruption-deliverable message ([below](#child-interrupts-stage-a)).
@@ -205,16 +244,19 @@ sequenceDiagram
 
 ## Child interrupts, stage B
 
-Later (`vlapic-hv`), a **verified vLAPIC inside hv** takes over the hot paths; the [vLAPIC](vlapic.md) page
-covers its state, its proofs, and how a child moves to it:
-- x2APIC and xAPIC modes, using the APIC-access page and APIC-write exits, with a verified MOV decoder as fallback;
-- TSC-deadline timers on the VMX preemption timer where the CPU offers it, and on another path under nested VMX,
-  which doesn't;
-- IPIs, including INIT and SIPI; priorities, the TPR, and EOIs;
-- APICv and posted interrupts when the CPU has them; nested VMX offers neither, so the verified fallback carries
-  stage B there;
-- wake-ups to the root through a virtual **hv-ctl** PCI device with MSI-X, which hv presents to the root by
-  trapping configuration-space accesses; `hvdrv` handles halts with a kernel timer plus a wake-up.
+Stage B (`vlapic-hv`, landing in steps) puts a **verified vLAPIC inside hv** on the hot paths; `virt_hv` keeps
+stage A by default until stage B's scenarios pass ([OpenVMM on hv](openvmm.md#interrupts)). The [vLAPIC](vlapic.md)
+page covers its state, its proofs, its contract with the VMM, and how a child moves to it:
+- x2APIC mode through MSR exits first, then xAPIC mode, with a verified MOV decoder for the APIC page's accesses,
+  then APICv and posted interrupts, or AVIC, where the CPU has them; neither nested VMX under WHPX nor TCG offers
+  them, so the verified fallback carries stage B there;
+- TSC-deadline timers on `hvdrv`'s hrtimer, at the deadline that hv reports, and later on the VMX preemption timer
+  where the CPU offers it;
+- IPIs, including INIT and SIPI; priorities, the TPR, and EOIs, of which those of level-triggered vectors reach the
+  VMM's IOAPIC;
+- halts in `hvdrv`, which wakes a halted VP at its deadline, after the VMM's interrupt, or when another VP's IPI
+  sends the sender's DispatchVp back with the VPs to wake. Later the [hv-ctl device](hv-ctl.md), a virtual PCI
+  function with MSI-X that hv presents to the root, spares the sender that return.
 
 ```mermaid
 flowchart LR
@@ -225,21 +267,24 @@ flowchart LR
     subgraph SB["Stage B"]
         DB["VMM device models"] --> LB["VMM: IOAPIC, PIC, PIT, RTC"]
         LB -- "assert interrupt" --> HB["hv: verified vLAPIC"]
-        HB -- "wake-ups via hv-ctl MSI-X" --> RB["hvdrv"]
+        HB -- "halts, and the VPs to wake" --> RB["hvdrv"]
     end
 ```
 
 **Interrupt isolation (T5):** a VP only receives interrupts from its own partition, its VMM, or its assigned
 devices (none until device assignment). In stage A, only the VMM driving a VP can have events injected into it;
-in stage B, the vLAPIC delivers IPIs only within a partition.
+in stage B, the vLAPIC delivers IPIs only within a partition, and a VMM's interrupts only to its own partition's VPs.
 
 ## Under nested VMX
 
-Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
-([nested-probe.md](../nested-probe.md)). The exit design works without them:
+Under QEMU/WHPX on an Intel development host, nested VMX lacks some VMX features
+([nested-probe.md](../nested-probe.md)). The KVM lane's nested VMX, on hosted Intel runners
+([CI](../ci.md#the-kvm-lane)), differs in places: it forces no MWAIT or MONITOR exit, for one. hv reads what each
+offers, and the exit design works without these features:
 - **No VMX preemption timer.** hv doesn't need it to bound how long a child runs: a dispatch ends on any physical
   interrupt, so the root's own LAPIC timer, through external-interrupt exits, gets the CPU back whenever the root
-  needs it. Stage B's TSC-deadline timers need another path there.
+  needs it. Stage B's TSC-deadline timers run on `hvdrv`'s hrtimer there, as on every CPU without the preemption
+  timer ([vLAPIC](vlapic.md#the-timer)).
 - **HLT, MWAIT, and MONITOR exits are forced on.** hv forces HLT exiting for children anyway, so this changes
   nothing for them. hv never enters a VP in the HLT activity state there: WHPX advertises it, but every VM entry
   in it fails ([virtualization interface](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)).
@@ -269,8 +314,7 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
 
 ## Open points
 
-- Stage B's timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
-- The hv-ctl device contract (`vlapic-hv`).
+- Stage B's open points are on the [vLAPIC](vlapic.md#open-points) page.
 
 Related: [partitions and the world switch](partitions-and-world-switch.md), [hypercall interface](hypercall-interface.md),
 [root-side software](root-software.md).

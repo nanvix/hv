@@ -16,6 +16,7 @@ hv-features = ["test-ud"]
 [serial]
 com1 = [
     'hv: cmdline "console=ttyS1,115200 boot-smoke"',
+    "hv: error: fatal error; hv stops",
     "hv: error: exception 6 (#UD), error code 0x0, at 0xffffffff8",
     "hv: error: cs 0x8, rflags ",
     "hv: error: rax ",

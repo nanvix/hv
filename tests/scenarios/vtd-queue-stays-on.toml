@@ -19,6 +19,7 @@ com1 = [
     "hv: VT-d: identity domain on every unit",
     "hv: takeover probe: the unit at 0x",
     "runs a queue that ends without a wait",
+    "hv: error: fatal error; hv stops",
     "hv: error: hv refuses to start: VT-d unit 0 keeps firmware's invalidation queue on; its last descriptor, at 0x",
     "has type 0x2, not a wait (0x5)",
 ]

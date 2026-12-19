@@ -1,6 +1,7 @@
 //! Repository automation, invoked as `cargo xtask <command>` (docs/PLAN.md section 9.4).
 
 mod affected;
+mod bare_metal;
 mod build;
 mod docker;
 mod elf;
@@ -57,12 +58,14 @@ enum Command {
     /// Build the RPMs in the build container (docker/scripts/rpms.sh)
     Rpms,
     /// Build the Linux images with docker/scripts/images.sh and the Image Customizer
-    Images,
+    Images(docker::ImagesArgs),
     /// Build OpenVMM in the build container (docker/scripts/openvmm.sh)
     Openvmm,
     /// Build and run a fuzz target from fuzz/ in the build container (docker/scripts/fuzz.sh), or
     /// minimize a crash that it found
     Fuzz(fuzz::Args),
+    /// The unattended runs on the bare-metal test machine: `report`, a run's report from its bundle
+    BareMetal(bare_metal::Args),
 }
 
 fn main() -> ExitCode {
@@ -107,12 +110,13 @@ fn run(cli: Cli) -> Result<()> {
             docker::check_openvmm(&workspace, true)?;
             docker::run(&workspace, "rpms", &[])
         }
-        Command::Images => docker::images(&workspace),
+        Command::Images(args) => docker::images(&workspace, &args),
         Command::Openvmm => {
             docker::check_openvmm(&workspace, false)?;
             docker::run(&workspace, "openvmm", &[])
         }
         Command::Fuzz(args) => fuzz::run(&workspace, &args),
+        Command::BareMetal(args) => bare_metal::run(&workspace, &args),
     }
 }
 

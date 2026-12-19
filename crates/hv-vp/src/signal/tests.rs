@@ -9,11 +9,11 @@ use std::vec::Vec;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Injection, Interruptibility, Plan};
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use hv_virt::signal::ApSignal;
 
 use super::latch::{Latch, Wait, park};
-use super::{Local, Next, Pending, apply};
+use super::{CODE_ATTRIBUTES, Local, Next, Pending, SEGMENT_ATTRIBUTES, apply};
 
 const SIGNATURE: u32 = 0x000b_06a3;
 const INIT: ApSignal = ApSignal::Init;
@@ -28,16 +28,33 @@ impl Local for Resets {
     }
 }
 
-/// A control block that only records the guest state.
-struct Block {
+/// A control block that only records the guest state, of the backend that runs the root: VMX's,
+/// which fixes CR0.NE and CR4.VMXE, or SVM's where `SVM`, which fixes nothing.
+struct Block<const SVM: bool = false> {
     regs: Vec<(Reg, u64)>,
     activity: Activity,
     blocking: (bool, bool),
     plan: Plan,
 }
 
-impl ControlBlock for Block {
+impl<const SVM: bool> ControlBlock for Block<SVM> {
     type Filter = ();
+
+    fn fixed() -> Fixed {
+        if SVM {
+            Fixed {
+                cr0: 0,
+                cr4: 0,
+                efer: 0,
+            }
+        } else {
+            Fixed {
+                cr0: 0x20,
+                cr4: 0x2000,
+                efer: 0,
+            }
+        }
+    }
 
     fn reg(&self, r: Reg) -> u64 {
         self.regs.iter().find(|e| e.0 == r).map_or(0, |e| e.1)
@@ -124,6 +141,17 @@ fn running() -> Block {
     block
 }
 
+/// The same root vCPU under SVM.
+fn running_under_svm() -> Block<true> {
+    let block = running();
+    Block {
+        regs: block.regs,
+        activity: block.activity,
+        blocking: block.blocking,
+        plan: block.plan,
+    }
+}
+
 fn signal(block: &mut Block, bsp: bool, signals: &[ApSignal]) -> Next {
     apply(
         block,
@@ -131,13 +159,33 @@ fn signal(block: &mut Block, bsp: bool, signals: &[ApSignal]) -> Next {
         bsp,
         latch(signals),
         SIGNATURE,
+        SEGMENT_ATTRIBUTES,
+    )
+}
+
+/// The same under SVM, whose glue gives CS code attributes.
+fn signal_under_svm(block: &mut Block<true>, bsp: bool, signals: &[ApSignal]) -> Next {
+    apply(
+        block,
+        &mut Resets::default(),
+        bsp,
+        latch(signals),
+        SIGNATURE,
+        CODE_ATTRIBUTES,
     )
 }
 
 /// How many times applying `signals` at once resets the state outside the control block.
 fn local_resets(bsp: bool, signals: &[ApSignal]) -> u32 {
     let mut local = Resets::default();
-    apply(&mut running(), &mut local, bsp, latch(signals), SIGNATURE);
+    apply(
+        &mut running(),
+        &mut local,
+        bsp,
+        latch(signals),
+        SIGNATURE,
+        SEGMENT_ATTRIBUTES,
+    );
     local.0
 }
 
@@ -149,7 +197,7 @@ fn sipi(vector: u8) -> ApSignal {
     ApSignal::Sipi { vector }
 }
 
-fn cs(block: &Block) -> (u64, u64) {
+fn cs<const SVM: bool>(block: &Block<SVM>) -> (u64, u64) {
     (
         block.reg(Reg::Selector(Segment::Cs)),
         block.reg(Reg::Base(Segment::Cs)),
@@ -181,6 +229,24 @@ fn init_resets_a_running_ap_to_the_init_state() {
     }
     assert_eq!(block.blocking, (false, false));
     assert_eq!(block.plan.inject, None);
+}
+
+/// Under SVM, INIT leaves CR4 without VMXE, whose bit is reserved there, and CS an accessed
+/// execute/read code segment, which SVM's entry checks accept in real mode, as the SIPI keeps it.
+#[test]
+fn under_svm_init_and_sipi_leave_a_code_segment_and_no_vmxe() {
+    let mut block = running_under_svm();
+    assert_eq!(signal_under_svm(&mut block, false, &[INIT]), Next::Park);
+    assert_eq!(block.reg(Reg::Cr0), 0x6000_0030);
+    assert_eq!(block.reg(Reg::Cr4), 0);
+    assert_eq!(block.reg(Reg::Efer), 0);
+    assert_eq!(block.reg(Reg::Attributes(Segment::Cs)), 0x9b);
+    assert_eq!(
+        signal_under_svm(&mut block, false, &[sipi(0x9a)]),
+        Next::Enter
+    );
+    assert_eq!(cs(&block), (0x9a00, 0x9a000));
+    assert_eq!(block.reg(Reg::Attributes(Segment::Cs)), 0x9b);
 }
 
 #[test]
@@ -293,7 +359,13 @@ fn a_parked_ap_waits_through_init_and_starts_on_the_sipi() {
     let senders = Senders(RefCell::new([INIT, sipi(0x9a)].into()));
     assert_eq!(
         park(
-            &mut taker, &mut block, &mut local, false, SIGNATURE, &senders
+            &mut taker,
+            &mut block,
+            &mut local,
+            false,
+            SIGNATURE,
+            SEGMENT_ATTRIBUTES,
+            &senders
         ),
         Next::Enter
     );
@@ -317,6 +389,7 @@ fn init_at_a_parked_bsp_resets_the_platform() {
             &mut Resets::default(),
             true,
             SIGNATURE,
+            SEGMENT_ATTRIBUTES,
             &senders
         ),
         Next::Reset

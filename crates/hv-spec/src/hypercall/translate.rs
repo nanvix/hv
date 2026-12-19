@@ -31,9 +31,11 @@ verus! {
 
 /// The paging features of hv's CPUs, which every walk uses, whatever the child's CPUID reports:
 /// MAXPHYADDR (CPUID.80000008H:EAX bits 7:0), which can't exceed 52; 1-GByte pages
-/// (CPUID.80000001H:EDX bit 26); and PSE-36 (CPUID.01H:EDX bit 17).
+/// (CPUID.80000001H:EDX bit 26); PSE-36 (CPUID.01H:EDX bit 17); and AMD's paging, which reserves
+/// bit 8 of a PML5E and of a PML4E, on AMD's and Hygon's CPUs (`amd_vendor`).
 pub open spec fn features() -> Features {
     let width = host_cpuid((0x8000_0008, 0)).0 as u64 & 0xff;
+    let vendor = host_cpuid((0, 0));
     Features {
         maxphyaddr: if width > 52 {
             52
@@ -42,7 +44,15 @@ pub open spec fn features() -> Features {
         },
         page_1g: host_cpuid((0x8000_0001, 0)).3 as u64 & (1u64 << 26) != 0,
         pse36: host_cpuid((1, 0)).3 as u64 & (1u64 << 17) != 0,
+        amd: amd_vendor(vendor.1, vendor.3, vendor.2),
     }
+}
+
+/// Whether CPUID.0's vendor, in EBX, EDX, and ECX, is "AuthenticAMD" or "HygonGenuine": AMD's or
+/// Hygon's, whose processors follow AMD's paging.
+pub open spec fn amd_vendor(ebx: nat, edx: nat, ecx: nat) -> bool {
+    ||| ebx == 0x6874_7541 && edx == 0x6974_6e65 && ecx == 0x444d_4163
+    ||| ebx == 0x6f67_7948 && edx == 0x6e65_476e && ecx == 0x656e_6975
 }
 
 /// Whether address space `aspace` lets its partition read the 8-byte word at guest-physical address

@@ -11,12 +11,15 @@
 # children as before the first one (`hvctl stats`), and its frame census must be back where it was
 # (`hvctl stats --frames`; docs/architecture/memory.md): as many frames in each class, so that no
 # frame leaked into hv's pool or stayed shared with the destroyed child. It ends the run through
-# isa-debug-exit: 0x30 once every cycle passes, and 0x31 after a line that says what failed.
+# isa-debug-exit: 0x30 once every cycle passes, and 0x31 after a line that says what failed. The
+# bare-metal stick runs it too, as its test lifecycle-churn (lib/hv-test.sh).
 #
 # Usage: driver.sh lifecycle-churn
 set -uo pipefail
 
 scenario=lifecycle-churn
+# `fail` ends the run with 0x31.
+fail_code=1
 # The scenario's files on hv's ESP.
 esp=/run/hv-esp/hv-test
 # The partition, from its manifest on hv's ESP.
@@ -27,26 +30,10 @@ cycles=20
 classes=(hv root shared pool_free pool_used reserved)
 # hv's frame census, by class (`sample`), and the census from before the first cycle.
 declare -A census before
-# The service invocation whose console output `output` reads.
+# The service invocation whose console output `printed` reads.
 run=
-
-say() {
-    echo "hv-test: $scenario: $*" >/dev/kmsg
-}
-
-# finish <value>: ends the run through isa-debug-exit at I/O port 0xf4, with <value> in hex.
-finish() {
-    # QEMU exits as soon as it gets the value: let the console catch up first.
-    sleep 2
-    printf '%b' "\\x$1" | dd of=/dev/port bs=1 seek=$((0xf4)) count=1 status=none
-    sleep 60
-    exit 1
-}
-
-fail() {
-    say "FAIL: $*"
-    finish 31
-}
+# shellcheck source=../lib/hv-test.sh
+source "$esp/lib/hv-test.sh" || exit 1
 
 # retry <what> <command>...: runs <command> until it succeeds, for up to a minute.
 retry() {
@@ -127,29 +114,17 @@ kept() {
     done
 }
 
-# output: the latest run's console output so far.
-output() {
-    journalctl --no-pager --quiet --output cat "_SYSTEMD_INVOCATION_ID=$run"
-}
-
+# printed <text>: whether the latest run's console output so far holds the text.
 printed() {
-    [[ $(output) == *"$1"* ]]
+    [[ $(journalctl --no-pager --quiet --output cat "_SYSTEMD_INVOCATION_ID=$run") == *"$1"* ]]
 }
 
-state=$(systemctl is-system-running --wait)
-say "the root booted ($state)"
+root_booted
 
 # What the root image must hold, before what hv and hvdrv must do.
 command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
 [[ -r $esp/child-payload.bin ]] || fail "no child-payload.bin on hv's ESP"
-
-# hvdrv creates /dev/hv once it has found hv, whose calls it needs.
-for _ in {1..60}; do
-    [[ -c /dev/hv ]] && break
-    sleep 1
-done
-[[ -c /dev/hv ]] || fail "no /dev/hv after 60 s"
-say "/dev/hv is there"
+need_hv
 
 sample
 children=$partitions
@@ -209,4 +184,4 @@ for ((cycle = 1; cycle <= cycles; cycle++)); do
 done
 
 say passed
-finish 30
+finish 0

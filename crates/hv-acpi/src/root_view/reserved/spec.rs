@@ -6,6 +6,7 @@ use super::{PAGE, Reserved, ReservedKind};
 use crate::bytes::spec::{spec_u16, spec_u64};
 use crate::dmar::{FIXED_LEN, RMRR};
 use crate::entries::spec::{entry_len, has_entry};
+use crate::ivrs::spec::is_ivmd;
 use crate::root_view::RootView;
 use vstd::prelude::*;
 
@@ -35,6 +36,35 @@ pub open spec fn rmrrs(t: Seq<u8>, pos: int, end: int) -> Seq<Reserved>
     }
 }
 
+/// The range of `length` bytes from `start` that an IVMD reports, rounded out to whole pages:
+/// devices may use every page that it touches (Table 112).
+pub open spec fn ivmd_range(start: u64, length: u64) -> Reserved {
+    let end = start + length;
+    Reserved {
+        start: (start - start % PAGE) as u64,
+        end: (end + (PAGE - end % (PAGE as int)) % (PAGE as int)) as u64,
+        kind: ReservedKind::Ivmd,
+    }
+}
+
+/// The ranges of the IVMDs among the IVRS's definition blocks in `t[pos..end]`, each that reports
+/// any memory, rounded out to whole pages.
+pub open spec fn ivmds(t: Seq<u8>, pos: int, end: int) -> Seq<Reserved>
+    decreases end - pos,
+{
+    if has_entry(t, pos, end, true) {
+        let rest = ivmds(t, pos + entry_len(t, pos, true), end);
+        let length = spec_u64(t, pos + 24);
+        if is_ivmd(t[pos]) && length != 0 {
+            seq![ivmd_range(spec_u64(t, pos + 16), length)] + rest
+        } else {
+            rest
+        }
+    } else {
+        seq![]
+    }
+}
+
 /// The pages that hold the root's ACPI view.
 pub open spec fn view_pages(view: RootView) -> Reserved {
     let end = view.rsdp + view.len;
@@ -45,14 +75,20 @@ pub open spec fn view_pages(view: RootView) -> Reserved {
     }
 }
 
-/// What the root's e820 map must reserve: the RMRRs of the DMAR `dmar`, if hv found one, then
-/// the pages of the root's view.
-pub open spec fn reserved(dmar: Option<Seq<u8>>, view: RootView) -> Seq<Reserved> {
+/// What the root's e820 map must reserve: the RMRRs of the DMAR `dmar`, if hv found one, the
+/// IVMDs' ranges of the IVRS `ivrs`, if hv found one, then the pages of the root's view.
+pub open spec fn reserved(dmar: Option<Seq<u8>>, ivrs: Option<Seq<u8>>, view: RootView) -> Seq<
+    Reserved,
+> {
     let rmrrs = match dmar {
         Some(t) => rmrrs(t, FIXED_LEN as int, t.len() as int),
         None => seq![],
     };
-    rmrrs + seq![view_pages(view)]
+    let ivmds = match ivrs {
+        Some(t) => ivmds(t, crate::ivrs::FIXED_LEN as int, t.len() as int),
+        None => seq![],
+    };
+    rmrrs + ivmds + seq![view_pages(view)]
 }
 
 /// `r` is a nonempty range of whole pages.

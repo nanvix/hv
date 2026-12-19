@@ -13,7 +13,7 @@ use crate::encode::Encoder;
 use crate::root::Config;
 use crate::root::io::Port;
 use crate::root::msrs::Msr;
-use crate::root::seeds::{NESTED, Q35};
+use crate::root::seeds::{IOMMUS, NESTED, Q35};
 
 /// The root VP of hv-vp's tests: in 64-bit mode, in an STI shadow.
 const ROOT: Start = Start {
@@ -34,7 +34,7 @@ const ROOT: Start = Start {
 /// hv-partition's tests have them, on a CPU that supports all the XCR0 states that the root may
 /// see.
 fn policies() -> Policies {
-    let mut discovery = [[0; 4]; 6];
+    let mut discovery = [[0; 4]; 7];
     discovery[0] = [0x4000_0005, 0x766e_614e, 0x6820_7869, 0x76];
     Policies {
         cpuid: Config {
@@ -43,7 +43,10 @@ fn policies() -> Policies {
             invpcid: true,
             xsaves: true,
             user_wait: true,
+            hide_cet: false,
+            hide_tsc_msrs: false,
             topology: [0; 6],
+            ext_topology: [0; 4],
         },
         msr: NESTED,
         io: Q35,
@@ -93,6 +96,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
     let cpuid = vec![
         step(rax(0xdead_beef_0000_0001), Kind::Cpuid, 2),
         step(rax(0x4000_0000), Kind::Cpuid, 2),
+        step(rax(0x4000_0006), Kind::Cpuid, 2),
         step(Some([7, 0, 0]), Kind::Cpuid, 2),
         step(Some([0xd, 1, 0]), Kind::Cpuid, 2),
     ];
@@ -157,6 +161,10 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
     let branches = Start {
         rflags: 0x346,
         debugctl: 0x2,
+        ..ROOT
+    };
+    let stepping = Start {
+        rflags: 0x346,
         ..ROOT
     };
     let rf = Start {
@@ -234,8 +242,38 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         step(None, io(0x60, Width::Odd(3), false, false), 1),
         step(None, io(0xffff, Width::Word, false, false), 1),
     ];
+    // The configuration ports, where hv hides the functions that hv-partition's I/O tests hide
+    // (`IOMMUS`): a dword OUT to CONFIG_ADDRESS, a word IN from CONFIG_DATA's upper half, a byte
+    // OUT to CONFIG_DATA, and string I/O there, which raises #GP.
+    let config = vec![
+        step(
+            rax(0xaaaa_aaaa_8000_1000),
+            io(0xcf8, Width::Dword, true, false),
+            1,
+        ),
+        step(
+            rax(0xaaaa_aaaa_aaaa_aaaa),
+            io(0xcfe, Width::Word, false, false),
+            2,
+        ),
+        step(rax(0x5a), io(0xcfc, Width::Byte, true, false), 1),
+        step(None, io(0xcfc, Width::Dword, false, true), 1),
+    ];
+    let config = Input {
+        policies: Policies {
+            io: IOMMUS,
+            ..policies()
+        },
+        ..run(ROOT, config)
+    };
     // The caller completes an ICR write the same way, single step included.
     let icr = [once(), vec![step(rax(0x4500), msr(0x830, true), 2)]].concat();
+    // WRMSRs to IA32_DEBUGCTL under RFLAGS.TF, each stepping by the BTF that it replaces: the one
+    // that sets BTF still raises the single-step trap, and the one that clears it raises none.
+    let debugctl = vec![
+        step(rax(0x2), msr(0x1d9, true), 2),
+        step(rax(0), msr(0x1d9, true), 2),
+    ];
     vec![
         ("cpuid", run(ROOT, cpuid)),
         ("rip-wraps", run(wrapped, once())),
@@ -246,15 +284,30 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         ("control-registers", run(ROOT, crs)),
         ("msrs", run(ROOT, msrs)),
         ("port-io", run(ROOT, ports)),
+        ("port-io-config", config),
         ("single-step", run(traced, icr)),
         ("single-step-btf", run(branches, once())),
+        ("single-step-debugctl", run(stepping, debugctl)),
         ("rf", run(rf, once())),
         ("hlt-active", active),
         ("cr0-real-mode", run(ap, real_to_paging)),
         ("cr0-long-mode", run(trampoline, long_mode)),
-        // PG with CR4.PAE but without IA32_EFER.LME, which would switch to PAE paging, and with
-        // LME but without PAE; and PG cleared in 64-bit mode.
-        ("cr0-pae-paging", run(pae, vec![to_cr0(0, 0x8000_0031)])),
+        // PG with CR4.PAE but without IA32_EFER.LME, which would switch to PAE paging or keep it,
+        // and with LME but without PAE; and PG cleared in 64-bit mode.
+        (
+            "cr0-pae-paging",
+            run(pae.clone(), vec![to_cr0(0, 0x8000_0031)]),
+        ),
+        (
+            "cr0-keep-pae-paging",
+            run(
+                Start {
+                    cr0: 0x8000_0031,
+                    ..pae
+                },
+                vec![to_cr0(0, 0xe000_0031)],
+            ),
+        ),
         ("cr0-without-pae", run(no_pae, vec![to_cr0(0, 0x8000_0031)])),
         ("cr0-64-bit-mode", run(ROOT, vec![to_cr0(0, 0x33)])),
     ]

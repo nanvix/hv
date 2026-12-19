@@ -14,6 +14,9 @@ on:
       - root/hvdrv/**
       - root/hvctl/**
       - root/hv-testvmm/**
+      - root/hv-bm/**
+      - root/hv-bm-probe/**
+      - crates/hv-bm-format/**
       - root/libhv/**
       - tests/child-payload/**
       - tests/scenarios/child-payload/**
@@ -157,8 +160,9 @@ jobs:
         run: |
           rpms=true
           # on.pull_request.paths without crates/hv-abi/** and the root's tools (root/hvctl,
-          # root/hv-testvmm, root/libhv, and the child-payload scenario's sources). git diff --quiet exits
-          # with 0 only when none of them changed; when it can't diff, it fails, and the RPMs get built.
+          # root/hv-testvmm, root/hv-bm and crates/hv-bm-format, root/hv-bm-probe, root/libhv, and the
+          # child-payload scenario's sources). git diff --quiet exits with 0 only when none of them
+          # changed; when it can't diff, it fails, and the RPMs get built.
           others=(docker packaging images root/hvdrv tools/versions.toml third_party/openvmm
             .github/workflows/linux-artifacts.yml)
           if [[ $EVENT == pull_request && $HIT != true ]] &&
@@ -174,6 +178,14 @@ jobs:
       - name: Build the RPMs
         if: steps.scope.outputs.rpms == 'true'
         run: cargo xtask rpms
+        env:
+          HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
+
+      # The minimal child, from the pinned kernel source RPM, goes out with the RPMs, so that the KVM
+      # lane's images job (kvm-lane.yml) builds no kernel.
+      - name: Build the minimal child
+        if: steps.scope.outputs.rpms == 'true'
+        run: cargo xtask images --minimal-only
         env:
           HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
 

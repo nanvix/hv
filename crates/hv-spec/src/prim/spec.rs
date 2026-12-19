@@ -18,6 +18,11 @@ impl Perms {
         Perms { read: true, write: true, execute: false }
     }
 
+    /// Read only.
+    pub open spec fn read_only() -> Perms {
+        Perms { read: true, write: false, execute: false }
+    }
+
     /// Grants nothing beyond `other`.
     pub open spec fn within(self, other: Perms) -> bool {
         &&& self.read ==> other.read

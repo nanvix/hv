@@ -1,0 +1,55 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# A Windows Server 2025 child boots under hv (docs/PLAN.md section 9.4, `windows-child`), through
+# UEFI, from a disk on VMBus, until Windows' Special Administration Console (SAC) starts on its
+# COM1. The disk is the image that tools\new-windows-image.ps1 installs outside the repository
+# (docs/windows-images.md), which [local-disk] gives the root as its third NVMe disk, whose writes
+# QEMU discards. Without the image, `cargo xtask qemu windows-server` skips the scenario, so it stays
+# out of CI's lists. The root's command line starts child-linux/driver.sh from hv's ESP, which
+# creates and starts the child (windows-server/windows.toml) through hvctl. The partition's service
+# runs OpenVMM with hv's backend, which boots the child through mu_msvm's firmware (openvmm-hv), as
+# OpenVMM on WHP booted it while it was installed. The driver relays the child's console to the
+# root's (COM2), waits for SAC's banner, stops the child with `hvctl stop`, and ends the run through
+# isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that says what failed.
+#
+# Beyond child-azurelinux's needs, Windows needs what docs/architecture/windows-child.md lists, and
+# the timeouts come from measured runs once it boots (its "The cost of nesting"). Like the other
+# child scenarios, it needs VT-x until children run under SVM.
+timeout-secs = 3600
+debug-exit = 0x72
+vmx = true
+smp = 4
+# The child's 4 GiB, and the root's.
+memory-mib = 8192
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[local-disk]
+image = "windows-server-2025/windows.vhd"
+format = "vpc"
+serial = "hvchild"
+made-by = 'tools\new-windows-image.ps1 (docs/windows-images.md)'
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/windows.toml' = "tests/scenarios/windows-server/windows.toml"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh windows-server'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+# The child's lines come through the relay, after "windows: ".
+com2 = [
+    "hv-test: windows-server: the root booted",
+    "hv-test: windows-server: /dev/hv is there",
+    "hv-test: windows-server: started windows",
+    "SAC started and initialized",
+    "hv-test: windows-server: stopped windows",
+    "hv-test: windows-server: passed",
+]

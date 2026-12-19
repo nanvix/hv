@@ -97,27 +97,30 @@ pub struct Closed;
 
 /// The processor's TLB, as far as the protocol needs it.
 pub trait Tlb {
-    /// The partitions whose translations the processor may cache.
-    spec fn cached(&self) -> Set<nat>;
+    /// What the processor may cache: pairs of a partition whose translations it may cache, and
+    /// the nested root under which it caches them (VMX: the EPTRTA that tags them).
+    spec fn cached(&self) -> Set<(nat, u64)>;
 
-    /// Invalidates every translation of partition `p` that the processor caches: INVEPT, single
-    /// context, on p's EPT.
-    fn flush(&mut self, p: u16)
+    /// Invalidates every translation that the processor caches under nested root `root`: INVEPT,
+    /// single context, with root's EPT pointer.
+    fn flush(&mut self, root: u64)
         ensures
-            final(self).cached() == old(self).cached().remove(p as nat),
+            final(self).cached() == old(self).cached().filter(|e: (nat, u64)| e.1 != root),
     ;
 
     /// Invalidates every translation that the processor caches: INVEPT, all contexts.
     fn flush_all(&mut self)
         ensures
-            final(self).cached() == Set::<nat>::empty(),
+            final(self).cached() == Set::<(nat, u64)>::empty(),
     ;
 }
 
-/// A CPU's own state in the protocol, which only the CPU changes: what it dispatches, and the
-/// generation that it last flushed for each partition.
+/// A CPU's own state in the protocol, which only the CPU changes: what it dispatches, the
+/// generation that it last flushed for each partition, and the nested root that it took last for
+/// each partition, under which its processor caches the partition's translations.
 pub struct Dispatcher {
     flushed: Vec<u64>,
+    roots: Vec<u64>,
     // Only ghost code reads them, and plain builds erase ghost code.
     #[allow(dead_code)]
     token: Tracked<Option<ShootdownProtocol::local>>,
@@ -144,31 +147,55 @@ impl Dispatcher {
             r.ids() == ids,
             r.instance_id() == instance.id(),
     {
-        let mut flushed: Vec<u64> = Vec::new();
+        let mut flushed: Vec<u64> = Vec::with_capacity(ids as usize);
+        let mut roots: Vec<u64> = Vec::with_capacity(ids as usize);
         let mut p: u16 = 0;
         while p < ids
             invariant
                 p <= ids,
                 flushed.len() == p,
+                roots.len() == p,
                 forall|q: int| 0 <= q < p ==> #[trigger] flushed[q] == 0,
             decreases ids - p,
         {
             flushed.push(0);
+            roots.push(0);
             p += 1;
         }
         let tracked local = Some(local);
-        Dispatcher { flushed, token: Tracked(local), instance: Tracked(instance) }
+        Dispatcher { flushed, roots, token: Tracked(local), instance: Tracked(instance) }
     }
 
-    /// The dispatcher holds its CPU's state, and mirrors the generations that the CPU flushed.
+    /// The dispatcher holds its CPU's state, mirrors the generations that the CPU flushed, and
+    /// has a root for each partition identifier, the one that the CPU dispatches among them.
     pub closed spec fn wf(&self) -> bool {
         &&& self.token@ is Some
         &&& self.token@->0.instance_id() == self.instance@.id()
         &&& self.flushed.len() <= MAX_PARTITION + 1
+        &&& self.roots.len() == self.flushed.len()
         &&& forall|p: int|
             #![trigger self.flushed[p]]
             0 <= p < self.flushed.len() ==> self.flushed[p] == self.local().flushed_gen(p as nat)
                 && self.flushed[p] <= MAX_GENERATION
+        &&& self.local().phase.partition() matches Some(p) ==> p < self.flushed.len()
+    }
+
+    /// The nested root that the CPU took last for partition `p` (`adopt`), under which its
+    /// processor caches p's translations.
+    pub closed spec fn root(&self, p: nat) -> u64 {
+        self.roots[p as int]
+    }
+
+    /// The processor caches, of what `cached` holds, only translations of partitions that the
+    /// CPU's state says it may cache, under the generation that it flushed for each, and only
+    /// under the root that the CPU took for each.
+    pub closed spec fn covers(&self, cached: Set<(nat, u64)>) -> bool {
+        forall|e: (nat, u64)| #[trigger]
+            cached.contains(e) ==> {
+                &&& self.local().tlb.contains((e.0, self.local().flushed_gen(e.0)))
+                &&& e.0 < self.roots.len()
+                &&& e.1 == self.roots[e.0 as int]
+            }
     }
 
     /// The CPU.
@@ -190,6 +217,35 @@ impl Dispatcher {
         self.instance@.id()
     }
 
+    /// Takes `root` as partition `p`'s nested root, before the CPU enters a block of p's with it:
+    /// the processor may then cache p's translations under it. If the CPU took another root for
+    /// `p` before, the processor first drops what it caches under that one, so that it caches p's
+    /// translations under one root alone, the one that the CPU's flushes of `p` name.
+    pub fn adopt(&mut self, p: u16, root: u64, tlb: &mut impl Tlb)
+        requires
+            old(self).wf(),
+            (p as nat) < old(self).ids(),
+            old(self).covers(old(tlb).cached()),
+        ensures
+            final(self).wf(),
+            final(self).cpu() == old(self).cpu(),
+            final(self).ids() == old(self).ids(),
+            final(self).instance_id() == old(self).instance_id(),
+            final(self).local() == old(self).local(),
+            final(self).root(p as nat) == root,
+            forall|q: nat|
+                q < old(self).ids() && q != p ==> #[trigger] final(self).root(q) == old(self).root(
+                    q,
+                ),
+            final(self).covers(final(tlb).cached()),
+    {
+        let taken = self.roots[p as usize];
+        if taken != root {
+            tlb.flush(taken);
+            self.roots.set(p as usize, root);
+        }
+    }
+
     /// Dispatches partition `p`, whose generation word is `generation`: publishes it, then
     /// checks its generation and enters it, as [`Dispatcher::refresh`] does. It fails if the
     /// partition is closed, and the CPU must then dispatch another one.
@@ -207,17 +263,20 @@ impl Dispatcher {
             words.instance_id() == old(self).instance_id(),
             generation.partition() == p as nat,
             generation.instance_id() == old(self).instance_id(),
-            old(self).local().covers(old(tlb).cached()),
+            old(self).covers(old(tlb).cached()),
         ensures
             final(self).wf(),
             final(self).cpu() == old(self).cpu(),
             final(self).ids() == old(self).ids(),
             final(self).instance_id() == old(self).instance_id(),
+            forall|q: nat| #[trigger] final(self).root(q) == old(self).root(q),
             final(self).local().phase.partition() == Some(p as nat),
-            final(self).local().covers(final(tlb).cached()),
+            final(self).covers(final(tlb).cached()),
             r is Ok ==> {
                 &&& final(self).local().phase == (Phase::Inside { p: p as nat })
-                &&& final(self).local().covers(final(tlb).cached().insert(p as nat))
+                &&& final(self).covers(
+                    final(tlb).cached().insert((p as nat, final(self).root(p as nat))),
+                )
             },
     {
         self.publish(words, p);
@@ -226,8 +285,9 @@ impl Dispatcher {
 
     /// Checks the generation of partition `p`, which the CPU dispatches, before the CPU enters or
     /// re-enters it, as after every exit or kick. If the CPU is behind, it flushes p's
-    /// translations first and shows the generation in its word. Then the processor may cache
-    /// p's translations again (`covers` with `p`). It fails if the partition is closed.
+    /// translations first, under the root that it took for `p`, and shows the generation in its
+    /// word. Then the processor may cache p's translations again, under that root (`covers` with
+    /// `p` and its root). It fails if the partition is closed.
     pub fn refresh(
         &mut self,
         words: &Words,
@@ -243,17 +303,20 @@ impl Dispatcher {
             words.instance_id() == old(self).instance_id(),
             generation.partition() == p as nat,
             generation.instance_id() == old(self).instance_id(),
-            old(self).local().covers(old(tlb).cached()),
+            old(self).covers(old(tlb).cached()),
         ensures
             final(self).wf(),
             final(self).cpu() == old(self).cpu(),
             final(self).ids() == old(self).ids(),
             final(self).instance_id() == old(self).instance_id(),
+            forall|q: nat| #[trigger] final(self).root(q) == old(self).root(q),
             final(self).local().phase.partition() == Some(p as nat),
-            final(self).local().covers(final(tlb).cached()),
+            final(self).covers(final(tlb).cached()),
             r is Ok ==> {
                 &&& final(self).local().phase == (Phase::Inside { p: p as nat })
-                &&& final(self).local().covers(final(tlb).cached().insert(p as nat))
+                &&& final(self).covers(
+                    final(tlb).cached().insert((p as nat, final(self).root(p as nat))),
+                )
             },
     {
         proof {
@@ -280,8 +343,8 @@ impl Dispatcher {
             return Err(Closed);
         }
         if self.flushed[p as usize] < g {
-            tlb.flush(p);
-            self.flush(words, p, g);
+            tlb.flush(self.roots[p as usize]);
+            self.flush(words, p, g, &*tlb);
         }
         let tracked local = self.token.borrow_mut().tracked_take();
         let tracked local = self.instance.borrow().enter(c, p as nat, g as nat, local);
@@ -293,7 +356,8 @@ impl Dispatcher {
     /// Purges the whole TLB, as a retirement's purge round asks: reads the last purge round
     /// issued, has the processor invalidate every translation (INVEPT, all contexts), and then
     /// shows the round that it read. A CPU inside a partition may go on running it: the processor
-    /// may cache the partition's translations again (`covers` with the partition).
+    /// may cache the partition's translations again, under the root that the CPU took for it
+    /// (`covers` with the partition and its root).
     pub fn purge(&mut self, shootdown: &Shootdown, words: &Words, tlb: &mut impl Tlb)
         requires
             old(self).wf(),
@@ -305,10 +369,11 @@ impl Dispatcher {
             final(self).cpu() == old(self).cpu(),
             final(self).ids() == old(self).ids(),
             final(self).instance_id() == old(self).instance_id(),
+            forall|q: nat| #[trigger] final(self).root(q) == old(self).root(q),
             final(self).local().phase == old(self).local().phase,
-            final(self).local().covers(final(tlb).cached()),
-            final(self).local().phase matches Phase::Inside { p } ==> final(self).local().covers(
-                final(tlb).cached().insert(p),
+            final(self).covers(final(tlb).cached()),
+            final(self).local().phase matches Phase::Inside { p } ==> final(self).covers(
+                final(tlb).cached().insert((p, final(self).root(p))),
             ),
     {
         proof {
@@ -356,6 +421,7 @@ impl Dispatcher {
             final(self).cpu() == old(self).cpu(),
             final(self).ids() == old(self).ids(),
             final(self).instance_id() == old(self).instance_id(),
+            final(self).roots@ == old(self).roots@,
             final(self).local() == (Local {
                 phase: Phase::Published { p: p as nat },
                 ..old(self).local()
@@ -385,8 +451,9 @@ impl Dispatcher {
     }
 
     /// Flushes partition `p`'s translations at generation `g`, which the CPU read, once the
-    /// processor has, and shows `g` in the CPU's word.
-    fn flush(&mut self, words: &Words, p: u16, g: u64)
+    /// processor has dropped them all (`tlb` holds none of them), and shows `g` in the CPU's word.
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    fn flush(&mut self, words: &Words, p: u16, g: u64, tlb: &impl Tlb)
         requires
             old(self).wf(),
             (p as nat) < old(self).ids(),
@@ -394,11 +461,13 @@ impl Dispatcher {
             g <= MAX_GENERATION,
             words.cpu() == old(self).cpu(),
             words.instance_id() == old(self).instance_id(),
+            forall|r: u64| !tlb.cached().contains((p as nat, r)),
         ensures
             final(self).wf(),
             final(self).cpu() == old(self).cpu(),
             final(self).ids() == old(self).ids(),
             final(self).instance_id() == old(self).instance_id(),
+            final(self).roots@ == old(self).roots@,
             final(self).local() == old(self).local().flush(p as nat, g as nat),
     {
         proof {

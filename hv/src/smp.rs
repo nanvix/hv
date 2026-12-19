@@ -21,10 +21,12 @@
 use core::sync::atomic::Ordering;
 
 use hv_intrinsics::cpu;
+use hv_shootdown::partition::Kick;
 use hv_smp::x2apic::Icr;
 
 use crate::apic;
 use crate::percpu::{self, PerCpu};
+use crate::root;
 
 /// The request kinds, one bit each.
 pub mod kind {
@@ -47,6 +49,18 @@ pub fn kick(cpu: &PerCpu) {
     // swap, so the service that follows sees them.
     if !cpu.kick.swap(true, Ordering::AcqRel) {
         apic::send(Icr::nmi(cpu.apic_id));
+    }
+}
+
+/// Interrupts a VP run on the observed CPU, even if it is between planning and entry.
+/// A stale index may interrupt a later run; it never chooses a guest interrupt recipient.
+pub(crate) struct VpKicks;
+
+impl Kick for VpKicks {
+    fn kick(&self, cpu: usize) {
+        let target = &percpu::cpus()[cpu];
+        root::recall(target);
+        kick(target);
     }
 }
 

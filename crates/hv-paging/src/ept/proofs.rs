@@ -25,6 +25,13 @@ use crate::mem::TableMem;
 use crate::table::spec::{agrees, page_ok, visits, walk, walk_wf};
 use crate::table::{Leaf, PageTable};
 
+// EPT's step from a processor's walk to the format's walk, in a module of its own: here, its lemma
+// widened the solver context of this module's lemmas, and `lemma_encoding`'s body check ran past
+// the crate's rlimit.
+mod walk;
+
+pub use walk::{lemma_bound, lemma_low, lemma_translated_walk};
+
 verus! {
 
 /// Decoding hv's encoding of an entry gives the entry back.

@@ -1,0 +1,25 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The bare-metal stick's runner (docs/bare-metal.md, "Unattended runs"): once the system is up, it
+# runs this boot's part of HVRESULTS's plan, and then reboots or powers off. Only the stick's
+# command lines have hv.bm.stage, so it never starts elsewhere. No one waits at the machine, so
+# anything that keeps the runner from ending the boot powers the machine off.
+[Unit]
+Description=The bare-metal stick's unattended run
+ConditionKernelCommandLine=hv.bm.stage
+# Without HVRESULTS, the runner powers off.
+Wants=hv-stick.service
+After=hv-stick.service multi-user.target
+OnFailure=poweroff.target
+OnFailureJobMode=replace-irreversibly
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/hv/hv-bm
+RuntimeMaxSec=24h
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

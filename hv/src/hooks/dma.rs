@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! The DMA probe: QEMU's edu device reads hv's memory, which VT-d must stop, and then the root's
-//! RAM, which VT-d must let through.
+//! RAM, which VT-d must let through. On AMD-Vi, the hook only has QEMU's AMD IOMMU translate edu's
+//! DMA (`remap`), which the root payloads' dma case then probes (svm-root-dma-isolation).
 
 use core::hint;
 
@@ -11,6 +12,8 @@ use hv_boot::info::Frames;
 use hv_mm::table::{FrameTable, Owner};
 
 use crate::log::{error, info};
+use crate::ports::iommu::AmdVi;
+use crate::stop;
 use crate::vtd::{self, Vtd};
 
 /// The PCI configuration space (ECAM) that OVMF sets up on QEMU's q35 machine.
@@ -73,6 +76,32 @@ pub fn probe(vtd: &mut Vtd, table: &FrameTable, pool: Frames) {
         }
         let faults = vtd::log_faults(vtd);
         info!("DMA probe: the edu read {owner} frame at {address:#x}; VT-d faults: {faults}");
+    }
+}
+
+/// Has every AMD IOMMU in `amdvi` invalidate the device table entry of the edu device on bus 0:
+/// QEMU's AMD IOMMU translates an emulated device's DMA only after that (`dma-remap`,
+/// docs/testing.md), while on hardware INVALIDATE_IOMMU_ALL at bring-up suffices. Runs on the entry
+/// identity map, which covers the configuration space.
+pub fn remap(amdvi: &mut AmdVi) {
+    let Some(slot) = (0..32).find(|&slot| read32(ECAM + (slot << 15)) == EDU) else {
+        error!("DMA probe: no edu device on bus 0");
+        return;
+    };
+    // Bus 0, the slot, and function 0.
+    let device = (slot << 3) as u16;
+    match amdvi.invalidate_entry(device) {
+        Ok(()) => {
+            info!("DMA probe: AMD-Vi invalidated the edu's device table entry, {device:#06x}")
+        }
+        // A failed request may not have invalidated, and leaves AMD-Vi without its invariant
+        // (`AmdVi::wf`), which hv's later calls need: hv stops, as after a failed drain.
+        Err(failed) => stop::fatal(|| {
+            error!(
+                "DMA probe: AMD-Vi's invalidation of {device:#06x} failed on IOMMU {} ({:?})",
+                failed.iommu, failed.error
+            )
+        }),
     }
 }
 

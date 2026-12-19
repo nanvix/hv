@@ -1,0 +1,25 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The windows-server scenario's partition (tests/scenarios/windows-server.toml; docs/hvctl.md): the
+# Windows Server 2025 child (docs/windows-images.md), on two VPs. OpenVMM boots it through mu_msvm's
+# UEFI firmware, from the openvmm-hv package, with its disk and a NIC on VMBus: the disk is the
+# root's NVMe disk that the scenario's [local-disk] gives QEMU, and the NIC is OpenVMM's user-mode
+# NAT. Windows' Emergency Management Services run on COM1, its console. Windows reboots by
+# resetting, after updates and some configuration changes, so the partition restarts on a reset
+# (docs/hvctl.md, "Restarts"). The child runs until `hvctl stop`.
+name = "windows"
+vmm = "openvmm"
+vcpus = 2
+memory_mib = 4096
+on_reset = "restart"
+
+[boot]
+mode = "uefi"
+firmware = "/usr/share/openvmm/MSVM.fd"
+
+[[disk]]
+path = "/dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvchild"
+
+[[nic]]
+backend = "consomme"

@@ -1,0 +1,12 @@
+# The ladder's rehearsal of a hang (tests/scenarios/rehearsal-hang.toml): a native boot whose test
+# stops the OS dead, which only the platform's watchdog ends.
+format = 1
+run = "rehearsal-hang"
+budget_minutes = 60
+max_boots = 4
+
+[[step]]
+name = "hang"
+stage = "native"
+tests = ["hang"]
+timeout_minutes = 20

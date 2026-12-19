@@ -98,6 +98,43 @@ fn entries_refuse_features_that_hv_cannot_virtualize() {
     assert!(table_of(&t).is_empty());
 }
 
+/// An entry for leaf 7's subleaf 0 that reports protection keys (CPUID.(07H,0):ECX.PKU).
+fn pku() -> CpuidEntry {
+    CpuidEntry {
+        leaf: 7,
+        subleaf: 0,
+        significant: true,
+        result: [0, 0, 1 << 3, 0],
+    }
+}
+
+#[test]
+fn a_table_with_protection_keys_has_the_pkru_component() {
+    let mut t = vp(1);
+    let refused = Err(Error::Invalid(Reason::CpuidXsave));
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &[pku()]), refused);
+    assert!(table_of(&t).is_empty());
+    // XSAVE's PKRU component, component 9, in the same call, or already in the table.
+    let pkru = entry(0xd, Some(0), 1 << 9 | 3);
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &[pku(), pkru]), Ok(()));
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &[pku()]), Ok(()));
+    // A later call can't drop the component while the table reports protection keys.
+    let dropped = [entry(0xd, Some(0), 3)];
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &dropped), refused);
+    assert_eq!(
+        table_of(&t),
+        [((7, Some(0)), 0), ((0xd, Some(0)), 1 << 9 | 3)]
+    );
+    let without_pku = CpuidEntry {
+        result: [0; 4],
+        ..pku()
+    };
+    assert_eq!(
+        set_vp_cpuid(&mut t, 1, 0, &[without_pku, dropped[0]]),
+        Ok(())
+    );
+}
+
 #[test]
 fn tables_are_set_while_a_child_is_in_setup() {
     let mut t = vp(1);

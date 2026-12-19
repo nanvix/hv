@@ -170,6 +170,29 @@ impl Owned {
     {
         (actual & !self.mask) | (self.shadow & self.mask)
     }
+
+    /// Whether the guest's MOV of `value` to the register exits: exactly when `value` differs from
+    /// what the guest reads in a bit that hv owns. The backend runs the other writes, or completes
+    /// them as VMX would run them, and they leave the owned bits (VMX: §28.1.3).
+    pub open spec fn write_exits(self, value: u64) -> bool {
+        (value ^ self.shadow) & self.mask != 0
+    }
+
+    /// Whether the guest's LMSW of `source` to CR0 exits. LMSW writes bits 3:0, PE, MP, EM, and TS,
+    /// but never clears PE, so it exits where hv owns PE and `source` sets it while the guest reads
+    /// it clear, or where hv owns one of bits 3:1 in which `source` differs from what the guest
+    /// reads.
+    pub open spec fn lmsw_exits(self, source: u16) -> bool {
+        let v = source as u64;
+        ||| self.mask & 1 != 0 && v & 1 != 0 && self.shadow & 1 == 0
+        ||| (v ^ self.shadow) & self.mask & 0xe != 0
+    }
+
+    /// Whether the guest's CLTS exits: CLTS clears CR0's TS (bit 3), so it exits where hv owns TS
+    /// and the guest reads it set.
+    pub open spec fn clts_exits(self) -> bool {
+        self.mask & 8 != 0 && self.shadow & 8 != 0
+    }
 }
 
 /// A VP's activity state.
@@ -210,9 +233,11 @@ impl Activity {
 }
 
 /// The bits that a backend keeps set in a guest's actual CR0, CR4, and IA32_EFER, whatever the
-/// guest writes: CR0.NE and CR4.VMXE under VMX, which VMX operation fixes to 1 even with
-/// unrestricted guest, and IA32_EFER.SVME under SVM, which VMRUN needs. A guest's reset state
-/// holds them beside the architectural values (`spec::real_mode`).
+/// guest writes, and that the view holds: CR0.NE and CR4.VMXE under VMX, which VMX operation fixes
+/// to 1 even with unrestricted guest; none under SVM, whose IA32_EFER.SVME, which VMRUN needs,
+/// stays out of the view, which holds the guest's own EFER (svm-control-blocks.md, "EFER.SVME").
+/// Each backend's block gives its own (`ControlBlock::fixed`). A guest's reset state holds them
+/// beside the architectural values (`spec::real_mode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fixed {
     pub cr0: u64,

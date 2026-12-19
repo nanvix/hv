@@ -9,12 +9,13 @@ const P: u64 = 1;
 const RW: u64 = 1 << 1;
 const US: u64 = 1 << 2;
 const PS: u64 = 1 << 7;
+const G: u64 = 1 << 8;
 const XD: u64 = 1 << 63;
 const LA: u64 = 0x0000_7abc_def1_2345;
 const ALL: [u64; 5] = [P | RW | US; 5];
 
 fn controls(la57: bool) -> Controls {
-    let (nxe, wp, smep, smap, page_1g) = (true, true, false, false, true);
+    let (nxe, wp, smep, smap, page_1g, amd) = (true, true, false, false, true, false);
     Controls {
         la57,
         nxe,
@@ -23,6 +24,15 @@ fn controls(la57: bool) -> Controls {
         smap,
         maxphyaddr: 46,
         page_1g,
+        amd,
+    }
+}
+
+/// The controls of `controls(la57)` on an AMD processor.
+fn amd(la57: bool) -> Controls {
+    Controls {
+        amd: true,
+        ..controls(la57)
     }
 }
 
@@ -90,6 +100,44 @@ fn walks_fault_where_the_model_does() {
     assert_eq!(walk4(&mem, no_1g), Err(Fault::ReservedBit));
     let mem = map(4, LA, 4, 0x4000_0000 | PS, ALL);
     assert_eq!(walk4(&mem, controls(false)), Err(Fault::ReservedBit));
+}
+
+#[test]
+fn amd_reserves_bit_8_of_pml5es_and_pml4es() {
+    // Bit 8 of the PML4E with 4-level paging, and of the PML5E or the PML4E with 5-level paging:
+    // AMD's walk faults, and Intel's ignores it.
+    for (top, level) in [(4, 4), (5, 5), (5, 4)] {
+        let mut flags = ALL;
+        flags[level - 1] |= G;
+        let mem = map(top, LA, 1, 0x5000, flags);
+        let la57 = top == 5;
+        let at = format!("level {level} of {top}");
+        assert_eq!(walk4(&mem, amd(la57)), Err(Fault::ReservedBit), "{at}");
+        let page = walk4(&mem, controls(la57)).map(|t| t.page);
+        assert_eq!(page, Ok(0x5000), "{at}");
+    }
+}
+
+#[test]
+fn bit_8_of_pdptes_and_pdes_is_the_same_on_both_vendors() {
+    // Ignored where they reference a table.
+    for level in [2, 3] {
+        let mut flags = ALL;
+        flags[level - 1] |= G;
+        let mem = map(4, LA, 1, 0x5000, flags);
+        for c in [controls(false), amd(false)] {
+            let page = walk4(&mem, c).map(|t| t.page);
+            assert_eq!(page, Ok(0x5000), "level {level}, {c:?}");
+        }
+    }
+    // The global flag where they map a page.
+    for level in [2, 3] {
+        let mem = map(4, LA, level, 0x8_4000_0000 | PS | G, ALL);
+        for c in [controls(false), amd(false)] {
+            let global = walk4(&mem, c).map(|t| t.global);
+            assert_eq!(global, Ok(true), "level {level}, {c:?}");
+        }
+    }
 }
 
 #[test]

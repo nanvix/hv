@@ -34,6 +34,9 @@ pub struct Features {
     pub page_1g: bool,
     /// Whether 32-bit paging supports PSE-36 (CPUID.01H:EDX\[17\]).
     pub pse36: bool,
+    /// The processor is AMD's or Hygon's, whose 4-level and 5-level paging reserves bit 8 of a
+    /// PML5E and of a PML4E (`PagingMode::amd`).
+    pub amd: bool,
 }
 
 /// The registers that translation depends on.
@@ -92,6 +95,7 @@ pub open spec fn paging_mode(features: Features, regs: LinearRegs) -> PagingMode
         smap: bit(regs.cr4, 21),
         maxphyaddr: features.maxphyaddr,
         page_1g: features.page_1g,
+        amd: features.amd,
     }
 }
 

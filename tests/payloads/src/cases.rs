@@ -7,10 +7,13 @@
 
 mod acpi;
 mod boot;
+mod child_mtrr;
 mod control;
 mod cpuid;
 mod dispatch;
+mod dma;
 mod exceptions;
+mod hypercall_page;
 mod ipi;
 mod isolation;
 mod memory;
@@ -19,9 +22,15 @@ mod mtrr;
 mod nmi;
 mod partitions;
 mod pio;
+mod reference_time;
 mod sipi;
 mod sleep;
 mod smp;
+mod supported;
+mod translate;
+mod translate_long;
+mod tsc_offset;
+mod world;
 mod zeroing;
 
 use crate::harness::Case;
@@ -39,8 +48,8 @@ pub const EVERY_CPU: &[Case] = &[
 ];
 
 /// The BSP's cases: the boot checks, every CPU's cases, then the APs, which run them too, INIT and
-/// SIPI on the APs, fixed IPIs between all the CPUs, the hypercalls, and last the sleep requests,
-/// which suspend the machine if they get through.
+/// SIPI on the APs, fixed IPIs between all the CPUs, the hypercalls, a device's DMA, and last the
+/// sleep requests, which suspend the machine if they get through.
 pub const BSP: [&[Case]; 3] = [
     &[("boot", boot::run)],
     EVERY_CPU,
@@ -49,10 +58,19 @@ pub const BSP: [&[Case]; 3] = [
         ("sipi", sipi::run),
         ("ipi", ipi::run),
         ("partitions", partitions::run),
+        ("supported", supported::run),
         ("memory", memory::run),
         ("dispatch", dispatch::run),
+        ("translate", translate::run),
+        ("translate_long", translate_long::run),
         ("zeroing", zeroing::run),
         ("isolation", isolation::run),
+        ("world", world::run),
+        ("hypercall_page", hypercall_page::run),
+        ("reference_time", reference_time::run),
+        ("child_mtrr", child_mtrr::run),
+        ("tsc_offset", tsc_offset::run),
+        ("dma", dma::run),
         ("sleep", sleep::run),
     ],
 ];

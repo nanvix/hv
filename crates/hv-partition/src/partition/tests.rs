@@ -6,22 +6,48 @@ use hv_mm::table::build::LOW_FRAMES;
 use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
-use crate::doubles::ports::{Cpus, Domain, Flush, RootMap, Space, ram};
+use crate::doubles::ports::{Cpus, Domain, Flush, Reach, RootMap, Space, ram};
 use crate::doubles::vps::Directory;
 use crate::ports::Rights;
 
 pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
+/// A table whose identity domain's reveals drain, as AMD-Vi's do.
+pub(super) type DrainingTable = Partitions<Space, Cpus, RootMap, Domain<true>, Directory>;
+
+/// The TSC's frequency on the tests' platform, at which hv has every fast path that it can have.
+const TSC_HZ: u64 = 2_000_000_000;
+
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and 0x400..0x800 and hv's memory at
-/// 0x100..0x200, whose pool holds the root's deposits of frames 0x80.. up to `pool` of them, which
-/// the root's identity maps hid. The root's EPT root table is hv's frame 0x100.
+/// 0x100..0x200, the rest reserved, whose pool holds the root's deposits of frames 0x80.. up to
+/// `pool` of them, which the root's identity maps hid. The root's EPT root table is hv's frame
+/// 0x100.
 pub(super) fn table(capacity: usize, pool: u64) -> Table {
     build(capacity, pool, 0x100 << 12).unwrap()
+}
+
+/// The table that `table` builds, with an identity domain whose reveals drain.
+pub(super) fn draining(capacity: usize, pool: u64) -> DrainingTable {
+    build_with(capacity, pool, 0x100 << 12, None, None, &[]).unwrap()
 }
 
 /// The table that `table` builds, with the root's EPT root table at address `root`, if `new` takes
 /// it.
 fn build(capacity: usize, pool: u64, root: u64) -> Option<Table> {
+    build_with(capacity, pool, root, None, None, &[])
+}
+
+/// The table that `build` builds, on a platform whose frame of all ones is `ones`, whose ECAM frame
+/// is `ecam`, and whose root's port policy hides the functions `hidden`, if `new` takes them. Its
+/// identity domain's reveals drain if `R` is true.
+fn build_with<const R: bool>(
+    capacity: usize,
+    pool: u64,
+    root: u64,
+    ones: Option<u64>,
+    ecam: Option<u64>,
+    hidden: &[u16],
+) -> Option<Partitions<Space, Cpus, RootMap, Domain<R>, Directory>> {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
         region(0, 0x100, RegionKind::Ram),
@@ -33,13 +59,29 @@ fn build(capacity: usize, pool: u64, root: u64) -> Option<Table> {
     for frame in deposits.clone() {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
+    // The root's space and identity domain on that platform: the identity maps of all frames but
+    // hv's and the frame of all ones, below the frame table's limit, and in the space, each hidden
+    // function's ECAM page onto the frame of all ones.
+    let reach = move |frame: u64| {
+        frame < 1 << 24 && !(0x100..0x200).contains(&frame) && Some(frame) != ones
+    };
+    let aliases = match (ones, ecam) {
+        (Some(ones), Some(ecam)) => hidden
+            .iter()
+            .map(|&d| (ecam.saturating_add(u64::from(d)), ones))
+            .collect(),
+        _ => Vec::new(),
+    };
     let ept = RootMap {
+        reach: Reach::new(reach),
         hidden: deposits.clone().collect(),
+        aliases,
         root,
         ..RootMap::default()
     };
     let iommu = Domain {
         map: RootMap {
+            reach: Reach::new(reach),
             hidden: deposits.collect(),
             ..RootMap::default()
         },
@@ -52,6 +94,10 @@ fn build(capacity: usize, pool: u64, root: u64) -> Option<Table> {
         ept,
         iommu,
         Directory::default(),
+        ones,
+        ecam,
+        hidden,
+        TSC_HZ,
     )
 }
 
@@ -67,6 +113,36 @@ fn the_table_takes_only_a_root_ept_whose_root_table_is_hvs() {
     assert!(build(4, 4, 0x10 << 12).is_none());
     assert!(build(4, 4, 0x80 << 12).is_none());
     assert!(build(4, 4, (1 << 24) << 12).is_none());
+}
+
+#[test]
+fn the_table_takes_only_a_reserved_frame_of_all_ones_and_hidden_pages_that_are_hvs() {
+    // hv-spec's initial states have the frame of all ones reserved, so that no deposit takes it,
+    // and the hidden functions' ECAM pages hv's, so that the root reaches only the frame of all
+    // ones there. A platform that hides a function has an ECAM window, and the frame of all ones.
+    let takes =
+        |ones, ecam, hidden: &[u16]| build_with::<false>(4, 4, 0x100 << 12, ones, ecam, hidden);
+    assert!(takes(Some(0x200), None, &[]).is_some());
+    assert!(takes(Some(0x10), None, &[]).is_none());
+    assert!(takes(Some(0x100), None, &[]).is_none());
+    assert!(takes(Some(1 << 24), None, &[]).is_none());
+    assert!(takes(Some(0x200), None, &[0x18]).is_none());
+    assert!(takes(None, Some(0x100), &[0x18]).is_none());
+    assert!(takes(None, Some(0x100), &[]).is_some());
+    // The root reads the frame of all ones at the hidden functions' ECAM pages, readable only, and
+    // nothing at the frame itself.
+    let t = takes(Some(0x200), Some(0x100), &[0x10, 0x18]).unwrap();
+    let read = Rights {
+        read: true,
+        write: false,
+        execute: false,
+    };
+    assert_eq!(t.query_gpa(0, 0x110), Ok(Some((0x200, read))));
+    assert_eq!(t.query_gpa(0, 0x118), Ok(Some((0x200, read))));
+    assert_eq!(t.query_gpa(0, 0x200), Ok(None));
+    assert_eq!(t.query_gpa(0, 0x120), Ok(None));
+    assert!(takes(Some(0x200), Some(0x100), &[0x10, 0x100]).is_none());
+    assert!(takes(Some(0x200), Some(u64::MAX), &[1]).is_none());
 }
 
 /// A table over RAM at frames 0..0x100 and hv's memory at 0x100..0x200 and at the frame table's
@@ -91,7 +167,18 @@ fn reserving(root: u64, more: u64, domain: (u64, u64)) -> Option<Table> {
         reserve: domain,
         ..Domain::default()
     };
-    Partitions::new(frames, 4, Cpus::default(), ept, iommu, Directory::default())
+    Partitions::new(
+        frames,
+        4,
+        Cpus::default(),
+        ept,
+        iommu,
+        Directory::default(),
+        None,
+        None,
+        &[],
+        TSC_HZ,
+    )
 }
 
 #[test]

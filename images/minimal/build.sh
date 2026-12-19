@@ -6,8 +6,8 @@
 # pinned kernel source RPM (x86_64_defconfig plus kernel.config) and an
 # initramfs holding a static busybox and init.
 #
-# Usage: build.sh <srpm-nevr> <output-dir>    (runs in the build container,
-# after rpms has fetched the source RPM)
+# Usage: build.sh <srpm-nevr> <output-dir>    (runs in the build container, and
+# fetches the source RPM unless rpms has)
 set -euo pipefail
 
 nevr=$1
@@ -17,9 +17,18 @@ work=/cache/minimal
 jobs=${HV_JOBS:-8}
 
 if [[ ! -f $work/source || $(<"$work/source") != "$nevr" ]]; then
+    # As packaging/rpm/kernel-hv/build.sh fetches and checks it: images --rpms and
+    # --minimal-only run without rpms, and CI's cache keeps kernel-hv's RPMs only.
+    srpm=/cache/srpms/$nevr.src.rpm
+    if [[ ! -f $srpm ]]; then
+        dnf5 -y download --source --enablerepo=azurelinux-base-source \
+            --destdir /cache/srpms "$nevr"
+    fi
+    rpmkeys --import /etc/pki/rpm-gpg/RPM-GPG-KEY-azurelinux-4.0-*
+    rpmkeys --checksig --define '_pkgverify_level signature' "$srpm"
     rm -rf "$work"
     mkdir -p "$work/linux"
-    rpm2cpio "/cache/srpms/$nevr.src.rpm" \
+    rpm2cpio "$srpm" \
         | cpio -i --quiet --to-stdout '*kernel-[0-9]*.tar.gz' \
         | tar -xz --strip-components=1 -C "$work/linux"
     echo "$nevr" > "$work/source"

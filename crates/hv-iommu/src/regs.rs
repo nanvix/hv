@@ -96,7 +96,7 @@ pub trait Bus: sealed::Sealed {
     fn write64(&self, offset: usize, value: u64);
 }
 
-/// The state of a unit that hv's proofs track (§11.4.1 to §11.4.6).
+/// The state of a unit that hv's proofs track (§11.4.1 to §11.4.5).
 pub struct Hw {
     /// VER_REG, CAP_REG, and ECAP_REG, which never change.
     pub ver: u32,
@@ -104,7 +104,7 @@ pub struct Hw {
     pub ecap: u64,
     /// The platform's host address width, HAW: the DMAR's Host Address Width field plus one. The
     /// unit reaches no memory at or above 2^HAW: it ignores those bits of RTADDR_REG and IQA_REG
-    /// (§11.4.6, §11.4.9.3), so hv keeps its root table, its queue, and its waits' status words
+    /// (§11.4.5, §11.4.9.3), so hv keeps its root table, its queue, and its waits' status words
     /// below.
     pub haw: u64,
     /// RTADDR_REG.
@@ -243,14 +243,14 @@ impl<B: Bus> Regs<B> {
         self.bus.write32(GCMD, self.enables)
     }
 
-    /// Reads FSTS_REG, which the unit sets as it records faults (§11.4.9).
+    /// Reads FSTS_REG, which the unit sets as it records faults (§11.4.7.1).
     #[verifier::external_body]
     pub fn fault_status(&self) -> u32 {
         self.bus.read32(FSTS)
     }
 
     /// Reads the 128-bit fault-recording register at `offset`: its low and high halves
-    /// (§11.4.14). It reads the high half, which holds F, first: the unit sets F once it has
+    /// (§11.4.7.6). It reads the high half, which holds F, first: the unit sets F once it has
     /// filled the record, and leaves a record alone while F is set, so the low half that follows
     /// a set F is the same fault's.
     #[verifier::external_body]
@@ -460,7 +460,7 @@ impl<B: Bus> Regs<B> {
     }
 }
 
-/// A 4-byte status word in hv's memory, which a unit's wait descriptors write (§6.5.2.8).
+/// A 4-byte status word in hv's memory, which a unit's wait descriptors write (§6.5.2.9).
 pub struct Status {
     va: usize,
     addr: u64,

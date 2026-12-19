@@ -56,10 +56,10 @@ pub open spec fn root_table<M: AcpiMemory>(mem: &M, address: u64, wide: bool) ->
     }
 }
 
-/// Whether the root doesn't see the tables with this signature: hv owns the IOMMU that the DMAR
-/// describes.
+/// Whether the root doesn't see the tables with this signature: hv owns the IOMMUs that the DMAR
+/// and the IVRS describe.
 pub open spec fn hidden(signature: Seq<u8>) -> bool {
-    signature == crate::dmar::SIGNATURE@
+    signature == crate::dmar::SIGNATURE@ || signature == crate::ivrs::SIGNATURE@
 }
 
 /// The table at `address` is valid, and so are the tables that it points at if it's an FADT.

@@ -249,6 +249,12 @@ pub fn instruction_error() -> Result<u64, VmFail> {
     vmx::vmread(field::INSTRUCTION_ERROR)
 }
 
+/// The VM-exit instruction information of the current VMCS (§30.2.5), which `run` doesn't read:
+/// only the log of an unsupported exit needs it (`processor::refused`).
+pub fn instruction_info() -> Result<u64, VmFail> {
+    vmx::vmread(field::EXIT_INSTRUCTION_INFO)
+}
+
 /// Writes `value` to the field of the current VMCS whose encoding is `encoding`, which `held`, the
 /// VMCS's model, then has. hv writes only whole fields, with values that fit them: `put` refuses
 /// any other write, which VMWRITE would apply to half a field or truncate, so that the model stays

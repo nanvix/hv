@@ -4,11 +4,11 @@
 //! Events: interrupts for a VP, and translations of its guest-virtual addresses.
 
 use hv_abi::event::{
-    AssertInterruptInput, InterruptType, TranslateFlags, TranslateGvaInput, TranslateGvaOutput,
-    TranslateResult,
+    AssertInterruptInput, AssertVirtualInterruptInput, InterruptControl, InterruptType,
+    TranslateFlags, TranslateGvaInput, TranslateGvaOutput, TranslateResult,
 };
 use hv_abi::hypercall::CallCode;
-use hv_abi::vp::VpIndex;
+use hv_abi::vp::{VpIndex, WakeSet};
 
 use crate::hvcall::{bytes, bytes_mut, hvcall};
 use crate::{Partition, Result, Vp};
@@ -19,6 +19,21 @@ pub enum Interrupt {
     /// A fixed interrupt, with a vector from 16 to 255.
     Fixed(u8),
     Nmi,
+}
+
+/// An interrupt for the VPs whose APICs a destination names, in a stage B partition, as an IOAPIC
+/// route or an MSI delivers it: TLFS `HvCallAssertVirtualInterrupt`'s (docs/abi.md, "Stage B").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VirtualInterrupt {
+    /// Fixed, lowest priority, NMI, or a pulse of LINT0 or LINT1.
+    pub kind: InterruptType,
+    /// Level-triggered, which sets the vector's TMR bit; edge-triggered otherwise.
+    pub level_triggered: bool,
+    /// A logical destination; a physical one, an APIC ID, otherwise.
+    pub logical_destination: bool,
+    pub destination: u64,
+    /// A fixed or lowest-priority interrupt's vector, from 16 to 255; the other types ignore it.
+    pub vector: u32,
 }
 
 /// How a translation ended.
@@ -47,6 +62,43 @@ impl Partition {
         let (name, code) = ("ASSERT_INTERRUPT", CallCode::ASSERT_INTERRUPT);
         // SAFETY: Pending events aren't in the run page.
         unsafe { hvcall(&*self.device, name, code, bytes(&input), &mut []) }
+    }
+
+    /// Stage B: asserts `interrupt` for the VPs that its destination names, from any thread, and
+    /// returns those that were halted, which hvdrv has woken. A destination that names no VP drops
+    /// the interrupt. Fails with `FEATURE_UNAVAILABLE` in a stage A partition.
+    pub fn assert_virtual_interrupt(&self, interrupt: VirtualInterrupt) -> Result<WakeSet> {
+        let mut control = u64::from(interrupt.kind.0);
+        if interrupt.level_triggered {
+            control |= InterruptControl::LEVEL_TRIGGERED;
+        }
+        if interrupt.logical_destination {
+            control |= InterruptControl::LOGICAL_DESTINATION;
+        }
+        let input = AssertVirtualInterruptInput {
+            partition: self.id,
+            control: InterruptControl(control),
+            destination: interrupt.destination,
+            vector: interrupt.vector,
+            vtl: 0,
+            reserved: [0; 3],
+        };
+        let mut wake = WakeSet::default();
+        let (name, code) = (
+            "ASSERT_VIRTUAL_INTERRUPT",
+            CallCode::ASSERT_VIRTUAL_INTERRUPT,
+        );
+        // SAFETY: As above.
+        unsafe {
+            hvcall(
+                &*self.device,
+                name,
+                code,
+                bytes(&input),
+                bytes_mut(&mut wake),
+            )
+        }?;
+        Ok(wake)
     }
 }
 

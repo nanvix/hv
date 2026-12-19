@@ -1,0 +1,729 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv-virt's `Processor::enter` for SVM (`Runner::run`; docs/architecture/svm-control-blocks.md,
+//! "Entry and exit"; svm-events-and-paging.md, "Events without virtual NMIs"): the guest runs,
+//! through as many VMRUNs as it takes (`Runner::enter_once`), until an exit that the interface sees.
+//!
+//! Before each VMRUN but the first, hv's wiring takes the work that it must do before the guest
+//! runs again (`Reentry`). The NMI window that the plan asks for is reported without a run where
+//! it's open, opened by a step over the instruction in an interrupt shadow, or by a kick of the
+//! processor itself where an event other than an NMI is planned. After each exit, the exit pipeline
+//! routes it (`Block::route`), with the bytes at the guest's RIP where it asks for them, fetched
+//! through hv's wiring (`fetch::fetch`). The run ends:
+//! - with an exit that the block allows, once the block passes the entry checks again, and a
+//!   child's IA32_DEBUGCTL has gained no bit and the child isn't halted unless it was;
+//! - with the gate's hold before anything ran (`Exit::Gated`), or as hv's NMI (`Exit::Nmi`, reason
+//!   0) where the gate or the wiring held back a VMRUN after the guest ran: hv's work comes first;
+//! - with a triple fault or an unsupported exit, with the block put back as it was before its last
+//!   VMRUN, but for its ASID, which it gives up, where the run left nothing to keep, or the routing
+//!   or a check refused what it left.
+//!
+//! The run checks the block before each VMRUN as the interface asks of an entry, and puts it back
+//! where it fails. Wherever the run doesn't enter the guest again, the injection that it planned is
+//! reported as interrupted, for hv to deliver again, with NMIs unblocked where it's an NMI, whose
+//! handler doesn't run yet. A check that fails after the backend's own changes to a valid block,
+//! which change nothing that VMRUN's checks read, stops the processor (`cpu::stall`).
+
+use hv_guest::fetch::{Fetched, MAX_INSTRUCTION_LEN};
+#[cfg(verus_only)]
+use hv_hwspec::svm::exit::save_defined;
+use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_SHUTDOWN};
+use hv_virt::block::ControlBlock;
+#[cfg(verus_only)]
+use hv_virt::caps::Caps;
+use hv_virt::event::Injection;
+use hv_virt::exit::{Exit, ExitInfo};
+#[cfg(verus_only)]
+use hv_virt::guest::spec::{Guest, ran};
+use hv_virt::guest::{Activity, Reg};
+use vstd::prelude::*;
+use vstd::slice::slice_subrange;
+
+use super::refused::Refusal;
+#[cfg(verus_only)]
+use super::spec::{child_kept, looping, ran_on, same_runner};
+use super::{Ran, Reentry, Runner};
+use crate::block::Block;
+use crate::block::events::{OwnDebug, Window};
+use crate::block::exit::Route;
+#[cfg(verus_only)]
+use crate::block::exit::proofs::{lemma_ran_allows, lemma_ran_trans};
+use crate::block::run::Snapshot;
+#[cfg(verus_only)]
+use crate::block::run::proofs::lemma_same;
+#[cfg(verus_only)]
+use crate::block::run::spec::{holds, owned_kept};
+use crate::cpu::stall;
+use crate::exits::decode::debug_conditions;
+use crate::fetch::{self, Port};
+use crate::step::{self, Armed};
+
+verus! {
+
+/// The reason of the unsupported exit that refuses a pending debug exception under an interrupt
+/// shadow, with nothing planned or a software event's delivery planned (`Block::take_debug`):
+/// #DB's exception code.
+const DEBUG_REFUSED: u32 = 0x41;
+
+/// The reason of the unsupported exit for a block that fails the entry checks once its pending
+/// debug exception has been taken (`Runner::take_debug`), which can't happen: taking it changes
+/// only DR6's low bits, the pending debug exceptions, and the planned event, and the checks accept
+/// a #DB's injection whatever else the block holds. It's VMEXIT_INVALID's, as for an entry that
+/// VMRUN's checks refuse.
+const DEBUG_UNCHECKED: u32 = u32::MAX;
+
+/// What the run checks at its end of a child's guest against its start (`spec::child_kept`).
+struct Start {
+    child: bool,
+    debugctl: u64,
+    halted: bool,
+}
+
+impl Start {
+    /// What `block` holds at the run's start.
+    fn of(block: &Block) -> (s: Start)
+        ensures
+            s.child == block.placement().child,
+            s.debugctl == block.guest().reg(Reg::DebugCtl),
+            s.halted == (block.guest().activity == Activity::Halted),
+    {
+        proof {
+            hv_virt::guest::proofs::lemma_regs(Reg::DebugCtl);
+        }
+        Start {
+            child: block.child(),
+            debugctl: block.reg(Reg::DebugCtl),
+            halted: matches!(block.activity(), Activity::Halted),
+        }
+    }
+
+    /// Whether `block` keeps what the interface promises of a child's run since the start.
+    fn kept(&self, block: &Block) -> (ok: bool)
+        ensures
+            ok == child_kept(self.child, self.debugctl, self.halted, block.guest()),
+    {
+        proof {
+            hv_virt::guest::proofs::lemma_regs(Reg::DebugCtl);
+        }
+        !self.child || (block.reg(Reg::DebugCtl) & !self.debugctl == 0 && (self.halted
+            || !matches!(block.activity(), Activity::Halted)))
+    }
+}
+
+/// What the run does after an exit that its last VMRUN took (`Runner::after_exit`).
+enum Next {
+    /// It ends with this exit.
+    Done(ExitInfo),
+    /// It enters the guest again, with step `armed`, and with the processor's kick of itself
+    /// allowed where `may_kick`.
+    Again { armed: Option<Armed>, may_kick: bool },
+}
+
+/// What `Runner::route_exit` leaves of block `b` with route `r`, from the run's start `b0`: every
+/// route but `PutBack` leaves the view as runs from `b0` could (hv-virt's `ran`), but for the plan's
+/// next injection, and a report is of a well-formed exit that `b0` allows, as `exit::spec::routed`
+/// says of the exit's own view.
+spec fn routed_from(b0: Block, b: Block, r: Route) -> bool {
+    &&& !(r is PutBack) ==> ran(b0.guest(), Guest { injection: None, ..b.guest() })
+    &&& r matches Route::Report(info) ==> {
+        &&& info.wf()
+        &&& b0.guest().allows_exit(info.exit)
+        &&& b.guest().cr_exit_ok(info.exit)
+        &&& b.guest().injection is None
+        &&& info.interrupted == Some(Injection::Nmi) ==> !b.guest().nmi_blocked
+    }
+    &&& r is Step ==> b.guest().injection is None
+}
+
+impl<H: Port + Reentry> Runner<H> {
+    /// The bytes at the guest's RIP, where the exit pipeline asks for them (`Block::needs_bytes`),
+    /// as the guest's own fetch could read them through hv's wiring, and none otherwise.
+    fn bytes(&self, block: &Block) -> (f: Fetched)
+        ensures
+            f.len <= MAX_INSTRUCTION_LEN,
+    {
+        if block.needs_bytes() {
+            fetch::fetch(block, &self.wiring, self.paging.features())
+        } else {
+            Fetched { bytes: [0u8;MAX_INSTRUCTION_LEN], len: 0 }
+        }
+    }
+
+    /// Arms a step over the instruction in the guest's interrupt shadow, for its NMI window, where a
+    /// step may run it (`step::arm`), with the bytes at RIP fetched through hv's wiring.
+    fn shadow_step(&self, block: &mut Block) -> (a: Option<Armed>)
+        requires
+            old(block).guest().injection is None,
+            self.spec_valid(old(block)),
+        ensures
+            final(block).guest().injection is None,
+            ran(old(block).guest(), final(block).guest()),
+            self.spec_valid(final(block)),
+            final(block).placement() == old(block).placement(),
+            old(block).canonical() ==> final(block).canonical(),
+            forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
+            final(block).guest().reg(Reg::DebugCtl) == old(block).guest().reg(Reg::DebugCtl),
+            final(block).guest().activity == old(block).guest().activity,
+    {
+        let f = fetch::fetch(block, &self.wiring, self.paging.features());
+        let a = step::arm(block, slice_subrange(&f.bytes, 0, f.len), false);
+        // A step changes the guest's TF and DR6.BS, which VMRUN's checks don't read.
+        if !self.passes(block) {
+            stall();
+        }
+        a
+    }
+
+    /// Ends the run with `exit`, hv's NMI, a triple fault, or an unsupported exit, with code `code`,
+    /// where nothing since the block's last entry, which `armed` stepped or not, is to be kept:
+    /// calls the step off, and reports the planned injection as interrupted, with NMIs unblocked
+    /// where it's an NMI.
+    fn held(
+        &self,
+        block: &mut Block,
+        armed: Option<Armed>,
+        exit: Exit,
+        code: u64,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (info: ExitInfo)
+        requires
+            same_runner(r0, *self),
+            r0.spec_valid(&b0),
+            b0.guest().intercepts.nmi,
+            old(block).placement() == b0.placement(),
+            ran(b0.guest(), Guest { injection: None, ..old(block).guest() }),
+            b0.canonical() ==> old(block).canonical(),
+            forall|c: Caps| #[trigger] old(block).filter_ok(c) == b0.filter_ok(c),
+            child_kept(
+                b0.placement().child,
+                b0.guest().reg(Reg::DebugCtl),
+                b0.guest().activity == Activity::Halted,
+                old(block).guest(),
+            ),
+            exit is Nmi || exit is TripleFault || exit is Unsupported,
+        ensures
+            ran_on(r0, *self, b0, *final(block), info),
+    {
+        let i = block.take_injection();
+        let ghost g1 = block.guest();
+        if let Some(a) = armed {
+            step::disarm(block, a);
+        }
+        proof {
+            if armed is Some {
+                lemma_ran_trans(b0.guest(), g1, block.guest());
+            }
+        }
+        if let Some(Injection::Nmi) = i {
+            block.unblock_nmis();
+        }
+        block.set_launched();
+        // The block was valid, and the step and the plan change nothing that VMRUN's checks read
+        // but the injection, which an EVENTINJ of 0 leaves out of them.
+        if !self.passes(block) {
+            stall();
+        }
+        proof {
+            super::proofs::lemma_valid_controls(self, *block);
+            super::proofs::lemma_valid_controls(&r0, b0);
+        }
+        ExitInfo { exit, insn_len: 0, interrupted: i, reason: code as u32 }
+    }
+
+    /// Ends the run with the gate's hold before anything ran (`Exit::Gated`): puts back the block
+    /// as `first` holds it, from the run's start, and reports the planned injection as
+    /// interrupted.
+    fn not_run(
+        &self,
+        block: &mut Block,
+        first: &Snapshot,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (info: ExitInfo)
+        requires
+            same_runner(r0, *self),
+            r0.spec_valid(&b0),
+            holds(*first, b0),
+            old(block).placement() == b0.placement(),
+            b0.canonical() ==> old(block).canonical(),
+        ensures
+            ran_on(r0, *self, b0, *final(block), info),
+    {
+        block.put_back(first, Ghost(b0));
+        proof {
+            crate::block::run::proofs::lemma_alike(*block, b0);
+        }
+        let i = block.take_injection();
+        // The block was valid, and the injection is the only change.
+        if !self.passes(block) {
+            stall();
+        }
+        proof {
+            super::proofs::lemma_valid_controls(self, *block);
+            super::proofs::lemma_valid_controls(&r0, b0);
+            let d = b0.guest().reg(Reg::DebugCtl);
+            assert(d & !d == 0) by (bit_vector);
+        }
+        ExitInfo { exit: Exit::Gated, insn_len: 0, interrupted: i, reason: 0 }
+    }
+
+    /// Puts back the block as snapshot `s` holds it, `taken`, from before its last VMRUN, which
+    /// `armed` stepped or not, with a fresh ASID for its next entry (`Block::give_up_asid`), and
+    /// ends the run with an unsupported exit with code `code`.
+    #[allow(clippy::too_many_arguments, reason = "the snapshot, the step, the code, and ghosts")]
+    fn give_up(
+        &self,
+        block: &mut Block,
+        s: &Snapshot,
+        Ghost(taken): Ghost<Block>,
+        armed: Option<Armed>,
+        code: u64,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (info: ExitInfo)
+        requires
+            same_runner(r0, *self),
+            r0.spec_valid(&b0),
+            b0.guest().intercepts.nmi,
+            holds(*s, taken),
+            old(block).placement() == taken.placement(),
+            taken.placement() == b0.placement(),
+            ran(b0.guest(), Guest { injection: None, ..taken.guest() }),
+            b0.canonical() ==> taken.canonical() && old(block).canonical(),
+            forall|c: Caps| #[trigger] taken.filter_ok(c) == b0.filter_ok(c),
+            child_kept(
+                b0.placement().child,
+                b0.guest().reg(Reg::DebugCtl),
+                b0.guest().activity == Activity::Halted,
+                taken.guest(),
+            ),
+        ensures
+            ran_on(r0, *self, b0, *final(block), info),
+    {
+        // The run may have cached translations, under the ASID that it used, of state that the
+        // put-back discards, such as a CR3 that the guest loaded: the block's next entry takes a
+        // fresh ASID, which holds none of them. The put-back leaves the ASID alone.
+        block.give_up_asid();
+        block.put_back(s, Ghost(taken));
+        proof {
+            crate::block::run::proofs::lemma_alike(*block, taken);
+        }
+        self.held(
+            block,
+            armed,
+            Exit::Unsupported { reason: code as u32 },
+            code,
+            Ghost(r0),
+            Ghost(b0),
+        )
+    }
+
+    /// Routes an exit that the run's last VMRUN took (`Ran::Exited`) from block `taken` through the
+    /// exit pipeline (`Block::route`), with the bytes at RIP where it asks for them, and returns the
+    /// route with the exit's code and those bytes.
+    #[verifier::spinoff_prover]
+    fn route_exit(
+        &self,
+        block: &mut Block,
+        armed: Option<Armed>,
+        Ghost(taken): Ghost<Block>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (rc: (Route, u64, Fetched))
+        requires
+            ran(b0.guest(), Guest { injection: None, ..taken.guest() }),
+            save_defined(old(block).page().control.exit_code),
+            old(block).guest() == (Guest { regs: old(block).guest().regs, ..taken.guest() }),
+            owned_kept(old(block).guest(), taken.guest()),
+        ensures
+            routed_from(b0, *final(block), rc.0),
+            final(block).placement() == old(block).placement(),
+            old(block).canonical() ==> final(block).canonical(),
+            forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
+    {
+        let ghost ex = block.guest();
+        proof {
+            super::proofs::lemma_ran_regs(taken.guest(), ex);
+            lemma_ran_trans(
+                b0.guest(),
+                Guest { injection: None, ..taken.guest() },
+                Guest { injection: None, ..ex },
+            );
+            lemma_ran_allows(b0.guest(), Guest { injection: None, ..ex });
+        }
+        let code = block.exit_code();
+        let f = self.bytes(block);
+        let route = block.route(self.cpu.caps().svm(), armed, slice_subrange(&f.bytes, 0, f.len));
+        proof {
+            if !(route is PutBack) {
+                assert(ran(
+                    Guest { injection: None, ..ex },
+                    Guest { injection: None, ..block.guest() },
+                ));
+                lemma_ran_trans(
+                    b0.guest(),
+                    Guest { injection: None, ..ex },
+                    Guest { injection: None, ..block.guest() },
+                );
+            }
+            if let Route::Report(info) = route {
+                assert(Guest { injection: None, ..ex }.allows_exit(info.exit));
+            }
+        }
+        (route, code, f)
+    }
+
+    /// After an exit that the run's last VMRUN took (`Ran::Exited`) from block `taken`, which
+    /// snapshot `s` holds: routes it through the exit pipeline (`Block::route`), with the bytes at
+    /// RIP where it asks for them. Once the block passes the entry checks, and a child's guest keeps
+    /// what the interface promises since `start`, the run ends with a report of an exit that
+    /// entered the guest, or enters again on `Again` and `Step`. Otherwise hv's wiring hears why
+    /// (`Reentry::refused`), and the run puts back the snapshot and ends with an unsupported exit.
+    /// The wiring hears of a reported exit that's unsupported too.
+    #[allow(clippy::too_many_arguments, reason = "the snapshot, the step, the start, and ghosts")]
+    #[verifier::spinoff_prover]
+    fn after_exit(
+        &self,
+        block: &mut Block,
+        armed: Option<Armed>,
+        start: &Start,
+        s: &Snapshot,
+        Ghost(taken): Ghost<Block>,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (n: Next)
+        requires
+            looping(r0, *self, b0, taken, armed),
+            child_kept(start.child, start.debugctl, start.halted, taken.guest()),
+            start.child == b0.placement().child,
+            start.debugctl == b0.guest().reg(Reg::DebugCtl),
+            start.halted == (b0.guest().activity == Activity::Halted),
+            holds(*s, taken),
+            save_defined(old(block).page().control.exit_code),
+            old(block).guest() == (Guest { regs: old(block).guest().regs, ..taken.guest() }),
+            owned_kept(old(block).guest(), taken.guest()),
+            old(block).placement() == taken.placement(),
+            taken.canonical() ==> old(block).canonical(),
+            forall|c: Caps| #[trigger] old(block).filter_ok(c) == taken.filter_ok(c),
+        ensures
+            n matches Next::Done(info) ==> ran_on(r0, *self, b0, *final(block), info),
+            n matches Next::Again { armed: a, .. } ==> {
+                &&& looping(r0, *self, b0, *final(block), a)
+                &&& child_kept(start.child, start.debugctl, start.halted, final(block).guest())
+            },
+    {
+        let rip = block.exit_rip();
+        let (route, code, fetched) = self.route_exit(block, armed, Ghost(taken), Ghost(b0));
+        let (checked, kept) = (self.passes(block), start.kept(block));
+        let ok = checked && kept;
+        match route {
+            Route::Report(info) => {
+                let entered =
+                    !matches!(info.exit, Exit::Gated | Exit::MachineCheck { entry: true });
+                if ok && entered {
+                    self.reported(block, &info, armed.is_some(), rip, fetched);
+                    block.set_launched();
+                    proof {
+                        super::proofs::lemma_valid_controls(self, *block);
+                        super::proofs::lemma_valid_controls(&r0, b0);
+                    }
+                    return Next::Done(info);
+                }
+            },
+            Route::Again { kick } => {
+                if ok {
+                    // A pending debug exception that the exit left, such as the single step that
+                    // the backend owes after an instruction that it completed under TF, goes in
+                    // first, before the window's choice at the next entry (`take_debug`).
+                    if let Some(info) = self.take_debug(block, start, Ghost(r0), Ghost(b0)) {
+                        return Next::Done(info);
+                    }
+                    return Next::Again { armed: None, may_kick: kick };
+                }
+            },
+            Route::Step(a) => {
+                if ok {
+                    return Next::Again { armed: Some(a), may_kick: false };
+                }
+            },
+            Route::PutBack => {},
+        }
+        let why = if matches!(route, Route::PutBack) {
+            Refusal::Route
+        } else if !checked {
+            Refusal::Checks
+        } else if !kept {
+            Refusal::Kept
+        } else {
+            Refusal::NotEntered
+        };
+        self.wiring.refused(&block.refused(why, armed.is_some(), rip, fetched));
+        Next::Done(self.give_up(block, s, Ghost(taken), armed, code, Ghost(r0), Ghost(b0)))
+    }
+
+    /// Hands hv's wiring what the run knew of the exit that it reports, `info`, where it's
+    /// unsupported (`Reentry::refused`), after an entry that stepped the guest if `stepped`, where
+    /// the guest's RIP at the exit was `rip`, with the bytes `fetched` at RIP. It's a function of
+    /// its own, whose branch `after_exit`'s query then leaves out.
+    #[verifier::spinoff_prover]
+    fn reported(&self, block: &Block, info: &ExitInfo, stepped: bool, rip: u64, fetched: Fetched) {
+        if let Exit::Unsupported { .. } = info.exit {
+            self.wiring.refused(&block.refused(Refusal::Reported, stepped, rip, fetched));
+        }
+    }
+
+    /// Takes the guest's pending debug exception before an entry that no step holds
+    /// (`Block::take_debug`). Returns the run's end where hv-svm refuses it, with an unsupported
+    /// exit, where the block intercepts the #DB, with its exit (`debug_exit`), or where the block
+    /// fails the entry checks after the #DB is taken, which changes only DR6, the pending debug
+    /// exceptions, and the planned event, so that the run goes on otherwise with what it keeps at
+    /// each entry (`spec::looping`).
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    #[verifier::spinoff_prover]
+    fn take_debug(
+        &self,
+        block: &mut Block,
+        start: &Start,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (end: Option<ExitInfo>)
+        requires
+            looping(r0, *self, b0, *old(block), None),
+            child_kept(start.child, start.debugctl, start.halted, old(block).guest()),
+            start.child == b0.placement().child,
+            start.debugctl == b0.guest().reg(Reg::DebugCtl),
+            start.halted == (b0.guest().activity == Activity::Halted),
+        ensures
+            end matches Some(info) ==> ran_on(r0, *self, b0, *final(block), info),
+            end is None ==> looping(r0, *self, b0, *final(block), None) && child_kept(
+                start.child,
+                start.debugctl,
+                start.halted,
+                final(block).guest(),
+            ),
+    {
+        let ghost g = block.guest();
+        let debug = block.take_debug();
+        proof {
+            super::proofs::lemma_debug_taken(b0.guest(), g, block.guest());
+        }
+        let refusal = match debug {
+            OwnDebug::Refused => Some(DEBUG_REFUSED),
+            OwnDebug::Nothing => None,
+            _ => if self.passes(block) {
+                None
+            } else {
+                Some(DEBUG_UNCHECKED)
+            },
+        };
+        match refusal {
+            Some(reason) => {
+                let exit = Exit::Unsupported { reason };
+                Some(self.held(block, None, exit, 0, Ghost(r0), Ghost(b0)))
+            },
+            None => match debug {
+                OwnDebug::Intercepted => Some(self.debug_exit(block, Ghost(r0), Ghost(b0))),
+                _ => None,
+            },
+        }
+    }
+
+    /// Ends the run with the #DB that the block's next entry would deliver, which the block
+    /// intercepts (`OwnDebug::Intercepted`). VMX delivers it after its entry, and it exits at once,
+    /// with the guest no further on, so hv-svm reports it without an entry, as its own #DB
+    /// intercept does (`exits::decode`): its conditions, from DR6, which the #DB's detection set
+    /// before the intercept, and the run counts as entered.
+    fn debug_exit(
+        &self,
+        block: &mut Block,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (info: ExitInfo)
+        requires
+            looping(r0, *self, b0, *old(block), None),
+            old(block).guest().injection is None,
+            old(block).guest().intercepts.exceptions & 2 != 0,
+            child_kept(
+                b0.placement().child,
+                b0.guest().reg(Reg::DebugCtl),
+                b0.guest().activity == Activity::Halted,
+                old(block).guest(),
+            ),
+        ensures
+            ran_on(r0, *self, b0, *final(block), info),
+    {
+        proof {
+            hv_virt::guest::proofs::lemma_regs(Reg::Dr6);
+        }
+        let payload = debug_conditions(block.reg(Reg::Dr6));
+        let ghost g = block.guest();
+        block.set_launched();
+        proof {
+            assert(Guest { injection: None, ..g } == g);
+            assert(2u32 == 1u32 << 1u8) by (bit_vector);
+            super::proofs::lemma_valid_controls(self, *block);
+            super::proofs::lemma_valid_controls(&r0, b0);
+        }
+        ExitInfo {
+            exit: Exit::Exception { vector: 1, error_code: None, payload, software: false },
+            insn_len: 0,
+            interrupted: None,
+            reason: (VMEXIT_EXCP0 + 1) as u32,
+        }
+    }
+
+    /// Enters the guest once (`Runner::enter_once`), with step `armed`, and with the processor's
+    /// kick of itself where `kick`, from a block that the run keeps at each entry
+    /// (`spec::looping`), and routes the exit (`after_exit`). Where the VMRUN left nothing to keep,
+    /// the run ends: with the gate's hold before anything ran, which puts back `first`, at the
+    /// run's first entry (not `again`), and otherwise as hv's NMI, a triple fault, or an
+    /// unsupported exit (`held`). It's a function of its own, apart from `run`'s loop, whose query
+    /// took 85% of rlimit 10 with it (#2355).
+    #[allow(clippy::too_many_arguments, reason = "the step, the kick, the start, and ghosts")]
+    #[verifier::spinoff_prover]
+    fn enter_route(
+        &mut self,
+        block: &mut Block,
+        armed: Option<Armed>,
+        kick: bool,
+        again: bool,
+        start: &Start,
+        first: &Snapshot,
+        Ghost(r0): Ghost<Runner<H>>,
+        Ghost(b0): Ghost<Block>,
+    ) -> (n: Next)
+        requires
+            looping(r0, *old(self), b0, *old(block), armed),
+            child_kept(start.child, start.debugctl, start.halted, old(block).guest()),
+            start.child == b0.placement().child,
+            start.debugctl == b0.guest().reg(Reg::DebugCtl),
+            start.halted == (b0.guest().activity == Activity::Halted),
+            holds(*first, b0),
+        ensures
+            n matches Next::Done(info) ==> ran_on(r0, *final(self), b0, *final(block), info),
+            n matches Next::Again { armed: a, .. } ==> {
+                &&& looping(r0, *final(self), b0, *final(block), a)
+                &&& child_kept(start.child, start.debugctl, start.halted, final(block).guest())
+            },
+    {
+        let (outcome, s, taken) = self.enter_once(block, armed, kick);
+        proof {
+            if !(outcome is Exited) {
+                lemma_same(*block, taken@);
+            }
+        }
+        match outcome {
+            Ran::Gated => {
+                if !again {
+                    return Next::Done(self.not_run(block, first, Ghost(r0), Ghost(b0)));
+                }
+                Next::Done(self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0)))
+            },
+            Ran::Broken(e) => {
+                // The put-back restored the code of the exit before. The failing VMRUN's is the
+                // one that `e` carries, which `held` reports in 32 bits, and a triple fault's is
+                // VMEXIT_SHUTDOWN.
+                let code = match e {
+                    Exit::Unsupported { reason } => reason as u64,
+                    _ => VMEXIT_SHUTDOWN,
+                };
+                Next::Done(self.held(block, armed, e, code, Ghost(r0), Ghost(b0)))
+            },
+            Ran::Exited => self.after_exit(block, armed, start, &s, taken, Ghost(r0), Ghost(b0)),
+        }
+    }
+
+    /// Runs `block`'s guest until an exit that hv-virt's interface sees (`spec::ran_on`), as
+    /// `Processor::enter` asks, but for the processor's tags, to which the caller adds the block's
+    /// nested root.
+    #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::spinoff_prover]
+    pub(super) fn run(&mut self, block: &mut Block) -> (info: ExitInfo)
+        requires
+            old(self).spec_valid(old(block)),
+            old(block).guest().intercepts.nmi,
+        ensures
+            ran_on(*old(self), *final(self), *old(block), *final(block), info),
+    {
+        let ghost (r0, b0) = (*self, *block);
+        let start = Start::of(block);
+        let first = block.snapshot();
+        let mut armed: Option<Armed> = None;
+        let mut may_kick = true;
+        let mut again = false;
+        proof {
+            let d = b0.guest().reg(Reg::DebugCtl);
+            assert(d & !d == 0) by (bit_vector);
+        }
+        // The guest's pending debug exception goes in first, before the window's choice at the
+        // first entry (`take_debug`). A gate's hold before anything ran puts back `first`, which
+        // still holds it.
+        if let Some(info) = self.take_debug(block, &start, Ghost(r0), Ghost(b0)) {
+            return info;
+        }
+        loop
+            invariant
+                r0 == *old(self),
+                b0 == *old(block),
+                looping(r0, *self, b0, *block, armed),
+                child_kept(start.child, start.debugctl, start.halted, block.guest()),
+                start.child == b0.placement().child,
+                start.debugctl == b0.guest().reg(Reg::DebugCtl),
+                start.halted == (b0.guest().activity == Activity::Halted),
+                holds(first, b0),
+                !again ==> armed is None,
+        {
+            if again && !self.wiring.reenter() {
+                return self.held(block, armed, Exit::Nmi, 0, Ghost(r0), Ghost(b0));
+            }
+            let mut kick = false;
+            if armed.is_none() {
+                match block.window_at_entry() {
+                    Window::Open => {
+                        block.set_launched();
+                        proof {
+                            super::proofs::lemma_valid_controls(self, *block);
+                            super::proofs::lemma_valid_controls(&r0, b0);
+                        }
+                        return ExitInfo {
+                            exit: Exit::NmiWindow,
+                            insn_len: 0,
+                            interrupted: None,
+                            reason: 0,
+                        };
+                    },
+                    Window::Shadow => {
+                        let ghost h = block.guest();
+                        armed = self.shadow_step(block);
+                        proof {
+                            assert(Guest { injection: None, ..h } == h);
+                            lemma_ran_trans(b0.guest(), h, block.guest());
+                        }
+                    },
+                    Window::Kick => kick = may_kick,
+                    Window::Wait => {},
+                }
+            }
+            match self.enter_route(
+                block,
+                armed,
+                kick,
+                again,
+                &start,
+                &first,
+                Ghost(r0),
+                Ghost(b0),
+            ) {
+                Next::Done(info) => return info,
+                Next::Again { armed: a, may_kick: k } => {
+                    armed = a;
+                    may_kick = k;
+                    again = true;
+                },
+            }
+        }
+    }
+}
+
+} // verus!
