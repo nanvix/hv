@@ -14,12 +14,14 @@ use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
 use hv_hwspec::vmx::entry::vm_entry_checks_pass;
 use hv_hwspec::vmx::guest::{Segment, guest_state_ok};
 use hv_hwspec::vmx::host::host_state_ok;
+use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
+use super::known::{HostKey, Known};
 use super::spec::{
-    Entry, control_writes, entered, entry, guest_writes, host_writes, made, passes, ran,
-    segment_writes, writes,
+    Entry, control_writes, entered, entry, guest_writes, host_key, host_known, host_of,
+    host_writes, made, passes, ran, segment_writes, writes,
 };
 use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Vmcs, field};
@@ -272,6 +274,51 @@ pub proof fn lemma_t8()
             };
         assert(passes(entry(caps, v, prior)));
     }
+}
+
+/// A VMCS that holds shadow `v`'s host-state fields gets nothing from `v`'s host writes.
+/// `write_host` skips them on this.
+pub proof fn lemma_host_known(w: Map<u32, u64>, v: Vmcs)
+    requires
+        host_known(w, host_of(v)),
+    ensures
+        host_writes(w, v) == w,
+{
+    reveal(host_writes);
+    assert(host_writes(w, v) =~= w);
+}
+
+/// After `v`'s host writes, the VMCS holds `v`'s host-state fields.
+pub proof fn lemma_host_written(w: Map<u32, u64>, v: Vmcs)
+    ensures
+        host_known(host_writes(w, v), host_of(v)),
+{
+    reveal(host_writes);
+}
+
+/// `run`'s host writes read only the shadow's fields, not what hv knows the VMCS to hold
+/// (`held`), which the control writes before them change.
+pub proof fn lemma_host_writes_ignore_held(w: Map<u32, u64>, v: Vmcs, k: Known)
+    ensures
+        host_writes(w, Vmcs { held: k, ..v }) == host_writes(w, v),
+{
+    reveal(host_writes);
+}
+
+/// Every host-state field that `run` writes survives an entry (`vmx::survives`), so the copy of
+/// them holds across one.
+pub proof fn lemma_host_kept(m: Map<u32, u64>)
+    ensures
+        forall|k: HostKey| #[trigger] host_known(m, k) ==> host_known(vmx::kept(m), k),
+{
+}
+
+/// A write to a field other than a host-state one keeps the copy of them.
+pub proof fn lemma_host_insert(m: Map<u32, u64>, e: u32, x: u64)
+    ensures
+        forall|k: HostKey| #[trigger]
+            host_known(m, k) && !host_key(e) ==> host_known(m.insert(e, x), k),
+{
 }
 
 } // verus!

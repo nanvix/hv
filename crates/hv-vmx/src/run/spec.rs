@@ -17,6 +17,7 @@ use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use vstd::prelude::*;
 
+use super::known::{HostKey, Known};
 use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Vmcs, field};
 
@@ -310,6 +311,93 @@ pub open spec fn kept(old: Vmcs, new: Vmcs) -> bool {
     &&& new.unchecked.cr4_read_shadow == old.unchecked.cr4_read_shadow
     &&& new.unchecked.tsc_offset == old.unchecked.tsc_offset
     &&& new.unchecked.xss_exiting == old.unchecked.xss_exiting
+}
+
+/// Shadow `v`'s host-state fields (`known::host`).
+pub open spec fn host_of(v: Vmcs) -> HostKey {
+    let h = v.checked.host;
+    HostKey {
+        cr0: h.cr0,
+        cr3: h.cr3,
+        cr4: h.cr4,
+        rip: h.rip,
+        cs: h.cs,
+        ss: h.ss,
+        ds: h.ds,
+        es: h.es,
+        fs: h.fs,
+        gs: h.gs,
+        tr: h.tr,
+        fs_base: h.fs_base,
+        gs_base: h.gs_base,
+        tr_base: h.tr_base,
+        gdtr_base: h.gdtr_base,
+        idtr_base: h.idtr_base,
+        sysenter_cs: v.unchecked.host_sysenter_cs,
+        sysenter_esp: h.sysenter_esp,
+        sysenter_eip: h.sysenter_eip,
+        pat: h.pat,
+        efer: h.efer,
+    }
+}
+
+/// Whether `e` encodes one of the host-state fields that `write_fields` writes.
+pub open spec fn host_key(e: u32) -> bool {
+    ||| e == field::HOST_CR0
+    ||| e == field::HOST_CR3
+    ||| e == field::HOST_CR4
+    ||| e == field::HOST_RIP
+    ||| e == field::HOST_CS_SELECTOR
+    ||| e == field::HOST_SS_SELECTOR
+    ||| e == field::HOST_DS_SELECTOR
+    ||| e == field::HOST_ES_SELECTOR
+    ||| e == field::HOST_FS_SELECTOR
+    ||| e == field::HOST_GS_SELECTOR
+    ||| e == field::HOST_TR_SELECTOR
+    ||| e == field::HOST_FS_BASE
+    ||| e == field::HOST_GS_BASE
+    ||| e == field::HOST_TR_BASE
+    ||| e == field::HOST_GDTR_BASE
+    ||| e == field::HOST_IDTR_BASE
+    ||| e == field::HOST_SYSENTER_CS
+    ||| e == field::HOST_SYSENTER_ESP
+    ||| e == field::HOST_SYSENTER_EIP
+    ||| e == field::HOST_PAT
+    ||| e == field::HOST_EFER
+}
+
+/// Whether a VMCS with contents `m` holds host-state fields `k`, as `write_fields` writes them.
+pub open spec fn host_known(m: Map<u32, u64>, k: HostKey) -> bool {
+    &&& m.contains_key(field::HOST_CR0) && m[field::HOST_CR0] == k.cr0
+    &&& m.contains_key(field::HOST_CR3) && m[field::HOST_CR3] == k.cr3
+    &&& m.contains_key(field::HOST_CR4) && m[field::HOST_CR4] == k.cr4
+    &&& m.contains_key(field::HOST_RIP) && m[field::HOST_RIP] == k.rip
+    &&& m.contains_key(field::HOST_CS_SELECTOR) && m[field::HOST_CS_SELECTOR] == k.cs as u64
+    &&& m.contains_key(field::HOST_SS_SELECTOR) && m[field::HOST_SS_SELECTOR] == k.ss as u64
+    &&& m.contains_key(field::HOST_DS_SELECTOR) && m[field::HOST_DS_SELECTOR] == k.ds as u64
+    &&& m.contains_key(field::HOST_ES_SELECTOR) && m[field::HOST_ES_SELECTOR] == k.es as u64
+    &&& m.contains_key(field::HOST_FS_SELECTOR) && m[field::HOST_FS_SELECTOR] == k.fs as u64
+    &&& m.contains_key(field::HOST_GS_SELECTOR) && m[field::HOST_GS_SELECTOR] == k.gs as u64
+    &&& m.contains_key(field::HOST_TR_SELECTOR) && m[field::HOST_TR_SELECTOR] == k.tr as u64
+    &&& m.contains_key(field::HOST_FS_BASE) && m[field::HOST_FS_BASE] == k.fs_base
+    &&& m.contains_key(field::HOST_GS_BASE) && m[field::HOST_GS_BASE] == k.gs_base
+    &&& m.contains_key(field::HOST_TR_BASE) && m[field::HOST_TR_BASE] == k.tr_base
+    &&& m.contains_key(field::HOST_GDTR_BASE) && m[field::HOST_GDTR_BASE] == k.gdtr_base
+    &&& m.contains_key(field::HOST_IDTR_BASE) && m[field::HOST_IDTR_BASE] == k.idtr_base
+    &&& m.contains_key(field::HOST_SYSENTER_CS) && m[field::HOST_SYSENTER_CS]
+        == k.sysenter_cs as u64
+    &&& m.contains_key(field::HOST_SYSENTER_ESP) && m[field::HOST_SYSENTER_ESP] == k.sysenter_esp
+    &&& m.contains_key(field::HOST_SYSENTER_EIP) && m[field::HOST_SYSENTER_EIP] == k.sysenter_eip
+    &&& m.contains_key(field::HOST_PAT) && m[field::HOST_PAT] == k.pat
+    &&& m.contains_key(field::HOST_EFER) && m[field::HOST_EFER] == k.efer
+}
+
+impl Known {
+    /// The copy that `run` keeps holds in the VMCS's model.
+    #[verifier::type_invariant]
+    pub open(crate) spec fn inv(&self) -> bool {
+        self.host matches Some(k) ==> host_known(self.model.fields(), k)
+    }
 }
 
 } // verus!
