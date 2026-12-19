@@ -144,8 +144,8 @@ sequenceDiagram
 - **Supervision:** systemd starts a partition at boot if its manifest says so, and the guest's console, which the VMM
   writes to the service's output, goes to the journal, where `hvctl console` reads it.
 - **Core scheduling:** where the root's CPUs may have SMT siblings, as with hv's SMT on, each VMM runs under a
-  core-scheduling cookie of its own, which its threads and processes inherit, so Linux never runs two partitions'
-  VMMs on one core's threads at once ([hvctl](../hvctl.md#core-scheduling)).
+  core-scheduling cookie of its own, which its threads and processes inherit, and Linux gives a core's other threads
+  only tasks with the same cookie as the one it picks, or idle ([hvctl](../hvctl.md#core-scheduling)).
 - **Pause** freezes the service's processes. A frozen VP thread's run returns from `hvdrv`, as on a signal, so the
   VP stays off every CPU until the thread thaws.
 - **No hv, no partitions:** the services depend on `/dev/hv`'s device, which exists only once `hvdrv` has found hv. A

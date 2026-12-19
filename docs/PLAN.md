@@ -594,8 +594,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   (§4.2), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in (`[hv] smt` in
   `hv.toml`): every thread then runs a root vCPU, and isolation between siblings comes from Linux core scheduling
   in the root, where `hvctl` starts each partition's VMM under a core-scheduling cookie of its own, which its VP
-  threads inherit, so a core's threads never run two partitions' VMMs at once. The root's kernel contexts on a
-  sibling stay a residual risk (`docs/threat-model.md`). Both came with `perf-hardening` (2026-12-02, #2399).
+  threads inherit, and Linux gives a core's other threads only tasks with the same cookie as the one it picks, or
+  idle. The time until a sibling takes the reschedule interrupt that a pick sends it, and the root's kernel contexts
+  on a sibling, stay residual risks (`docs/threat-model.md`). Both come with `perf-hardening` (2026-12-02, #2399).
 - **VMCS migration:**
   - Start with VMCLEAR on every return to the root.
   - Track launch state (VMLAUNCH vs. VMRESUME) per VMCS. A VMCS may only be loaded on a new CPU after the old CPU

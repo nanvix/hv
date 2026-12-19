@@ -3,10 +3,10 @@
 
 //! Core scheduling of a partition's VMM (docs/hvctl.md, "Core scheduling"). With hv's SMT on
 //! (`smt` in `hv.toml`), every hardware thread of a core runs a root vCPU, and so any partition's
-//! VPs. Linux's core scheduling runs a core's threads only with tasks of one cookie at a time, or
-//! idle, so each VMM gets a cookie of its own, which the threads and processes that it starts
-//! inherit, its VP threads among them: no two partitions' VMMs then run on one core at once
-//! (docs/threat-model.md).
+//! VPs. Linux's core scheduling picks a core's tasks together, giving its other threads only tasks
+//! with the same cookie as the one picked, or idle, so each VMM gets a cookie of its own, which the
+//! threads and processes that it starts inherit, its VP threads among them. What that leaves, such
+//! as the root's kernel contexts, is in docs/threat-model.md.
 
 use std::fs;
 use std::io;
@@ -23,10 +23,15 @@ const SMT_CONTROL: &str = "/sys/devices/system/cpu/smt/control";
 /// create stops the VMM's start.
 pub fn isolate() -> Result<()> {
     let control = fs::read_to_string(SMT_CONTROL).ok();
-    if !siblings_possible(control.as_deref()) {
+    isolate_with(control.as_deref(), create_cookie)
+}
+
+/// `isolate`, with the root's SMT control, `control`, and the cookie's creation, `create`.
+fn isolate_with(control: Option<&str>, create: impl FnOnce() -> io::Result<()>) -> Result<()> {
+    if !siblings_possible(control) {
         return Ok(());
     }
-    create_cookie().context(
+    create().context(
         "failed to give the VMM a core-scheduling cookie of its own, which isolates it from other \
          partitions on a core's SMT siblings",
     )

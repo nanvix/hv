@@ -732,7 +732,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     for children is checked instead: a CPU that enumerates it differently from the boot CPU runs no children
     (`world::xsave_same`, #774). Microarchitectural channels are out of scope: against them, SMT stays off unless
     `hv.toml` enables it, so partitions never run at once on two threads of one core, and with SMT on, the root's core
-    scheduling keeps them apart instead, apart from the root's kernel contexts ([threat model](threat-model.md)).
+    scheduling separates them instead, with a cookie for each partition's VMM, which leaves the gaps that the
+    [threat model](threat-model.md#residual-risks-and-known-limitations) lists.
 
 ## T7: hypercall correctness
 
