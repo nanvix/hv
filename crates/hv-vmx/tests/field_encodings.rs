@@ -9,6 +9,7 @@
 //! field that `vmcs::field` gains goes in the table too: a test reads the module's source and fails
 //! on a constant without a row, and a row that names no constant doesn't compile.
 
+use hv_intrinsics::vmx::is_writable;
 use hv_vmx::vmcs::field;
 use std::collections::BTreeSet;
 
@@ -197,6 +198,38 @@ fn no_two_constants_share_an_encoding() {
     for (i, (name, encoding, ..)) in FIELDS.iter().enumerate() {
         let other = FIELDS[..i].iter().find(|row| row.1 == *encoding);
         assert!(other.is_none(), "{name} has {other:?}'s encoding");
+    }
+}
+
+/// The largest value that a field of width `width` holds.
+fn widest(width: Width) -> u64 {
+    match width {
+        Width::Bits16 => 0xffff,
+        Width::Bits32 => 0xffff_ffff,
+        Width::Bits64 | Width::Natural => u64::MAX,
+    }
+}
+
+/// hv-intrinsics' model of VMWRITE (`vmx::writable`) takes a write of any value that fits a field,
+/// at the field's encoding, and refuses one that VMWRITE would truncate or write in part: a value
+/// one bit wider than a 16- or 32-bit field, or the high half of a 64-bit field.
+#[test]
+fn the_vmcs_model_takes_whole_writes_that_fit_and_no_others() {
+    for (name, encoding, width, ..) in FIELDS {
+        assert!(
+            is_writable(encoding, widest(width)),
+            "{name}: its widest value"
+        );
+        match width {
+            Width::Bits16 | Width::Bits32 => {
+                assert!(
+                    !is_writable(encoding, widest(width) + 1),
+                    "{name}: one bit too wide"
+                );
+            }
+            Width::Bits64 => assert!(!is_writable(encoding + 1, 0), "{name}: its high half"),
+            Width::Natural => {}
+        }
     }
 }
 
