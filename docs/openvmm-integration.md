@@ -481,8 +481,8 @@ injection field only carries interrupts and NMIs.
 - CPUID (from the VP's CPUID policy), XSETBV, CR accesses, and the MSRs that hv owns;
 - external interrupts, the preemption timer, and the interrupt windows that hv opens for its own
   (re-)injections;
-- VMX instructions, and MONITOR and MWAIT under nested VMX, where their exits are forced on and
-  the child's CPUID hides them: hv injects `#UD`;
+- VMX instructions, and MONITOR and MWAIT, whose exits hv forces on for every child and which
+  the child's CPUID hides: hv injects `#UD`;
 - `#AC` and `#DB`, which hv always intercepts, whatever the VMM configures, and reflects into the
   child. Without the intercept, a child that makes delivering one of them raise it again hangs
   the CPU in a loop with no exit (CVE-2015-5307, CVE-2015-8104); KVM intercepts both for the
