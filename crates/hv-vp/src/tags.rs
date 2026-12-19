@@ -12,17 +12,16 @@
 //! CreateVp gives a new VP (`vps::regs::build`), and the slots' run-owner protocol parks and hands
 //! out a VP's record only under it (`directory::Records::parked`): so a VP keeps one tag for its
 //! life, and no two VPs of a partition take the same tag of their own
-//! (`proofs::lemma_child_apart`). Within one iteration of DispatchVp's run loop, which keeps the
-//! tag from one iteration to the next, that the entry runs under it rests on hv-virt's specs of
-//! the block's setters between, which no assertion checks (docs/theorem-coverage.md, T4). VPs of
-//! two partitions that share a tag stay apart all the same: a CPU caches a VP's guest-linear
-//! translations under its tag and its partition's nested root, and uses them only under both.
-//! When a tag passes to another VP, each CPU drops its old translations under the tag and the
-//! nested root before the new VP uses them there: a VP created again in its slot, whose new record
-//! no CPU's translations are current for, flushes the tag on each CPU at its first dispatch there
-//! (`dispatch`), and another partition's VPs use theirs only under their own partition's nested
-//! root, which hv reuses only after the retire protocol purged it from every CPU (T4,
-//! hv-shootdown).
+//! (`proofs::lemma_child_apart`). DispatchVp's run keeps the tag from one iteration of its loop to
+//! the next, and asserts of each entry that it runs under the tag that the run started with
+//! (`child::enter_planned`). VPs of two partitions that share a tag stay apart all the same: a CPU
+//! caches a VP's guest-linear translations under its tag and its partition's nested root, and uses
+//! them only under both. When a tag passes to another VP, each CPU drops its old translations under
+//! the tag and the nested root before the new VP uses them there: a VP created again in its slot,
+//! whose new record no CPU's translations are current for, flushes the tag on each CPU at its first
+//! dispatch there (`dispatch`), and another partition's VPs use theirs only under their own
+//! partition's nested root, which hv reuses only after the retire protocol purged it from every CPU
+//! (T4, hv-shootdown).
 
 use vstd::prelude::*;
 

@@ -42,7 +42,6 @@ use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::cr::CrState;
 use hv_shootdown::partition::Kick;
 use hv_virt::block::ControlBlock;
-#[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
 #[cfg(verus_keep_ghost)]
 use hv_virt::event::spec::{agrees, chosen, debug_pending as debug_pending_spec};
@@ -2427,6 +2426,102 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     }
 }
 
+/// Enters the VP whose control block is `block` on `cpu`, where the block is current, as each
+/// iteration of `run` does once it planned the entry: the block takes the entry's plan `p`, which
+/// `planning` witnesses, and the partition's TSC offset `offset`, and the VP enters only if the
+/// block then passes the entry checks (T8), outside 32-bit PAE paging mode, after the host's
+/// `entering`. It returns the entry's exit, or none, with no injection planned, where the checks
+/// fail. The entry runs the VP under the nested root `root` and the VP tag `tag` that the block
+/// held before, which the plan's setters keep: `run` passes the tag that it started with, so each
+/// of its entries runs under it. A ready block stays ready (`record::spec::ready`). Its own
+/// function, so that `run`'s loop doesn't carry these steps, with which an assertion of the
+/// entry's tag made the loop's proof unstable (#2602).
+#[allow(clippy::too_many_arguments, reason = "the entry's plan and offset, and its ghost facts")]
+#[verifier::spinoff_prover]
+fn enter_planned<P: Processor, H: Host<P::Block>>(
+    cpu: &mut P,
+    block: &mut P::Block,
+    host: &mut H,
+    p: Plan,
+    offset: u64,
+    Ghost(planning): Ghost<Planning<P::Block>>,
+    Ghost(caps): Ghost<Caps>,
+    Ghost(ok): Ghost<bool>,
+    Ghost(root): Ghost<u64>,
+    Ghost(tag): Ghost<u64>,
+) -> (r: Option<ExitInfo>)
+    requires
+        old(block).placement().child,
+        old(block).guest().intercepts.child_safe(),
+        old(block).guest().child_owned(),
+        old(cpu).current() == Some(old(block).placement().id),
+        old(block).placement().cpu == Some(old(cpu).cpu()),
+        old(cpu).caps() == caps,
+        caps.allows(old(block).guest().intercepts),
+        old(block).guest().activity.enterable(caps),
+        ok ==> ready(*old(block), caps),
+        planning.ok(),
+        old(block).guest().nested_root == root,
+        old(block).guest().vp_tag == tag,
+    ensures
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() == old(cpu).current(),
+        final(block).placement().id == old(block).placement().id,
+        final(block).placement().cpu == old(block).placement().cpu,
+        final(block).placement().child == old(block).placement().child,
+        final(block).guest().intercepts == old(block).guest().intercepts,
+        final(block).guest().child_owned(),
+        final(block).guest().vp_tag == tag,
+        ok ==> ready(*final(block), caps),
+        r matches Some(info) ==> info.wf(),
+{
+    let ghost top = *block;
+    block.set_plan(p);
+    block.set_tsc_offset(offset);
+    if pae_paging(block) || !cpu.check(block) {
+        // The VP parks with no injection planned, so that DispatchVp's next check reads only
+        // its view (`record::spec::checkable`).
+        block.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
+        proof {
+            if ok {
+                assert(ready(*block, caps)) by {
+                    proofs::lemma_planned(top, *block, caps);
+                }
+            }
+        }
+        return None;
+    }
+    host.entering();
+    proof {
+        match planning {
+            Planning::A(a) => host.planned(a),
+            Planning::B(b) => host.planned_b(b),
+        }
+    }
+    let ghost pre = *block;
+    // The entry runs the VP under the nested root that `refresh` handed the protocol, and under
+    // the VP tag that the run started with.
+    proof {
+        assert(pre.guest().nested_root == root);
+        assert(pre.guest().vp_tag == tag);
+        if ok {
+            assert(settled(pre, caps)) by {
+                proofs::lemma_planned(top, pre, caps);
+            }
+        }
+    }
+    let info = cpu.enter(block);
+    proof {
+        if ok {
+            assert(ready(*block, caps)) by {
+                proofs::lemma_ran(pre, *block, caps);
+            }
+        }
+    }
+    Some(info)
+}
+
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, whether
 /// an entry ran the VP at all, which a closing partition, a block that fails the entry checks, a VP
@@ -2547,60 +2642,33 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // and `plan` opens only the window that the held delivery needs.
         let interrupt_window = held.is_none() && vmm_interrupt(windows, rec.cr8);
         let nmi_window = held.is_none() && windows.nmi;
-        let ghost top = rec.block;
-        rec.block.set_plan(
-            Plan {
-                inject: mine.inject,
-                interrupt_window: mine.interrupt_window || interrupt_window,
-                nmi_window: mine.nmi_window || nmi_window,
-            },
-        );
-        rec.block.set_tsc_offset(host.tsc_offset());
-        if pae_paging(&rec.block) || !cpu.check(&rec.block) {
+        let plan = Plan {
+            inject: mine.inject,
+            interrupt_window: mine.interrupt_window || interrupt_window,
+            nmi_window: mine.nmi_window || nmi_window,
+        };
+        let offset = host.tsc_offset();
+        // The entry runs under the nested root that `refresh` handed the protocol, and under the
+        // VP tag that the run started with, which the loop keeps (`Record::keeps_areas`).
+        let Some(info) = enter_planned(
+            cpu,
+            &mut rec.block,
+            host,
+            plan,
+            offset,
+            Ghost(planning),
+            Ghost(caps),
+            Ghost(ok),
+            Ghost(root),
+            Ghost(old(rec).block.guest().vp_tag),
+        ) else {
             rec.redo = match mine.inject {
                 Some(e) => Some(e),
                 None => held,
             };
             rec.redo_pic = pic.carried.is_some();
-            // The VP parks with no injection planned, so that DispatchVp's next check reads only
-            // its view (`record::spec::checkable`).
-            rec.block.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
-            proof {
-                if ok {
-                    assert(ready(rec.block, caps)) by {
-                        proofs::lemma_planned(top, rec.block, caps);
-                    }
-                }
-            }
             return (Stop::Invalid, handled, entered, pic.left, None);
-        }
-        host.entering();
-        proof {
-            match planning {
-                Planning::A(p) => host.planned(p),
-                Planning::B(p) => host.planned_b(p),
-            }
-        }
-        let ghost pre = rec.block;
-        // The entry runs the VP under the nested root that `refresh` handed the protocol.
-        proof {
-            assert(pre.guest().nested_root == root);
-        }
-        proof {
-            if ok {
-                assert(settled(pre, caps)) by {
-                    proofs::lemma_planned(top, pre, caps);
-                }
-            }
-        }
-        let info = cpu.enter(&mut rec.block);
-        proof {
-            if ok {
-                assert(ready(rec.block, caps)) by {
-                    proofs::lemma_ran(pre, rec.block, caps);
-                }
-            }
-        }
+        };
         // An entry that ran nothing displaces nothing: its injection comes back as interrupted
         // (`Processor::enter`), so the delivery to redo is the entry's, and `pic` stays as it is.
         if let Exit::Gated = info.exit {
