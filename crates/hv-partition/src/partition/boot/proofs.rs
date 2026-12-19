@@ -5,8 +5,9 @@
 
 use hv_smp::topology::proofs::lemma_one_root;
 use hv_smp::topology::spec::runs_root_with;
+use hv_spec::invariant::threads;
 use hv_spec::prim::*;
-use hv_spec::state::{first_threads, hidden_pages};
+use hv_spec::state::{Platform, first_threads, hidden_pages};
 use hv_spec::system::init;
 use hv_spec::system::proofs::lemma_threads;
 use vstd::prelude::*;
@@ -18,14 +19,15 @@ use crate::root::proofs::lemma_confines;
 
 verus! {
 
-/// Each CPU that runs guests is its core's first thread (`first_threads`): a CPU that comes before
-/// it in hv's list and shares its core would run a root vCPU too, since the list has those first,
-/// and two CPUs that run root vCPUs and may share a core are one (hv-smp's `lemma_one_root`), but
-/// the list has each once.
+/// With SMT off, each CPU that runs guests is its core's first thread (`first_threads`): a CPU
+/// that comes before it in hv's list and shares its core would run a root vCPU too, since the list
+/// has those first, and two CPUs that run root vCPUs and may share a core are one (hv-smp's
+/// `lemma_one_root`), but the list has each once.
 proof fn lemma_first_threads(b: Boot)
     requires
         b.checked(),
         b.topology(),
+        !b.smt,
     ensures
         b.guest_cpus.subset_of(first_threads(b.cores)),
 {
@@ -44,11 +46,25 @@ proof fn lemma_first_threads(b: Boot)
     }
 }
 
+/// With SMT on, the platform meets `threads` whichever CPUs run guests: its clause about threads of
+/// one core applies only with SMT off, and the CPUs that run children are among those that run
+/// guests.
+proof fn lemma_threads_smt(p: Platform)
+    requires
+        p.smt,
+        p.child_cpus.subset_of(p.guest_cpus),
+    ensures
+        threads(p),
+{
+    reveal(threads);
+}
+
 /// The record's state is one of hv-spec's initial states where boot's checks passed, the CPUs'
 /// x2APIC IDs number their cores as the SDM says, and only CPUs that run guests have root vCPUs in
 /// the record (`recorded`), with the parameters that `Partitions::new`'s refinement takes
 /// (`starts`). Its CPUs are those that hv runs on, which `o1`'s `lemma_system_base` takes as the
-/// shootdown protocol's.
+/// shootdown protocol's. With SMT off, the CPUs that run guests are their cores' first threads
+/// (`lemma_first_threads`), and with SMT on, any may be.
 pub proof fn lemma_state(b: Boot)
     requires
         b.checked(),
@@ -61,8 +77,12 @@ pub proof fn lemma_state(b: Boot)
 {
     let s = b.state();
     let p = s.platform;
-    lemma_first_threads(b);
-    lemma_threads(p);
+    if b.smt {
+        lemma_threads_smt(p);
+    } else {
+        lemma_first_threads(b);
+        lemma_threads(p);
+    }
     lemma_confines(b.io, b.smi_cmd, b.s4bios_req, b.iommus, b.msrs);
     lemma_fast_paths_platform(p);
     assert(hidden_pages(p) == hidden_pages(boot_platform(b.ones, b.ecam, b.io.hidden@)));

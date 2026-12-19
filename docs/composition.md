@@ -52,12 +52,14 @@ that stays unproven; see each path's "Nothing checks".
     which every QEMU scenario sets but `platform-locks`. SMRR must cover TSEG, and each AP's SMRR must match the
     bootstrap processor's (#1265);
   - the CPUs that run guests (`guest_cpus`) are the root CPUs above, as `sipi::root_cpus` counts them, and with SMT
-    off (`smt`, which v0 never enables), no two of them are threads of one core (`invariant::threads`, #2521).
-    `cores` maps every listed CPU to its core, the parked siblings included, and the clause constrains only the CPUs
-    that run guests, so it holds on SMT hardware: hv lists each core's first thread, by the SMT field of the x2APIC
-    ID, before every sibling, and runs guests only on those (or only on the bootstrap processor, where CPUID doesn't
-    give that field), which are the lowest-indexed threads of their cores (`first_threads`), and any set of those
-    meets the clause (`lemma_threads`); `lemma_init_exists` builds an `init` state with two threads of one core;
+    off (`smt`, off unless enabled explicitly, which hv's boot doesn't do yet, #2399), no two of them are threads of
+    one core (`invariant::threads`, #2521). `cores` maps every listed CPU to its core, the parked siblings included,
+    and the clause constrains only the CPUs that run guests, so it holds on SMT hardware: hv lists each core's first
+    thread, by the SMT field of the x2APIC ID, before every sibling, and runs guests only on those (or only on the
+    bootstrap processor, where CPUID doesn't give that field), which are the lowest-indexed threads of their cores
+    (`first_threads`), and any set of those meets the clause (`lemma_threads`); `lemma_init_exists` builds an `init`
+    state with two threads of one core. With SMT on, every listed CPU has the root role (hv-smp's `runs_root_smt`), so
+    any of them may run guests, and the clause doesn't apply;
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
     that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268), which hv-acpi's
@@ -99,26 +101,28 @@ that stays unproven; see each path's "Nothing checks".
 
   Boot's record ties hv's whole state at boot to one `init` state (hv-partition's `partition::boot::Boot`, #2390). Its
   fields are what boot found and set up: the frame table; the listed CPUs' x2APIC IDs, in `topology::list`'s order,
-  which hv-smp proves holds each CPU once, with those that run root vCPUs first (`listed`); the CPUs' physical cores,
-  which hv doesn't read; the CPUs that run guests, and those that can run children; whether the lock check passed; the
-  TSC's frequency; the partition cap; the enterable states; the port policy, the FADT's SMI command port and S4BIOS
-  request, and the IOMMUs that are PCI functions; the MSR policy's configuration; the frame of all ones and the ECAM
-  frame; the PCI devices; the protocol's generations; and each root vCPU's registers and activity as boot leaves them,
-  which `signal::apply`'s INIT leaves waiting for a SIPI and the bootstrap processor's `start` then makes active
-  (`root_vps`), since the root's next steps read them; the record holds exactly the root vCPUs that boot initialized,
-  only on CPUs that run guests, which the lemmas require (`Boot::recorded`), and a CPU whose root vCPU boot didn't
-  initialize (a parked SMT sibling, or one whose loop stopped before the INIT) has its root VP waiting for a SIPI.
+  which hv-smp proves holds each CPU once, with those that run root vCPUs with SMT off first (`listed`); the CPUs'
+  physical cores, which hv doesn't read; whether SMT is on; the CPUs that run guests, and those that can run children;
+  whether the lock check passed; the TSC's frequency; the partition cap; the enterable states; the port policy, the
+  FADT's SMI command port and S4BIOS request, and the IOMMUs that are PCI functions; the MSR policy's configuration;
+  the frame of all ones and the ECAM frame; the PCI devices; the protocol's generations; and each root vCPU's
+  registers and activity as boot leaves them, which `signal::apply`'s INIT leaves waiting for a SIPI and the bootstrap
+  processor's `start` then makes active (`root_vps`), since the root's next steps read them; the record holds exactly
+  the root vCPUs that boot initialized, only on CPUs that run guests, which the lemmas require (`Boot::recorded`), and
+  a CPU whose root vCPU boot didn't initialize (a parked SMT sibling, or one whose loop stopped before the INIT) has
+  its root VP waiting for a SIPI.
   `lemma_state` proves that the record's state (`Boot::state`) is an `init` state with the parameters that
   `Partitions::new`'s refinement takes (`Boot::starts`), where boot's checks passed (`Boot::checked`, each conjunct with
   the check that gives it) and the CPUs' x2APIC IDs number their cores as the SDM and AMD's APM say (`Boot::topology`).
   That's the one premise that no check establishes: threads of one core agree in their x2APIC IDs above CPUID leaf
-  0x0B's SMT shift. It puts each CPU that runs guests first among its core's threads, so the SMT clause holds
-  (`lemma_threads`). `o1`'s `lemma_system_boot` then gives `system_ok` at the record's state, through
-  `lemma_system_base`. With the development-only override of the lock check, `locked` is false, and the lemma doesn't
-  apply. hv isn't verified, and `hypercall::start` builds no record, so the lemmas hold of a record, not of hv's run:
-  that each field is what hv's boot has, and that `hypercall::start` passes `Partitions::new` the record's parameters,
-  stays part of the trusted composition in v0, which review checks, like `main`'s order. What's proven is that
-  `Partitions::new`'s refinement and `Boot::starts` take the same parameters (`spec::boot_params`).
+  0x0B's SMT shift. With SMT off, it puts each CPU that runs guests first among its core's threads, so the SMT clause
+  holds (`lemma_threads`); with SMT on, the clause doesn't apply. `o1`'s `lemma_system_boot` then gives `system_ok` at
+  the record's state, through `lemma_system_base`. With the development-only override of the lock check, `locked` is
+  false, and the lemma doesn't apply. hv isn't verified, and `hypercall::start` builds no record, so the lemmas hold of
+  a record, not of hv's run: that each field is what hv's boot has, and that `hypercall::start` passes
+  `Partitions::new` the record's parameters, stays part of the trusted composition in v0, which review checks, like
+  `main`'s order. What's proven is that `Partitions::new`'s refinement and `Boot::starts` take the same parameters
+  (`spec::boot_params`).
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
