@@ -13,6 +13,13 @@ pub const VM_CR: u32 = 0xc001_0114;
 pub const VM_HSAVE_PA: u32 = 0xc001_0117;
 /// EFER.SVME.
 pub const SVME: u64 = 1 << 12;
+/// EFER.LME and EFER.LMA.
+pub const LME: u64 = 1 << 8;
+pub const LMA: u64 = 1 << 10;
+/// CR0.PG, CR4.PSE, and CR4.PAE.
+pub const PG: u64 = 1 << 31;
+pub const PSE: u64 = 1 << 4;
+pub const PAE: u64 = 1 << 5;
 /// The local APIC's MMIO page, where QEMU leaves it.
 const LAPIC: u64 = 0xfee0_0000;
 

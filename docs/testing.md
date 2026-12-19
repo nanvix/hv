@@ -59,6 +59,30 @@ So under another hypervisor but KVM, hv makes the root's TPR writes for it under
 build there too (`svm-root-azurelinux`). The root's native TPR reads under WHPX return a TPR of WHPX's own, which
 hv's writes don't reach; Linux reads its TPR only to write it. On bare metal the root writes its TPR natively.
 
+**Wrong reads under nested WHPX.** In the nested WHPX setup, on an AMD host whose CPUs are saturated, the platform
+below hv (QEMU's WHPX accelerator, Hyper-V's nested SVM, or the host; which one isn't established) can show hv a
+page's contents as other bytes for a moment, zeros among them, and the right ones a moment later through the same
+translation ([#2551](https://github.com/nanvix/hv/issues/2551)). It's a known failure of the test platform, and its
+signature is a transient read: the same bytes, read twice a moment apart through the same, unchanged translation,
+once wrong and once right. A stop shows it in one of two ways:
+- hv stops with an unsupported root exit, `exit Unsupported { reason: <code> }` for an instruction exit, such as 124
+  (an MSR exit) or 129 (VMMCALL), whose record (`the run gave up: the exit pipeline refused the exit; N bytes at RIP
+  ...`) shows bytes that aren't the root's instruction there, or none, and a read of the same bytes a moment later
+  gives the root's instruction, as #2551's probe showed;
+- hv takes an exception at code that can't raise it, such as a #UD at a valid instruction or a page fault from
+  executing zeros, and the bytes at RIP, read when the exception was taken and again a moment later, differ
+  ([#2570](https://github.com/nanvix/hv/issues/2570)).
+
+Bytes that aren't the instruction, or an exception at valid code, aren't the signature on their own. A stop whose log
+gives the fetch port's reason for refusing a read doesn't count as the platform's; nor does one whose bytes a write
+of the guest's could explain, since the root may rewrite an instruction between its exit and the fetch
+([stability](architecture/svm-events-and-paging.md#instruction-lengths-and-operands-without-next-rip)), as Linux's
+`text_poke` does; and a regression in hv's fetch would look the same. Without a transient read, the stop is
+unclassified: it's run again on a quieter host, and investigated as a possible bug in hv. With one, the run breaks
+the platform assumption that all of hv's guarantees rest on, so hv's behavior in it isn't defined, and it counts as
+evidence neither way: it's the platform's, and it's run again on a quieter host. #2551's loaded runs of
+`svm-child-azurelinux` caught it twice, both with other agents' builds and Verus jobs beside the scenario's own.
+
 **QEMU's AMD IOMMU.** Since QEMU 10.2, `amd-iommu` translates an emulated device's DMA only with `dma-remap=on`, which
 xtask sets, and only once software has invalidated the device's device table entry (INVALIDATE_DEVTAB_ENTRY), which an
 INVALIDATE_IOMMU_ALL doesn't do there. Earlier QEMUs have no `dma-remap`, so every scenario with an AMD IOMMU needs
@@ -168,7 +192,7 @@ their own.
 | `native` | `baremetal-laptop` | The one-shot chooses `native`, so hvloader starts the root's kernel itself, without hv: a stand-in for Linux's EFI stub (`efi-stub`, through `[esp.apps]`) prints the command line from its load options, with `hv.bm.stage=native` and `hv.bm.seq=0000` added, and the initramfs that it reads through LoadFile2 on Linux's initrd device path, then exits. hvloader keeps its log in HVRESULTS first, and `bootinfo.bin`, with the memory map as it is right before the start, QEMU's DMAR, and the CPUID leaves that hv reads. In CI under TCG |
 | `ladder` | `baremetal-laptop` | `\EFI\hv\hv.toml` has `[ladder]` without `default`, so the default stage is native. The one-shot names a variant without an `hv.toml`, so hvloader boots the default, which fails too, for want of the root's kernel: hvloader keeps its log in HVRESULTS, and powers the machine off rather than return to the firmware. In CI under TCG |
 | `watchdog-reset` | `baremetal-laptop` | `[ladder]`'s default stage is native, with a watchdog of 6 seconds. hvloader arms QEMU's ICH9 TCO right before it starts the stand-in for Linux's stub, which hangs on the boot whose directory is `0000` (`efi-stub.hang=0000`), and the TCO's second timeout resets the machine. The next boot's hvloader finds TCO2_STS's SECOND_TO_STS and logs the second timeout, which reset the machine since hvloader had cleared NO_REBOOT, keeps the TCO's status in `bootinfo.bin`'s section 11, and arms it again; the stub then ends the run. In CI under TCG |
-| `svm-probe` | `svm-backend` | The nested-SVM probe (`tests/probes/svm-probe`), booted directly with `-kernel` on a CPU with SVM and nested paging (`svm = true`), runs a guest under SVM: CPUID, HLT, I/O, nested-page-fault, and CR3-write exits; VMRUN's consistency checks; nested remaps with TLB_CONTROL and ASIDs, and INVLPGA; VMLOAD and VMSAVE; CLGI and STGI; the INTR and VINTR intercepts and V_IRQ; EXITINTINFO; and TSC_OFFSET. Each is checked, then it exits with 0x10. In CI under TCG; on the development host under WHPX, on an AMD host |
+| `svm-probe` | `svm-backend` | The nested-SVM probe (`tests/probes/svm-probe`), booted directly with `-kernel` on a CPU with SVM and nested paging (`svm = true`), runs a guest under SVM: CPUID, HLT, I/O, nested-page-fault, and CR3-write exits; VMRUN's consistency checks; a guest outside long mode, with paging off and with 32-bit paging, and INFO lines on whether VMRUN runs it with CR3's bit 32, the physical-address width's bit, or bit 63 set ([nested-svm-probe.md](nested-svm-probe.md#cr3-outside-long-mode)); nested remaps with TLB_CONTROL and ASIDs, and INVLPGA; VMLOAD and VMSAVE; CLGI and STGI; the INTR and VINTR intercepts and V_IRQ; EXITINTINFO; and TSC_OFFSET. Each is checked, then it exits with 0x10. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `smp-smoke` | `smp-bringup` | All `-smp N` CPUs come online in hv; a mailbox + NMI-kick round trip works on every CPU |
 | `svm-smoke` | `svm-backend` | hv boots on four CPUs with SVM and nested paging (`svm = true`), without VT-x: every CPU enables SVM, comes online, and answers an NMI kick, and hv, with no root to run, exits with 0x10. The SVM backend's later stages add their lines as they land. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `vendor-refusal` | `svm-backend` | hv picks the root's backend by the processor's vendor (#2143): on TCG's CPU given the vendor "CentaurHauls", which keeps its SVM and nested paging, every CPU enables SVM, but hv names the vendor, runs no root, and exits with 0x10, as in `boot-smoke`. Under TCG |

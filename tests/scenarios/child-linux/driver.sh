@@ -24,7 +24,7 @@ scenario=${1-}
 esp=/run/hv-esp/hv-test
 
 # The drivers' helpers: say, fail, finish, root_booted, need_hv, and the partitions' status,
-# output, last, rejoin, joined, relay, relayed, halted, and the root's oops (lib/hv-test.sh).
+# output, last, journal, rejoin, joined, relay, relayed, halted, and the root's oops (lib/hv-test.sh).
 # shellcheck source=../lib/hv-test.sh
 if ! source "$esp/lib/hv-test.sh"; then
     echo "hv-test: $scenario: FAIL: hv's ESP has no hv-test/lib/hv-test.sh" >/dev/kmsg
@@ -183,17 +183,23 @@ snapshot() {
 }
 
 # The relay, and the checks below, take each child's line whole, even one that reached the journal in
-# pieces, with the VMM's own lines between them, as Azure Linux's VMBus line once did under load: the
-# child's serial lines end with a carriage return, and the VMM's and systemd's lines don't (`rejoin`).
-split=$(printf '%s\n' 'Started hv-partition@split.service - hv child partition split.' \
-    $'[   19.401225] hv_vmbus: registering driver hid_hyperv\r' '[   19.487635] hv_vmbus: Vmb' \
-    '   18.902113456s  INFO vmbus_server::channels: sending offer to guest' \
-    '   18.902201789s ERROR vmbus_server::channels: an error' $'us version:5.3\r' | rejoin split)
+# pieces, with the VMM's own lines between them, as Azure Linux's VMBus line once did under load,
+# and keep apart the child's lines that came whole (`rejoin`). The records are as `journal` writes
+# them: the VM worker's lines in the middle of the child's ended its record with a PID change.
+split=$(printf '%s\n' \
+    '{"_PID":"1","MESSAGE":"Started hv-partition@split.service - hv child partition split."}' \
+    '{"_PID":"40","MESSAGE":"[   19.401225] hv_vmbus: registering driver hid_hyperv"}' \
+    '{"_PID":"40","MESSAGE":"hv-minimal: kernel 6.18.64.1, cpus 0-1"}' \
+    '{"_PID":"40","MESSAGE":"[   19.487635] hv_vmbus: Vmb","_LINE_BREAK":"pid-change"}' \
+    '{"_PID":"41","MESSAGE":"   18.902113456s  INFO vmbus_server::channels: sending offer to guest"}' \
+    '{"_PID":"41","MESSAGE":[27,91,48,109,32,79,75,13]}' \
+    '{"_PID":"40","MESSAGE":"us version:5.3"}' \
+    '{"_PID":"40","MESSAGE":"a \"quoted\" \\ \/ \u0041"}' | rejoin)
 whole=$(printf '%s\n' 'Started hv-partition@split.service - hv child partition split.' \
     '[   19.401225] hv_vmbus: registering driver hid_hyperv' \
-    '   18.902113456s  INFO vmbus_server::channels: sending offer to guest' \
-    '   18.902201789s ERROR vmbus_server::channels: an error' \
-    '[   19.487635] hv_vmbus: Vmbus version:5.3')
+    'hv-minimal: kernel 6.18.64.1, cpus 0-1' \
+    '   18.902113456s  INFO vmbus_server::channels: sending offer to guest' $'\e[0m OK' \
+    '[   19.487635] hv_vmbus: Vmbus version:5.3' 'a "quoted" \ / A')
 [[ $split == "$whole" ]] || fail "the relay doesn't rejoin a split line: ${split//$'\n'/|}"
 say "the relay rejoins a line that the journal split"
 

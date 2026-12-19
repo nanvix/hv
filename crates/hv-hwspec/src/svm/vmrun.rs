@@ -66,7 +66,9 @@ pub open spec fn mode64(save: Save) -> bool {
 /// Whether guest state `save`'s CR3 sets none of the bits that VMRUN requires to be zero
 /// (§15.5.1): in long mode, bits 63:52, which must be zero, and the base address's bits at or
 /// above the physical address width, which software must clear (§5.3.2). Conservatively, outside
-/// long mode, where CR3 holds 32 bits (§5.2.1), bits 63:32.
+/// long mode, where CR3 holds 32 bits (§5.2.1), bits 63:32: there, Hyper-V's nested SVM refuses a
+/// CR3 with bit 32 set, which QEMU's TCG and KVM's nested SVM accept (the nested-SVM probe's runs,
+/// #2563), and the processor's own check is unverified.
 pub open spec fn cr3_ok(caps: SvmCaps, save: Save) -> bool {
     if long_mode(save) {
         save.cr3 & mask(63, 52) == 0 && phys_addr_ok(caps, save.cr3)

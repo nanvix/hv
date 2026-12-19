@@ -140,11 +140,13 @@ pub open spec fn widths_ok(c: VmxCaps) -> bool {
 }
 
 /// Whether the bits that VMX operation fixes in CR0 and CR4 let a guest run in real mode, as
-/// RESET, INIT, and a new VP start one (A.7, A.8): IA32_VMX_CR0_FIXED0 fixes to 1 no bit but PE and
-/// PG, which unrestricted guest frees, and NE and ET, and IA32_VMX_CR0_FIXED1 lets NE and ET be 1;
-/// IA32_VMX_CR4_FIXED0 fixes to 1 no bit but VMXE, and IA32_VMX_CR4_FIXED1 lets VMXE be 1.
+/// RESET, INIT, and a new VP start one, and switch modes by MOV to CR0 and LMSW (A.7, A.8):
+/// IA32_VMX_CR0_FIXED0 fixes to 1 no bit but PE and PG, which unrestricted guest frees, and NE and
+/// ET, and IA32_VMX_CR0_FIXED1 lets NE, ET, MP, EM, TS, WP, and AM be 1; IA32_VMX_CR4_FIXED0 fixes
+/// to 1 no bit but VMXE, and IA32_VMX_CR4_FIXED1 lets VMXE be 1.
 pub open spec fn fixed_ok(c: VmxCaps) -> bool {
-    &&& c.cr0_fixed0 & !CR0_FIXABLE == 0 && c.cr0_fixed1 & CR0_REAL == CR0_REAL
+    &&& c.cr0_fixed0 & !CR0_FIXABLE == 0
+    &&& c.cr0_fixed1 & (CR0_REAL | CR0_WRITABLE) == CR0_REAL | CR0_WRITABLE
     &&& c.cr4_fixed0 & !CR4_FIXABLE == 0 && c.cr4_fixed1 & CR4_FIXABLE == CR4_FIXABLE
 }
 

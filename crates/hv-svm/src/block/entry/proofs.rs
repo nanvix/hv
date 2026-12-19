@@ -5,15 +5,17 @@
 //! state, which hv-virt's `Processor` asks of every backend (T7, T8); the controls that hv keeps
 //! well formed pass; and a valid entry meets what the round trip of hv-hwspec's state model needs.
 
+use hv_hwspec::bits::mask;
 use hv_hwspec::svm::caps::{SvmCaps, canonical, np};
 use hv_hwspec::svm::state::vmrun_cpl;
-use hv_hwspec::svm::vmcb::Control;
-use hv_hwspec::svm::vmrun::{map_ok, vintr_modeled, vmrun_checks_pass};
+use hv_hwspec::svm::vmcb::{Control, Save};
+use hv_hwspec::svm::vmrun::{map_ok, save_ok, vintr_modeled, vmrun_checks_pass};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
 use hv_virt::event::Injection;
 use hv_virt::guest::proofs::lemma_regs;
+use hv_virt::guest::spec::{GuestState, cr0_switch};
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
@@ -333,6 +335,161 @@ pub proof fn lemma_valid_controls(caps: SvmCaps, b: Block)
         controls_ok(caps, b),
 {
     assert(0u64 & (1u64 << 31u64) == 0) by (bit_vector);
+}
+
+/// A mode switch (`cr0_switch`) takes CR0 from `o` to `p` and EFER, SVME set, from `ef` to `et`, by
+/// an LMSW or a MOV to CR0, with CR3 `cr3`, CR4 `c4`, and CS.L and CS.D `csl` and `csd`. Where
+/// VMRUN's checks pass with `o` and `ef` on a processor that supports EFER bits `supp`, LMA among
+/// them, long mode if `lm`, and physical addresses of `w` bits, at least 32, they pass with `p` and
+/// `et`, if CR3's bits 63:32 are clear wherever the switch leaves long mode: the switch enters long
+/// mode only with PAE outside 64-bit code, from a CR3 below 4 GiB, and keeps 64-bit code's mode.
+proof fn lemma_switch_bits(
+    supp: u64,
+    lm: bool,
+    w: u64,
+    o: u64,
+    p: u64,
+    ef: u64,
+    et: u64,
+    cr3: u64,
+    c4: u64,
+    csl: bool,
+    csd: bool,
+)
+    requires
+        ef & !supp == 0 && supp & 0x400 != 0,
+        !lm ==> ef & 0x100 == 0 && ef & 0x400 == 0,
+        (ef & 0x400 != 0) == (ef & 0x100 != 0 && o & 0x8000_0000 != 0),
+        o >> 32 == 0 && (o & 0x2000_0000 != 0 ==> o & 0x4000_0000 != 0),
+        if ef & 0x400 != 0 {
+            cr3 & 0xfff0_0000_0000_0000 == 0 && cr3 >> w == 0
+        } else {
+            cr3 >> 32 == 0
+        },
+        ef & 0x100 != 0 && o & 0x8000_0000 != 0 ==> c4 & 0x20 != 0 && o & 1 != 0 && !(csl && csd),
+        c4 & 0x80_0000 != 0 ==> o & 0x1_0000 != 0,
+        32 <= w,
+        ef & 0x400 != 0 && et & 0x400 == 0 ==> cr3 >> 32 == 0,
+        ({
+            ||| p & !0xf == o & !0xf && (o & 1 != 0 ==> p & 1 != 0) && et == ef
+            ||| {
+                &&& p & !0xc005_000f == 0x30
+                &&& p & 0x8000_0000 != 0 ==> p & 1 != 0
+                &&& c4 & 0x80_0000 != 0 ==> p & 0x1_0000 != 0
+                &&& et & !0x400 == ef & !0x400
+                &&& (et & 0x400 != 0) == (ef & 0x100 != 0 && p & 0x8000_0000 != 0)
+                &&& ef & 0x100 != 0 && o & 0x8000_0000 == 0 && p & 0x8000_0000 != 0 ==> c4 & 0x20
+                    != 0 && !csl
+            }
+        }),
+    ensures
+        et & !supp == 0,
+        !lm ==> et & 0x100 == 0 && et & 0x400 == 0,
+        (et & 0x400 != 0) == (et & 0x100 != 0 && p & 0x8000_0000 != 0),
+        p >> 32 == 0 && (p & 0x2000_0000 != 0 ==> p & 0x4000_0000 != 0),
+        if et & 0x400 != 0 {
+            cr3 & 0xfff0_0000_0000_0000 == 0 && cr3 >> w == 0
+        } else {
+            cr3 >> 32 == 0
+        },
+        et & 0x100 != 0 && p & 0x8000_0000 != 0 ==> c4 & 0x20 != 0 && p & 1 != 0 && !(csl && csd),
+        c4 & 0x80_0000 != 0 ==> p & 0x1_0000 != 0,
+{
+    if p & !0xf == o & !0xf && (o & 1 != 0 ==> p & 1 != 0) && et == ef {
+        assert({
+            &&& p >> 32 == 0 && (p & 0x2000_0000 != 0 ==> p & 0x4000_0000 != 0)
+            &&& (p & 0x8000_0000 != 0) == (o & 0x8000_0000 != 0)
+            &&& (p & 0x1_0000 != 0) == (o & 0x1_0000 != 0)
+        }) by (bit_vector)
+            requires
+                o >> 32 == 0 && (o & 0x2000_0000 != 0 ==> o & 0x4000_0000 != 0),
+                p & !0xf == o & !0xf,
+        ;
+    } else {
+        assert(p >> 32 == 0 && p & 0x2000_0000 == 0) by (bit_vector)
+            requires
+                p & !0xc005_000f == 0x30,
+        ;
+        assert(et & !supp == 0 && (et & 0x100 != 0) == (ef & 0x100 != 0)) by (bit_vector)
+            requires
+                et & !0x400 == ef & !0x400,
+                ef & !supp == 0,
+                supp & 0x400 != 0,
+        ;
+        if et & 0x400 != 0 && ef & 0x400 == 0 {
+            assert(cr3 & 0xfff0_0000_0000_0000 == 0 && cr3 >> w == 0) by (bit_vector)
+                requires
+                    cr3 >> 32 == 0,
+                    32 <= w,
+            ;
+        }
+    }
+}
+
+/// hv-virt's `Processor::lemma_cr0_switch` for capabilities that discovery accepts, with physical
+/// addresses of at least 36 bits and EFER.LMA supported: the entry checks accept the guest state
+/// that a mode switch at CPL 0 leaves (`cr0_switch`) if they accepted the one that it left, and,
+/// where it leaves long mode, CR3 is below 4 GiB, which VMRUN's checks, read conservatively, ask
+/// for outside long mode (hv-hwspec's `svm::vmrun::cr3_ok`, #2563). The switch keeps the CPL at 0
+/// outside virtual-8086 mode, and every segment register as it was (`lemma_switch_bits`).
+pub proof fn lemma_cr0_switch(caps: SvmCaps, s: GuestState, t: GuestState)
+    requires
+        36 <= caps.phys_width && caps.efer_supported & 0x400 != 0,
+        accepts(caps, s),
+        cr0_switch(s, t),
+        (s.reg)(Reg::Efer) & 0x400 != 0 && (t.reg)(Reg::Efer) & 0x400 == 0 ==> (s.reg)(Reg::Cr3)
+            >> 32 == 0,
+    ensures
+        accepts(caps, t),
+{
+    let (ss, st) = (save_of(s), save_of(t));
+    let (f, e) = ((s.reg)(Reg::Efer), (t.reg)(Reg::Efer));
+    let (ef, et, a, ss_a, rf) = (
+        ss.efer,
+        st.efer,
+        (s.reg)(Reg::Attributes(Name::Cs)),
+        (s.reg)(Reg::Attributes(Name::Ss)),
+        (s.reg)(Reg::Rflags),
+    );
+    let csa = ss.cs.attributes;
+    assert({
+        &&& 1u64 << 0u64 == 1 && 1u64 << 5u64 == 0x20 && 1u64 << 8u64 == 0x100
+        &&& 1u64 << 9u64 == 0x200 && 1u64 << 10u64 == 0x400 && 1u64 << 12u64 == 0x1000
+        &&& 1u64 << 16u64 == 0x1_0000 && 1u64 << 17u64 == 0x2_0000 && 1u64 << 23u64 == 0x80_0000
+        &&& 1u64 << 29u64 == 0x2000_0000 && 1u64 << 30u64 == 0x4000_0000
+        &&& 1u64 << 31u64 == 0x8000_0000
+    }) by (bit_vector);
+    assert(mask(63, 52) == 0xfff0_0000_0000_0000) by (compute);
+    assert({
+        &&& (ef & 0x100 != 0) == (f & 0x100 != 0) && (ef & 0x400 != 0) == (f & 0x400 != 0)
+        &&& (et & 0x400 != 0) == (e & 0x400 != 0) && ef & 0x1000 != 0 && et & 0x1000 != 0
+        &&& e & !0x400 == f & !0x400 ==> et & !0x400 == ef & !0x400 && e & 0x1000 == f & 0x1000
+        &&& e == f ==> et == ef
+        &&& ((csa as u64) & 0x200 != 0) == (a & 0x2000 != 0)
+        &&& ss_a & 0x60 == 0 ==> (ss_a >> 5) & 3 == 0
+    }) by (bit_vector)
+        requires
+            ef == f | 0x1000 && et == e | 0x1000,
+            csa == (((a & 0xff) | ((a >> 4) & 0xf00)) as u16),
+    ;
+    lemma_switch_bits(
+        caps.efer_supported,
+        caps.long_mode,
+        caps.phys_width,
+        ss.cr0,
+        st.cr0,
+        ef,
+        et,
+        ss.cr3,
+        ss.cr4,
+        (csa as u64) & 0x200 != 0,
+        (csa as u64) & 0x400 != 0,
+    );
+    assert(save_ok(caps, st));
+    assert(st.cpl == vmrun_cpl(st));
+    assert forall|n: Name| #[trigger] segment_holds(caps, t, n) by {
+        assert(segment_holds(caps, s, n));
+    }
 }
 
 } // verus!

@@ -183,15 +183,11 @@ impl<H> Runner<H> {
 
     /// `Processor::valid`: the entry checks on `block` for the processor's capabilities. A
     /// processor's capabilities are always ones that discovery accepts (`spec::usable`), so the
-    /// other branch is for ghost values that are no processor's, which the split into
-    /// `controls_ok` and `accepts` covers too (`proofs::lemma_valid_splits`).
+    /// rest are ghost values that are no processor's, for which it holds, as do `controls_ok` and
+    /// `accepts` (`proofs::lemma_valid_splits`).
     pub open(crate) spec fn spec_valid(&self, block: &Block) -> bool {
         let caps = self.spec_entry_caps();
-        if spec::usable(caps) {
-            valid(caps, *block)
-        } else {
-            accepts(caps, block.guest().state())
-        }
+        spec::usable(caps) ==> valid(caps, *block)
     }
 
     /// `Processor::controls_ok`: the entry checks on `block`'s controls for the processor's
@@ -629,8 +625,22 @@ impl<H: Port + Reentry> Processor for Runner<H> {
         self.spec_valid(block)
     }
 
+    /// The entry checks on the guest state (`block::entry::spec::accepts`), which, like
+    /// `spec_valid`, it reads only of capabilities that discovery accepts (`spec::usable`).
     open spec fn accepts(caps: SvmCaps, s: GuestState) -> bool {
-        crate::block::entry::spec::accepts(caps, s)
+        spec::usable(caps) ==> crate::block::entry::spec::accepts(caps, s)
+    }
+
+    /// VMRUN's checks read CR3's bits 63:32 outside long mode, conservatively (hv-hwspec's
+    /// `svm::vmrun::cr3_ok`, #2563).
+    open spec fn cr3_narrow() -> bool {
+        true
+    }
+
+    proof fn lemma_cr0_switch(&self, s: GuestState, t: GuestState) {
+        if spec::usable(self.spec_entry_caps()) {
+            crate::block::entry::proofs::lemma_cr0_switch(self.spec_entry_caps(), s, t);
+        }
     }
 
     open spec fn controls_ok(&self, block: &Block) -> bool {

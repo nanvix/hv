@@ -28,10 +28,8 @@ pub proof fn lemma_valid_splits<H>(r: &Runner<H>, block: Block)
         block.canonical(),
         block.guest().injection is None,
     ensures
-        r.spec_valid(&block) == (r.spec_controls_ok(&block) && accepts(
-            r.spec_entry_caps(),
-            block.guest().state(),
-        )),
+        r.spec_valid(&block) == (r.spec_controls_ok(&block) && (usable(r.spec_entry_caps())
+            ==> accepts(r.spec_entry_caps(), block.guest().state()))),
 {
     if usable(r.spec_entry_caps()) {
         entry::lemma_valid_splits(r.spec_entry_caps(), block);
