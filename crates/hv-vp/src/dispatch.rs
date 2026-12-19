@@ -14,12 +14,18 @@
 //! they give passes the checks too (`latch`); and the host clears the fields' dirty bits, and the
 //! dispatch takes the VMM's event (`take_injection`), only for a dispatch that succeeds
 //! (`Host::took`), whether or not its run enters the VP. So a control block moves to another CPU
-//! only after its old CPU cleared it, and the next dispatch starts it with a launch. All of the
-//! children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the translations that it
-//! cached itself: a dispatch flushes the tag on its CPU unless that CPU last ran this VP, and the
-//! VP's translations there are still current, with no stale mark that a remote TLB flush left for
-//! it, which the dispatch takes (`Directory::take_stale`). So the VP enters with the tag dropped
-//! from the CPU's guest-linear tags (`Processor::linear`) unless the binding finds them current.
+//! only after its old CPU cleared it, and the next dispatch starts it with a launch. A VP runs under
+//! a VP tag (VMX: its VPID): one of its own, which no other VP of its partition has, or the one that
+//! the children's VPs share (`CHILD_VP_TAG`). The flush rule concerns the VP's guest-linear
+//! translations, which a CPU caches under the tag and the partition's nested root together (VMX:
+//! combined mappings, under the VPID and the EPT root; SVM: hv-svm takes an ASID of the CPU's own
+//! for the pair), and uses only where it cached them itself; the guest-physical ones, which VMX
+//! tags with the nested root alone, are T4's flushes' concern. A dispatch flushes the VP's tag on
+//! its CPU unless that CPU last ran this VP, and the VP's translations there are still current,
+//! with no stale mark that a remote TLB flush left for it, which the dispatch takes
+//! (`Directory::take_stale`), and, under the shared tag, no other VP ran on the CPU since. So the
+//! VP enters with its tag dropped from the CPU's guest-linear tags (`Processor::linear`) unless
+//! they're current for it.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
@@ -65,15 +71,15 @@ pub mod latch;
 
 verus! {
 
-/// The VP tag of every child's VP (VMX: their VPID; SVM: hv-svm maps it to an ASID on each CPU). The
-/// root's VPs have their own.
+/// The VP tag that children's VPs share where they have none of their own (VMX: their VPID; SVM:
+/// hv-svm maps it to an ASID on each CPU). The root's VPs have their own.
 pub const CHILD_VP_TAG: u64 = 2;
 
 /// What CPU `cpu` remembers of the children that it ran: the key of the VP that it ran last,
 /// whose translations it may hold under `CHILD_VP_TAG`. A CPU has one binding, which every dispatch
-/// on it takes, so `last` names the last VP that ran on the CPU: the flush decision relies on
-/// that, and a second binding for the same CPU would miss the VPs that ran through the other one
-/// (DispatchVp's glue keeps one binding per CPU, which only that CPU uses).
+/// on it takes, so `last` names the last VP that ran on the CPU: the flush decision for the shared
+/// tag relies on that, and a second binding for the same CPU would miss the VPs that ran through
+/// the other one (DispatchVp's glue keeps one binding per CPU, which only that CPU uses).
 pub struct Binding {
     pub cpu: u64,
     pub last: Option<u64>,
@@ -99,16 +105,26 @@ pub enum Refusal {
 }
 
 impl Binding {
-    /// The CPU may hold translations under `CHILD_VP_TAG` that aren't current for the VP of key
-    /// `key` that last ran on `last_cpu`: a remote TLB flush marked the VP stale (`marked`), or
-    /// another VP ran on it last, or the VP ran elsewhere since, or its registers were set.
-    pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool) -> (s: bool)
+    /// The CPU may hold guest-linear translations under the tag of the VP of key `key`, which last
+    /// ran on `last_cpu`, that aren't current for the VP: a remote TLB flush marked the VP stale
+    /// (`marked`), or the VP ran elsewhere since, or its registers were set, or, under the shared
+    /// tag (`!own`), another VP ran on the CPU last. Under a tag of its own (`own`), the
+    /// guest-linear translations that other VPs cached on the CPU since are none that the VP can
+    /// use: none of its partition's VPs has the tag, and another partition's carry that partition's
+    /// nested root. That needs a tag that no other VP of the partition has; that stays the VP's for
+    /// its life, so that `last_cpu` speaks of the tag that the VP runs under; and that, once the
+    /// tag passes to another VP, each CPU drops its old translations under the tag and the nested
+    /// root before the new VP uses them there: for a nested root that another partition had, the
+    /// retire protocol's purge did so on every CPU before hv reused the root (T4); for a VP created
+    /// again in the slot, whose `last_cpu` is none, its first dispatch on each CPU flushes the tag
+    /// there before it enters. CreateVp gives no VP a tag of its own until its tags meet those.
+    pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool, own: bool) -> (s: bool)
         ensures
-            s == (marked || !(self.last == Some(key) && last_cpu == Some(self.cpu))),
+            s == (marked || !(last_cpu == Some(self.cpu) && (own || self.last == Some(key)))),
     {
-        marked || match (self.last, last_cpu) {
-            (Some(k), Some(c)) => k != key || c != self.cpu,
-            _ => true,
+        marked || match last_cpu {
+            Some(c) => c != self.cpu || !(own || self.last == Some(key)),
+            None => true,
         }
     }
 }
@@ -366,6 +382,37 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     }
 }
 
+/// Flushes the tag of the VP of record `rec`, of slot key `key`, on `cpu`, the CPU that `binding`
+/// describes, where the CPU's guest-linear translations under it may not be current for the VP
+/// (`Binding::stale`, with the VP's stale mark `marked`), and says whether it did: the VP then
+/// enters with its tag dropped from the CPU's guest-linear tags. The tag is the VP's own unless it's
+/// the children's shared one, and an own tag's fast path rests on what `Binding::stale` says such a
+/// tag must be. Its contract names each of the rule's conditions, so that dropping one fails
+/// verification. Its own function, so that `dispatch`'s proof doesn't carry the flush.
+fn flush_stale<P: Processor>(
+    cpu: &mut P,
+    binding: &Binding,
+    key: u64,
+    rec: &Record<P::Block>,
+    marked: bool,
+) -> (stale: bool)
+    ensures
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() == old(cpu).current(),
+        marked ==> stale,
+        rec.last_cpu != Some(binding.cpu) ==> stale,
+        rec.block.guest().vp_tag == CHILD_VP_TAG && binding.last != Some(key) ==> stale,
+        stale ==> !final(cpu).linear().contains(rec.block.guest().vp_tag),
+{
+    let tag = rec.block.vp_tag();
+    let stale = binding.stale(key, rec.last_cpu, marked, tag != CHILD_VP_TAG);
+    if stale {
+        cpu.flush(Flush::Vp(tag));
+    }
+    stale
+}
+
 /// Dispatches the VP that APIC bus `bus` names, in the slot of its directory that the bus selects
 /// (`ApicBus::slot`), on `cpu`, the CPU that `binding` describes and that the bus names too, and
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
@@ -413,6 +460,8 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 /// unchecked. Since the slot's key names its VP in the directory, `binding`, the CPU's only one,
 /// keeps telling apart the VPs that ran on the CPU. A refusal once it holds the VP, but a shut-down
 /// VP's, tells the proofs that it changed nothing of the VP (`Host::unchanged`).
+// Only ghost code reads the flush's `stale`, and plain builds erase ghost code.
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -604,16 +653,14 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         // remote TLB flush that marks the VP later sees the run. A stage B VP that sleeps keeps
         // its mark, as hv-spec's `vp::halt_now` keeps it stale.
         let marked = asleep.is_none() && bus.take_stale();
-        let stale = binding.stale(key, rec.last_cpu, marked);
+        let ghost tag = rec.block.guest().vp_tag;
+        let stale = flush_stale(cpu, binding, key, rec, marked);
         proof {
             // An INIT that applied dropped the VP's translations, as a processor's INIT flushes
             // its TLBs (`latch::latch_hold`), so the flush comes whatever CPU the VP ran on last.
             assert(inited ==> stale);
             // hv-spec's `fresh`: a VP that a remote TLB flush marked enters only after the flush.
             assert(marked ==> stale);
-        }
-        if stale {
-            cpu.flush(Flush::Vp(CHILD_VP_TAG));
         }
         let ghost pre = *rec;
         // The record's XSAVE state is one that the CPUs load: every parked record's is, and the
@@ -627,9 +674,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         }
         proof {
             assert(ok ==> checkable(*rec, caps));
-            // So the VP enters with no guest-linear translation under the children's tag on the
-            // CPU (`Processor::linear`) unless the CPU ran it last and they're still current.
-            assert(stale ==> !cpu.linear().contains(CHILD_VP_TAG));
+            // So the VP enters with no guest-linear translation under its tag on the CPU
+            // (`Processor::linear`) unless the CPU ran it last and they're still current.
+            assert(stale ==> !cpu.linear().contains(tag));
         }
         let (stop, handled, entered, untaken, wake) = match asleep {
             Some(stop) => (stop, 0, false, pic, None),
