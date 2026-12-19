@@ -219,7 +219,7 @@ What the requirements mean here:
 | `hvdrv` build (2026-12-02, owner) | An out-of-tree Rust-for-Linux module built against `kernel-hv-devel` and packaged as `hvdrv-kmod`, with a small C file inside it that only wraps the kernel functions that are macros or inline in C. It includes `hv-abi` through `#[path]`, and `hvdrv` needs no change to `kernel-hv` (§7.3) | An in-tree build inside `kernel-hv`; `hvdrv` in C; a separate C module that exports helpers to a Rust `hvdrv` | As `r4l-module-spike` recommended (`docs/r4l-notes.md`): every gap in 6.18's kernel crate has a small workaround. An in-tree build rebuilds `kernel-hv` for every `hvdrv` change and carries a source patch, and a C `hvdrv` would mirror `hv-abi` in a header that can drift. If `kernel-hv-devel` stops carrying usable Rust artifacts, or `hvdrv` needs a kernel symbol that isn't exported to modules, the build goes back to the owner |
 | Module signing (2026-12-02, owner) | `hvdrv` stays unsigned for now. A later todo signs `hvdrv-kmod` together with `kernel-hv`, before any bare-metal boot with Secure Boot (§7.3) | | `kernel-hv` signs its own modules with a key that its build generates and no package ships. Without Secure Boot, which QEMU and the test machine don't use, an unsigned module loads with a taint; with it, the kernel's lockdown refuses one, but hv boots the root without UEFI, so no lockdown applies under hv (`docs/r4l-notes.md`) |
 | `/dev/hv` interface (2026-12-02, owner) | One open file per VMM, which names its partitions by hv's IDs. Typed ioctls cover whatever owns kernel resources or root frames: partitions, `MAP_GPA` and `UNMAP_GPA` (in bytes; no protect or query ioctls), VPs and their `mmap`ed run pages, `RUN_VP`, VP state, and `GET_INFO`. `MAP_GPA` pins for writing, except that it pins a range that the child gets without write rights for reading alone, if the VMM could make that memory writable itself: private anonymous memory, or a shared memfd or shmem mapping with `VM_MAYWRITE` that isn't sealed. It refuses any other range without write rights, and it checks and pins each batch under one hold of the mmap lock (`pin_user_pages` with `FOLL_LONGTERM`; owner, 2026-12-03, #934's option (c)). One allowlisted `HVCALL` pass-through, encoded with `hv-abi`, carries the value-only calls, such as properties, registers, the CPUID/MSR policy, `AssertInterrupt`, `LogRead`, and `Stats`. `RUN_VP` returns `EINTR` on a signal; an ioctl that makes hypercalls reports in its argument the exact `HV_STATUS` of the one that failed, except `DELETE_PARTITION`, whose teardown can finish after the ioctl returns; and the ioctl type is `0xB9` (§4.9, `docs/hvdrv.md`) | Typed ioctls for every call (KVM style, about 22); a descriptor per partition or VP; always pinning for writing, with `virt_hv` serving read-only ranges from a copy (until 2026-12-03); pinning any range for reading alone | No root frame ever comes from user space: hv validates every value that `HVCALL` passes, and `hvdrv` checks that the partition is the file's. Descriptors per partition or VP would need an anonymous-inode abstraction, which 6.18's kernel crate lacks. Read-only pins keep the guarantee that a child never writes memory that its VMM couldn't, and `hvdrv-module` checked that 6.18 supports them |
-| Child world switch (2026-12-02, owner) | IBPB on both directions of every dispatch, root to child and child to root. In v0, children don't see AMX/XFD, PKS, CET (shadow stacks and IBT), WAITPKG, Intel PT, LBR, or the PMU, so hv switches none of their state, and hv owns CR0.CD/NW and the CR4 enables of KL, CET, PKS, UINTR, and FRED for children (#646), so no child can turn them on. All children share one VPID, and the root keeps its own: a dispatch flushes that VPID on its CPU unless the VP was the last child to run there and, since then, hasn't run elsewhere nor had its registers or state set by a call, and a VP that is deleted and created again counts as new (§4.4) | Fewer barriers, on the argument that the root is already in every child's TCB; a VPID per VP in v0 (`perf-hardening` may revisit it); no VPID for children | IBPB is defense in depth: enhanced IBRS doesn't separate guests, and the root is a guest too. Partitions stay isolated by the EPT-root (EP4TA) tag on every cached guest-physical and combined mapping, and an EPT root is reused only after the retire protocol has invalidated it on every CPU (T4), so a flush-rule bug could only confuse one partition's VPs |
+| Child world switch (2026-12-02, owner) | IBPB on both directions of every dispatch, root to child and child to root. In v0, children don't see AMX/XFD, PKS, CET (shadow stacks and IBT), WAITPKG, Intel PT, LBR, or the PMU, so hv switches none of their state, and hv owns CR0.CD/NW and the CR4 enables of KL, CET, PKS, UINTR, and FRED for children (#646), so no child can turn them on. The root keeps its own VPID, and under VMX each child's VP has one of its own since `perf-hardening` (owner, 2026-12-18, #2398; v0 gave all children one): a dispatch flushes the VP's VPID on its CPU unless the VP last ran there and, since then, hasn't had its registers or state set by a call, and a VP that is deleted and created again counts as new (§4.4) | Fewer barriers, on the argument that the root is already in every child's TCB; a VPID per VP in v0 (`perf-hardening` gave one); no VPID for children | IBPB is defense in depth: enhanced IBRS doesn't separate guests, and the root is a guest too. Partitions stay isolated by the EPT-root (EP4TA) tag on every cached guest-physical and combined mapping, and an EPT root is reused only after the retire protocol has invalidated it on every CPU (T4), so a flush-rule bug could only confuse one partition's VPs |
 | Child CR0 writes with PG (2026-12-03, confirmed by the owner) | hv owns a child's CR0.PG, as it does the root's: every MOV to CR0 that changes PG exits, and hv emulates the whole write as it does the root's, CR0, EFER.LMA with the IA-32e-mode entry control, and a flush of the VP's translations, with no message to the VMM and no v0 limitation (§4.4) | A new ABI message that hands the write to the VMM; refusing such writes as a v0 limitation; leaving PG to the hardware and emulating only writes that change PG together with CD, NW, or NE | It matches hv-spec, where hv handles every CR access. Owning PG let `child-linux-smp` pass: its AP's switch into IA-32e mode now goes through hv's emulation (world-switch, #1025's line) |
 | Root IOAPIC without interrupt remapping (2026-12-02, owner) | `kernel-hv` carries one small, upstream-bound source patch: a locked x2APIC without interrupt remapping falls back to physical mode with APIC IDs ≤ 255. `linux-direct-boot` writes it in `git format-patch` form under `packaging/rpm/kernel-hv/`, it's rebased on each pinned-kernel bump, and the owner submits it upstream. Tests booted the root with `noapic` until it shipped, in `kernel-hv`'s `.hv1` release (#695, #697); the root now boots without it, with its IOAPIC in use (§4.3, §7.3) | Showing the root a recognized hypervisor; a virtual interrupt-remapping unit for the root (possible later); permanent `noapic` | Linux 6.18 crashes in `setup_IO_APIC` on hv's root: its x2APIC-without-remapping path runs only under a recognized hypervisor, and hv hides the hypervisor bit. A recognized hypervisor would break the root's bare-metal behavior, a virtual remapping unit is large, and `noapic` loses the IOAPIC pins above 15, such as GPIO and I2C devices. This one patch relaxes the rule that `kernel-hv` is only a configuration change |
 | Trusted-base approvals (2026-12-02, owner) | The owner delegates routine `docs/TRUSTED.md` additions to the orchestrator, who approves each explicitly: assembly, thin hardware-access wrappers, wiring that only connects verified components, boot glue and the linker layout, external type specifications for plain data, and test-only items. Novel additions still go to the owner: new axioms or library specifications, new or changed hardware models, and trusted code that makes an isolation or security decision by itself. A widened entry is judged by what it adds: routine if the added trust falls in a routine category, the owner's if it adds a new kind of assumption (orchestrator clarification). A PR's "Trusted base" section records the approval, and the owner gets a daily digest of the rows added on `main` (§6.4) | The owner approving every addition | Entries widen as hv's glue grows |
@@ -598,15 +598,24 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - Track launch state (VMLAUNCH vs. VMRESUME) per VMCS. A VMCS may only be loaded on a new CPU after the old CPU
     acknowledges its VMCLEAR.
   - Optimize to lazy cross-CPU VMCLEAR later (`perf-hardening`).
-- **VPIDs** (owner, 2026-12-02): all children share one VPID, and the root keeps its own. A dispatch invalidates
-  the children's VPID on its CPU (INVVPID single-context) unless the VP was the last child to run on that CPU and,
-  since then, hasn't run elsewhere nor had its registers or state set by a call. Such a call can change the VP's
-  paging state (CR3, for example) without the invalidation that the guest's own change would bring, and a VM entry
-  doesn't invalidate either. A VP that is deleted and created again counts as a new one
-  (`docs/architecture/partitions-and-world-switch.md`). Partitions stay isolated by the EPT-root (EP4TA) tag on
-  every cached guest-physical and combined mapping, and an EPT root is reused only after the retire protocol has
-  invalidated it on every CPU (T4). So a bug in the flush rule could only confuse one partition's VPs, never leak
-  across partitions.
+- **VPIDs** (owner, 2026-12-02; `perf-hardening`, 2026-12-18, #2398): the root keeps its own VPID, and under VMX
+  each child's VP has one of its own, which no other VP of its partition has: VP i of partition p takes
+  3 + (p mod 255)·256 + i for its life. v0 first gave all children one VPID, which SVM's children still share, since
+  SVM's processors map it to ASIDs on each CPU. A dispatch invalidates the VP's VPID on its CPU (INVVPID
+  single-context) unless the VP last ran on that CPU and, since then, hasn't had its registers or state set by a
+  call. Such a call can change the VP's paging state (CR3, for example) without the invalidation that the guest's
+  own change would bring, and a VM entry doesn't invalidate either. Other VPs' runs on the CPU meanwhile don't
+  matter, since they cached under other VPIDs or another partition's EPT root; under the shared tag, the dispatch
+  also invalidates it where another VP ran on the CPU last. When a VPID passes to another VP, each CPU drops its old
+  translations under the VPID and the nested root before the new VP uses them there: a VP that is deleted and
+  created again counts as a new one, whose first dispatch on each CPU invalidates its VPID there, and another
+  partition's VPs use a VPID only under their own EPT root, which hv reuses only after the retire protocol has
+  purged it from every CPU (T4) (`docs/architecture/partitions-and-world-switch.md`). Partitions stay isolated by
+  the EPT-root (EP4TA) tag on every cached guest-physical and combined mapping, and an EPT root is reused only after
+  the retire protocol has invalidated it on every CPU (T4). So a bug in the flush rule could only confuse one
+  partition's VPs, never leak across partitions. The invalidations that the VPID per VP saves are measured only
+  nested so far: the bare-metal measurement, and the check that the narrowed rule is enough there, are deferred to
+  v2 (`docs/perf.md`).
 
 ### 4.5 Memory model
 - **Frame ownership table** covering all RAM. States: `Hv`, `Root`, `Shared(Root, P)`, `HvPool` (deposited by
@@ -2069,8 +2078,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `perf-hardening` — Optimizing performance and hardening
 - **Depends on:** `child-tests`
 - **Work:**
-  - A VPID per VP, which T4's reuse rule then covers. v0 gives all children one VPID (§4.4), and the owner
-    rejected per-VP VPIDs for v0 only.
+  - A VPID per VP, which T4's reuse rule then covers: done under VMX (#2398, §4.4). v0 gave all children one VPID,
+    and the owner rejected per-VP VPIDs for v0 only.
   - Lazy cross-CPU VMCLEAR instead of a VMCLEAR on every dispatch.
   - Fewer MSR switches.
   - Exit-latency microbenchmarks (CPUID, port I/O, MMIO, IPI round trips), and Linux-child benchmarks against
@@ -2313,9 +2322,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
    intercept #AC and #DB, and the root uses x2APIC physical destination mode. `hvdrv` is an out-of-tree Rust
    module with a C file inside it, and it stays unsigned for now. `/dev/hv` gives each VMM one open file, with
    typed ioctls for whatever owns kernel resources or root frames, and an allowlisted pass-through for value-only
-   calls. The child world switch issues IBPB in both directions, hides v0's unswitched features, and gives all
-   children one VPID. `kernel-hv` carries one upstream-bound patch, so that Linux sets up the root's IOAPIC with
-   a locked x2APIC and no interrupt remapping (owner).
+   calls. The child world switch issues IBPB in both directions, hides v0's unswitched features, and gives each
+   child's VP a VPID of its own under VMX (`perf-hardening`; v0 gave all children one). `kernel-hv` carries one
+   upstream-bound patch, so that Linux sets up the root's IOAPIC with a locked x2APIC and no interrupt remapping
+   (owner).
 
 ### 11.2 Verify early (owner todo in parentheses)
 - A QEMU 11.2 Windows build exists (installer `20261130` or later), or an MSYS2 build of master works
@@ -2362,10 +2372,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   on it after its start-up timeout. A rep call's time bound is a TSC deadline about 50 µs after the exit, or 1 ms
   under another hypervisor (2026-12-03) (`docs/architecture/hypercall-interface.md`, and §4.8). The root uses
   x2APIC physical destination mode, from `x2apic_phys`, which hv appends to its command line (2026-12-02, §4.3).
-  v0 uses VPIDs: all children share one,
-  with a per-CPU flush rule, and the root keeps its own (owner, 2026-12-02, §4.4). An NMI that arrives while a
-  child runs ends the dispatch, since hv owns the physical NMIs: hv serves the requests that its kicks carry, and
-  an NMI that none explains becomes a pending virtual NMI of the root (2026-12-02, §4.3,
+  hv uses VPIDs: each child's VP has one of its own under VMX (`perf-hardening`; v0's children shared one), with
+  a per-CPU flush rule, and the root keeps its own (owner, 2026-12-02 and 2026-12-18, §4.4). An NMI that arrives
+  while a child runs ends the dispatch, since hv owns the physical NMIs: hv serves the requests that its kicks
+  carry, and an NMI that none explains becomes a pending virtual NMI of the root (2026-12-02, §4.3,
   `docs/architecture/partitions-and-world-switch.md`). hv never intercepts the root's WBINVD, on any platform,
   while INVD always exits and runs as WBINVD; the root's virtual MTRRs are partition-wide, one shadow, since Linux
   programs the same MTRRs on every CPU (`root-vmx`, §4.3). A root access to the hidden IOMMU registers, or to hv's
