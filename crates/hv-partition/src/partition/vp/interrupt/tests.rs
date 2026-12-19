@@ -55,7 +55,7 @@ impl SetupInterrupts for Directory {
 }
 
 impl FinalizedInterrupts for Directory {
-    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<Scanned>) {
+    fn scan_interrupt(&mut self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<Scanned>) {
         let scan = SCAN.take().expect("unexpected finalized scan");
         assert_eq!(
             (p, cpu, fields(q)),
