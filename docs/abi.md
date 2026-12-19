@@ -879,10 +879,10 @@ the platform (from 0 seconds, which resets at once, to 65,535; 30 unless `hv.tom
 firmware's memory map at ExitBootServices; the firmware tables (ACPI, SMBIOS); the GOP framebuffer; the memory that
 hvloader reserved for hv, hv's deposit-pool limit, the most partitions that hv hosts, the root's included (from 1 to
 16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; the
-root's payloads (kernel, initramfs, command line); and development-only settings that weaken hv's protections, all
-clear by default (`unsafe_vtd_without_catch_all` and `unsafe_unlocked_platform` in `hv.toml`). hv rejects a record
-whose magic or version it doesn't
-know.
+root's payloads (kernel, initramfs, command line); development-only settings that weaken hv's protections, all
+clear by default (`unsafe_vtd_without_catch_all` and `unsafe_unlocked_platform` in `hv.toml`); and settings that choose
+how hv runs, all clear by default too: whether every hardware thread runs a root vCPU (`smt` in `hv.toml`). hv rejects
+a record whose magic or version it doesn't know.
 
 The persistent log region is 17 pages of RAM that keep hv's log across a warm reset
 ([crash diagnostics](architecture/crash-diagnostics.md)), or an empty range (size 0) when hvloader couldn't claim

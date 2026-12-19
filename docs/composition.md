@@ -52,7 +52,7 @@ that stays unproven; see each path's "Nothing checks".
     which every QEMU scenario sets but `platform-locks`. SMRR must cover TSEG, and each AP's SMRR must match the
     bootstrap processor's (#1265);
   - the CPUs that run guests (`guest_cpus`) are the root CPUs above, as `sipi::root_cpus` counts them, and with SMT
-    off (`smt`, off unless enabled explicitly, which hv's boot doesn't do yet, #2399), no two of them are threads of
+    off (`smt`, off unless `hv.toml` enables it, which BootInfo's settings carry), no two of them are threads of
     one core (`invariant::threads`, #2521). `cores` maps every listed CPU to its core, the parked siblings included,
     and the clause constrains only the CPUs that run guests, so it holds on SMT hardware: hv lists each core's first
     thread, by the SMT field of the x2APIC ID, before every sibling, and runs guests only on those (or only on the

@@ -6,8 +6,9 @@
 //! same address there.
 //!
 //! The bootstrap processor lists the CPUs once, before it starts the others: itself first, then
-//! the MADT's other enabled processors that run root vCPUs, then the SMT siblings, each group in
-//! the MADT's order. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*.
+//! the MADT's other enabled processors that run root vCPUs with SMT off, then the SMT siblings,
+//! which run root vCPUs too with SMT on, each group in the MADT's order. A CPU's index is its place
+//! in the list, so root vCPU *i* runs on CPU *i*.
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
@@ -36,7 +37,7 @@ pub use hv_smp::topology::MAX_CPUS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     /// It runs a root vCPU: it's the bootstrap processor, or the first hardware thread of
-    /// another core.
+    /// another core, or, with SMT on, any CPU.
     Root,
     /// It's parked in hv for good: another hardware thread of a core, since SMT is off, or any CPU
     /// but the bootstrap processor where CPUID doesn't give the topology.
@@ -343,15 +344,17 @@ pub unsafe fn adopt_stacks() {
 }
 
 /// Lists the MADT's other enabled processors after the bootstrap processor, each once and at most
-/// [`MAX_CPUS`] in all, with their roles: `hv_smp::topology::list` decides. Returns how many more
+/// [`MAX_CPUS`] in all, with their roles, where `smt` says whether SMT is on:
+/// `hv_smp::topology::list` and `hv_smp::topology::runs_root_smt` decide. Returns how many more
 /// processors there were.
 ///
 /// # Safety
 ///
 /// The bootstrap processor calls this once, after [`install_bsp`] and before it starts any AP.
-pub unsafe fn list(madt: &Madt) -> usize {
+pub unsafe fn list(madt: &Madt, smt: bool) -> usize {
     let (bsp, bits) = (apic_id(), thread_bits());
-    if bits.is_none() {
+    // With SMT on, every CPU runs a root vCPU, whatever the topology.
+    if bits.is_none() && !smt {
         error!("{NoSmtLevel}");
     }
     // The boot pool never frees, so the vector takes its full size at once rather than growing.
@@ -368,18 +371,19 @@ pub unsafe fn list(madt: &Madt) -> usize {
             let cpu = &raw mut (*cpus)[index];
             (*cpu).index = index as u32;
             (*cpu).apic_id = id;
-            (*cpu).role = role(id, bsp, bits);
+            (*cpu).role = role(id, bsp, bits, smt);
         }
     }
     COUNT.store(count, Ordering::Release);
     more
 }
 
-/// The role of the CPU whose x2APIC ID is `id`, where the bootstrap processor's is `bsp` and the
-/// low `bits` bits, if CPUID gives them, number a core's threads: `hv_smp::topology` decides, and
-/// proves that no two CPUs that may be threads of one core both run a root vCPU.
-fn role(id: u32, bsp: u32, bits: Option<u32>) -> Role {
-    if topology::runs_root_with(id, bsp, bits) {
+/// The role of the CPU whose x2APIC ID is `id`, where the bootstrap processor's is `bsp`, the low
+/// `bits` bits, if CPUID gives them, number a core's threads, and `smt` says whether SMT is on:
+/// `hv_smp::topology` decides, and proves that with SMT off, no two CPUs that may be threads of one
+/// core both run a root vCPU.
+fn role(id: u32, bsp: u32, bits: Option<u32>, smt: bool) -> Role {
+    if topology::runs_root_smt(id, bsp, bits, smt) {
         Role::Root
     } else {
         Role::Sibling

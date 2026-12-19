@@ -22,6 +22,7 @@ fn boot_info() -> BootInfo {
         entry: Default::default(),
         root: Default::default(),
         unsafe_settings: Default::default(),
+        settings: Default::default(),
     }
 }
 
