@@ -36,9 +36,9 @@ pub struct Boot {
     pub bsp: u32,
     /// The low x2APIC ID bits that number a core's threads, if CPUID gives them.
     pub thread_bits: Option<u32>,
-    /// Whether SMT is on (hv-spec's `Platform::smt`), which takes an explicit opt-in: then every CPU
-    /// that hv lists runs a root vCPU, siblings included (hv-smp's `topology::spec::runs_root_smt`).
-    /// hv's boot leaves it off.
+    /// Whether SMT is on (hv-spec's `Platform::smt`), which takes an explicit opt-in: then every
+    /// CPU that hv lists has the root role, siblings included (hv-smp's
+    /// `topology::spec::runs_root_smt`). hv's boot leaves it off.
     pub smt: bool,
     /// The physical core of each CPU (hv-spec's `Platform::cores`).
     pub cores: Map<CpuId, nat>,
