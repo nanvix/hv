@@ -97,13 +97,14 @@ classifies the next such stop if one recurs. #2590 seeks a reproducer without hv
 
 **QEMU's AMD IOMMU.** Since QEMU 10.2, `amd-iommu` translates an emulated device's DMA only with `dma-remap=on`, which
 xtask sets, and only once software has invalidated the device's device table entry (INVALIDATE_DEVTAB_ENTRY), which an
-INVALIDATE_IOMMU_ALL doesn't do there. Earlier QEMUs have no `dma-remap`, so every scenario with an AMD IOMMU needs
-10.2 or later. hv needs no such invalidation on hardware, where the INVALIDATE_IOMMU_ALL of its bring-up covers every
-entry, so it sends one only with test-dma, for edu (`hooks::dma::remap`, hv-iommu's `AmdVi::invalidate_entry`). The
-translation then needs a QEMU that walks hv's large pages. QEMU 10.2.0 to 10.2.3, 11.0.0, and 11.0.1 walk an entry
-that maps a 2 MiB page with Next Level 0, as hv's identity domain writes them, as a 4 KiB page, and one that maps a
-1 GiB page as a 2 MiB page, so a DMA into the large page reaches its first 4 KiB or 2 MiB, without a fault, until QEMU
-commit 786550e2d3 (in 10.2.4, 11.0.2, and 11.1).
+INVALIDATE_IOMMU_ALL doesn't do there. `tests/probes/amdvi-devtab/repro.py` shows it without hv, over QEMU's qtest
+protocol ([#2329](https://github.com/nanvix/hv/issues/2329)). Earlier QEMUs have no `dma-remap`, so every scenario
+with an AMD IOMMU needs 10.2 or later. hv needs no such invalidation on hardware, where the INVALIDATE_IOMMU_ALL of its
+bring-up covers every entry, so it sends one only with test-dma, for edu (`hooks::dma::remap`, hv-iommu's
+`AmdVi::invalidate_entry`). The translation then needs a QEMU that walks hv's large pages. QEMU 10.2.0 to 10.2.3,
+11.0.0, and 11.0.1 walk an entry that maps a 2 MiB page with Next Level 0, as hv's identity domain writes them, as a
+4 KiB page, and one that maps a 1 GiB page as a 2 MiB page, so a DMA into the large page reaches its first 4 KiB or
+2 MiB, without a fault, until QEMU commit 786550e2d3 (in 10.2.4, 11.0.2, and 11.1).
 There, the dma case's first copy fails whenever the payloads' layout leaves its pages in a 2 MiB page that no earlier
 deposit has split. So xtask refuses a scenario with an AMD IOMMU and test-dma on those QEMUs, among them Ubuntu
 26.04's 10.2.1, which the KVM lane's Intel jobs run; its AMD jobs run 11.2 ([CI](ci.md#the-amd-jobs-qemu)). QEMU's
