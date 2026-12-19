@@ -3422,6 +3422,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
 } // verus!
 
-// Last in the crate, so that Verus orders the declarations that the port's other proofs share as
-// it did before the scan: the order perturbs those proofs (#2487).
+// Last in the crate: Verus orders a module's declarations by a walk of the crate's call graph, and
+// the scan's specs, declared any earlier, moved the declarations of the port's other proofs enough
+// to break `set_page_msrs` (#2487). Declared last, they move fewer, and those proofs stay well
+// under 70% of their budget.
 pub mod scan;
