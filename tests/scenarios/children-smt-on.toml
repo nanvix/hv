@@ -1,0 +1,74 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Two minimal Linux children at once with SMT on (docs/PLAN.md section 9.4, `perf-hardening`;
+# docs/hvctl.md, "Core scheduling"): hv.toml sets `smt`, so every hardware thread of QEMU's two
+# cores of two threads each runs a root vCPU, and the root brings the SMT siblings online. The
+# root's command line starts child-linux/driver.sh from hv's ESP, which checks that the root runs
+# on SMT siblings, then creates and starts minimal-1 and minimal-2 through hvctl, each in its own
+# OpenVMM, from child-linux/concurrent.toml, as child-linux-concurrent does. Once both are up, it
+# checks with util-linux's coresched that each VMM's threads, its VP threads among them, share one
+# core-scheduling cookie, which hvctl gave it, and that the two VMMs' cookies differ: the cookies'
+# assignment, not how the siblings run, which on real siblings is a physical check (#2111). Then
+# `hvctl stop` stops each one. It ends the run through isa-debug-exit with 0x72 ("r"), or 0x66
+# ("f") after a line that says what failed.
+#
+# This needs what child-linux needs, and VT-x: it runs on the KVM lane's Intel jobs.
+timeout-secs = 600
+# Under KVM, the driver waits twice as long for the children (child-linux/timeouts-kvm-short.sh).
+kvm-timeout-secs = 900
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# Two cores of two threads each, and a NIC, so that the root's boot doesn't wait for
+# systemd-networkd-wait-online to time out.
+qemu-args = [
+    "-smp",
+    "cores=2,threads=2",
+    "-netdev",
+    "user,id=net0",
+    "-device",
+    "virtio-net-pci,netdev=net0",
+]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts.sh"
+'hv-test/concurrent.toml' = "tests/scenarios/child-linux/concurrent.toml"
+'child/vmlinuz' = "target/images/minimal/vmlinuz"
+'child/initramfs.img' = "target/images/minimal/initramfs.img"
+
+[esp.kvm-files]
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm-short.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh children-smt-on'\""
+smt = true
+
+[serial]
+com1 = [
+    "hv: warning: hv.toml's smt is set: every hardware thread runs a root vCPU",
+    "hv: 4 CPUs, SMT on: each runs a root vCPU",
+    "hv: starting the root",
+]
+# The children's consoles interleave, so the markers after the starts are the driver's.
+com2 = [
+    "hv-test: children-smt-on: the root booted",
+    "hv-test: children-smt-on: /dev/hv is there",
+    "hv-test: children-smt-on: the root runs on SMT siblings",
+    "hv-test: children-smt-on: started minimal-1",
+    "hv-test: children-smt-on: started minimal-2",
+    "hv-test: children-smt-on: minimal-1 is up",
+    "hv-test: children-smt-on: minimal-2 is up",
+    "hv-test: children-smt-on: minimal-1's threads share a cookie of their own",
+    "hv-test: children-smt-on: minimal-2's threads share a cookie of their own",
+    "hv-test: children-smt-on: 2 children run at once",
+    "hv-test: children-smt-on: stopped minimal-1",
+    "hv-test: children-smt-on: stopped minimal-2",
+    "hv-test: children-smt-on: passed",
+]
