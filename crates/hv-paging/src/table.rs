@@ -443,11 +443,17 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         Ok(table)
     }
 
-    /// The physical address of the root table.
+    /// The physical address of the root table, which lies below `max_phys`, as every table does.
     pub fn root(&self) -> (root: u64)
         ensures
             root == self.spec_root(),
+            self.wf() ==> root % 0x1000 == 0 && root < self.spec_max_phys(),
     {
+        proof {
+            if self.wf() {
+                assert(self.node_ok(self.root));
+            }
+        }
         self.root
     }
 
@@ -2086,73 +2092,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 }
                 assert(pre.keeps_links(self.contents()));
                 pre.lemma_keeps(self.contents());
-                // Until the link, every memory holds the tables as they were, and the frame that
-                // they don't link yet: adopted, then filled.
-                let n = pre.history().len();
                 assert(allocated.remove(child) =~= pre.contents());
-                assert forall|k: int|
-                    n <= k < self.history().len() - 1 implies pre.contents().submap_of(
-                    #[trigger] self.history()[k],
-                ) by {
-                    assert(self.history()[k] == filled[k]);
-                    if k == n {
-                        assert(filled[k] == adopted[k]);
-                    }
-                }
-                assert forall|k: int| 0 <= k < n implies #[trigger] self.history()[k]
-                    == pre.history()[k] by {
-                    assert(filled[k] == adopted[k]);
-                }
-                assert(self.history().subrange(0, n as int) =~= pre.history());
-                // Each change but the link only adds or fills the new frame; the link keeps the
-                // tables.
-                if pre.synced() {
-                    let h = self.history();
-                    assert forall|k: int|
-                        n - 1 <= k < h.len() - 1 implies #[trigger] spec::step_ok::<F>(
-                        h,
-                        k,
-                        pre.spec_root(),
-                        pre.spec_levels() as nat,
-                        pre.spec_max_leaf() as nat,
-                        pre.spec_max_phys(),
-                    ) by {
-                        if k < h.len() - 2 {
-                            if k == n - 1 {
-                                assert(h[k] == pre.history()[k]);
-                            }
-                            pre.lemma_step_supermap(h, k);
-                        } else {
-                            pre.lemma_step_core(*self, h, k);
-                        }
-                    }
-                    proofs::lemma_disciplined_extend::<F>(
-                        pre.history(),
-                        n - 1,
-                        h,
-                        pre.spec_root(),
-                        pre.spec_levels() as nat,
-                        pre.spec_max_leaf() as nat,
-                        pre.spec_max_phys(),
-                    );
-                    // Adopting `child` adds it, and filling it and linking it keep the frames.
-                    assert forall|j: int| n - 1 <= j < h.len() - 1 implies #[trigger] h[j].dom()
-                        <= h[j + 1].dom() by {
-                        if j == n - 1 {
-                            assert(h[j] == pre.history()[j]);
-                            assert(h[j + 1] == allocated) by {
-                                assert(filled[j + 1] == adopted[j + 1]);
-                            }
-                        } else if j < filled.len() - 1 {
-                            assert(h[j] == filled[j] && h[j + 1] == filled[j + 1]);
-                            if j == n {
-                                assert(filled[j] == adopted[j]);
-                            }
-                        } else {
-                            assert(h[j] == filled[j] && h[j + 1] == self.contents());
-                        }
-                    }
-                }
+                pre.lemma_steps_link(*self, child, allocated, adopted, filled);
             }
         }
         Ok(())

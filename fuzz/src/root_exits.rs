@@ -9,7 +9,9 @@
 //!   EBX, ECX, and EDX, and RDMSR's in EDX:EAX, zero-extended; IN's in AL or AX, or zero-extended
 //!   in EAX. hv moves RIP past the instruction, wrapping at 32 bits outside 64-bit mode, ends the
 //!   STI or MOV SS blocking, makes the single-step trap pending under RFLAGS.TF without
-//!   IA32_DEBUGCTL.BTF, and clears RFLAGS.RF;
+//!   IA32_DEBUGCTL.BTF, and clears RFLAGS.RF. TF and BTF count as they were before the
+//!   instruction, as the SDM says of TF (Vol. 3B §18.3.1.4), so a WRMSR to IA32_DEBUGCTL steps by
+//!   the BTF that it replaces; which BTF the hardware uses is one of #2073's checks;
 //! - CPUID takes EAX and ECX, XSETBV ECX and EDX:EAX, WRMSR EDX:EAX, and OUT AL, AX, or EAX;
 //! - a fault leaves RIP on the instruction and sets RFLAGS.RF: #GP with error code 0, or none in
 //!   real mode, and #UD;
@@ -21,8 +23,9 @@
 //!   IA32_EFER.LMA becomes LME ANDed with PG. NW goes to CR0's read shadow only, with PE and PG,
 //!   where the root reads it back: the CPU never has it, since with CD it would stop the caches'
 //!   coherency (SDM Vol. 3A, table 12-5). It raises #GP where the processor does, and where it
-//!   would clear NE, which VMX operation fixes; a switch to PAE paging resets the platform, and a
-//!   write that toggles PG has hv flush the VP's translations. LMSW loads PE, MP, EM, and TS, but
+//!   would clear NE, which VMX operation fixes; a write that would leave the root in PAE paging,
+//!   switching to it or keeping it, resets the platform, and a write that toggles PG has hv flush
+//!   the VP's translations. LMSW loads PE, MP, EM, and TS, but
 //!   never clears PE;
 //! - a CR4 write that exits raises #GP, and any other control-register access that exits resets
 //!   the platform;
@@ -156,13 +159,13 @@ struct Policies {
     io: Ports,
     xcr0: u64,
     supported: u64,
-    discovery: [[u32; 4]; 6],
+    discovery: [[u32; 4]; 7],
     halt_state: bool,
 }
 
 /// An exit: the RAX, RCX, and RDX that the root sets first, if it sets them, what exits, the
-/// instruction's length, and what the CPU answers: CPUID's results, whether it takes a WRMSR, and
-/// what an IN reads.
+/// instruction's length, and what the CPU answers: CPUID's results, whether it takes a WRMSR or a
+/// RDMSR, which reads CPUID's EDX:EAX, and what an IN reads.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
 struct Step {
     operands: Option<[u64; 3]>,
@@ -171,6 +174,13 @@ struct Step {
     native: [u32; 4],
     taken: bool,
     input: u32,
+}
+
+impl Step {
+    /// What a RDMSR that the CPU takes reads: CPUID's EDX:EAX.
+    fn read(&self) -> u64 {
+        (u64::from(self.native[3]) << 32) | u64::from(self.native[0])
+    }
 }
 
 /// What exits: CPUID, XSETBV, one of `EVENTS` or of `INSTRUCTIONS`, mod their number, a
@@ -265,6 +275,7 @@ impl Policies {
         Policy {
             cpuid: self.cpuid.cpuid(),
             msr: self.msr.env(),
+            msr_config: self.msr.config(),
             io: self.io.config(),
             xcr0: self.xcr0 & self.supported,
             discovery,
@@ -320,10 +331,12 @@ impl Kind {
 enum Call {
     Cpuid(u32, u32),
     WriteMsr(u32, u64),
+    ReadMsr(u32),
     Xsetbv(u64),
     Wbinvd,
     In(u16, u32),
     Out(u16, u32, u32),
+    Config(u16, u32, Option<u32>),
 }
 
 /// The CPU under the root VP: it answers as the step says, records what hv asks of it, and asserts
@@ -344,6 +357,11 @@ impl Platform for Cpu<'_> {
     fn write_msr(&mut self, msr: u32, value: u64) -> bool {
         self.calls.push(Call::WriteMsr(msr, value));
         self.step.taken
+    }
+
+    fn read_msr(&mut self, msr: u32) -> Option<u64> {
+        self.calls.push(Call::ReadMsr(msr));
+        self.step.taken.then(|| self.step.read())
     }
 
     fn xsetbv(&mut self, value: u64) {
@@ -371,6 +389,15 @@ impl Platform for Cpu<'_> {
     fn port_out(&mut self, port: u16, size: u32, value: u32) {
         assert!(matches!(size, 1 | 2 | 4), "OUT of {size} bytes");
         self.calls.push(Call::Out(port, size, value));
+    }
+
+    fn config_port(&mut self, port: u16, size: u32, write: Option<u32>) -> u32 {
+        assert!(
+            matches!(size, 1 | 2 | 4),
+            "configuration access of {size} bytes"
+        );
+        self.calls.push(Call::Config(port, size, write));
+        self.step.input
     }
 }
 
@@ -482,7 +509,7 @@ fn model(vp: &mut Vp, info: ExitInfo, p: &Policy, step: &Step) -> (Next, Vec<Cal
     match info.exit {
         Exit::Cpuid => {
             let (leaf, subleaf) = (rax as u32, vp.reg(Reg::Gpr(1)) as u32);
-            let (r, calls) = if (0x4000_0000..0x4000_0006).contains(&leaf) {
+            let (r, calls) = if (0x4000_0000..0x4000_0007).contains(&leaf) {
                 (p.discovery[(leaf - 0x4000_0000) as usize], vec![])
             } else {
                 let [eax, ebx, ecx, edx] = step.native;
@@ -552,8 +579,9 @@ fn model(vp: &mut Vp, info: ExitInfo, p: &Policy, step: &Step) -> (Next, Vec<Cal
 /// (SDM Vol. 2B, MOV, and Vol. 3A, on IA-32e mode): #GP for a reserved bit, PG without PE, NW
 /// without CD, IA-32e mode activated without CR4.PAE, from 64-bit code, or with a 16-bit TSS, PG
 /// cleared in 64-bit mode or under CR4.PCIDE, or WP cleared under CR4.CET, and for NE cleared,
-/// since VMX operation fixes it. A switch to PAE paging resets the platform. Any other write
-/// completes, and hv flushes the VP's translations if it toggles PG.
+/// since VMX operation fixes it. A write that would leave the root in PAE paging, switching to it
+/// or keeping it, resets the platform. Any other write completes, and hv flushes the VP's
+/// translations if it toggles PG.
 fn mov_to_cr0(vp: &mut Vp, len: u8, gpr: u8) -> Next {
     let (cr0, cr4, efer) = (vp.reg(Reg::Cr0), vp.reg(Reg::Cr4), vp.reg(Reg::Efer));
     let cs_l = vp.reg(Reg::Attributes(Segment::Cs)) & CS_L != 0;
@@ -575,13 +603,13 @@ fn mov_to_cr0(vp: &mut Vp, len: u8, gpr: u8) -> Next {
     if gp {
         return vp.fault(13, true);
     }
-    if !paging && set(PG) && cr4 & PAE != 0 && efer & LME == 0 {
+    if set(PG) && cr4 & PAE != 0 && efer & LME == 0 {
         return Next::Reset;
     }
     vp.complete(len);
     let cr0 = (value & CR0_BITS) | ET;
     vp.set(Reg::Cr0, cr0 & !NW);
-    vp.cr0_shadow = cr0 & (PE | NW | PG);
+    vp.cr0_shadow = cr0 & (PE | NE | NW | PG);
     let lma = if efer & LME != 0 && set(PG) { LMA } else { 0 };
     vp.set(Reg::Efer, (efer & !LMA) | lma);
     if set(PG) == paging {
@@ -639,10 +667,10 @@ fn model_msr(
     p: &Policy,
     step: &Step,
 ) -> (Next, Vec<Call>) {
-    if !msr::exits(m, value.is_some()) {
+    if !msr::exits(m, value.is_some(), &p.msr_config) {
         return (Next::Other, vec![]);
     }
-    match msr::handle(m, value, &p.msr) {
+    match msr::handle(m, value, &p.msr, &p.msr_config) {
         msr::Outcome::Value(v) => {
             vp.set(Reg::Gpr(0), v & 0xffff_ffff);
             vp.set(Reg::Gpr(2), v >> 32);
@@ -654,8 +682,8 @@ fn model_msr(
             (ENTER, vec![])
         }
         msr::Outcome::DebugCtl(v) => {
-            vp.set(Reg::DebugCtl, v);
             vp.complete(len);
+            vp.set(Reg::DebugCtl, v);
             (ENTER, vec![])
         }
         msr::Outcome::WriteMsr(v) => {
@@ -666,6 +694,17 @@ fn model_msr(
                 vp.fault(13, true)
             };
             (next, vec![Call::WriteMsr(m, v)])
+        }
+        msr::Outcome::ReadMsr => {
+            let next = if step.taken {
+                vp.set(Reg::Gpr(0), step.read() & 0xffff_ffff);
+                vp.set(Reg::Gpr(2), step.read() >> 32);
+                vp.complete(len);
+                ENTER
+            } else {
+                vp.fault(13, true)
+            };
+            (next, vec![Call::ReadMsr(m)])
         }
         msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, vec![]),
         // Only a write gets here: the policy leaves the ICR's reads native.
@@ -699,6 +738,13 @@ fn model_io(
     match io::handle(port, size, value, string, &p.io) {
         io::Outcome::Gp => (vp.fault(13, true), vec![]),
         _ if string => (Next::Other, vec![]),
+        io::Outcome::Config => {
+            if value.is_none() {
+                vp.set(Reg::Gpr(0), into(step.input));
+            }
+            vp.complete(len);
+            (ENTER, vec![Call::Config(port, size, value)])
+        }
         io::Outcome::Value(v) => {
             vp.set(Reg::Gpr(0), into(v));
             vp.complete(len);

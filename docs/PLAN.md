@@ -33,7 +33,8 @@ Open the repository root as the new session's workspace; this file is already th
 3. ~~Choose the GitHub owner, repository name, and visibility.~~ Done: public `nanvix/hv`.
 4. Bare metal: no hv boots on the development laptop (decision 2026-12-01). Bare-metal work targets a dedicated
    test machine, which still needs to be provided. Before any bare-metal step there, confirm that booting a
-   custom hypervisor is allowed (§3.3), and have any disk-encryption recovery key at hand.
+   custom hypervisor is allowed (§3.3), and have any disk-encryption recovery key at hand. Physical runs are
+   deferred to v2 (owner, 2026-12-18; §2.2), so no bare-metal step comes before then.
 
 ### 0.3 Session setup for the agent
 1. Use the repository root as the session workspace. It already holds this file as `docs/PLAN.md`; run
@@ -55,9 +56,11 @@ Open the repository root as the new session's workspace; this file is already th
 - Pin every external version in one file, `tools/versions.toml` (§7.2).
 - Linux-side artifacts build only inside the pinned Docker image. Everything else builds natively on Windows.
 - Never commit disk images, ISOs, or other large binaries. They live under `target\` or a cache directory.
-- **Bare metal** runs only on the dedicated test machine, never on the development laptop. Ask the user before every
-  firmware change, boot-order change, or boot of hv there, and never mount its internal disk read-write from the
-  hv root.
+- **Bare metal** runs only on the dedicated test machine, never on the development laptop. Ask the owner before every
+  firmware change or boot-order change there. hv's boots there need one standing approval per iteration, which the
+  owner gives on that iteration's plan and image (2026-12-04, `docs/bare-metal.md`). Never mount the machine's
+  internal disk read-write from the hv root. Physical runs are deferred to v2 (owner, 2026-12-18), and no iteration
+  is authorized before then.
 - There is no self-hosted CI runner (decision 2026-12-01). QEMU/WHPX scenarios run locally through
   `cargo xtask qemu`.
 
@@ -230,7 +233,8 @@ What the requirements mean here:
 | Physical NMIs (2026-12-02) | hv owns them, because its kicks are NMIs: every guest that hv enters, the root and children alike, runs with NMI exiting and virtual NMIs, and capability discovery refuses a CPU without virtual NMIs. The window from a per-CPU gate check to VM entry is a restartable sequence that hv's NMI handler rewinds, so a kick that hv acknowledges in host mode just before an entry can't be lost (§4.3) | Closing that window with the VMX-preemption timer, which nested VMX lacks, or with interrupt-window exits, which never fire for an AP in `cli; hlt` | Orchestrator ruling from the review of #572 and #575. NMI-window exiting stays an optional optimization. The window is trusted assembly with a `docs/TRUSTED.md` entry, and its protocol is verified abstractly; Linux and Xen use the same pattern |
 | The root's CR0.PE and CR0.PG (2026-12-02) | hv owns them on every machine: only a MOV to CR0 that toggles one of them, or an LMSW that sets PE, exits, and hv applies it as the processor would, with the IA-32e-mode entry control following EFER.LMA. A switch to legacy PAE paging resets the platform (§4.3) | Owning them only under nesting; leaving CR0 to the hardware | Under WHPX, a root AP's `mov cr0` that sets PG with EFER.LME set kills the VP at L0 unless hv intercepts it. One KVM-style path serves bare metal and nesting, and with it the SMP root payload passes under WHPX (509 tests, 4 PKU skips). Orchestrator ruling on #684 and #685 |
 | Nested HLT activity state (2026-12-02) | hv resumes a halted vCPU in the HLT activity state only when no hypervisor runs below it (CPUID.1:ECX[31] clear). Under nesting, a halted root vCPU re-enters active past its HLT, and the root's idle loop spins through HLT exits (§4.3, §7.5) | Resuming in that state wherever `IA32_VMX_MISC` bit 6 advertises it (the 2026-12-01 fallback); probing each CPU at VMXON | WHPX fails every VM entry in that state as invalid guest state (exit reason 0x80000021). A probe would rely on a failed entry being harmless and would need a scratch VMCS on every CPU. Only development and test runs spin, and bare metal keeps the HLT state (#614) |
-| Root PAUSE exits under nesting (2026-12-03) | When CPUID reports a hypervisor, the root runs with plain PAUSE exiting, since WHPX offers no PAUSE-loop exiting: an interrupt reaches a running root vCPU only at its next exit to hv, and Linux's busy loops spin on PAUSE (§4.3, §7.5) | An NMI kick after hv forwards a root IPI (#834, closed as superseded), which doesn't help a polling CPU; making the root exit on external interrupts under nesting, with hv injecting them | With `idle=poll`, `root-azurelinux` passed 15 of 15 runs with PAUSE exits and stalled in all 8 without them. The root's interrupt model is unchanged |
+| Root PAUSE exits under nesting (2026-12-03; KVM, 2026-12-06) | When CPUID reports a hypervisor, the root runs with plain PAUSE exiting, since WHPX offers no PAUSE-loop exiting: an interrupt reaches a running root vCPU only at its next exit to hv, and Linux's busy loops spin on PAUSE (§4.3, §7.5). Under KVM (CPUID 4000_0000H's "KVMKVMKVM"), which delivers such an interrupt at once, it doesn't, and a hypervisor that hv doesn't know keeps it (orchestrator, 2026-12-06, on the KVM lane's trial) | An NMI kick after hv forwards a root IPI (#834, closed as superseded), which doesn't help a polling CPU; making the root exit on external interrupts under nesting, with hv injecting them | With `idle=poll`, `root-azurelinux` passed 15 of 15 runs with PAUSE exits and stalled in all 8 without them. The root's interrupt model is unchanged |
+| The root's TPR writes under nested SVM (2026-12-08, orchestrator, provisionally, pending the owner) | Under SVM and a hypervisor other than KVM (the PAUSE row's test), hv makes the root's x2APIC TPR writes for it on the same CPU; the root's other x2APIC accesses stay native, except the ICR's writes, which hv emulates, and its TPR writes stay native on bare metal and under KVM. WHPX's nested SVM never completes the root's own TPR write, which Linux makes as each CPU starts (#2129) | Intercepting every x2APIC write but the ICR's, which costs an exit for each EOI; intercepting none, which leaves a Linux root under SVM stalled under WHPX | One exit per CPU start. A departure, under nesting only, from the owner's rule that hv intercepts only the ICR (2026-12-01). Under WHPX only, the root's native TPR reads don't see hv's writes; Linux reads its TPR only to write it |
 | Table-backed large mappings (2026-12-02) | Protect and unmap rewrite the 512 entries one at a time. While a protect that widens rights runs, a child's EPT violation can therefore be spurious: hv's child exit path re-checks the current EPT and resumes the VP when it now allows the access, instead of reporting the violation to the VMM (§4.5) | An atomic swap to a new table | A swap would need a pool frame, and protect can't fail. Every translation is the old one or the new one, so T4 holds after the final invalidation. As `ept-manager` recommended on #578 |
 | Root security policies (2026-12-02, owner) | MSRs are default-deny: a root access to an MSR outside hv's reviewed table (about 70 ranges) gets #GP. A root triple fault, or a root EPT violation (an access to hv's frames or the IOMMU's registers), resets the platform. A root write that changes `IA32_MISC_ENABLE` bit 18, 22, or 34 gets #GP, and the other bits pass through. The root's XSAVE allowlist stays XCR0 `0x602E7` (x87, SSE, AVX, AVX-512, PKRU, AMX) and `IA32_XSS` `0x11800` (CET user and supervisor, HWP). ENCLS stays untrapped in v0, since SGX is hidden from the root (§4.3) | Native access to unlisted MSRs, with a denylist of the risky ones (the "minimal intercepts" reading of §4.3); injecting a fault, so that the root might recover; letting the root change those bits; a smaller allowlist; trapping ENCLS with #UD now | Some MSRs take addresses that EPT doesn't confine, such as Processor Trace's output, the PEBS debug-store area, and the hardware-feedback pointer: through them, the root could make the CPU write hv's or a child's memory. New CPUs keep adding such MSRs, so a denylist would leave each new one open until someone listed it, and Linux tolerates #GP on MSR accesses. A working root never triple-faults or touches those regions, and children depend on the root anyway. Bits 18 (MONITOR/MWAIT) and 22 (the CPUID maximum-leaf limit) change the CPUID results that hv reads, and bit 34 would turn off no-execute paging for hv too. ENCLS exiting with #UD, already in the hardware model, comes with `perf-hardening`. As `root-vmx` recommended |
 | VT-d and ACPI (2026-12-02, owner) | The VT-d hardware models in `hv-iommu` (`caps::spec`, `regs::spec`, and `descriptor::spec`, with their extensions) are approved. On bare metal, hv refuses to start without a catch-all VT-d unit (`INCLUDE_PCI_ALL`); a development-only `hv.toml` override, off by default and documented as unsafe, covers QEMU. The IOMMU cache proof holds after every individual table write: in every intermediate state, whatever a unit may walk or cache maps only frames that the root's devices may reach at that point. hv collects run-time DMA faults whenever the root asks for stats or reads the log. An invalid firmware ACPI table, DSDT, or FACS stops the boot in v0 (§4.2, §9.4) | Holding the models for review; starting with a warning when no unit is a catch-all; a cache proof per whole hide or reveal that relies on the paging code's write order (the recommendation); collecting faults after each IOTLB drain, or only at boot; leaving a bad table out of the root's view and booting on | Devices that no unit covers do DMA untranslated, so they could reach hv's memory; QEMU's DMAR lists its devices explicitly. The models are checked by review against the VT-d specification, by host tests, and by QEMU runs under TCG and WHPX, with no real-hardware run yet. Until this decision, hv read DMA faults only at the end of boot. The strict ACPI rule is revisited if real firmware trips it during bare-metal bring-up |
@@ -243,10 +247,27 @@ What the requirements mean here:
 | Boot order (2026-12-02) | Frame table → VT-d → the root's identity EPT → the root kernel's load, then hv's own page tables. Only what VT-d's bring-up needs comes before it (§4.2) | Building the root's EPT and loading its kernel before VT-d comes up | No later boot step turns root RAM into hv's frames, so VT-d's identity domain stays right; at run time, a deposit hides each page from the domain itself. Agreed among `hv-early`, `vtd-iommu`, `root-vmx`, and `linux-direct-boot` |
 | Frame census (2026-12-03, confirmed by the owner) | `Stats` gains a root-only `FRAMES` scope, an additive ABI change: `FrameStats` counts the frames of each class (`frames`, `hv`, `root`, `shared`, `pool_free`, `pool_used`, `reserved`) from verified counters that each operation keeps in constant time, which `hv-mm` proves sum to `frames`. A frame that a destroyed child left shared with the root shows in `shared`, and `hvctl stats --frames` prints the census (§4.8) | Scanning the frame table on each call, which a looping root could use to stall maps, unmaps, and dispatches; the pool's counters alone | For `child-tests`' `lifecycle-churn`, whose pool counters showed only metadata (#1037, #1054, #1056, #1064). Root-only exposure is fine, since v0's root is trusted with children's data |
 | Hyper-V enlightenments (2026-12-03) | Two steps (§9.4 `hyperv-enlightenments`). Step 1 forwards the interface to OpenVMM's `hv1` emulator: a child's VMCALL exits with `HYPERCALL_INTERCEPT` and completes through the register page, the overlay pages are written in place in the child's RAM, and hv tells its own calls from TLFS hypercalls by their caller, the root kernel or a child. Step 1 doesn't advertise the paravirtual remote TLB flush and IPI hypercalls, so guests flush their TLBs and send IPIs as on hardware, and step 2 adds them as verified fast paths in hv (owner). Each fast path is opted into per partition, at setup, and the synthetic MSRs of the fast paths stay out of a new child's default MSR policy (owner) | A new call that only invalidates a VP's translations, for a slow path in step 1; inferring the opt-in from the VMM's hypervisor leaves; one switch for every fast path; overlays that hide the RAM under them | The orchestrator settled the first three as clarifications of the ABI; the owner decided the last two (`docs/architecture/enlightenments.md`) |
-| SVM backend (2026-12-03 and 2026-12-04, owner) | The SVM backend does without next-RIP saving, decode assists, flush-by-ASID, and virtual NMIs, which QEMU's TCG lacks, so CI runs the SVM scenarios under TCG, and a manual run on AMD hardware checks TLB behavior. M8 starts on the AMD development host, in parallel with the DispatchVp chain rather than after `child-tests`, staffed from idle lines (2026-12-04; §7.6, §9.4 `svm-backend`) | Requiring those features, so that the SVM scenarios run only on AMD hardware; waiting for `child-tests` before M8 | `svm-backend`'s probe showed that TCG runs nested SVM with nested paging, without those four features (#1059, #1060) |
-| Development host without VT-x (2026-12-03, provisional) | Since the 2026-12-03 resume, development runs on an AMD host without VT-x: its WHPX gives QEMU guests nested SVM but not VMX, and TCG doesn't emulate VMX. So hv's VT-x scenarios, such as the child runs, the integration and root-payload runs, `child-tests`' scenarios, benchmarks, and `virt_hv`'s end-to-end runs, wait for an Intel host with nested VT-x. Proofs, tests, lint, fuzzing, image builds, and CI go on, and each PR says which scenario runs are pending (§8.2) | Pausing the work until an Intel host is available | The orchestrator decided it; the owner provides the Intel host. M8 runs on this host since 2026-12-04 (the SVM backend row) |
+| SVM backend (2026-12-03 and 2026-12-04, owner) | The SVM backend does without next-RIP saving, decode assists, flush-by-ASID, and virtual NMIs, which QEMU's TCG lacks, so CI runs the SVM scenarios under TCG, and a manual run on AMD hardware checks TLB behavior. M8 starts on the AMD development host, in parallel with the DispatchVp chain rather than after `child-tests`, staffed from idle lines (2026-12-04; §7.6, §9.4 `svm-backend`) | Requiring those features, so that the SVM scenarios run only on AMD hardware; waiting for `child-tests` before M8 | `svm-backend`'s probe showed that TCG runs nested SVM with nested paging, without those four features (#1059, #1060). The design is `docs/architecture/svm-backend.md` (#1329) |
+| SVM scenarios with children (2026-12-05, orchestrator, provisionally) | QEMU's TCG lacks XSAVEC and XSAVES, without which hv runs no child through DispatchVp, so CI runs the SVM scenarios through `svm-child-smoke`, whose test child switches no XSAVE state; the scenarios that run children through DispatchVp, through `child-linux`, run under nested SVM on the AMD development host's WHPX, with their results recorded (§7.6, §9.4 `svm-backend`) | Switching a child's XSAVE state in the standard format where a CPU lacks XSAVEC and XSAVES, so that TCG can run children | The ABI's VP state and hv-spec's XSAVE model carry the compacted area, so that fallback would make the ABI's bytes depend on the platform and drop the IA32_XSS switch, for a gain in CI alone |
+| SVM hardware models (2026-12-05, orchestrator, provisionally) | While the owner is away, the SVM and AMD-only hardware models merge in stack order under the orchestrator's approval, logged for the owner: each once two lines other than its author have checked every claim that it puts to the owner against AMD's APM, or AMD-Vi's against AMD's IOMMU specification, and its author has fixed or answered each finding. #1472, which changes a model that VMX code uses too, stays with the owner; #1540 changed one too, until AMD's TOP_MEM2 default moved into an SVM-only model, `svm::mtrr`, which takes this route (2026-12-06) (§9.4 `svm-backend`) | Waiting for the owner | M8 is the critical path, and its code stacks on the models |
+| NPT and the SVM gate (2026-12-04) | NPT reuses `hv-ept` through a nested-format trait in `hv-paging`, with EPT and NPT as its instances and `hv-ept`'s managers generic over it. hv's PAT gains WC and WP in entries 4 and 5, which NPT's leaves need for the root's MTRR types, while hv's own mappings keep using only entries 0 and 3. No guest but hv's own test guests runs under SVM, neither the root nor a child, until hv's speculation mitigations for AMD land (§9.4 `svm-backend`) | A separate NPT manager, a copy of about 5,000 verified lines; running the root under SVM before those mitigations | The orchestrator decided them; `docs/architecture/svm-backend.md` has the details (#1343, #1344) |
+| Development host without VT-x (2026-12-03, confirmed by the owner; updated 2026-12-06) | Since the 2026-12-03 resume, development runs on an AMD host without VT-x: its WHPX gives QEMU guests nested SVM but not VMX, and TCG doesn't emulate VMX. From 2026-12-04, an Intel host with nested VT-x under WHPX, which the owner provided, ran hv's VT-x scenarios, such as the child runs, the integration and root-payload runs, `child-tests`' scenarios, benchmarks, and `virt_hv`'s end-to-end runs, in a separate agent session there, and §9.1's rows give the results. The owner stopped it on 2026-12-05 at 15:40 UTC. Since then, a PR records the VT-x runs that it owes, and no PR waits for one. Since 2026-12-06, CI's KVM lane runs them on hosted Intel runners under nested KVM (§7.6): the scenarios that need no Linux image now, and the Linux children with its phase 2. Proofs, tests, lint, fuzzing, image builds, and CI go on, and on the AMD host children run only under SVM: nested SVM under WHPX, and in CI what TCG can run (§8.2, the SVM backend row) | Pausing the work until an Intel host is available; holding PRs until their VT-x runs pass | The orchestrator decided it, and the owner confirmed it on 2026-12-04. On 2026-12-05 the owner stopped the Intel host, and the orchestrator made VT-x runs owed only. On 2026-12-06 the orchestrator approved the KVM lane for them. M8 runs on this host since 2026-12-04, and is on the critical path since 2026-12-05 (§9.3) |
 | Merge freshness (2026-12-03, kept by the owner) | Before merging a PR that touches `crates/hv-partition/` or `fuzz/`, the merge captain merges `main` into it if `main` changed either since the PR's merge base, and merges it once that run passes | A merge queue (owner, 2026-12-02); widening the rule to every crate whose dependents another PR may break | Two PRs that each passed CI broke `main` five times on 2026-12-03, three times in hv-partition's proofs and once in `fuzz/`'s test doubles. The fifth break, a trait and its implementation in two crates, is outside the rule |
-| VT-d identity domain's reach (2026-12-04, provisional) | The root's identity domain maps nothing above the end of the memory that the platform describes, the highest among the first 4 GiB, RAM, hv's regions (the frame table's span), and the RMRRs. Its tables grow with the memory installed, and a device's DMA above that end, such as peer-to-peer DMA to another device's high BAR, faults, as under Linux's identity domain | Covering the whole address width, whose tables need about 1 GiB at 48 bits with 2-MiB pages, or at 39 bits with 4-KiB pages, more than the boot pool; sizing the boot pool from the DMAR | The orchestrator decided it while the owner was away; the owner can keep the full-width domain instead |
+| VT-d identity domain's reach (2026-12-04, confirmed by the owner) | The root's identity domain maps nothing above the end of the memory that the platform describes, the highest among the first 4 GiB, RAM, hv's regions (the frame table's span), and the RMRRs. Its tables grow with the memory installed, and a device's DMA above that end, such as peer-to-peer DMA to another device's high BAR, faults, as under Linux's identity domain | Covering the whole address width, whose tables need about 1 GiB at 48 bits with 2-MiB pages, or at 39 bits with 4-KiB pages, more than the boot pool; sizing the boot pool from the DMAR | The orchestrator decided it while the owner was away, and the owner confirmed it the same day (#1234) |
+| Platform lock bits' scope (2026-12-04, owner) | hv checks the lock bits against a table of host bridges, keyed by device ID and built from Intel's datasheets, and refuses every other host bridge. v0's bare metal supports only the families whose firmware sets MSR_BIOS_DONE's IA_UNTRUSTED, which makes the host bridge's memory-layout registers, MCHBAR, PCIEXBAR, and the VT-d register windows read-only outside SMM: some 11th-generation Intel Core lines and the 12th generation onward, as the table lists them. hv also requires SMRR to cover TSEG on every CPU, and the lock bits that each family still has (§4.2, `docs/bare-metal.md`) | Supporting the 6th to 10th generations, which lack IA_UNTRUSTED, through a root policy that confines the host bridge's configuration space | The owner reads the datasheets' "OS" access column as "outside SMM once IA_UNTRUSTED is set". QEMU's q35 has no such locks, so its scenarios set a development-only override (#1257, #1262, #1264, #1265) |
+| Bare-metal testing (2026-12-04, owner) | A self-running USB stick: a staged ladder of boots, from a native probe to hv with the Linux root and then children, that records each stage on the stick, and a tool that turns the records into a report. hvloader arms the chipset's TCO watchdog, so that a hang ends in a reset. The machine-independent pieces come first. Nothing boots real hardware until the owner approves an iteration: one standing approval covers every boot of that iteration's plan on its image, and firmware and boot-order changes still need the owner's approval each time (§0.4, §9.4 `baremetal-laptop`, `docs/bare-metal.md`) | The owner's approval of every boot of hv (2026-12-01), which needs a person at each reset | The test machine isn't named yet |
+| VMCS writes (2026-12-04, owner) | Options B and A, in that order. First a trusted model of what a VMCS holds: across VM exits and entries, it keeps the control and host-state fields that hv wrote, except those that an exit or hv's entry code updates, such as the VM-entry controls and host RSP; it keeps no guest field (#1332). It widens the VMX wrappers' trusted rows, and B and A rest T8 on it. Option B then skips the host-state and control writes that wouldn't change the VMCS (#1349, #1352). Option A, its own stack, writes only the fields that changed since the VMCS last held them; it merges only after a before-and-after run on an Intel host shows its gain. Lazy guest reads, which the owner approved with A, wait: they need a new hardware claim (orchestrator, 2026-12-04, pending the owner; §6.2) | Writing every field at each entry, as hv did; waiting for an Intel host before B | Under nesting, each exit that hv completes costs about 170 traps to L0, and a UEFI child's boot takes about 230,000 exits, 196,000 of them CPUID. A cuts an exit that hv completes to about 70 VMCS accesses, from 169. With B and A in, `virt_hv`'s floor on periodic synthetic timers can retire (the next row) |
+| UEFI children's synthetic timers (2026-12-04, confirmed by the owner) | `virt_hv` puts a floor on periodic synthetic-timer periods, 50 ms by default, configurable and off at 0 (`stimer_floor_ms`), as a documented v0 limitation, and UEFI children start with their APIC in x2APIC mode (#1137). The floor retires once exits are cheap enough (the VMCS-writes row). Retired 2026-12-05 (item 11, provisional): the backend's default is now no floor (nanvix/openvmm#173, pinned by #1712 at fb7566393); `stimer_floor_ms` stays, but on a nested Intel host the firmware's stack still overflowed with a 50 ms floor, and with 1000 ms the child still failed later in DXE, its exception unlogged, so no floor is known to be enough (#2108). Confirmation run at that head owed on an Intel host | The reference TSC page, which doesn't help; waiting for cheaper exits alone | A UEFI child's firmware acknowledges each 10 ms tick before it handles it and re-enables interrupts, so at a nested exit's cost the ticks nest until the DXE stack overflows. Linux's timer is one-shot and the firmware measures time itself, so only its timers get coarser |
+| Halted children (2026-12-04, confirmed by the owner) | hv forces HLT exiting for children on every machine, so a child's HLT always exits: hv completes it, and the VMM gets the halt message, hv-spec's `Exit::Hlt` (§4.4, §4.6) | Letting a child's HLT run natively on bare metal, which leaves T7's "refused exactly when the state isn't valid" false for halted VPs | Nested VMX already forced it, so bare metal behaves as tested, and the VMM, which emulates the APIC, needs the halt exits to wake VPs anyway. One exit per child HLT (#1322) |
+| Children's IA32_DEBUGCTL (2026-12-04, confirmed by the owner) | Where a partition's MSR policy holds IA32_DEBUGCTL, hv handles a child's writes itself: a write of LBR or BTF is accepted and ignored, so the MSR reads back 0, and a write of any other bit raises #GP. hv-virt's routing premise then holds, and v0's VP view needs no DEBUGCTL register (#1249) | Sending every write to the VMM; accepting BTF, which the VM-entry check reads, so T7 couldn't stay exact; a DEBUGCTL register in the ABI and hv-spec's view; forbidding DEBUGCTL in a policy, which isn't additive | As KVM does without LBR virtualization. A child's `PTRACE_SINGLEBLOCK` degrades to single-stepping (`docs/abi.md`). Stricter than the root's rule, which allows LBR and BTF |
+| MSRs that children run natively (2026-12-04, confirmed by the owner) | All children share one MSR filter, so the MSRs that they run natively, such as STAR, never reach the VMM, even when `SetMsrPolicy` leaves them out. `docs/abi.md` lists them and says that `SetMsrPolicy` can't route them to the VMM: a clarification of ABI v0 (#1243) | Per-partition MSR bitmaps built at finalize, which come when a VMM needs to intercept one of them | hv switches those MSRs per VP, so nothing crosses partitions |
+| The root's CR0.NW (2026-12-04, confirmed by the owner) | hv owns the root's CR0.NW, with the root's value in the read shadow: a MOV to CR0 that sets NW exits, and hv applies CD while it keeps NW clear, so no CPU ever runs with NW set, and the root reads back what it wrote. hv also clears CD and NW on the bootstrap processor at entry, before the APs copy its CR0, and T3 states it (§4.3, §6.2) | #GP on writes that set NW, which departs from the architecture; assuming the root never sets NW | With CD and NW set, a CPU's caches stop being coherent (SDM Vol. 3A, table 12-5), so hv's shared state on that CPU could read stale data (#1277, #1287, #1289) |
+| hv's console port (2026-12-04, confirmed by the owner) | The root's port policy protects whichever COM port hv's console uses (`serial`, COM1 to COM4), and none when the console is off (§4.7) | Refusing to start unless the console is on COM1 or off; leaving it open until bare metal | Before, only COM1 was protected, so with hv's console elsewhere the root could write into hv's serial log (#1266) |
+| Children's CPUs and IA32_SPEC_CTRL (2026-12-04, confirmed by the owner) | A CPU whose IA32_SPEC_CTRL controls differ from the boot CPU's runs no children: CPUID leaf 7.0's IBRS/IBPB, STIBP, and SSBD, leaf 7.2's PSFD, IPRED_CTRL, RRSBA_CTRL, DDPD_U, and BHI_CTRL, and on AMD leaf 8000_0008h's, compared in verified code (§4.4) | Clearing the missing bits before each child entry, which changes hv-vmx and hv-virt's model; making a child's writes of the MSR exit | It fails closed at no cost per entry; real parts, hybrid ones included, enumerate the same bits on every core (#1325, #1341) |
+| T4's run loop, per CPU (2026-12-04, confirmed by the owner) | The proofs of the calls that change EPTs follow each CPU's trace through a hold, mirroring the shootdown protocol. Their hypotheses stay explicit in `docs/composition.md`: two facts about what fills read in physical memory, and two about the hold's timeline. The first timeline fact rests on `DirectMem`'s trusted store order; the second follows from verified protocol facts and the first, but discharging it needs every CPU's steps in one sequence, which the per-CPU traces leave out (§6.2) | A global event model of the hold's steps, about 900 lines; taking the shootdown protocol's facts as premises instead of following each CPU's trace | The run loop's glue builds each CPU's trace and owns the running clause (`world-switch`) |
+| T7's run facts (2026-12-04, confirmed by the owner) | What a child's run leaves unproven, that IA32_DEBUGCTL is 0, the VP isn't halted, and its missing registers are 0, enters hv-virt's model only as facts that hv-vmx checks at every exit in verified code, with a defined failure path: no new trust and no hardware-model change (§6.2) | hv-vp checking them at the run's end, which leaves the missing-register fact open | A fact that would have to be assumed of the processor goes to the owner |
+| Nested rep-call bound (2026-12-03, confirmed by the owner) | A rep call's time bound is a TSC deadline about 50 µs after the exit on bare metal, and 1 ms under a hypervisor (CPUID.1:ECX[31]), like the root's nested-only PAUSE exiting (§4.8) | Keeping a deposit's root invalidation round pending across continuations, which would hold deposited frames back between executions; revisited only if measurements on an Intel host need it | Under nesting, a root invalidation round finishing inside almost every deposit execution made a child's start take about 15 s (#679) |
+| Physical validation and the Windows install (2026-12-18, owner) | "Defer all physical validation to v2. Use virtualized infrastructure now; keep physical checks tracked as unverified." "Defer the Windows installation work to v2." For #2084, nested Intel evidence informs the final land-or-close decision; #2397 still waits for physical timings in v2. Every physical check stays unverified, with its tracking issue labeled `deferred: v2`, and a nested run never counts as one (§8.4, §9.4) | A bare-metal iteration and the Windows install in v0 | Nested numbers are labeled as nested: hv under QEMU/WHPX, or under KVM on CI's KVM lane |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -507,7 +528,7 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   guest/host mask, only a MOV to CR0 that toggles one of them exits, and so does an LMSW that sets PE. hv applies
   the write as the processor would, to CR0 and EFER.LMA, and the IA-32e-mode entry control follows LMA (#623). It
   raises #GP where the hardware model says, and for clearing NE, as a write that doesn't exit would get; it flushes
-  the vCPU's TLB after a change of PG and after INIT; and it resets the platform on a switch to legacy PAE paging,
+  the vCPU's TLB after a change of PG and after INIT; and it resets the platform on a CR0 write that would leave it in legacy PAE paging,
   which needs the PDPTEs loaded and which a 64-bit Linux never uses. Under WHPX, a root AP's `mov cr0` that sets
   PG with EFER.LME set kills the VP at L0 unless hv intercepts it.
 - **Under nested VMX** (§7.5):
@@ -519,8 +540,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     development and testing (2026-12-02, #614).
   - PAUSE exiting is on for the root (2026-12-03). An interrupt for a vCPU that runs the root waits for the vCPU's
     next exit to hv, and Linux's busy loops (`idle=poll`'s, the csd waits, spinlocks) spin on PAUSE, so each spin
-    exits and lets the interrupt in. WHPX offers no PAUSE-loop exiting, so every PAUSE exits. The root's interrupt
-    model is unchanged (§7.5).
+    exits and lets the interrupt in. WHPX offers no PAUSE-loop exiting, so every PAUSE exits. Under KVM, which
+    delivers such an interrupt at once, the root's PAUSE doesn't exit (2026-12-06): each exit would cost a trapped
+    world switch there. The root's interrupt model is unchanged (§7.5).
 - **Root failures:** a root triple fault, or a root EPT violation (an access to hv's frames or to the IOMMU's
   registers, which the identity EPT doesn't map), is a platform failure: hv panics instead of injecting a fault
   into the root (owner, 2026-12-02). hv's panic path always resets the platform explicitly (port 0xcf9), or, when
@@ -676,16 +698,20 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - *2026-12-01:* `openvmm-backend-spike` pinned these contracts down for ABI v0 (`docs/openvmm-integration.md`,
     §4.8).
 - **Child interrupts, stage B:** a **verified vLAPIC inside hv** (`vlapic-hv`):
-  - x2APIC and xAPIC modes; TSC-deadline timers on the VMX preemption timer, with another path where nested VMX
-    lacks it;
+  - x2APIC and xAPIC modes; TSC-deadline timers on `hvdrv`'s hrtimer at the deadline that hv reports, and later on
+    the VMX preemption timer where the CPU has it (2026-12-06);
   - IPIs, including INIT/SIPI;
   - APICv and posted interrupts when the CPU has them;
-  - wake-ups to the root through a virtual "hv-ctl" PCI device with MSI-X.
+  - halted VPs that sleep in `hvdrv`; at first, a VP that another VP's IPI wakes is woken through the sender's
+    DispatchVp, which returns the VPs to wake (2026-12-06);
+  - wake-ups to the root through a virtual "hv-ctl" PCI device with MSI-X, on a PCI segment of its own that the
+    root's ACPI view describes (provisional, 2026-12-06; `docs/architecture/hv-ctl.md`).
 
 ### 4.7 Consoles and logging
-- **In QEMU, hv owns COM1 (0x3F8).** The root's I/O bitmap blocks 0x3F8–0x3FF: reads return 0xFF and writes are
-  dropped, so Linux finds no UART there. The root uses COM2 (`console=ttyS1,115200`). QEMU gets two serial
-  ports: `-serial file:hv.log -serial file:root.log`.
+- **hv owns its console's COM port:** COM1 (0x3F8) by default and in QEMU, or the one that `serial` picks, up to
+  COM4. The root's I/O bitmap blocks that port's eight registers: reads return 0xFF and writes are dropped, so Linux
+  finds no UART there. With the console off, hv blocks none (2026-12-04, #1266). The root uses COM2
+  (`console=ttyS1,115200`). QEMU gets two serial ports: `-serial file:hv.log -serial file:root.log`.
 - **Log ring:** hv keeps an in-memory log ring, which the root reads with the `LogRead` hypercall (`hvctl log`).
 - **GOP framebuffer:** hv draws a text console until it starts the root. After that, the framebuffer belongs to the
   root (efifb/simpledrm, from `screen_info`), and hv draws only on panic.
@@ -975,6 +1001,8 @@ is beyond v0, so the wiring stays trusted (2026-12-03).
 - Every trusted-base addition is approved explicitly: routine ones by the orchestrator, and novel ones (axioms,
   library specifications, hardware models, or trusted isolation and security decisions) by the owner, who gets a
   daily digest. A widened entry is judged by what it adds (owner, 2026-12-02; `docs/TRUSTED.md` has the lists).
+  While the owner is away, the SVM and AMD-only hardware models merge under the orchestrator's provisional approval
+  instead, logged for the owner (§2, "SVM hardware models", 2026-12-05).
 - Per-crate rlimit budgets and proof-stability checks.
 - A pinned Verus release, bumped weekly through a dedicated "verus bump" PR, as VeriSMo does.
 
@@ -1190,13 +1218,33 @@ $qemu = Get-HvToolDir qemu
 
 ### 7.6 TCG, CI, and AMD
 - QEMU's software emulator (TCG) can't emulate VT-x.
-- **CI runs the scenarios that don't need VT-x under TCG** on hosted runners, starting with `boot-smoke`; those
-  that need VT-x run locally under WHPX (`docs/ci.md`). The KVM evaluation on 24 hosted runners (2026-12-01):
-  all of them expose KVM with nested virtualization, but 3 in 4 are AMD, and OVMF hung in 33 of 172 KVM boots
-  (about 1 in 5). All 52 TCG boots passed, and just as fast (about 1.4 s each).
+- **CI runs the scenarios that don't need VT-x under TCG** on hosted runners, starting with `boot-smoke`
+  (`ci.yml`).
+- **CI's KVM lane runs the VT-x scenarios on hosted Intel runners, and the SVM ones on AMD runners, under nested
+  KVM** (`kvm-lane.yml`; `docs/ci.md`, "The KVM lane"). An evaluation on 2026-12-01 found nested KVM on every hosted
+  runner, but OVMF hung in about one boot in five. A probe on 2026-12-05 (#1695) traced the hangs to OVMF's writes
+  to its UEFI variables: with them read-only, none of 142 boots hung. So the lane boots with read-only variables,
+  and xtask refuses the scenarios that keep variables from one boot to the next (`docs/ci.md`, "KVM"). Only some
+  of the jobs land on Intel (28% in the probe), so a run without an Intel job is dispatched again.
+  - The scenarios that need no Linux image run on the lane since 2026-12-06 02:24 UTC. Among them, the root
+    payloads' `world` case runs a child through DispatchVp under VMX, and `child-smoke` runs a test child through
+    hv-vp's dispatch on every CPU, without DispatchVp's glue or XSAVE switch.
+  - The image-based ones, the Linux children among them, run with the lane's phase 2. It builds the images from
+    `linux-artifacts.yml`'s nightly RPMs (#1767; the workflow's side is in review).
+  - The lane doesn't replace real hardware. Nested KVM's timings aren't a machine's, so performance numbers come
+    from a host's or the bare-metal machine's runs, and so do the machine's own facts (§8.4, `baremetal-laptop`).
+    The bare-metal machine's runs are deferred to v2 (2026-12-18), and a host's numbers name their nesting.
 - TCG runs nested SVM with nested paging, but without next-RIP saving, decode assists, flush-by-ASID, or virtual
   NMIs (`svm-backend`'s probe, #1059 and #1060). The SVM backend does without those four, so CI can run its
-  scenarios under TCG, and a manual run on AMD hardware checks TLB behavior (owner, 2026-12-03).
+  scenarios under TCG, and a manual run on AMD hardware checks TLB behavior (owner, 2026-12-03); that run is
+  deferred to v2, and unverified until then (#2073).
+- TCG also lacks XSAVEC and XSAVES (QEMU's `TCG_XSAVE_FEATURES`, in v8.2.2 and on master), without which hv runs no
+  child through DispatchVp: it switches a child's XSAVE state with XSAVEC and XRSTOR, in the compacted format that
+  the ABI's VP state uses, and switches IA32_XSS, which only CPUs with XSAVES have. So CI runs the SVM scenarios
+  through `svm-child-smoke`, whose test child switches no XSAVE state, and the scenarios that run children through
+  DispatchVp, through `child-linux`, run under nested SVM on the AMD development host's WHPX, with their results
+  recorded (orchestrator, 2026-12-05, provisionally). The KVM lane's AMD runners, whose CPUs have both, can take
+  them once the SVM children exist.
 
 ---
 
@@ -1216,9 +1264,13 @@ $qemu = Get-HvToolDir qemu
 
 ### 8.2 QEMU scenarios
 Scenarios run with `cargo xtask qemu <name>`, natively on Windows with QEMU/WHPX against Docker-built images. The
-ones that don't need VT-x also run in CI under TCG (§7.6); a PR that affects a VT-x scenario runs it locally and
-reports the result under "How verified". Each one is defined in `tests/scenarios/<name>.toml`: QEMU arguments,
-expected serial markers, a timeout, and an expected `isa-debug-exit` code.
+ones that don't need VT-x also run in CI under TCG, and the VT-x and SVM ones on CI's KVM lane (§7.6). A PR that
+affects a VT-x scenario reports its result under "How verified", from a host with nested VT-x or from a lane run.
+While development runs on a host without VT-x, the PR lists the run as owed. From 2026-12-04, an Intel host that the
+owner provided ran the owed runs, until the owner stopped it on 2026-12-05. Since 2026-12-06 the KVM lane runs those
+that need no Linux image, and the rest with its phase 2, and no PR waits for one (§2.2, the development-host row).
+§9.1 sums up their results. Each scenario is defined in `tests/scenarios/<name>.toml`: QEMU arguments, expected
+serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 | Scenario | Introduced by | Passes when |
 |---|---|---|
@@ -1237,12 +1289,28 @@ expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 | `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); nightly or manual |
 
 ### 8.3 Windows guest images
-- The user supplies a Windows Server 2025 evaluation ISO. Never commit it.
-- Shortcut: install it in a **local Hyper-V Gen2 VM**. OpenVMM uses the same UEFI firmware (`mu_msvm`) and the
-  same VMBus devices, so the installed disk boots under OpenVMM.
-- Convert the disk to raw or VHD1, and enable EMS/SAC on the serial port for headless checks.
+The Windows installation work is deferred to v2 (owner, 2026-12-18; #2069): no install runs before then, and the
+path below stands as designed.
+
+Decided provisionally on 2026-12-06 ([Windows images](windows-images.md)):
+- The owner supplies the Windows Server 2025 evaluation ISO. It's never committed, and its SHA-256 is pinned
+  locally at its first use.
+- The image is installed with the fork's OpenVMM, built for Windows, on WHP, unattended and as a standard user:
+  from an answer-file ISO that the repository builds, as Server Core of the Standard evaluation, with EMS/SAC on
+  COM1.
+- The install tries the evaluation's online activation, whose output stays in the image to be checked, and turns
+  automatic updates off; the image is rebuilt before the evaluation's 180 days end
+  ([Windows children](architecture/windows-child.md)).
+- OpenVMM creates the disk as a fixed VHD (VHD1), which QEMU attaches to the root unchanged (a scenario's
+  `[local-disk]`), so the child boots under hv with the firmware (`mu_msvm`) and VMBus devices of its install.
+- The image stays outside the repository, under `%LOCALAPPDATA%\hv\images`, in about 50 GB.
+- Fallback: the owner can install the image by hand in a local Hyper-V Gen2 VM, which has the same firmware and
+  devices, enable EMS/SAC on COM1 as the answer file does (`bcdedit`), and convert its disk to VHD1.
 
 ### 8.4 Bare metal
+- Deferred to v2 (owner, 2026-12-18; §2.2): no bare-metal iteration is authorized before then, and every physical
+  check stays unverified until it runs, tracked by an issue labeled `deferred: v2` (#2053, #2071, #2072, #2073, #2095,
+  #2111). A nested run, under QEMU/WHPX or on the KVM lane, never stands in for one.
 - `cargo xtask image usb` builds the USB image. `docs/bare-metal.md` holds the bring-up checklist.
 - Diagnostics come from the persistent crash log, the GOP console, and the log ring.
 
@@ -1252,8 +1320,32 @@ expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 ### 9.1 Summary (update the status column as work progresses)
 
-Status as of 2026-12-03 15:20 UTC, checked against `main` at fcf13743: **done** (merged, and every "Done when" item
-met), **in review** (the work is in open PRs), **in progress** (being worked on), or **pending** (not started).
+Status as of 2026-12-17 20:05 UTC, checked against `main` at 3a361f4cb, the Intel host's VT-x runs, nested under
+WHPX (§2.2), of 2026-12-04 and 2026-12-05, an outside contributor's nested Intel runs since 2026-12-16, and the KVM
+lane's runs since 2026-12-06 (§7.6). The owner stopped the Intel host on 2026-12-05 at 15:40 UTC, and it hasn't run
+since. An outside contributor's Intel host, nested under QEMU/WHPX, ran `child-azurelinux` at `main` of 2026-12-07,
+which failed (#2108), and again at `main` of 2026-12-17, which failed the same way, in the child's UEFI firmware; on
+that host, `vmx-root-payloads` passes (#2422, #2423, #2426), `children-4x` passes (#2459), and `child-perf` gave
+`docs/perf.md` its first results (#2425).
+Nothing has run on bare metal: physical runs are deferred to v2 (owner, 2026-12-18), and every physical check is
+unverified until then (§8.4; iteration 0 is #2053).
+Since 2026-12-06 02:24 UTC, CI's KVM lane runs the VT-x scenarios on hosted Intel runners, and since 06:46 UTC it
+boots the Linux images too. The Linux children run there again since 15:32 UTC, non-blocking, with the minimal child
+at 100 Hz, and `child-linux-hv1` joined them on 2026-12-15; the Azure Linux child under VMX, `child-azurelinux`, stays
+off the Intel jobs' default list, though a dispatch can name it, since its firmware fails in DXE under the lane's
+nesting: it outlasts OpenVMM's UEFI watchdog (#2070), or on the 8573C runners overflows its DXE stack (`docs/ci.md`).
+The lane's AMD jobs run `svm-probe`, `svm-smoke` and `svm-guest` since 2026-12-06, `svm-root-smoke` and
+`svm-child-smoke` since 2026-12-07, and `svm-root-payloads`, `svm-root-azurelinux` and `svm-root-dma-isolation` since
+2026-12-17 (#2431, #2430, #2449), and
+the Azure Linux child under SVM, `svm-child-azurelinux`, since #2553, whose manual trial run passed it on all five AMD
+jobs with hv's release build and on three with its dev build; all but the first two run non-blocking; since #2449 they
+run under a QEMU that they build. The lane's nightly of 2026-12-17 drew AMD runners for all six of its jobs, and
+passed the eight scenarios before `svm-child-azurelinux` on each; it ran no VT-x scenario, so the
+Intel jobs' latest nightly is 2026-12-16's. The AMD development host runs children only under SVM, nested under WHPX
+(`svm-backend`).
+**done** (merged, and every "Done when" item met), **in review** (the work is in open PRs), **in progress** (being
+worked on), or **pending** (not started). A row that isn't done names its open issues, from the umbrella issues that
+#2024 indexes.
 
 | # | ID | Title | M | Depends on | Status |
 |---|---|---|---|---|---|
@@ -1262,8 +1354,8 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 3 | `verus-toolchain-spike` | Validating the Verus no_std pipeline | M0 | `repo-scaffold`, `dev-env-setup` | done |
 | 4 | `xtask-build-test` | Building xtask build and test tooling | M0 | `repo-scaffold` | done |
 | 5 | `nested-vmx-probe` | Probing nested VMX (hard gate) | M0 | `dev-env-setup`, `xtask-build-test` | done: GO for M2 (`docs/nested-probe.md`) |
-| 6 | `design-docs` | Writing architecture and threat-model docs | M0 | `repo-scaffold` | in review: merged; the owner's review of the architecture and the threat model is outstanding |
-| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in review: T6 is proven for the model and T8 for hv, and hv's end-to-end obligation is stated (`docs/theorem-coverage.md`, `docs/composition.md`); #883 is open, and the owner's review of T1–T10 is outstanding |
+| 6 | `design-docs` | Writing architecture and threat-model docs | M0 | `repo-scaffold` | in progress: merged, and the architecture pages took 2026-12-06's later merges on 2026-12-15 (#2391, #2392, #2393); the owner's review of the architecture and the threat model is outstanding (#2099). Open under #2033: #2417, #2433, and the owner's #2099 |
+| 7 | `spec-model` | Defining hardware and abstract specs | M0 | `verus-toolchain-spike`, `design-docs` | in progress: T6 is proven for the model and T8 for hv, and hv's end-to-end obligation is stated (`docs/theorem-coverage.md`, `docs/composition.md`, refreshed against `main` on 2026-12-15: #2379, #2380, #2381, #2382, #2383); #883 merged, and the owner's review of T1–T10 is outstanding (#2100). Since 2026-12-17 10:40 UTC, the run loop's glue obligations for T4 are stated (#2435, for #2233), and T4's running clause lays the VPs that the dispatches run over the table's view and takes a dispatch's exit at its park (#2466, #2471, for #2438); the guests' writes come from the hardware models over a trace (#2458, for #2384), and VT-d's model blocks requests with PASID in legacy mode (#2456, for #2395). The proof margins #2411 and #2451 closed (#2464, #2463), and so did the small fixes #2079, #2080 and #2081 (#2476, #2481, #2479). The nightly's margin check (#2450) flagged #2483, #2484 and #2485, and the `vps` module's dependence on Z3 seeds outside the nightly's five is #2487. Since 2026-12-17 17:31 UTC, T6's open list in `docs/theorem-coverage.md` records that which calls fail with InsufficientMemory is argued, not proven, and why it stays so (#2504, for #2235); the proof margins #2483, #2484 and #2485 closed (#2491, #2498, #2497), and so did the small fixes #2215 and #2234 (#2494, #2502). Open under #2033: the owner's #2100; the proof gaps #2231, #2232, #2293, #2370, #2386, #2387, #2388, #2389, #2390 and #2446; the proof margins #2264 and #2487; and the small fixes #2394, #2421 and #2472 |
 | 8 | `ci-pipeline` | Setting up CI pipelines | M0 | `xtask-build-test`, `verus-toolchain-spike` | done |
 | 9 | `azurelinux-images` | Building Azure Linux root and child images | M0 | `dev-env-setup` | done |
 | 10 | `r4l-module-spike` | Spiking the Rust-for-Linux module | M0 | `azurelinux-images`, `repo-scaffold` | done |
@@ -1273,31 +1365,31 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 14 | `frame-ownership` | Verifying frame ownership and allocators | M1 | `spec-model` | done |
 | 15 | `acpi-parse` | Verifying ACPI parsing | M1 | `verus-toolchain-spike` | done |
 | 16 | `smp-bringup` | Bringing up SMP, timers and locks | M1 | `hv-early`, `acpi-parse`, `frame-ownership` | done |
-| 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | in review |
+| 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | done: hv's verified layers use hv-virt's traits, with hv-vmx as their instance; the mock backend passes, and the spec hooks verify. M8's one set of nested types in hv-virt is done too |
 | 18 | `vmx-enable` | Enabling VMX on all CPUs | M2 | `smp-bringup`, `virt-arch-abstraction` | done |
 | 19 | `ept-manager` | Verifying the EPT manager | M2 | `frame-ownership`, `spec-model` | done |
-| 20 | `root-vmx` | Virtualizing the root context | M2 | `vmx-enable`, `ept-manager` | in review |
-| 21 | `root-test-payloads` | Testing the root context with payloads | M2 | `root-vmx` | in review: merged; `vmx-root-payloads` needs `root-vmx`'s open PRs, and passes with them |
-| 22 | `linux-direct-boot` | Booting root Linux directly | M3 | `root-vmx`, `azurelinux-images` | in review |
-| 23 | `acpi-root-view` | Building the root ACPI view | M3 | `acpi-parse`, `frame-ownership` | in review: merged; the checks inside the root wait for the root's Linux boot (`linux-direct-boot`, `root-vmx`) |
-| 24 | `vtd-iommu` | Verifying the VT-d IOMMU driver | M3 | `acpi-parse`, `ept-manager` | in review |
-| 25 | `root-linux-boot` | Validating Azure Linux root boot | M3 | `linux-direct-boot`, `acpi-root-view`, `vtd-iommu`, `root-test-payloads` | in review: `root-azurelinux` with its checks and CPU offline and online (#742, #848), reboot, poweroff, and a triple fault (#855, #835), and `root-dma-isolation` (#863) pass locally |
+| 20 | `root-vmx` | Virtualizing the root context | M2 | `vmx-enable`, `ept-manager` | done: the root stack merged, with #758's MTRR arm on 2026-12-04; on the Intel host every CPU runs the root (`root-smoke`), and `vmx-root-payloads` passes. M8's AMD side of the root's policies, and its identity NPT, merged on 2026-12-05 (#1511, #1513, #1523) |
+| 21 | `root-test-payloads` | Testing the root context with payloads | M2 | `root-vmx` | done: `vmx-root-payloads` passes on every CPU on the Intel host, 0 failed, and so does `vmx-root-payloads-smt` |
+| 22 | `linux-direct-boot` | Booting root Linux directly | M3 | `root-vmx`, `azurelinux-images` | done: hv boots Azure Linux as the root (#742, #848), with the load-address, initrd, e820 and SMP tests; `root-azurelinux` passes on the Intel host |
+| 23 | `acpi-root-view` | Building the root ACPI view | M3 | `acpi-parse`, `frame-ownership` | done: the construction verifies, and `root-azurelinux`'s checks pass on the Intel host: no DMAR, no bad ACPI checksum, and the ACPI tables reserved. M8's SVM intercepts merged on 2026-12-05 (#1518) |
+| 24 | `vtd-iommu` | Verifying the VT-d IOMMU driver | M3 | `acpi-parse`, `ept-manager` | done: the driver verifies, and on the Intel host VT-d runs with the root's identity domain, a DMA at hv's frame faults and is logged, and the takeover path runs under QEMU (the `vtd-*` scenarios); #1475 and #1516 add checks |
+| 25 | `root-linux-boot` | Validating Azure Linux root boot | M3 | `linux-direct-boot`, `acpi-root-view`, `vtd-iommu`, `root-test-payloads` | done: on the Intel host, `root-azurelinux`, with CPU offline and online, and `root-dma-isolation` pass, and so do reboot, poweroff and a triple fault (2026-12-05). M3's exit criteria are met |
 | 26 | `hv-abi-v0` | Defining hypercall ABI v0 | M4 | `design-docs`, `spec-model`, `openvmm-backend-spike` | done |
 | 27 | `guest-pt-walker` | Verifying the guest page-table walker | M4 | `spec-model`, `ept-manager` | done |
-| 28 | `hypercall-core` | Implementing the verified hypercall core | M4 | `hv-abi-v0`, `root-linux-boot`, `ept-manager`, `guest-pt-walker` | in review |
-| 29 | `world-switch` | Implementing the root-dispatched world switch | M4 | `hypercall-core` | in progress |
-| 30 | `hvdrv-module` | Writing the hvdrv Rust-for-Linux module | M4 | `hypercall-core`, `world-switch`, `r4l-module-spike` | in review |
-| 31 | `libhv-hvctl` | Building libhv, hvctl and the test VMM | M4 | `hvdrv-module`, `hv-abi-v0` | in progress: `child-payload` waits for hv's hypercalls and `DispatchVp` (`hypercall-core`, `world-switch`) |
-| 32 | `openvmm-virt-hv` | Adding the OpenVMM virt_hv backend | M5 | `libhv-hvctl`, `openvmm-backend-spike` | in progress, in nanvix/openvmm's `hv/main`: a child's VP runs under hv, and `virt_hv`'s emulator and APIC are in review |
-| 33 | `linux-child` | Booting Linux child partitions | M5 | `openvmm-virt-hv` | in progress: a child's VP runs under hv, and `virt_hv`'s emulator and APIC are in review |
-| 34 | `child-tests` | Testing Linux children and isolation | M5 | `linux-child` | in progress: first the scenarios that need no Linux child, `lifecycle-churn`, `isolation-negative`, and a triple fault |
-| 35 | `vlapic-hv` | Verifying the hv-resident vLAPIC | M6 | `child-tests` | in progress: an early start on the verified core; the owner approved its six hardware models (2026-12-03) |
-| 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | in progress: fuzzing, and part 1 of the performance work, the exit-latency microbenchmarks and the `docs/perf.md` baseline |
-| 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | in review: merged; `hvctl log` is tested against `libhv`'s fake hv, and reads hv's log ring once hv serves the root's hypercalls (#749) |
-| 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | in progress: the preparation is done (the USB image and `docs/bare-metal.md`); the bring-up waits for `child-tests` and the owner's go-ahead on the test machine |
-| 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | pending: step 2's ABI is designed (#1117) |
-| 40 | `windows-child` | Booting Windows Server 2025 children | M7 | `hyperv-enlightenments`, `child-tests` | pending |
-| 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `virt-arch-abstraction` | in progress: part 0, the probe of nested SVM with NPT on QEMU TCG (#1059, #1060), then the design, the SVM hardware models, and the VMCB and NPT layers, in parallel with the DispatchVp chain (owner, 2026-12-04) |
+| 28 | `hypercall-core` | Implementing the verified hypercall core | M4 | `hv-abi-v0`, `root-linux-boot`, `ept-manager`, `guest-pt-walker` | done: #749 merged (2026-12-04): every v0 root hypercall but `DispatchVp`, verified, and `vmx-root-payloads` exercises them from the root, its negative cases included, on the Intel host |
+| 29 | `world-switch` | Implementing the root-dispatched world switch | M4 | `hypercall-core` | done: `DispatchVp`'s chain merged (#774 to #1283, 2026-12-05). On the Intel host, `child-smoke` (physical interrupts reach the root, and a #DB delivery loop doesn't keep the CPU), `child-payload` and `map-stress` (a VP moving between CPUs) pass. T7's stage-3 proofs followed (#1233, #1510, #1529) |
+| 30 | `hvdrv-module` | Writing the hvdrv Rust-for-Linux module | M4 | `hypercall-core`, `world-switch`, `r4l-module-spike` | done: `hvdrv-kmod` autoloads in the root image, the child runs use its ioctls, and its run-loop stress test (interrupt storms, reschedule IPIs, signals and CPU hotplug) passes on the Intel host |
+| 31 | `libhv-hvctl` | Building libhv, hvctl and the test VMM | M4 | `hvdrv-module`, `hv-abi-v0` | done: `child-payload` passes on the Intel host, with `hvctl` managing an `hv-testvmm` child through its lifecycle. M4's exit criteria are met |
+| 32 | `openvmm-virt-hv` | Adding the OpenVMM virt_hv backend | M5 | `libhv-hvctl`, `openvmm-backend-spike` | done: OpenVMM with `virt_hv`, from nanvix/openvmm's `hv/main` (#1240's pin), boots the minimal Linux child to its shell marker under hv on the Intel host, and `openvmm-hv` is in the root image |
+| 33 | `linux-child` | Booting Linux child partitions | M5 | `openvmm-virt-hv` | in progress: `child-linux`, `child-linux-smp` and `child-azurelinux` passed on the Intel host, and so did `child-linux-concurrent`, three children at once; `child-azurelinux` passed with its synthetic-timer floor at 0 too. On the KVM lane, `child-linux`, `child-linux-smp` and `child-linux-concurrent` pass, non-blocking, with the minimal child at 100 Hz (#1934), as in its nightly of 2026-12-16; under KVM, their minimal children's waits are now 600 s, half what they were (#2473, for #2077), and the three passed with them on the lane's Intel job at that PR's head. But `child-azurelinux` fails on an outside contributor's Intel host, nested under WHPX: twice at `main` of 2026-12-07, and again at 771377267 and f1878c89e on 2026-12-17, where the child's UEFI firmware overflows its DXE stack as its timer ticks nest, and a synthetic-timer floor of 50 ms or 1000 ms only delays the failure (#2108). Under SVM on the AMD development host, nested under WHPX, the child boots with hv answering its firmware's MTRR reads (fast path 5, #2457), beside a Verus job too, in two of four such runs: in another, the child triple-faulted before its firmware's hand-off, unlogged and of unknown cause, which #2108 tracks, and in the last, hv stopped on one of the root's own exits (#2551) ([performance](perf.md#results)); on the KVM lane's Intel jobs it still fails in DXE, its stack overflowing on 8573C runners and its watchdog firing on 6975P-C and 6973P-C ones (runs 50305183506 and 50310218826, #2093). Its run with the timer floor retired is still owed, on an Intel host where the firmware boots (#2070). Open under #2031: #2070, #2108, and the conditional #2093 and #2094 |
+| 34 | `child-tests` | Testing Linux children and isolation | M5 | `linux-child` | done: on the Intel host, `lifecycle-churn` (no frame leaks), `child-triple-fault` and `map-stress` pass, and on an outside contributor's Intel host, nested under WHPX, `children-4x`, four minimal children that each power off on their own while all four run, passes (#2459, for #2396). On the KVM lane, `isolation-probes`, `map-stress`, `lifecycle-churn`, `child-triple-fault` and `hvdrv-stress` pass, and so do, non-blocking, `root-reboot-children` without persistent variables (#1906), `child-restart` (#1981) and `child-tests-stick`, as in its nightly of 2026-12-16. `map-stress`'s occasional stale reads on one runner model come from below hv (#2321), a racing map no longer makes a nested page fault report a false `GPA_INTERCEPT` (#2325), and the root payloads' `world` case checks a child's PKRU across dispatches (#2377). The root payloads also check a child's TSC offset with an in-guest RDTSC (#2422) and its write and execute GPA intercepts (#2423), and the `world` case retries the migration's interrupted dispatches, which WHPX's nesting brings (#2426): `vmx-root-payloads` passes with them on an outside contributor's Intel host, nested under WHPX. hv-iommu's host tests poll several VT-d fault records (#2420), and the lane's AMD jobs build a QEMU whose AMD IOMMU `svm-root-dma-isolation` needs (#2449). The bare-metal stick runs four child tests as its runner's tests (#1882), and `root-reboot-children` across its own reboot (#1968), whose run on the test machine is deferred to v2, and unverified until then (#2071). `children-4x` joined the lane, non-blocking until its first clean day, and no Intel job has run it there yet. root-smoke runs the root's LMSW exit (#2475, for #2078), and names its failed check and that check's CPU on COM2 (#2493, part of #2193). CI's apt installs retry when a package can't be found (#2501, for #2222). Follow-ups open under #2031: #2193, #2291, #2322, #2324, #2327, #2365, #2366, #2374, #2378, #2443, and the conditional #2074 |
+| 35 | `vlapic-hv` | Verifying the hv-resident vLAPIC | M6 | `child-tests` | in progress: hv-vlapic's verified core started early, and the owner approved its six hardware models (2026-12-03). Stage B, hv keeping the children's APICs, is designed (#1815, #1819) and landing in steps: hv-abi's encodings (#1837); the vLAPIC's APIC state, its restore and its mode changes (#1847, #1854, #1875, #1892); the verified MOV decoder (#1965); a VP's APIC side behind its slot's lock (#1953, #1987), with its pending events, the deliveries to it and the run's plan from it (S6: #2004, #2005, #2006, #2007, #2008, #2009, #2010, #2011); the pieces that serve a stage B VP's vLAPIC accesses, its APIC MSRs and CR8 among them (#1957, #1995, #2020, #2021), and route its HLT (#1933); injection and the timer (S9, #2034), halts (S10, #2036), IPIs and kicks (S11, #2043), INIT and SIPI (S12, #2046), and the VP calls for its APIC (S13, #2048, and S13c, #2159); in hv-spec, stage B's routing exclusions (S5b, #2038), the fixed and NMI IPIs and AssertInterrupt (S2b-3b, #2041), AssertVirtualInterrupt's exact receivers (S2b-3c, #2045), and SetVpState's clearing of the latched INIT and SIPI (#2042); and libhv's and hvdrv's calls, halts, wakes and timer (#1840, #1851, #1860). A stage B VP's pending redelivery keeps its PIC origin through the VP registers, hv-vp's record view, the VP port and libhv's fake (#2102: #2412, #2413, #2414, #2415, #2416, #2418, #2419). The fixes listed for before S15 are on main too (#2180, #2185, #2195, #2260, #2276, #2278, #2294), and so is #2440, which makes a misused `check_clean` fail verification (#2289); `docs/architecture/vlapic.md` records that hv's vLAPIC serves IA32_TSC_DEADLINE even where a VP's CPUID.01H:ECX[24] is clear (#2468, for #2076). S14, stage B's AssertInterrupt and AssertVirtualInterrupt, is under way (#2049): a finalized partition's VP-addressed AssertInterrupt reaches the addressed VP's APIC side under one hold of its slot (#2298), and AssertVirtualInterrupt's stage B path is still to come. The child run doesn't use stage B yet: every child runs in stage A until S15 turns it on (#2050). hv-ctl, the device through which hv interrupts the root, has its contract (#1813) and its verified model, from the configuration space to the root's accesses and the raises (#1903, #1909, #1924, #1947, #1956, #1967, #1971). APICv with posted interrupts (#2403) and AVIC (#2404) come after the verified fallback. Open under #2025: S14 (#2049), S15 (#2050), S16c (#2065), S18d (#2052), S20 (#2051), S22 (#2066), H5 (#2067), H6 (#2068), #2301, #2403, #2404, the owner's #2097, and the conditional #2086 |
+| 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | in progress: fuzzing runs nightly, with targets since 2026-12-06 for the TLFS call path (#1946), hv-ctl's configuration space, MSI-X table and device routing, the vLAPIC's APIC state (#1913, #1921, #1926, #1964, #1986), and hv-iommu's take of the IVRS (#1988); hv-ctl's configuration-space target starts from a seed corpus (#2482, for #2083); the first exit-latency baseline ran on the Intel host (2026-12-05), and `docs/perf.md` records its first results, from `child-perf` nested under QEMU/WHPX on an outside contributor's Intel host (#2425); a set on bare metal is deferred to v2 (#2053). VMCS option B's skips hold but gave no gain there, so its stack is parked; nested Intel evidence, labeled as nested, informs the owner's final land-or-close decision (owner, 2026-12-18; #2084); option A was closed after it failed the owner's gate, with `cpuid` 55% slower than after B. A child's round trip to the root under nesting is in `docs/perf.md`'s known costs (#1867), and so is a child's start, whose fix 2, an INVEPT of the flushed partition's EPT alone, merged (#2375) and gave no gain beyond the noise on the KVM lane (#2376). For stage B, a halted VP that doesn't wake skips the switch of its state (#2486, for #2116), and hvdrv arms no timer for a deadline that has passed (#2488, part of #2104). Still to come: lazy VMCLEAR, whose physical timings are deferred to v2 (#2397), a VPID per VP, if the owner agrees (#2398), the SMT opt-in (#2399), ENCLS exiting (#2400), the benchmarks against KVM, deferred to v2 (#2401), and fewer MSR switches (#2407). Open under #2030: #2084, #2104, #2141, #2397, #2399, #2400, #2401, #2407, and the owner's #2398 |
+| 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | done: the persistent log, the panic screen and the watchdog pass on the Intel host (`crash-reboot`, `watchdog-hang`), and `hvctl log` reads hv's log ring since #749. hv's fatal-report marker merged (#1486), and `exception-mc` checks the machine-check report of option A's policy. `root-reboot-children`, which reads hv's log after a reboot, passes on the KVM lane (#1906), and runs on the bare-metal stick across its own reboot (#1968), whose run on the test machine is deferred to v2, and unverified until then (#2071) |
+| 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | in progress: the self-running stick's first cut merged (`docs/bare-metal.md`, "Unattended runs": the formats, the probe, the runner, the report and the replay), with the watchdog's evidence (#1763, #1785, #1843), the machine's record (#1806, #1824), and tests that run again after a reboot (#1963, #1966). Nothing has run on bare metal yet: physical runs are deferred to v2 (owner, 2026-12-18), and no iteration is authorized before then, so iteration 0 (#2053), hvloader's knowledge of the test machine's TCO watchdog (#2072), and the checks that nesting can't make (#2111) are unverified until then. Open under #2032: #2071, #2072, #2073, #2111, the owner's #2053, #2098 and #2110, and the conditional #2095 and #2096 |
+| 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | in progress: step 1, forwarding the synthetic MSRs and hypercalls to OpenVMM's `hv1`, is in hv and the fork. Step 2's ABI is confirmed (#1117). hv decodes, checks and returns a child's TLFS calls (#1927, #1935, #1946), and has fast path 0, the hypercall page, with the discovery leaf 4000_0006h and `SetMsrPolicy`'s fast-path MSRs (#1962, #1969, #1991); the discovery leaf's check passes on the KVM lane, and so does the page's end-to-end case on main (#1994), with the fork's #UD check and opt-in for the page pinned (#2156). hv has fast paths 3 and 4, the VP index and reference time, with the reference TSC page's register and their end-to-end case (#2058), and proves that both pages go to the frames that their MSRs name (#2341). The fork opts its HV#1 children into them (#2059): `child-linux-hv1` runs them on the KVM lane, non-blocking, and `svm-child-linux-hv1` under WHPX (#2371, #2373). hv has fast path 1, the remote flush, and discovery reports it (#2346): each child VP's stale mark, which DispatchVp clears with a flush before its entry (#2448); the kick and the wait (#2453); the calls, which hv-vp decodes, with the Ex forms' sparse VP sets, and which the run serves where the partition's hypercall policy lists them, with hv's glue reading their XMM registers and input (#2462, #2470, #2474, #2478); and the policy, which the partition stores and FinalizePartition checks (#2490), and which the VP directory publishes to the run. The fork opts its HV#1 children into it, and recommends them the flush hypercalls, and `child-linux-hv1` checks that the kernel takes them (#2369). hv has fast path 5, the MTRRs, and discovery reports it (#2460, #2477, #2543): the run answers a child's MTRRs, `IA32_MTRRCAP` and `SYSCFG` where its VMM opts in, through the child's MSR policy, so a UEFI child's firmware takes no MTRR or SYSCFG exit to the VMM: on the AMD development host, nested under WHPX, its exits to the VMM fall by about 84% and it hands off to Linux in about half the time, though its ticks still nest (#2457). The fork opts every child into it where discovery reports it, with the HV#1 interface or without (#2457), and the root payloads' `child_mtrr` case runs a child with it under hv (#2545). The synthetic cluster IPI (#2385) and the fast paths for the APIC's synthetic MSRs and the VP assist page (#2405) and for the SynIC and the synthetic timers (#2406) wait for `vlapic-hv`'s stage B contract. Open under #2028: #2385, #2405 and #2406 |
+| 40 | `windows-child` | Booting Windows Server 2025 children | M7 | `hyperv-enlightenments`, `child-tests` | in progress: the image path is decided provisionally (§8.3, 2026-12-06): the answer file and its ISO (#1951), the pinned OpenVMM built for Windows (#1973), the unattended install on WHP (#1976), a scenario's `[local-disk]` (#1978) and the `windows-server` scenario's plumbing (#1980) merged, and `hvctl` restarts a partition on its guest's reset where its manifest asks (#1952); `virt-hv.yml` checks OpenVMM's Windows build, without blocking yet (#1990). The install, and the boot under hv, are deferred to v2 (owner, 2026-12-18; #2069). Open under #2029: the owner's #2069, and the conditional #2085 |
+| 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `virt-arch-abstraction` | in progress: part 0, the probe of nested SVM with NPT on QEMU TCG (#1059, #1060), and the design (#1329) are done, `hv-ept` is generic, and hv-virt has one set of nested types. hv enables SVM on every CPU at boot (`svm-smoke`, #1411), and runs a guest through VMRUN on every CPU (`svm-guest`, #1485). The SVM hardware models merge in stack order under the orchestrator's provisional approval, two other lines checking each, AMD-Vi's among them; #1472 merged (2026-12-06), and AMD's TOP_MEM2 default (#1540) moved into an SVM-only model, on the provisional route. T4's cache model and the ASID pool's proofs merged. On 2026-12-06 the VMCB's view (#1446, #1460) and VMRUN's entry checks (#1577, #1579) merged, and so did the exit layer, which decodes the exits and completes or reports intercepted instructions, control-register, port I/O and MSR accesses, and VMMCALL (#1615, #1618, #1619, #1626, #1627, #1628, #1629, #1655, #1656, #1657, #1662, #1663), with the events at each entry (#1630, #1636, #1658). AMD-Vi's bring-up verifies (#1861, #1870), and the root runs over AMD-Vi in production (#2120, #2121, #2122, #2124), on QEMU's AMD IOMMU under TCG too (`amdvi-boot`, #1920, #1949, #2137); its run-time methods merged (#1985). The run's settling (#1718), each CPU's SVM processor for the root (#1832), and the children (#1923, #1958) merged. The mitigations gate landed: hv-vp proves AMD's mitigations against model 11 (#1878, #1879, #1890, #1910), and a build without test-root ran the root under SVM through the `svm-root` switch (#2044), which went when every build began to pick SVM on AMD's and Hygon's processors and VMX on Intel's (#2439). Since then, AMD-Vi's isolation is proven through hides, reveals and drains (#1997, #2001, #2002, #2003), over its models of the MSI window, the address translation range and PASID-tagged requests (#1993, #2000), and through an IOMMU port generic over the vendor (#2012, #2013, #2014, #2015, #2016, #2017), whose relations come from each vendor's verified model (#2337, #2338); hv reads each AMD IOMMU's event log, and logs the DMA that the IOMMU refused (#2330, #2331, #2332, #2333, #2334); hv keeps the enabled MMIO regions of an AMD IOMMU's virtualized IOMMU from the root (#2427, #2428, #2429), and the IOMMU bring-ups' hand-off to the root's identity domain is a verified contract (#2445). The first child under SVM runs in CI under TCG and on the KVM lane's AMD jobs, non-blocking (`svm-child-smoke`, #2018, #2019); since 2026-12-17 those jobs also run, non-blocking, `svm-root-payloads` (#2431), the Linux root under SVM, `svm-root-azurelinux`, since its CPUID view hides TSC-deadline and TSC_ADJUST (#2430), and `svm-root-dma-isolation`, under a QEMU that they build (#2449), and their nightly of 2026-12-17 passed all three on each of its six jobs. A Linux root boots under SVM through hv's loader (#2127), with its MTRRs off (#2140) and under WHPX's nested SVM (#2148), and the scenarios that run children through DispatchVp, `svm-root-payloads`, `svm-child-payload` and `svm-child-linux`, pass under WHPX on the AMD development host, with their results recorded (#2150, #2151, #2153, #2154), and the Azure Linux child, a UEFI HV#1 child, boots there too, with hv answering its firmware's MTRR reads, in two of four runs beside a Verus job as well (one ended in a triple fault of unknown cause, which #2108 tracks, and one when hv stopped, #2551), where its DXE stack had overflowed in #2372's runs (#2457). `svm-child-azurelinux` now runs that child under WHPX, and checks hv's hypercall page, with VMMCALL, and VMBus's hypercalls, which hv forwards to OpenVMM (#2157), and since #2553 on the KVM lane's AMD jobs too, non-blocking because its firmware's DXE stack overflowed there with hv's dev build on one runner model in the manual trial run before it joined. The BTF read-back (#2022), `svm-guest`'s report of WHPX's lost IA32_SPEC_CTRL values (#2106), the root's IA32_DEBUGCTL write order (#2326) and AMD's reserved bit 8 in hv-guest's walk (#2328) merged too, and so did the set calls' acceptance of STAR's bits 31:0 under SVM, as DispatchVp's (#2432). Since 2026-12-17 10:40 UTC, AMD-Vi's COMPLETION_WAIT data starts again once it's used up (#2465, for #1783), `amdvi-boot` observes that hv drops the root's writes to the AMD IOMMU's configuration space (#2489, for #2138), and `lemma_agrees_submap` sits next to hv-paging's `agrees` (#2480, for #2082); hv's own single step provably leaves a VP's IA32_DEBUGCTL as it was (#2469, for #2075), and a child's memory types under NPT are stated from APM's tables (#2492, for #2139), with the NPT's bare-metal comparison as a lemma (#2481). M8 stays on the critical path: on the AMD development host, SVM is how hv runs children. Its "Done when" still needs the manual run on AMD hardware, for TLB behavior and the mitigations, which is deferred to v2 and unverified until then (#2073). Open under #2026: #2130, #2551, and the conditional #2087, #2088, #2089 and #2090, the last also the owner's; under #2027: #2329, and the conditional #2091 and #2092 |
 
 ### 9.2 Milestone goals and exit criteria
 Every component lands with its proofs ("verified by default"). There is no separate verification phase.
@@ -1310,15 +1402,21 @@ Every component lands with its proofs ("verified by default"). There is no separ
 | **M3** Azure Linux root | Azure Linux 4 boots under hv to `multi-user.target` with VT-d active; `root-azurelinux` and `root-dma-isolation` are green |
 | **M4** Root interface | `hvdrv` and `hvctl` run a test-payload child; `child-payload` is green |
 | **M5** Linux children | Several SMP Linux children, including Azure Linux guests, run concurrently; all child scenarios are green |
-| **M6** Performance, hv-resident interrupts, bare metal | The vLAPIC runs inside hv; there's a performance baseline and crash diagnostics; hv runs on the bare-metal test machine with a Linux child |
-| **M7** Windows Server 2025 | A Windows Server 2025 child boots under hv; `windows-server` is green |
-| **M8** AMD | The SVM backend passes the scenarios through `child-linux` under QEMU TCG, and a manual run on AMD hardware checks TLB behavior |
+| **M6** Performance, hv-resident interrupts, bare metal | The vLAPIC runs inside hv; there's a performance baseline and crash diagnostics; hv runs on the bare-metal test machine with a Linux child, which is deferred to v2 and unverified until then (#2053) |
+| **M7** Windows Server 2025 | A Windows Server 2025 child boots under hv; `windows-server` is green. The install and the boot are deferred to v2 (#2069) |
+| **M8** AMD | The SVM backend passes the scenarios through `child-linux`: through `svm-child-smoke` under QEMU TCG in CI, and the ones that run children through DispatchVp under nested SVM on the AMD development host; a manual run on AMD hardware checks TLB behavior, which is deferred to v2 and unverified until then (#2073) |
 
 ### 9.3 Critical path and parallel tracks
 **Critical path:**
 `repo-scaffold` → `xtask-build-test` → `uefi-loader` → `hv-early` → `smp-bringup` → `vmx-enable` → `root-vmx` →
 `linux-direct-boot` → `root-linux-boot` → `hypercall-core` → `world-switch` → `hvdrv-module` → `libhv-hvctl` →
 `openvmm-virt-hv` → `linux-child` → `child-tests` → `vlapic-hv` → `hyperv-enlightenments` → `windows-child`.
+
+Since the owner stopped the Intel host (2026-12-05), development runs children only under SVM, so `svm-backend` (M8)
+stays on the critical path: on the AMD development host, nested SVM under WHPX is how hv runs children, and in CI
+what TCG can run (§7.6). VT-x children are validated in CI on the KVM lane's Intel runners, once its phase 2 lands
+(§7.6). That covers `child-tests`' `isolation-probes` rerun, and every later todo's VT-x runs.
+`root-reboot-children` goes to bare metal, which is deferred to v2 (#2071).
 
 **Parallel tracks** (suitable for separate sessions or agents):
 - **Verification foundations:** `verus-toolchain-spike` → `spec-model` → `frame-ownership`, `acpi-parse`,
@@ -1328,7 +1426,9 @@ Every component lands with its proofs ("verified by default"). There is no separ
 - **VMM:** `openvmm-backend-spike` → `hv-abi-v0`.
 - **Gate:** `nested-vmx-probe`. Do it early: it de-risks the whole development environment.
 - **CI:** `ci-pipeline`.
-- **AMD (M8):** `svm-backend` runs beside the DispatchVp chain, on the AMD development host (owner, 2026-12-04).
+- **AMD (M8):** `svm-backend`, on the AMD development host (owner, 2026-12-04), is on the critical path. With no
+  Intel host, SVM is how hv runs children there (orchestrator, 2026-12-05), while VT-x children run on the KVM lane
+  (orchestrator, 2026-12-06).
 
 ### 9.4 Todo details
 
@@ -1716,11 +1816,11 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `acpi-root-view` — Building the root ACPI view
 - **Depends on:** `acpi-parse`, `frame-ownership`
 - **Work:**
-  - Verified construction of root-owned RSDP, RSDT, and XSDT copies without DMAR (and later without IVRS), with
+  - Verified construction of root-owned RSDP, RSDT, and XSDT copies without the DMAR and the IVRS, with
     correct checksums, placed in root-reserved memory.
   - Validation of every referenced physical pointer. An invalid firmware table, DSDT, or FACS stops the boot in v0
     (owner, 2026-12-02; §4.2).
-  - Every RMRR and copied ACPI region is reserved in the e820 map.
+  - Every RMRR, IVMD range, and copied ACPI region is reserved in the e820 map.
 - **Done when:**
   - The construction verifies.
   - In the root, `/sys/firmware/acpi/tables` has no DMAR and `dmesg` shows no ACPI checksum errors.
@@ -1944,14 +2044,22 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `vlapic-hv` — Verifying the hv-resident vLAPIC
 - **Depends on:** `child-tests`
 - **Work:** a verified vLAPIC inside hv:
-  - x2APIC and xAPIC modes, using APIC-access page and APIC-write exits, with a verified MOV-decoder fallback;
-  - TSC-deadline timers on the VMX preemption timer, with another path where nested VMX lacks it (§7.5);
+  - x2APIC mode through MSR exits first, then xAPIC mode, whose APIC page hv emulates with a verified MOV decoder;
+    the APIC-access page and APIC-write exits come with APICv (2026-12-06);
+  - TSC-deadline timers on `hvdrv`'s hrtimer at the deadline that hv reports, with hv returning to the root when a
+    running VP moves its deadline earlier; the VMX preemption timer comes later, as an optimization whose hardware
+    model needs the owner, and hv doesn't share the root's LAPIC timer (2026-12-06);
   - IPIs, including INIT/SIPI;
   - priorities, TPR, and EOI;
   - APICv and posted interrupts when available;
-  - halt handling in `hvdrv` (an hrtimer plus a wake);
-  - hv → root notifications through a virtual hv-ctl PCI device with MSI-X (CF8/CFC plus ECAM trapping);
-  - integration with OpenVMM's APIC offload.
+  - halt handling in `hvdrv` (an hrtimer plus a wake): at first, a halted VP that another VP's IPI wakes is woken
+    through the sender's DispatchVp, which returns the VPs to wake, until hv-ctl's notifications spare the sender
+    that return (2026-12-06);
+  - hv → root notifications through a virtual hv-ctl PCI device with MSI-X, on a PCI segment of its own that the
+    root's ACPI view describes, whose ECAM range and register window hv emulates (provisional, 2026-12-06;
+    `docs/architecture/hv-ctl.md`);
+  - `virt_hv`'s stage B, in which hv keeps the whole APIC, as the Microsoft hypervisor does for OpenVMM's MSHV
+    backend, rather than OpenVMM's user-mode APIC with offloaded vectors (2026-12-06).
 - **Done when:**
   - Children run with the hv vLAPIC, using APICv when it's available and the verified fallback otherwise.
   - The vLAPIC verifies.
@@ -1973,8 +2081,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - ENCLS exiting for the root, answered with #UD (the hardware model already has it): in v0, ENCLS runs untrapped,
     with SGX hidden from the root (owner, 2026-12-02; §4.3).
 - **Done when:**
-  - The results are recorded in `docs/perf.md`.
-  - Lazy VMCLEAR lands with its proofs.
+  - The results are recorded in `docs/perf.md`, each set labeled with its nesting. A set on bare metal, and the
+    benchmarks against KVM, are deferred to v2, and unmeasured until then (#2053, #2401).
+  - Lazy VMCLEAR lands with its proofs. Its physical timings are deferred to v2 (#2397).
   - The fuzzing campaigns run in CI.
 
 #### `crash-diagnostics` — Adding crash diagnostics
@@ -2015,7 +2124,13 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - Scrubbed memory-map fixtures from the test machine, for `frame-ownership`'s host tests (§8.1).
   - The internal NVMe is never mounted read-write.
   - A bring-up checklist.
-- **Done when:**
+  - **A self-running stick** (owner, 2026-12-04; §2.2's bare-metal row). Its first cut, built before the test machine
+    is named: the stick's partitions and mounts, with Linux's internal-storage drivers kept from loading; hvloader's
+    native mode, a one-shot boot, and its record of each boot; a minimal controller that runs a plan of boots, keeps
+    its state across resets, and packs the results and powers off; and a probe that collects the machine's facts.
+    The probe's predictions, the report tool, and a host replay of the boot record follow.
+- **Done when** (deferred to v2 by the owner, 2026-12-18: no iteration is authorized before then, and each item that
+  needs the test machine stays unverified until it runs; #2053, with #2071, #2072 and #2111):
   - With the user's approval, the test machine boots hv from USB.
   - The Azure Linux root reaches `multi-user.target` with display, USB, and network working (or with documented
     fallbacks).
@@ -2037,12 +2152,13 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     partition, at setup, and a new child's default MSR policy keeps holding only the architectural MSRs, so hv
     handles a synthetic MSR only for a VMM that opted in (owner, 2026-12-03).
   - Step 2's ABI, additive to v0 and designed before it's built (#1117; orchestrator, 2026-12-03, as hv-abi-v0
-    recommended): a root-only discovery leaf `4000_0006h`, one bit per fast path; `SetHypercallPolicy`, a list of
-    the TLFS call codes that hv handles for a child, empty by default; fast paths that are all-or-none units, with
-    their dependencies checked; the hypercall page as fast path 0, which every hypercall policy needs, with hv
-    keeping the guest OS ID and hypercall MSRs and raising the TLFS's #UD itself; both TLFS calling forms, with hv
-    returning every error status itself; moved state through TLFS register names and new `GetVpState` types; and
-    processor sets that name VPs by hv's VP index (`docs/abi.md`, `docs/architecture/enlightenments.md`).
+    recommended; confirmed by the owner, 2026-12-04): a root-only discovery leaf `4000_0006h`, one bit per fast
+    path; `SetHypercallPolicy`, a list of the TLFS call codes that hv handles for a child, empty by default; fast
+    paths that are all-or-none units, with their dependencies checked; the hypercall page as fast path 0, which
+    every hypercall policy needs, with hv keeping the guest OS ID and hypercall MSRs and raising the TLFS's #UD
+    itself; both TLFS calling forms, with hv returning every error status itself; moved state through TLFS register
+    names and new `GetVpState` types; and processor sets that name VPs by hv's VP index (`docs/abi.md`,
+    `docs/architecture/enlightenments.md`).
 - **Done when:**
   - Linux children detect and use the enlightenments (Hyper-V clocksource, SynIC, stimer, paravirtual TLB flush
     and IPI).
@@ -2054,9 +2170,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - OpenVMM devices: UEFI (`mu_msvm`), VMBus storvsp (disk and DVD), netvsp (consomme or TAP), synthetic video
     with VNC, and input.
   - Image-prep docs (§8.3).
-  - Install and boot under hv; run mixed Linux and Windows children.
+  - Install and boot under hv; run mixed Linux and Windows children. The install and the boot are deferred to v2
+    (owner, 2026-12-18; #2069).
   - A `windows-server` scenario, run locally (manually or on a schedule).
-- **Done when:**
+- **Done when** (deferred to v2 with the install, and unverified until then; #2069):
   - A Windows Server 2025 child boots to login with disk and network under hv.
   - Mixed children run together.
   - `windows-server` runs nightly.
@@ -2064,19 +2181,45 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### M8 — AMD
 
 #### `svm-backend` — Adding the AMD-V/SVM backend
-- **Depends on:** `virt-arch-abstraction`. It runs in parallel with the DispatchVp chain, on the AMD development
-  host, whose WHPX gives QEMU guests nested SVM (owner, 2026-12-04); its child scenarios run once that chain is on
-  `main`.
-- **Work:**
-  - The VMCB; NPT, reusing the verified paging code through the format abstraction; ASIDs.
-  - The AMD-Vi IOMMU and an SVM entry-check spec.
+- **Depends on:** `virt-arch-abstraction`. It ran in parallel with the DispatchVp chain, which is on `main`, on the AMD
+  development host, whose WHPX gives QEMU guests nested SVM (owner, 2026-12-04).
+- **Work** (designed in `docs/architecture/svm-backend.md`, #1329):
+  - `hv-svm`, which implements the virtualization interface's traits as they stand, so the run loop, exit routing,
+    event planning, INIT/SIPI, and their proofs serve SVM unchanged. It proves the interface's contracts against new
+    SVM hardware models in `hv-hwspec`, so only SVM's instruction wrappers and entry trampoline join the trusted base.
+    Each model goes to the owner; while the owner is away, they merge in stack order under the orchestrator's
+    provisional approval, once two other lines have checked each against AMD's manuals (2026-12-05; §2).
+  - The VMCB; NPT, reusing the verified paging code through the nested-format trait and `hv-ept`'s generic
+    managers, with WC and WP in hv's PAT; ASIDs, one nested root each, with fresh ASIDs instead of flushes by ASID.
+  - The AMD-Vi IOMMU, once the root runs under SVM, and an SVM entry-check spec.
   - The backend does without next-RIP saving, decode assists, flush-by-ASID, and virtual NMIs, which QEMU's TCG
     lacks, so CI runs the SVM scenarios under TCG (owner, 2026-12-03). The probe showed that TCG runs nested SVM
-    with NPT (#1059, #1060, part 0; §7.6).
+    with NPT (#1059, #1060, part 0; §7.6). The scenarios come in stages: `svm-probe`, `svm-smoke`, `svm-guest`, and
+    `svm-root-smoke`, then the child scenarios. TCG also lacks XSAVEC and XSAVES, without which hv runs no child
+    through DispatchVp, so the child scenarios that do run under nested SVM on the AMD development host, and CI runs
+    `svm-child-smoke` (orchestrator, 2026-12-05, provisionally; §7.6).
+  - **The order** (orchestrator, 2026-12-05: with no Intel host, SVM is how hv runs children, so M8 is the critical
+    path): `svm-smoke`'s stage 1 and `svm-guest`, which wait only on the first three models; `hv-svm`'s control
+    blocks and exit layer; `svm-root-smoke`, after hv's speculation mitigations for AMD (no guest but hv's own test
+    guests ran under SVM before them, 2026-12-04; they landed with the gate's proofs, #1878, #1879, #1890, and #1910;
+    since the gate, #2044, a build without `test-root` runs the root under SVM, through the `svm-root` switch until
+    #2439, and since then in every build, which picks SVM on AMD's and Hygon's processors and VMX on Intel's), with
+    the root's NPT and shootdown flush, its SVM policies, hv's wiring by backend, `hvdrv`'s VMMCALL, since VMCALL
+    raises #UD on AMD (a clarification of ABI v0), and T3's and T4's proofs over SVM; then a child's VP over SVM, with
+    the child glue generic over the backend, T6's register split per backend, the children's NPTs, and a child's AMD
+    view. `docs/architecture/svm-backend.md` ("Order and owners") names each piece's owner.
+  - The bare-metal AMD run, for TLB behavior, the mitigations, and firmware's TOP_MEM2 override (#1540, #1543),
+    is deferred to v2 (owner, 2026-12-18; #2073); the VT-x runs that M8's changes to shared code owe are recorded,
+    not waited for.
 - **Done when:**
-  - hv passes `boot-smoke` through `child-linux` under QEMU TCG, in CI, and a manual run on AMD hardware checks
-    TLB behavior.
+  - hv passes `boot-smoke` through `svm-child-smoke` under QEMU TCG, in CI, and the scenarios that run children
+    through DispatchVp, through `child-linux`, under nested SVM on the AMD development host's WHPX, with their
+    results recorded (orchestrator, 2026-12-05, provisionally; §7.6); a manual run on AMD hardware checks TLB
+    behavior. That run is deferred to v2, and unverified until then (#2073).
   - The SVM entry-check spec verifies.
+  - hv's speculation mitigations for AMD are in, checked by WHPX runs on the AMD host and by the manual run on AMD
+    hardware that already checks TLB behavior, since TCG can't test them (orchestrator, 2026-12-05). The manual
+    run's check is deferred to v2 with it (#2073).
 
 ### 9.5 Future work (not scheduled)
 - Device assignment to children: per-child IOMMU domains, plus interrupt remapping and posting.
@@ -2153,7 +2296,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 3. Bare-metal testing: not on the development laptop. A dedicated test machine is to be provided.
 4. Upstreaming `virt_hv` to OpenVMM and proposing `CONFIG_RUST=y` to Azure Linux: decide later. The OpenVMM
    fork is the existing `nanvix/openvmm`.
-5. Still open, needed before M7: the user supplies the Windows Server 2025 evaluation ISO.
+5. Still open, needed before M7: the user supplies the Windows Server 2025 evaluation ISO. Deferred to v2 with the
+   Windows install (owner, 2026-12-18; #2069).
 6. The design questions that the M0 todos raised (the isolation theorems, root-device DMA, lock bits, SMT,
    `/dev/hv`, the root's APIC mode, the QEMU pin, the hypercall convention, and the PR workflow): decided on
    2026-12-01 (§2.1, §2.2).
@@ -2197,6 +2341,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   (`docs/verification.md`).
 - On the bare-metal test machine: the `IA32_FEATURE_CONTROL` bits, the TXT state, the DMAR/RMRR contents, the
   chipset lock bits, and whether firmware allows turning Secure Boot off (`baremetal-laptop`, with user approval).
+  Deferred to v2 (owner, 2026-12-18), and unverified until then (#2053, #2111).
 
 ### 11.3 Inconsistencies and unspecified behavior (found 2026-12-01, not yet resolved)
 `design-docs` found these while it wrote `docs/architecture/`. Each needs a decision, usually in the todo named.

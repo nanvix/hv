@@ -52,6 +52,20 @@ pub(super) proof fn lemma_fields(icr: u64)
         by (bit_vector);
 }
 
+/// The bits that a WRMSR to the ICR checks (`reserved_clear`), in the form that the executable
+/// code reads them; AMD's include Intel's.
+pub(super) proof fn lemma_reserved(amd: bool, icr: u64)
+    ensures
+        amd ==> reserved_clear(amd, icr) == (icr & 0xfff3_3000 == 0),
+        !amd ==> reserved_clear(amd, icr) == (icr & 0xfff3_2000 == 0),
+        reserved_clear(amd, icr) ==> icr_reserved_clear(icr),
+{
+    lemma_fields(icr);
+    hv_hwspec::svm::ipi::proofs::lemma_icr_reserved(icr);
+    assert((icr & 0xfff3_3000u64 == 0) == (icr & 0xfff3_2000u64 == 0 && icr & (1u64 << 12u64) == 0))
+        by (bit_vector);
+}
+
 /// The logical x2APIC ID in the form that the executable code computes it.
 pub(super) proof fn lemma_logical_id(id: u32)
     ensures

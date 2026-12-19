@@ -386,7 +386,7 @@ pub fn enabled_breakpoints(dr7: u64) -> (m: u64)
 
 /// The pending-debug-exceptions field for the ABI's pending debug exceptions `v`, which fit it,
 /// under DR7 value `dr7`: B0 to B3, BS for SingleStep, and the enabled-breakpoint bit (12) iff
-/// DR7 enables one of the breakpoints, which VM entry needs to deliver them (§27.7.3).
+/// DR7 enables one of the breakpoints, which VM entry needs to deliver them (§29.7.3).
 pub fn pending_field(v: u64, dr7: u64) -> (pending: u64)
     requires
         v < 0x20,

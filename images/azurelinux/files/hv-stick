@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv-stick.service (docs/bare-metal.md): mounts the bare-metal USB stick's HVRESULTS volume at
+# /run/hv-stick/results, and links its HVCHILD partition, the Azure Linux child's disk, as
+# /run/hv-stick/child. Both come from the disk that holds the root filesystem, the stick that the
+# machine booted from, and never from another disk, whatever its partitions are named. A root disk
+# without them, as in QEMU's root scenarios, gets neither.
+set -euo pipefail
+
+dir=/run/hv-stick
+
+# The root filesystem's partition in sysfs, whose parent is its disk. findmnt pads MAJ:MIN with
+# spaces, except in its raw output.
+root=$(readlink -f "/sys/dev/block/$(findmnt -rno MAJ:MIN /)")
+if [[ ! -f $root/partition ]]; then
+    echo "hv-stick: the root filesystem isn't on a disk's partition" >&2
+    exit 1
+fi
+disk=$(dirname "$root")
+
+# part <name>: the device of the disk's partition whose GPT name is <name>, if it has one.
+part() {
+    local sys
+    for sys in "$disk"/*/; do
+        sys=${sys%/}
+        if [[ -f $sys/partition ]] && grep -qx "PARTNAME=$1" "$sys/uevent"; then
+            echo "/dev/${sys##*/}"
+            return
+        fi
+    done
+}
+
+results=$(part HVRESULTS)
+child=$(part HVCHILD)
+if [[ -z $results && -z $child ]]; then
+    echo "hv-stick: ${disk##*/} has no HVRESULTS or HVCHILD partition"
+    exit 0
+fi
+mkdir -p "$dir"
+if [[ -n $child ]]; then
+    ln -sfn "$child" "$dir/child"
+    echo "hv-stick: HVCHILD is $child"
+fi
+# A mounted volume is never repaired: a restart of the service finds HVRESULTS where it mounted it.
+if [[ -n $results ]] && findmnt -rn --source "$results" >/dev/null; then
+    if [[ $(findmnt -rno SOURCE "$dir/results" 2>/dev/null) != "$results" ]]; then
+        echo "hv-stick: $results is mounted elsewhere" >&2
+        exit 1
+    fi
+    echo "hv-stick: HVRESULTS is $results, already at $dir/results"
+elif [[ -n $results ]]; then
+    # A reset leaves FAT's dirty flag set, and can leave its tables inconsistent, so they're repaired
+    # first. fsck.fat exits with 1 when it changed the volume, or when it found what it couldn't
+    # repair, so a second, read-only pass must then find nothing left before the volume is mounted.
+    fsck.fat -a -w "$results" || (($? == 1))
+    if ! fsck.fat -n "$results" >/dev/null; then
+        echo "hv-stick: fsck.fat couldn't repair $results" >&2
+        exit 1
+    fi
+    mkdir -p "$dir/results"
+    mount -t vfat -o nosuid,nodev,noexec,flush,umask=0077 "$results" "$dir/results"
+    echo "hv-stick: HVRESULTS is $results, at $dir/results"
+fi

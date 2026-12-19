@@ -11,7 +11,7 @@ fn packages_take_their_kind_from_package_metadata() {
          "dependencies": [{"name": "vstd"}, {"name": "verus_state_machines_macros"}],
          "targets": [{"kind": ["lib"], "src_path": "/ws/lib/api.rs"}]},
         {"name": "hv", "manifest_path": "/ws/hv/Cargo.toml",
-         "metadata": {"hv": {"target": "x86_64-unknown-none"}},
+         "metadata": {"hv": {"target": "x86_64-unknown-none", "lint-features": ["svm-root", "a,b"]}},
          "dependencies": [{"name": "vstd", "source": "registry+https://github.com/rust-lang/crates.io-index"},
                           {"name": "lib", "path": "/ws/lib"},
                           {"name": "outside", "path": "/ws/third_party/outside"},
@@ -52,6 +52,9 @@ fn packages_take_their_kind_from_package_metadata() {
     assert_eq!(verified, [false, true, false, false, false]);
     let rlimits: Vec<_> = packages.iter().map(|p| p.rlimit).collect();
     assert_eq!(rlimits, [None, Some(10), None, None, None]);
+    // Each set of lint features is one comma-separated list.
+    assert_eq!(packages[2].lint_features, ["svm-root", "a,b"]);
+    assert!(packages[1].lint_features.is_empty());
     let verus_sync: Vec<_> = packages.iter().map(|p| p.verus_sync).collect();
     assert_eq!(verus_sync, [false, true, false, false, false]);
     let proc_macros: Vec<_> = packages.iter().map(|p| p.proc_macro).collect();

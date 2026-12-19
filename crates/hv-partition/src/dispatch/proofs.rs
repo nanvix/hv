@@ -99,7 +99,9 @@ pub(super) proof fn lemma_fails(s: State, call: Call, e: Error)
         }
     }
     if let (Call::SetVpCpuid { vp: _, entries }, Error::Invalid(reason)) = (call, e) {
-        if reason is Cpuid || reason is CpuidXsave {
+        if (reason is Cpuid || reason is CpuidXsave) && exists|key: CpuidKey| #[trigger]
+            entries.contains_key(key) && !cpuid_allowed(key, entries[key]) && (key.leaf == 0xd
+                <==> reason is CpuidXsave) {
             let key = choose|key: CpuidKey| #[trigger]
                 entries.contains_key(key) && !cpuid_allowed(key, entries[key]) && (key.leaf == 0xd
                     <==> reason is CpuidXsave);

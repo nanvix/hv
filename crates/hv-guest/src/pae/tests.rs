@@ -13,7 +13,7 @@ const XD: u64 = 1 << 63;
 const LA: u64 = 0x9abc_d123;
 
 fn controls(nxe: bool) -> Controls {
-    let (la57, wp, smep, smap, page_1g) = (false, true, false, false, false);
+    let (la57, wp, smep, smap, page_1g, amd) = (false, true, false, false, false, false);
     Controls {
         la57,
         nxe,
@@ -22,6 +22,7 @@ fn controls(nxe: bool) -> Controls {
         smap,
         maxphyaddr: 36,
         page_1g,
+        amd,
     }
 }
 

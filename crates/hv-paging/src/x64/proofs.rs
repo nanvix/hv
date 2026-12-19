@@ -145,6 +145,7 @@ proof fn lemma_hw_bits(e: u64)
         bit(e, 1) == (e & 0x2 != 0),
         bit(e, 2) == (e & 0x4 != 0),
         bit(e, 7) == (e & 0x80 != 0),
+        bit(e, 8) == (e & 0x100 != 0),
         bit(e, 63) == (e >> 63 != 0),
         mask(29, 13) == 0x3fff_e000u64,
         mask(20, 13) == 0x1f_e000u64,
@@ -153,6 +154,7 @@ proof fn lemma_hw_bits(e: u64)
     assert(e & (1u64 << 1u64) != 0 <==> e & 0x2 != 0) by (bit_vector);
     assert(e & (1u64 << 2u64) != 0 <==> e & 0x4 != 0) by (bit_vector);
     assert(e & (1u64 << 7u64) != 0 <==> e & 0x80 != 0) by (bit_vector);
+    assert(e & (1u64 << 8u64) != 0 <==> e & 0x100 != 0) by (bit_vector);
     assert(e & (1u64 << 63u64) != 0 <==> e >> 63 != 0) by (bit_vector);
     assert((u64::MAX >> 34u64) & (u64::MAX << 13u64) == 0x3fff_e000u64) by (bit_vector);
     assert((u64::MAX >> 43u64) & (u64::MAX << 13u64) == 0x1f_e000u64) by (bit_vector);
@@ -273,7 +275,8 @@ proof fn lemma_hw_entry(e: u64, level: nat, mode: PagingMode, max_leaf: nat, max
                     addr % 0x1000 == 0,
             ;
             lemma_no_reserved(addr, 0x27, m, 0xfff);
-            assert(e & 0x80 == 0 && e & 0x2 != 0 && e & 0x4 != 0 && e >> 63 == 0) by (bit_vector)
+            assert(e & 0x80 == 0 && e & 0x100 == 0 && e & 0x2 != 0 && e & 0x4 != 0 && e >> 63 == 0)
+                by (bit_vector)
                 requires
                     e == addr | 0x27,
                     addr % 0x1000 == 0,

@@ -1,7 +1,7 @@
 # The fuzz targets in fuzz/ (docs/architecture/build-and-test.md, "Fuzzing"): nightly, and on demand.
 # hv shares the organization's 20 hosted job slots (docs/ci.md), so no pull request runs them, and one
 # job runs the targets in turn, in the build container (`cargo xtask fuzz`): 20 minutes in all, shared
-# among them, so the job's length doesn't grow with each new target.
+# among them, so the job's length grows only past 20 targets, by the minute that each one gets at least.
 #
 # The cache volume's fuzz/ directory, a host directory here (HV_CACHE_DIR), keeps the nightly
 # toolchain, cargo-fuzz, the build, and the corpora that the runs grow from the seeds. Only main saves
@@ -33,8 +33,8 @@ defaults:
 jobs:
   fuzz:
     runs-on: ubuntu-26.04
-    # About 10 minutes to build the build image and the targets, then the 20 minutes of fuzzing. Past 20
-    # targets, each one's minute at least outgrows those 20 minutes: raise the timeout then.
+    # About 10 minutes to build the build image and the targets, then the 20 minutes of fuzzing, or a
+    # minute for each target past 20. 45 minutes covers about 30 targets: raise the timeout past them.
     timeout-minutes: 45
     env:
       FUZZ_MINUTES: ${{ inputs.minutes || '20' }}

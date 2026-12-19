@@ -22,7 +22,7 @@ mod tests;
 #[cfg(verus_only)]
 use proofs::*;
 #[cfg(verus_only)]
-use spec::power_up_state;
+use spec::{power_up_state, undispatch};
 
 verus! {
 
@@ -56,6 +56,22 @@ impl Fixed {
         }
     }
 
+    /// The state with these vector registers, TPR, SVR, and errors detected since the last ESR
+    /// write, as a saved state gives them.
+    pub fn from_parts(
+        irr: VectorSet,
+        isr: VectorSet,
+        tmr: VectorSet,
+        tpr: u8,
+        svr: u32,
+        errors: u32,
+    ) -> (r: Self)
+        ensures
+            r@ == (Lapic { irr: irr@, isr: isr@, tmr: tmr@, tpr, svr, errors }),
+    {
+        Fixed { irr, isr, tmr, tpr, svr, errors }
+    }
+
     /// Whether SVR bit 8 enables the APIC.
     pub fn software_enabled(&self) -> (r: bool)
         ensures
@@ -70,6 +86,7 @@ impl Fixed {
     pub fn receive(&mut self, vector: u8, level: bool)
         ensures
             receive_fixed(old(self)@, final(self)@, vector, level),
+            vector >= 16 && !software_enabled(old(self)@) ==> final(self)@ == old(self)@,
     {
         if vector < 16 {
             self.errors |= RECEIVE_ILLEGAL_VECTOR;
@@ -121,6 +138,18 @@ impl Fixed {
     {
         self.irr.remove(vector);
         self.isr.insert(vector);
+    }
+
+    /// Undoes `dispatch(vector)`, for an injection that hv takes back before the VP ran any of its
+    /// handler: the vector leaves the ISR, and a legal one is requested again (`spec::undispatch`).
+    pub fn undispatch(&mut self, vector: u8)
+        ensures
+            final(self)@ == undispatch(old(self)@, vector),
+    {
+        self.isr.remove(vector);
+        if vector >= 16 {
+            self.irr.insert(vector);
+        }
     }
 
     /// An EOI: ends the interrupt in service with the highest priority, and returns the vector

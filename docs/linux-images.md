@@ -34,8 +34,9 @@ flowchart LR
    x2APIC usable without interrupt remapping ("kernel-hv's patches" below).
    `kernel-hv-devel` also carries the Rust artifacts (`rust/*.rmeta`, the proc-macro libraries,
    and the generated bindings) that `hvdrv` compiles against. **`hvdrv-kmod`** then builds
-   `hvdrv` for that kernel ([hvdrv](hvdrv.md)), and **`hv-tools`** packages `hvctl` and
-   `hv-testvmm` ([hvctl](hvctl.md)), with the `child-payload` scenario in `hv-tools-tests`.
+   `hvdrv` for that kernel ([hvdrv](hvdrv.md)), with its user-space test in `hvdrv-kmod-tests`, and **`hv-tools`**
+   packages `hvctl` and `hv-testvmm` ([hvctl](hvctl.md)), with the `child-payload` scenario, and the bare-metal
+   stick's runner and probe, in `hv-tools-tests`.
    **`openvmm-hv`** packages OpenVMM from the `third_party/openvmm` submodule, with hv's backend,
    and mu_msvm's UEFI firmware for UEFI children ([OpenVMM integration](openvmm-integration.md)).
 3. **Images.** The Azure Linux Image Customizer turns the pinned `minimal-os` base image into the
@@ -43,7 +44,10 @@ flowchart LR
    container, between two build-container steps that stage its inputs and then extract and check
    its outputs; `cargo xtask images` runs all three. Besides `kernel-hv`, `hvdrv-kmod`, and
    `hv-tools`, the root disk gets `openvmm-hv`, and the Intel Wi-Fi firmware and regulatory database
-   that the bare-metal client drivers need.
+   that the bare-metal client drivers need. For the bare-metal stick, it also gets a persistent
+   journal, `curl`, the OpenSSH clients, `dosfstools`, `tar`, `ethtool`, `hv-stick.service`, which
+   mounts the stick's results volume, and `hv-bm.service`, its runner, which starts only on the
+   stick's command lines ([bare metal](bare-metal.md#the-usb-image)).
 4. **Minimal child.** A small kernel from the same kernel source (`x86_64_defconfig` plus
    `images/minimal/kernel.config`) and a busybox initramfs, built in the build container.
 
@@ -58,13 +62,15 @@ flowchart LR
 | `minimal/`: `vmlinuz`, `initramfs.img` | Minimal direct-boot children for fast tests |
 | `ssh/`: an SSH key pair | Logging in to the root and the Azure Linux child |
 
-`cargo xtask image usb` then makes the bare-metal USB image, `usb.raw`, from `root.raw` and
-`root-boot/` ([bare metal](bare-metal.md)). It's `root.raw` with an ESP that boots hv in place of
-the disk's own. That ESP holds hvloader (as the removable-media loader `\EFI\BOOT\BOOTX64.EFI`, and
-as `\EFI\hv\hvloader.efi` for a firmware boot entry), `hv.elf`, the root's kernel and initramfs,
-and an `hv.toml` that boots them with the disk's command line and without development-only
-settings. Every partition keeps its GUID, since the command line names the root partition by it
-and `/etc/fstab` the ESP. QEMU scenarios with `[usb]` boot the same layout
+`cargo xtask image usb` then makes the bare-metal USB image, `usb.raw`, from `root.raw`,
+`root-boot/`, `child.raw` and `minimal/` ([bare metal](bare-metal.md)). It's `root.raw` with an ESP
+that boots hv in place of the disk's own, then two partitions: `HVCHILD`, which holds `child.raw`,
+and `HVRESULTS`, an empty FAT32 volume for unattended runs' results. That ESP holds hvloader (as the
+removable-media loader `\EFI\BOOT\BOOTX64.EFI`, and as `\EFI\hv\hvloader.efi` for a firmware boot
+entry), `hv.elf`, the root's kernel and initramfs, the minimal child's, and an `hv.toml` that boots
+the root's with the disk's command line and without development-only settings. The disk's
+partitions keep their GUIDs, since the command line names the root partition by it and
+`/etc/fstab` the ESP. QEMU scenarios with `[usb]` boot the same layout
 (`tests/scenarios/README.md`). Two options, for test labs only, change the image's root partition
 in the build container: `--autologin-tty1` logs root in on the display's console too, and
 `--ssh-key <file>` authorizes more SSH keys for root (`docker/README.md`).
@@ -92,16 +98,40 @@ is logged in automatically. Once the boot has finished, a unit of the image,
 The minimal child has no disk: a VMM boots its `vmlinuz` and `initramfs.img` directly, with
 `console=ttyS0 earlycon=uart8250,io,0x3f8` on the command line. Its init prints
 `hv-minimal: kernel <release>, cpus <online CPUs>` on the console, then `HV_MINIMAL_SHELL_READY`,
-and then starts a shell. Two words on the command line change that:
+and then starts a shell. Three words on the command line change that:
 
 - `hv_minimal.cpus=N`: the marker needs N CPUs online. Otherwise init prints
   `HV_MINIMAL_FAIL: <reason>` instead, on one line.
+- `hv_minimal.hv1`, for a child with the HV#1 interface (OpenVMM's `--hv`): before the marker,
+  init reports, as `hv-minimal: hv1:` lines, what the child sees of the interface, and checks it:
+  - each CPU's VP index (`HV_X64_MSR_VP_INDEX`, through the msr driver), which must be the CPU's
+    number;
+  - that the TSC's frequency (`HV_X64_MSR_TSC_FREQUENCY`) isn't 0; init never prints the frequency;
+  - the clocksources;
+  - the clockevent device, which must be the synthetic timers' (`Hyper-V clockevent`), so that the
+    sleeps below wake on them;
+  - a sleep of 5 s with the TSC as the clocksource, and one with the reference TSC page, each after
+    init reads the current clocksource back, since the kernel keeps its clocksource when it can't
+    switch, and each as the uptime and the reference counter (`HV_X64_MSR_TIME_REF_COUNT`) measure
+    it, which must agree to within 2%, and within the counter's uncertainty: init reads the uptime
+    between two reads of the counter, whose gap a loaded host can widen;
+  - the synthetic timers' interrupts during the sleeps, which mustn't be 0;
+  - what a read of the reference counter, of the VP index, and of the SynIC's `SCONTROL`, which the
+    VMM answers, costs, in nanoseconds, with the other CPUs taken offline, so that no read waits for
+    an IPI to CPU 0;
+  - the kernel's lines about Hyper-V and its clocksource, but none that gives a frequency;
+  - and, over the whole run, no kernel line about an unstable or skewed clock.
+
+  The first check that fails prints `HV_MINIMAL_FAIL: hv1: <reason>` in place of the marker.
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
   instead of starting a shell, so that the VMM exits.
 
 Its kernel has Hyper-V's clock and timers (`CONFIG_HYPERV`), which stay idle without Hyper-V's
 CPUID leaves. It boots under OpenVMM's Linux direct boot without `--hv`, on the PIT and the PM
-timer, and with it, on Hyper-V's reference TSC page. OpenVMM exits when the child powers off if
+timer, and with it, on Hyper-V's reference TSC page. It ticks at 100 Hz (`CONFIG_HZ_100`), as the
+root does, rather than x86_64_defconfig's 1000 Hz: each tick costs the child exits to its VMM,
+slow under nested virtualization, and until its TSC clocksource takes over at boot, its time moves
+only with the ticks that come. OpenVMM exits when the child powers off if
 it runs with `--guest-shutdown-action exit`. With `panic=-1` on the child's command line, a panic
 resets the child, and `--guest-reset-action exit:<code>` then ends OpenVMM with that code.
 
@@ -111,6 +141,22 @@ Without `--hv`, Linux checks at boot that the PIT's ticks reach it through the I
 it knows the TSC's frequency. Each tick costs the child several exits, slow under nested
 virtualization, so late ticks fail the check and the kernel panics with "IO-APIC + timer doesn't
 work!", though the route works. Linux skips the check itself on Hyper-V.
+
+The scenarios also keep the child's boot to few exits, since each one is slow under nested
+virtualization; in the KVM lane (docs/ci.md), without the following, the child wasn't up after
+300 s:
+
+- `loglevel=6`, before `earlycon=`, which shows what the kernel logged before it: the console gets
+  the kernel's notices and worse, among them its command line. OpenVMM's direct boot puts `debug`
+  first on the command line, which sends every line there, and each byte on the serial port costs
+  the child exits.
+- `tsc_early_khz=<kHz> tsc=reliable`: Linux takes the TSC's rate rather than calibrate the TSC.
+  Nothing tells it to the child, which has no HPET, so Linux calibrates against the PIT and the PM
+  timer, each read an exit, which fails. Linux then marks the TSC unstable, keeps time in timer
+  ticks, which come late, and calibrates its delay loop on them. `tsc=reliable` keeps the
+  clocksource watchdog from reading the PM timer, whose slow reads would mark the TSC unstable
+  again. The scenarios' driver takes the rate from hvdrv's line about hv (`TSC at <Hz> Hz`), and
+  fails without it.
 
 The initramfs images are generic (dracut `hostonly="no"`): Azure Linux defaults to host-only
 images, which would carry only the drivers of the machine that built them.
@@ -131,7 +177,10 @@ Image Customizer 1.7.0 needs three workarounds for Azure Linux 4 inputs:
   drops the `ttyS0` defaults.
 
 It also indexes the `--rpm-source` directory in place, so the directory must be writable, and the
-build runs it with `--disable-telemetry`.
+build runs it with `--disable-telemetry`. `cargo xtask images --rpms <dir>` takes a downloaded
+`linux-artifacts` `rpms/` folder as-is, `repodata/` included: the build copies the folder's RPMs
+into a repository of its own in the build cache and leaves the folder untouched, since Docker
+Desktop's Windows bind mounts can't rewrite an existing `repodata/`.
 
 The `minimal-os` artifact is an ORAS-style OCI artifact: an index whose linux/amd64 manifest (the
 pinned digest) has three layers, the disk (`image.vhdx.xz`), its SPDX SBOM, and the SBOM's

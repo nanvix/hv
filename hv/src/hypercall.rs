@@ -12,36 +12,49 @@
 //! - the root's memory, which hv reaches through its direct map: hv copies the input page in, and
 //!   the output out, only while the table says that the root reaches the frame;
 //! - hv's log ring, for LogRead, and for Stats the counters of the table, of the log, and of the
-//!   exits, and the frame table's census.
+//!   exits, and the frame table's census. After either, hv logs the DMA faults that the IOMMUs
+//!   recorded, up to [`FAULTS_PER_CALL`] a call, so the root's log readers see them.
+//!
+//! The bootstrap processor starts the table once the APs are online and before the root runs
+//! (`start`): it starts the EPT invalidation protocol for the table's partition identifiers, and
+//! the VP directory that DispatchVp reads without the table's lock. Each backend has a table for
+//! each IOMMU vendor's root domain (`Tables`), and boot starts the one over the platform's IOMMUs.
 
 use core::cell::OnceCell;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use hv_abi::boot::PARTITION_BYTES;
 use hv_abi::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
-use hv_abi::hypercall::{PAGE_SIZE, Status};
+use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_console::ring::LogRing;
 use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
 use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
-use hv_hypercall::result;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::{self, read_tsc};
-use hv_mm::frames::Census;
+use hv_mm::frames::{Census, Frames};
+use hv_partition::partition::Partitions;
+use hv_shootdown::partition::Kick;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
 use hv_spec::hypercall::Output;
 use hv_spec::state::State;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::guest::{Reg, Segment};
-use hv_vmx::block::Block;
-use hv_vmx::cpu::Cpu;
 use hv_vp::root as exits;
+use hv_vp::vps::Children;
 use vstd::prelude::Ghost;
 
-use crate::log::error;
+use crate::backend::{Backend, RootBackend, Svm, Vmx};
+use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{log, memory, stats, stop, tsc};
+use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
+use crate::ports::space::Space;
+use crate::root::{Hiding, RootSpace};
+use crate::shootdown::{self, Generations};
+use crate::{log, memory, percpu, smp, stats, stop, tsc, world};
 
 /// How long one execution of a rep call may run before it continues, in microseconds: about
 /// 50 µs after the exit (docs/PLAN.md §4.8).
@@ -61,6 +74,94 @@ const HYPERVISOR: u32 = 1 << 31;
 /// root runs. A deadline of 0 ticks would still let each execution complete a rep.
 static REP_TICKS: AtomicU64 = AtomicU64::new(0);
 
+/// Directory CPUs to kick at the end of the current table hold. Only the table lock holder adds
+/// bits and takes the mask, so one call cannot take another's kicks.
+static TSC_REARMS: AtomicU64 = AtomicU64::new(0);
+const _: () = assert!(MAX_CPUS <= u64::BITS as usize);
+
+/// Records the VP port's target mask under the table lock. All of hv's CPUs fit in one word.
+pub(crate) fn defer_tsc_rearms(words: &[u64]) {
+    let &[mask] = words else {
+        stop::fatal(|| error!("world: a timer rearm mask does not fit hv's CPUs"));
+    };
+    if mask == 0 {
+        return;
+    }
+    if (u64::BITS - mask.leading_zeros()) as usize > percpu::cpus().len() {
+        stop::fatal(|| error!("world: a timer rearm names an unlisted CPU"));
+    }
+    TSC_REARMS.fetch_or(mask, Ordering::Relaxed);
+}
+
+/// The most DMA faults that hv logs after one LogRead or Stats call: a device that keeps faulting
+/// refills the IOMMUs' fault records as hv clears them, so the call's work stays bounded, and the
+/// rest wait for the next call.
+const FAULTS_PER_CALL: usize = 64;
+
+/// The partition table under backend `K` over hv's ports: the children's spaces and the root's
+/// identity tables, both in `K`'s format (`RootBackend::Nested`: EPTs under VMX, NPTs under SVM),
+/// the invalidation protocol's generations, the root's identity domain `D`, over VT-d's units or
+/// AMD-Vi's IOMMUs, and the VP directory, with `K`'s control blocks.
+pub type PartitionTable<K, D> = Partitions<
+    Space<<K as RootBackend>::Nested>,
+    Generations,
+    RootSpace<<K as RootBackend>::Nested>,
+    D,
+    Children<<K as Backend>::Block, world::Frames<K>>,
+>;
+
+/// Backend `K`'s partition tables, each behind v0's one lock for the partition, memory, and VP
+/// calls: one over each IOMMU vendor's root domain, of which boot starts the one over the
+/// platform's IOMMUs (`start`). The other stays `None` for good.
+pub(crate) struct Tables<K: RootBackend> {
+    pub(crate) vtd: TicketLock<Option<PartitionTable<K, VtdDomain>>, Unconstrained>,
+    pub(crate) amdvi: TicketLock<Option<PartitionTable<K, AmdViDomain>>, Unconstrained>,
+}
+
+impl<K: RootBackend> Tables<K> {
+    const fn new() -> Self {
+        Tables {
+            vtd: TicketLock::new(None),
+            amdvi: TicketLock::new(None),
+        }
+    }
+}
+
+/// VMX's partition tables (`Vmx::partitions`), once the bootstrap processor has started one.
+pub(crate) static VMX_PARTITIONS: Tables<Vmx> = Tables::new();
+
+/// SVM's partition tables (`Svm::partitions`), as VMX's are.
+pub(crate) static SVM_PARTITIONS: Tables<Svm> = Tables::new();
+
+/// The address of the partition table that `start` started, or 0 before: the other tables stay
+/// `None` for good, which `table` checks in debug builds.
+static STARTED: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether the table that `start` started is over AMD-Vi's root domain, rather than VT-d's: every
+/// use of the table after boot picks it by this.
+static AMDVI: AtomicBool = AtomicBool::new(false);
+
+/// Whether the partition table that `start` started is over AMD-Vi's IOMMUs (`AMDVI`).
+pub(crate) fn amdvi() -> bool {
+    AMDVI.load(Ordering::Acquire)
+}
+
+/// Backend `K`'s partition table over root domain `D` (`RootBackend::partitions`,
+/// `VendorDomain::table`), which every use of a table reaches it through. Debug builds check that
+/// it's the one that `start` started, if any, so that a use of another, which stays `None`, stops
+/// hv rather than finding no table.
+pub(crate) fn table<K: RootBackend, D: VendorDomain>()
+-> &'static TicketLock<Option<PartitionTable<K, D>>, Unconstrained> {
+    let table = D::table(K::partitions());
+    let started = STARTED.load(Ordering::Acquire);
+    debug_assert!(
+        started == 0 || started == ptr::from_ref(table).addr(),
+        "a use of {}'s partition table on a boot that started another",
+        K::NAME
+    );
+    table
+}
+
 /// What the dispatcher needs of the partition table besides its calls.
 pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
     /// Whether frame `frame` is RAM that the root reaches: its own, or shared with a child.
@@ -77,6 +178,44 @@ pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
 
     /// The counters of VP `vp` of child `partition`.
     fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> Result<VpStats, Status>;
+
+    /// Takes one DMA fault that the IOMMUs recorded, if any, clears its record, and logs it
+    /// (`VendorDomain::log`). Returns whether there was one. The table refines every state after
+    /// it that it refined before, so it may run anywhere in the hold.
+    fn log_fault(&mut self) -> bool;
+}
+
+impl<K: RootBackend, D: VendorDomain> Table for PartitionTable<K, D> {
+    fn root_ram(&self, frame: u64) -> bool {
+        Partitions::root_ram(self, frame)
+    }
+
+    fn counts(&self) -> (u64, u64, u64) {
+        let counts = Partitions::counts(self);
+        (counts.partitions, counts.pool_frames, counts.pool_free)
+    }
+
+    fn census(&self) -> Census {
+        Partitions::census(self)
+    }
+
+    fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> Result<PartitionStats, Status> {
+        Partitions::partition_stats(self, pre, partition)
+    }
+
+    fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> Result<VpStats, Status> {
+        Partitions::vp_stats(self, pre, partition, vp)
+    }
+
+    fn log_fault(&mut self) -> bool {
+        match Partitions::next_fault(self) {
+            Some(fault) => {
+                D::log(fault);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// hv's copies of a CPU's input and output pages.
@@ -93,17 +232,121 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
     }
 }; MAX_CPUS];
 
-/// Hands the partition table behind `lock` over to the root's hypercalls, and sets their rep
-/// calls' time bound.
-pub fn start<T: Table>(lock: &TicketLock<Option<T>, Unconstrained>, table: T) {
+/// Starts backend `K`'s partition table with run time's `frames`, the root's identity tables
+/// `tables`, in `K`'s format, and identity domain `iommu`, for `cap` partition identifiers, the
+/// root's included, or for the root's alone where children can't run on the platform
+/// (`world::start`): the EPT invalidation protocol for them, with only the root's generation live,
+/// the VP directory, without partitions, and the table, without children; and sets the root's rep
+/// calls' time bound. Returns the identifiers that the table has, which discovery reports as the
+/// partition cap. The bootstrap processor calls it once the APs are online and before the root
+/// runs, so before any VMCALL. Stops hv if what is left of the boot pool can't hold BootInfo's
+/// `cap` of them, or if the table refuses the root's identity tables or identity domain, whose
+/// tables must come from hv's own memory, or the PCI functions that hv hides (`hiding`): its frame
+/// of all ones must be reserved, and their ECAM pages hv's.
+#[cfg_attr(
+    feature = "test-shootdown",
+    allow(
+        dead_code,
+        reason = "the shootdown test takes the EPT invalidation protocol, so hv starts no table"
+    )
+)]
+pub fn start<K: RootBackend, D: VendorDomain>(
+    frames: Frames,
+    tables: RootSpace<K::Nested>,
+    iommu: D,
+    cap: u32,
+    hiding: Hiding,
+) -> u32 {
+    let needed = u64::from(cap) * PARTITION_BYTES;
+    let available = memory::available();
+    if needed > available {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: a partition table of {cap} partitions needs {} KiB of the \
+                 boot pool, which has {} KiB left: lower hv.partitions, or raise hv.reserve_mib",
+                needed / 1024,
+                available / 1024
+            )
+        });
+    }
+    // BootInfo's cap is at most hv-abi's MAX_PARTITIONS, and the directory keeps it or takes 1,
+    // which fits.
+    let (directory, n) = world::start::<K>(u64::from(cap));
+    // A backend that runs no children has no spaces for them in its table: its directory offers
+    // none, and hv stops where it would rather than build a child's space in another format.
+    if n > 1 && !K::RUNS_CHILDREN {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: {}'s VP directory offers children, which {} doesn't run yet",
+                K::NAME,
+                K::NAME
+            )
+        });
+    }
+    let alone = n < u64::from(cap);
+    let (cap, ids) = (n as u32, n as u16);
+    let Some(generations) = shootdown::start(ids) else {
+        stop::fatal(|| error!("the EPT invalidation protocol started before the partition table"));
+    };
+    // The VP states that children enter in are the ones that the children's CPUs, whose shared
+    // entry capabilities `world::start` checked, accept, with the directory's rules for the
+    // switched MSRs, by which DispatchVp checks the VPs: the platform's enterable set, which ghost
+    // code alone reads.
+    let vps = Children::new::<K::Cpu>(directory, ids, Ghost::assume_new());
+    let Some(table) = Partitions::new(
+        frames,
+        cap as usize,
+        generations,
+        tables,
+        iommu,
+        vps,
+        hiding.ones,
+        hiding.ecam,
+        hiding.hidden,
+        crate::tsc::hz(),
+    ) else {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: the root's identity tables or identity domain take tables \
+                 from frames outside hv's own memory, or a hidden PCI function's ECAM page or the \
+                 frame of all ones isn't what the frame table says"
+            )
+        });
+    };
     bound_reps();
-    let mut guard = lock.lock();
+    let table_lock = D::table(K::partitions());
+    if STARTED
+        .compare_exchange(
+            0,
+            ptr::from_ref(table_lock).addr(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
+        stop::fatal(|| error!("the partition table starts twice"));
+    }
+    AMDVI.store(D::AMDVI, Ordering::Release);
+    let mut guard = table_lock.lock();
     *guard.get_mut() = Some(table);
     guard.unlock();
+    if alone {
+        info!("partition table: the root's identifier alone, since children can't run here");
+    } else {
+        info!("partition table: {cap} partition identifiers, the root's included");
+    }
+    cap
 }
 
 /// Sets the time bound of one execution of a rep call: [`NESTED_REP_BOUND`] under another
 /// hypervisor, else [`REP_BOUND`].
+#[cfg_attr(
+    feature = "test-shootdown",
+    allow(
+        dead_code,
+        reason = "only `start` sets the bound, and the shootdown test starts no table"
+    )
+)]
 fn bound_reps() {
     let microseconds = if cpu::cpuid(1, 0).ecx & HYPERVISOR != 0 {
         NESTED_REP_BOUND
@@ -113,14 +356,29 @@ fn bound_reps() {
     REP_TICKS.store(tsc::hz() / 1_000_000 * microseconds, Ordering::Relaxed);
 }
 
-/// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block`, just exited with,
-/// of `len` bytes, with the partition table behind `table`. Returns the exception to raise in the
-/// root instead, if any: #UD, for a VMCALL from the root's user mode.
-pub fn vmcall<T: Table>(
+/// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block` and whose processor
+/// is `processor` under backend `K`, just exited with, of `len` bytes, with the partition table
+/// that `start` started, over the platform's IOMMUs (`amdvi`). Returns the exception to raise in
+/// the root instead, if any: #UD, for a VMCALL from the root's user mode.
+pub fn vmcall<K: RootBackend>(
+    cpu: &'static PerCpu,
+    processor: &mut K::Cpu,
+    block: &mut K::Block,
+    len: u8,
+) -> Option<Injection> {
+    if amdvi() {
+        call::<K, _>(table::<K, AmdViDomain>(), cpu, processor, block, len)
+    } else {
+        call::<K, _>(table::<K, VtdDomain>(), cpu, processor, block, len)
+    }
+}
+
+/// `vmcall`, with the partition table behind `table`.
+fn call<K: RootBackend, T: Table>(
     table: &'static TicketLock<Option<T>, Unconstrained>,
     cpu: &'static PerCpu,
-    vmx: &mut Cpu,
-    block: &mut Block,
+    processor: &mut K::Cpu,
+    block: &mut K::Block,
     len: u8,
 ) -> Option<Injection> {
     let mut deadline = Deadline(read_tsc().saturating_add(REP_TICKS.load(Ordering::Relaxed)));
@@ -137,6 +395,7 @@ pub fn vmcall<T: Table>(
         table,
         guard: OnceCell::new(),
     };
+    let diagnostics = reads_diagnostics(Control(regs.rcx).code());
     let (ret, _) = vmcall::handle(
         &mut components,
         &mut deadline,
@@ -146,13 +405,16 @@ pub fn vmcall<T: Table>(
         &mut pages.input,
         &mut pages.output,
     );
+    if diagnostics && matches!(ret, Return::Complete { .. }) {
+        components.log_faults();
+    }
     components.release();
     match ret {
         Return::Ud => return Some(exits::raise_ud(block)),
         Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {
-            let (rax, fast_out) = dispatch_vp(cpu, vmx, block, partition, vp);
+            let (rax, fast_out) = world::dispatch_vp::<K>(cpu, processor, block, partition, vp);
             complete(block, len, rax, fast_out);
         }
     }
@@ -161,7 +423,7 @@ pub fn vmcall<T: Table>(
 
 /// Completes the root's VMCALL of `len` bytes in `block`: RAX gets `rax`, RDX and R8 a fast call's
 /// outputs, and RIP moves past the VMCALL.
-fn complete(block: &mut Block, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
+fn complete<B: ControlBlock>(block: &mut B, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
     block.set_reg(Reg::Gpr(0), rax);
     if let Some((rdx, r8)) = fast_out {
         block.set_reg(Reg::Gpr(2), rdx);
@@ -170,16 +432,10 @@ fn complete(block: &mut Block, len: u8, rax: u64, fast_out: Option<(u64, u64)>) 
     exits::complete(block, len);
 }
 
-/// Runs DispatchVp of VP `vp` of child `partition` from the root vCPU of `cpu`, and returns its
-/// RAX and its outputs. No child runs yet, so it fails as if `partition` weren't a child.
-fn dispatch_vp(
-    _cpu: &'static PerCpu,
-    _vmx: &mut Cpu,
-    _block: &mut Block,
-    _partition: u64,
-    _vp: u64,
-) -> (u64, Option<(u64, u64)>) {
-    (result::value(Status::INVALID_PARTITION_ID, 0), None)
+/// Whether the VMCALL of call code `code` reads hv's log or counters (LogRead, Stats), after which
+/// hv logs the DMA faults that the IOMMUs recorded.
+fn reads_diagnostics(code: CallCode) -> bool {
+    code == CallCode::LOG_READ || code == CallCode::STATS
 }
 
 /// The time bound of one execution of a rep call: a TSC deadline.
@@ -218,10 +474,30 @@ impl<T: Table> Components<T> {
         }
     }
 
-    /// Ends the VMCALL: lets the table go, if the dispatcher reached it.
+    /// Ends the VMCALL: drains the rearm mask under the table lock and kicks after unlocking.
     fn release(self) {
         if let Some(guard) = self.guard.into_inner() {
+            let mut rearm = TSC_REARMS.load(Ordering::Relaxed);
+            if rearm != 0 {
+                TSC_REARMS.store(0, Ordering::Relaxed);
+            }
             guard.unlock();
+            while rearm != 0 {
+                let cpu = rearm.trailing_zeros() as usize;
+                rearm &= rearm - 1;
+                smp::VpKicks.kick(cpu);
+            }
+        }
+    }
+
+    /// Logs up to [`FAULTS_PER_CALL`] of the DMA faults that the IOMMUs recorded, under the table's
+    /// hold, which it takes if the call didn't.
+    fn log_faults(&mut self) {
+        let table = self.table_mut();
+        for _ in 0..FAULTS_PER_CALL {
+            if !table.log_fault() {
+                break;
+            }
         }
     }
 }

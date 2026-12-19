@@ -144,22 +144,19 @@ pub open spec fn flush_control_bad(w: nat) -> bool {
     ||| !list_form(c) && (rep_count(w) != 0 || rep_start(w) != 0)
 }
 
-/// The status with which a flush from a VP with registers `regs` fails before its input's own
-/// checks, if it does, as `hv1_hypercall` checks it in order: its control word; then a fast call's
-/// size, or the input page's room for the input, its alignment, and whether hv could read the
-/// input, `None` if it couldn't.
-pub open spec fn flush_failure(regs: Regs, input: Option<Seq<u8>>) -> Option<nat> {
-    let w = control(regs);
+/// The status with which a call of `n` input words from a VP with registers `regs` fails the
+/// generic input checks that `hv1_hypercall` makes, if it does, in its order: a fast call's size,
+/// or the input page's room for the input, its alignment, and whether hv could read the input,
+/// `input`, `None` if it couldn't.
+pub open spec fn input_failure(regs: Regs, n: nat, input: Option<Seq<u8>>) -> Option<nat> {
     let gpa = input_gpa(regs);
-    if flush_control_bad(w) {
-        Some(status::INVALID_HYPERCALL_INPUT.0 as nat)
-    } else if fast(w) {
-        if flush_words(w) > fast_words(regs) {
+    if fast(control(regs)) {
+        if n > fast_words(regs) {
             Some(status::INVALID_HYPERCALL_INPUT.0 as nat)
         } else {
             None
         }
-    } else if 8 * flush_words(w) > 4096 - gpa % 4096 {
+    } else if 8 * n > 4096 - gpa % 4096 {
         Some(status::INVALID_HYPERCALL_INPUT.0 as nat)
     } else if gpa % 8 != 0 {
         Some(status::INVALID_ALIGNMENT.0 as nat)
@@ -167,6 +164,19 @@ pub open spec fn flush_failure(regs: Regs, input: Option<Seq<u8>>) -> Option<nat
         Some(status::INVALID_HYPERCALL_INPUT.0 as nat)
     } else {
         None
+    }
+}
+
+/// The status with which a flush from a VP with registers `regs` fails before its input's own
+/// checks, if it does, as `hv1_hypercall` checks it in order: its control word, and then the
+/// generic input checks for the flush's words (`input_failure`), with `input`, `None` if hv
+/// couldn't read the input.
+pub open spec fn flush_failure(regs: Regs, input: Option<Seq<u8>>) -> Option<nat> {
+    let w = control(regs);
+    if flush_control_bad(w) {
+        Some(status::INVALID_HYPERCALL_INPUT.0 as nat)
+    } else {
+        input_failure(regs, flush_words(w), input)
     }
 }
 
@@ -249,8 +259,8 @@ pub open spec fn call(regs: Regs, input: Option<Seq<u8>>) -> ChildCall {
 
 /// `regs` once hv completes a child's call, from a VMCALL `len` bytes long, with status `st` and
 /// `reps` reps completed: the TLFS's result value, with the status in bits 15:0 and the reps in
-/// bits 43:32, in RAX, or in EDX:EAX in the 32-bit form, and RIP past the VMCALL, as hv completes
-/// the root's (`past_vmcall`).
+/// bits 43:32, in RAX, or in EDX:EAX in the 32-bit form, past the VMCALL, as hv completes the
+/// root's (`past_vmcall`), with the single step that the VMCALL raises pending.
 pub open spec fn returned(regs: Regs, st: nat, reps: nat, len: nat) -> Regs {
     let value = st + reps * pow2(call_result::REPS_SHIFT as nat);
     let done = past_vmcall(regs, len);

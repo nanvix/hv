@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use hv_testvmm::{ANSWER, PAYLOAD, READY_PORT, STOP, TestVm, WINDOW, WINDOW_PAGES, probes};
+use hv_testvmm::{
+    ANSWER, FLUSH_GPA, PAYLOAD, READY_PORT, STOP, TestVm, WINDOW, WINDOW_PAGES, probes,
+};
 use libhv::Hv;
 use libhv::hv_abi::message::{
     AccessType, ExecutionState, InterceptHeader, IoPortIntercept, MemoryIntercept, Message,
@@ -138,6 +140,27 @@ fn fails_when_the_payload_halts_or_strays() {
 }
 
 #[test]
+fn ends_with_the_reset_status_when_the_payload_resets() {
+    let fake = fake();
+    let (mut vm, id) = vm(&fake);
+    let start = PAYLOAD;
+    fake.on_run(id, 0, move |run| *run.message = out(0xe9, b'r', start));
+    // A write without RST_CPU only selects the reset's kind, as Linux's `reboot=pci` first does.
+    fake.on_run(id, 0, move |run| {
+        assert_eq!(run.registers.rip, start + 1);
+        *run.message = out(0xcf9, 0x02, start + 1);
+    });
+    fake.on_run(id, 0, move |run| {
+        assert_eq!(run.registers.rip, start + 2);
+        *run.message = out(0xcf9, 0x06, start + 2);
+    });
+    // hvctl's services take status 3 for a reset, as OpenVMM's (docs/hvctl.md).
+    let mut console = Vec::new();
+    assert_eq!(vm.run(&mut console).unwrap(), 3);
+    assert_eq!(console, b"r");
+}
+
+#[test]
 fn refuses_a_payload_that_does_not_fit() {
     let hv = Hv::with_device(FakeHv::new());
     let error = TestVm::new(&hv, 2, &[0; 1 << 20])
@@ -186,11 +209,17 @@ fn maps_the_window_page_by_page() {
     let fake = fake();
     let (_vm, id) = stress_vm(&fake);
     let mappings = fake.mappings(id);
-    assert_eq!(mappings.len(), 1 + WINDOW_PAGES);
-    for (page, mapping) in (0..).zip(&mappings[1..]) {
+    // The VM's memory, the window's pages, and the flush page.
+    assert_eq!(mappings.len(), 2 + WINDOW_PAGES);
+    for (page, mapping) in (0..).zip(&mappings[1..=WINDOW_PAGES]) {
         let expected = (WINDOW + page * 0x1000, 0x1000, 0b011);
         assert_eq!((mapping.gpa, mapping.size, mapping.access), expected);
     }
+    let flush = &mappings[1 + WINDOW_PAGES];
+    assert_eq!(
+        (flush.gpa, flush.size, flush.access),
+        (FLUSH_GPA, 0x1000, 0b011)
+    );
     let error = TestVm::with_window(&Hv::with_device(fake.clone()), 64, &[0xf4; 100])
         .err()
         .unwrap()
@@ -253,7 +282,7 @@ fn runs_the_map_stress_until_the_payload_stops() {
     // if it has another (hv-testvmm's unit tests check the moves).
     assert!((1..=1 + exits).contains(&cpus), "{console}");
     // The stress mapped every page back.
-    assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+    assert_eq!(fake.mappings(id).len(), 2 + WINDOW_PAGES);
 }
 
 #[test]
@@ -264,7 +293,7 @@ fn ends_the_map_stress_when_the_payload_exits() {
     fake.on_run(id, 0, |run| *run.message = out(0xf4, 2, PAYLOAD));
     let mut console = Vec::new();
     assert_eq!(vm.run_map_stress(u32::MAX, &mut console).unwrap(), 2);
-    assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+    assert_eq!(fake.mappings(id).len(), 2 + WINDOW_PAGES);
 }
 
 #[test]
@@ -297,7 +326,7 @@ fn fails_the_map_stress_when_the_payload_stops_before_its_rounds() {
         });
         let error = vm.run_map_stress(u32::MAX, &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains(early), "{error}");
-        assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+        assert_eq!(fake.mappings(id).len(), 2 + WINDOW_PAGES);
     }
 }
 
@@ -329,30 +358,37 @@ fn access(access_type: AccessType, bytes: &[u8], gpa: u64, rip: u64) -> Message 
     message(MessageType::UNMAPPED_GPA, memory)
 }
 
-/// A VM of `memory_mib` MiB for the probes, and its partition's ID.
+/// A VM of `memory_mib` MiB for the probes, and its partition's ID. Its payload holds the probes as
+/// probe-payload does, the read at [`PAYLOAD`] and the write after it, which the VMM reads at RIP.
 fn probe_vm(fake: &FakeHv, memory_mib: u64) -> (TestVm, u64) {
-    let vm = TestVm::new(&Hv::with_device(fake.clone()), memory_mib, &[0xf4; 100]).unwrap();
+    let mut payload = [0xf4; 100];
+    payload[..3].copy_from_slice(&READ);
+    payload[3..6].copy_from_slice(&WRITE);
+    let vm = TestVm::new(&Hv::with_device(fake.clone()), memory_mib, &payload).unwrap();
     (vm, fake.partitions()[0])
 }
 
 /// Scripts the payload's runs on partition `id`: a read and then a write of each of `gpas`, in
 /// turn, then its exit with status 0. Each run notes RAX and RIP as the VP starts it, after the
-/// probe before it.
+/// probe before it. The reads' exits carry their instruction's bytes, and the writes' carry none,
+/// as hv's DispatchVp's exits do today.
 fn script_probes(fake: &FakeHv, id: u64, gpas: &[u64]) -> Arc<Mutex<Vec<(u64, u64)>>> {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let probes = gpas.iter().flat_map(|&gpa| {
-        [
-            (gpa, AccessType::READ, READ),
-            (gpa, AccessType::WRITE, WRITE),
-        ]
-    });
-    for (gpa, kind, bytes) in probes {
+    let probes = gpas
+        .iter()
+        .flat_map(|&gpa| -> [(u64, AccessType, &'static [u8], u64); 2] {
+            [
+                (gpa, AccessType::READ, &READ, PAYLOAD),
+                (gpa, AccessType::WRITE, &[], PAYLOAD + 3),
+            ]
+        });
+    for (gpa, kind, bytes, rip) in probes {
         let saw = seen.clone();
         fake.on_run(id, 0, move |run| {
             let registers = &mut *run.registers;
             saw.lock().unwrap().push((registers.gp[0], registers.rip));
             registers.gp[RDI] = gpa;
-            *run.message = access(kind, &bytes, gpa, PAYLOAD);
+            *run.message = access(kind, bytes, gpa, rip);
         });
     }
     let saw = seen.clone();
@@ -377,7 +413,14 @@ fn answers_the_payloads_probes() {
     assert_eq!(vm.run_probes(&mut console).unwrap(), 0);
     // After each probe, the VP runs past it, with the last read's answer in RAX.
     let seen = seen.lock().unwrap();
-    let answers = (1..seen.len()).map(|run| (ANSWER ^ gpas[(run - 1) / 2], PAYLOAD + 3));
+    let answers = (1..seen.len()).map(|run| {
+        let rip = if run % 2 == 1 {
+            PAYLOAD + 3
+        } else {
+            PAYLOAD + 6
+        };
+        (ANSWER ^ gpas[(run - 1) / 2], rip)
+    });
     assert!(seen[1..].iter().copied().eq(answers));
     let console = String::from_utf8(console).unwrap();
     let summary = "hv-testvmm: probes: 1263 reads and 1263 writes of unmapped GPAs exited";
@@ -418,7 +461,13 @@ fn fails_the_probes_on_an_exit_that_isnt_one() {
         (
             16,
             gpa,
-            access(AccessType::READ, &READ[..2], gpa, PAYLOAD),
+            access(AccessType::READ, &READ[..2], gpa, PAYLOAD + 3),
+            "isn't its probe",
+        ),
+        (
+            16,
+            gpa,
+            access(AccessType::READ, &[], gpa, 64 << 20),
             "isn't its probe",
         ),
         (

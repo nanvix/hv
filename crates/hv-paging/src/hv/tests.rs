@@ -426,3 +426,23 @@ fn frames_needed_covers_random_layouts() {
         build_with_frames_needed(&segments, &direct, Caps { page_1g, ..CAPS });
     }
 }
+
+/// The memory type in entry `i` of PAT value `pat`.
+fn pat_entry(pat: u64, i: u8) -> u64 {
+    (pat >> (8 * i)) & 0xff
+}
+
+#[test]
+fn hv_maps_only_through_pat_entries_with_their_power_up_types() {
+    const POWER_UP: u64 = 0x0007_0406_0007_0406;
+    for access in [Access::ReadExecute, Access::Read, Access::ReadWrite] {
+        for (cache, memtype) in [(Cache::WriteBack, 6), (Cache::Uncacheable, 0)] {
+            for global in [false, true] {
+                let pat = attrs(access, cache, global).pat;
+                assert!(pat == 0 || pat == 3);
+                assert_eq!(pat_entry(PAT, pat), memtype);
+                assert_eq!(pat_entry(PAT, pat), pat_entry(POWER_UP, pat));
+            }
+        }
+    }
+}

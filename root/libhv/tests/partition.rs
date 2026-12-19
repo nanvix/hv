@@ -6,8 +6,11 @@
 
 use std::io;
 
+use libhv::hv_abi::discovery::Features;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::memory::Access;
+use libhv::hv_abi::partition::CreatePartitionInput;
+use libhv::hv_abi::vp::InterruptControllerState;
 use libhv::{Device, Hv, Ioctl, MapFlags, uapi};
 use libhv_fake::{FakeHv, Mapping};
 
@@ -196,4 +199,40 @@ fn reports_the_partition_limit() {
         error.to_string(),
         "CREATE_PARTITION failed: partition limit reached (hv returned NO_RESOURCES, 0x001d)"
     );
+}
+
+#[test]
+fn creates_a_stage_b_partition_only_through_an_hv_that_offers_it() {
+    let fake = FakeHv::new();
+    let hv = Hv::with_device(fake.clone());
+    // hvdrv refuses stage B's flag from an hv without stage B, and a reserved flag, before hv
+    // sees either.
+    for flags in [CreatePartitionInput::FLAG_APIC, 1 << 1] {
+        let error = hv.create_partition_with(flags).err().unwrap();
+        assert_eq!(
+            (error.kind(), error.status()),
+            (io::ErrorKind::InvalidInput, None)
+        );
+    }
+    assert!(fake.partitions().is_empty());
+    fake.set_info(uapi::Info {
+        features: Features::APIC.0,
+        max_vps: 256,
+        ..Default::default()
+    });
+    let stage_a = hv.create_partition().unwrap();
+    let stage_b = hv
+        .create_partition_with(CreatePartitionInput::FLAG_APIC)
+        .unwrap();
+    // Only the stage B partition's VPs have hv's APIC state.
+    let state = InterruptControllerState {
+        apic_id: 1,
+        apic_spurious: 0x1ff,
+        ..Default::default()
+    };
+    let vp = stage_b.create_vp(0).unwrap();
+    vp.set_apic_state(&state).unwrap();
+    assert_eq!(vp.apic_state().unwrap(), state);
+    let error = stage_a.create_vp(0).unwrap().apic_state().unwrap_err();
+    assert_eq!(error.status(), Some(Status::FEATURE_UNAVAILABLE));
 }

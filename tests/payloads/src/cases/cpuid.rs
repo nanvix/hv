@@ -5,7 +5,13 @@
 //! or doesn't virtualize, VMX and the hypervisor bit among them, plus hv's discovery leaves
 //! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view). hv shows the x2APIC, which it
 //! switches the root's APICs to, and IA32_ARCH_CAPABILITIES, which presents that x2APIC as locked.
-//! When hv runs nested, it hides MONITOR and MWAIT too.
+//! When hv runs nested under a hypervisor that forces MWAIT and MONITOR exits, as WHPX's does, it
+//! hides MONITOR and MWAIT too (`nested`); under KVM's nesting, which forces neither, it leaves
+//! their leaf to the root (`nested=kvm`). The limits leaf reports the partition cap
+//! that hv.toml sets, which the command line repeats (`partitions=`).
+
+use hv_abi::boot::DEFAULT_PARTITIONS;
+use hv_abi::discovery::LEAF_LIMITS;
 
 use crate::cmdline::{self, Env};
 use crate::harness::Harness;
@@ -74,6 +80,18 @@ const XCR0_COMPONENTS: u32 = 0x6_02e7;
 const XSS_COMPONENTS: u32 = 0x1_1800;
 /// hv's vendor leaf, the first of its discovery leaves (hv-abi's `discovery` module).
 const LEAF_VENDOR: u32 = 0x4000_0000;
+/// hv's frequency leaf, whose EAX and EBX hold the TSC's frequency in Hz.
+const LEAF_FREQUENCY: u32 = 0x4000_0005;
+/// hv's fast-path leaf, its highest discovery leaf once it has a fast path, and the bits in the
+/// leaf's EAX of the fast paths that hv has: the hypercall page's, the remote flush's, the VP
+/// index's, reference time's where the TSC runs faster than 10 MHz, and the MTRRs' (hv-abi's
+/// `discovery::FastPaths`).
+const LEAF_FAST_PATHS: u32 = 0x4000_0006;
+const HYPERCALL_PAGE: u32 = 1 << 0;
+const REMOTE_FLUSH: u32 = 1 << 1;
+const VP_INDEX: u32 = 1 << 3;
+const REFERENCE_TIME: u32 = 1 << 4;
+const MTRRS: u32 = 1 << 5;
 /// The vendor leaf's EBX, ECX, and EDX: "Nanvix hv", padded with NULs.
 const SIGNATURE: [u32; 3] = [
     u32::from_le_bytes(*b"Nanv"),
@@ -108,10 +126,17 @@ pub fn run(h: &mut Harness) {
     }
     let monitor = "MONITOR and MWAIT are hidden, and their leaf reads zeros";
     let hidden = read(1, 0)[Reg::Ecx as usize] & MONITOR == 0 && read(LEAF_MONITOR, 0) == [0; 4];
-    match (h.env(), cmdline::has(h.boot().cmdline, b"nested")) {
-        (Env::Hv, true) => h.check(monitor, hidden),
-        (Env::Hv, false) => h.skip(monitor, "only when hv runs nested"),
-        (Env::Native, _) => h.skip(monitor, "only under hv"),
+    let cmdline = h.boot().cmdline;
+    let kvm = cmdline::value(cmdline, b"nested").is_some_and(|value| value == b"kvm");
+    match (h.env(), cmdline::has(cmdline, b"nested"), kvm) {
+        (Env::Hv, true, _) => h.check(monitor, hidden),
+        // QEMU's leaf 5 isn't zeros, whatever leaf 1 says of MONITOR.
+        (Env::Hv, false, true) => h.check(
+            "MONITOR's leaf passes through, since nothing forces MWAIT or MONITOR exits",
+            read(LEAF_MONITOR, 0) != [0; 4],
+        ),
+        (Env::Hv, false, false) => h.skip(monitor, "only when hv runs nested"),
+        (Env::Native, ..) => h.skip(monitor, "only under hv"),
     }
     for &(leaf, what) in EMPTY {
         let values = read(leaf, 0);
@@ -139,4 +164,27 @@ pub fn run(h: &mut Harness) {
     } else {
         h.check("hv's discovery leaves are absent", !signed);
     }
+    h.check_under_hv(
+        "hv's discovery leaves reach the fast-path leaf, which reports the hypercall page, the \
+         remote flush, the VP index, reference time where the TSC runs faster than 10 MHz, and the \
+         MTRRs",
+        || {
+            let fast = x86::cpuid(LEAF_FAST_PATHS, 0).eax;
+            let frequency = x86::cpuid(LEAF_FREQUENCY, 0);
+            let hz = u64::from(frequency.eax) | u64::from(frequency.ebx) << 32;
+            let time = if hz > 10_000_000 { REFERENCE_TIME } else { 0 };
+            vendor.eax == LEAF_FAST_PATHS
+                && fast == HYPERCALL_PAGE | REMOTE_FLUSH | VP_INDEX | time | MTRRS
+        },
+    );
+    let cap = match cmdline::value(h.boot().cmdline, b"partitions") {
+        Some(value) => core::str::from_utf8(value)
+            .ok()
+            .and_then(|value| value.parse().ok()),
+        None => Some(DEFAULT_PARTITIONS),
+    };
+    h.check_under_hv(
+        "hv's limits leaf reports hv.toml's partition cap, the root's included",
+        || Some(x86::cpuid(LEAF_LIMITS, 0).ecx) == cap,
+    );
 }

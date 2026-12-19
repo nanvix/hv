@@ -38,7 +38,9 @@ function Get-ToolchainList([string] $Key) {
 $components = Get-ToolchainList components
 $targets = Get-ToolchainList targets
 $buildImage = "$(Get-HvPin azurelinux build-image -Versions $versions)@$(Get-HvPin azurelinux build-image-digest -Versions $versions)"
-$images = $buildImage, (Get-HvPin azurelinux image-customizer -Versions $versions)
+# cargo xtask images runs the Image Customizer by its pinned digest, which its tag may no longer name.
+$customizer = "$(Get-HvPin azurelinux image-customizer -Versions $versions)@$(Get-HvPin azurelinux image-customizer-digest -Versions $versions)"
+$images = $buildImage, $customizer
 
 function Get-ProbeOutput([string] $Exe, [string[]] $Arguments) {
     # The trimmed output of a tool that must start and succeed; otherwise the check fails with

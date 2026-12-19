@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! The memory types that the MTRRs give the host's frames, and the memory type of the root's
-//! mapping of each frame: the host physical-type map (docs/PLAN.md §4.3).
+//! mapping of each frame: the host physical-type map (docs/PLAN.md §4.3). On AMD's processors,
+//! the MTRRs' types include SYSCFG's write-back default below TOP_MEM2.
 
 use vstd::prelude::*;
 
@@ -12,6 +13,8 @@ use crate::root::Run;
 use crate::root::spec::size;
 #[cfg(verus_only)]
 use hv_hwspec::memtype::{fixed_range_type, mtrr_memory_type, mtrr_type, variable_range_maps};
+#[cfg(verus_only)]
+use hv_hwspec::svm::mtrr::amd_mtrr_memory_type;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -25,6 +28,20 @@ verus! {
 /// The end of physical addresses: MAXPHYADDR is at most 52 bits.
 pub const PHYS_END: u64 = 0x10_0000_0000_0000;
 
+/// SYSCFG's MtrrTom2En (bit 21) and Tom2ForceMemTypeWB (bit 22), and TOP_MEM2's address bits,
+/// 51:23.
+pub const TOM2_EN: u64 = 0x20_0000;
+
+pub const TOM2_FORCE_WB: u64 = 0x40_0000;
+
+pub const TOM2_ADDR: u64 = 0x000f_ffff_ff80_0000;
+
+/// The end of the fixed ranges, which cover the first MiB.
+pub const FIXED_END: u64 = 0x10_0000;
+
+/// Where the memory above 4 GiB starts, which TOP_MEM2's write-back default covers.
+pub const FOUR_GIB: u64 = 0x1_0000_0000;
+
 /// The values of a processor's MTRRs, which hv-hwspec models as `memtype::Mtrrs`.
 pub struct MtrrValues<'a> {
     /// IA32_MTRR_DEF_TYPE.
@@ -36,6 +53,11 @@ pub struct MtrrValues<'a> {
     pub variable: &'a [(u64, u64)],
     /// MAXPHYADDR, from 13 to 52 bits.
     pub maxphyaddr: u64,
+    /// AMD's SYSCFG (C001_0010h), whose MtrrTom2En and Tom2ForceMemTypeWB make the default type of
+    /// the memory from 4 GiB up to TOP_MEM2 WB; 0 on Intel's processors, which have neither.
+    pub syscfg: u64,
+    /// AMD's TOP_MEM2 (C001_001Dh): the end of the memory above 4 GiB, in bits 51:23.
+    pub top_mem2: u64,
 }
 
 impl View for MtrrValues<'_> {
@@ -75,7 +97,7 @@ fn encoding(t: u64) -> (r: Option<u8>)
 /// The type field of the fixed-range MTRRs for `pa`, below 1 MiB.
 fn fixed_field(m: &MtrrValues, pa: u64) -> (t: u64)
     requires
-        pa < 0x10_0000,
+        pa < FIXED_END,
     ensures
         t == fixed_range_type(m@, pa),
 {
@@ -102,21 +124,35 @@ fn maps(m: &MtrrValues, field: u64, n: usize, pa: u64) -> (r: bool)
 }
 
 /// The memory type that the MTRRs give `pa`, as an EPT memory type, or `None` where they leave
-/// it undefined: [`hv_hwspec::memtype::mtrr_memory_type`].
+/// it undefined: [`hv_hwspec::svm::mtrr::amd_mtrr_memory_type`], which is
+/// [`hv_hwspec::memtype::mtrr_memory_type`] where SYSCFG is 0, as hv passes on Intel's processors
+/// (`proofs::lemma_intel`), so none of AMD's model reaches the root's EPT there.
 pub fn mtrr_type_at(m: &MtrrValues, pa: u64) -> (r: Option<u8>)
     requires
         13 <= m.maxphyaddr <= 52,
     ensures
-        r == spec::encoded(mtrr_memory_type(m@, pa)),
+        r == spec::encoded(amd_mtrr_memory_type(m@, m.syscfg, m.top_mem2, pa)),
 {
     let (any, uc, first, same, wt_wb) = scan(m, pa);
     proof {
         proofs::lemma_mtrr_type(m@, pa, any, uc, first, same, wt_wb);
         proofs::lemma_type_field(m.def_type);
+        proofs::lemma_tom2(m@, m.syscfg, m.top_mem2, pa, any);
+    }
+    // AMD's write-back default below TOP_MEM2, which leaves the type undefined without
+    // MtrrTom2En. The variable ranges override it, and the fixed ones lie below 4 GiB.
+    if m.def_type & (1u64 << 11) != 0 && !any && pa >= FOUR_GIB && m.syscfg & TOM2_FORCE_WB != 0 {
+        return if m.syscfg & TOM2_EN == 0 {
+            None
+        } else if pa < m.top_mem2 & TOM2_ADDR {
+            Some(6)
+        } else {
+            encoding(m.def_type & 0xff)
+        };
     }
     if m.def_type & (1u64 << 11) == 0 {
         Some(0)
-    } else if pa < 0x10_0000 && m.def_type & (1u64 << 10) != 0 {
+    } else if pa < FIXED_END && m.def_type & (1u64 << 10) != 0 {
         encoding(fixed_field(m, pa))
     } else if !any {
         encoding(m.def_type & 0xff)
@@ -249,9 +285,9 @@ pub struct Region {
 /// The end of the fixed range that holds `pa`, below 1 MiB.
 fn fixed_end(pa: u64) -> (e: u64)
     requires
-        pa < 0x10_0000,
+        pa < FIXED_END,
     ensures
-        pa < e <= 0x10_0000,
+        pa < e <= FIXED_END,
         e % 0x1000 == 0,
         forall|x: u64| pa <= x < e ==> spec::same_fixed(x, pa),
 {
@@ -334,6 +370,7 @@ fn range_end(m: &MtrrValues, field: u64, n: usize, pa: u64) -> (e: u64)
 
 /// The end of the block of addresses from `pa` to which the MTRRs give the memory type of `pa`:
 /// the end of its fixed range, or the nearest end that [`range_end`] finds for a valid range.
+/// Above the fixed ranges, the same variable ranges map the whole block.
 fn boundary(m: &MtrrValues, field: u64, pa: u64) -> (b: u64)
     requires
         13 <= m.maxphyaddr <= 52,
@@ -344,11 +381,14 @@ fn boundary(m: &MtrrValues, field: u64, pa: u64) -> (b: u64)
         b % 0x1000 == 0,
         forall|x: u64|
             pa <= x < b ==> #[trigger] mtrr_memory_type(m@, x) == mtrr_memory_type(m@, pa),
+        m.def_type & (1u64 << 11) != 0 && FIXED_END < b ==> forall|j: int, x: u64|
+            0 <= j < m@.variable.len() && pa <= x < b ==> #[trigger] spec::maps_at(m@, j, x)
+                == spec::maps_at(m@, j, pa),
 {
     if m.def_type & (1u64 << 11) == 0 {
         return PHYS_END;
     }
-    if pa < 0x10_0000 && m.def_type & (1u64 << 10) != 0 {
+    if pa < FIXED_END && m.def_type & (1u64 << 10) != 0 {
         let e = fixed_end(pa);
         proof {
             assert forall|x: u64| pa <= x < e implies #[trigger] mtrr_memory_type(m@, x)
@@ -397,6 +437,36 @@ fn boundary(m: &MtrrValues, field: u64, pa: u64) -> (b: u64)
     b
 }
 
+/// The end of the block of addresses from `pa` that lie on one side of 4 GiB and of TOP_MEM2,
+/// where SYSCFG asks for TOP_MEM2's write-back default: the nearer of the two above `pa`, if
+/// any. With the default off, the end of the addresses.
+fn tom2_boundary(m: &MtrrValues, pa: u64) -> (b: u64)
+    requires
+        pa < PHYS_END,
+    ensures
+        pa < b <= PHYS_END,
+        b % 0x1000 == 0,
+        m.syscfg & TOM2_FORCE_WB != 0 && pa < FOUR_GIB ==> b <= FOUR_GIB,
+        m.syscfg & TOM2_FORCE_WB != 0 && pa < m.top_mem2 & TOM2_ADDR ==> b <= m.top_mem2
+            & TOM2_ADDR,
+{
+    if m.syscfg & TOM2_FORCE_WB == 0 {
+        return PHYS_END;
+    }
+    let top = m.top_mem2 & TOM2_ADDR;
+    proof {
+        proofs::lemma_tom2_addr(m.top_mem2);
+    }
+    let mut b = PHYS_END;
+    if pa < FOUR_GIB {
+        b = FOUR_GIB;
+    }
+    if pa < top && top < b {
+        b = top;
+    }
+    b
+}
+
 /// The run of frames of `region` from `start`, one of its frames, that the root's mappings give
 /// the memory type of `start`'s frame: as far as the MTRRs give the same type, up to the
 /// region's end, so that the root's EPT can map it with pages as large as its alignment allows.
@@ -411,13 +481,18 @@ pub fn run_at(m: &MtrrValues, region: &Region, start: u64) -> (r: Run)
         r.pages > 0,
         start + size(r.pages) <= spec::region_end(*region),
         forall|pa: u64|
-            start <= pa < start + size(r.pages) ==> #[trigger] spec::root_type(m@, region.kind, pa)
-                == r.memtype,
+            start <= pa < start + size(r.pages) ==> #[trigger] spec::root_type(
+                m@,
+                m.syscfg,
+                m.top_mem2,
+                region.kind,
+                pa,
+            ) == r.memtype,
 {
     let field = (u64::MAX >> (63 - (m.maxphyaddr - 1))) & (u64::MAX << 12u64);
     let end = region.start + region.pages * 0x1000;
     let t = memtype(region.kind, mtrr_type_at(m, start));
-    let b = boundary(m, field, start);
+    let b = typed_boundary(m, field, start);
     let mut next = if b < end {
         b
     } else {
@@ -433,10 +508,16 @@ pub fn run_at(m: &MtrrValues, region: &Region, start: u64) -> (r: Run)
             start < next <= end,
             next % 0x1000 == 0,
             forall|pa: u64|
-                start <= pa < next ==> #[trigger] spec::root_type(m@, region.kind, pa) == t,
+                start <= pa < next ==> #[trigger] spec::root_type(
+                    m@,
+                    m.syscfg,
+                    m.top_mem2,
+                    region.kind,
+                    pa,
+                ) == t,
         decreases end - next,
     {
-        let b = boundary(m, field, next);
+        let b = typed_boundary(m, field, next);
         let ghost from = next;
         next =
         if b < end {
@@ -447,16 +528,55 @@ pub fn run_at(m: &MtrrValues, region: &Region, start: u64) -> (r: Run)
         proof {
             assert forall|pa: u64| start <= pa < next implies #[trigger] spec::root_type(
                 m@,
+                m.syscfg,
+                m.top_mem2,
                 region.kind,
                 pa,
             ) == t by {
                 if pa >= from {
-                    assert(mtrr_memory_type(m@, pa) == mtrr_memory_type(m@, from));
+                    assert(amd_mtrr_memory_type(m@, m.syscfg, m.top_mem2, pa)
+                        == amd_mtrr_memory_type(m@, m.syscfg, m.top_mem2, from));
                 }
             }
         }
     }
     Run { start, pages: (next - start) / 0x1000, memtype: t }
+}
+
+/// The end of the block of addresses from `pa` to which the MTRRs, with AMD's write-back default
+/// below TOP_MEM2, give the memory type of `pa`: the nearer of [`boundary`] and
+/// [`tom2_boundary`].
+fn typed_boundary(m: &MtrrValues, field: u64, pa: u64) -> (b: u64)
+    requires
+        13 <= m.maxphyaddr <= 52,
+        field == hv_hwspec::bits::mask((m.maxphyaddr - 1) as u64, 12),
+        pa < PHYS_END,
+    ensures
+        pa < b <= PHYS_END,
+        b % 0x1000 == 0,
+        forall|x: u64|
+            pa <= x < b ==> #[trigger] amd_mtrr_memory_type(m@, m.syscfg, m.top_mem2, x)
+                == amd_mtrr_memory_type(m@, m.syscfg, m.top_mem2, pa),
+{
+    let b = boundary(m, field, pa);
+    let c = tom2_boundary(m, pa);
+    let e = if c < b {
+        c
+    } else {
+        b
+    };
+    proof {
+        assert forall|x: u64| pa <= x < e implies #[trigger] amd_mtrr_memory_type(
+            m@,
+            m.syscfg,
+            m.top_mem2,
+            x,
+        ) == amd_mtrr_memory_type(m@, m.syscfg, m.top_mem2, pa) by {
+            assert(mtrr_memory_type(m@, x) == mtrr_memory_type(m@, pa));
+            proofs::lemma_same_amd(m@, m.syscfg, m.top_mem2, pa, x, b);
+        }
+    }
+    e
 }
 
 } // verus!

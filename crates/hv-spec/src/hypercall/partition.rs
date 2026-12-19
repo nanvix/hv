@@ -28,14 +28,16 @@ pub open spec fn default_props() -> Map<nat, int> {
     Map::empty().insert(property::TSC_OFFSET.0 as nat, 0)
 }
 
-/// The MSRs that hv handles for a new partition: every one that it can handle, but the synthetic
-/// MSRs in the hypervisor range, 4000_0000h to 4FFF_FFFFh, which a VMM opts into with the fast
-/// paths that they belong to (`fast_path`). Accesses to the others, such as IA32_APIC_BASE and the
-/// x2APIC range, exit to the VMM.
+/// The MSRs that hv handles for a new partition, v0's handleable MSRs: every one that it can
+/// handle but the fast paths' MSRs, which a VMM opts into (`fast_path`): the synthetic MSRs in the
+/// hypervisor range, 4000_0000h to 4FFF_FFFFh, and fast path 5's, IA32_MTRRCAP, the MTRRs, and
+/// SYSCFG. Accesses to the others, such as IA32_APIC_BASE and the x2APIC range, exit to the VMM.
 #[verifier::opaque]
 pub open spec fn default_msrs() -> Set<nat> {
     handleable_msrs().filter(
-        |m: nat| !(HYPERVISOR_MSRS.first as nat <= m <= HYPERVISOR_MSRS.last as nat),
+        |m: nat|
+            !(HYPERVISOR_MSRS.first as nat <= m <= HYPERVISOR_MSRS.last as nat)
+                && !crate::hypercall::fast_path::fast_msrs(5).contains(m),
     )
 }
 
@@ -84,20 +86,22 @@ pub open spec fn deletable(s: State, p: PartitionId) -> bool {
 }
 
 /// Creating child `id`: it starts in setup, with the default properties and MSR policy, no
-/// hypercall policy, a cleared hypercall page, no memory or VPs, and a new generation (§4.5).
-pub open spec fn create(s: State, id: PartitionId) -> State {
+/// hypercall policy, a cleared hypercall page, no memory or VPs, and a new generation (§4.5). hv
+/// keeps its APICs if `apic` (stage B).
+pub open spec fn create(s: State, id: PartitionId, apic: bool) -> State {
     let child = Partition {
         phase: Phase::Setup,
         props: default_props(),
         policy: Policy { msrs: default_msrs() },
         hypercall_policy: Set::empty(),
-        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0, reference_tsc: 0 },
         stale: Set::empty(),
         flushes: Map::empty(),
         aspace: Map::empty(),
         large: Set::empty(),
         vps: Map::empty(),
         ept_gen: s.last_gen + 1,
+        apic,
     };
     State { partitions: s.partitions.insert(id, child), last_gen: s.last_gen + 1, ..s }
 }

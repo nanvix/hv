@@ -217,7 +217,6 @@ pub fn runs_guests(index: u32) -> bool {
 /// multihit, CVE-2018-12207). A child's VPs may run on any CPU, so if one CPU doesn't allow them,
 /// every child's large page is a table of 512 4-KiB entries instead (owner decision, 2026-12-02).
 /// `None` before the bootstrap processor publishes it (`share`), or if no CPU is in VMX operation.
-#[allow(dead_code, reason = "paging-ept's child address spaces need it")]
 pub fn large_leaves() -> Option<bool> {
     if SHARED.published.load(Ordering::Acquire) {
         // SAFETY: the shared values never change once published.

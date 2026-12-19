@@ -2,22 +2,80 @@
 // Licensed under the MIT License.
 
 use hv_mm::table::PARTITIONS;
+use hv_spec::env::invalidate;
+use hv_spec::hypercall::fast_path::{count, has};
 use hv_spec::hypercall::partition::{create, delete, finalize, property_valid, set_property};
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
-use hv_spec::state::{FrameState, State, root_identity};
-use hv_spec::system::init;
+use hv_spec::state::{
+    FrameState, HypercallPage, Platform, State, hidden_pages, root_domain, root_space,
+};
+use hv_spec::system::proofs::lemma_runs_inv;
+use hv_spec::system::{Step, init, next, runs};
+use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
 
 use super::spec::*;
 use super::*;
-use crate::ports::spec::{pool_of, retabled};
+use crate::ports::spec::{pool_of, retabled, stage_b};
 
 verus! {
 
+/// A platform with the fast paths that hv has at its TSC's frequency (`fast_paths_at`) meets
+/// hv-spec's `inv_platform` for them: they're among hv-abi's, and hv has reference time only where
+/// the TSC runs faster than 10 MHz. So hv-spec's initial states include the composition's, which
+/// takes the frequency that boot calibrated, as discovery's leaf 4000_0005h reports it.
+pub proof fn lemma_fast_paths_platform(platform: Platform)
+    requires
+        platform.fast_paths == fast_paths_at(platform.tsc_frequency),
+    ensures
+        platform.fast_paths < pow2(count()),
+        has(platform, 4) ==> 10_000_000 < platform.tsc_frequency,
+{
+    lemma2_to64();
+    assert(count() == 6);
+}
+
+/// `retyped`, the state that `retype_root` refines after the root's MTRR write, is a run of two of
+/// hv-spec's `Invalidate` steps of the root, so it keeps hv-spec's invariant. The run loop's
+/// induction takes that of the MTRR write's hold of the table's lock, whose `kept` the call
+/// ensures (docs/composition.md, "T4 for the caches that the CPUs really hold").
+pub proof fn lemma_retyped_run(pre: State)
+    requires
+        inv(pre),
+        pre.partitions.contains_key(ROOT),
+    ensures
+        runs(
+            pre,
+            seq![Step::Invalidate { partition: ROOT }, Step::Invalidate { partition: ROOT }],
+            retyped(pre),
+        ),
+        inv(retyped(pre)),
+{
+    let steps = seq![Step::Invalidate { partition: ROOT }, Step::Invalidate { partition: ROOT }];
+    let a = pre.aspace(ROOT);
+    let mid = pre.shrunk(ROOT, a);
+    let post = retyped(pre);
+    assert(next(pre, mid, steps[0]));
+    assert(mid.aspace(ROOT) == a);
+    let mid2 = mid.shrunk(ROOT, mid.aspace(ROOT));
+    // `invalidated`'s map is a closure, which the two sides build apart.
+    assert(post.cpus =~= mid2.cpus);
+    assert(post == mid2);
+    assert(invalidate(mid, post, ROOT));
+    let rest = steps.drop_first();
+    assert(next(mid, post, rest[0]));
+    assert(rest.drop_first() =~= Seq::<Step>::empty());
+    assert(runs(post, rest.drop_first(), post));
+    assert(runs(mid, rest, post));
+    assert(runs(pre, steps, post));
+    lemma_runs_inv(pre, steps, post);
+}
+
 /// The table that `new` builds, with every slot empty, refines the initial states with its frames,
-/// the root's identity maps, and its generations, where only the root has one.
+/// the root's space and identity domain on their platform as its EPT and identity domain, and its
+/// generations, where only the root has one.
 pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
     s: State,
@@ -34,8 +92,8 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         forall|f: Frame| #[trigger]
             t.root.iommu.reserve().contains(f) ==> t.frames@.contains_key(f) && t.frames@[f] is Hv,
         t.root.iommu.wf(),
-        t.root.ept.view() == root_identity(t.frames@, Perms::all()),
-        t.root.iommu.view() == root_identity(t.frames@, Perms::dma()),
+        t.root.ept.view() == root_space(t.frames@, s.platform),
+        t.root.iommu.view() == root_domain(t.frames@, s.platform),
         t.root.iommu.stale().is_empty(),
         !t.root.drain,
         s.last_gen == t.cpus.last(),
@@ -48,17 +106,24 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         forall|i: int| 0 <= i < t.children@.len() ==> t.children@[i] is None,
         t.caches_safe(),
         s.platform.partition_cap == t.children@.len(),
-        s.platform.fast_paths == 0,
+        s.platform.fast_paths == fast_paths_at(t.tsc_hz as nat),
+        !s.platform.apic,
+        s.platform.enterable == t.vps.enterable(),
         t.vps.wf(),
         t.vps.held() is None,
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
         forall|p: nat| #[trigger] t.vps.vps(p).is_empty(),
         forall|p: nat| #[trigger] t.vps.metadata(p).is_empty(),
+        A::bound() <= V::nested_bound(),
     ensures
         t.refines(s),
 {
     assert(counted(t.children@)) by {
         reveal(counted);
+    }
+    // Dormant until S15 (#2050): the boot platform runs no stage B partition.
+    assert(dormant(s.platform)) by {
+        reveal(dormant);
     }
     assert forall|p: PartitionId| #[trigger] pool_of(t.frames@, p) == t.metadata(p) by {
         assert(pool_of(t.frames@, p) =~= Set::empty());
@@ -67,7 +132,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     assert forall|p: PartitionId, i: nat|
         #![trigger t.vps.vps(p)[i]]
         t.vps.vps(p).contains_key(i) implies t.vps.vps(p)[i].run is Idle && i
-        < crate::ports::vps::MAX_VPS by {
+        < crate::ports::vps::MAX_VPS && stage_b(t.vps.vps(p)[i]) == t.child(p).apic by {
         assert(t.vps.vps(p).dom().is_empty());
     }
     assert forall|p: PartitionId| p != ROOT implies (#[trigger] s.partitions.contains_key(p)
@@ -75,6 +140,26 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         assert(s.partitions.dom() == set![ROOT]);
     }
     assert(s.domains.dom() == set![ROOT_DOMAIN]);
+}
+
+/// A platform with `new`'s frame of all ones `ones`, ECAM frame `ecam`, and hidden functions
+/// `hidden` has the root space and identity domain of `boot_platform`'s, which read only those.
+pub(super) proof fn lemma_boot_platform(
+    frames: Map<Frame, FrameState>,
+    p: Platform,
+    ones: Option<u64>,
+    ecam: Option<u64>,
+    hidden: Seq<u16>,
+)
+    requires
+        p.ones == frame_of(ones),
+        p.ecam == frame_of(ecam),
+        p.root_intercepts.hidden == hidden.map_values(|d: u16| d as nat),
+    ensures
+        root_space(frames, p) == root_space(frames, boot_platform(ones, ecam, hidden)),
+        root_domain(frames, p) == root_domain(frames, boot_platform(ones, ecam, hidden)),
+{
+    assert(hidden_pages(p) == hidden_pages(boot_platform(ones, ecam, hidden)));
 }
 
 /// Once every slot is live, the table represents as many partitions as its capacity, which is
@@ -87,7 +172,7 @@ pub(super) proof fn lemma_full<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         t.refines(s),
         forall|p: nat| 0 < p < t.children@.len() ==> #[trigger] t.live(p),
     ensures
-        !valid(s, Call::CreatePartition),
+        !valid(s, Call::CreatePartition { apic: false }),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
@@ -121,7 +206,7 @@ pub(super) proof fn lemma_room<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         0 < i < t.children@.len(),
         !t.live(i),
     ensures
-        valid(s, Call::CreatePartition),
+        valid(s, Call::CreatePartition { apic: false }),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
@@ -282,20 +367,31 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.live(id),
         after.child(id).phase == Phase::Setup,
         after.child(id).tsc_offset is None,
+        !after.child(id).apic,
+        !after.child(id).flush,
         after.child(id).space.wf(),
         after.child(id).space.view().is_empty(),
         after.child(id).space.large().is_empty(),
         retabled(before.frames@, after.frames@, id, Set::empty(), after.child(id).space.tables()),
         after.caches_safe(),
         rephased(before.vps, after.vps, id, Some(hv_spec::state::Phase::Setup)),
+        after.tsc_hz == before.tsc_hz,
         after.vps.tsc_offset(id) == 0,
         after.vps.msrs(id) is None,
+        after.vps.hypercall_page(id) == (HypercallPage {
+            guest_os_id: 0,
+            msr: 0,
+            reference_tsc: 0,
+        }),
     ensures
-        output(pre, Call::CreatePartition, Output::Partition { id }),
-        pool_moves(create(pre, id), State { frames: after.frames@, ..create(pre, id) }),
-        after.refines(State { frames: after.frames@, ..create(pre, id) }),
+        output(pre, Call::CreatePartition { apic: false }, Output::Partition { id }),
+        pool_moves(
+            create(pre, id, false),
+            State { frames: after.frames@, ..create(pre, id, false) },
+        ),
+        after.refines(State { frames: after.frames@, ..create(pre, id, false) }),
 {
-    let post = State { frames: after.frames@, ..create(pre, id) };
+    let post = State { frames: after.frames@, ..create(pre, id, false) };
     let tables = after.child(id).space.tables();
     lemma_retabled_hides(before, after, id, Set::empty(), tables);
     assert(before.vps.vps(id).is_empty());
@@ -357,18 +453,22 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.child(p).phase == Phase::Finalized,
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
+        after.child(p).apic == before.child(p).apic,
+        after.child(p).flush == before.child(p).flush,
+        hv_spec::hypercall::fast_path::needs_met(pre.partitions[p]),
+        hv_spec::abi::apic::ids_unique(pre.partitions[p]),
         after.caches_safe(),
         rephased(before.vps, after.vps, p, Some(hv_spec::state::Phase::Finalized)),
+        after.tsc_hz == before.tsc_hz,
         after.vps.tsc_offset(p) == before.vps.tsc_offset(p),
         after.vps.msrs(p) == before.vps.msrs(p),
+        after.vps.hypercall_page(p) == before.vps.hypercall_page(p),
     ensures
         valid(pre, Call::FinalizePartition { partition: p }),
         after.refines(finalize(pre, p)),
 {
     let post = finalize(pre, p);
-    // hv-partition keeps no hypercall policy yet, so the child meets every fast path's needs.
     assert(pre.partitions[p] == before.child_view(p));
-    hv_spec::hypercall::fast_path::proofs::lemma_needs_met_plain(pre.partitions[p]);
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
     assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
         if q != p {
@@ -418,8 +518,12 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.child(p).phase == before.child(p).phase,
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == Some(value as u64),
+        after.child(p).apic == before.child(p).apic,
+        after.child(p).flush == before.child(p).flush,
         after.vps.wf(),
         after.vps.cpus() == before.vps.cpus(),
+        after.vps.enterable() == before.vps.enterable(),
+        after.tsc_hz == before.tsc_hz,
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -427,6 +531,7 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.vps.tsc_offset(p) == value as u64,
         forall|q: nat| q != p ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
+        forall|q: nat| #[trigger] after.vps.hypercall_page(q) == before.vps.hypercall_page(q),
         0 <= value < 0x1_0000_0000_0000_0000,
         after.caches_safe(),
     ensures
@@ -491,6 +596,7 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         retabled(before.frames@, after.frames@, p, child.space.tables(), Set::empty()),
         after.caches_safe(),
         rephased(before.vps, after.vps, p, None),
+        after.tsc_hz == before.tsc_hz,
         before.vps.vps(p).is_empty(),
     ensures
         valid(pre, Call::DeletePartition { partition: p }),
@@ -723,6 +829,7 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.children == before.children,
         after.root == before.root,
         after.vps == before.vps,
+        after.tsc_hz == before.tsc_hz,
         after.pending is None,
         after.cpus.last() == before.cpus.last(),
         forall|q: nat| #[trigger] after.cpus.generation(q) == before.cpus.generation(q),

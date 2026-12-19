@@ -7,9 +7,16 @@
 //! step: pool moves, and the caches settling while the other CPUs run.
 use vstd::prelude::*;
 
+use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::local::error_allows;
+use hv_hwspec::lapic::{receive_fixed, software_enabled};
+
+use crate::abi::apic::{apic_of, base, deadline, enabled, vlapic_names, written_regs};
+use crate::exit::{NMI_VECTOR, init_event, is_signal, is_sipi, sipi_event, written_events};
 use crate::invariant::{inv, inv_tlbs};
 use crate::prim::*;
 use crate::state::*;
+use crate::system::IpiKind;
 
 pub mod proofs;
 
@@ -91,14 +98,111 @@ pub open spec fn platform_nmi(pre: State, post: State, cpu: CpuId) -> bool {
     &&& post == pend(pre, r, Event { source: IrqSource::Platform, vector: 2 })
 }
 
-/// The VP that CPU `cpu` runs sends an IPI, through its virtual APIC, to a VP of its own
-/// partition (stage B, §4.6).
-pub open spec fn ipi(pre: State, post: State, cpu: CpuId, target: VpRef, vector: nat) -> bool {
-    let v = pre.running(cpu);
+/// A fixed receive first checks global enable. A software-disabled vLAPIC drops legal vectors
+/// (even one already in the IRR), but still records an illegal vector. Its error LVT can raise
+/// another fixed interrupt, which cannot change IRR or TMR while software-disabled.
+#[verifier::opaque]
+pub open spec fn fixed_receipt(x: Vp, vector: u8, level: bool, receipt: Receipt) -> bool {
+    let a = apic_of(x);
+    if !enabled(x.regs) || (vector >= 16 && !software_enabled(a.ints)) {
+        receipt is Dropped
+    } else {
+        receipt matches Receipt::Fixed { apic } && {
+            &&& !software_enabled(a.ints) ==> apic.ints.irr == a.ints.irr && apic.ints.tmr
+                == a.ints.tmr
+            &&& exists|mid: Apic|
+                #![trigger error_allows(a.ints.errors, mid, apic)]
+                {
+                    &&& receive_fixed(a.ints, mid.ints, vector, level)
+                    &&& mid == (Apic { ints: mid.ints, ..a })
+                    &&& error_allows(a.ints.errors, mid, apic)
+                }
+        }
+    }
+}
+
+pub open spec fn ipi_event(from: VpRef, kind: IpiKind) -> Event {
+    let source = IrqSource::Vp { from };
+    match kind {
+        IpiKind::Fixed { vector } => Event { source, vector: vector as nat },
+        IpiKind::Nmi => Event { source, vector: NMI_VECTOR },
+        IpiKind::Init => init_event(from),
+        IpiKind::Sipi { vector } => sipi_event(from, vector as nat),
+    }
+}
+
+/// One receiver of an IPI within the running VP's partition. In stage B, a fixed IPI is always
+/// edge-triggered and an NMI reaches only targets on the APIC bus. Only stage B sends INIT/SIPI.
+pub open spec fn ipi(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    target: VpRef,
+    kind: IpiKind,
+    receipt: Receipt,
+) -> bool {
+    let from = pre.running(cpu);
+    let x = pre.vp(target);
     &&& pre.cpus.contains_key(cpu)
-    &&& target.partition == v.partition
+    &&& target.partition == from.partition
     &&& pre.has_vp(target)
-    &&& post == pend(pre, target, Event { source: IrqSource::Vp { from: v }, vector })
+    &&& if pre.partitions[target.partition].apic {
+        match kind {
+            IpiKind::Fixed { vector } => fixed_receipt(x, vector, false, receipt),
+            IpiKind::Nmi if !enabled(x.regs) => receipt is Dropped,
+            _ => receipt is Pend,
+        }
+    } else {
+        !(kind is Init || kind is Sipi) && receipt is Pend
+    }
+    &&& post == pre.with_vp(target, received(x, target, ipi_event(from, kind), receipt))
+}
+
+/// Apply the same receipt for an IPI or a VMM assertion. A legal fixed vector acquires the
+/// sender's source; any new vector from the error LVT gets the receiver as its source instead.
+pub open spec fn received(x: Vp, v: VpRef, e: Event, receipt: Receipt) -> Vp {
+    match receipt {
+        Receipt::Dropped => x,
+        Receipt::Pend => Vp {
+            events: if is_signal(e) {
+                latch(x.events, e)
+            } else {
+                x.events.insert(e)
+            },
+            ..x
+        },
+        Receipt::Fixed { apic } => {
+            let arrived = if 16 <= e.vector <= 255 {
+                x.events.insert(e)
+            } else {
+                x.events
+            };
+            Vp {
+                regs: written_regs(x.regs, apic, base(x.regs), deadline(x.regs)),
+                events: written_events(arrived, apic, v),
+                ..x
+            }
+        },
+    }
+}
+
+/// Pending events `events` once signal `e` latches, as a processor would take them in order: an
+/// INIT drops a latched SIPI, which it would have overtaken, and latches unless one is latched;
+/// a SIPI latches unless one is latched, since the first would have started the VP. The VP's
+/// next dispatch applies the INIT, then the SIPI if the VP waits for one (docs/abi.md).
+pub open spec fn latch(events: Set<Event>, e: Event) -> Set<Event> {
+    if crate::exit::is_init(e) {
+        let kept = events.filter(|f: Event| !crate::exit::is_sipi(f));
+        if exists|f: Event| #[trigger] kept.contains(f) && crate::exit::is_init(f) {
+            kept
+        } else {
+            kept.insert(e)
+        }
+    } else if exists|f: Event| #[trigger] events.contains(f) && crate::exit::is_sipi(f) {
+        events
+    } else {
+        events.insert(e)
+    }
 }
 
 /// hv takes free pool frame `f` for metadata of partition `p`, as a hypercall on `p` needs it.
@@ -170,9 +274,9 @@ pub open spec fn caches_settle(pre: State, post: State) -> bool {
 /// and the IOTLBs change, and only for VPs that can run (`vps_run`). If `cpu` is one of the
 /// state's CPUs, as a hypercall's is (`hypercall::hypercall`), it keeps its mode, and no other CPU
 /// runs its root VP, which is in the call, or the VP that it runs (after DispatchVp, the child VP
-/// that it entered). So both keep their run states, registers, and activities, and their pending
-/// events, though IPIs and devices can add more: the child keeps the VMM's inputs, and the event
-/// that DispatchVp queued. The invariant holds of `actual`, as the implementation's protocols
+/// that it entered). So both keep their run states, registers, activities, and window requests,
+/// and their pending events, though IPIs and devices can add more: the child keeps the VMM's
+/// inputs, and the event that DispatchVp queued. The invariant holds of `actual`, as the implementation's protocols
 /// prove of the state at the call's linearization point. Settling caches is a special case
 /// (`proofs::lemma_caches_settle_runs`).
 pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
@@ -196,27 +300,38 @@ pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
     &&& inv(actual)
 }
 
-/// VP `v` keeps its run state, registers, and activity from `view` to `actual`, and its pending
-/// events, though more can become pending.
+/// VP `v` keeps its run state, registers, activity, and window request from `view` to `actual`,
+/// and its pending events, though more can become pending.
 pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
     &&& actual.vp(v).run == view.vp(v).run
     &&& actual.vp(v).regs == view.vp(v).regs
     &&& actual.vp(v).activity == view.vp(v).activity
+    &&& actual.vp(v).window == view.vp(v).window
     &&& view.vp(v).events.subset_of(actual.vp(v).events)
 }
 
-/// Partition `b` is `a` with only its VPs' run states, registers, activities, and pending events
-/// changed, and only as far as they can run. In a partition being set up, no VP runs, since
-/// DispatchVp needs a finalized partition and the calls that change its VPs take hv's lock, so its
-/// VPs stay as they are. (v0 assigns no devices to children, so no device interrupt reaches them
-/// either.) Likewise, an idle VP that a triple fault shut down can't be dispatched, and only the
-/// model's `Call::SetVpState` that sets its activity, as SET_VP_REGISTERS writing the internal
-/// activity state decodes, revives it, under the lock (SET_VP_STATE keeps the activity). Until
-/// then it keeps its run state, registers, and activity, and can only gain pending events, as IPIs
-/// from its partition's running VPs. hv's VP directory keeps such a VP in a status of its own,
-/// which DispatchVp refuses without touching the VP.
+/// Partition `b` is `a` with only its VPs' run states, registers, activities, window requests, and
+/// pending events changed, and only as far as they can run (the other CPUs' dispatches set a VP's
+/// window request, and its returns clear it), and, where hv keeps the partition's hypercall page
+/// (`exit::keeps_page`), the page's MSRs, which a running VP's WRMSR writes (`exit::page_access`),
+/// and where it keeps the reference TSC page (`exit::time::keeps_tsc_page`), that page's MSR
+/// (`exit::time::time_access`). The partition's MSR policy stays, so whether hv keeps them does
+/// too. In a partition being set up, no VP runs, since DispatchVp needs a finalized partition and
+/// the calls that change its VPs take hv's lock, so its VPs stay as they are. (v0 assigns no
+/// devices to children, so no device interrupt reaches them either.) Likewise, an idle VP that a
+/// triple fault shut down can't be dispatched, and only the model's `Call::SetVpState` that sets
+/// its activity, as SET_VP_REGISTERS writing the internal activity state decodes, revives it, under
+/// the lock (SET_VP_STATE keeps the activity). Until then, only IPIs from its partition's running
+/// VPs reach it (`shut_run`). hv's VP directory keeps such a VP in a status of its own, which
+/// DispatchVp refuses without touching the VP.
 pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
-    &&& b == Partition { vps: b.vps, ..a }
+    &&& b == Partition { vps: b.vps, hypercall_page: b.hypercall_page, ..a }
+    &&& !crate::exit::keeps_page(a) ==> b.hypercall_page == (HypercallPage {
+        reference_tsc: b.hypercall_page.reference_tsc,
+        ..a.hypercall_page
+    })
+    &&& !crate::exit::time::keeps_tsc_page(a) ==> b.hypercall_page.reference_tsc
+        == a.hypercall_page.reference_tsc
     &&& b.vps.dom() == a.vps.dom()
     &&& forall|i: VpIndex|
         #![trigger b.vps[i]]
@@ -225,15 +340,40 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
             regs: b.vps[i].regs,
             activity: b.vps[i].activity,
             events: b.vps[i].events,
+            window: b.vps[i].window,
             ..a.vps[i]
         }
     &&& a.phase is Setup ==> b.vps == a.vps
     &&& forall|i: VpIndex|
         #![trigger b.vps[i]]
-        b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown ==> {
-            &&& b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] }
-            &&& a.vps[i].events.subset_of(b.vps[i].events)
-        }
+        b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown ==> shut_run(
+            a.apic,
+            a.vps[i],
+            b.vps[i],
+        )
+}
+
+/// Idle VP `x`, which a triple fault shut down, is `y` once the other CPUs have run, in a stage B
+/// partition if `apic`: it keeps its run state, its activity, and its window request, and only the
+/// IPIs of its partition's running VPs reach it. In a stage A partition, they only add pending
+/// events, so it keeps its registers too. In a stage B one, they reach its vLAPIC, whose
+/// registers (`abi::apic::vlapic_names`) they may change, while its other registers stay. They
+/// add pending events there too, since a receipt sets IRR bits and clears none
+/// (`proofs::lemma_fixed_irr`), and one event may go: an INIT that latches drops a latched SIPI,
+/// which it would have overtaken (`latch`). None that they add is the PIC's: only DispatchVp's input
+/// makes one pending, which a shut-down VP doesn't take (`hypercall::vp::input_events`), and only
+/// an `Untake` puts one back, at the VP that a CPU runs (`exit::untake`), which an idle VP isn't.
+pub open spec fn shut_run(apic: bool, x: Vp, y: Vp) -> bool {
+    if apic {
+        &&& y == Vp { regs: y.regs, events: y.events, ..x }
+        &&& y.regs.remove_keys(vlapic_names()) == x.regs.remove_keys(vlapic_names())
+        &&& forall|e: Event| #[trigger] x.events.contains(e) && !is_sipi(e) ==> y.events.contains(e)
+        &&& forall|e: Event| #[trigger]
+            y.events.contains(e) && e.source is Pic ==> x.events.contains(e)
+    } else {
+        &&& y == Vp { events: y.events, ..x }
+        &&& x.events.subset_of(y.events)
+    }
 }
 
 } // verus!

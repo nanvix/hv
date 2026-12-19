@@ -15,6 +15,10 @@
 //! scopes, so it takes a lone `_S5_` defined anywhere, such as in `Scope (\_SB)`, for \_S5_; and it
 //! takes an 08H right before the NameSeg for NameOp, though a PkgLength of 8 before a NameString
 //! (`Method`, `Scope`, or `Device`) would match too.
+//!
+//! `controls` finds the registers that take those values, and the other ways to request a sleep
+//! state, in the FADT.
+pub mod controls;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]

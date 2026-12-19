@@ -9,7 +9,9 @@
 //! read with [`ANSWER`] XOR the address, and skips a write. A read that reached memory gets that
 //! memory's word instead, which the payload reports. The VMM takes only the payload's own probe
 //! instructions, each in turn, at the address in their RDI: an exit that hv reports for another
-//! address or access, or a probe that doesn't exit, fails the run.
+//! address or access, or a probe that doesn't exit, fails the run. It reads each probe's
+//! instruction at RIP itself, as a device's emulator would, since hv may report fewer of the
+//! instruction's bytes than its length, or none.
 
 use std::io::Write;
 use std::ops::Range;
@@ -19,7 +21,7 @@ use libhv::hv_abi::message::{AccessType, ExecutionState, MemoryIntercept, Messag
 use libhv::hv_abi::run_page::RegisterPage;
 use libhv::{DispatchOutcome, Exit, Vp};
 
-use crate::{TestVm, complete, unexpected};
+use crate::{Memory, TestVm, complete, unexpected};
 
 /// Where the payload's probes reach: from the end of its memory, at most 16 MiB, to the end of the
 /// GiB that its page tables map.
@@ -75,7 +77,7 @@ impl TestVm {
                             memory.gpa
                         );
                     };
-                    answer(&mut self.vp, &memory, gpa, read)?;
+                    answer(&mut self.vp, &mut self.memory, &memory, gpa, read)?;
                     if read {
                         reads += 1;
                     } else {
@@ -106,16 +108,22 @@ impl TestVm {
     }
 }
 
-/// Completes the payload's next probe, a read of `gpa` if `read`, else a write, which `memory`
+/// Completes the payload's next probe, a read of `gpa` if `read`, else a write, which `intercept`
 /// must report: a read gets [`ANSWER`] XOR the address in RAX, and the VP goes past the probe.
-fn answer(vp: &mut Vp, memory: &MemoryIntercept, gpa: u64, read: bool) -> Result<()> {
-    let reported = memory.gpa;
+fn answer(
+    vp: &mut Vp,
+    memory: &mut Memory,
+    intercept: &MemoryIntercept,
+    gpa: u64,
+    read: bool,
+) -> Result<()> {
+    let reported = intercept.gpa;
     ensure!(
         reported == gpa,
         "hv reported an access to GPA {reported:#x} where the payload's next probe is of {gpa:#x}"
     );
     ensure!(
-        memory.header.execution_state.0 & ExecutionState::INTERRUPTION_PENDING == 0,
+        intercept.header.execution_state.0 & ExecutionState::INTERRUPTION_PENDING == 0,
         "the payload's access to GPA {gpa:#x} came during an event's delivery"
     );
     let (access, probe) = if read {
@@ -123,12 +131,19 @@ fn answer(vp: &mut Vp, memory: &MemoryIntercept, gpa: u64, read: bool) -> Result
     } else {
         (AccessType::WRITE, WRITE)
     };
-    let count = usize::from(memory.instruction_byte_count).min(memory.instruction_bytes.len());
-    let bytes = &memory.instruction_bytes[..count];
+    let rip = intercept.header.rip;
+    let mut instruction = [0; READ.len()];
+    let at_rip = memory
+        .read(rip, &mut instruction)
+        .then_some(&instruction[..]);
+    let count =
+        usize::from(intercept.instruction_byte_count).min(intercept.instruction_bytes.len());
+    let bytes = &intercept.instruction_bytes[..count];
     ensure!(
-        memory.header.access_type == access && bytes.starts_with(&probe),
-        "the payload's access {} to GPA {gpa:#x} isn't its probe: {bytes:02x?}",
-        memory.header.access_type.0
+        intercept.header.access_type == access && is_probe(&probe, at_rip, bytes),
+        "the payload's access {} to GPA {gpa:#x} isn't its probe: {at_rip:02x?} at RIP {rip:#x}, \
+         with hv's bytes {bytes:02x?}",
+        intercept.header.access_type.0
     );
     let registers = &mut vp.run_page().registers;
     let rdi = registers.gp[RDI];
@@ -140,7 +155,22 @@ fn answer(vp: &mut Vp, memory: &MemoryIntercept, gpa: u64, read: bool) -> Result
         registers.gp[0] = ANSWER ^ gpa;
         registers.dirty |= RegisterPage::DIRTY_GENERAL_PURPOSE;
     }
-    registers.rip = memory.header.rip + probe.len() as u64;
+    registers.rip = rip + probe.len() as u64;
     registers.dirty |= RegisterPage::DIRTY_INSTRUCTION_POINTER;
     Ok(())
 }
+
+/// Whether the instruction that exited is `probe`: the payload's memory holds it at RIP, `at_rip`,
+/// which hv-testvmm reads itself, since the payload's page tables map its code one to one; and the
+/// bytes that hv reported agree with it. hv may report fewer of an instruction's bytes than its
+/// length (hv-abi's `MemoryIntercept`), none if it fetched none.
+fn is_probe(probe: &[u8], at_rip: Option<&[u8]>, reported: &[u8]) -> bool {
+    at_rip == Some(probe)
+        && reported
+            .iter()
+            .zip(probe)
+            .all(|(byte, probed)| byte == probed)
+}
+
+#[cfg(test)]
+mod tests;

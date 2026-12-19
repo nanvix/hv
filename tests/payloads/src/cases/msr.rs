@@ -3,7 +3,9 @@
 
 //! MSRs. The root reads and writes most MSRs directly, while hv hides VMX and its MSRs, owns the
 //! feature-control MSR, refuses to relocate the APIC, and presents the root's x2APIC as locked
-//! (docs/PLAN.md section 4.3).
+//! (docs/PLAN.md section 4.3). On AMD's processors, hv follows AMD's MSR table instead
+//! (docs/architecture/root-partition.md, "Intercepts"), which has neither IA32_MISC_ENABLE nor
+//! IA32_BIOS_UPDT_TRIG, Intel's, and lets the root set IA32_DEBUGCTL's BTF alone.
 
 use crate::catch::{self, GP};
 use crate::harness::Harness;
@@ -21,6 +23,8 @@ const IA32_KERNEL_GS_BASE: u32 = 0xc000_0102;
 /// An MSR that no processor has, outside the ranges that VMX's MSR bitmaps cover.
 const MISSING: u32 = 0x1234_5678;
 const IA32_BIOS_UPDT_TRIG: u32 = 0x79;
+/// AMD's microcode loader, whose writes hv drops, as it drops IA32_BIOS_UPDT_TRIG's on Intel's.
+const PATCH_LOADER: u32 = 0xc001_0020;
 const IA32_CORE_CAPABILITIES: u32 = 0xcf;
 const IA32_MISC_ENABLE: u32 = 0x1a0;
 const IA32_DEBUGCTL: u32 = 0x1d9;
@@ -46,7 +50,10 @@ const MISC_LOCKED: [(u64, &str); 3] = [
     ),
 ];
 /// IA32_DEBUGCTL's LBR and BTF, the only bits that hv lets the root set, and TR, which it doesn't.
-const DEBUGCTL_LBR_BTF: u64 = 1 << 0 | 1 << 1;
+/// On AMD's processors, it lets the root set BTF alone, since it doesn't virtualize the LBR
+/// records there.
+const DEBUGCTL_LBR: u64 = 1 << 0;
+const DEBUGCTL_BTF: u64 = 1 << 1;
 const DEBUGCTL_TR: u64 = 1 << 6;
 /// CPUID leaf 0Dh, whose subleaf 1 lists XSAVES in EAX and IA32_XSS's components in ECX and EDX;
 /// and Intel PT's component, which hv hides.
@@ -147,30 +154,65 @@ fn view(h: &mut Harness) {
     h.check_under_hv("writing IA32_CORE_CAPABILITIES raises #GP", || {
         raises_gp(IA32_CORE_CAPABILITIES, |caps| caps)
     });
-    for (bit, what) in MISC_LOCKED {
-        h.check_under_hv(what, || raises_gp(IA32_MISC_ENABLE, |misc| misc ^ bit));
+    let amd = amd();
+    if amd {
+        h.check_under_hv(
+            "reading IA32_MISC_ENABLE raises #GP: AMD's processors have none",
+            || catch::rdmsr(IA32_MISC_ENABLE).is_err_and(|exception| exception.vector == GP),
+        );
+    } else {
+        for (bit, what) in MISC_LOCKED {
+            h.check_under_hv(what, || raises_gp(IA32_MISC_ENABLE, |misc| misc ^ bit));
+        }
+        h.check_under_hv("IA32_MISC_ENABLE keeps its own value", || {
+            keeps(IA32_MISC_ENABLE, |misc| misc)
+        });
     }
-    h.check_under_hv("IA32_MISC_ENABLE keeps its own value", || {
-        keeps(IA32_MISC_ENABLE, |misc| misc)
-    });
-    h.check_under_hv("IA32_DEBUGCTL takes LBR and BTF", || {
+    let (bits, what) = if amd {
+        (DEBUGCTL_BTF, "IA32_DEBUGCTL takes BTF")
+    } else {
+        (
+            DEBUGCTL_LBR | DEBUGCTL_BTF,
+            "IA32_DEBUGCTL takes LBR and BTF",
+        )
+    };
+    h.check_under_hv(what, || {
         let Ok(debugctl) = catch::rdmsr(IA32_DEBUGCTL) else {
             return false;
         };
         // SAFETY: LBR only records branches, and BTF matters only with RFLAGS.TF, which the
         // payload never sets. The MSR gets its value back.
-        let taken = unsafe { catch::wrmsr(IA32_DEBUGCTL, debugctl | DEBUGCTL_LBR_BTF) }.is_ok();
+        let taken = unsafe { catch::wrmsr(IA32_DEBUGCTL, debugctl | bits) }.is_ok();
         // SAFETY: as above.
         unsafe { restore(IA32_DEBUGCTL, debugctl) };
         taken
     });
+    if amd {
+        h.check_under_hv("setting IA32_DEBUGCTL's LBR raises #GP", || {
+            raises_gp(IA32_DEBUGCTL, |debugctl| debugctl | DEBUGCTL_LBR)
+        });
+    }
     h.check_under_hv("setting IA32_DEBUGCTL's TR raises #GP", || {
         raises_gp(IA32_DEBUGCTL, |debugctl| debugctl | DEBUGCTL_TR)
     });
-    h.check_under_hv("a write to IA32_BIOS_UPDT_TRIG doesn't fault", || {
-        // SAFETY: under hv, which drops the write, a microcode update trigger does nothing.
-        unsafe { catch::wrmsr(IA32_BIOS_UPDT_TRIG, 0) }.is_ok()
+    let (loader, what) = if amd {
+        (PATCH_LOADER, "a write to PATCH_LOADER doesn't fault")
+    } else {
+        (
+            IA32_BIOS_UPDT_TRIG,
+            "a write to IA32_BIOS_UPDT_TRIG doesn't fault",
+        )
+    };
+    h.check_under_hv(what, || {
+        // SAFETY: under hv, which drops the write, a microcode load does nothing.
+        unsafe { catch::wrmsr(loader, 0) }.is_ok()
     });
+    if amd {
+        h.check_under_hv(
+            "a write to IA32_BIOS_UPDT_TRIG raises #GP: AMD's processors have none",
+            || raises_gp(IA32_BIOS_UPDT_TRIG, |_| 0),
+        );
+    }
     h.check_under_hv(
         "IA32_XSS refuses the components that CPUID doesn't list",
         || {
@@ -183,6 +225,12 @@ fn view(h: &mut Harness) {
             }
         },
     );
+}
+
+/// Whether hv follows AMD's MSR table: on AMD's and Hygon's processors, where it runs the root
+/// under SVM, and where hypercalls execute VMMCALL.
+fn amd() -> bool {
+    x86::vmmcall()
 }
 
 /// The PAT with its last entry switched between UC and UC-. No mapping uses it: the boot page

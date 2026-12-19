@@ -23,9 +23,34 @@ fn support_offers_the_allowlisted_features() {
     assert_eq!(support(0x8000_0001, 0, ALL), LEAF_8000_0001_OFFERED);
     assert_eq!(
         support(0x8000_0008, 0, [0x3027, 0x1200, 7, 0]),
-        [0x3027, 0x200, 0, 0]
+        [0x3027, 0x1200, 0, 0]
     );
     assert_eq!(support(0x1a, 0, ALL), [0; 4]);
+}
+
+#[test]
+fn an_amd_cpus_speculation_controls_are_offered_but_virt_ssbd_is_not() {
+    let amd = support(0x8000_0008, 0, [0x3030, u32::MAX, 0, 0]);
+    assert_eq!(amd[1], LEAF_8000_0008_OFFERED[1]);
+    // IBPB (12), IBRS (14), STIBP (15), SSBD (24), and PSFD (28), with the hints (16 to 19) and
+    // SSB_NO (26), BTC_NO (29), and IBPB_RET (30).
+    for bit in [12, 14, 15, 16, 17, 18, 19, 24, 26, 28, 29, 30] {
+        assert_ne!(amd[1] & (1 << bit), 0, "EBX bit {bit}");
+    }
+    // VIRT_SSBD (25), INVLPGB and TLBSYNC (3), RDPRU (4), IRPERF (1), and PPIN (23).
+    for bit in [1, 3, 4, 23, 25] {
+        assert_eq!(amd[1] & (1 << bit), 0, "EBX bit {bit}");
+    }
+    // A CPU that doesn't enumerate a control doesn't offer it.
+    assert_eq!(support(0x8000_0008, 0, [0x3030, 0x1000, 0, 0])[1], 0x1000);
+    assert!(admits(
+        entry(0x8000_0008, None, [0x3030, 0x0100_5000, 0, 0]),
+        amd
+    ));
+    assert!(!admits(
+        entry(0x8000_0008, None, [0x3030, 0x0200_0000, 0, 0]),
+        amd
+    ));
 }
 
 #[test]

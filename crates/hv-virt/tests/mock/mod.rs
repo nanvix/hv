@@ -12,7 +12,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 
@@ -80,7 +80,8 @@ pub struct Block {
     activity: Activity,
     shadow: bool,
     nmi_blocked: bool,
-    injection: Option<Injection>,
+    /// The injection that the last plan set, which the next entry takes.
+    pub injection: Option<Injection>,
     /// The interrupt-window control that the last plan set.
     pub interrupt_window: bool,
     /// The NMI-window control that the last plan set.
@@ -179,6 +180,15 @@ impl Block {
 
 impl ControlBlock for Block {
     type Filter = Filter;
+
+    fn fixed() -> Fixed {
+        Fixed {
+            cr0: 0x20,
+            cr4: 0x2000,
+            efer: 0,
+        }
+    }
+
     fn reg(&self, r: Reg) -> u64 {
         assert!(r.wf());
         self.regs
@@ -306,8 +316,15 @@ pub struct Cpu {
     pub current: Option<u64>,
     /// The tags under which the CPU may cache translations.
     pub cached: Vec<u64>,
+    /// The VP tags under which the CPU may cache guest-linear translations.
+    pub linear: Vec<u64>,
+    /// The VP tags whose guest-linear translations the CPU dropped (`Flush::Vp`), in order.
+    pub vp_flushes: Vec<u64>,
     /// The flushes that the CPU executed, in order.
     pub flushes: Vec<Flush>,
+    /// The entry checks fail for a control block whose RIP is this one, as for a state that a VM
+    /// entry refuses.
+    pub invalid_rip: Option<u64>,
     script: VecDeque<Run>,
 }
 
@@ -318,7 +335,10 @@ impl Cpu {
             caps,
             current: None,
             cached: Vec::new(),
+            linear: Vec::new(),
+            vp_flushes: Vec::new(),
             flushes: Vec::new(),
+            invalid_rip: None,
             script: VecDeque::new(),
         }
     }
@@ -343,7 +363,7 @@ impl Processor for Cpu {
     }
 
     fn check(&self, block: &Block) -> bool {
-        block.valid()
+        block.valid() && self.invalid_rip != Some(block.reg(Reg::Rip))
     }
 
     fn load(&mut self, block: &mut Block) {
@@ -391,6 +411,9 @@ impl Processor for Cpu {
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
+        if !self.linear.contains(&block.vp_tag) {
+            self.linear.push(block.vp_tag);
+        }
         // Nothing runs after a gated entry or a machine check that fails the entry: the block keeps
         // its launch state, and the planned injection comes back.
         if matches!(
@@ -427,6 +450,12 @@ impl Processor for Cpu {
             "a run that sets a child's DEBUGCTL bits"
         );
         assert!(
+            !matches!(run.exit.exit, Exit::CrAccess { cr: 0, .. })
+                || (block.reg(Reg::Attributes(Segment::Ss)) & 0x60 == 0
+                    && block.reg(Reg::Rflags) & 0x2_0000 == 0),
+            "an access to CR0 that exits outside CPL 0"
+        );
+        assert!(
             !block.child || halted || block.activity != Activity::Halted,
             "a run that halts a child"
         );
@@ -447,8 +476,14 @@ impl Processor for Cpu {
         self.flushes.push(f);
         match f {
             Flush::Partition(tag) => self.cached.retain(|&t| t != tag),
-            Flush::Vp(_) => {}
-            Flush::All => self.cached.clear(),
+            Flush::Vp(tag) => {
+                self.linear.retain(|&t| t != tag);
+                self.vp_flushes.push(tag);
+            }
+            Flush::All => {
+                self.cached.clear();
+                self.linear.clear();
+            }
         }
     }
 }

@@ -28,9 +28,13 @@ pub const DIRECT_BASE: u64 = 0xffff_8000_0000_0000;
 /// Where hv's direct map ends: it covers the first 64 TiB of physical memory.
 pub const DIRECT_END: u64 = 0xffff_c000_0000_0000;
 
-/// The value of IA32_PAT that the memory types of hv's mappings assume, the power-up default:
-/// entry 0 is write-back and entry 3 uncacheable. hv writes it before it loads its tables.
-pub const PAT: u64 = 0x0007_0406_0007_0406;
+/// The value of IA32_PAT that hv runs with, which the memory types of hv's mappings and of NPT's
+/// leaves assume. Entries 0 to 3 keep their power-up types: write-back, write-through, UC-, and
+/// uncacheable. Entry 4 is write-combining and entry 5 write-protected, where the power-up default
+/// repeats the first four, so that an NPT leaf, whose memory type is an entry of the PAT that hv
+/// runs with, can take every memory type. hv's own mappings use only entries 0 and 3 ([`Cache`]).
+/// hv writes it before it loads its tables.
+pub const PAT: u64 = 0x0007_0501_0007_0406;
 
 /// The address of physical address `pa` in hv's direct map.
 pub fn direct(pa: u64) -> (va: u64)

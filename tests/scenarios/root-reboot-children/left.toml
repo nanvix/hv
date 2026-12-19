@@ -1,13 +1,15 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# One of the root-reboot-children scenario's two partitions (docs/hvctl.md): hv-testvmm runs the flat
-# test payload (tests/child-payload), which ticks for a few seconds and exits with status 0. The
-# scenario puts it on hv's ESP, built from this tree.
+# One of the root-reboot-children scenario's two partitions (docs/hvctl.md): hv-testvmm runs
+# map-payload (tests/map-payload) under its map stress, whose rounds last hours, so that it still
+# runs when the root resets, even on the stick, where the runner reboots seconds after the test's
+# exit. The scenario puts the payload on hv's ESP, built from this tree.
 name = "left"
 vmm = "testvmm"
-memory_mib = 16
+memory_mib = 32
+args = ["--map-stress", "1000000"]
 
 [boot]
 mode = "flat"
-image = "/run/hv-esp/hv-test/child-payload.bin"
+image = "/run/hv-esp/hv-test/map-payload.bin"

@@ -69,13 +69,14 @@ use super::status;
 #[cfg(verus_only)]
 use crate::partition::Reason;
 #[cfg(verus_only)]
-use crate::partition::vp::spec::valid_all;
+use crate::partition::vp::spec::{addressed_at, valid_all};
 use crate::partition::{Error, Partitions};
 #[cfg(verus_only)]
 use crate::ports::spec::cpuid_of;
 use crate::ports::vps::CpuidEntry;
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 
+mod interrupt;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 mod registers;
@@ -243,7 +244,7 @@ fn write_u32(page: &mut Page, off: usize, v: u32)
     page[off + 2] = (v >> 16u32) as u8;
     page[off + 3] = (v >> 24u32) as u8;
     proof {
-        proofs::lemma_le_u32_bytes(v);
+        hv_spec::abi::encode::proofs::lemma_le_u32_bytes(v);
         assert(page@ =~= old(page)@.take(off as int) + le_bytes(v as nat, 4) + old(page)@.skip(
             off + 4,
         ));
@@ -307,9 +308,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// ASSERT_INTERRUPT from input page `input`: the VP that the header names, and the event's type
     /// at offset 12 and vector at 16: a fixed interrupt's vector, 16 to 255, or zero for an NMI,
     /// which the model calls vector 2; the reserved field at 20 must be zero.
-    pub fn assert_interrupt_call(&mut self, pre: Ghost<State>, input: &Page) -> (r: (
+    pub fn assert_interrupt_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: (
         Status,
         Ghost<State>,
+        Ghost<State>,
+        Ghost<Output>,
     ))
         requires
             old(self).refines(pre@),
@@ -317,13 +320,22 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             final(self).refines(r.1@),
             final(self).kept(old(self)),
+            runs_settle(pre@, r.2@, me as nat),
+            ({
+                let (st, post, lin, out) = r;
+                if st.0 == code::SUCCESS.0 {
+                    addressed_at(pre@, lin@, decode::header_vp(input@))
+                } else {
+                    post@ == pre@ && lin@ == pre@ && out@ is None
+                }
+            }),
             forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(ASSERT_INTERRUPT) ==> simple_ran(
-                    pre@,
+                    r.2@,
                     r.1@,
-                    #[trigger] decode::event::decode(pre@, i),
+                    #[trigger] decode::event::decode(r.2@, i),
                     r.0,
-                    Output::None,
+                    r.3@,
                 ),
     {
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
@@ -331,24 +343,27 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let fixed = kind == interrupt_type::FIXED.0 && (16..=255).contains(&vector);
         let nmi = kind == interrupt_type::NMI.0 && vector == 0;
         if read_u32(input, 20) != 0 || !(fixed || nmi) {
-            return (code::INVALID_PARAMETER, pre);
+            proof {
+                lemma_runs_settle_refl(pre@, me as nat);
+            }
+            return (code::INVALID_PARAMETER, pre, pre, Ghost(Output::None));
         }
         let vector = if nmi {
             2
         } else {
             vector
         };
-        let (r, post) = self.assert_interrupt(p, index, vector, pre);
+        let (r, post, lin, out) = self.assert_interrupt(p, index, vector, me, pre);
         proof {
             let v = VpRef { partition: p as nat, index: index as nat };
-            proofs::lemma_ran(
-                pre@,
-                post@,
-                Call::AssertInterrupt { vp: v, vector: vector as nat },
-                r,
-            );
+            if r is Ok {
+                hv_spec::env::proofs::lemma_pool_moves_refl(post@);
+            } else {
+                let call = Call::AssertInterrupt { vp: v, vector: vector as nat, level: false };
+                proofs::lemma_ran(lin@, post@, call, r);
+            }
         }
-        (status_of(r), post)
+        (status_of(r), post, lin, out)
     }
 
     /// SET_MSR_POLICY from input page `input`: the child at offset 0, and as many MSR ranges after
@@ -648,6 +663,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// decoding reads beyond the input page: the VP's register page, the table's copy or a zeroed
     /// page if the call made none (`Inputs::registers`), and the child's memory as the walk read it
     /// (`Inputs::guest`).
+    #[verifier::spinoff_prover]
     pub fn translate_gva_call(
         &mut self,
         pre: Ghost<State>,
@@ -687,6 +703,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
         let flags = read_u64(input, 16);
         if read_u32(input, 12) != 0 || flags & translate_flags::RESERVED != 0 {
+            proof {
+                proofs::lemma_translate_malformed(pre@, input@, output@);
+            }
             return (
                 code::INVALID_PARAMETER,
                 0,
@@ -711,18 +730,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             me,
             pre,
         );
-        let ghost v = VpRef { partition: p as nat, index: index as nat };
-        let ghost call = Call::TranslateGva {
-            vp: v,
-            gva: gva_page as nat,
-            flags: flags as nat,
-            dirty: if decode::vp::has_run_page(lin@, v) {
-                decode::vp::dirty(page@)
-            } else {
-                Map::empty()
-            },
-            memory: memory@,
-        };
         match r {
             Ok((result, gpa_page)) => {
                 let ghost blank = output@;
@@ -732,13 +739,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 let ghost second = output@;
                 write_u64(output, 8, gpa_page);
                 proof {
-                    hv_spec::env::proofs::lemma_pool_moves_refl(lin@);
                     proofs::lemma_translation_bytes(
                         result,
                         gpa_page,
                         blank,
                         first,
                         second,
+                        output@,
+                    );
+                    proofs::lemma_translated(
+                        lin@,
+                        input@,
+                        page@,
+                        memory@,
+                        result,
+                        gpa_page,
                         output@,
                     );
                 }
@@ -754,23 +769,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 )
             },
             Err(e) => {
-                let ghost failed = e == Error::Invalid(Reason::VpState);
-                let ghost malformed = e == Error::Invalid(Reason::Parameter);
-                proof {
-                    if failed {
-                        assert(lin@.has_vp(v) && decode::vp::dirty_wf(page@));
-                        proofs::lemma_ran(lin@, lin@, call, Err(e));
-                    } else if malformed {
-                        assert(lin@.has_vp(v));
-                    } else {
-                        proofs::lemma_ran(pre@, post@, call, Err(e));
-                    }
-                }
-                let ghost after = if failed {
+                let ghost after = if e == Error::Invalid(Reason::VpState) {
                     lin@
                 } else {
                     post@
                 };
+                proof {
+                    proofs::lemma_translate_failed(
+                        pre@,
+                        lin@,
+                        post@,
+                        me as nat,
+                        e,
+                        input@,
+                        page@,
+                        memory@,
+                        output@,
+                    );
+                }
                 (status(e), 0, post, Ghost(Output::None), lin, Ghost(after), Ghost(page@), memory)
             },
         }
@@ -797,7 +813,11 @@ pub type Translated = (
 type VpRan = (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>);
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// The VP calls (class 2) but DispatchVp, which `vp_call` hands over, by call code.
+    /// The VP calls (class 2) but DispatchVp, which `vp_call` hands over, by call code: CreateVp
+    /// and DeleteVp (`create_vp_ran`, `delete_vp_ran`), and the register and state calls in
+    /// `state_call`. Each call's proof is a function of its own, which keeps each within the
+    /// rlimit.
+    #[verifier::spinoff_prover]
     fn object_call(
         &mut self,
         pre: Ghost<State>,
@@ -820,18 +840,40 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
+        let code = control::code(regs.rcx);
+        if code == CREATE_VP.0 {
+            self.create_vp_ran(pre, cpu, regs, input, output)
+        } else if code == DELETE_VP.0 {
+            self.delete_vp_ran(pre, cpu, regs, input, output)
+        } else {
+            self.state_call(pre, cpu, regs, input, output)
+        }
+    }
+
+    /// CREATE_VP's part of `object_call`.
+    #[verifier::spinoff_prover]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    fn create_vp_ran(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: VpRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vp_checked(pre@, regs),
+            call_code(regs.rcx as nat) == CREATE_VP.0 as nat,
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
+    {
         proof {
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
-        let code = control::code(regs.rcx);
         let ghost w = Inputs {
             rcx: regs.rcx as nat,
             rdx: regs.rdx as nat,
@@ -845,104 +887,275 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             proofs::lemma_vp_codes(pre@, w);
         }
-        if code == CREATE_VP.0 {
-            let (st, post) = self.create_vp_call(pre, input);
-            proof {
-                let hc = decode::vp::decode(pre@, w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    pre@,
-                    post@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    st,
-                    Output::None,
-                    output@,
-                    0,
-                );
-            }
-            (st, 0, post, Ghost(Output::None), pre, post)
-        } else if code == DELETE_VP.0 {
-            let (st, post, lin, after) = self.delete_vp_call(pre, cpu, regs.rdx, regs.r8);
-            proof {
-                let hc = decode::vp::decode(lin@, w);
-                proofs::lemma_no_output(lin@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    lin@,
-                    after@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    st,
-                    Output::None,
-                    output@,
-                    0,
-                );
-            }
-            (st, 0, post, Ghost(Output::None), lin, after)
-        } else if code == GET_VP_REGISTERS.0 {
-            let r = self.get_vp_registers_call(pre, cpu, input, output);
-            proof {
-                let w = Inputs { registers: r.6@, ..w };
-                let hc = decode::vp::decode(r.4@, w);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    r.4@,
-                    r.5@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    r.0,
-                    r.3@,
-                    output@,
-                    r.1 as nat,
-                );
-            }
-            (r.0, r.1, r.2, r.3, r.4, r.5)
+        let (st, post) = self.create_vp_call(pre, input);
+        proof {
+            let hc = decode::vp::decode(pre@, w);
+            proofs::lemma_no_output(pre@, w, st, Output::None, output@);
+            proofs::lemma_vp_ran(
+                pre@,
+                pre@,
+                post@,
+                cpu as nat,
+                w,
+                hc,
+                st,
+                Output::None,
+                output@,
+                0,
+            );
+        }
+        (st, 0, post, Ghost(Output::None), pre, post)
+    }
+
+    /// DELETE_VP's part of `object_call`.
+    #[verifier::spinoff_prover]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    fn delete_vp_ran(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: VpRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vp_checked(pre@, regs),
+            call_code(regs.rcx as nat) == DELETE_VP.0 as nat,
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
+    {
+        proof {
+            lemma_runs_settle_refl(pre@, cpu as nat);
+        }
+        let ghost w = Inputs {
+            rcx: regs.rcx as nat,
+            rdx: regs.rdx as nat,
+            r8: regs.r8 as nat,
+            page: input@,
+            state: Seq::empty(),
+            control: Seq::empty(),
+            registers: Seq::empty(),
+            guest: Map::empty(),
+        };
+        proof {
+            proofs::lemma_vp_codes(pre@, w);
+        }
+        let (st, post, lin, after) = self.delete_vp_call(pre, cpu, regs.rdx, regs.r8);
+        proof {
+            let hc = decode::vp::decode(lin@, w);
+            proofs::lemma_no_output(lin@, w, st, Output::None, output@);
+            proofs::lemma_vp_ran(
+                pre@,
+                lin@,
+                after@,
+                cpu as nat,
+                w,
+                hc,
+                st,
+                Output::None,
+                output@,
+                0,
+            );
+        }
+        (st, 0, post, Ghost(Output::None), lin, after)
+    }
+
+    /// The rest of `object_call`: the class 2 calls on an existing VP, its register calls
+    /// (`get_registers_ran`, `set_registers_ran`), and its state calls (`vp_state_call`), by call
+    /// code.
+    #[verifier::spinoff_prover]
+    fn state_call(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: VpRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vp_checked(pre@, regs),
+            call_code(regs.rcx as nat) / 0x100 == 2,
+            call_code(regs.rcx as nat) != CREATE_VP.0 as nat,
+            call_code(regs.rcx as nat) != DELETE_VP.0 as nat,
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
+    {
+        let code = control::code(regs.rcx);
+        let ghost w = Inputs {
+            rcx: regs.rcx as nat,
+            rdx: regs.rdx as nat,
+            r8: regs.r8 as nat,
+            page: input@,
+            state: Seq::empty(),
+            control: Seq::empty(),
+            registers: Seq::empty(),
+            guest: Map::empty(),
+        };
+        proof {
+            // The class 2 codes left are the state calls'.
+            proofs::lemma_vp_codes(pre@, w);
+        }
+        if code == GET_VP_REGISTERS.0 {
+            self.get_registers_ran(pre, cpu, regs, input, output)
         } else if code == SET_VP_REGISTERS.0 {
-            let r = self.set_vp_registers_call(pre, cpu, input);
-            proof {
-                let w = Inputs { registers: r.6@, ..w };
-                let hc = decode::vp::decode(r.4@, w);
-                proofs::lemma_no_output(r.4@, w, r.0, r.3@, output@);
-                proofs::lemma_vp_ran(pre@, r.4@, r.5@, cpu as nat, w, hc, r.0, r.3@, output@, 0);
-            }
-            (r.0, r.1, r.2, r.3, r.4, r.5)
-        } else if code == GET_VP_STATE.0 {
+            self.set_registers_ran(pre, cpu, regs, input, output)
+        } else {
+            self.vp_state_call(pre, cpu, regs, input, output)
+        }
+    }
+
+    /// GET_VP_REGISTERS' part of `state_call`.
+    #[verifier::spinoff_prover]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    fn get_registers_ran(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: VpRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vp_checked(pre@, regs),
+            call_code(regs.rcx as nat) == GET_VP_REGISTERS.0 as nat,
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
+    {
+        proof {
+            lemma_runs_settle_refl(pre@, cpu as nat);
+        }
+        let ghost w = Inputs {
+            rcx: regs.rcx as nat,
+            rdx: regs.rdx as nat,
+            r8: regs.r8 as nat,
+            page: input@,
+            state: Seq::empty(),
+            control: Seq::empty(),
+            registers: Seq::empty(),
+            guest: Map::empty(),
+        };
+        proof {
+            proofs::lemma_vp_codes(pre@, w);
+        }
+        let r = self.get_vp_registers_call(pre, cpu, input, output);
+        proof {
+            proofs::lemma_registers_ran(pre@, cpu as nat, regs, input@, output@, r);
+        }
+        (r.0, r.1, r.2, r.3, r.4, r.5)
+    }
+
+    /// SET_VP_REGISTERS' part of `state_call`.
+    #[verifier::spinoff_prover]
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    fn set_registers_ran(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: VpRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vp_checked(pre@, regs),
+            call_code(regs.rcx as nat) == SET_VP_REGISTERS.0 as nat,
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
+    {
+        proof {
+            lemma_runs_settle_refl(pre@, cpu as nat);
+        }
+        let ghost w = Inputs {
+            rcx: regs.rcx as nat,
+            rdx: regs.rdx as nat,
+            r8: regs.r8 as nat,
+            page: input@,
+            state: Seq::empty(),
+            control: Seq::empty(),
+            registers: Seq::empty(),
+            guest: Map::empty(),
+        };
+        proof {
+            proofs::lemma_vp_codes(pre@, w);
+        }
+        let r = self.set_vp_registers_call(pre, cpu, input);
+        proof {
+            let w = Inputs { registers: r.6@, ..w };
+            let hc = decode::vp::decode(r.4@, w);
+            proofs::lemma_no_output(r.4@, w, r.0, r.3@, output@);
+            proofs::lemma_vp_ran(pre@, r.4@, r.5@, cpu as nat, w, hc, r.0, r.3@, output@, 0);
+        }
+        (r.0, r.1, r.2, r.3, r.4, r.5)
+    }
+
+    /// The rest of `state_call`: GET_VP_STATE and SET_VP_STATE, by call code.
+    #[verifier::spinoff_prover]
+    fn vp_state_call(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: VpRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vp_checked(pre@, regs),
+            call_code(regs.rcx as nat) == GET_VP_STATE.0 as nat || call_code(regs.rcx as nat)
+                == SET_VP_STATE.0 as nat,
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ensures
+            final(self).refines(r.2@),
+            final(self).kept(old(self)),
+            vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
+    {
+        let code = control::code(regs.rcx);
+        if code == GET_VP_STATE.0 {
             let r = self.get_vp_state_call(pre, cpu, input, output);
             proof {
-                let w = Inputs { registers: r.6@, state: r.7@, ..w };
-                let hc = decode::vp::decode(r.4@, w);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    r.4@,
-                    r.5@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    r.0,
-                    r.3@,
-                    output@,
-                    r.1 as nat,
-                );
+                proofs::lemma_got_ran(pre@, cpu as nat, regs, input@, output@, r);
             }
             (r.0, r.1, r.2, r.3, r.4, r.5)
         } else {
             let r = self.set_vp_state_call(pre, cpu, input);
             proof {
-                let w = Inputs { registers: r.6@, state: r.7@, ..w };
-                let hc = decode::vp::decode(r.4@, w);
-                proofs::lemma_no_output(r.4@, w, r.0, r.3@, output@);
-                proofs::lemma_vp_ran(pre@, r.4@, r.5@, cpu as nat, w, hc, r.0, r.3@, output@, 0);
+                proofs::lemma_set_ran(pre@, cpu as nat, regs, input@, output@, r);
             }
             (r.0, r.1, r.2, r.3, r.4, r.5)
         }
     }
 
     /// The translation and event calls (class 3), which `vp_call` hands over, by call code.
+    #[verifier::spinoff_prover]
     fn event_call(
         &mut self,
         pre: Ghost<State>,
@@ -961,17 +1174,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        proof {
-            lemma_runs_settle_refl(pre@, cpu as nat);
-        }
         let code = control::code(regs.rcx);
         let ghost w = Inputs {
             rcx: regs.rcx as nat,
@@ -989,47 +1191,29 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if code == TRANSLATE_GVA.0 {
             let r = self.translate_gva_call(pre, cpu, input, output);
             proof {
-                let w = Inputs { registers: r.6@, guest: r.7@, ..w };
-                let hc = decode::event::decode(r.4@, w);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    r.4@,
-                    r.5@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    r.0,
-                    r.3@,
-                    output@,
-                    r.1 as nat,
-                );
+                proofs::lemma_translate_ran(pre@, cpu as nat, regs, input@, output@, r);
             }
             (r.0, r.1, r.2, r.3, r.4, r.5)
         } else {
-            let (st, post) = self.assert_interrupt_call(pre, input);
+            let (st, post, lin, out) = self.assert_interrupt_call(pre, cpu, input);
             proof {
-                let hc = decode::event::decode(pre@, w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(
+                proofs::lemma_interrupt_ran(
                     pre@,
-                    pre@,
-                    post@,
                     cpu as nat,
-                    w,
-                    hc,
-                    st,
-                    Output::None,
+                    regs,
+                    input@,
                     output@,
-                    0,
+                    st,
+                    post@,
+                    lin@,
+                    out@,
                 );
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            (st, 0, post, out, lin, post)
         }
     }
 
     /// The policy calls (class 4), which `vp_call` hands over, by call code.
-    // Four adapters' contracts over hv-spec's whole decoding need more than the crate's budget.
-    #[verifier::rlimit(30)]
     fn policy_call(
         &mut self,
         pre: Ghost<State>,
@@ -1052,62 +1236,45 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             vp_ran(pre@, _cpu@, regs, input@, final(output)@, r),
     {
-        hide(decode::decode);
-        hide(decode::vp::decode);
-        hide(decode::event::decode);
-        hide(decode::policy::decode);
-        hide(decode::generic_failure);
-        hide(simple_ran);
-        hide(simple_wrote);
-        hide(runs_settle);
-        proof {
-            lemma_runs_settle_refl(pre@, _cpu@);
-        }
         let code = control::code(regs.rcx);
-        let ghost w = Inputs {
-            rcx: regs.rcx as nat,
-            rdx: regs.rdx as nat,
-            r8: regs.r8 as nat,
-            page: input@,
-            state: Seq::empty(),
-            control: Seq::empty(),
-            registers: Seq::empty(),
-            guest: Map::empty(),
-        };
+        let ghost w = proofs::policy_inputs(regs, input@);
         proof {
             proofs::lemma_vp_codes(pre@, w);
         }
         if code == GET_SUPPORTED_CPUID.0 {
             let (st, len, out) = self.supported_cpuid_call(pre, input, output);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_vp_ran(pre@, pre@, pre@, _cpu@, w, hc, st, out@, output@, len as nat);
+                proofs::lemma_policy_ran(
+                    pre@,
+                    _cpu@,
+                    regs,
+                    input@,
+                    output@,
+                    (st, len, pre, out, pre, pre),
+                );
             }
             (st, len, pre, out, pre, pre)
         } else if code == SET_VP_CPUID.0 {
             let (st, post) = self.cpuid_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         } else if code == SET_MSR_POLICY.0 {
             let (st, post) = self.msr_policy_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         } else {
             let (st, post) = self.hypercall_policy_call(pre, input);
+            let r = (st, 0, post, Ghost(Output::None), pre, post);
             proof {
-                let hc = decode::policy::decode(w);
-                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+                proofs::lemma_policy_set_ran(pre@, _cpu@, regs, input@, output@, r);
             }
-            (st, 0, post, Ghost(Output::None), pre, post)
+            r
         }
     }
 }

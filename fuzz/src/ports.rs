@@ -14,7 +14,7 @@ use std::alloc::{Layout, alloc_zeroed, dealloc};
 
 use hv_paging::mem::DirectMem;
 
-pub use crate::doubles::ports::{Cpus, Domain, Hidden, RootMap, Space, Switch};
+pub use crate::doubles::ports::{Cpus, Domain, Hidden, Reach, RootMap, Space, Switch};
 pub use crate::doubles::vps::Directory;
 
 /// Memory that a pool zeroes the frames that it frees or hands back through: a buffer that holds

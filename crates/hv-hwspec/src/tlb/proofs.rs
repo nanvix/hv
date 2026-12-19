@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about cached translation information.
+//! Lemmas about cached translation information, and about where a guest's writes land.
 
 use vstd::prelude::*;
 
@@ -348,6 +348,88 @@ pub proof fn lemma_eviction_keeps_clean(pre: TlbState, post: TlbState, rta: Phys
         post.combined.contains(c) ==> pre.combined.contains(c));
 }
 
+/// Whether every combined mapping that `tlb` caches is tagged with a nonzero VPID in `vpids`, as
+/// for the VP tags under which hv-virt's `Processor::linear` says a processor may cache
+/// guest-linear translations. With "enable VPID" 1, a VM entry needs a nonzero VPID (§29.2.1.1).
+pub open spec fn vpids_within(tlb: TlbState, vpids: Set<u64>) -> bool {
+    forall|c: CombinedCached| #[trigger]
+        tlb.combined.contains(c) ==> c.vpid != 0 && vpids.contains(c.vpid as u64)
+}
+
+/// A processor that runs with a nonzero VPID caches combined mappings only under it, so filling
+/// its cache adds at most that VPID.
+pub proof fn lemma_fill_keeps_within(
+    mem: PhysMem,
+    caps: EptCaps,
+    ctx: TlbContext,
+    pre: TlbState,
+    post: TlbState,
+    vpids: Set<u64>,
+)
+    requires
+        tlb_fill(mem, caps, ctx, pre, post),
+        vpids_within(pre, vpids),
+        ctx.vpid != 0,
+    ensures
+        vpids_within(post, vpids.insert(ctx.vpid as u64)),
+{
+    if !exists|c: GuestPhysCached| #[trigger]
+        ept_may_cache(mem, caps, pre.guest_phys, ctx.eptp, c) && post == (TlbState {
+            guest_phys: pre.guest_phys.insert(c),
+            ..pre
+        }) {
+        let c = choose|c: CombinedCached| #[trigger]
+            combined_may_cache(mem, caps, pre, ctx, c) && post == TlbState {
+                combined: pre.combined.insert(c),
+                ..pre
+            };
+        assert(combined_usable(c, ctx));
+    }
+}
+
+/// Evictions and invalidations only remove mappings, so they keep the VPIDs within what they were:
+/// INVEPT's single-context type, and VM entries and exits, included.
+pub proof fn lemma_eviction_keeps_within(pre: TlbState, post: TlbState, vpids: Set<u64>)
+    requires
+        tlb_evicts(pre, post),
+        vpids_within(pre, vpids),
+    ensures
+        vpids_within(post, vpids),
+{
+    assert(forall|c: CombinedCached| #[trigger]
+        post.combined.contains(c) ==> pre.combined.contains(c));
+}
+
+/// INVVPID of the single-context type drops its VPID, and the all-context type every nonzero one,
+/// so either drops `t` if it names it.
+pub proof fn lemma_invvpid_drops_within(
+    pre: TlbState,
+    post: TlbState,
+    kind: InvvpidType,
+    vpid: u16,
+    la: LinearAddr,
+    vpids: Set<u64>,
+    t: u64,
+)
+    requires
+        vpids_within(pre, vpids),
+        invvpid(pre, post, kind, vpid, la),
+        kind is AllContext || (kind is SingleContext && t == vpid as u64),
+    ensures
+        vpids_within(post, vpids.remove(t)),
+{
+    lemma_eviction_keeps_within(pre, post, vpids);
+}
+
+/// INVEPT of the all-context type leaves no combined mapping, under any VPID.
+pub proof fn lemma_invept_all_drops_within(pre: TlbState, post: TlbState, eptp: u64)
+    requires
+        invept(pre, post, InveptType::AllContext, eptp),
+    ensures
+        vpids_within(post, Set::empty()),
+{
+}
+
 /// Whether a walk from the EPT root that `eptp` locates reaches cached mapping `c`, for some
 /// guest-physical address that `eptp` can translate.
 pub open spec fn root_reaches(mem: PhysMem, caps: EptCaps, eptp: u64, c: GuestPhysCached) -> bool {
@@ -676,6 +758,54 @@ pub proof fn lemma_fresh_access(
             );
         lemma_fresh_translation(mem, caps, tlb, ctx.eptp, gpa, EptResult::Translated(t));
         assert(walk_reaches_frame(mem, caps, ctx.eptp, gpa, pa, access));
+    }
+}
+
+/// A guest paging walk's write is one of the guest's writes: it lands only in a frame that a
+/// write may reach.
+pub proof fn lemma_walk_writes_land(
+    pre: PhysMem,
+    post: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    ctx: TlbContext,
+)
+    requires
+        guest_walk_writes(pre, post, caps, tlb, ctx),
+    ensures
+        guest_writes(pre, post, caps, tlb, ctx),
+{
+}
+
+/// Setting accessed and dirty flags `f` in an 8-byte entry, or in a 4-byte entry of 32-bit paging
+/// in either half of word `w` (`high`), changes only `GUEST_ACCESSED_DIRTY`'s bits of `w`, and
+/// clears none of them: the change that `guest_walk_writes` admits.
+pub proof fn lemma_flag_updates(w: u64, f: u64, high: bool)
+    requires
+        f & !0x60u64 == 0,
+    ensures
+        ({
+            let v = if high {
+                w | (f << 32u64)
+            } else {
+                w | f
+            };
+            v & !GUEST_ACCESSED_DIRTY == w & !GUEST_ACCESSED_DIRTY && w & GUEST_ACCESSED_DIRTY & !v
+                == 0
+        }),
+{
+    if high {
+        assert((w | (f << 32u64)) & !0x60_0000_0060u64 == w & !0x60_0000_0060u64 && w
+            & 0x60_0000_0060u64 & !(w | (f << 32u64)) == 0) by (bit_vector)
+            requires
+                f & !0x60u64 == 0,
+        ;
+    } else {
+        assert((w | f) & !0x60_0000_0060u64 == w & !0x60_0000_0060u64 && w & 0x60_0000_0060u64 & !(w
+            | f) == 0) by (bit_vector)
+            requires
+                f & !0x60u64 == 0,
+        ;
     }
 }
 

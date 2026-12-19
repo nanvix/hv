@@ -171,3 +171,18 @@ fn the_census_follows_each_change_and_adds_up() {
     assert_eq!(frames.withdraw(), Ok(0x10));
     assert_eq!(frames.census(), start);
 }
+
+#[test]
+fn the_pool_holds_the_deposit_limit_up_to_the_roots_ram_or_a_64th_of_it() {
+    let size = |capacity, bytes| PoolSize { capacity, bytes };
+    // 4 GiB of the root's RAM.
+    assert_eq!(pool_size(0x10_0000, 0), size(0x4000, 0x2_0007));
+    assert_eq!(pool_size(0x10_0000, 16 << 20), size(0x1000, 0x8007));
+    assert_eq!(pool_size(0x10_0000, 0x1fff), size(1, 15));
+    assert_eq!(pool_size(0x100, 1 << 40), size(0x100, 0x807));
+    assert_eq!(pool_size(0x3f, 0), size(0, 7));
+    assert_eq!(
+        pool_size(u64::MAX, 0),
+        size(0x3ff_ffff_ffff_ffff, 0x1fff_ffff_ffff_ffff)
+    );
+}

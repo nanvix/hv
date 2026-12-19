@@ -1,0 +1,31 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The ladder's rehearsal of a hang (docs/bare-metal.md, "Unattended runs"): the stick that `cargo
+# xtask image usb --ladder tests/scenarios/rehearsal-hang/plan.toml` makes boots natively, and its
+# test `hang` crashes the kernel with panics left waiting. Nothing then feeds the platform's
+# watchdog, QEMU's ICH9 TCO, which hvloader armed and systemd took over, so its second timeout
+# resets the machine. On the next boot, hvloader keeps TCO2_STS in bootinfo.bin's section 11, where
+# the runner finds the reset: it records the step `hung`, packs the bundle, and powers off. No boot
+# needs VT-x: it runs under TCG too.
+timeout-secs = 2400
+shutdown = true
+smp = 2
+memory-mib = 2048
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+
+[usb]
+results-mib = 256
+ladder = "tests/scenarios/rehearsal-hang/plan.toml"
+
+[ladder]
+end = "plan-done"
+steps = { hang = "hung" }
+
+[serial]
+com1 = ["hvloader: the platform's watchdog ran out a second time before this boot"]
+# The crash, then the second boot's power-off.
+com2 = ["Kernel panic - not syncing: sysrq triggered crash", "reboot: Power down"]

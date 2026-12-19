@@ -148,6 +148,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
         *self == *old || call::kept(*self, *old)
     }
 
+    proof fn lemma_stage_a(&self, s: State) {
+        // Dormant until S15 (#2050): hv-hypercall refuses CreatePartition's FLAG_APIC with it.
+        Partitions::lemma_stage_a(self, s);
+    }
+
     proof fn lemma_kept_refl(&self) {
     }
 
@@ -170,13 +175,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> PartitionCalls
         match r {
             Ok(id) => {
                 proof {
-                    proofs::lemma_pool_moves(create(pre@, id as nat), post@);
+                    proofs::lemma_pool_moves(create(pre@, id as nat, false), post@);
                 }
                 (Ok(id), post)
             },
             Err(e) => {
                 proof {
-                    proofs::lemma_fails(pre@, Call::CreatePartition, e);
+                    proofs::lemma_fails(pre@, Call::CreatePartition { apic: false }, e);
                 }
                 (Err(status(e)), post)
             },
@@ -464,6 +469,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     vps: counts.vps as u64,
                     mapped_pages: counts.mapped_pages,
                     pool_frames: counts.pool_frames,
+                    empty_destinations: counts.empty_destinations,
                 },
             ),
             None => {

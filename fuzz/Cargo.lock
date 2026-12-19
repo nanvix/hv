@@ -111,11 +111,13 @@ dependencies = [
  "hv-acpi",
  "hv-guest",
  "hv-hypercall",
+ "hv-iommu",
  "hv-mm",
  "hv-paging",
  "hv-partition",
  "hv-spec",
  "hv-virt",
+ "hv-vlapic",
  "hv-vp",
  "libfuzzer-sys",
  "vstd",
@@ -153,6 +155,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-iommu"
+version = "0.1.0"
+dependencies = [
+ "hv-acpi",
+ "hv-hwspec",
+ "hv-intrinsics",
+ "hv-mm",
+ "hv-paging",
+ "vstd",
+]
+
+[[package]]
 name = "hv-mm"
 version = "0.1.0"
 dependencies = [
@@ -175,12 +189,15 @@ name = "hv-partition"
 version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
+ "hv-guest",
  "hv-hwspec",
  "hv-hypercall",
  "hv-mm",
  "hv-paging",
  "hv-shootdown",
+ "hv-smp",
  "hv-spec",
+ "hv-virt",
  "vstd",
 ]
 
@@ -189,6 +206,15 @@ name = "hv-shootdown"
 version = "0.1.0"
 dependencies = [
  "hv-spec",
+ "verus_state_machines_macros",
+ "vstd",
+]
+
+[[package]]
+name = "hv-smp"
+version = "0.1.0"
+dependencies = [
+ "hv-intrinsics",
  "verus_state_machines_macros",
  "vstd",
 ]
@@ -213,17 +239,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-vlapic"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
+ "hv-guest",
  "hv-hwspec",
  "hv-hypercall",
  "hv-intrinsics",
+ "hv-mm",
  "hv-partition",
  "hv-shootdown",
  "hv-spec",
  "hv-virt",
+ "hv-vlapic",
  "verus_state_machines_macros",
  "vstd",
 ]

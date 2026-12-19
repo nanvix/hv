@@ -9,14 +9,28 @@
 # of IA32_MISC_ENABLE's own value, and word and doubleword accesses to PM1a's control register, with
 # SLP_EN clear. Then it starts the root APs' vCPUs as Linux does, through the x2APIC ICR,
 # which hv emulates. Each AP's vCPU switches from real mode to long mode as Linux's trampoline does,
-# with the CR0 writes that hv emulates, then counts itself in and halts with interrupts off, as
-# Linux leaves a CPU that it took offline. With the APs' vCPUs running, the bootstrap processor's
+# with the CR0 writes that hv emulates, the first with CR0.CD set, as RESET leaves it, then counts
+# itself in and halts with interrupts off, as Linux leaves a CPU that it took offline. With the
+# APs' vCPUs running, the bootstrap processor's
 # vCPU sets a variable-range MTRR that the root doesn't use, reads it back, and clears it, and it
-# writes IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as
+# writes IA32_MTRR_DEF_TYPE's own value. Then it turns the MTRRs off and on again, as Linux does
+# around their programming, which retypes the whole identity EPT, and reads IA32_MTRR_DEF_TYPE back
+# while they're off. Then it brings each AP back as
 # Linux's CPU hotplug does, with INIT, INIT de-assert, SIPI, and SIPI to its x2APIC ID, at a second
-# page: hv takes each running vCPU out, resets it, and parks it until the SIPI. Each AP's vCPU
-# checks that INIT reset its registers and counts itself in again, and once all have, the guest
-# ends the run with 0x20, or with 0x21 if a check failed. It needs VT-x, so it runs only on WHPX.
+# page: hv takes each running vCPU out, resets it, and parks it until the SIPI. At the INIT, hv
+# logs that the AP's CPU runs with CR0.CD set, which hv's run loop took from the AP's first CR0
+# write, as VMX needs. Each AP's vCPU
+# checks that INIT reset its registers and counts itself in again. Once all have, the bootstrap
+# processor's vCPU enters protected mode with an LMSW, which exits since it sets PE, as Linux's
+# 32-bit trampoline does, and checks the CR0 that hv applied, with MP and TS, and that a second
+# LMSW can't clear PE. Then the guest ends the run with 0x20, or with 0x21 if a check failed, once
+# it has named the check and its CPU on COM2, in root.log (docs/testing.md, "root-smoke's failures").
+# It needs VT-x, so it runs on WHPX, and on the KVM lane's Intel jobs, which don't check the CR0.CD
+# marker (kvm-skip): KVM's nested VMX loads L1's whole CR0, CD included, from vmcs12's host CR0 at
+# each VM exit that it emulates (load_vmcs12_host_state in Linux's arch/x86/kvm/vmx/nested.c),
+# where a VM exit leaves CR0.CD and CR0.NW as they are (SDM Vol. 3C, section 28.5.1). So the AP's
+# next exit after its first CR0 write clears CD again, and the INIT finds it clear. hv isn't at
+# fault, and WHPX and hardware still check the marker.
 timeout-secs = 120
 debug-exit = 0x20
 vmx = true
@@ -38,5 +52,7 @@ com1 = [
     "hv: starting the root",
     "hv: root vCPU 1: SIPI to ",
     "hv: root vCPU 1: INIT",
+    "hv: root-smoke: root vCPU 1's CPU runs with CR0.CD set",
     "hv: root vCPU 1: SIPI to ",
 ]
+kvm-skip = ["hv: root-smoke: root vCPU 1's CPU runs with CR0.CD set"]

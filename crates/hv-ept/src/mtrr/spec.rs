@@ -12,6 +12,7 @@ use hv_hwspec::bits::{bit, bits};
 use hv_hwspec::memtype::{
     MemType, Mtrrs, fixed_range_type, mtrr_memory_type, mtrr_type, variable_range_maps,
 };
+use hv_hwspec::svm::mtrr::amd_mtrr_memory_type;
 
 verus! {
 
@@ -44,9 +45,10 @@ pub open spec fn memtype(kind: Kind, t: Option<u8>) -> u8 {
 }
 
 /// The memory type of the root's mapping of the frame at `pa`, a frame of `kind`, under the MTRRs
-/// `m`: the host physical-type map.
-pub open spec fn root_type(m: Mtrrs, kind: Kind, pa: u64) -> u8 {
-    memtype(kind, encoded(mtrr_memory_type(m, pa)))
+/// `m`, on a processor whose SYSCFG is `syscfg` and whose TOP_MEM2 is `top_mem2` (both 0 on
+/// Intel's processors): the host physical-type map.
+pub open spec fn root_type(m: Mtrrs, syscfg: u64, top_mem2: u64, kind: Kind, pa: u64) -> u8 {
+    memtype(kind, encoded(amd_mtrr_memory_type(m, syscfg, top_mem2, pa)))
 }
 
 /// Whether `r` is a region that the root's EPT can map: aligned, with frames, below 2^52.

@@ -15,6 +15,17 @@ pub const ESP: [u8; 16] = [
     0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b,
 ];
 
+/// Linux filesystem data's type GUID, 0FC63DAF-8483-4772-8E79-3D69D8477DE4, as GPT stores it.
+pub const LINUX_DATA: [u8; 16] = [
+    0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4,
+];
+
+/// Microsoft basic data's type GUID, EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, as GPT stores it: the
+/// type of the FAT volumes that Windows mounts.
+pub const BASIC_DATA: [u8; 16] = [
+    0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7,
+];
+
 /// Partitions start on 1 MiB boundaries, as partitioning tools align them.
 const ALIGN: u64 = (1 << 20) / BLOCK;
 
@@ -75,6 +86,21 @@ impl Partition {
         entry[48..56].copy_from_slice(&self.attributes.to_le_bytes());
         entry[56..128].copy_from_slice(&self.name);
     }
+}
+
+/// `name` as a partition entry stores it: UTF-16LE, padded with zeros to 36 code units.
+pub fn name(name: &str) -> Result<[u8; 72]> {
+    let mut bytes = [0; 72];
+    let (slots, _) = bytes.as_chunks_mut::<2>();
+    let units: Vec<_> = name.encode_utf16().collect();
+    ensure!(
+        units.len() <= slots.len(),
+        "the partition name {name:?} is longer than 36 UTF-16 code units"
+    );
+    for (slot, unit) in slots.iter_mut().zip(units) {
+        *slot = unit.to_le_bytes();
+    }
+    Ok(bytes)
 }
 
 /// A disk's GUID, and the partitions that its GPT lists, in the table's order.

@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Fault reporting (§7.1.3, §11.4.9, §11.4.14): hv takes the faults that a unit has recorded,
+//! Fault reporting (§7.1.3, §11.4.7.1, §11.4.7.6): hv takes the faults that a unit has recorded,
 //! one at a time, and clears each record so that the unit can record the next fault.
 
 use crate::caps::Caps;
@@ -96,8 +96,14 @@ fn decode(lo: u64, hi: u64) -> Fault {
     }
 }
 
-/// Takes a fault that the unit has recorded, if any, and clears its record. The scan starts at
-/// the register that FSTS_REG.FRI names, the oldest one, since the unit fills them in turn.
+/// Takes a fault that the unit has recorded, if any, and clears its record. The unit fills its
+/// fault-recording registers in turn, around, and leaves one that holds a fault alone until hv
+/// clears it (§7.2.1). While FSTS_REG.PPF is set, FSTS_REG.FRI names the register that the first
+/// pending fault went to when PPF was last set (§11.4.7.1). The scan starts there, or at the first
+/// register if FRI names none, and reads the registers once around, until one holds a fault, so
+/// polls lose no fault and take none twice. While FRI names one, they take the faults oldest
+/// first, unless the unit's filling has come back around to a register that hv cleared after
+/// PPF was set: the scan then reaches the newer fault there before older ones.
 pub fn take_fault<B: Bus>(regs: &mut Regs<B>, records: &Records) -> (fault: Option<Fault>)
     requires
         records.wf(),

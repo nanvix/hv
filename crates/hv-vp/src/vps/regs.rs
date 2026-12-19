@@ -12,29 +12,42 @@ use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::{interrupt_state, register_name as name};
 use hv_hypercall::page::{read_u64, write_u64};
 use hv_partition::partition::vp::page::read_u128;
+#[cfg(verus_only)]
+use hv_partition::ports::spec::{marked, set_regs, stage_b};
 use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
 use hv_partition::ports::vps::TSC;
-use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::known_register;
+#[cfg(verus_only)]
+use hv_spec::abi::host_cpuid;
+#[cfg(verus_only)]
+use hv_spec::abi::xsave::area_size;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
+#[cfg(verus_only)]
+use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 #[cfg(verus_only)]
-use hv_virt::guest::spec::Guest;
+use hv_virt::guest::spec::{Guest, real_mode};
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
 use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
-use super::policy::value_valid;
+use super::policy::{RESET_LIMITS, value_valid};
+#[cfg(verus_only)]
+use super::xsave::proofs::{
+    lemma_features_within, lemma_mxcsr_high, lemma_reset_valid, lemma_valid_kept, lemma_xcr0_ok,
+};
 #[cfg(verus_only)]
 use super::xsave::spec::{
-    features_ok, lemma_features_ok, lemma_table_empty, lemma_table_kept, table_ok,
+    features_hosted, features_ok, lemma_features_ok, lemma_table_empty, lemma_table_kept,
+    mxcsr_loaded, table_ok, xcr0_ok, xstate_ok,
 };
 use super::xsave::{RESET_FEATURES, reset_area};
+use crate::apic::Local;
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
@@ -44,7 +57,7 @@ use proofs::*;
 use spec::*;
 
 #[cfg(verus_keep_ghost)]
-pub(super) mod proofs;
+pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -391,6 +404,8 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
         k < 16,
     ensures
         moved(*old(rec), *final(rec), Loc::Xmm(k), value as int),
+        final(rec).redo_pic == old(rec).redo_pic,
+        xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let ghost old_rec = *rec;
     let ghost before = area(*rec);
@@ -407,37 +422,54 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
     proof {
         lemma_xmm_written(before, cleared, mid, area@, k as int, value);
         lemma_xmm_moved(old_rec, *rec, k, value);
+        if xstate_ok(old_rec) {
+            // MXCSR keeps its bytes, or takes its initial value's as SSE's state comes in.
+            let after = area@;
+            lemma_mxcsr_high(before);
+            assert(mxcsr_loaded(after, 26) == mxcsr_loaded(before, 26));
+            assert(mxcsr_loaded(after, 27) == mxcsr_loaded(before, 27));
+            lemma_valid_kept(old_rec.limits.features, before, after);
+        }
     }
 }
 
 /// Sets CR0 of the VP whose record is `rec` to `v`: the bits that hv owns go to their shadow, as a
 /// child's own MOV to CR0 does (`exits::mov_to_cr0`), and the child runs with CD and NW clear and
-/// NE set.
+/// the bits that the backend keeps set (`ControlBlock::fixed`) set.
 fn write_cr0<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     ensures
         moved(*old(rec), *final(rec), Loc::Cr0, v as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     let (_, cr4) = rec.block.cr_ownership();
-    rec.block.set_reg(Reg::Cr0, (v & !CHILD_CR0) | CR0_NE);
+    let fixed = B::fixed();
+    rec.block.set_reg(Reg::Cr0, (v & !CHILD_CR0) | fixed.cr0);
     rec.block.set_cr_ownership(Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }, cr4);
     proof {
-        lemma_cr0_written(v);
+        B::lemma_fixed();
+        lemma_cr0_written(v, fixed.cr0);
     }
 }
 
 /// Sets CR4 of the VP whose record is `rec` to `v`, which sets none of the bits that hv owns:
-/// the child runs with VMXE, which VMX needs, and reads it clear.
+/// the child runs with the bits that the backend keeps set (VMX: VMXE; SVM: none), and reads them
+/// clear.
 fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     requires
         v & OWNED_CR4 == 0,
     ensures
         moved(*old(rec), *final(rec), Loc::Cr4, v as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     let (cr0, _) = rec.block.cr_ownership();
-    rec.block.set_reg(Reg::Cr4, (v & !OWNED_CR4) | CR4_VMXE);
+    let fixed = B::fixed();
+    rec.block.set_reg(Reg::Cr4, (v & !OWNED_CR4) | fixed.cr4);
     rec.block.set_cr_ownership(cr0, Owned { mask: OWNED_CR4, shadow: 0 });
     proof {
-        lemma_cr4_written(v);
+        B::lemma_fixed();
+        lemma_cr4_written(v, fixed.cr4);
     }
 }
 
@@ -449,6 +481,8 @@ fn write_block<B: ControlBlock>(rec: &mut Record<B>, r: Reg, v: u64)
         r.fits(v),
     ensures
         moved(*old(rec), *final(rec), Loc::Block(r), v as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     rec.block.set_reg(r, v);
 }
@@ -457,6 +491,8 @@ fn write_block<B: ControlBlock>(rec: &mut Record<B>, r: Reg, v: u64)
 fn write_segment<B: ControlBlock>(rec: &mut Record<B>, s: Segment, value: u128)
     ensures
         moved(*old(rec), *final(rec), Loc::Segment(s), value as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     proof {
         lemma_segment_written(value);
@@ -474,6 +510,8 @@ fn write_table<B: ControlBlock>(rec: &mut Record<B>, gdtr: bool, value: u128)
         value % 0x1_0000_0000_0000 == 0,
     ensures
         moved(*old(rec), *final(rec), Loc::Table(gdtr), value as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     let (base, limit) = if gdtr {
         (Reg::GdtrBase, Reg::GdtrLimit)
@@ -494,6 +532,8 @@ fn write_interrupt<B: ControlBlock>(rec: &mut Record<B>, v: u64)
         v < 4,
     ensures
         moved(*old(rec), *final(rec), Loc::Interrupt, v as int),
+        final(rec).xsave_perm == old(rec).xsave_perm && final(rec).xcr0 == old(rec).xcr0,
+        final(rec).redo_pic == old(rec).redo_pic,
 {
     rec.block.set_blocking(
         v & interrupt_state::INTERRUPT_SHADOW != 0,
@@ -506,7 +546,9 @@ fn write_interrupt<B: ControlBlock>(rec: &mut Record<B>, v: u64)
 
 /// Sets TLFS register `n` of the VP whose record is `rec` to `value`, in the TLFS format, which
 /// its place fits (`spec::fits`): nothing for a name that v0 doesn't know or holds at zero. The
-/// bits of CR0 and CR4 that hv owns go to their shadows (`write_cr0`, `write_cr4`).
+/// bits of CR0 and CR4 that hv owns go to their shadows (`write_cr0`, `write_cr4`). A record whose
+/// XSAVE state a CPU loads keeps such a state (`xsave::spec::xstate_ok`) where an XCR0 written is
+/// one that XSETBV loads.
 pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32, value: u128)
     requires
         old(rec).areas::<M>(),
@@ -514,6 +556,11 @@ pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32
     ensures
         final(rec).areas::<M>(),
         written(*old(rec), *final(rec), n as nat, value as int),
+        final(rec).redo_pic == (old(rec).redo_pic && loc(n as nat) != Loc::Pending),
+        xstate_ok(*old(rec)) && (loc(n as nat) == Loc::Xcr0 ==> xcr0_ok(
+            value as u64,
+            old(rec).limits.features,
+        )) ==> xstate_ok(*final(rec)),
 {
     match locate(n) {
         Loc::Cr0 => write_cr0(rec, value as u64),
@@ -529,6 +576,7 @@ pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32
         Loc::Xcr0 => rec.xcr0 = value as u64,
         Loc::Pending => {
             rec.redo = pending_of(value as u64);
+            rec.redo_pic = false;
             proof {
                 lemma_pending_round_trip(value as u64);
             }
@@ -542,6 +590,8 @@ pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32
 fn reset_segment<B: ControlBlock>(b: &mut B, s: Segment)
     ensures
         final(b).placement() == old(b).placement(),
+        old(b).canonical() ==> final(b).canonical(),
+        forall|c: Caps| #[trigger] final(b).filter_ok(c) == old(b).filter_ok(c),
         final(b).guest() == (Guest { regs: final(b).guest().regs, ..old(b).guest() }),
         segment_reset(final(b).guest(), s),
         forall|r: Reg|
@@ -567,6 +617,8 @@ fn reset_segment<B: ControlBlock>(b: &mut B, s: Segment)
 fn reset_misc<B: ControlBlock>(b: &mut B)
     ensures
         final(b).placement() == old(b).placement(),
+        old(b).canonical() ==> final(b).canonical(),
+        forall|c: Caps| #[trigger] final(b).filter_ok(c) == old(b).filter_ok(c),
         final(b).guest() == (Guest {
             regs: final(b).guest().regs,
             activity: Activity::Active,
@@ -603,10 +655,13 @@ fn reset_misc<B: ControlBlock>(b: &mut B)
 
 /// Sets the reset state of a new VP's control block (Intel SDM Vol. 3A, Table 10-1, as hv-abi's
 /// `reset_value` gives it, `spec::reset_reg`): every register but CR0 and CR4, which `child_block`
-/// sets, active, and with no interrupt shadow or NMI blocking.
-fn reset<B: ControlBlock>(b: &mut B)
+/// sets, active, and with no interrupt shadow or NMI blocking. hv's child smoke test gives its SVM
+/// blocks this state too, as their VMCBs start with zeros.
+pub fn reset<B: ControlBlock>(b: &mut B)
     ensures
         final(b).placement() == old(b).placement(),
+        old(b).canonical() ==> final(b).canonical(),
+        forall|c: Caps| #[trigger] final(b).filter_ok(c) == old(b).filter_ok(c),
         final(b).guest() == (Guest {
             regs: final(b).guest().regs,
             activity: Activity::Active,
@@ -624,6 +679,8 @@ fn reset<B: ControlBlock>(b: &mut B)
         invariant
             k <= 16,
             b.placement() == old(b).placement(),
+            old(b).canonical() ==> b.canonical(),
+            forall|c: Caps| #[trigger] b.filter_ok(c) == old(b).filter_ok(c),
             b.guest() == (Guest { regs: b.guest().regs, ..g }),
             forall|r: Reg| #[trigger]
                 b.guest().reg(r) == if r is Gpr && r->Gpr_0 < k {
@@ -657,6 +714,8 @@ fn reset<B: ControlBlock>(b: &mut B)
         invariant
             k <= 4,
             b.placement() == old(b).placement(),
+            old(b).canonical() ==> b.canonical(),
+            forall|c: Caps| #[trigger] b.filter_ok(c) == old(b).filter_ok(c),
             b.guest() == (Guest { regs: b.guest().regs, ..g }),
             forall|r: Reg| #[trigger]
                 b.guest().reg(r) == if r is Dr && r->Dr_0 < k {
@@ -690,6 +749,8 @@ fn reset<B: ControlBlock>(b: &mut B)
         invariant
             k <= 8,
             b.placement() == old(b).placement(),
+            old(b).canonical() ==> b.canonical(),
+            forall|c: Caps| #[trigger] b.filter_ok(c) == old(b).filter_ok(c),
             b.guest() == (Guest { regs: b.guest().regs, ..g }),
             forall|j: int| 0 <= j < k ==> #[trigger] segment_reset(b.guest(), spec::segment_at(j)),
             forall|r: Reg| !segment_field(r) ==> #[trigger] b.guest().reg(r) == g2.reg(r),
@@ -756,24 +817,29 @@ fn reset<B: ControlBlock>(b: &mut B)
 }
 
 /// The record of a new VP of the partition whose nested tables' root is at physical address
-/// `ept`: its control block in the frame at physical address `region`, from `child_block`, in
-/// the reset state; its run page `run_page`; and its XSAVE area and CPUID table at physical
-/// addresses `xsave` and `cpuid`, which `xsave_perm` and `cpuid_perm` reach: the area in its
-/// reset state for x87 and SSE, and the table empty.
+/// `nested_root`, which hv's CPUs can load: its control block in the frame at physical address
+/// `region`, from `child_block`, in the reset state, which DispatchVp can check (`idle`); its run
+/// page `run_page`; and its XSAVE area and CPUID table at physical addresses `xsave` and `cpuid`,
+/// which `xsave_perm` and `cpuid_perm` reach: the area in its reset state for x87 and SSE, and
+/// the table empty; in a stage B partition if it holds an APIC side, `side`.
 ///
 /// # Safety
 ///
 /// `region` is a frame that the caller just took from hv's pool for the block.
+#[allow(clippy::too_many_arguments, reason = "each record's frame and permission, and the stage")]
 pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     region: u64,
-    ept: u64,
+    nested_root: u64,
     run_page: [u64; 2],
     xsave: u64,
     xsave_perm: Tracked<PointsTo<XsaveArea>>,
     cpuid: u64,
     cpuid_perm: Tracked<PointsTo<CpuidTable>>,
+    side: Option<Local>,
 ) -> (r: Record<B>)
     requires
+        nested_root % 4096 == 0,
+        nested_root >> M::caps().phys_width == 0,
         xsave_perm@.ptr() == M::page::<XsaveArea>(xsave as nat),
         xsave_perm@.is_uninit(),
         cpuid_perm@.ptr() == M::page::<CpuidTable>(cpuid as nat),
@@ -782,8 +848,14 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.idle(M::caps()),
         r.areas::<M>(),
         r.run_page == run_page,
+        r.limits == RESET_LIMITS,
+        xstate_ok(r),
+        features_hosted(r),
         agrees(reset_vp(run_page), RESET_FEATURES, r),
         table_ok(Map::empty(), r),
+        real_mode(r.block.guest(), B::spec_fixed()),
+        r.apic == (side is Some),
+        r.side == side,
 {
     let Tracked(mut xsave_perm) = xsave_perm;
     ptr_mut_write(
@@ -799,20 +871,42 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         [none;CPUID_ENTRIES],
     );
     // SAFETY: the caller took `region` from hv's pool for the block.
-    let mut block = unsafe { child_block::<B, M>(region, ept) };
+    let mut block = unsafe { child_block::<B, M>(region, nested_root) };
+    let ghost made = block;
     reset(&mut block);
-    let r = Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm));
+    // CreateVp resets IA32_DEBUGCTL too, which INIT keeps (hv-virt's `real_mode`): a child's runs
+    // start with it clear, as DispatchVp's check needs (`record::spec::determined`).
+    block.set_reg(Reg::DebugCtl, 0);
+    let apic = side.is_some();
+    let mut r = Record::new(
+        block,
+        run_page,
+        xsave,
+        Tracked(xsave_perm),
+        cpuid,
+        Tracked(cpuid_perm),
+        apic,
+    );
+    r.side = side;
     proof {
+        proofs::lemma_built_ready(made, r.block, M::caps());
         lemma_reset_record(r);
+        lemma_reset_real_mode(r);
         lemma_agrees(reset_vp(run_page), RESET_FEATURES, r);
         lemma_table_empty(r);
+        let h = host_cpuid((0xd, 0)).0 as u32 as u64;
+        assert(area_size(RESET_FEATURES) == 576) by (compute_only);
+        assert(3u64 & 2 != 0 && 3u64 & 3 == 3 && 3u64 & !((h & 0x2e7u64) | 3) == 0) by (bit_vector);
+        lemma_reset_valid(RESET_FEATURES, area(r));
+        assert(xcr0_ok(1, 3)) by (compute);
     }
     r
 }
 
 /// The value of register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec`
 /// and whose XSAVE components are `features`: its value in the view, or its reset value if the
-/// view doesn't hold it.
+/// view doesn't hold it. A stage B VP's IA32_TSC_DEADLINE is its APIC side's, not its record's. A
+/// stage B VP's PIC origin reads as the record marks its delivery to redo (`origin_of`).
 pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &Record<B>,
     features: u64,
@@ -822,8 +916,9 @@ pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     requires
         agrees(vp, features, *rec),
         rec.areas::<M>(),
-        known_register(n as nat),
+        known_register(n as nat) || n == name::PENDING_INTERRUPTION_ORIGIN.0 && rec.apic,
         n != TSC,
+        !(rec.apic && n == name::TSC_DEADLINE.0),
     ensures
         value as int == if vp.regs.contains_key(n as nat) {
             vp.regs[n as nat]
@@ -835,12 +930,43 @@ pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         lemma_agrees(vp, features, *rec);
     }
+    if n == name::PENDING_INTERRUPTION_ORIGIN.0 {
+        return origin_of(rec);
+    }
     read::<B, M>(rec, n)
 }
 
-/// Sets register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec` and
-/// whose XSAVE components are `features`, to `value`, which it may hold. The record stays one
-/// that any CPU may load.
+/// The PIC origin of record `rec`'s pending interruption (`spec::origin`): 1 for a stage B VP
+/// whose delivery to redo is an external interrupt from vector 16 that the record marks the PIC's,
+/// as the run tests it (`child::pic_of`), and 0 otherwise.
+pub fn origin_of<B: ControlBlock>(rec: &Record<B>) -> (r: u128)
+    ensures
+        r as int == origin(*rec),
+{
+    proof {
+        lemma_origin_pic(*rec);
+    }
+    match rec.redo {
+        Some(Injection::Interrupt { vector }) if rec.apic && rec.redo_pic && vector >= 16 => 1,
+        _ => 0,
+    }
+}
+
+/// Marks the delivery to redo of record `rec` the PIC's if `value` is 1, and the vLAPIC's
+/// otherwise, as a write of the PIC origin does (`Record::redo_pic`). The origin then reads 1 only
+/// over an external interrupt from vector 16 (`spec::origin`).
+fn write_origin<B: ControlBlock>(rec: &mut Record<B>, value: u128)
+    ensures
+        *final(rec) == (Record { redo_pic: value == 1, ..*old(rec) }),
+{
+    rec.redo_pic = value == 1;
+}
+
+/// Sets register `n`, which v0 knows and isn't the TSC, or a stage B VP's PIC origin, of VP `vp`,
+/// whose record is `rec` and whose XSAVE components are `features`, to `value`, which it may hold.
+/// The record stays one that any CPU may load. A write of a stage B VP's pending interruption
+/// clears its PIC origin (hv-partition's `ports::spec::set_regs`), and a write of the origin
+/// marks only an external interrupt from vector 16 the PIC's (`ports::spec::marked`).
 pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
@@ -850,31 +976,72 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 )
     requires
         agrees(vp, features, *old(rec)),
+        stage_b(vp) == old(rec).apic,
         old(rec).idle(M::caps()),
         old(rec).areas::<M>(),
         features_ok(vp.cpuid, features),
-        known_register(n as nat),
+        known_register(n as nat) || n == name::PENDING_INTERRUPTION_ORIGIN.0 && old(rec).apic,
         n != TSC,
         value_valid(vp.cpuid, n as nat, value as int),
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
-        agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
+        final(rec).limits == old(rec).limits,
+        final(rec).apic == old(rec).apic,
+        final(rec).side == old(rec).side,
+        agrees(
+            Vp {
+                regs: if known_register(n as nat) {
+                    set_regs(vp, n as nat, value as int)
+                } else {
+                    vp.regs.insert(n as nat, marked(vp.regs, value as int))
+                },
+                ..vp
+            },
+            features,
+            *final(rec),
+        ),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        xstate_ok(*old(rec)) && old(rec).limits.features == features ==> xstate_ok(*final(rec)),
 {
     let _ = features;
     let ghost before = *rec;
     proof {
         lemma_agrees(vp, features, before);
+    }
+    if n == name::PENDING_INTERRUPTION_ORIGIN.0 {
+        write_origin(rec, value);
+        proof {
+            assert(!known_register(n as nat));
+            lemma_origin_set(before, *rec, features, vp.regs, value as int);
+            lemma_agrees(
+                Vp { regs: vp.regs.insert(n as nat, marked(vp.regs, value as int)), ..vp },
+                features,
+                *rec,
+            );
+            if table_ok(vp.cpuid, before) {
+                lemma_table_kept(vp.cpuid, before, *rec);
+            }
+        }
+        return;
+    }
+    proof {
         lemma_features_ok(vp.cpuid, features);
         lemma_valid_fits(vp.cpuid, n as nat, value as int);
+        if loc(n as nat) == Loc::Xcr0 {
+            // XFEM: the value is one that hv-spec's `registers::xcr0_valid` takes.
+            lemma_loc(n as nat);
+            reveal(abi::register_value_valid);
+            lemma_features_within(vp.cpuid);
+            lemma_xcr0_ok(value as u64, features);
+        }
     }
     write::<B, M>(rec, n, value);
     let ghost mid = *rec;
     rec.last_cpu = None;
     proof {
         lemma_set(before, mid, *rec, features, vp.regs, n as nat, value as int);
-        lemma_agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *rec);
+        lemma_agrees(Vp { regs: set_regs(vp, n as nat, value as int), ..vp }, features, *rec);
         if table_ok(vp.cpuid, before) {
             lemma_table_kept(vp.cpuid, before, *rec);
         }
@@ -895,8 +1062,12 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
+        final(rec).limits == old(rec).limits,
+        final(rec).apic == old(rec).apic,
+        final(rec).side == old(rec).side,
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+        xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
 {
     let _ = features;
     proof {
