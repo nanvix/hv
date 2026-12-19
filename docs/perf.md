@@ -184,11 +184,14 @@ under "History", are history only.
     that #2372's overflow hit (a 128 KiB allocation at 0x41E5000), and about 1 MiB above the stack's end that the
     lane's overflows reached (0x3F300000). Its RIP, 0x4206678, was at the tick's entry stub, on a `sub rsp, 8`, which
     can't fault, followed by `mov qword [rsp], 40h`: not at the firmware's panic `ud2`, where #2372's failures, the
-    lane's and #2108's all ended. The same loaded runs also hit hv's #2551. #2108 tracks it
+    lane's and #2108's all ended. The same loaded runs also hit #2551's stop, of a kind that the platform below hv is
+    shown to cause ([testing](testing.md), "Wrong reads under nested WHPX"). #2108 tracks the triple fault
     (issuecomment-7843890046).
 - **Without the count.** Two runs with fast path 5 and the Verus job ran without the count. One passed, with the
   hand-off at 79.2 s, and the root took 51 s to start the child. In the other, hv stopped on one of the root's own
-  exits, `Unsupported { reason: 124 }`, while the child's firmware was in DXE: hv's bug #2551.
+  exits, `Unsupported { reason: 124 }`, while the child's firmware was in DXE: #2551's stop, of a kind that the
+  platform below hv, under nested WHPX on a saturated host, is shown to cause ([testing](testing.md), "Wrong reads
+  under nested WHPX").
 - **History.** History only, from runs that the pairs above replace: on 2026-12-17, at main's 898b2cd97 with OpenVMM
   0.5.0-9, the same count had the firmware hand off at 132 s alone, with chains of up to 65. #2372's run 8, with a
   4-thread build job beside QEMU, reached a chain of 78, and its run 9, beside another, overflowed the stack at about
