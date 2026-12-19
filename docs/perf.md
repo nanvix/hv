@@ -210,14 +210,17 @@ on the KVM lane's runners, nested: hv under KVM, itself in a VM. Lane run 504265
 ca295760f, the change on main at 7a135da1c. `child-smoke` now also counts the flushes of VP tags that hv's
 dispatches make (on VMX, INVVPIDs), and asserts that the narrowed rule skips the flush on a VP's unchanged return:
 the first VP's return to the bootstrap processor, after the second VP's runs there, takes none under VMX, where
-v0's shared VPID took one. The lane hasn't run that assertion yet: its run, nested, is pending.
+v0's shared VPID took one, and the test's dispatches flush 6 times in all, once wherever a VP runs on a CPU where it
+didn't run last, so the check fails if the count counts nothing. The lane hasn't run that assertion yet: its run,
+nested, is pending.
 
 - **What it shows.** Correctness, nested. Run 50426555337's two Intel jobs passed every VMX scenario and every image
   scenario, among them `child-smoke` (before its count), `vmx-root-payloads`, `map-stress`, and the Linux
   children's, but the non-blocking `child-linux-hv1` on the Xeon 6975P-C, which wasn't up in time there, as
-  [ci](ci.md#the-kvm-lane) records for that model. Its AMD jobs, where children keep the shared tag, passed their
-  lists but for `svm-child-azurelinux`'s DXE stack overflow with hv's dev build, the non-blocking failure that
-  [ci](ci.md#the-kvm-lane) records.
+  [ci](ci.md#the-kvm-lane) records for that model. Its four AMD jobs, where children keep the shared tag, passed
+  their lists but one non-blocking scenario: `svm-child-azurelinux` passed on the EPYC 9V45 runner and failed on the
+  three EPYC 7763 ones with its firmware's DXE stack overflow under hv's dev build, as [ci](ci.md#the-kvm-lane)
+  records for those runners.
 - **What it can't say.** The count shows only that hv skips an INVVPID, not what that saves nor what the CPUs' TLBs
   keep. KVM's nesting runs all of an L1 vCPU's L2 VPIDs under one VPID of its own (`vpid02`), flushes it whenever
   the L2 VPID changes, and emulates INVVPID by flushing it whole, so a nested run neither saves the invalidations

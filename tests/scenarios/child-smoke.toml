@@ -13,7 +13,10 @@
 # itself an interrupt and dispatches the child: the interrupt ends the run at once and still waits
 # in the local APIC for the root, since hv doesn't acknowledge interrupts on exits. That last
 # dispatch flushes no VPID: the first VP has one of its own, and last ran on the bootstrap
-# processor (docs/PLAN.md section 4.4). It needs VT-x, so it runs only on WHPX.
+# processor (docs/PLAN.md section 4.4). The test's dispatches flush VPIDs 6 times in all, once
+# wherever a VP runs on a CPU where it didn't run last: the first VP's first runs on each of the 4
+# CPUs and its return to the bootstrap processor after them, and the second VP's first run. So
+# the line fails if the count counts nothing. It needs VT-x, so it runs only on WHPX.
 timeout-secs = 120
 debug-exit = 0x10
 vmx = true
@@ -37,5 +40,5 @@ com1 = [
     "hv: child: CPU 0: back after 64 exits that hv handled",
     "hv: child: CPU 0: a #DB delivery loop returned to the root 3 times, after ",
     "hv: child: CPU 0: a physical interrupt ended the run, and waits for the root",
-    "hv: child: CPU 0: the first VP's return here flushed its VP tag 0 times; ",
+    "hv: child: CPU 0: the first VP's return here flushed its VP tag 0 times; the test's dispatches flushed VP tags 6 times",
 ]
