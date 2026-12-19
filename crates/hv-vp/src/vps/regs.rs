@@ -55,6 +55,10 @@ use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use crate::tags::child_vp_tag;
 #[cfg(verus_only)]
+use crate::tags::proofs::lemma_child_apart;
+#[cfg(verus_only)]
+use crate::tags::{spec_child_vp_tag, spec_own_vp_tag};
+#[cfg(verus_only)]
 use proofs::*;
 #[cfg(verus_only)]
 use spec::*;
@@ -820,12 +824,16 @@ pub fn reset<B: ControlBlock>(b: &mut B)
 }
 
 /// The record of VP `i` of partition `p`, a new VP, whose nested tables' root is at physical
-/// address `nested_root`, which hv's CPUs can load, with the VP tag that the VP takes
-/// (`tags::child_vp_tag`): its control block in the frame at physical address `region`, from
-/// `child_block`, in the reset state, which DispatchVp can check (`idle`); its run page
-/// `run_page`; and its XSAVE area and CPUID table at physical addresses `xsave` and `cpuid`, which
-/// `xsave_perm` and `cpuid_perm` reach: the area in its reset state for x87 and SSE, and the table
-/// empty; in a stage B partition if it holds an APIC side, `side`.
+/// address `nested_root`, which hv's CPUs can load, with the VP tag that CreateVp gives the VP
+/// (`tags::child_vp_tag`): its own if hv's processors give each child VP one (`own`), which no other
+/// VP of the partition takes as its own (`tags::proofs::lemma_child_apart`), and the children's
+/// shared one otherwise; its control block in the frame at physical address `region`, from
+/// `child_block`, in the reset state, which DispatchVp can check (`idle`); no CPU whose
+/// translations under the tag are current for it (`Record::last_cpu`), so that its first dispatch
+/// on each CPU flushes the tag there; its run page `run_page`; and its XSAVE area and CPUID table
+/// at physical addresses `xsave` and `cpuid`, which `xsave_perm` and `cpuid_perm` reach: the area
+/// in its reset state for x87 and SSE, and the table empty; in a stage B partition if it holds an
+/// APIC side, `side`.
 ///
 /// # Safety
 ///
@@ -834,6 +842,7 @@ pub fn reset<B: ControlBlock>(b: &mut B)
 pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     region: u64,
     nested_root: u64,
+    own: bool,
     p: u16,
     i: u32,
     run_page: [u64; 2],
@@ -854,6 +863,9 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     ensures
         r.idle(M::caps()),
         r.areas::<M>(),
+        r.block.guest().vp_tag == spec_child_vp_tag(own, p as nat, i as nat),
+        forall|j: nat| j != i ==> #[trigger] spec_own_vp_tag(p as nat, j) != r.block.guest().vp_tag,
+        r.last_cpu is None,
         r.run_page == run_page,
         r.limits == RESET_LIMITS,
         xstate_ok(r),
@@ -878,9 +890,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         [none;CPUID_ENTRIES],
     );
     // SAFETY: the caller took `region` from hv's pool for the block.
-    let mut block = unsafe {
-        child_block::<B, M>(region, nested_root, child_vp_tag(M::own_tags(), p, i))
-    };
+    let mut block = unsafe { child_block::<B, M>(region, nested_root, child_vp_tag(own, p, i)) };
     let ghost made = block;
     reset(&mut block);
     // CreateVp resets IA32_DEBUGCTL too, which INIT keeps (hv-virt's `real_mode`): a child's runs
@@ -899,6 +909,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     r.side = side;
     proof {
         proofs::lemma_built_ready(made, r.block, M::caps());
+        lemma_child_apart(own, p as nat, i as nat);
         lemma_reset_record(r);
         lemma_reset_real_mode(r);
         lemma_agrees(reset_vp(run_page), RESET_FEATURES, r);

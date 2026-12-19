@@ -27,4 +27,20 @@ pub proof fn lemma_own_apart(p: nat, i: nat, j: nat)
 {
 }
 
+/// The tag that CreateVp gives VP `i` of partition `p` is no other VP's tag of its own there: the
+/// VP's own, which no other VP index of the partition maps to (`lemma_own_apart`), or the shared
+/// one, which is below every tag of a VP's own.
+pub proof fn lemma_child_apart(own: bool, p: nat, i: nat)
+    ensures
+        forall|j: nat| j != i ==> #[trigger] spec_own_vp_tag(p, j) != spec_child_vp_tag(own, p, i),
+{
+    assert forall|j: nat| j != i implies #[trigger] spec_own_vp_tag(p, j) != spec_child_vp_tag(
+        own,
+        p,
+        i,
+    ) by {
+        lemma_own_apart(p, i, j);
+    }
+}
+
 } // verus!

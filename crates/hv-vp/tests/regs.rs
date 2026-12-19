@@ -282,6 +282,7 @@ fn a_new_vp_reads_its_reset_state() {
         build::<Block, Heap>(
             0x2000,
             0x3000,
+            true,
             1,
             5,
             [7, 8],
