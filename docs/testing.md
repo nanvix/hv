@@ -136,7 +136,19 @@ runners, whose KVM runs under Hyper-V (each job's summary names the hypervisor b
 runs under KVM, with the same hv ([#2317](https://github.com/nanvix/hv/issues/2317)). There, a trace of KVM's MMU
 through a read that outlived hv's flush shows the stack below hv keeping the translation: hv's writes to an EPT
 table that KVM had just started to shadow didn't fault into KVM for 78 ms, so KVM didn't resync its shadow at hv's
-INVEPTs.
+INVEPTs. A KVM selftest without hv, `tests/probes/kvm-stale-ept`, reproduces it on hosted runners, for a report
+upstream (#2322). It builds among the KVM selftests of a kernel tree from v7.0 on, whose nested-TDP library it uses:
+copied to `tools/testing/selftests/kvm/x86/`, after `make headers`, by
+`make -C tools/testing/selftests/kvm TEST_GEN_PROGS_x86=x86/nested_ept_stale_test`. Its L1 clears
+an entry of an EPT table that KVM has just started to shadow and runs INVEPT, and its L2 still reads the page in
+every round but each VM's first, or nearly, on all 8 jobs under Hyper-V, on Xeon Platinum 8573C and 8370C and Xeon
+6973P-C runners, and in no round on the 8 jobs on 6975P-C runners, under KVM
+(runs [50519059789](https://github.com/nanvix/hv/actions/runs/50519059789),
+[50522183825](https://github.com/nanvix/hv/actions/runs/50522183825), and
+[50523063564](https://github.com/nanvix/hv/actions/runs/50523063564)). The selftest points to KVM's remote TLB
+flush on Hyper-V, which covers only the EPT root that each vCPU loaded last, L2's while the vCPU runs L2: the
+table's write protection then doesn't reach L1's root, so L1's write to the table doesn't fault into KVM. With a
+second vCPU parked in L1 (`-p`), whose root the flush then covers too, no round is stale.
 
 The same stale translations show up as writes. hv-testvmm checks an unmapped page for writes before it puts the
 page's contents back, and fails the stress if a word changed: the payload wrote to the page after its unmap returned,
