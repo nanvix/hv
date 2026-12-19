@@ -55,6 +55,13 @@ pub open spec fn runs_root_with(id: u32, bsp: u32, thread_bits: Option<u32>) -> 
     }
 }
 
+/// Whether the CPU whose x2APIC ID is `id` runs a root vCPU, where SMT may be on (`smt`), which
+/// takes an explicit opt-in: with SMT off, one thread per core does (`runs_root_with`), and with
+/// SMT on, every CPU does, whatever the topology.
+pub open spec fn runs_root_smt(id: u32, bsp: u32, thread_bits: Option<u32>, smt: bool) -> bool {
+    smt || runs_root_with(id, bsp, thread_bits)
+}
+
 /// The x2APIC ID that CPUID gives: leaf 0x0B's `edx` where the leaf exists by the maximum leaf
 /// `max_leaf` and its first level is valid (its `ebx`), else leaf 1's initial APIC ID.
 pub open spec fn apic_id_from_cpuid(max_leaf: u32, ebx: u32, edx: u32, leaf_1_ebx: u32) -> u32 {

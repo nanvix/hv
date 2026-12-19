@@ -1211,7 +1211,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   checks ([Composition](composition.md), "The start"). With the development-only override of the lock check, the record
   isn't locked, and the lemma doesn't apply. Such a state exists on SMT hardware: the SMT clause constrains only the
   CPUs that run guests (`Platform::guest_cpus`), not the siblings that hv parks, and `lemma_init_exists` builds one with
-  two threads of one core (#2521).
+  two threads of one core (#2521). The record covers SMT on too, an explicit opt-in that hv's boot doesn't offer yet
+  (#2399): then every listed CPU has the root role, so any of them may run guests, and the clause doesn't apply.
 - **Liveness and timing** are out of scope: lock fairness, the end of a shootdown's wait, and whether the INIT and
   SIPI states and the root's completed instructions pass the checks.
 - **Validation on hardware.** So far nested runs only, and none counts as a physical check, which v2 makes (owner,
