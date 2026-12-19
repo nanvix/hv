@@ -132,6 +132,10 @@ impl ControlBlock for SvmBlock {
         self.0.nested_root()
     }
 
+    fn vp_tag(&self) -> u64 {
+        self.0.vp_tag()
+    }
+
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
         self.0.set_translation(nested_root, vp_tag);
     }
@@ -170,6 +174,11 @@ impl Blocks<SvmBlock> for Host {
             cr8: false,
             exceptions: 0,
         }
+    }
+
+    /// As SVM's processors, which map the children's shared tag to ASIDs.
+    fn own_tags() -> bool {
+        false
     }
 
     fn read_root(_: u64, _: &mut Page) {

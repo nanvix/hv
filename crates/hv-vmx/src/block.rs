@@ -965,6 +965,10 @@ impl ControlBlock for Block {
         self.nested_root
     }
 
+    fn vp_tag(&self) -> (t: u64) {
+        self.vp_tag
+    }
+
     /// The EPT pointer is a write-back 4-level walk from `nested_root`, and the VPID is `vp_tag`.
     /// A root that isn't page-aligned, or a tag beyond 16 bits, gives 0 instead, which fails the
     /// entry checks rather than tagging the VP's translations as another's.

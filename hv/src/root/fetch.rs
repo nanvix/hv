@@ -78,6 +78,12 @@ impl fmt::Display for Unread {
 }
 
 impl RootPort {
+    /// The root table of the root's identity tables, the nested root at which the port reads
+    /// (`tables_root`), once hv has built them.
+    pub fn nested_root() -> Option<u64> {
+        tables_root()
+    }
+
     /// The 8 bytes at the guest-physical address `gpa` of the partition whose nested root is
     /// `root`, with `hv_svm::fetch::Port::read_u64`'s contract, but for an `Err` in place of
     /// `None`, which says why: `gpa` is 8-byte aligned; the result is `Ok` if and only if the word

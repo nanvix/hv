@@ -82,7 +82,7 @@ use crate::directory::slot::Slot;
 use crate::directory::{Directory, Records, VP_WORDS};
 #[cfg(verus_keep_ghost)]
 use crate::dispatch::latch::spec::expiry;
-use crate::dispatch::{CHILD_VP_TAG, Refusal, pae_paging};
+use crate::dispatch::{Refusal, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
 use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
@@ -2328,7 +2328,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     held,
                 ),
                 Handled::Paging => {
-                    cpu.flush(Flush::Vp(CHILD_VP_TAG));
+                    cpu.flush(Flush::Vp(rec.block.vp_tag()));
                     rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held);
                 },
                 Handled::Raise { vector, error_code } => {

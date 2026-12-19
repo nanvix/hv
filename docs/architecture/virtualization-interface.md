@@ -231,12 +231,14 @@ going first then displaces before the guest ran any of its handler, goes back to
 - A leaf's memory type combines with the guest's PAT (EPT's ignore-PAT stays clear, §4.3). The exception is child
   RAM on a CPU without self-snoop, where hv sets ignore-PAT: the child's uncached or write-combining alias of the
   VMM's write-back mapping wouldn't stay coherent there ([ABI](../abi.md#calls), "Memory").
-- CPUs cache a partition's translations under its nested-table tag, and a VP's guest-linear ones under its VP tag. A
-  flush names a partition, a VP, or everything, and takes effect before the CPU next enters a guest. A nested-table
-  tag is bound to one partition, and reused only after every CPU has flushed it (T4). A VP tag can serve several
-  VPs, because a CPU uses only the translations that it cached itself: before a CPU enters a VP under a tag, hv
-  flushes that tag on the CPU, unless the CPU last used it for that VP and the VP has since neither run elsewhere
-  nor had its registers set ([world switch](partitions-and-world-switch.md#vmcs-migration)).
+- CPUs cache a partition's translations under its nested-table tag, and a VP's guest-linear ones under its VP tag
+  and its partition's nested-table tag together. A flush names a partition, a VP, or everything, and takes effect
+  before the CPU next enters a guest. A nested-table tag is bound to one partition, and reused only after every CPU
+  has flushed it (T4). A VP tag is a VP's own, which no other VP of its partition has (VMX), or serves all the
+  children's VPs (SVM), because a CPU uses only the translations that it cached itself: before a CPU enters a VP,
+  hv flushes the VP's tag on the CPU, unless the VP last ran on that CPU and has since not had its registers set,
+  and, for the shared tag, no other VP ran on the CPU since
+  ([world switch](partitions-and-world-switch.md#vmcs-migration)).
 - Each processor tracks the tags under which its CPU may cache translations, and updates them exactly: an entry adds
   the block's tag, and a flush removes the tags it names. A backend can't report less than the CPU may hold, so hv
   knows when no CPU can still use a tag.

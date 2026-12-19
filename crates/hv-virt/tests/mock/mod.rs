@@ -256,6 +256,10 @@ impl ControlBlock for Block {
         self.nested_root
     }
 
+    fn vp_tag(&self) -> u64 {
+        self.vp_tag
+    }
+
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
         (self.nested_root, self.vp_tag) = (nested_root, vp_tag);
     }

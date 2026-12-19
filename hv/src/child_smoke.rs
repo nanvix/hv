@@ -14,9 +14,10 @@
 //! APs. Then it dispatches the child's second VP, whose #DB deliveries each raise another #DB (a
 //! data breakpoint on its interrupt table's entry), a delivery loop that hv's bounds still end, and
 //! last the first VP again with an interrupt waiting, which ends the run with an external-interrupt
-//! exit before any CPUID, and stays for the root. The test is generic over the backend that runs
-//! the child (`SmokeBackend`), and checks its exits by kind, since their reason codes are the
-//! backend's.
+//! exit before any CPUID, and stays for the root. That last return counts the flushes of the VP's
+//! tag that it took: none under VMX, whose VPs take VPIDs of their own, since the VP last ran on
+//! the same CPU. The test is generic over the backend that runs the child (`SmokeBackend`), and
+//! checks its exits by kind, since their reason codes are the backend's.
 //!
 //! That's its run under VMX. Under SVM (`svm`, the `svm-child-smoke` scenario), a guest runs only
 //! with hv's mitigations, which the bootstrap processor shares once the APs are online, too late
@@ -27,16 +28,17 @@ mod svm;
 
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_abi::vp::WakeSet;
 use hv_intrinsics::msr;
 use hv_smp::x2apic::Icr;
 use hv_virt::block::ControlBlock;
-use hv_virt::caps::Intercepts;
+use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
 use hv_virt::filter::FilterPolicy;
+use hv_virt::flush::Flush;
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -46,10 +48,11 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, CHILD_VP_TAG, dispatch};
+use hv_vp::dispatch::{Binding, dispatch};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{Record, XsaveArea};
 use hv_vp::root::complete;
+use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
@@ -443,9 +446,9 @@ fn build<K: SmokeBackend>(processor: &K::Processor) {
     let vps = K::vps();
     // SAFETY: only the addresses are taken.
     let (record, loop_record) = unsafe { (&raw mut (*vps).record, &raw mut (*vps).loop_record) };
-    let first = child_block(processor, first);
+    let first = child_block::<K>(processor, first, 0);
     park(&directory, 0, record, &raw mut AREA, first);
-    let mut looping = child_block(processor, looping);
+    let mut looping = child_block::<K>(processor, looping, 1);
     looping.set_reg(Reg::Rip, LOOP_IP);
     looping.set_reg(Reg::Base(Segment::Ss), CODE_GPA);
     looping.set_reg(Reg::Gpr(4), 0x1000);
@@ -457,12 +460,17 @@ fn build<K: SmokeBackend>(processor: &K::Processor) {
     BUILT.store(true, Ordering::Release);
 }
 
-/// A child VP's control block, `block`, new from the backend, on the bootstrap processor,
-/// `processor`: with the child's nested tables, forced intercepts, HLT exiting, which a CPU may
-/// allow without forcing it, and hv's ownership of its CR0 and CR4 bits, in real mode with its code
-/// segment at `CODE_GPA`.
-fn child_block<P: Processor>(processor: &P, mut block: P::Block) -> P::Block {
-    block.set_translation(page(PML4), CHILD_VP_TAG);
+/// The control block of the child's VP `vp`, `block`, new from the backend, on the bootstrap
+/// processor, `processor`: with the child's nested tables, the VP's tag, which CreateVp would give
+/// it (`hv_vp::tags::child_vp_tag`), forced intercepts, HLT exiting, which a CPU may allow without
+/// forcing it, and hv's ownership of its CR0 and CR4 bits, in real mode with its code segment at
+/// `CODE_GPA`.
+fn child_block<K: SmokeBackend>(
+    processor: &K::Processor,
+    mut block: K::Block,
+    vp: u32,
+) -> K::Block {
+    block.set_translation(page(PML4), child_vp_tag(K::OWN_VP_TAGS, 0, vp));
     // The child's HLT must exit, as `run` expects.
     block.set_intercepts(
         Intercepts {
@@ -523,14 +531,57 @@ fn directory<K: SmokeBackend>() -> &'static Directory<Record<K::Block>, Image> {
 }
 
 /// What a dispatch did: why hv stopped, how many CPUIDs hv answered, the kind of the last exit that
-/// reached the processor, if any did, and whether its last entry ran the VP, which then exited for
-/// an exception.
+/// reached the processor, if any did, whether its last entry ran the VP, which then exited for
+/// an exception, and how many times it flushed a VP's tag (VMX: INVVPID).
 #[derive(Clone, Copy, Debug)]
 struct Ran {
     stop: Stop,
     cpuids: u32,
     last: Option<Exit>,
     by_exception: bool,
+    vp_flushes: u32,
+}
+
+/// The flushes of VP tags that the test's dispatches made, on every CPU.
+static VP_FLUSHES: AtomicU32 = AtomicU32::new(0);
+
+/// A CPU's processor for the child's runs, `inner`, for one dispatch, which counts the flushes of
+/// VP tags that the dispatch makes, and passes everything on.
+struct Counted<'a, P> {
+    inner: &'a mut P,
+    vp_flushes: u32,
+}
+
+impl<P: Processor> Processor for Counted<'_, P> {
+    type Block = P::Block;
+    type EntryCaps = P::EntryCaps;
+
+    fn capabilities(&self) -> Caps {
+        self.inner.capabilities()
+    }
+
+    fn check(&self, block: &P::Block) -> bool {
+        self.inner.check(block)
+    }
+
+    fn load(&mut self, block: &mut P::Block) {
+        self.inner.load(block);
+    }
+
+    fn clear(&mut self, block: &mut P::Block) {
+        self.inner.clear(block);
+    }
+
+    fn enter(&mut self, block: &mut P::Block) -> ExitInfo {
+        self.inner.enter(block)
+    }
+
+    fn flush(&mut self, f: Flush) {
+        if let Flush::Vp(_) = f {
+            self.vp_flushes += 1;
+        }
+        self.inner.flush(f);
+    }
 }
 
 /// Dispatches the child's VP `vp` on the CPU with index `index`, `processor`, which remembers the
@@ -544,16 +595,21 @@ fn go_vp<K: SmokeBackend>(
     let directory = directory::<K>();
     let slot = directory.slot(0, vp);
     let mut host = Smoke::<K>::new();
+    let mut counted = Counted {
+        inner: processor,
+        vp_flushes: 0,
+    };
     // The child is partition 0, and `vp` one of its two VPs.
     let bus = ApicBus::new(directory, 0, vp as u8, binding.cpu, &smp::VpKicks);
     let (outcome, shut) = dispatch(
-        processor,
+        &mut counted,
         binding,
         &bus,
         &mut host,
         directory.msr_rules(),
         Ghost::assume_new(),
     );
+    VP_FLUSHES.fetch_add(counted.vp_flushes, Ordering::Relaxed);
     if let Some(claim) = shut {
         let _token = slot.park_shut(claim, Tracked::assume_new());
         stop::fatal(|| error!("child: CPU {index}: the VP shut down"));
@@ -565,6 +621,7 @@ fn go_vp<K: SmokeBackend>(
             last: host.last,
             by_exception: host.entries == host.exits
                 && matches!(host.last, Some(Exit::Exception { .. })),
+            vp_flushes: counted.vp_flushes,
         },
         Err(refused) => stop::fatal(|| error!("child: CPU {index}: refused: {refused:?}")),
     }
@@ -751,11 +808,13 @@ fn interrupt_runs<K: SmokeBackend>(
     }
     // An entry that the gate held back left nothing behind but the interrupt: try again.
     let mut ran = go::<K>(index, processor, binding);
+    let mut flushes = ran.vp_flushes;
     for _ in 0..16 {
         if ran.stop != Stop::Interrupted || ran.last.is_some() {
             break;
         }
         ran = go::<K>(index, processor, binding);
+        flushes += ran.vp_flushes;
     }
     // The run's only exit must be the interrupt's, with no CPUID answered first.
     if ran.stop != Stop::Interrupted
@@ -766,6 +825,15 @@ fn interrupt_runs<K: SmokeBackend>(
         stop::fatal(|| error!("child: CPU {index}: {ran:?} with the interrupt sent"));
     }
     info!("child: CPU {index}: a physical interrupt ended the run, and waits for the root");
+    // The first VP last ran on this CPU, and nothing set its registers since, so under a VP tag of
+    // its own, its return here needs no flush of the tag. Under the children's shared one it takes
+    // one: the second VP ran here since, unless TCG skipped its loop, and the stage's binding is new
+    // (`on`).
+    info!(
+        "child: CPU {index}: the first VP's return here flushed its VP tag {flushes} times; the \
+         test's dispatches flushed VP tags {} times",
+        VP_FLUSHES.load(Ordering::Relaxed)
+    );
 }
 
 /// How many times the bootstrap processor dispatches the second VP, in its #DB delivery loop.

@@ -37,6 +37,7 @@ use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Phase, Records};
 use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
+use hv_vp::tags::own_vp_tag;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
 use vstd::prelude::{Ghost, Tracked};
@@ -144,6 +145,10 @@ impl Blocks<Block> for Host {
             cr8: false,
             exceptions: 0,
         }
+    }
+
+    fn own_tags() -> bool {
+        true
     }
 
     fn read_root(_: u64, _: &mut Page) {
@@ -332,6 +337,24 @@ fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     assert_eq!(slot.hold(CPU).err(), Some(Observed::Empty));
     port.close(P);
     assert_eq!(directory.phase(P.into()), Phase::None);
+}
+
+#[test]
+fn create_gives_each_vp_a_vp_tag_of_its_own() {
+    let (mut port, directory, mut frames) = port(1..=8);
+    for (i, page) in [(0, 0x80), (1, 0x82)] {
+        assert_eq!(
+            port.create(&mut frames, P, i, EPT, [page, page + 1], false),
+            Ok(())
+        );
+    }
+    port.finalize(P);
+    for i in 0..2 {
+        let slot = directory.slot(P.into(), i);
+        let claim = slot.hold(CPU).unwrap();
+        assert_eq!(claim.get().block.vp_tag(), own_vp_tag(P, i as u32));
+        slot.park(claim);
+    }
 }
 
 #[test]

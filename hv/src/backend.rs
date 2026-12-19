@@ -112,6 +112,11 @@ pub trait Backend: Sized + 'static {
     /// SYSCALL target EIP there, as AMD's processors do.
     const STAR_LOW_RESERVED: bool;
 
+    /// Whether each child's VP takes a VP tag of its own (`hv_vp::tags::own_vp_tag`), which the
+    /// backend's processors use as it is, rather than the children's shared one, which they map to
+    /// tags of their own on each CPU (`hv_vp::vps::Blocks::own_tags`).
+    const OWN_VP_TAGS: bool;
+
     /// A WRMSR of `value` to the synthetic MSR `msr` that places a page, the hypercall page's or the
     /// reference TSC page's, by a VP of child `partition`, under the partition table's lock:
     /// whether the child takes `value` (hv-partition's `Partitions::write_page_msr`), which writes
@@ -205,6 +210,9 @@ impl Backend for Vmx {
 
     /// VMX's CPUs are Intel 64 processors, and hv's switch loads STAR with WRMSR.
     const STAR_LOW_RESERVED: bool = true;
+
+    /// The VMCS's VPID is the VP's tag (`hv_vmx::block::Block::set_translation`): a VPID per VP.
+    const OWN_VP_TAGS: bool = true;
 
     fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
         world::page_msr::<Self>(partition, msr, value)
@@ -336,6 +344,10 @@ impl Backend for Svm {
     /// "SYSCALL and SYSRET"), which a child's own WRMSR may set, and hv's switch leaves STAR to
     /// VMLOAD and VMSAVE (`SYSCALL_IN_BLOCK`).
     const STAR_LOW_RESERVED: bool = false;
+
+    /// Each CPU's ASID pool maps a VP tag, with the nested root, to an ASID of the CPU's
+    /// (`hv_svm::asid`), so the children keep the shared tag.
+    const OWN_VP_TAGS: bool = false;
 
     fn page_msr(partition: u64, msr: u32, value: u64) -> bool {
         world::page_msr::<Self>(partition, msr, value)
