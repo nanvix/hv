@@ -12,6 +12,8 @@ use vstd::pervasive::unreached;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
+use hv_partition::ports::spec::stage_b;
+#[cfg(verus_only)]
 use hv_partition::ports::vps::Vps;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
@@ -54,11 +56,12 @@ pub ghost struct Scan {
 }
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
-    /// Scans finalized partition `p`'s VPs along `route`, for CPU `cpu`: holds each VP once, in
-    /// ascending index, and, for lowest priority (`lowest`), stops at the first that takes the
-    /// interrupt. A taken receipt wakes a halted VP, and kicks a runner other than `cpu`, after the
-    /// hold. A scan that no VP's destination named counts an empty destination, once. A VP whose
-    /// slot holds no side contradicts the port, as in `receive_addressed`.
+    /// Scans finalized partition `p`'s VPs, all stage B, along `route`, for CPU `cpu`: holds each
+    /// VP once, in ascending index, and, for lowest priority (`lowest`), stops at the first that
+    /// takes the interrupt. A taken receipt wakes a halted VP, and kicks a runner other than `cpu`,
+    /// after the hold. A scan that no VP's destination named counts an empty destination, once. The
+    /// slot of a finalized stage B VP holds its side, so one that holds none contradicts the port,
+    /// as in `receive_addressed`.
     pub fn scan_members(&self, p: u16, cpu: u64, route: Route, lowest: bool) -> (r: (
         Outcome,
         Ghost<Scan>,
@@ -66,6 +69,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         requires
             self.wf(),
             self.phase(p as nat) == Some(Finalized),
+            forall|i: nat| #[trigger]
+                self.vps(p as nat).contains_key(i) ==> stage_b(self.vps(p as nat)[i]),
             routed(route),
         ensures
             self.scanned(p as nat, route, lowest, r.1@, r.0),
