@@ -2094,7 +2094,9 @@ fn go_with<'a>(
 ) -> Result<Stop, Refusal> {
     let (outcome, shut) = dispatch_in(cpu, binding, dir, hv);
     if let Some(claim) = shut {
-        let _token = dir.slot(0, u64::from(hv.vp)).park_shut(claim);
+        let _token = dir
+            .slot(0, u64::from(hv.vp))
+            .park_shut(claim, Tracked::assume_new());
     }
     outcome
 }
@@ -3593,10 +3595,10 @@ fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
         Some(Observed::Running { cpu: 0 }),
         "until its caller parks it, the VP is the dispatching CPU's"
     );
-    let token = slot.park_shut(claim);
+    let token = slot.park_shut(claim, Tracked::assume_new());
     assert_eq!(slot.hold(1).err(), Some(Observed::Shutdown));
     assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Shutdown));
     let mut claim = slot.hold_shut(token);
     assert_eq!(claim.get_mut().block.activity(), Activity::Shutdown);
-    let _token = slot.park_shut(claim);
+    let _token = slot.park_shut(claim, Tracked::assume_new());
 }

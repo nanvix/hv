@@ -555,7 +555,7 @@ fn go_vp<K: SmokeBackend>(
         Ghost::assume_new(),
     );
     if let Some(claim) = shut {
-        let _token = slot.park_shut(claim);
+        let _token = slot.park_shut(claim, Tracked::assume_new());
         stop::fatal(|| error!("child: CPU {index}: the VP shut down"));
     }
     match outcome {

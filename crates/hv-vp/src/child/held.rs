@@ -24,14 +24,17 @@ verus! {
 
 /// The APIC bus of a dispatch that holds the bus's slot (`ApicBus::holds`) and checked the bus well
 /// formed (`ApicBus::wf`), for the holds of the VP's APIC side and the ICR sends of the dispatch
-/// and of the run that it starts while it holds the slot. They take from it only the held slot's
-/// side (`local`), with the seal that the dispatch took from its claim, unsealed (`seal`), the
-/// VP's index (`vp`), its stale mark (`take_stale`), its remote TLB flushes (`flush`,
-/// `finish_flush`), and sends within the bus's partition (`send_ipi`), with no proof of their own
-/// that it's well formed, and never the bus itself, whose fields are private: so verified code
-/// can't point them at another slot's side, or another partition. It doesn't borrow the claim,
-/// from which the dispatch takes the VP's record for the run, so it mustn't outlive it (#2301), but
-/// it borrows the claim's seal, which the dispatch gives back to the claim before it parks the VP.
+/// and of the run that it starts. They take from it only the held slot's side (`local`), with the
+/// seal that the dispatch took from its claim, unsealed (`seal`), the VP's index (`vp`), its stale
+/// mark (`take_stale`), its remote TLB flushes (`flush`, `finish_flush`), and sends within the
+/// bus's partition (`send_ipi`), with no proof of their own that it's well formed, and never the
+/// bus itself, whose fields are private: so verified code can't point them at another slot's side,
+/// or another partition. It borrows the claim's seal, the side's only one, rather than the claim,
+/// from which the dispatch takes the VP's record for the run, so the one that `dispatch` builds
+/// can't outlive the claim. The slot parks the VP only with the seal back in the claim
+/// (`Slot::park`), and parking one shut without it needs the side's mark (`Slot::park_shut`),
+/// which `dispatch` never gets: `Slot::create` gives it to its caller, and its only production
+/// caller is the VP port's CreateVp.
 pub struct HeldBus<'b, 'a, R, M: Records<R>, K: Kick> {
     bus: &'b ApicBus<'a, R, M, K>,
     // Only ghost code reads it, and plain builds erase ghost code.
