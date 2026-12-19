@@ -173,6 +173,15 @@ pub unsafe fn share(cpus: &[PerCpu]) {
         Some(false) => info!("vmx: children's large pages: tables of 4 KiB EPT entries"),
         None => {}
     }
+    // The CPUs that run guests have the bootstrap processor's capabilities that VM-entry checks
+    // depend on, whether they allow ENCLS exiting among them, which the root's entries then set.
+    if let (Some(_), Some(bsp)) = (met, bsp) {
+        if bsp.caps().encls_exiting() {
+            info!("vmx: the root's ENCLS is set to exit at every leaf, with #UD from hv");
+        } else {
+            info!("vmx: the root's ENCLS runs natively: the CPUs don't allow ENCLS exiting");
+        }
+    }
     if SHARED.claimed.swap(true, Ordering::AcqRel) {
         return;
     }

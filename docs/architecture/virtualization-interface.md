@@ -162,7 +162,7 @@ delivery that the exit interrupted. hv routes it by partition:
 
 | Exit | At the root | At a child |
 |---|---|---|
-| CPUID, XSETBV, CR accesses, virtualization instructions, and other instructions that hv hides (SVM's RDPRU) | hv handles it, with #UD for the last two | hv handles it, with #UD for the last two |
+| CPUID, XSETBV, CR accesses, virtualization instructions, and other instructions that hv hides (SVM's RDPRU, and the root's ENCLS under VMX, where hv intercepts it) | hv handles it, with #UD for the last two | hv handles it, with #UD for the last two |
 | MSR accesses | hv handles it | hv, if the partition's policy covers the MSR or its stage B [vLAPIC](vlapic.md#running-a-stage-b-vp) owns it; otherwise the VMM |
 | HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT; in stage B, hv, which re-enters the VP or halts it in `hvdrv` |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |

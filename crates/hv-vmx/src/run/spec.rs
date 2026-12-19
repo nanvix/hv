@@ -17,7 +17,7 @@ use hv_hwspec::vmx::host::VmcsHost;
 use vstd::prelude::*;
 
 use super::{Exit, NotRun};
-use crate::vmcs::{Checked, Vmcs, field};
+use crate::vmcs::{Checked, ENCLS_EXITING, Vmcs, field};
 
 verus! {
 
@@ -61,8 +61,13 @@ pub open spec fn control_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
     let w = w.insert(field::CR0_READ_SHADOW, u.cr0_read_shadow);
     let w = w.insert(field::CR4_GUEST_HOST_MASK, u.cr4_mask);
     let w = w.insert(field::CR4_READ_SHADOW, u.cr4_read_shadow);
-    if c.proc2 & 0x200_0000 != 0 {
+    let w = if c.proc2 & 0x200_0000 != 0 {
         w.insert(field::TSC_MULTIPLIER, c.tsc_multiplier)
+    } else {
+        w
+    };
+    if c.proc2 & 0x8000 != 0 {
+        w.insert(field::ENCLS_EXIT_BITMAP, ENCLS_EXITING)
     } else {
         w
     }
