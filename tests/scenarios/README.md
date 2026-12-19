@@ -75,6 +75,16 @@ A `[root]` scenario's root skips Linux's boot-time check that the PIT's ticks re
 (`no_timer_check`): under nested virtualization on a loaded host, QEMU's ticks can come too late for the check,
 and the root then panics although the route works. The bare-metal image (`cargo xtask image usb`) keeps the check.
 
+The SVM scenarios that run under WHPX on an AMD host can fail on the platform itself when the host's CPUs are
+saturated: the platform below hv can show hv a page's contents as other bytes for a moment, so hv may stop with an
+unsupported root exit whose logged bytes aren't the root's instruction, or take an exception at code that can't
+raise it; where it hits hv's own code or data, hv's behavior isn't defined. Such a stop is the platform's only with a
+transient read, the same bytes read twice a moment apart through the same translation, once wrong and once right;
+without one, or with a refusal that the fetch port logs, or with a guest write that could explain the bytes, it's
+unclassified, run again on a quieter host, and investigated as a possible bug in hv (docs/testing.md, "Wrong reads
+under nested WHPX"; [#2551](https://github.com/nanvix/hv/issues/2551)). `svm-child-azurelinux` beside a Verus job
+hit it.
+
 ## Drivers in the root
 
 A `[root]` scenario can run a test driver in the root without a new root image: its `[root] cmdline` has systemd
@@ -88,20 +98,23 @@ there. It offers:
   the run;
 - `root_booted`, and `need_hv`, which waits for hvdrv's `/dev/hv`;
 - for a partition: `status` and `output`, from `hvctl list` and its service's journal; for an OpenVMM partition,
-  `joined`, its output with its child's lines whole (`rejoin`), and `relay`, which relays its console to the root's,
-  a line at a time, after its name, with its child's lines whole too; and `halted`, OpenVMM's lines when it stops a
-  child;
+  `journal`, which reads its journal's records in JSON, `joined`, its output with its child's lines whole (`rejoin`),
+  and `relay`, which relays its console to the root's, a line at a time, after its name, with its child's lines whole
+  too; and `halted`, OpenVMM's lines when it stops a child;
 - `oops`: the root's kernel oops, if any.
 
 A child's lines reach the root's console, and so `root.log`, through `relay`, as `<name>: <line>`, where
 `[serial] com2`'s markers match them as text, within a line of the child's. OpenVMM writes the child's serial output and
-its own log lines to its service's output, and the journal can end a record in the middle of a child's line, with
-OpenVMM's lines between the pieces. `rejoin` makes such a line whole again: each of the child's serial lines ends with a
-carriage return, OpenVMM's own records start with its elapsed time and level, as in
-`18.902113456s  INFO vmbus_server::...`, and systemd's about the service name it, so any other record is a piece, which
-waits for the rest of its line, at most until nothing comes for 2 s. OpenVMM's lines between the pieces reach the root's
-console first. `child-linux`'s driver checks, before it starts its children, that `rejoin` makes such a split line
-whole, and it looks for each child's up line in `joined`.
+its own log lines to its service's output, from more than one process, and the journal can end a record in the middle of
+a child's line, with OpenVMM's lines between the pieces. `relay` and `joined` read the journal's records in JSON
+(`journal`), and `rejoin` makes such a line whole again. journald ends a record without a newline only where it must:
+when another process writes to the output, such as OpenVMM's VM worker, or when the line is longer than it takes. It
+marks such a record with `_LINE_BREAK=pid-change` or `line-max`. So a marked record is a piece, which waits for the next
+record of the same process, at most until nothing comes for 2 s, and every other record is a whole line. OpenVMM's lines
+between the pieces reach the root's console first. journald also drops the carriage return that ends each of the child's
+serial lines, so a line's end shows only in the marks. `child-linux`'s driver checks, before it starts its children,
+that `rejoin` makes such a split line whole and keeps whole lines apart, and it looks for each child's up line in
+`joined`.
 
 The bare-metal stick runs some of these drivers as its child tests, with `HV_BM_STAGE` set, through
 `root/hv-bm/child-test.sh` (docs/bare-metal.md, "Tests"). Then `say` also prints each line, `finish` exits with the

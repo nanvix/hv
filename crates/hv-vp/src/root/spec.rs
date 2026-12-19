@@ -284,6 +284,15 @@ pub open spec fn cr_state(g: Guest) -> CrState {
     }
 }
 
+/// hv enters the root VP again with nothing to raise in it: the instruction completed.
+pub open spec fn resumes(n: Next) -> bool {
+    match n {
+        Next::Enter { raise } => raise is None,
+        Next::Flush => true,
+        _ => false,
+    }
+}
+
 /// The root's MOV to CR0 from general register `gpr`, of its low 32 bits outside 64-bit mode, as
 /// `hv_partition::root::cr` decides it: #GP, a platform reset, or the instruction completed with
 /// the new CR0 and IA32_EFER, and a flush of the VP's translations if PG changed. The VP runs with

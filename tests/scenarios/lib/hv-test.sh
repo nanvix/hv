@@ -113,67 +113,96 @@ last() {
     output "$1" | grep -v -F "hv-partition@$1.service" | tail -n 3 | paste -s -d '|'
 }
 
-# rejoin <name>: the records of an OpenVMM partition's output, from the standard input, with each of
-# its child's console lines whole, without the carriage return that ends each of them. OpenVMM writes
-# its own lines to the same stream, and a child's line can reach the journal in pieces, with the
-# VMM's lines between them. A record that ends with a carriage return ends a child's line; the VMM's
-# own records, which start with OpenVMM's elapsed time and level, and systemd's about the partition's
-# service, which name it, go out at once; any other record is a piece of a child's line, which waits
-# for the rest of it. A piece goes out as it is once nothing comes for 2 s, as after a prompt, at the
-# end of the input, or once it's as long as a kernel-log line can be (`kmsg`).
+# journal <journalctl options>: the journal's records that the options select, for `rejoin`: in
+# JSON, one a line, with each one's text, its process, and why the journal ended it, if not at a
+# newline.
+journal() {
+    journalctl --no-pager --quiet --output json --output-fields MESSAGE,_PID,_LINE_BREAK --all "$@"
+}
+
+# rejoin: an OpenVMM partition's output, from its journal's records on the standard input
+# (`journal`), a line at a time, with each of its child's console lines whole, and without carriage
+# returns. OpenVMM writes its child's serial output and its own log lines to its service's output
+# from more than one process. journald ends a record at each newline, and, in the middle of a line,
+# only where it must: when another process writes to the output, as OpenVMM's VM worker does, or
+# once the line is longer than it takes. It marks such a record with why, `_LINE_BREAK=pid-change`
+# or `line-max`, so a record with either is a piece of a line, which waits for the next record of
+# the same process, and any other ends a line, which goes out at once, after what its process left
+# of it. A piece goes out as it is once nothing comes for 2 s, at the end of the input, or once it's
+# as long as a kernel-log line can be (`kmsg`). journald keeps a record with a control character as
+# its bytes, which `journal` writes as an array of numbers.
 rejoin() {
-    local vmm='^ *[0-9]+\.[0-9]+s +(TRACE|DEBUG|INFO|WARN|ERROR) '
-    local more='' record='' piece='' status
+    local message='[{,] *"MESSAGE" *: *("(([^"\\]|\\.)*)"|\[([0-9, ]*)\])'
+    local process='[{,] *"_PID" *: *"([0-9]+)"' cut='[{,] *"_LINE_BREAK" *: *"(pid-change|line-max)"'
+    local more='' record='' status text key byte bytes
+    local -A pieces=()
     while :; do
         IFS= read -r -t 2 more
         status=$?
         # A read that times out keeps what it got of a record, whose rest comes next.
         record+=$more
         if ((status > 128)); then
-            if [[ -z $record && -n $piece ]]; then
-                printf '%s\n' "$piece"
-                piece=
+            if [[ -z $record ]]; then
+                for key in "${!pieces[@]}"; do
+                    printf '%s\n' "${pieces[$key]}"
+                done
+                pieces=()
             fi
             continue
         fi
-        if ((status == 0)) || [[ -n $record ]]; then
-            if [[ $record == *$'\r' ]]; then
-                printf '%s\n' "$piece${record%$'\r'}"
-                piece=
-            elif [[ $record =~ $vmm || $record == *"hv-partition@$1.service"* ]]; then
-                printf '%s\n' "$record"
+        if [[ $record =~ $message ]]; then
+            if [[ ${BASH_REMATCH[1]} == '"'* ]]; then
+                # JSON's escapes, as `printf %b` takes them, but for \" and \/.
+                text=${BASH_REMATCH[2]//'\"'/'\x22'}
+                printf -v text %b "${text//'\/'/'/'}"
             else
-                piece+=$record
-                if ((${#piece} >= 1000)); then
-                    printf '%s\n' "$piece"
-                    piece=
-                fi
+                bytes=
+                for byte in ${BASH_REMATCH[4]//,/ }; do
+                    printf -v byte '\\%03o' "$byte"
+                    bytes+=$byte
+                done
+                # shellcheck disable=SC2059 # The format is the bytes, as octal escapes.
+                printf -v text "$bytes"
             fi
-            record=
+            key=pid
+            [[ $record =~ $process ]] && key+=${BASH_REMATCH[1]}
+            text=${pieces[$key]-}${text//$'\r'/}
+            unset "pieces[$key]"
+            if [[ $record =~ $cut ]] && ((${#text} < 1000)); then
+                pieces[$key]=$text
+            else
+                printf '%s\n' "$text"
+            fi
         fi
+        record=
         if ((status != 0)); then
-            [[ -z $piece ]] || printf '%s\n' "$piece"
+            for key in "${!pieces[@]}"; do
+                printf '%s\n' "${pieces[$key]}"
+            done
             return 0
         fi
     done
 }
 
-# joined <name>: an OpenVMM partition's output, as `output` has it, with its child's console lines
-# whole (`rejoin`).
+# joined <name>: an OpenVMM partition's output in its latest run, as `output` has it, but with its
+# child's console lines whole (`rejoin`).
 joined() {
-    journalctl --no-pager --quiet --output cat --unit "hv-partition@$1.service" --invocation=0 |
-        rejoin "$1" | tr -d '\r'
+    journal --unit "hv-partition@$1.service" --invocation=0 | rejoin
 }
 
 # relay <name>: relays an OpenVMM partition's console, as `hvctl console` follows it, to the root's
 # console, a line at a time, after the partition's name, with its child's lines whole (`rejoin`). A
-# driver runs it in the background.
+# driver runs it in the background. As `hvctl console` does, it follows the partition's runs since
+# hvctl last started it, from the time that hvctl notes then (`start_note` in root/hvctl/src/main.rs),
+# or else since the boot.
 relay() {
-    hvctl console "$1" | rejoin "$1" | while IFS= read -r line; do
-        kmsg "$1: $line"
-    done
+    local since=(--boot) note=/run/hv/partitions/$1.start
+    [[ ! -s $note ]] || since=(--since "@$(<"$note")")
+    journal --unit "hv-partition@$1.service" "${since[@]}" --follow --lines all | rejoin |
+        while IFS= read -r line; do
+            kmsg "$1: $line"
+        done
 }
-
 # relayed <name>: what the relay wrote to the root's kernel log after the partition's name.
 relayed() {
     dmesg | grep -F "] $1: "
