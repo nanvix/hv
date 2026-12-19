@@ -46,10 +46,11 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, CHILD_VP_TAG, dispatch};
+use hv_vp::dispatch::{Binding, dispatch};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{Record, XsaveArea};
 use hv_vp::root::complete;
+use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
@@ -443,9 +444,9 @@ fn build<K: SmokeBackend>(processor: &K::Processor) {
     let vps = K::vps();
     // SAFETY: only the addresses are taken.
     let (record, loop_record) = unsafe { (&raw mut (*vps).record, &raw mut (*vps).loop_record) };
-    let first = child_block(processor, first);
+    let first = child_block::<K>(processor, first, 0);
     park(&directory, 0, record, &raw mut AREA, first);
-    let mut looping = child_block(processor, looping);
+    let mut looping = child_block::<K>(processor, looping, 1);
     looping.set_reg(Reg::Rip, LOOP_IP);
     looping.set_reg(Reg::Base(Segment::Ss), CODE_GPA);
     looping.set_reg(Reg::Gpr(4), 0x1000);
@@ -457,12 +458,17 @@ fn build<K: SmokeBackend>(processor: &K::Processor) {
     BUILT.store(true, Ordering::Release);
 }
 
-/// A child VP's control block, `block`, new from the backend, on the bootstrap processor,
-/// `processor`: with the child's nested tables, forced intercepts, HLT exiting, which a CPU may
-/// allow without forcing it, and hv's ownership of its CR0 and CR4 bits, in real mode with its code
-/// segment at `CODE_GPA`.
-fn child_block<P: Processor>(processor: &P, mut block: P::Block) -> P::Block {
-    block.set_translation(page(PML4), CHILD_VP_TAG);
+/// The control block of the child's VP `vp`, `block`, new from the backend, on the bootstrap
+/// processor, `processor`: with the child's nested tables, the VP's tag, which CreateVp would give
+/// it (`hv_vp::tags::child_vp_tag`), forced intercepts, HLT exiting, which a CPU may allow without
+/// forcing it, and hv's ownership of its CR0 and CR4 bits, in real mode with its code segment at
+/// `CODE_GPA`.
+fn child_block<K: SmokeBackend>(
+    processor: &K::Processor,
+    mut block: K::Block,
+    vp: u32,
+) -> K::Block {
+    block.set_translation(page(PML4), child_vp_tag(K::OWN_VP_TAGS, 0, vp));
     // The child's HLT must exit, as `run` expects.
     block.set_intercepts(
         Intercepts {

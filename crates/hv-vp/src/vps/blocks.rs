@@ -28,8 +28,11 @@ use hv_virt::guest::{CHILD_CR0, Owned, Reg};
 use crate::directory::rearm::RearmCpus;
 #[cfg(verus_only)]
 use crate::directory::rearm::spec::marked;
+#[cfg(verus_only)]
 use crate::dispatch::CHILD_VP_TAG;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
+#[cfg(verus_only)]
+use crate::tags::LAST_VP_TAG;
 
 #[cfg(verus_only)]
 use super::pages::PAGE_WORDS;
@@ -81,12 +84,18 @@ pub trait Blocks<B: ControlBlock> {
     ;
 
     /// The exits that hv's CPUs force on, which hv checked at boot that its CPUs allow together
-    /// with the exits that a child needs, and that the CPUs have the children's VP tag.
+    /// with the exits that a child needs, and that the CPUs have every VP tag that a child's VP
+    /// takes (`tags`).
     fn forced() -> (x: Intercepts)
         ensures
             Self::caps().allows(child_intercepts(x)),
-            CHILD_VP_TAG <= Self::caps().max_vp_tag,
+            LAST_VP_TAG <= Self::caps().max_vp_tag,
     ;
+
+    /// Whether hv's processors give each child's VP a VP tag of its own (`tags::own_vp_tag`), as
+    /// VMX's do, a VPID per VP, rather than give every child's VP the children's shared one
+    /// (`dispatch::CHILD_VP_TAG`), as SVM's do, which map it to ASIDs on each CPU themselves.
+    fn own_tags() -> bool;
 
     /// Copies the root's page `page`, by page number, into `out`. The root may write the page at
     /// any time, so the copy may hold any bytes.
@@ -187,20 +196,25 @@ pub trait Blocks<B: ControlBlock> {
 
 /// A child VP's control block in the frame at physical address `region`, inactive and never
 /// launched, for the partition whose nested tables' root is at physical address `nested_root`,
-/// which hv's CPUs can load: with the intercepts that a child can't turn off, which hv's CPUs
-/// allow, hv owning the child's bits of CR0 and CR4, CR0 and CR4 as a VP reads them at reset, with
-/// the bits that the backend keeps set (`ControlBlock::fixed`), nothing to inject, and the
-/// children's shared filter and VP tag, on top of what hv's glue provides (`Blocks::fresh`,
-/// `Blocks::forced`): a canonical block whose controls every CPU with hv's capabilities accepts
-/// (`controls_wf`). The port sets the rest of the reset state.
+/// with VP tag `vp_tag`, a child's (`tags`), which hv's CPUs can load: with the intercepts that a
+/// child can't turn off, which hv's CPUs allow, hv owning the child's bits of CR0 and CR4, CR0 and
+/// CR4 as a VP reads them at reset, with the bits that the backend keeps set
+/// (`ControlBlock::fixed`), nothing to inject, and the children's shared filter, on top of what
+/// hv's glue provides (`Blocks::fresh`, `Blocks::forced`): a canonical block whose controls every
+/// CPU with hv's capabilities accepts (`controls_wf`). The port sets the rest of the reset state.
 ///
 /// # Safety
 ///
 /// `region` is a frame that the caller just took from hv's pool for the block.
-pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, nested_root: u64) -> (b: B)
+pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(
+    region: u64,
+    nested_root: u64,
+    vp_tag: u64,
+) -> (b: B)
     requires
         nested_root % 4096 == 0,
         nested_root >> K::caps().phys_width == 0,
+        CHILD_VP_TAG <= vp_tag <= LAST_VP_TAG,
     ensures
         b.placement().id == region,
         b.placement().cpu is None,
@@ -210,7 +224,7 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, nested_roo
         K::caps().allows(b.guest().intercepts),
         b.guest().child_owned(),
         b.guest().nested_root == nested_root,
-        b.guest().vp_tag == CHILD_VP_TAG,
+        b.guest().vp_tag == vp_tag,
         b.guest().cr0_owned == (Owned { mask: OWNED_CR0, shadow: RESET_CR0 & OWNED_CR0 }),
         b.guest().cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 }),
         b.guest().cr0_owned.visible(b.guest().reg(Reg::Cr0)) == RESET_CR0,
@@ -223,7 +237,7 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, nested_roo
 {
     // SAFETY: as the caller guarantees.
     let mut b = unsafe { K::fresh(region) };
-    b.set_translation(nested_root, CHILD_VP_TAG);
+    b.set_translation(nested_root, vp_tag);
     let forced = K::forced();
     b.set_intercepts(Intercepts { nmi: true, ..forced }.for_child());
     b.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });

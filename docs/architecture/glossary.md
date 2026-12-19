@@ -53,7 +53,7 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | VMX root, non-root | The CPU mode hv runs in; the mode partitions run in |
 | vLAPIC | hv's verified virtual local APIC for a child VP, in stage B ([vLAPIC](vlapic.md)) |
 | VP | Virtual processor |
-| VPID | A tag that VMX attaches to cached linear and combined translations: the root has one, and all children share another |
+| VPID | A tag that VMX attaches to cached linear and combined translations: the root has one, and each child's VP one of its own |
 | VT-d | Intel's IOMMU (DMA remapping) |
 | Watchdog | hv's software check that no CPU stays in hv too long: another CPU in hv sends a hung one an NMI that makes it report where it is, then stops hv ([crash diagnostics](crash-diagnostics.md#the-watchdog)) |
 | WHP, WHPX | The Windows Hypervisor Platform, the API through which a Windows host's VMMs run VMs on Hyper-V; QEMU's accelerator over it |
