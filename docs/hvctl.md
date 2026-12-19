@@ -128,11 +128,11 @@ udev rule creates: without hv there's no `/dev/hv`, so a partition doesn't start
 
 ## Core scheduling
 
-With SMT on in hv (`smt` in `hv.toml`, with #2599), every hardware thread of a core runs a root vCPU, so the root may
-run two partitions' VPs on one core's threads at once, which share the core's caches, buffers, and branch predictors.
-Linux's core scheduling separates them by cookie: when one of a core's threads picks its next task, Linux picks for
-the core's other threads too, tasks with the same cookie, or idle, and they switch once they take the reschedule
-interrupt that the pick sends them. So `hvctl exec` gives itself a cookie of its own before it becomes the VMM
+With SMT on in hv (`smt` in `hv.toml`), every hardware thread of a core runs a root vCPU, so the root may run two
+partitions' VPs on one core's threads at once, which share the core's caches, buffers, and branch predictors. Linux's
+core scheduling separates them by cookie: when one of a core's threads picks its next task, Linux picks for the core's
+other threads too, tasks with the same cookie, or idle, and they switch once they take the reschedule interrupt that
+the pick sends them. So `hvctl exec` gives itself a cookie of its own before it becomes the VMM
 (`PR_SCHED_CORE_CREATE`, for its thread group), and the VMM inherits it, with every thread and process that it
 starts, its VP threads among them: a core's threads then run one partition's VMM, or the root's other tasks, at a
 time, apart from the gaps that the [threat model](threat-model.md#residual-risks-and-known-limitations) lists, such as
