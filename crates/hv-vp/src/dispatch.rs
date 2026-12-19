@@ -112,11 +112,12 @@ impl Binding {
     /// guest-linear translations that other VPs cached on the CPU since are none that the VP can
     /// use: none of its partition's VPs has the tag, and another partition's carry that partition's
     /// nested root. That needs a tag that no other VP of the partition has; that stays the VP's for
-    /// its life, so that `last_cpu` speaks of the tag that the VP runs under; and that every CPU
-    /// has flushed before the tag passes to another VP: through the retire protocol's purge, to
-    /// another partition's (T4), or through the first dispatch, on each CPU, of a VP created again
-    /// in the slot, whose `last_cpu` is none. CreateVp gives no VP a tag of its own until its tags
-    /// meet those.
+    /// its life, so that `last_cpu` speaks of the tag that the VP runs under; and that, once the
+    /// tag passes to another VP, each CPU drops its old translations under the tag and the nested
+    /// root before the new VP uses them there: for a nested root that another partition had, the
+    /// retire protocol's purge did so on every CPU before hv reused the root (T4); for a VP created
+    /// again in the slot, whose `last_cpu` is none, its first dispatch on each CPU flushes the tag
+    /// there before it enters. CreateVp gives no VP a tag of its own until its tags meet those.
     pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool, own: bool) -> (s: bool)
         ensures
             s == (marked || !(last_cpu == Some(self.cpu) && (own || self.last == Some(key)))),
