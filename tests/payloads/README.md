@@ -48,8 +48,10 @@ intercept ENCLS, each exits to hv, which raises #UD. A native #UD, from a proces
 looks the same, so the case counts hv's ENCLS exits in Stats' exits scope too, and skips, saying
 so, where none comes, as under KVM's nested VMX. The skip's reason says whether ENCLS raised #UD,
 as a processor without SGX1 does, or ran past its #UD checks without an exit. hv's boot line
-`vmx: the root's ENCLS ...` on COM1 says which applies: where hv intercepts ENCLS on a processor
-with SGX1, the case must pass, and a skip there is a regression.
+`vmx: the root's ENCLS ...` on COM1 says whether hv intercepts ENCLS: where it does, on a processor
+with SGX1, the case must pass, and a skip there is a regression. A processor that offers the
+control without SGX1 raises #UD before the exit, and the case skips with the first reason: hv hides
+SGX from the root's CPUID, so the case can't check SGX1 itself.
 The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.
