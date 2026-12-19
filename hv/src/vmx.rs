@@ -177,7 +177,10 @@ pub unsafe fn share(cpus: &[PerCpu]) {
     // depend on, whether they allow ENCLS exiting among them, which the root's entries then set.
     if let (Some(_), Some(bsp)) = (met, bsp) {
         if bsp.caps().encls_exiting() {
-            info!("vmx: the root's ENCLS exits at every leaf, and hv raises #UD");
+            info!(
+                "vmx: the root's ENCLS gets #UD at every leaf: hv's through an exit, or the CPUs' \
+                 own without SGX1"
+            );
         } else {
             info!("vmx: the root's ENCLS runs natively: the CPUs don't allow ENCLS exiting");
         }
