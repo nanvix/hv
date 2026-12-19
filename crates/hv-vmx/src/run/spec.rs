@@ -17,7 +17,7 @@ use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use vstd::prelude::*;
 
-use super::known::{HostKey, Known};
+use super::known::{HostKey, Known, Stable};
 use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Vmcs, field};
 
@@ -313,6 +313,35 @@ pub open spec fn kept(old: Vmcs, new: Vmcs) -> bool {
     &&& new.unchecked.xss_exiting == old.unchecked.xss_exiting
 }
 
+/// Shadow `v`'s stable control fields (`known::stable`): the control fields that `write_fields`
+/// writes but those of `entry_writes`.
+pub open spec fn stable_of(v: Vmcs) -> Stable {
+    let (c, u) = (v.checked.controls, v.unchecked);
+    Stable {
+        pin: c.pin,
+        proc1: c.proc1,
+        proc2: c.proc2,
+        exit: c.exit,
+        cr3_target_count: c.cr3_target_count,
+        io_bitmap_a: c.io_bitmap_a,
+        io_bitmap_b: c.io_bitmap_b,
+        msr_bitmap: c.msr_bitmap,
+        tsc_offset: u.tsc_offset,
+        vpid: c.vpid,
+        exit_msr_store_count: c.exit_msr_store_count,
+        exit_msr_load_count: c.exit_msr_load_count,
+        entry_msr_load_count: c.entry_msr_load_count,
+        exception_bitmap: u.exception_bitmap,
+        pf_error_code_mask: u.pf_error_code_mask,
+        pf_error_code_match: u.pf_error_code_match,
+        cr0_mask: u.cr0_mask,
+        cr0_read_shadow: u.cr0_read_shadow,
+        cr4_mask: u.cr4_mask,
+        cr4_read_shadow: u.cr4_read_shadow,
+        tsc_multiplier: c.tsc_multiplier,
+    }
+}
+
 /// Shadow `v`'s host-state fields (`known::host`).
 pub open spec fn host_of(v: Vmcs) -> HostKey {
     let h = v.checked.host;
@@ -341,6 +370,31 @@ pub open spec fn host_of(v: Vmcs) -> HostKey {
     }
 }
 
+/// Whether `e` encodes one of the stable control fields.
+pub open spec fn stable_key(e: u32) -> bool {
+    ||| e == field::PIN_CONTROLS
+    ||| e == field::PROC_CONTROLS
+    ||| e == field::PROC_CONTROLS2
+    ||| e == field::EXIT_CONTROLS
+    ||| e == field::CR3_TARGET_COUNT
+    ||| e == field::IO_BITMAP_A
+    ||| e == field::IO_BITMAP_B
+    ||| e == field::MSR_BITMAP
+    ||| e == field::TSC_OFFSET
+    ||| e == field::VPID
+    ||| e == field::EXIT_MSR_STORE_COUNT
+    ||| e == field::EXIT_MSR_LOAD_COUNT
+    ||| e == field::ENTRY_MSR_LOAD_COUNT
+    ||| e == field::EXCEPTION_BITMAP
+    ||| e == field::PF_ERROR_CODE_MASK
+    ||| e == field::PF_ERROR_CODE_MATCH
+    ||| e == field::CR0_GUEST_HOST_MASK
+    ||| e == field::CR0_READ_SHADOW
+    ||| e == field::CR4_GUEST_HOST_MASK
+    ||| e == field::CR4_READ_SHADOW
+    ||| e == field::TSC_MULTIPLIER
+}
+
 /// Whether `e` encodes one of the host-state fields that `write_fields` writes.
 pub open spec fn host_key(e: u32) -> bool {
     ||| e == field::HOST_CR0
@@ -364,6 +418,39 @@ pub open spec fn host_key(e: u32) -> bool {
     ||| e == field::HOST_SYSENTER_EIP
     ||| e == field::HOST_PAT
     ||| e == field::HOST_EFER
+}
+
+/// Whether a VMCS with contents `m` holds stable fields `s`, as `write_fields` writes them.
+pub open spec fn stable_known(m: Map<u32, u64>, s: Stable) -> bool {
+    &&& m.contains_key(field::PIN_CONTROLS) && m[field::PIN_CONTROLS] == s.pin as u64
+    &&& m.contains_key(field::PROC_CONTROLS) && m[field::PROC_CONTROLS] == s.proc1 as u64
+    &&& m.contains_key(field::PROC_CONTROLS2) && m[field::PROC_CONTROLS2] == s.proc2 as u64
+    &&& m.contains_key(field::EXIT_CONTROLS) && m[field::EXIT_CONTROLS] == s.exit as u64
+    &&& m.contains_key(field::CR3_TARGET_COUNT) && m[field::CR3_TARGET_COUNT]
+        == s.cr3_target_count as u64
+    &&& m.contains_key(field::IO_BITMAP_A) && m[field::IO_BITMAP_A] == s.io_bitmap_a
+    &&& m.contains_key(field::IO_BITMAP_B) && m[field::IO_BITMAP_B] == s.io_bitmap_b
+    &&& m.contains_key(field::MSR_BITMAP) && m[field::MSR_BITMAP] == s.msr_bitmap
+    &&& m.contains_key(field::TSC_OFFSET) && m[field::TSC_OFFSET] == s.tsc_offset
+    &&& m.contains_key(field::VPID) && m[field::VPID] == s.vpid as u64
+    &&& m.contains_key(field::EXIT_MSR_STORE_COUNT) && m[field::EXIT_MSR_STORE_COUNT]
+        == s.exit_msr_store_count as u64
+    &&& m.contains_key(field::EXIT_MSR_LOAD_COUNT) && m[field::EXIT_MSR_LOAD_COUNT]
+        == s.exit_msr_load_count as u64
+    &&& m.contains_key(field::ENTRY_MSR_LOAD_COUNT) && m[field::ENTRY_MSR_LOAD_COUNT]
+        == s.entry_msr_load_count as u64
+    &&& m.contains_key(field::EXCEPTION_BITMAP) && m[field::EXCEPTION_BITMAP]
+        == s.exception_bitmap as u64
+    &&& m.contains_key(field::PF_ERROR_CODE_MASK) && m[field::PF_ERROR_CODE_MASK]
+        == s.pf_error_code_mask as u64
+    &&& m.contains_key(field::PF_ERROR_CODE_MATCH) && m[field::PF_ERROR_CODE_MATCH]
+        == s.pf_error_code_match as u64
+    &&& m.contains_key(field::CR0_GUEST_HOST_MASK) && m[field::CR0_GUEST_HOST_MASK] == s.cr0_mask
+    &&& m.contains_key(field::CR0_READ_SHADOW) && m[field::CR0_READ_SHADOW] == s.cr0_read_shadow
+    &&& m.contains_key(field::CR4_GUEST_HOST_MASK) && m[field::CR4_GUEST_HOST_MASK] == s.cr4_mask
+    &&& m.contains_key(field::CR4_READ_SHADOW) && m[field::CR4_READ_SHADOW] == s.cr4_read_shadow
+    &&& s.proc2 & 0x200_0000 != 0 ==> m.contains_key(field::TSC_MULTIPLIER)
+        && m[field::TSC_MULTIPLIER] == s.tsc_multiplier
 }
 
 /// Whether a VMCS with contents `m` holds host-state fields `k`, as `write_fields` writes them.
@@ -392,11 +479,24 @@ pub open spec fn host_known(m: Map<u32, u64>, k: HostKey) -> bool {
     &&& m.contains_key(field::HOST_EFER) && m[field::HOST_EFER] == k.efer
 }
 
+/// `w` with the control fields that `write_fields` writes for every entry of shadow `v`, in
+/// `control_writes`' order: the VM-entry controls, the EPT pointer, and the event that the entry
+/// injects.
+pub open spec fn entry_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
+    let c = v.checked.controls;
+    let w = w.insert(field::ENTRY_CONTROLS, c.entry as u64);
+    let w = w.insert(field::EPT_POINTER, c.eptp);
+    let w = w.insert(field::ENTRY_INTERRUPTION_INFO, c.event as u64);
+    let w = w.insert(field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64);
+    w.insert(field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)
+}
+
 impl Known {
-    /// The copy that `run` keeps holds in the VMCS's model.
+    /// Each copy that `run` keeps holds in the VMCS's model.
     #[verifier::type_invariant]
-    pub open(crate) spec fn inv(&self) -> bool {
-        self.host matches Some(k) ==> host_known(self.model.fields(), k)
+    pub open(super) spec fn inv(&self) -> bool {
+        &&& self.stable matches Some(s) ==> stable_known(self.model.fields(), s)
+        &&& self.host matches Some(k) ==> host_known(self.model.fields(), k)
     }
 }
 
