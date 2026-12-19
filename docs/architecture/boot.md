@@ -65,8 +65,9 @@ Root vCPU *i* is permanently bound to physical CPU *i*. SMT is off by default: o
 becomes a root vCPU. hv still starts every sibling thread once, to enable machine checks on it, because a broadcast
 machine check that finds CR4.MCE clear on any thread shuts the machine down. It then parks the sibling in hv for good,
 as Linux does with `nosmt`. With the explicit opt-in, `smt = true` in `hv.toml`, every thread becomes a root vCPU,
-the siblings included, and the root's Linux core scheduling of the VP threads keeps a core's threads from running two
-partitions at once ([threat model](../threat-model.md)). hv warns of it on every boot, whatever the log level. The
+the siblings included, and the root's Linux core scheduling of the VP threads separates the partitions on a core's
+threads, apart from the gaps that the [threat model](../threat-model.md#residual-risks-and-known-limitations) lists.
+hv warns of it on every boot, whatever the log level. The
 opt-in takes effect only where CPUID gives the SMT level, by which hv and the root's kernel tell a core's threads
 apart: without it, hv warns that SMT stays off.
 

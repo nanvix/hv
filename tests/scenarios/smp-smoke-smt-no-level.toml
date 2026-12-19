@@ -1,12 +1,12 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# smp-smoke-smt-on on a CPU whose CPUID gives no SMT level (docs/architecture/boot.md, "Starting
-# hv's CPUs"): QEMU's maximum basic leaf is 0x0A, below the topology leaf 0x0B, so which threads
-# share a core is unknown, to hv and to a root's kernel alike. hv.toml sets `smt`, but SMT stays
-# off, with a warning that says why: only the bootstrap processor runs a root vCPU, and hv parks the
-# other seven CPUs after starting each once, as it does without `smt`. hv kicks each CPU with an
-# NMI, as in smp-smoke, and runs no root.
+# smp-smoke with `smt` set on a CPU whose CPUID gives no SMT level (docs/architecture/boot.md,
+# "Starting hv's CPUs"): QEMU's maximum basic leaf is 0x0A, below the topology leaf 0x0B, so which
+# threads share a core is unknown, to hv and to a root's kernel alike. hv.toml sets `smt`, but SMT
+# stays off, with a warning that says why: only the bootstrap processor runs a root vCPU, and hv
+# parks the other seven CPUs after starting each once, as it does without `smt`. hv kicks each CPU
+# with an NMI, as in smp-smoke, and runs no root.
 timeout-secs = 300
 debug-exit = 0x10
 smp = 8
