@@ -986,7 +986,7 @@ fn finalized_port_routes_bus_requests_and_physical_pins_to_their_own_scans() {
         }
     }
     port.finalize(P);
-    let send = |kind, dest, logical, vector| {
+    let mut send = |kind, dest, logical, vector| {
         let q = Request {
             kind,
             dest,

@@ -6,7 +6,7 @@
 pub use hv_partition::ports::interrupt::Receipts;
 use hv_partition::ports::interrupt::finalized::Scanned;
 #[cfg(verus_only)]
-use hv_partition::ports::interrupt::finalized::scanned;
+use hv_partition::ports::interrupt::finalized::{refreshed, scanned};
 use hv_partition::ports::interrupt::{FinalizedInterrupts, Kind, Request, SetupInterrupts};
 #[cfg(verus_only)]
 use hv_partition::ports::spec::stage_b;
@@ -98,14 +98,16 @@ impl<
     B: ControlBlock + 'static,
     M: Records<Record<B>> + Blocks<B> + 'static,
 > FinalizedInterrupts for Children<B, M> {
-    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<Scanned>) {
+    fn scan_interrupt(&mut self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<Scanned>) {
+        let ghost before = *self;
         let lowest = matches!(q.kind, Kind::LowestPriority);
         let (out, Ghost(t)) = self.scan_members(p, cpu, super::scan::route(q), lowest);
         proof {
-            assert(self.vps(p as nat) == self.vps_of(p as nat));
-            self.lemma_scanned(p, q, t, out);
+            assert(before.vps(p as nat) == before.vps_of(p as nat));
+            before.lemma_scanned(p, q, t, out);
+            before.lemma_refreshed(*self, p, q, t, out);
         }
-        let ghost vps = self.vps_of(p as nat);
+        let ghost vps = before.vps_of(p as nat);
         (
             out,
             Ghost(
@@ -120,18 +122,25 @@ impl<
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
     /// Validate a request supplied directly to the port before observing any receiver.
-    pub fn deliver_finalized_interrupt(&self, p: u16, cpu: u64, q: Request) -> (r: Option<
+    pub fn deliver_finalized_interrupt(&mut self, p: u16, cpu: u64, q: Request) -> (r: Option<
         (Outcome, Ghost<Scanned>),
     >)
         requires
-            self.wf(),
-            self.phase(p as nat) == Some(Finalized),
-            cpu < self.cpus(),
+            old(self).wf(),
+            old(self).held() is None,
+            old(self).phase(p as nat) == Some(Finalized),
+            cpu < old(self).cpus(),
             forall|i: nat| #[trigger]
-                self.vps(p as nat).contains_key(i) ==> stage_b(self.vps(p as nat)[i]),
+                old(self).vps(p as nat).contains_key(i) ==> stage_b(old(self).vps(p as nat)[i]),
         ensures
+            final(self).wf(),
             r is Some <==> input_valid(q@.kind, q.logical, q.vector as nat),
-            r matches Some((out, s)) ==> scanned(self.vps(p as nat), p as nat, q, s@, out),
+            r is None ==> *final(self) == *old(self),
+            r matches Some((out, s)) ==> {
+                &&& scanned(old(self).vps(p as nat), p as nat, q, s@, out)
+                &&& refreshed(old(self).vps(p as nat), final(self).vps(p as nat), p as nat, s@)
+                &&& spec::framed(old(self), final(self), p as nat)
+            },
     {
         if !q.valid() {
             return None;
