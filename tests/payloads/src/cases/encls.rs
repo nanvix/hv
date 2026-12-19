@@ -46,8 +46,8 @@ pub fn run(h: &mut Harness) {
                 "no ENCLS exit, and ENCLS raised #UD: the processor raises it first, without SGX1"
             } else {
                 "no ENCLS exit, and ENCLS didn't raise #UD: the processor has SGX1 but doesn't \
-                 let hv intercept ENCLS, a regression where hv's boot line says that the root's \
-                 ENCLS exits"
+                 let hv intercept ENCLS, a regression where hv's boot line says that hv \
+                 intercepts ENCLS"
             },
         ),
         (Ok(before), Ok(after)) => h.check(
