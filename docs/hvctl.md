@@ -147,12 +147,13 @@ the root's tasks: with SMT on, start VMMs through `hvctl`.
 Where the root's kernel says that its CPUs can't have SMT siblings, in `/sys/devices/system/cpu/smt/control`
 (`notsupported`, as with hv's SMT off, which shows the root one thread per core, or `forceoff`), `hvctl exec` needs
 no cookie. Anywhere else it must create one, or it refuses to start the VMM: on a root whose siblings are all
-offline but may come back (`off`), it can't, since Linux creates cookies only while siblings are online. The root
-reads `notsupported` with hv's SMT off because Linux, since 6.9, counts a core's threads from the APIC IDs that the
-MADT lists, one per core then. An older kernel counts them from CPUID, so on a processor with SMT it reads `on`, and
-hvctl refuses every VMM there. With SMT on (with #2599), the root reads `notsupported` only where no core has two
-threads: hv turns SMT on only where CPUID gives the bits of the x2APIC ID that number a core's threads, and the root's
-kernel, which reads the same CPUID, counts each core's threads by them.
+offline but may come back (`off`), it can't, since Linux creates cookies only while siblings are online. The skip
+trusts the root's kernel to count a core's threads from the topology that hv shows it. The root's MADT lists only the
+CPUs with the root role, from which Linux, since 6.9, counts a core's threads, and the root's CPUID topology leaves
+(0BH and 1FH) keep the processor's shifts but count only those CPUs, from which older kernels count them: either way,
+the root sees one thread per core with hv's SMT off. And hv turns SMT on (with #2599) only where CPUID gives the
+processor's SMT level, so that with SMT on, the root finds each core's threads, and reads `notsupported` only where no
+core has two.
 
 ## Restarts
 
