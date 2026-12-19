@@ -88,4 +88,25 @@ pub open spec fn scanned(
     &&& out.empty_destination == q@.empty_destination(model(s.holds))
 }
 
+/// Child `p`'s views `views` once scan `s` of its VPs, whose views were `vps`, refreshed the view of
+/// each VP that it held from what the hold left there: it shows the VP that the hold left once other
+/// CPUs ran (`settles`), with only its registers and pending events changed, as hv-spec's
+/// `env::runs_settle` from the call's end needs of a VP that a triple fault shut down. The views of
+/// the VPs that it didn't hold stay.
+pub open spec fn refreshed(
+    vps: Map<VpIndex, Vp>,
+    views: Map<VpIndex, Vp>,
+    p: nat,
+    s: Scanned,
+) -> bool {
+    &&& views.dom() == vps.dom()
+    &&& forall|i: VpIndex| #[trigger]
+        views.contains_key(i) ==> if s.holds.contains_key(i) {
+            &&& views[i] == Vp { regs: views[i].regs, events: views[i].events, ..vps[i] }
+            &&& settles(s.holds[i].after, views[i], p)
+        } else {
+            views[i] == vps[i]
+        }
+}
+
 } // verus!
