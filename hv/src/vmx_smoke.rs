@@ -317,7 +317,7 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
         external_interrupts: false,
         idle_exits: false,
         ia32e: false,
-        user_wait: true,
+        root_vp: true,
         eptp: page(EPT_PML4) | 0x1e,
         vpid: 1,
         io_bitmap_a: bitmaps(),

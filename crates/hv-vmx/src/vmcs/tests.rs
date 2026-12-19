@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
-use crate::caps::{PROC2_NATIVE, PROC2_USER_WAIT, discover};
+use crate::caps::{PROC2_ENCLS, PROC2_NATIVE, PROC2_USER_WAIT, Raw, discover};
 use crate::fixtures::{NESTED, host, root_choice};
 
 fn unchecked() -> Unchecked {
@@ -50,7 +50,7 @@ fn a_child_with_every_exit_passes_the_checks() {
     let choice = Choice {
         external_interrupts: true,
         idle_exits: true,
-        user_wait: false,
+        root_vp: false,
         ..root_choice()
     };
     let vmcs = real_mode(&caps, &choice);
@@ -137,4 +137,29 @@ fn an_entry_takes_the_processors_controls_and_the_blocks_choices() {
     // the entry fails the checks.
     let a = adopt(&caps, &c, 0x20_0800, 0x1_0000, true);
     assert_eq!((a.eptp, a.vpid), (0, 0));
+}
+
+#[test]
+fn a_root_vps_encls_exits_where_the_processor_allows_it() {
+    let allows = discover(&Raw {
+        procbased2: NESTED.procbased2 | PROC2_ENCLS << 32,
+        ..NESTED
+    })
+    .unwrap();
+    // Nested VMX under QEMU/WHPX doesn't allow ENCLS exiting.
+    let lacks = discover(&NESTED).unwrap();
+    // ENCLS exiting in a VMCS's own controls, and in an entry's.
+    let encls = |caps: &Caps, root_vp: bool| {
+        let choice = Choice {
+            root_vp,
+            ..root_choice()
+        };
+        let c = controls(caps, &choice);
+        let a = adopt(caps, &c, 0x20_0000, 1, root_vp);
+        [c.proc2, a.proc2].map(|proc2| u64::from(proc2) & PROC2_ENCLS)
+    };
+    assert_eq!(encls(&allows, true), [PROC2_ENCLS; 2]);
+    assert_eq!(encls(&allows, false), [0; 2]);
+    assert_eq!(encls(&lacks, true), [0; 2]);
+    assert!(real_mode(&allows, &root_choice()).check(&allows));
 }

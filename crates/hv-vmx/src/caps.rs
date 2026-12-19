@@ -124,6 +124,12 @@ pub const PROC2_NATIVE: u64 = 0x0410_1008;
 /// its time limit ended the wait.
 pub const PROC2_USER_WAIT: u64 = 0x0400_0000;
 
+/// Enable ENCLS exiting (bit 15), which the root's VMCSs set where the processor allows it, with an
+/// all-ones ENCLS-exiting bitmap (`vmcs::ENCLS_EXITING`): every leaf of the root's ENCLS then
+/// exits, and hv raises #UD, as on a processor without SGX, which the root's CPUID view reports
+/// (docs/architecture/root-partition.md#intercepts). A child's VMCS leaves it off.
+pub const PROC2_ENCLS: u64 = 0x8000;
+
 /// The primary VM-exit controls that hv's VMCSs set (Table 27-14): save debug controls (bit 2),
 /// host address-space size (9), save and load IA32_PAT (18, 19), and save and load IA32_EFER (20,
 /// 21).
@@ -246,6 +252,15 @@ impl Caps {
             r == self.spec_pschange_mc_no(),
     {
         self.pschange_mc_no
+    }
+
+    /// Whether the processor allows "enable ENCLS exiting" (IA32_VMX_PROCBASED_CTLS2[47], A.3.3),
+    /// which the root's entries then set (`vmcs::proofs::lemma_encls`).
+    pub fn encls_exiting(&self) -> (r: bool)
+        ensures
+            r == hv_hwspec::bits::bit(self@.procbased2, 47),
+    {
+        bit(self.vmx.procbased2, 47)
     }
 
     /// Whether a child's large page may be a single 2 MiB EPT leaf on the processor: EPT supports

@@ -143,7 +143,7 @@ impl Cpu {
 
     /// The controls with which `block` enters on this processor (`vmcs::spec::adopted`), with
     /// the IA-32e mode control that the guest's EFER sets (`view::spec::in_mode`), and user wait
-    /// and pause only for the root's blocks (`Block::child`).
+    /// and pause and ENCLS exiting only for the root's blocks (`Block::child`).
     pub open(crate) spec fn entry_controls(&self, block: &Block) -> VmcsControls {
         let c = block.vmcs.checked;
         view::spec::in_mode(

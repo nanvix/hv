@@ -41,7 +41,7 @@ pub fn root_choice() -> Choice {
         external_interrupts: false,
         idle_exits: false,
         ia32e: false,
-        user_wait: true,
+        root_vp: true,
         eptp: 0x0020_001e,
         vpid: 1,
         io_bitmap_a: 0x0030_0000,
