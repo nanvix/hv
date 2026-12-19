@@ -4,6 +4,9 @@
 //! Destination-based VMM interrupts to setup records or finalized slot-owned APIC sides.
 
 pub use hv_partition::ports::interrupt::Receipts;
+use hv_partition::ports::interrupt::finalized::Scanned;
+#[cfg(verus_only)]
+use hv_partition::ports::interrupt::finalized::scanned;
 use hv_partition::ports::interrupt::{FinalizedInterrupts, Kind, Request, SetupInterrupts};
 #[cfg(verus_only)]
 use hv_partition::ports::spec::stage_b;
@@ -24,7 +27,8 @@ use hv_vlapic::local::Pin;
 use hv_vlapic::vlapic::Destination;
 use vstd::prelude::*;
 
-use super::scan::Scan;
+#[cfg(verus_only)]
+use super::scan::account::{holds_of, took_of};
 use super::{Blocks, Children, Record, Records};
 use crate::apic::Activity;
 #[cfg(verus_only)]
@@ -94,21 +98,30 @@ impl<
     B: ControlBlock + 'static,
     M: Records<Record<B>> + Blocks<B> + 'static,
 > FinalizedInterrupts for Children<B, M> {
-    type Trace = Scan;
-
-    open spec fn observed(&self, p: u16, q: Request, t: Scan, out: Outcome) -> bool {
-        self.scanned_for(p, q, t, out)
-    }
-
-    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<Scan>) {
-        self.scan_members(p, cpu, super::scan::route(q), matches!(q.kind, Kind::LowestPriority))
+    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<Scanned>) {
+        let lowest = matches!(q.kind, Kind::LowestPriority);
+        let (out, Ghost(t)) = self.scan_members(p, cpu, super::scan::route(q), lowest);
+        proof {
+            assert(self.vps(p as nat) == self.vps_of(p as nat));
+            self.lemma_scanned(p, q, t, out);
+        }
+        let ghost vps = self.vps_of(p as nat);
+        (
+            out,
+            Ghost(
+                Scanned {
+                    holds: holds_of(vps, p as nat, q, t),
+                    took: took_of(vps, p as nat, q, t),
+                },
+            ),
+        )
     }
 }
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
     /// Validate a request supplied directly to the port before observing any receiver.
     pub fn deliver_finalized_interrupt(&self, p: u16, cpu: u64, q: Request) -> (r: Option<
-        (Outcome, Ghost<Scan>),
+        (Outcome, Ghost<Scanned>),
     >)
         requires
             self.wf(),
@@ -118,7 +131,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 self.vps(p as nat).contains_key(i) ==> stage_b(self.vps(p as nat)[i]),
         ensures
             r is Some <==> input_valid(q@.kind, q.logical, q.vector as nat),
-            r matches Some((out, t)) ==> self.observed(p, q, t@, out),
+            r matches Some((out, s)) ==> scanned(self.vps(p as nat), p as nat, q, s@, out),
     {
         if !q.valid() {
             return None;

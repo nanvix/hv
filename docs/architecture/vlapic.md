@@ -140,8 +140,13 @@ flowchart LR
   then returns the scan's outcome and its holds, by VP index and in order, without rereading the VPs or
   counting another miss. Its empty-destination result depends only on the APICs observed in the visited
   prefix, not on their activity or wake bits. A named drop is still a match, even when lowest priority
-  passes it over. The table runs the scan before releasing its membership hold. It hands back the scan's
-  actual result internally; the finalized `0303h` ABI return is not yet wired.
+  passes it over. The port's contract states the scan in hv-spec's terms (`ports::interrupt::finalized`):
+  a run of the finalized call over the child's VPs (`Request::run`), each of whose holds found the VP that
+  its view settles to once other CPUs ran, with the run's wake set and empty destination as the outcome.
+  hv-spec's receiver of a lowest-priority call is the VP that the scan stopped at, or, if none took the
+  interrupt, the first one that it named, whose hold dropped it. The table runs the scan before releasing
+  its membership hold. It hands back the scan's actual result internally; the finalized `0303h` ABI
+  return is not yet wired.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts

@@ -9,9 +9,10 @@
 //! `finalized::scanned` states it (`run::lemma_scanned`).
 
 use hv_partition::ports::interrupt::Request as PortRequest;
+use hv_partition::ports::interrupt::finalized::{Hold, model};
 use hv_spec::env::received;
 use hv_spec::hypercall::InterruptKind;
-use hv_spec::hypercall::interrupt::scan::{Hold, Request};
+use hv_spec::hypercall::interrupt::scan::Request;
 use hv_spec::prim::{VpIndex, VpRef};
 use hv_spec::state::{Activity, Receipt, Vp};
 use vstd::prelude::*;
@@ -60,10 +61,11 @@ pub(crate) open spec fn held_request(q: PortRequest) -> Request {
     }
 }
 
-/// The receipt that hold `h` for `q` took, if any, as hv-spec's step at the VP for the request that
-/// the hold observes (`held_request`) takes it. For lowest priority, hv-spec's call takes it only at
-/// the receiver that the whole scan picks: a disabled match that the scan passes over took a dropped
-/// receipt, but hv-spec's step there takes none (`Request::receivers`).
+/// The receipt that hold `h` for `q` took, if any, as hv-spec's step at the VP for the request
+/// that the hold observes (`held_request`) takes it. For lowest priority, hv-spec's call takes it
+/// only at the receiver that the whole scan picks (`Request::receivers`): every disabled match
+/// took a dropped receipt, but hv-spec's step takes one only at the first, and only if no match
+/// took the interrupt.
 pub(crate) open spec fn take(q: PortRequest, h: Held) -> Option<(nat, Receipt)> {
     match Route::of(q) {
         Route::Bus { pend, .. } => visit(h).bus_take(pend),
@@ -82,8 +84,8 @@ pub(crate) open spec fn left(v: Vp, p: nat, i: nat, q: PortRequest, h: Held) -> 
     }
 }
 
-/// Scan `t`'s holds for `q` of child `p`'s VPs, whose views are `vps`, as hv-spec's (`Hold`): each
-/// one's position among them, and the VP that it found (`seen`) and left (`left`).
+/// Scan `t`'s holds for `q` of child `p`'s VPs, whose views are `vps`, in hv-spec's terms (`Hold`):
+/// each one's position among them, and the VP that it found (`seen`) and left (`left`).
 pub(crate) open spec fn holds_of(vps: Map<nat, Vp>, p: nat, q: PortRequest, t: Scan) -> Map<
     VpIndex,
     Hold,
@@ -105,7 +107,7 @@ pub(crate) open spec fn took_of(vps: Map<nat, Vp>, p: nat, q: PortRequest, t: Sc
     VpIndex,
     (nat, Receipt),
 > {
-    Map::new(q@.receivers(holds_of(vps, p, q, t)), |i: nat| take(q, t.holds[i])->Some_0)
+    Map::new(q@.receivers(model(holds_of(vps, p, q, t))), |i: nat| take(q, t.holds[i])->Some_0)
 }
 
 } // verus!

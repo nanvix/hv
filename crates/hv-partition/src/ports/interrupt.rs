@@ -15,7 +15,6 @@ use super::Vps;
 #[cfg(verus_only)]
 use super::spec::stage_b;
 
-#[cfg(verus_keep_ghost)]
 pub mod finalized;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -61,14 +60,15 @@ pub trait SetupInterrupts: Vps {
 }
 
 pub trait FinalizedInterrupts: Vps {
-    type Trace;
-
-    /// The outcome and ordered receiver observations of this port, not a table snapshot.
-    spec fn observed(&self, p: u16, q: Request, t: Self::Trace, out: Outcome) -> bool;
-
     /// The caller has validated the request and keeps membership stable through this call.
-    /// The port owns delivery, runner kicks and empty-destination accounting.
-    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (r: (Outcome, Ghost<Self::Trace>))
+    /// The port owns delivery, runner kicks and empty-destination accounting. Its scan, not a table
+    /// snapshot, is a run of hv-spec's call over the child's VPs (`finalized::scanned`), whose
+    /// holds each found the VP that its view settles to, with the run's wake set and empty
+    /// destination as the outcome.
+    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (r: (
+        Outcome,
+        Ghost<finalized::Scanned>,
+    ))
         requires
             self.wf(),
             self.phase(p as nat) == Some(hv_spec::state::Phase::Finalized),
@@ -77,7 +77,7 @@ pub trait FinalizedInterrupts: Vps {
             forall|i: nat| #[trigger]
                 self.vps(p as nat).contains_key(i) ==> stage_b(self.vps(p as nat)[i]),
         ensures
-            self.observed(p, q, r.1@, r.0),
+            finalized::scanned(self.vps(p as nat), p as nat, q, r.1@, r.0),
     ;
 }
 

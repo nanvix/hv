@@ -4,22 +4,33 @@
 //! What the VP port's scan of a finalized child for the VMM's destination-based interrupt
 //! (AssertVirtualInterrupt, 0303h) gives, in hv-spec's terms (`hypercall::interrupt::scan`): one
 //! hold per VP that it visited, by index, with the VP before and after the hold, and the receipts
-//! of the VPs that received the interrupt. It's a run of hv-spec's call (`Request::run`) whose
+//! of hv-spec's receivers (`Request::receivers`). It's a run of hv-spec's call (`Request::run`) whose
 //! holds each found the VP that the port's view settles to once other CPUs ran, and whose wake set
 //! and empty destination are the outcome's.
 
+#[cfg(verus_only)]
 use hv_spec::abi::apic::vlapic_names;
+#[cfg(verus_only)]
 use hv_spec::env::shut_run;
+#[cfg(verus_only)]
 use hv_spec::hypercall::interrupt::proofs::flags;
-use hv_spec::hypercall::interrupt::scan::Hold;
+#[cfg(verus_only)]
+use hv_spec::hypercall::interrupt::scan;
+#[cfg(verus_only)]
 use hv_spec::hypercall::interrupt::scan::spec::wakes;
 use hv_spec::prim::VpIndex;
-use hv_spec::state::{Event, Receipt, Vp};
+#[cfg(verus_only)]
+use hv_spec::state::Event;
+use hv_spec::state::{Receipt, Vp};
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
 use super::spec::bits;
+#[cfg(verus_only)]
 use super::{Outcome, Request};
+#[cfg(verus_only)]
 use crate::ports::spec::stage_b;
+#[cfg(verus_only)]
 use crate::ports::vps::{MAX_VPS, from_child};
 
 verus! {
@@ -36,11 +47,28 @@ pub open spec fn settles(v: Vp, x: Vp, p: nat) -> bool {
     &&& v.activity is Shutdown ==> shut_run(true, v, x)
 }
 
-/// A finalized scan in hv-spec's terms: its holds, by VP index, and the receipts that its
-/// receivers took, by VP index.
+/// One VP's hold in a finalized scan: its position among the scan's holds, and the VP before and
+/// after it, as hv-spec's `hypercall::interrupt::scan::Hold` has them (`model`), which plain builds
+/// don't compile.
+pub ghost struct Hold {
+    pub at: nat,
+    pub before: Vp,
+    pub after: Vp,
+}
+
+/// A finalized scan in hv-spec's terms: its holds, by VP index, and the receipts that hv-spec's
+/// receivers took (`Request::receivers`), by VP index.
 pub ghost struct Scanned {
     pub holds: Map<VpIndex, Hold>,
     pub took: Map<VpIndex, (nat, Receipt)>,
+}
+
+/// Holds `holds` as hv-spec's.
+pub open spec fn model(holds: Map<VpIndex, Hold>) -> Map<VpIndex, scan::Hold> {
+    Map::new(
+        holds.dom(),
+        |i: VpIndex| scan::Hold { at: holds[i].at, before: holds[i].before, after: holds[i].after },
+    )
 }
 
 /// Scan `s` of child `p`, whose VPs' views were `vps`, for valid request `q`, with outcome `out`:
@@ -53,11 +81,11 @@ pub open spec fn scanned(
     s: Scanned,
     out: Outcome,
 ) -> bool {
-    &&& q@.run(p, vps.dom(), s.holds, s.took)
+    &&& q@.run(p, vps.dom(), model(s.holds), s.took)
     &&& forall|i: VpIndex| #[trigger]
         s.holds.contains_key(i) ==> settles(vps[i], s.holds[i].before, p)
-    &&& bits(out.wake) == flags(wakes(s.holds, s.took), MAX_VPS as nat)
-    &&& out.empty_destination == q@.empty_destination(s.holds)
+    &&& bits(out.wake) == flags(wakes(model(s.holds), s.took), MAX_VPS as nat)
+    &&& out.empty_destination == q@.empty_destination(model(s.holds))
 }
 
 } // verus!

@@ -12,6 +12,8 @@ use hv_spec::state::State;
 use vstd::prelude::*;
 
 use super::{AddressSpace, Iommu, Partitions, RootEpt, SetupDelivery, Shootdown, input::Start};
+use crate::ports::Vps;
+use crate::ports::interrupt::finalized::{Scanned, scanned};
 use crate::ports::interrupt::spec::bits;
 use crate::ports::interrupt::{FinalizedInterrupts, Outcome, Request};
 use crate::ports::vps::MAX_VPS;
@@ -25,14 +27,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: FinalizedInterrupts
     I,
     V,
 > {
-    pub open(super) spec fn observed_interrupt(
+    /// The VP port's scan of child `p` for request `q`, `s`, with outcome `out`, in hv-spec's
+    /// terms: a run of the finalized call over the child's VPs as their views show them
+    /// (`ports::interrupt::finalized::scanned`).
+    pub open(super) spec fn scanned_interrupt(
         &self,
         p: u16,
         q: Request,
-        t: V::Trace,
+        s: Scanned,
         out: Outcome,
     ) -> bool {
-        self.vps.observed(p, q, t, out)
+        scanned(self.vps.vps(p as nat), p as nat, q, s, out)
     }
 }
 
