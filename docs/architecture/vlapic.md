@@ -134,7 +134,7 @@ flowchart LR
   ([below](#halts-and-wakes)), so its wake bit is clear, as the model's wake set leaves it out.
   A receiver that took the interrupt and runs on another CPU than the caller's gets a kick after its
   hold, through the VP-runner adapter (`Blocks::kick_runner`), as for the VP-addressed call.
-  All four paths return the wake bitmap and whether no destination matched. In that case the scan increments
+  For all four kinds, the scan returns the wake bitmap and whether no destination matched. In that case it increments
   the child's `Stats` counter once, after the last hold. The counter starts at zero when the partition ID is
   allocated to a new child. The finalized VP port validates the full request before touching a receiver,
   then returns the scan's outcome and its holds, by VP index and in order, without rereading the VPs or
