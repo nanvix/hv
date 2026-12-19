@@ -52,6 +52,7 @@ use spec::{below, decode, valid};
 pub mod addressed;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+pub mod scan;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]

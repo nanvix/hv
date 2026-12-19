@@ -2,8 +2,10 @@
 # Licensed under the MIT License.
 
 # hv boots, logs its summary, and then raises #UD on purpose (its test-ud hook). Its exception
-# handler logs the vector, the error code, and the registers, and stops hv with the failure status
-# (docs/architecture/boot.md, "hv's first steps").
+# handler logs the vector, the error code, and the registers, then the bytes at RIP, read when it
+# took the exception and again a moment later, both the hook's UD2 (`0f 0b`), and stops hv with the
+# failure status (docs/architecture/boot.md, "hv's first steps";
+# docs/architecture/crash-diagnostics.md, "The bytes at RIP").
 timeout-secs = 120
 debug-exit = 0x11
 hv-features = ["test-ud"]
@@ -20,4 +22,6 @@ com1 = [
     "hv: error: exception 6 (#UD), error code 0x0, at 0xffffffff8",
     "hv: error: cs 0x8, rflags ",
     "hv: error: rax ",
+    "hv: error: bytes at RIP when taken: 0f 0b",
+    "hv: error: bytes at RIP a moment later: 0f 0b",
 ]

@@ -17,16 +17,25 @@
 //! the frame and returns from the exception.
 
 use core::arch::global_asm;
+use core::fmt;
+use core::ptr;
 use core::slice;
+use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering, compiler_fence};
 
+use hv_abi::boot::PAGE_SIZE;
 use hv_intrinsics::{cr, dr};
+use hv_paging::format::{Entry, Format};
+use hv_paging::table::index;
+use hv_paging::x64::X64;
 
 use crate::log::error;
-use crate::{gdt, mce, stop};
+use crate::percpu::{self, MAX_CPUS};
+use crate::{gdt, mce, memory, stop};
 
 /// The exception vectors.
 pub const VECTORS: usize = 32;
 const DEBUG: u64 = 1;
+const DOUBLE_FAULT: u64 = 8;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
 const MACHINE_CHECK: u64 = 18;
@@ -161,7 +170,245 @@ extern "C" fn handle(frame: &mut Frame) {
     }
     match fixup(frame) {
         Some(resume) => frame.rip = resume,
-        None => stop::fatal(|| report(frame)),
+        None => {
+            let index = percpu::current().index as usize;
+            let outer = DUMPING[index].load(Ordering::Relaxed);
+            if !outer.is_null() {
+                let cr2 = DUMPING_CR2[index].load(Ordering::Relaxed);
+                // SAFETY: a fault while this CPU read the bytes at RIP for an earlier exception
+                // (`dump`), whose frame stays where that exception pushed it, since its handler
+                // never resumes: hv stops for that exception, without those bytes. That exception
+                // used no IST stack (hv reads none for a #DF or an #MC, which do), and this one
+                // pushed its frame below that one's, or on its own IST stack.
+                let outer = unsafe { &*outer };
+                let cut = Dump::Cut {
+                    vector: frame.vector,
+                    rip: frame.rip,
+                };
+                stop::fatal(|| report(outer, cr2, cut))
+            }
+            // A fault while reporting would overwrite CR2, so it's read first.
+            let cr2 = cr::read_cr2();
+            DUMPING_CR2[index].store(cr2, Ordering::Relaxed);
+            // A machine check may come from the bytes at RIP, or from hv's tables, and another one
+            // while it's in progress shuts the processor down; a double fault's saved RIP is
+            // undefined (SDM Vol. 3A §7.15). So for those, hv reads neither.
+            let first = match frame.vector {
+                MACHINE_CHECK => Dump::Skipped("for a machine check, which they may have raised"),
+                DOUBLE_FAULT => Dump::Skipped("for a double fault, whose saved RIP is undefined"),
+                _ => Dump::Taken(dump(frame, frame.rip)),
+            };
+            stop::fatal(|| report(frame, cr2, first))
+        }
+    }
+}
+
+/// Each CPU's exception whose bytes at RIP its handler reads (`dump`), while it reads them: an
+/// exception that comes meanwhile, such as a fault of those reads, which a wrong read of hv's own
+/// tables could cause, skips them and goes straight to the stop. hv then stops for the earlier
+/// exception and reports it, with its CR2 (`DUMPING_CR2`), without the bytes; a fault of the
+/// report's own read, which follows the first read's lines, ends the run without a second report
+/// (`stop::fatal`), since this CPU reports already.
+static DUMPING: [AtomicPtr<Frame>; MAX_CPUS] =
+    [const { AtomicPtr::new(ptr::null_mut()) }; MAX_CPUS];
+
+/// Each CPU's CR2 at the exception whose bytes its handler reads (`DUMPING`).
+static DUMPING_CR2: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// The bytes at `va` for the exception of `frame` (`Code::read`), with this CPU's mark set
+/// meanwhile (`DUMPING`). The fences keep `DUMPING_CR2`'s store ahead of the mark, the mark ahead
+/// of the reads, and the clear after them, in program order for this CPU's own handler, which is
+/// all that reads them.
+fn dump(frame: &Frame, va: u64) -> Code {
+    let slot = &DUMPING[percpu::current().index as usize];
+    compiler_fence(Ordering::SeqCst);
+    slot.store(ptr::from_ref(frame).cast_mut(), Ordering::Relaxed);
+    compiler_fence(Ordering::SeqCst);
+    let code = Code::read(va);
+    compiler_fence(Ordering::SeqCst);
+    slot.store(ptr::null_mut(), Ordering::Relaxed);
+    code
+}
+
+/// What the report says of the bytes at RIP as the exception was taken: what hv read; that the
+/// exception with this vector, at this RIP, cut the read short; or that hv read none, and why.
+#[derive(Clone, Copy)]
+enum Dump {
+    Taken(Code),
+    Cut { vector: u64, rip: u64 },
+    Skipped(&'static str),
+}
+
+/// Where hv's page tables map an address of hv's (`walk`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mapping {
+    /// To this physical address, in a page whose entry is at `level` (1 for a 4 KiB page).
+    Page { pa: u64, level: u64 },
+    /// Nowhere: the entry at `level` is absent.
+    Absent { level: u64, entry: u64 },
+    /// Past the walk's reach: the table at `level` lies outside the boot pool.
+    Outside { level: u64, table: u64 },
+}
+
+/// hv's walk of its own page tables for `va`: hv-paging's verified index and decode of each entry
+/// (`table::index`, `X64::decode`), whose table it reads through `memory::virt` only where the
+/// table's frame lies in the boot pool, which hv takes its tables from, and which `memory::virt`
+/// reaches whether the CPU runs on the entry tables or on hv's own.
+fn walk(va: u64) -> Mapping {
+    let (first, past) = memory::pool_span();
+    let mut table = cr::read_cr3() & 0x000f_ffff_ffff_f000;
+    let mut level: u64 = if cr::read_cr4() & (1 << 12) != 0 {
+        5
+    } else {
+        4
+    };
+    loop {
+        let frame = table / PAGE_SIZE;
+        if frame < first || frame >= past {
+            return Mapping::Outside { level, table };
+        }
+        // SAFETY: the table lies in the boot pool, RAM that `memory::virt` reaches on the entry
+        // tables, at its identity address, and on hv's own, in the direct map, and the entry is one
+        // of its 512 8-byte entries.
+        let entry = unsafe {
+            memory::virt(table + index(va, level) * 8)
+                .cast::<u64>()
+                .read_volatile()
+        };
+        match X64::decode(entry, level) {
+            Entry::Absent => return Mapping::Absent { level, entry },
+            Entry::Page { addr, .. } => {
+                let span = PAGE_SIZE << (9 * (level - 1));
+                return Mapping::Page {
+                    pa: addr | (va & (span - 1)),
+                    level,
+                };
+            }
+            Entry::Table { addr } => {
+                table = addr;
+                level -= 1;
+            }
+        }
+    }
+}
+
+/// The bytes at an address of hv's, as hv's report reads them: where hv's tables map the address
+/// (`walk`), up to 16 bytes, read through hv's own mapping, as far as the tables map them.
+#[derive(Clone, Copy)]
+struct Code {
+    at: Mapping,
+    bytes: [u8; 16],
+    len: usize,
+}
+
+impl Code {
+    fn read(va: u64) -> Code {
+        let at = walk(va);
+        let mut code = Code {
+            at,
+            bytes: [0; 16],
+            len: 0,
+        };
+        if !matches!(at, Mapping::Page { .. }) {
+            return code;
+        }
+        for (i, byte) in code.bytes.iter_mut().enumerate() {
+            let a = va.wrapping_add(i as u64);
+            if i > 0 && a.is_multiple_of(PAGE_SIZE) && !matches!(walk(a), Mapping::Page { .. }) {
+                break;
+            }
+            // SAFETY: hv's page tables map the byte's page, as the walk found, so the read can't
+            // fault but for a wrong read of the tables, which `DUMPING` guards against.
+            *byte = unsafe { (a as *const u8).read_volatile() };
+            code.len += 1;
+        }
+        code
+    }
+}
+
+/// Bytes, as `0f 0b ...`, or `none`.
+pub(crate) struct Bytes<'a>(pub(crate) &'a [u8]);
+
+impl fmt::Display for Bytes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str("none");
+        }
+        for (i, b) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(" ")?;
+            }
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The report's lines on the bytes at the RIP of `frame`'s exception: where hv's tables mapped RIP
+/// as it took the exception, and the bytes that it read then, `first`; then, read again now, where
+/// the tables map RIP, if elsewhere, and the bytes. Through the same translation, in a page that
+/// nothing writes, such as hv's text, they differ where the platform below hv showed hv other bytes
+/// for a moment (docs/testing.md, "Wrong reads under nested WHPX"); elsewhere, another CPU may have
+/// written them, since the first read comes before hv stops the others. It logs the first read
+/// before it reads again, so that a fault of the second read, which ends the run (`stop::fatal`),
+/// loses nothing of the first. Where an exception cut the first read short, or hv read none for a
+/// machine check or a double fault, it says so and reads no more.
+fn report_code(frame: &Frame, first: Dump) {
+    let rip = frame.rip;
+    let taken = match first {
+        Dump::Taken(code) => code,
+        Dump::Cut { vector, rip: at } => {
+            let name = NAMES.get(vector as usize).copied().unwrap_or("?");
+            error!(
+                "bytes at RIP when taken: not read, exception {vector} ({name}) at {at:#x} cut the \
+                 read short"
+            );
+            return;
+        }
+        Dump::Skipped(why) => {
+            error!("bytes at RIP: not read {why}");
+            return;
+        }
+    };
+    let before = &taken.bytes[..taken.len];
+    report_mapping("", rip, taken.at);
+    error!("bytes at RIP when taken: {}", Bytes(before));
+    let now = dump(frame, rip);
+    if now.at != taken.at {
+        report_mapping("a moment later, ", rip, now.at);
+    }
+    let after = &now.bytes[..now.len];
+    let same = if before == after {
+        "the same"
+    } else {
+        "they differ"
+    };
+    error!("bytes at RIP a moment later: {} ({same})", Bytes(after));
+}
+
+/// The report's line on where hv's tables map RIP `rip`, `at`, after `prefix`.
+fn report_mapping(prefix: &str, rip: u64, at: Mapping) {
+    match at {
+        Mapping::Page { pa, level } => {
+            let size = match level {
+                1 => "4 KiB",
+                2 => "2 MiB",
+                _ => "1 GiB",
+            };
+            error!("{prefix}RIP's physical address {pa:#x}, in a {size} page");
+        }
+        Mapping::Absent { level, entry } => {
+            error!(
+                "{prefix}RIP {rip:#x} isn't mapped: hv's page tables' entry at level {level} is \
+                 {entry:#x}"
+            );
+        }
+        Mapping::Outside { level, table } => {
+            error!(
+                "{prefix}the walk of RIP {rip:#x} leaves the boot pool at level {level}, table \
+                 {table:#x}"
+            );
+        }
     }
 }
 
@@ -219,9 +466,9 @@ fn general_detect(frame: &Frame) -> bool {
     opcode == [0x0f, 0x21] || opcode == [0x0f, 0x23]
 }
 
-fn report(f: &Frame) {
-    // A fault while reporting would overwrite CR2, so it's read first.
-    let cr2 = cr::read_cr2();
+/// Reports the exception of `f`, with CR2 `cr2` as the exception left it, and the bytes at RIP as
+/// the handler read them when it took the exception, `first`.
+fn report(f: &Frame, cr2: u64, first: Dump) {
     let name = NAMES.get(f.vector as usize).copied().unwrap_or("?");
     error!(
         "exception {} ({name}), error code {:#x}, at {:#x}",
@@ -255,8 +502,18 @@ fn report(f: &Frame) {
         "r13 {:#018x} r14 {:#018x} r15 {:#018x}",
         f.r13, f.r14, f.r15
     );
-    // Last, since a fault while it reads them would end the report.
-    if f.vector == MACHINE_CHECK {
+    report_code(f, first);
+    // Last, since a fault while it reads them would end the report. A machine check that cut the
+    // read of the bytes at RIP short is the one whose banks hold it.
+    if f.vector == MACHINE_CHECK
+        || matches!(
+            first,
+            Dump::Cut {
+                vector: MACHINE_CHECK,
+                ..
+            }
+        )
+    {
         mce::report();
     }
 }
