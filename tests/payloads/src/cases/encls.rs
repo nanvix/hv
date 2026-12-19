@@ -15,7 +15,7 @@
 use hv_abi::diag::StatsScope;
 use hv_abi::hypercall::{CallCode, Control, Status};
 
-use crate::catch::{self, UD};
+use crate::catch::{self, UD, UndefinedEnclsLeaf};
 use crate::harness::Harness;
 use crate::{hypercall, x86};
 
@@ -23,7 +23,8 @@ use crate::{hypercall, x86};
 const ENCLS_EXIT: usize = 60;
 /// Leaves that SGX doesn't define, whose exits take bits 62 and 63 of the ENCLS-exiting bitmap:
 /// bit 63 holds every leaf from 63 on (SDM Vol. 3C §28.1.3; Vol. 3D, Appendix C, reason 60).
-const LEAVES: [u32; 2] = [62, 0xffff_ffff];
+const LEAVES: [UndefinedEnclsLeaf; 2] =
+    [UndefinedEnclsLeaf::SIXTY_TWO, UndefinedEnclsLeaf::ALL_ONES];
 
 pub fn run(h: &mut Harness) {
     let what = "ENCLS at leaves 62 and FFFF_FFFFh exits to hv, and hv raises #UD";
