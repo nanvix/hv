@@ -613,9 +613,11 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   purged it from every CPU (T4) (`docs/architecture/partitions-and-world-switch.md`). Partitions stay isolated by
   the EPT-root (EP4TA) tag on every cached guest-physical and combined mapping, and an EPT root is reused only after
   the retire protocol has invalidated it on every CPU (T4). So a bug in the flush rule could only confuse one
-  partition's VPs, never leak across partitions. The invalidations that the VPID per VP saves are measured only
-  nested so far: the bare-metal measurement, and the check that the narrowed rule is enough there, are deferred to
-  v2 (`docs/perf.md`).
+  partition's VPs, never leak across partitions. `child-smoke` asserts that the narrowed rule skips the INVVPID on
+  a VP's unchanged return: under VMX, the first VP's return to the bootstrap processor, after the second VP ran
+  there, takes none; its run with that check on the KVM lane, nested, is pending. Even nested, a run shows only that
+  hv skips the flush, since the hypervisor below flushes on every change of VPID anyway: the saving on bare metal,
+  and the check that the narrowed rule is enough there, are deferred to v2, unverified (#2111, `docs/perf.md`).
 
 ### 4.5 Memory model
 - **Frame ownership table** covering all RAM. States: `Hv`, `Root`, `Shared(Root, P)`, `HvPool` (deposited by

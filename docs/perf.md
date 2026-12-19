@@ -207,23 +207,24 @@ under "History", are history only.
 **A VPID per VP, nested on the KVM lane (2026-12-19).** hv with a VPID of its own for each child's VP under VMX, and
 a dispatch that invalidates it only where the VP's translations on the CPU may not be its own and current (#2398),
 on the KVM lane's runners, nested: hv under KVM, itself in a VM. Lane run 50426555337 ran the lane's default lists at
-ca295760f, the change on main at 7a135da1c. `child-smoke` also counts the flushes of VP tags that hv's dispatches
-make (on VMX, INVVPIDs), and checks the one that the change saves: the first VP's return to the bootstrap
-processor, after the second VP's runs there, takes none, where v0's shared VPID took one.
+ca295760f, the change on main at 7a135da1c. `child-smoke` now also counts the flushes of VP tags that hv's
+dispatches make (on VMX, INVVPIDs), and asserts that the narrowed rule skips the flush on a VP's unchanged return:
+the first VP's return to the bootstrap processor, after the second VP's runs there, takes none under VMX, where
+v0's shared VPID took one. The lane hasn't run that assertion yet: its run, nested, is pending.
 
 - **What it shows.** Correctness, nested. Run 50426555337's two Intel jobs passed every VMX scenario and every image
-  scenario, among them `child-smoke`, `vmx-root-payloads`, `map-stress`, and the Linux children's, but the
-  non-blocking `child-linux-hv1` on the Xeon 6975P-C, which wasn't up in time there, as [ci](ci.md#the-kvm-lane)
-  records for that model. Its AMD jobs, where children keep the shared tag, passed their lists but for
-  `svm-child-azurelinux`'s DXE stack overflow with hv's dev build, the non-blocking failure that
+  scenario, among them `child-smoke` (before its count), `vmx-root-payloads`, `map-stress`, and the Linux
+  children's, but the non-blocking `child-linux-hv1` on the Xeon 6975P-C, which wasn't up in time there, as
+  [ci](ci.md#the-kvm-lane) records for that model. Its AMD jobs, where children keep the shared tag, passed their
+  lists but for `svm-child-azurelinux`'s DXE stack overflow with hv's dev build, the non-blocking failure that
   [ci](ci.md#the-kvm-lane) records.
-- **What it can't say.** It counts hv's INVVPIDs, not what they cost nor what the CPUs' TLBs keep. KVM's nesting runs
-  all of an L1 vCPU's L2 VPIDs under one VPID of its own (`vpid02`), flushes it whenever the L2 VPID changes, and
-  emulates INVVPID by flushing it whole, so a nested run neither saves the invalidations nor keeps a VP's
-  translations across other VPs' runs, and the lane's times for the Linux children can't show the change. Three
-  physical checks stay unverified until v2 (#2111, #2053): that the narrowed rule is enough on bare metal (no stale
-  translation is used), that a CPU keeps a VP's translations while other VPIDs run on it, and what the INVVPIDs
-  saved are worth against v0's shared VPID.
+- **What it can't say.** The count shows only that hv skips an INVVPID, not what that saves nor what the CPUs' TLBs
+  keep. KVM's nesting runs all of an L1 vCPU's L2 VPIDs under one VPID of its own (`vpid02`), flushes it whenever
+  the L2 VPID changes, and emulates INVVPID by flushing it whole, so a nested run neither saves the invalidations
+  nor keeps a VP's translations across other VPs' runs, and the lane's times for the Linux children can't show the
+  change. Three physical checks stay unverified until v2 (#2111, #2053): that the narrowed rule is enough on bare
+  metal (no stale translation is used), that a CPU keeps a VP's translations while other VPIDs run on it, and what
+  skipping the INVVPIDs saves against v0's shared VPID.
 
 ## Known costs
 
