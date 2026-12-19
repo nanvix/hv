@@ -161,7 +161,7 @@ fn invalid<P: Processor>(cpu: &P, rec: &Record<P::Block>, rules: MsrRules) -> bo
 }
 
 /// What a dispatch returns: its outcome, and the claim on a VP that shut down, which the caller
-/// parks shut (`Slot::park_shut`).
+/// hands to the VP port, which parks it shut (`Slot::park_shut`).
 pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>);
 
 /// Takes `event`, which the VP's run page asks hv to inject, for a dispatch that runs the VP, as
@@ -438,7 +438,8 @@ fn flush_stale<P: Processor>(
 /// Its area is then always reset but for its XMM registers, and the run ends as a shutdown, unless
 /// its stop is one that hv's fatal path takes (a machine check or a reset), which stays. A stage B
 /// VP that shut down either way leaves its APIC side not halted (`finish_run`). The caller
-/// parks either VP shut (`Slot::park_shut`) and keeps its token, and until then a partition call
+/// hands either VP to the VP port, which parks it shut (`Slot::park_shut`) and keeps its token,
+/// and until then a partition call
 /// finds it running rather than waiting for it. A slot whose VP is parked shut refuses the dispatch
 /// with nothing to return. It counts the runs that entered the VP in the slot. The directory keeps
 /// every parked record idle for CPUs with capabilities `caps`, with the areas that it reaches, and
@@ -486,7 +487,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         },
     };
     // The dispatch writes the VP's APIC side with the claim's seal, which it unseals, and gives
-    // back to the claim before it parks the VP, or returns it.
+    // back to the claim before it parks the VP, or returns it. Its `HeldBus` borrows the seal, so
+    // the bus ends there too.
     let Tracked(seal) = slot.take_unsealed(&mut claim);
     let bus = HeldBus::new(bus, Ghost(claim), Tracked(&seal));
     // The PIC's vector in a stage B VP's run page, which stays there until the VP's run injects

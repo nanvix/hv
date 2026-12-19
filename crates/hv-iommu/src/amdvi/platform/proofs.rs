@@ -8,8 +8,9 @@
 //! `AmdVi::lemma_hw`), the entry of every DeviceID, what each request does with nothing cached
 //! (`AmdVi::lemma_outcome`), tables like hv's (`AmdVi::lemma_memory`), and what DMA reaches through
 //! caches that hold only what hv allows (`AmdVi::lemma_dma_reach`). Hides and reveals keep those
-//! caches so, write by write (`kept`); and what hv-partition's `Iommu` port reads of AMD-Vi, the
-//! tables' frames and what keeps those caches so (`port`).
+//! caches so, write by write (`kept`); what hv-partition's `Iommu` port reads of AMD-Vi, the
+//! tables' frames and what keeps those caches so (`port`); and what DMA may reach partway through a
+//! hide or a reveal (`within`).
 
 use vstd::prelude::*;
 
@@ -44,19 +45,23 @@ use hv_paging::table::spec::agrees;
 
 mod kept;
 mod port;
+mod within;
 
 verus! {
 
 impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
-    /// This AMD-Vi keeps itself (`kept_by`).
+    /// This AMD-Vi keeps itself (`kept_by`), and its tables came from themselves with no write
+    /// (`written`).
     pub proof fn lemma_kept_by_refl(&self)
         requires
             self.wf(),
         ensures
             self.kept_by(self),
+            self.written(self),
     {
         self.domain.lemma_kept_self();
         lemma_like_refl(self.units@);
+        assert(self.history().subrange(0, self.history().len() as int) =~= self.history());
     }
 
     /// What `new` keeps of `mid`, which keeps this AMD-Vi, it keeps of this AMD-Vi.

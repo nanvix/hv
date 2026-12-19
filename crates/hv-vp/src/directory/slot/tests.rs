@@ -81,7 +81,7 @@ fn a_shut_down_vp_comes_back_only_to_its_tokens_holder() {
     s[0].park(create(&s[0], frame()));
     let mut vp = s[0].hold(0).ok().unwrap();
     *vp.get_mut() = 7;
-    let token = s[0].park_shut(vp);
+    let token = s[0].park_shut(vp, Tracked::assume_new());
     assert_eq!(
         s[0].hold(0).err(),
         Some(Observed::Shutdown),
@@ -324,7 +324,7 @@ fn addressed_nmi_pends_off_bus_and_marks_even_a_repeated_receipt() {
     assert!(l.vlapic.set_apic_base(0xfee0_0000, 39));
     store(lock, history, Some(l), Tracked::assume_new());
     slot.park(claim);
-    let shut = slot.park_shut(slot.hold(0).ok().unwrap());
+    let shut = slot.park_shut(slot.hold(0).ok().unwrap(), Tracked::assume_new());
 
     let first = addressed(slot, 2, &mut mark).unwrap();
     assert!(first.was_dirty);

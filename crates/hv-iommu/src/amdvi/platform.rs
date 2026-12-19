@@ -249,6 +249,18 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
         self.dev_tab.contents().union_prefer_right(self.domain.contents())
     }
 
+    /// How many writes to the domain's tables took this AMD-Vi's to `new`'s.
+    pub closed spec fn writes(&self, new: &Self) -> nat {
+        self.domain.writes(&new.domain)
+    }
+
+    /// The memory of every table that the IOMMUs walk after the first `j` writes that took this
+    /// AMD-Vi's tables to `new`'s: the domain's tables as those writes left them, and the device
+    /// table, which hides and reveals keep (`lemma_written_ends`).
+    pub closed spec fn memory_after(&self, new: &Self, j: nat) -> Map<u64, Seq<u64>> {
+        self.domain.after(&new.domain, j).union_prefer_right(self.dev_tab.contents())
+    }
+
     /// The hidden frames whose translations the IOMMUs may still cache: those hidden since the
     /// last drain.
     pub closed spec fn stale(&self) -> Set<nat> {
