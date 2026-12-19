@@ -136,9 +136,10 @@ runners, whose KVM runs under Hyper-V (each job's summary names the hypervisor b
 runs under KVM, with the same hv ([#2317](https://github.com/nanvix/hv/issues/2317)). There, a trace of KVM's MMU
 through a read that outlived hv's flush shows the stack below hv keeping the translation: hv's writes to an EPT
 table that KVM had just started to shadow didn't fault into KVM for 78 ms, so KVM didn't resync its shadow at hv's
-INVEPTs. A KVM selftest without hv, `tests/probes/kvm-stale-ept`, reproduces it on hosted runners, for a report
-upstream (#2322). It builds among a kernel tree's KVM selftests: copied to `tools/testing/selftests/kvm/x86/`, after
-`make headers`, by `make -C tools/testing/selftests/kvm TEST_GEN_PROGS_x86=x86/nested_ept_stale_test`. Its L1 clears
+INVEPTs. A KVM selftest without hv, `tests/probes/kvm-stale-ept`, reproduces it on hosted runners, through
+`kvm-ept-repro.yml` ([CI](ci.md#the-kvm-ept-reproducer)), for a report upstream (#2322). It builds among a kernel
+tree's KVM selftests: copied to `tools/testing/selftests/kvm/x86/`, after `make headers`, by
+`make -C tools/testing/selftests/kvm TEST_GEN_PROGS_x86=x86/nested_ept_stale_test`. Its L1 clears
 an entry of an EPT table that KVM has just started to shadow and runs INVEPT, and its L2 still reads the page in
 every round but each VM's first, or nearly, on all 8 jobs under Hyper-V, on Xeon Platinum 8573C and 8370C and Xeon
 6973P-C runners, and in no round on the 8 jobs on 6975P-C runners, under KVM
