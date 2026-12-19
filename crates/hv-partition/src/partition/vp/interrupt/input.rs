@@ -14,13 +14,15 @@ use super::{
     Shootdown,
 };
 use crate::ports::interrupt::FinalizedInterrupts;
+use crate::ports::interrupt::finalized::Scanned;
 
 verus! {
 
 pub enum Start<T> {
     Refused(Status),
     Setup { written: usize, post: Ghost<State>, answer: Ghost<Output> },
-    /// The receivers have been visited. This is not a single-state completion or an ABI reply.
+    /// The receivers have been visited. This is not a single-state completion or an ABI reply: the
+    /// scan is a run of hv-spec's finalized call (`ports::interrupt::finalized::scanned`).
     Scanned { partition: u16, request: Request, out: Outcome, trace: Ghost<T> },
 }
 
@@ -32,14 +34,15 @@ impl<
     V: SetupInterrupts + FinalizedInterrupts,
 > Partitions<A, S, E, I, V> {
     /// Keep the table borrow through selection and delivery. Only setup has a single-state
-    /// reply; the finalized return needs the observations from this scan.
+    /// reply; the finalized return needs the observations from this scan, which leaves the table
+    /// as it was.
     pub fn start_virtual_interrupt(
         &mut self,
         input: &Page,
         reply: &mut Page,
         cpu: u64,
         pre: Ghost<State>,
-    ) -> (r: Start<V::Trace>)
+    ) -> (r: Start<Scanned>)
         requires
             old(self).refines(pre@),
             pre@.cpus.contains_key(cpu as nat),
@@ -49,7 +52,7 @@ impl<
             !(r is Setup) ==> *final(self) == *old(self),
             r matches Start::Setup { post, .. } ==> final(self).refines(post@),
             r matches Start::Scanned { partition, request, out, trace }
-                ==> final(self).observed_interrupt(partition, request, trace@, out),
+                ==> final(self).scanned_interrupt(partition, request, trace@, out),
             super::spec::started(pre@, input@, r),
             super::spec::wrote(r, old(reply)@, final(reply)@),
     {

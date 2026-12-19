@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_partition::ports::interrupt::finalized::{Scanned, scanned, settles};
+use hv_partition::ports::interrupt::finalized::{Scanned, model, scanned, settles};
 use hv_partition::ports::interrupt::{Kind, Request as PortRequest};
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::Vps;
@@ -70,7 +70,7 @@ proof fn lemma_receivers(vps: Map<nat, Vp>, p: nat, q: PortRequest, t: Scan)
         stopped(q, t),
     ensures
         ({
-            let h = holds_of(vps, p, q, t);
+            let h = model(holds_of(vps, p, q, t));
             &&& forall|i: nat| #[trigger]
                 q@.named(h).contains(i) == (t.holds.contains_key(i) && !(
                 t.holds[i].receipt is NotNamed))
@@ -87,7 +87,7 @@ proof fn lemma_receivers(vps: Map<nat, Vp>, p: nat, q: PortRequest, t: Scan)
                 ) matches Some(r) ==> r.1 is Dropped)
         }),
 {
-    let h = holds_of(vps, p, q, t);
+    let h = model(holds_of(vps, p, q, t));
     let m = q@;
     assert((m.kind is LowestPriority) == (q.kind is LowestPriority)) by {
         match q.kind {
@@ -157,7 +157,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             ),
     {
         let (n, vps) = (p as nat, self.vps_of(p as nat));
-        let (h, took) = (holds_of(vps, n, q, t), took_of(vps, n, q, t));
+        let (h, took) = (model(holds_of(vps, n, q, t)), took_of(vps, n, q, t));
         let m = q@;
         let members = vps.dom();
         assert((m.kind is LowestPriority) == (q.kind is LowestPriority)) by {

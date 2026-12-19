@@ -16,6 +16,7 @@ use super::{Outcome, Request, SetupDelivery, SetupInterrupts, input::Start};
 use crate::doubles::vps::Directory;
 use crate::partition::tests::table;
 use crate::ports::Vps;
+use crate::ports::interrupt::finalized::Scanned;
 use crate::ports::interrupt::{FinalizedInterrupts, Kind, Receipts};
 
 // Script the port boundary, not the arbitration. hv-vp exercises the real receivers.
@@ -54,9 +55,7 @@ impl SetupInterrupts for Directory {
 }
 
 impl FinalizedInterrupts for Directory {
-    type Trace = ();
-
-    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<()>) {
+    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<Scanned>) {
         let scan = SCAN.take().expect("unexpected finalized scan");
         assert_eq!(
             (p, cpu, fields(q)),
