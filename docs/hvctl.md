@@ -151,9 +151,10 @@ offline but may come back (`off`), it can't, since Linux creates cookies only wh
 trusts the root's kernel to count a core's threads from the topology that hv shows it. The root's MADT lists only the
 CPUs with the root role, from which Linux, since 6.9, counts a core's threads, and the root's CPUID topology leaves
 (0BH and 1FH) keep the processor's shifts but count only those CPUs, from which older kernels count them: either way,
-the root sees one thread per core with hv's SMT off. And hv turns SMT on (with #2599) only where CPUID gives the
-processor's SMT level, so that with SMT on, the root finds each core's threads, and reads `notsupported` only where no
-core has two.
+the root sees one thread per core with hv's SMT off. (A kernel before 6.9 on an AMD processor without leaf 0BH counts
+them from leaf 8000_001EH instead, which hv passes through, so it reads `on`, and hvctl refuses every VMM there.) And
+hv turns SMT on (with #2599) only where CPUID gives the processor's SMT level, so that with SMT on, the root finds
+each core's threads, and reads `notsupported` only where no core has two.
 
 ## Restarts
 
