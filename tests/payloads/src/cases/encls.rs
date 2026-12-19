@@ -3,13 +3,14 @@
 
 //! ENCLS (docs/architecture/root-partition.md, "Intercepts"). The root's CPUID hides SGX, and
 //! where the processor allows "enable ENCLS exiting", hv's VMCS for the root sets it with an
-//! all-ones ENCLS-exiting bitmap: every leaf exits, and hv raises #UD. A processor without SGX1
-//! raises #UD itself, before the exit, so the case counts hv's exits for ENCLS too (basic exit
-//! reason 60, in Stats' exits scope): two ENCLS, at leaves that take bits 62 and 63 of the bitmap,
-//! must each exit once and raise #UD. Where neither exits, the case skips, and its reason says
-//! whether ENCLS raised #UD, as without SGX1 (under KVM's nested VMX too, which reflects no ENCLS
-//! exit to a guest without SGX), or ran past its #UD checks, on a processor that has SGX1 but
-//! doesn't let hv intercept ENCLS. AMD's processors have no SGX.
+//! all-ones ENCLS-exiting bitmap: an ENCLS at any leaf that gets past its own checks exits, and hv
+//! raises #UD. A processor without SGX1 raises #UD itself, among those checks, so the case counts
+//! hv's exits for ENCLS too (basic exit reason 60, in Stats' exits scope): two ENCLS, at leaves
+//! that take bits 62 and 63 of the bitmap, must each exit once and raise #UD. Where neither exits,
+//! the case skips, and its reason says whether ENCLS raised #UD, as without SGX1 (under KVM's
+//! nested VMX too, which reflects no ENCLS exit to a guest without SGX), or ran past its #UD
+//! checks, on a processor that has SGX1 but doesn't let hv intercept ENCLS. AMD's processors have
+//! no SGX.
 
 use hv_abi::diag::StatsScope;
 use hv_abi::hypercall::{CallCode, Control, Status};
@@ -25,7 +26,7 @@ const ENCLS_EXIT: usize = 60;
 const LEAVES: [u32; 2] = [62, 0xffff_ffff];
 
 pub fn run(h: &mut Harness) {
-    let what = "ENCLS exits to hv at every leaf, and hv raises #UD";
+    let what = "ENCLS at leaves 62 and FFFF_FFFFh exits to hv, and hv raises #UD";
     if x86::vmmcall() {
         h.skip(what, "AMD's and Hygon's processors have no SGX");
         return;
