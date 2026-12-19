@@ -120,7 +120,8 @@ jobs:
 
       # As it comes, with a second vCPU parked in L1, and with the EPT tables in memory that KVM
       # maps with 4 KiB pages. The selftest ends with a "Stale:" line, and exits with 1 when a round
-      # was stale, but also on a bad argument, so a run without that line failed.
+      # was stale, but also on a bad argument. Only a run whose line counts no stale round passes: a
+      # skip (exit 4: no VMX or EPT, or no access to /dev/kvm) fails the job too, as it ran nothing.
       - name: Run the selftest
         if: steps.runner.outputs.intel == 'true'
         env:
@@ -145,7 +146,7 @@ jobs:
             else
               result="failed ($status)"
             fi
-            if [[ $result != passed && $result != skipped ]]; then failed=1; fi
+            if [[ $result != passed ]]; then failed=1; fi
             echo "| $run | $result | $(sed -n 's/^Stale: //p' "$log") |" >>"$GITHUB_STEP_SUMMARY"
           done
           exit "$failed"

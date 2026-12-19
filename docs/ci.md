@@ -378,10 +378,11 @@ lane's runners whose KVM runs under Hyper-V ([testing](testing.md), "Stale trans
 upstream (#2322). Each of its jobs names its runner's CPU and the hypervisor below it, as the lane's jobs do. On an
 Intel runner, the job builds `tests/probes/kvm-stale-ept`'s KVM selftest in Ubuntu's `linux-source-<version>` for its
 kernel's version, and runs it three ways: as it comes, with a second vCPU parked in L1 (`-p`), and with its EPT tables
-in memory that KVM maps with 4 KiB pages (`-s anonymous`). A stale round fails the job, and so does a run that ends
-without the selftest's `Stale:` line, such as one given a bad argument. The job's summary gives each run's stale
-rounds, and its artifact keeps the runs' output, the kernel log's lines on Hyper-V and KVM, and KVM's parameters. An
-AMD job, whose KVM nests SVM, stops after naming its runner. The workflow runs on demand only, two jobs at a time and
-one run at a time, so dispatch it when the lane isn't running:
+in memory that KVM maps with 4 KiB pages (`-s anonymous`). Only a run whose final `Stale:` line counts no stale round
+passes: a stale round, a run without that line (a bad argument or an assertion), and a skip (no VMX or EPT, or no
+access to `/dev/kvm`) each fail the job. The job's summary gives each run's result and stale rounds, and its artifact
+keeps the runs' output, the kernel log's lines on Hyper-V and KVM, and KVM's parameters. An AMD job, whose KVM nests
+SVM, stops after naming its runner. The workflow runs on demand only, two jobs at a time and one run at a time, so
+dispatch it when the lane isn't running:
 `gh workflow run kvm-ept-repro.yml -f jobs=<4, 8, 12, 16 or 20> -f args='<more arguments>' -f trace=true`, where
 `trace` also records the runner's KVM MMU, and KVM's flushes through Hyper-V, over two short runs.
