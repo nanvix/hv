@@ -553,9 +553,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   for an idle VP the one that its last dispatch left there, is S15's (#2050). A dispatch holds the slot that its APIC
   bus names, and the bus that it hands its run is checked against its claim on the slot (hv-vp's
   `child::HeldBus`, #2195, vlapic-hv), and can't outlive the claim: it borrows the seal of the slot's APIC side,
-  which the slot takes back as it parks the VP, and parking a VP shut takes the side's mark, which the dispatch never
-  gets, since `Slot::create` gives it to its caller, in hv only the VP port's CreateVp (#2301). The dispatch's own
-  holds of the VP's APIC side (`latch::latch_hold`, `shown_cr8`,
+  which the slot takes back as it parks the VP, and parking a VP shut needs the side's mark, which the dispatch never
+  gets, since `Slot::create` gives it to its caller, and its only production caller is the VP port's CreateVp
+  (#2301). The dispatch's own holds of the VP's APIC side (`latch::latch_hold`, `shown_cr8`,
   `run_page_deadline`, and `finish_run`'s `apic::shut::unhalt`) and the run's steps reach the side, and send the
   VP's ICRs, only through that `HeldBus`, whose methods hand them the held slot's side and send within the bus's
   partition, and never the bus itself, whose fields are private (#2302): so every hold of the VP's

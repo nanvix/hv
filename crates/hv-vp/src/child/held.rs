@@ -32,8 +32,9 @@ verus! {
 /// or another partition. It borrows the claim's seal, the side's only one, rather than the claim,
 /// from which the dispatch takes the VP's record for the run, so the one that `dispatch` builds
 /// can't outlive the claim. The slot parks the VP only with the seal back in the claim
-/// (`Slot::park`), and parking one shut without it takes the side's mark (`Slot::park_shut`),
-/// which `Slot::create` gives its caller, in hv only the VP port's CreateVp, and never `dispatch`.
+/// (`Slot::park`), and parking one shut without it needs the side's mark (`Slot::park_shut`),
+/// which `dispatch` never gets: `Slot::create` gives it to its caller, and its only production
+/// caller is the VP port's CreateVp.
 pub struct HeldBus<'b, 'a, R, M: Records<R>, K: Kick> {
     bus: &'b ApicBus<'a, R, M, K>,
     // Only ghost code reads it, and plain builds erase ghost code.
