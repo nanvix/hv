@@ -162,12 +162,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     }
 
     /// The port `self` is `before` once a scan of partition `p`'s VPs held those of scan `t`: each
-    /// hold refreshed its VP's view from the side that it left (`refreshed_views`), and its entry's
-    /// mark, deadline and CR8, as `receive_addressed` does, and the port changed nothing else that
-    /// a spec reads. The frame leaves out the TSC rearm's scratch (`rearm_words`) and the CPUs'
-    /// paging features (`paging`), which only executable code reads, and which the scan doesn't
-    /// change either. Each hold found a side, which is never shut down: only the VP's record holds
-    /// a shutdown.
+    /// hold refreshed its VP's view from the side that it left (`refreshed_views`), as
+    /// `receive_addressed` does, and kept the rest of the VP's entry (`kept`) but its mark, deadline
+    /// and CR8. The hold refreshes those three too, but this frame doesn't state them: the port's
+    /// invariant (`wf`) ties them to the view where it needs them, for a VP that the lock holder
+    /// holds or that the port parked shut with a view that isn't stale (`entry_wf`). The
+    /// port changed nothing else that a spec reads. The frame leaves out the TSC rearm's scratch
+    /// (`rearm_words`) and the CPUs' paging features (`paging`), which only executable code reads,
+    /// and which the scan doesn't change either. Each hold found a side, which is never shut down:
+    /// only the VP's record holds a shutdown.
     pub open(in crate::vps) spec fn refreshing(&self, before: Self, p: nat, t: Scan) -> bool {
         &&& self.directory == before.directory
         &&& self.phases@ == before.phases@
