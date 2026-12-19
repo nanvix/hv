@@ -90,7 +90,10 @@ hv's fetch would look the same too. Without a transient read, the stop is unclas
 host, and investigated as a possible bug in hv. With one, the run breaks the platform assumption that all of hv's
 guarantees rest on, so hv's behavior in it isn't defined, and it counts as evidence neither way: it's the platform's,
 and it's run again on a quieter host. #2551's loaded runs of `svm-child-azurelinux` caught it twice, both with other
-agents' builds and Verus jobs beside the scenario's own.
+agents' builds and Verus jobs beside the scenario's own. Once hv logged what the rule needs (#2578, #2585), 10 more
+loaded runs on 2026-12-19, with the host's CPUs at 76 to 99%, below the earlier runs' steady 100%, had no stop at all.
+Four earlier stops, from before those logs, stay unclassified but consistent with the platform; #2589 keeps them, and
+classifies the next such stop if one recurs. #2590 seeks a reproducer without hv, for the layer below it.
 
 **QEMU's AMD IOMMU.** Since QEMU 10.2, `amd-iommu` translates an emulated device's DMA only with `dma-remap=on`, which
 xtask sets, and only once software has invalidated the device's device table entry (INVALIDATE_DEVTAB_ENTRY), which an
