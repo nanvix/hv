@@ -67,21 +67,25 @@ signature is a transient read: the same bytes, read twice a moment apart through
 once wrong and once right. A stop shows it in one of two ways:
 - hv stops with an unsupported root exit, `exit Unsupported { reason: <code> }` for an instruction exit, such as 124
   (an MSR exit) or 129 (VMMCALL), whose record (`the run gave up: the exit pipeline refused the exit; N bytes at RIP
-  ...`) shows bytes that aren't the root's instruction there, or none, and a read of the same bytes a moment later
-  gives the root's instruction, as #2551's probe showed;
+  ...`) shows bytes that aren't the root's instruction there, or none, and whose next line, hv's fetch of the same
+  bytes a moment later through the same walk and port (`the bytes at RIP a moment later: ... (they differ)`), gives
+  the root's instruction, as #2551's probe showed. hv fetches them again only in 64-bit mode, and compares them only
+  where the run fetched them for the exit; it logs the port's reason where the port refuses the second fetch;
 - hv takes an exception at code that can't raise it, such as a #UD at a valid instruction or a page fault from
-  executing zeros, and the bytes at RIP, read when the exception was taken and again a moment later, differ
-  ([#2570](https://github.com/nanvix/hv/issues/2570)).
+  executing zeros, and the bytes at RIP, which hv's report reads when it takes the exception and again a moment later
+  through the same mapping, in a page that nothing writes, such as hv's read-only text, differ (`bytes at RIP a moment
+  later: ... (they differ)`, with no second line on RIP's mapping; [#2570](https://github.com/nanvix/hv/issues/2570)).
 
 Bytes that aren't the instruction, or an exception at valid code, aren't the signature on their own. A stop whose log
 gives the fetch port's reason for refusing a read doesn't count as the platform's; nor does one whose bytes a write
-of the guest's could explain, since the root may rewrite an instruction between its exit and the fetch
+could explain: the root may rewrite an instruction between its exit and the fetch
 ([stability](architecture/svm-events-and-paging.md#instruction-lengths-and-operands-without-next-rip)), as Linux's
-`text_poke` does; and a regression in hv's fetch would look the same. Without a transient read, the stop is
-unclassified: it's run again on a quieter host, and investigated as a possible bug in hv. With one, the run breaks
-the platform assumption that all of hv's guarantees rest on, so hv's behavior in it isn't defined, and it counts as
-evidence neither way: it's the platform's, and it's run again on a quieter host. #2551's loaded runs of
-`svm-child-azurelinux` caught it twice, both with other agents' builds and Verus jobs beside the scenario's own.
+`text_poke` does, and hv's other CPUs run until hv stops them, after the exception's first read. A regression in
+hv's fetch would look the same too. Without a transient read, the stop is unclassified: it's run again on a quieter
+host, and investigated as a possible bug in hv. With one, the run breaks the platform assumption that all of hv's
+guarantees rest on, so hv's behavior in it isn't defined, and it counts as evidence neither way: it's the platform's,
+and it's run again on a quieter host. #2551's loaded runs of `svm-child-azurelinux` caught it twice, both with other
+agents' builds and Verus jobs beside the scenario's own.
 
 **QEMU's AMD IOMMU.** Since QEMU 10.2, `amd-iommu` translates an emulated device's DMA only with `dma-remap=on`, which
 xtask sets, and only once software has invalidated the device's device table entry (INVALIDATE_DEVTAB_ENTRY), which an
