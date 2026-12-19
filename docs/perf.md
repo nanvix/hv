@@ -211,16 +211,24 @@ ca295760f, the change on main at 7a135da1c. `child-smoke` now also counts the fl
 dispatches make (on VMX, INVVPIDs), and asserts that the narrowed rule skips the flush on a VP's unchanged return:
 the first VP's return to the bootstrap processor, after the second VP's runs there, takes none under VMX, where
 v0's shared VPID took one, and the test's dispatches flush 6 times in all, once wherever a VP runs on a CPU where it
-didn't run last, so the check fails if the count counts nothing. The lane hasn't run that assertion yet: its run,
-nested, is pending.
+didn't run last, so the check fails if the count counts nothing. Lane run 50456108373, nested too, ran that
+assertion at cc3ed5188, with `vmx-root-payloads` and `map-stress` on its two Intel jobs and `svm-child-smoke` on its
+four AMD jobs.
 
-- **What it shows.** Correctness, nested. Run 50426555337's two Intel jobs passed every VMX scenario and every image
-  scenario, among them `child-smoke` (before its count), `vmx-root-payloads`, `map-stress`, and the Linux
-  children's, but the non-blocking `child-linux-hv1` on the Xeon 6975P-C, which wasn't up in time there, as
-  [ci](ci.md#the-kvm-lane) records for that model. Its four AMD jobs, where children keep the shared tag, passed
-  their lists but one non-blocking scenario: `svm-child-azurelinux` passed on the EPYC 9V45 runner and failed on the
-  three EPYC 7763 ones with its firmware's DXE stack overflow under hv's dev build, as [ci](ci.md#the-kvm-lane)
-  records for those runners.
+- **What it shows.** Correctness, nested, and that hv skips the INVVPID on a VP's unchanged return. Run 50456108373's
+  two Intel jobs, a Xeon Platinum 8573C runner under Hyper-V and a Xeon 6975P-C runner under KVM, passed
+  `child-smoke` with its count, `vmx-root-payloads` and `map-stress`: on both, the first VP's return to the bootstrap
+  processor flushed its VP tag 0 times, and the test's dispatches flushed VP tags 6 times. Its four AMD jobs, two
+  EPYC 7763 and two EPYC 9V74 runners under Hyper-V, passed `svm-child-smoke`, which logs the same line without
+  checking it: under the shared tag, that return flushed the tag once, as v0's rule does, and the test's dispatches 4
+  times, one more than under QEMU's TCG, which skips the second VP's #DB delivery loop (`delivery_loop`); each of the
+  test's stages has a new binding, so its first dispatch flushes the shared tag. Run 50426555337's two Intel jobs
+  passed every VMX scenario and every image scenario, among them `child-smoke` (before its count),
+  `vmx-root-payloads`, `map-stress`, and the Linux children's, but the non-blocking `child-linux-hv1` on the Xeon
+  6975P-C, which wasn't up in time there, as [ci](ci.md#the-kvm-lane) records for that model. Its four AMD jobs,
+  where children keep the shared tag, passed their lists but one non-blocking scenario: `svm-child-azurelinux` passed
+  on the EPYC 9V45 runner and failed on the three EPYC 7763 ones with its firmware's DXE stack overflow under hv's
+  dev build, as [ci](ci.md#the-kvm-lane) records for those runners.
 - **What it can't say.** The count shows only that hv skips an INVVPID, not what that saves nor what the CPUs' TLBs
   keep. KVM's nesting runs all of an L1 vCPU's L2 VPIDs under one VPID of its own (`vpid02`), flushes it whenever
   the L2 VPID changes, and emulates INVVPID by flushing it whole, so a nested run neither saves the invalidations
