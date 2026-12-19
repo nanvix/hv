@@ -461,10 +461,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     hv-hwspec's `vpids_within` lemmas tie it to VMX's combined mappings through fills, evictions, INVVPID, and
     INVEPT. Under VMX, CreateVp gives each VP a tag of its own, `tags::own_vp_tag(p, i)`, a formula that gives no two
     VP indices of a partition the same tag (`tags::proofs::lemma_own_apart`); that CreateVp gives each VP its
-    formula's tag is tested and argued, not proven, since `build`'s contract doesn't name it. SVM's VPs share the
-    children's tag. hv-vp's dispatch flushes the VP's tag where the VP ran elsewhere since its last run on the CPU,
-    its registers were set, or a remote TLB flush marked it stale, and under the shared tag also where another VP
-    ran on the CPU last (`Binding::stale`, with the mark that the dispatch takes from the VP directory,
+    formula's tag is tested and argued, not proven, since `build`'s contract doesn't name it (#2584). SVM's VPs share
+    the children's tag. hv-vp's dispatch flushes the VP's tag where the VP ran elsewhere since its last run on the
+    CPU, its registers were set, or a remote TLB flush marked it stale, and under the shared tag also where another
+    VP ran on the CPU last (`Binding::stale`, with the mark that the dispatch takes from the VP directory,
     `Directory::take_stale`, as hv-spec's `fresh` drops the VP from `stale`; the flush that marks it, kicks its CPU
     and waits, `Directory::flush`, is tested, not proven, against hv-spec's `flushed`, until #2231), and also where
     a stage B VP's latched INIT applied, even on the same CPU, since INIT leaves the VP's record with no CPU whose
@@ -475,21 +475,21 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     condition, another VP's run since, is the guests' correctness rather than T4's isolation: a partition's VPs
     share its EPT, so a VP that skipped that flush would see another VP's guest-linear translations. That
     `Binding::stale` is the right rule stays argued, not proven (#2386): that a VP keeps its tag for its life, since
-    only CreateVp sets a child's tag (a per-slot ghost tag through the slot protocol would prove it), so a CPU's
-    translations under a VP's own tag are that VP's, that a CPU's binding names the last VP that entered under the
-    shared tag there, that every call that sets a VP's registers clears its `last_cpu`, and that nothing else enters
-    under a tag between two dispatches. Those relate each CPU's translations to every VP's record, so proving them
-    needs a per-CPU ghost record of the VPs whose translations the CPU holds, kept through the slots' run-owner
+    only CreateVp sets a child's tag (a per-slot ghost tag through the slot protocol would prove it, #2584), so a
+    CPU's translations under a VP's own tag are that VP's, that a CPU's binding names the last VP that entered under
+    the shared tag there, that every call that sets a VP's registers clears its `last_cpu`, and that nothing else
+    enters under a tag between two dispatches. Those relate each CPU's translations to every VP's record, so proving
+    them needs a per-CPU ghost record of the VPs whose translations the CPU holds, kept through the slots' run-owner
     protocol. hv-hwspec's combined mappings carry no VP identity either, so the model can't tell two VPs under one
     VPID apart. When a VP's own tag passes to another VP, each CPU drops its old translations under the tag and the
     nested root before the new VP uses them there: a VP created again in its slot flushes the tag on each CPU at its
     first dispatch there, since its new record's `last_cpu` is none (the flush, given that, is proven; that CreateVp
-    leaves `last_cpu` none is tested and argued, since `build`'s contract doesn't name it), and another partition's
-    VPs use theirs only under their own nested root, which hv reuses only after the retire protocol has purged it
-    from every CPU, as for any EPT root. That's the form in which T4's clause, that VPID tags are reused only after
-    every CPU has invalidated them, holds for VPIDs. A mistake in the flush rule could confuse only one partition's
-    VPs about their own memory, never break isolation, since the EPT root keeps partitions apart, those whose VPs
-    share VPIDs included (world-switch).
+    leaves `last_cpu` none is tested and argued, since `build`'s contract doesn't name it, #2584), and another
+    partition's VPs use theirs only under their own nested root, which hv reuses only after the retire protocol has
+    purged it from every CPU, as for any EPT root. That's the form in which T4's clause, that VPID tags are reused
+    only after every CPU has invalidated them, holds for VPIDs. A mistake in the flush rule could confuse only one
+    partition's VPs about their own memory, never break isolation, since the EPT root keeps partitions apart, those
+    whose VPs share VPIDs included (world-switch).
   - That a shootdown's wait ends rests on NMI delivery and trusted kick glue; liveness is out of scope.
 
 ## T5: interrupt isolation
