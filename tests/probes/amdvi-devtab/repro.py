@@ -27,17 +27,17 @@ IO_PAGE_FAULT event. From 10.2 on, QEMU does so only in the second run (nanvix/h
 10.2.1, 11.1.0, and 11.2.0-rc0): in the first, edu writes 0x10000 and 0x11000 untranslated, and the
 event log stays empty.
 
-Usage, with Python 3 and its standard library alone:
+Usage, with Python 3.8 or later (`python3`, or `py -3` on Windows) and its standard library alone:
 
     python3 repro.py [--qemu <qemu-system-x86_64>] [--dma-remap auto|on|off] [--trace <dir>]
 
 The QEMU needs the qtest accelerator, which QEMU builds by default, but which some distributions'
 packages leave out, Ubuntu 26.04's and Fedora 43's among them. The script exits with 0 if both runs
-behave as 48882 specifies, 1 if only the second one does (the issue), and 2 otherwise.
-`--dma-remap auto`, the default, sets `dma-remap=on` if the QEMU has the option, which QEMU added
-in 10.2, and leaves it out otherwise. `--trace` writes each run's qtest commands to a file in <dir>:
-QEMU with the options that the script prints, and `-qtest stdio` in place of its socket, replays
-them, and keeps running after the last one.
+behave as 48882 specifies, 1 if only the second one does (the issue), and 2 otherwise, a failure of
+the script's own included. `--dma-remap auto`, the default, sets `dma-remap=on` if the QEMU has the
+option, which QEMU added in 10.2, and leaves it out otherwise. `--trace` writes each run's qtest
+commands to a file in <dir>: QEMU with the options that the script prints, and `-qtest stdio` in
+place of its socket, replays them, and keeps running after the last one.
 """
 
 import argparse
@@ -46,6 +46,7 @@ import socket
 import subprocess
 import sys
 import threading
+import traceback
 
 TIMEOUT = 60
 
@@ -111,6 +112,7 @@ class Qemu:
         self.commands = []
         self.output = []
         self.sock = None
+        self.replies = None
         listener = socket.create_server(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         self.process = subprocess.Popen(
@@ -148,6 +150,8 @@ class Qemu:
             self.output.append(line.decode(errors="replace").rstrip())
 
     def close(self):
+        if self.replies:
+            self.replies.close()
         if self.sock:
             self.sock.close()
         if self.process.poll() is None:
@@ -352,7 +356,11 @@ def options(qemu, dma_remap):
     iommu = "amd-iommu,intremap=off"
     if dma_remap == "auto":
         properties = subprocess.run(
-            [qemu, "-device", "amd-iommu,help"], capture_output=True, text=True, timeout=TIMEOUT
+            [qemu, "-device", "amd-iommu,help"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=TIMEOUT,
         )
         dma_remap = "on" if "dma-remap" in properties.stdout + properties.stderr else None
     if dma_remap:
@@ -370,10 +378,17 @@ def main():
     parser.add_argument("--dma-remap", choices=["auto", "on", "off"], default="auto")
     parser.add_argument("--trace", metavar="DIR", help="where to write each run's qtest commands")
     args = parser.parse_args()
+    # QEMU's messages, which the script prints, may hold characters that stdout can't encode.
+    sys.stdout.reconfigure(errors="backslashreplace")
 
     try:
         version = subprocess.run(
-            [args.qemu, "--version"], capture_output=True, text=True, timeout=TIMEOUT, check=True
+            [args.qemu, "--version"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=TIMEOUT,
+            check=True,
         ).stdout.splitlines()[0]
         qemu_options = options(args.qemu, args.dma_remap)
         print(f"QEMU: {version}")
@@ -384,6 +399,11 @@ def main():
         with_devtab = run(args.qemu, qemu_options, True, args.trace, 2)
     except (Failure, OSError, subprocess.SubprocessError) as error:
         print(f"Failed: {error}")
+        return 2
+    # Python exits with 1, the issue's status, on an exception that nothing catches.
+    except Exception:
+        traceback.print_exc()
+        print("Failed: the script itself failed")
         return 2
     if alone and with_devtab:
         print(
