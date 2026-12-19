@@ -117,11 +117,14 @@ impl Binding {
     /// root before the new VP uses them there: for a nested root that another partition had, the
     /// retire protocol's purge did so on every CPU before hv reused the root (T4); for a VP created
     /// again in the slot, whose `last_cpu` is none, its first dispatch on each CPU flushes the tag
-    /// there before it enters. CreateVp's tags (`tags`) meet those: no two VPs of a partition take
-    /// the same one (`tags::proofs::lemma_own_apart`, proven); a VP keeps its tag for its life,
-    /// since only CreateVp's `vps::blocks::child_block` sets a child's tag and hv-virt's specs keep
-    /// it through every other change to the block and every entry (argued, not proven: a per-slot
-    /// ghost tag through the slot protocol would prove it); and a new record's `last_cpu` is none.
+    /// there before it enters. CreateVp's tags (`tags`) meet those by construction, which is tested
+    /// and argued, not proven: CreateVp's `vps::regs::build` gives VP `i` of partition `p` the tag
+    /// `tags::own_vp_tag(p, i)`, which `tags::proofs::lemma_own_apart` proves no other VP index of
+    /// the partition maps to, and a new record whose `last_cpu` is none, though `build`'s contract
+    /// names neither; and a VP keeps its tag for its life, since only CreateVp's
+    /// `vps::blocks::child_block` sets a child's tag and hv-virt's specs keep it through every
+    /// other change to the block and every entry. Naming both in `build`'s contract, and a
+    /// per-slot ghost tag through the slot protocol, would prove them.
     pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool, own: bool) -> (s: bool)
         ensures
             s == (marked || !(last_cpu == Some(self.cpu) && (own || self.last == Some(key)))),

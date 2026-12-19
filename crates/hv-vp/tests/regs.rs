@@ -320,6 +320,10 @@ fn a_new_vp_reads_its_reset_state() {
     assert_eq!(rec.run_page, [7, 8]);
     assert_eq!(rec.redo, None);
     assert_eq!(rec.block.vp_tag(), own_vp_tag(1, 5));
+    assert_eq!(
+        rec.last_cpu, None,
+        "no CPU's translations under the tag are current for a new VP"
+    );
 }
 
 /// What a record reads, by name, for each register that INIT writes, and for two that it keeps.
