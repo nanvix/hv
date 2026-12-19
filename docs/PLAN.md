@@ -523,8 +523,8 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     architectural LBRs, and HDC stay hidden (owner, 2026-12-02);
   - CR accesses, GETSEC, and INVD, which hv runs as WBINVD, since INVD would also discard hv's dirty cache lines.
     hv never intercepts the root's WBINVD, on any platform (`root-vmx`). The root's ENCLS, untrapped in v0 since SGX
-    is hidden from the root (owner, 2026-12-02), exits wherever the processor allows ENCLS exiting, and hv answers
-    every leaf with #UD (`perf-hardening`, #2400).
+    is hidden from the root (owner, 2026-12-02), is set to exit at every leaf wherever the processor allows ENCLS
+    exiting, and hv answers each exit with #UD (`perf-hardening`, #2400).
 - **CR0.PE and CR0.PG belong to hv** on every machine, not only under nesting (2026-12-02, #684). Through the CR0
   guest/host mask, only a MOV to CR0 that toggles one of them exits, and so does an LMSW that sets PE. hv applies
   the write as the processor would, to CR0 and EFER.LMA, and the IA-32e-mode entry control follows LMA (#623). It
