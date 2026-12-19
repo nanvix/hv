@@ -12,7 +12,7 @@ use crate::apic::send::Receipt;
 use crate::directory::interrupt::{Outcome, Route};
 use crate::directory::ipi::spec::bits;
 use crate::directory::slot::Received;
-use crate::directory::slot::scan::spec::{held, sourced_entries};
+use crate::directory::slot::scan::spec::{formed, held, sourced_entries};
 use crate::directory::{MAX_VPS, Records};
 use crate::record::Record;
 use crate::vps::spec::sealed;
@@ -59,8 +59,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     }
 
     /// What the hold of VP `i` of partition `p` along `route` gave, `h` (`Slot::assert_at`): the
-    /// hold of the side whose history the VP's slot keeps, with its events' sources, and, if the
-    /// port's seal of the side is sealed, a side that kept the port's mark at the hold's start.
+    /// hold of the side whose history the VP's slot keeps, with its events' sources, a side at the
+    /// hold's start that any VP reads back once it overlays it (`formed`), and, if the port's seal of
+    /// the side is sealed, one that kept the port's mark.
     pub open(super) spec fn member_held(&self, p: nat, route: Route, i: nat, h: Held) -> bool {
         let e = self.entry(p, i);
         &&& held(
@@ -72,6 +73,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             h.pin,
         )
         &&& sourced_entries(h.entries, p)
+        &&& formed(h.entries)
         &&& sealed(e.seal@) ==> keeps(e.mark@.value(), h.entries.0.value()->Some_0)
     }
 

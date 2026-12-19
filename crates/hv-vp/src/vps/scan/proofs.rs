@@ -11,7 +11,7 @@ use super::{Held, Scan};
 use crate::apic::history::keeps;
 use crate::directory::interrupt::{Outcome, Route};
 use crate::directory::ipi::spec::{bits, reported};
-use crate::directory::slot::scan::spec::{held, sourced_entries};
+use crate::directory::slot::scan::spec::{formed, held, sourced_entries};
 use crate::directory::spec::key;
 use crate::directory::{MAX_VPS, Records};
 use crate::record::Record;
@@ -130,6 +130,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 h.pin,
             ),
             sourced_entries(h.entries, p),
+            formed(h.entries),
             (self.entry(p, i).seal@ matches Some(s) && s.value()) ==> (
             h.entries.0.value() matches Some(b) && keeps(self.entry(p, i).mark@.value(), b)),
             after.empty_destination == (before.empty_destination && h.receipt is NotNamed),
