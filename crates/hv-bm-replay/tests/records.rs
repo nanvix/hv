@@ -58,13 +58,13 @@ fn replays_a_boot_of_hv_under_qemu() {
     let census = Census {
         frames: 0x1000_0000,
         span: 0x10_0000,
-        hv: 0x532d,
-        root: 0x1_a697,
+        hv: 0x6560,
+        root: 0x1_9464,
         reserved: 0xffe_063c,
         bound: 0x10_0000,
         pool: PoolSize {
-            capacity: 0x69a,
-            bytes: 0x34d7,
+            capacity: 0x651,
+            bytes: 0x328f,
         },
     };
     assert_eq!(replay.census, Some(census));

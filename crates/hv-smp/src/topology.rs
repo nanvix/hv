@@ -11,9 +11,12 @@
 //! same as no SMT. Then only the bootstrap processor runs a root vCPU, and every other CPU stays
 //! parked: the rule fails closed.
 //!
+//! With SMT on, which takes `hv.toml`'s explicit opt-in, every CPU runs a root vCPU, whatever the
+//! topology ([`runs_root_smt`]).
+//!
 //! hv runs on the bootstrap processor and the MADT's enabled processors, as many as it has room
-//! for: those that run root vCPUs first, so that a full list leaves out parked threads before
-//! root vCPUs ([`list`]).
+//! for: those that run root vCPUs with SMT off first, so that a full list leaves out the other
+//! threads, parked or, with SMT on, running root vCPUs too, before those ([`list`]).
 
 use core::fmt;
 
@@ -88,6 +91,26 @@ pub fn runs_root_with(id: u32, bsp: u32, thread_bits: Option<u32>) -> (root: boo
         Some(bits) => runs_root(id, bsp, bits),
         None => id == bsp,
     }
+}
+
+/// Whether the CPU whose x2APIC ID is `id` runs a root vCPU, where the bootstrap processor's ID is
+/// `bsp`, `thread_bits` are [`thread_bits_from_cpuid`]'s, if CPUID gives them, and `smt` says
+/// whether SMT is on: with SMT off, [`runs_root_with`]'s rule, so no two CPUs that may be threads
+/// of one core both run one; with SMT on, every CPU.
+pub fn runs_root_smt(id: u32, bsp: u32, thread_bits: Option<u32>, smt: bool) -> (root: bool)
+    requires
+        thread_bits matches Some(bits) ==> bits < 32,
+    ensures
+        root == spec::runs_root_smt(id, bsp, thread_bits, smt),
+        root && !smt ==> forall|other: u32|
+            #![trigger spec::runs_root_smt(other, bsp, thread_bits, smt)]
+            spec::runs_root_smt(other, bsp, thread_bits, smt) && spec::may_share_core(
+                other,
+                id,
+                thread_bits,
+            ) ==> other == id,
+{
+    smt || runs_root_with(id, bsp, thread_bits)
 }
 
 /// The x2APIC ID of the processor whose CPUID gives these registers (SDM Vol. 2A, CPUID): leaf

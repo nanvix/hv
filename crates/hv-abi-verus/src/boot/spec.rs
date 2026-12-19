@@ -48,4 +48,7 @@ pub struct ExRootPayloads(hv_abi::boot::RootPayloads);
 #[verifier::external_type_specification]
 pub struct ExUnsafeSettings(hv_abi::boot::UnsafeSettings);
 
+#[verifier::external_type_specification]
+pub struct ExSettings(hv_abi::boot::Settings);
+
 } // verus!

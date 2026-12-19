@@ -29,7 +29,7 @@ use core::str;
 
 use hv_abi::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, HvMemory, MemoryMap, PAGE_SIZE,
-    PhysRange, RootPayloads, UnsafeSettings,
+    PhysRange, RootPayloads, Settings, UnsafeSettings,
 };
 use hv_bm_format::prevlog::{self, Prevlog};
 use hvloader_core::config::{self, Config, Stage};
@@ -335,6 +335,10 @@ fn boot_hv(
             } else {
                 0
             },
+            reserved: 0,
+        },
+        settings: Settings {
+            flags: if config.hv.smt { Settings::SMT } else { 0 },
             reserved: 0,
         },
     };
