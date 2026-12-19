@@ -150,7 +150,9 @@ no cookie. Anywhere else it must create one, or it refuses to start the VMM: on 
 offline but may come back (`off`), it can't, since Linux creates cookies only while siblings are online. The root
 reads `notsupported` with hv's SMT off because Linux, since 6.9, counts a core's threads from the APIC IDs that the
 MADT lists, one per core then. An older kernel counts them from CPUID, so on a processor with SMT it reads `on`, and
-hvctl refuses every VMM there.
+hvctl refuses every VMM there. With SMT on (with #2599), the root reads `notsupported` only where no core has two
+threads: hv turns SMT on only where CPUID gives the bits of the x2APIC ID that number a core's threads, and the root's
+kernel, which reads the same CPUID, counts each core's threads by them.
 
 ## Restarts
 
