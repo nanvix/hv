@@ -3421,3 +3421,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 }
 
 } // verus!
+
+// Last in the crate, so that Verus orders the declarations that the port's other proofs share as
+// it did before the scan: the order perturbs those proofs (#2487).
+pub mod scan;
