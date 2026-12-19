@@ -288,10 +288,11 @@ new VP its slot's VPID and a record that's current on no CPU, and the slots' run
 a VP's state only under that VPID, which a dispatch's run keeps from each of its entries to the next; that each
 entry itself runs under it rests on the virtualization interface's specs of what the run sets in the control block
 before it, which no assertion checks. The calls that set a VP's registers or state from outside are proven to leave
-its record current on no CPU, so that its next dispatch on any CPU flushes its VPID. That the rule catches every VP
-whose translations on the CPU under its tag aren't its own and current is argued, not proven: it relates each CPU's
-translations to every VP's record, which needs a per-CPU ghost record kept through the slots' run-owner protocol,
-and a mistake there could only confuse one partition's VPs about their own memory
+its record current on no CPU, so that its next dispatch on any CPU flushes its VPID, but for a write of hv's own
+PIC-origin register, which changes no paging state. That the rule catches every VP whose translations on the CPU
+under its tag aren't its own and current is argued, not proven: it relates each CPU's translations to every VP's
+record, which needs a per-CPU ghost record kept through the slots' run-owner protocol, and a mistake there could only
+confuse one partition's VPs about their own memory
 ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
 
 VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table
