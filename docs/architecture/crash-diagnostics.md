@@ -89,14 +89,15 @@ hv: error: bytes at RIP a moment later: 0f 0b c3 cc cc cc cc cc 48 81 ec a8 00 0
 ```
 
 The handler walks hv's own page tables for RIP with hv-paging's verified index and decode of their entries, and reads
-each table through the direct map only where its frame lies in the boot pool, which hv takes its tables from. It
-reads the bytes through hv's own mapping of RIP, and only as far as the tables map them; where they don't map RIP, as
-after a jump to 0, the report says at which level the walk found no entry, and reads none, and where the walk reaches a
-table outside the boot pool, it says at which level (`the walk of RIP ... leaves the boot pool`), and reads none
-either. Bytes that differ between the two reads, through the same translation, in a page that nothing writes, such as
-hv's read-only text, show that the platform below hv showed hv other bytes for a moment ([testing](../testing.md),
-"Wrong reads under nested WHPX"). Elsewhere, another CPU may have written them in between, since the first read comes
-before hv stops the other CPUs.
+each table through `memory::virt` only where its frame lies in the boot pool, which hv takes its tables from, and
+which `memory::virt` reaches at its identity address on the boot loader's tables and through the direct map on hv's
+own. It reads the bytes through hv's own mapping of RIP, and only as far as the tables map them; where they don't map
+RIP, as after a jump to 0, the report says at which level the walk found no entry, and reads none, and where the walk
+reaches a table outside the boot pool, it says at which level (`the walk of RIP ... leaves the boot pool`), and reads
+none either. Bytes that differ between the two reads, through the same translation, in a page that nothing writes,
+such as hv's read-only text, show that the platform below hv showed hv other bytes for a moment
+([testing](../testing.md), "Wrong reads under nested WHPX"). Elsewhere, another CPU may have written them in between,
+since the first read comes before hv stops the other CPUs.
 
 A fault while the handler reads them, which a wrong read of hv's own tables could cause, doesn't recur: each CPU
 marks the exception whose bytes it reads, and an exception that comes meanwhile skips the reads. hv then stops for the

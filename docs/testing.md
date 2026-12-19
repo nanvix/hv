@@ -70,7 +70,12 @@ once wrong and once right. A stop shows it in one of two ways:
   ...`) shows bytes that aren't the root's instruction there, or none, and whose next line, hv's fetch of the same
   bytes a moment later through the same walk and port (`the bytes at RIP a moment later: ... (they differ)`), gives
   the root's instruction, as #2551's probe showed. hv fetches them again only in 64-bit mode, and compares them only
-  where the run fetched them for the exit; it logs the port's reason where the port refuses the second fetch;
+  where the run fetched them for the exit; it logs the port's reason where the port refuses the second fetch. For
+  each of the two fetches, it also logs RIP's guest-physical address, whether the translation denies the fetch, and
+  the fetch's own reads, in order, page-table entries included (`the run's fetch: ...; its reads: ...` and `the
+  re-read: ...`). So the log shows whether both went through the same translation, the same addresses and
+  page-table words, and other words only at RIP, and a word that changed within one fetch shows as two words at one
+  address;
 - hv takes an exception at code that can't raise it, such as a #UD at a valid instruction or a page fault from
   executing zeros, and the bytes at RIP, which hv's report reads when it takes the exception and again a moment later
   through the same mapping, in a page that nothing writes, such as hv's read-only text, differ (`bytes at RIP a moment
