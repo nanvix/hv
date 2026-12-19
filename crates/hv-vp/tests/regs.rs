@@ -84,10 +84,6 @@ impl Blocks<Block> for Heap {
         }
     }
 
-    fn own_tags() -> bool {
-        true
-    }
-
     fn read_root(_: u64, _: &mut Page) {
         unreachable!()
     }

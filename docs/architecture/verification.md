@@ -281,14 +281,16 @@ hv reuses only after the retire protocol has purged it from every CPU, as for an
 T4's clause, that VPID tags are reused only after every CPU has invalidated them, holds for VPIDs. hv-virt's
 `Processor::linear` tracks the VP tags under which each CPU may cache guest-linear translations, as `cached` tracks
 nested roots, and hv-hwspec's `vpids_within` lemmas tie it to VMX's combined mappings. hv-vp's dispatch is proven to
-enter a VP with its tag dropped from `linear` wherever the flush rule finds the VP stale, the VPID formula to give
-no two VPs of a partition the same VPID, and CreateVp to build each VP's record current on no CPU, and with its
-formula's VPID once it's told that VPs take VPIDs of their own (under VMX, the backend's constant tells it so, by
-construction); that the VP keeps that VPID for its life is tested and argued, not proven (#2584). That the rule
-catches every VP whose translations on the CPU under its tag aren't its own and current is argued, not proven: it
-relates each CPU's translations to every VP's record, which needs a per-CPU ghost record kept through the slots'
-run-owner protocol, and a mistake there could only confuse one partition's VPs about their own memory
-([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
+enter a VP with its tag dropped from `linear` wherever the flush rule finds the VP stale, and the VP directory to
+keep each VP's VPID for its life, the formula's, which no other VP of its partition has, once the directory is told
+that VPs take VPIDs of their own (under VMX, the backend's constant tells it so, by construction): CreateVp gives a
+new VP its slot's VPID and a record that's current on no CPU, and the slots' run-owner protocol parks and hands out
+a VP's state only under that VPID, which a dispatch's run keeps from each of its entries to the next; that each
+entry itself runs under it rests on the virtualization interface's specs of what the run sets in the control block
+before it, which no assertion checks. That the rule catches every VP whose translations on the CPU under its tag
+aren't its own and current is argued, not proven: it relates each CPU's translations to every VP's record, which
+needs a per-CPU ghost record kept through the slots' run-owner protocol, and a mistake there could only confuse one
+partition's VPs about their own memory ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
 
 VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table
 write, not only once a whole hide or reveal is done: in every intermediate state, whatever a unit may walk or cache

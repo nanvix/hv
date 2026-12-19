@@ -788,9 +788,10 @@ fn release_frames(frames: &mut Frames, p: u16, fs: [u64; 4])
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
     /// The port over `directory`, whose partitions and VPs are none, for the partition slots below
-    /// `capacity`. `M` deems a record parked when it can be an idle VP's that hv's CPUs may run,
-    /// it reaches its areas, and its XSAVE state is one that the CPUs load (`Record::parkable`),
-    /// as DispatchVp requires. The VP states that hv can enter a VP in are those that processors
+    /// `capacity`. `M` deems a record parked in a slot when it can be an idle VP's that hv's CPUs
+    /// may run, it reaches its areas, its XSAVE state is one that the CPUs load
+    /// (`Record::parkable`), and it carries the slot's VP tag (`Record::parked_under`), as
+    /// DispatchVp requires. The VP states that hv can enter a VP in are those that processors
     /// `P` with entry capabilities `caps` accept, and whose switched MSRs the directory's CPUs take
     /// by its rules (`record::spec::enterable`, `Directory::rules`): the children's CPUs' shared
     /// capabilities, and the rules that hv fixes when it starts the directory, which DispatchVp
@@ -807,7 +808,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             directory.cpus() <= MAX_CPUS,
             directory.rules().star_low_reserved == abi::star_low_reserved(),
             capacity <= directory.len(),
-            forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps()),
+            forall|t: nat, r: Record<B>| #[trigger]
+                M::parked(t, r) == r.parked_under::<M>(M::caps(), t),
         ensures
             c.wf(),
             c.held() is None,
@@ -1235,7 +1237,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     closed spec fn shut_claim(&self, p: nat, i: nat, c: Claim<Record<B>, M>) -> bool {
         &&& self.present(p, i)
         &&& self.entry(p, i).slot.owns(c)
-        &&& M::parked(c.record())
+        &&& M::parked(self.entry(p, i).slot.tag(), c.record())
         &&& c.sealed() is Some
     }
 
@@ -1612,6 +1614,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 && j < self.tops@[q2 as int] by {
                 assert(before.present(q2, j));
             }
+            Self::lemma_keeps_writers_kept(before, *self);
         }
     }
 
@@ -1887,7 +1890,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             regs::build::<B, M>(
                 block_at,
                 nested_root,
-                M::own_tags(),
+                self.directory.own_tags(),
                 p,
                 i,
                 run_page,

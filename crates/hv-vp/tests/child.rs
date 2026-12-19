@@ -35,6 +35,7 @@ use hv_vp::exits::MsrRules;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use hv_vp::root::complete;
+use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::policy::{Limits, RESET_LIMITS};
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
@@ -241,8 +242,10 @@ impl<'a> Hv<'a> {
     /// host.
     fn parts(&self) -> (&'a Directory<Record<Block>, Heap>, &'a Kicks) {
         let (own, kicks) = *self.own.get_or_init(|| {
+            // Its slots take the children's shared tag, which the tests' records carry
+            // (`block`) unless a test gives one a tag of its own.
             let directory: &'static Directory<Record<Block>, Heap> =
-                Box::leak(Box::new(Directory::new(1, 1, RULES)));
+                Box::leak(Box::new(Directory::new(1, 1, RULES, false)));
             (directory, Box::leak(Box::new(Kicks::default())))
         });
         (self.bus.unwrap_or(own), kicks)
@@ -2055,22 +2058,36 @@ impl Records<Record<Block>> for Heap {
 }
 
 /// A directory of one partition, whose VP 0 is idle, with a new child's record and `vp` done to it
-/// in setup.
+/// in setup. Its slots take VP tags of their own if VP 0's record has one, as the slots that
+/// CreateVp fills have the kind of tag that its records carry.
 fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
-    let dir = Directory::new(1, 8, RULES);
-    add(&dir, 0, vp);
+    let mut rec = record();
+    vp(&mut rec);
+    let dir = Directory::new(1, 8, RULES, rec.block.vp_tag() != CHILD_VP_TAG);
+    park(&dir, 0, rec);
     dir
 }
 
 /// Adds VP `i` of partition 0 to `dir`, idle, with a new child's record and `vp` done to it in
 /// setup.
 fn add(dir: &Directory<Record<Block>, Heap>, i: u64, vp: impl FnOnce(&mut Record<Block>)) {
+    let mut rec = record();
+    vp(&mut rec);
+    park(dir, i, rec);
+}
+
+/// Parks `rec` as VP `i` of partition 0 of `dir`, idle, in a new frame. The record must carry its
+/// slot's VP tag, which the slot's park requires, though plain builds don't check it.
+fn park(dir: &Directory<Record<Block>, Heap>, i: u64, rec: Record<Block>) {
+    assert_eq!(
+        rec.block.vp_tag(),
+        child_vp_tag(dir.own_tags(), 0, i as u32),
+        "VP {i}'s record carries its slot's tag"
+    );
     let layout = Layout::from_size_align(size_of::<Record<Block>>().max(4096), 4096).unwrap();
     // SAFETY: the layout has a nonzero size.
     let frame = unsafe { alloc(layout) } as *mut Record<Block>;
     assert!(!frame.is_null());
-    let mut rec = record();
-    vp(&mut rec);
     // SAFETY: the frame is new, and large and aligned enough for a record, which the test leaks.
     unsafe { frame.write(rec) };
     let slot = dir.slot(0, i);

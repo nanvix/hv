@@ -41,7 +41,7 @@ fn create_marked(slot: &Slot<u64, Frames>, frame: u64) -> Created<u64, Frames> {
 
 #[test]
 fn new_slots_are_empty() {
-    let s = slots::<u64, Frames>(3, Ghost::assume_new());
+    let s = slots::<u64, Frames>(3, Ghost::assume_new(), Ghost::assume_new());
     assert_eq!(s.len(), 3);
     assert!(
         s.iter()
@@ -51,7 +51,7 @@ fn new_slots_are_empty() {
 
 #[test]
 fn a_vp_in_setup_belongs_to_its_creator_until_it_parks_it() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let mut vp = create(&s[0], frame());
     *vp.get_mut() = 42;
     assert_eq!(s[0].hold(0).err(), Some(Observed::Setup));
@@ -65,7 +65,7 @@ fn a_vp_in_setup_belongs_to_its_creator_until_it_parks_it() {
 
 #[test]
 fn a_running_vp_is_refused_until_its_cpu_parks_it() {
-    let s = slots::<u64, Frames>(2, Ghost::assume_new());
+    let s = slots::<u64, Frames>(2, Ghost::assume_new(), Ghost::assume_new());
     s[0].park(create(&s[0], frame()));
     let running = s[0].run(s[0].hold(0).ok().unwrap(), 5);
     assert_eq!(s[0].hold(0).err(), Some(Observed::Running { cpu: 5 }));
@@ -77,7 +77,7 @@ fn a_running_vp_is_refused_until_its_cpu_parks_it() {
 
 #[test]
 fn a_shut_down_vp_comes_back_only_to_its_tokens_holder() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     s[0].park(create(&s[0], frame()));
     let mut vp = s[0].hold(0).ok().unwrap();
     *vp.get_mut() = 7;
@@ -95,7 +95,7 @@ fn a_shut_down_vp_comes_back_only_to_its_tokens_holder() {
 
 #[test]
 fn a_caller_waits_for_a_vp_that_its_own_cpu_seems_to_run() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     s[0].park(create(&s[0], frame()));
     let running = s[0].run(s[0].hold(0).ok().unwrap(), 3);
     std::thread::scope(|scope| {
@@ -112,7 +112,7 @@ fn a_caller_waits_for_a_vp_that_its_own_cpu_seems_to_run() {
 
 #[test]
 fn a_new_vp_counts_its_dispatches_from_zero() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let zero = Stats {
         dispatches: 0,
         vmm_exits: 0,
@@ -136,7 +136,7 @@ fn a_new_vp_counts_its_dispatches_from_zero() {
 
 #[test]
 fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let none = Events {
         nmi: false,
         interrupt: None,
@@ -175,7 +175,7 @@ fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
 
 #[test]
 fn vector_2_asserts_and_takes_the_nmi() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let none = Events {
         nmi: false,
         interrupt: None,
@@ -196,7 +196,7 @@ fn vector_2_asserts_and_takes_the_nmi() {
 
 #[test]
 fn a_deleted_vp_leaves_its_slot_empty() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let first = frame();
     let (freed, _) = s[0].discard(create(&s[0], first), Tracked::assume_new());
     assert_eq!(freed, first);
@@ -209,7 +209,7 @@ fn a_deleted_vp_leaves_its_slot_empty() {
 
 #[test]
 fn a_delivery_names_the_cpu_that_runs_the_vp_once_its_hold_ended() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let (lock, history) = s[0].local();
     store(
         lock,
@@ -344,7 +344,7 @@ fn addressed_nmi_pends_off_bus_and_marks_even_a_repeated_receipt() {
 
 #[test]
 fn a_bus_fixed_receipt_distinguishes_no_match_from_a_disabled_match() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let slot = &s[0];
     let fixed = Pend::Fixed {
         vector: 0x41,
@@ -430,7 +430,7 @@ fn pin_pulses_match_the_full_id_and_can_reach_an_apic_off_the_bus() {
 
 #[test]
 fn a_bus_nmi_requires_a_match_but_not_software_enable() {
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let slot = &s[0];
     let (lock, history) = slot.local();
     let mut l = Local::power_up(0);
@@ -466,7 +466,7 @@ fn a_bus_nmi_requires_a_match_but_not_software_enable() {
 #[test]
 fn holders_take_turns_on_a_vp() {
     const ROUNDS: u64 = 2000;
-    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     s[0].park(create(&s[0], frame()));
     std::thread::scope(|scope| {
         for cpu in 0..2 {

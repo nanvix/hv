@@ -7,17 +7,22 @@
 //! Where hv's processors give each child VP a tag of its own (VMX), VP `i` of partition `p` takes
 //! `own_vp_tag(p, i)`, which no other VP of its partition takes, and which none of partitions 1 to
 //! 255 shares with another. Elsewhere (SVM, whose processors map tags to ASIDs on each CPU), every
-//! child VP takes the children's shared tag (`dispatch::CHILD_VP_TAG`). CreateVp builds a new VP's
-//! record with its tag (`spec_child_vp_tag`, `vps::regs::build`), which no other VP index of its
-//! partition takes as its own (`proofs::lemma_child_apart`); that the VP keeps it for its life is
-//! argued, not proven (#2584). VPs of two partitions that share a tag stay apart all the same: a
-//! CPU caches a VP's guest-linear translations under its tag and its partition's nested root, and
-//! uses them only under both. When a tag passes to another VP, each CPU drops its old translations
-//! under the tag and the nested root before the new VP uses them there: a VP created again in its
-//! slot, whose new record no CPU's translations are current for, flushes the tag on each CPU at its
-//! first dispatch there (`dispatch`), and another partition's VPs use theirs only under their own
-//! partition's nested root, which hv reuses only after the retire protocol purged it from every
-//! CPU (T4, hv-shootdown).
+//! child VP takes the children's shared tag (`dispatch::CHILD_VP_TAG`). Each VP slot of the
+//! directory has its VP's tag for good (`spec_child_vp_tag`, `directory::slot::Slot::tag`), which
+//! CreateVp gives a new VP (`vps::regs::build`), and the slots' run-owner protocol parks and hands
+//! out a VP's record only under it (`directory::Records::parked`): so a VP keeps one tag for its
+//! life, and no two VPs of a partition take the same tag of their own
+//! (`proofs::lemma_child_apart`). Within one iteration of DispatchVp's run loop, which keeps the
+//! tag from one iteration to the next, that the entry runs under it rests on hv-virt's specs of
+//! the block's setters between, which no assertion checks (docs/theorem-coverage.md, T4). VPs of
+//! two partitions that share a tag stay apart all the same: a CPU caches a VP's guest-linear
+//! translations under its tag and its partition's nested root, and uses them only under both.
+//! When a tag passes to another VP, each CPU drops its old translations under the tag and the
+//! nested root before the new VP uses them there: a VP created again in its slot, whose new record
+//! no CPU's translations are current for, flushes the tag on each CPU at its first dispatch there
+//! (`dispatch`), and another partition's VPs use theirs only under their own partition's nested
+//! root, which hv reuses only after the retire protocol purged it from every CPU (T4,
+//! hv-shootdown).
 
 use vstd::prelude::*;
 

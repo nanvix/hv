@@ -1009,6 +1009,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
+        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
         agrees(
             Vp {
                 regs: if known_register(n as nat) {
@@ -1085,6 +1086,7 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
+        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
         xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),
