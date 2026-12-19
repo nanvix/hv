@@ -404,7 +404,9 @@ fn hold_sse(area: &mut XsaveArea)
 }
 
 /// Sets XMM register `k` in the XSAVE area of the VP whose record is `rec` to `value`, with SSE's
-/// state in XSTATE_BV (`hold_sse`).
+/// state in XSTATE_BV (`hold_sse`). It has a solver of its own: in the module's, its cost moved
+/// with changes elsewhere in the crate, to about half of rlimit 10 under some seeds (#2611).
+#[verifier::spinoff_prover]
 fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usize, value: u128)
     requires
         old(rec).areas::<M>(),
