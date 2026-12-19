@@ -1304,14 +1304,18 @@ fn mov_to_cr(cr: u8) -> Run {
 
 #[test]
 fn a_cr0_write_that_switches_paging_drops_the_vps_translations() {
-    let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(Exit::Hlt, 1)]);
-    rec.block.set_reg(Reg::Gpr(0), 0x8000_0011);
-    rec.block.set_translation(0, own_tag(3));
-    assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()).0,
-        exit(Exit::Hlt, 1)
-    );
-    assert_eq!(cpu.vp_flushes, [own_tag(3)], "the VP's own tag");
+    // Under the children's shared tag and under a tag of the VP's own: the flush drops exactly the
+    // VP's tag.
+    for tag in [CHILD_VP_TAG, own_tag(3)] {
+        let (mut cpu, mut rec) = child([mov_to_cr(0), Run::exit(Exit::Hlt, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), 0x8000_0011);
+        rec.block.set_translation(0, tag);
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut Hv::default()).0,
+            exit(Exit::Hlt, 1)
+        );
+        assert_eq!(cpu.vp_flushes, [tag], "the VP's tag, {tag}");
+    }
 }
 
 #[test]
@@ -3273,48 +3277,52 @@ fn a_dispatch_refuses_a_sipi_state_that_fails_the_checks_and_keeps_both_latches(
 
 #[test]
 fn an_init_that_applies_flushes_the_vps_translations_on_the_cpu_that_ran_it_last() {
-    let mut cpu = Cpu::new(0, caps());
-    let mut binding = Binding { cpu: 0, last: None };
-    let dir = idle(|rec| {
-        rec.apic = true;
-        signature(rec, 0x806c1);
-    });
-    let mut hv = Hv {
-        bus: Some(&dir),
-        ..Hv::default()
-    };
-    let (lock, history) = hv.held_slot().local();
-    store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
-    // The VP runs on CPU 0, and then again there, unchanged, without a flush.
-    for _ in 0..2 {
+    // Under the children's shared tag and under a tag of the VP's own.
+    for tag in [CHILD_VP_TAG, own_tag(0)] {
+        let mut cpu = Cpu::new(0, caps());
+        let mut binding = Binding { cpu: 0, last: None };
+        let dir = idle(|rec| {
+            rec.apic = true;
+            signature(rec, 0x806c1);
+            rec.block.set_translation(0, tag);
+        });
+        let mut hv = Hv {
+            bus: Some(&dir),
+            ..Hv::default()
+        };
+        let (lock, history) = hv.held_slot().local();
+        store(lock, history, Some(x2apic(&[])), Tracked::assume_new());
+        // The VP runs on CPU 0, and then again there, unchanged, without a flush.
+        for _ in 0..2 {
+            cpu.flushes.clear();
+            cpu.script([Run::exit(IO, 1)]);
+            assert_eq!(
+                go_with(&mut cpu, &mut binding, &dir, &mut hv),
+                Ok(exit(IO, 1))
+            );
+        }
+        assert!(cpu.flushes.is_empty(), "tag {tag}");
+        // An INIT's dispatch flushes exactly the VP's tag on that CPU, as a processor's INIT
+        // flushes its TLBs, so the SIPI's entry after it uses no translation from before the INIT.
+        latch(&hv, true, None);
+        assert_eq!(
+            go_with(&mut cpu, &mut binding, &dir, &mut hv),
+            Ok(Stop::Halted)
+        );
+        assert_eq!(cpu.flushes, [Flush::Vp(tag)], "tag {tag}");
         cpu.flushes.clear();
+        latch(&hv, false, Some(0x9a));
         cpu.script([Run::exit(IO, 1)]);
         assert_eq!(
             go_with(&mut cpu, &mut binding, &dir, &mut hv),
             Ok(exit(IO, 1))
         );
+        assert!(
+            cpu.flushes.is_empty(),
+            "nothing ran there since the INIT's flush, tag {tag}"
+        );
+        assert_eq!(hv.entries, 3);
     }
-    assert!(cpu.flushes.is_empty());
-    // An INIT's dispatch flushes the children's tag on that CPU, as a processor's INIT flushes
-    // its TLBs, so the SIPI's entry after it uses no translation from before the INIT.
-    latch(&hv, true, None);
-    assert_eq!(
-        go_with(&mut cpu, &mut binding, &dir, &mut hv),
-        Ok(Stop::Halted)
-    );
-    assert_eq!(cpu.flushes, [Flush::Vp(CHILD_VP_TAG)]);
-    cpu.flushes.clear();
-    latch(&hv, false, Some(0x9a));
-    cpu.script([Run::exit(IO, 1)]);
-    assert_eq!(
-        go_with(&mut cpu, &mut binding, &dir, &mut hv),
-        Ok(exit(IO, 1))
-    );
-    assert!(
-        cpu.flushes.is_empty(),
-        "nothing ran there since the INIT's flush"
-    );
-    assert_eq!(hv.entries, 3);
 }
 
 /// A stage B VP's run whose first entry ends at a HLT, and whose next one at a port write, with

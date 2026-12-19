@@ -16,8 +16,11 @@
 //! (`Host::took`), whether or not its run enters the VP. So a control block moves to another CPU
 //! only after its old CPU cleared it, and the next dispatch starts it with a launch. A VP runs under
 //! a VP tag (VMX: its VPID): one of its own, which no other VP of its partition has, or the one that
-//! the children's VPs share (`CHILD_VP_TAG`). A CPU uses only the translations that it cached
-//! itself, which carry the tag and the partition's nested root: a dispatch flushes the VP's tag on
+//! the children's VPs share (`CHILD_VP_TAG`). The flush rule concerns the VP's guest-linear
+//! translations, which a CPU caches under the tag and the partition's nested root together (VMX:
+//! combined mappings, under the VPID and the EPT root; SVM: hv-svm takes an ASID of the CPU's own
+//! for the pair), and uses only where it cached them itself; the guest-physical ones, which VMX
+//! tags with the nested root alone, are T4's flushes' concern. A dispatch flushes the VP's tag on
 //! its CPU unless that CPU last ran this VP, and the VP's translations there are still current,
 //! with no stale mark that a remote TLB flush left for it, which the dispatch takes
 //! (`Directory::take_stale`), and, under the shared tag, no other VP ran on the CPU since. So the
@@ -102,12 +105,18 @@ pub enum Refusal {
 }
 
 impl Binding {
-    /// The CPU may hold translations under the tag of the VP of key `key`, which last ran on
-    /// `last_cpu`, that aren't current for the VP: a remote TLB flush marked the VP stale
+    /// The CPU may hold guest-linear translations under the tag of the VP of key `key`, which last
+    /// ran on `last_cpu`, that aren't current for the VP: a remote TLB flush marked the VP stale
     /// (`marked`), or the VP ran elsewhere since, or its registers were set, or, under the shared
-    /// tag (`!own`), another VP ran on the CPU last. Under a tag of its own (`own`), the other VPs
-    /// that ran on the CPU since cached nothing that the VP can use: none of its partition's has
-    /// the tag, and another partition's translations carry that partition's nested root.
+    /// tag (`!own`), another VP ran on the CPU last. Under a tag of its own (`own`), the
+    /// guest-linear translations that other VPs cached on the CPU since are none that the VP can
+    /// use: none of its partition's VPs has the tag, and another partition's carry that partition's
+    /// nested root. That needs a tag that no other VP of the partition has; that stays the VP's for
+    /// its life, so that `last_cpu` speaks of the tag that the VP runs under; and that every CPU
+    /// has flushed before the tag passes to another VP: through the retire protocol's purge, to
+    /// another partition's (T4), or through the first dispatch, on each CPU, of a VP created again
+    /// in the slot, whose `last_cpu` is none. CreateVp gives no VP a tag of its own until its tags
+    /// meet those.
     pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool, own: bool) -> (s: bool)
         ensures
             s == (marked || !(last_cpu == Some(self.cpu) && (own || self.last == Some(key)))),
@@ -373,10 +382,12 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 }
 
 /// Flushes the tag of the VP of record `rec`, of slot key `key`, on `cpu`, the CPU that `binding`
-/// describes, where the CPU's translations under it may not be current for the VP
+/// describes, where the CPU's guest-linear translations under it may not be current for the VP
 /// (`Binding::stale`, with the VP's stale mark `marked`), and says whether it did: the VP then
 /// enters with its tag dropped from the CPU's guest-linear tags. The tag is the VP's own unless it's
-/// the children's shared one. Its own function, so that `dispatch`'s proof doesn't carry the flush.
+/// the children's shared one, and an own tag's fast path rests on what `Binding::stale` says such a
+/// tag must be. Its contract names each of the rule's conditions, so that dropping one fails
+/// verification. Its own function, so that `dispatch`'s proof doesn't carry the flush.
 fn flush_stale<P: Processor>(
     cpu: &mut P,
     binding: &Binding,
