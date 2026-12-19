@@ -272,16 +272,19 @@ live pair, one that's current or whose partition the CPU runs or may enter witho
 the protocol, and of hv's calls keeps what the CPU really caches within the cache invariant from the memory at which
 the pair's generation began. A CPU whose pair went stale flushes the partition before it runs it again, so the
 tables that an unmap's wait releases meanwhile don't matter to it.
-For VPIDs, the reuse rule holds trivially: all children share one VPID, which never passes to another owner, and
-the EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
-([world switch](partitions-and-world-switch.md#vmcs-migration)). Within that VPID, hv-virt's `Processor::linear`
-tracks the VP tags under which each CPU may cache guest-linear translations, as `cached` tracks nested roots, and
-hv-hwspec's `vpids_within` lemmas tie it to VMX's combined mappings. hv-vp's dispatch is proven to enter a VP with
-the children's tag dropped from `linear` wherever its CPU's binding finds the VP stale (`Binding::stale`). That the
-binding's rule catches every VP whose translations on the CPU aren't current is argued, not proven: it relates each
-CPU's binding to every VP's record, which needs a per-CPU ghost record kept through the slots' run-owner protocol,
-and a mistake there could only confuse one partition's VPs about their own memory
-([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
+For VPIDs, each child's VP has one of its own under VMX, which no other VP of its partition has, and the EPT root
+(EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart, those whose VPs share
+VPIDs included ([world switch](partitions-and-world-switch.md#vmcs-migration)). Each CPU drops a VPID's old
+translations under a nested root before another VP uses them there: a VP created again in its slot flushes its VPID
+on each CPU at its first dispatch there, and another partition's VPs use theirs only under their own EPT root, which
+hv reuses only after the retire protocol has purged it from every CPU, as for any EPT root. hv-virt's
+`Processor::linear` tracks the VP tags under which each CPU may cache guest-linear translations, as `cached` tracks
+nested roots, and hv-hwspec's `vpids_within` lemmas tie it to VMX's combined mappings. hv-vp's dispatch is proven to
+enter a VP with its tag dropped from `linear` wherever the flush rule finds the VP stale, and CreateVp to give no two
+VPs of a partition the same tag. That the rule catches every VP whose translations on the CPU under its tag aren't
+its own and current is argued, not proven: it relates each CPU's translations to every VP's record, which needs a
+per-CPU ghost record kept through the slots' run-owner protocol, and a mistake there could only confuse one
+partition's VPs about their own memory ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
 
 VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table
 write, not only once a whole hide or reveal is done: in every intermediate state, whatever a unit may walk or cache

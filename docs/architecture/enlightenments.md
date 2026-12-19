@@ -230,10 +230,10 @@ sequenceDiagram
 
 A flush hypercall names an address space, or all of them, and a set of VPs: when the call returns, none of those VPs
 may use a translation of it that it cached before the call. The TLFS lets a hypervisor flush more than a call asks,
-and hv does: children share one VPID ([world switch](partitions-and-world-switch.md#vmcs-migration)), so hv drops a
-target's translations whole, whatever the address space, the list of ranges, or the global bit. hv already
-invalidates the VPID on a CPU before a dispatch unless the VP was the last child to run there and its translations
-haven't gone stale since, so a flush only has to make its targets' translations stale:
+and hv does: it drops a target's translations under its VPID whole
+([world switch](partitions-and-world-switch.md#vmcs-migration)), whatever the address space, the list of ranges, or
+the global bit. hv already invalidates a VP's VPID on a CPU before a dispatch unless the VP last ran on that CPU and
+its translations haven't gone stale since, so a flush only has to make its targets' translations stale:
 
 ```mermaid
 sequenceDiagram
@@ -398,9 +398,9 @@ signals its events, through new root calls, as `virt_mshv` does with the Microso
   registers that the world switch moves do (T6).
 - **The model.** hv-spec gets a child-side model of the hypercalls next to the root's: the partition's hypercall
   policy, the calls that hv handles, and each one's effect, such as a flush's stale marks (T7).
-- **The flush's guarantee.** The world switch's proofs already show that a VP that its CPU's binding finds stale
-  enters with the children's VPID invalidated (`Binding::stale`, `Processor::linear`). A flush adds its targets to
-  the stale ones, and the proofs show that every target that was running has left that run before the call returns.
+- **The flush's guarantee.** The world switch's proofs already show that a VP that the flush rule finds stale enters
+  with its VPID invalidated (`Binding::stale`, `Processor::linear`). A flush adds its targets to the stale ones,
+  and the proofs show that every target that was running has left that run before the call returns.
 - **Behavior.** Tests run each fast path against the forwarded path, where the VMM implements the call: for the
   flush, the conservative emulation below.
 

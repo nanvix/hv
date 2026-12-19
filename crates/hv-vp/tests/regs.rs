@@ -20,6 +20,7 @@ use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 use hv_vp::directory::Records;
 use hv_vp::record::{CpuidTable, Record};
 use hv_vp::signal::child;
+use hv_vp::tags::own_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::regs::{build, read, write};
 use vstd::prelude::{Ghost, Tracked};
@@ -81,6 +82,10 @@ impl Blocks<Block> for Heap {
             cr8: false,
             exceptions: 0,
         }
+    }
+
+    fn own_tags() -> bool {
+        true
     }
 
     fn read_root(_: u64, _: &mut Page) {
@@ -277,6 +282,8 @@ fn a_new_vp_reads_its_reset_state() {
         build::<Block, Heap>(
             0x2000,
             0x3000,
+            1,
+            5,
             [7, 8],
             xsave,
             Tracked::assume_new(),
@@ -312,6 +319,7 @@ fn a_new_vp_reads_its_reset_state() {
     }
     assert_eq!(rec.run_page, [7, 8]);
     assert_eq!(rec.redo, None);
+    assert_eq!(rec.block.vp_tag(), own_vp_tag(1, 5));
 }
 
 /// What a record reads, by name, for each register that INIT writes, and for two that it keeps.

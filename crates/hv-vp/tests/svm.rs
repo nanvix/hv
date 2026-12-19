@@ -176,6 +176,11 @@ impl Blocks<SvmBlock> for Host {
         }
     }
 
+    /// As SVM's processors, which map the children's shared tag to ASIDs.
+    fn own_tags() -> bool {
+        false
+    }
+
     fn read_root(_: u64, _: &mut Page) {
         unreachable!()
     }

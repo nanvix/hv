@@ -37,10 +37,10 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::directory::rearm::RearmCpus;
 use hv_vp::directory::slot::MAX_CPUS;
 use hv_vp::directory::{Directory, MAX_PARTITIONS, Records};
-use hv_vp::dispatch::CHILD_VP_TAG;
 use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
 use hv_vp::switch::{CHILD_XSTATE, ChildFilter};
+use hv_vp::tags::LAST_VP_TAG;
 use hv_vp::vps::Blocks;
 use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
@@ -89,6 +89,10 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
             Some(parts) => K::forced(parts),
             None => stop::fatal(|| error!("world: a child's VP without {}", K::NAME)),
         }
+    }
+
+    fn own_tags() -> bool {
+        K::OWN_VP_TAGS
     }
 
     fn read_root(page: u64, out: &mut Page) {
@@ -590,7 +594,7 @@ fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
 /// VMX's `Backend::children`: what the children's control blocks share, with the children's
 /// filter `children`, from the bootstrap processor, which runs this, if it and the other CPUs run
 /// guests, allow the exits that a child needs beside the ones that they force
-/// (`hv_vp::vps::Blocks::forced`), and have the children's VP tag (`CHILD_VP_TAG`).
+/// (`hv_vp::vps::Blocks::forced`), and have every VP tag that a child's VP takes (`LAST_VP_TAG`).
 pub(crate) fn vmx_children(children: &ChildFilter) -> Option<Children> {
     let offer = vmx::shared()?;
     let forced = offer.forced;
@@ -603,8 +607,8 @@ pub(crate) fn vmx_children(children: &ChildFilter) -> Option<Children> {
         error!("world: children can't run: the CPUs don't allow the exits that a child needs");
         return None;
     }
-    if CHILD_VP_TAG > offer.max_vp_tag {
-        error!("world: children can't run: the CPUs don't have the children's VP tag");
+    if LAST_VP_TAG > offer.max_vp_tag {
+        error!("world: children can't run: the CPUs don't have the children's VP tags");
         return None;
     }
     let Ok(caps) = discover(&read_raw()) else {
