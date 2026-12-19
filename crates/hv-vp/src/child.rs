@@ -532,6 +532,7 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
             r.0.cpus() == self.directory().cpus(),
             r.0.apic_id() == self.directory().history_id(self.partition() as nat, self.vp() as nat),
             r.0.instance_id() == self.directory().run_id(self.partition() as nat, self.vp() as nat),
+            r.0.tag() == self.directory().tag(self.partition() as nat, self.vp() as nat),
     {
         (
             self.directory.slot(self.partition, self.vp as u64),
@@ -1519,6 +1520,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         final(rec).block.placement() == old(rec).block.placement(),
         old(rec).wf() ==> final(rec).wf(),
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
         final(rec).block.guest() == spec::vlapic_access(
             old(rec).block.guest(),
             access,

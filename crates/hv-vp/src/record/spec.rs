@@ -54,7 +54,8 @@ impl<B: ControlBlock> Record<B> {
         &&& self.cpuid_len <= CPUID_ENTRIES
     }
 
-    /// The record reaches the same areas as `old`, whatever they hold now.
+    /// The record reaches the same areas as `old`, whatever they hold now, and its VP runs under
+    /// the same VP tag (`directory::slot::Slot::tag`).
     pub open spec fn keeps_areas(&self, old: Self) -> bool {
         &&& self.xsave == old.xsave
         &&& self.xsave_perm@.ptr() == old.xsave_perm@.ptr()
@@ -63,6 +64,7 @@ impl<B: ControlBlock> Record<B> {
         &&& self.cpuid_len == old.cpuid_len
         &&& self.cpuid_perm@.ptr() == old.cpuid_perm@.ptr()
         &&& self.cpuid_perm@.is_init() == old.cpuid_perm@.is_init()
+        &&& self.block.guest().vp_tag == old.block.guest().vp_tag
     }
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
@@ -93,6 +95,13 @@ impl<B: ControlBlock> Record<B> {
         &&& self.areas::<M>()
         &&& xstate_ok(*self)
         &&& features_hosted(*self)
+    }
+
+    /// What `M` says of a record that a slot whose VPs run under VP tag `tag` parks
+    /// (`directory::Records::parked`): it's parkable, and its control block carries that tag.
+    pub open spec fn parked_under<M: Records<Self>>(&self, caps: Caps, tag: nat) -> bool {
+        &&& self.parkable::<M>(caps)
+        &&& self.block.guest().vp_tag == tag
     }
 
     /// The VP that this record holds while it's parked, as hv-spec's model has it, with the

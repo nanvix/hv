@@ -242,7 +242,7 @@ impl<'a> Hv<'a> {
     fn parts(&self) -> (&'a Directory<Record<Block>, Heap>, &'a Kicks) {
         let (own, kicks) = *self.own.get_or_init(|| {
             let directory: &'static Directory<Record<Block>, Heap> =
-                Box::leak(Box::new(Directory::new(1, 1, RULES)));
+                Box::leak(Box::new(Directory::new(1, 1, RULES, true)));
             (directory, Box::leak(Box::new(Kicks::default())))
         });
         (self.bus.unwrap_or(own), kicks)
@@ -2057,7 +2057,7 @@ impl Records<Record<Block>> for Heap {
 /// A directory of one partition, whose VP 0 is idle, with a new child's record and `vp` done to it
 /// in setup.
 fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
-    let dir = Directory::new(1, 8, RULES);
+    let dir = Directory::new(1, 8, RULES, true);
     add(&dir, 0, vp);
     dir
 }

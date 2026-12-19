@@ -118,14 +118,14 @@ impl Binding {
     /// retire protocol's purge did so on every CPU before hv reused the root (T4); for a VP created
     /// again in the slot, its first dispatch on each CPU flushes the tag there before it enters,
     /// since its `last_cpu` is none on the first CPU and names another CPU on each one after.
-    /// CreateVp meets the first and its part of the last, which is proven: its `vps::regs::build`
-    /// gives VP `i` of partition `p` its tag (`tags::spec_child_vp_tag`), its own
-    /// `tags::own_vp_tag(p, i)`, which no other VP index of the partition takes as its own
-    /// (`tags::proofs::lemma_child_apart`), or the shared one, and a new record whose `last_cpu` is
-    /// none. That a VP keeps its tag for its life is tested and argued, not proven: only CreateVp's
-    /// `vps::blocks::child_block` sets a child's tag, and hv-virt's specs keep it through every
-    /// other change to the block and every entry; a per-slot ghost tag through the slot protocol
-    /// would prove it (#2584).
+    /// CreateVp and the VP directory meet the first two and CreateVp's part of the last, which is
+    /// proven: each VP slot has its VP's tag for good (`directory::slot::Slot::tag`), VP `i` of
+    /// partition `p`'s own `tags::own_vp_tag(p, i)`, which no other VP index of the partition takes
+    /// as its own (`tags::proofs::lemma_child_apart`), or the shared one; CreateVp's
+    /// `vps::regs::build` gives a new VP its slot's tag and a record whose `last_cpu` is none; and
+    /// the slots' run-owner protocol parks and hands out a VP's record only under its slot's tag
+    /// (`directory::Records::parked`), which DispatchVp's run keeps through each iteration of its
+    /// loop (`record::Record::keeps_areas`), so a VP keeps its tag for its life.
     pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool, own: bool) -> (s: bool)
         ensures
             s == (marked || !(last_cpu == Some(self.cpu) && (own || self.last == Some(key)))),
@@ -311,6 +311,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         final(cpu).caps() == old(cpu).caps(),
         final(cpu).current() is None,
         final(rec).parkable::<M>(old(cpu).caps()),
+        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
         r == stop || r is Shutdown,
 {
     let ghost caps = cpu.caps();
@@ -483,7 +484,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         bus.cpu() == old(binding).cpu,
         old(binding).cpu as nat == old(cpu).cpu(),
         old(cpu).caps() == caps,
-        forall|r: Record<P::Block>| #[trigger] M::parked(r) == r.parkable::<M>(caps),
+        forall|t: nat, r: Record<P::Block>| #[trigger]
+            M::parked(t, r) == r.parked_under::<M>(caps, t),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -494,8 +496,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         ).last,
         r.0 matches Ok(Stop::Shutdown) ==> r.1 is Some,
         r.1 is Some ==> (r.0 matches Ok(Stop::Shutdown)) || (r.0 matches Err(Refusal::Shutdown)),
-        r.1 matches Some(c) ==> bus.holds(c) && c.status() is Running && M::parked(c.record())
-            && c.sealed() is Some,
+        r.1 matches Some(c) ==> bus.holds(c) && c.status() is Running && M::parked(
+            bus.directory().tag(bus.partition() as nat, bus.vp() as nat),
+            c.record(),
+        ) && c.sealed() is Some,
 {
     let (slot, key) = bus.slot();
     let mut claim = match slot.hold(binding.cpu) {

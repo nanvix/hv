@@ -43,6 +43,8 @@ pub mod events;
 pub mod flush;
 pub mod interrupt;
 pub mod ipi;
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 pub mod protocol;
 pub mod rearm;
 pub mod slot;
@@ -52,7 +54,11 @@ pub mod spec;
 mod tests;
 
 use crate::exits::MsrRules;
+#[cfg(verus_only)]
+use crate::tags::spec_child_vp_tag;
 use count::CountProtocol;
+#[cfg(verus_only)]
+use proofs::lemma_key_parts;
 use slot::Slot;
 #[cfg(verus_only)]
 use spec::key;
@@ -81,8 +87,10 @@ pub trait Records<R> {
     /// The address at which hv reaches the frame at physical address `frame`, as a `T`.
     spec fn page<T>(frame: nat) -> *mut T;
 
-    /// `record` can be an idle VP's: any CPU may load its control block (VMX: its VMCS is clear).
-    spec fn parked(record: R) -> bool;
+    /// `record` can be an idle VP's, in a slot whose VPs run under VP tag `tag`
+    /// (`slot::Slot::tag`): any CPU may load its control block (VMX: its VMCS is clear), which
+    /// carries that tag.
+    spec fn parked(tag: nat, record: R) -> bool;
 
     fn exec_page<T>(frame: u64) -> (p: *mut T)
         ensures
@@ -289,15 +297,24 @@ pub struct Directory<R, M: Records<R>> {
     slots: Vec<Slot<R, M>>,
     cpus: u64,
     rules: MsrRules,
+    /// Whether each VP takes a VP tag of its own (`tags`), which its slot keeps.
+    own: bool,
 }
 
 impl<R, M: Records<R>> Directory<R, M> {
-    /// Each partition identifier has a slot per VP index, for VPs that run on the directory's CPUs.
+    /// Each partition identifier has a slot per VP index, for VPs that run on the directory's CPUs,
+    /// under the VP tag that CreateVp gives the slot's VP (`tags::spec_child_vp_tag`).
     pub closed spec fn wf(&self) -> bool {
         &&& self.slots.len() == self.entries.len() * MAX_VPS
         &&& forall|k: int| 0 <= k < self.slots.len() ==> #[trigger] self.slots[k].key() == k
         &&& forall|k: int|
             0 <= k < self.slots.len() ==> #[trigger] self.slots[k].cpus() == self.cpus as nat
+        &&& forall|k: int|
+            0 <= k < self.slots.len() ==> #[trigger] self.slots[k].tag() == spec_child_vp_tag(
+                self.own,
+                k as nat / MAX_VPS as nat,
+                k as nat % MAX_VPS as nat,
+            )
     }
 
     /// The number of partition identifiers.
@@ -353,9 +370,31 @@ impl<R, M: Records<R>> Directory<R, M> {
         self.rules
     }
 
+    /// Whether each VP takes a VP tag of its own (`tags::child_vp_tag`), as hv's processors give
+    /// each child VP one, which its slot keeps for good.
+    pub closed spec fn own(&self) -> bool {
+        self.own
+    }
+
+    /// Whether each VP takes a VP tag of its own (`own`).
+    pub fn own_tags(&self) -> (own: bool)
+        ensures
+            own == self.own(),
+    {
+        self.own
+    }
+
+    /// The VP tag under which VP `i` of partition `p` runs, for good: its slot's.
+    pub closed spec fn tag(&self, p: nat, i: nat) -> nat {
+        self.slots[(p * MAX_VPS as nat + i) as int].tag()
+    }
+
     /// A directory for the partition identifiers below `n`, without partitions or VPs, whose VPs
-    /// run on the CPUs below `cpus`, which take the values of the MSRs that hv switches by `rules`.
-    pub fn new(n: u64, cpus: u64, rules: MsrRules) -> (d: Self)
+    /// run on the CPUs below `cpus`, which take the values of the MSRs that hv switches by `rules`,
+    /// and under VP tags of their own if `own` (as VMX's VPIDs are, one per VP), or under the
+    /// children's shared one otherwise (as under SVM, whose processors map it to ASIDs of their
+    /// own on each CPU): each VP slot's tag, for good (`tags::child_vp_tag`).
+    pub fn new(n: u64, cpus: u64, rules: MsrRules, own: bool) -> (d: Self)
         requires
             n <= MAX_PARTITIONS,
             cpus <= slot::MAX_CPUS,
@@ -364,8 +403,9 @@ impl<R, M: Records<R>> Directory<R, M> {
             d.len() == n,
             d.cpus() == cpus,
             d.rules() == rules,
+            d.own() == own,
     {
-        let slots = slot::slots(n * MAX_VPS, Ghost(cpus as nat));
+        let slots = slot::slots(n * MAX_VPS, Ghost(cpus as nat), Ghost(own));
         // hv's allocator never frees, so the vector takes its final size at once rather than grow.
         let mut entries: Vec<Entry> = Vec::with_capacity(n as usize);
         let mut p: u64 = 0;
@@ -413,10 +453,11 @@ impl<R, M: Records<R>> Directory<R, M> {
             );
             p += 1;
         }
-        Directory { entries, slots, cpus, rules }
+        Directory { entries, slots, cpus, rules, own }
     }
 
-    /// The slot of VP `i` of partition `p`.
+    /// The slot of VP `i` of partition `p`, whose VPs run under the tag that CreateVp gives the VP
+    /// (`tags::spec_child_vp_tag`).
     pub fn slot(&self, p: u64, i: u64) -> (s: &Slot<R, M>)
         requires
             self.wf(),
@@ -427,6 +468,8 @@ impl<R, M: Records<R>> Directory<R, M> {
             s.cpus() == self.cpus(),
             s.apic_id() == self.history_id(p as nat, i as nat),
             s.instance_id() == self.run_id(p as nat, i as nat),
+            s.tag() == self.tag(p as nat, i as nat),
+            s.tag() == spec_child_vp_tag(self.own(), p as nat, i as nat),
     {
         proof {
             assert(p * MAX_VPS + i < self.entries.len() * MAX_VPS) by (nonlinear_arith)
@@ -434,6 +477,7 @@ impl<R, M: Records<R>> Directory<R, M> {
                     p < self.entries.len(),
                     i < MAX_VPS,
             ;
+            lemma_key_parts(p as nat, i as nat);
         }
         &self.slots[(p * MAX_VPS + i) as usize]
     }

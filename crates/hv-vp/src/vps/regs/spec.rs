@@ -558,14 +558,14 @@ pub open spec fn fits(l: Loc, value: int) -> bool {
 
 /// The record's parts that a register write keeps: its stage and the APIC side that it holds in
 /// setup, where its control block stands, its intercepts and activity, hv's ownership of the
-/// child's CR0 and CR4 bits, CR8's range, its areas, and the bytes of its XSAVE area that no XMM
-/// register holds, but SSE's bit of XSTATE_BV, which only turns on, and MXCSR's, which keep the
-/// value that XSAVE_REST reads; the control block's VP tag and other controls (the root of the
-/// nested tables, the guest timer, and whether its filter is usable), its planned injection, the
-/// block's being canonical where it is, and a guest state that the record's view determines
-/// (`record::spec::determined`), which a write of CR0 or CR4 keeps too; and the control block's
-/// registers that no register name reaches, IA32_DEBUGCTL and the ones that don't exist. So a
-/// register write keeps a checkable record checkable (`inputs::lemma_kept_idle`).
+/// child's CR0 and CR4 bits, CR8's range, its areas and its VP tag (`Record::keeps_areas`), and the
+/// bytes of its XSAVE area that no XMM register holds, but SSE's bit of XSTATE_BV, which only turns
+/// on, and MXCSR's, which keep the value that XSAVE_REST reads; the control block's other controls
+/// (the root of the nested tables, the guest timer, and whether its filter is usable), its planned
+/// injection, the block's being canonical where it is, and a guest state that the record's view
+/// determines (`record::spec::determined`), which a write of CR0 or CR4 keeps too; and the control
+/// block's registers that no register name reaches, IA32_DEBUGCTL and the ones that don't exist. So
+/// a register write keeps a checkable record checkable (`inputs::lemma_kept_idle`).
 pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     let (g, h) = (old.block.guest(), new.block.guest());
     &&& new.apic == old.apic
@@ -587,7 +587,6 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& area(new)[512] & 0xfd == area(old)[512] & 0xfd
     &&& forall|k: int|
         24 <= k < 28 ==> #[trigger] mxcsr_loaded(area(new), k) == mxcsr_loaded(area(old), k)
-    &&& h.vp_tag == g.vp_tag
     &&& h.nested_root == g.nested_root
     &&& h.timer == g.timer
     &&& forall|c: Caps| #[trigger] new.block.filter_ok(c) == old.block.filter_ok(c)
