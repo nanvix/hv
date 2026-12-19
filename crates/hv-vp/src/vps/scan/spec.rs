@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_partition::ports::interrupt::Request;
 use hv_spec::prim::VpRef;
 use hv_virt::block::ControlBlock;
 use vstd::prelude::*;
@@ -121,6 +122,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& lowest ==> forall|j: nat| #[trigger]
             t.holds.contains_key(j) && t.stop != Some(j) ==> !(t.holds[j].receipt is Taken)
         &&& self.holding(p, route, t, out)
+    }
+
+    /// Scan `t` of finalized partition `p`'s VPs for valid request `q`, with outcome `out`
+    /// (`scanned`, along the request's route).
+    pub open(in crate::vps) spec fn scanned_for(
+        &self,
+        p: u16,
+        q: Request,
+        t: Scan,
+        out: Outcome,
+    ) -> bool {
+        self.scanned(p as nat, Route::of(q), q.kind is LowestPriority, t, out)
     }
 }
 

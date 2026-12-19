@@ -8,7 +8,6 @@ use hv_partition::ports::interrupt::{FinalizedInterrupts, Kind, Request, SetupIn
 #[cfg(verus_only)]
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::Vps;
-use hv_shootdown::partition::Kick;
 #[cfg(verus_only)]
 use hv_spec::hypercall::InterruptKind;
 #[cfg(verus_only)]
@@ -25,11 +24,12 @@ use hv_vlapic::local::Pin;
 use hv_vlapic::vlapic::Destination;
 use vstd::prelude::*;
 
+use super::scan::Scan;
 use super::{Blocks, Children, Record, Records};
 use crate::apic::Activity;
 #[cfg(verus_only)]
 use crate::apic::{activity_view, view_of};
-use crate::directory::interrupt::{Fixed, Outcome, Trace};
+use crate::directory::interrupt::{Fixed, Outcome};
 use crate::directory::ipi::{empty_wake, mark_wake};
 #[cfg(verus_only)]
 use crate::directory::{MAX_VPS, ipi::spec::bits};
@@ -94,49 +94,22 @@ impl<
     B: ControlBlock + 'static,
     M: Records<Record<B>> + Blocks<B> + 'static,
 > FinalizedInterrupts for Children<B, M> {
-    type Trace = Trace;
+    type Trace = Scan;
 
-    open spec fn observed(&self, p: u16, q: Request, t: Trace, out: Outcome) -> bool {
-        self.finalized_scan(p, q, t, out) && t.destinations(q@, out)
+    open spec fn observed(&self, p: u16, q: Request, t: Scan, out: Outcome) -> bool {
+        self.scanned_for(p, q, t, out)
     }
 
-    fn scan_interrupt<K: Kick>(&self, p: u16, cpu: u64, q: Request, kicks: &K) -> (
-        Outcome,
-        Ghost<Trace>,
-    ) {
-        let (out, _visits) = match q.kind {
-            Kind::Fixed | Kind::LowestPriority => {
-                let f = checked_fixed(q);
-                if matches!(q.kind, Kind::LowestPriority) {
-                    let r = self.directory.deliver_lowest(p as u64, cpu, f, kicks);
-                    proof {
-                        self.directory.lemma_destinations(p as u64, q, r.1@, r.0);
-                    }
-                    return r;
-                }
-                self.directory.deliver_fixed(p as u64, cpu, f, kicks)
-            },
-            Kind::Nmi => self.directory.deliver_nmi(p as u64, cpu, q.dest, q.logical, kicks),
-            Kind::Lint0 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint0, kicks),
-            Kind::Lint1 => self.directory.deliver_pin(p as u64, cpu, q.dest, Pin::Lint1, kicks),
-        };
-        let ghost trace = Trace { visits: _visits@, receiver: None };
-        proof {
-            self.directory.lemma_destinations(p as u64, q, trace, out);
-        }
-        (out, Ghost(trace))
+    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<Scan>) {
+        self.scan_members(p, cpu, super::scan::route(q), matches!(q.kind, Kind::LowestPriority))
     }
 }
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
     /// Validate a request supplied directly to the port before observing any receiver.
-    pub fn deliver_finalized_interrupt<K: Kick>(
-        &self,
-        p: u16,
-        cpu: u64,
-        q: Request,
-        kicks: &K,
-    ) -> (r: Option<(Outcome, Ghost<Trace>)>)
+    pub fn deliver_finalized_interrupt(&self, p: u16, cpu: u64, q: Request) -> (r: Option<
+        (Outcome, Ghost<Scan>),
+    >)
         requires
             self.wf(),
             self.phase(p as nat) == Some(Finalized),
@@ -145,13 +118,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 self.vps(p as nat).contains_key(i) ==> stage_b(self.vps(p as nat)[i]),
         ensures
             r is Some <==> input_valid(q@.kind, q.logical, q.vector as nat),
-            r matches Some((out, trace)) ==> self.finalized_scan(p, q, trace@, out),
-            r matches Some((out, trace)) ==> trace@.destinations(q@, out),
+            r matches Some((out, t)) ==> self.observed(p, q, t@, out),
     {
         if !q.valid() {
             return None;
         }
-        Some(self.scan_interrupt(p, cpu, q, kicks))
+        Some(self.scan_interrupt(p, cpu, q))
     }
 
     /// Pulse the claimed side itself; its LVT, not the request, supplies the vector and receipt.
