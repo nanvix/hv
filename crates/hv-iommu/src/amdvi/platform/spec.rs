@@ -7,7 +7,7 @@
 use vstd::prelude::*;
 
 use super::AmdVi;
-use crate::amdvi::cache::cache_ok;
+use crate::amdvi::cache::{cache_ok, tables_ok};
 use crate::amdvi::mmio::Bus;
 use crate::amdvi::start::Unit;
 use hv_hwspec::addr::PhysMem;
@@ -53,6 +53,19 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> AmdVi<B, M, A> {
     /// domain maps and those hidden since the last drain (`lemma_dma_reach`).
     pub open spec fn dma_ok(&self, pm: PhysMem, regs: AmdViRegs, cache: AmdViCache) -> bool {
         cache_ok(pm, regs, cache, self.mapped() + self.stale())
+    }
+
+    /// The caches `cache` of an IOMMU with registers `regs`, which reads physical memory `pm`, hold
+    /// only what hv allows for the frames in `allowed`, and `pm` holds tables like hv's, through
+    /// which DMA reaches only those frames: what DMA may reach partway through a hide or a reveal.
+    pub open spec fn dma_within(
+        &self,
+        pm: PhysMem,
+        regs: AmdViRegs,
+        cache: AmdViCache,
+        allowed: Set<nat>,
+    ) -> bool {
+        cache_ok(pm, regs, cache, allowed) && tables_ok(pm, regs, allowed)
     }
 
     /// The frames of every table that the IOMMUs walk: `memory()` holds each at its address.
