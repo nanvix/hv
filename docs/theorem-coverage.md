@@ -276,8 +276,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     reads the function's command register back itself after the root wrote it another value through the ports, and
     finds its old value (#2138).
   - The root's ENCLS on a processor that offers ENCLS exiting and has SGX1, where every leaf should exit to hv and
-    raise #UD: a physical check, deferred to v2 (#2111). Nested VMX gives hv no ENCLS exit to see: KVM reflects none
-    to a guest without SGX, and raises #UD itself.
+    raise #UD: a physical check, deferred to v2 (#2111). The nested setups that hv's tests use give hv no ENCLS exit
+    to see: KVM reflects none to a guest without SGX, and raises #UD itself.
   - The ACPI view doesn't enforce T3. The firmware ranges are the frame table's reserved frames, taken from the
     DMAR and the memory map (#544, vtd-iommu), and the view's copying is proved relative to a trusted memory
     accessor. hv refuses to boot on an invalid firmware table (owner decision, ACPI strict).

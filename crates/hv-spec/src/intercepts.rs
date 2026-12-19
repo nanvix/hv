@@ -16,11 +16,11 @@
 //! extension that hv's backend drives (`state::Backend`). hv sets the intercepts at boot, and no
 //! step changes them (`Platform::root_intercepts`).
 //!
-//! PCONFIG stays outside the intercepts: it raises #UD, since hv's backend never enables it. So
-//! does ENCLS where the processor doesn't let hv intercept it: it runs natively there, as in v0 (an
-//! owner decision; the root's CPUID hides SGX). Where the processor allows "enable ENCLS exiting",
-//! hv's VMCSs for the root set it with an all-ones ENCLS-exiting bitmap, so every leaf exits, and
-//! hv raises #UD, as it does for the VMX instructions (`RootIntercepts::vmx`).
+//! PCONFIG stays outside the intercepts: it raises #UD, since hv's backend never enables it. ENCLS
+//! stays outside them too where the processor doesn't let hv intercept it: it runs natively there,
+//! as in v0 (an owner decision; the root's CPUID hides SGX). Where the processor allows "enable
+//! ENCLS exiting", hv's VMCSs for the root set it with an all-ones ENCLS-exiting bitmap, so every
+//! leaf exits, and hv raises #UD, as it does for the VMX instructions (`RootIntercepts::vmx`).
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]

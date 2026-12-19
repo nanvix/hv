@@ -181,7 +181,7 @@ const ENTRY_ALWAYS: u64 = 0xc004;
 
 /// The ENCLS-exiting bitmap of a VMCS that enables ENCLS exiting, as a root VP's does where the
 /// processor allows it (`caps::PROC2_ENCLS`): all ones, so that every leaf of ENCLS exits
-/// (§27.6.16, hv-hwspec's `lemma_encls_all_exit`).
+/// (§27.6.16, §28.1.3, hv-hwspec's `lemma_encls_all_exit`).
 pub const ENCLS_EXITING: u64 = u64::MAX;
 
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed

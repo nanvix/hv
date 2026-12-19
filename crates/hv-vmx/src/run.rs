@@ -359,8 +359,8 @@ unsafe fn write_fields(v: &Vmcs) -> (r: Result<Ghost<Map<u32, u64>>, VmFail>)
             w
         };
         // With "enable ENCLS exiting", ENCLS exits at the leaves whose bits the ENCLS-exiting
-        // bitmap sets (§27.6.16): every leaf, as hv's bitmap sets them all. The field exists only
-        // where that control can be 1.
+        // bitmap sets (§27.6.16, §28.1.3): every leaf, as hv's bitmap sets them all. The field
+        // exists only where that control can be 1 (Appendix B.2.1).
         let w = if c.proc2 & 0x8000 != 0 {
             put(w, field::ENCLS_EXIT_BITMAP, ENCLS_EXITING)?
         } else {

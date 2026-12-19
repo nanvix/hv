@@ -157,7 +157,7 @@ flowchart LR
 - **SGX in the root:** hv hides SGX from the root, and wherever the processor allows ENCLS exiting, it traps the
   root's ENCLS with #UD (`perf-hardening`, #2400). On a processor that doesn't, where firmware enabled SGX, a root
   that ignores its CPUID could still use it. The trap's check on a processor that offers the control is physical,
-  deferred to v2 (#2111): nested VMX delivers no ENCLS exit to hv.
+  deferred to v2 (#2111): the nested setups that hv's tests use deliver no ENCLS exit to hv.
 - **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, and cache
   timing across cores isn't mitigated.
 - **The root's performance counters and RAPL:** they keep counting while a child, or hv, runs on the root's CPU, so
