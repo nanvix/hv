@@ -550,9 +550,9 @@ fn partitions<K: RootBackend, D: VendorDomain>(
     cap
 }
 
-/// Lists the CPUs from the ACPI `tables`, with SMT on where `smt` says, calibrates the TSC with the
-/// timers that they name, and logs what it found. The entry identity map, which ends at
-/// `identity_end`, must still be in place.
+/// Lists the CPUs from the ACPI `tables`, with SMT on where `smt` says and CPUID gives the SMT
+/// level, calibrates the TSC with the timers that they name, and logs what it found. The entry
+/// identity map, which ends at `identity_end`, must still be in place.
 fn survey(tables: &Tables, identity_end: u64, smt: bool) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
@@ -575,13 +575,19 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) {
          DMAR of {dmar} bytes, IVRS of {ivrs} bytes"
     );
     // SAFETY: no AP runs yet.
-    let more = unsafe { percpu::list(&tables.madt, smt) };
+    let (more, smt_on) = unsafe { percpu::list(&tables.madt, smt) };
     if more != 0 {
         let max = percpu::MAX_CPUS;
         error!("{}", hv_smp::topology::More { more, max });
     }
     let cpus = percpu::cpus();
-    if smt {
+    if smt && !smt_on {
+        warning!(
+            "hv.toml's smt is set, but CPUID doesn't give the SMT level, without which neither hv \
+             nor the root's core scheduling tells a core's threads apart: SMT stays off"
+        );
+    }
+    if smt_on {
         warning!(
             "hv.toml's smt is set: every hardware thread runs a root vCPU, and isolation between \
              the partitions that a core's threads run rests on the root's core scheduling"

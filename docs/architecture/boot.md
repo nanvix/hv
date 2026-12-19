@@ -66,7 +66,9 @@ becomes a root vCPU. hv still starts every sibling thread once, to enable machin
 machine check that finds CR4.MCE clear on any thread shuts the machine down. It then parks the sibling in hv for good,
 as Linux does with `nosmt`. With the explicit opt-in, `smt = true` in `hv.toml`, every thread becomes a root vCPU,
 the siblings included, and the root's Linux core scheduling of the VP threads keeps a core's threads from running two
-partitions at once ([threat model](../threat-model.md)). hv warns of it on every boot, whatever the log level.
+partitions at once ([threat model](../threat-model.md)). hv warns of it on every boot, whatever the log level. The
+opt-in takes effect only where CPUID gives the SMT level, by which hv and the root's kernel tell a core's threads
+apart: without it, hv warns that SMT stays off.
 
 ## VT-d first
 
@@ -477,14 +479,15 @@ The bootstrap processor lists the CPUs from the MADT: itself first, then the oth
 vCPUs with SMT off, then the SMT siblings. With SMT off, the first hardware thread of each core, by the SMT field of
 the x2APIC ID (CPUID leaf 0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread
 of that core is a sibling. If CPUID doesn't give that field, which threads share a core is unknown, so only the
-bootstrap processor runs a root vCPU. With SMT on, every listed CPU runs a root vCPU, whatever CPUID gives, and the
-list keeps the same order, so that a full list still leaves out siblings first. A CPU's index is its place in the list,
-so root vCPU *i* runs on CPU *i*. hv-smp proves that the list holds each CPU once, with those that run root vCPUs with
-SMT off first (`topology::spec::listed`). So, as the threads of a core share their x2APIC IDs' bits above the SMT field
-(SDM Vol. 3A §11.9; AMD's APM Vol. 3, §E.3.8), each CPU that runs a root vCPU with SMT off is its core's first on the
-list (#2390). For now, hv runs on at most 64 CPUs. The bootstrap processor lists the CPUs, and calibrates the TSC,
-before it moves onto its own page tables: until then, the entry page tables' identity map reaches the ACPI tables and
-the HPET's registers.
+bootstrap processor runs a root vCPU, and SMT stays off even where `hv.toml` turns it on (`topology::smt_on`), since
+the root's kernel, which reads the same CPUID, couldn't tell a core's threads apart either. With SMT on, every listed
+CPU runs a root vCPU, and the list keeps the same order, so that a full list still leaves out siblings first. A CPU's
+index is its place in the list, so root vCPU *i* runs on CPU *i*. hv-smp proves that the list holds each CPU once, with
+those that run root vCPUs with SMT off first (`topology::spec::listed`). So, as the threads of a core share their
+x2APIC IDs' bits above the SMT field (SDM Vol. 3A §11.9; AMD's APM Vol. 3, §E.3.8), each CPU that runs a root vCPU with
+SMT off is its core's first on the list (#2390). For now, hv runs on at most 64 CPUs. The bootstrap processor lists the
+CPUs, and calibrates the TSC, before it moves onto its own page tables: until then, the entry page tables' identity map
+reaches the ACPI tables and the HPET's registers.
 
 hv then starts each AP in turn, on its own page tables, following the SDM's MP initialization sequence: INIT,
 10 ms, a start-up IPI, 200 µs, and a second start-up IPI. The start-up IPI points at the page below 1 MiB that

@@ -1,0 +1,28 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# smp-smoke-smt-on on a CPU whose CPUID gives no SMT level (docs/architecture/boot.md, "Starting
+# hv's CPUs"): QEMU's maximum basic leaf is 0x0A, below the topology leaf 0x0B, so which threads
+# share a core is unknown, to hv and to a root's kernel alike. hv.toml sets `smt`, but SMT stays
+# off, with a warning that says why: only the bootstrap processor runs a root vCPU, and hv parks the
+# other seven CPUs after starting each once, as it does without `smt`. hv kicks each CPU with an
+# NMI, as in smp-smoke, and runs no root.
+timeout-secs = 300
+debug-exit = 0x10
+smp = 8
+qemu-args = ["-smp", "cores=4,threads=2", "-cpu", "max,level=0xa"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/smp-smoke-smt-no-level/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: error: CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU",
+    "hv: warning: hv.toml's smt is set, but CPUID doesn't give the SMT level",
+    "hv: 8 CPUs, 7 of them SMT siblings",
+    "hv: 8 of 8 CPUs online",
+    "hv: NMI kick round trip on CPU 0,",
+    "hv: NMI kick round trip on CPU 7,",
+]

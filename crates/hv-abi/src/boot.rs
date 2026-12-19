@@ -341,8 +341,9 @@ pub struct Settings {
 
 impl Settings {
     /// `smt` in `hv.toml`: every hardware thread runs a root vCPU, the SMT siblings included,
-    /// instead of one thread per core while hv parks the others. Isolation between the partitions
-    /// that a core's threads run then rests on the root's core scheduling.
+    /// instead of one thread per core while hv parks the others, where CPUID gives the SMT level.
+    /// Isolation between the partitions that a core's threads run then rests on the root's core
+    /// scheduling.
     pub const SMT: u32 = 1 << 0;
 }
 

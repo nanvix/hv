@@ -11,8 +11,8 @@
 //! same as no SMT. Then only the bootstrap processor runs a root vCPU, and every other CPU stays
 //! parked: the rule fails closed.
 //!
-//! With SMT on, which takes `hv.toml`'s explicit opt-in, every CPU runs a root vCPU, whatever the
-//! topology ([`runs_root_smt`]).
+//! With SMT on, which takes `hv.toml`'s explicit opt-in and the SMT level that CPUID gives
+//! ([`smt_on`]), every CPU runs a root vCPU ([`runs_root_smt`]).
 //!
 //! hv runs on the bootstrap processor and the MADT's enabled processors, as many as it has room
 //! for: those that run root vCPUs with SMT off first, so that a full list leaves out the other
@@ -111,6 +111,18 @@ pub fn runs_root_smt(id: u32, bsp: u32, thread_bits: Option<u32>, smt: bool) -> 
             ) ==> other == id,
 {
     smt || runs_root_with(id, bsp, thread_bits)
+}
+
+/// Whether SMT is on, where `hv.toml`'s `smt` asks for it (`setting`) and `thread_bits` are
+/// [`thread_bits_from_cpuid`]'s, if CPUID gives them: only with both. Without the bits, which
+/// threads share a core is unknown to hv, and to the root's kernel, which reads the same CPUID, so
+/// the root's core scheduling couldn't keep a core's threads apart: SMT stays off, and the rule
+/// fails closed, as [`runs_root_with`]'s does.
+pub fn smt_on(setting: bool, thread_bits: Option<u32>) -> (on: bool)
+    ensures
+        on == (setting && thread_bits is Some),
+{
+    setting && thread_bits.is_some()
 }
 
 /// The x2APIC ID of the processor whose CPUID gives these registers (SDM Vol. 2A, CPUID): leaf

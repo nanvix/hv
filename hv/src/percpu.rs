@@ -344,17 +344,18 @@ pub unsafe fn adopt_stacks() {
 }
 
 /// Lists the MADT's other enabled processors after the bootstrap processor, each once and at most
-/// [`MAX_CPUS`] in all, with their roles, where `smt` says whether SMT is on:
+/// [`MAX_CPUS`] in all, with their roles, where `smt` says whether `hv.toml` turns SMT on: SMT is
+/// on only where CPUID also gives the SMT level (`hv_smp::topology::smt_on`), and
 /// `hv_smp::topology::list` and `hv_smp::topology::runs_root_smt` decide. Returns how many more
-/// processors there were.
+/// processors there were, and whether SMT is on.
 ///
 /// # Safety
 ///
 /// The bootstrap processor calls this once, after [`install_bsp`] and before it starts any AP.
-pub unsafe fn list(madt: &Madt, smt: bool) -> usize {
+pub unsafe fn list(madt: &Madt, smt: bool) -> (usize, bool) {
     let (bsp, bits) = (apic_id(), thread_bits());
-    // With SMT on, every CPU runs a root vCPU, whatever the topology.
-    if bits.is_none() && !smt {
+    let smt = topology::smt_on(smt, bits);
+    if bits.is_none() {
         error!("{NoSmtLevel}");
     }
     // The boot pool never frees, so the vector takes its full size at once rather than growing.
@@ -375,7 +376,7 @@ pub unsafe fn list(madt: &Madt, smt: bool) -> usize {
         }
     }
     COUNT.store(count, Ordering::Release);
-    more
+    (more, smt)
 }
 
 /// The role of the CPU whose x2APIC ID is `id`, where the bootstrap processor's is `bsp`, the low
