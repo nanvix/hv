@@ -1062,13 +1062,16 @@ fn a_finalized_scan_holds_only_the_ports_vps_and_kicks_only_a_remote_runner() {
     on_side(directory, 1, |l| assert_eq!(l.vlapic.pending(), Some(0x52)));
     on_side(directory, 2, |l| assert_eq!(l.vlapic.pending(), None));
     assert!(RUNNER_KICKS.take().is_empty(), "no runner");
-    // A runner on another CPU is kicked after the hold, and the caller's own CPU never is.
+    // A runner on another CPU is kicked after the hold, and the caller's own CPU never is. A fresh
+    // side drops 0x52, so the kick finds an event only if the scan's 0x53 is already there.
+    on_side(directory, 1, |l| *l = halted_side(1));
     let slot = directory.slot(P.into(), 1);
     let run = slot.run(slot.hold(CPU).unwrap(), CPU);
     KICKED_VP.set(Some(1));
     port.deliver_finalized_interrupt(P, ME.into(), fixed(0b10, 0x53))
         .unwrap();
     assert_eq!(RUNNER_KICKS.take(), [CPU as usize]);
+    on_side(directory, 1, |l| assert_eq!(l.vlapic.pending(), Some(0x53)));
     port.deliver_finalized_interrupt(P, CPU, fixed(0b10, 0x54))
         .unwrap();
     assert!(RUNNER_KICKS.take().is_empty(), "the caller is the runner");
