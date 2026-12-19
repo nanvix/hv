@@ -88,20 +88,23 @@ there. It offers:
   the run;
 - `root_booted`, and `need_hv`, which waits for hvdrv's `/dev/hv`;
 - for a partition: `status` and `output`, from `hvctl list` and its service's journal; for an OpenVMM partition,
-  `joined`, its output with its child's lines whole (`rejoin`), and `relay`, which relays its console to the root's,
-  a line at a time, after its name, with its child's lines whole too; and `halted`, OpenVMM's lines when it stops a
-  child;
+  `journal`, which reads its journal's records in JSON, `joined`, its output with its child's lines whole (`rejoin`),
+  and `relay`, which relays its console to the root's, a line at a time, after its name, with its child's lines whole
+  too; and `halted`, OpenVMM's lines when it stops a child;
 - `oops`: the root's kernel oops, if any.
 
 A child's lines reach the root's console, and so `root.log`, through `relay`, as `<name>: <line>`, where
 `[serial] com2`'s markers match them as text, within a line of the child's. OpenVMM writes the child's serial output and
-its own log lines to its service's output, and the journal can end a record in the middle of a child's line, with
-OpenVMM's lines between the pieces. `rejoin` makes such a line whole again: each of the child's serial lines ends with a
-carriage return, OpenVMM's own records start with its elapsed time and level, as in
-`18.902113456s  INFO vmbus_server::...`, and systemd's about the service name it, so any other record is a piece, which
-waits for the rest of its line, at most until nothing comes for 2 s. OpenVMM's lines between the pieces reach the root's
-console first. `child-linux`'s driver checks, before it starts its children, that `rejoin` makes such a split line
-whole, and it looks for each child's up line in `joined`.
+its own log lines to its service's output, from more than one process, and the journal can end a record in the middle of
+a child's line, with OpenVMM's lines between the pieces. `relay` and `joined` read the journal's records in JSON
+(`journal`), and `rejoin` makes such a line whole again. journald ends a record without a newline only where it must:
+when another process writes to the output, such as OpenVMM's VM worker, or when the line is longer than it takes. It
+marks such a record with `_LINE_BREAK=pid-change` or `line-max`. So a marked record is a piece, which waits for the next
+record of the same process, at most until nothing comes for 2 s, and every other record is a whole line. OpenVMM's lines
+between the pieces reach the root's console first. journald also drops the carriage return that ends each of the child's
+serial lines, so a line's end shows only in the marks. `child-linux`'s driver checks, before it starts its children,
+that `rejoin` makes such a split line whole and keeps whole lines apart, and it looks for each child's up line in
+`joined`.
 
 The bare-metal stick runs some of these drivers as its child tests, with `HV_BM_STAGE` set, through
 `root/hv-bm/child-test.sh` (docs/bare-metal.md, "Tests"). Then `say` also prints each line, `finish` exits with the
