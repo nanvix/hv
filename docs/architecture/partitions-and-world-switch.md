@@ -14,8 +14,8 @@ One VMM process in the root drives it. Its VPs run only when the root dispatches
 Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `DispatchVp` hypercall, through
 `hvdrv`, on its current CPU. hv runs the VP on that CPU until an exit needs the root.
 - Linux schedules the VP threads. Dedicated cores come from `isolcpus` and affinity, and overcommit comes from the
-  Linux scheduler. SMT is off by default; with the explicit opt-in (`smt` in `hv.toml`), isolation between siblings
-  comes from the root's core scheduling of each partition's VMM.
+  Linux scheduler. SMT is off by default; with the explicit opt-in (`smt` in `hv.toml`, with #2599), isolation between
+  siblings comes from the root's core scheduling of each partition's VMM.
 - hv has no scheduler and no run queues.
 - Any physical interrupt ends the dispatch. While a child runs, external-interrupt exiting is on and
   acknowledge-on-exit is off, so the interrupt stays pending, and the root takes it natively once it re-enables
@@ -422,10 +422,10 @@ says.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in (`smt` in
-`hv.toml`), and then isolation between siblings comes from Linux core scheduling, which is part of the root's
-configuration: `hvctl` starts each partition's VMM under a core-scheduling cookie of its own, which its VP threads
-inherit ([hvctl](../hvctl.md#core-scheduling)). These mitigations act on each thread, and aren't covered by the
-proofs; see the [threat model](../threat-model.md).
+`hv.toml`, with #2599), and then isolation between siblings comes from Linux core scheduling, which is part of the
+root's configuration: `hvctl` starts each partition's VMM under a core-scheduling cookie of its own, which its VP
+threads inherit ([hvctl](../hvctl.md#core-scheduling)). These mitigations act on each thread, and aren't covered by
+the proofs; see the [threat model](../threat-model.md).
 
 ## VMCS migration
 

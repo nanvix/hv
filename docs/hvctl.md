@@ -128,17 +128,17 @@ udev rule creates: without hv there's no `/dev/hv`, so a partition doesn't start
 
 ## Core scheduling
 
-With SMT on in hv (`smt` in `hv.toml`), every hardware thread of a core runs a root vCPU, so the root may run two
-partitions' VPs on one core's threads at once, which share the core's caches, buffers, and branch predictors. Linux's
-core scheduling separates them by cookie: when one of a core's threads picks its next task, Linux picks for the core's
-other threads too, tasks with the same cookie, or idle, and they switch once they take the reschedule interrupt that
-the pick sends them. So `hvctl exec` gives itself a cookie of its own before it becomes the VMM
+With SMT on in hv (`smt` in `hv.toml`, with #2599), every hardware thread of a core runs a root vCPU, so the root may
+run two partitions' VPs on one core's threads at once, which share the core's caches, buffers, and branch predictors.
+Linux's core scheduling separates them by cookie: when one of a core's threads picks its next task, Linux picks for
+the core's other threads too, tasks with the same cookie, or idle, and they switch once they take the reschedule
+interrupt that the pick sends them. So `hvctl exec` gives itself a cookie of its own before it becomes the VMM
 (`PR_SCHED_CORE_CREATE`, for its thread group), and the VMM inherits it, with every thread and process that it
 starts, its VP threads among them: a core's threads then run one partition's VMM, or the root's other tasks, at a
-time, apart from the gaps that the [threat model](threat-model.md#residual-risks-and-known-limitations) lists, the time
-until the other threads take that interrupt and the root's kernel contexts. That isolation rests on the root's
-kernel, which has `CONFIG_SCHED_CORE` (kernel-hv pins it), and on the VMMs, which hvctl starts this way and which
-share their cookies with no other process.
+time, apart from the gaps that the [threat model](threat-model.md#residual-risks-and-known-limitations) lists, such as
+the time until the other threads take that interrupt and the root's kernel contexts. That isolation rests on the
+root's kernel, which has `CONFIG_SCHED_CORE` (kernel-hv pins it), and on the VMMs, which hvctl starts this way, each
+with a cookie that only its own threads and the processes that it starts have.
 
 A VMM that starts any other way, such as `hv-testvmm` run by hand in [perf](perf.md)'s benchmarks, keeps its
 launcher's cookie, which is none unless the launcher took one, and so may share a core with other partitions and with
