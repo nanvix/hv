@@ -25,6 +25,7 @@ use crate::directory::slot::addressed::spec::at;
 use crate::directory::slot::spec::at_receiver;
 
 pub mod proofs;
+pub mod refresh;
 pub mod run;
 
 verus! {
