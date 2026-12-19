@@ -730,10 +730,10 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// the VP's token: no dispatch takes the VP (`hold` reports `Observed::Shutdown`), and only
     /// the token's holder holds it again (`hold_shut`), for the record parked here. The VP port
     /// keeps the seal of the slot's APIC side meanwhile, so the claim carries none. The caller
-    /// shows the side's mark (`mark`), which the port keeps while the VP exists, so only the port
-    /// parks a VP shut: a dispatch, whose `crate::child::HeldBus` borrows the seal, parks its VP
-    /// only with the seal back in its claim (`park`), or hands the claim back, and no `HeldBus`
-    /// outlives its claim.
+    /// shows the side's mark (`mark`), which `create` gives its own caller: in hv, only the VP
+    /// port's CreateVp, which keeps it while the VP exists. A dispatch gets no mark, so it parks
+    /// its VP only with the seal back in its claim (`park`), or hands the claim back, and the
+    /// `crate::child::HeldBus` that borrows the seal doesn't outlive its claim.
     // Only the precondition reads `mark`, and plain builds erase it.
     #[allow(unused_variables)]
     pub fn park_shut(&self, claim: Claim<R, M>, mark: Tracked<&LocalHistory::mark>) -> (t: Tracked<

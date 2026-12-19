@@ -30,9 +30,10 @@ verus! {
 /// bus's partition (`send_ipi`), with no proof of their own that it's well formed, and never the
 /// bus itself, whose fields are private: so verified code can't point them at another slot's side,
 /// or another partition. It borrows the claim's seal, the side's only one, rather than the claim,
-/// from which the dispatch takes the VP's record for the run, so it can't outlive the claim: the
-/// slot parks the VP only with the seal back in the claim (`Slot::park`), and parking one shut
-/// without it takes the side's mark, which the VP port keeps (`Slot::park_shut`).
+/// from which the dispatch takes the VP's record for the run, so the one that `dispatch` builds
+/// can't outlive the claim. The slot parks the VP only with the seal back in the claim
+/// (`Slot::park`), and parking one shut without it takes the side's mark (`Slot::park_shut`),
+/// which `Slot::create` gives its caller, in hv only the VP port's CreateVp, and never `dispatch`.
 pub struct HeldBus<'b, 'a, R, M: Records<R>, K: Kick> {
     bus: &'b ApicBus<'a, R, M, K>,
     // Only ghost code reads it, and plain builds erase ghost code.
