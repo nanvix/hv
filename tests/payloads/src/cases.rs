@@ -12,6 +12,7 @@ mod control;
 mod cpuid;
 mod dispatch;
 mod dma;
+mod encls;
 mod exceptions;
 mod hypercall_page;
 mod ipi;
@@ -61,6 +62,7 @@ pub const BSP: [&[Case]; 3] = [
         ("supported", supported::run),
         ("memory", memory::run),
         ("dispatch", dispatch::run),
+        ("encls", encls::run),
         ("translate", translate::run),
         ("translate_long", translate_long::run),
         ("zeroing", zeroing::run),
