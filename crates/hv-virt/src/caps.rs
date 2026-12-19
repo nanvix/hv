@@ -88,10 +88,13 @@ impl Intercepts {
     /// hidden from children (hv injects #GP). CR8 accesses exit too, so that a child never reads or
     /// sets the CPU's TPR, which belongs to the root. HLT exits as well, so that hv completes it
     /// and the VMM, which owns a child's halts, learns of each one (`X64_HALT`): a child's VP never
-    /// halts in its control block.
+    /// halts in its control block. MONITOR and MWAIT exit too, and raise #UD, as on a processor
+    /// without them, since a child's CPUID hides them, so no child takes its CPU out of C0 itself:
+    /// on AMD's Family 17h and Hygon's Family 18h processors, a thread that leaves C0 lets its SMT
+    /// sibling use the return predictions that it left (CVE-2022-27672).
     pub open spec fn spec_child_safe(self) -> bool {
-        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.hlt && self.exceptions
-            & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
+        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.hlt && self.mwait
+            && self.monitor && self.exceptions & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
     }
 
     #[verifier::when_used_as_spec(spec_child_safe)]
@@ -99,8 +102,8 @@ impl Intercepts {
         ensures
             r == self.child_safe(),
     {
-        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.hlt && self.exceptions
-            & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
+        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.hlt && self.mwait
+            && self.monitor && self.exceptions & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
     }
 
     /// These intercepts with those that every child needs added: what hv runs a child's VP with,
@@ -115,6 +118,8 @@ impl Intercepts {
                 rdpmc: true,
                 cr8: true,
                 hlt: true,
+                mwait: true,
+                monitor: true,
                 exceptions: self.exceptions | CHILD_EXCEPTIONS,
                 ..self
             }),
@@ -128,6 +133,8 @@ impl Intercepts {
             rdpmc: true,
             cr8: true,
             hlt: true,
+            mwait: true,
+            monitor: true,
             exceptions: self.exceptions | CHILD_EXCEPTIONS,
             ..self
         }
