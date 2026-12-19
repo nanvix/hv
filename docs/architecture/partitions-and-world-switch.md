@@ -464,7 +464,7 @@ stateDiagram-v2
   reuses only after the retire protocol has invalidated it on every CPU (T4). The proofs show that a dispatch enters
   with the VP's VPID dropped from the CPU's guest-linear tags (`Processor::linear`) wherever the rule finds the VP
   stale, that the formula gives no two VPs of a partition the same VPID, and that CreateVp builds each VP's record
-  with its formula's VPID, current on no CPU, once it's told that VPs take VPIDs of their own; that it's told so
+  current on no CPU, and with its formula's VPID once it's told that VPs take VPIDs of their own; that it's told so
   under VMX, by the backend's constant, is by construction. That the VP keeps that VPID for its life is tested and
   argued, not proven (#2584), and so is that the CPU's translations under a VP's VPID are then the VP's own and
   current ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
