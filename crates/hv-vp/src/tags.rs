@@ -7,12 +7,15 @@
 //! Where hv's processors give each child VP a tag of its own (VMX), VP `i` of partition `p` takes
 //! `own_vp_tag(p, i)`, which no other VP of its partition takes, and which none of partitions 1 to
 //! 255 shares with another. Elsewhere (SVM, whose processors map tags to ASIDs on each CPU), every
-//! child VP takes the children's shared tag (`dispatch::CHILD_VP_TAG`). VPs of two partitions that
-//! share a tag stay apart all the same: a CPU caches a VP's guest-linear translations under its
-//! tag and its partition's nested root, and uses them only under both. When a tag passes to
-//! another VP, each CPU drops its old translations under the tag and the nested root before the
-//! new VP uses them there: a VP created again in its slot flushes the tag on each CPU at its first
-//! dispatch there (`dispatch`), and another partition's VPs use theirs only under their own
+//! child VP takes the children's shared tag (`dispatch::CHILD_VP_TAG`). CreateVp builds a new VP's
+//! record with its tag (`spec_child_vp_tag`, `vps::regs::build`), which no other VP index of its
+//! partition takes as its own (`proofs::lemma_child_apart`); that the VP keeps it for its life is
+//! argued, not proven (#2584). VPs of two partitions that share a tag stay apart all the same: a
+//! CPU caches a VP's guest-linear translations under its tag and its partition's nested root, and
+//! uses them only under both. When a tag passes to another VP, each CPU drops its old translations
+//! under the tag and the nested root before the new VP uses them there: a VP created again in its
+//! slot, whose new record no CPU's translations are current for, flushes the tag on each CPU at its
+//! first dispatch there (`dispatch`), and another partition's VPs use theirs only under their own
 //! partition's nested root, which hv reuses only after the retire protocol purged it from every
 //! CPU (T4, hv-shootdown).
 
@@ -61,12 +64,20 @@ pub fn own_vp_tag(p: u16, i: u32) -> (t: u64)
 
 /// The VP tag that CreateVp gives VP `i` of partition `p`: its own where hv's processors give each
 /// child VP one (`own`), and the children's shared one otherwise.
+pub open spec fn spec_child_vp_tag(own: bool, p: nat, i: nat) -> nat {
+    if own {
+        spec_own_vp_tag(p, i)
+    } else {
+        CHILD_VP_TAG as nat
+    }
+}
+
+/// The VP tag that CreateVp gives VP `i` of partition `p` (`spec_child_vp_tag`).
 pub fn child_vp_tag(own: bool, p: u16, i: u32) -> (t: u64)
     requires
         i < MAX_VPS,
     ensures
-        own ==> t == spec_own_vp_tag(p as nat, i as nat),
-        !own ==> t == CHILD_VP_TAG,
+        t == spec_child_vp_tag(own, p as nat, i as nat),
         CHILD_VP_TAG <= t <= LAST_VP_TAG,
 {
     if own {

@@ -1887,6 +1887,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             regs::build::<B, M>(
                 block_at,
                 nested_root,
+                M::own_tags(),
                 p,
                 i,
                 run_page,
