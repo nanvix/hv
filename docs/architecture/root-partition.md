@@ -259,13 +259,15 @@ sequenceDiagram
 
 The root runs on (almost) bare hardware: its memory accesses, interrupts, timer, and most instructions never exit.
 Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't reviewed gets #GP (owner decision,
-2026-12-02; [rationale](#design-rationale)). Two instructions that VMX can intercept stay native:
+2026-12-02; [rationale](#design-rationale)). Two instructions that VMX can intercept may stay native:
 - WBINVD, which only writes the caches back and invalidates them, so it loses no data, and which nested VMX can't
   intercept anyway;
-- ENCLS, in v0 (owner decision, 2026-12-02). SGX is hidden: the root's CPUID doesn't report it, and its
-  `IA32_FEATURE_CONTROL` reads clear the SGX enables, so a root kernel never uses it. CPUID doesn't control ENCLS
-  itself, though, so where firmware enabled SGX, a root that ignores its CPUID could still execute it. Trapping
-  it, so that it raises #UD, is later hardening (`perf-hardening`), once hv's hardware model covers ENCLS exiting.
+- ENCLS, where the processor doesn't allow "enable ENCLS exiting", as it stayed everywhere in v0 (owner decision,
+  2026-12-02). SGX is hidden: the root's CPUID doesn't report it, and its `IA32_FEATURE_CONTROL` reads clear the SGX
+  enables, so a root kernel never uses it. CPUID doesn't control ENCLS itself, though, so where firmware enabled SGX,
+  a root that ignores its CPUID could still execute it. So wherever the processor allows the control, hv's VMCS for
+  the root sets it, with an all-ones ENCLS-exiting bitmap, and every leaf exits and raises #UD, as on a processor
+  without SGX (`perf-hardening`, #2400).
 
 These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
 memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
@@ -299,6 +301,7 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 | ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too; every other SMI command passes. hv refuses to start where a sleep register isn't an I/O port that it polices: a sleep control register (hardware-reduced ACPI), a PM1 control block outside I/O space or past its first port's bit 0, or a PM1 control block or SMI command port past port FFFFh ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively: hv executes WBINVD instead, which writes the dirty lines back first |
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
+| ENCLS, where the processor allows "enable ENCLS exiting" (VMX only: AMD's processors have no SGX) | SGX is hidden, but CPUID doesn't control ENCLS itself | Every leaf exits, through an all-ones ENCLS-exiting bitmap: inject #UD |
 | The ports of hv's serial console: COM1 by default and in QEMU, or the COM port that `hv.toml`'s `serial` picks | hv owns its console's UART ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
 | The configuration ports, 0CF8h and 0CFCh to 0CFFh, on AMD platforms whose IVRS lists IOMMUs | Each IOMMU is also a PCI function, whose configuration space could reprogram it ([boot](boot.md#amd-vi-first)) | hv holds CONFIG_ADDRESS, a dword access at 0CF8h, itself: one value for every root vCPU, as on the chipset. It performs each CONFIG_DATA access with that value, both under one lock. A CONFIG_DATA access whose address has the enable bit set and names an IOMMU's function reads all ones, and its writes are dropped. A non-dword access that touches 0CF8h, which isn't CONFIG_ADDRESS, and CONFIG_DATA without the enable bit reach the ports as usual, under the same lock; the reset register, 0CF9h, stays native. Firmware's NB_CFG, whose writes hv drops, still decides whether CONFIG_ADDRESS's bits 27:24 extend the register number, and the function is the same either way |
 | String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |

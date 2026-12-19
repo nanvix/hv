@@ -32,7 +32,8 @@ use vstd::prelude::*;
 
 use crate::caps::Caps;
 use crate::vmcs::{
-    SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Vmcs, field,
+    ENCLS_EXITING, SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft,
+    Vmcs, field,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -354,6 +355,14 @@ unsafe fn write_fields(v: &Vmcs) -> (r: Result<Ghost<Map<u32, u64>>, VmFail>)
         // reads (§27.6.5). The field exists only where that control can be 1.
         let w = if c.proc2 & 0x200_0000 != 0 {
             put(w, field::TSC_MULTIPLIER, c.tsc_multiplier)?
+        } else {
+            w
+        };
+        // With "enable ENCLS exiting", ENCLS exits at the leaves whose bits the ENCLS-exiting
+        // bitmap sets (§27.6.16): every leaf, as hv's bitmap sets them all. The field exists only
+        // where that control can be 1.
+        let w = if c.proc2 & 0x8000 != 0 {
+            put(w, field::ENCLS_EXIT_BITMAP, ENCLS_EXITING)?
         } else {
             w
         };

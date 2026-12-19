@@ -69,6 +69,14 @@ fn exits_that_the_controls_dont_enable_are_unsupported() {
     );
     block.vmcs.checked.controls.proc1 |= 0x800;
     assert_eq!(decode(&raw(15, 0), &block).exit, Exit::Rdpmc);
+    // ENCLS exits only once ENCLS exiting (secondary bit 15) is on, which nested VMX doesn't
+    // allow, and hv refuses it as it does the VMX instructions.
+    assert_eq!(
+        decode(&raw(60, 0), &block).exit,
+        Exit::Unsupported { reason: 60 }
+    );
+    block.vmcs.checked.controls.proc2 |= 0x8000;
+    assert_eq!(decode(&raw(60, 0), &block).exit, Exit::VirtInstruction);
     // A failed entry is never an exit of the guest's.
     let failed = Exit::Unsupported {
         reason: 0x8000_0021,

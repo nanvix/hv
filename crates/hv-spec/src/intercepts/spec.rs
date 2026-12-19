@@ -305,11 +305,12 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
 ///   port, if it has one, so the root can put the platform to sleep only in S5, soft-off.
 /// - The port policy hides every IOMMU that is a PCI function (`config_hidden`), so the root can't
 ///   reach the configuration space of an IOMMU that hv owns through the configuration ports.
-/// - Under VMX, the root can't set CR4.VMXE, CR4.SMXE, or CR4.UINTR, and VMX instructions and
-///   GETSEC raise #UD. Under SVM, the processor's EFER.SVME stays set while the root reads and
-///   writes its own, the root can't set CR4.CET, whose state v0 doesn't switch there, and the SVM
-///   instructions and INVLPGB raise #UD. Each backend's conjuncts name only its own state: the
-///   other vendor's instructions and bits are #UD or reserved on the processor itself.
+/// - Under VMX, the root can't set CR4.VMXE, CR4.SMXE, or CR4.UINTR, and VMX instructions, GETSEC,
+///   and ENCLS where hv intercepts it raise #UD. Under SVM, the processor's EFER.SVME stays set
+///   while the root reads and writes its own, the root can't set CR4.CET, whose state v0 doesn't
+///   switch there, and the SVM instructions and INVLPGB raise #UD. Each backend's conjuncts name
+///   only its own state: the other vendor's instructions and bits are #UD or reserved on the
+///   processor itself.
 ///
 /// Where a conjunct names a handling, `Contained` is stricter and does too.
 ///

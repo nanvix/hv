@@ -63,7 +63,7 @@ pub enum Exit {
     Getsec,
     /// A virtualization instruction other than the hypercall instruction, or another instruction
     /// that hv hides and refuses the same way (SVM: RDPRU, which reads APERF and MPERF at any CPL,
-    /// past the MSR policy): hv injects #UD.
+    /// past the MSR policy; VMX: the root's ENCLS, where its VMCS intercepts it): hv injects #UD.
     VirtInstruction,
     /// VMCALL (SVM: VMMCALL).
     Hypercall,

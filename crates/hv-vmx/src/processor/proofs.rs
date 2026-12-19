@@ -75,7 +75,7 @@ pub(crate) proof fn lemma_adopted_again(
     now: VmcsControls,
     root: u64,
     tag: u64,
-    user_wait: bool,
+    root_vp: bool,
     efer: u64,
 )
     requires
@@ -83,18 +83,18 @@ pub(crate) proof fn lemma_adopted_again(
             event: 0,
             event_error_code: 0,
             entry_instruction_length: 0,
-            ..view::in_mode(adopted(caps, c, root, tag, user_wait), efer)
+            ..view::in_mode(adopted(caps, c, root, tag, root_vp), efer)
         }),
     ensures
-        plain(adopted(caps, now, root, tag, user_wait)) == plain(
-            adopted(caps, c, root, tag, user_wait),
+        plain(adopted(caps, now, root, tag, root_vp)) == plain(
+            adopted(caps, c, root, tag, root_vp),
         ),
         canonical_controls(c) && c.pin & 8 != 0 ==> canonical_controls(now),
 {
     let (fp, f1, f2, fe) = (caps.pinbased, caps.procbased, caps.procbased2, caps.entry);
     let (pin, proc1, proc2) = (c.pin, c.proc1, c.proc2);
     let (ap, a1, a2, ae) = (now.pin, now.proc1, now.proc2, now.entry);
-    let n = crate::vmcs::spec::native(user_wait);
+    let n = crate::vmcs::spec::optional(root_vp);
     assert({
         &&& ((fp & 0xffff_ffff) | (ap as u64 & 0x29)) as u32 == ap
         &&& ((f1 & 0xffff_ffff) | 0x9200_0008 | (a1 as u64 & 0x6040_0c84) | (if a1 & 0x18_0000
@@ -117,7 +117,7 @@ pub(crate) proof fn lemma_adopted_again(
                 0
             })) as u32,
             a2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
-            n == 0x0410_1008u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            n == 0x0410_1008u64 | 0x8000u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
             ae == ((fe & 0xffff_ffff) | 0xc004) as u32 | 0x200 || ae == ((fe & 0xffff_ffff)
                 | 0xc004) as u32 & !0x200,
     ;
@@ -162,7 +162,7 @@ proof fn lemma_controls_split(
     c: VmcsControls,
     root: u64,
     tag: u64,
-    user_wait: bool,
+    root_vp: bool,
     efer: u64,
     cr0: u64,
     host: VmcsHost,
@@ -174,7 +174,7 @@ proof fn lemma_controls_split(
         view::nmi_window(c.proc1) ==> c.pin & 8 != 0,
     ensures
         ({
-            let a = adopted(caps, c, root, tag, user_wait);
+            let a = adopted(caps, c, root, tag, root_vp);
             let e = view::in_mode(a, efer);
             &&& controls_modeled(e) == controls_modeled(plain(a))
             &&& hv_hwspec::vmx::controls::controls_ok(caps, e, cr0)
@@ -185,7 +185,7 @@ proof fn lemma_controls_split(
         }),
 {
     lemma_bit_masks();
-    let a = adopted(caps, c, root, tag, user_wait);
+    let a = adopted(caps, c, root, tag, root_vp);
     let e = view::in_mode(a, efer);
     let p = plain(a);
     let (f1, fe, fp) = (caps.procbased, caps.entry, caps.pinbased);
@@ -526,7 +526,7 @@ pub(crate) proof fn lemma_valid_splits(caps: VmxCaps, host: VmcsHost, b: Block)
     let (e1, e2, ee, ev) = (e.proc1, e.proc2, e.entry, e.event);
     let efer = g.efer;
     let (f1, f2, fe) = (caps.procbased, caps.procbased2, caps.entry);
-    let (proc1, proc2, n) = (c.proc1, c.proc2, crate::vmcs::spec::native(!b.child));
+    let (proc1, proc2, n) = (c.proc1, c.proc2, crate::vmcs::spec::optional(!b.child));
     assert({
         &&& (e1 as u64) & (1u64 << 31u64) != 0 && (e2 as u64) & (1u64 << 7u64) != 0
         &&& (ee as u64) & (1u64 << 2u64) != 0 && (ee as u64) & (1u64 << 14u64) != 0
@@ -590,7 +590,7 @@ pub(crate) proof fn lemma_controls_ok(
         caps.exit,
         caps.entry,
     );
-    let (pin, proc1, proc2, n) = (c.pin, c.proc1, c.proc2, crate::vmcs::spec::native(!b.child));
+    let (pin, proc1, proc2, n) = (c.pin, c.proc1, c.proc2, crate::vmcs::spec::optional(!b.child));
     let (pp, p1, p2, px, pe) = (p.pin, p.proc1, p.proc2, p.exit, p.entry);
     // The controls that the CPU forces on, plus the ones that hv and the block chose, which the
     // CPU allows: hv's because hv requires them, and the block's exits because the capabilities
@@ -627,7 +627,7 @@ pub(crate) proof fn lemma_controls_ok(
                 0
             })) as u32 & !0x40_0004,
             p2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
-            n == 0x0410_1008u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            n == 0x0410_1008u64 | 0x8000u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
             px == ((fx & 0xffff_ffff) | 0x3c_0204) as u32,
             pe == ((fe & 0xffff_ffff) | 0xc004) as u32 & !0x200,
             chosen1 == 0x9200_0008u64 | (proc1 as u64 & 0x6000_0c80) | (if proc1 & 0x18_0000

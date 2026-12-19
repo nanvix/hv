@@ -287,7 +287,8 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
 
 **A child's round trip to the root under nesting (counted, 2026-12-06).**
 - **What an exit costs.** hv-vmx's `run` writes every VMCS field at each entry, 103 of them, or 104 where the
-  processor lets guests run XSAVES (the XSS-exiting bitmap), and the entry trampoline writes HOST_RSP too. It
+  processor lets guests run XSAVES (the XSS-exiting bitmap), and in the root's, one more where it allows ENCLS
+  exiting (the ENCLS-exiting bitmap, #2400), and the entry trampoline writes HOST_RSP too. It
   reads the exit's 9 fields and the whole guest state's 56 after it, until option B's skips and option A land
   (PLAN's "VMCS writes"). So an exit that hv completes costs 169 or 170 VMCS accesses.
 - **What a round trip costs.** An exit that goes to the root and back costs about 340: two such runs, 338 to 340,

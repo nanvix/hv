@@ -95,8 +95,8 @@ pub enum Exit {
     /// from one access to the next. A stage B VP's APIC MSRs are `Apic` even if they are in its
     /// policy.
     Msr { msr: nat, write: bool, tsc: nat },
-    /// A VMX instruction, or under SVM one of INVLPGB, RDPRU, and the SVM instructions other than
-    /// VMMCALL: hv injects #UD.
+    /// A VMX instruction, ENCLS where hv intercepts the root's, or under SVM one of INVLPGB,
+    /// RDPRU, and the SVM instructions other than VMMCALL: hv injects #UD.
     VmxInstruction,
     /// The VMX preemption timer.
     PreemptionTimer,
