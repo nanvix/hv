@@ -267,8 +267,9 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
   enables, so a root kernel never uses it. CPUID doesn't control ENCLS itself, though, so where firmware enabled SGX,
   a root that ignores its CPUID could still execute it. So wherever the processor allows the control, hv's VMCS for
   the root sets it, with an all-ones ENCLS-exiting bitmap: an ENCLS at any leaf that gets past its own checks exits,
-  and hv raises #UD, so no leaf runs. Those checks come first: inside a TSX transaction, ENCLS aborts it, and above
-  CPL 0 or without SGX1, the processor raises #UD itself (`perf-hardening`, #2400).
+  and hv raises #UD, so no leaf runs. Those checks come first: inside a TSX transaction, ENCLS aborts it, and the
+  processor raises #UD itself outside protected mode, in virtual-8086 mode or SMM, above CPL 0, without SGX1, or with
+  a LOCK, 66H, REP or VEX prefix (`perf-hardening`, #2400).
 
 These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
 memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
