@@ -99,9 +99,7 @@ impl fmt::Display for Totals {
     }
 }
 
-/// The BSP's heartbeat, and the run's end, on whichever CPU sees it first: once the reports under
-/// way end, or REPORTS_MS passes, QEMU exits with 33 if no CPU found a word that differed or took
-/// an exception, else with 35.
+/// The BSP's heartbeat, and the run's end, on whichever CPU sees it first.
 pub fn tick(cpu: usize) {
     let now = time::rdtsc();
     if cpu == 0 && now >= NEXT_BEAT.load(Relaxed) {
@@ -109,11 +107,22 @@ pub fn tick(cpu: usize) {
         say!("wrr: beat {Totals}");
     }
     if now >= DEADLINE.load(Relaxed) && !DONE.swap(true, SeqCst) {
-        let wait = now + time::ms(REPORTS_MS);
-        while REPORTING.load(SeqCst) != 0 && time::rdtsc() < wait {
-            spin_loop();
-        }
-        say!("wrr: done {Totals}");
-        serial::exit(!FOUND.load(SeqCst));
+        finish();
     }
+}
+
+/// Whether the run's time is up, and a CPU has begun to end it.
+pub fn done() -> bool {
+    DONE.load(SeqCst)
+}
+
+/// Ends the run once the reports under way end, or REPORTS_MS passes: QEMU exits with 33 if no CPU
+/// found a word that differed or took an exception, else with 35.
+pub fn finish() -> ! {
+    let wait = time::rdtsc() + time::ms(REPORTS_MS);
+    while REPORTING.load(SeqCst) != 0 && time::rdtsc() < wait {
+        spin_loop();
+    }
+    let clean = !FOUND.load(SeqCst);
+    serial::last(format_args!("wrr: done {Totals}"), clean)
 }

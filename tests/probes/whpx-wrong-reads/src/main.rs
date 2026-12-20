@@ -69,8 +69,10 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
         let cpus = boot::start_aps(expected.map_or(MAX_CPUS, |expected| expected as usize));
         // Before the run's clock starts, which the APs' loops already read.
         if let Some(expected) = expected.filter(|&expected| expected > cpus as u64) {
-            say!("wrr: only {cpus} of {expected} CPUs started");
-            serial::exit(false);
+            serial::last(
+                format_args!("wrr: only {cpus} of {expected} CPUs started"),
+                false,
+            );
         }
         stats::start(seconds, cpus);
         say!("wrr: start seconds={seconds} cpus={cpus}");
@@ -103,6 +105,5 @@ pub fn restart(cpu: usize) -> ! {
 fn panic(info: &PanicInfo) -> ! {
     let cpu = cpu();
     serial::release(cpu);
-    say!("wrr: panic cpu={cpu}: {info}");
-    serial::exit(false)
+    serial::last(format_args!("wrr: panic cpu={cpu}: {info}"), false)
 }

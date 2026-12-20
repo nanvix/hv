@@ -59,8 +59,16 @@ struct At(Option<[u8; 16]>);
 impl At {
     fn read(address: u64) -> Self {
         let bytes = (address < RAM_END - 16).then(|| {
-            // SAFETY: the bytes lie in RAM, which the page tables map.
-            core::array::from_fn(|i| unsafe { ((address + i as u64) as *const u8).read_volatile() })
+            core::array::from_fn(|i| {
+                let byte: u8;
+                // SAFETY: the byte lies in RAM, which the page tables map. One MOV reads it, as the
+                // checks read their words, so the self-test's write to the copy can't race it.
+                unsafe {
+                    asm!("mov {}, byte ptr [{}]", out(reg_byte) byte, in(reg) address + i as u64,
+                        options(nostack, preserves_flags, readonly));
+                }
+                byte
+            })
         });
         Self(bytes)
     }
@@ -76,9 +84,10 @@ impl fmt::Display for At {
 }
 
 /// Reports exception `vector`, whose frame the CPU pushed at `frame`, and starts the CPU's checks
-/// again, or ends the run if its clock is yet to start, as the boot's work is then undone. The frame
-/// and the bytes at RIP are read first, as COM1 may be another CPU's for a while. An exception in
-/// the report stops the CPU, after a line that says so, unless that line takes another.
+/// again. It ends the run instead if the run's clock is yet to start, as the boot's work is then
+/// undone, or if the run's time is up, as the CPU may have been ending it. The frame and the bytes
+/// at RIP are read first, as COM1 may be another CPU's for a while. An exception in the report
+/// stops the CPU, after a line that says so, unless that line takes another.
 extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
     let cpu = crate::cpu();
     stats::found();
@@ -90,6 +99,9 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
             say!("wrr: exception cpu={cpu} vector={vector} in its report: the CPU stops");
         } else {
             serial::free(cpu);
+        }
+        if stats::done() {
+            serial::exit(false);
         }
         loop {
             // SAFETY: HLT with interrupts masked parks the CPU for good.
@@ -128,6 +140,9 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
     stats::reported();
     if !stats::started() {
         serial::exit(false);
+    }
+    if stats::done() {
+        stats::finish();
     }
     crate::restart(cpu)
 }

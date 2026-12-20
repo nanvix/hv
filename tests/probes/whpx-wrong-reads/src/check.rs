@@ -41,11 +41,26 @@ pub fn copy_of(address: u64) -> Option<u64> {
     (offset < 8 * words as u64).then_some(COPY + offset)
 }
 
-/// Word `index` at `base`.
+/// Word `index` at `base`, read with one MOV. The compiler can't skip it or merge it with another
+/// read, and an aligned MOV is atomic, as the self-test's write is, so the two can't race.
 fn word(base: *const u64, index: usize) -> u64 {
+    let value: u64;
     // SAFETY: the callers' bases are the text and its copy, whole pages of RAM that the page tables
-    // map, and `index` stays within them.
-    unsafe { base.add(index).read_volatile() }
+    // map, and `index` stays within them. The MOV only reads.
+    unsafe {
+        asm!("mov {}, qword ptr [{}]", out(reg) value, in(reg) base.wrapping_add(index),
+            options(nostack, preserves_flags, readonly));
+    }
+    value
+}
+
+/// Writes `value` to the word at `target` with one MOV, which the checks' reads can't race.
+fn write(target: *mut u64, value: u64) {
+    // SAFETY: the only caller's target is a word of the copy, which only the checks read.
+    unsafe {
+        asm!("mov qword ptr [{}], {}", in(reg) target, in(reg) value,
+            options(nostack, preserves_flags));
+    }
 }
 
 /// The copy's word `index`.
@@ -105,10 +120,16 @@ pub fn l1_text(cpu: usize) {
         let mismatch = settle(cpu, "l1-text", live, &copied, &miss);
         say!("wrr: mismatch {mismatch}");
         stats::reported();
+        // Counts the words compared so far, and ends the run if its time is up, which words that
+        // differ for good, each re-read for SETTLE_MS, could otherwise put off for minutes.
+        STATS[cpu]
+            .words
+            .fetch_add((miss.index + 1 - from) as u64, Relaxed);
         from = miss.index + 1;
+        stats::tick(cpu);
     }
     STATS[cpu].passes.fetch_add(1, Relaxed);
-    STATS[cpu].words.fetch_add(words as u64, Relaxed);
+    STATS[cpu].words.fetch_add((words - from) as u64, Relaxed);
 }
 
 /// The self-test that `inject` on the command line asks for, on CPU 1, once, 2 seconds in: a word
@@ -120,15 +141,12 @@ pub fn inject(cpu: usize) {
     }
     time::wait(time::ms(2000));
     let target = (COPY as *mut u64).wrapping_add(64);
-    // SAFETY: the word lies in the copy, which only the checks read, and holds its own value again
-    // a millisecond later. The UD2's exception starts the CPU's checks again.
-    unsafe {
-        let word = target.read_volatile();
-        target.write_volatile(!word);
-        time::wait(time::ms(1));
-        target.write_volatile(word);
-        asm!("ud2", options(nomem, nostack));
-    }
+    let value = word(target, 0);
+    write(target, !value);
+    time::wait(time::ms(1));
+    write(target, value);
+    // SAFETY: the UD2's exception starts the CPU's checks again.
+    unsafe { asm!("ud2", options(nomem, nostack)) };
 }
 
 /// What the re-reads of a word that read otherwise found.
@@ -194,14 +212,16 @@ fn settle(
     let first = miss.index & !7;
     let line: [u64; 8] = array::from_fn(|i| word(live, first + i));
     let differ = (0..8).filter(|&i| line[i] != want(first + i)).count();
+    let budget = time::ms(SETTLE_MS);
     let (mut delay, mut until) = (256, 0);
     let settled = loop {
         let now = [word(live, miss.index), want(miss.index)];
         let after = time::rdtsc() - miss.at;
         if now[0] != now[1] {
             until = after;
-            if after <= time::ms(SETTLE_MS) {
-                time::wait(delay);
+            if after < budget {
+                // The last wait ends at the budget, so a word that still differs then is lasting.
+                time::wait(delay.min(budget - after));
                 delay *= 2;
                 continue;
             }
