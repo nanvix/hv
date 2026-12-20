@@ -547,7 +547,9 @@ fn check_output(hv: &Hv, regs: VmcallRegs, code: u16, before: &BTreeMap<u64, u32
     let value = u64::from_le_bytes(hv.read(output, 0));
     let after = children(&hv.table);
     if code == CallCode::CREATE_PARTITION.0 {
-        // A child that the table didn't have before the call.
+        // A child that the table didn't have before the call, without the stage B flag, which the
+        // harness's platform, like hv's, doesn't take.
+        assert_eq!(u64::from_le_bytes(hv.read(input, 0)), 0);
         assert!(!before.contains_key(&value) && after.contains_key(&value));
     } else if code == CallCode::GET_PARTITION_PROPERTY.0 {
         let partition = u64::from_le_bytes(hv.read(input, 0));

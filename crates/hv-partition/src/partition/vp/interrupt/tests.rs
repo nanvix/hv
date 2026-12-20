@@ -11,17 +11,16 @@ use vstd::prelude::Ghost;
 
 use super::{Outcome, Request, SetupDelivery, input::Start};
 use crate::doubles::interrupt::{NEXT, SCAN, Scan, fields};
-use crate::partition::tests::table;
+use crate::partition::tests::stage_b;
 use crate::ports::Vps;
 use crate::ports::interrupt::Kind;
 
 #[test]
 fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
-    let mut t = table(3, 10);
+    let mut t = stage_b(3, 10);
     for p in [1, 2] {
-        assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(p));
+        assert_eq!(t.create_partition(p == 2, Ghost::assume_new()).0, Ok(p));
     }
-    t.stage_b(2);
     assert_eq!(
         t.create_vp(2, 17, [0x30, 0x31], Ghost::assume_new()).0,
         Ok(())
@@ -83,9 +82,8 @@ fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
 
 #[test]
 fn the_setup_route_leaves_a_finalized_child_for_its_receiver_holds() {
-    let mut t = table(2, 4);
-    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
-    t.stage_b(1);
+    let mut t = stage_b(2, 4);
+    assert_eq!(t.create_partition(true, Ghost::assume_new()).0, Ok(1));
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     let q = Request {
         kind: Kind::Nmi,
@@ -113,11 +111,10 @@ fn input(p: u64, control: u64, dest: u64, vector: u32, tail: u32) -> Page {
 
 #[test]
 fn malformed_input_and_wrong_partitions_never_reach_a_receiver() {
-    let mut t = table(3, 10);
+    let mut t = stage_b(3, 10);
     for p in [1, 2] {
-        assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(p));
+        assert_eq!(t.create_partition(p == 2, Ghost::assume_new()).0, Ok(p));
     }
-    t.stage_b(2);
     let before = [0x5a; PAGE_SIZE];
     let mut reply = before;
     let mut check = |page, expected| {
@@ -155,9 +152,8 @@ fn malformed_input_and_wrong_partitions_never_reach_a_receiver() {
 
 #[test]
 fn the_wire_request_writes_in_setup_and_returns_the_actual_scan_after_finalization() {
-    let mut t = table(2, 4);
-    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
-    t.stage_b(1);
+    let mut t = stage_b(2, 4);
+    assert_eq!(t.create_partition(true, Ghost::assume_new()).0, Ok(1));
     let dest = 0x1234_5678_aabb_ccdd;
     let nmi = Request {
         kind: Kind::Nmi,
@@ -240,9 +236,8 @@ fn the_wire_request_writes_in_setup_and_returns_the_actual_scan_after_finalizati
 
 #[test]
 fn the_tables_method_returns_the_scans_wake_set_and_writes_nothing_when_it_refuses() {
-    let mut t = table(2, 4);
-    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
-    t.stage_b(1);
+    let mut t = stage_b(2, 4);
+    assert_eq!(t.create_partition(true, Ghost::assume_new()).0, Ok(1));
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     let cpu = 1;
     let before = [0x5a; PAGE_SIZE];

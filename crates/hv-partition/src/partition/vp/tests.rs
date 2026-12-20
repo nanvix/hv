@@ -9,7 +9,7 @@ use hv_mm::table::Owner;
 
 use super::*;
 use crate::doubles::vps::{INVALID, RFLAGS, Record, STATE_SIZE, reset_state};
-use crate::partition::tests::{Table, table};
+use crate::partition::tests::{Table, create_b, stage_b, table};
 use crate::ports::Rights;
 
 /// The CPU that the tests' calls come from. The VPs that the tests run, run on CPU 3.
@@ -23,6 +23,13 @@ fn create_vp(t: &mut Table, p: u64, index: u32, run_page: [u64; 2]) -> Result<()
 fn child(pool: u64) -> Table {
     let mut t = table(4, pool + 1);
     assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
+    t
+}
+
+/// `child`'s table, on a platform that runs stage B partitions, where child 1 is a stage B one.
+fn child_b(pool: u64) -> Table {
+    let mut t = stage_b(4, pool + 1);
+    assert_eq!(create_b(&mut t), Ok(1));
     t
 }
 
@@ -418,8 +425,7 @@ const fn enabled(gfn: u128) -> u128 {
 /// A table with child 1 in setup, in stage B if `stage_b`, and its VPs 0 and 1, where the child
 /// maps guest frame 0x10 to root frame 0x20 with write access, and 0x11 to 0x21 without.
 fn mapped_vps(stage_b: bool) -> Table {
-    let mut t = child(12);
-    t.children[1].as_mut().unwrap().apic = stage_b;
+    let mut t = if stage_b { child_b(12) } else { child(12) };
     for index in [0, 1] {
         let run_page = [0x30 + 2 * u64::from(index), 0x31 + 2 * u64::from(index)];
         assert_eq!(create_vp(&mut t, 1, index, run_page), Ok(()));
@@ -752,8 +758,7 @@ fn interrupts_and_nmis_become_pending_whatever_the_vp_does() {
 
 #[test]
 fn setup_fixed_assertions_follow_the_addressed_apics_enablement() {
-    let mut t = child(6);
-    t.stage_b(1);
+    let mut t = child_b(6);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     assert_eq!(create_vp(&mut t, 1, 1, [0x32, 0x33]), Ok(()));
     // Only VP 1 has its SVR enabled; its TMR still marks vector 41h as level-triggered.
@@ -1182,9 +1187,7 @@ fn the_vp_double_reads_and_restores_a_stage_b_vps_apic_state_in_its_mode() {
 #[test]
 fn finalize_refuses_a_stage_b_child_whose_vps_share_an_apic_id() {
     use hv_abi_verus::register::register_name::INITIAL_APIC_ID;
-    let mut t = child(6);
-    // Child 1 is a stage B one, as only CreatePartition's FLAG_APIC makes one once S15 turns it on.
-    t.children[1].as_mut().unwrap().apic = true;
+    let mut t = child_b(6);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     assert_eq!(create_vp(&mut t, 1, 1, [0x32, 0x33]), Ok(()));
     // CreateVp gave the VPs their indices as their IDs; VP 1 then takes VP 0's.
@@ -1204,9 +1207,7 @@ fn a_stage_b_vp_reads_its_apic_registers_from_its_apic_side() {
     use hv_abi_verus::register::register_name::{
         APIC_BASE, CR8, INITIAL_APIC_ID, INTERNAL_ACTIVITY_STATE as ACTIVITY, TSC_DEADLINE,
     };
-    let mut t = child(6);
-    // Child 1 is a stage B one, as only CreatePartition's FLAG_APIC makes one once S15 turns it on.
-    t.children[1].as_mut().unwrap().apic = true;
+    let mut t = child_b(6);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     assert_eq!(create_vp(&mut t, 1, 1, [0x32, 0x33]), Ok(()));
     // CreateVp gave VP 1 its base without the BSP flag, and its index as its ID. The register
@@ -1253,8 +1254,7 @@ fn set_apic_registers(
 #[test]
 fn a_stage_b_vp_writes_its_apic_registers_to_its_apic_side_all_or_none() {
     use hv_abi_verus::register::register_name::{CR8, INTERNAL_ACTIVITY_STATE as ACTIVITY};
-    let mut t = child(3);
-    t.children[1].as_mut().unwrap().apic = true;
+    let mut t = child_b(3);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     // The side takes CR8 and the activity, in their order, and the record RAX, over the register
     // page's RCX.
@@ -1290,8 +1290,7 @@ fn a_stage_b_vp_writes_its_apic_registers_to_its_apic_side_all_or_none() {
 #[test]
 fn a_stage_b_vp_takes_an_initial_apic_id_only_in_setup() {
     use hv_abi_verus::register::register_name::{APIC_BASE, INITIAL_APIC_ID};
-    let mut t = child(3);
-    t.children[1].as_mut().unwrap().apic = true;
+    let mut t = child_b(3);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     assert_eq!(
         set_apic_registers(&mut t, 1, 0, &[(INITIAL_APIC_ID.0, 4)], &[]),
@@ -1331,8 +1330,7 @@ fn a_stage_b_vps_pic_origin_takes_a_pic_delivery_that_the_earlier_pairs_left() {
     use hv_abi_verus::register::register_name::{
         PENDING_INTERRUPTION as PENDING, PENDING_INTERRUPTION_ORIGIN as ORIGIN,
     };
-    let mut t = child(3);
-    t.children[1].as_mut().unwrap().apic = true;
+    let mut t = child_b(3);
     assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
     let read = |t: &Table| [PENDING.0, ORIGIN.0, RAX].map(|n| t.vps.get(1, 0, n));
     let (pic, nmi) = (0x30_0001, 0x2_0005);
@@ -1413,8 +1411,7 @@ fn apic_state(first: &Page) -> [u32; 44] {
 
 #[test]
 fn a_stage_b_vps_apic_state_reads_from_its_apic_side_into_the_first_page() {
-    let mut t = child(3);
-    t.children[1].as_mut().unwrap().apic = true;
+    let mut t = child_b(3);
     assert_eq!(create_vp(&mut t, 1, 2, [0x30, 0x31]), Ok(()));
     // A VMM can size and read the state before finalization, including an asserted NMI.
     let (r, n, first) = get_vp_apic_state(&mut t, 1, 2, 0, &[]);
@@ -1455,8 +1452,7 @@ fn a_stage_b_vps_apic_state_reads_from_its_apic_side_into_the_first_page() {
 
 #[test]
 fn a_stage_b_vps_apic_state_restores_through_its_apic_side_over_the_register_page() {
-    let mut t = child(3);
-    t.children[1].as_mut().unwrap().apic = true;
+    let mut t = child_b(3);
     assert_eq!(create_vp(&mut t, 1, 2, [0x30, 0x31]), Ok(()));
     let mut setup = t.vps.get_apic_state(1, 2);
     setup[21] = 4;

@@ -21,25 +21,30 @@ const TSC_HZ: u64 = 2_000_000_000;
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and 0x400..0x800 and hv's memory at
 /// 0x100..0x200, the rest reserved, whose pool holds the root's deposits of frames 0x80.. up to
 /// `pool` of them, which the root's identity maps hid. The root's EPT root table is hv's frame
-/// 0x100.
+/// 0x100. Its platform runs no stage B partitions, as hv's doesn't yet.
 pub(super) fn table(capacity: usize, pool: u64) -> Table {
     build(capacity, pool, 0x100 << 12).unwrap()
 }
 
+/// The table that `table` builds, on a platform that runs stage B partitions.
+pub(super) fn stage_b(capacity: usize, pool: u64) -> Table {
+    build_with(capacity, pool, 0x100 << 12, None, None, &[], true).unwrap()
+}
+
 /// The table that `table` builds, with an identity domain whose reveals drain.
 pub(super) fn draining(capacity: usize, pool: u64) -> DrainingTable {
-    build_with(capacity, pool, 0x100 << 12, None, None, &[]).unwrap()
+    build_with(capacity, pool, 0x100 << 12, None, None, &[], false).unwrap()
 }
 
 /// The table that `table` builds, with the root's EPT root table at address `root`, if `new` takes
 /// it.
 fn build(capacity: usize, pool: u64, root: u64) -> Option<Table> {
-    build_with(capacity, pool, root, None, None, &[])
+    build_with(capacity, pool, root, None, None, &[], false)
 }
 
 /// The table that `build` builds, on a platform whose frame of all ones is `ones`, whose ECAM frame
-/// is `ecam`, and whose root's port policy hides the functions `hidden`, if `new` takes them. Its
-/// identity domain's reveals drain if `R` is true.
+/// is `ecam`, whose root's port policy hides the functions `hidden`, and that runs stage B
+/// partitions if `apic`, if `new` takes them. Its identity domain's reveals drain if `R` is true.
 fn build_with<const R: bool>(
     capacity: usize,
     pool: u64,
@@ -47,6 +52,7 @@ fn build_with<const R: bool>(
     ones: Option<u64>,
     ecam: Option<u64>,
     hidden: &[u16],
+    apic: bool,
 ) -> Option<Partitions<Space, Cpus, RootMap, Domain<R>, Directory>> {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
@@ -98,12 +104,17 @@ fn build_with<const R: bool>(
         ecam,
         hidden,
         TSC_HZ,
-        false,
+        apic,
     )
 }
 
 fn create(t: &mut Table) -> Result<u64, Error> {
     t.create_partition(false, Ghost::assume_new()).0
+}
+
+/// CreatePartition with the stage B flag.
+pub(super) fn create_b(t: &mut Table) -> Result<u64, Error> {
+    t.create_partition(true, Ghost::assume_new()).0
 }
 
 #[test]
@@ -121,8 +132,9 @@ fn the_table_takes_only_a_reserved_frame_of_all_ones_and_hidden_pages_that_are_h
     // hv-spec's initial states have the frame of all ones reserved, so that no deposit takes it,
     // and the hidden functions' ECAM pages hv's, so that the root reaches only the frame of all
     // ones there. A platform that hides a function has an ECAM window, and the frame of all ones.
-    let takes =
-        |ones, ecam, hidden: &[u16]| build_with::<false>(4, 4, 0x100 << 12, ones, ecam, hidden);
+    let takes = |ones, ecam, hidden: &[u16]| {
+        build_with::<false>(4, 4, 0x100 << 12, ones, ecam, hidden, false)
+    };
     assert!(takes(Some(0x200), None, &[]).is_some());
     assert!(takes(Some(0x10), None, &[]).is_none());
     assert!(takes(Some(0x100), None, &[]).is_none());
@@ -246,6 +258,34 @@ fn a_child_starts_in_setup_with_the_next_generation_and_a_root_table_from_the_po
     assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
     assert!(t.children[2].is_none());
     assert_eq!(t.cpus.last, 1);
+}
+
+#[test]
+fn the_stage_b_flag_fails_first_and_changes_nothing_on_a_platform_without_stage_b() {
+    // It fails before the cap and before the pool: with no free slot, and with no pool frame.
+    let mut full = table(1, 4);
+    assert_eq!(create_b(&mut full), Err(Error::Invalid(Reason::Parameter)));
+    assert_eq!(create(&mut full), Err(Error::Invalid(Reason::NoResources)));
+    let mut empty = table(2, 0);
+    assert_eq!(create_b(&mut empty), Err(Error::Invalid(Reason::Parameter)));
+    assert_eq!(create(&mut empty), Err(Error::InsufficientMemory));
+    // The next child takes the first slot, the first generation and the pool's frame.
+    let mut t = table(4, 1);
+    assert_eq!(create_b(&mut t), Err(Error::Invalid(Reason::Parameter)));
+    assert!(t.children[1].is_none());
+    assert_eq!(t.cpus.last, 0);
+    assert_eq!(t.frames.table().owner(0x80), Owner::Pool { user: None });
+    assert_eq!(create(&mut t), Ok(1));
+    assert!(!t.child_at(1).apic);
+}
+
+#[test]
+fn the_stage_b_flag_makes_a_stage_b_child_on_a_platform_with_stage_b() {
+    let mut t = stage_b(4, 2);
+    assert_eq!(create_b(&mut t), Ok(1));
+    assert!(t.child_at(1).apic);
+    assert_eq!(create(&mut t), Ok(2));
+    assert!(!t.child_at(2).apic);
 }
 
 #[test]
