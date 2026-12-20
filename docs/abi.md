@@ -527,7 +527,7 @@ no kick call.
 ## Stage B: hv's APIC for children
 
 > **Status: designed, and approved provisionally on 2026-12-06 (the orchestrator, for the owner's review); hv-abi
-> defines its encodings, all but the Stats counter, and hv doesn't run stage B partitions yet, so leaf `4000_0002h`
+> defines its encodings, and hv doesn't run stage B partitions yet, so leaf `4000_0002h`
 > leaves its bit clear. ABI: v0, additive.** In a partition that its VMM creates in stage B, hv's verified vLAPIC
 > keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for stage B sees v0 unchanged.
 
