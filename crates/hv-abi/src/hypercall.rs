@@ -215,7 +215,7 @@ impl CallCode {
     /// Every call that hv serves, in code order (docs/abi.md, "Calls"). A new call joins this list,
     /// which hv-hypercall's tests check against the dispatcher's control-word forms, and from which
     /// the root payloads take the codes that name no call.
-    pub const CALLS: [CallCode; 26] = [
+    pub const CALLS: [CallCode; 27] = [
         CallCode::CREATE_PARTITION,
         CallCode::DELETE_PARTITION,
         CallCode::GET_PARTITION_PROPERTY,
@@ -236,6 +236,7 @@ impl CallCode {
         CallCode::SET_VP_STATE,
         CallCode::TRANSLATE_GVA,
         CallCode::ASSERT_INTERRUPT,
+        CallCode::ASSERT_VIRTUAL_INTERRUPT,
         CallCode::GET_SUPPORTED_CPUID,
         CallCode::SET_VP_CPUID,
         CallCode::SET_MSR_POLICY,
