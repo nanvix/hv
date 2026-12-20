@@ -192,7 +192,7 @@ fn accesses(h: &mut Harness, child: u64) {
         guest::BASE,
         guest::TSC_DEADLINE,
     ]
-    .map(|at| slot(at) as u32);
+    .map(slot);
     h.check(
         format_args!(
             "the VP reads its vLAPIC: CR8 as the TPR's class and the TPR as CR8's, ID 0, version \

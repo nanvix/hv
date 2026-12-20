@@ -16,7 +16,7 @@ pub const PORT: u16 = 0xe9;
 /// starts it at 0400:0000.
 pub const CODE_PAGE: u64 = 4;
 pub const DATA_PAGE: u64 = 5;
-/// The data page's slots, by byte offset: what VP 0 reads, each as a doubleword.
+/// The data page's slots, by byte offset: what VP 0 reads, each as a quadword, an MSR's EDX:EAX.
 pub const CR8: usize = 0x10;
 pub const TPR: usize = 0x18;
 pub const ID: usize = 0x20;
@@ -69,23 +69,28 @@ stage_b_vp0:
     mov eax, 0x20
     wrmsr
     mov rax, cr8
-    mov dword ptr [{cr8}], eax
+    mov qword ptr [{cr8}], rax
     mov eax, 5                      /* CR8: class 5 */
     mov cr8, rax
     rdmsr
     mov dword ptr [{tpr}], eax
+    mov dword ptr [{tpr} + 4], edx
     mov ecx, 0x802                  /* the ID */
     rdmsr
     mov dword ptr [{id}], eax
+    mov dword ptr [{id} + 4], edx
     mov ecx, 0x803                  /* the version */
     rdmsr
     mov dword ptr [{version}], eax
+    mov dword ptr [{version} + 4], edx
     mov ecx, 0x1b
     rdmsr
     mov dword ptr [{base}], eax
+    mov dword ptr [{base} + 4], edx
     mov ecx, 0x6e0                  /* IA32_TSC_DEADLINE */
     rdmsr
     mov dword ptr [{tsc_deadline}], eax
+    mov dword ptr [{tsc_deadline} + 4], edx
     out {port}, al
     xor eax, eax
     mov cr8, rax
