@@ -24,6 +24,7 @@ mod time;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
+use core::sync::atomic::Ordering::Relaxed;
 
 /// The most CPUs that the probe runs on: QEMU's others stay parked.
 pub const MAX_CPUS: usize = 16;
@@ -61,6 +62,7 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
                 .find_map(|word| word.strip_prefix(key)?.parse().ok())
         };
         let (seconds, expected) = (value("seconds=").unwrap_or(60), value("cpus="));
+        check::INJECT.store(words.clone().any(|word| word == "inject"), Relaxed);
         time::calibrate();
         idt::init();
         check::init();
@@ -84,6 +86,7 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
 extern "C" fn run(cpu: usize) -> ! {
     loop {
         check::l1_text(cpu);
+        check::inject(cpu);
         stats::tick(cpu);
     }
 }

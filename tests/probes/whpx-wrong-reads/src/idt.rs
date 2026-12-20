@@ -62,7 +62,7 @@ impl At {
             core::array::from_fn(|i| {
                 let byte: u8;
                 // SAFETY: the byte lies in RAM, which the page tables map. One MOV reads it, as the
-                // checks read their words.
+                // checks read their words, so the self-test's write to the copy can't race it.
                 unsafe {
                     asm!("mov {}, byte ptr [{}]", out(reg_byte) byte, in(reg) address + i as u64,
                         options(nostack, preserves_flags, readonly));
