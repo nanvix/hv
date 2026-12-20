@@ -1,0 +1,143 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The child's code, which the case copies to the child's code page, as smp.rs copies the AP
+//! trampoline: VP 1's real-mode code, which its SIPI starts at the page's first byte, then VP 0's
+//! 64-bit code. Its addresses are offsets from its start, which lies at the page's first byte. The
+//! VPs keep what they read in the data page, whose slots the BSP reads once their dispatches
+//! return, and each step ends with an exit that hands the BSP the next one: an OUT to [`PORT`], an
+//! IPI that ends the sender's run, or a halt.
+
+use core::arch::global_asm;
+
+/// The port that the VPs write.
+pub const PORT: u16 = 0xe9;
+/// The guest pages of the child's code and data. The code page is also VP 1's SIPI page, which
+/// starts it at 0400:0000.
+pub const CODE_PAGE: u64 = 4;
+pub const DATA_PAGE: u64 = 5;
+/// The data page's slots, by byte offset: what VP 0 reads, each as a quadword, an MSR's EDX:EAX.
+pub const CR8: usize = 0x10;
+pub const TPR: usize = 0x18;
+pub const ID: usize = 0x20;
+pub const VERSION: usize = 0x28;
+pub const BASE: usize = 0x30;
+pub const TSC_DEADLINE: usize = 0x38;
+/// The top of VP 1's real-mode stack, at the end of its low page.
+const STACK: u16 = 0x1000;
+
+/// Each slot's guest-physical address.
+const fn at(slot: usize) -> u64 {
+    (DATA_PAGE << 12) + slot as u64
+}
+
+global_asm!(
+    r#"
+    .section .text.stage_b, "ax"
+    .global stage_b_guest
+stage_b_guest:
+    /* VP 1, from its SIPI: it writes CS, takes its data segment and stack, and halts with
+       interrupts on, for good. */
+    .code16
+    mov ax, cs
+    out {port}, ax
+    xor ax, ax
+    mov ds, ax
+    mov ss, ax
+    mov sp, {stack}
+2:  sti
+    hlt
+    jmp 2b
+
+    /* VP 0, in 64-bit mode with interrupts off: it enters x2APIC mode and enables its APIC,
+       writes the TPR and reads CR8, writes CR8 and reads the TPR, reads the ID, the version, and
+       IA32_APIC_BASE, and writes IA32_TSC_DEADLINE outside TSC-deadline mode, then reads it. Then,
+       through the ICR, it sends VP 1 INIT, and the SIPI to the code page. The blob ends in 64-bit
+       mode, the payload's own. */
+    .code64
+    .global stage_b_vp0
+stage_b_vp0:
+    mov ecx, 0x1b                   /* IA32_APIC_BASE */
+    rdmsr
+    or eax, 1 << 10                 /* EXTD */
+    wrmsr
+    mov ecx, 0x80f                  /* the SVR: software-enabled, spurious vector FFh */
+    mov eax, 0x1ff
+    xor edx, edx
+    wrmsr
+    mov ecx, 0x808                  /* the TPR: class 2 */
+    mov eax, 0x20
+    wrmsr
+    mov rax, cr8
+    mov qword ptr [{cr8}], rax
+    mov eax, 5                      /* CR8: class 5 */
+    mov cr8, rax
+    rdmsr
+    mov dword ptr [{tpr}], eax
+    mov dword ptr [{tpr} + 4], edx
+    mov ecx, 0x802                  /* the ID */
+    rdmsr
+    mov dword ptr [{id}], eax
+    mov dword ptr [{id} + 4], edx
+    mov ecx, 0x803                  /* the version */
+    rdmsr
+    mov dword ptr [{version}], eax
+    mov dword ptr [{version} + 4], edx
+    mov ecx, 0x1b
+    rdmsr
+    mov dword ptr [{base}], eax
+    mov dword ptr [{base} + 4], edx
+    mov ecx, 0x6e0                  /* IA32_TSC_DEADLINE, which ignores a write outside */
+    mov eax, 0x9abcdef0             /* TSC-deadline mode */
+    mov edx, 0x12345678
+    wrmsr
+    rdmsr
+    mov dword ptr [{tsc_deadline}], eax
+    mov dword ptr [{tsc_deadline} + 4], edx
+    out {port}, al
+    xor eax, eax
+    mov cr8, rax
+    mov ecx, 0x830                  /* the ICR, to x2APIC ID 1 */
+    mov edx, 1
+    mov eax, 0x4500                 /* INIT */
+    wrmsr
+    mov eax, 0x4600 | {code_page}   /* the SIPI */
+    wrmsr
+4:  hlt
+    jmp 4b
+    .global stage_b_guest_end
+stage_b_guest_end:
+"#,
+    port = const PORT,
+    stack = const STACK,
+    code_page = const CODE_PAGE,
+    cr8 = const at(CR8),
+    tpr = const at(TPR),
+    id = const at(ID),
+    version = const at(VERSION),
+    base = const at(BASE),
+    tsc_deadline = const at(TSC_DEADLINE),
+);
+
+unsafe extern "C" {
+    static stage_b_guest: u8;
+    static stage_b_vp0: u8;
+    static stage_b_guest_end: u8;
+}
+
+/// The code, which the case copies to the code page's first byte.
+pub fn code() -> &'static [u8] {
+    let start = &raw const stage_b_guest;
+    // SAFETY: the code lies between its two labels, in the image's text, which nothing writes.
+    unsafe { core::slice::from_raw_parts(start, offset(&raw const stage_b_guest_end)) }
+}
+
+/// The offset of VP 0's code in the code page.
+pub fn vp0() -> usize {
+    offset(&raw const stage_b_vp0)
+}
+
+/// The offset of `label` from the code's start.
+fn offset(label: *const u8) -> usize {
+    label as usize - &raw const stage_b_guest as usize
+}

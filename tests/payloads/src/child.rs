@@ -116,8 +116,8 @@ impl RunPage {
         unsafe { self.control_page().read_volatile() }
     }
 
-    /// The last dispatch's exit, if it's a write to `port`: the OUT's IP, RAX, and length.
-    pub fn port_write(&self, port: u16) -> Option<(u64, u64, u64)> {
+    /// The last dispatch's exit, if it's a port access: its message's payload.
+    pub fn io(&self) -> Option<IoPortIntercept> {
         let message = self.control().message;
         // SAFETY: the payload holds at least an IoPortIntercept, which is plain data.
         let io = unsafe {
@@ -127,7 +127,13 @@ impl RunPage {
                 .cast::<IoPortIntercept>()
                 .read_unaligned()
         };
-        (message.header.kind == MessageType::X64_IO_PORT_INTERCEPT && io.port == port).then_some((
+        (message.header.kind == MessageType::X64_IO_PORT_INTERCEPT).then_some(io)
+    }
+
+    /// The last dispatch's exit, if it's a write to `port`: the OUT's IP, RAX, and length.
+    pub fn port_write(&self, port: u16) -> Option<(u64, u64, u64)> {
+        let io = self.io().filter(|io| io.port == port)?;
+        Some((
             io.header.rip,
             io.rax,
             u64::from(io.header.instruction_length_and_cr8 & 0xf),
@@ -250,7 +256,12 @@ pub fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
 /// SetVpRegisters of VP 0 of `child`, with each register's name and the low and high quadwords of
 /// its value: the call's status.
 pub fn set_registers(child: u64, registers: &[(RegisterName, u64, u64)]) -> Status {
-    let header = [child, (registers.len() as u64) << 32];
+    set_vp_registers(child, 0, registers)
+}
+
+/// SetVpRegisters of VP `vp` of `child`, as [`set_registers`].
+pub fn set_vp_registers(child: u64, vp: u32, registers: &[(RegisterName, u64, u64)]) -> Status {
+    let header = [child, u64::from(vp) | (registers.len() as u64) << 32];
     let words = registers
         .iter()
         .flat_map(|&(name, low, high)| [u64::from(name.0), 0, low, high]);
