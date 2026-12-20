@@ -250,6 +250,13 @@ reads; a failed `root-smoke`'s `root.log` names the check that failed and the CP
 loads L1's whole CR0, CD included, from vmcs12's host CR0 at each VM exit that it emulates (`load_vmcs12_host_state`),
 where a VM exit leaves CR0.CD and CR0.NW as they are (SDM Vol. 3C, section 28.5.1), so an AP's next exit clears the
 CD that hv set before the INIT that logs it (#2541). WHPX and hardware still check it.
+On the 8573C runners, `root-smoke`'s guest failed one of its checks after the APs' INIT in 2 of their 12 runs on
+`main` from 2026-12-06 to 2026-12-19, and in none of the 28 on the lane's other Intel runners: the one that named its
+check named 0x33, that an AP's DR0 to DR3 are 0 after INIT, and the other came before checks were named. hv's INIT
+clears the four registers and writes them to the processor before the AP's next entry, which doesn't load them, and
+the check passed in 100 of 100 runs nested under WHPX and in 180 of 180 under KVM nested on Hyper-V, on the Intel
+host, so the values come from below hv, as `map-stress`'s stale reads on the same runners do (#2193). The check stays
+strict on every runner, and a new failure is investigated as any other.
 The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
 organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where
 by default each new run would cancel the one that waits, whoever dispatched it; GitHub cancels a run that finds 100

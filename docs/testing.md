@@ -181,6 +181,7 @@ which the root sees as the processor reports it) and `CC` names the check. Only 
 since QEMU ends the run at the first write to isa-debug-exit
 ([#2193](https://github.com/nanvix/hv/issues/2193)). The hiding checks, which amdvi-boot adds, write lines of
 their own.
+On the KVM lane's Xeon Platinum 8573C runners, check 0x33 has failed from below hv ([CI](ci.md#the-kvm-lane)).
 
 | Code | Check that failed |
 |---|---|
