@@ -98,7 +98,7 @@ is logged in automatically. Once the boot has finished, a unit of the image,
 The minimal child has no disk: a VMM boots its `vmlinuz` and `initramfs.img` directly, with
 `console=ttyS0 earlycon=uart8250,io,0x3f8` on the command line. Its init prints
 `hv-minimal: kernel <release>, cpus <online CPUs>` on the console, then `HV_MINIMAL_SHELL_READY`,
-and then starts a shell. Three words on the command line change that:
+and then starts a shell. Four words on the command line change that:
 
 - `hv_minimal.cpus=N`: the marker needs N CPUs online. Otherwise init prints
   `HV_MINIMAL_FAIL: <reason>` instead, on one line.
@@ -123,8 +123,12 @@ and then starts a shell. Three words on the command line change that:
   - and, over the whole run, no kernel line about an unstable or skewed clock.
 
   The first check that fails prints `HV_MINIMAL_FAIL: hv1: <reason>` in place of the marker.
+- `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, so that children
+  started one after another all run at once, however fast they boot (`children-4x`).
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
-  instead of starting a shell, so that the VMM exits.
+  instead of starting a shell, so that the VMM exits. It closes the console first, which waits
+  until the UART has sent everything: `poweroff -f` doesn't wait, and a fast child lost its marker
+  that way.
 
 Its kernel has Hyper-V's clock and timers (`CONFIG_HYPERV`), which stay idle without Hyper-V's
 CPUID leaves. It boots under OpenVMM's Linux direct boot without `--hv`, on the PIT and the PM

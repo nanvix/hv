@@ -114,7 +114,8 @@ record of the same process, at most until nothing comes for 2 s, and every other
 between the pieces reach the root's console first. journald also drops the carriage return that ends each of the child's
 serial lines, so a line's end shows only in the marks. `child-linux`'s driver checks, before it starts its children,
 that `rejoin` makes such a split line whole and keeps whole lines apart, and it looks for each child's up line in
-`joined`.
+`joined`. `children-4x`'s check that its children ran at once times their lines with `rejoin stamped`, which starts
+each line with when its first record reached the journal.
 
 The bare-metal stick runs some of these drivers as its child tests, with `HV_BM_STAGE` set, through
 `root/hv-bm/child-test.sh` (docs/bare-metal.md, "Tests"). Then `say` also prints each line, `finish` exits with the
