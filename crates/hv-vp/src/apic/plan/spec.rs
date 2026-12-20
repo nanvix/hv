@@ -30,13 +30,14 @@ pub open spec fn tied_view(v: LocalView) -> bool {
         v.events.contains(e) ==> !(e.source is Pic) && (e.vector < 256 || is_init(e) || is_sipi(e))
 }
 
-/// The vLAPIC of APIC side `v` is as hv-vlapic's always is, as `apic::state::model::vlapic_wf`
-/// says, so that hv-spec's model of the side's VP reads it
+/// The registers of APIC side `v`'s vLAPIC are as hv-vlapic's always are, as
+/// `apic::state::model::vlapic_wf` says, so that hv-spec's model of the side's VP reads them
 /// (`switch::stage_b::side::lemma_apic_of_b`). The plan's contract (`super::plan_take`,
 /// `child::PlannedB::ok`) states it with this copy of `vlapic_wf`'s body, not with `vlapic_wf`:
 /// naming `vlapic_wf` there would move its declaration in the SMT queries of the VP port's modules
-/// (`vps`), which are seed-sensitive (#2487).
-pub open spec fn side_wf(v: LocalView) -> bool {
+/// (`vps`), which are seed-sensitive (#2487). `switch::stage_b::side::lemma_vlapic_regs_wf` checks
+/// that the copy still says what `vlapic_wf` says.
+pub open spec fn vlapic_regs_wf(v: LocalView) -> bool {
     &&& apic_wf(v.apic)
     &&& v.apic.version == VERSION
     &&& v.apic.xapic_id == v.apic.x2apic_id as u8

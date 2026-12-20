@@ -3,8 +3,9 @@
 
 //! A stage B VP's model (`Record::view_b`) holds the VP's APIC side as hv-spec reads it: its APIC
 //! is the side's vLAPIC (`abi::apic::apic_of`), and its IA32_APIC_BASE and IA32_TSC_DEADLINE are
-//! the side's (`lemma_apic_of_b`). The steps of a stage B VP's holds start from a VP that the model
-//! holds, whatever its run state and window request (`models`).
+//! the side's (`lemma_apic_of_b`), for a side whose vLAPIC is well formed, as the plan's contract
+//! states it (`lemma_vlapic_regs_wf`). The steps of a stage B VP's holds start from a VP that the
+//! model holds, whatever its run state and window request (`models`).
 
 use vstd::prelude::*;
 
@@ -13,7 +14,7 @@ use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 
 use crate::apic::history::LocalView;
-use crate::apic::plan::spec::tied_view;
+use crate::apic::plan::spec::{tied_view, vlapic_regs_wf};
 use crate::apic::regs::fold::lemma_side_regs;
 use crate::apic::state::model::{lemma_apic_of, lemma_holds_reads, vlapic_wf};
 use crate::record::Record;
@@ -34,6 +35,15 @@ pub open spec fn models<B: ControlBlock>(
     pic: Option<u8>,
 ) -> bool {
     x == (Vp { run: x.run, window: x.window, ..rec.view_b(l, pic) })
+}
+
+/// The plan's contract states that a side's vLAPIC is well formed with
+/// `apic::plan::spec::vlapic_regs_wf`, a copy of `vlapic_wf`'s body whose doc says why. The two
+/// say the same of every side, so a change to one that the other doesn't follow fails here.
+pub proof fn lemma_vlapic_regs_wf(l: LocalView)
+    ensures
+        vlapic_regs_wf(l) == vlapic_wf(l.apic),
+{
 }
 
 /// The model of a stage B VP whose APIC side `l` is tied, with a vLAPIC as hv-vlapic's always is
