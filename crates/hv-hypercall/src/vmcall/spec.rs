@@ -97,7 +97,7 @@ pub open spec fn ran(pre: State, post: State, hc: Hypercall, outcome: Outcome) -
 /// `post`, the state as the components hold it after the call (`hv_spec::env::runs_settle`), as
 /// T7 has it (`hv_spec::theorems::t7_hypercall_correctness`). `execution` needs that caller, which
 /// the VP calls don't know of: `lemma_t7` supplies it, as it does for the other calls' `hypercall`.
-/// The runs go from the call's end to `post`, not from `post` as `handled` has them for the other
+/// The runs go from the call's end to `post`, as `handled` has them go to `post` for the other
 /// calls: a VP that a triple fault shut down may gain events after its hold, which `post` shows.
 /// The call is a simple one, as `execution` has it, which this states so that the dispatcher's
 /// proofs needn't reveal `execution`.
@@ -226,9 +226,10 @@ pub open spec fn scan_handled_in(
 /// a finalized child's AssertVirtualInterrupt (0303h) has, and T7 takes
 /// (`hv_spec::theorems::t7_hypercall_correctness`):
 /// - with no holds, as `handled_in` says, in the state that the call found, to the state `after`
-///   it, which is `post` or `post` with the VPs that other CPUs run (`hv_spec::env::runs_settle`).
-///   The calls that read no VP find `pre` itself, and leave `post`; a VP call that finds its VP
-///   running fails in a state where it runs, and leaves `pre`;
+///   it, which is `post`, or from which other CPUs' runs reach `post`, as T7 has them
+///   (`hv_spec::env::runs_settle`). The calls that read no VP find `pre` itself, and leave `post`;
+///   a VP call that finds its VP running fails in a state where it runs, and leaves `pre`, which
+///   lags behind that state only in the VPs that other CPUs run (`hv_spec::env::runs_lag`);
 /// - or as `scan_handled_in` says, in the state that the call found, with those holds, possibly
 ///   none: hv-spec's execution of the call, from whose end other CPUs' runs reach `post`. That
 ///   form says what the call did only if `cpu` runs the root at CPL 0
@@ -251,7 +252,7 @@ pub open spec fn handled(
         {
             &&& runs_settle(pre, lin, cpu)
             &&& #[trigger] handled_in(lin, after, regs, page, out_page, ret)
-            &&& after == post || runs_settle(post, after, cpu)
+            &&& after == post || runs_settle(after, post, cpu)
         }
     ||| exists|lin: State, end: State|
         {
