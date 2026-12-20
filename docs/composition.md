@@ -758,7 +758,9 @@ the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679
   to the child run loop.
 - **Verified contracts.**
   - `hv_hypercall::vmcall::handle`, which requires that the table refines a state that keeps hv-spec's invariant,
-    and ensures `handled`, which `lemma_t7` makes a step of hv-spec's system (T7).
+    and ensures `handled`, with the receivers' holds that it returns, which `lemma_t7` makes a step of hv-spec's
+    system, or, for a finalized child's AssertVirtualInterrupt (0303h), hv-spec's execution of the call with those
+    holds (T7).
   - `lemma_return`.
   - `hv_partition::Partitions::new`, and hv-partition's calls, its `root_page` check, and `next_fault`.
 

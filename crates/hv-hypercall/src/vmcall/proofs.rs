@@ -15,20 +15,23 @@ use hv_spec::abi::decode::{self, Inputs, generic_failure};
 use hv_spec::abi::{self, reg};
 use hv_spec::env::proofs::{lemma_pool_moves_refl, lemma_runs_settle_refl};
 use hv_spec::env::{pool_moves, runs_settle};
+use hv_spec::hypercall::interrupt::scan::Hold;
+use hv_spec::hypercall::interrupt::scan::spec::execution;
 use hv_spec::hypercall::proofs::lemma_returned_pool_moves;
 use hv_spec::hypercall::{Hypercall, Outcome, Output, Status, cpl, effect, hypercall, returned};
 use hv_spec::invariant::inv;
-use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
+use hv_spec::prim::{CpuId, ROOT, Regs, VpIndex, VpRef};
 use hv_spec::state::{State, TlbEntry};
 use hv_spec::theorems::t4_tlb_safety;
 
 use super::spec::{
-    applied, encodes, failed, handled, handled_in, inputs, ran, rep_outcome, simple_mid,
-    simple_outcome, with_caches, wrote,
+    applied, encodes, failed, handled, handled_in, inputs, ran, rep_outcome, scan_handled_in,
+    scan_ran, simple_mid, simple_outcome, with_caches, wrote,
 };
 use super::{Return, VmcallRegs};
 use crate::call::spec::{simple_ran, simple_wrote};
-use crate::handler::{Model, VpCallResult};
+use crate::handler::spec::{model, vp_scanned, vp_single};
+use crate::handler::{Holds, Model, VpCallResult};
 use crate::rep::{self, RepCall};
 use decode::decode;
 
@@ -74,10 +77,15 @@ pub proof fn lemma_hypercall(
 
 /// What `handle` did from `pre`, the state under hv's lock, is the start of T7's conclusion
 /// (`hv_spec::theorems::t7_hypercall_correctness`) once hv returns to the root past the VMCALL of
-/// `len` bytes, from a CPU that runs its root VP at CPL 0: in a state `lin` that other CPUs' runs
-/// reached from `pre`, hv-spec's hypercall step with an outcome that `ret` encodes, followed by the
-/// pool moves of the components to a state `after` as the root returns, which is `post` up to other
-/// CPUs' runs.
+/// `len` bytes, from a CPU that runs its root VP at CPL 0, with `holds`, the receivers' holds that
+/// `handle` returned in hv-spec's terms (`handler::spec::model`), in one of T7's two forms:
+/// - with no holds, in a state `lin` that other CPUs' runs reached from `pre`, hv-spec's hypercall
+///   step with an outcome that `ret` encodes, followed by the pool moves of the components to a
+///   state `after` as the root returns, which is `post` up to other CPUs' runs;
+/// - or, for a finalized child's AssertVirtualInterrupt (0303h), in such a state `lin`, hv-spec's
+///   execution of the call with those holds (`execution`), one step per receiver at its hold, and
+///   the root's return from `end`, with an outcome that `ret` encodes, and no pool moves, from
+///   where other CPUs' runs reach the root's return from `post`.
 pub proof fn lemma_t7(
     pre: State,
     post: State,
@@ -87,41 +95,113 @@ pub proof fn lemma_t7(
     out_page: Seq<u8>,
     ret: Return,
     len: nat,
+    holds: Map<VpIndex, Hold>,
 )
     requires
-        handled(pre, post, cpu, regs, page, out_page, ret),
+        handled(pre, post, cpu, regs, page, out_page, ret, holds),
         pre.cpus.contains_key(cpu),
         pre.cpus[cpu].mode is Root,
         cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0,
     ensures
-        exists|lin: State, hc: Hypercall, outcome: Outcome, mid: State, after: State|
-            #![trigger hypercall(lin, returned(mid, cpu, outcome, len), cpu, hc, outcome, len), pool_moves(returned(mid, cpu, outcome, len), returned(after, cpu, outcome, len))]
-            {
-                &&& runs_settle(pre, lin, cpu)
-                &&& hypercall(lin, returned(mid, cpu, outcome, len), cpu, hc, outcome, len)
-                &&& pool_moves(returned(mid, cpu, outcome, len), returned(after, cpu, outcome, len))
-                &&& after == post || runs_settle(post, after, cpu)
-                &&& encodes(ret, regs.rcx, outcome)
-            },
+        ({
+            ||| holds.dom().is_empty() && exists|
+                lin: State,
+                hc: Hypercall,
+                outcome: Outcome,
+                mid: State,
+                after: State,
+            |
+                #![trigger hypercall(lin, returned(mid, cpu, outcome, len), cpu, hc, outcome, len), pool_moves(returned(mid, cpu, outcome, len), returned(after, cpu, outcome, len))]
+                {
+                    &&& runs_settle(pre, lin, cpu)
+                    &&& hypercall(lin, returned(mid, cpu, outcome, len), cpu, hc, outcome, len)
+                    &&& pool_moves(
+                        returned(mid, cpu, outcome, len),
+                        returned(after, cpu, outcome, len),
+                    )
+                    &&& after == post || runs_settle(post, after, cpu)
+                    &&& encodes(ret, regs.rcx, outcome)
+                }
+            ||| exists|lin: State, hc: Hypercall, outcome: Outcome, end: State|
+                #![trigger execution(lin, returned(end, cpu, outcome, len), cpu, hc, outcome, len, holds)]
+                {
+                    &&& runs_settle(pre, lin, cpu)
+                    &&& execution(
+                        lin,
+                        returned(end, cpu, outcome, len),
+                        cpu,
+                        hc,
+                        outcome,
+                        len,
+                        holds,
+                    )
+                    &&& runs_settle(
+                        returned(end, cpu, outcome, len),
+                        returned(post, cpu, outcome, len),
+                        cpu,
+                    )
+                    &&& encodes(ret, regs.rcx, outcome)
+                }
+        }),
 {
     reveal(handled);
-    reveal(handled_in);
-    let (lin, after) = choose|lin: State, after: State|
+    if holds.dom().is_empty() && exists|lin: State, after: State|
         {
             &&& runs_settle(pre, lin, cpu)
             &&& #[trigger] handled_in(lin, after, regs, page, out_page, ret)
             &&& after == post || runs_settle(post, after, cpu)
-        };
-    let (i, outcome, mid) = choose|i: Inputs, outcome: Outcome, mid: State|
-        {
-            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
-            &&& #[trigger] ran(lin, mid, decode(lin, i), outcome)
-            &&& pool_moves(mid, after)
-            &&& wrote(lin, i, decode(lin, i), outcome, out_page)
-            &&& encodes(ret, regs.rcx, outcome)
-        };
-    assert(lin.cpus.contains_key(cpu));
-    lemma_hypercall(lin, mid, after, cpu, decode(lin, i), outcome, len);
+        } {
+        reveal(handled_in);
+        let (lin, after) = choose|lin: State, after: State|
+            {
+                &&& runs_settle(pre, lin, cpu)
+                &&& #[trigger] handled_in(lin, after, regs, page, out_page, ret)
+                &&& after == post || runs_settle(post, after, cpu)
+            };
+        let (i, outcome, mid) = choose|i: Inputs, outcome: Outcome, mid: State|
+            {
+                &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
+                &&& #[trigger] ran(lin, mid, decode(lin, i), outcome)
+                &&& pool_moves(mid, after)
+                &&& wrote(lin, i, decode(lin, i), outcome, out_page)
+                &&& encodes(ret, regs.rcx, outcome)
+            };
+        assert(lin.cpus.contains_key(cpu));
+        lemma_hypercall(lin, mid, after, cpu, decode(lin, i), outcome, len);
+    } else {
+        reveal(scan_handled_in);
+        let (lin, end) = choose|lin: State, end: State|
+            {
+                &&& runs_settle(pre, lin, cpu)
+                &&& #[trigger] scan_handled_in(
+                    lin,
+                    end,
+                    post,
+                    cpu,
+                    regs,
+                    page,
+                    out_page,
+                    ret,
+                    holds,
+                )
+            };
+        let (i, outcome) = choose|i: Inputs, outcome: Outcome|
+            {
+                &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
+                &&& #[trigger] scan_ran(lin, end, post, cpu, decode(lin, i), outcome, holds)
+                &&& wrote(lin, i, decode(lin, i), outcome, out_page)
+                &&& encodes(ret, regs.rcx, outcome)
+            };
+        assert(execution(
+            lin,
+            returned(end, cpu, outcome, len),
+            cpu,
+            decode(lin, i),
+            outcome,
+            len,
+            holds,
+        ));
+    }
 }
 
 /// T4 for hv's CPUs, next to T7: whenever the components refine `s` with the CPUs' real caches
@@ -217,7 +297,7 @@ pub(super) proof fn lemma_handled(
 
 /// A VMCALL from CPU `cpu` that was handled in the state `lin` that it found, which other CPUs'
 /// runs reached from `pre`, to the state `after`, which is `post` up to other CPUs' runs, was
-/// handled from `pre` to `post`.
+/// handled from `pre` to `post`, with no holds.
 pub(super) proof fn lemma_settled(
     pre: State,
     lin: State,
@@ -234,13 +314,14 @@ pub(super) proof fn lemma_settled(
         handled_in(lin, after, regs, page, out_page, ret),
         after == post || runs_settle(post, after, cpu),
     ensures
-        handled(pre, post, cpu, regs, page, out_page, ret),
+        handled(pre, post, cpu, regs, page, out_page, ret, Map::empty()),
 {
     reveal(handled);
+    assert(Map::<VpIndex, Hold>::empty().dom() =~= Set::empty());
 }
 
 /// A VMCALL from CPU `cpu` that was handled in `pre` itself, as the calls that read no VP are,
-/// was handled from `pre`.
+/// was handled from `pre`, with no holds.
 pub(super) proof fn lemma_still(
     pre: State,
     post: State,
@@ -254,14 +335,24 @@ pub(super) proof fn lemma_still(
         inv(pre),
         handled_in(pre, post, regs, page, out_page, ret),
     ensures
-        handled(pre, post, cpu, regs, page, out_page, ret),
+        handled(pre, post, cpu, regs, page, out_page, ret, model(Holds::empty())),
 {
     lemma_runs_settle_refl(pre, cpu);
     lemma_settled(pre, pre, post, post, cpu, regs, page, out_page, ret);
+    lemma_no_holds();
+}
+
+/// A call that has no holds has none in hv-spec's terms either.
+pub(super) proof fn lemma_no_holds()
+    ensures
+        model(Holds::empty()) == Map::<VpIndex, Hold>::empty(),
+{
+    assert(model(Holds::empty()) =~= Map::<VpIndex, Hold>::empty());
 }
 
 /// A VMCALL from CPU `cpu` that fails the generic checks with `s`, which hv completes with `ret`,
-/// which reports `s` and rep start index `reps`, was handled from `pre`, which it leaves as it is.
+/// which reports `s` and rep start index `reps`, was handled from `pre`, which it leaves as it is,
+/// with no holds.
 pub(super) proof fn lemma_rejected(
     pre: State,
     cpu: CpuId,
@@ -282,7 +373,7 @@ pub(super) proof fn lemma_rejected(
         ret == (Return::Complete { rax: ret->rax, fast_out: None }),
         ret->rax as nat == abi::result_value(crate::result::spec::status(s), reps as nat),
     ensures
-        handled(pre, pre, cpu, regs, page, out_page, ret),
+        handled(pre, pre, cpu, regs, page, out_page, ret, model(Holds::empty())),
 {
     let i = inputs(regs, page);
     lemma_malformed(pre, i, s, reps);
@@ -290,11 +381,13 @@ pub(super) proof fn lemma_rejected(
     lemma_still(pre, pre, cpu, regs, page, out_page, ret);
 }
 
-/// A VP call (classes 2 to 4) from CPU `cpu` that ran in one hypercall step as `VpCalls::vp_call`
-/// says, in a state that other CPUs' runs reached from `pre`, returning `r`, with `input` as hv's
-/// copy of its input page and `output` as its output buffer, and that hv completes with `ret`, was
-/// handled from `pre` to the components' state after it.
-pub(super) proof fn lemma_vp_single(
+/// A VP call (classes 2 to 4) from CPU `cpu` that ran as `VpCalls::vp_call` says, in a state that
+/// other CPUs' runs reached from `pre`, returning `r`, with `input` as hv's copy of its input page
+/// and `output` as its output buffer, and that hv completes with `ret`, was handled from `pre` to
+/// the components' state after it, with its holds: in one hypercall step with none
+/// (`vp_single`), or as a finalized child's AssertVirtualInterrupt (0303h) with them
+/// (`vp_scanned`).
+pub(super) proof fn lemma_vp_handled(
     pre: State,
     cpu: CpuId,
     regs: VmcallRegs,
@@ -305,19 +398,38 @@ pub(super) proof fn lemma_vp_single(
 )
     requires
         runs_settle(pre, r.4@, cpu),
-        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
-        exists|i: Inputs|
-            {
-                &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
-                &&& i.page == input
-                &&& simple_ran(r.4@, r.5@, #[trigger] decode(r.4@, i), r.0, r.3@)
-                &&& simple_wrote(r.4@, i, decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
-            },
+        vp_single(cpu, regs, input, output, r) || vp_scanned(cpu, regs, input, output, r),
         ret == (Return::Complete { rax: ret->rax, fast_out: None }),
         ret->rax as nat == abi::result_value(crate::result::spec::status(r.0), 0),
     ensures
-        handled(pre, r.2@, cpu, regs, input, output, ret),
+        handled(pre, r.2@, cpu, regs, input, output, ret, model(r.6@)),
 {
+    if vp_scanned(cpu, regs, input, output, r) {
+        lemma_vp_scanned(pre, cpu, regs, input, output, r, ret);
+    } else {
+        lemma_vp_single(pre, cpu, regs, input, output, r, ret);
+    }
+}
+
+/// `lemma_vp_handled` for a call that ran in one hypercall step, with no holds (`vp_single`).
+proof fn lemma_vp_single(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: VpCallResult,
+    ret: Return,
+)
+    requires
+        runs_settle(pre, r.4@, cpu),
+        vp_single(cpu, regs, input, output, r),
+        ret == (Return::Complete { rax: ret->rax, fast_out: None }),
+        ret->rax as nat == abi::result_value(crate::result::spec::status(r.0), 0),
+    ensures
+        handled(pre, r.2@, cpu, regs, input, output, ret, model(r.6@)),
+{
+    reveal(vp_single);
     let i = choose|i: Inputs|
         {
             &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
@@ -326,10 +438,51 @@ pub(super) proof fn lemma_vp_single(
             &&& simple_wrote(r.4@, i, decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
         };
     let (lin, after, hc) = (r.4@, r.5@, decode(r.4@, i));
+    assert(model(r.6@) =~= Map::<VpIndex, Hold>::empty());
     lemma_simple(lin, after, i, hc, r.0, r.3@, output, r.1 as nat);
     let (mid, outcome) = (simple_mid(lin, hc, r.0, r.3@), simple_outcome(r.0, r.3@));
     lemma_handled(lin, mid, after, regs, i, outcome, output, ret);
     lemma_settled(pre, lin, after, r.2@, cpu, regs, input, output, ret);
+}
+
+/// `lemma_vp_handled` for a finalized child's AssertVirtualInterrupt (0303h) with its holds
+/// (`vp_scanned`).
+proof fn lemma_vp_scanned(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: VpCallResult,
+    ret: Return,
+)
+    requires
+        runs_settle(pre, r.4@, cpu),
+        vp_scanned(cpu, regs, input, output, r),
+        ret == (Return::Complete { rax: ret->rax, fast_out: None }),
+        ret->rax as nat == abi::result_value(crate::result::spec::status(r.0), 0),
+    ensures
+        handled(pre, r.2@, cpu, regs, input, output, ret, model(r.6@)),
+{
+    reveal(vp_scanned);
+    let i = choose|i: Inputs|
+        {
+            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+            &&& i.page == input
+            &&& scan_ran(
+                r.4@,
+                r.5@,
+                r.2@,
+                cpu,
+                #[trigger] decode(r.4@, i),
+                simple_outcome(r.0, r.3@),
+                model(r.6@),
+            )
+            &&& simple_wrote(r.4@, i, decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
+        };
+    reveal(scan_handled_in);
+    assert(scan_handled_in(r.4@, r.5@, r.2@, cpu, regs, input, output, ret, model(r.6@)));
+    reveal(handled);
 }
 
 /// A simple or malformed call that ran as the call modules say ran as hv-spec says, up to pool

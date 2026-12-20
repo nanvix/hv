@@ -10,11 +10,14 @@ use hv_abi_verus::register::register_name;
 use hv_spec::abi;
 use hv_spec::abi::encode::{failure_output_page, output_page, rep_element};
 use hv_spec::env::{pool_moves, runs_settle};
+use hv_spec::hypercall::interrupt::scan::Hold;
+use hv_spec::hypercall::interrupt::scan::spec::execution;
 use hv_spec::hypercall::rep::{after_reps, rep_needs_memory, rep_valid, reps_succeed};
 use hv_spec::hypercall::{
-    Hypercall, Outcome, Output, Status, effect, explains, needs_memory, output, rep_explains, valid,
+    Hypercall, Outcome, Output, Status, effect, explains, needs_memory, output, rep_explains,
+    returned, valid,
 };
-use hv_spec::prim::{CpuId, Regs};
+use hv_spec::prim::{CpuId, Regs, VpIndex};
 use hv_spec::state::{Cpu, State, TlbEntry};
 
 use super::{Return, VmcallRegs};
@@ -83,6 +86,38 @@ pub open spec fn ran(pre: State, post: State, hc: Hypercall, outcome: Outcome) -
             &&& post == pre
         },
     }
+}
+
+/// Hypercall `hc` from CPU `cpu`, a finalized child's AssertVirtualInterrupt (0303h), ran from
+/// `pre` with `outcome` to `end`, before hv returns to the root, with its receivers' holds
+/// `holds`: for a VMCALL of any length, hv-spec's execution of the call with those holds
+/// (`hv_spec::hypercall::interrupt::scan::spec::execution`), its per-VP steps and the root's
+/// return, from `pre` to the return from `end`, from which other CPUs' runs reach the return from
+/// `post`, the state as the components hold it after the call (`hv_spec::env::runs_settle`), as
+/// T7 has it (`hv_spec::theorems::t7_hypercall_correctness`). Those runs go from the call's end to
+/// `post`, not from `post` as `handled` has them for the other calls: a VP that a triple fault
+/// shut down may gain events after its hold, which `post` shows. The call is a simple one, as
+/// `execution` has it, which this states so that the dispatcher's proofs needn't reveal `execution`.
+pub open spec fn scan_ran(
+    pre: State,
+    end: State,
+    post: State,
+    cpu: CpuId,
+    hc: Hypercall,
+    outcome: Outcome,
+    holds: Map<VpIndex, Hold>,
+) -> bool {
+    &&& hc is Simple
+    &&& forall|len: nat|
+        #![trigger returned(end, cpu, outcome, len)]
+        {
+            &&& execution(pre, returned(end, cpu, outcome, len), cpu, hc, outcome, len, holds)
+            &&& runs_settle(
+                returned(end, cpu, outcome, len),
+                returned(post, cpu, outcome, len),
+                cpu,
+            )
+        }
 }
 
 /// `ret` encodes `outcome` of the VMCALL with control word `rcx`: the result value in RAX once the
@@ -156,13 +191,46 @@ pub open spec fn handled_in(
         }
 }
 
+/// The root's VMCALL with registers `regs`, a finalized child's AssertVirtualInterrupt (0303h),
+/// ran from CPU `cpu` in state `s`, with its receivers' holds `holds`, to `end`, and the components
+/// hold `post` after it, with `page` as hv's copy of its input page and `out_page` as its output
+/// buffer, and hv returns `ret`: the call ran as hv-spec decodes it in `s`, as hv-spec's execution
+/// of it with those holds (`scan_ran`), `out_page` holds its output as hv-spec encodes it, and
+/// `ret` encodes its outcome. It's opaque, as `handled_in` is.
+#[verifier::opaque]
+pub open spec fn scan_handled_in(
+    s: State,
+    end: State,
+    post: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    page: Seq<u8>,
+    out_page: Seq<u8>,
+    ret: Return,
+    holds: Map<VpIndex, Hold>,
+) -> bool {
+    exists|i: abi::decode::Inputs, outcome: Outcome|
+        {
+            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
+            &&& #[trigger] scan_ran(s, end, post, cpu, abi::decode::decode(s, i), outcome, holds)
+            &&& wrote(s, i, abi::decode::decode(s, i), outcome, out_page)
+            &&& encodes(ret, regs.rcx, outcome)
+        }
+}
+
 /// The root's VMCALL from CPU `cpu` was handled from `pre`, the state as hv holds it under its
-/// lock, to `post`, the state as hv holds it after: as `handled_in` says, in the state that the
-/// call found, to the state `after` it, which is `post` or `post` with the VPs that other CPUs run
-/// (`hv_spec::env::runs_settle`). The state that the call found is `pre` with the VPs that other
-/// CPUs ran meanwhile as they were then. The calls that read no VP find `pre` itself, and leave
-/// `post`; a VP call that finds its VP running fails in a state where it runs, and leaves `pre`.
-/// It's opaque, as `ran` is.
+/// lock, to `post`, the state as hv holds it after, with its receivers' holds `holds`, which only
+/// a finalized child's AssertVirtualInterrupt (0303h) has, and T7 takes
+/// (`hv_spec::theorems::t7_hypercall_correctness`):
+/// - with no holds, as `handled_in` says, in the state that the call found, to the state `after`
+///   it, which is `post` or `post` with the VPs that other CPUs run (`hv_spec::env::runs_settle`).
+///   The calls that read no VP find `pre` itself, and leave `post`; a VP call that finds its VP
+///   running fails in a state where it runs, and leaves `pre`;
+/// - or as `scan_handled_in` says, in the state that the call found, with those holds, possibly
+///   none: hv-spec's execution of the call, from whose end other CPUs' runs reach `post`.
+///
+/// The state that the call found is `pre` with the VPs that other CPUs ran meanwhile as they were
+/// then. It's opaque, as `ran` is.
 #[verifier::opaque]
 pub open spec fn handled(
     pre: State,
@@ -172,12 +240,18 @@ pub open spec fn handled(
     page: Seq<u8>,
     out_page: Seq<u8>,
     ret: Return,
+    holds: Map<VpIndex, Hold>,
 ) -> bool {
-    exists|lin: State, after: State|
+    ||| holds.dom().is_empty() && exists|lin: State, after: State|
         {
             &&& runs_settle(pre, lin, cpu)
             &&& #[trigger] handled_in(lin, after, regs, page, out_page, ret)
             &&& after == post || runs_settle(post, after, cpu)
+        }
+    ||| exists|lin: State, end: State|
+        {
+            &&& runs_settle(pre, lin, cpu)
+            &&& #[trigger] scan_handled_in(lin, end, post, cpu, regs, page, out_page, ret, holds)
         }
 }
 

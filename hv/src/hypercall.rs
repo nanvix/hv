@@ -397,7 +397,7 @@ fn call<K: RootBackend, T: Table>(
         guard: OnceCell::new(),
     };
     let diagnostics = reads_diagnostics(Control(regs.rcx).code());
-    let (ret, _) = vmcall::handle(
+    let (ret, _, _) = vmcall::handle(
         &mut components,
         &mut deadline,
         Ghost::assume_new(),

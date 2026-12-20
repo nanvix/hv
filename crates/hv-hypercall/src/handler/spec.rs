@@ -11,17 +11,88 @@ use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::Status;
 use hv_abi_verus::memory::Access;
-use hv_spec::env::pool_moves;
+use hv_spec::abi::decode::{Inputs, decode};
+use hv_spec::env::{pool_moves, runs_settle};
+use hv_spec::hypercall::interrupt::scan;
 use hv_spec::hypercall::rep::{rep_effect, rep_needs_memory, rep_valid};
 use hv_spec::hypercall::{
     Call, Output, Rep, effect, explains, needs_memory, output, rep_explains, valid,
 };
-use hv_spec::prim::{Frame, Mapping, Perms};
+use hv_spec::prim::{Frame, Mapping, Perms, VpIndex};
 use hv_spec::state::State;
 
+use super::{Holds, VpCallResult};
+use crate::call::spec::{simple_ran, simple_wrote};
 use crate::result;
+use crate::vmcall::VmcallRegs;
+use crate::vmcall::spec::{scan_ran, simple_outcome};
 
 verus! {
+
+/// Holds `h` as hv-spec's.
+pub open spec fn model(h: Holds) -> Map<VpIndex, scan::Hold> {
+    Map::new(
+        h.dom(),
+        |i: VpIndex| scan::Hold { at: h[i].at, before: h[i].before, after: h[i].after },
+    )
+}
+
+/// The VP call of the VMCALL with registers `regs` and hv's copy of its input page `input`, from
+/// CPU `cpu`, which returned `r` (as `VpCalls::vp_call` returns it) and left `output` in hv's output
+/// buffer, ran as one call, with no holds: as hv-spec decodes it in the state that it ran in, from
+/// there to the state after it, which is the components' state after it, or that state with the
+/// VPs that other CPUs run as the components last saw them, and `output` holds its output as
+/// hv-spec encodes it. It's opaque, as `vp_scanned` is.
+#[verifier::opaque]
+pub open spec fn vp_single(
+    cpu: nat,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: VpCallResult,
+) -> bool {
+    &&& r.6@.dom().is_empty()
+    &&& r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu)
+    &&& exists|i: Inputs|
+        {
+            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+            &&& i.page == input
+            &&& simple_ran(r.4@, r.5@, #[trigger] decode(r.4@, i), r.0, r.3@)
+            &&& simple_wrote(r.4@, i, decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
+        }
+}
+
+/// The VP call of the VMCALL with registers `regs` and hv's copy of its input page `input`, from
+/// CPU `cpu`, which returned `r` (as `VpCalls::vp_call` returns it) and left `output` in hv's output
+/// buffer, is a finalized child's AssertVirtualInterrupt (0303h) as hv-spec decodes it in the state
+/// that it ran in: hv-spec's execution of it with the holds that it returned
+/// (`vmcall::spec::scan_ran`), from that state to the state after it, before hv returns to the
+/// root, from where other CPUs' runs reach the components' state after it, and `output` holds its
+/// output as hv-spec encodes it. It's opaque, so that the calls that don't scan carry it whole.
+#[verifier::opaque]
+pub open spec fn vp_scanned(
+    cpu: nat,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: VpCallResult,
+) -> bool {
+    exists|i: Inputs|
+        {
+            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+            &&& i.page == input
+            &&& scan_ran(
+                r.4@,
+                r.5@,
+                r.2@,
+                cpu,
+                #[trigger] decode(r.4@, i),
+                simple_outcome(r.0, r.3@),
+                model(r.6@),
+            )
+            &&& simple_wrote(r.4@, i, decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
+        }
+}
 
 /// Simple call `call` succeeds from `pre` with output `out`, ending in `post`. A simple call's
 /// effect depends on the calling CPU and the VMCALL's length only for DispatchVp, which no

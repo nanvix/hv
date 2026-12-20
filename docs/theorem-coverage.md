@@ -768,7 +768,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   dispatcher itself (#386, #390, #408, #589, #755, #609): the calls it currently implements refine one hypercall
   step, up to the pool frames that the handlers take and return and to what other CPUs do meanwhile. T7 instead
   requires a sequence for a successful finalized 0303h: one `InterruptVisit` at each visited VP's hold, then
-  `InterruptReturn` to the root. There is no common linearization point for those visits. The single-step proof
+  `InterruptReturn` to the root. There is no common linearization point for those visits. The dispatcher's
+  contract has that form too: `VpCalls::vp_call` may return such a call's receivers' holds, with hv-spec's
+  execution of the call (`vmcall::spec::scan_ran`), from whose end other CPUs' runs reach the state that the
+  components hold after it, and `handle` returns the holds, which `lemma_t7` makes T7's sequence. No call
+  takes that form until the table's 0303h method and its decoding (#2049). The single-step proof
   includes continuing rep calls, whose every
   execution is a step, and fast and memory outputs, whose bytes match hv-spec's encoding, and the failure output of
   a malformed call, hypercall-core. The first VP calls: the VP directory's port, through which the table refines the
