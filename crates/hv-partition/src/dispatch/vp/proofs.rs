@@ -1488,11 +1488,13 @@ pub(super) proof fn lemma_no_holds(
 }
 
 /// AssertVirtualInterrupt (0303h) from CPU `cpu`, with VMCALL registers `regs` that pass the generic
-/// checks in `pre` (`vp_checked`) and input page `input`, which the table ran, from where other CPUs'
-/// runs took `pre`, as its method says (`dispatch::vp::interrupt::spec::asserted_ran`), returning `r`
-/// and leaving `output` in the output buffer, ran as `VpCalls::vp_call` has a VP call run
-/// (`vp_single`, `vp_scanned`): hv-spec decodes the VMCALL there as the call that its input page
-/// decodes to (`asserted`), since the generic checks read only the frames, which those runs keep.
+/// checks in `pre` (`vp_checked`) and input page `input`, which the table ran, as its method says
+/// (`dispatch::vp::interrupt::spec::asserted_ran`), in a state `r.4` that other CPUs' runs reached
+/// from `pre` (`runs_settle(pre, r.4, cpu)`, in that direction, before the call; a finalized call's
+/// runs after it are `asserted_ran`'s), returning `r` and leaving `output` in the output buffer,
+/// ran as `VpCalls::vp_call` has a VP call run (`vp_single`, `vp_scanned`): hv-spec decodes the
+/// VMCALL in `r.4` as the call that its input page decodes to (`asserted`), since the generic checks
+/// read only the frames, which those runs keep.
 pub(super) proof fn lemma_asserted(
     pre: State,
     cpu: CpuId,
