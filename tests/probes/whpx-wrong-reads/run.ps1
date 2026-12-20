@@ -37,7 +37,7 @@ $cpu = if ($Accel -eq 'whpx') { 'host' } else { 'max,+svm,+npt' }
 # xtask's machine for an SVM scenario of 4 CPUs and 4 GiB, with the probe as its kernel and COM2 unused.
 $qemuArgs = @(
     '-accel', $Accel, '-machine', 'q35', '-cpu', $cpu, '-smp', '4', '-m', '4096M',
-    '-device', 'intel-iommu,intremap=off', '-kernel', $elf, '-append', "seconds=$seconds",
+    '-device', 'intel-iommu,intremap=off', '-kernel', $elf, '-append', "seconds=$seconds cpus=4",
     '-nic', 'none', '-serial', 'file:serial.log', '-serial', 'file:com2.log',
     '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04', '-display', 'none', '-monitor', 'none',
     '-no-reboot'
@@ -48,8 +48,8 @@ $argLine = ($qemuArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } 
 $proc = Start-Process -FilePath $qemu -ArgumentList $argLine -WorkingDirectory $run -PassThru `
     -NoNewWindow -RedirectStandardError (Join-Path $run 'qemu-stderr.txt')
 $null = $proc.Handle
-# The probe ends the run itself; a QEMU that outlives its time by 2 minutes is stopped.
-if ($proc.WaitForExit(($seconds + 120) * 1000)) { $code = $proc.ExitCode } else {
+# The probe ends the run itself; a QEMU that outlives its time by a tenth and 2 minutes is stopped.
+if ($proc.WaitForExit([int]($seconds * 1.1 + 120) * 1000)) { $code = $proc.ExitCode } else {
     Stop-Process -Id $proc.Id -Force
     $code = 'stopped'
 }

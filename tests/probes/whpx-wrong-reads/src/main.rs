@@ -5,9 +5,10 @@
 //! L1 that QEMU boots with `-kernel`, and that will read memory whose contents it knows, over and
 //! over, on every vCPU, under the same stack as hv's scenarios.
 //!
-//! The BSP calibrates the TSC and starts the APs. Every CPU then runs its loop until the run's
-//! time is up (`seconds=<n>` on the command line), while the BSP prints a heartbeat every 10
-//! seconds with each CPU's passes. QEMU then exits with 33.
+//! The BSP calibrates the TSC and starts the APs, and fails the run if fewer CPUs start than the
+//! command line's `cpus=<n>`. Every CPU then runs its loop until the run's time is up
+//! (`seconds=<n>`), while the BSP prints a heartbeat every 10 seconds with each CPU's passes. QEMU
+//! then exits with 33.
 
 #![no_std]
 #![no_main]
@@ -50,12 +51,20 @@ pub fn cpu() -> usize {
 extern "C" fn cpu_main(cpu: usize) -> ! {
     if cpu == 0 {
         let words = boot::cmdline().split_ascii_whitespace();
-        let mut values = words.filter_map(|word| word.strip_prefix("seconds="));
-        let seconds = values.find_map(|value| value.parse().ok()).unwrap_or(60);
+        let value = |key: &str| -> Option<u64> {
+            words
+                .clone()
+                .find_map(|word| word.strip_prefix(key)?.parse().ok())
+        };
+        let (seconds, expected) = (value("seconds=").unwrap_or(60), value("cpus="));
         time::calibrate();
-        let cpus = boot::start_aps();
+        let cpus = boot::start_aps(expected.map_or(MAX_CPUS, |expected| expected as usize));
         stats::start(seconds, cpus);
         say!("wrr: start seconds={seconds} cpus={cpus}");
+        if let Some(expected) = expected.filter(|&expected| expected > cpus as u64) {
+            say!("wrr: only {cpus} of {expected} CPUs started");
+            serial::exit(false);
+        }
     }
     run(cpu)
 }

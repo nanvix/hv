@@ -19,8 +19,16 @@ pub fn rdtsc() -> u64 {
     u64::from(high) << 32 | u64::from(low)
 }
 
-/// Counts the TSC's ticks over 50 ms of the PIT's channel 2, which counts at 1.193182 MHz.
+/// Counts the TSC's ticks over 50 ms of the PIT's channel 2, which counts at 1.193182 MHz, 5 times,
+/// and keeps the median: a vCPU that the host deschedules past either end of a try miscounts it.
 pub fn calibrate() {
+    let mut tries: [u64; 5] = core::array::from_fn(|_| pit_ticks());
+    tries.sort_unstable();
+    KHZ.store((tries[2] / 50).max(1), Ordering::Relaxed);
+}
+
+/// The TSC's ticks over the PIT channel 2's count of 50 ms.
+fn pit_ticks() -> u64 {
     const COUNT: u16 = 59_659;
     outb(0x61, (inb(0x61) & !0x02) | 0x01); // channel 2's gate on, the speaker off
     outb(0x43, 0xb0); // channel 2: mode 0, the count's low byte, then its high byte
@@ -30,7 +38,7 @@ pub fn calibrate() {
     while inb(0x61) & 0x20 == 0 {
         spin_loop(); // until the channel's output rises, at the count's end
     }
-    KHZ.store(((rdtsc() - start) / 50).max(1), Ordering::Relaxed);
+    rdtsc() - start
 }
 
 /// `ms` milliseconds, in TSC ticks.

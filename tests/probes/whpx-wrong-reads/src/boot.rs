@@ -63,9 +63,9 @@ fn ipi(command: u32) {
     }
 }
 
-/// Starts every AP with INIT and two SIPIs, as the SDM and the APM describe, and returns how many
-/// CPUs run once no more arrive, the BSP included.
-pub fn start_aps() -> usize {
+/// Starts every AP with INIT and two SIPIs, as the SDM and the APM describe, and waits until
+/// `expected` CPUs run, the BSP included, or 5 seconds have passed. Returns how many run.
+pub fn start_aps(expected: usize) -> usize {
     apic_write(SVR, 0x1ff);
     ipi(0x4500); // INIT, asserted
     time::wait(time::ms(10));
@@ -73,15 +73,12 @@ pub fn start_aps() -> usize {
         ipi(0x4600 | (TRAMPOLINE >> 12) as u32); // SIPI
         time::wait(time::ms(1));
     }
-    let mut seen = 0;
-    loop {
-        time::wait(time::ms(100));
-        let now = STARTED.load(Ordering::Acquire);
-        if now == seen {
-            return (now as usize).min(MAX_CPUS);
-        }
-        seen = now;
+    let started = || (STARTED.load(Ordering::Acquire) as usize).min(MAX_CPUS);
+    let deadline = time::rdtsc() + time::ms(5000);
+    while started() < expected && time::rdtsc() < deadline {
+        spin_loop();
     }
+    started()
 }
 
 global_asm!(

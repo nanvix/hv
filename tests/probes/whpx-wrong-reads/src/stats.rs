@@ -12,7 +12,8 @@ use crate::{MAX_CPUS, say, serial, time};
 /// The heartbeat's period, in milliseconds.
 const BEAT_MS: u64 = 10_000;
 
-/// What a CPU has done.
+/// What a CPU has done, on a cache line of its own, which only that CPU writes.
+#[repr(align(64))]
 pub struct Stats {
     /// Rounds of its loop.
     pub passes: AtomicU64,
