@@ -50,10 +50,10 @@ stage_b_guest:
     jmp 2b
 
     /* VP 0, in 64-bit mode with interrupts off: it enters x2APIC mode and enables its APIC,
-       writes the TPR and reads CR8, writes CR8 and reads the TPR, and reads the ID, the version,
-       IA32_APIC_BASE, and IA32_TSC_DEADLINE outside TSC-deadline mode. Then, through the ICR, it
-       sends VP 1 INIT, and the SIPI to the code page. The blob ends in 64-bit mode, the
-       payload's own. */
+       writes the TPR and reads CR8, writes CR8 and reads the TPR, reads the ID, the version, and
+       IA32_APIC_BASE, and writes IA32_TSC_DEADLINE outside TSC-deadline mode, then reads it. Then,
+       through the ICR, it sends VP 1 INIT, and the SIPI to the code page. The blob ends in 64-bit
+       mode, the payload's own. */
     .code64
     .global stage_b_vp0
 stage_b_vp0:
@@ -87,7 +87,10 @@ stage_b_vp0:
     rdmsr
     mov dword ptr [{base}], eax
     mov dword ptr [{base} + 4], edx
-    mov ecx, 0x6e0                  /* IA32_TSC_DEADLINE */
+    mov ecx, 0x6e0                  /* IA32_TSC_DEADLINE, which ignores a write outside */
+    mov eax, 0x9abcdef0             /* TSC-deadline mode */
+    mov edx, 0x12345678
+    wrmsr
     rdmsr
     mov dword ptr [{tsc_deadline}], eax
     mov dword ptr [{tsc_deadline} + 4], edx

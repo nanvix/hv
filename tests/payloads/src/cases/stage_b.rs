@@ -63,6 +63,9 @@ const LONG_CS: u64 = 0xffff_ffff | 8 << 32 | 0xa09b << 48;
 const LONG_MODE: u32 = 1 << 29;
 /// The internal activity state that has VP 1 wait for a SIPI.
 const WAITS_FOR_SIPI: u64 = 1;
+/// VP 0's APIC ID, which no root CPU has, since hv gives its root x2APIC IDs below 255: an ID
+/// that VP 0 reads as this one is its vLAPIC's.
+const VP0_ID: u64 = 0x2a5;
 /// What VP 1 starts with in RBX and CR8, which INIT resets to 0: the vLAPIC's TPR goes back to its
 /// power-up value.
 const MARKER: u64 = 0x5a5a_5a5a;
@@ -119,6 +122,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let created = RUN[0].create_vp(child, 0) == Status::SUCCESS
         && RUN[1].create_vp(child, 1) == Status::SUCCESS;
     let long = [
+        (RegisterName::INITIAL_APIC_ID, VP0_ID, 0),
         (RegisterName::CR0, LONG_CR0, 0),
         (RegisterName::CR3, (PML4 as u64) << 12, 0),
         (RegisterName::CR4, LONG_CR4, 0),
@@ -174,8 +178,9 @@ fn write_pages() -> bool {
 }
 
 /// VP 0 enters x2APIC mode through IA32_APIC_BASE, enables its APIC, writes the TPR and reads
-/// CR8, writes CR8 and reads the TPR, and reads its ID, its version, IA32_APIC_BASE, and
-/// IA32_TSC_DEADLINE, then writes the port: that OUT is its first exit, which shows CR8's class.
+/// CR8, writes CR8 and reads the TPR, reads its ID, its version, and IA32_APIC_BASE, and writes
+/// IA32_TSC_DEADLINE outside TSC-deadline mode, then reads it, then writes the port: that OUT is its
+/// first exit, which shows CR8's class.
 fn accesses(h: &mut Harness, child: u64) {
     let outcome = dispatch(child, 0);
     let io = RUN[0].io();
@@ -195,11 +200,11 @@ fn accesses(h: &mut Harness, child: u64) {
     .map(slot);
     h.check(
         format_args!(
-            "the VP reads its vLAPIC: CR8 as the TPR's class and the TPR as CR8's, ID 0, version \
-             0005_0014h, x2APIC mode, and IA32_TSC_DEADLINE 0 outside TSC-deadline mode \
-             ({read:x?})"
+            "the VP reads its vLAPIC: CR8 as the TPR's class and the TPR as CR8's, the APIC ID that \
+             SetVpRegisters gave it, version 0005_0014h, x2APIC mode, and IA32_TSC_DEADLINE 0 \
+             after a write outside TSC-deadline mode ({read:x?})"
         ),
-        read == [2, 0x50, 0, 0x0005_0014, 0xfee0_0d00, 0],
+        read == [2, 0x50, VP0_ID, 0x0005_0014, 0xfee0_0d00, 0],
     );
     h.check(
         "the exit message shows the class that the VP's CR8 holds",
