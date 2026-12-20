@@ -119,9 +119,9 @@ pub fn l1_text(cpu: usize) {
         stats::found();
         let mismatch = settle(cpu, "l1-text", live, &copied, &miss);
         say!("wrr: mismatch {mismatch}");
-        stats::reported();
-        // Counts the words compared so far, and ends the run if its time is up, which words that
-        // differ for good, each re-read for SETTLE_MS, could otherwise put off for minutes.
+        // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
+        // time is up: words that differ for good, each re-read for SETTLE_MS, could otherwise put
+        // that off for minutes.
         STATS[cpu]
             .words
             .fetch_add((miss.index + 1 - from) as u64, Relaxed);

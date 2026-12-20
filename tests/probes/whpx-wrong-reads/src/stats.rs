@@ -3,6 +3,7 @@
 
 //! What each CPU has checked and found, the BSP's heartbeat, and the run's end.
 
+use core::arch::asm;
 use core::fmt;
 use core::hint::spin_loop;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
@@ -12,9 +13,9 @@ use crate::{MAX_CPUS, say, serial, time};
 
 /// The heartbeat's period, in milliseconds.
 const BEAT_MS: u64 = 10_000;
-/// How long the run's end waits for the reports under way, in milliseconds: longer than a word's
-/// re-reads take.
-const REPORTS_MS: u64 = 1_000;
+/// How long the run's end waits for the other CPUs to stop, in milliseconds: long enough for a vCPU
+/// that a loaded host deschedules to finish its round.
+const STOP_MS: u64 = 30_000;
 
 /// What a CPU has checked and found, on a cache line of its own, which only that CPU writes.
 #[repr(align(64))]
@@ -43,16 +44,17 @@ static CPUS: AtomicUsize = AtomicUsize::new(1);
 static START: AtomicU64 = AtomicU64::new(0);
 static DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
 static NEXT_BEAT: AtomicU64 = AtomicU64::new(u64::MAX);
-static DONE: AtomicBool = AtomicBool::new(false);
-/// Whether any CPU found a word that differed, or took an exception, and how many reports of them
-/// are under way.
+/// The CPU that ends the run, plus one, or 0 while the run goes on; and the CPUs yet to stop.
+static ENDER: AtomicUsize = AtomicUsize::new(0);
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// Whether any CPU found a word that differed, or took an exception.
 static FOUND: AtomicBool = AtomicBool::new(false);
-static REPORTING: AtomicUsize = AtomicUsize::new(0);
 
 /// Starts the run's clock, for a run of `seconds` on `cpus` CPUs.
 pub fn start(seconds: u64, cpus: usize) {
     let now = time::rdtsc();
     CPUS.store(cpus, Relaxed);
+    RUNNING.store(cpus, SeqCst);
     START.store(now, Relaxed);
     DEADLINE.store(now + seconds * time::ms(1000), Relaxed);
     NEXT_BEAT.store(now + time::ms(BEAT_MS), Relaxed);
@@ -63,16 +65,23 @@ pub fn started() -> bool {
     START.load(Relaxed) != 0
 }
 
-/// Fails the run as soon as a CPU finds a word that differs or takes an exception, and starts its
-/// report, which the run's end waits for.
+/// Fails the run: a CPU found a word that differs, or took an exception.
 pub fn found() {
     FOUND.store(true, SeqCst);
-    REPORTING.fetch_add(1, SeqCst);
 }
 
-/// Ends a report that `found` started.
-pub fn reported() {
-    REPORTING.fetch_sub(1, SeqCst);
+/// Whether CPU `cpu` ends the run.
+pub fn ends(cpu: usize) -> bool {
+    ENDER.load(SeqCst) == cpu + 1
+}
+
+/// Stops this CPU for good, as the run ends.
+pub fn stop() -> ! {
+    RUNNING.fetch_sub(1, SeqCst);
+    loop {
+        // SAFETY: HLT with interrupts masked parks the CPU for good.
+        unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
+    }
 }
 
 /// The time since the run's start, each CPU's passes, and the CPUs' other counts.
@@ -99,30 +108,35 @@ impl fmt::Display for Totals {
     }
 }
 
-/// The BSP's heartbeat, and the run's end, on whichever CPU sees it first.
+/// The BSP's heartbeat, and the run's end. The first CPU to see the deadline ends the run, and so
+/// does that CPU again if an exception cut its end short; the others stop there.
 pub fn tick(cpu: usize) {
     let now = time::rdtsc();
     if cpu == 0 && now >= NEXT_BEAT.load(Relaxed) {
         NEXT_BEAT.store(now + time::ms(BEAT_MS), Relaxed);
         say!("wrr: beat {Totals}");
     }
-    if now >= DEADLINE.load(Relaxed) && !DONE.swap(true, SeqCst) {
-        finish();
+    if now >= DEADLINE.load(Relaxed) {
+        let ender = ENDER.compare_exchange(0, cpu + 1, SeqCst, SeqCst);
+        if ender.is_ok() || ends(cpu) {
+            finish();
+        }
+        stop();
     }
 }
 
-/// Whether the run's time is up, and a CPU has begun to end it.
-pub fn done() -> bool {
-    DONE.load(SeqCst)
-}
-
-/// Ends the run once the reports under way end, or REPORTS_MS passes: QEMU exits with 33 if no CPU
-/// found a word that differed or took an exception, else with 35.
-pub fn finish() -> ! {
-    let wait = time::rdtsc() + time::ms(REPORTS_MS);
-    while REPORTING.load(SeqCst) != 0 && time::rdtsc() < wait {
+/// Ends the run once the other CPUs have stopped, each at its next tick, so all that they found is
+/// in. QEMU exits with 33 if no CPU found a word that differed or took an exception, else with 35.
+/// CPUs that are yet to stop after STOP_MS, as a stuck one would be, fail the run too.
+fn finish() -> ! {
+    let wait = time::rdtsc() + time::ms(STOP_MS);
+    while RUNNING.load(SeqCst) > 1 && time::rdtsc() < wait {
         spin_loop();
     }
-    let clean = !FOUND.load(SeqCst);
-    serial::last(format_args!("wrr: done {Totals}"), clean)
+    let unstopped = RUNNING.load(SeqCst) - 1;
+    let clean = unstopped == 0 && !FOUND.load(SeqCst);
+    serial::last(
+        format_args!("wrr: done {Totals} unstopped={unstopped}"),
+        clean,
+    )
 }

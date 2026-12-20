@@ -84,10 +84,11 @@ impl fmt::Display for At {
 }
 
 /// Reports exception `vector`, whose frame the CPU pushed at `frame`, and starts the CPU's checks
-/// again. It ends the run instead if the run's clock is yet to start, as the boot's work is then
-/// undone, or if the run's time is up, as the CPU may have been ending it. The frame and the bytes
-/// at RIP are read first, as COM1 may be another CPU's for a while. An exception in the report
-/// stops the CPU, after a line that says so, unless that line takes another.
+/// again: if the run's time is up, its next tick stops it, or, if it was ending the run, goes on
+/// with that. The run ends instead if its clock is yet to start, as the boot's work is then undone.
+/// The frame and the bytes at RIP are read first, as COM1 may be another CPU's for a while. An
+/// exception in the report stops the CPU, after a line that says so unless that line takes
+/// another, and ends the run if the CPU was ending it.
 extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
     let cpu = crate::cpu();
     stats::found();
@@ -100,13 +101,10 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
         } else {
             serial::free(cpu);
         }
-        if stats::done() {
+        if !stats::started() || stats::ends(cpu) {
             serial::exit(false);
         }
-        loop {
-            // SAFETY: HLT with interrupts masked parks the CPU for good.
-            unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
-        }
+        stats::stop();
     }
     let cr2: u64;
     // SAFETY: reading CR2 has no effects.
@@ -137,12 +135,8 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
     let copy = check::copy_of(rip).map_or(At(None), At::read);
     say!("wrr: exception cpu={cpu} rip-when-taken={taken} rip-later={later} ({same}) copy={copy}");
     DEPTH[cpu].store(0, Relaxed);
-    stats::reported();
     if !stats::started() {
         serial::exit(false);
-    }
-    if stats::done() {
-        stats::finish();
     }
     crate::restart(cpu)
 }
