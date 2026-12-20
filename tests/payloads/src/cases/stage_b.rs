@@ -4,51 +4,63 @@
 //! A stage B child, whose VPs' local APICs hv keeps, each a vLAPIC (docs/abi.md, "Stage B: hv's
 //! APIC for children"; `vlapic-hv`). The case builds one with two VPs, VP 0 in 64-bit mode and VP 1
 //! waiting for a SIPI, and runs them on the BSP as hvdrv's run loop does: it dispatches the VPs
-//! that a wake set names, and dispatches a halted VP again only once something woke it. It checks
-//! that:
+//! that a wake set names, arms the run page's timer when hv asks, and dispatches a halted VP again
+//! only once something woke it. It checks that:
 //! - a VP's accesses to IA32_APIC_BASE, its x2APIC MSRs, IA32_TSC_DEADLINE, and CR8 never exit to
 //!   the VMM, and give its vLAPIC's values, and that the exit message shows CR8's class;
 //! - VP 0's INIT to VP 1 ends VP 0's dispatch INTERRUPTED, with VP 1 in its wake set, and VP 1, its
 //!   INIT taken, waits for a SIPI, HALTED; VP 0's SIPI does the same, and VP 1's next dispatch
-//!   starts it in real mode at the SIPI's page.
+//!   starts it in real mode at the SIPI's page;
+//! - a deadline that VP 1 sets while hvdrv's timer isn't armed ends its run INTERRUPTED; then
+//!   `sti; hlt` with nothing pending ends its dispatch HALTED, with the deadline in the run page in
+//!   the root's TSC, the guest's less the partition's TSC offset; and a dispatch once the root's
+//!   TSC has passed it injects the timer's vector;
+//! - VP 0's fixed IPI to VP 1, which halts, ends VP 0's dispatch INTERRUPTED, with VP 1 in its wake
+//!   set, and VP 1's next dispatch delivers it;
+//! - GetVpState and SetVpState round-trip the `APIC` state;
+//! - AssertInterrupt's fixed interrupt reaches a halted VP, and AssertVirtualInterrupt (0303h)
+//!   names that VP in its wake set; the VP's next dispatch delivers each.
 //!
 //! It skips while hv's discovery leaf 4000_0002h doesn't report stage B.
 
 mod guest;
 
-use hv_abi::discovery::{Features, LEAF_FEATURES};
+use hv_abi::discovery::{Features, LEAF_FEATURES, LEAF_TSC_FREQUENCY};
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_abi::message::IoPortIntercept;
 use hv_abi::partition::{CreatePartitionInput, Property};
 use hv_abi::register::RegisterName;
-use hv_abi::vp::{DispatchOutcome, WakeSet};
+use hv_abi::vp::{DispatchOutcome, StateType, WakeSet};
 
-use self::guest::PORT;
+use self::guest::{ASSERTED, IPI, PORT, TIMER, VECTORS, VIRTUAL};
 use crate::child::{
     Pages, RunPage, dispatch, fast, set_cpuid, set_vp_registers, status, unmap, vp_register,
     withdraw,
 };
 use crate::harness::Harness;
 use crate::hypercall::{self, Frames};
-use crate::x86;
+use crate::{time, x86};
 
 /// The pages that the case deposits in hv's pool, for the child's metadata: its EPT tables, and
 /// its VPs' control blocks, XSAVE areas, CPUID tables, and vLAPICs.
 static POOL: Frames<32> = Frames::new();
 /// The root pages that the case shares with hv and the child: its low page, which holds VP 1's
-/// stack, its page tables, which map its first 2 MiB to themselves, its code page, and its data
-/// page, each at the guest page of its index.
-static SHARED: Pages<6> = Pages::new();
+/// IVT and stack, its page tables, which map its first 2 MiB to themselves, its code page, and its
+/// data page, each at the guest page of its index, then a page for the `APIC` state, which the
+/// child doesn't map.
+static SHARED: Pages<7> = Pages::new();
 /// The run pages of VP 0 and VP 1.
 static RUN: [RunPage; 2] = [RunPage::new(), RunPage::new()];
 
-/// The pages of [`SHARED`]: the child maps the first [`MAPPED`], the low page first.
+/// The pages of [`SHARED`]: the child maps the first [`MAPPED`].
+const LOW: usize = 0;
 const PML4: usize = 1;
 const PDPT: usize = 2;
 const PD: usize = 3;
 const CODE: usize = guest::CODE_PAGE as usize;
 const DATA: usize = guest::DATA_PAGE as usize;
+const STATE: usize = 6;
 const MAPPED: usize = 6;
 /// The page tables' entries: present and writable, and a 2 MiB page's, with PS too.
 const TABLE: u64 = 0x3;
@@ -73,6 +85,13 @@ const CLASS: u64 = 7;
 /// The child's TSC offset, which moves the run page's deadline, in the root's TSC, away from the
 /// guest's, and leaves the guest's TSC far from wrapping.
 const OFFSET: u64 = 1 << 40;
+/// The `APIC` state's size: TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 doublewords.
+const APIC_STATE: u64 = 176;
+/// How many leads the timer check tries, each double the last, while the timer fires before VP 1
+/// halts.
+const LEADS: u32 = 4;
+/// How long the BSP waits for the timer's deadline, in microseconds: the lead is 800 ms at most.
+const DEADLINE_US: u64 = 5_000_000;
 
 pub fn run(h: &mut Harness) {
     let what = "a stage B child's VPs keep their APICs in hv";
@@ -90,6 +109,10 @@ pub fn run(h: &mut Harness) {
     if let Some(child) = child.filter(|_| built) {
         accesses(h, child);
         init_sipi(h, child);
+        timer(h, child);
+        ipi(h, child);
+        apic_state(h, child);
+        asserts(h, child);
     }
     match child {
         Some(child) => teardown(h, child),
@@ -162,7 +185,8 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     (Some(child), built)
 }
 
-/// Writes the child's pages: the page tables and the code. Returns whether the code fits its page.
+/// Writes the child's pages: the page tables, the code, and VP 1's IVT entries for its handlers.
+/// Returns whether the code fits its page.
 fn write_pages() -> bool {
     SHARED.write(PML4, (0, ((PDPT as u64) << 12 | TABLE).to_le_bytes()));
     SHARED.write(PDPT, (0, ((PD as u64) << 12 | TABLE).to_le_bytes()));
@@ -173,6 +197,13 @@ fn write_pages() -> bool {
     }
     for (k, &byte) in code.iter().enumerate() {
         SHARED.write(CODE, (k, [byte]));
+    }
+    // A real-mode IVT entry: the handler's offset, then its segment, the code page's.
+    let segment = (CODE << 8) as u16;
+    for (k, vector) in VECTORS.into_iter().enumerate() {
+        let offset = (guest::handlers() + 4 * k) as u16;
+        let entry = u32::from(segment) << 16 | u32::from(offset);
+        SHARED.write(LOW, (usize::from(vector) * 4, entry.to_le_bytes()));
     }
     true
 }
@@ -248,6 +279,126 @@ fn init_sipi(h: &mut Harness, child: u64) {
     );
 }
 
+/// VP 1 sets its timer's deadline, then halts with interrupts on, and the timer wakes it. Should
+/// the timer fire before the halt, as a slow nested host can make it, the VP sets its deadline
+/// again with double the lead, up to [`LEADS`] times.
+fn timer(h: &mut Harness, child: u64) {
+    let frequency = x86::cpuid(LEAF_TSC_FREQUENCY, 0);
+    // About 100 ms of the TSC.
+    let lead = ((u64::from(frequency.eax) | u64::from(frequency.ebx) << 32) / 10).max(1 << 20);
+    let mut tried = (false, Err(hypercall::RAISED));
+    for k in 0..LEADS {
+        if k > 0 && resume(child, guest::timer()) != Status::SUCCESS {
+            break;
+        }
+        SHARED.write(DATA, (guest::DELAY, (lead << k).to_le_bytes()));
+        // hvdrv has no timer armed for the VP.
+        RUN[1].set_armed(0);
+        let set = dispatch(child, 1);
+        let control = RUN[1].control();
+        let rearmed = set == Ok(DispatchOutcome::INTERRUPTED)
+            && control.wake == WakeSet::default()
+            && control.deadline > 1;
+        RUN[1].set_armed(control.deadline);
+        tried = (rearmed, dispatch(child, 1));
+        // The timer fired before the halt, and its handler wrote its vector.
+        let early = tried.1 == Ok(DispatchOutcome::EXIT)
+            && RUN[1].complete(PORT, 2).is_some_and(|al| al as u8 == TIMER);
+        if !early {
+            break;
+        }
+    }
+    h.check(
+        "a deadline that a VP sets while hvdrv's timer for it isn't armed ends its run \
+         INTERRUPTED, with the deadline in the run page",
+        tried.0,
+    );
+    let deadline = RUN[1].control().deadline;
+    h.check(
+        "STI; HLT with nothing pending ends the dispatch HALTED, and the run page's deadline is \
+         the timer's in the root's TSC: the guest's less the partition's TSC offset",
+        tried.1 == Ok(DispatchOutcome::HALTED)
+            && deadline == slot(guest::DEADLINE).wrapping_sub(OFFSET),
+    );
+    let passed = time::wait_for(DEADLINE_US, || x86::rdtsc() >= deadline);
+    // hvdrv's timer fired, so it has none armed.
+    RUN[1].set_armed(0);
+    h.check(
+        "a dispatch once the root's TSC has passed the deadline injects the timer's vector",
+        passed && delivered(child, TIMER),
+    );
+    h.check(
+        "once the timer fired, the run page has no deadline",
+        RUN[1].control().deadline == 0,
+    );
+}
+
+/// VP 0's fixed IPI to VP 1, which halts.
+fn ipi(h: &mut Harness, child: u64) {
+    h.check(
+        "a VP's fixed IPI to a halted VP ends the sender's dispatch INTERRUPTED, with the \
+         receiver in its wake set",
+        woke(child),
+    );
+    h.check(
+        "the receiver's next dispatch delivers the IPI",
+        delivered(child, IPI),
+    );
+}
+
+/// GetVpState of VP 1's `APIC` state, SetVpState of the same, and GetVpState again.
+fn apic_state(h: &mut Harness, child: u64) {
+    let first = state(child, CallCode::GET_VP_STATE).then(read_state);
+    let set = state(child, CallCode::SET_VP_STATE);
+    let second = state(child, CallCode::GET_VP_STATE).then(read_state);
+    h.check(
+        "SetVpState takes the APIC state that GetVpState gives, which GetVpState then gives again",
+        first.is_some() && set && first == second,
+    );
+}
+
+/// AssertInterrupt and AssertVirtualInterrupt (0303h) of a fixed interrupt to VP 1, which halts.
+fn asserts(h: &mut Harness, child: u64) {
+    h.check(
+        "AssertInterrupt's fixed interrupt reaches a halted VP's vLAPIC, and the VP's next \
+         dispatch delivers it",
+        assert_interrupt(child, ASSERTED) == Status::SUCCESS && delivered(child, ASSERTED),
+    );
+    let (asserted, wake) = assert_virtual(child, VIRTUAL);
+    h.check(
+        "AssertVirtualInterrupt (0303h) of a fixed interrupt names the halted VP that its \
+         destination names in its wake set",
+        asserted == Status::SUCCESS && wake == only(1),
+    );
+    h.check(
+        "that VP's next dispatch delivers the interrupt",
+        delivered(child, VIRTUAL),
+    );
+}
+
+/// AssertInterrupt of a fixed interrupt on `vector` to VP 1: the call's status.
+fn assert_interrupt(child: u64, vector: u8) -> Status {
+    // The VP, the type (fixed), and the vector.
+    let input = [child, 1, u64::from(vector)];
+    // SAFETY: AssertInterrupt writes none of the root's memory.
+    status(unsafe { hypercall::paged(Control::simple(CallCode::ASSERT_INTERRUPT), input) })
+}
+
+/// AssertVirtualInterrupt (0303h) of a fixed interrupt on `vector` to the APIC ID 1, VP 1's: the
+/// call's status, and the wake set in its output.
+fn assert_virtual(child: u64, vector: u8) -> (Status, WakeSet) {
+    // The control (fixed, edge-triggered, physical), the destination, and the vector, with VTL 0.
+    let input = [child, 0, 1, u64::from(vector)];
+    let control = Control::simple(CallCode::ASSERT_VIRTUAL_INTERRUPT);
+    // SAFETY: AssertVirtualInterrupt writes only the output page.
+    let asserted = status(unsafe { hypercall::paged(control, input) });
+    let mut wake = WakeSet::default();
+    for (k, bytes) in wake.0.chunks_mut(8).enumerate() {
+        bytes.copy_from_slice(&hypercall::output(k).to_le_bytes());
+    }
+    (asserted, wake)
+}
+
 /// Deletes the VPs, unmaps the child's pages, deletes the child, and withdraws the pool's pages.
 fn teardown(h: &mut Harness, child: u64) {
     let deleted = [0, 1]
@@ -261,10 +412,30 @@ fn teardown(h: &mut Harness, child: u64) {
     withdraw(h, &POOL);
 }
 
+/// Has VP 1, active, run from `entry`, an offset in its code segment, the code page, at its next
+/// dispatch: SetVpRegisters' status.
+fn resume(child: u64, entry: usize) -> Status {
+    let registers = [
+        (RegisterName::INTERNAL_ACTIVITY_STATE, 0, 0),
+        (RegisterName::RIP, entry as u64, 0),
+    ];
+    set_vp_registers(child, 1, &registers)
+}
+
 /// Whether VP 0's next dispatch, which sends VP 1 an IPI, ends INTERRUPTED with VP 1 alone in its
 /// wake set.
 fn woke(child: u64) -> bool {
     dispatch(child, 0) == Ok(DispatchOutcome::INTERRUPTED) && RUN[0].control().wake == only(1)
+}
+
+/// Whether VP 1's next dispatch enters it with `vector`, whose handler writes it to the port, and
+/// the one after that, once the handler returned, finds it halted again.
+fn delivered(child: u64, vector: u8) -> bool {
+    dispatch(child, 1) == Ok(DispatchOutcome::EXIT)
+        && RUN[1]
+            .complete(PORT, 2)
+            .is_some_and(|al| al as u8 == vector)
+        && dispatch(child, 1) == Ok(DispatchOutcome::HALTED)
 }
 
 /// The wake set that names VP `vp` alone.
@@ -272,6 +443,28 @@ fn only(vp: usize) -> WakeSet {
     let mut wake = WakeSet::default();
     wake.0[vp / 8] = 1 << (vp % 8);
     wake
+}
+
+/// GetVpState or SetVpState of VP 1's `APIC` state, in [`STATE`]: whether it succeeded, with the
+/// state's size.
+fn state(child: u64, code: CallCode) -> bool {
+    let input = [
+        child,
+        1 | u64::from(StateType::APIC.0) << 32,
+        1,
+        SHARED.frame(STATE),
+    ];
+    // SAFETY: the calls write only the output page and the state's page, which the case reads
+    // once they return.
+    let called = status(unsafe { hypercall::paged(Control::simple(code), input) });
+    called == Status::SUCCESS
+        && (code != CallCode::GET_VP_STATE || hypercall::output(0) == APIC_STATE)
+}
+
+/// The `APIC` state in [`STATE`].
+fn read_state() -> [u32; APIC_STATE as usize / 4] {
+    // SAFETY: the page is the case's, and no call writes it now.
+    core::array::from_fn(|k| unsafe { SHARED.page(STATE).cast::<u32>().add(k).read_volatile() })
 }
 
 /// The data page's slot at byte `at`.
