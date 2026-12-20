@@ -36,8 +36,13 @@ type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
 /// A table with `capacity` slots, the root's included, over RAM at frames 0..0x100 and hv's memory
 /// at 0x100..0x200, whose pool holds the root's deposits of frames 0x80..0x84, and whose root EPT's
-/// root table is hv's frame 0x100.
+/// root table is hv's frame 0x100. Its platform runs no stage B partitions, as hv's doesn't yet.
 fn table(capacity: usize) -> Table {
+    table_with(capacity, false)
+}
+
+/// The table that `table` builds, on a platform that runs stage B partitions if `apic`.
+fn table_with(capacity: usize, apic: bool) -> Table {
     let regions = [
         Region {
             start: 0,
@@ -78,7 +83,7 @@ fn table(capacity: usize) -> Table {
         None,
         &[],
         2_000_000_000,
-        false,
+        apic,
     )
     .unwrap()
 }
@@ -241,9 +246,8 @@ fn assert_interrupt_takes_fixed_interrupts_and_nmis_only() {
 #[test]
 fn finalized_addressed_interrupts_return_success_without_writing_output() {
     for enabled in [false, true] {
-        let mut t = table(2);
-        assert_eq!(create(&mut t, false), Ok(1));
-        t.stage_b(1);
+        let mut t = table_with(2, true);
+        assert_eq!(create(&mut t, true), Ok(1));
         let vp = create_vp(1, 0, 0, [0x30, 0x31]);
         assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
         if enabled {
@@ -275,30 +279,34 @@ fn finalized_addressed_interrupts_return_success_without_writing_output() {
 
 #[test]
 fn virtual_interrupts_reach_the_tables_method_and_return_its_wake_set() {
-    let mut t = table(2);
+    let mut t = table_with(3, true);
     assert_eq!(create(&mut t, false), Ok(1));
-    // A fixed interrupt with vector 0x40 to physical destination 7 of child 1.
-    let mut page = [0; PAGE_SIZE];
-    page[0..8].copy_from_slice(&1u64.to_le_bytes());
-    page[16..24].copy_from_slice(&7u64.to_le_bytes());
-    page[24..28].copy_from_slice(&0x40u32.to_le_bytes());
+    assert_eq!(create(&mut t, true), Ok(2));
+    // A fixed interrupt with vector 0x40 to physical destination 7 of child `p`.
+    let page = |p: u64| {
+        let mut page = [0; PAGE_SIZE];
+        page[0..8].copy_from_slice(&p.to_le_bytes());
+        page[16..24].copy_from_slice(&7u64.to_le_bytes());
+        page[24..28].copy_from_slice(&0x40u32.to_le_bytes());
+        page
+    };
     let regs = vmcall(ASSERT_VIRTUAL_INTERRUPT.0, false, 0, 0);
     let before = [0x5a; PAGE_SIZE];
     let mut out = before;
     // A caller other than CPU 0, so that a hard-coded CPU can't pass.
     let caller = 1;
-    let (st, len, ..) = t.vp_call(pre(), caller, regs, &page, &mut out);
+    // Child 1 is a stage A one.
+    let (st, len, ..) = t.vp_call(pre(), caller, regs, &page(1), &mut out);
     assert_eq!((st, len), (code::FEATURE_UNAVAILABLE, 0));
     assert_eq!(out, before);
-    t.stage_b(1);
     assert_eq!(
-        PartitionCalls::finalize_partition(&mut t, pre(), 1).0,
+        PartitionCalls::finalize_partition(&mut t, pre(), 2).0,
         Ok(())
     );
     let mut wake = [0; 32];
     wake[3] = 0x81;
     SCAN.set(Some(Scan {
-        child: 1,
+        child: 2,
         caller: u64::from(caller),
         request: Request {
             kind: Kind::Fixed,
@@ -312,7 +320,7 @@ fn virtual_interrupts_reach_the_tables_method_and_return_its_wake_set() {
             empty_destination: false,
         },
     }));
-    let (st, len, ..) = t.vp_call(pre(), caller, regs, &page, &mut out);
+    let (st, len, ..) = t.vp_call(pre(), caller, regs, &page(2), &mut out);
     assert!(SCAN.take().is_none());
     assert_eq!((st, len), (code::SUCCESS, 32));
     assert_eq!(out[..32], wake);
@@ -661,9 +669,8 @@ fn get_vp_registers_names_the_apic_registers_and_the_pic_origin_only_for_a_stage
     // A stage B child's VP 0 starts with the BSP's IA32_APIC_BASE and ID 0, which its APIC side
     // holds, and owes no PIC delivery.
     let page = get_registers(1, 0, 3, &[id, base, origin]);
-    let mut t = table(2);
-    assert_eq!(create(&mut t, false), Ok(1));
-    t.stage_b(1);
+    let mut t = table_with(2, true);
+    assert_eq!(create(&mut t, true), Ok(1));
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
@@ -823,11 +830,8 @@ fn set_vp_registers_writes_the_tsc_offset_in_one_write_with_the_synthetic_msrs()
     );
     let alone = set_registers(1, 0, 1, &[(tsc, 1700, 0)]);
     for stage_b in [false, true] {
-        let mut t = table(2);
-        assert_eq!(create(&mut t, false), Ok(1));
-        if stage_b {
-            t.stage_b(1);
-        }
+        let mut t = table_with(2, true);
+        assert_eq!(create(&mut t, stage_b), Ok(1));
         let vp = create_vp(1, 0, 0, [0x30, 0x31]);
         assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
         let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
@@ -862,9 +866,8 @@ fn set_vp_registers_takes_initial_apic_id_for_a_stage_b_child_in_setup_only() {
         t.set_vp_registers_call(pre(), ME, &page).0,
         code::UNKNOWN_REGISTER_NAME
     );
-    let mut t = table(2);
-    assert_eq!(create(&mut t, false), Ok(1));
-    t.stage_b(1);
+    let mut t = table_with(2, true);
+    assert_eq!(create(&mut t, true), Ok(1));
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     assert_eq!(t.set_vp_registers_call(pre(), ME, &page).0, code::SUCCESS);
@@ -919,9 +922,8 @@ fn set_vp_registers_takes_a_stage_b_vps_pic_origin_after_its_pending_interruptio
         register_name::PENDING_INTERRUPTION.0,
         register_name::PENDING_INTERRUPTION_ORIGIN.0,
     );
-    let mut t = table(2);
-    assert_eq!(create(&mut t, false), Ok(1));
-    t.stage_b(1);
+    let mut t = table_with(2, true);
+    assert_eq!(create(&mut t, true), Ok(1));
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     // A 1 needs an external interrupt pending at its turn: before the pending interruption, on a
@@ -1250,9 +1252,8 @@ fn set_vp_state_takes_an_area_that_the_vp_can_take_from_the_first_page() {
 
 #[test]
 fn a_stage_b_vps_xsave_state_goes_both_ways_as_a_stage_a_vps() {
-    let mut t = table(2);
-    assert_eq!(create(&mut t, false), Ok(1));
-    t.stage_b(1);
+    let mut t = table_with(2, true);
+    assert_eq!(create(&mut t, true), Ok(1));
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
@@ -1287,9 +1288,8 @@ fn a_stage_b_vps_xsave_state_goes_both_ways_as_a_stage_a_vps() {
 
 #[test]
 fn a_stage_b_vps_apic_state_goes_both_ways_in_setup_and_after_finalization() {
-    let mut t = table(2);
-    assert_eq!(create(&mut t, false), Ok(1));
-    t.stage_b(1);
+    let mut t = table_with(2, true);
+    assert_eq!(create(&mut t, true), Ok(1));
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     let apic = state_type::APIC.0;
