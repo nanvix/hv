@@ -2,24 +2,29 @@
 // Licensed under the MIT License.
 
 //! A reproducer without hv for #2590 (docs/testing.md, "Wrong reads under nested WHPX"): a small
-//! L1 that QEMU boots with `-kernel`, and that will read memory whose contents it knows, over and
-//! over, on every vCPU, under the same stack as hv's scenarios.
+//! L1 that QEMU boots with `-kernel`, and that reads memory whose contents it knows, over and over,
+//! on every vCPU, under the same stack as hv's scenarios. Each word that reads otherwise is
+//! reported on COM1 with its address, the bytes as read and as expected, and re-reads that tell a
+//! transient wrong read from a write.
 //!
-//! The BSP calibrates the TSC and starts the APs, and fails the run if fewer CPUs start than the
-//! command line's `cpus=<n>`. Every CPU then runs its loop until the run's time is up
-//! (`seconds=<n>`), while the BSP prints a heartbeat every 10 seconds with each CPU's passes. QEMU
-//! then exits with 33.
+//! The BSP calibrates the TSC, copies L1's text aside, and starts the APs, and fails the run if
+//! fewer CPUs start than the command line's `cpus=<n>`. Every CPU then compares the text with its
+//! copy until the run's time is up (`seconds=<n>`), while the BSP prints a heartbeat every 10
+//! seconds. QEMU then exits with 33 if nothing read wrong and no exception came, else with 35.
 
 #![no_std]
 #![no_main]
 
 mod boot;
+mod check;
+mod idt;
 mod serial;
 mod stats;
 mod time;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
+use core::sync::atomic::Ordering::Relaxed;
 
 /// The most CPUs that the probe runs on: QEMU's others stay parked.
 pub const MAX_CPUS: usize = 16;
@@ -57,23 +62,40 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
                 .find_map(|word| word.strip_prefix(key)?.parse().ok())
         };
         let (seconds, expected) = (value("seconds=").unwrap_or(60), value("cpus="));
+        check::INJECT.store(words.clone().any(|word| word == "inject"), Relaxed);
         time::calibrate();
+        idt::init();
+        check::init();
         let cpus = boot::start_aps(expected.map_or(MAX_CPUS, |expected| expected as usize));
-        stats::start(seconds, cpus);
-        say!("wrr: start seconds={seconds} cpus={cpus}");
+        // Before the run's clock starts, which the APs' loops already read.
         if let Some(expected) = expected.filter(|&expected| expected > cpus as u64) {
             say!("wrr: only {cpus} of {expected} CPUs started");
             serial::exit(false);
         }
+        stats::start(seconds, cpus);
+        say!("wrr: start seconds={seconds} cpus={cpus}");
+    } else {
+        idt::load();
     }
     run(cpu)
 }
 
-/// Runs CPU `cpu`'s loop until the run's time is up.
-fn run(cpu: usize) -> ! {
+/// Runs CPU `cpu`'s checks until the run's time is up.
+extern "C" fn run(cpu: usize) -> ! {
     loop {
-        stats::pass(cpu);
+        check::l1_text(cpu);
+        check::inject(cpu);
         stats::tick(cpu);
+    }
+}
+
+/// Starts CPU `cpu`'s checks again on a fresh stack, as after an exception.
+pub fn restart(cpu: usize) -> ! {
+    let top = (&raw const STACKS) as usize + (cpu + 1) * STACK_SIZE;
+    // SAFETY: nothing on the CPU's stack is used again: `run` starts from scratch, and never
+    // returns to the CALL, which leaves RSP as the ABI has it at a function's entry.
+    unsafe {
+        asm!("mov rsp, {}", "call {}", in(reg) top, sym run, in("rdi") cpu, options(noreturn))
     }
 }
 

@@ -45,7 +45,8 @@ pub fn line(args: fmt::Arguments) {
     HOLDER.store(0, Release);
 }
 
-/// Frees COM1 if CPU `cpu` held it, as when a panic cut its line short, and ends that line.
+/// Frees COM1 if CPU `cpu` held it, as when an exception or a panic cut its line short, and ends
+/// that line.
 pub fn release(cpu: usize) {
     let me = cpu + 1;
     if HOLDER.compare_exchange(me, 0, Release, Relaxed).is_ok() {

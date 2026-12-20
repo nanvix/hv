@@ -1,0 +1,143 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! L1's exceptions. Each is reported with its frame and the 16 bytes at RIP, read when it's taken
+//! and again a moment later, beside the copy's bytes there: code that can't fault, whose bytes read
+//! wrong and then right, is the platform's signature (docs/testing.md). The CPU then starts its
+//! checks again on a fresh stack.
+
+use core::arch::{asm, global_asm};
+use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::stats::STATS;
+use crate::{MAX_CPUS, check, say, serial};
+
+/// The end of the RAM below 4 GiB that QEMU's q35 gives a guest of 4 GiB, where the probe reads the
+/// bytes at RIP.
+const RAM_END: u64 = 0x8000_0000;
+
+#[repr(C, align(4096))]
+struct Idt([u64; 512]);
+
+static mut IDT: Idt = Idt([0; 512]);
+/// Whether each CPU is reporting an exception.
+static REPORTING: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+
+unsafe extern "C" {
+    fn exception_stubs();
+}
+
+/// Points the IDT's 32 exception gates at their stubs, and loads it.
+pub fn init() {
+    let idt = (&raw mut IDT).cast::<u64>();
+    for vector in 0..32 {
+        let handler = exception_stubs as *const () as u64 + 16 * vector as u64;
+        let low = (handler & 0xffff) | 0x08 << 16 | 0x8e << 40 | (handler >> 16 & 0xffff) << 48;
+        // SAFETY: the IDT holds two words for each of 256 vectors.
+        unsafe {
+            idt.add(2 * vector).write(low);
+            idt.add(2 * vector + 1).write(handler >> 32);
+        }
+    }
+    load();
+}
+
+/// Loads the IDT on this CPU.
+pub fn load() {
+    let mut pointer = [0u8; 10];
+    pointer[..2].copy_from_slice(&4095u16.to_le_bytes());
+    pointer[2..].copy_from_slice(&((&raw const IDT) as u64).to_le_bytes());
+    // SAFETY: the IDT is static, and its gates point at the stubs below.
+    unsafe { asm!("lidt [{}]", in(reg) pointer.as_ptr(), options(nostack, preserves_flags)) };
+}
+
+/// The 16 bytes at `address`, where they lie in RAM.
+struct At(Option<[u8; 16]>);
+
+impl At {
+    fn read(address: u64) -> Self {
+        let bytes = (address < RAM_END - 16).then(|| {
+            // SAFETY: the bytes lie in RAM, which the page tables map.
+            core::array::from_fn(|i| unsafe { ((address + i as u64) as *const u8).read_volatile() })
+        });
+        Self(bytes)
+    }
+}
+
+impl fmt::Display for At {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.0 {
+            Some(bytes) => bytes.iter().try_for_each(|byte| write!(f, "{byte:02x}")),
+            None => write!(f, "none"),
+        }
+    }
+}
+
+/// Reports exception `vector`, whose frame the CPU pushed at `frame`, and starts the CPU's checks
+/// again. An exception in the report stops the CPU.
+extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
+    let cpu = crate::cpu();
+    serial::release(cpu);
+    if REPORTING[cpu].swap(true, Ordering::Relaxed) {
+        say!("wrr: exception cpu={cpu} vector={vector} in its report: the CPU stops");
+        loop {
+            // SAFETY: HLT with interrupts masked parks the CPU for good.
+            unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
+        }
+    }
+    STATS[cpu].exceptions.fetch_add(1, Ordering::Relaxed);
+    let error = matches!(vector, 8 | 10..=14 | 17 | 21 | 29 | 30);
+    // SAFETY: the CPU pushed RIP, CS, RFLAGS, RSP, and SS, after an error code for the vectors
+    // that have one.
+    let [rip, cs, rflags, rsp] =
+        core::array::from_fn(|i| unsafe { frame.add(usize::from(error) + i).read() });
+    let code = if error {
+        // SAFETY: as above.
+        unsafe { frame.read() }
+    } else {
+        0
+    };
+    let taken = At::read(rip);
+    let cr2: u64;
+    // SAFETY: reading CR2 has no effects.
+    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+    say!(
+        "wrr: exception cpu={cpu} vector={vector} error={code:#x} rip={rip:#x} cs={cs:#x} \
+         rflags={rflags:#x} rsp={rsp:#x} cr2={cr2:#x}"
+    );
+    let later = At::read(rip);
+    let same = if taken.0 == later.0 {
+        "the same"
+    } else {
+        "they differ"
+    };
+    let copy = check::copy_of(rip).map_or(At(None), At::read);
+    say!("wrr: exception cpu={cpu} rip-when-taken={taken} rip-later={later} ({same}) copy={copy}");
+    REPORTING[cpu].store(false, Ordering::Relaxed);
+    crate::restart(cpu)
+}
+
+global_asm!(
+    r#"
+    .section .text
+    /* One 16-byte stub for each exception: its return address gives the vector. */
+    .balign 16
+    .global exception_stubs
+exception_stubs:
+    .rept 32
+    .balign 16
+    call exception_common
+    .endr
+exception_common:
+    pop rdi
+    lea rax, [rip + exception_stubs]
+    sub rdi, rax
+    shr rdi, 4
+    mov rsi, rsp
+    and rsp, -16
+    call {exception}
+    ud2
+"#,
+    exception = sym exception,
+);

@@ -6,12 +6,13 @@
 # max,+svm,+npt), with QEMU found as xtask finds it ($HV_QEMU_DIR, else tools/versions.toml's pin).
 # Each run gets a directory under the clone's target\wrong-reads, with COM1's log (serial.log) and
 # QEMU's command line. The probe looks for the failure that docs/testing.md's "Wrong reads under
-# nested WHPX" describes.
-# Usage: .\run.ps1 [-Accel whpx|tcg] [-Minutes <n>] [-NoBuild]
+# nested WHPX" describes. -Inject has it show what it reports: a transient mismatch and an exception.
+# Usage: .\run.ps1 [-Accel whpx|tcg] [-Minutes <n>] [-Inject] [-NoBuild]
 [CmdletBinding()]
 param(
     [ValidateSet('whpx', 'tcg')] [string]$Accel = 'whpx',
     [double]$Minutes = 60,
+    [switch]$Inject,
     [switch]$NoBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -33,11 +34,12 @@ $elf = Join-Path $PSScriptRoot 'target\x86_64-unknown-none\release\whpx-wrong-re
 $run = Join-Path $repo ('target\wrong-reads\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + "-$Accel")
 New-Item -ItemType Directory -Force $run | Out-Null
 $seconds = [int][math]::Ceiling($Minutes * 60)
+$cmdline = "seconds=$seconds cpus=4" + $(if ($Inject) { ' inject' } else { '' })
 $cpu = if ($Accel -eq 'whpx') { 'host' } else { 'max,+svm,+npt' }
 # xtask's machine for an SVM scenario of 4 CPUs and 4 GiB, with the probe as its kernel and COM2 unused.
 $qemuArgs = @(
     '-accel', $Accel, '-machine', 'q35', '-cpu', $cpu, '-smp', '4', '-m', '4096M',
-    '-device', 'intel-iommu,intremap=off', '-kernel', $elf, '-append', "seconds=$seconds cpus=4",
+    '-device', 'intel-iommu,intremap=off', '-kernel', $elf, '-append', $cmdline,
     '-nic', 'none', '-serial', 'file:serial.log', '-serial', 'file:com2.log',
     '-device', 'isa-debug-exit,iobase=0xf4,iosize=0x04', '-display', 'none', '-monitor', 'none',
     '-no-reboot'
@@ -53,5 +55,7 @@ if ($proc.WaitForExit([int]($seconds * 1.1 + 120) * 1000)) { $code = $proc.ExitC
     Stop-Process -Id $proc.Id -Force
     $code = 'stopped'
 }
-Select-String -Path (Join-Path $run 'serial.log') -Pattern '^wrr: (?!beat)' | ForEach-Object Line
-"run=$run exit=$code"
+$serial = Join-Path $run 'serial.log'
+# A QEMU that fails before it opens its serial ports leaves no log, and its exit code says why.
+Select-String -Path $serial -Pattern '^wrr: (?!beat)' -ErrorAction SilentlyContinue | ForEach-Object Line
+"run=$run exit=$code (33: nothing read wrong, 35: something did, or an exception came)"

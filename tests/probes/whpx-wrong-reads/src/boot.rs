@@ -104,8 +104,9 @@ pvh_start:
     jmp fword ptr [t_far32]
 
     /* The trampoline, which runs from its page at {base}: real mode for the APs, then 32-bit
-       protected mode for every CPU, then long mode. */
+       protected mode for every CPU, then long mode. Aligned, so that its copy's GDT is too. */
     .code16
+    .balign 16
     .global ap_trampoline, ap_trampoline_end
 ap_trampoline:
     cli
