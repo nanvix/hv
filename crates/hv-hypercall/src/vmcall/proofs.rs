@@ -28,7 +28,7 @@ use super::spec::{
 };
 use super::{Return, VmcallRegs};
 use crate::call::spec::{simple_ran, simple_wrote};
-use crate::handler::Model;
+use crate::handler::{Model, VpCallResult};
 use crate::rep::{self, RepCall};
 use decode::decode;
 
@@ -288,6 +288,48 @@ pub(super) proof fn lemma_rejected(
     lemma_malformed(pre, i, s, reps);
     lemma_handled(pre, pre, pre, regs, i, failed(s, reps), out_page, ret);
     lemma_still(pre, pre, cpu, regs, page, out_page, ret);
+}
+
+/// A VP call (classes 2 to 4) from CPU `cpu` that ran in one hypercall step as `VpCalls::vp_call`
+/// says, in a state that other CPUs' runs reached from `pre`, returning `r`, with `input` as hv's
+/// copy of its input page and `output` as its output buffer, and that hv completes with `ret`, was
+/// handled from `pre` to the components' state after it.
+pub(super) proof fn lemma_vp_single(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: VpCallResult,
+    ret: Return,
+)
+    requires
+        runs_settle(pre, r.4@, cpu),
+        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        exists|i: Inputs|
+            {
+                &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+                &&& i.page == input
+                &&& simple_ran(r.4@, r.5@, #[trigger] decode(r.4@, i), r.0, r.3@)
+                &&& simple_wrote(r.4@, i, decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
+            },
+        ret == (Return::Complete { rax: ret->rax, fast_out: None }),
+        ret->rax as nat == abi::result_value(crate::result::spec::status(r.0), 0),
+    ensures
+        handled(pre, r.2@, cpu, regs, input, output, ret),
+{
+    let i = choose|i: Inputs|
+        {
+            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+            &&& i.page == input
+            &&& simple_ran(r.4@, r.5@, #[trigger] decode(r.4@, i), r.0, r.3@)
+            &&& simple_wrote(r.4@, i, decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
+        };
+    let (lin, after, hc) = (r.4@, r.5@, decode(r.4@, i));
+    lemma_simple(lin, after, i, hc, r.0, r.3@, output, r.1 as nat);
+    let (mid, outcome) = (simple_mid(lin, hc, r.0, r.3@), simple_outcome(r.0, r.3@));
+    lemma_handled(lin, mid, after, regs, i, outcome, output, ret);
+    lemma_settled(pre, lin, after, r.2@, cpu, regs, input, output, ret);
 }
 
 /// A simple or malformed call that ran as the call modules say ran as hv-spec says, up to pool

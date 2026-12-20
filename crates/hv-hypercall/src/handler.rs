@@ -41,6 +41,10 @@ pub mod spec;
 
 verus! {
 
+/// What a VP call returns (`VpCalls::vp_call`): its status, the length of its output, the state
+/// after it as the components hold it, its output, the state that it ran in, and the state after it.
+pub type VpCallResult = (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>);
+
 /// hv's state, as the components that handle the calls hold it.
 pub trait Model {
     /// The components' state refines abstract state `s` in the parts that they own, between
@@ -400,7 +404,7 @@ pub trait VpCalls: Model {
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>))
+    ) -> (r: VpCallResult)
         requires
             old(self).refines(pre@),
             inv(pre@),
