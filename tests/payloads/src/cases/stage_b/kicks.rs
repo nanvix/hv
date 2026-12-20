@@ -7,7 +7,7 @@
 //! while VP 1 counts with interrupts on, and the BSP then makes hv notify the AP. The case checks
 //! that:
 //! - VP 0's fixed IPI to VP 1, AssertInterrupt, and AssertVirtualInterrupt (0303h) each end VP 1's
-//!   run on the AP INTERRUPTED, the kick, and VP 1's next entry delivers the interrupt; 0303h's
+//!   run on the AP INTERRUPTED, the kick, and a later entry of VP 1 delivers the interrupt; 0303h's
 //!   wake set doesn't name VP 1, which ran;
 //! - a TSC offset that SetVpRegisters sets while VP 1 runs on the AP, with its timer armed, ends
 //!   that run INTERRUPTED, the rearm kick, with the run page's deadline under the new offset.
@@ -25,7 +25,7 @@ use hv_abi::register::RegisterName;
 use hv_abi::vp::{DispatchOutcome, WakeSet};
 
 use super::guest::{self, ASSERTED, KICK, PORT, VIRTUAL};
-use super::{OFFSET, RUN, assert_interrupt, assert_virtual, resume, slot};
+use super::{DATA, OFFSET, RUN, SHARED, assert_interrupt, assert_virtual, resume, slot};
 use crate::child::{dispatch, set_vp_registers, status};
 use crate::harness::Harness;
 use crate::{apic, hypercall, irq, smp, time, x86};
@@ -60,16 +60,16 @@ pub(super) fn run(h: &mut Harness, child: u64) {
         dispatch(child, 0) == Ok(DispatchOutcome::EXIT) && RUN[0].complete(PORT, 2).is_some()
     });
     h.check(
-        "a VP's fixed IPI to a VP that runs on another CPU ends that run INTERRUPTED, and the \
-         receiver's next entry delivers it",
+        "a VP's fixed IPI to a VP that runs on another CPU ends that run INTERRUPTED, and a later \
+         entry of the receiver delivers it",
         took(sent) == Some(KICK),
     );
     let asserted = away(child, index, id, guest::spin(), || {
         assert_interrupt(child, ASSERTED) == Status::SUCCESS
     });
     h.check(
-        "AssertInterrupt to a VP that runs on another CPU ends that run INTERRUPTED, and the VP's \
-         next entry delivers it",
+        "AssertInterrupt to a VP that runs on another CPU ends that run INTERRUPTED, and a later \
+         entry of the VP delivers it",
         took(asserted) == Some(ASSERTED),
     );
     let mut wake = None;
@@ -80,7 +80,7 @@ pub(super) fn run(h: &mut Harness, child: u64) {
     });
     h.check(
         "AssertVirtualInterrupt (0303h) to a VP that runs on another CPU ends that run \
-         INTERRUPTED, leaves the VP out of its wake set, and the VP's next entry delivers it",
+         INTERRUPTED, leaves the VP out of its wake set, and a later entry of the VP delivers it",
         took(virtual_) == Some(VIRTUAL) && wake == Some(WakeSet::default()),
     );
     rearm(h, child, index, id);
@@ -190,8 +190,9 @@ fn run_away() {
 }
 
 /// The vector that VP 1's handler wrote at the exit that ended its run on the AP, which the BSP
-/// completes, if the run ended there, and a run that the AP dispatched after the BSP's notification
-/// returned INTERRUPTED first: hv ended that run, and delivered the interrupt at the next entry.
+/// completes, if the run ended there, and if a run of VP 1 had returned INTERRUPTED after the BSP
+/// made hv notify the AP, before that exit: hv ended the run that the notification found, and
+/// delivered the interrupt at a later entry.
 fn took(outcome: Option<Result<DispatchOutcome, Status>>) -> Option<u8> {
     let exited = outcome == Some(Ok(DispatchOutcome::EXIT)) && ENDED.load(Ordering::Acquire) > 0;
     exited
@@ -200,9 +201,18 @@ fn took(outcome: Option<Result<DispatchOutcome, Status>>) -> Option<u8> {
         .map(|al| al as u8)
 }
 
-/// VP 1's count.
+/// VP 1's count, which VP 1 may be raising on the AP as the BSP reads it.
 fn count() -> u32 {
-    slot(guest::COUNT) as u32
+    // SAFETY: the page is the case's. VP 1 may write the count now, but the doubleword is aligned,
+    // so a volatile read gives it as it was before or after a write, and the case looks only for a
+    // change.
+    unsafe {
+        SHARED
+            .page(DATA)
+            .add(guest::COUNT)
+            .cast::<u32>()
+            .read_volatile()
+    }
 }
 
 /// The child's TSC offset, through GetPartitionProperty.
