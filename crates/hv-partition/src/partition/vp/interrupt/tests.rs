@@ -19,7 +19,7 @@ use crate::ports::interrupt::Kind;
 fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
     let mut t = table(3, 10);
     for p in [1, 2] {
-        assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(p));
+        assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(p));
     }
     t.stage_b(2);
     assert_eq!(
@@ -84,7 +84,7 @@ fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
 #[test]
 fn the_setup_route_leaves_a_finalized_child_for_its_receiver_holds() {
     let mut t = table(2, 4);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     t.stage_b(1);
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     let q = Request {
@@ -115,7 +115,7 @@ fn input(p: u64, control: u64, dest: u64, vector: u32, tail: u32) -> Page {
 fn malformed_input_and_wrong_partitions_never_reach_a_receiver() {
     let mut t = table(3, 10);
     for p in [1, 2] {
-        assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(p));
+        assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(p));
     }
     t.stage_b(2);
     let before = [0x5a; PAGE_SIZE];
@@ -156,7 +156,7 @@ fn malformed_input_and_wrong_partitions_never_reach_a_receiver() {
 #[test]
 fn the_wire_request_writes_in_setup_and_returns_the_actual_scan_after_finalization() {
     let mut t = table(2, 4);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     t.stage_b(1);
     let dest = 0x1234_5678_aabb_ccdd;
     let nmi = Request {
@@ -241,7 +241,7 @@ fn the_wire_request_writes_in_setup_and_returns_the_actual_scan_after_finalizati
 #[test]
 fn the_tables_method_returns_the_scans_wake_set_and_writes_nothing_when_it_refuses() {
     let mut t = table(2, 4);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     t.stage_b(1);
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     let cpu = 1;

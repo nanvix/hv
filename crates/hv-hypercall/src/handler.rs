@@ -17,6 +17,8 @@ use hv_abi_verus::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::Status;
+#[cfg(verus_only)]
+use hv_abi_verus::hypercall::status;
 use hv_abi_verus::memory::Access;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{Inputs, decode, generic_failure, root_ram};
@@ -102,15 +104,6 @@ pub trait Model {
     /// keeps it, and so does a whole VMCALL ([`crate::vmcall::handle`]).
     spec fn kept(&self, old: &Self) -> bool;
 
-    /// hv runs no stage B partition yet (`Platform::apic`): the components refine only states
-    /// whose platform lacks it, so CreatePartition takes stage B's flag as a reserved one.
-    proof fn lemma_stage_a(&self, s: State)
-        requires
-            self.refines(s),
-        ensures
-            !s.platform.apic,
-    ;
-
     /// The components keep their own state.
     proof fn lemma_kept_refl(&self)
         ensures
@@ -129,25 +122,32 @@ pub trait Model {
 
 /// The partition calls (class 0). Partitions are named by ID, as hv-abi's `PartitionId`.
 pub trait PartitionCalls: Model {
-    /// Creates a child in setup, and returns its ID.
-    fn create_partition(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Status>, Ghost<State>))
+    /// Creates a child in setup, a stage B one if `apic`, CreatePartition's stage B flag, and
+    /// returns its ID. On a platform that runs no stage B partition (`Platform::apic`), the flag
+    /// fails with INVALID_PARAMETER and changes nothing, as hv-spec's decoding refuses it there.
+    fn create_partition(&mut self, pre: Ghost<State>, apic: bool) -> (r: (
+        Result<u64, Status>,
+        Ghost<State>,
+    ))
         requires
             old(self).refines(pre@),
             inv(pre@),
         ensures
             final(self).refines(r.1@),
             final(self).kept(old(self)),
+            apic && !pre@.platform.apic ==> r.0 == Err::<u64, Status>(status::INVALID_PARAMETER)
+                && r.1@ == pre@,
             match r.0 {
                 Ok(id) => spec::simple_ok(
                     pre@,
                     r.1@,
-                    Call::CreatePartition { apic: false },
+                    Call::CreatePartition { apic },
                     Output::Partition { id: id as nat },
                 ),
                 Err(status) => spec::simple_failed(
                     pre@,
                     r.1@,
-                    Call::CreatePartition { apic: false },
+                    Call::CreatePartition { apic },
                     status,
                 ),
             },

@@ -329,6 +329,7 @@ pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table,
         None,
         &[],
         2_000_000_000,
+        false,
     )
     .expect("the root EPT's root table is one of hv's frames");
     (table, handles)
@@ -351,7 +352,7 @@ pub fn run(input: Input) {
 fn execute(table: &mut Table, handles: &Handles, call: Call) -> bool {
     match call {
         Call::CreatePartition => {
-            if let Ok(p) = table.create_partition(Ghost::assume_new()).0 {
+            if let Ok(p) = table.create_partition(false, Ghost::assume_new()).0 {
                 assert_eq!(table.get_property(p, TSC_OFFSET), Ok(0));
             }
         }

@@ -16,7 +16,7 @@ fn set_hypercall_policy(t: &mut Table, p: u64, codes: &[u16]) -> Result<(), Erro
 /// A table with child 1 in setup.
 fn child() -> Table {
     let mut t = table(4, 1);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     t
 }
 
@@ -142,7 +142,7 @@ fn policies_are_set_while_a_child_is_in_setup() {
     assert_eq!(t.vps.msr_policies[&1], [(0x174, 0x174)]);
     // A new child in the slot starts with the default policy.
     assert_eq!(t.delete_partition(1, Ghost::assume_new()).0, Ok(()));
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     assert!(!t.vps.msr_policies.contains_key(&1));
 }
 

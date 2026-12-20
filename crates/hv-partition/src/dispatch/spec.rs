@@ -95,7 +95,11 @@ pub open spec fn idle_refused(s: State, v: VpRef, reason: Reason) -> bool {
 /// What `reason` says about `s` when the table refuses call `call`.
 pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
     match call {
-        Call::CreatePartition { .. } => reason == Reason::NoResources && !has_room(s),
+        Call::CreatePartition { apic } => match reason {
+            Reason::NoResources => !has_room(s),
+            Reason::Parameter => apic && !s.platform.apic,
+            _ => false,
+        },
         Call::DeletePartition { partition } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::InUse => s.is_child(partition),

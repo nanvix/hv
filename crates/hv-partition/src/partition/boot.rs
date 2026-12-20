@@ -51,6 +51,9 @@ pub struct Boot {
     pub locked: bool,
     /// The TSC's frequency, in Hz, as boot calibrated it.
     pub tsc_hz: u64,
+    /// Whether the platform runs stage B partitions (hv-spec's `Platform::apic`), which
+    /// `Partitions::new` takes and discovery's features leaf reports. hv's boot leaves it off.
+    pub apic: bool,
     /// hv's partition cap.
     pub cap: nat,
     /// The VP states that the CPUs can enter, as the VP port defines them (`Vps::enterable`).
