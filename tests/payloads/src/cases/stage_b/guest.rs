@@ -16,15 +16,18 @@ pub const PORT: u16 = 0xe9;
 /// starts it at 0400:0000.
 pub const CODE_PAGE: u64 = 4;
 pub const DATA_PAGE: u64 = 5;
-/// VP 1's interrupts: its timer's, the fixed IPI's, AssertInterrupt's, and 0303h's.
+/// VP 1's interrupts: its timer's, the fixed IPI's, AssertInterrupt's, and 0303h's, and the second
+/// fixed IPI's, while VP 1 runs on an AP.
 pub const TIMER: u8 = 0x30;
 pub const IPI: u8 = 0x31;
 pub const ASSERTED: u8 = 0x32;
 pub const VIRTUAL: u8 = 0x33;
+pub const KICK: u8 = 0x34;
 /// The vectors that VP 1's handlers serve, in their order: each handler takes 4 bytes.
-pub const VECTORS: [u8; 4] = [TIMER, IPI, ASSERTED, VIRTUAL];
+pub const VECTORS: [u8; 5] = [TIMER, IPI, ASSERTED, VIRTUAL, KICK];
 /// The data page's slots, by byte offset, each a quadword: the timer's lead, which the BSP writes,
-/// the deadline that VP 1 sets, and what VP 0 reads, an MSR's EDX:EAX or CR8.
+/// the deadline that VP 1 sets, what VP 0 reads, an MSR's EDX:EAX or CR8, and VP 1's count, in its
+/// low doubleword.
 pub const DELAY: usize = 0x00;
 pub const DEADLINE: usize = 0x08;
 pub const CR8: usize = 0x10;
@@ -33,6 +36,10 @@ pub const ID: usize = 0x20;
 pub const VERSION: usize = 0x28;
 pub const BASE: usize = 0x30;
 pub const TSC_DEADLINE: usize = 0x38;
+pub const COUNT: usize = 0x40;
+/// How far ahead VP 1 sets its deadline before it counts (`stage_b_arm`), in its TSC's high
+/// doubleword: 2^40 cycles, minutes at any TSC's rate.
+const FAR: u32 = 0x100;
 /// The top of VP 1's real-mode stack, at the end of its low page, which holds its IVT.
 const STACK: u16 = 0x1000;
 
@@ -80,6 +87,22 @@ stage_b_timer:
     hlt
     jmp 2b
 
+    /* VP 1 on an AP: it sets its deadline far ahead first (stage_b_arm), or not (stage_b_spin),
+       then counts, with interrupts on, for good. */
+    .global stage_b_arm
+stage_b_arm:
+    rdtsc
+    add edx, {far}
+    mov dword ptr [{deadline}], eax
+    mov dword ptr [{deadline} + 4], edx
+    mov ecx, 0x6e0
+    wrmsr
+    .global stage_b_spin
+stage_b_spin:
+    sti
+5:  inc dword ptr [{count}]
+    jmp 5b
+
     /* VP 1's handlers, in VECTORS' order: each ends the interrupt, then writes its vector, so
        that one that the BSP cuts short at its OUT leaves no vector in service. */
     .global stage_b_handlers
@@ -91,6 +114,8 @@ stage_b_handlers:
     mov al, {asserted}
     jmp 3f
     mov al, {virt}
+    jmp 3f
+    mov al, {kick}
     jmp 3f
 3:  mov bl, al
     mov ecx, 0x80b                  /* EOI */
@@ -104,8 +129,8 @@ stage_b_handlers:
     /* VP 0, in 64-bit mode with interrupts off: it enters x2APIC mode and enables its APIC,
        writes the TPR and reads CR8, writes CR8 and reads the TPR, reads the ID, the version, and
        IA32_APIC_BASE, and writes IA32_TSC_DEADLINE outside TSC-deadline mode, then reads it. Then,
-       through the ICR, it sends VP 1 INIT, the SIPI to the code page, and a fixed IPI. The blob
-       ends in 64-bit mode, the payload's own. */
+       through the ICR, it sends VP 1 INIT, the SIPI to the code page, and a fixed IPI, and later
+       another one, while VP 1 runs on an AP. The blob ends in 64-bit mode, the payload's own. */
     .code64
     .global stage_b_vp0
 stage_b_vp0:
@@ -157,6 +182,9 @@ stage_b_vp0:
     wrmsr
     mov eax, 0x4000 | {ipi}         /* fixed */
     wrmsr
+    mov eax, 0x4000 | {kick}
+    wrmsr
+    out {port}, al
 4:  hlt
     jmp 4b
     .global stage_b_guest_end
@@ -169,6 +197,8 @@ stage_b_guest_end:
     ipi = const IPI,
     asserted = const ASSERTED,
     virt = const VIRTUAL,
+    kick = const KICK,
+    far = const FAR,
     delay = const at(DELAY),
     deadline = const at(DEADLINE),
     cr8 = const at(CR8),
@@ -177,11 +207,14 @@ stage_b_guest_end:
     version = const at(VERSION),
     base = const at(BASE),
     tsc_deadline = const at(TSC_DEADLINE),
+    count = const at(COUNT),
 );
 
 unsafe extern "C" {
     static stage_b_guest: u8;
     static stage_b_timer: u8;
+    static stage_b_arm: u8;
+    static stage_b_spin: u8;
     static stage_b_handlers: u8;
     static stage_b_vp0: u8;
     static stage_b_guest_end: u8;
@@ -198,6 +231,16 @@ pub fn code() -> &'static [u8] {
 /// code segment.
 pub fn timer() -> usize {
     offset(&raw const stage_b_timer)
+}
+
+/// The offsets of VP 1's entries for an AP in the code page: the one that sets its deadline far
+/// ahead before it counts, and the one that only counts.
+pub fn arm() -> usize {
+    offset(&raw const stage_b_arm)
+}
+
+pub fn spin() -> usize {
+    offset(&raw const stage_b_spin)
 }
 
 /// The offset of VP 1's handlers in the code page.
