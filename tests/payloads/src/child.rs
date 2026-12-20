@@ -116,6 +116,14 @@ impl RunPage {
         unsafe { self.control_page().read_volatile() }
     }
 
+    /// Sets the control page's `armed`, the root's TSC at which hvdrv armed its timer for a stage B
+    /// VP, or 0 for none, as hvdrv does when it arms its timer, and once that fired.
+    pub fn set_armed(&self, armed: u64) {
+        // SAFETY: the control page is the VP's, which hv reads only while a dispatch runs, and no
+        // dispatch runs now.
+        unsafe { (&raw mut (*self.control_page()).armed).write_volatile(armed) };
+    }
+
     /// The last dispatch's exit, if it's a port access: its message's payload.
     pub fn io(&self) -> Option<IoPortIntercept> {
         let message = self.control().message;
