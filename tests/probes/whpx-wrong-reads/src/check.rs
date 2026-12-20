@@ -1,29 +1,37 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The check of L1's text, which L1 and L2 both compare with a copy that the BSP made at boot: L2
-//! through the nested translation, as the hardware walks it.
+//! The checks of memory whose contents the probe knows. L1's text is compared with a copy that the
+//! BSP made at boot, both by L1 and by L2, through the nested translation; the data pages hold
+//! words that name their own GPAs, which L2 reads where it sees them, and L1 through its walk of
+//! the NPT, whose entries it checks too, as it does those of the walk of L2's RIP at each exit.
 //!
 //! A word that reads otherwise is read again, with the value it should hold, at doubling delays
 //! until the two agree: the side that changed back read wrong, and the delays bound how long it
 //! did. A word that still differs after 100 ms counts as lasting, as a write would leave it.
 
 use core::arch::asm;
-use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicBool, AtomicU64};
 use core::{array, fmt, ptr};
 
 use crate::stats::{self, STATS};
+use crate::svm::{self, DATA_GPA, DATA_PA, DATA_SIZE};
 use crate::time::{self, Us};
-use crate::{l2, say};
+use crate::{MAX_CPUS, boot, l2, say};
 
 /// Where the copy of L1's text lies: RAM, past the image, that nothing else uses.
 const COPY: u64 = 0x0200_0000;
 /// How long the re-reads go on, in milliseconds.
 const SETTLE_MS: u64 = 100;
+/// How much of the data pages a round of L2's or of L1's reads.
+const SLICE: u64 = 64 * 1024;
 
 /// Whether CPU 1's L1, and CPU 2's L2, are yet to inject what `inject` asks for.
 pub static INJECT: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+/// How far each CPU's L2 and L1 have read the data pages.
+static READ: [[AtomicU64; 2]; MAX_CPUS] =
+    [const { [AtomicU64::new(0), AtomicU64::new(0)] }; MAX_CPUS];
 
 /// Who checks: L1, which reports what it finds, or L2, which hands it to L1.
 #[derive(Clone, Copy, PartialEq)]
@@ -54,8 +62,9 @@ pub fn copy_of(address: u64) -> Option<u64> {
 /// read, and an aligned MOV is atomic, as the self-test's write is, so the two can't race.
 fn word(base: *const u64, index: usize) -> u64 {
     let value: u64;
-    // SAFETY: the callers' bases are the text and its copy, whole pages of RAM that the page tables
-    // map, and `index` stays within them. The MOV only reads.
+    // SAFETY: the callers' bases are the text, its copy, the data pages, where L1 or L2 sees them,
+    // and the entries of L1's and the NPT's tables, RAM that the page tables map, and `index` stays
+    // within them. The MOV only reads.
     unsafe {
         asm!("mov {}, qword ptr [{}]", out(reg) value, in(reg) base.wrapping_add(index),
             options(nostack, preserves_flags, readonly));
@@ -169,10 +178,88 @@ pub fn text(view: View, cpu: usize) {
     }
 }
 
+/// Where in the data pages `view`'s next round on CPU `cpu` reads, the CPUs starting apart.
+fn next_slice(view: View, cpu: usize) -> u64 {
+    let read = READ[cpu][view as usize].fetch_add(SLICE, Relaxed);
+    (read + cpu as u64 * (DATA_SIZE / MAX_CPUS as u64)) % DATA_SIZE
+}
+
+/// L2's round of the data pages: 64 KiB of them, where it sees them.
+pub fn data(cpu: usize) {
+    let gpa = DATA_GPA + next_slice(View::L2, cpu);
+    let want = |index: usize| svm::pattern(gpa + 8 * index as u64);
+    compare(
+        View::L2,
+        cpu,
+        "l2-data",
+        gpa as *const u64,
+        &want,
+        (SLICE / 8) as usize,
+    );
+}
+
+/// L1's round of the data pages: 64 KiB of them, each page through L1's walk of the NPT, at the
+/// address where the walk puts it.
+pub fn npt(cpu: usize) {
+    let start = next_slice(View::L1, cpu);
+    for offset in (start..start + SLICE).step_by(4096) {
+        let gpa = DATA_GPA + offset;
+        walk(cpu, gpa);
+        let want = |index: usize| svm::pattern(gpa + 8 * index as u64);
+        compare(
+            View::L1,
+            cpu,
+            "npt-data",
+            (DATA_PA + offset) as *const u64,
+            &want,
+            512,
+        );
+    }
+}
+
+/// L1's walk of the NPT for `gpa`: each entry, against the one that L1 built.
+fn walk(cpu: usize, gpa: u64) {
+    let (entries, levels) = svm::npt_walk(gpa);
+    for &(address, value) in &entries[..levels] {
+        compare(
+            View::L1,
+            cpu,
+            "npt-entry",
+            address as *const u64,
+            &|_| value,
+            1,
+        );
+    }
+}
+
+/// L1's fetch of the instruction at L2's RIP, as hv's fetches the root's at an exit: a walk of L2's
+/// page tables, L1's own, whose entries it reads through its walk of the NPT, then the two words
+/// that hold RIP's first bytes through it, each against what it should hold.
+pub fn fetch(cpu: usize, rip: u64) {
+    for (address, value) in boot::walk(rip) {
+        walk(cpu, address);
+        compare(
+            View::L1,
+            cpu,
+            "pt-entry",
+            address as *const u64,
+            &|_| value,
+            1,
+        );
+    }
+    walk(cpu, rip);
+    let base = rip & !7;
+    if let Some(copy) = copy_of(base) {
+        let want = |index: usize| word(copy as *const u64, index);
+        compare(View::L1, cpu, "l2-rip", base as *const u64, &want, 2);
+    }
+}
+
 /// The self-test that `inject` on the command line asks for, once, 2 seconds in. On CPU 1, L1 has a
-/// word of the text's copy hold other bytes for a millisecond, which the checks of the other CPUs,
-/// and their L2s, report as the copy's wrong read, and then takes a UD2, which the exception's
-/// report shows. On CPU 2, L2 takes a UD2, which L1 reports as an exit.
+/// word of the text's copy hold other bytes for 20 milliseconds, longer than a round of the checks
+/// takes under TCG, which the checks of the other CPUs, and their L2s, report as the copy's wrong
+/// read, and then takes a UD2, which the exception's report shows. On CPU 2, L2 takes a UD2, which
+/// L1 reports as an exit.
 pub fn inject(view: View, cpu: usize) {
     if cpu != 1 + view as usize || !INJECT[view as usize].swap(false, Relaxed) {
         return;
@@ -182,7 +269,7 @@ pub fn inject(view: View, cpu: usize) {
     if view == View::L1 {
         let value = word(target, 0);
         write(target, !value);
-        time::wait(time::ms(1));
+        time::wait(time::ms(20));
         write(target, value);
     }
     // SAFETY: L1's UD2 starts its CPU's checks again, and L2's exits to L1.

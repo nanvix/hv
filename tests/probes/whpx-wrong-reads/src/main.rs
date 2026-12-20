@@ -7,13 +7,14 @@
 //! reported on COM1 with its address, the bytes as read and as expected, and re-reads that tell a
 //! transient wrong read from a write.
 //!
-//! The BSP calibrates the TSC, copies L1's text aside, builds the NPT, and starts the APs, and fails
-//! the run if fewer CPUs start than the command line's `cpus=<n>`. Every CPU then runs an L2 of its
-//! own under SVM with nested paging, which checks the text through the nested translation, and
-//! exits to L1 after each round, and L1 then checks the text itself, until the run's time is up
-//! (`seconds=<n>`), while the BSP prints a heartbeat every 10 seconds. With `l1-only`, or without
-//! SVM and nested paging, L1 checks its text alone. QEMU then exits with 33 if nothing read wrong
-//! and no exception or other L2 exit came, else with 35.
+//! The BSP calibrates the TSC, copies L1's text aside, builds the NPT and fills the data pages, and
+//! starts the APs, and fails the run if fewer CPUs start than the command line's `cpus=<n>`. Every
+//! CPU then runs an L2 of its own under SVM with nested paging, which checks the text and the data
+//! pages through the nested translation, and exits to L1 after each round. L1 then checks the text
+//! itself, reads a slice of the data pages through its walk of the NPT, and fetches the bytes at
+//! L2's RIP, until the run's time is up (`seconds=<n>`), while the BSP prints a heartbeat every 10
+//! seconds. With `l1-only`, or without SVM and nested paging, L1 checks its text alone. QEMU then
+//! exits with 33 if nothing read wrong and no exception or other L2 exit came, else with 35.
 
 #![no_std]
 #![no_main]
@@ -111,6 +112,7 @@ extern "C" fn run(cpu: usize) -> ! {
     loop {
         if l2 {
             exit(cpu, svm::enter(cpu));
+            check::npt(cpu);
         }
         check::text(View::L1, cpu);
         check::inject(View::L1, cpu);
@@ -119,7 +121,8 @@ extern "C" fn run(cpu: usize) -> ! {
 }
 
 /// Handles CPU `cpu`'s L2 exit, given its code, information words and RIP. At a VMMCALL, L1 reports
-/// what L2 handed over, and resumes L2 past it. Any other exit is reported, and L2 starts again.
+/// what L2 handed over, fetches the instruction again as hv's exits make it, and resumes L2 past it.
+/// Any other exit is reported, and L2 starts again.
 fn exit(cpu: usize, exit: [u64; 4]) {
     let [code, .., rip] = exit;
     assert!(code != svm::EXIT_INVALID, "VMRUN refused CPU {cpu}'s VMCB");
@@ -131,6 +134,7 @@ fn exit(cpu: usize, exit: [u64; 4]) {
     if let Some(mismatch) = l2::take(cpu) {
         say!("wrr: mismatch {mismatch}");
     }
+    check::fetch(cpu, rip);
     svm::resume_at(cpu, rip + 3);
     STATS[cpu].exits.fetch_add(1, Relaxed);
 }

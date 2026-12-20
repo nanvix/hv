@@ -1,10 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! L2, which every CPU runs from its VMCB: it checks L1's text through the nested translation, as
-//! the hardware walks it, and hands each word that reads otherwise to L1, through its CPU's mailbox
-//! and a VMMCALL. A VMMCALL also ends each round of its checks, so that L1 runs its own, and L2
-//! exits as often as hv's guests do.
+//! L2, which every CPU runs from its VMCB: it checks L1's text and the data pages through the nested
+//! translation, as the hardware walks it, and hands each word that reads otherwise to L1, through
+//! its CPU's mailbox and a VMMCALL. A VMMCALL also ends each round of its checks, so that L1 runs
+//! its own and reads L2's pages and the bytes at its RIP, as hv's exits make it read the root's.
 
 use core::arch::asm;
 
@@ -18,6 +18,7 @@ static mut MAILBOX: [Option<Mismatch>; MAX_CPUS] = [const { None }; MAX_CPUS];
 pub extern "C" fn main(cpu: usize) -> ! {
     loop {
         check::text(View::L2, cpu);
+        check::data(cpu);
         check::inject(View::L2, cpu);
         vmmcall();
     }
