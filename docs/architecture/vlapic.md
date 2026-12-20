@@ -152,12 +152,14 @@ flowchart LR
   view shows the VP that the call's step left there once other CPUs ran (`finalized::refreshed`): a VP that a
   triple fault shut down keeps the events that the call gave it, as hv-spec's `env::runs_settle` from the
   call's end needs. The scan changes nothing else, and the lock holder holds no VP during it. The table
-  runs the scan before releasing its membership hold. It hands back the scan's actual result internally;
-  the finalized `0303h` ABI return is not yet wired. The port's contract also gives each hold's position in
-  the scan's order, from which the table proves T7's steps for the call (`partition::vp::interrupt::walk`):
-  the scan is hv-spec's execution of the call, with one `InterruptVisit` per hold, in the scan's order, at the
-  VP as its hold found it once other CPUs ran, then the root's return. Other CPUs' runs then take that return
-  to the state that the table holds after the call, with the refreshed views.
+  runs the scan before releasing its membership hold, and its `0303h` method returns the scan's result as
+  the call's: success, with the wake set on the output page (`Partitions::virtual_interrupt_call`). The
+  port's contract also gives each hold's position in the scan's order, from which the table proves T7's
+  steps for the call (`partition::vp::interrupt::walk`): the scan is hv-spec's execution of the call, with one
+  `InterruptVisit` per hold, in the scan's order, at the VP as its hold found it once other CPUs ran, then the
+  root's return. Other CPUs' runs then take that return to the state that the table holds after the call,
+  with the refreshed views. The dispatcher returns the holds with the call, and hv-hypercall's `lemma_t7`
+  makes them T7's sequence.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
@@ -179,7 +181,7 @@ flowchart LR
   vLAPIC records as an error. A masked pulse or one left to the PIC is not a wake. For a finalized receiver,
   the pin path checks the full `InitialApicId` and pulses the pin in the same APIC hold. A miss and a named
   drop leave the receiver's history unchanged; a taken pulse records its activity even if the event already
-  pends. This receiver operation does not enable the `0303h` dispatcher.
+  pends.
 
 **EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
 broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming

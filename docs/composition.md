@@ -283,7 +283,8 @@ that stays unproven; see each path's "Nothing checks".
   vector to a parked-shut VP's run page meanwhile, which no dispatch takes until the VP is revived: S15 (#2050) is to
   take an idle VP's PIC event from the vector that its last dispatch left in the run page, not from the page's current
   one.
-  Connecting the finalized runtime and its per-VP histories remains part of #2049.
+  hv's runtime takes those steps: the dispatcher hands the call to the partition table's method, which returns the
+  VP port's holds with the call, and hv-hypercall's `lemma_t7` makes them T7's sequence (#2049).
   In setup only the VP port reaches the sides, and the single-state call still applies.
 - **A hypercall** other than DispatchVp or the finalized call above is one transition, from its VMCALL exit to
   the return to the root: its hypercall step and its pool moves (a run of PoolTake and PoolRelease steps,
@@ -758,9 +759,9 @@ the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679
   to the child run loop.
 - **Verified contracts.**
   - `hv_hypercall::vmcall::handle`, which requires that the table refines a state that keeps hv-spec's invariant,
-    and ensures `handled`, with the receivers' holds that it returns, which `lemma_t7` makes a step of hv-spec's
-    system, or, for a finalized child's AssertVirtualInterrupt (0303h), hv-spec's execution of the call with those
-    holds (T7).
+    and whose CPUs include the caller's, and ensures `handled`, with the receivers' holds that it returns, which
+    `lemma_t7` makes a step of hv-spec's system, or, for a finalized child's AssertVirtualInterrupt (0303h),
+    hv-spec's execution of the call with those holds (T7).
   - `lemma_return`.
   - `hv_partition::Partitions::new`, and hv-partition's calls, its `root_page` check, and `next_fault`.
 
