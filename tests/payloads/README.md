@@ -82,9 +82,9 @@ that VP 0 sends it. The case dispatches them as hvdrv's run loop does, and check
 APIC accesses and CR8 never exit to the VMM; that INIT, SIPI, and a fixed IPI to a halted VP end
 the sender's dispatch with the receiver in its wake set, and reach the receiver at its next
 dispatch; that a halt with nothing pending returns HALTED with the timer's deadline in the root's
-TSC, and that the timer's vector arrives once it passed; that the `APIC` state round-trips
-through GetVpState and SetVpState; and that AssertInterrupt and AssertVirtualInterrupt reach a
-halted VP.
+TSC, and that the timer's vector arrives once it passed, and not before; that GetVpState gives the
+`APIC` state as VP 1 set it, and that SetVpState takes it with a vector added to the IRR, which
+VP 1 then takes; and that AssertInterrupt and AssertVirtualInterrupt reach a halted VP.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's

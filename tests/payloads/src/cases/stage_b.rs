@@ -13,11 +13,13 @@
 //!   starts it in real mode at the SIPI's page;
 //! - a deadline that VP 1 sets while hvdrv's timer isn't armed ends its run INTERRUPTED; then
 //!   `sti; hlt` with nothing pending ends its dispatch HALTED, with the deadline in the run page in
-//!   the root's TSC, the guest's less the partition's TSC offset; and a dispatch once the root's
-//!   TSC has passed it injects the timer's vector;
+//!   the root's TSC, the guest's less the partition's TSC offset; a dispatch before the deadline
+//!   finds VP 1 halted still; and a dispatch once the root's TSC has passed it injects the timer's
+//!   vector;
 //! - VP 0's fixed IPI to VP 1, which halts, ends VP 0's dispatch INTERRUPTED, with VP 1 in its wake
 //!   set, and VP 1's next dispatch delivers it;
-//! - GetVpState and SetVpState round-trip the `APIC` state;
+//! - GetVpState gives VP 1's `APIC` state as VP 1 set it, and SetVpState takes it with a vector
+//!   added to its IRR, which GetVpState gives back and VP 1's next dispatch delivers;
 //! - AssertInterrupt's fixed interrupt reaches a halted VP, and AssertVirtualInterrupt (0303h)
 //!   names that VP in its wake set; the VP's next dispatch delivers each.
 //!
@@ -87,6 +89,17 @@ const CLASS: u64 = 7;
 const OFFSET: u64 = 1 << 40;
 /// The `APIC` state's size: TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 doublewords.
 const APIC_STATE: u64 = 176;
+/// The `APIC` state's doublewords that VP 1's own writes and ID give, with their values: the ID, 1;
+/// the version; the LDR that x2APIC mode derives from the ID; the SVR; and the LVT's timer entry, in
+/// TSC-deadline mode with the timer's vector. Then the IRR's first doubleword.
+const KNOWN: [(usize, u32); 5] = [
+    (0, 1),
+    (1, 0x0005_0014),
+    (2, 2),
+    (4, 0x1ff),
+    (32, 2 << 17 | TIMER as u32),
+];
+const IRR: usize = 21;
 /// How many leads the timer check tries, each double the last, while the timer fires before VP 1
 /// halts.
 const LEADS: u32 = 4;
@@ -286,7 +299,7 @@ fn timer(h: &mut Harness, child: u64) {
     let frequency = x86::cpuid(LEAF_TSC_FREQUENCY, 0);
     // About 100 ms of the TSC.
     let lead = ((u64::from(frequency.eax) | u64::from(frequency.ebx) << 32) / 10).max(1 << 20);
-    let mut tried = (false, Err(hypercall::RAISED));
+    let mut tried = (false, Err(hypercall::RAISED), lead);
     for k in 0..LEADS {
         if k > 0 && resume(child, guest::timer()) != Status::SUCCESS {
             break;
@@ -299,8 +312,13 @@ fn timer(h: &mut Harness, child: u64) {
         let rearmed = set == Ok(DispatchOutcome::INTERRUPTED)
             && control.wake == WakeSet::default()
             && control.deadline > 1;
-        RUN[1].set_armed(control.deadline);
-        tried = (rearmed, dispatch(child, 1));
+        // As hvdrv arms its timer, which it doesn't for a deadline that has passed (1).
+        RUN[1].set_armed(if control.deadline == 1 {
+            0
+        } else {
+            control.deadline
+        });
+        tried = (rearmed, dispatch(child, 1), lead << k);
         // A deadline that passed between hv's decision that the VP halts and its return reads as
         // 1, and then the next dispatch delivers the timer's vector.
         let passed = tried.1 == Ok(DispatchOutcome::HALTED) && RUN[1].control().deadline == 1;
@@ -324,8 +342,19 @@ fn timer(h: &mut Harness, child: u64) {
         tried.1 == Ok(DispatchOutcome::HALTED)
             && deadline == slot(guest::DEADLINE).wrapping_sub(OFFSET),
     );
+    // A dispatch well before the deadline, as hvdrv makes on a spurious wake, mustn't fire the
+    // timer.
+    let spurious = "a dispatch before the deadline returns HALTED again, with the same deadline";
+    if x86::rdtsc().saturating_add(tried.2 / 2) < deadline {
+        let asleep = dispatch(child, 1) == Ok(DispatchOutcome::HALTED)
+            && RUN[1].control().deadline == deadline;
+        h.check(spurious, asleep);
+    } else {
+        h.skip(spurious, "the deadline was too close");
+    }
     let passed = time::wait_for(DEADLINE_US, || x86::rdtsc() >= deadline);
-    // hvdrv's timer fired, so it has none armed.
+    // Once the deadline passed, the case arms nothing, where hvdrv re-arms at the passed deadline.
+    // hv expires a due timer before it compares the armed one, so to hv the two are the same.
     RUN[1].set_armed(0);
     h.check(
         "a dispatch once the root's TSC has passed the deadline injects the timer's vector",
@@ -350,14 +379,36 @@ fn ipi(h: &mut Harness, child: u64) {
     );
 }
 
-/// GetVpState of VP 1's `APIC` state, SetVpState of the same, and GetVpState again.
+/// GetVpState of VP 1's `APIC` state, which holds what VP 1 set; SetVpState of that state with the
+/// fixed IPI's vector pending in its IRR, which GetVpState then gives back; and VP 1's next dispatch,
+/// which delivers the vector.
 fn apic_state(h: &mut Harness, child: u64) {
     let first = state(child, CallCode::GET_VP_STATE).then(read_state);
-    let set = state(child, CallCode::SET_VP_STATE);
+    let known = first.map(|s| KNOWN.map(|(k, _)| s[k]));
+    h.check(
+        format_args!(
+            "GetVpState gives the VP's APIC state: its ID, version, LDR, SVR, and LVT timer entry \
+             ({known:x?})"
+        ),
+        known == Some(KNOWN.map(|(_, value)| value)),
+    );
+    let pending = first.map(|mut s| {
+        s[IRR + usize::from(IPI) / 32] |= 1 << (IPI % 32);
+        s
+    });
+    let set = pending.is_some_and(|s| {
+        write_state(&s);
+        state(child, CallCode::SET_VP_STATE)
+    });
     let second = state(child, CallCode::GET_VP_STATE).then(read_state);
     h.check(
-        "SetVpState takes the APIC state that GetVpState gives, which GetVpState then gives again",
-        first.is_some() && set && first == second,
+        "SetVpState takes that state with a vector added to its IRR, which GetVpState then gives \
+         back",
+        set && second == pending,
+    );
+    h.check(
+        "the VP's next dispatch delivers the vector that its IRR holds",
+        delivered(child, IPI),
     );
 }
 
@@ -469,6 +520,14 @@ fn state(child: u64, code: CallCode) -> bool {
 fn read_state() -> [u32; APIC_STATE as usize / 4] {
     // SAFETY: the page is the case's, and no call writes it now.
     core::array::from_fn(|k| unsafe { SHARED.page(STATE).cast::<u32>().add(k).read_volatile() })
+}
+
+/// Writes `state` to [`STATE`], for SetVpState.
+fn write_state(state: &[u32; APIC_STATE as usize / 4]) {
+    for (k, &word) in state.iter().enumerate() {
+        // SAFETY: the page is the case's, and no call reads it now.
+        unsafe { SHARED.page(STATE).cast::<u32>().add(k).write_volatile(word) };
+    }
 }
 
 /// The data page's slot at byte `at`.
