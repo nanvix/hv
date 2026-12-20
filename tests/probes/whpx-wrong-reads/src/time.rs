@@ -1,0 +1,47 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The time-stamp counter, which the BSP calibrates against the PIT at boot.
+
+use core::arch::asm;
+use core::hint::spin_loop;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use crate::serial::{inb, outb};
+
+/// TSC ticks per millisecond.
+static KHZ: AtomicU64 = AtomicU64::new(1);
+
+pub fn rdtsc() -> u64 {
+    let (low, high): (u32, u32);
+    // SAFETY: RDTSC only reads the time-stamp counter.
+    unsafe { asm!("rdtsc", out("eax") low, out("edx") high, options(nomem, nostack)) };
+    u64::from(high) << 32 | u64::from(low)
+}
+
+/// Counts the TSC's ticks over 50 ms of the PIT's channel 2, which counts at 1.193182 MHz.
+pub fn calibrate() {
+    const COUNT: u16 = 59_659;
+    outb(0x61, (inb(0x61) & !0x02) | 0x01); // channel 2's gate on, the speaker off
+    outb(0x43, 0xb0); // channel 2: mode 0, the count's low byte, then its high byte
+    outb(0x42, COUNT as u8);
+    outb(0x42, (COUNT >> 8) as u8);
+    let start = rdtsc();
+    while inb(0x61) & 0x20 == 0 {
+        spin_loop(); // until the channel's output rises, at the count's end
+    }
+    KHZ.store(((rdtsc() - start) / 50).max(1), Ordering::Relaxed);
+}
+
+/// `ms` milliseconds, in TSC ticks.
+pub fn ms(ms: u64) -> u64 {
+    ms * KHZ.load(Ordering::Relaxed)
+}
+
+/// Spins for `ticks` TSC ticks.
+pub fn wait(ticks: u64) {
+    let end = rdtsc() + ticks;
+    while rdtsc() < end {
+        spin_loop();
+    }
+}
