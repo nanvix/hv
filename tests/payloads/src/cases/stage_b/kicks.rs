@@ -143,14 +143,20 @@ fn away(
 /// The AP's half of `away`: VP 1's run, as hvdrv's loop makes it. After an INTERRUPTED return,
 /// it arms its timer at the run page's deadline if it had none, takes the interrupt that ended the
 /// run, and dispatches again, but it stops at a deadline that moved once armed, which only the
-/// rearm kick's return brings, and when the BSP aborts.
+/// rearm kick's return brings, and before any dispatch once the BSP aborts.
 fn run_away() {
     let child = AWAY[0].load(Ordering::Acquire);
-    let mut outcome = dispatch(child, 1);
-    for _ in 1..DISPATCHES {
+    let mut outcome = Err(hypercall::RAISED);
+    for _ in 0..DISPATCHES {
+        // The BSP sets ABORT before its IPI, so the AP never enters VP 1 again once it took that
+        // IPI, even in the window between its runs.
+        if ABORT.load(Ordering::Acquire) {
+            break;
+        }
+        outcome = dispatch(child, 1);
         let control = RUN[1].control();
         let moved = control.armed != 0 && control.deadline != control.armed;
-        if outcome != Ok(DispatchOutcome::INTERRUPTED) || moved || ABORT.load(Ordering::Acquire) {
+        if outcome != Ok(DispatchOutcome::INTERRUPTED) || moved {
             break;
         }
         if control.armed == 0 {
@@ -159,7 +165,6 @@ fn run_away() {
         x86::sti();
         hint::spin_loop();
         x86::cli();
-        outcome = dispatch(child, 1);
     }
     let (status, outcome) = match outcome {
         Ok(outcome) => (Status::SUCCESS, outcome.0),
