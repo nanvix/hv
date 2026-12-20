@@ -127,11 +127,14 @@ and then starts a shell. Five words on the command line change that:
   ([OpenVMM on hv](architecture/openvmm.md#interrupts)): before the marker, init checks that
   - each CPU has the TSC-deadline timer (`tsc_deadline_timer` in `/proc/cpuinfo`), which
     OpenVMM's CPUID reports only to a stage B partition;
-  - and each CPU's clockevent device is the local APIC's in TSC-deadline mode (`lapic-deadline`),
-    the only timer mode of hv's local APICs ([vLAPIC](architecture/vlapic.md)).
+  - and each online CPU's clockevent device is the local APIC's in TSC-deadline mode
+    (`lapic-deadline`), the only timer mode of hv's local APICs ([vLAPIC](architecture/vlapic.md)).
+    With `hv_minimal.hv1`, Linux ticks on the HV#1 interface's synthetic timers instead, so init
+    checks only the CPUID flag.
 
-  It reports what it found on a `hv-minimal: stageb:` line, and prints
-  `HV_MINIMAL_FAIL: stageb: <reason>` in place of the marker if either check fails.
+  It reports what it found, with the kernel's lines about the TSC-deadline timer, on
+  `hv-minimal: stageb:` lines, and prints `HV_MINIMAL_FAIL: stageb: <reason>` in place of the
+  marker if either check fails.
 - `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, so that children
   started one after another all run at once, however fast they boot (`children-4x`).
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
