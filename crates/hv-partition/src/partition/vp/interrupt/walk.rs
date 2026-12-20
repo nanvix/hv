@@ -313,6 +313,7 @@ impl Walk {
                 self.took,
             ),
     {
+        hide(inv);
         let (h, order, vs) = (self.h, self.order, self.visits());
         self.lemma_walk(0);
         assert(self.reached(0) == self.pre);
