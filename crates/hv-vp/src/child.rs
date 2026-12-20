@@ -57,6 +57,8 @@ use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflec
 use hv_vlapic::registers::Effect;
 use vstd::rwlock::RwLock;
 
+#[cfg(verus_keep_ghost)]
+use crate::apic::access::spec::applies;
 use crate::apic::access::{Access, Outcome, apic_msr, apply};
 #[cfg(verus_keep_ghost)]
 use crate::apic::halt::spec::{asleep, pended};
@@ -64,7 +66,7 @@ use crate::apic::halt::{Halt, Waiting, hold};
 use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::plan::plan_take;
 #[cfg(verus_keep_ghost)]
-use crate::apic::plan::spec::{plans, side_wf};
+use crate::apic::plan::spec::{plans, vlapic_regs_wf};
 #[cfg(verus_keep_ghost)]
 use crate::apic::shut::spec::unhalted;
 use crate::apic::timer::{rearms, reported};
@@ -247,10 +249,10 @@ impl<B: ControlBlock> PlannedB<B> {
     /// APIC side that it read, an active VP's, and the PIC's vector, which isn't an NMI's, with the
     /// record's blocking, pending debug exception and delivery to redo; and the blocking agrees with
     /// hv-spec's of the VP's model (`Record::view_b`). The vLAPICs of the side that the hold found
-    /// and of the one that it read are as hv-vlapic's always are (`apic::plan::spec::side_wf`), so
-    /// that the VP's model reads them, before and after the timer's expiry
-    /// (`switch::stage_b::expire`). The plan is a function of the record, that side and the PIC's
-    /// vector, which T6's `switch::stage_b::lemma_same_plan_b` takes.
+    /// and of the one that it read are as hv-vlapic's always are
+    /// (`apic::plan::spec::vlapic_regs_wf`), so that the VP's model reads them, before and after the
+    /// timer's expiry (`switch::stage_b::expire`). The plan is a function of the record, that side
+    /// and the PIC's vector, which T6's `switch::stage_b::lemma_same_plan_b` takes.
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view_b(self.before, self.pic);
         let g = self.rec.block.guest();
@@ -268,8 +270,8 @@ impl<B: ControlBlock> PlannedB<B> {
             self.plan,
             self.from,
         )
-        &&& side_wf(self.start)
-        &&& side_wf(self.before)
+        &&& vlapic_regs_wf(self.start)
+        &&& vlapic_regs_wf(self.before)
         &&& self.pic matches Some(v) ==> 16 <= v
         &&& self.state == g.interruptibility()
         &&& self.debug == debug_pending_spec(g.reg(Reg::PendingDebug), g.reg(Reg::Dr7))
@@ -453,6 +455,82 @@ impl<B: ControlBlock> Unhalted<B> {
             &&& found.value() matches Some(b) ==> left.value() == Some(unhalted(b))
         }
     }
+}
+
+/// What a stage B VP's run served of an access to its vLAPIC (T5), for the proofs: the VP's record
+/// as the access found it (`rec`); the access, with the MOV's general register (`gpr`) and the
+/// instruction's length (`len`); the value that a write writes (`operand`) and the VP's
+/// physical-address width (`width`), as the vLAPIC took them; what the vLAPIC made of it
+/// (`outcome`); and the entries of the VP's history that the access's hold found and left
+/// (`apic::access::apply`), with the instance of the history of the lock that it held (`inst`), and
+/// the VP whose lock it is (`vp`). The run then completes the instruction from these: the record's
+/// guest becomes `spec::vlapic_access` of `rec`'s guest, the access, the outcome, `gpr` and `len`,
+/// and nothing else of the record changes (`vlapic_access`).
+pub struct Accessed<B> {
+    pub rec: Record<B>,
+    pub access: Access,
+    pub gpr: u8,
+    pub len: u8,
+    pub operand: u64,
+    pub width: u64,
+    pub outcome: Outcome,
+    pub found: LocalHistory::history,
+    pub left: LocalHistory::history,
+    pub inst: vstd::tokens::InstanceId,
+    pub vp: hv_spec::prim::VpRef,
+}
+
+impl<B: ControlBlock> Accessed<B> {
+    /// The access is hv-spec's `Exit::Apic` on the VP's model (`Record::view_b`), through
+    /// `switch::stage_b::access::lemma_access_b`: its entries are its lock's history's, one write
+    /// for a write and none otherwise, and the vLAPIC took the access as
+    /// `apic::access::spec::applies` says, from the side that the hold found, with EDX:EAX as a
+    /// WRMSR's value, or the MOV's register as a MOV to CR8's (`spec::source`), and with the width
+    /// of the record's CPUID limits, capped at 63; a slot that holds no APIC side gives
+    /// `Outcome::Gone`.
+    pub open spec fn ok(self) -> bool {
+        let g = self.rec.block.guest();
+        &&& self.found.instance_id() == self.inst
+        &&& self.left.instance_id() == self.inst
+        &&& self.access matches Access::Read(msr) ==> spec_apic_msr(msr)
+        &&& self.access matches Access::Write(msr) ==> spec_apic_msr(msr)
+        &&& self.operand == if self.access is Cr8Write {
+            spec::source(g, self.gpr)
+        } else {
+            edx_eax_of(g)
+        }
+        &&& self.width == if self.rec.limits.physical > 63 {
+            63
+        } else {
+            self.rec.limits.physical as u64
+        }
+        &&& self.outcome is Gone <==> self.found.value() is None
+        &&& self.found.value() is None <==> self.left.value() is None
+        &&& self.outcome is Written ==> self.left.key() == self.found.key() + 1
+        &&& !(self.outcome is Written) ==> self.left == self.found
+        &&& self.found.value() matches Some(f) ==> applies(
+            f,
+            self.left.value()->Some_0,
+            self.vp,
+            self.access,
+            self.operand,
+            self.width,
+            self.outcome,
+        )
+    }
+}
+
+/// Right after a stage B VP's access to its vLAPIC, once the run completed the instruction, for the
+/// proofs (T5): the hold served the access as `accessed` says (`Accessed::ok`), which is hv-spec's
+/// `Exit::Apic` on the VP's model (`switch::stage_b::access::lemma_access_b`). Like `Host`'s hooks,
+/// it only requires, and it does nothing. It isn't one of them, though: Verus emits a `Host`
+/// method's requires early, ahead of the VP port's specs, and this one reaches hv-spec's
+/// `exit::apic_allows`, whose callees would then move up in the SMT queries of the VP port's
+/// modules (`vps`), which are seed-sensitive (#2487).
+pub proof fn accessed<B: ControlBlock>(accessed: Accessed<B>)
+    requires
+        accessed.ok(),
+{
 }
 
 /// What hv did with an exit that it handles itself.
@@ -1506,8 +1584,8 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
 /// instruction once the hold ended (`spec::vlapic_access`): a RDMSR with the value in EDX:EAX, a
 /// MOV from CR8 with it in general register `gpr`, and a write of EDX:EAX, or of `gpr` for a MOV
 /// to CR8. A fault, and a slot that holds no APIC side, leave the VP as it was. A ready block
-/// stays ready. A completed x2APIC ICR is sent on the same bus, the dispatch's, within its
-/// partition, after the sender's lock is free.
+/// stays ready. It then states what it served, for the proofs (`accessed`). A completed x2APIC ICR
+/// is sent on the same bus, the dispatch's, within its partition, after the sender's lock is free.
 fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     rec: &mut Record<B>,
     bus: &HeldBus<'_, '_, Record<B>, M, K>,
@@ -1548,7 +1626,16 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         rec.limits.physical as u64
     };
     let (lock, instance) = bus.local();
-    let (o, _) = apply(lock, instance, bus.seal(), Ghost(lock.pred().vp), access, operand, width);
+    let (o, Tracked(entries)) = apply(
+        lock,
+        instance,
+        bus.seal(),
+        Ghost(lock.pred().vp),
+        access,
+        operand,
+        width,
+    );
+    let ghost found = *rec;
     let ghost before = rec.block;
     match o {
         Outcome::Read(value) => {
@@ -1567,6 +1654,21 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(rec.block, caps) by {
             proofs::lemma_kept(before, rec.block, caps);
         }
+        accessed(
+            Accessed {
+                rec: found,
+                access,
+                gpr,
+                len,
+                operand,
+                width,
+                outcome: o,
+                found: entries.0,
+                left: entries.1,
+                inst: instance@.id(),
+                vp: lock.pred().vp,
+            },
+        );
     }
     if let Outcome::Written(Effect::Ipi(icr)) = o {
         let (wake, Ghost(trace)) = bus.send_ipi(icr);

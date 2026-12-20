@@ -5,7 +5,8 @@
 //! sleep in hvdrv until a wake, against the fake hv's stage B VPs: one whose RAX is `HALT` halts
 //! at every dispatch, one whose RAX is `WAKE` wakes the VPs in its RBX's bits, and one whose RAX
 //! is `SHUT` reports that wake set with a shutdown exit. `TIMER` halts until a deadline RBX
-//! cycles ahead, and then exits; `LATE` halts with a deadline that has passed.
+//! cycles ahead, and then exits; `LATE` halts with a deadline that has passed. The fake's
+//! `ASSERT_VIRTUAL_INTERRUPT` names the halted VPs among those that its destination names.
 
 use std::{
     fs::File,
@@ -18,17 +19,20 @@ use std::{
 };
 
 use crate::{
-    EINTR, EINVAL, Outcome, call, fails,
+    EINTR, EINVAL, ENOENT, Outcome, call, fails,
     hv_abi::{
-        event::{AssertInterruptInput, InterruptType},
-        hypercall::CallCode,
+        event::{
+            AssertInterruptInput, AssertVirtualInterruptInput, InterruptControl, InterruptType,
+        },
+        hypercall::{CallCode, Status},
         message::MessageType,
         partition::{CreatePartitionInput, PartitionId},
         register::{RegisterAssoc, RegisterName},
         run_page::ControlPage,
-        vp::{VpIndex, VpRegistersHeader},
+        vp::{VpIndex, VpRegistersHeader, WakeSet},
     },
-    hvcall::{hvcall, vp_stats},
+    hvcall::{EOPNOTSUPP, hvcall, vp_stats},
+    open,
     partitions::{delete, finalize},
     run::{RAX, SIGUSR1, on_signal, pthread_kill, pthread_self, run_vp, signal, wait},
     uapi,
@@ -46,6 +50,9 @@ const DEADLINE: usize = offset_of!(ControlPage, deadline);
 const ARMED: usize = offset_of!(ControlPage, armed);
 /// How long a halted VP must make no dispatch, as its thread sleeps.
 const ASLEEP: Duration = Duration::from_millis(100);
+/// What [`assert_virtual`]'s output holds until hvdrv copies hv's out: neither the ones that the
+/// fake hv writes for a failed call, nor an empty set.
+const UNTOUCHED: WakeSet = WakeSet([0x5a; 32]);
 
 /// Creates a partition with `flags`; returns the result, the partition's ID, and the status.
 fn create(file: &File, flags: u64) -> (io::Result<()>, u64, u16) {
@@ -179,6 +186,72 @@ pub(crate) fn timer(file: &File) -> Outcome {
     delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
 }
 
+/// `ASSERT_VIRTUAL_INTERRUPT` wakes the halted VPs that its output names, once it succeeds. Only the
+/// file's partitions take it, and hv serves it only in stage B.
+pub(crate) fn virtual_interrupts(file: &File) -> Outcome {
+    let (id, pages) = stage_b(file)?;
+    pages[1].write(RAX, HALT);
+    let dispatches = || vp_stats(file, id, 1).map(|stats| stats.dispatches);
+    let mut vp1 = WakeSet::default();
+    vp1.0[0] = 1 << 1;
+    let (result, status) = running(file, id, 1, || {
+        asleep(&dispatches, 1, "halting")?;
+        // VP 0 hasn't run, so it isn't halted: the output names no VP, and VP 1 sleeps on.
+        let (result, _, set) = assert_virtual(file, id, InterruptType::FIXED, 0, 0x30);
+        result.map_err(|e| format!("an interrupt for VP 0: {e}"))?;
+        if set != WakeSet::default() {
+            return Err(format!("an interrupt for VP 0: output {set:?}"));
+        }
+        asleep(&dispatches, 1, "an interrupt for VP 0")?;
+        // A call that fails wakes no VP, whatever hv left in its output, which isn't copied out.
+        let (result, status, set) = assert_virtual(file, id, InterruptType::FIXED, 1, 15);
+        fails(result, EINVAL, "a vector below 16")?;
+        if status != Status::INVALID_PARAMETER.0 || set != UNTOUCHED {
+            return Err(format!(
+                "a vector below 16: status {status:#x}, output {set:?}"
+            ));
+        }
+        asleep(&dispatches, 1, "a failed call")?;
+        let (result, _, set) = assert_virtual(file, id, InterruptType::FIXED, 1, 0x30);
+        result.map_err(|e| format!("an interrupt for VP 1: {e}"))?;
+        if set != vp1 {
+            return Err(format!("an interrupt for VP 1: output {set:?}"));
+        }
+        asleep(&dispatches, 2, "a wake from ASSERT_VIRTUAL_INTERRUPT")?;
+        // A broadcast names both VPs, but only the halted one is in the output.
+        let broadcast = u32::MAX.into();
+        let (result, _, set) = assert_virtual(file, id, InterruptType::NMI, broadcast, 0);
+        result.map_err(|e| format!("a broadcast NMI: {e}"))?;
+        if set != vp1 {
+            return Err(format!("a broadcast NMI: output {set:?}"));
+        }
+        asleep(&dispatches, 3, "a wake from a broadcast NMI")
+    })?;
+    stopped(result, status)?;
+    drop(pages);
+    // hvdrv refuses another file's partition and the root before hv sees them.
+    let other = open().map_err(|e| format!("open: {e}"))?;
+    for (caller, partition, what) in [
+        (&other, id, "another file's partition"),
+        (file, PartitionId::ROOT.0, "the root"),
+    ] {
+        let (result, status, _) = assert_virtual(caller, partition, InterruptType::FIXED, 1, 0x30);
+        fails(result, ENOENT, what)?;
+        if status != 0 {
+            return Err(format!("{what}: status {status:#x}"));
+        }
+    }
+    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))?;
+    let (result, stage_a, _) = create(file, 0);
+    result.map_err(|e| format!("CREATE_PARTITION: {e}"))?;
+    let (result, status, _) = assert_virtual(file, stage_a, InterruptType::FIXED, 0, 0x30);
+    fails(result, EOPNOTSUPP, "a stage A partition")?;
+    if status != Status::FEATURE_UNAVAILABLE.0 {
+        return Err(format!("a stage A partition: status {status:#x}"));
+    }
+    delete(file, stage_a).map_err(|e| format!("DELETE_PARTITION: {e}"))
+}
+
 /// Runs VP `vp` on a thread of its own while `checks` run, then signals the thread until the run
 /// ends; returns its result and status.
 fn running(
@@ -246,6 +319,30 @@ fn assert_interrupt(file: &File, partition: u64, vp: u32) -> Outcome {
     };
     let (result, _) = hvcall(file, CallCode::ASSERT_INTERRUPT, &input, &mut ());
     result.map_err(|e| format!("ASSERT_INTERRUPT for VP {vp}: {e}"))
+}
+
+/// Asserts an edge-triggered interrupt of type `kind`, at `vector`, for the VPs that physical
+/// `destination` names, with `ASSERT_VIRTUAL_INTERRUPT`; returns the result, the call's status, and
+/// the output, which holds [`UNTOUCHED`] unless hvdrv copied hv's out.
+fn assert_virtual(
+    file: &File,
+    partition: u64,
+    kind: InterruptType,
+    destination: u64,
+    vector: u32,
+) -> (io::Result<()>, u16, WakeSet) {
+    let input = AssertVirtualInterruptInput {
+        partition: PartitionId(partition),
+        control: InterruptControl(kind.0.into()),
+        destination,
+        vector,
+        vtl: 0,
+        reserved: [0; 3],
+    };
+    let mut set = UNTOUCHED;
+    let code = CallCode::ASSERT_VIRTUAL_INTERRUPT;
+    let (result, status) = hvcall(file, code, &input, &mut set);
+    (result, status, set)
 }
 
 /// Sets VP `vp`'s TSC with `SET_VP_REGISTERS`.

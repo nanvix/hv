@@ -6,10 +6,10 @@
 //! the APIC side that the hold found (`super::side::models`), the step takes the side's vLAPIC and
 //! deadline from the expiry, and leaves the VP as the model holds it with the side that the expiry
 //! left, hv-spec's `exit::expired` of it (`lemma_expire_b`). The plan's hold
-//! (`apic::plan::plan_take`) gives the lemma its premises. The halt decision's hold
-//! (`apic::halt::hold`) and the dispatch's latch hold (`dispatch::latch::latch_hold`) expire the
-//! timer as the plan's does (`apic::plan::spec::expires`), so the lemma maps their expiries too,
-//! given the found side's vLAPIC as hv-vlapic's always is (`apic::state::model::vlapic_wf`).
+//! (`apic::plan::plan_take`), the halt decision's (`apic::halt::spec::holds`) and the dispatch's
+//! latch hold (`dispatch::latch::spec::expiry`, which its refusal's T5 hook carries) expire the
+//! timer as `apic::plan::spec::expires` says, from a side whose vLAPIC is as hv-vlapic's always is
+//! (`apic::plan::spec::vlapic_regs_wf`), so this one lemma maps each of their expiries.
 
 use vstd::prelude::*;
 
