@@ -34,15 +34,29 @@ impl Write for Com1 {
     }
 }
 
-/// Prints `args` and a newline, as one line.
-pub fn line(args: fmt::Arguments) {
+/// Waits for COM1, and takes it for this CPU.
+fn take() {
     let me = crate::cpu() + 1;
     while HOLDER.compare_exchange(0, me, Acquire, Relaxed).is_err() {
         spin_loop();
     }
+}
+
+/// Prints `args` and a newline, as one line.
+pub fn line(args: fmt::Arguments) {
+    take();
     let _ = Com1.write_fmt(args);
     let _ = Com1.write_str("\n");
     HOLDER.store(0, Release);
+}
+
+/// Prints `args` as the run's last line, and ends the run as `exit` does. It keeps COM1, so no
+/// other CPU's line can start after it and be cut short when QEMU exits.
+pub fn last(args: fmt::Arguments, clean: bool) -> ! {
+    take();
+    let _ = Com1.write_fmt(args);
+    let _ = Com1.write_str("\n");
+    exit(clean)
 }
 
 /// Frees COM1 if CPU `cpu` held it, as when a panic cut its line short, and ends that line.

@@ -2,18 +2,21 @@
 // Licensed under the MIT License.
 
 //! A reproducer without hv for #2590 (docs/testing.md, "Wrong reads under nested WHPX"): a small
-//! L1 that QEMU boots with `-kernel`, and that will read memory whose contents it knows, over and
-//! over, on every vCPU, under the same stack as hv's scenarios.
+//! L1 that QEMU boots with `-kernel`, and that reads memory whose contents it knows, over and over,
+//! on every vCPU, under the same stack as hv's scenarios. Each word that reads otherwise is
+//! reported on COM1 with its address, the bytes as read and as expected, and re-reads that tell a
+//! transient wrong read from a write.
 //!
-//! The BSP calibrates the TSC and starts the APs, and fails the run if fewer CPUs start than the
-//! command line's `cpus=<n>`. Every CPU then runs its loop until the run's time is up
-//! (`seconds=<n>`), while the BSP prints a heartbeat every 10 seconds with each CPU's passes. QEMU
-//! then exits with 33.
+//! The BSP calibrates the TSC, copies L1's text aside, and starts the APs, and fails the run if
+//! fewer CPUs start than the command line's `cpus=<n>`. Every CPU then compares the text with its
+//! copy until the run's time is up (`seconds=<n>`), while the BSP prints a heartbeat every 10
+//! seconds. QEMU then exits with 33 if nothing read wrong, else with 35.
 
 #![no_std]
 #![no_main]
 
 mod boot;
+mod check;
 mod serial;
 mod stats;
 mod time;
@@ -58,21 +61,25 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
         };
         let (seconds, expected) = (value("seconds=").unwrap_or(60), value("cpus="));
         time::calibrate();
+        check::init();
         let cpus = boot::start_aps(expected.map_or(MAX_CPUS, |expected| expected as usize));
+        // Before the run's clock starts, which the APs' loops already read.
+        if let Some(expected) = expected.filter(|&expected| expected > cpus as u64) {
+            serial::last(
+                format_args!("wrr: only {cpus} of {expected} CPUs started"),
+                false,
+            );
+        }
         stats::start(seconds, cpus);
         say!("wrr: start seconds={seconds} cpus={cpus}");
-        if let Some(expected) = expected.filter(|&expected| expected > cpus as u64) {
-            say!("wrr: only {cpus} of {expected} CPUs started");
-            serial::exit(false);
-        }
     }
     run(cpu)
 }
 
-/// Runs CPU `cpu`'s loop until the run's time is up.
+/// Runs CPU `cpu`'s checks until the run's time is up.
 fn run(cpu: usize) -> ! {
     loop {
-        stats::pass(cpu);
+        check::l1_text(cpu);
         stats::tick(cpu);
     }
 }
@@ -81,6 +88,5 @@ fn run(cpu: usize) -> ! {
 fn panic(info: &PanicInfo) -> ! {
     let cpu = cpu();
     serial::release(cpu);
-    say!("wrr: panic cpu={cpu}: {info}");
-    serial::exit(false)
+    serial::last(format_args!("wrr: panic cpu={cpu}: {info}"), false)
 }
