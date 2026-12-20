@@ -86,11 +86,15 @@ impl fmt::Display for At {
 /// Reports exception `vector`, whose frame the CPU pushed at `frame`, and starts the CPU's checks
 /// again: if the run's time is up, its next tick stops it, or, if it was ending the run, goes on
 /// with that. The run ends instead if its clock is yet to start, as the boot's work is then undone.
-/// The frame and the bytes at RIP are read first, as COM1 may be another CPU's for a while. An
-/// exception in the report stops the CPU, after a line that says so unless that line takes
-/// another, and ends the run if the CPU was ending it.
+/// A CPU that has stopped stays stopped, as what it does then comes after the run. The frame and
+/// the bytes at RIP are read first, as COM1 may be another CPU's for a while. An exception in the
+/// report stops the CPU, after a line that says so unless that line takes another, and ends the run
+/// if the CPU was ending it.
 extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
     let cpu = crate::cpu();
+    if stats::stopped(cpu) {
+        stats::stop(cpu);
+    }
     stats::found();
     STATS[cpu].exceptions.fetch_add(1, Relaxed);
     let depth = DEPTH[cpu].fetch_add(1, Relaxed);
@@ -104,7 +108,7 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
         if !stats::started() || stats::ends(cpu) {
             serial::exit(false);
         }
-        stats::stop();
+        stats::stop(cpu);
     }
     let cr2: u64;
     // SAFETY: reading CR2 has no effects.

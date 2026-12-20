@@ -44,9 +44,10 @@ static CPUS: AtomicUsize = AtomicUsize::new(1);
 static START: AtomicU64 = AtomicU64::new(0);
 static DEADLINE: AtomicU64 = AtomicU64::new(u64::MAX);
 static NEXT_BEAT: AtomicU64 = AtomicU64::new(u64::MAX);
-/// The CPU that ends the run, plus one, or 0 while the run goes on; and the CPUs yet to stop.
+/// The CPU that ends the run, plus one, or 0 while the run goes on.
 static ENDER: AtomicUsize = AtomicUsize::new(0);
-static RUNNING: AtomicUsize = AtomicUsize::new(0);
+/// The CPUs yet to stop, a bit each: all of them until the run's clock starts.
+static RUNNING: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// Whether any CPU found a word that differed, or took an exception.
 static FOUND: AtomicBool = AtomicBool::new(false);
 
@@ -54,7 +55,7 @@ static FOUND: AtomicBool = AtomicBool::new(false);
 pub fn start(seconds: u64, cpus: usize) {
     let now = time::rdtsc();
     CPUS.store(cpus, Relaxed);
-    RUNNING.store(cpus, SeqCst);
+    RUNNING.store((1 << cpus) - 1, SeqCst);
     START.store(now, Relaxed);
     DEADLINE.store(now + seconds * time::ms(1000), Relaxed);
     NEXT_BEAT.store(now + time::ms(BEAT_MS), Relaxed);
@@ -75,9 +76,15 @@ pub fn ends(cpu: usize) -> bool {
     ENDER.load(SeqCst) == cpu + 1
 }
 
-/// Stops this CPU for good, as the run ends.
-pub fn stop() -> ! {
-    RUNNING.fetch_sub(1, SeqCst);
+/// Whether CPU `cpu` has stopped, so that what it does now comes after the run.
+pub fn stopped(cpu: usize) -> bool {
+    RUNNING.load(SeqCst) & 1 << cpu == 0
+}
+
+/// Stops CPU `cpu` for good, as the run ends. Its bit clears at once, and only once, so an
+/// exception that a stopped CPU takes can't count it again.
+pub fn stop(cpu: usize) -> ! {
+    RUNNING.fetch_and(!(1 << cpu), SeqCst);
     loop {
         // SAFETY: HLT with interrupts masked parks the CPU for good.
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
@@ -119,21 +126,22 @@ pub fn tick(cpu: usize) {
     if now >= DEADLINE.load(Relaxed) {
         let ender = ENDER.compare_exchange(0, cpu + 1, SeqCst, SeqCst);
         if ender.is_ok() || ends(cpu) {
-            finish();
+            finish(cpu);
         }
-        stop();
+        stop(cpu);
     }
 }
 
-/// Ends the run once the other CPUs have stopped, each at its next tick, so all that they found is
-/// in. QEMU exits with 33 if no CPU found a word that differed or took an exception, else with 35.
-/// CPUs that are yet to stop after STOP_MS, as a stuck one would be, fail the run too.
-fn finish() -> ! {
+/// Ends the run, on CPU `cpu`, once the other CPUs have stopped, each at its next tick, so all that
+/// they found is in. QEMU exits with 33 if no CPU found a word that differed or took an exception,
+/// else with 35. CPUs that are yet to stop after STOP_MS, as a stuck one would be, fail the run too.
+fn finish(cpu: usize) -> ! {
+    let others = || RUNNING.load(SeqCst) & !(1 << cpu);
     let wait = time::rdtsc() + time::ms(STOP_MS);
-    while RUNNING.load(SeqCst) > 1 && time::rdtsc() < wait {
+    while others() != 0 && time::rdtsc() < wait {
         spin_loop();
     }
-    let unstopped = RUNNING.load(SeqCst) - 1;
+    let unstopped = others().count_ones();
     let clean = unstopped == 0 && !FOUND.load(SeqCst);
     serial::last(
         format_args!("wrr: done {Totals} unstopped={unstopped}"),
