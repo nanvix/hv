@@ -23,7 +23,10 @@ design provisionally on 2026-12-06, for the owner's review, and `vlapic-hv` buil
 **A partition picks its stage when it's created.** hv announces stage B in its discovery leaves (`4000_0002h`,
 bit 0, clear in v0; [ABI](../abi.md)), and a VMM that wants it sets the stage B flag of `CreatePartition`. The
 partition keeps its stage for its lifetime, and one created without the flag runs stage A as before. `virt_hv`
-([OpenVMM on hv](openvmm.md)) picks stage B whenever hv offers it. hv then keeps the whole APIC, as the Microsoft
+([OpenVMM on hv](openvmm.md)) picks stage B for each partition that it creates, whenever hv's discovery leaves offer
+it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A. Until stage B's scenarios pass, the option
+keeps stage A by default (`DEFAULT_KEEP_STAGE_A`); stage B becomes the fork's default in S18d
+([#2052](https://github.com/nanvix/hv/issues/2052)). In stage B, hv keeps the whole APIC, as the Microsoft
 hypervisor does for OpenVMM's MSHV backend. OpenVMM's other way to share an APIC, its user-mode APIC with the
 pending and in-service vectors offloaded to the hypervisor, isn't used.
 

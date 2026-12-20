@@ -115,13 +115,18 @@ hv_stat() {
 }
 
 # seen_at <name> <text> [<more>]: when the first line of the partition's output that has <text>,
-# and <more> if given, reached the root's journal, in microseconds of the root's monotonic clock.
+# and <more> if given, began to reach the root's journal, in microseconds of the root's monotonic
+# clock. It takes the lines whole (`rejoin`): the journal can split a child's line where OpenVMM's
+# VM worker writes, as it split a kernel's command line before the child's name on a fast host.
 seen_at() {
-    local line
-    line=$(journalctl --no-pager --quiet --output short-monotonic --unit "hv-partition@$1.service" \
-        --invocation=0 | grep -F -- "$2" | grep -F -m 1 -- "${3-$2}")
-    [[ $line =~ ^\[\ *([0-9]+)\.([0-9]{6})\] ]] || return 1
-    echo $((10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]}))
+    local at line
+    while read -r at line; do
+        if [[ $at =~ ^[0-9]+$ && $line == *"$2"* && $line == *"${3-$2}"* ]]; then
+            echo "$at"
+            return 0
+        fi
+    done < <(journal --unit "hv-partition@$1.service" --invocation=0 | rejoin stamped)
+    return 1
 }
 
 # secs <microseconds>: the time in seconds, to the millisecond.
@@ -201,7 +206,15 @@ whole=$(printf '%s\n' 'Started hv-partition@split.service - hv child partition s
     '   18.902113456s  INFO vmbus_server::channels: sending offer to guest' $'\e[0m OK' \
     '[   19.487635] hv_vmbus: Vmbus version:5.3' 'a "quoted" \ / A')
 [[ $split == "$whole" ]] || fail "the relay doesn't rejoin a split line: ${split//$'\n'/|}"
-say "the relay rejoins a line that the journal split"
+# `seen_at` times such a line by its first piece.
+split=$(printf '%s\n' \
+    '{"__MONOTONIC_TIMESTAMP":"100","_PID":"40","MESSAGE":"Kernel","_LINE_BREAK":"pid-change"}' \
+    '{"__MONOTONIC_TIMESTAMP":"150","_PID":"41","MESSAGE":"   0.5s  INFO vmm"}' \
+    '{"__MONOTONIC_TIMESTAMP":"200","_PID":"40","MESSAGE":" command line: child=split"}' |
+    rejoin stamped)
+whole=$(printf '%s\n' '150    0.5s  INFO vmm' '100 Kernel command line: child=split')
+[[ $split == "$whole" ]] || fail "the relay doesn't time a split line by its start: ${split//$'\n'/|}"
+say "the relay rejoins a line that the journal split, and times it by its start"
 
 snapshot "before the children"
 for name in "${children[@]}"; do
