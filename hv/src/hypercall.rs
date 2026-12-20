@@ -29,7 +29,9 @@ use hv_abi::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_console::ring::LogRing;
-use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
+use hv_hypercall::handler::{
+    DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCallResult, VpCalls,
+};
 use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
@@ -38,7 +40,6 @@ use hv_mm::frames::{Census, Frames};
 use hv_partition::partition::Partitions;
 use hv_shootdown::partition::Kick;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
-use hv_spec::hypercall::Output;
 use hv_spec::state::State;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -622,14 +623,7 @@ impl<T: Table> VpCalls for Components<T> {
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (
-        Status,
-        usize,
-        Ghost<State>,
-        Ghost<Output>,
-        Ghost<State>,
-        Ghost<State>,
-    ) {
+    ) -> VpCallResult {
         self.table_mut().vp_call(pre, cpu, regs, input, output)
     }
 }

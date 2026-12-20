@@ -6,12 +6,13 @@ use hv_abi_verus::diag::{
 };
 use hv_abi_verus::hypercall::{CallCode as C, Control, PAGE_SIZE, Status};
 use hv_abi_verus::memory::{Access, GpaPagesHeader};
-use hv_spec::hypercall::Output;
 use hv_spec::state::State;
 use vstd::prelude::Ghost;
 
 use super::{Return, VmcallRegs, handle};
-use crate::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
+use crate::handler::{
+    DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCallResult, VpCalls,
+};
 use crate::page::{Page, read_u64};
 use crate::rep::Clock;
 
@@ -212,14 +213,7 @@ impl VpCalls for Hv {
         regs: VmcallRegs,
         _input: &Page,
         output: &mut Page,
-    ) -> (
-        Status,
-        usize,
-        Ghost<State>,
-        Ghost<Output>,
-        Ghost<State>,
-        Ghost<State>,
-    ) {
+    ) -> VpCallResult {
         let code = C(regs.rcx as u16);
         self.call(code);
         // GetVpState's pages are too few: it fails, and writes the size that they need.

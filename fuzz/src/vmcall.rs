@@ -36,11 +36,12 @@ use hv_abi_verus::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats
 use hv_abi_verus::hypercall::{CallCode, CallResult, Control as Word, PAGE_SIZE, Status};
 use hv_abi_verus::memory::Access;
 use hv_hypercall::control::{Form, form};
-use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
+use hv_hypercall::handler::{
+    DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCallResult, VpCalls,
+};
 use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
 use hv_hypercall::vmcall::{Return, VmcallRegs, handle};
-use hv_spec::hypercall::Output;
 use hv_spec::state::State;
 use vstd::prelude::Ghost;
 
@@ -343,14 +344,7 @@ impl VpCalls for Hv {
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (
-        Status,
-        usize,
-        Ghost<State>,
-        Ghost<Output>,
-        Ghost<State>,
-        Ghost<State>,
-    ) {
+    ) -> VpCallResult {
         VpCalls::vp_call(&mut self.table, pre, cpu, regs, input, output)
     }
 }
