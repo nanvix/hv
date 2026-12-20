@@ -3,67 +3,17 @@
 
 extern crate std;
 
-use core::cell::Cell;
-
 use hv_abi_verus::hypercall::{PAGE_SIZE, status};
 use hv_abi_verus::register::register_name;
 use hv_abi_verus::vp::WakeSet;
 use hv_hypercall::page::Page;
-use hv_spec::state::Partition;
 use vstd::prelude::Ghost;
 
-use super::{Outcome, Request, SetupDelivery, SetupInterrupts, input::Start};
-use crate::doubles::vps::Directory;
+use super::{Outcome, Request, SetupDelivery, input::Start};
+use crate::doubles::interrupt::{NEXT, SCAN, Scan, fields};
 use crate::partition::tests::table;
 use crate::ports::Vps;
-use crate::ports::interrupt::finalized::Scanned;
-use crate::ports::interrupt::{FinalizedInterrupts, Kind, Receipts};
-
-// Script the port boundary, not the arbitration. hv-vp exercises the real receivers.
-std::thread_local! {
-    static NEXT: Cell<Option<(u16, Request, Option<Outcome>)>> = const { Cell::new(None) };
-    static SCAN: Cell<Option<Scan>> = const { Cell::new(None) };
-}
-
-struct Scan {
-    child: u16,
-    caller: u64,
-    request: Request,
-    out: Outcome,
-}
-
-fn fields(q: Request) -> (Kind, u64, bool, u32, bool) {
-    (q.kind, q.dest, q.logical, q.vector, q.level)
-}
-
-impl SetupInterrupts for Directory {
-    fn deliver_setup_interrupt(
-        &mut self,
-        p: u16,
-        q: Request,
-        _: Ghost<Partition>,
-    ) -> Option<(Outcome, Ghost<Receipts>)> {
-        let (child, request, answer) = NEXT.take().expect("unexpected setup delivery");
-        assert_eq!((p, fields(q)), (child, fields(request)));
-        answer.map(|out| {
-            if out.empty_destination {
-                *self.empty_destinations.get_mut(&p).unwrap() += 1;
-            }
-            (out, Ghost::assume_new())
-        })
-    }
-}
-
-impl FinalizedInterrupts for Directory {
-    fn scan_interrupt(&mut self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<Scanned>) {
-        let scan = SCAN.take().expect("unexpected finalized scan");
-        assert_eq!(
-            (p, cpu, fields(q)),
-            (scan.child, scan.caller, fields(scan.request))
-        );
-        (scan.out, Ghost::assume_new())
-    }
-}
+use crate::ports::interrupt::Kind;
 
 #[test]
 fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {

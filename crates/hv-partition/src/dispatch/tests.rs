@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
+use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, ASSERT_VIRTUAL_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::policy::call_code::{
@@ -12,6 +12,7 @@ use hv_abi_verus::policy::{
     HYPERCALL_POLICY_MAX, MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX,
 };
 use hv_abi_verus::register::register_name;
+use hv_abi_verus::vp::WakeSet;
 use hv_abi_verus::vp::call_code::{
     CREATE_VP, DELETE_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS, SET_VP_STATE,
 };
@@ -24,9 +25,11 @@ use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
 
 use super::*;
+use crate::doubles::interrupt::{SCAN, Scan};
 use crate::doubles::ports::{Cpus, Domain, RootMap, Space, ram};
 use crate::doubles::vps::{Directory, HIDDEN_LEAF, INVALID, STATE_SIZE, reset_state};
 use crate::partition::TSC_OFFSET;
+use crate::ports::interrupt::{Kind, Outcome, Request};
 use crate::ports::vps::MAX_VPS;
 
 type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
@@ -262,6 +265,52 @@ fn finalized_addressed_interrupts_return_success_without_writing_output() {
         assert!(events.contains(&2));
         assert_eq!(events.contains(&0x51), enabled);
     }
+}
+
+#[test]
+fn virtual_interrupts_reach_the_tables_method_and_return_its_wake_set() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    // A fixed interrupt with vector 0x40 to physical destination 7 of child 1.
+    let mut page = [0; PAGE_SIZE];
+    page[0..8].copy_from_slice(&1u64.to_le_bytes());
+    page[16..24].copy_from_slice(&7u64.to_le_bytes());
+    page[24..28].copy_from_slice(&0x40u32.to_le_bytes());
+    let regs = vmcall(ASSERT_VIRTUAL_INTERRUPT.0, false, 0, 0);
+    let before = [0x5a; PAGE_SIZE];
+    let mut out = before;
+    // A caller other than CPU 0, so that a hard-coded CPU can't pass.
+    let caller = 1;
+    let (st, len, ..) = t.vp_call(pre(), caller, regs, &page, &mut out);
+    assert_eq!((st, len), (code::FEATURE_UNAVAILABLE, 0));
+    assert_eq!(out, before);
+    t.stage_b(1);
+    assert_eq!(
+        PartitionCalls::finalize_partition(&mut t, pre(), 1).0,
+        Ok(())
+    );
+    let mut wake = [0; 32];
+    wake[3] = 0x81;
+    SCAN.set(Some(Scan {
+        child: 1,
+        caller: u64::from(caller),
+        request: Request {
+            kind: Kind::Fixed,
+            dest: 7,
+            logical: false,
+            vector: 0x40,
+            level: false,
+        },
+        out: Outcome {
+            wake: WakeSet(wake),
+            empty_destination: false,
+        },
+    }));
+    let (st, len, ..) = t.vp_call(pre(), caller, regs, &page, &mut out);
+    assert!(SCAN.take().is_none());
+    assert_eq!((st, len), (code::SUCCESS, 32));
+    assert_eq!(out[..32], wake);
+    assert_eq!(out[32..], before[32..]);
 }
 
 #[test]

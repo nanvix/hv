@@ -4,6 +4,7 @@
 //! The time-stamp counter, which the BSP calibrates against the PIT at boot.
 
 use core::arch::asm;
+use core::fmt;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -51,5 +52,15 @@ pub fn wait(ticks: u64) {
     let end = rdtsc() + ticks;
     while rdtsc() < end {
         spin_loop();
+    }
+}
+
+/// A number of TSC ticks, shown in microseconds to a tenth.
+pub struct Us(pub u64);
+
+impl fmt::Display for Us {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let tenths = self.0 * 10_000 / KHZ.load(Ordering::Relaxed);
+        write!(f, "{}.{}", tenths / 10, tenths % 10)
     }
 }

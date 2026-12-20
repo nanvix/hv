@@ -97,8 +97,8 @@ impl<
     /// the call, whose output is the scan's wake set, and whose receivers' holds it returns. It
     /// returns as `VpCalls::vp_call` does: the status, the output's length, the state that hv holds
     /// after the call, its output, the state that it ran in, the state after it (for a finalized
-    /// child, the scan's end, before the root's return), and the holds. Nothing calls it until hv
-    /// decodes 0303h.
+    /// child, the scan's end, before the root's return), and the holds. The dispatcher calls it for
+    /// 0303h (`VpCalls::vp_call`).
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     pub fn virtual_interrupt_call(
         &mut self,

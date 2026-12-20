@@ -53,5 +53,7 @@ if ($proc.WaitForExit([int]($seconds * 1.1 + 120) * 1000)) { $code = $proc.ExitC
     Stop-Process -Id $proc.Id -Force
     $code = 'stopped'
 }
-Select-String -Path (Join-Path $run 'serial.log') -Pattern '^wrr: (?!beat)' | ForEach-Object Line
-"run=$run exit=$code"
+$serial = Join-Path $run 'serial.log'
+# A QEMU that fails before it opens its serial ports leaves no log, and its exit code says why.
+Select-String -Path $serial -Pattern '^wrr: (?!beat)' -ErrorAction SilentlyContinue | ForEach-Object Line
+"run=$run exit=$code (33: nothing read wrong, 35: something did)"

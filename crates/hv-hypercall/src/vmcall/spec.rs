@@ -100,8 +100,7 @@ pub open spec fn ran(pre: State, post: State, hc: Hypercall, outcome: Outcome) -
 /// The runs go from the call's end to `post`, not from `post` as `handled` has them for the other
 /// calls: a VP that a triple fault shut down may gain events after its hold, which `post` shows.
 /// The call is a simple one, as `execution` has it, which this states so that the dispatcher's
-/// proofs don't reveal `execution`. They mustn't until 0303h decodes: no decoded call is the
-/// finalized 0303h until then, so a proof that unfolds `execution` there can derive anything.
+/// proofs needn't reveal `execution`.
 pub open spec fn scan_ran(
     pre: State,
     end: State,
