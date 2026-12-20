@@ -280,8 +280,8 @@ fn init_sipi(h: &mut Harness, child: u64) {
 }
 
 /// VP 1 sets its timer's deadline, then halts with interrupts on, and the timer wakes it. Should
-/// the timer fire before the halt, as a slow nested host can make it, the VP sets its deadline
-/// again with double the lead, up to [`LEADS`] times.
+/// the timer fire before the halt, or the deadline pass before the halt's return, as a slow nested
+/// host can make it, the VP sets its deadline again with double the lead, up to [`LEADS`] times.
 fn timer(h: &mut Harness, child: u64) {
     let frequency = x86::cpuid(LEAF_TSC_FREQUENCY, 0);
     // About 100 ms of the TSC.
@@ -301,8 +301,12 @@ fn timer(h: &mut Harness, child: u64) {
             && control.deadline > 1;
         RUN[1].set_armed(control.deadline);
         tried = (rearmed, dispatch(child, 1));
-        // The timer fired before the halt, and its handler wrote its vector.
-        let early = tried.1 == Ok(DispatchOutcome::EXIT)
+        // A deadline that passed between hv's decision that the VP halts and its return reads as
+        // 1, and then the next dispatch delivers the timer's vector.
+        let passed = tried.1 == Ok(DispatchOutcome::HALTED) && RUN[1].control().deadline == 1;
+        let fired = if passed { dispatch(child, 1) } else { tried.1 };
+        // The timer fired before the halt, or right after it, and its handler wrote its vector.
+        let early = fired == Ok(DispatchOutcome::EXIT)
             && RUN[1].complete(PORT, 2).is_some_and(|al| al as u8 == TIMER);
         if !early {
             break;
