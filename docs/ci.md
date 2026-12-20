@@ -123,10 +123,26 @@ which the build image installs, whenever it runs: for a change to `root/libhv`, 
 Actions usage", until a maintainer turns them back on, so hv's repository runs the check on demand instead:
 `gh workflow run virt-hv.yml -R nanvix/hv -f ref=<commit>` checks the fork out at the commit, and runs OpenVMM's
 rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes from the fork's `hv/main`, then
-clippy (`-D warnings`) and rustdoc of `virt_hv`, and the tests of `virt_hv` and of `hv1_emulator` and `hv1_hypercall`,
-which the fork changes for `virt_hv` too, with OpenVMM's toolchain and `--locked`. A `virt_hv` pull request's body
-links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its pull requests if its workflows
-come back. A second job, `openvmm_windows`, runs `cargo check --locked --target x86_64-pc-windows-msvc -p openvmm`
+clippy (`-D warnings`), rustdoc and the tests of the crates below, with OpenVMM's toolchain and `--locked`. A `virt_hv`
+pull request's body links the run on its head.
+
+| Crate | The fork's part | Clippy and rustdoc | Tests |
+|---|---|---|---|
+| `virt_hv` | The backend | Yes | Yes |
+| `openvmm_hypervisors`, with its `virt_hv` feature | `HvProbe`, which parses `--hypervisor hv:<params>` into an `HvHandle` | Yes | Yes |
+| `openvmm_resources`, with its `virt_hv` feature | `HvResolver`, which makes `virt_hv`'s backend from an `HvHandle` | Yes | Yes |
+| `hypervisor_resources` | `HvHandle`, the backend's resource | Yes | Yes |
+| `hv1_emulator`, `hv1_hypercall` | Changes for `virt_hv`, such as the floor on the periods of periodic synthetic timers | No | Yes |
+
+The hv code of `openvmm_hypervisors` and `openvmm_resources` builds only on Linux, with their `virt_hv` features, which
+the `openvmm` binary's `virt_hv` feature turns on. Besides this run, only the `openvmm-hv` RPM's build compiles it, at
+the commit that hv pins, so this run is the check of a fork pull request that changes how OpenVMM selects or configures
+the backend, such as its `hv:` parameters. Clippy and rustdoc check the first four crates in one build, with those
+features, as the binary builds them. `virt_hv`'s tests build with `hv1_emulator`'s and `hv1_hypercall`'s, without those
+features, and the next three crates' tests build apart, with them. The fork's own `hv-virt-hv.yml` runs these steps,
+but without the three crates that select and configure `virt_hv`, on its pull requests if its workflows come back.
+
+A second job, `openvmm_windows`, runs `cargo check --locked --target x86_64-pc-windows-msvc -p openvmm`
 on a Windows runner (`windows-2025`) with the toolchain and protoc that `tools/versions.toml` pins
 (`[openvmm] rust-toolchain`, `[protoc]`), which must be the versions that the commit's flowey uses, so a fork change
 to either fails it until the pins follow. That's the binary that `tools\install-openvmm.ps1` builds for the Windows
