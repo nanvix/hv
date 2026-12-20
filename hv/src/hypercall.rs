@@ -305,6 +305,8 @@ pub fn start<K: RootBackend, D: VendorDomain>(
         hiding.ecam,
         hiding.hidden,
         crate::tsc::hz(),
+        // The platform runs no stage B partitions, as the discovery leaf's features report.
+        false,
     ) else {
         stop::fatal(|| {
             error!(
@@ -512,8 +514,12 @@ fn unstarted() -> ! {
 impl<T: Table> Model for Components<T> {}
 
 impl<T: Table> PartitionCalls for Components<T> {
-    fn create_partition(&mut self, pre: Ghost<State>) -> (Result<u64, Status>, Ghost<State>) {
-        self.table_mut().create_partition(pre)
+    fn create_partition(
+        &mut self,
+        pre: Ghost<State>,
+        apic: bool,
+    ) -> (Result<u64, Status>, Ghost<State>) {
+        self.table_mut().create_partition(pre, apic)
     }
 
     fn delete_partition(

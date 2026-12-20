@@ -22,7 +22,7 @@ fn create_vp(t: &mut Table, p: u64, index: u32, run_page: [u64; 2]) -> Result<()
 /// A table with child 1 in setup, whose pool has `pool` frames left.
 fn child(pool: u64) -> Table {
     let mut t = table(4, pool + 1);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     t
 }
 
@@ -68,7 +68,7 @@ fn a_vp_that_finds_no_pool_frames_changes_nothing() {
 #[test]
 fn creation_refuses_missing_or_finalized_children_and_indices_out_of_range() {
     let mut t = child(6);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(2));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(2));
     assert_eq!(t.finalize_partition(2, Ghost::assume_new()).0, Ok(()));
     for p in [0, 3, u64::MAX] {
         assert_eq!(

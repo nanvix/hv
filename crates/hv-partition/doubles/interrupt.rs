@@ -5,7 +5,8 @@
 //! scripts the port's answer to the next setup delivery ([`NEXT`]) or finalized scan ([`SCAN`]), and
 //! the double checks that the table asks for exactly that. It scripts the port boundary, not the
 //! arbitration, which hv-vp exercises on the real receivers. fuzz/'s runs script nothing, and reach
-//! neither port: they make no stage B child, since hv refuses CreatePartition's FLAG_APIC until S15.
+//! neither port: they make no stage B child, since their tables, like hv's, run on a platform
+//! without stage B, which refuses CreatePartition's FLAG_APIC.
 
 extern crate std;
 

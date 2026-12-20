@@ -98,11 +98,12 @@ fn build_with<const R: bool>(
         ecam,
         hidden,
         TSC_HZ,
+        false,
     )
 }
 
 fn create(t: &mut Table) -> Result<u64, Error> {
-    t.create_partition(Ghost::assume_new()).0
+    t.create_partition(false, Ghost::assume_new()).0
 }
 
 #[test]
@@ -178,6 +179,7 @@ fn reserving(root: u64, more: u64, domain: (u64, u64)) -> Option<Table> {
         None,
         &[],
         TSC_HZ,
+        false,
     )
 }
 

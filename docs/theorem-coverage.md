@@ -606,10 +606,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   side, and the VP's ICRs reach only VPs of its partition, whose sides a send holds only to find its targets and
   deliver to them.
 - **Open.** For the vLAPIC: the rest of stage B (M6, under #2025). Children still run in stage A: the partition table
-  keeps each child's stage, dormant (#2183), until S15's glue turns stage B on and maps the run's planned entry and
-  the VP's accesses to the model's steps (#2050). S15 follows S14's AssertInterrupt and AssertVirtualInterrupt for a
-  finalized stage B child (#2049). Then come the stage B scenarios (S20, #2051) and stage B as the fork's default
-  (S18d, #2052).
+  keeps each child's stage (#2183), which CreatePartition takes from its stage B flag where the platform runs stage B
+  partitions, a setting that the table takes at boot (#2637), and hv's platform runs none until S15's glue maps the
+  run's planned entry and the VP's accesses to the model's steps and turns stage B on (#2050). S15 follows S14's
+  AssertInterrupt and AssertVirtualInterrupt for a finalized stage B child (#2049). Then come the stage B scenarios
+  (S20, #2051) and stage B as the fork's default (S18d, #2052).
 
 ## T6: CPU-state isolation
 
@@ -924,7 +925,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     hv's VP port drops the latches that a VP's APIC side keeps, once INIT and SIPI latch there (#2046), in those same
     writes: the internal activity state's (`Vps::set_apic`) and the `APIC` state's (`Vps::set_apic_state`).
     They update the claimed record's side in setup (#2049) or the held VP's side under its lock (#2048, #2159).
-  - hv-partition's table keeps each child's stage, dormant until S15 (#2050) turns stage B on. FinalizePartition
+  - hv-partition's table keeps each child's stage, which CreatePartition takes from its stage B flag where the
+    platform runs stage B partitions, a setting that the table takes at boot, and refuses with INVALID_PARAMETER
+    elsewhere, as hv-spec's decoding does; its proofs hold either way (#2637), and hv's platform runs none until S15
+    (#2050) turns stage B on. FinalizePartition
     refuses a stage B child whose VPs share an APIC ID, and GetVpRegisters reads the registers that a stage B VP's APIC
     side holds from there (`Vps::get_apic`): IA32_APIC_BASE and `InitialApicId`, and IA32_TSC_DEADLINE, CR8, and the
     internal activity state as hv-spec derives them (#2159). FinalizePartition moves each stage B VP's APIC side from

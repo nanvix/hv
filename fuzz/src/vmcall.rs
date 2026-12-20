@@ -227,8 +227,12 @@ impl Hv {
 impl Model for Hv {}
 
 impl PartitionCalls for Hv {
-    fn create_partition(&mut self, pre: Ghost<State>) -> (Result<u64, Status>, Ghost<State>) {
-        PartitionCalls::create_partition(&mut self.table, pre)
+    fn create_partition(
+        &mut self,
+        pre: Ghost<State>,
+        apic: bool,
+    ) -> (Result<u64, Status>, Ghost<State>) {
+        PartitionCalls::create_partition(&mut self.table, pre, apic)
     }
 
     fn delete_partition(

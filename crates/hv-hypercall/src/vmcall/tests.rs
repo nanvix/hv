@@ -98,8 +98,16 @@ fn root_ram(frame: u64) -> bool {
 impl Model for Hv {}
 
 impl PartitionCalls for Hv {
-    fn create_partition(&mut self, pre: Ghost<State>) -> (Result<u64, Status>, Ghost<State>) {
+    fn create_partition(
+        &mut self,
+        pre: Ghost<State>,
+        apic: bool,
+    ) -> (Result<u64, Status>, Ghost<State>) {
         self.call(C::CREATE_PARTITION);
+        // As on hv, the platform runs no stage B partition.
+        if apic {
+            return (Err(Status::INVALID_PARAMETER), pre);
+        }
         (Ok(CHILD), pre)
     }
 
@@ -494,8 +502,8 @@ fn acts_on_the_input_page_and_writes_the_output_page() {
     );
     assert_eq!(read_u64(&hv.ram[2], 0), CHILD);
     assert!(hv.ram[2][8..].iter().all(|&b| b == 0xaa));
-    // A reserved field set in the input page fails before any component, and writes nothing.
-    hv.ram[1][0] = 1;
+    // A reserved flag set in the input page fails before any component, and writes nothing.
+    hv.ram[1][0] = 2;
     hv.ram[2] = [0xaa; PAGE_SIZE];
     let r = vmcall(&mut hv, &mut never(), create, P, 2 * P);
     assert_eq!(r, completes(Status::INVALID_PARAMETER, 0));

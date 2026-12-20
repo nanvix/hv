@@ -78,12 +78,18 @@ fn table(capacity: usize) -> Table {
         None,
         &[],
         2_000_000_000,
+        false,
     )
     .unwrap()
 }
 
 fn pre() -> Ghost<State> {
     Ghost::assume_new()
+}
+
+/// CreatePartition through the dispatcher's interface, with stage B's flag `apic`.
+fn create(t: &mut Table, apic: bool) -> Result<u64, Status> {
+    PartitionCalls::create_partition(t, pre(), apic).0
 }
 
 const READ_EXECUTE: Access = Access(access::READ.0 | access::EXECUTE.0);
@@ -181,7 +187,7 @@ fn supported(count: u32, reserved: u32, queries: &[(u32, u32)]) -> Page {
 #[test]
 fn create_vp_decodes_its_input_and_fails_with_the_status_of_its_reason() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     let cases = [
         (create_vp(1, 0, 1, [0x30, 0x31]), code::INVALID_PARAMETER),
         (create_vp(1, 0, 0, [0x30, 0x30]), code::INVALID_PARAMETER),
@@ -212,7 +218,7 @@ fn create_vp_decodes_its_input_and_fails_with_the_status_of_its_reason() {
 #[test]
 fn assert_interrupt_takes_fixed_interrupts_and_nmis_only() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     let cases = [
@@ -236,7 +242,7 @@ fn assert_interrupt_takes_fixed_interrupts_and_nmis_only() {
 fn finalized_addressed_interrupts_return_success_without_writing_output() {
     for enabled in [false, true] {
         let mut t = table(2);
-        assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+        assert_eq!(create(&mut t, false), Ok(1));
         t.stage_b(1);
         let vp = create_vp(1, 0, 0, [0x30, 0x31]);
         assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
@@ -270,7 +276,7 @@ fn finalized_addressed_interrupts_return_success_without_writing_output() {
 #[test]
 fn virtual_interrupts_reach_the_tables_method_and_return_its_wake_set() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     // A fixed interrupt with vector 0x40 to physical destination 7 of child 1.
     let mut page = [0; PAGE_SIZE];
     page[0..8].copy_from_slice(&1u64.to_le_bytes());
@@ -316,7 +322,7 @@ fn virtual_interrupts_reach_the_tables_method_and_return_its_wake_set() {
 #[test]
 fn set_msr_policy_reads_as_many_ranges_as_its_count_says() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     let handled = [(0x174, 0x176), (0xc000_0080, 0xc000_0080)];
     let cases = [
         (
@@ -355,7 +361,7 @@ fn set_msr_policy_reads_as_many_ranges_as_its_count_says() {
 #[test]
 fn set_hypercall_policy_reads_as_many_codes_as_its_count_says() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     let cases = [
         (hypercall_policy(1, 0, 1, &[]), code::INVALID_PARAMETER),
         (
@@ -394,7 +400,7 @@ fn set_hypercall_policy_reads_as_many_codes_as_its_count_says() {
 #[test]
 fn set_vp_cpuid_refuses_malformed_or_duplicate_entries_and_features_that_hv_cannot_virtualize() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     let ss = SUBLEAF_SIGNIFICANT;
@@ -497,7 +503,7 @@ fn translate(p: u64, index: u32, reserved: u32, flags: u64, gva_page: u64) -> Pa
 /// A table with child 1, finalized if `finalized`, and its VP 0.
 fn child_with_vp(finalized: bool) -> Table {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
     if finalized {
@@ -656,7 +662,7 @@ fn get_vp_registers_names_the_apic_registers_and_the_pic_origin_only_for_a_stage
     // holds, and owes no PIC delivery.
     let page = get_registers(1, 0, 3, &[id, base, origin]);
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     t.stage_b(1);
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
@@ -818,7 +824,7 @@ fn set_vp_registers_writes_the_tsc_offset_in_one_write_with_the_synthetic_msrs()
     let alone = set_registers(1, 0, 1, &[(tsc, 1700, 0)]);
     for stage_b in [false, true] {
         let mut t = table(2);
-        assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+        assert_eq!(create(&mut t, false), Ok(1));
         if stage_b {
             t.stage_b(1);
         }
@@ -857,7 +863,7 @@ fn set_vp_registers_takes_initial_apic_id_for_a_stage_b_child_in_setup_only() {
         code::UNKNOWN_REGISTER_NAME
     );
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     t.stage_b(1);
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
@@ -914,7 +920,7 @@ fn set_vp_registers_takes_a_stage_b_vps_pic_origin_after_its_pending_interruptio
         register_name::PENDING_INTERRUPTION_ORIGIN.0,
     );
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     t.stage_b(1);
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
@@ -958,7 +964,7 @@ fn vmcall(code: u16, fast: bool, rdx: u64, r8: u64) -> VmcallRegs {
 #[test]
 fn vp_calls_reach_their_adapters_by_call_code() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     let mut out = [0xff; PAGE_SIZE];
     let mut call = |t: &mut Table, regs: VmcallRegs, input: &Page| {
         let (st, length, ..) = t.vp_call(pre(), ME, regs, input, &mut out);
@@ -1050,11 +1056,8 @@ fn vp_calls_reach_their_adapters_by_call_code() {
 #[test]
 fn refuses_partition_calls_with_the_status_of_their_reason() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
-    assert_eq!(
-        PartitionCalls::create_partition(&mut t, pre()).0,
-        Err(code::NO_RESOURCES)
-    );
+    assert_eq!(create(&mut t, false), Ok(1));
+    assert_eq!(create(&mut t, false), Err(code::NO_RESOURCES));
     assert_eq!(
         PartitionCalls::delete_partition(&mut t, pre(), 2).0,
         Err(code::INVALID_PARTITION_ID)
@@ -1076,7 +1079,7 @@ fn refuses_partition_calls_with_the_status_of_their_reason() {
 #[test]
 fn refuses_reps_with_the_status_of_their_reason() {
     let mut t = table(3);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     MemoryCalls::begin_reps(&mut t, pre());
     assert_eq!(
         MemoryCalls::map_gpa(&mut t, pre(), 1, 0, 0x10, READ_WRITE, false).0,
@@ -1132,7 +1135,7 @@ fn refuses_reps_with_the_status_of_their_reason() {
 #[test]
 fn passes_the_abi_access_rights_both_ways() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     MemoryCalls::begin_reps(&mut t, pre());
     assert_eq!(
         MemoryCalls::map_gpa(&mut t, pre(), 1, 5, 0x10, READ_EXECUTE, false).0,
@@ -1248,7 +1251,7 @@ fn set_vp_state_takes_an_area_that_the_vp_can_take_from_the_first_page() {
 #[test]
 fn a_stage_b_vps_xsave_state_goes_both_ways_as_a_stage_a_vps() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     t.stage_b(1);
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
@@ -1285,7 +1288,7 @@ fn a_stage_b_vps_xsave_state_goes_both_ways_as_a_stage_a_vps() {
 #[test]
 fn a_stage_b_vps_apic_state_goes_both_ways_in_setup_and_after_finalization() {
     let mut t = table(2);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     t.stage_b(1);
     let vp = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
@@ -1338,7 +1341,7 @@ fn a_stage_b_vps_apic_state_goes_both_ways_in_setup_and_after_finalization() {
 #[test]
 fn reports_the_counters_or_why_there_are_none() {
     let mut t = table(3);
-    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    assert_eq!(create(&mut t, false), Ok(1));
     MemoryCalls::begin_reps(&mut t, pre());
     assert_eq!(
         MemoryCalls::map_gpa(&mut t, pre(), 1, 0, 0x10, READ_WRITE, false).0,
