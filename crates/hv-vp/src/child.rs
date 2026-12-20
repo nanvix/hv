@@ -66,10 +66,12 @@ use crate::apic::halt::{Halt, Waiting, hold};
 use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::plan::plan_take;
 #[cfg(verus_keep_ghost)]
-use crate::apic::plan::spec::{plans, vlapic_regs_wf};
+use crate::apic::plan::spec::{plans, tied_view, vlapic_regs_wf};
 #[cfg(verus_keep_ghost)]
 use crate::apic::shut::spec::unhalted;
 use crate::apic::timer::{rearms, reported};
+#[cfg(verus_keep_ghost)]
+use crate::apic::untake::spec::{takes_back, untakes};
 use crate::apic::untake::untake;
 use crate::apic::{LocalCell, LocalPred};
 use crate::directory::events::Entry;
@@ -533,6 +535,102 @@ pub proof fn accessed<B: ControlBlock>(accessed: Accessed<B>)
 {
 }
 
+/// What a stage B VP's run took back into its APIC side (T5), for the proofs: the NMI or the
+/// vLAPIC's vector that an exit's handling displaced (`injection`), the VMM's event that it pends
+/// again (`event`), the PIC's vector that the entry carried (`carried`, `Pic::carried`), and the
+/// entries of the VP's history that the take-back's hold found and wrote (`apic::untake`), with the
+/// instance of the history of the lock that it held (`inst`), and the VP whose lock it is (`vp`).
+pub struct Untaken {
+    pub injection: Injection,
+    pub event: hv_spec::state::Event,
+    pub carried: Option<u8>,
+    pub found: LocalHistory::history,
+    pub left: LocalHistory::history,
+    pub inst: vstd::tokens::InstanceId,
+    pub vp: hv_spec::prim::VpRef,
+}
+
+impl Untaken {
+    /// The take-back is hv-spec's `Step::Untake` on the VP's model (`Record::view_b`), through
+    /// `switch::stage_b::untake::lemma_untake_b`: its entries are one write of its lock's history,
+    /// from a tied side, with a vLAPIC as hv-vlapic's always is, to the side that
+    /// `apic::untake::spec::untakes` gives; the event is the VMM's, with the injection's vector
+    /// (`apic::untake::spec::takes_back`); and the injection isn't the PIC's vector that the entry
+    /// carried, which goes back to the run page instead (`PicBack`).
+    pub open spec fn ok(self) -> bool {
+        &&& self.found.instance_id() == self.inst
+        &&& self.left.instance_id() == self.inst
+        &&& self.left.key() == self.found.key() + 1
+        &&& self.found.value() is None <==> self.left.value() is None
+        &&& self.found.value() matches Some(f) ==> {
+            &&& tied_view(f)
+            &&& vlapic_regs_wf(f)
+            &&& self.left.value() == Some(untakes(f, self.event))
+        }
+        &&& takes_back(self.injection, self.event)
+        &&& self.event.source is Vmm
+        &&& !spec_is_pic(Some(self.injection), self.carried)
+    }
+}
+
+/// Right after a stage B VP's take-back of a displaced NMI or vLAPIC vector (`give_back`), for the
+/// proofs (T5): the hold took it back as `untaken` says (`Untaken::ok`), which is hv-spec's
+/// `Step::Untake` on the VP's model (`switch::stage_b::untake::lemma_untake_b`). Like `accessed`,
+/// it only requires, and it does nothing, and it isn't one of `Host`'s hooks, for `accessed`'s
+/// reason.
+pub proof fn untaken(untaken: Untaken)
+    requires
+        untaken.ok(),
+{
+}
+
+/// What a stage B VP's run did with the PIC's vector that an entry carried once an exit's handling
+/// ended (`Pic::handled`), for the proofs (T5): the run page's vector before (`left`) and after
+/// (`back`), the PIC's vector that the entry carried (`carried`), the delivery that the entry held
+/// back (`held`), the one that the exit cut short (`interrupted`), and the one to redo that the
+/// handling left (`redo`).
+pub struct PicBack {
+    pub left: Option<u8>,
+    pub carried: Option<u8>,
+    pub held: Option<Injection>,
+    pub interrupted: Option<Injection>,
+    pub redo: Option<Injection>,
+    pub back: Option<u8>,
+}
+
+impl PicBack {
+    /// The handling displaced the PIC's delivery that the entry carried: the entry held it back, or
+    /// the exit cut it short, and it isn't the delivery to redo.
+    pub open spec fn displaced(self) -> bool {
+        &&& !spec_is_pic(self.redo, self.carried)
+        &&& spec_is_pic(self.held, self.carried) || spec_is_pic(self.interrupted, self.carried)
+    }
+
+    /// Both vectors are from 16, and the run page's vector changes only to the one that the entry
+    /// carried, where the handling displaced its delivery and the page held none, or the same
+    /// one: hv-spec's `Step::Untake` of the PIC's event, which puts it back only as the VP's only
+    /// one (`pic_lone`). A vector that the VMM left there makes the displaced one lost, which is no
+    /// step at all (`switch::stage_b::untake::lemma_pic_back_b`).
+    pub open spec fn ok(self) -> bool {
+        &&& self.left matches Some(v) ==> 16 <= v
+        &&& self.carried matches Some(v) ==> 16 <= v
+        &&& self.back == if self.displaced() && (self.left is None || self.left == self.carried) {
+            self.carried
+        } else {
+            self.left
+        }
+    }
+}
+
+/// Right after a stage B VP's run handled an exit, for the proofs (T5): the PIC's vector that the
+/// entry carried went back to the run page as `back` says (`PicBack::ok`), with no write of the
+/// VP's history. Like `untaken`, it only requires, and it does nothing.
+pub proof fn pic_back(back: PicBack)
+    requires
+        back.ok(),
+{
+}
+
 /// What hv did with an exit that it handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
@@ -976,7 +1074,9 @@ fn vmm_interrupt(windows: Windows, cr8: u8) -> bool {
 /// A stage B VP's PIC vectors, as its run keeps them from entry to entry (`run`): the one that the
 /// run page holds, untaken (`left`), and the PIC's vector of the VP's delivery, if that delivery is
 /// the PIC's (`carried`): the one to redo, or the one that the entry injects or holds back, which
-/// sets a delivery that an exit cuts short or displaces apart from the vLAPIC's.
+/// sets a delivery that an exit cuts short or displaces apart from the vLAPIC's. Before each plan,
+/// `carried` is the delivery to redo's vector as the record marks it the PIC's (`spec_pic_of`),
+/// which the VP's PIC origin reads too (`switch::stage_b::untake::lemma_origin_b`).
 struct Pic {
     left: Option<u8>,
     carried: Option<u8>,
@@ -997,7 +1097,8 @@ impl Pic {
     /// is lost, as hardware loses an external interrupt whose delivery faults, and hv-spec forces no
     /// `Untake`. Then the VP's delivery is the PIC's only if it's the one to redo. So the run page's
     /// vector changes only when the page held none, and then to the one that the entry carried, from
-    /// 16 (`Pic::wf`): a vector goes back only as the page's only one.
+    /// 16 (`Pic::wf`): a vector goes back only as the page's only one. It states what it did, for
+    /// the proofs (`pic_back`).
     fn handled(
         self,
         held: Option<Injection>,
@@ -1009,8 +1110,15 @@ impl Pic {
         ensures
             r.wf(),
             r.left == self.left || (self.left is None && r.left == self.carried),
+            r.carried == if spec_is_pic(redo, self.carried) {
+                self.carried
+            } else {
+                None
+            },
+            r.carried == spec_pic_of(redo, r.carried is Some),
     {
-        if is_pic(redo, self.carried) {
+        let ghost before = self;
+        let r = if is_pic(redo, self.carried) {
             self
         } else if is_pic(held, self.carried) || is_pic(interrupted, self.carried) {
             let free = match (self.left, self.carried) {
@@ -1028,7 +1136,33 @@ impl Pic {
             }
         } else {
             Pic { left: self.left, carried: None }
+        };
+        proof {
+            reveal(spec_is_pic);
+            reveal(spec_pic_of);
+            pic_back(
+                PicBack {
+                    left: before.left,
+                    carried: before.carried,
+                    held,
+                    interrupted,
+                    redo,
+                    back: r.left,
+                },
+            );
         }
+        r
+    }
+}
+
+/// `pic_of`'s value: the vector of delivery `e`, an external interrupt from 16 to 255, if `pic`
+/// says that it's the PIC's. It's opaque, so that `run`, which keeps it as its PIC vector's tie to
+/// the record, doesn't unfold it.
+#[verifier::opaque]
+pub open spec fn spec_pic_of(e: Option<Injection>, pic: bool) -> Option<u8> {
+    match e {
+        Some(Injection::Interrupt { vector }) if pic && vector >= 16 => Some(vector),
+        _ => None,
     }
 }
 
@@ -1036,11 +1170,25 @@ impl Pic {
 /// PIC's.
 fn pic_of(e: Option<Injection>, pic: bool) -> (r: Option<u8>)
     ensures
+        r == spec_pic_of(e, pic),
         r matches Some(v) ==> 16 <= v,
 {
+    proof {
+        reveal(spec_pic_of);
+    }
     match e {
         Some(Injection::Interrupt { vector }) if pic && vector >= 16 => Some(vector),
         _ => None,
+    }
+}
+
+/// `is_pic`'s value: delivery `e` is the PIC's vector that the entry carried. It's opaque, as
+/// `spec_pic_of` is.
+#[verifier::opaque]
+pub open spec fn spec_is_pic(e: Option<Injection>, carried: Option<u8>) -> bool {
+    match (e, carried) {
+        (Some(Injection::Interrupt { vector }), Some(v)) => vector == v,
+        _ => false,
     }
 }
 
@@ -1048,7 +1196,13 @@ fn pic_of(e: Option<Injection>, pic: bool) -> (r: Option<u8>)
 /// it: while `carried` is `Some(v)`, the PIC's `v` is the VP's only external interrupt in delivery,
 /// since an entry makes one delivery, and the guest's own external interrupts exit to hv rather
 /// than reach its IDT.
-fn is_pic(e: Option<Injection>, carried: Option<u8>) -> bool {
+fn is_pic(e: Option<Injection>, carried: Option<u8>) -> (r: bool)
+    ensures
+        r == spec_is_pic(e, carried),
+{
+    proof {
+        reveal(spec_is_pic);
+    }
     match (e, carried) {
         (Some(Injection::Interrupt { vector }), Some(v)) => vector == v,
         _ => false,
@@ -1059,8 +1213,9 @@ fn is_pic(e: Option<Injection>, carried: Option<u8>) -> bool {
 /// exit's handling displaces before the VP ran any of its handler (hv-spec's `Step::Untake`): into
 /// the host's set for a stage A VP. For a stage B VP (`apic`), any event but the PIC's vector that
 /// the entry carried (`carried`) goes into the VP's APIC side, on the dispatch's bus
-/// (`apic::untake`), as its VMM's, a source that hv-spec permits at every child's VP; the PIC's
-/// goes back to the run page once the handling ends (`Pic::handled`).
+/// (`apic::untake`), as its VMM's, a source that hv-spec permits at every child's VP, and the run
+/// states what it took back, for the proofs (`untaken`); the PIC's goes back to the run page once
+/// the handling ends (`Pic::handled`).
 fn give_back<B: ControlBlock, H: Host<B>>(
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
@@ -1075,17 +1230,27 @@ fn give_back<B: ControlBlock, H: Host<B>>(
         host.assert(e);
     } else if !is_pic(Some(e), carried) {
         let (lock, instance) = bus.local();
-        let ghost vector = match e {
-            Injection::Interrupt { vector } => vector as nat,
-            _ => 2,
+        let ghost event = hv_spec::state::Event {
+            source: hv_spec::state::IrqSource::Vmm,
+            vector: match e {
+                Injection::Interrupt { vector } => vector as nat,
+                _ => 2,
+            },
         };
-        untake(
-            lock,
-            instance,
-            bus.seal(),
-            Ghost(hv_spec::state::Event { source: hv_spec::state::IrqSource::Vmm, vector }),
-            e,
-        );
+        let Tracked(entries) = untake(lock, instance, bus.seal(), Ghost(event), e);
+        proof {
+            untaken(
+                Untaken {
+                    injection: e,
+                    event,
+                    carried,
+                    found: entries.0,
+                    left: entries.1,
+                    inst: instance@.id(),
+                    vp: lock.pred().vp,
+                },
+            );
+        }
     }
 }
 
@@ -2710,6 +2875,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 old(rec).limits.features,
             ),
             pic.wf(),
+            pic.carried == spec_pic_of(rec.redo, rec.redo_pic),
         decreases HANDLED_LIMIT - handled,
     {
         let root = rec.block.nested_root();

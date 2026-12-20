@@ -257,16 +257,17 @@ pub proof fn lemma_fault_alike(
 /// hv's order differs in one place from the placement that hv-spec's `exit::untake` describes: the
 /// access's hold comes before the take-backs (`apic::untake`) that its exit's handling makes, while
 /// `exit::untake` places `Step::Untake` right before the exit's step. hv's order is still a run of
-/// the model, since the step relation doesn't order the two (`system::next`), and `exit::untake`
-/// needs only the VP still running on the CPU. Only an access that faults gives anything back,
-/// since its #GP goes first, and a fault keeps the VP running and writes none of the vLAPIC's
-/// names. After any other access, the run gives nothing back: its exit is an instruction's, which
-/// interrupts no delivery (VMX's IDT-vectoring information and SVM's EXITINTINFO are valid only for
-/// an exit during an event's delivery), and with none interrupted, `child::keep` keeps the delivery
-/// that the entry held. Putting the take-back first instead would also need world-switch's
-/// `exit::cr8_source` and `exit::msr_refused`, which the model leaves opaque, not to read the
-/// vLAPIC's names that the take-back changes; the vLAPIC's own state doesn't decide a fault
-/// (`lemma_fault_alike`).
+/// the model, since the step relation doesn't order the two (`system::next`), and of its placement,
+/// `exit::untake` needs only the VP still running on the CPU: its other conditions, a permitted
+/// source and, for the PIC's event, `pic_lone`, don't depend on it. Only an access that faults
+/// gives anything back, since its #GP goes first, and a fault keeps the VP running and writes none
+/// of the vLAPIC's names or its events. After any other access, the run gives nothing back: its
+/// exit is an instruction's, which interrupts no delivery (VMX's IDT-vectoring information and
+/// SVM's EXITINTINFO are valid only for an exit during an event's delivery), and with none
+/// interrupted, `child::keep` keeps the delivery that the entry held. Putting the take-back first
+/// instead would also need world-switch's `exit::cr8_source` and `exit::msr_refused`, which the
+/// model leaves opaque, not to read the vLAPIC's names that the take-back changes; the vLAPIC's
+/// own state doesn't decide a fault (`lemma_fault_alike`).
 pub proof fn lemma_access_b<B: ControlBlock>(
     s: State,
     cpu: CpuId,
