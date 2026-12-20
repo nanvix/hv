@@ -59,17 +59,10 @@ pub fn last(args: fmt::Arguments, clean: bool) -> ! {
     exit(clean)
 }
 
-/// Frees COM1 if CPU `cpu` held it, as when an exception or a panic cut its line short, and says
-/// whether it did.
-pub fn free(cpu: usize) -> bool {
-    HOLDER
-        .compare_exchange(cpu + 1, 0, Release, Relaxed)
-        .is_ok()
-}
-
-/// Frees COM1 if CPU `cpu` held it, and ends the line that it cut short.
+/// Frees COM1 if CPU `cpu` held it, as when a panic cut its line short, and ends that line.
 pub fn release(cpu: usize) {
-    if free(cpu) {
+    let me = cpu + 1;
+    if HOLDER.compare_exchange(me, 0, Release, Relaxed).is_ok() {
         line(format_args!(""));
     }
 }

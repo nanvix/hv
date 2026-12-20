@@ -7,7 +7,6 @@
 //! word that still differs after 100 ms counts as lasting, as a write would leave it.
 
 use core::arch::asm;
-use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::Relaxed;
 use core::{array, fmt, ptr};
 
@@ -20,9 +19,6 @@ const COPY: u64 = 0x0200_0000;
 /// How long the re-reads go on, in milliseconds.
 const SETTLE_MS: u64 = 100;
 
-/// Whether CPU 1 is yet to inject a transient mismatch and an exception (`inject`).
-pub static INJECT: AtomicBool = AtomicBool::new(false);
-
 unsafe extern "C" {
     static __text_start: u8;
     static __text_end: u8;
@@ -34,15 +30,8 @@ fn text() -> (*const u64, usize) {
     (start.cast(), (end as usize - start as usize) / 8)
 }
 
-/// Where the copy holds the text's byte at `address`, if the text holds it.
-pub fn copy_of(address: u64) -> Option<u64> {
-    let (start, words) = text();
-    let offset = address.checked_sub(start as u64)?;
-    (offset < 8 * words as u64).then_some(COPY + offset)
-}
-
 /// Word `index` at `base`, read with one MOV. The compiler can't skip it or merge it with another
-/// read, and an aligned MOV is atomic, as the self-test's write is, so the two can't race.
+/// read, and an aligned MOV is atomic, so no write to the word can race it.
 fn word(base: *const u64, index: usize) -> u64 {
     let value: u64;
     // SAFETY: the callers' bases are the text and its copy, whole pages of RAM that the page tables
@@ -52,15 +41,6 @@ fn word(base: *const u64, index: usize) -> u64 {
             options(nostack, preserves_flags, readonly));
     }
     value
-}
-
-/// Writes `value` to the word at `target` with one MOV, which the checks' reads can't race.
-fn write(target: *mut u64, value: u64) {
-    // SAFETY: the only caller's target is a word of the copy, which only the checks read.
-    unsafe {
-        asm!("mov qword ptr [{}], {}", in(reg) target, in(reg) value,
-            options(nostack, preserves_flags));
-    }
 }
 
 /// The copy's word `index`.
@@ -132,23 +112,6 @@ pub fn l1_text(cpu: usize) {
     }
     STATS[cpu].passes.fetch_add(1, Relaxed);
     STATS[cpu].words.fetch_add((words - from) as u64, Relaxed);
-}
-
-/// The self-test that `inject` on the command line asks for, on CPU 1, once, 2 seconds in: a word
-/// of the text's copy holds other bytes for a millisecond, which the other CPUs' checks report as
-/// the copy's wrong read, and then a UD2, which the exception's report shows.
-pub fn inject(cpu: usize) {
-    if cpu != 1 || !INJECT.swap(false, Relaxed) {
-        return;
-    }
-    time::wait(time::ms(2000));
-    let target = (COPY as *mut u64).wrapping_add(64);
-    let value = word(target, 0);
-    write(target, !value);
-    time::wait(time::ms(1));
-    write(target, value);
-    // SAFETY: the UD2's exception starts the CPU's checks again.
-    unsafe { asm!("ud2", options(nomem, nostack)) };
 }
 
 /// What the re-reads of a word that read otherwise found.
