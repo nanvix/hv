@@ -486,6 +486,39 @@ fn set_vp_cpuid_refuses_malformed_or_duplicate_entries_and_features_that_hv_cann
 }
 
 #[test]
+fn set_vp_cpuid_takes_the_tsc_deadline_mode_only_in_a_stage_b_child() {
+    let mut t = table_with(3, true);
+    assert_eq!(create(&mut t, false), Ok(1));
+    assert_eq!(create(&mut t, true), Ok(2));
+    MemoryCalls::begin_reps(&mut t, pre());
+    for frame in 0x50..0x58 {
+        assert_eq!(MemoryCalls::deposit(&mut t, pre(), frame).0, Ok(()));
+    }
+    MemoryCalls::end_reps(&mut t, pre());
+    for (p, run_page) in [(1, [0x30, 0x31]), (2, [0x32, 0x33])] {
+        let vp = create_vp(p, 0, 0, run_page);
+        assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    }
+    // A leaf 1 entry for every subleaf with ECX `ecx`, for VP 0 of child `p`.
+    let leaf_1 = |p: u64, ecx: u32| {
+        let mut page = vp_cpuid(p, 0, 1, &[(1, 0, 0, 0, 0)]);
+        put(&mut page, 16 + 20, ecx.into(), 4);
+        page
+    };
+    // CPUID.01H:ECX's TSC-deadline mode, which the VP port takes whatever the child's stage.
+    let deadline = 1 << 24;
+    let refused = t.cpuid_call(pre(), &leaf_1(1, deadline)).0;
+    assert_eq!(refused, code::CPUID_FEATURE_VALIDATION_ERROR);
+    assert!(!t.directory().cpuid.contains_key(&(1, 0)));
+    assert_eq!(t.cpuid_call(pre(), &leaf_1(1, 0)).0, code::SUCCESS);
+    assert_eq!(t.cpuid_call(pre(), &leaf_1(2, deadline)).0, code::SUCCESS);
+    assert_eq!(
+        t.directory().cpuid[&(2, 0)][&(1, None)],
+        [0, 0, deadline, 0]
+    );
+}
+
+#[test]
 fn get_supported_cpuid_writes_16_bytes_of_results_per_query() {
     let t = table(1);
     let mut out = [0xff; PAGE_SIZE];

@@ -931,6 +931,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     hypercall-core. The root payloads' `world` case checks the refusal under hv, and that a VP whose table has them
     keeps its PKRU across dispatches, with XCR0[9] set and clear, where the CPUs have protection keys: on the KVM
     lane's Xeon 6975P-C runners (child-tests).
+  - SetVpCpuid takes leaf 1's TSC-deadline mode (CPUID.01H:ECX[24]) in a stage B partition, on every host, since the
+    timer is hv's own local APIC's, and refuses it with CPUID_FEATURE_VALIDATION_ERROR in stage A; GetSupportedCpuid
+    never reports it (`hypercall::vp::cpuid_allowed_in`, hv-abi's `LEAF_1_APIC`, #2685). The VP port's check takes it
+    whatever the stage, and hv-partition's SetVpCpuid refuses it in a stage A child. The root payloads' `stage_b`
+    case checks that hv takes it, where hv runs stage B partitions.
   - In a stage B partition, the model's SetVpState drops a VP's latched INIT and SIPI when it writes the VP's internal
     activity state, even to its current activity, or its `APIC` state, and keeps them through every other write,
     `ApicBase`'s included (`hypercall::vp::unlatched`, `lemma_set_state_latches`, #2042). hv-partition refines the

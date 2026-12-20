@@ -47,7 +47,8 @@ use hv_spec::exit::keeps_page;
 use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::partition::in_setup;
 use hv_spec::hypercall::vp::{
-    cpuid_allowed, idle_child_vp, max_vps, page_regs_valid, pkru_saved, tsc_register, values_valid,
+    cpuid_allowed_in, idle_child_vp, max_vps, page_regs_valid, pkru_saved, tsc_register,
+    values_valid,
 };
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::invariant::inv;
@@ -176,11 +177,20 @@ pub(super) proof fn lemma_cpuid_refused(
             Reason::State => s.is_child(v.partition)
                 && s.partitions[v.partition].phase is Finalized,
             Reason::VpIndex => in_setup(s, v.partition) && !s.has_vp(v),
-            Reason::Cpuid => exists|key: CpuidKey| #[trigger]
-                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf != 0xd,
-            Reason::CpuidXsave => (exists|key: CpuidKey| #[trigger]
-                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf == 0xd) || (
-            s.has_vp(v) && !pkru_saved(s.vp(v).cpuid.union_prefer_right(table))),
+            Reason::Cpuid => s.is_child(v.partition) && exists|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed_in(
+                    s.partitions[v.partition].apic,
+                    key,
+                    table[key],
+                ) && key.leaf != 0xd,
+            Reason::CpuidXsave => (s.is_child(v.partition) && exists|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed_in(
+                    s.partitions[v.partition].apic,
+                    key,
+                    table[key],
+                ) && key.leaf == 0xd) || (s.has_vp(v) && !pkru_saved(
+                s.vp(v).cpuid.union_prefer_right(table),
+            )),
             _ => false,
         },
     ensures
@@ -192,13 +202,14 @@ pub(super) proof fn lemma_cpuid_refused(
 {
     if let Err(Error::Invalid(reason)) = r {
         let call = Call::SetVpCpuid { vp: v, entries: table };
+        let apic = s.partitions[v.partition].apic;
         assert(call->entries == table);
         if (reason is Cpuid || reason is CpuidXsave) && exists|key: CpuidKey| #[trigger]
-            table.contains_key(key) && !cpuid_allowed(key, table[key]) && (key.leaf == 0xd
+            table.contains_key(key) && !cpuid_allowed_in(apic, key, table[key]) && (key.leaf == 0xd
                 <==> reason is CpuidXsave) {
             let key = choose|key: CpuidKey| #[trigger]
-                table.contains_key(key) && !cpuid_allowed(key, table[key]) && (key.leaf == 0xd
-                    <==> reason is CpuidXsave);
+                table.contains_key(key) && !cpuid_allowed_in(apic, key, table[key]) && (key.leaf
+                    == 0xd <==> reason is CpuidXsave);
             assert(call->entries.contains_key(key));
         }
         assert(refused(s, call, reason));

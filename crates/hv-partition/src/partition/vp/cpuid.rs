@@ -10,8 +10,13 @@ use super::*;
 #[cfg(verus_only)]
 use crate::ports::spec::cpuid_of;
 use crate::ports::vps::CpuidEntry;
+use hv_abi_verus::policy::LEAF_1_APIC;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{cpuid_allowed, pkru_saved, set_cpuid};
+use hv_spec::abi;
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::proofs::cpuid::lemma_cpuid_allowed_in;
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_allowed_in, pkru_saved, set_cpuid};
 #[cfg(verus_only)]
 use hv_spec::state::CpuidKey;
 
@@ -66,10 +71,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// SetVpCpuid: merges `entries`, whose keys are distinct, into the CPUID table of VP `index` of
     /// child `p`, which is in setup; an entry replaces the table's for its key. hv must accept each
     /// entry: any results in the hypervisor leaves, which the VMM emulates, and elsewhere only
-    /// features that hv can virtualize. The merged table must also keep the VP's PKRU: it may report
-    /// protection keys only with XSAVE's PKRU component (`pkru_saved`), and otherwise the call fails
-    /// as an XSAVE entry would. The table is in pool frames, so the call may fail with
-    /// InsufficientMemory, and the root then deposits more and calls again.
+    /// features that hv can virtualize, those of its own local APIC only in a stage B child. The
+    /// merged table must also keep the VP's PKRU: it may report protection keys only with XSAVE's
+    /// PKRU component (`pkru_saved`), and otherwise the call fails as an XSAVE entry would. The
+    /// table is in pool frames, so the call may fail with InsufficientMemory, and the root then
+    /// deposits more and calls again.
     pub fn set_vp_cpuid(
         &mut self,
         p: u64,
@@ -90,6 +96,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             crate::partition::o1::call::kept(*final(self), *old(self)),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
+                let apic = pre@.partitions[p as nat].apic;
                 let table = cpuid_of(entries@);
                 let call = Call::SetVpCpuid { vp: v, entries: table };
                 match r.0 {
@@ -107,10 +114,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                                 && pre@.partitions[p as nat].phase is Finalized,
                             Reason::VpIndex => in_setup(pre@, p as nat) && !pre@.has_vp(v),
                             Reason::Cpuid => exists|key: CpuidKey| #[trigger]
-                                table.contains_key(key) && !cpuid_allowed(key, table[key])
+                                table.contains_key(key) && !cpuid_allowed_in(apic, key, table[key])
                                     && key.leaf != 0xd,
                             Reason::CpuidXsave => (exists|key: CpuidKey| #[trigger]
-                                table.contains_key(key) && !cpuid_allowed(key, table[key])
+                                table.contains_key(key) && !cpuid_allowed_in(apic, key, table[key])
                                     && key.leaf == 0xd) || (pre@.has_vp(v) && !pkru_saved(
                                 pre@.vp(v).cpuid.union_prefer_right(table),
                             )),
@@ -119,7 +126,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& reason is Cpuid || reason is CpuidXsave ==> {
                             &&& in_setup(pre@, p as nat)
                             &&& pre@.has_vp(v)
-                            &&& reason == spec::cpuid_reason(entries@, 0)
+                            &&& reason == spec::cpuid_reason(apic, entries@, 0)
                         }
                     },
                 }
@@ -138,11 +145,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(pre@.partitions[p as nat] == self.child_view(p as nat));
         }
+        let apic = self.child_at(i).apic;
         if !self.vps.exists(i as u16, index) {
             return (Err(Error::Invalid(Reason::VpIndex)), pre);
         }
         proof {
             assert(in_setup(pre@, p as nat) && pre@.has_vp(v));
+            assert(apic == pre@.partitions[p as nat].apic);
         }
         let mut k: usize = 0;
         while k < entries.len()
@@ -153,6 +162,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 table == cpuid_of(entries@),
                 in_setup(pre@, p as nat),
                 pre@.has_vp(v),
+                apic == pre@.partitions[p as nat].apic,
                 forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
                     cpuid_allowed(key, result) == V::cpuid_allowed(key, result),
                 forall|a: int, b: int|
@@ -160,17 +170,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     0 <= a < b < entries@.len() ==> entries@[a]@.0 != entries@[b]@.0,
                 forall|j: int|
                     #![trigger entries@[j]]
-                    0 <= j < k ==> V::cpuid_allowed(entries@[j]@.0, entries@[j]@.1),
+                    0 <= j < k ==> cpuid_allowed_in(apic, entries@[j]@.0, entries@[j]@.1),
             decreases entries@.len() - k,
         {
             let entry = entries[k];
-            if !self.vps.allowed(entry) {
+            proof {
+                lemma_cpuid_allowed_in(apic, entry@.0, entry@.1);
+            }
+            if !self.vps.allowed(entry) || !apic && has_apic_features(entry) {
                 proof {
                     proofs::lemma_cpuid_of_entry(entries@, k as int);
                     let key = entries@[k as int]@.0;
                     assert(entry == entries@[k as int]);
                     proofs::lemma_cpuid_refused(pre@, v, table, key);
-                    proofs::lemma_cpuid_reason(entries@, k as nat);
+                    proofs::lemma_cpuid_reason(apic, entries@, k as nat);
                 }
                 if entry.leaf == 0xd {
                     return (Err(Error::Invalid(Reason::CpuidXsave)), pre);
@@ -180,17 +193,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             k += 1;
         }
         proof {
-            assert forall|key: CpuidKey| #[trigger] table.contains_key(key) implies cpuid_allowed(
-                key,
-                table[key],
-            ) by {
-                let j = proofs::lemma_cpuid_of_key(entries@, key);
-            }
+            proofs::lemma_cpuid_accepted(apic, entries@);
             assert(pre@.vp(v) == self.vps.vps(i as nat)[index as nat]);
         }
         if !self.vps.keeps_pkru(i as u16, index, entries) {
             proof {
-                proofs::lemma_cpuid_reason(entries@, entries@.len());
+                proofs::lemma_cpuid_reason(apic, entries@, entries@.len());
             }
             return (Err(Error::Invalid(Reason::CpuidXsave)), pre);
         }
@@ -210,6 +218,25 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
         }
     }
+}
+
+/// Whether CPUID entry `entry` sets a feature of hv's own local APIC (hv-spec's
+/// `abi::has_apic_features`): hv-abi's `LEAF_1_APIC`, TSC-deadline mode, for leaf 1, which only a
+/// stage B child's VPs have.
+fn has_apic_features(entry: CpuidEntry) -> (r: bool)
+    ensures
+        r == abi::has_apic_features(entry@.0, entry@.1),
+{
+    proof {
+        reveal(abi::has_apic_features);
+    }
+    let apic = if entry.leaf == 1 {
+        LEAF_1_APIC
+    } else {
+        [0, 0, 0, 0]
+    };
+    let r = entry.result;
+    r[0] & apic[0] != 0 || r[1] & apic[1] != 0 || r[2] & apic[2] != 0 || r[3] & apic[3] != 0
 }
 
 } // verus!
