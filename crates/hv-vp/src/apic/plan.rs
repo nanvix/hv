@@ -153,10 +153,6 @@ pub fn plan_take(
         return (None, Tracked((start, start, after)));
     }
     let ghost (first, found) = (l, view_of(Some(l))->Some_0);
-    proof {
-        l.vlapic.lemma_wf();
-        l.vlapic.lemma_ids();
-    }
     let tracked mut before = start;
     let expired = match tsc {
         Some(t) => l.vlapic.expire(t),
