@@ -114,6 +114,7 @@ impl<
                 Scanned {
                     holds: holds_of(vps, p as nat, q, t),
                     took: took_of(vps, p as nat, q, t),
+                    order: t.order,
                 },
             ),
         )

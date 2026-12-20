@@ -135,7 +135,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// with the outcome's wake set and empty destination. A lowest-priority scan's receiver is the
     /// VP that it stopped at, or, if none took the interrupt, the first that it named, whose hold
     /// dropped it. A named VP that it passed over took no receipt of hv-spec's, and its hold left it
-    /// as it was.
+    /// as it was. Its holds sit at their positions in its order.
     pub(in crate::vps) proof fn lemma_scanned(&self, p: u16, q: PortRequest, t: Scan, out: Outcome)
         requires
             self.wf(),
@@ -152,6 +152,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 Scanned {
                     holds: holds_of(self.vps_of(p as nat), p as nat, q, t),
                     took: took_of(self.vps_of(p as nat), p as nat, q, t),
+                    order: t.order,
                 },
                 out,
             ),
@@ -227,6 +228,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             assert(t.holds.contains_key(i));
         }
         assert(m.run(n, members, h, took));
+        // Each hold at its position in the scan's order.
+        let held = holds_of(vps, n, q, t);
+        assert forall|k: int|
+            #![trigger t.order[k]]
+            0 <= k < t.order.len() implies held.contains_key(t.order[k]) && held[t.order[k]].at
+            == k by {
+            assert(t.holds.contains_key(t.order[k]));
+        }
+        assert forall|i: VpIndex| #[trigger] held.contains_key(i) implies held[i].at < t.order.len()
+            && t.order[held[i].at as int] == i by {
+            assert(t.holds.contains_key(i));
+        }
         // What the scan returns: the wake set and the empty destination.
         assert forall|i: int| 0 <= i < MAX_VPS implies #[trigger] bits(out.wake)[i] == flags(
             wakes(h, took),

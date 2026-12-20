@@ -57,10 +57,12 @@ pub ghost struct Hold {
 }
 
 /// A finalized scan in hv-spec's terms: its holds, by VP index, and the receipts that hv-spec's
-/// receivers took (`Request::receivers`), by VP index.
+/// receivers took (`Request::receivers`), by VP index, and the VPs that it held, by index, in the
+/// order of their holds.
 pub ghost struct Scanned {
     pub holds: Map<VpIndex, Hold>,
     pub took: Map<VpIndex, (nat, Receipt)>,
+    pub order: Seq<VpIndex>,
 }
 
 /// Holds `holds` as hv-spec's.
@@ -74,6 +76,8 @@ pub open spec fn model(holds: Map<VpIndex, Hold>) -> Map<VpIndex, scan::Hold> {
 /// Scan `s` of child `p`, whose VPs' views were `vps`, for valid request `q`, with outcome `out`:
 /// a run of hv-spec's call over the views' VPs (`Request::run`), each of whose holds found the VP
 /// that its view settles to (`settles`), with the run's wake set (`wakes`) and empty destination.
+/// Each hold sits at its position in the scan's order, from the first, as hv-spec's walk visits
+/// the holds (`Request::walk`).
 pub open spec fn scanned(
     vps: Map<VpIndex, Vp>,
     p: nat,
@@ -82,6 +86,12 @@ pub open spec fn scanned(
     out: Outcome,
 ) -> bool {
     &&& q@.run(p, vps.dom(), model(s.holds), s.took)
+    &&& forall|k: int|
+        #![trigger s.order[k]]
+        0 <= k < s.order.len() ==> s.holds.contains_key(s.order[k]) && s.holds[s.order[k]].at == k
+    &&& forall|i: VpIndex| #[trigger]
+        s.holds.contains_key(i) ==> s.holds[i].at < s.order.len() && s.order[s.holds[i].at as int]
+            == i
     &&& forall|i: VpIndex| #[trigger]
         s.holds.contains_key(i) ==> settles(vps[i], s.holds[i].before, p)
     &&& bits(out.wake) == flags(wakes(model(s.holds), s.took), MAX_VPS as nat)
