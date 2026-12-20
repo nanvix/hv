@@ -12,7 +12,7 @@ use hv_spec::prim::VpRef;
 
 use super::{Access, Outcome};
 use crate::apic::history::LocalView;
-use crate::apic::plan::spec::tied_view;
+use crate::apic::plan::spec::{tied_view, vlapic_regs_wf};
 
 verus! {
 
@@ -41,7 +41,12 @@ pub open spec fn result_of(o: Outcome, base: u64, apic: Apic, deadline: u64) -> 
 /// `width`, found the VP's APIC side `found` and left it `after`, both tied, with outcome `o`, as
 /// hv-spec's `Exit::Apic` has it: the vLAPIC allows the result (`exit::apic_allows`); a write
 /// leaves the vLAPIC as its result says, and the events that a write leaves (`exit::apic_events`);
-/// and a read or a fault leaves the side as it was.
+/// and a read or a fault leaves the side as it was. The found side's vLAPIC is as hv-vlapic's
+/// always is (`vlapic_regs_wf`), so that hv-spec's model of the VP reads it
+/// (`switch::stage_b::side::lemma_apic_of_b`). It's opaque, so that the run's access
+/// (`child::vlapic_access`), which hands it on, doesn't unfold the vLAPIC's model: `super::apply`
+/// and `switch::stage_b::access` reveal it.
+#[verifier::opaque]
 pub open spec fn applies(
     found: LocalView,
     after: LocalView,
@@ -53,6 +58,7 @@ pub open spec fn applies(
 ) -> bool {
     let result = result_of(o, after.base, after.apic, after.deadline);
     &&& tied_view(found)
+    &&& vlapic_regs_wf(found)
     &&& tied_view(after)
     &&& !(o is Gone)
     &&& apic_allows(

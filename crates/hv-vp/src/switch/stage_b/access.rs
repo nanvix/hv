@@ -1,0 +1,340 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A stage B VP's access to its vLAPIC, as hv serves it (`child::Accessed`, `apic::access::apply`),
+//! is hv-spec's `Exit::Apic` on the VP's model (`Record::view_b`): from a state whose VP the model
+//! holds with the record as the access found it and the APIC side that the hold found
+//! (`super::side::models`), the vLAPIC allows the hold's result with the model's operand and
+//! physical-address width (`exit::vp_apic_allows`), and the step (`exit::apic_served`) leaves the
+//! VP as the model holds it with the side that the hold left, as far as the vLAPIC goes
+//! (`super::side::models_apic`): its registers of the vLAPIC's names, its pending events and its
+//! activity (`lemma_access_b`). The instruction's completion, which writes the VP's other
+//! registers, is hv-spec's `exit::msr_read`, `msr_written`, `msr_refused`, `cr8_read` and
+//! `cr8_written`, which the model leaves opaque for the run's refinement (#2231), as it leaves a
+//! MOV to CR8's operand (`exit::cr8_source`): the lemma takes that operand as hv reads it, and the
+//! record's CPUID limits as the model's table's, as the VP port keeps them
+//! (`vps::policy::spec::limits_ok`).
+
+use vstd::arithmetic::power2::lemma2_to64;
+use vstd::prelude::*;
+
+use hv_abi_verus::register::register_name as name;
+use hv_hwspec::lapic::access::{Apic, Effect, write_allows};
+use hv_hwspec::lapic::local::error_allows;
+use hv_hwspec::lapic::regs::x2apic_reg;
+use hv_spec::abi::apic::{
+    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_names, apic_of, base, deadline, irr,
+    vlapic_events, vlapic_names, written_regs,
+};
+use hv_spec::abi::reg;
+use hv_spec::abi::registers::physical_width;
+use hv_spec::exit as model;
+use hv_spec::exit::{
+    ApicAccess, ApicResult, apic_allows, apic_events, eoi_broadcast, send_errors, write_errors,
+    written_events, wrmsr_value,
+};
+use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
+use hv_spec::state::{Event, IrqSource, RunState, State, Vp};
+use hv_virt::block::ControlBlock;
+use hv_virt::guest::Reg;
+
+use super::lemma_view_b_regs;
+use super::side::{lemma_apic_of_b, lemma_vlapic_regs_wf, models, models_apic};
+use crate::apic::access::Access;
+use crate::apic::access::spec::{access_view, applies, result_of};
+use crate::apic::history::LocalView;
+use crate::apic::regs::spec::side_regs;
+use crate::child::Accessed;
+use crate::record::Record;
+use crate::root::spec::edx_eax;
+use crate::switch::spec::apic_msr as hv_apic_msr;
+use crate::switch::view::lemma_held;
+
+verus! {
+
+/// A write that the vLAPIC with APIC `a` allows (`exit::apic_allows`) keeps its x2APIC ID, which
+/// hv-spec's model of a stage B VP holds as `InitialApicId`, and which an access's completion keeps
+/// too (`exit::apic_regs`): a change of IA32_APIC_BASE's mode keeps both IDs, a write of
+/// IA32_TSC_DEADLINE or CR8 keeps the APIC's registers but the TPR, and an x2APIC register's write,
+/// its send and its error interrupt change neither ID.
+proof fn lemma_written_id(
+    a: Apic,
+    base: u64,
+    deadline: u64,
+    width: nat,
+    op: ApicAccess,
+    operand: u64,
+    result: ApicResult,
+)
+    requires
+        apic_allows(a, base, deadline, width, op, operand, result),
+        result is Written,
+    ensures
+        result->apic.x2apic_id == a.x2apic_id,
+{
+    if let ApicAccess::Write { msr } = op {
+        if msr != MSR_APIC_BASE && msr != MSR_TSC_DEADLINE {
+            let r = x2apic_reg(VERSION, msr as u32)->0;
+            let mid = choose|mid: Apic| #[trigger]
+                write_allows(a, mid, r, true, operand, result->effect) && write_errors(
+                    a.ints.errors,
+                    mid,
+                    result->effect,
+                    result->apic,
+                );
+            assert(mid.x2apic_id == a.x2apic_id);
+            if let Effect::Ipi(icr) = result->effect {
+                let sent = choose|sent: Apic|
+                    #![trigger error_allows(mid.ints.errors, sent, result->apic)]
+                    send_errors(mid, icr, sent) && error_allows(
+                        mid.ints.errors,
+                        sent,
+                        result->apic,
+                    );
+                assert(sent.x2apic_id == mid.x2apic_id);
+            }
+        }
+    }
+}
+
+/// The pending events that an access leaves (hv-spec's `exit::apic_events`) keep the PIC's event
+/// `p` apart from the vLAPIC's: the run page's vector, as the model has it, is no vector of the
+/// IRR.
+proof fn lemma_events_pic(events: Set<Event>, p: Event, result: ApicResult, v: VpRef)
+    requires
+        p.source is Pic,
+    ensures
+        apic_events(events.insert(p), result, v) == apic_events(events, result, v).insert(p),
+{
+    if result is Written && !eoi_broadcast(result) {
+        assert(vlapic_events(events.insert(p)) =~= vlapic_events(events));
+        assert(irr(events.insert(p)) =~= irr(events));
+        assert(written_events(events.insert(p), result->apic, v) =~= written_events(
+            events,
+            result->apic,
+            v,
+        ).insert(p));
+    }
+    assert(apic_events(events.insert(p), result, v) =~= apic_events(events, result, v).insert(p));
+}
+
+/// The value that a stage B VP's WRMSR writes, EDX:EAX, as hv reads it from the VP's record
+/// (`root::spec::edx_eax`), is the one that hv-spec reads from the VP's model
+/// (`exit::wrmsr_value`): the record holds RAX and RDX as the model has them, below the vLAPIC's
+/// names.
+proof fn lemma_wrmsr_b<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>)
+    ensures
+        edx_eax(rec.block.guest()) == wrmsr_value(rec.view_b(l, pic).regs) as u64,
+{
+    let v = rec.view_b(l, pic);
+    let (rax, rdx) = (name::RAX.0 as nat, name::RDX.0 as nat);
+    lemma_view_b_regs(rec, l, pic, rax);
+    lemma_view_b_regs(rec, l, pic, rdx);
+    lemma_held(rec, v.events, rax);
+    lemma_held(rec, v.events, rdx);
+    let g = rec.block.guest();
+    let (high, low) = (g.reg(Reg::Gpr(2)), g.reg(Reg::Gpr(0)));
+    let (h, w) = (high & 0xffff_ffff, low & 0xffff_ffff);
+    assert(h == high % 0x1_0000_0000 && w == low % 0x1_0000_0000) by (bit_vector)
+        requires
+            h == high & 0xffff_ffff,
+            w == low & 0xffff_ffff,
+    ;
+    assert(h < 0x1_0000_0000 && w < 0x1_0000_0000 && ((high & 0xffff_ffff) << 32u64) | (low
+        & 0xffff_ffff) == add(mul(h, 0x1_0000_0000), w)) by (bit_vector)
+        requires
+            h == high & 0xffff_ffff,
+            w == low & 0xffff_ffff,
+    ;
+    assert(add(mul(h, 0x1_0000_0000), w) == h * 0x1_0000_0000 + w);
+    lemma2_to64();
+}
+
+/// An MSR that hv serves as one of the APIC's (`switch::spec::apic_msr`) is one that hv-spec's
+/// `Exit::Apic` takes (`abi::apic::apic_msr`).
+proof fn lemma_apic_msr(msr: u32)
+    requires
+        hv_apic_msr(msr),
+    ensures
+        apic_msr(msr as nat),
+{
+}
+
+/// hv-spec's completion of a vLAPIC access (`exit::apic_regs`) leaves the registers of the
+/// vLAPIC's names as the access's result has them: a write's (`abi::apic::written_regs`), or those
+/// that the VP held. The completion's own writes are of the VP's other registers.
+proof fn lemma_served_names(regs: Regs, op: ApicAccess, result: ApicResult, info: model::ExitInfo)
+    ensures
+        model::apic_regs(regs, op, result, info).restrict(vlapic_names()) == match result {
+            ApicResult::Written { apic, base, deadline, .. } => written_regs(
+                regs,
+                apic,
+                base,
+                deadline,
+            ).restrict(vlapic_names()),
+            _ => regs.restrict(vlapic_names()),
+        },
+{
+    let n = vlapic_names();
+    let after = model::apic_regs(regs, op, result, info);
+    assert(apic_names().subset_of(n));
+    if let ApicResult::Written { apic, base, deadline, .. } = result {
+        assert(after.restrict(n) =~= written_regs(regs, apic, base, deadline).restrict(n));
+    } else {
+        assert(after.restrict(n) =~= regs.restrict(n));
+    }
+}
+
+/// A write of the vLAPIC of the model's registers with APIC side `f`, which leaves the side `l`,
+/// with the same x2APIC ID, leaves the model's registers with `l` (`abi::apic::written_regs`): it
+/// writes every name that the side holds, but the IRR's words, which the events hold, and
+/// `InitialApicId`, which the side's x2APIC ID gives.
+proof fn lemma_rewritten(regs: Regs, f: LocalView, l: LocalView)
+    requires
+        f.apic.x2apic_id == l.apic.x2apic_id,
+    ensures
+        written_regs(side_regs(regs, f), l.apic, l.base, l.deadline) == side_regs(regs, l),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    assert(!apic_names().contains(reg(name::INITIAL_APIC_ID)));
+    assert(written_regs(side_regs(regs, f), l.apic, l.base, l.deadline) =~= side_regs(regs, l));
+}
+
+/// The VP that a stage B VP's EOI broadcast stops (`exit::halt_stop`) is the VP that the access
+/// left, idle and with no window request: the CPU's root VP, which resumes, is another one.
+proof fn lemma_stopped(s: State, cpu: CpuId, vp: Vp, root: Regs)
+    requires
+        s.running(cpu).partition != ROOT,
+    ensures
+        model::halt_stop(s, cpu, vp, root).vp(s.running(cpu)) == (Vp {
+            run: RunState::Idle,
+            window: false,
+            ..vp
+        }),
+{
+}
+
+/// Whether the vLAPIC refuses an access with #GP (`exit::apic_allows`' `Fault`) doesn't depend on
+/// its APIC registers or its IA32_TSC_DEADLINE: only on IA32_APIC_BASE, whose mode an x2APIC
+/// register's access needs, on the access, its operand and the physical-address width. So a fault
+/// is allowed alike before and after a take-back of a delivery (hv-spec's `exit::untake`), which
+/// changes only the ISR and the pending events (`lemma_access_b`).
+pub proof fn lemma_fault_alike(
+    a: Apic,
+    b: Apic,
+    base: u64,
+    d: u64,
+    e: u64,
+    width: nat,
+    op: ApicAccess,
+    operand: u64,
+)
+    ensures
+        apic_allows(a, base, d, width, op, operand, ApicResult::Fault) == apic_allows(
+            b,
+            base,
+            e,
+            width,
+            op,
+            operand,
+            ApicResult::Fault,
+        ),
+{
+}
+
+/// A stage B VP's access to its vLAPIC, which its run served as `a` says (`child::Accessed::ok`)
+/// from APIC side `f`, the side that its hold found, and left as side `l`, is hv-spec's
+/// `Exit::Apic` with the access and the hold's result, in any state `s` whose VP `v`, which CPU
+/// `cpu` runs, the model holds with the record as the access found it and `f` (`models`), with any
+/// PIC vector `pic`, given that the record's CPUID limits are the model's table's, and that a MOV
+/// to CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`, which the
+/// model leaves opaque). The vLAPIC allows the result with the model's operand and physical-address
+/// width (`exit::vp_apic_allows`), and the step leaves VP `v` as the model holds it with `l`, as
+/// far as the vLAPIC goes (`models_apic`). An access whose hold found no APIC side
+/// (`Outcome::Gone`) ends the run as hv's own return instead, with the VP as it was.
+///
+/// hv's order differs from hv-spec's in one place: the access's hold comes before the take-backs
+/// (`apic::untake`) that its exit's handling makes, while hv-spec's `Step::Untake` comes right
+/// before the exit's step. The two orders give the same state. Only an access that faults
+/// displaces a delivery, since its #GP goes first, and a fault writes nothing and is allowed alike
+/// after the take-back (`lemma_fault_alike`). The run gives nothing back after any other access:
+/// its exit is an instruction's, which interrupts no delivery (VMX's IDT-vectoring information and
+/// SVM's EXITINTINFO are valid only for an exit during an event's delivery), and with none
+/// interrupted, `child::keep` keeps the delivery that the entry held.
+pub proof fn lemma_access_b<B: ControlBlock>(
+    s: State,
+    cpu: CpuId,
+    info: model::ExitInfo,
+    a: Accessed<B>,
+    pic: Option<u8>,
+)
+    requires
+        a.ok(),
+        a.found.value() is Some,
+        s.cpus.contains_key(cpu),
+        s.running(cpu) == a.vp,
+        a.vp.partition != ROOT,
+        s.partitions[a.vp.partition].apic,
+        models(s.vp(a.vp), a.rec, a.found.value()->Some_0, pic),
+        a.rec.limits.physical as nat == physical_width(s.vp(a.vp).cpuid),
+        a.access is Cr8Write ==> a.operand == model::cr8_source(s.vp(a.vp).regs, info),
+    ensures
+        ({
+            let l = a.left.value()->Some_0;
+            let op = access_view(a.access);
+            let result = result_of(a.outcome, l.base, l.apic, l.deadline);
+            let step = model::Exit::Apic { op, result };
+            let post = model::apic_served(s, cpu, step, op, result, info);
+            &&& model::vp_apic_allows(s.vp(a.vp), op, result, info)
+            &&& model::exit(s, post, cpu, step, info)
+            &&& models_apic(post.vp(a.vp), a.rec, l, pic)
+        }),
+{
+    let (v, x, rec) = (a.vp, s.vp(a.vp), a.rec);
+    let (f, l) = (a.found.value()->Some_0, a.left.value()->Some_0);
+    let op = access_view(a.access);
+    let result = result_of(a.outcome, l.base, l.apic, l.deadline);
+    let step = model::Exit::Apic { op, result };
+    let post = model::apic_served(s, cpu, step, op, result, info);
+    let regs = rec.view(x.events).regs;
+    reveal(applies);
+    lemma_vlapic_regs_wf(f);
+    lemma_apic_of_b(rec, f, pic);
+    assert(apic_of(x) == f.apic && base(x.regs) == f.base && deadline(x.regs) == f.deadline);
+    if !(a.access is Cr8Write) {
+        lemma_wrmsr_b(rec, f, pic);
+    }
+    assert(model::vp_apic_allows(x, op, result, info));
+    match a.access {
+        Access::Read(msr) => lemma_apic_msr(msr),
+        Access::Write(msr) => lemma_apic_msr(msr),
+        _ => {},
+    }
+    assert(model::exit(s, post, cpu, step, info));
+    let after = Vp {
+        regs: model::apic_regs(x.regs, op, result, info),
+        events: apic_events(x.events, result, v),
+        ..x
+    };
+    let m = rec.view_b(l, pic);
+    lemma_served_names(x.regs, op, result, info);
+    assert(x.regs == side_regs(regs, f));
+    if a.outcome is Written {
+        lemma_written_id(f.apic, f.base, f.deadline, a.width as nat, op, a.operand, result);
+        lemma_rewritten(regs, f, l);
+    }
+    assert(m.regs == side_regs(regs, l));
+    assert(after.regs.restrict(vlapic_names()) == m.regs.restrict(vlapic_names()));
+    if let Some(p) = pic {
+        lemma_events_pic(f.events, Event { source: IrqSource::Pic, vector: p as nat }, result, v);
+    }
+    assert(after.events == m.events);
+    if eoi_broadcast(result) {
+        let root = s.vp(VpRef { partition: ROOT, index: cpu }).regs;
+        let len = s.cpus[cpu].mode->vmcall_len;
+        lemma_stopped(s, cpu, after, model::dispatch_return(root, v, step, info, after.regs, len));
+    }
+}
+
+} // verus!
