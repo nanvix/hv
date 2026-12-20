@@ -19,7 +19,7 @@ use hv_abi_verus::policy::{
 #[cfg(verus_only)]
 use hv_abi_verus::{event::call_code::ASSERT_INTERRUPT, vp::call_code::SET_VP_STATE};
 use hv_abi_verus::{
-    event::call_code::TRANSLATE_GVA,
+    event::call_code::{ASSERT_VIRTUAL_INTERRUPT, TRANSLATE_GVA},
     policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID},
     vp::call_code::{CREATE_VP, DELETE_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS},
 };
@@ -71,6 +71,7 @@ use crate::partition::Reason;
 #[cfg(verus_only)]
 use crate::partition::vp::spec::{addressed_at, valid_all};
 use crate::partition::{Error, Partitions};
+use crate::ports::interrupt::{FinalizedInterrupts, SetupInterrupts};
 #[cfg(verus_only)]
 use crate::ports::spec::cpuid_of;
 use crate::ports::vps::CpuidEntry;
@@ -1169,6 +1170,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
             vp_checked(pre@, regs),
             call_code(regs.rcx as nat) / 0x100 == 3,
+            call_code(regs.rcx as nat) != value(ASSERT_VIRTUAL_INTERRUPT),
         ensures
             final(self).refines(r.2@),
             final(self).kept(old(self)),
@@ -1279,13 +1281,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Partitions<
-    A,
-    S,
-    E,
-    I,
-    V,
-> {
+impl<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: SetupInterrupts + FinalizedInterrupts,
+> VpCalls for Partitions<A, S, E, I, V> {
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
@@ -1297,6 +1299,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Pa
         proof {
             V::lemma_abi();
             proofs::lemma_values_valid::<V>();
+        }
+        if control::code(regs.rcx) == ASSERT_VIRTUAL_INTERRUPT.0 {
+            let r = self.virtual_interrupt_call(pre, cpu, input, output);
+            proof {
+                proofs::lemma_asserted(pre@, cpu as nat, regs, input@, output@, r);
+            }
+            return r;
         }
         let r = if control::code(regs.rcx) < 0x300 {
             self.object_call(pre, cpu, regs, input, output)

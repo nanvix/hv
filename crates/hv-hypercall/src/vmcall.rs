@@ -82,6 +82,7 @@ pub fn handle<H, C: Clock>(
     requires
         old(h).refines(pre@),
         inv(pre@),
+        pre@.cpus.contains_key(cpu as nat),
     ensures
         final(h).refines(r.1@),
         final(h).kept(old(h)),
@@ -193,6 +194,7 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
     requires
         old(h).refines(pre@),
         inv(pre@),
+        pre@.cpus.contains_key(cpu as nat),
         spec::checked(pre@, regs, d),
         !(d.form is Rep),
         d.code != DISPATCH_VP.0,
@@ -256,6 +258,7 @@ fn vp<H: VpCalls + RootPages>(
     requires
         old(h).refines(pre@),
         inv(pre@),
+        pre@.cpus.contains_key(cpu as nat),
         spec::checked(pre@, regs, d),
         !(d.form is Rep),
         d.code != DISPATCH_VP.0,

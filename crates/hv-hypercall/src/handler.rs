@@ -437,6 +437,7 @@ pub trait VpCalls: Model {
         requires
             old(self).refines(pre@),
             inv(pre@),
+            pre@.cpus.contains_key(cpu as nat),
             spec::vp_class(regs.rcx),
             forall|i: Inputs|
                 i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8

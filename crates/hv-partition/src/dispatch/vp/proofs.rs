@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
+use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, ASSERT_VIRTUAL_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::translate_flags;
 use hv_abi_verus::hypercall::status::{INVALID_PARTITION_STATE, UNKNOWN_REGISTER_NAME};
 use hv_abi_verus::hypercall::{PAGE_SIZE, Status};
@@ -16,7 +16,8 @@ use hv_abi_verus::vp::call_code::{
 };
 use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
-use hv_hypercall::handler::spec::vp_single;
+use hv_hypercall::handler::VpCallResult;
+use hv_hypercall::handler::spec::{vp_scanned, vp_single};
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_hypercall::vmcall::VmcallRegs;
@@ -61,6 +62,7 @@ use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{assoc_at, entry_at, range_at, refused, result_bytes, result_status};
 use super::super::spec::{vp_checked, vp_ran};
 use super::Translated;
+use super::interrupt::spec::{asserted, asserted_ran};
 use super::registers::Ran;
 use super::state::{StateRan, got, set_ran};
 use crate::partition::spec::{code_set, pool_moves, root_ram};
@@ -1072,6 +1074,7 @@ pub(super) proof fn lemma_vp_codes(s: State, i: Inputs)
             ||| c == value(GET_VP_REGISTERS) || c == value(SET_VP_REGISTERS)
             ||| c == value(GET_VP_STATE) || c == value(SET_VP_STATE)
             ||| c == value(TRANSLATE_GVA) || c == value(ASSERT_INTERRUPT)
+            ||| c == value(ASSERT_VIRTUAL_INTERRUPT)
             ||| c == value(GET_SUPPORTED_CPUID) || c == value(SET_VP_CPUID)
             ||| c == value(SET_MSR_POLICY) || c == value(SET_HYPERCALL_POLICY)
         }),
@@ -1482,6 +1485,51 @@ pub(super) proof fn lemma_no_holds(
         vp_single(cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5, Ghost(Map::empty()))),
 {
     reveal(vp_single);
+}
+
+/// AssertVirtualInterrupt (0303h) from CPU `cpu`, with VMCALL registers `regs` that pass the generic
+/// checks in `pre` (`vp_checked`) and input page `input`, which the table ran, from where other CPUs'
+/// runs took `pre`, as its method says (`dispatch::vp::interrupt::spec::asserted_ran`), returning `r`
+/// and leaving `output` in the output buffer, ran as `VpCalls::vp_call` has a VP call run
+/// (`vp_single`, `vp_scanned`): hv-spec decodes the VMCALL there as the call that its input page
+/// decodes to (`asserted`), since the generic checks read only the frames, which those runs keep.
+pub(super) proof fn lemma_asserted(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: VpCallResult,
+)
+    requires
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) == value(ASSERT_VIRTUAL_INTERRUPT),
+        runs_settle(pre, r.4@, cpu),
+        asserted_ran(cpu, input, output, r),
+    ensures
+        vp_single(cpu, regs, input, output, r) || vp_scanned(cpu, regs, input, output, r),
+{
+    let s = r.4@;
+    let i = Inputs {
+        rcx: regs.rcx as nat,
+        rdx: regs.rdx as nat,
+        r8: regs.r8 as nat,
+        page: input,
+        state: Seq::empty(),
+        control: Seq::empty(),
+        registers: Seq::empty(),
+        guest: Map::empty(),
+    };
+    assert(generic_failure(pre, i) is None);
+    assert(s.frames == pre.frames);
+    assert forall|f: Frame|
+        hv_spec::abi::decode::root_ram(s, f) == hv_spec::abi::decode::root_ram(pre, f) by {}
+    assert(generic_failure(s, i) == generic_failure(pre, i));
+    assert(abi_decode(s, i) == asserted(input));
+    reveal(asserted_ran);
+    reveal(vp_single);
+    reveal(vp_scanned);
+    assert(simple_wrote(s, i, asserted(input), r.0, r.3@, output, r.1 as nat));
 }
 
 } // verus!
