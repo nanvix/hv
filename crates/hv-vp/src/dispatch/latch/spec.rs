@@ -25,10 +25,11 @@ verus! {
 
 /// A hold of stage B VP `vp`'s lock found APIC side `start`, and `before` once the timer expired:
 /// the same side (`same`), unless the timer was due at the VP's TSC `tsc` and expired, pending its
-/// events from `vp`, as hv-spec's `Step::Expire` does (`plan::spec::expires`), with `start`'s
-/// vLAPIC as hv-vlapic's always is (`plan::spec::vlapic_regs_wf`), so that hv-spec's model of the
-/// VP reads it (`switch::stage_b::expire`). It's opaque, as `latch_holds` is, so that the
-/// dispatch's proofs of a refusal carry it as it is.
+/// events from `vp`, as hv-spec's `Step::Expire` does (`plan::spec::expires`), with `start` tied
+/// and its vLAPIC as hv-vlapic's always is (`plan::spec::vlapic_regs_wf`), so that hv-spec's model
+/// of the VP reads it (`switch::stage_b::expire`), on the refusal's path too, whose T5 hook carries
+/// this alone (`child::LatchRefused`). It's opaque, as `latch_holds` is, so that the dispatch's
+/// proofs of a refusal carry it as it is.
 #[verifier::opaque]
 pub open spec fn expiry(
     start: LocalView,
@@ -37,6 +38,7 @@ pub open spec fn expiry(
     vp: VpRef,
     tsc: u64,
 ) -> bool {
+    &&& tied_view(start)
     &&& vlapic_regs_wf(start)
     &&& same == !due(start.apic, start.deadline, tsc)
     &&& same ==> before == start
