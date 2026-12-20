@@ -68,7 +68,8 @@ fn copied(index: usize) -> u64 {
     word(COPY as *const u64, index)
 }
 
-/// Copies the text, until the copy reads back the same.
+/// Copies the text, until the copy reads back the same. A copy that reads back otherwise is a wrong
+/// read too, which fails the run.
 pub fn init() {
     let (text, words) = text();
     loop {
@@ -77,6 +78,7 @@ pub fn init() {
         if first_miss(text, &copied, 0, words).is_none() {
             return;
         }
+        stats::found();
         say!("wrr: the text's copy differs from the text at boot: copying again");
     }
 }
