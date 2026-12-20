@@ -231,7 +231,9 @@ pub open spec fn scan_handled_in(
 ///   The calls that read no VP find `pre` itself, and leave `post`; a VP call that finds its VP
 ///   running fails in a state where it runs, and leaves `pre`;
 /// - or as `scan_handled_in` says, in the state that the call found, with those holds, possibly
-///   none: hv-spec's execution of the call, from whose end other CPUs' runs reach `post`.
+///   none: hv-spec's execution of the call, from whose end other CPUs' runs reach `post`. That
+///   form says what the call did only if `cpu` runs the root at CPL 0
+///   (`hv_spec::hypercall::root_caller`), as `lemma_t7`, its one user, requires (`scan_ran`).
 ///
 /// The state that the call found is `pre` with the VPs that other CPUs ran meanwhile as they were
 /// then. It's opaque, as `ran` is.
