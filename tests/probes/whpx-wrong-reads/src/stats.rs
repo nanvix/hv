@@ -27,6 +27,8 @@ pub struct Stats {
     /// The words that read wrong and then right, and those that still differed.
     pub transient: AtomicU64,
     pub lasting: AtomicU64,
+    /// The exceptions that it took.
+    pub exceptions: AtomicU64,
 }
 
 pub static STATS: [Stats; MAX_CPUS] = [const {
@@ -35,6 +37,7 @@ pub static STATS: [Stats; MAX_CPUS] = [const {
         words: AtomicU64::new(0),
         transient: AtomicU64::new(0),
         lasting: AtomicU64::new(0),
+        exceptions: AtomicU64::new(0),
     }
 }; MAX_CPUS];
 static CPUS: AtomicUsize = AtomicUsize::new(1);
@@ -45,7 +48,7 @@ static NEXT_BEAT: AtomicU64 = AtomicU64::new(u64::MAX);
 static ENDER: AtomicUsize = AtomicUsize::new(0);
 /// The CPUs yet to stop, a bit each: all of them until the run's clock starts.
 static RUNNING: AtomicUsize = AtomicUsize::new(usize::MAX);
-/// Whether any CPU found a word that differed.
+/// Whether any CPU found a word that differed, or took an exception.
 static FOUND: AtomicBool = AtomicBool::new(false);
 
 /// Starts the run's clock, for a run of `seconds` on `cpus` CPUs.
@@ -58,12 +61,28 @@ pub fn start(seconds: u64, cpus: usize) {
     NEXT_BEAT.store(now + time::ms(BEAT_MS), Relaxed);
 }
 
-/// Fails the run: a CPU found a word that differs.
+/// Whether the run's clock has started.
+pub fn started() -> bool {
+    START.load(Relaxed) != 0
+}
+
+/// Fails the run: a CPU found a word that differs, or took an exception.
 pub fn found() {
     FOUND.store(true, SeqCst);
 }
 
-/// Stops CPU `cpu` for good, as the run ends, clearing its bit.
+/// Whether CPU `cpu` ends the run.
+pub fn ends(cpu: usize) -> bool {
+    ENDER.load(SeqCst) == cpu + 1
+}
+
+/// Whether CPU `cpu` has stopped, so that what it does now comes after the run.
+pub fn stopped(cpu: usize) -> bool {
+    RUNNING.load(SeqCst) & 1 << cpu == 0
+}
+
+/// Stops CPU `cpu` for good, as the run ends. Its bit clears at once, and only once, so an
+/// exception that a stopped CPU takes can't count it again.
 pub fn stop(cpu: usize) -> ! {
     RUNNING.fetch_and(!(1 << cpu), SeqCst);
     loop {
@@ -88,13 +107,16 @@ impl fmt::Display for Totals {
             cpus.iter().map(|stats| count(stats).load(Relaxed)).sum()
         };
         let (words, transient) = (sum(|s| &s.words), sum(|s| &s.transient));
-        let lasting = sum(|s| &s.lasting);
-        write!(f, " words={words} transient={transient} lasting={lasting}")
+        let (lasting, exceptions) = (sum(|s| &s.lasting), sum(|s| &s.exceptions));
+        write!(
+            f,
+            " words={words} transient={transient} lasting={lasting} exceptions={exceptions}"
+        )
     }
 }
 
-/// The BSP's heartbeat, and the run's end. The first CPU to see the deadline ends the run; the
-/// others stop there.
+/// The BSP's heartbeat, and the run's end. The first CPU to see the deadline ends the run, and so
+/// does that CPU again if an exception cut its end short; the others stop there.
 pub fn tick(cpu: usize) {
     let now = time::rdtsc();
     if cpu == 0 && now >= NEXT_BEAT.load(Relaxed) {
@@ -102,7 +124,8 @@ pub fn tick(cpu: usize) {
         say!("wrr: beat {Totals}");
     }
     if now >= DEADLINE.load(Relaxed) {
-        if ENDER.compare_exchange(0, cpu + 1, SeqCst, SeqCst).is_ok() {
+        let ender = ENDER.compare_exchange(0, cpu + 1, SeqCst, SeqCst);
+        if ender.is_ok() || ends(cpu) {
             finish(cpu);
         }
         stop(cpu);
@@ -110,8 +133,8 @@ pub fn tick(cpu: usize) {
 }
 
 /// Ends the run, on CPU `cpu`, once the other CPUs have stopped, each at its next tick, so all that
-/// they found is in. QEMU exits with 33 if no CPU found a word that differed, else with 35. CPUs
-/// that are yet to stop after STOP_MS, as a stuck one would be, fail the run too.
+/// they found is in. QEMU exits with 33 if no CPU found a word that differed or took an exception,
+/// else with 35. CPUs that are yet to stop after STOP_MS, as a stuck one would be, fail the run too.
 fn finish(cpu: usize) -> ! {
     let others = || RUNNING.load(SeqCst) & !(1 << cpu);
     let wait = time::rdtsc() + time::ms(STOP_MS);

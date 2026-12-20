@@ -30,6 +30,13 @@ fn text() -> (*const u64, usize) {
     (start.cast(), (end as usize - start as usize) / 8)
 }
 
+/// Where the copy holds the text's byte at `address`, if the text holds it.
+pub fn copy_of(address: u64) -> Option<u64> {
+    let (start, words) = text();
+    let offset = address.checked_sub(start as u64)?;
+    (offset < 8 * words as u64).then_some(COPY + offset)
+}
+
 /// Word `index` at `base`, read with one MOV. The compiler can't skip it or merge it with another
 /// read, and an aligned MOV is atomic, so no write to the word can race it.
 fn word(base: *const u64, index: usize) -> u64 {

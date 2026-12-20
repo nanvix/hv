@@ -56,4 +56,4 @@ if ($proc.WaitForExit([int]($seconds * 1.1 + 120) * 1000)) { $code = $proc.ExitC
 $serial = Join-Path $run 'serial.log'
 # A QEMU that fails before it opens its serial ports leaves no log, and its exit code says why.
 Select-String -Path $serial -Pattern '^wrr: (?!beat)' -ErrorAction SilentlyContinue | ForEach-Object Line
-"run=$run exit=$code (33: nothing read wrong, 35: something did)"
+"run=$run exit=$code (33: nothing read wrong, 35: something did, or an exception came)"
