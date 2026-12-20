@@ -25,7 +25,8 @@ bit 0, clear in v0; [ABI](../abi.md)), and a VMM that wants it sets the stage B 
 partition keeps its stage for its lifetime, and one created without the flag runs stage A as before. `virt_hv`
 ([OpenVMM on hv](openvmm.md)) picks stage B for each partition that it creates, whenever hv's discovery leaves offer
 it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A. Until stage B's scenarios pass, the option
-keeps stage A by default (`DEFAULT_KEEP_STAGE_A`); stage B becomes the fork's default in S18d
+keeps stage A by default (`DEFAULT_KEEP_STAGE_A`), and a VM asks for stage B with OpenVMM's `--hypervisor hv:stage=b`;
+stage B becomes the fork's default in S18d
 ([#2052](https://github.com/nanvix/hv/issues/2052)). In stage B, hv keeps the whole APIC, as the Microsoft
 hypervisor does for OpenVMM's MSHV backend. OpenVMM's other way to share an APIC, its user-mode APIC with the
 pending and in-service vectors offloaded to the hypervisor, isn't used.
