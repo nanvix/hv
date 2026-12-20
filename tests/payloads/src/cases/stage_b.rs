@@ -26,7 +26,8 @@ use hv_abi::vp::{DispatchOutcome, WakeSet};
 
 use self::guest::PORT;
 use crate::child::{
-    Pages, RunPage, dispatch, fast, set_cpuid, set_vp_registers, status, unmap, withdraw,
+    Pages, RunPage, dispatch, fast, set_cpuid, set_vp_registers, status, unmap, vp_register,
+    withdraw,
 };
 use crate::harness::Harness;
 use crate::hypercall::{self, Frames};
@@ -62,6 +63,10 @@ const LONG_CS: u64 = 0xffff_ffff | 8 << 32 | 0xa09b << 48;
 const LONG_MODE: u32 = 1 << 29;
 /// The internal activity state that has VP 1 wait for a SIPI.
 const WAITS_FOR_SIPI: u64 = 1;
+/// What VP 1 starts with in RBX and CR8, which INIT resets to 0: the vLAPIC's TPR goes back to its
+/// power-up value.
+const MARKER: u64 = 0x5a5a_5a5a;
+const CLASS: u64 = 7;
 /// The child's TSC offset, which moves the run page's deadline, in the root's TSC, away from the
 /// guest's, and leaves the guest's TSC far from wrapping.
 const OFFSET: u64 = 1 << 40;
@@ -123,7 +128,11 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     ];
     let vp0 = set_cpuid(child, 0, &[[0x8000_0001, 0, 0, 0, 0, LONG_MODE]]) == Status::SUCCESS
         && set_vp_registers(child, 0, &long) == Status::SUCCESS;
-    let sipi = [(RegisterName::INTERNAL_ACTIVITY_STATE, WAITS_FOR_SIPI, 0)];
+    let sipi = [
+        (RegisterName::INTERNAL_ACTIVITY_STATE, WAITS_FOR_SIPI, 0),
+        (RegisterName::RBX, MARKER, 0),
+        (RegisterName::CR8, CLASS, 0),
+    ];
     let vp1 = set_vp_registers(child, 1, &sipi) == Status::SUCCESS;
     h.check(
         "the child gets its TSC offset, and two VPs: VP 0 in 64-bit mode, and VP 1 waiting for a \
@@ -205,9 +214,15 @@ fn init_sipi(h: &mut Harness, child: u64) {
          the receiver in its wake set",
         woke(child),
     );
+    let seeded = [RegisterName::RBX, RegisterName::CR8];
+    // The INIT waits, latched, until VP 1's next dispatch takes it.
+    let before = seeded.map(|name| vp_register(child, 1, name));
+    let halted = dispatch(child, 1) == Ok(DispatchOutcome::HALTED);
+    let after = seeded.map(|name| vp_register(child, 1, name));
     h.check(
-        "the receiver's next dispatch takes the INIT, after which it waits for a SIPI: HALTED",
-        dispatch(child, 1) == Ok(DispatchOutcome::HALTED),
+        "the receiver's next dispatch takes the INIT, which zeroes its RBX and its vLAPIC's TPR, \
+         after which it waits for a SIPI: HALTED",
+        before == [Ok(MARKER), Ok(CLASS)] && halted && after == [Ok(0), Ok(0)],
     );
     h.check(
         "the sender's SIPI to it ends the sender's dispatch the same way",
