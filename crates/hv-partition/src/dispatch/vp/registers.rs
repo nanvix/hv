@@ -34,7 +34,7 @@ use hv_spec::abi::{U64_RANGE, reset_value};
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
-use hv_spec::env::runs_settle;
+use hv_spec::env::{runs_lag, runs_settle};
 #[cfg(verus_only)]
 use hv_spec::exit::keeps_page;
 #[cfg(verus_only)]
@@ -390,7 +390,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            r.5@ == r.2@ || runs_lag(r.2@, r.5@, me as nat),
             forall|i: Inputs|
                 i.page == input@ && i.registers == r.6@ && call_code(i.rcx) == value(
                     GET_VP_REGISTERS,
@@ -554,7 +554,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            r.5@ == r.2@ || runs_lag(r.2@, r.5@, me as nat),
             forall|i: Inputs|
                 i.page == input@ && i.registers == r.6@ && call_code(i.rcx) == value(
                     GET_VP_REGISTERS,
@@ -670,7 +670,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             r.1 == 0,
             runs_settle(pre@, r.4@, me as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            r.5@ == r.2@ || runs_lag(r.2@, r.5@, me as nat),
             forall|i: Inputs|
                 i.page == input@ && i.registers == r.6@ && call_code(i.rcx) == value(
                     SET_VP_REGISTERS,
@@ -804,7 +804,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             r.1 == 0,
             runs_settle(pre@, r.4@, me as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            r.5@ == r.2@ || runs_lag(r.2@, r.5@, me as nat),
             forall|i: Inputs|
                 i.page == input@ && i.registers == r.6@ && call_code(i.rcx) == value(
                     SET_VP_REGISTERS,

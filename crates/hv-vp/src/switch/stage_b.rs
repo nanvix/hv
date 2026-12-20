@@ -6,9 +6,14 @@
 //! (`apic::plan::plan_take`), with the PIC's vector in the VP's run page. They give hv-virt's
 //! `lemma_plan_injects_first_b` its premises (T5), and two VPs whose models are the same plan the
 //! same entry (T6). The submodules map a stage B VP's holds to hv-spec's steps on that model, one
-//! module per step: the model's APIC (`side`) and the timer's expiry (`expire`).
+//! module per step: the model's APIC (`side`), the timer's expiry (`expire`), the plan's take
+//! (`inject`), a run that ends before its entry (`early`), and the VP's accesses to its vLAPIC
+//! (`access`).
 
+pub mod access;
+pub mod early;
 pub mod expire;
+pub mod inject;
 pub mod side;
 
 use vstd::prelude::*;

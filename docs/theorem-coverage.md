@@ -766,7 +766,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   diagnostics calls, the handler traits, the result, and the rep loop, which runs a rep call's reps up to its time
   bound (#375 to #382), and the specification of one execution of the root's VMCALL (#383), hypercall-core. The
   dispatcher itself (#386, #390, #408, #589, #755, #609): the calls it currently implements refine one hypercall
-  step, up to the pool frames that the handlers take and return and to what other CPUs do meanwhile. T7 instead
+  step, up to the pool frames that the handlers take and return and to what other CPUs do meanwhile, whose runs
+  go from the root's return from the model's state after the call to its return from the state that the
+  components hold after it, as T7's last step has them (`lemma_t7`). Where a VP call finds its VP running, the
+  components' view lags behind the model's state only in the VPs that other CPUs run, and keeps the invariant, so
+  hv-spec reverses the runs from it (`env::runs_lag`, #2629). T7 instead
   requires a sequence for a successful finalized 0303h: one `InterruptVisit` at each visited VP's hold, then
   `InterruptReturn` to the root. There is no common linearization point for those visits. The dispatcher's
   contract has that form too: `VpCalls::vp_call` may return such a call's receivers' holds, with hv-spec's

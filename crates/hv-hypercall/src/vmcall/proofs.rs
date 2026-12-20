@@ -13,11 +13,15 @@ use hv_abi_verus::hypercall::{Status as AbiStatus, status};
 use hv_abi_verus::register::register_name;
 use hv_spec::abi::decode::{self, Inputs, generic_failure};
 use hv_spec::abi::{self, reg};
-use hv_spec::env::proofs::{lemma_pool_moves_refl, lemma_runs_settle_refl};
+use hv_spec::env::proofs::returned::lemma_runs_returned;
+use hv_spec::env::proofs::reverse::lemma_runs_lag;
+use hv_spec::env::proofs::{lemma_pool_moves_inv, lemma_pool_moves_refl, lemma_runs_settle_refl};
 use hv_spec::env::{pool_moves, runs_settle};
 use hv_spec::hypercall::interrupt::scan::Hold;
 use hv_spec::hypercall::interrupt::scan::spec::execution;
-use hv_spec::hypercall::proofs::lemma_returned_pool_moves;
+use hv_spec::hypercall::proofs::{
+    lemma_hypercall as lemma_hypercall_inv, lemma_returned_pool_moves,
+};
 use hv_spec::hypercall::{
     Hypercall, Outcome, Output, Status, cpl, effect, hypercall, returned, root_caller,
 };
@@ -82,8 +86,10 @@ pub proof fn lemma_hypercall(
 /// `len` bytes, from a CPU that runs its root VP at CPL 0, with `holds`, the receivers' holds that
 /// `handle` returned in hv-spec's terms (`handler::spec::model`), in one of T7's two forms:
 /// - with no holds, in a state `lin` that other CPUs' runs reached from `pre`, hv-spec's hypercall
-///   step with an outcome that `ret` encodes, followed by the pool moves of the components to a
-///   state `after` as the root returns, which is `post` up to other CPUs' runs;
+///   step with an outcome that `ret` encodes, followed by the pool moves of the components to the
+///   root's return from a state `after`, from where other CPUs' runs reach the root's return from
+///   `post`, as they reach `post` from `after` (`handled`), across the return
+///   (`hv_spec::env::proofs::returned::lemma_runs_returned`);
 /// - or, for a finalized child's AssertVirtualInterrupt (0303h), in such a state `lin`, hv-spec's
 ///   execution of the call with those holds (`execution`), one step per receiver at its hold, and
 ///   the root's return from `end`, with an outcome that `ret` encodes, and no pool moves, from
@@ -121,7 +127,11 @@ pub proof fn lemma_t7(
                         returned(mid, cpu, outcome, len),
                         returned(after, cpu, outcome, len),
                     )
-                    &&& after == post || runs_settle(post, after, cpu)
+                    &&& runs_settle(
+                        returned(after, cpu, outcome, len),
+                        returned(post, cpu, outcome, len),
+                        cpu,
+                    )
                     &&& encodes(ret, regs.rcx, outcome)
                 }
             ||| exists|lin: State, hc: Hypercall, outcome: Outcome, end: State|
@@ -151,14 +161,14 @@ pub proof fn lemma_t7(
         {
             &&& runs_settle(pre, lin, cpu)
             &&& #[trigger] handled_in(lin, after, regs, page, out_page, ret)
-            &&& after == post || runs_settle(post, after, cpu)
+            &&& after == post || runs_settle(after, post, cpu)
         } {
         reveal(handled_in);
         let (lin, after) = choose|lin: State, after: State|
             {
                 &&& runs_settle(pre, lin, cpu)
                 &&& #[trigger] handled_in(lin, after, regs, page, out_page, ret)
-                &&& after == post || runs_settle(post, after, cpu)
+                &&& after == post || runs_settle(after, post, cpu)
             };
         let (i, outcome, mid) = choose|i: Inputs, outcome: Outcome, mid: State|
             {
@@ -170,6 +180,16 @@ pub proof fn lemma_t7(
             };
         assert(lin.cpus.contains_key(cpu));
         lemma_hypercall(lin, mid, after, cpu, decode(lin, i), outcome, len);
+        lemma_hypercall_inv(
+            lin,
+            returned(mid, cpu, outcome, len),
+            cpu,
+            decode(lin, i),
+            outcome,
+            len,
+        );
+        lemma_pool_moves_inv(returned(mid, cpu, outcome, len), returned(after, cpu, outcome, len));
+        lemma_runs_returned(after, post, cpu, outcome, len);
     } else {
         reveal(scan_handled_in);
         let (lin, end) = choose|lin: State, end: State|
@@ -299,8 +319,8 @@ pub(super) proof fn lemma_handled(
 }
 
 /// A VMCALL from CPU `cpu` that was handled in the state `lin` that it found, which other CPUs'
-/// runs reached from `pre`, to the state `after`, which is `post` up to other CPUs' runs, was
-/// handled from `pre` to `post`, with no holds.
+/// runs reached from `pre`, to the state `after`, which is `post` or from which other CPUs' runs
+/// reach `post`, was handled from `pre` to `post`, with no holds.
 pub(super) proof fn lemma_settled(
     pre: State,
     lin: State,
@@ -315,7 +335,7 @@ pub(super) proof fn lemma_settled(
     requires
         runs_settle(pre, lin, cpu),
         handled_in(lin, after, regs, page, out_page, ret),
-        after == post || runs_settle(post, after, cpu),
+        after == post || runs_settle(after, post, cpu),
     ensures
         handled(pre, post, cpu, regs, page, out_page, ret, Map::empty()),
 {
@@ -414,7 +434,10 @@ pub(super) proof fn lemma_vp_handled(
     }
 }
 
-/// `lemma_vp_handled` for a call that ran in one hypercall step, with no holds (`vp_single`).
+/// `lemma_vp_handled` for a call that ran in one hypercall step, with no holds (`vp_single`). The
+/// components' state after a call that found its VP running lags behind the state after it only
+/// in the VPs that other CPUs run, so other CPUs' runs reach it from there
+/// (`hv_spec::env::proofs::reverse::lemma_runs_lag`).
 proof fn lemma_vp_single(
     pre: State,
     cpu: CpuId,
@@ -445,6 +468,9 @@ proof fn lemma_vp_single(
     lemma_simple(lin, after, i, hc, r.0, r.3@, output, r.1 as nat);
     let (mid, outcome) = (simple_mid(lin, hc, r.0, r.3@), simple_outcome(r.0, r.3@));
     lemma_handled(lin, mid, after, regs, i, outcome, output, ret);
+    if after != r.2@ {
+        lemma_runs_lag(r.2@, after, cpu);
+    }
     lemma_settled(pre, lin, after, r.2@, cpu, regs, input, output, ret);
 }
 

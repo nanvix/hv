@@ -418,14 +418,15 @@ pub trait VpCalls: Model {
     /// it, its output, the state that it ran in, and the state after it. The state that it ran in
     /// is `pre` with the VPs that other CPUs ran meanwhile as the call found them, since the call
     /// holds no VP that runs. The components' state after it is the state after it, or that state
-    /// with the VPs that other CPUs run as the components last saw them: a call that finds its VP
-    /// running fails, and leaves the components as they were. The call decodes from some copy of
-    /// the other pages that it reads. It also returns its receivers' holds, which only a finalized
-    /// child's AssertVirtualInterrupt (0303h) has. That call is instead hv-spec's execution of it
-    /// with those holds (`vmcall::spec::scan_ran`), possibly none, from the state that it ran in to
-    /// the state after it, before hv returns to the root, from where other CPUs' runs reach the
-    /// components' state after it, as long as the CPU runs the root at CPL 0, as `execution` needs
-    /// and `vmcall::proofs::lemma_t7` supplies.
+    /// with the VPs that other CPUs run as the components last saw them, which keeps the invariant
+    /// (hv-spec's `env::runs_lag`): a call that finds its VP running fails, and leaves the
+    /// components as they were. The call decodes from some copy of the other pages that it reads.
+    /// It also returns its receivers' holds, which only a finalized child's AssertVirtualInterrupt
+    /// (0303h) has. That call is instead hv-spec's execution of it with those holds
+    /// (`vmcall::spec::scan_ran`), possibly none, from the state that it ran in to the state after
+    /// it, before hv returns to the root, from where other CPUs' runs reach the components' state
+    /// after it, as long as the CPU runs the root at CPL 0, as `execution` needs and
+    /// `vmcall::proofs::lemma_t7` supplies.
     fn vp_call(
         &mut self,
         pre: Ghost<State>,

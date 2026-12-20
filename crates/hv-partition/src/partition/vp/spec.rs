@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::register::register_name as name;
-use hv_spec::env::runs_settle;
+use hv_spec::env::{runs_lag, runs_settle};
 use hv_spec::exit::time::{tsc_page_gfn, tsc_page_mapped};
 use hv_spec::exit::{page_gfn, page_mapped};
 use hv_spec::hypercall::Call;
@@ -115,12 +115,15 @@ pub open spec fn cpuid_reason(entries: Seq<CpuidEntry>, k: nat) -> Reason
 /// A call that needs VP `v` idle found it running on a CPU other than `me`, the caller's: it takes
 /// effect in `lin`, `pre` once that CPU's dispatch ran the VP, where `v` is a child's VP that
 /// isn't idle. The lock holder's view stays `pre`, since dispatches are invisible from inside the
-/// lock.
+/// lock, and lags behind `lin` only in the VPs that other CPUs run (`runs_lag`), so other CPUs'
+/// runs also reach `pre` from `lin`, as T7's last step has them (hv-spec's
+/// `env::proofs::reverse::lemma_runs_lag`).
 pub open spec fn hold_failed(pre: State, lin: State, v: VpRef, me: CpuId) -> bool {
     &&& lin.is_child(v.partition)
     &&& lin.has_vp(v)
     &&& !(lin.vp(v).run is Idle)
     &&& runs_settle(pre, lin, me)
+    &&& runs_lag(pre, lin, me)
 }
 
 /// The register names in `names`.

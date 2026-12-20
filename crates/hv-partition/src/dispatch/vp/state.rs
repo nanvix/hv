@@ -33,7 +33,7 @@ use hv_spec::abi::reset_value;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
-use hv_spec::env::runs_settle;
+use hv_spec::env::{runs_lag, runs_settle};
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::tsc_offset_property;
@@ -220,7 +220,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            r.5@ == r.2@ || runs_lag(r.2@, r.5@, me as nat),
             got(input@, final(output)@, r),
             got_pages(input@, r),
     {
@@ -366,7 +366,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             r.1 == 0,
             runs_settle(pre@, r.4@, me as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            r.5@ == r.2@ || runs_lag(r.2@, r.5@, me as nat),
             set_ran(input@, r),
     {
         let (mut page, mut state) = ([0u8;4096], [0u8;4096]);
@@ -484,7 +484,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            r.5@ == r.2@ || runs_lag(r.2@, r.5@, me as nat),
             got(input@, final(output)@, r),
             got_pages(input@, r),
     {
@@ -621,7 +621,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             r.1 == 0,
             runs_settle(pre@, r.4@, me as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            r.5@ == r.2@ || runs_lag(r.2@, r.5@, me as nat),
             set_ran(input@, r),
     {
         let (mut page, mut state) = ([0u8;4096], [0u8;4096]);
