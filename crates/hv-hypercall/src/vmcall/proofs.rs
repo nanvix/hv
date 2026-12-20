@@ -18,7 +18,9 @@ use hv_spec::env::{pool_moves, runs_settle};
 use hv_spec::hypercall::interrupt::scan::Hold;
 use hv_spec::hypercall::interrupt::scan::spec::execution;
 use hv_spec::hypercall::proofs::lemma_returned_pool_moves;
-use hv_spec::hypercall::{Hypercall, Outcome, Output, Status, cpl, effect, hypercall, returned};
+use hv_spec::hypercall::{
+    Hypercall, Outcome, Output, Status, cpl, effect, hypercall, returned, root_caller,
+};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpIndex, VpRef};
 use hv_spec::state::{State, TlbEntry};
@@ -192,6 +194,7 @@ pub proof fn lemma_t7(
                 &&& wrote(lin, i, decode(lin, i), outcome, out_page)
                 &&& encodes(ret, regs.rcx, outcome)
             };
+        assert(root_caller(lin, cpu));
         assert(execution(
             lin,
             returned(end, cpu, outcome, len),

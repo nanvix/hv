@@ -424,7 +424,8 @@ pub trait VpCalls: Model {
     /// child's AssertVirtualInterrupt (0303h) has. That call is instead hv-spec's execution of it
     /// with those holds (`vmcall::spec::scan_ran`), possibly none, from the state that it ran in to
     /// the state after it, before hv returns to the root, from where other CPUs' runs reach the
-    /// components' state after it.
+    /// components' state after it, as long as the CPU runs the root at CPL 0, as `execution` needs
+    /// and `vmcall::proofs::lemma_t7` supplies.
     fn vp_call(
         &mut self,
         pre: Ghost<State>,

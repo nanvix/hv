@@ -15,7 +15,7 @@ use hv_spec::hypercall::interrupt::scan::spec::execution;
 use hv_spec::hypercall::rep::{after_reps, rep_needs_memory, rep_valid, reps_succeed};
 use hv_spec::hypercall::{
     Hypercall, Outcome, Output, Status, effect, explains, needs_memory, output, rep_explains,
-    returned, valid,
+    returned, root_caller, valid,
 };
 use hv_spec::prim::{CpuId, Regs, VpIndex};
 use hv_spec::state::{Cpu, State, TlbEntry};
@@ -90,14 +90,18 @@ pub open spec fn ran(pre: State, post: State, hc: Hypercall, outcome: Outcome) -
 
 /// Hypercall `hc` from CPU `cpu`, a finalized child's AssertVirtualInterrupt (0303h), ran from
 /// `pre` with `outcome` to `end`, before hv returns to the root, with its receivers' holds
-/// `holds`: for a VMCALL of any length, hv-spec's execution of the call with those holds
+/// `holds`: if `cpu` runs the root at CPL 0 in `pre` (`hv_spec::hypercall::root_caller`), for a
+/// VMCALL of any length, hv-spec's execution of the call with those holds
 /// (`hv_spec::hypercall::interrupt::scan::spec::execution`), its per-VP steps and the root's
 /// return, from `pre` to the return from `end`, from which other CPUs' runs reach the return from
 /// `post`, the state as the components hold it after the call (`hv_spec::env::runs_settle`), as
-/// T7 has it (`hv_spec::theorems::t7_hypercall_correctness`). Those runs go from the call's end to
-/// `post`, not from `post` as `handled` has them for the other calls: a VP that a triple fault
-/// shut down may gain events after its hold, which `post` shows. The call is a simple one, as
-/// `execution` has it, which this states so that the dispatcher's proofs needn't reveal `execution`.
+/// T7 has it (`hv_spec::theorems::t7_hypercall_correctness`). `execution` needs that caller, which
+/// the VP calls don't know of: `lemma_t7` supplies it, as it does for the other calls' `hypercall`.
+/// The runs go from the call's end to `post`, not from `post` as `handled` has them for the other
+/// calls: a VP that a triple fault shut down may gain events after its hold, which `post` shows.
+/// The call is a simple one, as `execution` has it, which this states so that the dispatcher's
+/// proofs don't reveal `execution`. They mustn't until 0303h decodes: no decoded call is the
+/// finalized 0303h until then, so a proof that unfolds `execution` there can derive anything.
 pub open spec fn scan_ran(
     pre: State,
     end: State,
@@ -108,7 +112,7 @@ pub open spec fn scan_ran(
     holds: Map<VpIndex, Hold>,
 ) -> bool {
     &&& hc is Simple
-    &&& forall|len: nat|
+    &&& root_caller(pre, cpu) ==> forall|len: nat|
         #![trigger returned(end, cpu, outcome, len)]
         {
             &&& execution(pre, returned(end, cpu, outcome, len), cpu, hc, outcome, len, holds)
