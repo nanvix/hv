@@ -27,13 +27,15 @@
 
 mod guest;
 
+use core::mem::offset_of;
+
 use hv_abi::discovery::{Features, LEAF_FEATURES, LEAF_TSC_FREQUENCY};
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_abi::message::IoPortIntercept;
 use hv_abi::partition::{CreatePartitionInput, Property};
 use hv_abi::register::RegisterName;
-use hv_abi::vp::{DispatchOutcome, StateType, WakeSet};
+use hv_abi::vp::{DispatchOutcome, InterruptControllerState, StateType, WakeSet};
 
 use self::guest::{ASSERTED, IPI, PORT, TIMER, VECTORS, VIRTUAL};
 use crate::child::{
@@ -88,20 +90,29 @@ const CLASS: u64 = 7;
 /// guest's, and leaves the guest's TSC far from wrapping.
 const OFFSET: u64 = 1 << 40;
 /// The `APIC` state's size: TLFS `HV_X64_INTERRUPT_CONTROLLER_STATE`, 44 doublewords.
-const APIC_STATE: u64 = 176;
+const APIC_STATE: u64 = size_of::<InterruptControllerState>() as u64;
 /// The `APIC` state's doublewords that VP 1's own writes and ID give, with their values: the ID, 1;
 /// the version; the LDR that x2APIC mode derives from the ID; the SVR; and the LVT's timer entry, in
 /// TSC-deadline mode with the timer's vector. Then the IRR's first doubleword.
 const KNOWN: [(usize, u32); 5] = [
-    (0, 1),
-    (1, 0x0005_0014),
-    (2, 2),
-    (4, 0x1ff),
-    (32, 2 << 17 | TIMER as u32),
+    (offset_of!(InterruptControllerState, apic_id) / 4, 1),
+    (
+        offset_of!(InterruptControllerState, apic_version) / 4,
+        0x0005_0014,
+    ),
+    (offset_of!(InterruptControllerState, apic_ldr) / 4, 2),
+    (
+        offset_of!(InterruptControllerState, apic_spurious) / 4,
+        0x1ff,
+    ),
+    (
+        offset_of!(InterruptControllerState, apic_lvt_timer) / 4,
+        2 << 17 | TIMER as u32,
+    ),
 ];
-const IRR: usize = 21;
-/// How many leads the timer check tries, each double the last, while the timer fires before VP 1
-/// halts.
+const IRR: usize = offset_of!(InterruptControllerState, apic_irr) / 4;
+/// How many leads the timer check tries, each double the last, while a slow host makes its deadline
+/// pass too soon: see [`timer`].
 const LEADS: u32 = 4;
 /// How long the BSP waits for the timer's deadline, in microseconds: the lead is 800 ms at most.
 const DEADLINE_US: u64 = 5_000_000;
@@ -292,14 +303,20 @@ fn init_sipi(h: &mut Harness, child: u64) {
     );
 }
 
-/// VP 1 sets its timer's deadline, then halts with interrupts on, and the timer wakes it. Should
-/// the timer fire before the halt, or the deadline pass before the halt's return, as a slow nested
-/// host can make it, the VP sets its deadline again with double the lead, up to [`LEADS`] times.
+/// VP 1 sets its timer's deadline, then halts with interrupts on, and the timer wakes it. Once VP 1
+/// halted, the BSP dispatches it again at least half the lead before the deadline, as hvdrv does on
+/// a spurious wake, which must find it halted still. Should the deadline pass, or come too close,
+/// before the halt or that dispatch, as a slow nested host can make it, the BSP lets the timer fire,
+/// and VP 1 sets its deadline again with double the lead, up to [`LEADS`] times. Only a timer that
+/// fires before its deadline, or a host too slow for every lead, fails a check.
 fn timer(h: &mut Harness, child: u64) {
     let frequency = x86::cpuid(LEAF_TSC_FREQUENCY, 0);
     // About 100 ms of the TSC.
     let lead = ((u64::from(frequency.eax) | u64::from(frequency.ebx) << 32) / 10).max(1 << 20);
-    let mut tried = (false, Err(hypercall::RAISED), lead);
+    let mut rearmed = false;
+    let mut halted = Err(hypercall::RAISED);
+    let mut deadline = 0;
+    let mut asleep = false;
     for k in 0..LEADS {
         if k > 0 && resume(child, guest::timer()) != Status::SUCCESS {
             break;
@@ -309,7 +326,7 @@ fn timer(h: &mut Harness, child: u64) {
         RUN[1].set_armed(0);
         let set = dispatch(child, 1);
         let control = RUN[1].control();
-        let rearmed = set == Ok(DispatchOutcome::INTERRUPTED)
+        rearmed = set == Ok(DispatchOutcome::INTERRUPTED)
             && control.wake == WakeSet::default()
             && control.deadline > 1;
         // As hvdrv arms its timer, which it doesn't for a deadline that has passed (1).
@@ -318,14 +335,23 @@ fn timer(h: &mut Harness, child: u64) {
         } else {
             control.deadline
         });
-        tried = (rearmed, dispatch(child, 1), lead << k);
-        // A deadline that passed between hv's decision that the VP halts and its return reads as
-        // 1, and then the next dispatch delivers the timer's vector.
-        let passed = tried.1 == Ok(DispatchOutcome::HALTED) && RUN[1].control().deadline == 1;
-        let fired = if passed { dispatch(child, 1) } else { tried.1 };
-        // The timer fired before the halt, or right after it, and its handler wrote its vector.
-        let early = fired == Ok(DispatchOutcome::EXIT)
-            && RUN[1].complete(PORT, 2).is_some_and(|al| al as u8 == TIMER);
+        halted = dispatch(child, 1);
+        deadline = RUN[1].control().deadline;
+        asleep = false;
+        let early = if halted != Ok(DispatchOutcome::HALTED) || deadline <= 1 {
+            // The timer fired before the halt, or right after it.
+            fired(child, halted)
+        } else if x86::rdtsc().saturating_add((lead << k) / 2) >= deadline {
+            // Too close to the deadline for a dispatch before it.
+            time::wait_for(DEADLINE_US, || x86::rdtsc() >= deadline)
+                && fired(child, dispatch(child, 1))
+        } else {
+            let again = dispatch(child, 1);
+            asleep = again == Ok(DispatchOutcome::HALTED) && RUN[1].control().deadline == deadline;
+            // The timer may fire only once the deadline passed, which a slow host can make it do
+            // before the dispatch returns.
+            !asleep && x86::rdtsc() >= deadline && fired(child, again)
+        };
         if !early {
             break;
         }
@@ -333,25 +359,18 @@ fn timer(h: &mut Harness, child: u64) {
     h.check(
         "a deadline that a VP sets while hvdrv's timer for it isn't armed ends its run \
          INTERRUPTED, with the deadline in the run page",
-        tried.0,
+        rearmed,
     );
-    let deadline = RUN[1].control().deadline;
     h.check(
         "STI; HLT with nothing pending ends the dispatch HALTED, and the run page's deadline is \
          the timer's in the root's TSC: the guest's less the partition's TSC offset",
-        tried.1 == Ok(DispatchOutcome::HALTED)
+        halted == Ok(DispatchOutcome::HALTED)
             && deadline == slot(guest::DEADLINE).wrapping_sub(OFFSET),
     );
-    // A dispatch well before the deadline, as hvdrv makes on a spurious wake, mustn't fire the
-    // timer.
-    let spurious = "a dispatch before the deadline returns HALTED again, with the same deadline";
-    if x86::rdtsc().saturating_add(tried.2 / 2) < deadline {
-        let asleep = dispatch(child, 1) == Ok(DispatchOutcome::HALTED)
-            && RUN[1].control().deadline == deadline;
-        h.check(spurious, asleep);
-    } else {
-        h.skip(spurious, "the deadline was too close");
-    }
+    h.check(
+        "a dispatch before the deadline returns HALTED again, with the same deadline",
+        asleep,
+    );
     let passed = time::wait_for(DEADLINE_US, || x86::rdtsc() >= deadline);
     // Once the deadline passed, the case arms nothing, where hvdrv re-arms at the passed deadline.
     // hv expires a due timer before it compares the armed one, so to hv the two are the same.
@@ -388,7 +407,8 @@ fn apic_state(h: &mut Harness, child: u64) {
     h.check(
         format_args!(
             "GetVpState gives the VP's APIC state: its ID, version, LDR, SVR, and LVT timer entry \
-             ({known:x?})"
+             ({:x?})",
+            known.unwrap_or_default()
         ),
         known == Some(KNOWN.map(|(_, value)| value)),
     );
@@ -491,6 +511,16 @@ fn delivered(child: u64, vector: u8) -> bool {
             .complete(PORT, 2)
             .is_some_and(|al| al as u8 == vector)
         && dispatch(child, 1) == Ok(DispatchOutcome::HALTED)
+}
+
+/// Whether VP 1's timer fired at `outcome`, its dispatch's, or, should the deadline have passed
+/// between hv's decision that the VP halts and the dispatch's return, which then reads it as 1, at
+/// the next dispatch's. The timer's handler writes its vector at an exit, which this completes.
+fn fired(child: u64, outcome: Result<DispatchOutcome, Status>) -> bool {
+    let passed = outcome == Ok(DispatchOutcome::HALTED) && RUN[1].control().deadline == 1;
+    let outcome = if passed { dispatch(child, 1) } else { outcome };
+    outcome == Ok(DispatchOutcome::EXIT)
+        && RUN[1].complete(PORT, 2).is_some_and(|al| al as u8 == TIMER)
 }
 
 /// The wake set that names VP `vp` alone.
