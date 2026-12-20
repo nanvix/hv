@@ -10,6 +10,8 @@
 #   hv_minimal.hv1       the child has the HV#1 interface: before the marker,
 #                        init reports what it sees of the interface's VP index
 #                        and clocks, and checks them (hv1 below)
+#   hv_minimal.hold=S    wait S seconds before the marker, or the failure, so
+#                        that children started together all run at once
 #   hv_minimal.poweroff  power off after the marker, or the failure, instead
 #                        of running a shell, so that the VMM exits
 /bin/busybox --install -s /bin
@@ -21,11 +23,13 @@ echo "hv-minimal: kernel $(uname -r), cpus $online"
 
 cpus=
 hv1=
+hold=
 poweroff=
 for word in $(cat /proc/cmdline); do
     case $word in
     hv_minimal.cpus=*) cpus=${word#*=} ;;
     hv_minimal.hv1) hv1=1 ;;
+    hv_minimal.hold=*) hold=${word#*=} ;;
     hv_minimal.poweroff) poweroff=1 ;;
     esac
 done
@@ -169,6 +173,9 @@ hv1() {
     echo "hv-minimal: hv1: no unstable or skewed clock"
 }
 
+if [ -n "$hold" ]; then
+    sleep "$hold"
+fi
 count=$(grep -c '^processor' /proc/cpuinfo)
 if [ -n "$cpus" ] && [ "$count" != "$cpus" ]; then
     echo "HV_MINIMAL_FAIL: $count CPUs online ($online), expected $cpus"
@@ -176,6 +183,11 @@ elif [ -z "$hv1" ] || hv1; then
     echo HV_MINIMAL_SHELL_READY
 fi
 if [ -n "$poweroff" ]; then
+    # poweroff -f doesn't wait for the console, so output still queued for the
+    # UART, the marker among it, would be lost when the child runs fast. Closing
+    # the console waits for it: a serial port's last close waits until the UART
+    # has sent everything.
+    exec </dev/null >/dev/null 2>&1
     poweroff -f
 fi
 exec setsid cttyhack sh
