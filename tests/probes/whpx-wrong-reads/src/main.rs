@@ -7,10 +7,13 @@
 //! reported on COM1 with its address, the bytes as read and as expected, and re-reads that tell a
 //! transient wrong read from a write.
 //!
-//! The BSP calibrates the TSC, copies L1's text aside, and starts the APs, and fails the run if
-//! fewer CPUs start than the command line's `cpus=<n>`. Every CPU then compares the text with its
-//! copy until the run's time is up (`seconds=<n>`), while the BSP prints a heartbeat every 10
-//! seconds. QEMU then exits with 33 if nothing read wrong and no exception came, else with 35.
+//! The BSP calibrates the TSC, copies L1's text aside, builds the NPT, and starts the APs, and fails
+//! the run if fewer CPUs start than the command line's `cpus=<n>`. Every CPU then runs an L2 of its
+//! own under SVM with nested paging, which checks the text through the nested translation, and
+//! exits to L1 after each round, and L1 then checks the text itself, until the run's time is up
+//! (`seconds=<n>`), while the BSP prints a heartbeat every 10 seconds. With `l1-only`, or without
+//! SVM and nested paging, L1 checks its text alone. QEMU then exits with 33 if nothing read wrong
+//! and no exception or other L2 exit came, else with 35.
 
 #![no_std]
 #![no_main]
@@ -18,18 +21,27 @@
 mod boot;
 mod check;
 mod idt;
+mod l2;
 mod serial;
 mod stats;
+mod svm;
 mod time;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
+use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::Relaxed;
+
+use crate::check::View;
+use crate::stats::STATS;
 
 /// The most CPUs that the probe runs on: QEMU's others stay parked.
 pub const MAX_CPUS: usize = 16;
 /// Each CPU's stack.
 pub const STACK_SIZE: usize = 64 * 1024;
+
+/// Whether the CPUs run no L2.
+static L1_ONLY: AtomicBool = AtomicBool::new(false);
 
 #[repr(C, align(4096))]
 struct Stacks([[u8; STACK_SIZE]; MAX_CPUS]);
@@ -62,10 +74,18 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
                 .find_map(|word| word.strip_prefix(key)?.parse().ok())
         };
         let (seconds, expected) = (value("seconds=").unwrap_or(60), value("cpus="));
-        check::INJECT.store(words.clone().any(|word| word == "inject"), Relaxed);
+        let inject = words.clone().any(|word| word == "inject");
+        check::INJECT
+            .iter()
+            .for_each(|flag| flag.store(inject, Relaxed));
+        let l1_only = words.clone().any(|word| word == "l1-only") || !svm::available();
+        L1_ONLY.store(l1_only, Relaxed);
         time::calibrate();
         idt::init();
         check::init();
+        if !l1_only {
+            svm::init();
+        }
         let cpus = boot::start_aps(expected.map_or(MAX_CPUS, |expected| expected as usize));
         // Before the run's clock starts, which the APs' loops already read.
         if let Some(expected) = expected.filter(|&expected| expected > cpus as u64) {
@@ -75,20 +95,44 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
             );
         }
         stats::start(seconds, cpus);
-        say!("wrr: start seconds={seconds} cpus={cpus}");
+        say!("wrr: start seconds={seconds} cpus={cpus} l2={}", !l1_only);
     } else {
         idt::load();
     }
     run(cpu)
 }
 
-/// Runs CPU `cpu`'s checks until the run's time is up.
+/// Runs CPU `cpu`'s checks, and its L2's, until the run's time is up.
 extern "C" fn run(cpu: usize) -> ! {
+    let l2 = !L1_ONLY.load(Relaxed);
+    if l2 {
+        svm::ready(cpu, l2::main);
+    }
     loop {
-        check::l1_text(cpu);
-        check::inject(cpu);
+        if l2 {
+            exit(cpu, svm::enter(cpu));
+        }
+        check::text(View::L1, cpu);
+        check::inject(View::L1, cpu);
         stats::tick(cpu);
     }
+}
+
+/// Handles CPU `cpu`'s L2 exit, given its code, information words and RIP. At a VMMCALL, L1 reports
+/// what L2 handed over, and resumes L2 past it. Any other exit is reported, and L2 starts again.
+fn exit(cpu: usize, exit: [u64; 4]) {
+    let [code, .., rip] = exit;
+    assert!(code != svm::EXIT_INVALID, "VMRUN refused CPU {cpu}'s VMCB");
+    if code != svm::EXIT_VMMCALL {
+        idt::l2_exit(cpu, exit);
+        svm::ready(cpu, l2::main);
+        return;
+    }
+    if let Some(mismatch) = l2::take(cpu) {
+        say!("wrr: mismatch {mismatch}");
+    }
+    svm::resume_at(cpu, rip + 3);
+    STATS[cpu].exits.fetch_add(1, Relaxed);
 }
 
 /// Starts CPU `cpu`'s checks again on a fresh stack, as after an exception.

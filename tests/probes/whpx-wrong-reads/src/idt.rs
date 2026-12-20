@@ -130,6 +130,28 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
         "wrr: exception cpu={cpu} vector={vector} error={code:#x} rip={rip:#x} cs={cs:#x} \
          rflags={rflags:#x} rsp={rsp:#x} cr2={cr2:#x}"
     );
+    rip_bytes("exception", cpu, rip, taken);
+    DEPTH[cpu].store(0, Relaxed);
+    if !stats::started() {
+        serial::exit(false);
+    }
+    crate::restart(cpu)
+}
+
+/// Reports CPU `cpu`'s L2 exit other than a VMMCALL, such as an exception that L1 intercepts, by
+/// its code, information words and RIP. L2 runs on L1's map, so L1 reads the bytes at L2's RIP where
+/// L2 would.
+pub fn l2_exit(cpu: usize, [code, info1, info2, rip]: [u64; 4]) {
+    stats::found();
+    STATS[cpu].exceptions.fetch_add(1, Relaxed);
+    let taken = At::read(rip);
+    say!("wrr: l2-exit cpu={cpu} code={code:#x} info1={info1:#x} info2={info2:#x} rip={rip:#x}");
+    rip_bytes("l2-exit", cpu, rip, taken);
+}
+
+/// A report's second line: the 16 bytes at `rip`, as `taken` read them when the report began and
+/// as they read a moment later, and the copy's bytes there.
+fn rip_bytes(what: &str, cpu: usize, rip: u64, taken: At) {
     let later = At::read(rip);
     let same = if taken.0 == later.0 {
         "the same"
@@ -137,12 +159,7 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
         "they differ"
     };
     let copy = check::copy_of(rip).map_or(At(None), At::read);
-    say!("wrr: exception cpu={cpu} rip-when-taken={taken} rip-later={later} ({same}) copy={copy}");
-    DEPTH[cpu].store(0, Relaxed);
-    if !stats::started() {
-        serial::exit(false);
-    }
-    crate::restart(cpu)
+    say!("wrr: {what} cpu={cpu} rip-when-taken={taken} rip-later={later} ({same}) copy={copy}");
 }
 
 global_asm!(

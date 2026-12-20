@@ -7,12 +7,14 @@
 # Each run gets a directory under the clone's target\wrong-reads, with COM1's log (serial.log) and
 # QEMU's command line. The probe looks for the failure that docs/testing.md's "Wrong reads under
 # nested WHPX" describes. -Inject has it show what it reports: a transient mismatch and an exception.
-# Usage: .\run.ps1 [-Accel whpx|tcg] [-Minutes <n>] [-Inject] [-NoBuild]
+# -L1Only runs no L2, which tells whether the wrong reads need nested SVM.
+# Usage: .\run.ps1 [-Accel whpx|tcg] [-Minutes <n>] [-Inject] [-L1Only] [-NoBuild]
 [CmdletBinding()]
 param(
     [ValidateSet('whpx', 'tcg')] [string]$Accel = 'whpx',
     [double]$Minutes = 60,
     [switch]$Inject,
+    [switch]$L1Only,
     [switch]$NoBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -34,7 +36,7 @@ $elf = Join-Path $PSScriptRoot 'target\x86_64-unknown-none\release\whpx-wrong-re
 $run = Join-Path $repo ('target\wrong-reads\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + "-$Accel")
 New-Item -ItemType Directory -Force $run | Out-Null
 $seconds = [int][math]::Ceiling($Minutes * 60)
-$cmdline = "seconds=$seconds cpus=4" + $(if ($Inject) { ' inject' } else { '' })
+$cmdline = "seconds=$seconds cpus=4" + $(if ($Inject) { ' inject' }) + $(if ($L1Only) { ' l1-only' })
 $cpu = if ($Accel -eq 'whpx') { 'host' } else { 'max,+svm,+npt' }
 # xtask's machine for an SVM scenario of 4 CPUs and 4 GiB, with the probe as its kernel and COM2 unused.
 $qemuArgs = @(

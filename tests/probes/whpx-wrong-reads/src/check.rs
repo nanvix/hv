@@ -1,27 +1,36 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The check of L1's text: each CPU compares it, word by word, with a copy that the BSP made at
-//! boot. A word that differs is read again, with the value it should hold, at doubling delays until
-//! the two agree: the side that changed back read wrong, and the delays bound how long it did. A
-//! word that still differs after 100 ms counts as lasting, as a write would leave it.
+//! The check of L1's text, which L1 and L2 both compare with a copy that the BSP made at boot: L2
+//! through the nested translation, as the hardware walks it.
+//!
+//! A word that reads otherwise is read again, with the value it should hold, at doubling delays
+//! until the two agree: the side that changed back read wrong, and the delays bound how long it
+//! did. A word that still differs after 100 ms counts as lasting, as a write would leave it.
 
 use core::arch::asm;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::Relaxed;
 use core::{array, fmt, ptr};
 
-use crate::say;
 use crate::stats::{self, STATS};
 use crate::time::{self, Us};
+use crate::{l2, say};
 
 /// Where the copy of L1's text lies: RAM, past the image, that nothing else uses.
 const COPY: u64 = 0x0200_0000;
 /// How long the re-reads go on, in milliseconds.
 const SETTLE_MS: u64 = 100;
 
-/// Whether CPU 1 is yet to inject a transient mismatch and an exception (`inject`).
-pub static INJECT: AtomicBool = AtomicBool::new(false);
+/// Whether CPU 1's L1, and CPU 2's L2, are yet to inject what `inject` asks for.
+pub static INJECT: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+
+/// Who checks: L1, which reports what it finds, or L2, which hands it to L1.
+#[derive(Clone, Copy, PartialEq)]
+pub enum View {
+    L1,
+    L2,
+}
 
 unsafe extern "C" {
     static __text_start: u8;
@@ -29,14 +38,14 @@ unsafe extern "C" {
 }
 
 /// L1's text: its first word, and how many it holds.
-fn text() -> (*const u64, usize) {
+fn text_words() -> (*const u64, usize) {
     let (start, end) = (&raw const __text_start, &raw const __text_end);
     (start.cast(), (end as usize - start as usize) / 8)
 }
 
 /// Where the copy holds the text's byte at `address`, if the text holds it.
 pub fn copy_of(address: u64) -> Option<u64> {
-    let (start, words) = text();
+    let (start, words) = text_words();
     let offset = address.checked_sub(start as u64)?;
     (offset < 8 * words as u64).then_some(COPY + offset)
 }
@@ -71,7 +80,7 @@ fn copied(index: usize) -> u64 {
 /// Copies the text, until the copy reads back the same. A copy that reads back otherwise is a wrong
 /// read too, which fails the run.
 pub fn init() {
-    let (text, words) = text();
+    let (text, words) = text_words();
     loop {
         // SAFETY: the copy lies in RAM that nothing else uses, and holds as many words as the text.
         unsafe { ptr::copy_nonoverlapping(text, COPY as *mut u64, words) };
@@ -113,41 +122,70 @@ fn first_miss(
     None
 }
 
-/// Compares L1's text with its copy once, and reports each word that differs.
-pub fn l1_text(cpu: usize) {
-    let (live, words) = text();
+/// Compares `words` words at `live` with what `want` says they hold, and reports each one that
+/// differs, from `view`.
+fn compare(
+    view: View,
+    cpu: usize,
+    name: &'static str,
+    live: *const u64,
+    want: &dyn Fn(usize) -> u64,
+    words: usize,
+) {
     let mut from = 0;
-    while let Some(miss) = first_miss(live, &copied, from, words) {
+    while let Some(miss) = first_miss(live, want, from, words) {
         stats::found();
-        let mismatch = settle(cpu, "l1-text", live, &copied, &miss);
-        say!("wrr: mismatch {mismatch}");
-        // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
-        // time is up: words that differ for good, each re-read for SETTLE_MS, could otherwise put
-        // that off for minutes.
+        let mismatch = settle(cpu, name, live, want, &miss);
+        // Counts the words compared so far, as the run may end before the rest are.
         STATS[cpu]
             .words
             .fetch_add((miss.index + 1 - from) as u64, Relaxed);
         from = miss.index + 1;
-        stats::tick(cpu);
+        match view {
+            View::L1 => {
+                say!("wrr: mismatch {mismatch}");
+                // Ticks, which stops the CPU or ends the run once its time is up: words that differ
+                // for good, each re-read for SETTLE_MS, could otherwise put that off for minutes.
+                // L2's reports reach L1's own ticks at the VMMCALLs that hand them over.
+                stats::tick(cpu);
+            }
+            View::L2 => l2::hand_over(cpu, mismatch),
+        }
     }
-    STATS[cpu].passes.fetch_add(1, Relaxed);
     STATS[cpu].words.fetch_add((words - from) as u64, Relaxed);
 }
 
-/// The self-test that `inject` on the command line asks for, on CPU 1, once, 2 seconds in: a word
-/// of the text's copy holds other bytes for a millisecond, which the other CPUs' checks report as
-/// the copy's wrong read, and then a UD2, which the exception's report shows.
-pub fn inject(cpu: usize) {
-    if cpu != 1 || !INJECT.swap(false, Relaxed) {
+/// Compares L1's text with its copy once, as `view` reads them.
+pub fn text(view: View, cpu: usize) {
+    let (live, words) = text_words();
+    let name = if view == View::L1 {
+        "l1-text"
+    } else {
+        "l2-text"
+    };
+    compare(view, cpu, name, live, &copied, words);
+    if view == View::L1 {
+        STATS[cpu].passes.fetch_add(1, Relaxed);
+    }
+}
+
+/// The self-test that `inject` on the command line asks for, once, 2 seconds in. On CPU 1, L1 has a
+/// word of the text's copy hold other bytes for a millisecond, which the checks of the other CPUs,
+/// and their L2s, report as the copy's wrong read, and then takes a UD2, which the exception's
+/// report shows. On CPU 2, L2 takes a UD2, which L1 reports as an exit.
+pub fn inject(view: View, cpu: usize) {
+    if cpu != 1 + view as usize || !INJECT[view as usize].swap(false, Relaxed) {
         return;
     }
     time::wait(time::ms(2000));
     let target = (COPY as *mut u64).wrapping_add(64);
-    let value = word(target, 0);
-    write(target, !value);
-    time::wait(time::ms(1));
-    write(target, value);
-    // SAFETY: the UD2's exception starts the CPU's checks again.
+    if view == View::L1 {
+        let value = word(target, 0);
+        write(target, !value);
+        time::wait(time::ms(1));
+        write(target, value);
+    }
+    // SAFETY: L1's UD2 starts its CPU's checks again, and L2's exits to L1.
     unsafe { asm!("ud2", options(nomem, nostack)) };
 }
 

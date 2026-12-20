@@ -1,0 +1,20 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The wrong-reads probe (tests/probes/whpx-wrong-reads; docs/testing.md, "Wrong reads under nested
+# WHPX"; #2590), which QEMU boots with `-kernel`. Every CPU runs an L2 under SVM with nested paging,
+# and both read memory whose contents they know, here for 10 seconds. Under TCG nothing reads wrong,
+# so CI checks that the probe builds and runs, and ends with 0x10 at isa-debug-exit. The probe's
+# run.ps1 runs it for longer, under WHPX, with a load beside it.
+timeout-secs = 120
+svm = true
+smp = 4
+memory-mib = 4096
+debug-exit = 0x10
+
+[kernel]
+manifest = "tests/probes/whpx-wrong-reads/Cargo.toml"
+cmdline = "seconds=10 cpus=4"
+
+[serial]
+com1 = ["wrr: start seconds=10 cpus=4 l2=true", "wrr: done "]
