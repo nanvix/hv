@@ -235,8 +235,11 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
 **Stage B** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b), [vLAPIC](vlapic.md)): the verified
 `hv-vlapic` moves the APIC into hv. `virt_hv` picks stage B for each partition that it creates, whenever hv's
 discovery leaves offer it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A, for bring-up and for
-comparisons. Until stage B's scenarios pass, the option keeps stage A by default (2026-12-06), so only the backend's
-tests create stage B partitions. For such a partition:
+comparisons. Until stage B's scenarios pass, the option keeps stage A by default (2026-12-06), and a VM asks for
+stage B with `--hypervisor hv:stage=b`, which a manifest's `args` can pass ([hvctl](../hvctl.md#the-vmms-command-lines));
+`stage=a` keeps stage A, which it still does once stage B becomes the default (#2052). Once it has created a
+partition, the backend logs its stage, as "the partition runs in <stage>", with why a partition runs stage A where it
+does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B's flag. For a stage B partition:
 - **What leaves the backend:**
   - the user-mode APIC and its scan;
   - the APIC's MMIO and MSR exits;
@@ -249,8 +252,9 @@ tests create stage B partitions. For such a partition:
   - the PIT and the RTC, and the other devices;
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
-- **What the fork changes** (nanvix/openvmm#175 to #177):
+- **What the fork changes** (nanvix/openvmm#175 to #177, and #198):
   - the stage B flag at partition creation;
+  - the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
   - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no

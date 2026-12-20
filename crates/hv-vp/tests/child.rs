@@ -499,6 +499,7 @@ fn run(cpu: &mut Cpu, rec: &mut Record<Block>, hv: &mut Hv) -> (Stop, u32, bool)
         hv,
         &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
         None,
+        &mut Tracked::assume_new(),
     );
     assert_eq!(pic, None);
     assert_eq!(wake, None);
@@ -855,6 +856,7 @@ fn run_b(
         hv,
         &HeldBus::new(&bus, Ghost::assume_new(), Tracked::assume_new()),
         pic,
+        &mut Tracked::assume_new(),
     );
     (stop, left)
 }
