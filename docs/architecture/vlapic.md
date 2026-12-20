@@ -526,8 +526,11 @@ hv applies a child's INIT and SIPI as it applies the root's
 
 The verified fallback comes first, since it runs on every lane that hv tests: Intel's under nested KVM, nested SVM
 under WHPX, and QEMU's TCG.
-1. **x2APIC,** through MSR exits. It needs no decoder and no new model. Children start in x2APIC mode where their
-   topology has it, as `virt_hv` sets them up today, so Linux children need nothing more.
+1. **x2APIC,** through MSR exits. It needs no decoder and no new model. A child whose topology enables x2APIC at
+   reset, as `hvctl`'s UEFI boots do, starts in x2APIC mode: `virt_hv` sets hv's `ApicBase` from that topology
+   (#2686). Linux keeps x2APIC mode only where something vouches for it without interrupt remapping, as the HV#1
+   interface does: without HV#1, Linux turns x2APIC off again, so a Linux child without it needs the xAPIC page
+   (#2066), and the stage B Linux scenarios run with HV#1 until then.
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`; the page's own exits come later
    ([#2066](https://github.com/nanvix/hv/issues/2066)).
    - The page stays unmapped in the child's nested tables, so an access to it faults: an EPT violation, or a nested
