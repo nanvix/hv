@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! AssertVirtualInterrupt (0303h) as the table runs it (`Partitions::virtual_interrupt_call`), and
-//! its successful output, for both setup and finalized delivery.
+//! The successful AssertVirtualInterrupt output, for both setup and finalized delivery.
+//!
+//! The table's AssertVirtualInterrupt (0303h) runs here too (`Partitions::virtual_interrupt_call`).
 
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
