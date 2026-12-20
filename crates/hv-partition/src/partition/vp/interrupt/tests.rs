@@ -287,3 +287,47 @@ fn the_wire_request_writes_in_setup_and_returns_the_actual_scan_after_finalizati
     }
     assert_eq!(t.vps.empty_destinations(1), 1);
 }
+
+#[test]
+fn the_tables_method_returns_the_scans_wake_set_and_writes_nothing_when_it_refuses() {
+    let mut t = table(2, 4);
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    t.stage_b(1);
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    let cpu = 1;
+    let before = [0x5a; PAGE_SIZE];
+    let mut reply = before;
+    let reserved = input(1, 1 << 34, 7, 0x40, 0);
+    let (st, len, ..) = t.virtual_interrupt_call(Ghost::assume_new(), cpu, &reserved, &mut reply);
+    assert_eq!((st, len), (status::INVALID_PARAMETER, 0));
+    assert_eq!(reply, before);
+    let q = Request {
+        kind: Kind::Fixed,
+        dest: 7,
+        logical: false,
+        vector: 0x40,
+        level: false,
+    };
+    let page = input(1, 0, q.dest, q.vector, 0);
+    let mut some = [0; 32];
+    some[0] = 1;
+    some[31] = 0x80;
+    for (wake, empty) in [(some, false), ([0; 32], true)] {
+        SCAN.set(Some(Scan {
+            child: 1,
+            caller: u64::from(cpu),
+            request: q,
+            out: Outcome {
+                wake: WakeSet(wake),
+                empty_destination: empty,
+            },
+        }));
+        let mut reply = before;
+        let (st, len, ..) = t.virtual_interrupt_call(Ghost::assume_new(), cpu, &page, &mut reply);
+        // The double refuses a second scan, so the call scanned exactly once.
+        assert!(SCAN.take().is_none());
+        assert_eq!((st, len), (status::SUCCESS, 32));
+        assert_eq!(reply[..32], wake);
+        assert_eq!(reply[32..], before[32..]);
+    }
+}
