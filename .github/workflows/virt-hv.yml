@@ -48,7 +48,8 @@ jobs:
       # openvmm_hypervisors parses `--hypervisor hv:<params>` into hypervisor_resources' HvHandle,
       # from which openvmm_resources' HvResolver makes virt_hv's backend. The hv code of
       # openvmm_hypervisors and openvmm_resources builds only on Linux, with these features, which
-      # the openvmm binary's virt_hv feature turns on.
+      # the openvmm binary's virt_hv feature turns on, and only for x86_64 guests on an x86_64 host:
+      # without OPENVMM_GUEST_TARGET, the runner's. Otherwise it compiles out, and its tests don't run.
       HV_FEATURES: openvmm_hypervisors/virt_hv,openvmm_resources/virt_hv
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
