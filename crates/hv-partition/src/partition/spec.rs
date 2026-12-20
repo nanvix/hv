@@ -39,6 +39,15 @@ pub open spec fn v0(s: State) -> bool {
         s.partitions[ROOT].vps.contains_key(i) ==> s.partitions[ROOT].vps[i].run_page.is_empty()
 }
 
+/// `platform` runs stage B partitions exactly if `apic`, the table's setting (`represents`). It's
+/// opaque, so that the proofs that only carry the refinement over a step that keeps the platform
+/// don't unfold it: only those that need the platform's stage reveal it, CreatePartition's and the
+/// table's boot. It holds whichever the stage, so no proof can lean on stage B being off.
+#[verifier::opaque]
+pub open spec fn staged(platform: Platform, apic: bool) -> bool {
+    platform.apic == apic
+}
+
 /// A partition's properties, with TSC offset `tsc_offset` if it's set.
 pub open spec fn props(tsc_offset: Option<u64>) -> Map<nat, int> {
     match tsc_offset {
@@ -749,7 +758,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// and identity domain, and its capacity is the platform's partition cap; the platform has the
     /// enlightenments' fast paths that hv has (`fast_paths`), and its enterable states are the VP
     /// directory's, which hv's backend fixes at boot (`Vps::enterable`). The platform runs stage B
-    /// partitions exactly if the table's boot said so (`apic`). The root has the default
+    /// partitions exactly if the table's boot said so (`apic`, `staged`). The root has the default
     /// properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs are the
     /// VP directory's, which a dispatch runs VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
@@ -758,7 +767,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
         &&& s.platform.fast_paths == fast_paths_at(self.tsc_hz as nat)
-        &&& s.platform.apic == self.apic
+        &&& staged(s.platform, self.apic)
         &&& s.platform.enterable == self.vps.enterable()
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()

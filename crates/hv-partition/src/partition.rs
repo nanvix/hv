@@ -809,6 +809,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
             },
     {
+        proof {
+            proofs::lemma_staged(*self, pre@);
+        }
         if apic && !self.apic {
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }

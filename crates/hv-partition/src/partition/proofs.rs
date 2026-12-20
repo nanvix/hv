@@ -123,6 +123,9 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     assert(counted(t.children@)) by {
         reveal(counted);
     }
+    assert(staged(s.platform, t.apic)) by {
+        reveal(staged);
+    }
     assert forall|p: PartitionId| #[trigger] pool_of(t.frames@, p) == t.metadata(p) by {
         assert(pool_of(t.frames@, p) =~= Set::empty());
     }
@@ -158,6 +161,20 @@ pub(super) proof fn lemma_boot_platform(
         root_domain(frames, p) == root_domain(frames, boot_platform(ones, ecam, hidden)),
 {
     assert(hidden_pages(p) == hidden_pages(boot_platform(ones, ecam, hidden)));
+}
+
+/// The platform of a state that the table refines runs stage B partitions exactly if the table
+/// takes them (`staged`).
+pub(super) proof fn lemma_staged<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    s: State,
+)
+    requires
+        t.refines(s),
+    ensures
+        s.platform.apic == t.apic,
+{
+    reveal(staged);
 }
 
 /// Once every slot is live, the table represents as many partitions as its capacity, which is
@@ -205,7 +222,7 @@ pub(super) proof fn lemma_room<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         t.refines(s),
         0 < i < t.children@.len(),
         !t.live(i),
-        apic ==> t.apic,
+        apic ==> s.platform.apic,
     ensures
         valid(s, Call::CreatePartition { apic }),
 {
