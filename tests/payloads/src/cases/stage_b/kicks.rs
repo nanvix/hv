@@ -35,6 +35,11 @@ use crate::{apic, hypercall, irq, smp, time, x86};
 static AWAY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// Has the AP stop at its next INTERRUPTED return, which the BSP's IPI then brings.
 static ABORT: AtomicBool = AtomicBool::new(false);
+/// Set by the BSP right before it makes hv notify the AP, once the AP took its call's IPI: the AP
+/// counts the INTERRUPTED returns that come after it in [`ENDED`], which the notification's run must
+/// be one of.
+static NOTIFIED: AtomicBool = AtomicBool::new(false);
+static ENDED: AtomicU64 = AtomicU64::new(0);
 /// How long, in microseconds, the AP may take to take the call and its IPI, VP 1 to count, and
 /// hv's notification to end VP 1's run: long enough for a nested host that deschedules the AP's
 /// vCPU a while, and spent only when a check fails.
@@ -118,13 +123,20 @@ fn away(
     }
     AWAY[0].store(child, Ordering::Release);
     ABORT.store(false, Ordering::Release);
+    NOTIFIED.store(false, Ordering::Release);
+    ENDED.store(0, Ordering::Release);
     let taken = irq::taken(id);
     smp::post(index, id, run_away)?;
     let counts = time::wait_for(AWAY_US, || irq::taken(id) != taken) && {
         let start = count();
         time::wait_for(AWAY_US, || count() != start)
     };
-    let ended = counts && notify() && smp::done(index, AWAY_US);
+    let ended = counts
+        && {
+            NOTIFIED.store(true, Ordering::Release);
+            notify()
+        }
+        && smp::done(index, AWAY_US);
     if !ended {
         ABORT.store(true, Ordering::Release);
         // SAFETY: the IPI only ends VP 1's run, and runs the AP's interrupt handler.
@@ -154,6 +166,9 @@ fn run_away() {
             break;
         }
         outcome = dispatch(child, 1);
+        if outcome == Ok(DispatchOutcome::INTERRUPTED) && NOTIFIED.load(Ordering::Acquire) {
+            ENDED.fetch_add(1, Ordering::AcqRel);
+        }
         let control = RUN[1].control();
         let moved = control.armed != 0 && control.deadline != control.armed;
         if outcome != Ok(DispatchOutcome::INTERRUPTED) || moved {
@@ -175,9 +190,10 @@ fn run_away() {
 }
 
 /// The vector that VP 1's handler wrote at the exit that ended its run on the AP, which the BSP
-/// completes, if the run ended there.
+/// completes, if the run ended there, and a run that the AP dispatched after the BSP's notification
+/// returned INTERRUPTED first: hv ended that run, and delivered the interrupt at the next entry.
 fn took(outcome: Option<Result<DispatchOutcome, Status>>) -> Option<u8> {
-    let exited = outcome == Some(Ok(DispatchOutcome::EXIT));
+    let exited = outcome == Some(Ok(DispatchOutcome::EXIT)) && ENDED.load(Ordering::Acquire) > 0;
     exited
         .then(|| RUN[1].complete(PORT, 2))
         .flatten()
