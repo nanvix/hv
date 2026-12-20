@@ -467,7 +467,7 @@ fn vmcall(hv: &mut Hv, handles: &Handles, call: &Vmcall) -> bool {
         };
         let (mut input, mut output) = ([0; PAGE_SIZE], [0; PAGE_SIZE]);
         let pre = Ghost::assume_new();
-        let (ret, _) = handle(hv, &mut clock, pre, 0, regs, &mut input, &mut output);
+        let (ret, _, _) = handle(hv, &mut clock, pre, 0, regs, &mut input, &mut output);
         if hv.stopped {
             return false;
         }

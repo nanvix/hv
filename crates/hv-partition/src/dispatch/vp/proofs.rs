@@ -16,6 +16,7 @@ use hv_abi_verus::vp::call_code::{
 };
 use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
+use hv_hypercall::handler::spec::vp_single;
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_hypercall::vmcall::VmcallRegs;
@@ -1454,6 +1455,33 @@ pub(super) proof fn lemma_cpuid_invalid(p: Seq<u8>, count: nat)
             assert(cpuid_entry_wf(i.page, 16 + 32 * a));
         }
     }
+}
+
+/// A VP call from CPU `cpu`, with VMCALL registers `regs` and input page `input`, which returned
+/// `r` and left `output` in the output buffer, and ran in one hypercall step as `vp_ran`'s last two
+/// conjuncts say, ran with no holds, as hv-hypercall's contract has it (`vp_single`). It takes
+/// those conjuncts rather than `vp_ran`: with `vp_ran`'s `runs_settle` from the state before the
+/// call in its context, revealing `vp_single` costs several times as much.
+pub(super) proof fn lemma_no_holds(
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>),
+)
+    requires
+        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        exists|i: Inputs|
+            {
+                &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+                &&& i.page == input
+                &&& simple_ran(r.4@, r.5@, #[trigger] abi_decode(r.4@, i), r.0, r.3@)
+                &&& simple_wrote(r.4@, i, abi_decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
+            },
+    ensures
+        vp_single(cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5, Ghost(Map::empty()))),
+{
+    reveal(vp_single);
 }
 
 } // verus!

@@ -27,11 +27,12 @@ use hv_spec::hypercall::Output;
 use hv_spec::hypercall::{Call, Rep, StatsScope, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::{inv, inv_tlbs};
+use hv_spec::prim::VpIndex;
 #[cfg(verus_only)]
 use hv_spec::prim::{CpuId, VpRef};
-use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::TlbEntry;
+use hv_spec::state::{State, Vp};
 
 use crate::page::Page;
 use crate::vmcall::VmcallRegs;
@@ -41,9 +42,32 @@ pub mod spec;
 
 verus! {
 
+/// A receiver's hold in a VMCALL: its position among the call's holds, and the VP before and after
+/// it, as hv-spec's `hypercall::interrupt::scan::Hold` has them (`spec::model`), which plain builds
+/// don't compile.
+pub ghost struct Hold {
+    pub at: nat,
+    pub before: Vp,
+    pub after: Vp,
+}
+
+/// The holds of a VMCALL's receivers, by VP index, which T7 takes
+/// (`hv_spec::theorems::t7_hypercall_correctness`): those of a finalized child's
+/// AssertVirtualInterrupt (0303h), and none for any other call.
+pub type Holds = Map<VpIndex, Hold>;
+
 /// What a VP call returns (`VpCalls::vp_call`): its status, the length of its output, the state
-/// after it as the components hold it, its output, the state that it ran in, and the state after it.
-pub type VpCallResult = (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>);
+/// after it as the components hold it, its output, the state that it ran in, the state after it, and
+/// its receivers' holds.
+pub type VpCallResult = (
+    Status,
+    usize,
+    Ghost<State>,
+    Ghost<Output>,
+    Ghost<State>,
+    Ghost<State>,
+    Ghost<Holds>,
+);
 
 /// hv's state, as the components that handle the calls hold it.
 pub trait Model {
@@ -396,7 +420,12 @@ pub trait VpCalls: Model {
     /// holds no VP that runs. The components' state after it is the state after it, or that state
     /// with the VPs that other CPUs run as the components last saw them: a call that finds its VP
     /// running fails, and leaves the components as they were. The call decodes from some copy of
-    /// the other pages that it reads.
+    /// the other pages that it reads. It also returns its receivers' holds, which only a finalized
+    /// child's AssertVirtualInterrupt (0303h) has. That call is instead hv-spec's execution of it
+    /// with those holds (`vmcall::spec::scan_ran`), possibly none, from the state that it ran in to
+    /// the state after it, before hv returns to the root, from where other CPUs' runs reach the
+    /// components' state after it, as long as the CPU runs the root at CPL 0, as `execution` needs
+    /// and `vmcall::proofs::lemma_t7` supplies.
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
@@ -417,28 +446,13 @@ pub trait VpCalls: Model {
             final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, cpu as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu as nat),
-            exists|i: Inputs|
-                {
-                    &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
-                    &&& i.page == input@
-                    &&& crate::call::spec::simple_ran(
-                        r.4@,
-                        r.5@,
-                        #[trigger] decode(r.4@, i),
-                        r.0,
-                        r.3@,
-                    )
-                    &&& crate::call::spec::simple_wrote(
-                        r.4@,
-                        i,
-                        decode(r.4@, i),
-                        r.0,
-                        r.3@,
-                        final(output)@,
-                        r.1 as nat,
-                    )
-                },
+            spec::vp_single(cpu as nat, regs, input@, final(output)@, r) || spec::vp_scanned(
+                cpu as nat,
+                regs,
+                input@,
+                final(output)@,
+                r,
+            ),
     ;
 }
 

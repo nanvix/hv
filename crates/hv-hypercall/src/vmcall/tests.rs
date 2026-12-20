@@ -226,9 +226,18 @@ impl VpCalls for Hv {
                 Ghost::assume_new(),
                 pre,
                 pre,
+                Ghost::assume_new(),
             );
         }
-        (Status::SUCCESS, 0, pre, Ghost::assume_new(), pre, pre)
+        (
+            Status::SUCCESS,
+            0,
+            pre,
+            Ghost::assume_new(),
+            pre,
+            pre,
+            Ghost::assume_new(),
+        )
     }
 }
 
