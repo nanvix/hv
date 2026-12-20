@@ -1336,11 +1336,11 @@ Decided provisionally on 2026-12-06 ([Windows images](windows-images.md)):
 Status as of 2026-12-19 19:46 UTC, checked against `main` at 6c014581b, the Intel host's VT-x runs, nested under
 WHPX (§2.2), of 2026-12-04 and 2026-12-05, an outside contributor's nested Intel runs since 2026-12-16, and the KVM
 lane's runs since 2026-12-06 (§7.6). The owner stopped the Intel host on 2026-12-05 at 15:40 UTC, and it next ran on
-2026-12-20, when `child-azurelinux` passed there (#2070). An outside contributor's Intel host, nested under
-QEMU/WHPX, ran `child-azurelinux` at `main` of 2026-12-07, which failed (#2108), and again at `main` of 2026-12-17
-and, with fast path 5, of 2026-12-18, which failed the same way, in the child's UEFI firmware; on that host,
-`vmx-root-payloads` passes (#2422, #2423, #2426), `children-4x` passes (#2459), `child-perf` gave `docs/perf.md` its
-first results (#2425), and VMCS option B's A/B ran, nested (#2084).
+2026-12-20, after this snapshot, when `child-azurelinux` passed there, nested (#2070). An outside contributor's Intel
+host, nested under QEMU/WHPX, ran `child-azurelinux` at `main` of 2026-12-07, which failed (#2108), and again at
+`main` of 2026-12-17 and, with fast path 5, of 2026-12-18, which failed the same way, in the child's UEFI firmware;
+on that host, `vmx-root-payloads` passes (#2422, #2423, #2426), `children-4x` passes (#2459), `child-perf` gave
+`docs/perf.md` its first results (#2425), and VMCS option B's A/B ran, nested (#2084).
 Nothing has run on bare metal: physical runs are deferred to v2 (owner, 2026-12-18), and every physical check is
 unverified until then (§8.4; iteration 0 is #2053).
 Since 2026-12-06 02:24 UTC, CI's KVM lane runs the VT-x scenarios on hosted Intel runners, and since 06:46 UTC it
