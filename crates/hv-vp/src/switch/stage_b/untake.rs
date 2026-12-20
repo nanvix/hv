@@ -165,8 +165,8 @@ pub proof fn lemma_pic_back_b<B: ControlBlock>(
 /// to the run page (`child::Pic::handled`), rather than to the APIC side (`child::give_back`),
 /// exactly when the VP's PIC origin, hv's own register `PENDING_INTERRUPTION_ORIGIN`, is set in its
 /// model with any APIC side `l` and PIC vector `pic`: the run carries the delivery's vector as the
-/// PIC's from the record's mark (`child::spec_pic_of`, which `child::run` keeps from entry to
-/// entry), and the origin reads the same mark (`vps::regs::spec::origin`).
+/// PIC's from the record's mark (`child::spec_pic_of`, which `child::run` keeps before each
+/// plan), and the origin reads the same mark (`vps::regs::spec::origin`).
 pub proof fn lemma_origin_b<B: ControlBlock>(
     rec: Record<B>,
     carried: Option<u8>,
