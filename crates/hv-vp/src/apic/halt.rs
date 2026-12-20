@@ -178,6 +178,10 @@ pub fn hold(
     };
     l.dirty = true;
     let ghost (first, found) = (l, view_of(Some(l))->Some_0);
+    proof {
+        l.vlapic.lemma_wf();
+        l.vlapic.lemma_ids();
+    }
     let tracked mut before = start;
     if l.vlapic.expire(tsc) {
         l.events = Ghost(written_events(l.events@, l.vlapic@.1, vp));

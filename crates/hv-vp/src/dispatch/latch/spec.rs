@@ -18,15 +18,17 @@ use crate::apic::halt::spec::{decision, pended};
 use crate::apic::halt::{Halt, Waiting};
 use crate::apic::history::LocalView;
 use crate::apic::latch::spec::applied;
-use crate::apic::plan::spec::{expires, tied_view};
+use crate::apic::plan::spec::{expires, tied_view, vlapic_regs_wf};
 use crate::record::Record;
 
 verus! {
 
 /// A hold of stage B VP `vp`'s lock found APIC side `start`, and `before` once the timer expired:
 /// the same side (`same`), unless the timer was due at the VP's TSC `tsc` and expired, pending its
-/// events from `vp`, as hv-spec's `Step::Expire` does (`plan::spec::expires`). It's opaque, as
-/// `latch_holds` is, so that the dispatch's proofs of a refusal carry it as it is.
+/// events from `vp`, as hv-spec's `Step::Expire` does (`plan::spec::expires`), with `start`'s
+/// vLAPIC as hv-vlapic's always is (`plan::spec::vlapic_regs_wf`), so that hv-spec's model of the
+/// VP reads it (`switch::stage_b::expire`). It's opaque, as `latch_holds` is, so that the
+/// dispatch's proofs of a refusal carry it as it is.
 #[verifier::opaque]
 pub open spec fn expiry(
     start: LocalView,
@@ -35,6 +37,7 @@ pub open spec fn expiry(
     vp: VpRef,
     tsc: u64,
 ) -> bool {
+    &&& vlapic_regs_wf(start)
     &&& same == !due(start.apic, start.deadline, tsc)
     &&& same ==> before == start
     &&& !same ==> expires(start, vp, tsc, before)
