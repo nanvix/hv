@@ -42,7 +42,7 @@ use hv_spec::abi::encode::{reg_bytes, register_values};
 use hv_spec::abi::explain::in_use;
 use hv_spec::abi::{U64_RANGE, apic, reg, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::env::{runs_settle, vps_run};
+use hv_spec::env::{runs_lag, runs_settle, vps_run};
 use hv_spec::exit::keeps_page;
 use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::partition::in_setup;
@@ -1225,7 +1225,7 @@ pub(super) proof fn lemma_got_ran(
         code(regs.rcx as nat) == value(GET_VP_STATE),
         r.1 <= PAGE_SIZE,
         runs_settle(pre, r.4@, cpu),
-        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu),
         got(input, output, r),
     ensures
         vp_ran(pre, cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5)),
@@ -1250,7 +1250,7 @@ pub(super) proof fn lemma_set_ran(
         code(regs.rcx as nat) == value(SET_VP_STATE),
         r.1 == 0,
         runs_settle(pre, r.4@, cpu),
-        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu),
         set_ran(input, r),
     ensures
         vp_ran(pre, cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5)),
@@ -1276,7 +1276,7 @@ pub(super) proof fn lemma_registers_ran(
         code(regs.rcx as nat) == value(GET_VP_REGISTERS),
         r.1 <= PAGE_SIZE,
         runs_settle(pre, r.4@, cpu),
-        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu),
         forall|i: Inputs|
             i.page == input && i.registers == r.6@ && code(i.rcx) == value(GET_VP_REGISTERS) ==> {
                 &&& simple_ran(r.4@, r.5@, #[trigger] decode_vp(r.4@, i), r.0, r.3@)
@@ -1314,7 +1314,7 @@ pub(super) proof fn lemma_translate_ran(
         code(regs.rcx as nat) == value(TRANSLATE_GVA),
         r.1 <= PAGE_SIZE,
         runs_settle(pre, r.4@, cpu),
-        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu),
         forall|i: Inputs|
             i.page == input && i.registers == r.6@ && i.guest == r.7@ && code(i.rcx) == value(
                 TRANSLATE_GVA,
@@ -1473,7 +1473,7 @@ pub(super) proof fn lemma_no_holds(
     r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>),
 )
     requires
-        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu),
         exists|i: Inputs|
             {
                 &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8

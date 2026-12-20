@@ -9,7 +9,7 @@ use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
 use hv_spec::abi::decode::{Inputs, decode, generic_failure, le_u32, le_u128};
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::explain::in_use;
-use hv_spec::env::runs_settle;
+use hv_spec::env::{runs_lag, runs_settle};
 use hv_spec::hypercall::fast_path::{hypercall_policy_valid, msr_policy_valid};
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
@@ -258,7 +258,7 @@ pub open spec fn vp_ran(
 ) -> bool {
     &&& r.1 <= PAGE_SIZE
     &&& runs_settle(pre, r.4@, cpu)
-    &&& r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu)
+    &&& r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu)
     &&& exists|i: Inputs|
         {
             &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8

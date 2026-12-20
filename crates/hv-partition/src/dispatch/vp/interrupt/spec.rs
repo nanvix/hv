@@ -11,7 +11,7 @@ use hv_hypercall::handler::{Hold, Holds, VpCallResult};
 use hv_hypercall::vmcall::spec::{scan_ran, simple_outcome};
 use hv_spec::abi::decode::Inputs;
 use hv_spec::abi::decode::event::virtual_interrupt;
-use hv_spec::env::runs_settle;
+use hv_spec::env::runs_lag;
 use hv_spec::hypercall::Hypercall;
 use hv_spec::prim::VpIndex;
 use vstd::prelude::*;
@@ -43,7 +43,7 @@ pub open spec fn asserted_ran(cpu: nat, input: Seq<u8>, output: Seq<u8>, r: VpCa
     &&& {
         ||| {
             &&& r.6@.dom().is_empty()
-            &&& r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu)
+            &&& r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu)
             &&& simple_ran(r.4@, r.5@, hc, r.0, r.3@)
         }
         ||| scan_ran(r.4@, r.5@, r.2@, cpu, hc, simple_outcome(r.0, r.3@), model(r.6@))

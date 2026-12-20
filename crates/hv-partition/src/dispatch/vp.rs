@@ -46,7 +46,7 @@ use hv_spec::abi::reset_value;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
-use hv_spec::env::runs_settle;
+use hv_spec::env::{runs_lag, runs_settle};
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
@@ -627,7 +627,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).refines(r.1@),
             final(self).kept(old(self)),
             runs_settle(pre@, r.2@, me as nat),
-            r.3@ == r.1@ || runs_settle(r.1@, r.3@, me as nat),
+            r.3@ == r.1@ || runs_lag(r.1@, r.3@, me as nat),
             forall|i: Inputs|
                 i.rdx == rdx && i.r8 == r8 && call_code(i.rcx) == value(DELETE_VP) ==> simple_ran(
                     r.2@,
@@ -680,7 +680,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
-            r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
+            r.5@ == r.2@ || runs_lag(r.2@, r.5@, me as nat),
             forall|i: Inputs|
                 i.page == input@ && i.registers == r.6@ && i.guest == r.7@ && call_code(i.rcx)
                     == value(TRANSLATE_GVA) ==> {

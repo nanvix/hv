@@ -8,6 +8,7 @@ use crate::invariant::*;
 use crate::state::proofs::*;
 use crate::system::*;
 
+pub mod returned;
 pub mod reverse;
 
 verus! {
