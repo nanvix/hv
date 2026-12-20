@@ -527,10 +527,6 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             let partition = state.partition(input.u64()?)?;
             let (control, destination, vector) = (input.u64()?, input.u64()?, input.u32()?);
             let [vtl, reserved @ ..] = input.take::<4>()?;
-            if !partition.apic {
-                let unsupported = io::ErrorKind::Unsupported;
-                return fail(status, unsupported, Status::FEATURE_UNAVAILABLE);
-            }
             let kind = InterruptType((control & InterruptControl::TYPE) as u32);
             let logical = control & InterruptControl::LOGICAL_DESTINATION != 0;
             let valid = control & InterruptControl::RESERVED == 0
@@ -550,6 +546,11 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                     io::ErrorKind::InvalidInput,
                     Status::INVALID_PARAMETER,
                 );
+            }
+            // hv checks the request before the partition's stage.
+            if !partition.apic {
+                let unsupported = io::ErrorKind::Unsupported;
+                return fail(status, unsupported, Status::FEATURE_UNAVAILABLE);
             }
             partition.virtual_interrupts.push(VirtualInterruptCall {
                 control: InterruptControl(control),
