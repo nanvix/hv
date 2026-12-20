@@ -21,11 +21,14 @@
 //! - GetVpState gives VP 1's `APIC` state as VP 1 set it, and SetVpState takes it with a vector
 //!   added to its IRR, which GetVpState gives back and VP 1's next dispatch delivers;
 //! - AssertInterrupt's fixed interrupt reaches a halted VP, and AssertVirtualInterrupt (0303h)
-//!   names that VP in its wake set; the VP's next dispatch delivers each.
+//!   names that VP in its wake set; the VP's next dispatch delivers each;
+//! - hv ends the run of a VP that runs on another CPU for its events, the fixed IPI's,
+//!   AssertInterrupt's, 0303h's, and a new TSC offset's (`kicks`).
 //!
 //! It skips while hv's discovery leaf 4000_0002h doesn't report stage B.
 
 mod guest;
+mod kicks;
 
 use core::mem::offset_of;
 
@@ -137,6 +140,7 @@ pub fn run(h: &mut Harness) {
         ipi(h, child);
         apic_state(h, child);
         asserts(h, child);
+        kicks::run(h, child);
     }
     match child {
         Some(child) => teardown(h, child),

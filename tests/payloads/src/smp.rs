@@ -363,27 +363,51 @@ pub fn listener() -> Option<(usize, u32)> {
 /// the BSP withdraws the call, unless the AP has taken it, and then waits until `f` returns: the
 /// AP never runs `f` once `call` returns.
 pub fn call(index: usize, id: u32, f: fn(), us: u64) -> bool {
-    if STATES[index].load(Ordering::Acquire) != LISTENING {
-        return false;
+    match post(index, id, f) {
+        Some(sent) => join(index, f, if sent { us } else { 0 }),
+        None => false,
     }
-    let f = f as usize;
-    CALLS[index].store(f, Ordering::Release);
+}
+
+/// The first half of [`call`], which lets the BSP go on while the AP runs `f`: it gives the AP
+/// the call, and returns whether the IPI went out, or nothing if the AP doesn't listen.
+pub fn post(index: usize, id: u32, f: fn()) -> Option<bool> {
+    if STATES[index].load(Ordering::Acquire) != LISTENING {
+        return None;
+    }
+    CALLS[index].store(f as usize, Ordering::Release);
     // SAFETY: the IPI only runs the AP's interrupt handler, which counts it.
-    let sent = unsafe { apic::send(id, irq::VECTOR as u32) }.is_ok();
-    let done = || CALLS[index].load(Ordering::Acquire) == 0;
-    if sent && time::wait_for(us, done) {
+    Some(unsafe { apic::send(id, irq::VECTOR as u32) }.is_ok())
+}
+
+/// Whether the AP with mailbox `index` has run the call that [`post`] gave it, within `us`
+/// microseconds.
+pub fn done(index: usize, us: u64) -> bool {
+    time::wait_for(us, || ran(index))
+}
+
+/// The second half of [`call`], for the call `f` that [`post`] gave the AP with mailbox `index`:
+/// it waits for the AP to run it for `us` microseconds, then withdraws it, unless the AP has taken
+/// it, and then waits until `f` returns.
+pub fn join(index: usize, f: fn(), us: u64) -> bool {
+    if done(index, us) {
         return true;
     }
     if CALLS[index]
-        .compare_exchange(f, 0, Ordering::AcqRel, Ordering::Acquire)
+        .compare_exchange(f as usize, 0, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
         return false;
     }
-    while !done() {
+    while !ran(index) {
         hint::spin_loop();
     }
     true
+}
+
+/// Whether the AP with mailbox `index` has no call: it ran the last one, or the BSP withdrew it.
+fn ran(index: usize) -> bool {
+    CALLS[index].load(Ordering::Acquire) == 0
 }
 
 /// The outcomes of the AP with mailbox `index`, once it's done.

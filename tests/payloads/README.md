@@ -84,7 +84,10 @@ the sender's dispatch with the receiver in its wake set, and reach the receiver 
 dispatch; that a halt with nothing pending returns HALTED with the timer's deadline in the root's
 TSC, and that the timer's vector arrives once it passed, and not before; that GetVpState gives the
 `APIC` state as VP 1 set it, and that SetVpState takes it with a vector added to the IRR, which
-VP 1 then takes; and that AssertInterrupt and AssertVirtualInterrupt reach a halted VP.
+VP 1 then takes; and that AssertInterrupt and AssertVirtualInterrupt reach a halted VP. Last, an
+AP that listens runs VP 1 while it counts: VP 0's fixed IPI, AssertInterrupt,
+AssertVirtualInterrupt, and a TSC offset that SetVpRegisters sets must each end that run, as hv's
+kicks do, within 10 s, which only a failed check waits out.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
