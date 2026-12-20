@@ -64,7 +64,7 @@ use crate::apic::halt::{Halt, Waiting, hold};
 use crate::apic::history::{LocalHistory, LocalView};
 use crate::apic::plan::plan_take;
 #[cfg(verus_keep_ghost)]
-use crate::apic::plan::spec::plans;
+use crate::apic::plan::spec::{plans, side_wf};
 #[cfg(verus_keep_ghost)]
 use crate::apic::shut::spec::unhalted;
 use crate::apic::timer::{rearms, reported};
@@ -246,8 +246,11 @@ impl<B: ControlBlock> PlannedB<B> {
     /// at the VP's level (T5): the hold planned and took as `apic::plan::spec::plans` says, from the
     /// APIC side that it read, an active VP's, and the PIC's vector, which isn't an NMI's, with the
     /// record's blocking, pending debug exception and delivery to redo; and the blocking agrees with
-    /// hv-spec's of the VP's model (`Record::view_b`). The plan is a function of the record, that
-    /// side and the PIC's vector, which T6's `switch::stage_b::lemma_same_plan_b` takes.
+    /// hv-spec's of the VP's model (`Record::view_b`). The vLAPICs of the side that the hold found
+    /// and of the one that it read are as hv-vlapic's always are (`apic::plan::spec::side_wf`), so
+    /// that the VP's model reads them, before and after the timer's expiry
+    /// (`switch::stage_b::expire`). The plan is a function of the record, that side and the PIC's
+    /// vector, which T6's `switch::stage_b::lemma_same_plan_b` takes.
     pub open spec fn ok(self) -> bool {
         let vp = self.rec.view_b(self.before, self.pic);
         let g = self.rec.block.guest();
@@ -265,6 +268,8 @@ impl<B: ControlBlock> PlannedB<B> {
             self.plan,
             self.from,
         )
+        &&& side_wf(self.start)
+        &&& side_wf(self.before)
         &&& self.pic matches Some(v) ==> 16 <= v
         &&& self.state == g.interruptibility()
         &&& self.debug == debug_pending_spec(g.reg(Reg::PendingDebug), g.reg(Reg::Dr7))
