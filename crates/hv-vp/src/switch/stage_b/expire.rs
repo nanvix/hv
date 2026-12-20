@@ -1,0 +1,128 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A stage B VP's timer expiry, the first write of a hold that found the timer due, is hv-spec's
+//! `Step::Expire` on the VP's model (`Record::view_b`): from a state whose VP the model holds with
+//! the APIC side that the hold found (`super::side::models`), the step takes the side's vLAPIC and
+//! deadline from the expiry, and leaves the VP as the model holds it with the side that the expiry
+//! left, hv-spec's `exit::expired` of it (`lemma_expire_b`). The plan's hold
+//! (`apic::plan::plan_take`) gives the lemma its premises. The halt decision's hold
+//! (`apic::halt::hold`) and the dispatch's latch hold (`dispatch::latch::latch_hold`) expire the
+//! timer as the plan's does (`apic::plan::spec::expires`), so the lemma maps their expiries too,
+//! given the found side's vLAPIC as hv-vlapic's always is (`apic::state::model::vlapic_wf`).
+
+use vstd::prelude::*;
+
+use hv_abi_verus::register::register_name as name;
+use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::timer::due;
+use hv_spec::abi::apic::{apic_names, apic_of, deadline, irr, vlapic_events};
+use hv_spec::abi::reg;
+use hv_spec::exit::{expire, expired, written_events};
+use hv_spec::prim::{ROOT, VpRef};
+use hv_spec::state::{Event, IrqSource, State, Vp};
+use hv_virt::block::ControlBlock;
+
+use super::side::{lemma_apic_of_b, models};
+use crate::apic::history::LocalView;
+use crate::apic::plan::spec::{expires, tied_view};
+use crate::apic::state::model::vlapic_wf;
+use crate::record::Record;
+
+verus! {
+
+/// The pending events that an expiry's write leaves (hv-spec's `exit::written_events`) keep the
+/// PIC's event `p`, apart from the vLAPIC's: the run page's vector, as the model has it, is no
+/// vector of the IRR's.
+proof fn lemma_written_pic(events: Set<Event>, p: Event, a: Apic, v: VpRef)
+    requires
+        p.source is Pic,
+    ensures
+        written_events(events.insert(p), a, v) == written_events(events, a, v).insert(p),
+{
+    assert(vlapic_events(events.insert(p)) =~= vlapic_events(events));
+    assert(irr(events.insert(p)) =~= irr(events));
+    assert(written_events(events.insert(p), a, v) =~= written_events(events, a, v).insert(p));
+}
+
+/// hv-spec's `exit::expired` of the model of a stage B VP with APIC side `start`, as the expiry of
+/// its timer at TSC value `tsc` takes the side to `after` (`expires`), is the model with `after`:
+/// the expiry writes the vLAPIC's registers and the deadline over the side's, at the side's
+/// IA32_APIC_BASE, and pends the IRR's new vectors from the VP itself, with the PIC's event apart.
+proof fn lemma_expired_b<B: ControlBlock>(
+    x: Vp,
+    v: VpRef,
+    rec: Record<B>,
+    start: LocalView,
+    after: LocalView,
+    pic: Option<u8>,
+    tsc: u64,
+)
+    requires
+        models(x, rec, start, pic),
+        tied_view(start),
+        vlapic_wf(start.apic),
+        expires(start, v, tsc, after),
+    ensures
+        models(expired(x, v, after.apic, after.deadline), rec, after, pic),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let m = rec.view_b(after, pic);
+    let y = expired(x, v, after.apic, after.deadline);
+    lemma_apic_of_b(rec, start, pic);
+    assert(!apic_names().contains(reg(name::APIC_BASE)));
+    assert(!apic_names().contains(reg(name::TSC_DEADLINE)));
+    assert(!apic_names().contains(reg(name::INITIAL_APIC_ID)));
+    assert(y.regs =~= m.regs);
+    if let Some(p) = pic {
+        lemma_written_pic(
+            start.events,
+            Event { source: IrqSource::Pic, vector: p as nat },
+            after.apic,
+            v,
+        );
+    }
+    assert(y.events =~= m.events);
+}
+
+/// Where a stage B VP's hold found its APIC side `start` with the timer due at the VP's TSC value
+/// `tsc`, and the expiry left the side `after` (`expires`), hv-spec's `Step::Expire` of VP `v`
+/// with `after`'s vLAPIC and deadline takes any state `s` whose VP `v` the model holds with `start`
+/// (`models`) to the state whose VP the model holds with `after`: hv-spec's `exit::expired` of the
+/// first.
+pub proof fn lemma_expire_b<B: ControlBlock>(
+    s: State,
+    v: VpRef,
+    rec: Record<B>,
+    start: LocalView,
+    after: LocalView,
+    pic: Option<u8>,
+    tsc: u64,
+)
+    requires
+        s.has_vp(v),
+        v.partition != ROOT,
+        s.partitions[v.partition].apic,
+        models(s.vp(v), rec, start, pic),
+        tied_view(start),
+        vlapic_wf(start.apic),
+        expires(start, v, tsc, after),
+    ensures
+        models(expired(s.vp(v), v, after.apic, after.deadline), rec, after, pic),
+        expire(
+            s,
+            s.with_vp(v, expired(s.vp(v), v, after.apic, after.deadline)),
+            v,
+            after.apic,
+            after.deadline,
+        ),
+{
+    let x = s.vp(v);
+    lemma_apic_of_b(rec, start, pic);
+    assert(apic_of(x) == start.apic && deadline(x.regs) == start.deadline);
+    assert(due(apic_of(x), deadline(x.regs), tsc));
+    lemma_expired_b(x, v, rec, start, after, pic, tsc);
+}
+
+} // verus!

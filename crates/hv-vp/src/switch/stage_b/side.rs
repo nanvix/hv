@@ -1,0 +1,59 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A stage B VP's model (`Record::view_b`) holds the VP's APIC side as hv-spec reads it: its APIC
+//! is the side's vLAPIC (`abi::apic::apic_of`), and its IA32_APIC_BASE and IA32_TSC_DEADLINE are
+//! the side's (`lemma_apic_of_b`). The steps of a stage B VP's holds start from a VP that the model
+//! holds, whatever its run state and window request (`models`).
+
+use vstd::prelude::*;
+
+use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events};
+use hv_spec::state::Vp;
+use hv_virt::block::ControlBlock;
+
+use crate::apic::history::LocalView;
+use crate::apic::plan::spec::tied_view;
+use crate::apic::regs::fold::lemma_side_regs;
+use crate::apic::state::model::{lemma_apic_of, lemma_holds_reads, vlapic_wf};
+use crate::record::Record;
+
+verus! {
+
+/// VP `x` is the stage B VP of record `rec`, with APIC side `l` and the PIC's vector `pic` in its
+/// run page, as hv-spec's model has it (`Record::view_b`), whatever its run state and its request
+/// for the interrupt window. `view_b` is the VP as it's parked (`Record::view`): idle, with no
+/// window request, which every return to the root clears. From DispatchVp on, the model's VP runs
+/// on the CPU (hv-spec's `hypercall::vp::enter`), with the request that its run page made
+/// (`take_inputs`), so `models` leaves both out: the steps of the VP's holds start from the VP
+/// idle, at a dispatch's expiry, or running, before an entry and at an exit.
+pub open spec fn models<B: ControlBlock>(
+    x: Vp,
+    rec: Record<B>,
+    l: LocalView,
+    pic: Option<u8>,
+) -> bool {
+    x == (Vp { run: x.run, window: x.window, ..rec.view_b(l, pic) })
+}
+
+/// The model of a stage B VP whose APIC side `l` is tied, with a vLAPIC as hv-vlapic's always is
+/// (`vlapic_wf`), has `l`'s vLAPIC as its APIC, whatever the PIC's vector `pic`: hv-spec reads it
+/// from the side's registers and from its events, which give the IRR (`lemma_apic_of`). Its
+/// IA32_APIC_BASE and IA32_TSC_DEADLINE are `l`'s too (`abi::apic::base`, `deadline`).
+pub proof fn lemma_apic_of_b<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>)
+    requires
+        tied_view(l),
+        vlapic_wf(l.apic),
+    ensures
+        apic_of(rec.view_b(l, pic)) == l.apic,
+        base(rec.view_b(l, pic).regs) == l.base,
+        deadline(rec.view_b(l, pic).regs) == l.deadline,
+{
+    let v = rec.view_b(l, pic);
+    lemma_side_regs(rec.view(v.events).regs, l);
+    lemma_holds_reads(v.regs, l);
+    assert(vlapic_events(v.events) =~= vlapic_events(l.events));
+    lemma_apic_of(v, l);
+}
+
+} // verus!

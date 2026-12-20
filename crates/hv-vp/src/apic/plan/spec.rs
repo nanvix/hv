@@ -3,13 +3,13 @@
 
 use vstd::prelude::*;
 
-use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::access::{Apic, LVT_MASK};
 use hv_hwspec::lapic::local::{Pin, Signal, error_allows, lint_allows};
 use hv_hwspec::lapic::mode::apic_wf;
 use hv_hwspec::lapic::timer::{due, expire_allows};
 use hv_hwspec::lapic::{dispatch, pending};
 use hv_hwspec::msr::apic_mode;
-use hv_spec::abi::apic::{irr, nmi_pending};
+use hv_spec::abi::apic::{VERSION, irr, nmi_pending};
 use hv_spec::exit::{is_init, is_sipi, untaken, written_events};
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
@@ -28,6 +28,19 @@ pub open spec fn tied_view(v: LocalView) -> bool {
     &&& irr(v.events) == v.apic.ints.irr
     &&& forall|e: Event| #[trigger]
         v.events.contains(e) ==> !(e.source is Pic) && (e.vector < 256 || is_init(e) || is_sipi(e))
+}
+
+/// The vLAPIC of APIC side `v` is as hv-vlapic's always is, as `apic::state::model::vlapic_wf`
+/// says, so that hv-spec's model of the side's VP reads it
+/// (`switch::stage_b::side::lemma_apic_of_b`). The plan's contract (`super::plan_take`,
+/// `child::PlannedB::ok`) states it with this copy of `vlapic_wf`'s body, not with `vlapic_wf`:
+/// naming `vlapic_wf` there would move its declaration in the SMT queries of the VP port's modules
+/// (`vps`), which are seed-sensitive (#2487).
+pub open spec fn side_wf(v: LocalView) -> bool {
+    &&& apic_wf(v.apic)
+    &&& v.apic.version == VERSION
+    &&& v.apic.xapic_id == v.apic.x2apic_id as u8
+    &&& v.apic.lvt[0] == LVT_MASK
 }
 
 /// The vLAPIC of APIC side `v` accepts the PIC's interrupts, as hv-vlapic's `accepts_pic` and
