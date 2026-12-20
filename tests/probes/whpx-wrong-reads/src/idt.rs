@@ -4,13 +4,14 @@
 //! L1's exceptions. Each is reported with its frame and the 16 bytes at RIP, read when it's taken
 //! and again a moment later, beside the copy's bytes there: code that can't fault, whose bytes read
 //! wrong and then right, is the platform's signature (docs/testing.md). The CPU then starts its
-//! checks again on a fresh stack.
+//! checks again on a fresh stack, or, before the run's clock starts, the run fails.
 
 use core::arch::{asm, global_asm};
 use core::fmt;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::AtomicU8;
+use core::sync::atomic::Ordering::Relaxed;
 
-use crate::stats::STATS;
+use crate::stats::{self, STATS};
 use crate::{MAX_CPUS, check, say, serial};
 
 /// The end of the RAM below 4 GiB that QEMU's q35 gives a guest of 4 GiB, where the probe reads the
@@ -21,8 +22,8 @@ const RAM_END: u64 = 0x8000_0000;
 struct Idt([u64; 512]);
 
 static mut IDT: Idt = Idt([0; 512]);
-/// Whether each CPU is reporting an exception.
-static REPORTING: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+/// How many exceptions each CPU is in: 1 while it reports one, more if its report takes others.
+static DEPTH: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(0) }; MAX_CPUS];
 
 unsafe extern "C" {
     fn exception_stubs();
@@ -75,18 +76,29 @@ impl fmt::Display for At {
 }
 
 /// Reports exception `vector`, whose frame the CPU pushed at `frame`, and starts the CPU's checks
-/// again. An exception in the report stops the CPU.
+/// again, or ends the run if its clock is yet to start, as the boot's work is then undone. The frame
+/// and the bytes at RIP are read first, as COM1 may be another CPU's for a while. An exception in
+/// the report stops the CPU, after a line that says so, unless that line takes another.
 extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
     let cpu = crate::cpu();
-    serial::release(cpu);
-    if REPORTING[cpu].swap(true, Ordering::Relaxed) {
-        say!("wrr: exception cpu={cpu} vector={vector} in its report: the CPU stops");
+    stats::found();
+    STATS[cpu].exceptions.fetch_add(1, Relaxed);
+    let depth = DEPTH[cpu].fetch_add(1, Relaxed);
+    if depth > 0 {
+        if depth == 1 {
+            serial::release(cpu);
+            say!("wrr: exception cpu={cpu} vector={vector} in its report: the CPU stops");
+        } else {
+            serial::free(cpu);
+        }
         loop {
             // SAFETY: HLT with interrupts masked parks the CPU for good.
             unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
         }
     }
-    STATS[cpu].exceptions.fetch_add(1, Ordering::Relaxed);
+    let cr2: u64;
+    // SAFETY: reading CR2 has no effects.
+    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
     let error = matches!(vector, 8 | 10..=14 | 17 | 21 | 29 | 30);
     // SAFETY: the CPU pushed RIP, CS, RFLAGS, RSP, and SS, after an error code for the vectors
     // that have one.
@@ -99,9 +111,7 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
         0
     };
     let taken = At::read(rip);
-    let cr2: u64;
-    // SAFETY: reading CR2 has no effects.
-    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+    serial::release(cpu);
     say!(
         "wrr: exception cpu={cpu} vector={vector} error={code:#x} rip={rip:#x} cs={cs:#x} \
          rflags={rflags:#x} rsp={rsp:#x} cr2={cr2:#x}"
@@ -114,7 +124,11 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
     };
     let copy = check::copy_of(rip).map_or(At(None), At::read);
     say!("wrr: exception cpu={cpu} rip-when-taken={taken} rip-later={later} ({same}) copy={copy}");
-    REPORTING[cpu].store(false, Ordering::Relaxed);
+    DEPTH[cpu].store(0, Relaxed);
+    stats::reported();
+    if !stats::started() {
+        serial::exit(false);
+    }
     crate::restart(cpu)
 }
 

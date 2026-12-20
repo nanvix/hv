@@ -12,7 +12,7 @@ use core::sync::atomic::Ordering::Relaxed;
 use core::{array, fmt, ptr};
 
 use crate::say;
-use crate::stats::STATS;
+use crate::stats::{self, STATS};
 use crate::time::{self, Us};
 
 /// Where the copy of L1's text lies: RAM, past the image, that nothing else uses.
@@ -101,9 +101,11 @@ pub fn l1_text(cpu: usize) {
     let (live, words) = text();
     let mut from = 0;
     while let Some(miss) = first_miss(live, &copied, from, words) {
+        stats::found();
         let mismatch = settle(cpu, "l1-text", live, &copied, &miss);
         say!("wrr: mismatch {mismatch}");
-        from = (miss.index | 7) + 1;
+        stats::reported();
+        from = miss.index + 1;
     }
     STATS[cpu].passes.fetch_add(1, Relaxed);
     STATS[cpu].words.fetch_add(words as u64, Relaxed);
