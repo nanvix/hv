@@ -5,11 +5,12 @@
 //! is the side's vLAPIC (`abi::apic::apic_of`), and its IA32_APIC_BASE and IA32_TSC_DEADLINE are
 //! the side's (`lemma_apic_of_b`), for a side whose vLAPIC is well formed, as the plan's contract
 //! states it (`lemma_vlapic_regs_wf`). The steps of a stage B VP's holds start from a VP that the
-//! model holds, whatever its run state and window request (`models`).
+//! model holds, whatever its run state and window request (`models`), and a step that writes the
+//! side leaves one that the model holds as far as the vLAPIC goes (`models_apic`).
 
 use vstd::prelude::*;
 
-use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events};
+use hv_spec::abi::apic::{apic_of, base, deadline, vlapic_events, vlapic_names};
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 
@@ -35,6 +36,24 @@ pub open spec fn models<B: ControlBlock>(
     pic: Option<u8>,
 ) -> bool {
     x == (Vp { run: x.run, window: x.window, ..rec.view_b(l, pic) })
+}
+
+/// VP `y` is the stage B VP of record `rec`, with APIC side `l` and the PIC's vector `pic` in its
+/// run page, as hv-spec's model has it (`Record::view_b`), as far as its vLAPIC goes: its registers
+/// of the vLAPIC's names (`abi::apic::vlapic_names`), its pending events and its activity are the
+/// model's. A step that writes the side, such as an injection's take or a vLAPIC access, leaves the
+/// VP's other registers as the step has them (hv-spec's `exit::injected`, or an access's
+/// completion), which the run's refinement relates to the record (#2231).
+pub open spec fn models_apic<B: ControlBlock>(
+    y: Vp,
+    rec: Record<B>,
+    l: LocalView,
+    pic: Option<u8>,
+) -> bool {
+    let m = rec.view_b(l, pic);
+    &&& y.regs.restrict(vlapic_names()) == m.regs.restrict(vlapic_names())
+    &&& y.events == m.events
+    &&& y.activity == m.activity
 }
 
 /// The plan's contract states that a side's vLAPIC is well formed with
