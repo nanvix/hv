@@ -150,7 +150,11 @@ flowchart LR
   triple fault shut down keeps the events that the call gave it, as hv-spec's `env::runs_settle` from the
   call's end needs. The scan changes nothing else, and the lock holder holds no VP during it. The table
   runs the scan before releasing its membership hold. It hands back the scan's actual result internally;
-  the finalized `0303h` ABI return is not yet wired.
+  the finalized `0303h` ABI return is not yet wired. The port's contract also gives each hold's position in
+  the scan's order, from which the table proves T7's steps for the call (`partition::vp::interrupt::walk`):
+  the scan is hv-spec's execution of the call, with one `InterruptVisit` per hold, in the scan's order, at the
+  VP as its hold found it once other CPUs ran, then the root's return. Other CPUs' runs then take that return
+  to the state that the table holds after the call, with the refreshed views.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts

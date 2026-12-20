@@ -111,12 +111,17 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
                 Scanned {
                     holds: holds_of(self.vps_of(p as nat), p as nat, q, t),
                     took: took_of(self.vps_of(p as nat), p as nat, q, t),
+                    order: t.order,
                 },
             ),
             framed(self, &after, p as nat),
     {
         let (n, vps) = (p as nat, self.vps_of(p as nat));
-        let s = Scanned { holds: holds_of(vps, n, q, t), took: took_of(vps, n, q, t) };
+        let s = Scanned {
+            holds: holds_of(vps, n, q, t),
+            took: took_of(vps, n, q, t),
+            order: t.order,
+        };
         let views = after.vps_of(n);
         assert(self.part_wf(n));
         assert(views.dom() =~= vps.dom());
