@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! Other CPUs' runs, reversed: where they changed only the VPs that CPUs other than the caller's
-//! run, from a view that keeps the invariant (`runs_lag`), the state that they reached is the view
+//! run, from a view that keeps the invariant (`runs_lag`), the view is the state that they reached
 //! once other CPUs have run too, as T7's last step has them (`theorems::t7_hypercall_correctness`).
 use vstd::prelude::*;
 
