@@ -244,6 +244,18 @@ fn assert_interrupt_takes_fixed_interrupts_and_nmis_only() {
 }
 
 #[test]
+fn create_partition_refuses_the_stage_b_flag_on_a_platform_without_stage_b() {
+    // One slot for a child: a child that the refused call made would hold ID 1 and the slot.
+    let mut t = table(2);
+    assert_eq!(create(&mut t, true), Err(code::INVALID_PARAMETER));
+    assert_eq!(
+        PartitionCalls::get_property(&t, pre(), 1, TSC_OFFSET),
+        Err(code::INVALID_PARTITION_ID)
+    );
+    assert_eq!(create(&mut t, false), Ok(1));
+}
+
+#[test]
 fn finalized_addressed_interrupts_return_success_without_writing_output() {
     for enabled in [false, true] {
         let mut t = table_with(2, true);

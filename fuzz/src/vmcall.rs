@@ -25,6 +25,7 @@
 //!   success reaches;
 //! - CreatePartition's output names a child that the table has, and GetPartitionProperty's is the
 //!   property's value in the table;
+//! - a successful CreatePartition had no stage B flag, which the harness's platform doesn't take;
 //! - a successful CreateVp adds a VP to its child, and a successful DeleteVp removes one.
 //!
 //! An IOTLB drain that times out ends the run, as it stops hv.
