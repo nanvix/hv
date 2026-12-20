@@ -445,7 +445,7 @@ impl HvFile {
             None => pages.simple(code).status(),
         };
         if let (Some(partition), Status::SUCCESS) = (&partition, status) {
-            partition.wake_after(wake);
+            partition.wake_after(wake, &pages)?;
         }
         if status == Status::SUCCESS {
             let output = UserSlice::new(UserPtr::from_addr(output), output_size);
