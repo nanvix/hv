@@ -222,6 +222,14 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   register page, the VMM writes it to the run page, one event per run, and asks hv for an interrupt or NMI window
   for each event that it leaves pending. hv checks the event again against the VP's live state when it enters the
   VP.
+- A fixed interrupt that only RFLAGS.IF or the interrupt shadow holds back, as it does a synthetic-timer tick that
+  comes due in the guest's interrupt path, goes in the run page too (nanvix/openvmm#193, for #2374). hv holds it and
+  injects it once the VP can take it, so the tick costs no interrupt window's round trip to the VMM. The VMM posts
+  only while nothing is in service, CR8 is below the vector's class, no other post is held, and the VP isn't halted,
+  so the posted vector is all that the ISR holds until the guest's EOI. An exit with interrupts on and no shadow, the
+  guest's EOI, an INIT, or a restore ends the post; a posted interrupt keeps an `STI; HLT` from halting the VP, and a
+  VP that holds one can't be saved. In stage A, hv doesn't yet check CR8 for an event that it holds (#2701), or drop
+  one at the VMM's INIT or restore (#2700).
 - A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from
   running: the VP runs, with a wakeup set 1 ms later that kicks it back to a scan. So the timer's work, the APIC
   timer's or a synthetic timer's, runs within about 1 ms, even for a child that runs without exits.
