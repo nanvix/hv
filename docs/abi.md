@@ -43,7 +43,7 @@ zero.
 |---|---|
 | `4000_0000h` | EAX: the highest leaf, `4000_0005h`. EBX, ECX, EDX: the signature `"Nanvix hv"`, padded with NULs |
 | `4000_0001h` | EAX: the ABI version, 0 |
-| `4000_0002h` | EAX: features. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)), clear in v0 |
+| `4000_0002h` | EAX: features, `1h`. Bit 0: hv's own APIC for children ([stage B](#stage-b-hvs-apic-for-children)) |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
 | `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it, or 1 where children can't run on the platform), so at most ECX − 1 children |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
@@ -526,10 +526,11 @@ no kick call.
 
 ## Stage B: hv's APIC for children
 
-> **Status: designed, and approved provisionally on 2026-12-06 (the orchestrator, for the owner's review); hv-abi
-> defines its encodings, and hv doesn't run stage B partitions yet, so leaf `4000_0002h`
-> leaves its bit clear. ABI: v0, additive.** In a partition that its VMM creates in stage B, hv's verified vLAPIC
-> keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for stage B sees v0 unchanged.
+> **Status: ratified by the owner on 2026-12-21, as this section states it, but for the four decisions on stage B's
+> ABI that [#2099](https://github.com/nanvix/hv/issues/2099) lists (items 1 to 4), which stay provisional; hv-abi
+> defines its encodings, and hv runs stage B partitions, as leaf `4000_0002h` reports. ABI: v0, additive.** In a
+> partition that its VMM creates in stage B, hv's verified vLAPIC keeps every VP's APIC
+> ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for stage B sees v0 unchanged.
 
 - **Discovery and creation.** Leaf `4000_0002h`'s EAX bit 0 is set when hv runs stage B partitions. Then
   `CreatePartition`'s flag bit 0 creates one, which stays in stage B for its lifetime. An hv without stage B fails

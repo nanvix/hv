@@ -417,9 +417,9 @@ for the lane #2093's. The lane is for VT-x validation, not performance (docs/PLA
 validation is under SVM on an AMD host, and on Intel hardware.
 
 The stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb`, `svm-child-linux-hv1-stageb`,
-`child-azurelinux-stageb`, and `svm-child-azurelinux-stageb`, are on no list, and a dispatch can name them: on
-`main`'s hv, which doesn't report stage B, they fail at once by design, until hv turns stage B on (#2638). S20f
-(#2678) lists them then, the Azure Linux pair only where a probe has shown its firmware finishing within OpenVMM's
+`child-azurelinux-stageb`, and `svm-child-azurelinux-stageb`, are on no list, and a dispatch can name them. They
+fail at once by design on an hv that doesn't report stage B, which `main`'s hv reports since S15f (#2638). S20f
+(#2678) lists them, the Azure Linux pair only where a probe has shown its firmware finishing within OpenVMM's
 watchdog. The pair's probe with stage B on and hv's release build, lane run 50718447254, nested: under SVM, the
 firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock, and the child was up 154 to 184 s after the driver
 started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763, the firmware overflowed its DXE stack at 7.6 s,
