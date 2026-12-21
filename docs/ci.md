@@ -355,7 +355,7 @@ the lane's first run on `main` since, that day's nightly, passed them on every j
 the two SVM scenarios on its five AMD jobs, and the other three on its one Intel job. `child-linux-smp`, whose record
 was as clean from 2026-12-07 on, stays non-blocking: in that nightly, on a 6975P-C runner, the first there with
 OpenVMM's release 14, its child was up only after 436 s, against 77 to 136 s on that model before, and logged an RCU
-stall (#2716). The lane's `svm-child-smoke` stays non-blocking while #2130 watches its #DB delivery loop.
+stall (#2715). The lane's `svm-child-smoke` stays non-blocking while #2130 watches its #DB delivery loop.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads

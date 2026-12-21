@@ -74,7 +74,7 @@ env:
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, and children-4x boot
   # minimal Linux children, and wait longer under KVM (kvm-timeout-secs). child-linux-hv1 stays
   # non-blocking while one runner model's slow exits keep its child from coming up, and
-  # child-linux-smp while its child's slowdown and RCU stall on that model are open (#2716;
+  # child-linux-smp while its child's slowdown and RCU stall on that model are open (#2715;
   # docs/ci.md).
   # child-azurelinux, whose UEFI firmware the hosted runners' nesting slows past its watchdog
   # (docs/ci.md), stays out: a dispatch can name it.
