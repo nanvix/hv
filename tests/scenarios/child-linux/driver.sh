@@ -4,8 +4,9 @@
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
 # child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, child-azurelinux.toml,
-# windows-server.toml, and the stage B scenario child-linux-hv1-stageb.toml; docs/PLAN.md section
-# 9.4, `linux-child`, `child-tests`, `windows-child`, and `vlapic-hv`).
+# windows-server.toml, and the stage B scenarios child-linux-hv1-stageb.toml and
+# child-azurelinux-stageb.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`,
+# `windows-child`, and `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -17,7 +18,8 @@
 # says what failed.
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
-# child-linux-concurrent, children-4x, child-azurelinux, windows-server, or child-linux-hv1-stageb
+# child-linux-concurrent, children-4x, child-azurelinux, windows-server, child-linux-hv1-stageb, or
+# child-azurelinux-stageb
 set -uo pipefail
 
 scenario=${1-}
@@ -74,6 +76,10 @@ child-linux-hv1-stageb)
     children=(minimal-hv1-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
     timeout=300 stage_b=1
     ;;
+child-azurelinux-stageb)
+    children=(azurelinux-stageb) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
+    timeout=600 stage_b=1
+    ;;
 windows-server)
     # Windows' Emergency Management Services start SAC on the child's COM1 once its kernel is up,
     # and write their record of a bugcheck there, <INSTANCE CLASSNAME="BLUESCREEN">, which can
@@ -83,7 +89,7 @@ windows-server)
     powers_off= timeout=1800
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|child-azurelinux|windows-server|child-linux-hv1-stageb"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|child-azurelinux|windows-server|child-linux-hv1-stageb|child-azurelinux-stageb"
     ;;
 esac
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario

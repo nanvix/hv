@@ -172,6 +172,8 @@ flowchart LR
   keeping its local APIC, and fails at once on an hv that doesn't report stage B, so it's on no lane list until hv
   turns it on (#2638). Its two-VP twin waits for OpenVMM to hold a stage B child's APs until their SIPIs (#2692).
   `svm-child-linux-hv1-stageb` runs `child-linux-hv1-stageb`'s child with the root under SVM.
+  `child-azurelinux-stageb` runs the Azure Linux child in stage B, and `svm-child-azurelinux-stageb` runs it
+  with the root under SVM.
   `svm-child-linux` and `svm-child-linux-hv1` run those minimal children with the root under SVM instead, and
   `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM lane's AMD
   jobs, non-blocking. The root's command line starts the
