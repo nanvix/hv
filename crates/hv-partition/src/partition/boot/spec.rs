@@ -76,12 +76,12 @@ impl Boot {
         }
     }
 
-    /// The platform that boot found and set up. SMT is as the record says (`smt`), and hv keeps no
-    /// APIC of the root's. The CPUs that run children are those that run guests and can. The
-    /// backend is the MSR policy's vendor's, the root's intercepts are hv-partition's description
-    /// of its policies (`root::proofs::intercepts`) on a platform whose PM1 control registers are
-    /// its only sleep registers, since hv stops at start otherwise, and the fast paths are those
-    /// that hv has at the TSC's frequency.
+    /// The platform that boot found and set up. SMT is as the record says (`smt`), and so is
+    /// whether it runs stage B partitions (`apic`). The CPUs that run children are those that run
+    /// guests and can. The backend is the MSR policy's vendor's, the root's intercepts are
+    /// hv-partition's description of its policies (`root::proofs::intercepts`) on a platform whose
+    /// PM1 control registers are its only sleep registers, since hv stops at start otherwise, and
+    /// the fast paths are those that hv has at the TSC's frequency.
     pub open spec fn platform(self) -> Platform {
         Platform {
             locked: self.locked,
@@ -104,7 +104,7 @@ impl Boot {
             ecam: frame_of(self.ecam),
             ones: frame_of(self.ones),
             fast_paths: fast_paths_at(self.tsc_hz as nat),
-            apic: false,
+            apic: self.apic,
         }
     }
 
@@ -149,8 +149,8 @@ impl Boot {
 
     /// What the record's state has of boot's parameters, those that `Partitions::new`'s refinement
     /// takes (`boot_params`, which `new`'s contract states): the record's frames, cap,
-    /// generations, CPUs, enterable states, frame of all ones, ECAM frame, and hidden functions,
-    /// and the fast paths at its TSC's frequency, with no APIC of the root's.
+    /// generations, CPUs, stage, enterable states, frame of all ones, ECAM frame, and hidden
+    /// functions, and the fast paths at its TSC's frequency.
     pub open spec fn starts(self, s: State) -> bool {
         boot_params(
             s,
@@ -160,6 +160,7 @@ impl Boot {
             self.root_gen,
             self.ids.len(),
             self.tsc_hz as nat,
+            self.apic,
             self.enterable,
             self.ones,
             self.ecam,

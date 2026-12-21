@@ -25,13 +25,14 @@ pub open spec fn runs_root(id: u32, bsp: u32, thread_bits: u32) -> bool {
 }
 
 /// The thread bits that CPUID gives, if it gives them: leaf 0x0B exists by the maximum leaf
-/// `max_leaf`, and the first level of leaf 0x0B's `eax`, `ebx`, and `ecx` is valid and the SMT
-/// level.
+/// `max_leaf`, and the first level of leaf 0x0B's `eax`, `ebx`, and `ecx` is valid, is the SMT
+/// level, and counts no more threads in a core than its bits number.
 pub open spec fn thread_bits_from_cpuid(max_leaf: u32, eax: u32, ebx: u32, ecx: u32) -> Option<
     u32,
 > {
-    if max_leaf >= 0xb && ebx & 0xffff != 0 && (ecx >> 8) & 0xff == 1 {
-        Some(eax & 0x1f)
+    let (bits, threads) = (eax & 0x1f, ebx & 0xffff);
+    if max_leaf >= 0xb && threads != 0 && (ecx >> 8) & 0xff == 1 && threads <= 1u32 << bits {
+        Some(bits)
     } else {
         None
     }

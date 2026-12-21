@@ -68,12 +68,14 @@ env:
   VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke smp-smoke-smt-on smp-smoke-smt-no-level vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt vmx-root-payloads-smt-on root-dma-isolation exception-ud' }}
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-dma-isolation exception-ud' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
-  # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux svm-root-payloads svm-root-dma-isolation svm-child-azurelinux exception-ud smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on children-smt-on svm-children-smt-on
+  # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke
+  # stays while #2130 watches its #DB delivery loop.
+  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on children-smt-on svm-children-smt-on
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, and wait longer under KVM (kvm-timeout-secs).
   # child-linux-hv1 stays non-blocking while one runner model's slow exits keep its child from
-  # coming up (docs/ci.md).
+  # coming up, and child-linux-smp while its child's slowdown and RCU stall on that model are open
+  # (#2715; docs/ci.md).
   # child-azurelinux, whose UEFI firmware the hosted runners' nesting slows past its watchdog
   # (docs/ci.md), stays out: a dispatch can name it.
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart children-smt-on' }}
@@ -203,10 +205,10 @@ jobs:
       matrix:
         job: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-26.04
-    # An Intel job's scenarios take up to about 260 minutes at their timeouts: the VMX list about 30,
+    # An Intel job's scenarios take up to about 275 minutes at their timeouts: the VMX list about 45,
     # then the image list 230. A job that its timeout cuts loses its summary and its artifact, so the
     # timeout leaves room for setup and firmware retries.
-    timeout-minutes: 270
+    timeout-minutes: 290
     steps:
       # The runner's CPU decides the job's lists, of which `none` runs none. A job keeps its
       # vendor's image list unless the run built no images, which skips the images job, so that it

@@ -776,7 +776,7 @@ The checks, in hv's order:
 | `locks-closed` | Firmware closed every lock that the table lists for that host bridge, both the configuration-space bits and the MSRs, read on the bootstrap processor. An MSR whose RDMSR faults counts as open |
 | `locks-smrr-tseg` | The bootstrap processor's SMRR is valid and covers TSEG (TSEGMB up to BGSM) |
 | `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists, up to the last of the MADT, FADT, HPET, DMAR, IVRS, and MCFG (all of them, if one is missing), lie whole in the ACPI regions and sum to zero; the firmware lists a MADT; and the MADT, FADT, and HPET parse |
-| `survey-smt` | CPUID gives the SMT level. Without it, only the bootstrap processor runs a root vCPU |
+| `survey-smt` | CPUID gives the SMT level, with bits enough for the threads that it counts in a core. Without it, only the bootstrap processor runs a root vCPU |
 | `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on. Past that, hv leaves the others out |
 | `survey-tsc` | CPUID, the FADT's PM timer, or the HPET gives the TSC's frequency |
 | `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; and, unless it sets HW_REDUCED_ACPI, its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |

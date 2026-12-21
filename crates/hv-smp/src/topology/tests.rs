@@ -44,6 +44,8 @@ fn without_smt_every_cpu_runs_a_root_vcpu() {
 fn cpuid_gives_the_smt_levels_shift() {
     // Two threads per core: a shift of 1, 2 logical processors at the level.
     assert_eq!(thread_bits_from_cpuid(0x1f, 1, 2, SMT_LEVEL), Some(1));
+    // One thread of the two that the shift numbers, as on a hybrid processor's cores without SMT.
+    assert_eq!(thread_bits_from_cpuid(0x1f, 1, 1, SMT_LEVEL), Some(1));
     // EAX[31:5] are reserved, and ECX[7:0] is the subleaf.
     assert_eq!(
         thread_bits_from_cpuid(0xb, 0xffff_ffe0, 1, SMT_LEVEL | 0xff),
@@ -59,6 +61,14 @@ fn the_topology_is_unknown_without_a_valid_smt_level() {
     assert_eq!(thread_bits_from_cpuid(0x1f, 1, 0, SMT_LEVEL), None);
     assert_eq!(thread_bits_from_cpuid(0x1f, 4, 8, CORE_LEVEL), None);
     assert_eq!(thread_bits_from_cpuid(0x1f, 0, 0, 0), None);
+}
+
+#[test]
+fn the_topology_is_unknown_where_the_shift_is_too_small_for_the_threads() {
+    // Two threads per core at a shift of 0: taking the shift would run a root vCPU on each of them.
+    assert_eq!(thread_bits_from_cpuid(0xb, 0, 2, SMT_LEVEL), None);
+    assert!(runs_root(1, 0, 0) && !runs_root_with(1, 0, None));
+    assert_eq!(thread_bits_from_cpuid(0x1f, 1, 3, SMT_LEVEL), None);
 }
 
 #[test]

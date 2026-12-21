@@ -170,6 +170,7 @@ sleep, interruptibly, until a wake or a signal, and goes around the loop, whose 
 thread too ([the run loop](abi.md#the-run-loop)). A wake comes from another VP's `interrupted` dispatch or a shutdown
 exit that superseded it, for the VPs in its run page's wake set, before redispatch or return to the VMM;
 from a successful `ASSERT_INTERRUPT`, for the VP that it names;
+from a successful `ASSERT_VIRTUAL_INTERRUPT`, for the VPs in the wake set that hv writes to its output;
 from a successful `SET_VP_REGISTERS` that sets a VP's TSC, which moves every deadline of the partition, for all its VPs;
 and from the VP's timer. hvdrv reads the run page's deadline as each dispatch returns, and arms a per-VP hrtimer there,
 on the CPU that dispatches the VP: it moves the timer to that CPU before each dispatch, and arms it again there once the
@@ -198,7 +199,10 @@ the input names first is one of the file's (the reads of properties and counters
 call, and copies the start of its output page back. The calls that need an idle VP (registers, translation, and
 CPUID) claim the VP that the input names next, as `RUN_VP` does: it must be the partition's (`ENOENT`), and they fail
 with `EBUSY` while a thread runs it. `ASSERT_INTERRUPT` works on a running VP too, and in stage B it wakes a halted
-one. The calls that pass root frames,
+one. `ASSERT_VIRTUAL_INTERRUPT`, which hv serves only in stage B, names no VP: hv resolves its destination among the
+partition's VPs, whatever their states. After it succeeds, hvdrv wakes the halted VPs that took the interrupt, which
+hv names in the wake set at the start of its output: hvdrv reads its own output page before it copies the output
+back. The calls that pass root frames,
 or that hvdrv must track (deposits, maps, VPs and their state, dispatch, and partition lifetimes), have their own
 ioctls, and hv's `QueryGpaPages` and `ProtectGpaPages` aren't available.
 

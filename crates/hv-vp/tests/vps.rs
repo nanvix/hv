@@ -147,10 +147,6 @@ impl Blocks<Block> for Host {
         }
     }
 
-    fn own_tags() -> bool {
-        true
-    }
-
     fn read_root(_: u64, _: &mut Page) {
         unreachable!()
     }
@@ -272,7 +268,7 @@ fn port_on(
         assert_eq!(frames.deposit(frame), Ok(()));
     }
     let directory: &'static VpDirectory =
-        Box::leak(Box::new(Directory::new(IDS.into(), cpus, RULES)));
+        Box::leak(Box::new(Directory::new(IDS.into(), cpus, RULES, true)));
     DIRECTORY.set(Some(directory));
     let mut port = Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new());
     port.open(P);
@@ -717,7 +713,7 @@ fn hv_keeps_a_childs_pages_only_when_its_msr_policy_holds_all_of_a_pages_msrs() 
 fn boot_bytes(ids: u16) -> u64 {
     let before = ALLOCATED.with(Cell::get);
     let directory: &'static VpDirectory =
-        Box::leak(Box::new(Directory::new(ids.into(), CPUS, RULES)));
+        Box::leak(Box::new(Directory::new(ids.into(), CPUS, RULES, true)));
     drop(Port::new::<mock::Cpu>(directory, ids, Ghost::assume_new()));
     (ALLOCATED.with(Cell::get) - before) as u64
 }
@@ -990,7 +986,7 @@ fn finalized_port_routes_bus_requests_and_physical_pins_to_their_own_scans() {
         }
     }
     port.finalize(P);
-    let send = |kind, dest, logical, vector| {
+    let mut send = |kind, dest, logical, vector| {
         let q = Request {
             kind,
             dest,

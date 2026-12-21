@@ -15,6 +15,7 @@ pub(super) fn directory() -> Directory<u64, Frames> {
             la57: false,
             star_low_reserved: true,
         },
+        true,
     )
 }
 

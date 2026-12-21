@@ -227,8 +227,9 @@ fn expiry(deadline: u64, tsc_khz: u64) -> bindings::ktime_t {
 }
 
 impl Partition {
-    /// Wakes the VPs in `set`. hv names only the partition's VPs there, but the VMM can write the
-    /// run page's set too, so hvdrv takes only the indexes of VPs that the partition has.
+    /// Wakes the VPs in `set`: a run page's, or a call's output. hv names only the partition's VPs
+    /// there, but the VMM can write the run page's set too, so hvdrv takes only the indexes of VPs
+    /// that the partition has.
     pub(crate) fn wake(&self, set: &WakeSet) {
         if set.0 == [0; 32] {
             return;
@@ -244,8 +245,8 @@ impl Partition {
         }
     }
 
-    /// Wakes the VPs that a successful call woke ([`woken_by`]).
-    pub(crate) fn wake_after(&self, wake: Wake) {
+    /// Wakes the VPs that a successful call woke ([`woken_by`]), whose output is in `pages`.
+    pub(crate) fn wake_after(&self, wake: Wake, pages: &Pages) -> Result {
         match wake {
             Wake::Nobody => {}
             Wake::Vp(index) => {
@@ -254,7 +255,9 @@ impl Partition {
                 }
             }
             Wake::All => self.vps.lock().iter().for_each(|vp| vp.halt.wake()),
+            Wake::Output => self.wake(&WakeSet(pages.read(0)?)),
         }
+        Ok(())
     }
 }
 
@@ -263,14 +266,18 @@ pub(crate) enum Wake {
     Nobody,
     Vp(VpIndex),
     All,
+    /// Those in the wake set at the start of the call's output.
+    Output,
 }
 
 /// The VPs that call `code`, whose input is in `pages`, wakes in a stage B partition if it
-/// succeeds: `ASSERT_INTERRUPT` the VP that it names, and a `SET_VP_REGISTERS` that sets a VP's TSC
-/// every VP, since a new TSC moves every deadline of the partition in the root's TSC.
+/// succeeds: `ASSERT_INTERRUPT` the VP that it names, `ASSERT_VIRTUAL_INTERRUPT` the halted VPs
+/// that took its interrupt, which hv names in its output, and a `SET_VP_REGISTERS` that sets a VP's
+/// TSC every VP, since a new TSC moves every deadline of the partition in the root's TSC.
 pub(crate) fn woken_by(code: CallCode, pages: &Pages) -> Result<Wake> {
     Ok(match code {
         CallCode::ASSERT_INTERRUPT => Wake::Vp(VpIndex(pages.read_input(passthrough::VP_OFFSET)?)),
+        CallCode::ASSERT_VIRTUAL_INTERRUPT => Wake::Output,
         CallCode::SET_VP_REGISTERS => {
             let count: u32 = pages.read_input(offset_of!(VpRegistersHeader, count))?;
             let mut tsc = false;

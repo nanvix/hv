@@ -52,7 +52,7 @@ fn broadcast_wakes_only_receipts_in_this_partition_and_kicks_only_remote_runners
     let s = sender.run(sender.hold(0).ok().unwrap(), 0);
     let r = remote.run(remote.hold(1).ok().unwrap(), 1);
     let kicks = Kicks(Cell::new(0));
-    let (wake, _) = d.send_ipi(1, 0, 0, (2 << 18) | 0x400, true, &kicks);
+    let (wake, _, _) = d.send_ipi(1, 0, 0, (2 << 18) | 0x400, true, &kicks);
     assert_eq!(kicks.0.get(), 1 << 1);
     let mut expected = [0; 32];
     expected[7] = 0x81;
@@ -95,7 +95,7 @@ fn a_receiver_that_leaves_the_bus_after_selection_is_not_woken() {
     install(&d, 1, 2, Activity::Halted, true);
     let remote = d.slot(1, 1);
     let r = remote.run(remote.hold(1).ok().unwrap(), 1);
-    let (wake, _) = d.send_ipi(1, 0, 0, (3 << 18) | 0x400, true, &DisableNext(&d));
+    let (wake, _, _) = d.send_ipi(1, 0, 0, (3 << 18) | 0x400, true, &DisableNext(&d));
     assert!(wake.is_none());
     let hold = d.slot(1, 2).local().0.acquire_read();
     let l = hold.borrow().local.as_ref().unwrap();

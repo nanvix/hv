@@ -161,6 +161,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             final(self).root == old(self).root,
             final(self).vps == old(self).vps,
             final(self).tsc_hz == old(self).tsc_hz,
+            final(self).apic == old(self).apic,
             final(self).pending == Some(p),
             final(self).cpus.last() == old(self).cpus.last() + 1,
             final(self).cpus.generation(p as nat) == Some(final(self).cpus.last()),
@@ -634,6 +635,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::proofs::lemma_caches_kept(mid, *self);
             super::o1::call::lemma_kept_child(before, *self, p);
             super::o1::call::lemma_kept_trans(*self, before, start);
+            // The large page's frames were the root's alone in `pre`, as checked above.
+            assert forall|h: Frame|
+                in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
+                && pre@.frames[h] is Root by {}
             proofs::lemma_mapped_large(
                 before,
                 mid,

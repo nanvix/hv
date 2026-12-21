@@ -8,6 +8,9 @@ use crate::invariant::*;
 use crate::state::proofs::*;
 use crate::system::*;
 
+pub mod returned;
+pub mod reverse;
+
 verus! {
 
 pub proof fn lemma_run(pre: State, post: State, cpu: CpuId, regs: Regs)

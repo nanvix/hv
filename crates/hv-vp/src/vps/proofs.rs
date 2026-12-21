@@ -285,17 +285,18 @@ pub proof fn lemma_side_moved<B: ControlBlock, M: Records<Record<B>> + Blocks<B>
     requires
         parks_parkable::<B, M>(),
     ensures
-        M::parked(Record { side, ..rec }) == M::parked(rec),
+        forall|t: nat| #[trigger] M::parked(t, Record { side, ..rec }) == M::parked(t, rec),
 {
     reveal(parks_parkable);
 }
 
-/// `M` deems `rec` parked exactly when it's parkable, which `spec::parks_parkable` keeps opaque.
+/// `M` deems `rec` parked under a tag exactly when it's parkable under it
+/// (`Record::parked_under`), which `spec::parks_parkable` keeps opaque.
 pub proof fn lemma_parked<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(rec: Record<B>)
     requires
         parks_parkable::<B, M>(),
     ensures
-        M::parked(rec) == rec.parkable::<M>(M::caps()),
+        forall|t: nat| #[trigger] M::parked(t, rec) == rec.parked_under::<M>(M::caps(), t),
 {
     reveal(parks_parkable);
 }
