@@ -65,9 +65,9 @@ flowchart LR
 - **Checks:** GitHub runs neither upstream's workflows nor the fork's own for pull requests to `hv/main`. So hv's
   on-demand `virt-hv` workflow checks a fork commit: OpenVMM's formatting and house rules on what the commit
   changes, then lints, documentation, and `virt_hv`'s tests, which run against `libhv`'s fake, without hv. A second
-  job checks that `openvmm` still builds for Windows, for the Windows children's images, without blocking yet. Each
-  fork pull request links its run. The workflow runs the fork's code, so it saves no cache, and it's dispatched only
-  on commits that the fleet wrote and read.
+  job checks that `openvmm` still builds for Windows, for the Windows children's images. Each fork pull request links
+  its run. The workflow runs the fork's code, so it saves no cache, and it's dispatched only on commits that the
+  fleet wrote and read.
 - **Build:** the root's build makes OpenVMM from hv's submodule of the fork, after it checks that the submodule is at
   its pinned commit, with OpenVMM's default features plus `virt_hv`. It builds in the pinned Azure Linux 4 container
   with its own toolchain, the distribution's `protoc`, and the system OpenSSL, and like `kernel-hv`, it's cached by

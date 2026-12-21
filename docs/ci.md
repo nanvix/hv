@@ -158,7 +158,7 @@ children's images ([development setup](dev-setup.md)). `virt_hv` doesn't build o
 OpenVMM's shared crates do. The job checks rather than builds, so a link error would show only in the script's
 build. It started with `continue-on-error`, so that a failure showed in the run without failing it, and has blocked
 since 2026-12-21 (#2085): it had passed at every fork commit that it checked out since its first run, on
-2026-12-06, nanvix/openvmm#193's, #199's, and #200's among them. The run executes the
+2026-12-06, nanvix/openvmm#193's, nanvix/openvmm#199's, and nanvix/openvmm#200's among them. The run executes the
 commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so neither job has a cache step, and so
 they can't write cache entries that hv's CI would restore; dispatch it only on commits that the fleet wrote and that
 you've read.
