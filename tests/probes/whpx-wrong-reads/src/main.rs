@@ -88,7 +88,7 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
 }
 
 /// Runs CPU `cpu`'s checks until the run's time is up. Each round starts with the tick, so that a CPU
-/// whose checks fault every time ends too, after the self-test's verdict, if it has one to give.
+/// whose checks fault every time ends too, and with `inject` before it, whose last line comes first.
 extern "C" fn run(cpu: usize) -> ! {
     loop {
         check::inject(cpu);

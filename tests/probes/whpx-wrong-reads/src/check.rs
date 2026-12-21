@@ -29,7 +29,8 @@ pub static INJECT: AtomicU8 = AtomicU8::new(0);
 pub const DUE: u8 = 1;
 const UNDER_WAY: u8 = 2;
 const AT_UD2: u8 = 3;
-/// The word of the copy that `inject` flips, and whether a check has found it flipped.
+/// The word of the copy that `inject` flips, in the first page, which an exception's entry doesn't
+/// wait for, and whether a check has found it flipped.
 const FLIPPED: usize = 64;
 static FLIP_FOUND: AtomicBool = AtomicBool::new(false);
 
@@ -171,8 +172,8 @@ pub fn l1_text(cpu: usize) {
 /// It flips a word of the text's copy until another CPU's check finds it, for a second at most, and
 /// for a millisecond more, which that check's re-reads bracket and it reports as the copy's wrong
 /// read. Then it takes a UD2, whose exception is reported, and brings CPU 1 back here to say whether
-/// the self-test is complete. It isn't if no check found the word, or if another exception cut it
-/// short. The self-test's lines tell its findings from the run's own.
+/// it did all that. It didn't if no check found the word, or if another exception cut it short. Its
+/// lines tell its findings from the run's own, and run.ps1 checks that the log has both reports.
 pub fn inject(cpu: usize) {
     let step = INJECT.load(Relaxed);
     if cpu != 1 || step == 0 || !stats::started() {
@@ -184,12 +185,12 @@ pub fn inject(cpu: usize) {
         // An exception that came during the flip left the word flipped.
         write(target, value);
         INJECT.store(0, Relaxed);
-        let verdict = match (step, FLIP_FOUND.load(Relaxed)) {
-            (AT_UD2, true) => "complete",
-            (AT_UD2, false) => "incomplete: no check found the flipped word",
-            _ => "incomplete: another exception cut it short",
+        let outcome = match (step, FLIP_FOUND.load(Relaxed)) {
+            (AT_UD2, true) => "done",
+            (AT_UD2, false) => "not done: no check found the flipped word",
+            _ => "not done: another exception cut it short",
         };
-        say!("wrr: inject cpu={cpu}: {verdict}");
+        say!("wrr: inject cpu={cpu}: {outcome}");
         return;
     }
     INJECT.store(UNDER_WAY, Relaxed);
