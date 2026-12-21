@@ -1339,14 +1339,14 @@ WHPX (§2.2), of 2026-12-04, 2026-12-05, 2026-12-20 and 2026-12-21, an outside c
 2026-12-16, and the KVM lane's runs since 2026-12-06 (§7.6). The owner stopped the Intel host on 2026-12-05 at 15:40
 UTC, and it ran VT-x scenarios again on 2026-12-20, nested: `child-azurelinux` passed there in three of three runs
 (#2624, for #2070), and a sweep of the VT-x scenarios passed 25 of 26, all but `children-4x`, whose test assumed slow
-children; with its test fixed, `children-4x` passed 15 of 15 there (#2626, for #2625). On 2026-12-21, the same 30
-scenarios passed 30 of 30 there at `main` with OpenVMM's release 13, and again with its release 14, which #2703 pins
-(#2374). An outside contributor's Intel host, nested under QEMU/WHPX, ran `child-azurelinux` at `main` of 2026-12-07,
-which failed (#2108), and again at `main` of 2026-12-17 and, with fast path 5, of 2026-12-18, which failed the same
-way, in the child's UEFI firmware; on that host, `vmx-root-payloads` passes (#2422, #2423, #2426), `children-4x`
-passes (#2459), `child-perf` gave `docs/perf.md` its first results (#2425), and VMCS option B's A/B ran, nested
-(#2084). Nothing has run on bare metal: physical runs are deferred to v2 (owner, 2026-12-18), and every physical
-check is unverified until then (§8.4; iteration 0 is #2053).
+children; with its test fixed, `children-4x` passed 15 of 15 there (#2626, for #2625). On 2026-12-21, a sweep of 30
+scenarios passed 30 of 30 there at `main` with OpenVMM's release 13, and the same 30 passed again with its release
+14, which #2703 pins (#2374). An outside contributor's Intel host, nested under QEMU/WHPX, ran `child-azurelinux` at
+`main` of 2026-12-07, which failed (#2108), and again at `main` of 2026-12-17 and, with fast path 5, of 2026-12-18,
+which failed the same way, in the child's UEFI firmware; on that host, `vmx-root-payloads` passes (#2422, #2423,
+#2426), `children-4x` passes (#2459), `child-perf` gave `docs/perf.md` its first results (#2425), and VMCS option B's
+A/B ran, nested (#2084). Nothing has run on bare metal: physical runs are deferred to v2 (owner, 2026-12-18), and
+every physical check is unverified until then (§8.4; iteration 0 is #2053).
 Since 2026-12-06 02:24 UTC, CI's KVM lane runs the VT-x scenarios on hosted Intel runners, and since 06:46 UTC it
 boots the Linux images too. The Linux children run there again since 15:32 UTC, with the minimal child at 100 Hz,
 non-blocking until 2026-12-21 (#2714, for #2706) but for `child-linux-smp` (#2715), and `child-linux-hv1`, still
