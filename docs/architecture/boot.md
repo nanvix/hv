@@ -479,7 +479,8 @@ and the registers, then stops as after a panic. A fault while it reports one sto
 The bootstrap processor lists the CPUs from the MADT: itself first, then the other enabled processors that run root
 vCPUs with SMT off, then the SMT siblings. With SMT off, the first hardware thread of each core, by the SMT field of
 the x2APIC ID (CPUID leaf 0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread
-of that core is a sibling. If CPUID doesn't give that field, which threads share a core is unknown, so only the
+of that core is a sibling. If CPUID doesn't give that field, or gives it too few bits for the threads that it counts in
+a core, as some processors with SMT do, which threads share a core is unknown, so only the
 bootstrap processor runs a root vCPU, and SMT stays off even where `hv.toml` turns it on (`topology::smt_on`), since
 the root's kernel, which reads the same CPUID, couldn't tell a core's threads apart either. With SMT on, every listed
 CPU runs a root vCPU, and the list keeps the same order, so that a full list still leaves out siblings first. A CPU's
