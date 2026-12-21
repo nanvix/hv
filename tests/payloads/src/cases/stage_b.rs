@@ -6,6 +6,8 @@
 //! waiting for a SIPI, and runs them on the BSP as hvdrv's run loop does: it dispatches the VPs
 //! that a wake set names, arms the run page's timer when hv asks, and dispatches a halted VP again
 //! only once something woke it. It checks that:
+//! - SetVpCpuid takes CPUID.01H:ECX's TSC-deadline mode for VP 1, whose timer runs in that mode,
+//!   which hv's own local APIC has on every host;
 //! - a VP's accesses to IA32_APIC_BASE, its x2APIC MSRs, IA32_TSC_DEADLINE, and CR8 never exit to
 //!   the VMM, and give its vLAPIC's values, and that the exit message shows CR8's class;
 //! - VP 0's INIT to VP 1 ends VP 0's dispatch INTERRUPTED, with VP 1 in its wake set, and VP 1, its
@@ -37,6 +39,7 @@ use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_abi::message::IoPortIntercept;
 use hv_abi::partition::{CreatePartitionInput, Property};
+use hv_abi::policy::LEAF_1_APIC;
 use hv_abi::register::RegisterName;
 use hv_abi::vp::{DispatchOutcome, InterruptControllerState, StateType, WakeSet};
 
@@ -150,9 +153,9 @@ pub fn run(h: &mut Harness) {
 }
 
 /// Builds the child: deposits [`POOL`], creates a stage B child with the TSC offset [`OFFSET`],
-/// creates VP 0 in 64-bit mode at its code, and VP 1 waiting for a SIPI, writes and maps the
-/// child's pages, and finalizes it. Returns the child, if it exists, and whether every step
-/// succeeded.
+/// creates VP 0 in 64-bit mode at its code, and VP 1 waiting for a SIPI, with a CPUID table that
+/// reports TSC-deadline mode, writes and maps the child's pages, and finalizes it. Returns the
+/// child, if it exists, and whether every step but VP 1's CPUID succeeded.
 fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     let frames: [u64; 32] = core::array::from_fn(|i| POOL.frame(i));
     // SAFETY: the payload never touches POOL's pages.
@@ -183,6 +186,12 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     ];
     let vp0 = set_cpuid(child, 0, &[[0x8000_0001, 0, 0, 0, 0, LONG_MODE]]) == Status::SUCCESS
         && set_vp_registers(child, 0, &long) == Status::SUCCESS;
+    let deadline = set_cpuid(child, 1, &[[1, 0, 0, 0, LEAF_1_APIC[2], 0]]);
+    h.check(
+        "SetVpCpuid takes CPUID.01H:ECX's TSC-deadline mode for a stage B VP, which hv's own local \
+         APIC has on every host",
+        deadline == Status::SUCCESS,
+    );
     let sipi = [
         (RegisterName::INTERNAL_ACTIVITY_STATE, WAITS_FOR_SIPI, 0),
         (RegisterName::RBX, MARKER, 0),
