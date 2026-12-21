@@ -1,14 +1,32 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::hypercall::{PAGE_SIZE, Status, status};
 use hv_abi_verus::vp::WakeSet;
+use hv_hypercall::handler::spec::model as call_model;
+use hv_hypercall::handler::{Hold, VpCallResult};
+use hv_hypercall::vmcall::spec::simple_outcome;
 use hv_spec::abi::apic::{bit, proofs::lemma_word, word};
+use hv_spec::abi::decode::Inputs;
+use hv_spec::abi::decode::event::virtual_interrupt;
 use hv_spec::abi::encode::proofs::lemma_le_u32_bytes;
 use hv_spec::abi::encode::{dwords, le_bytes, wake_set};
+use hv_spec::abi::explain::vp_explains;
+use hv_spec::env::proofs::lemma_pool_moves_refl;
+use hv_spec::env::runs_settle;
 use hv_spec::hypercall::interrupt::proofs::flags;
-use hv_spec::prim::VpIndex;
+use hv_spec::hypercall::interrupt::scan::spec::{execution, wakes};
+use hv_spec::hypercall::{
+    Hypercall, InterruptRequest, Output, explains, returned, root_caller, valid,
+};
+use hv_spec::prim::{CpuId, PartitionId, VpIndex};
+use hv_spec::state::State;
 use vstd::prelude::*;
 
+use super::spec::{asserted, asserted_ran, call_holds};
+use crate::partition::vp::interrupt::spec::setup_completed;
+use crate::ports::interrupt::Request;
+use crate::ports::interrupt::finalized::{self, Scanned};
 use crate::ports::interrupt::spec::bits;
 use crate::ports::vps::MAX_VPS;
 
@@ -128,6 +146,174 @@ pub(super) proof fn lemma_written(w: WakeSet, before: Seq<u8>, after: Seq<u8>)
     assert(w.0@.take(32) =~= w.0@);
     assert(after =~= w.0@ + before.skip(32));
     assert(after.take(32) =~= w.0@);
+}
+
+/// The VP port's holds `holds`, as hv-hypercall's (`call_holds`), are hv-spec's as the port's are.
+pub(super) proof fn lemma_call_holds(holds: Map<VpIndex, finalized::Hold>)
+    ensures
+        call_model(call_holds(holds)) == finalized::model(holds),
+{
+    assert(call_model(call_holds(holds)) =~= finalized::model(holds));
+}
+
+/// AssertVirtualInterrupt (0303h) from CPU `cpu`, with input page `input`, which the table refused
+/// with status `st` (`Start::Refused`), as `started` has it: an input page that doesn't decode, or a
+/// call that isn't valid in `pre`, for the reason that `st` gives. It ran in one hypercall step, from
+/// `pre`, which it left as it was, and it wrote nothing (`asserted_ran`).
+pub(super) proof fn lemma_refused(
+    pre: State,
+    cpu: CpuId,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    st: Status,
+)
+    requires
+        match virtual_interrupt(input) {
+            None => st == status::INVALID_PARAMETER,
+            Some((p, q)) => !valid(pre, q.call(p)) && vp_explains(pre, q.call(p), st.0 as nat),
+        },
+    ensures
+        asserted_ran(
+            cpu,
+            input,
+            output,
+            (
+                st,
+                0usize,
+                Ghost(pre),
+                Ghost(Output::None),
+                Ghost(pre),
+                Ghost(pre),
+                Ghost(Map::<VpIndex, Hold>::empty()),
+            ),
+        ),
+{
+    reveal(asserted_ran);
+    reveal(explains);
+    lemma_pool_moves_refl(pre);
+    let hc = asserted(input);
+    assert(Map::<VpIndex, Hold>::empty().dom() =~= Set::empty());
+    assert forall|i: Inputs| #[trigger]
+        hv_hypercall::call::spec::simple_wrote(pre, i, hc, st, Output::None, output, 0) by {
+        if hc is Malformed {
+            assert(output.take(0) =~= Seq::<u8>::empty());
+        }
+    }
+}
+
+/// AssertVirtualInterrupt (0303h) from CPU `cpu`, with input page `input`, which decodes to request
+/// `q` to child `p`, which is in setup, delivered as the single-state call (`Start::Setup`): from
+/// `pre` to `post`, with output `answer`, whose wake set it wrote to the start of `output`. It ran in
+/// one hypercall step, with no holds (`asserted_ran`).
+pub(super) proof fn lemma_setup(
+    pre: State,
+    post: State,
+    answer: Output,
+    cpu: CpuId,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    written: usize,
+    p: PartitionId,
+    q: InterruptRequest,
+)
+    requires
+        virtual_interrupt(input) == Some((p, q)),
+        setup_completed(pre, p, q, post, answer),
+        written == 32,
+        output.len() == PAGE_SIZE,
+        output.take(32) == wake_set(answer->wake),
+    ensures
+        asserted_ran(
+            cpu,
+            input,
+            output,
+            (
+                status::SUCCESS,
+                written,
+                Ghost(post),
+                Ghost(answer),
+                Ghost(pre),
+                Ghost(post),
+                Ghost(Map::<VpIndex, Hold>::empty()),
+            ),
+        ),
+{
+    reveal(asserted_ran);
+    lemma_pool_moves_refl(post);
+    assert(Map::<VpIndex, Hold>::empty().dom() =~= Set::empty());
+}
+
+/// AssertVirtualInterrupt (0303h) from CPU `cpu`, with input page `input`, which decodes to request
+/// `q` to child `p`, which is finalized, ran as the VP port's scan `s` did, with outcome `out`
+/// (`Partitions::scanned_interrupt`): if `cpu` runs the root at CPL 0 in `pre`, for a VMCALL of any
+/// length, hv-spec's execution of the call from `pre` with the scan's holds, to the root's return
+/// from `end`, from where other CPUs' runs reach the root's return from `post`, the state that hv
+/// holds after it (`walk::lemma_finalized`). It wrote the scan's wake set to the start of `output`.
+/// So it ran as hv-spec's finalized call, with the scan's holds (`asserted_ran`).
+pub(super) proof fn lemma_scanned(
+    pre: State,
+    end: State,
+    post: State,
+    cpu: CpuId,
+    p: PartitionId,
+    q: Request,
+    s: Scanned,
+    input: Seq<u8>,
+    output: Seq<u8>,
+)
+    requires
+        virtual_interrupt(input) == Some((p, q@)),
+        root_caller(pre, cpu) ==> forall|len: nat|
+            #![trigger returned(end, cpu, q@.outcome(finalized::model(s.holds), s.took), len)]
+            {
+                let outcome = q@.outcome(finalized::model(s.holds), s.took);
+                let mid = returned(end, cpu, outcome, len);
+                &&& execution(
+                    pre,
+                    mid,
+                    cpu,
+                    Hypercall::Simple { call: q@.call(p) },
+                    outcome,
+                    len,
+                    finalized::model(s.holds),
+                )
+                &&& runs_settle(mid, returned(post, cpu, outcome, len), cpu)
+            },
+        output.len() == PAGE_SIZE,
+        output.take(32) == wake_set(wakes(finalized::model(s.holds), s.took)),
+    ensures
+        ({
+            let h = finalized::model(s.holds);
+            let answer = Output::Interrupts {
+                took: s.took,
+                wake: wakes(h, s.took),
+                empty_destination: q@.empty_destination(h),
+            };
+            asserted_ran(
+                cpu,
+                input,
+                output,
+                (
+                    status::SUCCESS,
+                    32usize,
+                    Ghost(post),
+                    Ghost(answer),
+                    Ghost(pre),
+                    Ghost(end),
+                    Ghost(call_holds(s.holds)),
+                ),
+            )
+        }),
+{
+    reveal(asserted_ran);
+    let h = finalized::model(s.holds);
+    let answer = Output::Interrupts {
+        took: s.took,
+        wake: wakes(h, s.took),
+        empty_destination: q@.empty_destination(h),
+    };
+    lemma_call_holds(s.holds);
+    assert(simple_outcome(status::SUCCESS, answer) == q@.outcome(h, s.took));
 }
 
 } // verus!

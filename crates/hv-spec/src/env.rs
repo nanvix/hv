@@ -300,6 +300,26 @@ pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
     &&& inv(actual)
 }
 
+/// `actual` is `view` once the other CPUs have run (`runs_settle`), where they changed only the VPs
+/// that CPUs other than `cpu` run in `actual`, and `view` keeps the invariant: `view` lags behind
+/// `actual` only in those VPs, as the components' view of a call that found its VP running on
+/// another CPU lags behind the state that the call took effect in. Such runs reverse: `view` is
+/// `actual` once the other CPUs have run too (`proofs::reverse::lemma_runs_lag`), the direction of
+/// T7's last step (`theorems::t7_hypercall_correctness`). It's opaque, so that the contracts that
+/// carry it don't unfold `runs_settle` or the invariant.
+#[verifier::opaque]
+pub open spec fn runs_lag(view: State, actual: State, cpu: CpuId) -> bool {
+    &&& runs_settle(view, actual, cpu)
+    &&& inv(view)
+    &&& forall|p: PartitionId, i: VpIndex|
+        #![trigger actual.partitions[p].vps[i]]
+        actual.partitions.contains_key(p) && actual.partitions[p].vps.contains_key(i)
+            && actual.partitions[p].vps[i] != view.partitions[p].vps[i] ==> {
+            let run = actual.partitions[p].vps[i].run;
+            run is Running && run->cpu != cpu
+        }
+}
+
 /// VP `v` keeps its run state, registers, activity, and window request from `view` to `actual`,
 /// and its pending events, though more can become pending.
 pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {

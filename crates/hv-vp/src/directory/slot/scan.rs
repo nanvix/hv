@@ -20,7 +20,10 @@ use super::{Received, Records, Slot};
 use crate::apic::LocalCell;
 use crate::apic::history::LocalHistory;
 #[cfg(verus_only)]
-use crate::apic::history::keeps;
+use crate::apic::history::{grown, keeps, marks};
+use crate::apic::regs::Cached;
+#[cfg(verus_only)]
+use crate::apic::regs::spec::cached;
 #[cfg(verus_only)]
 use crate::apic::send::Sender;
 use crate::apic::send::{Entries, Pend, Receipt};
@@ -30,6 +33,8 @@ use crate::directory::interrupt::Route;
 #[cfg(verus_only)]
 use crate::directory::{MAX_VPS, spec::key};
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -58,28 +63,49 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// pin, if it names the VP, all in one hold. Returns `None` for a slot that holds no side. With
     /// the port's `mark` and `seal` of the side, a side that the port sealed took only deliveries
     /// since the port marked it, so it kept the mark (`apic::history::LocalHistory::kept`). Only a
-    /// taken receipt writes the side's history, and reads the runner to kick, after the hold.
+    /// taken receipt writes the side's history, and reads the runner to kick, after the hold. Each
+    /// hold of a side, a miss included, marks the side with what it leaves there
+    /// (`LocalHistory::clean`), and returns the side's cached deadline and CR8, as
+    /// `assert_addressed` does, so that the port can refresh its view of the VP. Unlike that call, it
+    /// leaves the side's dirty bit as it was. The lock needs the bit set only while the history's
+    /// clock is dirty, which the mark clears, so a set bit is merely conservative, and clearing it
+    /// would cost this proof a second derivation of the side's invariant (`apic::tied`).
     #[allow(unused_variables)]  // Plain builds erase the history, its mark and its seal.
+    #[allow(clippy::type_complexity, reason = "the receipt and the side's cached values, with ghost state")]
     pub fn assert_at(
         &self,
         Ghost(vp): Ghost<VpRef>,
         route: Route,
-        Tracked(mark): Tracked<&LocalHistory::mark>,
+        Tracked(mark): Tracked<&mut LocalHistory::mark>,
         Tracked(seal): Tracked<&Option<LocalHistory::sealed>>,
-    ) -> (r: (Option<Receipt<Received>>, Tracked<Entries>, Ghost<Option<PinReceipt>>))
+    ) -> (r: (
+        Option<Receipt<Received>>,
+        Option<Cached>,
+        Tracked<Entries>,
+        Ghost<Option<PinReceipt>>,
+    ))
         requires
             key(vp.partition, vp.index) == self.key(),
             vp.index < MAX_VPS,
             spec::routed(route),
-            mark.instance_id() == self.apic_id(),
+            old(mark).instance_id() == self.apic_id(),
             seal matches Some(t) ==> t.instance_id() == self.apic_id(),
         ensures
-            spec::held(self.apic_id(), vp, route, r.0, r.1@, r.2@),
-            spec::sourced_entries(r.1@, vp.partition),
-            (seal matches Some(t) && t.value()) ==> (r.1@.0.value() matches Some(b) && keeps(
-                mark.value(),
+            spec::held(self.apic_id(), vp, route, r.0, r.2@, r.3@),
+            spec::sourced_entries(r.2@, vp.partition),
+            spec::formed(r.2@),
+            (seal matches Some(t) && t.value()) ==> (r.2@.0.value() matches Some(b) && keeps(
+                old(mark).value(),
                 b,
             )),
+            grown(r.2@.0.value(), r.2@.1.value()),
+            r.2@.0.value() matches Some(b) ==> !(b.activity is Shutdown),
+            final(mark).instance_id() == self.apic_id(),
+            (r.1 is Some) == (r.0 is Some),
+            r.0 is None ==> *final(mark) == *old(mark),
+            r.2@.1.value() matches Some(a) ==> final(mark).value() == marks(a) && r.1 == Some(
+                cached(a),
+            ),
             r.0 matches Some(Receipt::Taken(d)) ==> d.runner matches Some(cpu) ==> cpu
                 < self.cpus(),
     {
@@ -93,19 +119,26 @@ impl<R, M: Records<R>> Slot<R, M> {
         proof {
             if seal is Some && seal->Some_0.value() {
                 instance.borrow().sealed_clean(&clock, seal.tracked_borrow());
-                instance.borrow().kept(&clock, mark);
+                instance.borrow().kept(&clock, &*mark);
             }
         }
         let mut l = match side {
             Some(l) => l,
             None => {
                 handle.release_write(LocalCell { local: None, clock: Tracked(clock) });
-                return (None, Tracked((found, found)), Ghost(None));
+                return (None, None, Tracked((found, found)), Ghost(None));
             },
         };
+        proof {
+            proofs::lemma_formed(l);
+        }
         if !l.vlapic.is_destination(route.destination()) {
+            proof {
+                instance.borrow().clean(&mut clock, &mut *mark);
+            }
+            let cached = l.cached();
             handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
-            return (Some(Receipt::NotNamed), Tracked((found, found)), Ghost(None));
+            return (Some(Receipt::NotNamed), Some(cached), Tracked((found, found)), Ghost(None));
         }
         let ghost first = l;
         proof {
@@ -154,12 +187,16 @@ impl<R, M: Records<R>> Slot<R, M> {
         } else {
             instance.borrow().grow(view_of(Some(l)), &mut clock)
         };
+        proof {
+            instance.borrow().clean(&mut clock, &mut *mark);
+        }
+        let cached = l.cached();
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
         let receipt = match took {
             Some(activity) => Receipt::Taken(activity),
             None => Receipt::Dropped,
         };
-        (Some(self.with_runner(receipt)), Tracked((found, last)), actual)
+        (Some(self.with_runner(receipt)), Some(cached), Tracked((found, last)), actual)
     }
 }
 

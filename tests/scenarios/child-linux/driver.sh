@@ -3,8 +3,10 @@
 # Licensed under the MIT License.
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
-# child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, child-azurelinux.toml, and
-# windows-server.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`, and `windows-child`).
+# child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, child-azurelinux.toml,
+# windows-server.toml, and the stage B scenarios child-linux-hv1-stageb.toml and
+# child-azurelinux-stageb.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`,
+# `windows-child`, and `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -16,7 +18,8 @@
 # says what failed.
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
-# child-linux-concurrent, children-4x, child-azurelinux, or windows-server
+# child-linux-concurrent, children-4x, child-azurelinux, windows-server, child-linux-hv1-stageb, or
+# child-azurelinux-stageb
 set -uo pipefail
 
 scenario=${1-}
@@ -42,7 +45,11 @@ fi
 # unit that failed. A line that fails the child even once it's up, if any, is `fatal`: the driver
 # looks for it before the up line, and again right before `hvctl stop`. Children that power off
 # `at_once` must also all have run at once, and leave hv holding as many children as before.
+# Children that `stage_b` names ask OpenVMM for stage B, where hv keeps their local APICs
+# (`hv:stage=b` in their manifests, docs/hvctl.md): the run fails at once unless hv reports stage B,
+# and passes only once OpenVMM says that each runs in it.
 shared= fatal= at_once=
+stage_b=
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
@@ -65,6 +72,14 @@ child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
     timeout=600
     ;;
+child-linux-hv1-stageb)
+    children=(minimal-hv1-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
+    timeout=300 stage_b=1
+    ;;
+child-azurelinux-stageb)
+    children=(azurelinux-stageb) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
+    timeout=600 stage_b=1
+    ;;
 windows-server)
     # Windows' Emergency Management Services start SAC on the child's COM1 once its kernel is up,
     # and write their record of a bugcheck there, <INSTANCE CLASSNAME="BLUESCREEN">, which can
@@ -74,7 +89,7 @@ windows-server)
     powers_off= timeout=1800
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|child-azurelinux|windows-server"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|child-azurelinux|windows-server|child-linux-hv1-stageb|child-azurelinux-stageb"
     ;;
 esac
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
@@ -103,6 +118,17 @@ tsc_khz=$((${hz:-0} / 1000))
 ((tsc_khz > 0)) ||
     fail "can't find hv's TSC rate in hvdrv's log: $(dmesg | grep -F 'hvdrv: found hv' | tail -n 1)"
 
+# A stage B scenario needs hv to report stage B: bit 0 of its features leaf, 4000_0002h, which
+# hvdrv's line about hv gives ("..., features <hex>, ..."). The failure doesn't quote that line,
+# which gives hv's TSC rate.
+if [[ -n $stage_b ]]; then
+    features=$(dmesg | sed -n 's/.*hvdrv: found hv: .*, features \(0x[0-9a-f][0-9a-f]*\), .*/\1/p' |
+        tail -n 1)
+    [[ -n $features ]] || fail "can't find hv's features in hvdrv's line about hv"
+    ((features & 1)) || fail "hv doesn't report stage B (features $features)"
+    say "hv reports stage B (features $features)"
+fi
+
 # hv_stat <key>: the value that `hvctl stats` shows for the key: `partitions`, the children that hv
 # holds, or `partitions_max`, the most that it can. The root image has no awk.
 hv_stat() {
@@ -115,13 +141,18 @@ hv_stat() {
 }
 
 # seen_at <name> <text> [<more>]: when the first line of the partition's output that has <text>,
-# and <more> if given, reached the root's journal, in microseconds of the root's monotonic clock.
+# and <more> if given, began to reach the root's journal, in microseconds of the root's monotonic
+# clock. It takes the lines whole (`rejoin`): the journal can split a child's line where OpenVMM's
+# VM worker writes, as it split a kernel's command line before the child's name on a fast host.
 seen_at() {
-    local line
-    line=$(journalctl --no-pager --quiet --output short-monotonic --unit "hv-partition@$1.service" \
-        --invocation=0 | grep -F -- "$2" | grep -F -m 1 -- "${3-$2}")
-    [[ $line =~ ^\[\ *([0-9]+)\.([0-9]{6})\] ]] || return 1
-    echo $((10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]}))
+    local at line
+    while read -r at line; do
+        if [[ $at =~ ^[0-9]+$ && $line == *"$2"* && $line == *"${3-$2}"* ]]; then
+            echo "$at"
+            return 0
+        fi
+    done < <(journal --unit "hv-partition@$1.service" --invocation=0 | rejoin stamped)
+    return 1
 }
 
 # secs <microseconds>: the time in seconds, to the millisecond.
@@ -201,7 +232,15 @@ whole=$(printf '%s\n' 'Started hv-partition@split.service - hv child partition s
     '   18.902113456s  INFO vmbus_server::channels: sending offer to guest' $'\e[0m OK' \
     '[   19.487635] hv_vmbus: Vmbus version:5.3' 'a "quoted" \ / A')
 [[ $split == "$whole" ]] || fail "the relay doesn't rejoin a split line: ${split//$'\n'/|}"
-say "the relay rejoins a line that the journal split"
+# `seen_at` times such a line by its first piece.
+split=$(printf '%s\n' \
+    '{"__MONOTONIC_TIMESTAMP":"100","_PID":"40","MESSAGE":"Kernel","_LINE_BREAK":"pid-change"}' \
+    '{"__MONOTONIC_TIMESTAMP":"150","_PID":"41","MESSAGE":"   0.5s  INFO vmm"}' \
+    '{"__MONOTONIC_TIMESTAMP":"200","_PID":"40","MESSAGE":" command line: child=split"}' |
+    rejoin stamped)
+whole=$(printf '%s\n' '150    0.5s  INFO vmm' '100 Kernel command line: child=split')
+[[ $split == "$whole" ]] || fail "the relay doesn't time a split line by its start: ${split//$'\n'/|}"
+say "the relay rejoins a line that the journal split, and times it by its start"
 
 snapshot "before the children"
 for name in "${children[@]}"; do
@@ -305,6 +344,14 @@ for name in "${children[@]}"; do
         names=$(relayed "$name" | grep -o 'hv_test\.child=[^ ]*' | sort -u | paste -s -d ' ')
         [[ $names == "hv_test.child=$name" ]] ||
             fail "$name's console names ${names:-no child} (hv_test.child=)"
+    fi
+    # OpenVMM logs the stage that it created the partition in, as virt_hv's "the partition runs in
+    # <stage>", with why it's stage A where it is: a stage B child mustn't have kept stage A.
+    if [[ -n $stage_b ]]; then
+        stage=$(joined "$name" | grep -o 'the partition runs in stage .*' | head -n 1)
+        [[ -n $stage ]] || stage="OpenVMM didn't log the partition's stage"
+        [[ $stage == "the partition runs in stage B"* ]] || fail "$name doesn't run in stage B: $stage"
+        say "$name runs in stage B"
     fi
     say "$name is up${powers_off:+, and powered off}"
 done

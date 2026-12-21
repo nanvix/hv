@@ -362,6 +362,30 @@ pub open spec fn child_features(leaf: nat, subleaf: nat) -> [u32; 4] {
     }
 }
 
+/// The feature bits of CPUID leaf `leaf` that hv's own local APIC gives a stage B partition's VPs,
+/// in EAX, EBX, ECX, and EDX: hv-abi's `policy::LEAF_1_APIC`, TSC-deadline mode, for leaf 1, and
+/// none for any other leaf. They aren't the CPU's, so `cpu_support` never reports them, but a
+/// child's CPUID table may set them on every host (`leaf_supported`), in a stage B partition only
+/// (`hypercall::vp::cpuid_allowed_in`).
+pub open spec fn apic_features(leaf: nat) -> [u32; 4] {
+    if leaf == 1 {
+        hv_abi_verus::policy::LEAF_1_APIC
+    } else {
+        [0u32, 0, 0, 0]
+    }
+}
+
+/// `result` for `key` sets a feature of hv's own local APIC (`apic_features`), which only a stage
+/// B partition's VPs have (`hypercall::vp::cpuid_allowed_in`).
+#[verifier::opaque]
+pub open spec fn has_apic_features(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+    let apic = apic_features(key.leaf)@;
+    ||| result.0 as u32 & apic[0] != 0
+    ||| result.1 as u32 & apic[1] != 0
+    ||| result.2 as u32 & apic[2] != 0
+    ||| result.3 as u32 & apic[3] != 0
+}
+
 /// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range
 /// (`hypercall::supported_cpuid`): the CPU's results (`host_cpuid`), limited to what hv offers a
 /// child. Leaf 0Dh keeps the CPU's XSAVE layout for the components that a child may enable
@@ -405,8 +429,9 @@ pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
 
 /// `result` for `key`, outside the hypervisor range, sets no feature that hv can't virtualize
 /// there (`hypercall::vp::cpuid_allowed`): every feature bit it sets is set in
-/// `hypercall::supported_cpuid`'s result, and its XSAVE components are ones that hv switches.
-/// Leaf 0Dh keeps the XSAVE area's layout the CPU's (`xsave::leaf_0d_supported`).
+/// `hypercall::supported_cpuid`'s result, or is one of hv's own local APIC (`apic_features`), and
+/// its XSAVE components are ones that hv switches. Leaf 0Dh keeps the XSAVE area's layout the
+/// CPU's (`xsave::leaf_0d_supported`).
 #[verifier::opaque]
 pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     if key.leaf == 0xd {
@@ -417,9 +442,9 @@ pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat))
 }
 
 /// The feature bits of CPUID leaf `leaf` and subleaf `subleaf`, in EAX, EBX, ECX, and EDX: hv-abi's
-/// `policy::feature_bits`. A child's CPUID table may set one only where `cpu_support` does. Leaf
-/// 0Dh has none, since `xsave::leaf_0d_supported` covers it, and neither has any leaf that hv-abi
-/// doesn't list.
+/// `policy::feature_bits`. A child's CPUID table may set one only where `cpu_support` does, or
+/// where hv's own local APIC has it (`apic_features`). Leaf 0Dh has none, since
+/// `xsave::leaf_0d_supported` covers it, and neither has any leaf that hv-abi doesn't list.
 pub open spec fn feature_bits(leaf: nat, subleaf: nat) -> [u32; 4] {
     if leaf == 1 {
         LEAF_1_FEATURES
@@ -441,7 +466,8 @@ pub open spec fn feature_bits(leaf: nat, subleaf: nat) -> [u32; 4] {
 /// `features_supported` for a leaf other than 0Dh, as hv-abi's `policy::CallCode::SET_VP_CPUID`
 /// states it. An entry for leaf 7 names its subleaf. Every feature bit (`feature_bits`) that
 /// `result` sets, `cpu_support` sets for the entry's subleaf, or for subleaf 0 if the entry answers
-/// every subleaf. Leaf 8000_0008h's physical and linear address widths, EAX's bits 7:0 and 15:8,
+/// every subleaf, unless it's one of hv's own local APIC (`apic_features`), which a table may set
+/// on every host. Leaf 8000_0008h's physical and linear address widths, EAX's bits 7:0 and 15:8,
 /// are at most `cpu_support`'s. Every other bit is free.
 #[verifier::opaque]
 pub open spec fn leaf_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
@@ -451,11 +477,12 @@ pub open spec fn leaf_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> 
     };
     let bits = feature_bits(key.leaf, subleaf)@;
     let cpu = cpu_support((key.leaf, subleaf));
+    let apic = apic_features(key.leaf)@;
     &&& key.leaf == 7 ==> key.subleaf is Some
-    &&& result.0 as u32 & bits[0] & !(cpu.0 as u32) == 0
-    &&& result.1 as u32 & bits[1] & !(cpu.1 as u32) == 0
-    &&& result.2 as u32 & bits[2] & !(cpu.2 as u32) == 0
-    &&& result.3 as u32 & bits[3] & !(cpu.3 as u32) == 0
+    &&& result.0 as u32 & bits[0] & !(cpu.0 as u32 | apic[0]) == 0
+    &&& result.1 as u32 & bits[1] & !(cpu.1 as u32 | apic[1]) == 0
+    &&& result.2 as u32 & bits[2] & !(cpu.2 as u32 | apic[2]) == 0
+    &&& result.3 as u32 & bits[3] & !(cpu.3 as u32 | apic[3]) == 0
     &&& key.leaf == 0x8000_0008 ==> {
         &&& result.0 % 0x100 <= cpu.0 % 0x100
         &&& result.0 / 0x100 % 0x100 <= cpu.0 / 0x100 % 0x100
@@ -479,7 +506,7 @@ pub proof fn lemma_supported_allowed(key: CpuidKey)
         }),
 {
     reveal(leaf_supported);
-    assert(forall|x: u32, m: u32| #[trigger] (x & m & !x) == 0) by (bit_vector);
+    assert(forall|x: u32, m: u32, a: u32| #[trigger] (x & m & !(x | a)) == 0) by (bit_vector);
 }
 
 /// Every feature bit that hv offers a child (`child_features`) is one that hv-abi lists

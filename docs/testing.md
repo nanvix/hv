@@ -97,13 +97,14 @@ classifies the next such stop if one recurs. #2590 seeks a reproducer without hv
 
 **QEMU's AMD IOMMU.** Since QEMU 10.2, `amd-iommu` translates an emulated device's DMA only with `dma-remap=on`, which
 xtask sets, and only once software has invalidated the device's device table entry (INVALIDATE_DEVTAB_ENTRY), which an
-INVALIDATE_IOMMU_ALL doesn't do there. Earlier QEMUs have no `dma-remap`, so every scenario with an AMD IOMMU needs
-10.2 or later. hv needs no such invalidation on hardware, where the INVALIDATE_IOMMU_ALL of its bring-up covers every
-entry, so it sends one only with test-dma, for edu (`hooks::dma::remap`, hv-iommu's `AmdVi::invalidate_entry`). The
-translation then needs a QEMU that walks hv's large pages. QEMU 10.2.0 to 10.2.3, 11.0.0, and 11.0.1 walk an entry
-that maps a 2 MiB page with Next Level 0, as hv's identity domain writes them, as a 4 KiB page, and one that maps a
-1 GiB page as a 2 MiB page, so a DMA into the large page reaches its first 4 KiB or 2 MiB, without a fault, until QEMU
-commit 786550e2d3 (in 10.2.4, 11.0.2, and 11.1).
+INVALIDATE_IOMMU_ALL doesn't do there. `tests/probes/amdvi-devtab/repro.py` shows it without hv, over QEMU's qtest
+protocol ([#2329](https://github.com/nanvix/hv/issues/2329)). Earlier QEMUs have no `dma-remap`, so every scenario
+with an AMD IOMMU needs 10.2 or later. hv needs no such invalidation on hardware, where the INVALIDATE_IOMMU_ALL of its
+bring-up covers every entry, so it sends one only with test-dma, for edu (`hooks::dma::remap`, hv-iommu's
+`AmdVi::invalidate_entry`). The translation then needs a QEMU that walks hv's large pages. QEMU 10.2.0 to 10.2.3,
+11.0.0, and 11.0.1 walk an entry that maps a 2 MiB page with Next Level 0, as hv's identity domain writes them, as a
+4 KiB page, and one that maps a 1 GiB page as a 2 MiB page, so a DMA into the large page reaches its first 4 KiB or
+2 MiB, without a fault, until QEMU commit 786550e2d3 (in 10.2.4, 11.0.2, and 11.1).
 There, the dma case's first copy fails whenever the payloads' layout leaves its pages in a 2 MiB page that no earlier
 deposit has split. So xtask refuses a scenario with an AMD IOMMU and test-dma on those QEMUs, among them Ubuntu
 26.04's 10.2.1, which the KVM lane's Intel jobs run; its AMD jobs run 11.2 ([CI](ci.md#the-amd-jobs-qemu)). QEMU's
@@ -135,7 +136,20 @@ runners, whose KVM runs under Hyper-V (each job's summary names the hypervisor b
 runs under KVM, with the same hv ([#2317](https://github.com/nanvix/hv/issues/2317)). There, a trace of KVM's MMU
 through a read that outlived hv's flush shows the stack below hv keeping the translation: hv's writes to an EPT
 table that KVM had just started to shadow didn't fault into KVM for 78 ms, so KVM didn't resync its shadow at hv's
-INVEPTs.
+INVEPTs. A KVM selftest without hv, `tests/probes/kvm-stale-ept`, reproduces it on hosted runners, through
+`kvm-ept-repro.yml` ([CI](ci.md#the-kvm-ept-reproducer)), for a report upstream (#2322). It builds among the KVM
+selftests of a kernel tree from v7.0 on, whose nested-TDP library it uses: copied to
+`tools/testing/selftests/kvm/x86/`, after `make headers`, by
+`make -C tools/testing/selftests/kvm TEST_GEN_PROGS_x86=x86/nested_ept_stale_test`. Its L1 clears
+an entry of an EPT table that KVM has just started to shadow and runs INVEPT, and its L2 still reads the page in
+every round but each VM's first, or nearly, on all 8 jobs under Hyper-V, on Xeon Platinum 8573C and 8370C and Xeon
+6973P-C runners, and in no round on the 8 jobs on 6975P-C runners, under KVM
+(runs [50519059789](https://github.com/nanvix/hv/actions/runs/50519059789),
+[50522183825](https://github.com/nanvix/hv/actions/runs/50522183825), and
+[50523063564](https://github.com/nanvix/hv/actions/runs/50523063564)). The selftest points to KVM's remote TLB
+flush on Hyper-V, which covers only the EPT root that each vCPU loaded last, L2's while the vCPU runs L2: the
+table's write protection then doesn't reach L1's root, so L1's write to the table doesn't fault into KVM. With a
+second vCPU parked in L1 (`-p`), whose root the flush then covers too, no round is stale.
 
 The same stale translations show up as writes. hv-testvmm checks an unmapped page for writes before it puts the
 page's contents back, and fails the stress if a word changed: the payload wrote to the page after its unmap returned,
@@ -167,6 +181,7 @@ which the root sees as the processor reports it) and `CC` names the check. Only 
 since QEMU ends the run at the first write to isa-debug-exit
 ([#2193](https://github.com/nanvix/hv/issues/2193)). The hiding checks, which amdvi-boot adds, write lines of
 their own.
+On the KVM lane's Xeon Platinum 8573C runners, check 0x33 has failed from below hv ([CI](ci.md#the-kvm-lane)).
 
 | Code | Check that failed |
 |---|---|
@@ -233,7 +248,11 @@ their own.
 | `child-linux-concurrent` | `linux-child` | Three minimal children run at once, each from its own `hvctl` manifest, until `hvctl stop` stops them: each one's console reaches the root's after its partition's name, and names that child alone |
 | `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target`, from the root's second disk, which holds `cargo xtask images`' `child.raw`; `hvctl stop` stops it. `child-linux`'s driver runs it |
 | `svm-child-azurelinux` | `svm-backend` | As `child-azurelinux`, with the Azure Linux root under SVM in hv's default build, as in `svm-child-linux`: an HV#1 child under SVM. The child's kernel also reports that it flushes remote TLBs by hypercall, which OpenVMM recommends only where hv keeps the child's hypercall page, which holds VMMCALL under SVM. VMBus's HvPostMessage and storvsc's HvSignalEvent then go through that page to hv, which forwards them to OpenVMM, as it forwards the SynIC's synthetic MSRs, which lie outside SVM's MSR permission map, so that every access to them exits. The child makes no VMMCALL that the TLFS refuses: `svm-root-payloads`' `hypercall_page` case checks hv's #UD for one. Under WHPX on an AMD host; and on the KVM lane's AMD jobs, non-blocking because its firmware's DXE stack overflowed with hv's dev build on one runner model in the manual trial run before it joined ([CI](ci.md#the-kvm-lane), #2553) |
-| `children-4x` | `child-tests` | Four children run a workload to completion at once, each from its own `hvctl` manifest: four minimal children, each of which boots, finds its CPU online, prints its shell marker, and powers off, with no `hvctl stop`. By the root's journal, every one's kernel starts before any one is up, and each one's console reaches the root's after its partition's name, and names that child alone. `hv.toml`'s partition cap, 5 (`[root] partitions`), admits the four and the root (`partitions_max` in `hvctl stats`), and hv holds as many children afterwards as before. `child-linux`'s driver runs it |
+| `child-linux-hv1-stageb` | `vlapic-hv` | As `child-linux-hv1`, on one VP, in stage B, where hv keeps the child's local APIC. The driver fails the run at once unless hv reports stage B (bit 0 of its features leaf), so it passes only once hv turns stage B on (#2638). The child's manifest asks OpenVMM for stage B (`hv:stage=b`, [hvctl](hvctl.md)) and gives it the HV#1 interface, with which Linux runs its APIC in x2APIC mode: stage B serves the APIC's MSRs, not yet its xAPIC page (#2066). OpenVMM says that the partition runs in stage B, the child's init finds its CPU's TSC-deadline timer, which OpenVMM's CPUID reports only in stage B (`hv_minimal.stageb`, [Linux images](linux-images.md)), and `child-linux-hv1`'s checks pass, with the synthetic timers' interrupts reaching hv's local APIC through AssertInterrupt. Linux ticks on those timers, so it never arms hv's TSC-deadline timer, which `vmx-root-payloads`' `stage_b` case covers. On no lane list yet (#2678) |
+| `svm-child-linux-hv1-stageb` | `vlapic-hv` | As `child-linux-hv1-stageb`, with the Azure Linux root under SVM in hv's default build, as in `svm-child-linux-hv1`: hv keeps the child's local APIC under SVM, whose MSR permission map lets the x2APIC MSRs exit to it. Under WHPX on an AMD host, and on the KVM lane's AMD jobs when a dispatch names it: it's on no lane list yet (#2678) |
+| `child-azurelinux-stageb` | `vlapic-hv` | As `child-azurelinux`, in stage B, as `child-linux-hv1-stageb` asks for it and checks it. `hvctl` boots the child with `--x2apic on`, and OpenVMM's backend starts hv's local APIC in x2APIC mode from that topology (nanvix/openvmm#199, #2686), so the firmware's APIC accesses are x2APIC MSRs, which stay in hv, and so are the kernel's: OpenVMM gives a UEFI boot the HV#1 interface by default, with which Linux keeps x2APIC mode. The SynIC's interrupts, VMBus's among them, reach hv's local APIC through AssertInterrupt, and the child's kernel reports its TSC-deadline timer. On no lane list yet (#2678) |
+| `svm-child-azurelinux-stageb` | `vlapic-hv` | As `child-azurelinux-stageb`, with the Azure Linux root under SVM in hv's default build, as in `svm-child-azurelinux`: the child's kernel also flushes remote TLBs by hypercall, through hv's hypercall page. Under WHPX on an AMD host, and on the KVM lane's AMD jobs when a dispatch names it: it's on no lane list yet (#2678) |
+| `children-4x` | `child-tests` | Four children run a workload to completion at once, each from its own `hvctl` manifest: four minimal children, each of which boots, waits 5 s (`hv_minimal.hold`), so that the four overlap however fast they boot, finds its CPU online, prints its shell marker, and powers off, with no `hvctl stop`. By the root's journal, with each line taken whole, every one's kernel starts before any one is up, and each one's console reaches the root's after its partition's name, and names that child alone. `hv.toml`'s partition cap, 5 (`[root] partitions`), admits the four and the root (`partitions_max` in `hvctl stats`), and hv holds as many children afterwards as before. `child-linux`'s driver runs it |
 | `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children as before the first (`hvctl stats`), and its frame census is back where it was, class by class, so that no frame leaked or stayed shared with the destroyed child (`hvctl stats --frames`). The driver runs from hv's ESP, as `child-linux`'s does, and so does the payload, built from the tree (`[esp.payloads]`) |
 | `child-restart` | `child-tests` | `hvctl` restarts a partition when its guest resets, where its manifest asks ([hvctl](hvctl.md#restarts)). Two flat test partitions run `reset-payload` under `hv-testvmm`: the payload resets its machine at once through port 0xCF9, so that `hv-testvmm` exits with status 3. One, with `on_reset = "restart"` and `max_restarts = 2`, runs three times and fails at its restart limit, as `failed (status 3, restart limit) (restarted 2 times)`, and runs three times more after `hvctl start`, and a stop while it waits to restart leaves it stopped, with its start limit spent, which `hvctl start` clears (its manifest enables it, so that systemd keeps the limit); the other, with the default `on_reset = "stop"`, fails with status 3 after one run. `hvctl` writes the first one's drop-in and removes it with the partition, and hv holds as many children as before once both are gone. The driver and the payload come from hv's ESP |
 | `map-stress` | `child-tests` | A flat test partition, `hv-testvmm` running `map-payload` under its map stress (`--map-stress`), reads and writes a window of 16 guest pages while another thread unmaps them one at a time and maps them back, 256 times, and the VP's thread moves to the next CPU at each exit for an unmapped page: no write reaches a page once its unmap has returned (`hv-testvmm` fills the page with a sentinel and checks it before it maps the page back) and no read does (the payload checks for the sentinel, and probes a read that finds it: [stale translations](#qemu-scenarios)), and `hv-testvmm`'s summary shows all 256 rounds, exits for an unmapped page, and more than one CPU. The driver and the payload come from hv's ESP |
@@ -268,11 +287,15 @@ their own.
   differential tests. `acpi-<table>` runs hv-acpi's parser of each table that hv reads, seeded with the tables of
   the QEMU fixtures. `hypercalls` runs hv-partition's partition, memory, and pool calls, as the root's VMCALLs reach
   them, over doubles of hv-partition's ports. `vmcall` starts from the root's VMCALL instead: its registers and input
-  page, through hv-hypercall's dispatcher, over the same table and doubles; the VP, translation, event, and policy
-  calls fail there until hv-partition implements them. `root` runs hv-partition's root policies (CPUID, CR0 and CR4,
-  the exits that hv decides, XSETBV, the MSRs, with the shadow MTRRs, and port I/O) on what the root does and what
-  its CPU reports, and checks what root-partition.md says the root may see and do; its seeds are the policy tests'
-  cases and CPUID fixtures.
+  page, through hv-hypercall's dispatcher, over the same table and doubles, the VP, translation, event, and policy
+  calls included. Both run the table on a platform with stage B or one without it, as each input picks, whichever
+  hv's own is: they cover CreatePartition's stage B flag, which a platform without stage B refuses, and a stage B
+  child's calls. For a stage B child's AssertVirtualInterrupt, `vmcall` scripts the double of the interrupt ports
+  with the answer that the input picks, within what hv-vp's scan could give for the child's VPs: any set of them
+  wakes, and the destination names none of them only if none wakes, and always for a child without VPs.
+  `root` runs hv-partition's root policies (CPUID, CR0 and CR4, the exits that hv decides, XSETBV, the
+  MSRs, with the shadow MTRRs, and port I/O) on what the root does and what its CPU reports, and checks what
+  root-partition.md says the root may see and do; its seeds are the policy tests' cases and CPUID fixtures.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, a minute each at least, and on demand; no
   pull request runs them ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a

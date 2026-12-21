@@ -27,6 +27,7 @@ mod reference_time;
 mod sipi;
 mod sleep;
 mod smp;
+mod stage_b;
 mod supported;
 mod translate;
 mod translate_long;
@@ -72,6 +73,7 @@ pub const BSP: [&[Case]; 3] = [
         ("reference_time", reference_time::run),
         ("child_mtrr", child_mtrr::run),
         ("tsc_offset", tsc_offset::run),
+        ("stage_b", stage_b::run),
         ("dma", dma::run),
         ("sleep", sleep::run),
     ],

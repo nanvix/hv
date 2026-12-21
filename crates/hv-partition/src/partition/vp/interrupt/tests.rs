@@ -3,76 +3,24 @@
 
 extern crate std;
 
-use core::cell::Cell;
-
 use hv_abi_verus::hypercall::{PAGE_SIZE, status};
 use hv_abi_verus::register::register_name;
 use hv_abi_verus::vp::WakeSet;
 use hv_hypercall::page::Page;
-use hv_spec::state::Partition;
 use vstd::prelude::Ghost;
 
-use super::{Outcome, Request, SetupDelivery, SetupInterrupts, input::Start};
-use crate::doubles::vps::Directory;
-use crate::partition::tests::table;
+use super::{Outcome, Request, SetupDelivery, input::Start};
+use crate::doubles::interrupt::{NEXT, SCAN, Scan, fields};
+use crate::partition::tests::stage_b;
 use crate::ports::Vps;
-use crate::ports::interrupt::{FinalizedInterrupts, Kind, Receipts};
-
-// Script the port boundary, not the arbitration. hv-vp exercises the real receivers.
-std::thread_local! {
-    static NEXT: Cell<Option<(u16, Request, Option<Outcome>)>> = const { Cell::new(None) };
-    static SCAN: Cell<Option<Scan>> = const { Cell::new(None) };
-}
-
-struct Scan {
-    child: u16,
-    caller: u64,
-    request: Request,
-    out: Outcome,
-}
-
-fn fields(q: Request) -> (Kind, u64, bool, u32, bool) {
-    (q.kind, q.dest, q.logical, q.vector, q.level)
-}
-
-impl SetupInterrupts for Directory {
-    fn deliver_setup_interrupt(
-        &mut self,
-        p: u16,
-        q: Request,
-        _: Ghost<Partition>,
-    ) -> Option<(Outcome, Ghost<Receipts>)> {
-        let (child, request, answer) = NEXT.take().expect("unexpected setup delivery");
-        assert_eq!((p, fields(q)), (child, fields(request)));
-        answer.map(|out| {
-            if out.empty_destination {
-                *self.empty_destinations.get_mut(&p).unwrap() += 1;
-            }
-            (out, Ghost::assume_new())
-        })
-    }
-}
-
-impl FinalizedInterrupts for Directory {
-    type Trace = ();
-
-    fn scan_interrupt(&self, p: u16, cpu: u64, q: Request) -> (Outcome, Ghost<()>) {
-        let scan = SCAN.take().expect("unexpected finalized scan");
-        assert_eq!(
-            (p, cpu, fields(q)),
-            (scan.child, scan.caller, fields(scan.request))
-        );
-        (scan.out, Ghost::assume_new())
-    }
-}
+use crate::ports::interrupt::Kind;
 
 #[test]
 fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
-    let mut t = table(3, 10);
+    let mut t = stage_b(3, 10);
     for p in [1, 2] {
-        assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(p));
+        assert_eq!(t.create_partition(p == 2, Ghost::assume_new()).0, Ok(p));
     }
-    t.stage_b(2);
     assert_eq!(
         t.create_vp(2, 17, [0x30, 0x31], Ghost::assume_new()).0,
         Ok(())
@@ -134,9 +82,8 @@ fn setup_returns_the_ports_wake_and_counts_a_miss_only_once() {
 
 #[test]
 fn the_setup_route_leaves_a_finalized_child_for_its_receiver_holds() {
-    let mut t = table(2, 4);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
-    t.stage_b(1);
+    let mut t = stage_b(2, 4);
+    assert_eq!(t.create_partition(true, Ghost::assume_new()).0, Ok(1));
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
     let q = Request {
         kind: Kind::Nmi,
@@ -164,11 +111,10 @@ fn input(p: u64, control: u64, dest: u64, vector: u32, tail: u32) -> Page {
 
 #[test]
 fn malformed_input_and_wrong_partitions_never_reach_a_receiver() {
-    let mut t = table(3, 10);
+    let mut t = stage_b(3, 10);
     for p in [1, 2] {
-        assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(p));
+        assert_eq!(t.create_partition(p == 2, Ghost::assume_new()).0, Ok(p));
     }
-    t.stage_b(2);
     let before = [0x5a; PAGE_SIZE];
     let mut reply = before;
     let mut check = |page, expected| {
@@ -206,9 +152,8 @@ fn malformed_input_and_wrong_partitions_never_reach_a_receiver() {
 
 #[test]
 fn the_wire_request_writes_in_setup_and_returns_the_actual_scan_after_finalization() {
-    let mut t = table(2, 4);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
-    t.stage_b(1);
+    let mut t = stage_b(2, 4);
+    assert_eq!(t.create_partition(true, Ghost::assume_new()).0, Ok(1));
     let dest = 0x1234_5678_aabb_ccdd;
     let nmi = Request {
         kind: Kind::Nmi,
@@ -287,4 +232,47 @@ fn the_wire_request_writes_in_setup_and_returns_the_actual_scan_after_finalizati
         assert_eq!(reply, before);
     }
     assert_eq!(t.vps.empty_destinations(1), 1);
+}
+
+#[test]
+fn the_tables_method_returns_the_scans_wake_set_and_writes_nothing_when_it_refuses() {
+    let mut t = stage_b(2, 4);
+    assert_eq!(t.create_partition(true, Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    let cpu = 1;
+    let before = [0x5a; PAGE_SIZE];
+    let mut reply = before;
+    let reserved = input(1, 1 << 34, 7, 0x40, 0);
+    let (st, len, ..) = t.virtual_interrupt_call(Ghost::assume_new(), cpu, &reserved, &mut reply);
+    assert_eq!((st, len), (status::INVALID_PARAMETER, 0));
+    assert_eq!(reply, before);
+    let q = Request {
+        kind: Kind::Fixed,
+        dest: 7,
+        logical: false,
+        vector: 0x40,
+        level: false,
+    };
+    let page = input(1, 0, q.dest, q.vector, 0);
+    let mut some = [0; 32];
+    some[0] = 1;
+    some[31] = 0x80;
+    for (wake, empty) in [(some, false), ([0; 32], true)] {
+        SCAN.set(Some(Scan {
+            child: 1,
+            caller: u64::from(cpu),
+            request: q,
+            out: Outcome {
+                wake: WakeSet(wake),
+                empty_destination: empty,
+            },
+        }));
+        let mut reply = before;
+        let (st, len, ..) = t.virtual_interrupt_call(Ghost::assume_new(), cpu, &page, &mut reply);
+        // The double refuses a second scan, so the call scanned exactly once.
+        assert!(SCAN.take().is_none());
+        assert_eq!((st, len), (status::SUCCESS, 32));
+        assert_eq!(reply[..32], wake);
+        assert_eq!(reply[32..], before[32..]);
+    }
 }

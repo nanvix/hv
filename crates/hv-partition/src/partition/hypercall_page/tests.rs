@@ -16,7 +16,7 @@ const fn enabled(gfn: u64) -> u64 {
 /// 0x11 to 0x21 without.
 fn table() -> Table {
     let mut t = crate::partition::tests::table(4, 8);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     for (gfn, frame, write) in [(0x10, 0x20, true), (0x11, 0x21, false)] {
         let rights = Rights {
             read: true,

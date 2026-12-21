@@ -1,0 +1,240 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The check of L1's text: each CPU compares it, word by word, with a copy that the BSP made at
+//! boot. A word that differs is read again, with the value it should hold, at doubling delays until
+//! the two agree: the side that changed back read wrong, and the delays bound how long it did. A
+//! word that still differs after 100 ms counts as lasting, as a write would leave it.
+
+use core::arch::asm;
+use core::sync::atomic::Ordering::Relaxed;
+use core::{array, fmt, ptr};
+
+use crate::say;
+use crate::stats::{self, STATS};
+use crate::time::{self, Us};
+
+/// Where the copy of L1's text lies: RAM, past the image, that nothing else uses.
+const COPY: u64 = 0x0200_0000;
+/// How long the re-reads go on, in milliseconds.
+const SETTLE_MS: u64 = 100;
+
+unsafe extern "C" {
+    static __text_start: u8;
+    static __text_end: u8;
+}
+
+/// L1's text: its first word, and how many it holds.
+fn text() -> (*const u64, usize) {
+    let (start, end) = (&raw const __text_start, &raw const __text_end);
+    (start.cast(), (end as usize - start as usize) / 8)
+}
+
+/// Word `index` at `base`, read with one MOV. The compiler can't skip it or merge it with another
+/// read, and an aligned MOV is atomic, so no write to the word can race it.
+fn word(base: *const u64, index: usize) -> u64 {
+    let value: u64;
+    // SAFETY: the callers' bases are the text and its copy, whole pages of RAM that the page tables
+    // map, and `index` stays within them. The MOV only reads.
+    unsafe {
+        asm!("mov {}, qword ptr [{}]", out(reg) value, in(reg) base.wrapping_add(index),
+            options(nostack, preserves_flags, readonly));
+    }
+    value
+}
+
+/// The copy's word `index`.
+fn copied(index: usize) -> u64 {
+    word(COPY as *const u64, index)
+}
+
+/// Copies the text, until the copy reads back the same. A copy that reads back otherwise is a wrong
+/// read too, which fails the run.
+pub fn init() {
+    let (text, words) = text();
+    loop {
+        // SAFETY: the copy lies in RAM that nothing else uses, and holds as many words as the text.
+        unsafe { ptr::copy_nonoverlapping(text, COPY as *mut u64, words) };
+        if first_miss(text, &copied, 0, words).is_none() {
+            return;
+        }
+        stats::found();
+        say!("wrr: the text's copy differs from the text at boot: copying again");
+    }
+}
+
+/// A word that read otherwise: its index, its value as read, the one it should hold, and when.
+struct Miss {
+    index: usize,
+    read: u64,
+    want: u64,
+    at: u64,
+}
+
+/// The first of `words` words at `live`, from `from` on, that doesn't read as `want` says.
+fn first_miss(
+    live: *const u64,
+    want: &dyn Fn(usize) -> u64,
+    from: usize,
+    words: usize,
+) -> Option<Miss> {
+    for index in from..words {
+        let (read, want) = (word(live, index), want(index));
+        if read != want {
+            let at = time::rdtsc();
+            return Some(Miss {
+                index,
+                read,
+                want,
+                at,
+            });
+        }
+    }
+    None
+}
+
+/// Compares L1's text with its copy once, and reports each word that differs.
+pub fn l1_text(cpu: usize) {
+    let (live, words) = text();
+    let mut from = 0;
+    while let Some(miss) = first_miss(live, &copied, from, words) {
+        stats::found();
+        let mismatch = settle(cpu, "l1-text", live, &copied, &miss);
+        say!("wrr: mismatch {mismatch}");
+        // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
+        // time is up: words that differ for good, each re-read for SETTLE_MS, could otherwise put
+        // that off for minutes.
+        STATS[cpu]
+            .words
+            .fetch_add((miss.index + 1 - from) as u64, Relaxed);
+        from = miss.index + 1;
+        stats::tick(cpu);
+    }
+    STATS[cpu].passes.fetch_add(1, Relaxed);
+    STATS[cpu].words.fetch_add((words - from) as u64, Relaxed);
+}
+
+/// What the re-reads of a word that read otherwise found.
+pub struct Settled {
+    /// Which read was wrong: the `live` one if the word came back to the value that it should hold,
+    /// the `copy` one if that value came back to the word's, `both` if they met elsewhere, or none
+    /// yet, `lasting`, if they still differed after SETTLE_MS, as a write would leave them.
+    wrong: &'static str,
+    /// When they last differed, and the last re-read, in ticks after the first read.
+    until: u64,
+    after: u64,
+    /// The word and the value that it should hold at the last re-read.
+    now: [u64; 2],
+}
+
+impl fmt::Display for Settled {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (wrong, until, after) = (self.wrong, Us(self.until), Us(self.after));
+        let (now, want) = (Hex([self.now[0]]), Hex([self.now[1]]));
+        write!(
+            f,
+            "wrong={wrong} wrong-until-us={until} last-us={after} last={now} last-want={want}"
+        )
+    }
+}
+
+/// A word that read otherwise, where, and what its re-reads found.
+pub struct Mismatch {
+    cpu: usize,
+    name: &'static str,
+    address: u64,
+    read: u64,
+    want: u64,
+    line_start: u64,
+    line: [u64; 8],
+    differ: usize,
+    settled: Settled,
+}
+
+impl fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (cpu, name, address) = (self.cpu, self.name, self.address);
+        let (read, want) = (Hex([self.read]), Hex([self.want]));
+        write!(
+            f,
+            "cpu={cpu} in={name} at={address:#x} read={read} want={want} "
+        )?;
+        let (start, line, differ) = (self.line_start, Hex(self.line), self.differ);
+        write!(f, "line@{start:#x}={line} differ={differ} {}", self.settled)
+    }
+}
+
+/// Reads the 64-byte line that holds `miss`'s word at once, then the word and the value that it
+/// should hold again, at doubling delays, until they agree or SETTLE_MS has passed, and counts and
+/// returns what it read.
+fn settle(
+    cpu: usize,
+    name: &'static str,
+    live: *const u64,
+    want: &dyn Fn(usize) -> u64,
+    miss: &Miss,
+) -> Mismatch {
+    let first = miss.index & !7;
+    let line: [u64; 8] = array::from_fn(|i| word(live, first + i));
+    let differ = (0..8).filter(|&i| line[i] != want(first + i)).count();
+    let budget = time::ms(SETTLE_MS);
+    let (mut delay, mut until) = (256, 0);
+    let settled = loop {
+        let now = [word(live, miss.index), want(miss.index)];
+        let after = time::rdtsc() - miss.at;
+        if now[0] != now[1] {
+            until = after;
+            if after < budget {
+                // The last wait ends at the budget, so a word that still differs then is lasting.
+                time::wait(delay.min(budget - after));
+                delay *= 2;
+                continue;
+            }
+        }
+        let wrong = match now {
+            [read, want] if read != want => "lasting",
+            [read, _] if read == miss.want => "live",
+            [read, _] if read == miss.read => "copy",
+            _ => "both",
+        };
+        break Settled {
+            wrong,
+            until,
+            after,
+            now,
+        };
+    };
+    let lasting = settled.wrong == "lasting";
+    let count = if lasting {
+        &STATS[cpu].lasting
+    } else {
+        &STATS[cpu].transient
+    };
+    count.fetch_add(1, Relaxed);
+    let address = live as u64 + 8 * miss.index as u64;
+    let line_start = live as u64 + 8 * first as u64;
+    let (read, want) = (miss.read, miss.want);
+    Mismatch {
+        cpu,
+        name,
+        address,
+        read,
+        want,
+        line_start,
+        line,
+        differ,
+        settled,
+    }
+}
+
+/// Words' bytes, in memory's order.
+struct Hex<const N: usize>([u64; N]);
+
+impl<const N: usize> fmt::Display for Hex<N> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let bytes = self.0.iter().flat_map(|word| word.to_le_bytes());
+        bytes
+            .into_iter()
+            .try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}

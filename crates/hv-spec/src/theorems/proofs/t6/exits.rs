@@ -7,10 +7,14 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::exit::*;
+use kinds::*;
+
+pub mod kinds;
 
 verus! {
 
-/// T6 for exits, injection, and events put back.
+/// T6 for exits, injection, and events put back. Each kind of step has a lemma of its own
+/// (`kinds`), which unfolds only that kind's step.
 pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1: State, t2: State)
     requires
         inv(s1),
@@ -23,85 +27,19 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
         agree(t1, t2, p),
 {
     match step {
-        Step::Untake { cpu, event } => {
-            let v = s1.running(cpu);
-            let (u1, u2) = (s1.vp(v), s2.vp(v));
-            lemma_running(s1, cpu);
-            lemma_agree_vp(s1, s2, p, v);
-            let (apic1, apic2) = (s1.partitions[v.partition].apic, s2.partitions[v.partition].apic);
-            assert(apic1 == apic2);
-            lemma_agree_with_vp(
-                s1,
-                s2,
-                p,
-                v,
-                Vp { regs: untaken_regs(apic1, u1, event), events: u1.events.insert(event), ..u1 },
-                Vp { regs: untaken_regs(apic2, u2, event), events: u2.events.insert(event), ..u2 },
-            );
-        },
-        Step::Inject { cpu, event } => {
-            let v = s1.running(cpu);
-            let (u1, u2) = (s1.vp(v), s2.vp(v));
-            lemma_running(s1, cpu);
-            lemma_agree_vp(s1, s2, p, v);
-            let a = Activity::Active;
-            let (apic1, apic2) = (s1.partitions[v.partition].apic, s2.partitions[v.partition].apic);
-            assert(apic1 == apic2);
-            lemma_agree_with_vp(
-                s1,
-                s2,
-                p,
-                v,
-                Vp {
-                    regs: taken_regs(apic1, u1, event),
-                    activity: a,
-                    events: untaken(u1.events, event),
-                    ..u1
-                },
-                Vp {
-                    regs: taken_regs(apic2, u2, event),
-                    activity: a,
-                    events: untaken(u2.events, event),
-                    ..u2
-                },
-            );
-        },
         Step::Exit { cpu, exit, info } => {
-            let v = s1.running(cpu);
-            let (u1, u2) = (s1.vp(v), s2.vp(v));
             lemma_running(s1, cpu);
-            lemma_agree_vp(s1, s2, p, v);
             match exit {
-                Exit::Cpuid { leaf, subleaf } => {
-                    let r1 = cpuid_return(u1.regs, cpuid_result(s1, v, leaf, subleaf), info);
-                    let r2 = cpuid_return(u2.regs, cpuid_result(s2, v, leaf, subleaf), info);
-                    lemma_agree_regs(s1, s2, p, v, r1, r2);
-                },
-                Exit::Init => {
-                    let a = Activity::WaitForSipi;
-                    let signature = root_cpuid(cpu, 1, 0).0;
-                    let cs = root_code_attributes(s1.platform.backend);
-                    lemma_agree_with_vp(
-                        s1,
-                        s2,
-                        p,
-                        v,
-                        Vp { regs: init_state(u1.regs, signature, cs), activity: a, ..u1 },
-                        Vp { regs: init_state(u2.regs, signature, cs), activity: a, ..u2 },
-                    );
-                },
-                Exit::Sipi { vector } => {
-                    let a = Activity::Active;
-                    let cs = root_code_attributes(s1.platform.backend);
-                    lemma_agree_with_vp(
-                        s1,
-                        s2,
-                        p,
-                        v,
-                        Vp { regs: sipi_state(u1.regs, vector, cs), activity: a, ..u1 },
-                        Vp { regs: sipi_state(u2.regs, vector, cs), activity: a, ..u2 },
-                    );
-                },
+                Exit::Cpuid { .. } | Exit::Init | Exit::Sipi { .. } => lemma_t6_exit_own(
+                    s1,
+                    s2,
+                    p,
+                    cpu,
+                    exit,
+                    info,
+                    t1,
+                    t2,
+                ),
                 Exit::Mmio { .. }
                 | Exit::UnknownMsr { .. }
                 | Exit::ExternalInterrupt
@@ -110,61 +48,24 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 | Exit::PortIo { .. }
                 | Exit::Hlt
                 | Exit::Deliverable
-                | Exit::Yield => lemma_t6_to_root(s1, s2, p, cpu, exit, info),
-                Exit::StageBHlt { decision } => lemma_t6_stage_b_hlt(
-                    s1,
-                    s2,
-                    p,
-                    cpu,
-                    decision,
-                    info,
-                ),
-                Exit::Apic { op: access, result } => lemma_t6_apic(
+                | Exit::Yield
+                | Exit::StageBHlt { .. }
+                | Exit::Apic { .. } => lemma_t6_exit_stop(s1, s2, p, cpu, exit, info, t1, t2),
+                Exit::Vmcall => lemma_t6_exit_vmcall(s1, s2, p, cpu, exit, info, t1, t2),
+                Exit::FastCall { .. } | Exit::FlushDone => lemma_t6_exit_fast(
                     s1,
                     s2,
                     p,
                     cpu,
                     exit,
-                    access,
-                    result,
                     info,
+                    t1,
+                    t2,
                 ),
-                Exit::Vmcall => if v.partition == ROOT {
-                    lemma_t6_handled(s1, s2, p, v, exit, info);
-                } else {
-                    lemma_t6_to_root(s1, s2, p, cpu, exit, info);
-                },
-                Exit::Msr { msr, write, tsc } => if page_exit(v, exit) {
-                    lemma_t6_page_access(s1, s2, p, v, msr, write, info);
-                } else if time::time_exit(v, exit) {
-                    lemma_t6_time_access(s1, s2, p, v, msr, write, tsc, info);
-                } else {
-                    lemma_t6_handled(s1, s2, p, v, exit, info);
-                },
-                Exit::FastCall { input } => {
-                    if v.partition == p {
-                        assert(s1.partitions[p].vps =~= s2.partitions[p].vps);
-                    }
-                    let (c1, c2) = (
-                        crate::exit::flush::child_call(u1.regs, input),
-                        crate::exit::flush::child_call(u2.regs, input),
-                    );
-                    crate::exit::proofs::lemma_fast_call_shape(s1, v, c1, info);
-                    crate::exit::proofs::lemma_fast_call_shape(s2, v, c2, info);
-                    lemma_agree_flush_shaped(s1, s2, p, v.partition, t1, t2);
-                },
-                Exit::FlushDone => {
-                    if v.partition == p {
-                        assert(s1.partitions[p].vps =~= s2.partitions[p].vps);
-                    }
-                    crate::exit::proofs::lemma_flush_done_shape(s1, v, info);
-                    crate::exit::proofs::lemma_flush_done_shape(s2, v, info);
-                    lemma_agree_flush_shaped(s1, s2, p, v.partition, t1, t2);
-                },
-                _ => lemma_t6_handled(s1, s2, p, v, exit, info),
+                _ => lemma_t6_exit_handled(s1, s2, p, cpu, exit, info, t1, t2),
             }
         },
-        _ => {},
+        _ => lemma_t6_events(s1, s2, p, step, t1, t2),
     }
 }
 

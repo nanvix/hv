@@ -1,0 +1,64 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# child-azurelinux in stage B (S20g, #2687; docs/architecture/vlapic.md): the Azure Linux 4 child
+# boots through UEFI, from a disk on VMBus, to multi-user.target, as in child-azurelinux, with hv
+# keeping its local APIC. hvctl boots it with `--x2apic on`, and OpenVMM's backend starts hv's APIC
+# in x2APIC mode from that topology (nanvix/openvmm#199, #2686), so the firmware's and the kernel's
+# APIC accesses are x2APIC MSRs, which stay in hv; the SynIC's interrupts, VMBus's among them, reach
+# hv's local APIC through AssertInterrupt. The driver fails the run at once unless hv reports stage
+# B, so this passes only on an hv that turns stage B on (#2638). The child's manifest
+# (child-linux/azurelinux-stageb.toml) asks OpenVMM for stage B (`--hypervisor hv:stage=b`,
+# docs/hvctl.md), and OpenVMM must say that the partition runs in it. The child's kernel reports the
+# TSC-deadline timer, which OpenVMM's CPUID offers only to a stage B partition.
+#
+# Beyond child-azurelinux's needs, this needs hv's stage B, and openvmm-hv with the backend's stage
+# key and its x2APIC setup (nanvix/openvmm#198 and nanvix/openvmm#199), from `linux-artifacts`.
+timeout-secs = 900
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# As in child-azurelinux. QEMU runs in target/qemu/child-azurelinux-stageb.
+qemu-args = [
+    "-netdev",
+    "user,id=net0",
+    "-device",
+    "virtio-net-pci,netdev=net0",
+    "-drive",
+    "if=none,id=child,format=raw,file=../../images/child.raw,snapshot=on",
+    "-device",
+    "nvme,serial=hvchild,drive=child",
+]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/azurelinux-stageb.toml' = "tests/scenarios/child-linux/azurelinux-stageb.toml"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-azurelinux-stageb'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+# The child's lines come through its kernel log, whose timestamps follow "azurelinux-stageb: ".
+# OpenVMM's line about the partition's stage comes through the relay, before the child's own.
+com2 = [
+    "hv-test: child-azurelinux-stageb: the root booted",
+    "hv-test: child-azurelinux-stageb: /dev/hv is there",
+    "hv-test: child-azurelinux-stageb: hv reports stage B",
+    "hv-test: child-azurelinux-stageb: started azurelinux-stageb",
+    "the partition runs in stage B",
+    "TSC deadline timer available",
+    "hv_vmbus: Vmbus version:",
+    "scsi host0: storvsc_host_t",
+    "EXT4-fs (sda2): mounted filesystem",
+    "hv_vmbus: registering driver hv_netvsc",
+    "HV_CHILD_READY: running",
+    "hv-test: child-azurelinux-stageb: azurelinux-stageb runs in stage B",
+    "hv-test: child-azurelinux-stageb: stopped azurelinux-stageb",
+    "hv-test: child-azurelinux-stageb: passed",
+]

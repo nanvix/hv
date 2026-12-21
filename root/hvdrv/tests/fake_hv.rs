@@ -23,7 +23,7 @@ use crate::hv_abi::{
         FastPaths, Features, LEAF_FAST_PATHS, LEAF_FEATURES, LEAF_LIMITS, LEAF_PRIVILEGES,
         LEAF_TSC_FREQUENCY, LEAF_VENDOR, Privileges, SIGNATURE,
     },
-    event::{AssertInterruptInput, InterruptType},
+    event::{AssertInterruptInput, AssertVirtualInterruptInput, InterruptControl, InterruptType},
     hypercall::{CallCode, CallResult, Control, Status},
     memory::{
         Access, DEPOSIT_MAX_REPS, DepositHeader, GpaPagesHeader, LARGE_PAGE_PAGES,
@@ -198,6 +198,19 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
                 // The fake hv's VPs take no interrupts.
                 Ok(_) => Status::SUCCESS,
             }
+        }
+        CallCode::ASSERT_VIRTUAL_INTERRUPT => {
+            // SAFETY: The caller vouches for the input page.
+            let request: AssertVirtualInterruptInput = unsafe { read(input) };
+            let (status, wake) = match hv.assert_virtual_interrupt(request) {
+                Ok(wake) => (Status::SUCCESS, wake),
+                // hv writes no output for a failed call. The fake writes ones, which name every
+                // VP, so that hvdrv's tests see it wake VPs only after a success.
+                Err(status) => (status, WakeSet([u8::MAX; 32])),
+            };
+            // SAFETY: The caller vouches for the output page.
+            unsafe { write(output, wake) };
+            status
         }
         CallCode::SET_VP_REGISTERS => {
             // SAFETY: The caller vouches for the input page.
@@ -424,6 +437,8 @@ struct Vp {
     xsave: u8,
     /// Stage B: the deadline that [`TIMER`] or [`LATE`] set, in the root's TSC, or 0.
     deadline: u64,
+    /// Stage B: its last dispatch returned `HALTED`.
+    halted: bool,
 }
 
 /// Byte `index` of the fake hv's XSAVE state that starts with `first`.
@@ -662,6 +677,7 @@ impl State {
             stats: VpStats::default(),
             xsave: 0,
             deadline: 0,
+            halted: false,
         });
         let field = |offset: usize| (registers << 12) + offset as u64;
         // SAFETY: The register page is root RAM that the call registers.
@@ -711,9 +727,59 @@ impl State {
             slot => slot.is_some_and(|slot| slot.stage_b),
         };
         match self.vp(partition, vp) {
-            Ok(vp) => (Status::SUCCESS, vp.dispatch(stage_b)),
+            Ok(vp) => {
+                let outcome = vp.dispatch(stage_b);
+                vp.halted = outcome == DispatchOutcome::HALTED;
+                (Status::SUCCESS, outcome)
+            }
             Err(status) => (status, DispatchOutcome(0)),
         }
+    }
+
+    /// `ASSERT_VIRTUAL_INTERRUPT`: the wake set of the VPs that take the interrupt and whose last
+    /// dispatch halted. The fake's VPs keep x2APIC mode, with their indexes as their APIC IDs, and
+    /// take every interrupt: a physical destination names the VP with that index, FFFF_FFFFh every
+    /// VP but for a pulse, and a logical destination no VP; a lowest-priority interrupt goes to the
+    /// first VP named.
+    fn assert_virtual_interrupt(
+        &mut self,
+        request: AssertVirtualInterruptInput,
+    ) -> Result<WakeSet, Status> {
+        let control = request.control.0;
+        let kind = InterruptType((control & InterruptControl::TYPE) as u32);
+        let logical = control & InterruptControl::LOGICAL_DESTINATION != 0;
+        let pulse = matches!(kind, InterruptType::LOCAL_INT0 | InterruptType::LOCAL_INT1);
+        let valid = match kind {
+            InterruptType::FIXED | InterruptType::LOWEST_PRIORITY => {
+                (16..=255).contains(&request.vector)
+            }
+            InterruptType::NMI => true,
+            _ => pulse && !logical,
+        };
+        let reserved = control & InterruptControl::RESERVED != 0 || request.reserved != [0; 3];
+        if !valid || reserved || request.vtl != 0 {
+            return Err(Status::INVALID_PARAMETER);
+        }
+        let slot = self
+            .partition(request.partition.0)
+            .ok_or(Status::INVALID_PARTITION_ID)?;
+        if !slot.stage_b {
+            return Err(Status::FEATURE_UNAVAILABLE);
+        }
+        let broadcast = !pulse && request.destination == u64::from(u32::MAX);
+        let mut wake = WakeSet::default();
+        for (index, vp) in slot.vps.iter().enumerate() {
+            let named = !logical && (broadcast || request.destination == index as u64);
+            if let (true, Some(vp)) = (named, vp) {
+                if vp.halted {
+                    wake.0[index / 8] |= 1 << (index % 8);
+                }
+                if kind == InterruptType::LOWEST_PRIORITY {
+                    break;
+                }
+            }
+        }
+        Ok(wake)
     }
 
     /// `GET_VP_STATE`, or `SET_VP_STATE` with `set`, of the XSAVE state: [`XSAVE_SIZE`] bytes,
