@@ -592,14 +592,14 @@ fn survey(tables: &Tables, identity_end: u64, smt: bool) {
             "hv.toml's smt is set: every hardware thread runs a root vCPU, and isolation between \
              the partitions that a core's threads run rests on the root's core scheduling"
         );
+    }
+    let siblings = (cpus.iter())
+        .filter(|cpu| cpu.role == Role::Sibling)
+        .count();
+    if smt_on && siblings == 0 {
         info!("{} CPUs, SMT on: each runs a root vCPU", cpus.len());
     } else {
-        let siblings = cpus.iter().filter(|cpu| cpu.role == Role::Sibling);
-        info!(
-            "{} CPUs, {} of them SMT siblings",
-            cpus.len(),
-            siblings.count()
-        );
+        info!("{} CPUs, {siblings} of them SMT siblings", cpus.len());
     }
     let Some((tsc_hz, source)) =
         tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
