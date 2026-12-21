@@ -31,13 +31,13 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target, and a package with `lint-features` with each of its feature sets too), and verusfmt (the verified crates) are clean; so is actionlint (the workflows, and the local actions that they use) when everything is checked, as it is whenever `.github/` changes |
 | `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes. TCG's CPU model is AMD's, with SVM, so hv picks SVM there, builds the root's NPT, and runs no root, since the scenario's kernel is a placeholder; the KVM lane's Intel jobs run it under VMX |
-| `exception-pf` | `cargo xtask qemu exception-pf --accel tcg` | The `exception-pf` scenario passes: hv's test-pf hook reads an address that no page table maps, and hv's exception report gives the page fault, the registers, RIP's physical address through hv's page tables, and the bytes at RIP, read twice ([crash diagnostics](architecture/crash-diagnostics.md#the-bytes-at-rip)). Non-blocking until its first clean day on `main` |
-| `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Non-blocking until its first clean day on `main` (below) |
+| `exception-pf` | `cargo xtask qemu exception-pf --accel tcg` | The `exception-pf` scenario passes: hv's test-pf hook reads an address that no page table maps, and hv's exception report gives the page fault, the registers, RIP's physical address through hv's page tables, and the bytes at RIP, read twice ([crash diagnostics](architecture/crash-diagnostics.md#the-bytes-at-rip)). Blocking since its clean days on `main` (below) |
+| `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Blocking since its clean days on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
 | `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
 | `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Blocking since its clean days on `main` (below) |
-| `svm-child-smoke` | `cargo xtask qemu svm-child-smoke --accel tcg` | The `svm-child-smoke` scenario passes: hv's test child runs through hv-vp's dispatch over hv-svm, and then the root as in `svm-root-smoke`, the backend's fourth stage. Under TCG, which loses the #DB deliveries that hv reflects into a data breakpoint, the child skips its #DB delivery loop, which WHPX and the KVM lane run. Non-blocking until its first clean day on `main` (below) |
+| `svm-child-smoke` | `cargo xtask qemu svm-child-smoke --accel tcg` | The `svm-child-smoke` scenario passes: hv's test child runs through hv-vp's dispatch over hv-svm, and then the root as in `svm-root-smoke`, the backend's fourth stage. Under TCG, which loses the #DB deliveries that hv reflects into a data breakpoint, the child skips its #DB delivery loop, which WHPX and the KVM lane run. Blocking since its clean days on `main` (below) |
 | `amdvi-boot` | `cargo xtask qemu amdvi-boot --accel tcg` | The `amdvi-boot` scenario passes: hv brings AMD-Vi up on QEMU's AMD IOMMU, and its real-mode test guest runs as the root over it under SVM, as in `svm-root-smoke`, finds the IOMMU's PCI function hidden through the configuration ports and ECAM, with hv reading back that the guest's port writes to it were dropped, and ends the run with a write to the function's ECAM page, which hv takes as a root failure. Blocking since its clean days on `main` (below) |
 | `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, `ladder`, and `watchdog-reset` | The six scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, powers the machine off when that fails, and arms the platform's watchdog, which resets a machine that hangs ([testing](testing.md)) |
 | `test` | `cargo xtask test` | The host tests pass |
@@ -69,6 +69,12 @@ had it run the root over AMD-Vi. `svm-root-smoke` and `amdvi-boot` had their fir
 started, and have blocked since 2026-12-21 (#2074): every run on `main` that ran them to the end since their
 scenarios last changed, on 2026-12-17, had passed them, with clean days from 2026-12-18 on. Two runs cancelled by
 hand are left out: neither finished `amdvi-boot`, and one passed `svm-root-smoke` first.
+`vendor-refusal` started so on 2026-12-18 (#2534), and `exception-pf` on 2026-12-19 (#2578). `svm-child-smoke`,
+`vendor-refusal`, and `exception-pf` also had their first clean days on `main` the days they started, and have
+blocked since 2026-12-21 (#2706): every run on `main` that ran them to the end since they last changed, on 2026-12-19
+for `svm-child-smoke` and `exception-pf` and on 2026-12-17 for `vendor-refusal`, had passed them, with clean days
+from 2026-12-20 on. The two runs cancelled by hand fall in `exception-pf`'s and `vendor-refusal`'s windows, and one
+of them passed both first.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
@@ -334,6 +340,11 @@ for `root-reboot-children`, after the 2026-12-07 nightly's failure. Every lane r
 counts passed each of them on every job that ran it, in every attempt: the 7 days before for `svm-guest`; since its
 scenario last changed, on 2026-12-17, for `svm-root-smoke`; and for the other three, since #2626 changed their
 drivers' shared `lib/hv-test.sh` on 2026-12-20, three runs with that day's nightly.
+`svm-root-azurelinux` and `exception-ud` have blocked since 2026-12-21 too (#2706). Their first clean days on `main`
+were 2026-12-17 for `svm-root-azurelinux`, which that day's nightly, its first, passed on all six of its AMD jobs,
+and 2026-12-19 for `exception-ud`, which that day's nightly and a dispatch before it passed on all their jobs, of
+both vendors; every lane run on `main` since they last changed, on 2026-12-17 and 2026-12-19, passed them on every
+job that ran them, in every attempt.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads

@@ -15,6 +15,10 @@
 //! read or write a call's pages is RAM that the root's identity maps reach, which hide exactly the
 //! root's RAM that it doesn't reach. The root also writes its MTRRs, which retype its EPT. A drain
 //! that times out ends the run, as it stops hv.
+//!
+//! The table's platform runs stage B partitions or doesn't, as the input picks, whichever hv's own
+//! does. A run checks that one without stage B fails CreatePartition's stage B flag with
+//! INVALID_PARAMETER before the cap and the pool, as hv-spec's decoding refuses the flag there.
 
 use std::ops::Range;
 
@@ -22,7 +26,7 @@ use arbitrary::Arbitrary;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
-use hv_partition::partition::{Partitions, TSC_OFFSET};
+use hv_partition::partition::{Error, Partitions, Reason, TSC_OFFSET};
 use hv_partition::ports::{LARGE_PAGE, MAX_GFN, Rights};
 use vstd::prelude::Ghost;
 
@@ -73,13 +77,19 @@ pub struct Input {
     capacity: u8,
     /// How many RAM frames, from `POOL_BASE` on, hv keeps in its pool at boot, up to its capacity.
     boot_pool: u8,
+    /// Whether the platform runs stage B partitions (hv-spec's `Platform::apic`): only then does
+    /// CreatePartition take its stage B flag.
+    stage_b: bool,
     calls: Vec<Call>,
 }
 
 /// A VMCALL execution.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
 enum Call {
-    CreatePartition,
+    /// CreatePartition, with its stage B flag (`FLAG_APIC`) if `apic`.
+    CreatePartition {
+        apic: bool,
+    },
     GetPartitionProperty {
         p: Partition,
         property: Property,
@@ -267,8 +277,14 @@ fn pages(large: bool) -> Range<u64> {
 /// root's EPT with its root table in hv's first frame, and a pool that holds `boot_pool` of the
 /// root's RAM frames, which the root's identity maps hide; and the handles on its doubles. The
 /// table has `slots % 16 + 1` slots, the root's included, and the pool a capacity of
-/// `capacity % 64 + 1` frames.
-pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table, Handles) {
+/// `capacity % 64 + 1` frames, on a platform that runs stage B partitions if `stage_b`.
+pub(crate) fn boot(
+    ram: &Ram,
+    slots: u8,
+    capacity: u8,
+    boot_pool: u8,
+    stage_b: bool,
+) -> (Table, Handles) {
     let region = |range: Range<u64>, kind| Region {
         start: range.start,
         pages: range.end - range.start,
@@ -329,7 +345,7 @@ pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table,
         None,
         &[],
         2_000_000_000,
-        false,
+        stage_b,
     )
     .expect("the root EPT's root table is one of hv's frames");
     (table, handles)
@@ -338,9 +354,15 @@ pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table,
 /// Runs `input`'s calls on a partition table at boot.
 pub fn run(input: Input) {
     let ram = Ram::new(HIGH_RAM.end);
-    let (mut table, handles) = boot(&ram, input.slots, input.capacity, input.boot_pool);
+    let (mut table, handles) = boot(
+        &ram,
+        input.slots,
+        input.capacity,
+        input.boot_pool,
+        input.stage_b,
+    );
     for call in input.calls {
-        if !execute(&mut table, &handles, call) {
+        if !execute(&mut table, &handles, input.stage_b, call) {
             break;
         }
     }
@@ -348,11 +370,15 @@ pub fn run(input: Input) {
     drop(table);
 }
 
-/// Executes `call`, and returns whether hv goes on.
-fn execute(table: &mut Table, handles: &Handles, call: Call) -> bool {
+/// Executes `call` on a platform that runs stage B partitions if `stage_b`, and returns whether hv
+/// goes on.
+fn execute(table: &mut Table, handles: &Handles, stage_b: bool, call: Call) -> bool {
     match call {
-        Call::CreatePartition => {
-            if let Ok(p) = table.create_partition(false, Ghost::assume_new()).0 {
+        Call::CreatePartition { apic } => {
+            let created = table.create_partition(apic, Ghost::assume_new()).0;
+            if apic && !stage_b {
+                assert_eq!(created, Err(Error::Invalid(Reason::Parameter)));
+            } else if let Ok(p) = created {
                 assert_eq!(table.get_property(p, TSC_OFFSET), Ok(0));
             }
         }
