@@ -113,22 +113,18 @@ jobs:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # boot-smoke's hv with its test-pf hook: hv reads an address that no page table maps, and its
       # exception report gives the frame, RIP's physical address, and the bytes at RIP, read twice
-      # (#2570). New to CI, so its failures don't fail the job until its first clean day on main
-      # (docs/ci.md).
+      # (#2570).
       - name: exception-pf
         id: exception-pf
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        continue-on-error: true
         run: cargo xtask qemu exception-pf --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # boot-smoke on a CPU that keeps SVM under another vendor's name: hv names the vendor and runs no
-      # root rather than take SVM. New to CI, so its failures don't fail the job until its first clean
-      # day on main (docs/ci.md).
+      # root rather than take SVM.
       - name: vendor-refusal
         id: vendor-refusal
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        continue-on-error: true
         run: cargo xtask qemu vendor-refusal --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
@@ -166,33 +162,26 @@ jobs:
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # Its third stage: hv's real-mode test guest runs as the root (test-root) under SVM, which hv
-      # picks on TCG's CPU model, AMD's. New to CI, so its failures don't fail the job until its first
-      # clean day on main (docs/ci.md).
+      # picks on TCG's CPU model, AMD's.
       - name: svm-root-smoke
         id: svm-root-smoke
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        continue-on-error: true
         run: cargo xtask qemu svm-root-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # Its fourth stage: hv's test child runs through hv-vp's dispatch over hv-svm, then root-smoke's
       # guest as the root. The child switches no XSAVE state, so TCG runs it, which has neither XSAVEC
-      # nor XSAVES; the child scenarios that go through DispatchVp run under WHPX only. New to CI, so
-      # its failures don't fail the job until its first clean day on main (docs/ci.md).
+      # nor XSAVES; the child scenarios that go through DispatchVp run under WHPX only.
       - name: svm-child-smoke
         id: svm-child-smoke
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        continue-on-error: true
         run: cargo xtask qemu svm-child-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # AMD-Vi's bring-up on QEMU's AMD IOMMU, with hv's root test guest over it under SVM (test-root).
-      # The root's run over AMD-Vi is new to CI, so its failures don't fail the job until its first
-      # clean day on main (docs/ci.md).
       - name: amdvi-boot
         id: amdvi-boot
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        continue-on-error: true
         run: cargo xtask qemu amdvi-boot --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
@@ -234,15 +223,15 @@ jobs:
             echo "| build | $BUILD |"
             echo "| test | $TEST |"
             echo "| boot-smoke | $BOOT_SMOKE |"
-            echo "| exception-pf (non-blocking) | $EXCEPTION_PF |"
-            echo "| vendor-refusal (non-blocking) | $VENDOR_REFUSAL |"
+            echo "| exception-pf | $EXCEPTION_PF |"
+            echo "| vendor-refusal | $VENDOR_REFUSAL |"
             echo "| svm-probe | $SVM_PROBE |"
             echo "| wrong-reads (non-blocking) | $WRONG_READS |"
             echo "| svm-smoke | $SVM_SMOKE |"
             echo "| svm-guest | $SVM_GUEST |"
-            echo "| svm-root-smoke (non-blocking) | $SVM_ROOT_SMOKE |"
-            echo "| svm-child-smoke (non-blocking) | $SVM_CHILD_SMOKE |"
-            echo "| amdvi-boot (non-blocking) | $AMDVI_BOOT |"
+            echo "| svm-root-smoke | $SVM_ROOT_SMOKE |"
+            echo "| svm-child-smoke | $SVM_CHILD_SMOKE |"
+            echo "| amdvi-boot | $AMDVI_BOOT |"
             echo "| hvloader | $HVLOADER |"
           } >> "$GITHUB_STEP_SUMMARY"
         env:

@@ -225,12 +225,19 @@ pub fn apply(
             r.0,
         ),
 {
+    reveal(applies);
     if matches!(access, Access::Read(_) | Access::Cr8Read) {
         let handle = lock.acquire_read();
         let cell = handle.borrow();
         let tracked found = instance.borrow().observe(cell.clock.borrow());
         let o = match &cell.local {
-            Some(l) => read(&l.vlapic, access),
+            Some(l) => {
+                proof {
+                    l.vlapic.lemma_wf();
+                    l.vlapic.lemma_ids();
+                }
+                read(&l.vlapic, access)
+            },
             None => Outcome::Gone,
         };
         handle.release_read();
@@ -248,6 +255,10 @@ pub fn apply(
     };
     l.dirty = true;
     let ghost (first, before) = (l, view_of(Some(l))->Some_0);
+    proof {
+        l.vlapic.lemma_wf();
+        l.vlapic.lemma_ids();
+    }
     let o = serve(&mut l.vlapic, access, operand, width);
     if let Outcome::Written(_) = o {
         let ghost result = result_of(o, l.vlapic@.0, l.vlapic@.1, l.vlapic@.2);

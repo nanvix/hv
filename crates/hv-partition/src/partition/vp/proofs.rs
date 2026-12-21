@@ -4,7 +4,7 @@
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, vlapic_names};
 use hv_spec::abi::{reg, register_value_valid, value_valid};
-use hv_spec::env::{runs_settle, shut_run, vps_run};
+use hv_spec::env::{runs_lag, runs_settle, shut_run, vps_run};
 use hv_spec::exit::time::tsc_page_mapped;
 use hv_spec::exit::{is_sipi, page_mapped};
 use hv_spec::hypercall::partition::tsc_offset_property;
@@ -445,7 +445,8 @@ pub(super) proof fn lemma_shut_read(x: Vp, m: Vp, y: Vp, p: nat)
 /// VP runs in the lock holder's view, so `c` is a root CPU there, as a dispatch needs. The lock
 /// holder doesn't see the length of the VMCALL that dispatched `v`, and `hold_failed` doesn't
 /// depend on it, so the state takes 0. A VP that a triple fault shut down doesn't run, so `v` isn't
-/// one.
+/// one. Only `v` changed, and it runs on `c`, so the view lags behind that state there alone
+/// (`runs_lag`).
 pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
     s: State,
@@ -502,6 +503,21 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
     // The VP that `me` runs isn't `v`, which is idle.
     if s.cpus.contains_key(me) && s.cpus[me].mode is Child {
         assert(s.vp(s.running(me)).run == (RunState::Running { cpu: me }));
+    }
+    assert(runs_settle(s, lin, me));
+    assert(runs_lag(s, lin, me)) by {
+        reveal(runs_lag);
+        assert forall|p: PartitionId, i: VpIndex|
+            #![trigger lin.partitions[p].vps[i]]
+            lin.partitions.contains_key(p) && lin.partitions[p].vps.contains_key(i)
+                && lin.partitions[p].vps[i] != s.partitions[p].vps[i] implies {
+            let run = lin.partitions[p].vps[i].run;
+            run is Running && run->cpu != me
+        } by {
+            if p != v.partition || i != v.index {
+                assert(lin.partitions[p].vps[i] == s.partitions[p].vps[i]);
+            }
+        }
     }
 }
 

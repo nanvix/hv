@@ -13,7 +13,8 @@
 //! exits to L1 after each round, and L1 then checks the text itself, until the run's time is up
 //! (`seconds=<n>`), while the BSP prints a heartbeat every 10 seconds. With `l1-only`, or without
 //! SVM and nested paging, L1 checks its text alone. QEMU then exits with 33 if nothing read wrong
-//! and no exception or other L2 exit came, else with 35.
+//! and no exception or other L2 exit came, else with 35. With `inject`, CPUs 1 and 2 make one of
+//! each, between lines that say so.
 
 #![no_std]
 #![no_main]
@@ -67,6 +68,8 @@ pub fn cpu() -> usize {
 /// Where CPU `cpu` enters Rust, on its own stack: the BSP's is 0.
 extern "C" fn cpu_main(cpu: usize) -> ! {
     if cpu == 0 {
+        // First, so that an exception in the rest of the boot is reported, and fails the run.
+        idt::init();
         let words = boot::cmdline().split_ascii_whitespace();
         let value = |key: &str| -> Option<u64> {
             words
@@ -75,13 +78,12 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
         };
         let (seconds, expected) = (value("seconds=").unwrap_or(60), value("cpus="));
         let inject = words.clone().any(|word| word == "inject");
-        check::INJECT
-            .iter()
-            .for_each(|flag| flag.store(inject, Relaxed));
+        for step in check::INJECT.iter().filter(|_| inject) {
+            step.store(check::DUE, Relaxed);
+        }
         let l1_only = words.clone().any(|word| word == "l1-only") || !svm::available();
         L1_ONLY.store(l1_only, Relaxed);
         time::calibrate();
-        idt::init();
         check::init();
         if !l1_only {
             svm::init();
@@ -95,7 +97,10 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
             );
         }
         stats::start(seconds, cpus);
-        say!("wrr: start seconds={seconds} cpus={cpus} l2={}", !l1_only);
+        say!(
+            "wrr: start seconds={seconds} cpus={cpus} l2={} inject={inject}",
+            !l1_only
+        );
     } else {
         idt::load();
     }
@@ -109,11 +114,11 @@ extern "C" fn run(cpu: usize) -> ! {
         svm::ready(cpu, l2::main);
     }
     loop {
+        check::inject(View::L1, cpu);
         if l2 {
             exit(cpu, svm::enter(cpu));
         }
         check::text(View::L1, cpu);
-        check::inject(View::L1, cpu);
         stats::tick(cpu);
     }
 }

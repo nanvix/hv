@@ -73,13 +73,14 @@ pub const RUN_PAGE_SIZE: usize = 2 * PAGE_SIZE;
 /// The hypercalls that [`HVCALL`] makes: hv-abi's simple calls whose inputs hold no root frames.
 /// An input that names a partition names it first, and it must be one of the file's; the reads of
 /// hv's counters and of the root's properties may name the root (partition 0).
-pub const HVCALLS: [u16; 12] = [
+pub const HVCALLS: [u16; 13] = [
     0x0003, // GET_PARTITION_PROPERTY
     0x0004, // SET_PARTITION_PROPERTY
     0x0204, // GET_VP_REGISTERS
     0x0205, // SET_VP_REGISTERS
     0x0301, // TRANSLATE_GVA
     0x0302, // ASSERT_INTERRUPT
+    0x0303, // ASSERT_VIRTUAL_INTERRUPT
     0x0401, // GET_SUPPORTED_CPUID
     0x0402, // SET_VP_CPUID
     0x0403, // SET_MSR_POLICY

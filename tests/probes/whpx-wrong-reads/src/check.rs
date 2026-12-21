@@ -9,8 +9,9 @@
 //! did. A word that still differs after 100 ms counts as lasting, as a write would leave it.
 
 use core::arch::asm;
-use core::sync::atomic::AtomicBool;
-use core::sync::atomic::Ordering::Relaxed;
+use core::hint::spin_loop;
+use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use core::sync::atomic::{AtomicBool, AtomicU8};
 use core::{array, fmt, ptr};
 
 use crate::stats::{self, STATS};
@@ -22,8 +23,17 @@ const COPY: u64 = 0x0200_0000;
 /// How long the re-reads go on, in milliseconds.
 const SETTLE_MS: u64 = 100;
 
-/// Whether CPU 1's L1, and CPU 2's L2, are yet to inject what `inject` asks for.
-pub static INJECT: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+/// Whether the BSP has made the copy.
+static COPIED: AtomicBool = AtomicBool::new(false);
+/// How far the self-test (`inject`) has got, CPU 1's L1's and CPU 2's L2's: due, under way, or at its
+/// UD2, whose exception brings CPU 1 back to it. It's 0 if the self-test isn't asked for, or is over.
+pub static INJECT: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
+pub const DUE: u8 = 1;
+const UNDER_WAY: u8 = 2;
+const AT_UD2: u8 = 3;
+/// The word of the copy that `inject` flips, and whether a check has found it flipped.
+const FLIPPED: usize = 64;
+static FLIP_FOUND: AtomicBool = AtomicBool::new(false);
 
 /// Who checks: L1, which reports what it finds, or L2, which hands it to L1.
 #[derive(Clone, Copy, PartialEq)]
@@ -43,11 +53,13 @@ fn text_words() -> (*const u64, usize) {
     (start.cast(), (end as usize - start as usize) / 8)
 }
 
-/// Where the copy holds the text's byte at `address`, if the text holds it.
+/// Where the copy holds the text's 16 bytes at `address`, if the text holds them all, and once the
+/// copy is made.
 pub fn copy_of(address: u64) -> Option<u64> {
     let (start, words) = text_words();
     let offset = address.checked_sub(start as u64)?;
-    (offset < 8 * words as u64).then_some(COPY + offset)
+    let held = COPIED.load(Acquire) && offset <= 8 * words as u64 - 16;
+    held.then_some(COPY + offset)
 }
 
 /// Word `index` at `base`, read with one MOV. The compiler can't skip it or merge it with another
@@ -85,6 +97,7 @@ pub fn init() {
         // SAFETY: the copy lies in RAM that nothing else uses, and holds as many words as the text.
         unsafe { ptr::copy_nonoverlapping(text, COPY as *mut u64, words) };
         if first_miss(text, &copied, 0, words).is_none() {
+            COPIED.store(true, Release);
             return;
         }
         stats::found();
@@ -135,6 +148,10 @@ fn compare(
     let mut from = 0;
     while let Some(miss) = first_miss(live, want, from, words) {
         stats::found();
+        // No wrong read of the text would give exactly the flipped word's complement.
+        if miss.index == FLIPPED && miss.want == !miss.read {
+            FLIP_FOUND.store(true, Relaxed);
+        }
         let mismatch = settle(cpu, name, live, want, &miss);
         // Counts the words compared so far, as the run may end before the rest are.
         STATS[cpu]
@@ -169,24 +186,52 @@ pub fn text(view: View, cpu: usize) {
     }
 }
 
-/// The self-test that `inject` on the command line asks for, once, 2 seconds in. On CPU 1, L1 has a
-/// word of the text's copy hold other bytes for a millisecond, which the checks of the other CPUs,
-/// and their L2s, report as the copy's wrong read, and then takes a UD2, which the exception's
-/// report shows. On CPU 2, L2 takes a UD2, which L1 reports as an exit.
+/// The self-test that `inject` on the command line asks for, once, 2 seconds into the run. On CPU 1,
+/// L1 flips a word of the text's copy until another CPU's check finds it, its L1's or its L2's, for
+/// a second at most, and for a millisecond more, which that check's re-reads bracket and it reports
+/// as the copy's wrong read. Then it takes a UD2, whose exception is reported, and brings CPU 1 back
+/// here to say whether the self-test is complete. It isn't if no check found the word, or if another
+/// exception cut it short. The self-test's lines tell its findings from the run's own. On CPU 2, L2
+/// takes a UD2, which L1 reports as an exit.
 pub fn inject(view: View, cpu: usize) {
-    if cpu != 1 + view as usize || !INJECT[view as usize].swap(false, Relaxed) {
+    let state = &INJECT[view as usize];
+    let step = state.load(Relaxed);
+    if cpu != 1 + view as usize || step == 0 || !stats::started() {
         return;
     }
-    time::wait(time::ms(2000));
-    let target = (COPY as *mut u64).wrapping_add(64);
-    if view == View::L1 {
-        let value = word(target, 0);
-        write(target, !value);
-        time::wait(time::ms(1));
-        write(target, value);
+    if view == View::L2 {
+        state.store(0, Relaxed);
+        time::wait(time::ms(2000));
+        // SAFETY: the UD2 exits to L1, which reports it and starts L2 again.
+        unsafe { asm!("ud2", options(noreturn)) };
     }
-    // SAFETY: L1's UD2 starts its CPU's checks again, and L2's exits to L1.
-    unsafe { asm!("ud2", options(nomem, nostack)) };
+    let live = text_words().0.wrapping_add(FLIPPED);
+    let (value, target) = (word(live, 0), (COPY as *mut u64).wrapping_add(FLIPPED));
+    if step != DUE {
+        // An exception that came during the flip left the word flipped.
+        write(target, value);
+        state.store(0, Relaxed);
+        let verdict = match (step, FLIP_FOUND.load(Relaxed)) {
+            (AT_UD2, true) => "complete",
+            (AT_UD2, false) => "incomplete: no check found the flipped word",
+            _ => "incomplete: another exception cut it short",
+        };
+        say!("wrr: inject cpu={cpu}: {verdict}");
+        return;
+    }
+    state.store(UNDER_WAY, Relaxed);
+    time::wait(time::ms(2000));
+    say!("wrr: inject cpu={cpu}: flips the copy of the text's word at {live:p}, then takes a UD2");
+    write(target, !value);
+    let end = time::rdtsc() + time::ms(1000);
+    while !FLIP_FOUND.load(Relaxed) && time::rdtsc() < end {
+        spin_loop();
+    }
+    time::wait(time::ms(1));
+    write(target, value);
+    state.store(AT_UD2, Relaxed);
+    // SAFETY: the UD2's exception starts the CPU's checks again on a fresh stack.
+    unsafe { asm!("ud2", options(noreturn)) };
 }
 
 /// What the re-reads of a word that read otherwise found.

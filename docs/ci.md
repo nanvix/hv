@@ -13,7 +13,7 @@ checks run on a development machine.
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in five runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
-| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv`, and `openvmm_windows`, which doesn't block yet |
+| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` and `openvmm_windows` |
 | `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the nightly RPMs, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
 | `kvm-ept-repro.yml` | On demand, with its number of jobs | `repro`: 4 to 20 jobs, two at a time, each of which, on an Intel runner, runs a KVM selftest of nested EPT ([below](#the-kvm-ept-reproducer)) |
 
@@ -31,15 +31,15 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target, and a package with `lint-features` with each of its feature sets too), and verusfmt (the verified crates) are clean; so is actionlint (the workflows, and the local actions that they use) when everything is checked, as it is whenever `.github/` changes |
 | `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes. TCG's CPU model is AMD's, with SVM, so hv picks SVM there, builds the root's NPT, and runs no root, since the scenario's kernel is a placeholder; the KVM lane's Intel jobs run it under VMX |
-| `exception-pf` | `cargo xtask qemu exception-pf --accel tcg` | The `exception-pf` scenario passes: hv's test-pf hook reads an address that no page table maps, and hv's exception report gives the page fault, the registers, RIP's physical address through hv's page tables, and the bytes at RIP, read twice ([crash diagnostics](architecture/crash-diagnostics.md#the-bytes-at-rip)). Non-blocking until its first clean day on `main` |
-| `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Non-blocking until its first clean day on `main` (below) |
+| `exception-pf` | `cargo xtask qemu exception-pf --accel tcg` | The `exception-pf` scenario passes: hv's test-pf hook reads an address that no page table maps, and hv's exception report gives the page fault, the registers, RIP's physical address through hv's page tables, and the bytes at RIP, read twice ([crash diagnostics](architecture/crash-diagnostics.md#the-bytes-at-rip)). Blocking since its clean days on `main` (below) |
+| `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Blocking since its clean days on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `wrong-reads` | `cargo xtask qemu wrong-reads --accel tcg` | The `wrong-reads` scenario passes: the probe for the wrong reads under nested WHPX (#2590) runs for 10 seconds, with an L2 under SVM with nested paging on each of four CPUs, and ends with nothing read wrong ([testing](testing.md)). Non-blocking until its first clean day on `main` (below) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
 | `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
-| `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Non-blocking until its first clean day on `main` (below) |
-| `svm-child-smoke` | `cargo xtask qemu svm-child-smoke --accel tcg` | The `svm-child-smoke` scenario passes: hv's test child runs through hv-vp's dispatch over hv-svm, and then the root as in `svm-root-smoke`, the backend's fourth stage. Under TCG, which loses the #DB deliveries that hv reflects into a data breakpoint, the child skips its #DB delivery loop, which WHPX and the KVM lane run. Non-blocking until its first clean day on `main` (below) |
-| `amdvi-boot` | `cargo xtask qemu amdvi-boot --accel tcg` | The `amdvi-boot` scenario passes: hv brings AMD-Vi up on QEMU's AMD IOMMU, and its real-mode test guest runs as the root over it under SVM, as in `svm-root-smoke`, finds the IOMMU's PCI function hidden through the configuration ports and ECAM, with hv reading back that the guest's port writes to it were dropped, and ends the run with a write to the function's ECAM page, which hv takes as a root failure. Non-blocking until its first clean day on `main` (below) |
+| `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Blocking since its clean days on `main` (below) |
+| `svm-child-smoke` | `cargo xtask qemu svm-child-smoke --accel tcg` | The `svm-child-smoke` scenario passes: hv's test child runs through hv-vp's dispatch over hv-svm, and then the root as in `svm-root-smoke`, the backend's fourth stage. Under TCG, which loses the #DB deliveries that hv reflects into a data breakpoint, the child skips its #DB delivery loop, which WHPX and the KVM lane run. Blocking since its clean days on `main` (below) |
+| `amdvi-boot` | `cargo xtask qemu amdvi-boot --accel tcg` | The `amdvi-boot` scenario passes: hv brings AMD-Vi up on QEMU's AMD IOMMU, and its real-mode test guest runs as the root over it under SVM, as in `svm-root-smoke`, finds the IOMMU's PCI function hidden through the configuration ports and ECAM, with hv reading back that the guest's port writes to it were dropped, and ends the run with a write to the function's ECAM page, which hv takes as a root failure. Blocking since its clean days on `main` (below) |
 | `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, `ladder`, and `watchdog-reset` | The six scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, powers the machine off when that fails, and arms the platform's watchdog, which resets a machine that hangs ([testing](testing.md)) |
 | `test` | `cargo xtask test` | The host tests pass |
 | `verify` | `cargo xtask verify` | Verus verifies every verified crate ([docs/verification.md](verification.md)) |
@@ -52,9 +52,9 @@ touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec`
 `docs/` checks no package at all. Every package is checked instead when the diff includes an input that they all
 share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
 `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
-`cargo fmt --check` always covers the workspace, and `trust-report`, `boot-smoke`, `vendor-refusal`, the SVM
-scenarios, and `hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check
-everything.
+`cargo fmt --check` always covers the workspace, and `trust-report`, `boot-smoke`, `exception-pf`, `vendor-refusal`,
+the SVM scenarios, and `hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability
+runs check everything.
 
 The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
 and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each
@@ -65,12 +65,22 @@ never failed in that day's runs, so being required with the rest costs nothing; 
 it for M8, since each takes seconds and needs no job of its own, and so did `hvloader` for the bare-metal ladder's
 loader. A scenario new to CI starts with `continue-on-error`: the summary shows its outcome, but a failure doesn't
 fail the job until its first clean day on `main`, when a PR drops that and records the date here.
-`svm-root-smoke` started so on 2026-12-07, and so did `svm-child-smoke`; `wrong-reads` starts so with #2590's probe.
+`svm-root-smoke` started so on 2026-12-07, and so did `svm-child-smoke`; `amdvi-boot` did on 2026-12-08, when #2124
+had it run the root over AMD-Vi. `svm-root-smoke` and `amdvi-boot` had their first clean days on `main` the days they
+started, and have blocked since 2026-12-21 (#2074): every run on `main` that ran them to the end since their
+scenarios last changed, on 2026-12-17, had passed them, with clean days from 2026-12-18 on. Two runs cancelled by
+hand are left out: neither finished `amdvi-boot`, and one passed `svm-root-smoke` first.
+`vendor-refusal` started so on 2026-12-18 (#2534), and `exception-pf` on 2026-12-19 (#2578). `svm-child-smoke`,
+`vendor-refusal`, and `exception-pf` also had their first clean days on `main` the days they started, and have
+blocked since 2026-12-21 (#2706): every run on `main` that ran them to the end since they last changed, on 2026-12-19
+for `svm-child-smoke` and `exception-pf` and on 2026-12-17 for `vendor-refusal`, had passed them, with clean days
+from 2026-12-20 on. The two runs cancelled by hand fall in `exception-pf`'s and `vendor-refusal`'s windows, and one
+of them passed both first. `wrong-reads` starts so with #2652.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
-since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, `vendor-refusal`, the SVM
-scenarios, `hvloader`, and the work of `verify`. Each
+since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, `exception-pf`,
+`vendor-refusal`, the SVM scenarios, `hvloader`, and the work of `verify`. Each
 job's first step after the checkout finds that out from the same diff, and the jobs then report success, so the
 required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs, because
 it reads `docs/TRUSTED.md`.
@@ -124,17 +134,42 @@ which the build image installs, whenever it runs: for a change to `root/libhv`, 
 Actions usage", until a maintainer turns them back on, so hv's repository runs the check on demand instead:
 `gh workflow run virt-hv.yml -R nanvix/hv -f ref=<commit>` checks the fork out at the commit, and runs OpenVMM's
 rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes from the fork's `hv/main`, then
-clippy (`-D warnings`) and rustdoc of `virt_hv`, and the tests of `virt_hv` and of `hv1_emulator` and `hv1_hypercall`,
-which the fork changes for `virt_hv` too, with OpenVMM's toolchain and `--locked`. A `virt_hv` pull request's body
-links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its pull requests if its workflows
-come back. A second job, `openvmm_windows`, runs `cargo check --locked --target x86_64-pc-windows-msvc -p openvmm`
+clippy (`-D warnings`), rustdoc and the tests of the crates below, with OpenVMM's toolchain and `--locked`. A `virt_hv`
+pull request's body links the run on its head.
+
+| Crate | The fork's part | Clippy and rustdoc | Tests |
+|---|---|---|---|
+| `virt_hv` | The backend | Yes | Yes |
+| `openvmm_hypervisors`, with its `virt_hv` feature | `HvProbe`, which parses `--hypervisor hv:<params>` into an `HvHandle` | Yes | Yes |
+| `openvmm_resources`, with its `virt_hv` feature | `HvResolver`, which makes `virt_hv`'s backend from an `HvHandle` | Yes | Yes |
+| `hypervisor_resources` | `HvHandle`, the backend's resource | Yes | Yes |
+| `hv1_emulator`, `hv1_hypercall` | Changes for `virt_hv`, such as the floor on the periods of periodic synthetic timers | No | Yes |
+| `virt`, `membacking` | The contract of `PartitionMemoryMap`, which `virt_hv` implements and `membacking` calls | No | Yes |
+| `virt_support_apic` | The local APICs that `virt_hv` emulates | No | Yes |
+
+The hv code of `openvmm_hypervisors` and `openvmm_resources` builds only on Linux with their `virt_hv` features, which
+the `openvmm` binary's `virt_hv` feature turns on, and only for x86_64 guests on an x86_64 host (`guest_arch` and
+`guest_is_native`, from the runner's architecture while `OPENVMM_GUEST_TARGET` is unset). Otherwise it compiles out
+without an error, and its tests don't run. Besides this run, only the `openvmm-hv` RPM's build compiles it, at the
+commit that hv pins, so this run is the check of a fork pull request that changes how OpenVMM selects or configures
+the backend, such as its `hv:` parameters. Clippy and rustdoc check the first four crates in one build with those
+features, as the binary's `virt_hv` feature turns them on, but without the binary's default features. `virt_hv`'s
+tests build with `hv1_emulator`'s and `hv1_hypercall`'s, without those features, and the next three crates' tests
+build apart, with them. `virt`, `virt_support_apic` and `membacking` have no features, and their tests build apart
+too, so that `membacking`'s dependencies don't change the features of `virt_hv`'s; on the x86_64 runner, their x86_64
+and Unix code builds, as in the `openvmm` binary. The fork's own `hv-virt-hv.yml` runs these steps, but without the
+three crates that select and configure `virt_hv` and the three shared ones, on its pull requests if its workflows come
+back.
+
+A second job, `openvmm_windows`, runs `cargo check --locked --target x86_64-pc-windows-msvc -p openvmm`
 on a Windows runner (`windows-2025`) with the toolchain and protoc that `tools/versions.toml` pins
 (`[openvmm] rust-toolchain`, `[protoc]`), which must be the versions that the commit's flowey uses, so a fork change
 to either fails it until the pins follow. That's the binary that `tools\install-openvmm.ps1` builds for the Windows
 children's images ([development setup](dev-setup.md)). `virt_hv` doesn't build on Windows, but the fork's changes to
 OpenVMM's shared crates do. The job checks rather than builds, so a link error would show only in the script's
-build. It has `continue-on-error`, so a failure shows in the run without failing it, until it has passed at three
-fork commits; then a pull request drops `continue-on-error`, and this section records the date. The run executes the
+build. It started with `continue-on-error`, so that a failure showed in the run without failing it, and has blocked
+since 2026-12-21 (#2085): it had passed at every fork commit that it checked out since its first run, on
+2026-12-06, nanvix/openvmm#193's, nanvix/openvmm#199's, and nanvix/openvmm#200's among them. The run executes the
 commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so neither job has a cache step, and so
 they can't write cache entries that hv's CI would restore; dispatch it only on commits that the fleet wrote and that
 you've read.
@@ -172,6 +207,7 @@ cargo xtask verify
 cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
 cargo xtask qemu vendor-refusal --accel tcg  # no root on another vendor's CPU with SVM, as in CI
 cargo xtask qemu svm-probe --accel tcg    # nested SVM under TCG, as in CI
+cargo xtask qemu wrong-reads --accel tcg  # the wrong-reads probe under TCG, as in CI
 cargo xtask qemu svm-smoke --accel tcg    # hv on four SVM CPUs under TCG, as in CI
 cargo xtask qemu svm-guest --accel tcg    # a guest on every SVM CPU, as in CI
 cargo xtask qemu svm-root-smoke --accel tcg  # the root under SVM, as in CI
@@ -251,6 +287,15 @@ reads; a failed `root-smoke`'s `root.log` names the check that failed and the CP
 loads L1's whole CR0, CD included, from vmcs12's host CR0 at each VM exit that it emulates (`load_vmcs12_host_state`),
 where a VM exit leaves CR0.CD and CR0.NW as they are (SDM Vol. 3C, section 28.5.1), so an AP's next exit clears the
 CD that hv set before the INIT that logs it (#2541). WHPX and hardware still check it.
+On the 8573C runners, `root-smoke`'s guest failed one of its checks after the APs' INIT in 2 of their 12 runs on
+`main` from 2026-12-06 to 2026-12-19, and in none of the 28 on the lane's other Intel runners, counting each run's
+latest attempt (with the earlier attempts of the two runs that were re-run, 2 of 15 and none of 31): the one that
+named its check named 0x33, that an AP's DR0 to DR3 are 0 after INIT, and the other came before checks were named.
+hv's INIT clears the four registers and writes them to the processor before the AP's next entry, which doesn't load
+them, and the check passed in 100 of 100 runs nested under WHPX and in 180 of 180 under KVM nested on Hyper-V, on the
+Intel host, so the values come from below hv (#2193), as `map-stress`'s stale reads on the same runners do; which
+layer below hv they come from isn't known. The check stays strict on every runner, and a new failure is investigated
+as any other.
 The lane runs one run at a time, three jobs at once, so that it doesn't starve `ci.yml` of the
 organization's job slots, and not on pull requests. The runs that wait for it queue in order (`queue: max`), where
 by default each new run would cancel the one that waits, whoever dispatched it; GitHub cancels a run that finds 100
@@ -265,7 +310,7 @@ run, which keeps hvloader's variable, so the scenario needs no persistent variab
 the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Tests"), joined it on 2026-12-06 too, and
 `child-linux` and `child-linux-smp` did so the same day, once their minimal child ticked at 100 Hz, and
 `child-linux-concurrent` too, once its three such children were up in a trial. `child-restart`, which runs hvctl's
-restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, non-blocking in `ci.yml` too, joined
+restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, then non-blocking in `ci.yml`, joined
 the SVM list on 2026-12-07, and so did `svm-child-smoke`, whose AMD runners run its #DB delivery loop, which TCG
 skips. `svm-root-payloads`, the root test payloads under SVM, whose world case runs a child's VP through DispatchVp
 over `hv-svm`, joined the SVM list once lane run 48159874880 had passed it on all four of its AMD jobs (#2152); it
@@ -290,6 +335,29 @@ payloads' DMA case under SVM over QEMU's AMD IOMMU, joined the SVM list once the
 ([below](#the-amd-jobs-qemu)) and lane runs 49995299371, 49997997978, and 50000442379 had passed it on all their AMD
 jobs (#2335). `exception-ud`, whose report gives the bytes at RIP, read twice, joined both the VMX and the SVM lists
 non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, whose report gives them too, under TCG.
+`svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
+2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
+on all six of its AMD jobs, 2026-12-07 for `child-tests-stick`, `child-restart`, and `svm-root-smoke`, and 2026-12-08
+for `root-reboot-children`, after the 2026-12-07 nightly's failure. Every lane run on `main` in the window that
+counts passed each of them on every job that ran it, in every attempt: the 7 days before for `svm-guest`; since its
+scenario last changed, on 2026-12-17, for `svm-root-smoke`; and for the other three, since #2626 changed their
+drivers' shared `lib/hv-test.sh` on 2026-12-20, three runs with that day's nightly.
+`svm-root-azurelinux` and `exception-ud` have blocked since 2026-12-21 too (#2706). Their first clean days on `main`
+were 2026-12-17 for `svm-root-azurelinux`, which that day's nightly, its first, passed on all six of its AMD jobs,
+and 2026-12-19 for `exception-ud`, which that day's nightly and a dispatch before it passed on all their jobs, of
+both vendors; every lane run on `main` since they last changed, on 2026-12-17 and 2026-12-19, passed them on every
+job that ran them, in every attempt.
+`svm-root-payloads`, `svm-root-dma-isolation`, `child-linux`, `child-linux-concurrent`, and `children-4x` have
+blocked since 2026-12-21 as well (#2706). Their first clean days on `main` were 2026-12-07 for `child-linux` and
+`child-linux-concurrent`, which that day's nightly passed on its one Intel job, 2026-12-17 for `svm-root-payloads`
+and `svm-root-dma-isolation`, which that day's nightly, their first run on `main`, passed on all six of its AMD jobs,
+and 2026-12-18 for `children-4x`, which that day's nightly, the first to run it, passed on all three of its Intel
+jobs. They last changed on 2026-12-21, the root payloads with #2689 and the minimal children's driver with #2696, and
+the lane's first run on `main` since, that day's nightly, passed them on every job that ran them, in every attempt:
+the two SVM scenarios on its five AMD jobs, and the other three on its one Intel job. `child-linux-smp`, whose record
+was as clean from 2026-12-07 on, stays non-blocking: in that nightly, on a 6975P-C runner, the first there with
+OpenVMM's release 14, its child was up only after 436 s, against 77 to 136 s on that model before, and logged an RCU
+stall (#2715). The lane's `svm-child-smoke` stays non-blocking while #2130 watches its #DB delivery loop.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
@@ -349,6 +417,17 @@ installs the timer protocol, and at the triple fault that followed, the 6973P-C'
 that the 8573C runners overran ([performance](perf.md#results)). The firmware's timer path is #2108's, and a remedy
 for the lane #2093's. The lane is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own
 validation is under SVM on an AMD host, and on Intel hardware.
+
+The stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb`, `svm-child-linux-hv1-stageb`,
+`child-azurelinux-stageb`, and `svm-child-azurelinux-stageb`, are on no list, and a dispatch can name them: on
+`main`'s hv, which doesn't report stage B, they fail at once by design, until hv turns stage B on (#2638). S20f
+(#2678) lists them then, the Azure Linux pair only where a probe has shown its firmware finishing within OpenVMM's
+watchdog. The pair's probe with stage B on and hv's release build, lane run 50718447254, nested: under SVM, the
+firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock, and the child was up 154 to 184 s after the driver
+started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763, the firmware overflowed its DXE stack at 7.6 s,
+with SynicTimerDxe on the stack, as `svm-child-azurelinux`'s does there with hv's dev build, and the child
+triple-faulted. On two Xeon 6975P-C runners, `child-azurelinux-stageb`'s firmware was still in DXE when the watchdog
+fired, at 121.6 s, as `child-azurelinux`'s is.
 
 #### The AMD jobs' QEMU
 

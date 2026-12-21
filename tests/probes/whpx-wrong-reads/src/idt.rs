@@ -174,6 +174,7 @@ exception_stubs:
     call exception_common
     .endr
 exception_common:
+    cld                             /* the gate leaves DF alone, and wrong bytes may have set it */
     pop rdi
     lea rax, [rip + exception_stubs]
     sub rdi, rax
