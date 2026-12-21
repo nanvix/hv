@@ -6,15 +6,16 @@
 //! removes a child that maps no guest page and has no VP. The calls fail for a partition that isn't
 //! a child, in the wrong phase, and for a property that v0 doesn't have. A child's EPT root comes
 //! from hv's pool, so a create fails with INSUFFICIENT_MEMORY until the root deposits a page, which
-//! it withdraws again once the child is gone. The case first takes every page from hv's pool, so
-//! that the pool starts empty. Last, it fills hv's partition table up to the cap that discovery
-//! reports: one more child fails with NO_RESOURCES, even with a page in the pool, until a deletion
-//! frees a slot.
+//! it withdraws again once the child is gone. So does a stage B child's create, since hv runs stage
+//! B, while a reserved flag fails the call with INVALID_PARAMETER. The case first takes every page
+//! from hv's pool, so that the pool starts empty. Last, it fills hv's partition table up to the cap
+//! that discovery reports: one more child fails with NO_RESOURCES, even with a page in the pool,
+//! until a deletion frees a slot.
 
 use hv_abi::discovery::LEAF_LIMITS;
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::memory::WITHDRAW_MAX_REPS;
-use hv_abi::partition::{PartitionId, Property};
+use hv_abi::partition::{CreatePartitionInput, PartitionId, Property};
 
 use crate::catch::Exception;
 use crate::child::status;
@@ -33,6 +34,8 @@ static ROOTS: Frames<{ CHILDREN + 1 }> = Frames::new();
 
 /// A property that v0 doesn't have.
 const UNKNOWN: Property = Property(2);
+/// A flag that CreatePartition reserves: the one above stage B's.
+const RESERVED: u64 = CreatePartitionInput::FLAG_APIC << 1;
 /// A partition ID above the most partitions that hv can hold, 16,384.
 const NOBODY: u64 = 0xffff_ffff;
 /// A TSC offset for the child.
@@ -53,8 +56,16 @@ pub fn run(h: &mut Harness) {
         hypercall::create(0) == Err(Status::INSUFFICIENT_MEMORY),
     );
     h.check(
-        "CreatePartition with a flag set fails with INVALID_PARAMETER",
-        hypercall::create(1) == Err(Status::INVALID_PARAMETER),
+        "CreatePartition with the stage B flag fails with INSUFFICIENT_MEMORY too, since hv runs \
+         stage B",
+        hypercall::create(CreatePartitionInput::FLAG_APIC) == Err(Status::INSUFFICIENT_MEMORY),
+    );
+    h.check(
+        "CreatePartition with a reserved flag set fails with INVALID_PARAMETER, with the stage B \
+         flag or without",
+        hypercall::create(RESERVED) == Err(Status::INVALID_PARAMETER)
+            && hypercall::create(RESERVED | CreatePartitionInput::FLAG_APIC)
+                == Err(Status::INVALID_PARAMETER),
     );
     let frame = TABLE.frame(0);
     // SAFETY: the payload never touches `TABLE`.

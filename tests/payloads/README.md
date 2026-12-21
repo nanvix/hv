@@ -32,7 +32,9 @@ input and one output page, and `src/child.rs` holds what a case needs to drive a
 that it shares with hv and the child, a VP's run page, and the calls that map the pages, dispatch
 the VP, and complete its port writes. The `partitions` case
 creates a child from a page that it deposits in hv's pool, sets and reads the child's properties,
-finalizes and deletes it, and withdraws the page again, and checks the calls' failures on the way.
+finalizes and deletes it, and withdraws the page again, and checks the calls' failures on the way:
+before the deposit, a stage B child fails with INSUFFICIENT_MEMORY too, since hv runs stage B, and
+a reserved flag with INVALID_PARAMETER.
 Then it fills hv's partition table up to the cap that discovery leaf 4000_0004h reports: one more
 child fails with NO_RESOURCES, even with a page in the pool, until a deletion frees a slot.
 The `memory` case deposits pages and maps them into a child, 4 KiB and 2 MiB at a time, then
@@ -75,8 +77,8 @@ The `tsc_offset` case gives a child a TSC_OFFSET far from 0 both ways modulo 2^6
 its VP's RDTSC returns the host's TSC plus that offset, modulo 2^64, between the root's reads of
 the TSC around the dispatch that ran it; a window too wide to tell the offset from 0 fails the
 check, and the case prints no counter values.
-The `stage_b` case runs a stage B child, whose VPs' APICs hv keeps, once hv's discovery leaf
-4000_0002h reports stage B, and skips, saying so, until then. Its two VPs run code that the case
+The `stage_b` case runs a stage B child, whose VPs' APICs hv keeps, and skips, saying so, where
+hv's discovery leaf 4000_0002h doesn't report stage B. Its two VPs run code that the case
 assembles and copies into the child: VP 0 in 64-bit mode, and VP 1 in real mode from the SIPI
 that VP 0 sends it. The case dispatches them as hvdrv's run loop does, and checks that their
 APIC accesses and CR8 never exit to the VMM; that INIT, SIPI, and a fixed IPI to a halted VP end

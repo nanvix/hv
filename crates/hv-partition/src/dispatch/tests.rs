@@ -36,7 +36,8 @@ type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
 /// A table with `capacity` slots, the root's included, over RAM at frames 0..0x100 and hv's memory
 /// at 0x100..0x200, whose pool holds the root's deposits of frames 0x80..0x84, and whose root EPT's
-/// root table is hv's frame 0x100. Its platform runs no stage B partitions, as hv's doesn't yet.
+/// root table is hv's frame 0x100. Its platform runs no stage B partitions, unlike hv's:
+/// `table_with` builds one that does.
 fn table(capacity: usize) -> Table {
     table_with(capacity, false)
 }

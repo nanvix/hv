@@ -367,10 +367,11 @@ request's, whose head branch a fork can name `main` too, and runs `cargo xtask i
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
 jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to about 245 minutes each.
+jobs, often of two models, boots the images on both, for up to about 270 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
-`svm-root-azurelinux`, `svm-child-azurelinux`, and `svm-children-smt-on` by default);
+`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`, and
+`svm-children-smt-on` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -419,16 +420,20 @@ that the 8573C runners overran ([performance](perf.md#results)). The firmware's 
 for the lane #2093's. The lane is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own
 validation is under SVM on an AMD host, and on Intel hardware.
 
-The stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb`, `svm-child-linux-hv1-stageb`,
-`child-azurelinux-stageb`, and `svm-child-azurelinux-stageb`, are on no list, and a dispatch can name them: on
-`main`'s hv, which doesn't report stage B, they fail at once by design, until hv turns stage B on (#2638). S20f
-(#2678) lists them then, the Azure Linux pair only where a probe has shown its firmware finishing within OpenVMM's
-watchdog. The pair's probe with stage B on and hv's release build, lane run 50718447254, nested: under SVM, the
-firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock, and the child was up 154 to 184 s after the driver
-started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763, the firmware overflowed its DXE stack at 7.6 s,
-with SynicTimerDxe on the stack, as `svm-child-azurelinux`'s does there with hv's dev build, and the child
-triple-faulted. On two Xeon 6975P-C runners, `child-azurelinux-stageb`'s firmware was still in DXE when the watchdog
-fired, at 121.6 s, as `child-azurelinux`'s is.
+The stage B scenarios (`vlapic-hv`) fail at once by design on an hv that doesn't report stage B, which `main`'s hv
+reports since S15f (#2638). Three of them joined the lane's lists with S20f (#2678), non-blocking, as scenarios new
+to the lane do: `child-linux-hv1-stageb` the image list, and `svm-child-linux-hv1-stageb` and
+`svm-child-azurelinux-stageb` the AMD jobs' image list. `child-azurelinux-stageb` stays out, and a dispatch can name
+it: in the Azure Linux pair's probe with stage B on and hv's release build, lane run 50718447254, nested, its
+firmware was still in DXE on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s, as
+`child-azurelinux`'s is. Under SVM in that probe, the firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock,
+and the child was up 154 to 184 s after the driver started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763,
+the firmware overflowed its DXE stack at 7.6 s, with SynicTimerDxe on the stack, and the child triple-faulted. That
+hasn't recurred: two AMD-only dispatches with both Azure Linux children on hv's release build and stage B on, lane
+runs 50852309442 and 50858405240, passed `svm-child-azurelinux-stageb` and `svm-child-azurelinux` on all ten of their
+AMD jobs, three EPYC 7763 ones among them, with the firmware's ReadyToBoot at 47 to 112 s. With hv's dev build, which
+the list runs, both overflow their firmware's DXE stack on the 7763, as in S20f's dispatch, lane run 50838690633, at
+9.7 and 7.4 s.
 
 #### The AMD jobs' QEMU
 
