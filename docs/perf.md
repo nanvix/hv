@@ -346,7 +346,7 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
 - **Future work, outside v0.** Where hv runs under KVM or Hyper-V, the enlightened VMCS that they offer a nested
   hypervisor would make VMREAD and VMWRITE memory accesses.
 
-**A stage B VP's timer tick (fixed in hvdrv, unmeasured until stage B runs).** When the guest's TSC reaches a stage
+**A stage B VP's timer tick (fixed in hvdrv, unmeasured).** When the guest's TSC reaches a stage
 B VP's deadline, hvdrv's timer ends the VP's run, and hv reports the deadline as passed (1), since it expires the
 timer only in the next dispatch's hold. hvdrv used to arm its timer there, in the past, and tell hv so in `armed`:
 the next dispatch expired the timer and entered the VP, which then exited at once for that timer's interrupt, one
@@ -356,7 +356,7 @@ again then, without the extra round (#2104). A halted VP's thread doesn't sleep 
 
 - **What's checked.** hvdrv's test against its fake hv checks that a deadline that has passed reaches hv's next
   dispatch as `armed` 0, and that a halted VP's thread doesn't sleep for it.
-- **What remains.** No child runs in stage B until S15 turns it on (#2050), so no child's tick has been measured
+- **What remains.** hv runs stage B children since S15f (#2638), but no child's tick has been measured
   yet. To measure, with a stage B Linux child that keeps its CPU busy, under QEMU/WHPX or on the KVM lane: the child
   VP's external-interrupt exits per second (`hvctl stats --exits`), against the child's timer ticks, which should
   come to one exit per tick, where the old hvdrv took two.
