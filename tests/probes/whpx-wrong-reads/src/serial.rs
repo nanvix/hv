@@ -10,6 +10,9 @@ use core::hint::spin_loop;
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
+use crate::l2::{self, Message};
+use crate::svm;
+
 const COM1: u16 = 0x3f8;
 const LINE_STATUS: u16 = COM1 + 5;
 const TRANSMIT_EMPTY: u8 = 1 << 5;
@@ -42,8 +45,12 @@ fn take() {
     }
 }
 
-/// Prints `args` and a newline, as one line.
+/// Prints `args` and a newline, as one line. L2 has L1 print them, as its own port accesses exit to
+/// L1, which could then wait for good for the lock that L2 holds.
 pub fn line(args: fmt::Arguments) {
+    if svm::l2_cpu().is_some() {
+        return l2::vmmcall(&Message::Line(args));
+    }
     take();
     let _ = Com1.write_fmt(args);
     let _ = Com1.write_str("\n");
@@ -53,6 +60,9 @@ pub fn line(args: fmt::Arguments) {
 /// Prints `args` as the run's last line, and ends the run as `exit` does. It keeps COM1, so no
 /// other CPU's line can start after it and be cut short when QEMU exits.
 pub fn last(args: fmt::Arguments, clean: bool) -> ! {
+    while svm::l2_cpu().is_some() {
+        l2::vmmcall(&Message::Last(args, clean));
+    }
     take();
     let _ = Com1.write_fmt(args);
     let _ = Com1.write_str("\n");

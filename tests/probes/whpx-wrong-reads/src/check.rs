@@ -14,9 +14,9 @@ use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU8};
 use core::{array, fmt, ptr};
 
+use crate::say;
 use crate::stats::{self, STATS};
 use crate::time::{self, Us};
-use crate::{l2, say};
 
 /// Where the copy of L1's text lies: RAM, past the image, that nothing else uses.
 const COPY: u64 = 0x0200_0000;
@@ -25,8 +25,9 @@ const SETTLE_MS: u64 = 100;
 
 /// Whether the BSP has made the copy.
 static COPIED: AtomicBool = AtomicBool::new(false);
-/// How far the self-test (`inject`) has got, CPU 1's L1's and CPU 2's L2's: due, under way, or at its
-/// UD2, whose exception brings CPU 1 back to it. It's 0 if the self-test isn't asked for, or is over.
+/// How far each part of the self-test (`inject`) has got, CPU 1's L1's and CPU 2's L2's: due, under
+/// way, or at its UD2, which brings it back to `inject`. It's 0 if the self-test isn't asked for, or
+/// the part is over.
 pub static INJECT: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
 pub const DUE: u8 = 1;
 const UNDER_WAY: u8 = 2;
@@ -35,7 +36,7 @@ const AT_UD2: u8 = 3;
 const FLIPPED: usize = 64;
 static FLIP_FOUND: AtomicBool = AtomicBool::new(false);
 
-/// Who checks: L1, which reports what it finds, or L2, which hands it to L1.
+/// Who checks: L1 or L2.
 #[derive(Clone, Copy, PartialEq)]
 pub enum View {
     L1,
@@ -48,7 +49,7 @@ unsafe extern "C" {
 }
 
 /// L1's text: its first word, and how many it holds.
-fn text_words() -> (*const u64, usize) {
+fn text() -> (*const u64, usize) {
     let (start, end) = (&raw const __text_start, &raw const __text_end);
     (start.cast(), (end as usize - start as usize) / 8)
 }
@@ -56,7 +57,7 @@ fn text_words() -> (*const u64, usize) {
 /// Where the copy holds the text's 16 bytes at `address`, if the text holds them all, and once the
 /// copy is made.
 pub fn copy_of(address: u64) -> Option<u64> {
-    let (start, words) = text_words();
+    let (start, words) = text();
     let offset = address.checked_sub(start as u64)?;
     let held = COPIED.load(Acquire) && offset <= 8 * words as u64 - 16;
     held.then_some(COPY + offset)
@@ -92,7 +93,7 @@ fn copied(index: usize) -> u64 {
 /// Copies the text, until the copy reads back the same. A copy that reads back otherwise is a wrong
 /// read too, which fails the run.
 pub fn init() {
-    let (text, words) = text_words();
+    let (text, words) = text();
     loop {
         // SAFETY: the copy lies in RAM that nothing else uses, and holds as many words as the text.
         unsafe { ptr::copy_nonoverlapping(text, COPY as *mut u64, words) };
@@ -153,33 +154,25 @@ fn compare(
             FLIP_FOUND.store(true, Relaxed);
         }
         let mismatch = settle(cpu, name, live, want, &miss);
-        // Counts the words compared so far, as the run may end before the rest are.
+        say!("wrr: mismatch {mismatch}");
+        // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
+        // time is up: words that differ for good, each re-read for SETTLE_MS, could otherwise put
+        // that off for minutes. After L2's line, L1 ticks as at each of L2's exits.
         STATS[cpu]
             .words
             .fetch_add((miss.index + 1 - from) as u64, Relaxed);
         from = miss.index + 1;
-        match view {
-            View::L1 => {
-                say!("wrr: mismatch {mismatch}");
-                // Ticks, which stops the CPU or ends the run once its time is up: words that differ
-                // for good, each re-read for SETTLE_MS, could otherwise put that off for minutes.
-                // L2's reports reach L1's own ticks at the VMMCALLs that hand them over.
-                stats::tick(cpu);
-            }
-            View::L2 => l2::hand_over(cpu, mismatch),
+        if view == View::L1 {
+            stats::tick(cpu);
         }
     }
     STATS[cpu].words.fetch_add((words - from) as u64, Relaxed);
 }
 
 /// Compares L1's text with its copy once, as `view` reads them.
-pub fn text(view: View, cpu: usize) {
-    let (live, words) = text_words();
-    let name = if view == View::L1 {
-        "l1-text"
-    } else {
-        "l2-text"
-    };
+pub fn l1_text(view: View, cpu: usize) {
+    let (live, words) = text();
+    let name = ["l1-text", "l2-text"][view as usize];
     compare(view, cpu, name, live, &copied, words);
     if view == View::L1 {
         STATS[cpu].passes.fetch_add(1, Relaxed);
@@ -187,31 +180,27 @@ pub fn text(view: View, cpu: usize) {
 }
 
 /// The self-test that `inject` on the command line asks for, once, 2 seconds into the run. On CPU 1,
-/// L1 flips a word of the text's copy until another CPU's check finds it, its L1's or its L2's, for
-/// a second at most, and for a millisecond more, which that check's re-reads bracket and it reports
-/// as the copy's wrong read. Then it takes a UD2, whose exception is reported, and brings CPU 1 back
-/// here to say whether the self-test is complete. It isn't if no check found the word, or if another
-/// exception cut it short. The self-test's lines tell its findings from the run's own. On CPU 2, L2
-/// takes a UD2, which L1 reports as an exit.
+/// L1 flips a word of the text's copy until another CPU's check finds it, in L1 or in L2, for a
+/// second at most, and for a millisecond more, which that check's re-reads bracket and it reports as
+/// the copy's wrong read. Then it takes a UD2, whose exception is reported. On CPU 2, L2 takes a UD2,
+/// which L1 reports as an exit. Each UD2 brings its CPU's L1 or L2 back here to say whether its part
+/// is complete. It isn't if no check found the word, or if another exception cut it short. The
+/// self-test's lines tell its findings from the run's own.
 pub fn inject(view: View, cpu: usize) {
     let state = &INJECT[view as usize];
     let step = state.load(Relaxed);
     if cpu != 1 + view as usize || step == 0 || !stats::started() {
         return;
     }
-    if view == View::L2 {
-        state.store(0, Relaxed);
-        time::wait(time::ms(2000));
-        // SAFETY: the UD2 exits to L1, which reports it and starts L2 again.
-        unsafe { asm!("ud2", options(noreturn)) };
-    }
-    let live = text_words().0.wrapping_add(FLIPPED);
+    let live = text().0.wrapping_add(FLIPPED);
     let (value, target) = (word(live, 0), (COPY as *mut u64).wrapping_add(FLIPPED));
     if step != DUE {
-        // An exception that came during the flip left the word flipped.
-        write(target, value);
+        if view == View::L1 {
+            // An exception that came during the flip left the word flipped.
+            write(target, value);
+        }
         state.store(0, Relaxed);
-        let verdict = match (step, FLIP_FOUND.load(Relaxed)) {
+        let verdict = match (step, view == View::L2 || FLIP_FOUND.load(Relaxed)) {
             (AT_UD2, true) => "complete",
             (AT_UD2, false) => "incomplete: no check found the flipped word",
             _ => "incomplete: another exception cut it short",
@@ -221,6 +210,10 @@ pub fn inject(view: View, cpu: usize) {
     }
     state.store(UNDER_WAY, Relaxed);
     time::wait(time::ms(2000));
+    if view == View::L2 {
+        say!("wrr: inject cpu={cpu}: L2 takes a UD2");
+        ud2(state);
+    }
     say!("wrr: inject cpu={cpu}: flips the copy of the text's word at {live:p}, then takes a UD2");
     write(target, !value);
     let end = time::rdtsc() + time::ms(1000);
@@ -229,8 +222,13 @@ pub fn inject(view: View, cpu: usize) {
     }
     time::wait(time::ms(1));
     write(target, value);
+    ud2(state);
+}
+
+/// Takes the UD2 that ends a part of the self-test, whose `state` it moves on.
+fn ud2(state: &AtomicU8) -> ! {
     state.store(AT_UD2, Relaxed);
-    // SAFETY: the UD2's exception starts the CPU's checks again on a fresh stack.
+    // SAFETY: L1's exception, or L2's exit, starts its checks again on a fresh stack.
     unsafe { asm!("ud2", options(noreturn)) };
 }
 

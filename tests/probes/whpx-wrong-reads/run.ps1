@@ -6,8 +6,8 @@
 # max,+svm,+npt), with QEMU found as xtask finds it ($HV_QEMU_DIR, else tools/versions.toml's pin).
 # Each run gets a directory under the clone's target\wrong-reads, with COM1's log (serial.log) and
 # QEMU's command line. The probe looks for the failure that docs/testing.md's "Wrong reads under
-# nested WHPX" describes. -Inject has it show what it reports: a transient mismatch and an exception.
-# -L1Only runs no L2, which tells whether the wrong reads need nested SVM.
+# nested WHPX" describes. -Inject has it show what it reports: a transient mismatch, an exception,
+# and an L2 exit. -L1Only runs no L2, which tells whether the wrong reads need nested SVM.
 # Usage: .\run.ps1 [-Accel whpx|tcg] [-Minutes <n>] [-Inject] [-L1Only] [-NoBuild]
 [CmdletBinding()]
 param(
@@ -62,6 +62,7 @@ $serial = Join-Path $run 'serial.log'
 $lines = @(Select-String -Path $serial -Pattern '^wrr: (?!beat)' -ErrorAction SilentlyContinue | ForEach-Object Line)
 $lines
 if ($Inject) {
-    'self-test: ' + $(if ($lines -match '^wrr: inject cpu=\d+: complete$') { 'complete' } else { 'incomplete' })
+    $complete = @($lines -match '^wrr: inject cpu=\d+: complete$').Count
+    'self-test: ' + $(if ($complete -eq $(if ($L1Only) { 1 } else { 2 })) { 'complete' } else { 'incomplete' })
 }
 "run=$run exit=$code (33: nothing read wrong and every CPU finished, 35: otherwise, 0: the guest reset, as on a triple fault)"

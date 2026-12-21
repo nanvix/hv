@@ -34,6 +34,7 @@ use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::Relaxed;
 
 use crate::check::View;
+use crate::l2::Message;
 use crate::stats::STATS;
 
 /// The most CPUs that the probe runs on: QEMU's others stay parked.
@@ -57,12 +58,17 @@ macro_rules! say {
 }
 pub(crate) use say;
 
-/// The index of the CPU that runs this, by the stack it runs on.
-pub fn cpu() -> usize {
+/// RSP, which tells what runs this, by the stack that it runs on.
+pub fn rsp() -> usize {
     let rsp: usize;
     // SAFETY: reading RSP has no effects.
     unsafe { asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags)) };
-    (rsp - (&raw const STACKS) as usize) / STACK_SIZE
+    rsp
+}
+
+/// The index of the CPU that runs this, in L1 or in L2.
+pub fn cpu() -> usize {
+    svm::l2_cpu().unwrap_or_else(|| (rsp() - (&raw const STACKS) as usize) / STACK_SIZE)
 }
 
 /// Where CPU `cpu` enters Rust, on its own stack: the BSP's is 0.
@@ -118,23 +124,26 @@ extern "C" fn run(cpu: usize) -> ! {
         if l2 {
             exit(cpu, svm::enter(cpu));
         }
-        check::text(View::L1, cpu);
+        check::l1_text(View::L1, cpu);
         stats::tick(cpu);
     }
 }
 
-/// Handles CPU `cpu`'s L2 exit, given its code, information words and RIP. At a VMMCALL, L1 reports
-/// what L2 handed over, and resumes L2 past it. Any other exit is reported, and L2 starts again.
-fn exit(cpu: usize, exit: [u64; 4]) {
-    let [code, .., rip] = exit;
+/// Handles CPU `cpu`'s L2 exit, given its code, information words, RIP and RAX. At a VMMCALL, L1
+/// prints what L2 asks for, and resumes L2 past it. Any other exit is reported, and L2 starts again.
+fn exit(cpu: usize, exit: [u64; 5]) {
+    let [code, .., rip, rax] = exit;
     assert!(code != svm::EXIT_INVALID, "VMRUN refused CPU {cpu}'s VMCB");
     if code != svm::EXIT_VMMCALL {
         idt::l2_exit(cpu, exit);
         svm::ready(cpu, l2::main);
         return;
     }
-    if let Some(mismatch) = l2::take(cpu) {
-        say!("wrr: mismatch {mismatch}");
+    // SAFETY: RAX is null or a message of L2's, which L2 leaves alone until L1 resumes it.
+    match unsafe { (rax as *const Message).as_ref() } {
+        Some(&Message::Line(args)) => serial::line(args),
+        Some(&Message::Last(args, clean)) => serial::last(args, clean),
+        None => {}
     }
     svm::resume_at(cpu, rip + 3);
     STATS[cpu].exits.fetch_add(1, Relaxed);
@@ -152,7 +161,7 @@ pub fn restart(cpu: usize) -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    let cpu = cpu();
+    let (cpu, l2) = (cpu(), svm::l2_cpu().is_some());
     serial::release(cpu);
-    serial::last(format_args!("wrr: panic cpu={cpu}: {info}"), false)
+    serial::last(format_args!("wrr: panic cpu={cpu} l2={l2}: {info}"), false)
 }

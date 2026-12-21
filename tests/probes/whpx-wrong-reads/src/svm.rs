@@ -6,6 +6,7 @@
 //! never changes. They map the first GiB to itself in 2 MiB pages. Each entry has its accessed bit
 //! set, and a leaf its dirty bit too, so that no walk writes them.
 
+use core::arch::x86_64::__cpuid;
 use core::arch::{asm, global_asm};
 use core::ptr;
 
@@ -38,6 +39,7 @@ const DR6: usize = 0x568;
 const RFLAGS: usize = 0x570;
 const RIP: usize = 0x578;
 const RSP: usize = 0x5d8;
+const RAX: usize = 0x5f8;
 const G_PAT: usize = 0x668;
 /// The intercepts, so that nothing but its checks runs in L2 without L1 seeing it: every exception;
 /// CPUID, INVD, HLT, INVLPGA, I/O and MSR accesses (through maps that take them all), task
@@ -164,8 +166,8 @@ pub fn ready(cpu: usize, main: extern "C" fn(usize) -> !) {
 }
 
 /// Runs CPU `cpu`'s L2 until it exits, with `cpu` in RDI, which L2's `main` takes on its first
-/// entry, and returns the exit's code, information words and RIP.
-pub fn enter(cpu: usize) -> [u64; 4] {
+/// entry, and returns the exit's code and information words, and L2's RIP and RAX.
+pub fn enter(cpu: usize) -> [u64; 5] {
     // SAFETY: `ready` turned SVM on and readied the CPU's VMCB; VMRUN saves L1's state in its host
     // save area and restores it at the exit, and the wrapper keeps L1's callee-saved registers. STGI
     // sets GIF again, which the exit cleared.
@@ -173,7 +175,7 @@ pub fn enter(cpu: usize) -> [u64; 4] {
         wrr_vmrun(vmcb(cpu) as u64, cpu);
         asm!("stgi", options(nomem, nostack));
     }
-    [EXIT_CODE, EXIT_INFO1, EXIT_INFO2, RIP].map(|field| get(cpu, field))
+    [EXIT_CODE, EXIT_INFO1, EXIT_INFO2, RIP, RAX].map(|field| get(cpu, field))
 }
 
 /// Resumes CPU `cpu`'s L2 at `rip`.
@@ -209,21 +211,19 @@ wrr_vmrun:
 "#
 );
 
-/// Whether the CPU has SVM with nested paging: CPUID 8000_0001h ECX[2], and 8000_000Ah EDX[0].
-pub fn available() -> bool {
-    cpuid(0x8000_0001)[2] & 1 << 2 != 0 && cpuid(0x8000_000a)[3] & 1 != 0
+/// The index of the CPU whose L2 runs this, by the stack that it runs on, or none in L1.
+pub fn l2_cpu() -> Option<usize> {
+    let offset = crate::rsp().checked_sub((&raw const L2_STACKS) as usize)?;
+    (offset < MAX_CPUS * L2_STACK).then_some(offset / L2_STACK)
 }
 
-fn cpuid(leaf: u32) -> [u32; 4] {
-    let (eax, ebx, ecx, edx): (u32, u64, u32, u32);
-    // SAFETY: CPUID only reports the processor's features. LLVM reserves RBX, which this saves and
-    // restores around it.
-    unsafe {
-        asm!("mov {b}, rbx", "cpuid", "xchg {b}, rbx", b = out(reg) ebx,
-            inout("eax") leaf => eax, inout("ecx") 0 => ecx, out("edx") edx,
-            options(nomem, nostack, preserves_flags));
-    }
-    [eax, ebx as u32, ecx, edx]
+/// Whether the CPU has SVM with nested paging (CPUID 8000_0001h ECX[2], and 8000_000Ah EDX[0]), and
+/// lets L1 turn it on: VM_CR's SVMDIS, bit 4, is clear.
+pub fn available() -> bool {
+    const VM_CR: u32 = 0xc001_0114;
+    __cpuid(0x8000_0001).ecx & 1 << 2 != 0
+        && rdmsr(VM_CR) & 1 << 4 == 0
+        && __cpuid(0x8000_000a).edx & 1 != 0
 }
 
 /// GDTR's and IDTR's limits and bases.

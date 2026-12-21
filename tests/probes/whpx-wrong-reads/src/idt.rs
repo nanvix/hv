@@ -141,7 +141,7 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
 /// Reports CPU `cpu`'s L2 exit other than a VMMCALL, such as an exception that L1 intercepts, by
 /// its code, information words and RIP. L2 runs on L1's map, so L1 reads the bytes at L2's RIP where
 /// L2 would.
-pub fn l2_exit(cpu: usize, [code, info1, info2, rip]: [u64; 4]) {
+pub fn l2_exit(cpu: usize, [code, info1, info2, rip, _]: [u64; 5]) {
     stats::found();
     STATS[cpu].exceptions.fetch_add(1, Relaxed);
     let taken = At::read(rip);
