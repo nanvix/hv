@@ -11,6 +11,7 @@
 //! fewer CPUs start than the command line's `cpus=<n>`. Every CPU then compares the text with its
 //! copy until the run's time is up (`seconds=<n>`), while the BSP prints a heartbeat every 10
 //! seconds. QEMU then exits with 33 if nothing read wrong and no exception came, else with 35.
+//! With `inject`, CPU 1 makes one of each, between lines that say so.
 
 #![no_std]
 #![no_main]
@@ -64,7 +65,10 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
                 .find_map(|word| word.strip_prefix(key)?.parse().ok())
         };
         let (seconds, expected) = (value("seconds=").unwrap_or(60), value("cpus="));
-        check::INJECT.store(words.clone().any(|word| word == "inject"), Relaxed);
+        let inject = words.clone().any(|word| word == "inject");
+        if inject {
+            check::INJECT.store(check::DUE, Relaxed);
+        }
         time::calibrate();
         check::init();
         let cpus = boot::start_aps(expected.map_or(MAX_CPUS, |expected| expected as usize));
@@ -76,7 +80,7 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
             );
         }
         stats::start(seconds, cpus);
-        say!("wrr: start seconds={seconds} cpus={cpus}");
+        say!("wrr: start seconds={seconds} cpus={cpus} inject={inject}");
     } else {
         idt::load();
     }
@@ -86,8 +90,8 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
 /// Runs CPU `cpu`'s checks until the run's time is up.
 extern "C" fn run(cpu: usize) -> ! {
     loop {
-        check::l1_text(cpu);
         check::inject(cpu);
+        check::l1_text(cpu);
         stats::tick(cpu);
     }
 }
