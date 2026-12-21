@@ -328,8 +328,10 @@ non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, w
 `svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
 2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
 on all six of its AMD jobs, 2026-12-07 for `child-tests-stick`, `child-restart`, and `svm-root-smoke`, and 2026-12-08
-for `root-reboot-children`, after the 2026-12-07 nightly's failure, and every lane run on `main` in the 7 days before
-passed each of them on every job that ran it.
+for `root-reboot-children`, after the 2026-12-07 nightly's failure. Every lane run on `main` in the window that
+counts passed each of them on every job that ran it: the 7 days before for `svm-guest`; since its scenario last
+changed, on 2026-12-17, for `svm-root-smoke`; and for the other three, since #2626 changed their drivers' shared
+`lib/hv-test.sh` on 2026-12-20, three runs with that day's nightly.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
