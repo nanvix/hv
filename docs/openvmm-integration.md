@@ -239,6 +239,15 @@ events that the VMM selects.
   ISR): one event per dispatch. If it can't, it sets `request_interrupt_window`, with the waiting
   interrupt's priority class (0 for ExtINT), or `request_nmi_window`, and hv exits with an
   interruption-deliverable message once the VP can take the event (§7).
+- A fixed interrupt, such as the synthetic timer's tick, that only `RFLAGS.IF` or the interrupt
+  shadow holds back goes in the run page too, rather than wait for the window's exit, and the APIC
+  acknowledges it (nanvix/openvmm#193, with tests in nanvix/openvmm#200). hv holds it and injects it
+  once the VP can take it, without an exit. The VMM posts only while nothing is in service, CR8 is
+  below the vector's class, no interrupt is posted yet, and the VP isn't halted. It forgets the post
+  at an exit with `IF = 1` and no shadow, or once the guest's EOI ends it, and at INIT or a restore.
+  A posted interrupt keeps an `STI; HLT` from halting the VP, and a VP that holds one can't be
+  saved. In stage A, hv doesn't check CR8 for an event that it holds (#2701), and such an event
+  survives the VMM's INIT and restore (#2700).
 - hv takes the event when the dispatch starts and zeroes the field, making the event pending as
   `AssertInterrupt` would, so the VMM can write the next one once the dispatch returns. hv
   re-checks the event against the live guest state before it injects it, because VM entry fails
