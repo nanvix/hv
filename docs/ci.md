@@ -345,14 +345,17 @@ were 2026-12-17 for `svm-root-azurelinux`, which that day's nightly, its first, 
 and 2026-12-19 for `exception-ud`, which that day's nightly and a dispatch before it passed on all their jobs, of
 both vendors; every lane run on `main` since they last changed, on 2026-12-17 and 2026-12-19, passed them on every
 job that ran them, in every attempt.
-`svm-root-payloads`, `svm-root-dma-isolation`, `child-linux`, `child-linux-smp`, `child-linux-concurrent`, and
-`children-4x` have blocked since 2026-12-21 as well (#2706). Their first clean days on `main` were 2026-12-07 for
-`child-linux`, `child-linux-smp`, and `child-linux-concurrent`, which that day's nightly passed on its one Intel job,
-2026-12-17 for `svm-root-payloads` and `svm-root-dma-isolation`, which that day's nightly, their first run on `main`,
-passed on all six of its AMD jobs, and 2026-12-18 for `children-4x`, which that day's nightly, its first, passed on
-all three of its Intel jobs. They last changed on 2026-12-21, the root payloads with #2689 and the minimal children's
-driver with #2696, and the lane's first run on `main` since, that day's nightly, passed them on every job that ran
-them, in every attempt: the two SVM scenarios on its five AMD jobs, and the other four on its one Intel job.
+`svm-root-payloads`, `svm-root-dma-isolation`, `child-linux`, `child-linux-concurrent`, and `children-4x` have
+blocked since 2026-12-21 as well (#2706). Their first clean days on `main` were 2026-12-07 for `child-linux` and
+`child-linux-concurrent`, which that day's nightly passed on its one Intel job, 2026-12-17 for `svm-root-payloads`
+and `svm-root-dma-isolation`, which that day's nightly, their first run on `main`, passed on all six of its AMD jobs,
+and 2026-12-18 for `children-4x`, which that day's nightly, the first to run it, passed on all three of its Intel
+jobs. They last changed on 2026-12-21, the root payloads with #2689 and the minimal children's driver with #2696, and
+the lane's first run on `main` since, that day's nightly, passed them on every job that ran them, in every attempt:
+the two SVM scenarios on its five AMD jobs, and the other three on its one Intel job. `child-linux-smp`, whose record
+was as clean from 2026-12-07 on, stays non-blocking: in that nightly, on a 6975P-C runner, the first there with
+OpenVMM's release 14, its child was up only after 436 s, against 77 to 136 s on that model before, and logged an RCU
+stall (#2716). The lane's `svm-child-smoke` stays non-blocking while #2130 watches its #DB delivery loop.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
