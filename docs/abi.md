@@ -526,10 +526,11 @@ no kick call.
 
 ## Stage B: hv's APIC for children
 
-> **Status: ratified by the owner on 2026-12-21, as this section states it; hv-abi defines its encodings, and hv runs
-> stage B partitions, as leaf `4000_0002h` reports. ABI: v0, additive.** In a partition that its VMM creates in
-> stage B, hv's verified vLAPIC keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for
-> stage B sees v0 unchanged.
+> **Status: ratified by the owner on 2026-12-21, as this section states it, but for the four decisions on stage B's
+> ABI that [#2099](https://github.com/nanvix/hv/issues/2099) lists (items 1 to 4), which stay provisional; hv-abi
+> defines its encodings, and hv runs stage B partitions, as leaf `4000_0002h` reports. ABI: v0, additive.** In a
+> partition that its VMM creates in stage B, hv's verified vLAPIC keeps every VP's APIC
+> ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for stage B sees v0 unchanged.
 
 - **Discovery and creation.** Leaf `4000_0002h`'s EAX bit 0 is set when hv runs stage B partitions. Then
   `CreatePartition`'s flag bit 0 creates one, which stays in stage B for its lifetime. An hv without stage B fails
