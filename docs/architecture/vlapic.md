@@ -197,8 +197,8 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
   is an Intel-style local APIC on every host, as KVM's is, so AMD's extended registers (840H to 857H) raise #GP,
   like every unlisted x2APIC MSR.
 - **No synthetic APIC MSRs or lazy EOI.** With `--hv`, the VMM recommends neither until hv's APIC fast path takes
-  them ([enlightenments](enlightenments.md)). Otherwise a guest would write the synthetic EOI MSR, which only the
-  VMM's APIC served.
+  them ([enlightenments](enlightenments.md#the-apics-synthetic-msrs-and-the-vp-assist-page)). Otherwise a guest would
+  write the synthetic EOI MSR, which only the VMM's APIC served.
 
 **A VP's APIC in its state.** The VMM saves and restores a VP whole, as in stage A:
 - **The APIC state type.** `GetVpState` and `SetVpState` take it in the TLFS's interrupt-controller layout, the
