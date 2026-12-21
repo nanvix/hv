@@ -430,7 +430,8 @@ the timer's, the IPIs, and MSIs. That is the fast path's gain, and a last PR mea
 
 hv answers as the TLFS describes the MSRs, and as OpenVMM's APIC (`virt_support_apic`) serves them on OpenVMM's other
 backends, except where a design question says otherwise:
-- **While the vLAPIC is disabled** (IA32_APIC_BASE's EN flag clear), `EOI`, `ICR`, and `TPR` raise #GP.
+- **While the vLAPIC is disabled** (IA32_APIC_BASE's EN flag clear), `EOI` and `ICR` raise #GP, as in OpenVMM.
+  `TPR` doesn't: OpenVMM serves it through CR8, and hv's vLAPIC serves CR8 in either state, so `TPR` does too.
 - **`EOI`.** A read raises #GP. A write is the vLAPIC's EOI, as a write to its EOI register. It ignores the value
   ([question 5](#design-questions)), and broadcasts the EOI of a level-triggered vector, which ends the run with
   `X64_APIC_EOI`, as [stage B](vlapic.md#the-contract-with-the-vmm) does.
@@ -439,7 +440,7 @@ backends, except where a design question says otherwise:
   the x2APIC ICR, or the xAPIC ICR's high DWORD, then its low. The IPI takes the vLAPIC's own path, so it reaches only
   the partition's VPs (T5).
 - **`TPR`.** A read gives the vLAPIC's TPR, all 8 bits ([question 3](#design-questions)). A write above FFh raises
-  #GP, and any other write sets the TPR, as a write to the TPR register does.
+  #GP, and any other write sets the TPR, as a CR8 write does, but at all 8 bits.
 - **`VP_ASSIST_PAGE`.** A read gives the register. A write raises #GP if it sets a reserved bit, 11:1. It also raises
   #GP if it enables the page (bit 0) at a guest page (bits 63:12) that the child doesn't map writable, as for the
   hypercall and reference TSC pages ([overlay pages](#overlay-pages)). Otherwise the write sets the register. If it
@@ -488,14 +489,15 @@ hv-spec gets the fast path as it got fast paths 3 to 5 ([verification](verificat
 - **Its MSRs.** `fast_path::msrs(6)` is an opaque `apic_msrs()`, as `mtrr_msrs()` is for fast path 5, so the
   queries of T6's lemmas over a run's exits don't grow.
 - **The three APIC MSRs.** They join `Exit::Apic` as a new `ApicAccess` case, a synthetic MSR's read or write, which
-  hv serves only where the partition's MSR policy holds fast path 6's MSRs. `apic_allows` gives the result of the
-  vLAPIC access that the synthetic MSR stands for, through hv-hwspec's `read_allows` and `write_allows` with their
-  x2APIC flag:
+  hv serves only where the partition's MSR policy holds fast path 6's MSRs. `apic_allows` gives `EOI`'s and
+  `ICR`'s result as the result of the vLAPIC access that they stand for, through hv-hwspec's `read_allows` and
+  `write_allows` with their x2APIC flag. It gives `TPR`'s as its `Cr8Read` and `Cr8Write` cases do, in either state
+  of the vLAPIC, but at all 8 bits:
   - `EOI`: the EOI register's write of 0;
-  - `TPR`: the TPR's read or write;
-  - `ICR`: the x2APIC ICR's write, or the xAPIC ICR's high write, then its low.
+  - `ICR`: the x2APIC ICR's write, or the xAPIC ICR's high write, then its low;
+  - `TPR`: the TPR's read, or its write of up to FFh.
 
-  T5's and T7's proofs over `Exit::Apic` then cover these MSRs, with no new APIC semantics.
+  T5's and T7's proofs over `Exit::Apic` then cover these MSRs.
 - **The assist page's MSR.** The VP's registers gain `VP_ASSIST_PAGE`. Its read is `msr_read`, and its write is
   `msr_written` or `msr_refused`. The enable's check is `assist_page_mapped`, as `tsc_page_mapped` is for the
   reference TSC page. hv-spec names the 4-byte store to `apic_assist`, as it names the hypercall and TSC pages'
@@ -537,11 +539,12 @@ As for fast path 5 (#2457):
    calls.
 6. **Lazy EOI's arm and settle.**
 7. **On.** Discovery reports bit 6 ([question 12](#design-questions)).
-8. **Tests against the forwarded path** ([question 10](#design-questions)), and `child-linux-hv1` in stage B. The
-   latter checks that Linux logs its enlightened APIC, and that the EOI exits fall.
+8. **Tests** ([question 10](#design-questions)): a root-payloads case whose child takes the fast path, as fast path
+   5's `child_mtrr` case does.
 9. **The fork's opt-in.** OpenVMM opts a stage B HV#1 child into fast path 6 where discovery reports it. Its leaves
    then offer and recommend the APIC MSRs, and it saves and restores `HvRegisterVpAssistPage` per VP rather than
-   `hv1`'s copy. This pins the fork in hv.
+   `hv1`'s copy. This pins the fork in hv. `child-linux-hv1` in stage B then checks that Linux logs its enlightened
+   APIC, and that the EOI exits fall; until the fork opts in, Linux sees no APIC MSRs.
 10. **Performance,** recorded as [performance](../perf.md#results) records fast path 5's.
 
 The xAPIC page (#2066) is independent. It serves the APIC page, and this fast path serves the MSRs. A stage B guest
@@ -580,11 +583,13 @@ Each question lists options, with a recommendation; the owner decides.
 9. **Lazy EOI's model.** (a) Two steps of the run, `arm` and `settle`, with an armed flag in the VP's model state.
    (b) Folded into every exit step's effect. *Recommended: (a).* It leaves the existing exits' lemmas, and their
    rlimit margins, alone.
-10. **The forwarded reference for the tests.** In stage B, no forwarded path serves these MSRs. (a) In stage A,
-    `virt_hv` routes `EOI`, `ICR`, and `TPR` to its APIC, as it routes `APIC_FREQUENCY`, and a root-payloads test
-    runs one guest sequence in both stages. (b) The expected answers come from OpenVMM's semantics, as a table in hv's
-    tests. *Recommended: (a) for the three MSRs, and (b) for lazy EOI and the register,* which stage A doesn't
-    model.
+10. **The reference for the tests.** In stage B, no forwarded path serves these MSRs, and root-payloads run as hv's
+    root, so a stage A child's MSR exits reach the payload, not OpenVMM. (a) A root-payloads case whose expected
+    answers come from OpenVMM's semantics (`virt_support_apic` and its unit tests), as fast path 5's `child_mtrr`
+    case does. (b) Also a new guest payload under OpenVMM, run in stage A, where `virt_hv` routes `EOI`, `ICR`, and
+    `TPR` to its APIC, and in stage B, comparing the two. *Recommended: (a),* with `child-linux-hv1` after the
+    fork's opt-in as the check through OpenVMM. (b) needs a flat payload that OpenVMM hosts, which hv's tests don't
+    have: OpenVMM hosts only the Linux children, and `child-payload` runs through hv-testvmm.
 11. **One bit or two.** (a) The MSRs and lazy EOI form one fast path, turned on once lazy EOI is in. (b) Lazy EOI
     gets a later bit of its own. *Recommended: (a).* In x2APIC mode, Linux uses only the synthetic `EOI`, which costs
     hv the same exit as the x2APIC EOI register, so the MSRs alone gain a stage B Linux child nothing. And one CPUID
