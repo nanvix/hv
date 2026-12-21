@@ -104,8 +104,8 @@ sequenceDiagram
   bit or hv's own leaves, and keeps only what hv reports that it can virtualize: features, the XSAVE layout, and
   address widths. Over that, it merges the VMM's own leaves, which can hide features but not add them, and the
   topology. It gives each VP its APIC ID, and hides x2APIC when the topology has none; where the topology enables
-  x2APIC at reset, each APIC starts in x2APIC mode. In stage B, that's hv's: its APIC powers up in xAPIC mode, so the
-  backend sets each VP's `ApicBase` to the topology's reset value during setup, after the VP's CPUID, which hv
+  x2APIC at reset, each APIC starts in x2APIC mode. In stage B the APIC is hv's, which powers up in xAPIC mode, so
+  the backend sets each VP's `ApicBase` to the topology's reset value during setup, after the VP's CPUID, which hv
   checks it against, as it would the guest's `WRMSR` (#2686). In stage A, it hides the TSC-deadline timer, which the
   user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). The leaves from
   `0x4000_0000` belong to the VMM, for the Hyper-V interface.
@@ -254,9 +254,10 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
   - the PIT and the RTC, and the other devices;
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
-- **What the fork changes** (nanvix/openvmm#175 to #177, and #198):
+- **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, and nanvix/openvmm#199):
   - the stage B flag at partition creation;
   - the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
+  - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
   - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no
