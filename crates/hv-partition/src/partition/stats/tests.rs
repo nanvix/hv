@@ -42,8 +42,8 @@ fn counts_follow_the_children_and_the_pool() {
         pool_free: 8,
     };
     assert_eq!(t.counts(), empty);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(2));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(2));
     assert_eq!(
         t.counts(),
         Counts {
@@ -60,7 +60,7 @@ fn counts_follow_the_children_and_the_pool() {
 #[test]
 fn a_childs_counts_follow_its_mappings_and_tables() {
     let mut t = table(4, 8);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     counts_of(&t, 1, 0);
     let map = |t: &mut Table, gfn, frame, large| {
         t.map_gpa(1, gfn, frame, RW, large, Ghost::assume_new()).0
@@ -84,7 +84,7 @@ fn a_childs_counts_follow_its_mappings_and_tables() {
 #[test]
 fn only_children_have_counts() {
     let mut t = table(4, 8);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     for p in [0, 2, 3, 4, 1 << 16] {
         assert_eq!(t.partition_counts(p), None);
     }
@@ -93,7 +93,7 @@ fn only_children_have_counts() {
 #[test]
 fn a_childs_counts_include_its_vps_and_their_records() {
     let mut t = table(4, 8);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     for (index, run_page) in [(0, [0x30, 0x31]), (5, [0x32, 0x33])] {
         let r = t.create_vp(1, index, run_page, Ghost::assume_new()).0;
         assert_eq!(r, Ok(()));
@@ -114,7 +114,7 @@ fn a_childs_counts_include_its_vps_and_their_records() {
 #[test]
 fn only_a_childs_vps_have_counters() {
     let mut t = table(4, 8);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     let r = t.create_vp(1, 3, [0x30, 0x31], Ghost::assume_new()).0;
     assert_eq!(r, Ok(()));
     // The double counts a VP's index as its dispatches.
@@ -166,7 +166,7 @@ fn owners(t: &Table) -> Census {
 fn the_census_counts_each_frames_owner() {
     let mut t = table(4, 8);
     assert_eq!(t.census(), owners(&t));
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     let map = t.map_gpa(1, 0x10, 0x20, RW, false, Ghost::assume_new()).0;
     assert_eq!(map, Ok(()));
     let census = t.census();

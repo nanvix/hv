@@ -6,5 +6,6 @@
 //! that they build alike in both, they name hv-partition as `hv_partition`, use only its public
 //! items, and import every other name from where it's defined, never through `super`.
 
+pub mod interrupt;
 pub mod ports;
 pub mod vps;

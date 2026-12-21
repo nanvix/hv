@@ -49,12 +49,23 @@ pub open spec fn tsc_register() -> RegId {
     crate::abi::reg(hv_abi_verus::register::register_name::TSC)
 }
 
-/// Whether hv accepts `result` for `key` in a child VP's CPUID table: any results in the
-/// hypervisor leaves, which the VMM emulates, and elsewhere only what hv can virtualize, such as
-/// the XSAVE components that hv switches (`abi::features_supported`).
+/// Whether hv accepts `result` for `key` in a child VP's CPUID table, whatever the partition's
+/// stage: any results in the hypervisor leaves, which the VMM emulates, and elsewhere only what hv
+/// can virtualize, such as the XSAVE components that hv switches and the features of its own local
+/// APIC (`abi::features_supported`). The VP port checks this; SetVpCpuid also checks the stage
+/// (`cpuid_allowed_in`).
 #[verifier::opaque]
 pub open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     crate::exit::hypervisor_leaf(key.leaf) || crate::abi::features_supported(key, result)
+}
+
+/// Whether hv accepts `result` for `key` in the CPUID table of a VP of a stage B partition if
+/// `apic`, else of a stage A one (docs/abi.md, "Stage B"): what `cpuid_allowed` accepts, but in
+/// stage A no feature of hv's own local APIC (`abi::has_apic_features`), TSC-deadline mode, since
+/// a stage A VP's APIC is the VMM's. SetVpCpuid requires it of each entry.
+#[verifier::opaque]
+pub open spec fn cpuid_allowed_in(apic: bool, key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+    cpuid_allowed(key, result) && (apic || !crate::abi::has_apic_features(key, result))
 }
 
 /// Whether CPUID table `table` keeps a VP's PKRU: it reports protection keys

@@ -176,11 +176,6 @@ impl Blocks<SvmBlock> for Host {
         }
     }
 
-    /// As SVM's processors, which map the children's shared tag to ASIDs.
-    fn own_tags() -> bool {
-        false
-    }
-
     fn read_root(_: u64, _: &mut Page) {
         unreachable!()
     }
@@ -261,7 +256,8 @@ fn vps(count: u32) -> (Port, &'static VpDirectory) {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
     let directory: &'static VpDirectory =
-        Box::leak(Box::new(Directory::new(IDS.into(), CPUS, RULES)));
+        // As SVM's processors, which map the children's shared tag to ASIDs.
+        Box::leak(Box::new(Directory::new(IDS.into(), CPUS, RULES, false)));
     let mut port = Children::new::<mock::Cpu>(directory, IDS, Ghost::assume_new());
     port.open(P);
     for i in 0..count {

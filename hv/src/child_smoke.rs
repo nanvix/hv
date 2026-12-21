@@ -442,6 +442,7 @@ fn build<K: SmokeBackend>(processor: &K::Processor) {
         1,
         crate::percpu::cpus().len() as u64,
         crate::world::msr_rules::<K>(),
+        K::OWN_VP_TAGS,
     );
     let vps = K::vps();
     // SAFETY: only the addresses are taken.

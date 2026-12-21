@@ -2,7 +2,9 @@
 // Licensed under the MIT License.
 
 use hv_partition::ports::interrupt::Request;
+use hv_partition::ports::vps::Vps;
 use hv_spec::prim::VpRef;
+use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 use vstd::prelude::*;
 
@@ -12,17 +14,50 @@ use crate::apic::send::Receipt;
 use crate::directory::interrupt::{Outcome, Route};
 use crate::directory::ipi::spec::bits;
 use crate::directory::slot::Received;
-use crate::directory::slot::scan::spec::{held, sourced_entries};
+use crate::directory::slot::addressed::spec::at;
+use crate::directory::slot::scan::spec::{formed, held, sourced_entries};
+use crate::directory::spec::key;
 use crate::directory::{MAX_VPS, Records};
 use crate::record::Record;
 use crate::vps::spec::sealed;
-use crate::vps::{Blocks, Children};
+use crate::vps::{Blocks, Children, Entry};
 
 verus! {
+
+/// Entry `e` is `before` but for its mark, deadline and CR8, which a hold of its VP's side refreshes.
+pub(in crate::vps) open spec fn kept<
+    B: ControlBlock + 'static,
+    M: Records<Record<B>> + Blocks<B> + 'static,
+>(e: Entry<B, M>, before: Entry<B, M>) -> bool {
+    &&& e.slot == before.slot
+    &&& e.frames == before.frames
+    &&& e.run_page == before.run_page
+    &&& e.limits == before.limits
+    &&& e.apic == before.apic
+    &&& e.claim == before.claim
+    &&& e.shut == before.shut
+    &&& e.stale == before.stale
+    &&& e.token == before.token
+    &&& e.seal == before.seal
+}
 
 /// Receipt `r` names a VP that was halted as it took the interrupt: one that the VMM's call wakes.
 pub open spec fn woke(r: Receipt<Received>) -> bool {
     r matches Receipt::Taken(d) && d.activity is Halted
+}
+
+/// Views `vps` once scan `t` refreshed those of the VPs that it held from the sides that their
+/// holds left (`directory::slot::addressed::spec::at`), as `receive_addressed` refreshes a view.
+pub open spec fn refreshed_views(vps: Map<nat, Vp>, t: Scan) -> Map<nat, Vp> {
+    Map::new(
+        vps.dom(),
+        |j: nat|
+            if t.holds.contains_key(j) {
+                at(vps[j], t.holds[j].entries.1.value()->Some_0)
+            } else {
+                vps[j]
+            },
+    )
 }
 
 impl Scan {
@@ -59,8 +94,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     }
 
     /// What the hold of VP `i` of partition `p` along `route` gave, `h` (`Slot::assert_at`): the
-    /// hold of the side whose history the VP's slot keeps, with its events' sources, and, if the
-    /// port's seal of the side is sealed, a side that kept the port's mark at the hold's start.
+    /// hold of the side whose history the VP's slot keeps, with its events' sources, a side at the
+    /// hold's start that any VP reads back once it overlays it (`formed`), and, if the port's seal of
+    /// the side is sealed, one that kept the port's mark.
     pub open(super) spec fn member_held(&self, p: nat, route: Route, i: nat, h: Held) -> bool {
         let e = self.entry(p, i);
         &&& held(
@@ -72,6 +108,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             h.pin,
         )
         &&& sourced_entries(h.entries, p)
+        &&& formed(h.entries)
         &&& sealed(e.seal@) ==> keeps(e.mark@.value(), h.entries.0.value()->Some_0)
     }
 
@@ -122,6 +159,45 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& lowest ==> forall|j: nat| #[trigger]
             t.holds.contains_key(j) && t.stop != Some(j) ==> !(t.holds[j].receipt is Taken)
         &&& self.holding(p, route, t, out)
+    }
+
+    /// The port `self` is `before` once a scan of partition `p`'s VPs held those of scan `t`: each
+    /// hold refreshed its VP's view from the side that it left (`refreshed_views`), as
+    /// `receive_addressed` does, and kept the rest of the VP's entry (`kept`) but its mark, deadline
+    /// and CR8. The hold refreshes those three too, but this frame doesn't state them: the port's
+    /// invariant (`wf`) ties them to the view where it needs them, for a VP that the lock holder
+    /// holds or that the port parked shut with a view that isn't stale (`entry_wf`). The
+    /// port changed nothing else that a spec reads. The frame leaves out the TSC rearm's scratch
+    /// (`rearm_words`) and the CPUs' paging features (`paging`), which only executable code reads,
+    /// and which the scan doesn't change either. Each hold found a side, which is never shut down:
+    /// only the VP's record holds a shutdown.
+    pub open(in crate::vps) spec fn refreshing(&self, before: Self, p: nat, t: Scan) -> bool {
+        &&& self.directory == before.directory
+        &&& self.phases@ == before.phases@
+        &&& self.offsets@ == before.offsets@
+        &&& self.pages@ == before.pages@
+        &&& self.keeps@ == before.keeps@
+        &&& self.tops@ == before.tops@
+        &&& self.ptop == before.ptop
+        &&& self.held == before.held
+        &&& self.owners@ == before.owners@
+        &&& self.msrs@ == before.msrs@
+        &&& self.enterable@ == before.enterable@
+        &&& self.writers == before.writers
+        &&& self.starts == before.starts
+        &&& self.entries@.len() == before.entries@.len()
+        &&& forall|q: nat, j: nat|
+            #![trigger self.entries@[key(q, j) as int]]
+            j < MAX_VPS && !(q == p && t.holds.contains_key(j)) ==> self.entries@[key(q, j) as int]
+                == before.entries@[key(q, j) as int]
+        &&& forall|j: nat| #[trigger]
+            t.holds.contains_key(j) ==> {
+                &&& self.entries@[key(p, j) as int] is Some
+                &&& kept(self.entry(p, j), before.entry(p, j))
+                &&& t.holds[j].entries.0.value() matches Some(b) && !(b.activity is Shutdown)
+            }
+        &&& self.vps_of(p) == refreshed_views(before.vps_of(p), t)
+        &&& forall|q: nat| q != p ==> #[trigger] self.vps_of(q) == before.vps_of(q)
     }
 
     /// Scan `t` of finalized partition `p`'s VPs for valid request `q`, with outcome `out`

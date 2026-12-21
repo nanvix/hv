@@ -91,10 +91,6 @@ impl<K: Backend> Blocks<K::Block> for Frames<K> {
         }
     }
 
-    fn own_tags() -> bool {
-        K::OWN_VP_TAGS
-    }
-
     fn read_root(page: u64, out: &mut Page) {
         let source = memory::virt(page << 12).cast::<u64>();
         let (words, _) = out.as_chunks_mut::<8>();
@@ -411,7 +407,7 @@ pub fn start<K: Backend>(n: u64) -> (&'static Vps<K>, u64) {
     let vps: &'static Vps<K> = unsafe {
         *world.children.get() = children;
         *GLOBAL.xsave.get() = xsave;
-        (*world.directory.get()).insert(Directory::new(n, cpus, msr_rules::<K>()))
+        (*world.directory.get()).insert(Directory::new(n, cpus, msr_rules::<K>(), K::OWN_VP_TAGS))
     };
     GLOBAL.capacity.store(n, Ordering::Relaxed);
     GLOBAL.published.store(true, Ordering::Release);

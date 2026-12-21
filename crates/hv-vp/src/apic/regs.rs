@@ -338,18 +338,23 @@ pub fn read(
 
 /// Reads CR8, the class of the TPR, of the stage B VP's APIC side that `lock` holds, with history
 /// `instance`, in one read hold: `None` for a slot that holds no APIC side. It returns the
-/// history's entry for the side that it read. DispatchVp reads it after the run, for the VP's
-/// register page and exit message (`child::Host::shown`).
-// Only ghost code reads `instance`, and plain builds erase ghost code.
+/// history's entry for the side that it read, which is `after`'s, if any, or a later one: `after`
+/// is an entry of the same history that the caller holds. DispatchVp reads it after the run, for
+/// the VP's register page and exit message, with the last entry of its holds of the side before it
+/// (`child::Host::shown`).
+// Only ghost code reads `instance` and `after`, and plain builds erase ghost code.
 #[allow(unused_variables)]
-pub fn cr8(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory::Instance>) -> (r: (
-    Option<u8>,
-    Tracked<LocalHistory::history>,
-))
+pub fn cr8(
+    lock: &RwLock<LocalCell, LocalPred>,
+    instance: Tracked<&LocalHistory::Instance>,
+    Tracked(after): Tracked<&Option<LocalHistory::history>>,
+) -> (r: (Option<u8>, Tracked<LocalHistory::history>))
     requires
         lock.pred().inst == instance@.id(),
+        after matches Some(e) ==> e.instance_id() == instance@.id(),
     ensures
         r.1@.instance_id() == instance@.id(),
+        after matches Some(e) ==> e.key() <= r.1@.key(),
         r.0 is None <==> r.1@.value() is None,
         r.0 matches Some(c) ==> c < 16 && c as u64 == cr8_from_tpr(
             r.1@.value()->Some_0.apic.ints.tpr,
@@ -358,6 +363,15 @@ pub fn cr8(lock: &RwLock<LocalCell, LocalPred>, instance: Tracked<&LocalHistory:
     let handle = lock.acquire_read();
     let cell = handle.borrow();
     let tracked found = instance.borrow().observe(cell.clock.borrow());
+    proof {
+        if after is Some {
+            instance.borrow().latest(
+                after->Some_0.key(),
+                cell.clock.borrow(),
+                after.tracked_borrow(),
+            );
+        }
+    }
     let r = match &cell.local {
         Some(l) => {
             let (_, c) = l.cached();

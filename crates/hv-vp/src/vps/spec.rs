@@ -106,13 +106,14 @@ pub open spec fn keeps_of(msrs: Option<Set<nat>>) -> (bool, bool) {
     (keeps_page_of(msrs), keeps_tsc_page_of(msrs))
 }
 
-/// `M` deems a record parked exactly when it's parkable (`Record::parkable`), as `Children::new`
-/// requires. It's opaque, so that the port's invariant, whose entries each name a parked record,
-/// brings `parkable`'s idle, XSAVE, and area conditions only into the proofs that read or change a
-/// record's state, through `proofs::lemma_parked`, and not into every query of the module (#2487).
+/// `M` deems a record parked under a slot's VP tag exactly when it's parkable and carries that tag
+/// (`Record::parked_under`), as `Children::new` requires. It's opaque, so that the port's
+/// invariant, whose entries each name a parked record, brings `parkable`'s idle, XSAVE, and area
+/// conditions only into the proofs that read or change a record's state, through
+/// `proofs::lemma_parked`, and not into every query of the module (#2487).
 #[verifier::opaque]
 pub open spec fn parks_parkable<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>() -> bool {
-    forall|r: Record<B>| #[trigger] M::parked(r) == r.parkable::<M>(M::caps())
+    forall|t: nat, r: Record<B>| #[trigger] M::parked(t, r) == r.parked_under::<M>(M::caps(), t)
 }
 
 /// Entry `o` without its claim.
@@ -228,7 +229,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             } else {
                 Status::Held
             }
-            &&& M::parked(c.record())
+            &&& M::parked(e.slot.tag(), c.record())
             &&& agrees(vp, e.limits.features, c.record())
             &&& c.record().limits == e.limits
             &&& phase == directory::Phase::Setup ==> table_ok(vp.cpuid, c.record())
@@ -261,7 +262,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& e.shut ==> phase == directory::Phase::Finalized && !self.holds_vp(p, i)
         &&& (e.token@ matches Some(t) ==> {
             &&& e.slot.redeems(t)
-            &&& M::parked(t.value().1)
+            &&& M::parked(e.slot.tag(), t.value().1)
             &&& !e.stale ==> agrees(vp, e.limits.features, t.value().1)
             &&& !e.stale && t.value().1.apic ==> reg_value(vp.regs, name::TSC_DEADLINE.0 as nat)
                 == e.deadline as int

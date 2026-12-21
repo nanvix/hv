@@ -12,6 +12,9 @@ use super::unobserved::*;
 use super::*;
 use crate::hypercall::memory;
 use crate::hypercall::rep;
+use effects::*;
+
+pub mod effects;
 
 verus! {
 
@@ -370,8 +373,9 @@ proof fn lemma_observed_interrupts(
 
 /// The effect of a valid simple call that names `p` or one of its VPs, or creates `p`, acts alike
 /// on states that `p` can't tell apart: it changes `p`'s partition, the routes to its VPs, and the
-/// CPU that DispatchVp hands to one of its VPs, as the call and `p`'s view say.
-/// AssertVirtualInterrupt's has a lemma of its own (`lemma_observed_interrupts`).
+/// CPU that DispatchVp hands to one of its VPs, as the call and `p`'s view say. Each kind of call
+/// has a lemma of its own (`effects`), which unfolds only that kind's validity and effect, and
+/// AssertVirtualInterrupt's is `lemma_observed_interrupts`.
 pub proof fn lemma_observed_effect(
     s1: State,
     s2: State,
@@ -392,97 +396,27 @@ pub proof fn lemma_observed_effect(
     ensures
         keeps_view(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
 {
-    let (t1, t2) = (effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len));
     match call {
-        Call::CreatePartition { .. } => {
-            lemma_view_parts(s1, s2, t1, t2, p);
-        },
-        Call::DeletePartition { partition } => {
-            assert(t1.cpus.dom() =~= s1.cpus.dom());
-            assert(t2.cpus.dom() =~= s2.cpus.dom());
-            assert forall|c: CpuId| #[trigger] runs_vp_of(t2, c, p) == runs_vp_of(t1, c, p) by {
-                assert(runs_vp_of(s2, c, p) == runs_vp_of(s1, c, p));
-            }
-            assert forall|c: CpuId| #[trigger] runs_vp_of(t1, c, p) implies t2.cpus[c].mode
-                == t1.cpus[c].mode by {
-                assert(t1.cpus[c].mode == s1.cpus[c].mode);
-                assert(runs_vp_of(s1, c, p));
-                assert(runs_vp_of(s2, c, p));
-                assert(t2.cpus[c].mode == s2.cpus[c].mode);
-            }
-            assert forall|d: DomainId| #[trigger] domain_of(t2, d, p) == domain_of(t1, d, p) by {}
-            assert forall|dev: DeviceId| #[trigger]
-                device_of(t2, dev, p) == device_of(t1, dev, p) by {
-                if t1.devices.contains_key(dev) {
-                    assert(!domain_of(t1, t1.devices[dev], p));
-                }
-                if t2.devices.contains_key(dev) {
-                    assert(!domain_of(t2, t2.devices[dev], p));
-                }
-            }
-            assert forall|r: IrqRoute| r.target.partition == p implies (
-            #[trigger] t2.routes.contains(r) == t1.routes.contains(r)) by {
-                assert(s2.routes.contains(r) == s1.routes.contains(r));
-            }
-        },
+        Call::CreatePartition { .. } => lemma_effect_create(s1, s2, p, cpu, call, out, len),
+        Call::DeletePartition { .. } => lemma_effect_delete_partition(
+            s1,
+            s2,
+            p,
+            cpu,
+            call,
+            out,
+            len,
+        ),
         Call::SetProperty { .. }
         | Call::SetMsrPolicy { .. }
         | Call::SetHypercallPolicy { .. }
-        | Call::FinalizePartition { .. } => {
-            lemma_view_with_partition(s1, s2, p, t1.partitions[p], t2.partitions[p]);
+        | Call::FinalizePartition { .. } => lemma_effect_partition(s1, s2, p, cpu, call, out, len),
+        Call::CreateVp { .. } | Call::SetVpCpuid { .. } | Call::AssertInterrupt { .. } => {
+            lemma_effect_vp(s1, s2, p, cpu, call, out, len)
         },
-        Call::CreateVp { vp, .. }
-        | Call::SetVpCpuid { vp, .. }
-        | Call::AssertInterrupt { vp, .. } => {
-            assert(s2.vp(vp) == s1.vp(vp));
-            lemma_view_with_vp(s1, s2, p, vp, t1.vp(vp));
-        },
-        Call::DeleteVp { vp } => {
-            let (u1, u2) = (
-                s1.with_partition(p, t1.partitions[p]),
-                s2.with_partition(p, t2.partitions[p]),
-            );
-            lemma_view_with_partition(s1, s2, p, t1.partitions[p], t2.partitions[p]);
-            assert forall|r: IrqRoute| r.target.partition == p implies (
-            #[trigger] t2.routes.contains(r) == t1.routes.contains(r)) by {
-                assert(u2.routes.contains(r) == u1.routes.contains(r));
-            }
-            assert forall|c: CpuId| #[trigger] runs_vp_of(t2, c, p) == runs_vp_of(t1, c, p) by {
-                assert(runs_vp_of(u2, c, p) == runs_vp_of(u1, c, p));
-            }
-            assert forall|c: CpuId| #[trigger] runs_vp_of(t1, c, p) implies t2.cpus[c].mode
-                == t1.cpus[c].mode by {
-                assert(runs_vp_of(u1, c, p));
-            }
-            assert forall|d: DomainId| #[trigger] domain_of(t2, d, p) == domain_of(t1, d, p) by {
-                assert(domain_of(u2, d, p) == domain_of(u1, d, p));
-            }
-            assert forall|d: DomainId| #[trigger] domain_of(t1, d, p) implies t2.domains[d]
-                == t1.domains[d] by {
-                assert(domain_of(u1, d, p));
-            }
-            assert forall|dev: DeviceId| #[trigger]
-                device_of(t2, dev, p) == device_of(t1, dev, p) by {
-                assert(device_of(u2, dev, p) == device_of(u1, dev, p));
-            }
-            assert forall|dev: DeviceId| #[trigger] device_of(t1, dev, p) implies t2.devices[dev]
-                == t1.devices[dev] by {
-                assert(device_of(u1, dev, p));
-            }
-        },
+        Call::DeleteVp { .. } => lemma_effect_delete_vp(s1, s2, p, cpu, call, out, len),
         Call::DispatchVp { .. } => lemma_observed_dispatch(s1, s2, p, cpu, call, out, len),
-        Call::SetVpState { vp, regs, activity } => {
-            assert(s2.vp(vp) == s1.vp(vp));
-            let (u1, u2) = (s1.with_vp(vp, t1.vp(vp)), s2.with_vp(vp, t2.vp(vp)));
-            lemma_view_with_vp(s1, s2, p, vp, t1.vp(vp));
-            if regs.contains_key(crate::hypercall::vp::tsc_register()) || !regs.dom().disjoint(
-                crate::hypercall::vp::page_registers(),
-            ) {
-                assert(t1.partitions =~= u1.partitions.insert(p, t1.partitions[p]));
-                assert(t2.partitions =~= u2.partitions.insert(p, t2.partitions[p]));
-                lemma_view_with_partition(u1, u2, p, t1.partitions[p], t2.partitions[p]);
-            }
-        },
+        Call::SetVpState { .. } => lemma_effect_set_vp_state(s1, s2, p, cpu, call, out, len),
         _ => {},
     }
 }

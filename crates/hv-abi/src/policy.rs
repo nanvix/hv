@@ -14,10 +14,11 @@
 //!   such as for the Hyper-V leaves of OpenVMM's emulator.
 //!   Elsewhere, an entry may set only the features that `GET_SUPPORTED_CPUID` reports: the bits
 //!   that [`feature_bits`] names, leaf 0Dh's XSAVE components, and leaf 8000_0008h's address
-//!   widths, which it may narrow but not widen. Its other bits are the VMM's: the vendor, the
-//!   signature, the topology and APIC IDs, the caches, and the brand. A new VP's table is empty,
-//!   so it reports no features, and hv checks register values against it: a VMM sets a VP's
-//!   CPUID before its registers.
+//!   widths, which it may narrow but not widen. A stage B partition's entries may also set the
+//!   features of hv's own local APIC ([`LEAF_1_APIC`]). An entry's other bits are the VMM's: the
+//!   vendor, the signature, the topology and APIC IDs, the caches, and the brand. A new VP's table
+//!   is empty, so it reports no features, and hv checks register values against it: a VMM sets a
+//!   VP's CPUID before its registers.
 //! - **MSRs** are per partition: hv handles a child's accesses to the MSRs in its partition's
 //!   policy, natively or through an exit to hv, and the others exit to the VMM, but for the
 //!   accesses that a child makes natively in v0. hv can handle [`HANDLEABLE_MSRS`]: those whose
@@ -57,11 +58,12 @@ impl CallCode {
     /// the same leaf, subleaf, and flags), `INVALID_PARTITION_ID` (not a child),
     /// `INVALID_PARTITION_STATE` (finalized), `INVALID_VP_INDEX`, `CPUID_FEATURE_VALIDATION_ERROR`
     /// (an entry outside the hypervisor range sets a feature bit, as [`feature_bits`] names them,
-    /// that `GET_SUPPORTED_CPUID` reports clear, widens leaf 8000_0008h's address widths, or
-    /// doesn't name its subleaf in leaf 7), `CPUID_XSAVE_FEATURE_VALIDATION_ERROR` (the same for
-    /// leaf 0Dh, whose rules [`XSAVE_COMPONENTS`] gives, or a table, once the entries are merged
-    /// into it, that reports protection keys, CPUID.(07H,0):ECX.PKU, without XSAVE's PKRU
-    /// component, which hv's world switch then wouldn't save), or `INSUFFICIENT_MEMORY`.
+    /// that `GET_SUPPORTED_CPUID` reports clear, but for [`LEAF_1_APIC`]'s in a stage B partition,
+    /// widens leaf 8000_0008h's address widths, or doesn't name its subleaf in leaf 7),
+    /// `CPUID_XSAVE_FEATURE_VALIDATION_ERROR` (the same for leaf 0Dh, whose rules
+    /// [`XSAVE_COMPONENTS`] gives, or a table, once the entries are merged into it, that reports
+    /// protection keys, CPUID.(07H,0):ECX.PKU, without XSAVE's PKRU component, which hv's world
+    /// switch then wouldn't save), or `INSUFFICIENT_MEMORY`.
     pub const SET_VP_CPUID: Self = Self(0x0402);
     /// [`MsrPolicyHeader`], then `count` [`MsrRange`]s. Replaces the MSR policy of a child in
     /// setup with the MSRs in the ranges. In v0, the policy decides only for the accesses that
@@ -527,8 +529,8 @@ pub const XSAVE_COMPONENTS: u64 = 0x2e7;
 /// The feature bits of CPUID leaf `leaf` and subleaf `subleaf`, by register (EAX, EBX, ECX, EDX).
 /// `SET_VP_CPUID` refuses an entry that sets one that `GET_SUPPORTED_CPUID` reports clear for the
 /// entry's subleaf, or for subleaf 0 if the entry answers every subleaf, which an entry for leaf 7
-/// can't. The leaves that the constants above don't list have none, leaf 0Dh included, which
-/// [`XSAVE_COMPONENTS`] covers.
+/// can't, but for [`LEAF_1_APIC`]'s in a stage B partition. The leaves that the constants above
+/// don't list have none, leaf 0Dh included, which [`XSAVE_COMPONENTS`] covers.
 pub const fn feature_bits(leaf: u32, subleaf: u32) -> [u32; 4] {
     match leaf {
         0x1 => LEAF_1_FEATURES,
@@ -544,8 +546,16 @@ pub const fn feature_bits(leaf: u32, subleaf: u32) -> [u32; 4] {
 /// Leaf 1's features that hv offers a child, by register: the instruction-set extensions, PCID,
 /// x2APIC and the APIC, MTRRs, PAT, and machine checks, but not the debug store, MONITOR and
 /// MWAIT, VMX, SMX, the power and thermal controls, the performance capabilities, direct cache
-/// access, or the TSC deadline.
+/// access, or the TSC deadline, which only hv's own local APIC has ([`LEAF_1_APIC`]).
 pub const LEAF_1_OFFERED: [u32; 4] = [0, 0, 0x76fa_3203, 0x1f8b_fbff];
+
+/// Leaf 1's features of hv's own local APIC for children (stage B,
+/// [`Features::APIC`](super::discovery::Features::APIC)), by register: its timer's TSC-deadline
+/// mode (ECX bit 24). `GET_SUPPORTED_CPUID` never reports them, since they aren't the CPU's, but
+/// `SET_VP_CPUID` takes them in a stage B partition's entries, on every host, AMD hosts that lack
+/// them included, and refuses them in a stage A partition's, whose VMM keeps the VPs' APICs
+/// (docs/abi.md, "Stage B").
+pub const LEAF_1_APIC: [u32; 4] = [0, 0, 1 << 24, 0];
 
 /// Leaf 7's features that hv offers a child in subleaf 0: the instruction-set extensions,
 /// FSGSBASE, SMEP, SMAP, UMIP, PKU, LA57, RDPID, the speculation controls of `IA32_SPEC_CTRL`
@@ -615,6 +625,17 @@ const _: () = {
             word += 1;
         }
         i += 1;
+    }
+};
+
+// The features of hv's own local APIC are feature bits of leaf 1 that hv doesn't offer otherwise:
+// `GET_SUPPORTED_CPUID` never reports them.
+const _: () = {
+    let mut word = 0;
+    while word < 4 {
+        assert!(LEAF_1_APIC[word] & !LEAF_1_FEATURES[word] == 0);
+        assert!(LEAF_1_APIC[word] & LEAF_1_OFFERED[word] == 0);
+        word += 1;
     }
 };
 

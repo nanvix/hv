@@ -404,7 +404,9 @@ fn hold_sse(area: &mut XsaveArea)
 }
 
 /// Sets XMM register `k` in the XSAVE area of the VP whose record is `rec` to `value`, with SSE's
-/// state in XSTATE_BV (`hold_sse`).
+/// state in XSTATE_BV (`hold_sse`). It has a solver of its own: in the module's, its cost moved
+/// with changes elsewhere in the crate, to about half of rlimit 10 under some seeds (#2611).
+#[verifier::spinoff_prover]
 fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usize, value: u128)
     requires
         old(rec).areas::<M>(),
@@ -986,7 +988,11 @@ fn write_origin<B: ControlBlock>(rec: &mut Record<B>, value: u128)
 /// whose record is `rec` and whose XSAVE components are `features`, to `value`, which it may hold.
 /// The record stays one that any CPU may load. A write of a stage B VP's pending interruption
 /// clears its PIC origin (hv-partition's `ports::spec::set_regs`), and a write of the origin
-/// marks only an external interrupt from vector 16 the PIC's (`ports::spec::marked`).
+/// marks only an external interrupt from vector 16 the PIC's (`ports::spec::marked`). A write of a
+/// register that v0 knows may change the VP's paging state without the invalidation that the
+/// guest's own change would bring, so it leaves no CPU whose translations under the VP's tag are
+/// current for it (`Record::last_cpu`), which the VP's next dispatch then flushes; the origin, hv's
+/// own register, is no paging state.
 pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
@@ -1009,6 +1015,8 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
+        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        known_register(n as nat) ==> final(rec).last_cpu is None,
         agrees(
             Vp {
                 regs: if known_register(n as nat) {
@@ -1069,7 +1077,9 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 }
 
 /// Makes VP `vp`, whose record is `rec` and whose XSAVE components are `features`, active, as
-/// writing its internal activity state does. The record stays one that any CPU may load.
+/// writing its internal activity state does. The record stays one that any CPU may load, with no
+/// CPU whose translations under the VP's tag are current for it (`Record::last_cpu`), as `set`
+/// leaves it.
 pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
@@ -1085,6 +1095,8 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
+        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        final(rec).last_cpu is None,
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
         table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
         xstate_ok(*old(rec)) ==> xstate_ok(*final(rec)),

@@ -68,11 +68,14 @@ env:
   VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke smp-smoke-smt-on smp-smoke-smt-no-level vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt vmx-root-payloads-smt-on root-dma-isolation exception-ud' }}
   SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-dma-isolation exception-ud' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
-  # their first clean day on main makes them count (docs/ci.md records the date).
-  NONBLOCKING: svm-guest root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart svm-root-smoke svm-child-smoke svm-root-azurelinux svm-root-payloads svm-root-dma-isolation svm-child-azurelinux exception-ud smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on
+  # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke
+  # stays while #2130 watches its #DB delivery loop.
+  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, and children-4x boot
   # minimal Linux children, and wait longer under KVM (kvm-timeout-secs). child-linux-hv1 stays
-  # non-blocking while one runner model's slow exits keep its child from coming up (docs/ci.md).
+  # non-blocking while one runner model's slow exits keep its child from coming up, and
+  # child-linux-smp while its child's slowdown and RCU stall on that model are open (#2715;
+  # docs/ci.md).
   # child-azurelinux, whose UEFI firmware the hosted runners' nesting slows past its watchdog
   # (docs/ci.md), stays out: a dispatch can name it.
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart' }}

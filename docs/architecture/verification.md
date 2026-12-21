@@ -281,13 +281,21 @@ hv reuses only after the retire protocol has purged it from every CPU, as for an
 T4's clause, that VPID tags are reused only after every CPU has invalidated them, holds for VPIDs. hv-virt's
 `Processor::linear` tracks the VP tags under which each CPU may cache guest-linear translations, as `cached` tracks
 nested roots, and hv-hwspec's `vpids_within` lemmas tie it to VMX's combined mappings. hv-vp's dispatch is proven to
-enter a VP with its tag dropped from `linear` wherever the flush rule finds the VP stale, the VPID formula to give
-no two VPs of a partition the same VPID, and CreateVp to build each VP's record current on no CPU, and with its
-formula's VPID once it's told that VPs take VPIDs of their own (under VMX, the backend's constant tells it so, by
-construction); that the VP keeps that VPID for its life is tested and argued, not proven (#2584). That the rule
-catches every VP whose translations on the CPU under its tag aren't its own and current is argued, not proven: it
-relates each CPU's translations to every VP's record, which needs a per-CPU ghost record kept through the slots'
-run-owner protocol, and a mistake there could only confuse one partition's VPs about their own memory
+enter a VP with its tag dropped from `linear` wherever the flush rule finds the VP stale, and the VP directory to
+keep each VP's VPID for its life, the formula's, which no other VP of its partition has, once the directory is told
+that VPs take VPIDs of their own (under VMX, the backend's constant tells it so, by construction): CreateVp gives a
+new VP its slot's VPID and a record that's current on no CPU, and the slots' run-owner protocol parks and hands out
+a VP's state only under that VPID, which a dispatch's run keeps from each of its entries to the next and asserts of
+each entry. The setters of a VP's registers, its XSAVE state and its activity are proven to leave its record current
+on no CPU, so that its next dispatch on any CPU flushes its VPID, but for a write of hv's own PIC-origin register,
+which changes no paging state; the VP's other writes from outside reach no paging state either: its TSC sets its
+partition's offset, its partition's page MSRs are the partition's, and a stage B VP's APIC registers are its virtual
+local APIC's. That the rule catches every VP whose translations on the CPU under its tag aren't its own and current
+is argued, not proven, and stays so: no model names which VP's entries cached what; a per-CPU ghost record that did,
+kept through the slots' run-owner protocol against every VP's record, would cost far more than it proves, and would
+still leave the glue's part between dispatches as a premise; and the hardware model leaves a guest's linear mappings
+to the guest, so no proof could show translations current. A mistake there could only confuse one partition's VPs
+about their own memory
 ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
 
 VT-d units walk hv's tables while hv changes them, so the IOMMU's cache invariant holds after every individual table

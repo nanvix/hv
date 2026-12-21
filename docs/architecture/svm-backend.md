@@ -123,7 +123,7 @@ new model for the owner to approve, and they went to the owner as one item (orch
     APM leaves some outcomes open, such as writes to CR0's reserved bits, and hv refuses those, a reading for the
     owner.
 11. **Speculation controls** (§3.1.7, §3.2.9, §7.6.4, and §15.37, with Vol. 3's CPUID 8000_0008h and 8000_0021h),
-    in `hv_hwspec::svm::predict`, for one hardware thread, since SMT is off
+    in `hv_hwspec::svm::predict`, for one hardware thread, since SMT is off by default
     ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). The model states which
     earlier branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later indirect one, including
     under SPEC_CTRL virtualization's OR of the host's and the guest's registers. The earlier branch may be of any kind,
@@ -210,10 +210,10 @@ debug-exit port with success and the log lines that its layer's owner names appe
      included. They run under WHPX on the AMD development host, with their results recorded: TCG lacks XSAVEC and
      XSAVES, without which hv runs no child through DispatchVp, since it switches a child's XSAVE state in the
      compacted format that the ABI's VP state uses, and switches IA32_XSS (orchestrator, 2026-12-05, provisionally).
-     The KVM lane's AMD jobs run `svm-root-payloads`, which boots no Linux, in their default list, non-blocking while
-     it's new there (#2152), and `svm-child-azurelinux` in their image list, non-blocking because its firmware's DXE
-     stack overflowed with hv's dev build on one runner model in the manual trial run before it joined (#2553). Its
-     VMX twin, `child-azurelinux`, stays off the Intel jobs' list, since its firmware fails in DXE there
+     The KVM lane's AMD jobs run `svm-root-payloads`, which boots no Linux, in their default list (#2152), blocking
+     since 2026-12-21 (#2706), and `svm-child-azurelinux` in their image list, non-blocking because its firmware's
+     DXE stack overflowed with hv's dev build on one runner model in the manual trial run before it joined (#2553).
+     Its VMX twin, `child-azurelinux`, stays off the Intel jobs' list, since its firmware fails in DXE there
      ([CI](../ci.md#the-kvm-lane)). The others haven't run there yet, though their Linux root gets its timer there
      since #2144.
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush

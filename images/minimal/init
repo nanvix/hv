@@ -10,6 +10,12 @@
 #   hv_minimal.hv1       the child has the HV#1 interface: before the marker,
 #                        init reports what it sees of the interface's VP index
 #                        and clocks, and checks them (hv1 below)
+#   hv_minimal.stageb    the child runs in stage B, hv's own local APICs:
+#                        before the marker, init checks that its CPUs have the
+#                        TSC-deadline timer and, without hv1, tick on it
+#                        (stageb below)
+#   hv_minimal.hold=S    wait S seconds before the marker, or the failure, so
+#                        that children started together all run at once
 #   hv_minimal.poweroff  power off after the marker, or the failure, instead
 #                        of running a shell, so that the VMM exits
 /bin/busybox --install -s /bin
@@ -21,11 +27,15 @@ echo "hv-minimal: kernel $(uname -r), cpus $online"
 
 cpus=
 hv1=
+stageb=
+hold=
 poweroff=
 for word in $(cat /proc/cmdline); do
     case $word in
     hv_minimal.cpus=*) cpus=${word#*=} ;;
     hv_minimal.hv1) hv1=1 ;;
+    hv_minimal.stageb) stageb=1 ;;
+    hv_minimal.hold=*) hold=${word#*=} ;;
     hv_minimal.poweroff) poweroff=1 ;;
     esac
 done
@@ -169,13 +179,56 @@ hv1() {
     echo "hv-minimal: hv1: no unstable or skewed clock"
 }
 
+# stageb: that the child runs in stage B, where hv keeps its CPUs' local APICs.
+# OpenVMM's CPUID reports the TSC-deadline timer only to a stage B partition,
+# and TSC-deadline mode is the only timer mode of hv's local APICs, so each CPU
+# must have the timer, and its clockevent device must be the local APIC's in
+# that mode, lapic-deadline. With the HV#1 interface, Linux ticks on its
+# synthetic timers instead (hv1 below), so then only the CPUID flag tells. The
+# clockevent check takes the online CPUs, as the flag's count does, since an
+# offline CPU's clockevent is empty. It prints what it found, with the kernel's
+# lines about the TSC-deadline timer, and HV_MINIMAL_FAIL and why if either
+# check fails.
+stageb() {
+    deadline=$(grep -c -w tsc_deadline_timer /proc/cpuinfo)
+    devices=
+    wrong=
+    if [ -z "$hv1" ]; then
+        for cpu in /sys/devices/system/cpu/cpu[0-9]*; do
+            # The boot CPU may have no online file: it's online.
+            [ "$(cat "$cpu/online" 2>/dev/null)" = 0 ] && continue
+            clockevent=clockevent${cpu##*cpu}
+            device=$(cat "/sys/devices/system/clockevents/$clockevent/current_device")
+            devices="$devices $clockevent $device"
+            [ "$device" = lapic-deadline ] || wrong="$clockevent's device is $device"
+        done
+    fi
+    echo "hv-minimal: stageb: tsc_deadline_timer on $deadline of $count CPUs," \
+        "clockevents:${devices:- not checked, with hv1}"
+    # Never a line with a frequency, or cycles, which give one.
+    dmesg | grep -i -e 'tsc.deadline' | grep -v -i -e hz -e frequency -e cycles |
+        sed 's/^/hv-minimal: stageb: kernel: /'
+    [ "$deadline" = "$count" ] ||
+        { echo "HV_MINIMAL_FAIL: stageb: $deadline of $count CPUs have the TSC-deadline timer"; return 1; }
+    [ -z "$wrong" ] ||
+        { echo "HV_MINIMAL_FAIL: stageb: $wrong, not lapic-deadline"; return 1; }
+}
+
+if [ -n "$hold" ]; then
+    sleep "$hold"
+fi
 count=$(grep -c '^processor' /proc/cpuinfo)
 if [ -n "$cpus" ] && [ "$count" != "$cpus" ]; then
     echo "HV_MINIMAL_FAIL: $count CPUs online ($online), expected $cpus"
-elif [ -z "$hv1" ] || hv1; then
+elif { [ -z "$stageb" ] || stageb; } && { [ -z "$hv1" ] || hv1; }; then
     echo HV_MINIMAL_SHELL_READY
 fi
 if [ -n "$poweroff" ]; then
+    # poweroff -f doesn't wait for the console, so output still queued for the
+    # UART, the marker among it, would be lost when the child runs fast. Closing
+    # the console waits for it: a serial port's last close waits until the UART
+    # has sent everything.
+    exec </dev/null >/dev/null 2>&1
     poweroff -f
 fi
 exec setsid cttyhack sh

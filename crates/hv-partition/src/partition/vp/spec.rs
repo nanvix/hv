@@ -2,12 +2,12 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::register::register_name as name;
-use hv_spec::env::runs_settle;
+use hv_spec::env::{runs_lag, runs_settle};
 use hv_spec::exit::time::{tsc_page_gfn, tsc_page_mapped};
 use hv_spec::exit::{page_gfn, page_mapped};
 use hv_spec::hypercall::Call;
 use hv_spec::hypercall::vp::{
-    cpuid_allowed, kept_register, page_registers, read_regs, tsc_register,
+    cpuid_allowed_in, kept_register, page_registers, read_regs, tsc_register,
 };
 use hv_spec::prim::{CpuId, Frame, RegId, Regs, VpRef};
 use hv_spec::state::{Activity, CpuidKey, FrameState, Partition, Phase, State, Vp};
@@ -91,21 +91,22 @@ pub open spec fn create_vp_reason(
 }
 
 /// The reason that hv gives for a SetVpCpuid whose `entries`, from the `k`-th on, hold one that it
-/// refuses: CpuidXsave if the first such entry is for leaf 0Dh, and Cpuid otherwise. With none,
-/// it's CpuidXsave, for a merged table that wouldn't keep the VP's PKRU (hv-spec's `pkru_saved`).
-/// It depends only on the call's entries, in their order (T6).
-pub open spec fn cpuid_reason(entries: Seq<CpuidEntry>, k: nat) -> Reason
+/// refuses in a partition of stage `apic` (hv-spec's `cpuid_allowed_in`): CpuidXsave if the first
+/// such entry is for leaf 0Dh, and Cpuid otherwise. With none, it's CpuidXsave, for a merged table
+/// that wouldn't keep the VP's PKRU (hv-spec's `pkru_saved`). It depends only on the call's
+/// entries, in their order, and the partition's stage (T6).
+pub open spec fn cpuid_reason(apic: bool, entries: Seq<CpuidEntry>, k: nat) -> Reason
     decreases entries.len() - k,
 {
     if k < entries.len() {
-        if !cpuid_allowed(entries[k as int]@.0, entries[k as int]@.1) {
+        if !cpuid_allowed_in(apic, entries[k as int]@.0, entries[k as int]@.1) {
             if entries[k as int]@.0.leaf == 0xd {
                 Reason::CpuidXsave
             } else {
                 Reason::Cpuid
             }
         } else {
-            cpuid_reason(entries, k + 1)
+            cpuid_reason(apic, entries, k + 1)
         }
     } else {
         Reason::CpuidXsave
@@ -115,12 +116,15 @@ pub open spec fn cpuid_reason(entries: Seq<CpuidEntry>, k: nat) -> Reason
 /// A call that needs VP `v` idle found it running on a CPU other than `me`, the caller's: it takes
 /// effect in `lin`, `pre` once that CPU's dispatch ran the VP, where `v` is a child's VP that
 /// isn't idle. The lock holder's view stays `pre`, since dispatches are invisible from inside the
-/// lock.
+/// lock, and lags behind `lin` only in the VPs that other CPUs run (`runs_lag`), so other CPUs'
+/// runs also reach `pre` from `lin`, as T7's last step has them (hv-spec's
+/// `env::proofs::reverse::lemma_runs_lag`).
 pub open spec fn hold_failed(pre: State, lin: State, v: VpRef, me: CpuId) -> bool {
     &&& lin.is_child(v.partition)
     &&& lin.has_vp(v)
     &&& !(lin.vp(v).run is Idle)
     &&& runs_settle(pre, lin, me)
+    &&& runs_lag(pre, lin, me)
 }
 
 /// The register names in `names`.

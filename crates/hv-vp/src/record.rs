@@ -61,7 +61,8 @@ pub struct Record<B> {
     /// The CPU that ran the VP last, while the translations that it may hold for the VP under the
     /// VP's tag stay current: none once the VP's registers or state are set from outside, which
     /// can change its paging state without the invalidation that the guest's own change would
-    /// bring (`dispatch`).
+    /// bring (`dispatch`), as the setters' contracts say (`vps::regs::set`, `regs::activate`,
+    /// `vps::xsave::set_state`).
     pub last_cpu: Option<u64>,
     /// The VP's run page in the root's memory, by page number: its control page, then its
     /// register page. It never changes.

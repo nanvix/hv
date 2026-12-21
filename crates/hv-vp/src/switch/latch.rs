@@ -17,7 +17,7 @@ use vstd::prelude::*;
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::mode::init;
 use hv_hwspec::lapic::timer::deadline_after;
-use hv_spec::abi::apic::{APIC_IRR0, apic_names, apic_of, init_regs, regs_of, vlapic_events};
+use hv_spec::abi::apic::{APIC_IRR0, apic_names, apic_of, init_regs, regs_of};
 use hv_spec::abi::reg;
 use hv_spec::abi::xsave::table_result;
 use hv_spec::exit::{
@@ -29,12 +29,12 @@ use hv_spec::prim::{ROOT, RegId, Regs, VpRef};
 use hv_spec::state::{Event, State, Vp};
 use hv_virt::block::ControlBlock;
 
+use super::stage_b::side::lemma_apic_of_b;
 use crate::apic::history::LocalView;
 use crate::apic::latch::proofs::{lemma_latch_fields, lemma_started};
 use crate::apic::latch::spec::{applied, init_side, sipi_side, started};
 use crate::apic::plan::spec::tied_view;
-use crate::apic::regs::spec::reads_side;
-use crate::apic::state::model::{lemma_apic_of, vlapic_wf};
+use crate::apic::state::model::vlapic_wf;
 use crate::apic::{Local, tied, view_of};
 use crate::child::Latched;
 use crate::record::Record;
@@ -210,12 +210,8 @@ proof fn lemma_init_b<B: ControlBlock>(
         lemma_written_over(mid, w, pic);
         lemma_side_above(apic);
         lemma_init_over(h, x, cpuid_result(s, v, 1, 0).0);
-        assert(vlapic_events(vp.events) =~= vlapic_events(apic.events));
-        assert(reads_side(vp.regs, apic)) by {
-            broadcast use vstd::set_lib::range_set_properties;
-
-        }
-        lemma_apic_of(vp, apic);
+        lemma_apic_of_b(rec, apic, pic);
+        assert(apic_of(vp) == apic_of(rec.view_b(apic, pic)));
         lemma_init_written(vp, apic);
         assert(init_applied(s, v).regs =~= target.regs);
         assert(init_applied(s, v).events =~= target.events);
