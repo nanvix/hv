@@ -66,7 +66,7 @@ worker then drives the traits in this order:
 | Step | Trait (method) | What `virt_hv` does | hv mechanism |
 |---|---|---|---|
 | 1 | `Hypervisor::new_partition` | Rejects isolation and VTL2; reads the CPUID that hv supports; creates the partition | `GetSupportedCpuid`, `CreatePartition` |
-| 2 | `ProtoPartition::build` | Merges hv's CPUID, the VMM's overrides, and the topology leaves; derives `PartitionCapabilities`; pushes each VP's CPUID; creates the VPs and their run pages; finalizes | `SetVpCpuid`, `CreateVp`, `FinalizePartition` |
+| 2 | `ProtoPartition::build` | Merges hv's CPUID, the VMM's overrides, and the topology leaves; derives `PartitionCapabilities`; pushes each VP's CPUID; creates the VPs and their run pages, and in stage B sets each VP's `InitialApicId` and, where the topology enables x2APIC at reset, its `ApicBase`; finalizes | `SetVpCpuid`, `CreateVp`, `SetVpRegisters`, `FinalizePartition` |
 | 3 | `PartitionMemoryMap::map_range` / `unmap_range` | Maps the VMM's guest-RAM mappings into the child | hvdrv pins; `MapGpaPages`, `UnmapGpaPages` |
 | 4 | `BindProcessor::bind` | Runs on the VP's own thread; installs the kick signal handler | none |
 | 5 | `Processor::run_vp` | The dispatch loop: APIC scan, event injection, dispatch, exit handling | `DispatchVp`, the run page |
@@ -370,7 +370,7 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
 | `DeleteVp` | partition, VP index | none | dropping the partition |
 | `DispatchVp` | partition, VP index (fast call from hvdrv, on the current CPU) | exit for the VMM, or interrupted | `Processor::run_vp` |
 | `GetVpRegisters` | partition, VP index, a count of register names (at most 256) | 128-bit values | `AccessVpState`, INIT |
-| `SetVpRegisters` | partition, VP index, a count of names and values (at most 127) | none | `AccessVpState`, INIT, the TPR |
+| `SetVpRegisters` | partition, VP index, a count of names and values (at most 127) | none | `AccessVpState`, INIT, the TPR; in stage B, `ProtoPartition::build` for `InitialApicId` and `ApicBase` |
 | `GetVpState` | partition, VP index, state type, buffer | the state | `AccessVpState::xsave`; `apic` in stage B |
 | `SetVpState` | partition, VP index, state type, the state | none | `AccessVpState::set_xsave`; `set_apic` in stage B |
 | `TranslateGva` | partition, VP index, GVA, checks (read, write, execute; privilege) | result code, GPA | optional (§10) |
