@@ -133,6 +133,8 @@ pull request's body links the run on its head.
 | `openvmm_resources`, with its `virt_hv` feature | `HvResolver`, which makes `virt_hv`'s backend from an `HvHandle` | Yes | Yes |
 | `hypervisor_resources` | `HvHandle`, the backend's resource | Yes | Yes |
 | `hv1_emulator`, `hv1_hypercall` | Changes for `virt_hv`, such as the floor on the periods of periodic synthetic timers | No | Yes |
+| `virt`, `membacking` | The contract of `PartitionMemoryMap`, which `virt_hv` implements and `membacking` calls | No | Yes |
+| `virt_support_apic` | The local APICs that `virt_hv` emulates | No | Yes |
 
 The hv code of `openvmm_hypervisors` and `openvmm_resources` builds only on Linux with their `virt_hv` features, which
 the `openvmm` binary's `virt_hv` feature turns on, and only for x86_64 guests on an x86_64 host (`guest_arch` and
@@ -142,8 +144,11 @@ commit that hv pins, so this run is the check of a fork pull request that change
 the backend, such as its `hv:` parameters. Clippy and rustdoc check the first four crates in one build with those
 features, as the binary's `virt_hv` feature turns them on, but without the binary's default features. `virt_hv`'s
 tests build with `hv1_emulator`'s and `hv1_hypercall`'s, without those features, and the next three crates' tests
-build apart, with them. The fork's own `hv-virt-hv.yml` runs these steps, but without the three crates that select
-and configure `virt_hv`, on its pull requests if its workflows come back.
+build apart, with them. `virt`, `virt_support_apic` and `membacking` have no features, and their tests build apart
+too, so that `membacking`'s dependencies don't change the features of `virt_hv`'s; on the x86_64 runner, their x86_64
+and Unix code builds, as in the `openvmm` binary. The fork's own `hv-virt-hv.yml` runs these steps, but without the
+three crates that select and configure `virt_hv` and the three shared ones, on its pull requests if its workflows come
+back.
 
 A second job, `openvmm_windows`, runs `cargo check --locked --target x86_64-pc-windows-msvc -p openvmm`
 on a Windows runner (`windows-2025`) with the toolchain and protoc that `tools/versions.toml` pins
