@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_partition::ports::interrupt::finalized::settles;
 use hv_partition::ports::interrupt::{Kind, Request as PortRequest};
 use hv_partition::ports::spec::stage_b;
 use hv_partition::ports::vps::Vps;
@@ -20,7 +21,7 @@ use hv_vlapic::vlapic::Destination;
 use vstd::prelude::*;
 use vstd::tokens::InstanceId;
 
-use super::{held_request, seen, settles, take, visit};
+use super::{held_request, seen, take, visit};
 use crate::apic::history::{LocalView, grows, keeps};
 use crate::apic::pin::{proofs as pin_proofs, spec::vmm};
 use crate::apic::regs::fold::lemma_side_regs;

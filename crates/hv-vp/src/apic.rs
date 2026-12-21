@@ -58,9 +58,10 @@
 //! dispatch's, FinalizePartition's, and DeleteVp's, may drop events: it marks the side dirty
 //! (`Local::dirty`), the dispatch's holds as they take the side, and `store` just before it
 //! releases it. Some holds mark it and then write nothing, so the bit is an upper bound. The VP
-//! port's holds of the side, its writes among them, mark the side with the port's mark instead,
-//! which clears the bit (`history::LocalHistory::clean`). While the side isn't dirty, its events
-//! keep the mark's, but a latched SIPI (`history::LocalHistory::kept`).
+//! port's holds of the side, its writes among them, mark the side with the port's mark instead
+//! (`history::LocalHistory::clean`), which clears the clock's flag, and all but the finalized
+//! scan's (`directory::slot::Slot::assert_at`) also clear the bit. While the side isn't dirty, its
+//! events keep the mark's, but a latched SIPI (`history::LocalHistory::kept`).
 //!
 //! The lock's invariant also ties the vLAPIC to the APIC side's pending events (`tied`): hv-spec's
 //! stage B VP derives the IRR and the pending NMI from its events, which also keep their sources,
@@ -151,8 +152,10 @@ pub struct Local {
     /// before it releases the side. A new side has it set, and some holds set it and then write
     /// nothing: a write access that faults, and a dispatch whose checks refuse its latches while
     /// its timer isn't due. So it's an upper bound. A hold that only reads and a sender's delivery
-    /// leave it, and the port's holds of the side, its writes among them, clear it as they mark
-    /// the side (`history::LocalHistory::clean`).
+    /// leave it. The port's holds of the side, its writes among them, clear it as they mark the side
+    /// (`history::LocalHistory::clean`), but the finalized scan's holds
+    /// (`directory::slot::Slot::assert_at`) mark the side and leave the bit: the lock needs it set
+    /// only while the clock is dirty, which the mark clears.
     pub dirty: bool,
 }
 

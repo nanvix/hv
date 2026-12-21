@@ -14,14 +14,17 @@ use super::{
     Shootdown,
 };
 use crate::ports::interrupt::FinalizedInterrupts;
+use crate::ports::interrupt::finalized::Scanned;
 
 verus! {
 
 pub enum Start<T> {
     Refused(Status),
     Setup { written: usize, post: Ghost<State>, answer: Ghost<Output> },
-    /// The receivers have been visited. This is not a single-state completion or an ABI reply.
-    Scanned { partition: u16, request: Request, out: Outcome, trace: Ghost<T> },
+    /// The receivers have been visited. This is not a single-state completion or an ABI reply: the
+    /// scan is a run of hv-spec's finalized call (`ports::interrupt::finalized::scanned`), which
+    /// refreshed the views of the VPs that it held (`ports::interrupt::finalized::refreshed`).
+    Scanned { partition: u16, request: Request, out: Outcome, scan: Ghost<T> },
 }
 
 impl<
@@ -32,24 +35,30 @@ impl<
     V: SetupInterrupts + FinalizedInterrupts,
 > Partitions<A, S, E, I, V> {
     /// Keep the table borrow through selection and delivery. Only setup has a single-state
-    /// reply; the finalized return needs the observations from this scan.
+    /// reply; the finalized return needs the observations from this scan, which changes only the
+    /// child's views: it refreshes the view of each VP that it held from what the hold left there,
+    /// so that a VP that a triple fault shut down keeps the events that the call gave it, as
+    /// hv-spec's `env::runs_settle` from the call's end needs (`env::shut_run`). The table then
+    /// refines `pre` with the child's new views.
     pub fn start_virtual_interrupt(
         &mut self,
         input: &Page,
         reply: &mut Page,
         cpu: u64,
         pre: Ghost<State>,
-    ) -> (r: Start<V::Trace>)
+    ) -> (r: Start<Scanned>)
         requires
             old(self).refines(pre@),
             pre@.cpus.contains_key(cpu as nat),
         ensures
             final(self).wf(),
             crate::partition::o1::call::kept(*final(self), *old(self)),
-            !(r is Setup) ==> *final(self) == *old(self),
+            r is Refused ==> *final(self) == *old(self),
             r matches Start::Setup { post, .. } ==> final(self).refines(post@),
-            r matches Start::Scanned { partition, request, out, trace }
-                ==> final(self).observed_interrupt(partition, request, trace@, out),
+            r matches Start::Scanned { partition, request, out, scan } ==> {
+                &&& old(self).scanned_interrupt(partition, request, scan@, out)
+                &&& final(self).refreshed_interrupt(*old(self), pre@, partition, scan@)
+            },
             super::spec::started(pre@, input@, r),
             super::spec::wrote(r, old(reply)@, final(reply)@),
     {
@@ -89,8 +98,12 @@ impl<
                     super::proofs::lemma_child(*self, pre@, p as nat);
                 }
                 let partition = i as u16;
-                let (out, trace) = self.vps.scan_interrupt(partition, cpu, q);
-                Start::Scanned { partition, request: q, out, trace }
+                let ghost before = *self;
+                let (out, scan) = self.vps.scan_interrupt(partition, cpu, q);
+                proof {
+                    super::proofs::lemma_refreshed(before, *self, pre@, p as nat, scan@);
+                }
+                Start::Scanned { partition, request: q, out, scan }
             },
         }
     }

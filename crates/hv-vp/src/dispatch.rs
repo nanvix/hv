@@ -107,8 +107,9 @@ pub enum Refusal {
 impl Binding {
     /// The CPU may hold guest-linear translations under the tag of the VP of key `key`, which last
     /// ran on `last_cpu`, that aren't current for the VP: a remote TLB flush marked the VP stale
-    /// (`marked`), or the VP ran elsewhere since, or its registers were set, or, under the shared
-    /// tag (`!own`), another VP ran on the CPU last. Under a tag of its own (`own`), the
+    /// (`marked`), or the VP ran elsewhere since, or its registers were set, which leaves its
+    /// `last_cpu` none (`vps::regs::set`, `regs::activate`, `vps::xsave::set_state`), or, under
+    /// the shared tag (`!own`), another VP ran on the CPU last. Under a tag of its own (`own`), the
     /// guest-linear translations that other VPs cached on the CPU since are none that the VP can
     /// use: none of its partition's VPs has the tag, and another partition's carry that partition's
     /// nested root. That needs a tag that no other VP of the partition has; that stays the VP's for
@@ -125,9 +126,8 @@ impl Binding {
     /// `vps::regs::build` gives a new VP its slot's tag and a record whose `last_cpu` is none; and
     /// the slots' run-owner protocol parks and hands out a VP's record only under its slot's tag
     /// (`directory::Records::parked`), which DispatchVp's run keeps through each iteration of its
-    /// loop (`record::Record::keeps_areas`), so a VP keeps its tag for its life. Within one
-    /// iteration, that the entry runs under the tag rests on hv-virt's specs of the block's setters
-    /// between, which no assertion checks.
+    /// loop (`record::Record::keeps_areas`) and asserts of each entry (`child::enter_planned`), so a
+    /// VP keeps its tag for its life, and runs under it at each entry.
     pub fn stale(&self, key: u64, last_cpu: Option<u64>, marked: bool, own: bool) -> (s: bool)
         ensures
             s == (marked || !(last_cpu == Some(self.cpu) && (own || self.last == Some(key)))),
@@ -232,21 +232,30 @@ fn run_page_deadline<B: ControlBlock, H: Host<B>>(
 /// The CR8 that the register page and the exit message show as a dispatch of the VP whose record
 /// is `rec` returns: a stage B VP's TPR's class, which its APIC side on the dispatch's bus `bus`
 /// holds, read in one hold of its lock that only reads (`apic::regs::cr8`), with the history's
-/// entry for the side that it read and the history's instance, and otherwise, or for a slot that
-/// holds no side, the record's CR8. The record holds it once the dispatch writes it there
+/// entry for the side that it read, which is `last`'s, the last entry of the dispatch's holds of
+/// the side before it, if any, or a later one, and the history's instance; and otherwise, or for a
+/// slot that holds no side, the record's CR8. The record holds it once the dispatch writes it there
 /// (`Host::shown`).
 fn shown_cr8<B: ControlBlock, H: Host<B>>(
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     rec: &Record<B>,
+    Tracked(last): Tracked<&Option<LocalHistory::history>>,
 ) -> (r: (u8, Ghost<(LocalHistory::history, InstanceId)>))
+    requires
+        bus.of_side(*last),
     ensures
         rec.cr8 < 16 ==> r.0 < 16,
-        (Shown { rec: (Record { cr8: r.0, ..*rec }), seen: r.1@.0, inst: r.1@.1 }).ok(),
+        (Shown {
+            rec: (Record { cr8: r.0, ..*rec }),
+            seen: r.1@.0,
+            inst: r.1@.1,
+            last: *last,
+        }).ok(),
 {
     let ghost mut seen: (LocalHistory::history, InstanceId) = arbitrary();
     let cr8 = if rec.apic {
         let (lock, instance) = bus.local();
-        let (class, Tracked(entry)) = crate::apic::regs::cr8(lock, instance);
+        let (class, Tracked(entry)) = crate::apic::regs::cr8(lock, instance, Tracked(last));
         proof {
             seen = (entry, instance@.id());
         }
@@ -281,13 +290,16 @@ fn took_inputs<B: ControlBlock, H: Host<B>>(host: &mut H, called: &mut Ghost<boo
 /// software is still the VP's, which the host switched in from `pre` (`Host::enter`); a stage B VP
 /// that sleeps never has it switched in, and its record, `pre` but for its CR8, holds all of it. A
 /// stage B VP's record first takes the CR8 that `leave` or `publish` shows (`shown_cr8`,
-/// `Host::shown`); the host then switches the CPU back (`Host::leave`), or, without a switch, shows
-/// the record (`Host::publish`), hv checks the XSAVE area that the run wrote, a stage B VP that
-/// shut down has its APIC side left not halted (`apic::shut::unhalt`, `Host::unhalted`), and `cpu`
-/// clears the control block, so that the record parks again (`Record::parkable`). Returns the stop
-/// that the dispatch reports: `stop`, or a shutdown for an area that XRSTORS wouldn't take, unless
-/// `stop` is one that hv's fatal path takes. Its own function, so that `dispatch`'s proof doesn't
-/// carry these steps.
+/// `Host::shown`), read at or after `last`, the last entry of the side's history that the
+/// dispatch's holds of the side found or wrote before, its run's among them. The host then
+/// switches the CPU back (`Host::leave`), or, without a switch, shows the record
+/// (`Host::publish`), hv checks the XSAVE area that the run wrote, a stage B VP that shut down has
+/// its APIC side left not halted (`apic::shut::unhalt`, `Host::unhalted`), and `cpu` clears the
+/// control block, so that the record parks again (`Record::parkable`). Returns the stop that the
+/// dispatch reports: `stop`, or a shutdown for an area that XRSTORS wouldn't take, unless `stop` is
+/// one that hv's fatal path takes. Its own function, so that `dispatch`'s proof doesn't carry these
+/// steps.
+#[allow(clippy::too_many_arguments, reason = "the run's stop and switch, and its ghost facts")]
 fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
@@ -296,6 +308,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     stop: Stop,
     switched: bool,
     Ghost(pre): Ghost<Record<P::Block>>,
+    Tracked(last): Tracked<Option<LocalHistory::history>>,
 ) -> (r: Stop)
     requires
         old(rec).wf(),
@@ -308,6 +321,7 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         old(rec).limits == pre.limits,
         xcr0_ok(old(rec).xcr0, old(rec).limits.features),
         features_hosted(*old(rec)),
+        bus.of_side(last),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
@@ -320,10 +334,10 @@ fn finish_run<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     // A stage B VP's CR8 is the class of the TPR that its APIC side holds, which the guest's and
     // the VMM's writes of CR8 and the TPR reach rather than its record: the record takes it now,
     // after the run, for `leave` or `publish` to show (`Host::shown`).
-    let (cr8, Ghost(seen)) = shown_cr8::<P::Block, H>(bus, rec);
+    let (cr8, Ghost(seen)) = shown_cr8::<P::Block, H>(bus, rec, Tracked(&last));
     rec.cr8 = cr8;
     proof {
-        host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1 });
+        host.shown(Shown { rec: *rec, seen: seen.0, inst: seen.1, last });
     }
     if switched {
         host.leave(rec);
@@ -531,6 +545,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
     // Whether the dispatch had the host take the VMM's inputs (`took_inputs`).
     let mut called = Ghost(false);
     let ghost mut latched: Option<LatchRefused> = None;
+    // The last entry of the VP's APIC history that the dispatch's holds of the side found or wrote,
+    // which the run's holds then replace, and which the dispatch's read of the TPR's class comes at
+    // or after (`Host::shown`).
+    let mut last: Tracked<Option<LocalHistory::history>> = Tracked(None);
     let refusal = {
         let rec = claim.get_mut();
         if let Activity::Shutdown = rec.block.activity() {
@@ -587,6 +605,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
                                 }
                                 match hold.0 {
                                     Some(d) => {
+                                        let Tracked(entries) = hold.2;
+                                        last = Tracked(Some(entries.2));
                                         asleep =
                                         match d {
                                             Some(d) => stop_of(d),
@@ -694,10 +714,10 @@ pub fn dispatch<P: Processor, H: Host<P::Block, Memory = M>, M: Records<Record<P
         }
         let (stop, handled, entered, untaken, wake) = match asleep {
             Some(stop) => (stop, 0, false, pic, None),
-            None => run(cpu, rec, host, &bus, pic),
+            None => run(cpu, rec, host, &bus, pic, &mut last),
         };
         pic = untaken;
-        let stop = finish_run::<P, H, M>(cpu, rec, host, &bus, stop, switched, Ghost(pre));
+        let stop = finish_run::<P, H, M>(cpu, rec, host, &bus, stop, switched, Ghost(pre), last);
         rec.last_cpu = Some(binding.cpu);
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);

@@ -15,10 +15,6 @@ use hv_abi_verus::vp::call_code::DISPATCH_VP;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{Inputs, decode, generic_failure};
 #[cfg(verus_only)]
-use hv_spec::env::proofs::lemma_runs_settle_refl;
-#[cfg(verus_only)]
-use hv_spec::env::runs_settle;
-#[cfg(verus_only)]
 use hv_spec::hypercall::Outcome;
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
@@ -26,7 +22,9 @@ use hv_spec::state::State;
 
 use crate::call;
 use crate::control::{self, Decoded, Form};
-use crate::handler::{DiagCalls, MemoryCalls, PartitionCalls, RootPages, VpCalls};
+#[cfg(verus_only)]
+use crate::handler::spec::model;
+use crate::handler::{DiagCalls, Holds, MemoryCalls, PartitionCalls, RootPages, VpCalls};
 use crate::page::Page;
 use crate::rep::{self, Clock, RepCall};
 use crate::result;
@@ -68,7 +66,8 @@ pub enum Return {
 
 /// Runs the root's VMCALL from the CPU with index `cpu`, which is hv-spec's CPU `cpu`, with
 /// registers `regs`, with `input` and `output` as hv's copies of the input and output pages, and
-/// returns how hv returns to the root and the state after the call.
+/// returns how hv returns to the root, the state after the call, and its receivers' holds, which
+/// only a finalized child's AssertVirtualInterrupt (0303h) has (`spec::handled`).
 pub fn handle<H, C: Clock>(
     h: &mut H,
     clock: &mut C,
@@ -77,12 +76,13 @@ pub fn handle<H, C: Clock>(
     regs: VmcallRegs,
     input: &mut Page,
     output: &mut Page,
-) -> (r: (Return, Ghost<State>)) where
+) -> (r: (Return, Ghost<State>, Ghost<Holds>)) where
     H: PartitionCalls + MemoryCalls + VpCalls + DiagCalls + RootPages,
 
     requires
         old(h).refines(pre@),
         inv(pre@),
+        pre@.cpus.contains_key(cpu as nat),
     ensures
         final(h).refines(r.1@),
         final(h).kept(old(h)),
@@ -102,6 +102,7 @@ pub fn handle<H, C: Clock>(
             final(input)@,
             final(output)@,
             r.0,
+            model(r.2@),
         ),
         r.0 is Continue ==> final(clock).passed(),
 {
@@ -109,7 +110,7 @@ pub fn handle<H, C: Clock>(
         h.lemma_kept_refl();
     }
     if (regs.ss_attributes >> 5u16) & 3 != 0 {
-        return (Return::Ud, pre);
+        return (Return::Ud, pre, Ghost(Map::empty()));
     }
     let d = match control::decode(regs.rcx, regs.rdx, regs.r8) {
         Ok(d) => d,
@@ -127,14 +128,14 @@ pub fn handle<H, C: Clock>(
                     ret,
                 );
             }
-            return (ret, pre);
+            return (ret, pre, Ghost(Map::empty()));
         },
     };
     if d.code == DISPATCH_VP.0 {
         proof {
             proofs::lemma_dispatch_form();
         }
-        return (Return::DispatchVp { partition: regs.rdx, vp: regs.r8 }, pre);
+        return (Return::DispatchVp { partition: regs.rdx, vp: regs.r8 }, pre, Ghost(Map::empty()));
     }
     match d.form {
         Form::Fast => {},
@@ -159,7 +160,7 @@ pub fn handle<H, C: Clock>(
                         ret,
                     );
                 }
-                return (ret, pre);
+                return (ret, pre, Ghost(Map::empty()));
             }
         },
     }
@@ -169,7 +170,7 @@ pub fn handle<H, C: Clock>(
             proof {
                 proofs::lemma_still(pre@, post@, cpu as nat, regs, input@, output@, ret);
             }
-            (ret, post)
+            (ret, post, Ghost(Map::empty()))
         },
         _ => simple(h, pre, cpu, regs, d, input, output),
     }
@@ -177,8 +178,9 @@ pub fn handle<H, C: Clock>(
 
 /// Runs the simple or fast call that `d` decodes from `regs`, but DispatchVp, from CPU `cpu`, with
 /// hv's copy of the input page `input`, and writes its output to `output` and, if the call has an
-/// output page, to the root's output page. Returns how hv returns to the root, and the state after
-/// the call.
+/// output page, to the root's output page. Returns how hv returns to the root, the state after the
+/// call, and its receivers' holds, which only a finalized child's AssertVirtualInterrupt (0303h)
+/// has. It hands the VP calls to `vp`.
 #[verifier::spinoff_prover]
 fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
     h: &mut H,
@@ -188,10 +190,11 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
     d: Decoded,
     input: &Page,
     output: &mut Page,
-) -> (r: (Return, Ghost<State>))
+) -> (r: (Return, Ghost<State>, Ghost<Holds>))
     requires
         old(h).refines(pre@),
         inv(pre@),
+        pre@.cpus.contains_key(cpu as nat),
         spec::checked(pre@, regs, d),
         !(d.form is Rep),
         d.code != DISPATCH_VP.0,
@@ -199,8 +202,12 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
         final(h).refines(r.1@),
         final(h).kept(old(h)),
         r.0 is Complete,
-        spec::handled(pre@, r.1@, cpu as nat, regs, input@, final(output)@, r.0),
+        spec::handled(pre@, r.1@, cpu as nat, regs, input@, final(output)@, r.0, model(r.2@)),
 {
+    let class = d.code >> 8u16;
+    if class != 0 && class != 5 {
+        return vp(h, pre, cpu, regs, d, input, output);
+    }
     let ghost i = spec::inputs(regs, input@);
     let ghost start = *h;
     proof {
@@ -208,54 +215,11 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
         proofs::lemma_shift8(d.code);
         h.lemma_kept_refl();
     }
-    let ghost mut j = i;
-    let class = d.code >> 8u16;
-    let (s, length, post, Ghost(out), Ghost(lin), Ghost(after)) = if class == 0 {
-        let (s, length, post, out) = call::partition::run(
-            h,
-            pre,
-            regs.rcx,
-            regs.rdx,
-            input,
-            output,
-        );
-        proof {
-            lemma_runs_settle_refl(pre@, cpu as nat);
-        }
-        (s, length, post, out, pre, Ghost(post@))
-    } else if class == 5 {
-        let (s, length, out) = call::diag::run(h, pre, regs.rcx, input, output);
-        proof {
-            lemma_runs_settle_refl(pre@, cpu as nat);
-        }
-        (s, length, pre, out, pre, pre)
+    let (s, length, post, Ghost(out)) = if class == 0 {
+        call::partition::run(h, pre, regs.rcx, regs.rdx, input, output)
     } else {
-        let r = h.vp_call(pre, cpu, regs, input, output);
-        proof {
-            j =
-            choose|j: Inputs|
-                {
-                    &&& j.rcx == regs.rcx && j.rdx == regs.rdx && j.r8 == regs.r8 && j.page
-                        == input@
-                    &&& crate::call::spec::simple_ran(
-                        r.4@,
-                        r.5@,
-                        #[trigger] decode(r.4@, j),
-                        r.0,
-                        r.3@,
-                    )
-                    &&& crate::call::spec::simple_wrote(
-                        r.4@,
-                        j,
-                        decode(r.4@, j),
-                        r.0,
-                        r.3@,
-                        output@,
-                        r.1 as nat,
-                    )
-                };
-        }
-        r
+        let (s, length, out) = call::diag::run(h, pre, regs.rcx, input, output);
+        (s, length, pre, out)
     };
     if let Form::Simple { output: true } = d.form {
         let ghost called = *h;
@@ -266,16 +230,65 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
     }
     let ret = complete(s, 0);
     proof {
-        let hc = decode(lin, j);
-        assert(crate::call::spec::simple_ran(lin, after, hc, s, out));
-        assert(crate::call::spec::simple_wrote(lin, j, hc, s, out, output@, length as nat));
-        assert(after == post@ || runs_settle(post@, after, cpu as nat));
-        proofs::lemma_simple(lin, after, j, hc, s, out, output@, length as nat);
-        let (mid, outcome) = (spec::simple_mid(lin, hc, s, out), spec::simple_outcome(s, out));
-        proofs::lemma_handled(lin, mid, after, regs, j, outcome, output@, ret);
-        proofs::lemma_settled(pre@, lin, after, post@, cpu as nat, regs, input@, output@, ret);
+        let hc = decode(pre@, i);
+        assert(crate::call::spec::simple_ran(pre@, post@, hc, s, out));
+        assert(crate::call::spec::simple_wrote(pre@, i, hc, s, out, output@, length as nat));
+        proofs::lemma_simple(pre@, post@, i, hc, s, out, output@, length as nat);
+        let (mid, outcome) = (spec::simple_mid(pre@, hc, s, out), spec::simple_outcome(s, out));
+        proofs::lemma_handled(pre@, mid, post@, regs, i, outcome, output@, ret);
+        proofs::lemma_still(pre@, post@, cpu as nat, regs, input@, output@, ret);
     }
-    (ret, post)
+    (ret, post, Ghost(Map::empty()))
+}
+
+/// Runs the VP call (classes 2 to 4) that `d` decodes from `regs`, from CPU `cpu`, with hv's copy of
+/// the input page `input`, as `simple` runs the others: the components run it and write its output
+/// to `output`, which hv copies to the root's output page if the call has one. Returns how hv
+/// returns to the root, the state after the call, and its receivers' holds, which only a finalized
+/// child's AssertVirtualInterrupt (0303h) has.
+fn vp<H: VpCalls + RootPages>(
+    h: &mut H,
+    pre: Ghost<State>,
+    cpu: u32,
+    regs: VmcallRegs,
+    d: Decoded,
+    input: &Page,
+    output: &mut Page,
+) -> (r: (Return, Ghost<State>, Ghost<Holds>))
+    requires
+        old(h).refines(pre@),
+        inv(pre@),
+        pre@.cpus.contains_key(cpu as nat),
+        spec::checked(pre@, regs, d),
+        !(d.form is Rep),
+        d.code != DISPATCH_VP.0,
+        d.code >> 8u16 != 0,
+        d.code >> 8u16 != 5,
+    ensures
+        final(h).refines(r.1@),
+        final(h).kept(old(h)),
+        r.0 is Complete,
+        spec::handled(pre@, r.1@, cpu as nat, regs, input@, final(output)@, r.0, model(r.2@)),
+{
+    let ghost start = *h;
+    proof {
+        proofs::lemma_class(pre@, spec::inputs(regs, input@));
+        proofs::lemma_shift8(d.code);
+        h.lemma_kept_refl();
+    }
+    let r = h.vp_call(pre, cpu, regs, input, output);
+    if let Form::Simple { output: true } = d.form {
+        let ghost called = *h;
+        h.copy_out(r.2, regs.r8 / PAGE_SIZE as u64, output, 0, r.1);
+        proof {
+            h.lemma_kept_trans(&called, &start);
+        }
+    }
+    let ret = complete(r.0, 0);
+    proof {
+        proofs::lemma_vp_handled(pre@, cpu as nat, regs, input@, output@, r, ret);
+    }
+    (ret, r.2, r.6)
 }
 
 /// Runs the rep call that `d` decodes from `regs`, from its rep start index, with hv's copy of the

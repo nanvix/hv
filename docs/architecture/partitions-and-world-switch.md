@@ -454,9 +454,13 @@ stateDiagram-v2
   drops combined translations and needn't touch guest-physical ones) unless the VP last ran on this CPU and, since
   then, hasn't had its registers or state set by a call. Such a call can change the VP's paging state (CR3, for
   example) without the invalidation that the guest's own change would bring, and a VM entry doesn't invalidate
-  either. The other VPs that ran on the CPU meanwhile don't matter: they cached under other VPIDs, or under another
-  partition's EPT root. Under the shared tag, the dispatch also invalidates it where another VP ran on the CPU last.
-  So no VP runs with another VP's translations, nor with stale ones of its own.
+  either, so each such call leaves the VP current on no CPU, which the proofs check of the setters of its registers,
+  its XSAVE state and its activity. A write of hv's own PIC-origin register keeps it, and so do the VP's other writes
+  from outside, none of which reaches its paging state: its TSC sets its partition's offset, its partition's page
+  MSRs are the partition's, and a stage B VP's APIC registers are its virtual local APIC's. The other VPs that ran on
+  the CPU meanwhile don't matter: they cached under other VPIDs, or under another partition's EPT root. Under the
+  shared tag, the dispatch also invalidates it where another VP ran on the CPU last. So no VP runs with another VP's
+  translations, nor with stale ones of its own.
 - A VPID passes to another VP in two ways, and each CPU drops its old translations under the VPID and the nested
   root before the new VP uses them there. A VP that is deleted and created again counts as a new one: its first
   dispatch on each CPU invalidates its VPID there before it runs. And another partition's VPs, those that take the
@@ -467,10 +471,9 @@ stateDiagram-v2
   once the VP directory is told that VPs take VPIDs of their own (under VMX, the backend's constant tells it so, by
   construction), so no two VPs of a partition share one, CreateVp gives a new VP its slot's VPID and a record that
   no CPU's translations are current for, and the slots' run-owner protocol hands out and takes back a VP's state
-  only under its slot's VPID, which a dispatch's run keeps from each of its entries to the next. That each entry
-  itself runs under it rests on the virtualization interface's specs of what the run sets in the control block
-  before it, which no assertion checks. That the CPU's translations under a VP's VPID are then the VP's own and
-  current stays argued, not proven ([theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety)).
+  only under its slot's VPID, which a dispatch's run keeps from each of its entries to the next and asserts of each
+  entry. That the CPU's translations under a VP's VPID are then the VP's own and current stays argued, not proven,
+  for the reasons that [theorem coverage](../theorem-coverage.md#t4-unmap-and-tlb-safety) gives.
 - Partitions don't rely on the VPID to stay apart: the CPU tags guest-physical translations with the partition's
   EPT root (the EPTRTA) alone, and combined translations with the VPID and the EPTRTA, and an EPT root is reused
   only after the retire protocol has invalidated it on every CPU (T4). So the VPs of partitions 255 identifiers

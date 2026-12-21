@@ -194,6 +194,8 @@ pub fn latch_hold<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>
     let ghost (first, start) = (l, view_of(Some(l))->Some_0);
     proof {
         lemma_tied_view(first);
+        l.vlapic.lemma_wf();
+        l.vlapic.lemma_ids();
     }
     let tracked mut before = found;
     if l.vlapic.expire(tsc) {
