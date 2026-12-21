@@ -405,16 +405,18 @@ that the 8573C runners overran ([performance](perf.md#results)). The firmware's 
 for the lane #2093's. The lane is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own
 validation is under SVM on an AMD host, and on Intel hardware.
 
-The stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb`, `svm-child-linux-hv1-stageb`,
-`child-azurelinux-stageb`, and `svm-child-azurelinux-stageb`, are on no list, and a dispatch can name them. They
-fail at once by design on an hv that doesn't report stage B, which `main`'s hv reports since S15f (#2638). S20f
-(#2678) lists them, the Azure Linux pair only where a probe has shown its firmware finishing within OpenVMM's
-watchdog. The pair's probe with stage B on and hv's release build, lane run 50718447254, nested: under SVM, the
-firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock, and the child was up 154 to 184 s after the driver
-started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763, the firmware overflowed its DXE stack at 7.6 s,
-with SynicTimerDxe on the stack, as `svm-child-azurelinux`'s does there with hv's dev build, and the child
-triple-faulted. On two Xeon 6975P-C runners, `child-azurelinux-stageb`'s firmware was still in DXE when the watchdog
-fired, at 121.6 s, as `child-azurelinux`'s is.
+The stage B scenarios (`vlapic-hv`) fail at once by design on an hv that doesn't report stage B, which `main`'s hv
+reports since S15f (#2638). Three of them joined the lane's lists with S20f (#2678), non-blocking, as scenarios new
+to the lane do: `child-linux-hv1-stageb` the image list, and `svm-child-linux-hv1-stageb` and
+`svm-child-azurelinux-stageb` the AMD jobs' image list. `child-azurelinux-stageb` stays out, and a dispatch can name
+it: in the Azure Linux pair's probe with stage B on and hv's release build, lane run 50718447254, nested, its
+firmware was still in DXE on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s, as
+`child-azurelinux`'s is. Under SVM in that probe, the firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock,
+and the child was up 154 to 184 s after the driver started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763,
+the firmware overflowed its DXE stack at 7.6 s, with SynicTimerDxe on the stack, and the child triple-faulted. With
+hv's release build, that overflow is new in stage B: `svm-child-azurelinux` passed with it on both EPYC 7763 runners
+of its manual trial (run 50344162957), though it overflows there with hv's dev build, which the list runs. It's one
+sample, and the lane's runs on the 7763 show whether it recurs.
 
 #### The AMD jobs' QEMU
 
