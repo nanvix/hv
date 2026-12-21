@@ -157,12 +157,10 @@ jobs:
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # Its third stage: hv's real-mode test guest runs as the root (test-root) under SVM, which hv
-      # picks on TCG's CPU model, AMD's. New to CI, so its failures don't fail the job until its first
-      # clean day on main (docs/ci.md).
+      # picks on TCG's CPU model, AMD's.
       - name: svm-root-smoke
         id: svm-root-smoke
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        continue-on-error: true
         run: cargo xtask qemu svm-root-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
@@ -178,12 +176,9 @@ jobs:
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # AMD-Vi's bring-up on QEMU's AMD IOMMU, with hv's root test guest over it under SVM (test-root).
-      # The root's run over AMD-Vi is new to CI, so its failures don't fail the job until its first
-      # clean day on main (docs/ci.md).
       - name: amdvi-boot
         id: amdvi-boot
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
-        continue-on-error: true
         run: cargo xtask qemu amdvi-boot --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
@@ -230,9 +225,9 @@ jobs:
             echo "| svm-probe | $SVM_PROBE |"
             echo "| svm-smoke | $SVM_SMOKE |"
             echo "| svm-guest | $SVM_GUEST |"
-            echo "| svm-root-smoke (non-blocking) | $SVM_ROOT_SMOKE |"
+            echo "| svm-root-smoke | $SVM_ROOT_SMOKE |"
             echo "| svm-child-smoke (non-blocking) | $SVM_CHILD_SMOKE |"
-            echo "| amdvi-boot (non-blocking) | $AMDVI_BOOT |"
+            echo "| amdvi-boot | $AMDVI_BOOT |"
             echo "| hvloader | $HVLOADER |"
           } >> "$GITHUB_STEP_SUMMARY"
         env:
