@@ -382,6 +382,17 @@ that the 8573C runners overran ([performance](perf.md#results)). The firmware's 
 for the lane #2093's. The lane is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own
 validation is under SVM on an AMD host, and on Intel hardware.
 
+The stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb`, `svm-child-linux-hv1-stageb`,
+`child-azurelinux-stageb`, and `svm-child-azurelinux-stageb`, are on no list, and a dispatch can name them: on
+`main`'s hv, which doesn't report stage B, they fail at once by design, until hv turns stage B on (#2638). S20f
+(#2678) lists them then, the Azure Linux pair only where a probe has shown its firmware finishing within OpenVMM's
+watchdog. The pair's probe with stage B on and hv's release build, lane run 50718447254, nested: under SVM, the
+firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock, and the child was up 154 to 184 s after the driver
+started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763, the firmware overflowed its DXE stack at 7.6 s,
+with SynicTimerDxe on the stack, as `svm-child-azurelinux`'s does there with hv's dev build, and the child
+triple-faulted. On two Xeon 6975P-C runners, `child-azurelinux-stageb`'s firmware was still in DXE when the watchdog
+fired, at 121.6 s, as `child-azurelinux`'s is.
+
 #### The AMD jobs' QEMU
 
 The lane's AMD jobs run QEMU 11.2.0-rc4, with its own edk2 build, which they build from QEMU's source release, as
