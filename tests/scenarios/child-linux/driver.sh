@@ -3,8 +3,9 @@
 # Licensed under the MIT License.
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
-# child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, child-azurelinux.toml, and
-# windows-server.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`, and `windows-child`).
+# child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, child-azurelinux.toml,
+# windows-server.toml, and the stage B scenario child-linux-hv1-stageb.toml; docs/PLAN.md section
+# 9.4, `linux-child`, `child-tests`, `windows-child`, and `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -16,7 +17,7 @@
 # says what failed.
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
-# child-linux-concurrent, children-4x, child-azurelinux, or windows-server
+# child-linux-concurrent, children-4x, child-azurelinux, windows-server, or child-linux-hv1-stageb
 set -uo pipefail
 
 scenario=${1-}
@@ -42,7 +43,11 @@ fi
 # unit that failed. A line that fails the child even once it's up, if any, is `fatal`: the driver
 # looks for it before the up line, and again right before `hvctl stop`. Children that power off
 # `at_once` must also all have run at once, and leave hv holding as many children as before.
+# Children that `stage_b` names ask OpenVMM for stage B, where hv keeps their local APICs
+# (`hv:stage=b` in their manifests, docs/hvctl.md): the run fails at once unless hv reports stage B,
+# and passes only once OpenVMM says that each runs in it.
 shared= fatal= at_once=
+stage_b=
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
@@ -65,6 +70,10 @@ child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
     timeout=600
     ;;
+child-linux-hv1-stageb)
+    children=(minimal-hv1-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
+    timeout=300 stage_b=1
+    ;;
 windows-server)
     # Windows' Emergency Management Services start SAC on the child's COM1 once its kernel is up,
     # and write their record of a bugcheck there, <INSTANCE CLASSNAME="BLUESCREEN">, which can
@@ -74,7 +83,7 @@ windows-server)
     powers_off= timeout=1800
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|child-azurelinux|windows-server"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|child-azurelinux|windows-server|child-linux-hv1-stageb"
     ;;
 esac
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
@@ -102,6 +111,17 @@ hz=$(dmesg | sed -n 's/.*hvdrv: found hv: .*, TSC at \([0-9][0-9]*\) Hz$/\1/p' |
 tsc_khz=$((${hz:-0} / 1000))
 ((tsc_khz > 0)) ||
     fail "can't find hv's TSC rate in hvdrv's log: $(dmesg | grep -F 'hvdrv: found hv' | tail -n 1)"
+
+# A stage B scenario needs hv to report stage B: bit 0 of its features leaf, 4000_0002h, which
+# hvdrv's line about hv gives ("..., features <hex>, ..."). The failure doesn't quote that line,
+# which gives hv's TSC rate.
+if [[ -n $stage_b ]]; then
+    features=$(dmesg | sed -n 's/.*hvdrv: found hv: .*, features \(0x[0-9a-f][0-9a-f]*\), .*/\1/p' |
+        tail -n 1)
+    [[ -n $features ]] || fail "can't find hv's features in hvdrv's line about hv"
+    ((features & 1)) || fail "hv doesn't report stage B (features $features)"
+    say "hv reports stage B (features $features)"
+fi
 
 # hv_stat <key>: the value that `hvctl stats` shows for the key: `partitions`, the children that hv
 # holds, or `partitions_max`, the most that it can. The root image has no awk.
@@ -318,6 +338,14 @@ for name in "${children[@]}"; do
         names=$(relayed "$name" | grep -o 'hv_test\.child=[^ ]*' | sort -u | paste -s -d ' ')
         [[ $names == "hv_test.child=$name" ]] ||
             fail "$name's console names ${names:-no child} (hv_test.child=)"
+    fi
+    # OpenVMM logs the stage that it created the partition in, as virt_hv's "the partition runs in
+    # <stage>", with why it's stage A where it is: a stage B child mustn't have kept stage A.
+    if [[ -n $stage_b ]]; then
+        stage=$(joined "$name" | grep -o 'the partition runs in stage .*' | head -n 1)
+        [[ -n $stage ]] || stage="OpenVMM didn't log the partition's stage"
+        [[ $stage == "the partition runs in stage B"* ]] || fail "$name doesn't run in stage B: $stage"
+        say "$name runs in stage B"
     fi
     say "$name is up${powers_off:+, and powered off}"
 done
