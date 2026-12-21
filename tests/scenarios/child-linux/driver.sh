@@ -196,11 +196,12 @@ done
 
 # hvctl must start no VMM that it can't give a cookie (docs/hvctl.md, "Core scheduling"): run as a
 # partition's service runs it, but with its prctl refused, it must fail with its own error. A VMM
-# that started all the same would run on until the timeout.
+# that started all the same would run on until systemd stops it, which ends the output that the
+# driver reads.
 if [[ -n $cookies ]]; then
     name=${children[0]}
-    out=$(timeout $((60 * timeout_scale)) systemd-run --quiet --wait --pipe --collect \
-        '--property=SystemCallFilter=~prctl' --property=SystemCallErrorNumber=EPERM \
+    out=$(systemd-run --quiet --wait --pipe --collect '--property=SystemCallFilter=~prctl' \
+        --property=SystemCallErrorNumber=EPERM --property=RuntimeMaxSec=$((60 * timeout_scale)) \
         /usr/bin/hvctl exec "$name" 2>&1) &&
         fail "hvctl exec $name succeeded without a cookie: $(tail -n 3 <<<"$out" | paste -s -d '|')"
     [[ $out == *"core-scheduling cookie of its own"* ]] ||
