@@ -128,7 +128,7 @@ What the requirements mean here:
 | Isolation theorems | **T1:** no frame is reachable by two children; child-to-child sharing is excluded, with no future support planned. **T10 (new):** a child reaches only frames it owns or `Shared(Root, itself)`. **T3** also allows the root-accessible firmware regions (ACPI tables, RMRRs), never `Hv` or `HvPool` frames. **T4:** after an unmap returns, no CPU or IOTLB can *use* a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them (§6.2) |
 | Device DMA (v0) | Child RAM stays in the root's VT-d identity domain, so root devices may DMA into child memory: children trust the root, and OpenVMM's backends can do zero-copy I/O. No device ever reaches `Hv` or `HvPool` frames |
 | Platform lock bits | hv refuses to start while a chipset or firmware lock bit is open (a boot precondition of the global invariant). Under QEMU, if q35 leaves them open, hv needs an explicit, documented dev-only override |
-| SMT | **Off by default:** only one hardware thread per core runs the root and children. hv starts each sibling once, to enable machine checks on it, then parks it in hv for good, as Linux does with `nosmt`. Enabling SMT is an explicit opt-in (`[hv] smt` in `hv.toml`), which arrives with `perf-hardening`, together with the core scheduling that isolates siblings (2026-12-02) |
+| SMT | **Off by default:** only one hardware thread per core runs the root and children. hv starts each sibling once, to enable machine checks on it, then parks it in hv for good, as Linux does with `nosmt`. Enabling SMT is an explicit opt-in (`[hv] smt` in `hv.toml`, from `perf-hardening`): every thread then runs a root vCPU, and the root's Linux core scheduling isolates siblings, with a cookie of its own for each partition's VMM from `hvctl` (2026-12-02) |
 | Root access to hv | `/dev/hv` is root-only, and each open file manages only the partitions it created. VMCALL from root user mode (CPL 3) gets #UD: only `hvdrv`, in the root kernel, calls hv |
 | Root APIC | hv switches every LAPIC to **x2APIC** before it starts the root, presents it as locked so the root stays in x2APIC mode, and intercepts only the x2APIC ICR MSR (0x830). No xAPIC MMIO trapping. The root uses physical destination mode (`x2apic_phys`), because it has no interrupt remapping |
 | Nested VMX | The M0 gate passed: **GO** for M2 (`docs/nested-probe.md`), with mandatory fallbacks under nesting (§7.5) |
@@ -592,8 +592,11 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   where needed (RFDS affects the Alder Lake E-cores); RSB fill; and BHI.
 - **SMT is off by default:** only one hardware thread per core runs partitions, and hv parks the siblings for good
   (§4.2), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in (`[hv] smt` in
-  `hv.toml`), and isolation between siblings then comes from Linux core scheduling of the VP threads. Both come
-  with `perf-hardening` (2026-12-02); until then, hv always parks the siblings.
+  `hv.toml`): every thread then runs a root vCPU, and isolation between siblings comes from Linux core scheduling
+  in the root, where `hvctl` starts each partition's VMM under a core-scheduling cookie of its own, which its VP
+  threads inherit, and Linux gives a core's other threads only tasks with the same cookie as the one it picks, or
+  idle. The time until a sibling takes the reschedule interrupt that a pick sends it, and the root's kernel contexts
+  on a sibling, stay residual risks (`docs/threat-model.md`). Both come with `perf-hardening` (2026-12-02, #2399).
 - **VMCS migration:**
   - Start with VMCLEAR on every return to the root.
   - Track launch state (VMLAUNCH vs. VMRESUME) per VMCS. A VMCS may only be loaded on a new CPU after the old CPU
@@ -2114,7 +2117,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - Exit-latency microbenchmarks (CPUID, port I/O, MMIO, IPI round trips), and Linux-child benchmarks against
     KVM.
   - The SMT opt-in (`[hv] smt` in `hv.toml`), together with Linux core scheduling of the VP threads, which isolates
-    siblings when SMT is on (§4.4).
+    siblings when SMT is on (§4.4, #2399). Its isolation on real siblings is a physical check, deferred to v2 (#2111).
   - Fuzzing of hypercall inputs and of the guest-visible surfaces.
   - ENCLS exiting for the root, answered with #UD wherever the processor allows it (#2400; the hardware model
     already had it): in v0, ENCLS ran untrapped, with SGX hidden from the root (owner, 2026-12-02; §4.3). Its check

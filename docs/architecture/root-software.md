@@ -126,7 +126,7 @@ sequenceDiagram
     participant D as hvdrv
     O->>C: create, from a manifest, then start
     C->>S: start the partition's service
-    S->>V: hvctl checks the manifest, pins itself<br/>to the manifest's CPUs, and becomes the VMM
+    S->>V: hvctl checks the manifest, pins itself<br/>to the manifest's CPUs, takes a core-scheduling<br/>cookie of its own, and becomes the VMM
     V->>D: open /dev/hv, then create the partition, map its memory,<br/>create its VPs, and finalize it
     loop until the guest stops, or the service does
         V->>D: run each VP, from a thread of its own
@@ -143,6 +143,9 @@ sequenceDiagram
 
 - **Supervision:** systemd starts a partition at boot if its manifest says so, and the guest's console, which the VMM
   writes to the service's output, goes to the journal, where `hvctl console` reads it.
+- **Core scheduling:** where the root's CPUs may have SMT siblings, as with hv's SMT on, each VMM runs under a
+  core-scheduling cookie of its own, which its threads and processes inherit, and Linux gives a core's other threads
+  only tasks with the same cookie as the one it picks, or idle ([hvctl](../hvctl.md#core-scheduling)).
 - **Pause** freezes the service's processes. A frozen VP thread's run returns from `hvdrv`, as on a signal, so the
   VP stays off every CPU until the thread thaws.
 - **No hv, no partitions:** the services depend on `/dev/hv`'s device, which exists only once `hvdrv` has found hv. A

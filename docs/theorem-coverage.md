@@ -767,7 +767,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     both ways (approved), and the speculation controls in hv-vmx's entry and exit stubs.
   - Assumed: all CPUs share 5-level paging and their CPUID features. The XSAVE layout of the state that hv switches
     for children is checked instead: a CPU that enumerates it differently from the boot CPU runs no children
-    (`world::xsave_same`, #774). Microarchitectural channels are out of scope.
+    (`world::xsave_same`, #774). Microarchitectural channels are out of scope: against them, SMT stays off unless
+    `hv.toml` enables it (with #2599), so partitions never run at once on two threads of one core, and with SMT on, the
+    root's core scheduling separates them instead, with a cookie for each partition's VMM, which leaves the gaps that
+    the [threat model](threat-model.md#residual-risks-and-known-limitations) lists.
 
 ## T7: hypercall correctness
 

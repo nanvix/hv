@@ -43,6 +43,9 @@ which hv's discovery leaves report (hvdrv's `GET_INFO`). To run the benchmarks o
 hv-testvmm --memory-mib 16 --bench perf-payload.bin
 ```
 
+These runs start `hv-testvmm` by hand, so it keeps its launcher's core-scheduling cookie rather than take one of its
+own, as VMMs that `hvctl` starts do: run them with hv's SMT off, its default ([hvctl](hvctl.md#core-scheduling)).
+
 ## Guest-memory benchmark
 
 `hv-testvmm --bench-map <MiB>` runs no payload. It creates a partition, maps that much of its own memory at guest
