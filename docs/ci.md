@@ -367,7 +367,8 @@ boot them as snapshots. Every Intel job runs the whole image list, as it does th
 jobs, often of two models, boots the images on both, for up to about 255 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
-`svm-root-azurelinux` and `svm-child-azurelinux` by default);
+`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, and `svm-child-azurelinux-stageb` by
+default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -424,10 +425,12 @@ it: in the Azure Linux pair's probe with stage B on and hv's release build, lane
 firmware was still in DXE on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s, as
 `child-azurelinux`'s is. Under SVM in that probe, the firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock,
 and the child was up 154 to 184 s after the driver started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763,
-the firmware overflowed its DXE stack at 7.6 s, with SynicTimerDxe on the stack, and the child triple-faulted. With
-hv's release build, that overflow is new in stage B: `svm-child-azurelinux` passed with it on both EPYC 7763 runners
-of its manual trial (run 50344162957), though it overflows there with hv's dev build, which the list runs. It's one
-sample, and the lane's runs on the 7763 show whether it recurs.
+the firmware overflowed its DXE stack at 7.6 s, with SynicTimerDxe on the stack, and the child triple-faulted. That
+hasn't recurred: two AMD-only dispatches with both Azure Linux children on hv's release build and stage B on, lane
+runs 50852309442 and 50858405240, passed `svm-child-azurelinux-stageb` and `svm-child-azurelinux` on all ten of their
+AMD jobs, three EPYC 7763 ones among them, with the firmware's ReadyToBoot at 47 to 112 s. With hv's dev build, which
+the list runs, both overflow their firmware's DXE stack on the 7763, as in S20f's dispatch, lane run 50838690633, at
+9.7 and 7.4 s.
 
 #### The AMD jobs' QEMU
 
