@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! L1's exceptions. Each is reported with its frame and the 16 bytes at RIP, read when it's taken
-//! and again a moment later, beside the copy's bytes there: code that can't fault, whose bytes read
+//! and again once the text reads right, or after 100 ms: code that can't fault, whose bytes read
 //! wrong and then right, is the platform's signature (docs/testing.md). The CPU then starts its
 //! checks again on a fresh stack, or, before the run's clock starts, the run fails.
 
@@ -12,6 +12,7 @@ use core::sync::atomic::AtomicU8;
 use core::sync::atomic::Ordering::Relaxed;
 
 use crate::stats::{self, STATS};
+use crate::time::{self, Us};
 use crate::{MAX_CPUS, check, say, serial};
 
 /// The end of the RAM below 4 GiB that QEMU's q35 gives a guest of 4 GiB, where the probe reads the
@@ -54,6 +55,7 @@ pub fn load() {
 }
 
 /// The 16 bytes at `address`, where they lie in RAM.
+#[derive(PartialEq)]
 struct At(Option<[u8; 16]>);
 
 impl At {
@@ -83,14 +85,73 @@ impl fmt::Display for At {
     }
 }
 
-/// Reports exception `vector`, whose frame the CPU pushed at `frame`, and starts the CPU's checks
-/// again: if the run's time is up, its next tick stops it, or, if it was ending the run, goes on
-/// with that. The run ends instead if its clock is yet to start, as the boot's work is then undone.
-/// A CPU that has stopped stays stopped, as what it does then comes after the run. The frame and
-/// the bytes at RIP are read first, as COM1 may be another CPU's for a while. An exception in the
-/// report stops the CPU, after a line that says so unless that line takes another, and ends the run
-/// if the CPU was ending it.
-extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
+/// The 16 bytes at a report's RIP: as they read first, and `after` ticks later, beside the copy's.
+struct RipBytes {
+    taken: At,
+    later: At,
+    after: u64,
+    copy: At,
+}
+
+impl RipBytes {
+    /// Reads the bytes at `rip`, and again once the text past its first page reads as its copy, or
+    /// after SETTLE_MS. What makes code read wrong may do so to the report's own code too, so the
+    /// report runs only then, and the second read shows whether the first was a transient one.
+    #[inline(always)]
+    fn read(rip: u64) -> Self {
+        let (start, taken) = (time::rdtsc(), At::read(rip));
+        loop {
+            let after = time::rdtsc() - start;
+            if check::rest_right() || after >= time::ms(check::SETTLE_MS) {
+                return Self {
+                    taken,
+                    later: At::read(rip),
+                    after,
+                    copy: check::copy_of(rip).map_or(At(None), At::read),
+                };
+            }
+        }
+    }
+}
+
+impl fmt::Display for RipBytes {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (taken, later, copy) = (&self.taken, &self.later, &self.copy);
+        let same = if taken == later {
+            "the same"
+        } else {
+            "they differ"
+        };
+        let after = Us(self.after);
+        write!(
+            f,
+            "rip-when-taken={taken} rip-later={later} later-us={after} ({same}) copy={copy}"
+        )
+    }
+}
+
+/// Whether the CPU pushes an error code for exception `vector`.
+fn has_error(vector: usize) -> bool {
+    matches!(vector, 8 | 10..=14 | 17 | 21 | 29 | 30)
+}
+
+/// Where the stubs enter Rust, for exception `vector`, whose frame the CPU pushed at `frame`. It lies
+/// with them in the text's first page, and in a release build it calls nothing until the rest of the
+/// text is right (`RipBytes::read`).
+#[unsafe(link_section = ".text.boot")]
+extern "C" fn enter(vector: usize, frame: *const u64) -> ! {
+    // SAFETY: the CPU pushed RIP first, after an error code for the vectors that have one.
+    let rip = unsafe { frame.add(usize::from(has_error(vector))).read() };
+    exception(vector, frame, RipBytes::read(rip))
+}
+
+/// Reports exception `vector`, whose frame the CPU pushed at `frame`, with the bytes at its RIP, and
+/// starts the CPU's checks again: if the run's time is up, its next tick stops it, or, if it was
+/// ending the run, goes on with that. The run ends instead if its clock is yet to start, as the
+/// boot's work is then undone. A CPU that has stopped stays stopped, as what it does then comes
+/// after the run. An exception in the report stops the CPU, after a line that says so unless that
+/// line takes another, and ends the run if the CPU was ending it.
+fn exception(vector: usize, frame: *const u64, bytes: RipBytes) -> ! {
     let cpu = crate::cpu();
     if stats::stopped(cpu) {
         stats::stop(cpu);
@@ -113,7 +174,7 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
     let cr2: u64;
     // SAFETY: reading CR2 has no effects.
     unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
-    let error = matches!(vector, 8 | 10..=14 | 17 | 21 | 29 | 30);
+    let error = has_error(vector);
     // SAFETY: the CPU pushed RIP, CS, RFLAGS, RSP, and SS, after an error code for the vectors
     // that have one.
     let [rip, cs, rflags, rsp] =
@@ -124,20 +185,12 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
     } else {
         0
     };
-    let taken = At::read(rip);
     serial::release(cpu);
     say!(
         "wrr: exception cpu={cpu} vector={vector} error={code:#x} rip={rip:#x} cs={cs:#x} \
          rflags={rflags:#x} rsp={rsp:#x} cr2={cr2:#x}"
     );
-    let later = At::read(rip);
-    let same = if taken.0 == later.0 {
-        "the same"
-    } else {
-        "they differ"
-    };
-    let copy = check::copy_of(rip).map_or(At(None), At::read);
-    say!("wrr: exception cpu={cpu} rip-when-taken={taken} rip-later={later} ({same}) copy={copy}");
+    say!("wrr: exception cpu={cpu} {bytes}");
     DEPTH[cpu].store(0, Relaxed);
     if !stats::started() {
         serial::exit(false);
@@ -147,7 +200,7 @@ extern "C" fn exception(vector: usize, frame: *const u64) -> ! {
 
 global_asm!(
     r#"
-    .section .text
+    .section .text.boot, "ax"
     /* One 16-byte stub for each exception: its return address gives the vector. */
     .balign 16
     .global exception_stubs
@@ -164,8 +217,8 @@ exception_common:
     shr rdi, 4
     mov rsi, rsp
     and rsp, -16
-    call {exception}
+    call {enter}
     ud2
 "#,
-    exception = sym exception,
+    enter = sym enter,
 );

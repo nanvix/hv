@@ -81,11 +81,12 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
     run(cpu)
 }
 
-/// Runs CPU `cpu`'s checks until the run's time is up.
+/// Runs CPU `cpu`'s checks until the run's time is up. Each round starts with the tick, so that a CPU
+/// whose checks fault every time ends too.
 extern "C" fn run(cpu: usize) -> ! {
     loop {
-        check::l1_text(cpu);
         stats::tick(cpu);
+        check::l1_text(cpu);
     }
 }
 
