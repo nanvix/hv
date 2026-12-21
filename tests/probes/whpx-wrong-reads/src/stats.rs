@@ -82,10 +82,14 @@ pub fn stopped(cpu: usize) -> bool {
     RUNNING.load(SeqCst) & 1 << cpu == 0
 }
 
-/// Stops CPU `cpu` for good, as the run ends. Its bit clears at once, and only once, so an
-/// exception that a stopped CPU takes can't count it again.
+/// Stops CPU `cpu` for good, as the run ends, or after an exception in its report. Its bit clears at
+/// once, and only once, so an exception that a stopped CPU takes can't count it again. The CPU that
+/// ends the run never stops, so if no CPU is left, none will end it, and the last one fails it here.
 pub fn stop(cpu: usize) -> ! {
-    RUNNING.fetch_and(!(1 << cpu), SeqCst);
+    let others = !(1 << cpu);
+    if RUNNING.fetch_and(others, SeqCst) & others == 0 {
+        serial::exit(false);
+    }
     loop {
         // SAFETY: HLT with interrupts masked parks the CPU for good.
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
@@ -142,8 +146,13 @@ fn finish(cpu: usize) -> ! {
     while others() != 0 && time::rdtsc() < wait {
         spin_loop();
     }
-    let unstopped = others().count_ones();
+    let unstopped = others();
+    for stuck in (0..MAX_CPUS).filter(|stuck| unstopped & 1 << stuck != 0) {
+        // The last line needs COM1, which that CPU may hold for good.
+        serial::free(stuck);
+    }
     let clean = unstopped == 0 && !FOUND.load(SeqCst);
+    let unstopped = unstopped.count_ones();
     serial::last(
         format_args!("wrr: done {Totals} unstopped={unstopped}"),
         clean,

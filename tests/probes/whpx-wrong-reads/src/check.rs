@@ -19,7 +19,7 @@ use crate::time::{self, Us};
 /// Where the copy of L1's text lies: RAM, past the image, that nothing else uses.
 const COPY: u64 = 0x0200_0000;
 /// How long the re-reads go on, in milliseconds.
-const SETTLE_MS: u64 = 100;
+pub const SETTLE_MS: u64 = 100;
 
 /// Whether the BSP has made the copy.
 static COPIED: AtomicBool = AtomicBool::new(false);
@@ -51,6 +51,22 @@ pub fn copy_of(address: u64) -> Option<u64> {
     let offset = address.checked_sub(start as u64)?;
     let held = COPIED.load(Acquire) && offset <= 8 * words as u64 - 16;
     held.then_some(COPY + offset)
+}
+
+/// Whether the text past its first page reads as its copy, once that's made. The entry of the
+/// exceptions, which lies in the first page, asks this before it calls anything, so it's inlined.
+#[inline(always)]
+pub fn rest_right() -> bool {
+    let (text, words) = text();
+    let same: u8;
+    // SAFETY: the text and its copy are whole pages of RAM, more than one, which the page tables map.
+    // CMPSQ only reads them, upwards, as DF is clear.
+    unsafe {
+        asm!("repe cmpsq", "sete {}", out(reg_byte) same, inout("rsi") text.wrapping_add(512) => _,
+            inout("rdi") COPY + 4096 => _, inout("rcx") words - 512 => _,
+            options(nostack, readonly));
+    }
+    COPIED.load(Acquire) && same != 0
 }
 
 /// Word `index` at `base`, read with one MOV. The compiler can't skip it or merge it with another

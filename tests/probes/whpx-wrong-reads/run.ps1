@@ -62,4 +62,4 @@ $lines
 if ($Inject) {
     'self-test: ' + $(if ($lines -match '^wrr: inject cpu=\d+: complete$') { 'complete' } else { 'incomplete' })
 }
-"run=$run exit=$code (33: nothing read wrong and every CPU finished, 35: otherwise, 0: the guest reset, as on a triple fault)"
+"run=$run exit=$code (33: nothing read wrong, no exception came and every CPU finished; 35: otherwise; 0: the guest reset, as on a triple fault; stopped: the probe didn't end its run)"
