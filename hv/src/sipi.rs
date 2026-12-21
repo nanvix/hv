@@ -34,8 +34,8 @@ pub fn latch(cpu: &PerCpu) -> &'static Latch {
     &LATCHES[cpu.index as usize]
 }
 
-/// The x2APIC IDs of the root's vCPUs by CPU index, written to `ids`: `None` for the SMT siblings,
-/// which run none, and for a root CPU that doesn't run guests under backend `K`
+/// The x2APIC IDs of the root's vCPUs by CPU index, written to `ids`: `None` for the SMT siblings
+/// that hv parks, which run none, and for a root CPU that doesn't run guests under backend `K`
 /// (`RootBackend::runs_guests`), which runs none either: one whose setup of the backend failed or
 /// whose capabilities aren't the bootstrap processor's (each root CPU is online, since hv refuses
 /// to start otherwise, `check_root_cpus`). INIT and SIPI to such a CPU's ID start nothing, as for a
@@ -57,8 +57,8 @@ pub fn root_cpus<K: RootBackend>(ids: &mut [Option<u32>; MAX_CPUS]) -> RootCpus<
 /// Vol. 2 §16.14), by which the ICR emulation decodes the root's logical destinations
 /// (`icr::ldr_of`). An emulated APIC may derive it otherwise (QEMU's, for x2APIC IDs of 16 and up),
 /// so hv reads each LDR rather than assume it. Where one differs, or its read faults, hv refuses
-/// the root's logical-mode IPIs from then on (`refuses`). The SMT siblings run no root vCPU, so
-/// their LDRs don't matter.
+/// the root's logical-mode IPIs from then on (`refuses`). A parked SMT sibling runs no root
+/// vCPU, so its LDR doesn't matter.
 pub fn check_ldr(cpu: &PerCpu) {
     if cpu.role != Role::Root {
         return;
