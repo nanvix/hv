@@ -54,6 +54,8 @@ pub fn cpu() -> usize {
 /// Where CPU `cpu` enters Rust, on its own stack: the BSP's is 0.
 extern "C" fn cpu_main(cpu: usize) -> ! {
     if cpu == 0 {
+        // First, so that an exception in the rest of the boot is reported, and fails the run.
+        idt::init();
         let words = boot::cmdline().split_ascii_whitespace();
         let value = |key: &str| -> Option<u64> {
             words
@@ -62,7 +64,6 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
         };
         let (seconds, expected) = (value("seconds=").unwrap_or(60), value("cpus="));
         time::calibrate();
-        idt::init();
         check::init();
         let cpus = boot::start_aps(expected.map_or(MAX_CPUS, |expected| expected as usize));
         // Before the run's clock starts, which the APs' loops already read.
