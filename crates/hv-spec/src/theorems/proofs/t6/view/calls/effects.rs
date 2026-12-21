@@ -11,7 +11,8 @@ use super::*;
 
 verus! {
 
-/// CreatePartition of `p` acts alike on states that `p` can't tell apart: `p` starts alike in both.
+/// CreatePartition acts alike on states that `p` can't tell apart: the new partition, `p` or
+/// another, starts alike in both.
 pub proof fn lemma_effect_create(
     s1: State,
     s2: State,
@@ -24,7 +25,6 @@ pub proof fn lemma_effect_create(
     requires
         keeps_view(s1, s2, p),
         call is CreatePartition,
-        out == (Output::Partition { id: p }),
     ensures
         keeps_view(effect(s1, cpu, call, out, len), effect(s2, cpu, call, out, len), p),
 {
