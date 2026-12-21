@@ -1355,8 +1355,9 @@ The lane's AMD jobs run `svm-probe`, `svm-smoke` and `svm-guest` since 2026-12-0
 `svm-child-smoke` since 2026-12-07, and `svm-root-payloads`, `svm-root-azurelinux` and `svm-root-dma-isolation` since
 2026-12-17 (#2431, #2430, #2449), and
 the Azure Linux child under SVM, `svm-child-azurelinux`, since 2026-12-18 (#2555), whose manual trial run passed it on
-all five AMD jobs with hv's release build and on three with its dev build; all but the first two run non-blocking;
-since #2449 they run under a QEMU that they build. The lane's nightly of 2026-12-19, at 20aa18387, drew one Intel
+all five AMD jobs with hv's release build and on three with its dev build; all but the first two ran non-blocking,
+and `svm-guest` and `svm-root-smoke` have blocked since 2026-12-21 (#2074); since #2449 they run under a QEMU that
+they build. The lane's nightly of 2026-12-19, at 20aa18387, drew one Intel
 runner, a Xeon 6973P-C, and five AMD ones: the Intel job passed every VMX and image scenario, `exception-ud` (#2578)
 and `children-4x` among them, and each AMD job passed every SVM scenario, `exception-ud` among them, and
 `svm-root-azurelinux`; `svm-child-azurelinux`, in its first nightly, passed on the three EPYC 9V74 and 9V45 runners,

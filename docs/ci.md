@@ -36,9 +36,9 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
 | `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
-| `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Non-blocking until its first clean day on `main` (below) |
+| `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Blocking since its clean days on `main` (below) |
 | `svm-child-smoke` | `cargo xtask qemu svm-child-smoke --accel tcg` | The `svm-child-smoke` scenario passes: hv's test child runs through hv-vp's dispatch over hv-svm, and then the root as in `svm-root-smoke`, the backend's fourth stage. Under TCG, which loses the #DB deliveries that hv reflects into a data breakpoint, the child skips its #DB delivery loop, which WHPX and the KVM lane run. Non-blocking until its first clean day on `main` (below) |
-| `amdvi-boot` | `cargo xtask qemu amdvi-boot --accel tcg` | The `amdvi-boot` scenario passes: hv brings AMD-Vi up on QEMU's AMD IOMMU, and its real-mode test guest runs as the root over it under SVM, as in `svm-root-smoke`, finds the IOMMU's PCI function hidden through the configuration ports and ECAM, with hv reading back that the guest's port writes to it were dropped, and ends the run with a write to the function's ECAM page, which hv takes as a root failure. Non-blocking until its first clean day on `main` (below) |
+| `amdvi-boot` | `cargo xtask qemu amdvi-boot --accel tcg` | The `amdvi-boot` scenario passes: hv brings AMD-Vi up on QEMU's AMD IOMMU, and its real-mode test guest runs as the root over it under SVM, as in `svm-root-smoke`, finds the IOMMU's PCI function hidden through the configuration ports and ECAM, with hv reading back that the guest's port writes to it were dropped, and ends the run with a write to the function's ECAM page, which hv takes as a root failure. Blocking since its clean days on `main` (below) |
 | `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `oneshot-fresh`, `native`, `ladder`, and `watchdog-reset` | The six scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, clears the persistent log region's header for `fresh`, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, powers the machine off when that fails, and arms the platform's watchdog, which resets a machine that hangs ([testing](testing.md)) |
 | `test` | `cargo xtask test` | The host tests pass |
 | `verify` | `cargo xtask verify` | Verus verifies every verified crate ([docs/verification.md](verification.md)) |
@@ -64,8 +64,10 @@ never failed in that day's runs, so being required with the rest costs nothing; 
 it for M8, since each takes seconds and needs no job of its own, and so did `hvloader` for the bare-metal ladder's
 loader. A scenario new to CI starts with `continue-on-error`: the summary shows its outcome, but a failure doesn't
 fail the job until its first clean day on `main`, when a PR drops that and records the date here.
-`svm-root-smoke` started so on 2026-12-07, and so did `svm-child-smoke`. Verus, the slowest check, keeps a job of its
-own.
+`svm-root-smoke` started so on 2026-12-07, and so did `svm-child-smoke`; `amdvi-boot` did on 2026-12-06. Their first
+clean days were the days they started. `svm-root-smoke` and `amdvi-boot` have blocked since 2026-12-21 (#2074): every
+run on `main` since their scenarios last changed, on 2026-12-17, had passed them, with clean days from 2026-12-18 on.
+Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
 since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, `vendor-refusal`, the SVM
@@ -297,7 +299,7 @@ run, which keeps hvloader's variable, so the scenario needs no persistent variab
 the bare-metal stick's child tests as its runner does (docs/bare-metal.md, "Tests"), joined it on 2026-12-06 too, and
 `child-linux` and `child-linux-smp` did so the same day, once their minimal child ticked at 100 Hz, and
 `child-linux-concurrent` too, once its three such children were up in a trial. `child-restart`, which runs hvctl's
-restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, non-blocking in `ci.yml` too, joined
+restarts on a guest's reset under hv, joined it the same day. `svm-root-smoke`, then non-blocking in `ci.yml`, joined
 the SVM list on 2026-12-07, and so did `svm-child-smoke`, whose AMD runners run its #DB delivery loop, which TCG
 skips. `svm-root-payloads`, the root test payloads under SVM, whose world case runs a child's VP through DispatchVp
 over `hv-svm`, joined the SVM list once lane run 48159874880 had passed it on all four of its AMD jobs (#2152); it
@@ -322,6 +324,11 @@ payloads' DMA case under SVM over QEMU's AMD IOMMU, joined the SVM list once the
 ([below](#the-amd-jobs-qemu)) and lane runs 49995299371, 49997997978, and 50000442379 had passed it on all their AMD
 jobs (#2335). `exception-ud`, whose report gives the bytes at RIP, read twice, joined both the VMX and the SVM lists
 non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, whose report gives them too, under TCG.
+`svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
+2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
+on all six of its AMD jobs, 2026-12-07 for `child-tests-stick`, `child-restart`, and `svm-root-smoke`, and 2026-12-08
+for `root-reboot-children`, after the 2026-12-07 nightly's failure, and every lane run on `main` in the 7 days before
+passed each of them on every job that ran it.
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
