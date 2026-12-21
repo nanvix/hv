@@ -7,9 +7,9 @@
 //! processor runs a root vCPU, and so does the first thread of every other core. So each core runs
 //! at most one root vCPU, and the other threads stay parked in hv.
 //!
-//! Where CPUID doesn't give the SMT level, which threads share a core is unknown, which isn't the
-//! same as no SMT. Then only the bootstrap processor runs a root vCPU, and every other CPU stays
-//! parked: the rule fails closed.
+//! Where CPUID doesn't give the SMT level, or gives it fewer bits than its threads take, which
+//! threads share a core is unknown, which isn't the same as no SMT. Then only the bootstrap
+//! processor runs a root vCPU, and every other CPU stays parked: the rule fails closed.
 //!
 //! With SMT on, which takes `hv.toml`'s explicit opt-in and the SMT level that CPUID gives
 //! ([`smt_on`]), every CPU runs a root vCPU ([`runs_root_smt`]).
@@ -51,8 +51,11 @@ pub fn runs_root(id: u32, bsp: u32, thread_bits: u32) -> (root: bool)
 /// The low x2APIC ID bits that number a core's threads, if CPUID gives them (SDM Vol. 2A, CPUID):
 /// `max_leaf` is leaf 0's EAX, and `eax`, `ebx`, and `ecx` are leaf 0x0B's, for subleaf 0. Leaf
 /// 0x0B must exist, and its first level must be valid (EBX[15:0] isn't 0) and the SMT level
-/// (ECX[15:8] is 1); the bits are that level's shift, EAX[4:0]. Otherwise the topology is unknown,
-/// and leaf 0x0B's registers don't count: above `max_leaf`, they hold another leaf's values.
+/// (ECX[15:8] is 1); the bits are that level's shift, EAX[4:0]. They must number the threads that
+/// the level counts in a core, EBX[15:0]: some processors with SMT give two threads a shift of 0,
+/// which Linux corrects (`parse_topology_leaf`), and the x2APIC IDs of a core's threads then differ
+/// above the bits. Otherwise the topology is unknown, and leaf 0x0B's registers don't count: above
+/// `max_leaf`, they hold another leaf's values.
 pub fn thread_bits_from_cpuid(max_leaf: u32, eax: u32, ebx: u32, ecx: u32) -> (thread_bits: Option<
     u32,
 >)
@@ -60,11 +63,12 @@ pub fn thread_bits_from_cpuid(max_leaf: u32, eax: u32, ebx: u32, ecx: u32) -> (t
         thread_bits == spec::thread_bits_from_cpuid(max_leaf, eax, ebx, ecx),
         thread_bits matches Some(bits) ==> bits < 32,
 {
-    if max_leaf >= 0xb && ebx & 0xffff != 0 && (ecx >> 8) & 0xff == 1 {
-        proof {
-            proofs::lemma_shift_field(eax);
-        }
-        Some(eax & 0x1f)
+    let (bits, threads) = (eax & 0x1f, ebx & 0xffff);
+    proof {
+        proofs::lemma_shift_field(eax);
+    }
+    if max_leaf >= 0xb && threads != 0 && (ecx >> 8) & 0xff == 1 && threads <= 1u32 << bits {
+        Some(bits)
     } else {
         None
     }

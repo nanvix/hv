@@ -123,7 +123,8 @@ new model for the owner to approve, and they went to the owner as one item (orch
     APM leaves some outcomes open, such as writes to CR0's reserved bits, and hv refuses those, a reading for the
     owner.
 11. **Speculation controls** (§3.1.7, §3.2.9, §7.6.4, and §15.37, with Vol. 3's CPUID 8000_0008h and 8000_0021h),
-    in `hv_hwspec::svm::predict`, for one hardware thread, since SMT is off by default
+    in `hv_hwspec::svm::predict`, for one hardware thread: SMT is off by default, and with it on, the model says
+    nothing of a thread's sibling
     ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). The model states which
     earlier branches IBRS, in its AMD modes, and Automatic IBRS keep from steering a later indirect one, including
     under SPEC_CTRL virtualization's OR of the host's and the guest's registers. The earlier branch may be of any kind,
