@@ -348,6 +348,8 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
                     create_with(FLAG_APIC),
                     create_with(FLAG_APIC | 2),
                     create_with(0),
+                    // Before child 1 has VPs, no destination names one, which the double counts.
+                    virtual_interrupt(CHILD, FIXED, 0, 0x40),
                     // VPs 0 and 1, and VP 1's APIC ID, 5, which only setup takes.
                     simple(C::CREATE_VP, &[CHILD, 0, 0x30, 0x31]),
                     simple(C::CREATE_VP, &[CHILD, 1, 0x32, 0x33]),

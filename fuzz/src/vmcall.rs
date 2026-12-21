@@ -36,8 +36,11 @@
 //!
 //! The VP directory double's interrupt ports, which a stage B child's AssertVirtualInterrupt
 //! reaches, answer only what a run scripts for them: the request that the call's input page holds,
-//! with a fixed answer, no VP to wake and a destination that names one, since the double doesn't
-//! model which VPs a destination names, which hv-vp's vLAPICs decide.
+//! with an answer that hv-vp's scan could give, though the double doesn't model which VPs a
+//! destination names, which hv-vp's vLAPICs decide. The child's highest-index VP wakes, and the
+//! destination names it; for a child without VPs, nothing wakes, and the destination names none.
+//! So a destination that names none of a child's VPs, the empty destination that the double counts
+//! and Stats reports, is fuzzed only for a child without VPs.
 //!
 //! An IOTLB drain that times out ends the run, as it stops hv.
 
@@ -58,6 +61,7 @@ use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
 use hv_hypercall::vmcall::{Return, VmcallRegs, handle};
 use hv_partition::ports::interrupt::Outcome;
+use hv_partition::ports::vps::MAX_VPS;
 use hv_spec::state::State;
 use vstd::prelude::Ghost;
 
@@ -249,16 +253,27 @@ impl Hv {
         bytes.map_or([0; N], |bytes| bytes.try_into().unwrap())
     }
 
-    /// The child and the request of the AssertVirtualInterrupt with `regs`, if its input page, as
-    /// hv copies it in, holds a valid request to a child whose CreatePartition set the stage B
-    /// flag: the only requests that the table may pass the interrupt ports.
-    fn virtual_interrupt(&self, regs: VmcallRegs) -> Option<(u64, Request)> {
+    /// The child, the request, and the wake set of the interrupt ports' answer, for the
+    /// AssertVirtualInterrupt with `regs`, if its input page, as hv copies it in, holds a valid
+    /// request to a child whose CreatePartition set the stage B flag: the only requests that the
+    /// table may pass the ports. The wake set names the child's highest-index VP, or none for a
+    /// child without VPs.
+    fn virtual_interrupt(&self, regs: VmcallRegs) -> Option<(u64, Request, WakeSet)> {
         if regs.rcx as u16 != CallCode::ASSERT_VIRTUAL_INTERRUPT.0 {
             return None;
         }
         let page = self.pages.get(&(regs.rdx / PAGE_SIZE as u64));
         let (p, q) = Request::from_page(page.map_or(&[0; PAGE_SIZE], |page| &**page))?;
-        (q.valid() && self.stage_b_children.contains(&p)).then_some((p, q))
+        if !q.valid() || !self.stage_b_children.contains(&p) {
+            return None;
+        }
+        let pre = Ghost::assume_new();
+        let mut wake = WakeSet::default();
+        let has = |vp: &u32| self.table.vp_counts(p, *vp, pre).is_ok();
+        if let Some(vp) = (0..MAX_VPS).rev().find(has) {
+            wake.0[vp as usize / 8] |= 1 << (vp % 8);
+        }
+        Some((p, q, wake))
     }
 
     /// Records the children that the VMCALL with `regs` made, before which the table had the
@@ -529,13 +544,15 @@ fn vmcall(hv: &mut Hv, handles: &Handles, call: &Vmcall) -> bool {
             passed: false,
         };
         let (mut input, mut output) = ([0; PAGE_SIZE], [0; PAGE_SIZE]);
-        script(hv.virtual_interrupt(regs));
+        let scripted = hv.virtual_interrupt(regs);
+        script(scripted);
         let pre = Ghost::assume_new();
         let (ret, _, _) = handle(hv, &mut clock, pre, CPU, regs, &mut input, &mut output);
-        let delivered = answered();
+        let taken = answered();
         if hv.stopped {
             return false;
         }
+        let delivered = scripted.filter(|_| taken).map(|(.., wake)| wake);
         match check(hv, regs, ret, clock.passed, delivered, &before) {
             Some(rcx) => regs.rcx = rcx,
             None => break,
@@ -546,30 +563,26 @@ fn vmcall(hv: &mut Hv, handles: &Handles, call: &Vmcall) -> bool {
 }
 
 /// Gives the interrupt ports (`crate::doubles::interrupt`) their answer to child `p`'s request `q`
-/// from `CPU`, whether the child is in setup or finalized, if `request` is `Some((p, q))`; else
-/// none, so that a call of either port fails the run.
-fn script(request: Option<(u64, Request)>) {
-    NEXT.set(request.map(|(p, q)| (p as u16, q, Some(answer()))));
-    SCAN.set(request.map(|(p, q)| Scan {
+/// from `CPU`, whether the child is in setup or finalized, if `scripted` is `Some((p, q, wake))`:
+/// the VPs in `wake` wake, and the destination names none of the child's VPs exactly when `wake` is
+/// empty. Else they have none, so that a call of either port fails the run.
+fn script(scripted: Option<(u64, Request, WakeSet)>) {
+    let answer = |wake: WakeSet| Outcome {
+        wake,
+        empty_destination: wake == WakeSet::default(),
+    };
+    NEXT.set(scripted.map(|(p, q, wake)| (p as u16, q, Some(answer(wake)))));
+    SCAN.set(scripted.map(|(p, q, wake)| Scan {
         child: p as u16,
         caller: CPU.into(),
         request: q,
-        out: answer(),
+        out: answer(wake),
     }));
 }
 
 /// Takes back the answers that [`script`] gave, and returns whether the table took one of them.
 fn answered() -> bool {
     NEXT.take().is_some() != SCAN.take().is_some()
-}
-
-/// The interrupt ports' answer: no VP to wake, and a destination that names one. It's fixed, since
-/// the double doesn't model which VPs a destination names, which hv-vp's vLAPICs decide.
-fn answer() -> Outcome {
-    Outcome {
-        wake: WakeSet::default(),
-        empty_destination: false,
-    }
 }
 
 /// The children that `table` has, of the 15 that a run's slots can hold, each with its VPs.
@@ -579,15 +592,15 @@ fn children(table: &Table) -> BTreeMap<u64, u32> {
 }
 
 /// Checks how hv returns to the root from its VMCALL with `regs`, during which the rep call's
-/// deadline passed if `passed`, and the table took the interrupt ports' answer if `delivered`, and
-/// before which the table had the children `before`; and returns the control word with which the
-/// root runs it again, if the call continues.
+/// deadline passed if `passed`, and the table took the interrupt ports' answer, whose wake set is
+/// `delivered`, if it did, and before which the table had the children `before`; and returns the
+/// control word with which the root runs it again, if the call continues.
 fn check(
     hv: &Hv,
     regs: VmcallRegs,
     ret: Return,
     passed: bool,
-    delivered: bool,
+    delivered: Option<WakeSet>,
     before: &BTreeMap<u64, u32>,
 ) -> Option<u64> {
     let user = (regs.ss_attributes >> 5) & 3 != 0;
@@ -624,9 +637,9 @@ fn check(
             } else {
                 assert_eq!(reps, 0);
             }
-            check_status(hv, regs, code, status, delivered, before);
+            check_status(hv, regs, code, status, delivered.is_some(), before);
             if status == Status::SUCCESS {
-                check_output(hv, regs, code, before);
+                check_output(hv, regs, code, delivered, before);
             }
             None
         }
@@ -671,9 +684,16 @@ fn well_formed(hv: &Hv, regs: VmcallRegs) -> bool {
     regs.rcx >> 16 == 0 && regs.rdx != regs.r8 && page(regs.rdx) && page(regs.r8)
 }
 
-/// Checks the output of a successful call with `regs` and code `code`, before which the table had
-/// the children `before`, against the table, and the interrupt ports' answer.
-fn check_output(hv: &Hv, regs: VmcallRegs, code: u16, before: &BTreeMap<u64, u32>) {
+/// Checks the output of a successful call with `regs` and code `code`, during which the table took
+/// the interrupt ports' answer, whose wake set is `delivered`, if it did, and before which the
+/// table had the children `before`, against the table and the answer.
+fn check_output(
+    hv: &Hv,
+    regs: VmcallRegs,
+    code: u16,
+    delivered: Option<WakeSet>,
+    before: &BTreeMap<u64, u32>,
+) {
     let (input, output) = (regs.rdx / PAGE_SIZE as u64, regs.r8 / PAGE_SIZE as u64);
     let value = u64::from_le_bytes(hv.read(output, 0));
     let after = children(&hv.table);
@@ -693,6 +713,6 @@ fn check_output(hv: &Hv, regs: VmcallRegs, code: u16, before: &BTreeMap<u64, u32
         let one_more = after.get(&regs.rdx).map(|vps| vps + 1);
         assert_eq!(one_more, before.get(&regs.rdx).copied());
     } else if code == CallCode::ASSERT_VIRTUAL_INTERRUPT.0 {
-        assert_eq!(hv.read(output, 0), answer().wake.0);
+        assert_eq!(Some(WakeSet(hv.read(output, 0))), delivered);
     }
 }

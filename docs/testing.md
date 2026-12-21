@@ -290,10 +290,11 @@ On the KVM lane's Xeon Platinum 8573C runners, check 0x33 has failed from below 
   calls included. Both run the table on a platform with stage B or one without it, as each input picks, whichever
   hv's own is: they cover CreatePartition's stage B flag, which a platform without stage B refuses, and a stage B
   child's calls. For a stage B child's AssertVirtualInterrupt, `vmcall` scripts the double of the interrupt ports
-  with a fixed answer, since the double doesn't model which VPs a destination names. `root` runs hv-partition's root
-  policies (CPUID, CR0 and CR4, the exits that hv decides, XSETBV, the MSRs, with the shadow MTRRs, and port I/O) on
-  what the root does and what its CPU reports, and checks what root-partition.md says the root may see and do; its
-  seeds are the policy tests' cases and CPUID fixtures.
+  with an answer that wakes the child's highest-index VP, or none for a child without VPs, since the double doesn't
+  model which VPs a destination names: so a destination that names none of a child's VPs is fuzzed only for a child
+  without VPs. `root` runs hv-partition's root policies (CPUID, CR0 and CR4, the exits that hv decides, XSETBV, the
+  MSRs, with the shadow MTRRs, and port I/O) on what the root does and what its CPU reports, and checks what
+  root-partition.md says the root may see and do; its seeds are the policy tests' cases and CPUID fixtures.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, a minute each at least, and on demand; no
   pull request runs them ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
