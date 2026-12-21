@@ -170,11 +170,12 @@ flowchart LR
   `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
   Its stage B scenario (`vlapic-hv`), `child-linux-hv1-stageb`, runs `child-linux-hv1`'s child on one VP, with hv
   keeping its local APIC. It fails at once on an hv that doesn't report stage B, which hv reports since S15f (#2638),
-  and it's on no lane list until S20f (#2678). Its two-VP twin waits for OpenVMM to hold a stage B child's APs until
-  their SIPIs (#2692).
+  and it's on the KVM lane's image list, non-blocking (S20f, #2678). Its two-VP twin waits for OpenVMM to hold a
+  stage B child's APs until their SIPIs (#2692).
   `svm-child-linux-hv1-stageb` runs `child-linux-hv1-stageb`'s child with the root under SVM.
   `child-azurelinux-stageb` runs the Azure Linux child in stage B, and `svm-child-azurelinux-stageb` runs it
-  with the root under SVM.
+  with the root under SVM. The two under SVM run on the KVM lane's AMD jobs too, non-blocking, and
+  `child-azurelinux-stageb`, like `child-azurelinux`, only when a dispatch names it.
   `svm-child-linux` and `svm-child-linux-hv1` run those minimal children with the root under SVM instead, and
   `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM lane's AMD
   jobs, non-blocking. The root's command line starts the
