@@ -5,7 +5,22 @@
 //! (`Record::view_b`): the record's blocking, and the APIC side that the plan read
 //! (`apic::plan::plan_take`), with the PIC's vector in the VP's run page. They give hv-virt's
 //! `lemma_plan_injects_first_b` its premises (T5), and two VPs whose models are the same plan the
-//! same entry (T6).
+//! same entry (T6). The submodules map a stage B VP's holds to hv-spec's steps on that model, one
+//! module per step: the model's APIC (`side`), the timer's expiry (`expire`), the plan's take
+//! (`inject`), a run that ends before its entry (`early`), the VP's accesses to its vLAPIC
+//! (`access`), and the take-backs of the deliveries that an exit's handling displaces (`untake`).
+//! DispatchVp's checks of the VP don't depend on its vLAPIC, so its timer's expiry can't change
+//! them (`valid`), and the PIC's vector that hv keeps for the VP stands for the model's one PIC
+//! event (`pic`).
+
+pub mod access;
+pub mod early;
+pub mod expire;
+pub mod inject;
+pub mod pic;
+pub mod side;
+pub mod untake;
+pub mod valid;
 
 use vstd::prelude::*;
 

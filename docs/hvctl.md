@@ -109,6 +109,11 @@ the ticks nest, a floor only makes the nesting less likely. On a nested Intel ho
 overflowed with a 50 ms floor, and with 1000 ms the child still failed later in DXE, its exception unlogged, so no
 value is known to be enough. The cause is the firmware's timer path (#2108, #2372;
 [OpenVMM on hv](architecture/openvmm.md)).
+The backend's `stage=b` asks for stage B, where hv keeps the guest's local APICs, and `stage=a` keeps stage A, the
+VMM's, which is the default until #2052. Where hv doesn't offer stage B, the guest runs stage A all the same: the
+line "the partition runs in <stage>", which OpenVMM writes to the partition's journal once it has created the
+partition, says which stage it runs in, and why it's stage A where it is
+([OpenVMM on hv](architecture/openvmm.md#interrupts)).
 The root runs no other backend, so a manifest that names another is invalid.
 
 The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service

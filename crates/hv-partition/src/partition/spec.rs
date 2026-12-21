@@ -39,15 +39,13 @@ pub open spec fn v0(s: State) -> bool {
         s.partitions[ROOT].vps.contains_key(i) ==> s.partitions[ROOT].vps[i].run_page.is_empty()
 }
 
-/// `platform` runs no stage B partition, as hv runs none until S15 (#2050) turns stage B on: hv
-/// refuses CreatePartition's FLAG_APIC, and its discovery leaf doesn't report stage B. It's
-/// opaque, since hv-spec's invariant would then make every partition a stage A one, and hv's
-/// stage B calls' proofs vacuous. Only the proofs that need the dormancy reveal it, each with a
-/// comment that names what removes it ("Dormant until"): FLAG_APIC's refusal and the table's boot,
-/// until S15. The interrupt proofs do not reveal it.
+/// `platform` runs stage B partitions exactly if `apic`, the table's setting (`represents`). It's
+/// opaque, so that the proofs that only carry the refinement over a step that keeps the platform
+/// don't unfold it: only those that need the platform's stage reveal it, CreatePartition's and the
+/// table's boot. It holds whichever the stage, so no proof can lean on stage B being off.
 #[verifier::opaque]
-pub open spec fn dormant(platform: Platform) -> bool {
-    !platform.apic
+pub open spec fn staged(platform: Platform, apic: bool) -> bool {
+    platform.apic == apic
 }
 
 /// A partition's properties, with TSC offset `tsc_offset` if it's set.
@@ -132,9 +130,9 @@ pub open spec fn boot_platform(ones: Option<u64>, ecam: Option<u64>, hidden: Seq
 /// The parameters of hv-spec's state `s` that `Partitions::new`'s refinement takes, and boot's
 /// record states (`Boot::starts`): hv's frames `frames`, the partition cap `cap`, the port's last
 /// generation `last` and the root's `root_gen`, CPUs 0 to `cpus`, the enlightenments' fast paths
-/// for a TSC of `tsc_hz` Hz, no APIC of the root's, the VP states that the CPUs can enter
-/// `enterable`, the frame of all ones `ones`, the ECAM frame `ecam`, and the hidden functions
-/// `hidden`.
+/// for a TSC of `tsc_hz` Hz, whether the platform runs stage B partitions `apic`, the VP states
+/// that the CPUs can enter `enterable`, the frame of all ones `ones`, the ECAM frame `ecam`, and
+/// the hidden functions `hidden`.
 pub open spec fn boot_params(
     s: State,
     frames: Map<Frame, FrameState>,
@@ -143,6 +141,7 @@ pub open spec fn boot_params(
     root_gen: nat,
     cpus: nat,
     tsc_hz: nat,
+    apic: bool,
     enterable: ISet<(Regs, Activity)>,
     ones: Option<u64>,
     ecam: Option<u64>,
@@ -154,7 +153,7 @@ pub open spec fn boot_params(
     &&& s.partitions[ROOT].ept_gen == root_gen
     &&& s.cpus.dom() == Set::<nat>::range(0, cpus)
     &&& s.platform.fast_paths == fast_paths_at(tsc_hz)
-    &&& !s.platform.apic
+    &&& s.platform.apic == apic
     &&& s.platform.enterable == enterable
     &&& s.platform.ones == frame_of(ones)
     &&& s.platform.ecam == frame_of(ecam)
@@ -742,19 +741,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.caches_safe()
     }
 
-    /// The table refines only states whose platform runs no stage B partition, since hv runs none
-    /// yet (`represents`, `dormant`). hv-hypercall uses this to refuse CreatePartition's FLAG_APIC
-    /// until S15 (#2050).
-    pub proof fn lemma_stage_a(&self, s: State)
-        requires
-            self.refines(s),
-        ensures
-            !s.platform.apic,
-    {
-        // Dormant until S15 (#2050).
-        reveal(dormant);
-    }
-
     /// The table refines `s` between two reps of a VMCALL execution. The invalidation and the
     /// drain that the reps leave pending are done by `end_reps`, before the call returns.
     pub open spec fn refines_reps(&self, s: State) -> bool {
@@ -771,17 +757,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
     /// and identity domain, and its capacity is the platform's partition cap; the platform has the
     /// enlightenments' fast paths that hv has (`fast_paths`), and its enterable states are the VP
-    /// directory's, which hv's backend fixes at boot (`Vps::enterable`). The platform runs no stage
-    /// B partition yet (`dormant`). The root has the default properties, and `s` has v0's shape.
-    /// The root's VPs are other components'. `s`'s CPUs are the VP directory's, which a dispatch
-    /// runs VPs on.
+    /// directory's, which hv's backend fixes at boot (`Vps::enterable`). The platform runs stage B
+    /// partitions exactly if the table's boot said so (`apic`, `staged`). The root has the default
+    /// properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs are the
+    /// VP directory's, which a dispatch runs VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.cpus.last()
         &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
         &&& s.platform.fast_paths == fast_paths_at(self.tsc_hz as nat)
-        &&& dormant(s.platform)
+        &&& staged(s.platform, self.apic)
         &&& s.platform.enterable == self.vps.enterable()
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()

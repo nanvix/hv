@@ -29,7 +29,9 @@ use hv_abi::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_console::ring::LogRing;
-use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
+use hv_hypercall::handler::{
+    DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCallResult, VpCalls,
+};
 use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
@@ -38,7 +40,6 @@ use hv_mm::frames::{Census, Frames};
 use hv_partition::partition::Partitions;
 use hv_shootdown::partition::Kick;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
-use hv_spec::hypercall::Output;
 use hv_spec::state::State;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -304,6 +305,8 @@ pub fn start<K: RootBackend, D: VendorDomain>(
         hiding.ecam,
         hiding.hidden,
         crate::tsc::hz(),
+        // The platform runs no stage B partitions, as the discovery leaf's features report.
+        false,
     ) else {
         stop::fatal(|| {
             error!(
@@ -396,7 +399,7 @@ fn call<K: RootBackend, T: Table>(
         guard: OnceCell::new(),
     };
     let diagnostics = reads_diagnostics(Control(regs.rcx).code());
-    let (ret, _) = vmcall::handle(
+    let (ret, _, _) = vmcall::handle(
         &mut components,
         &mut deadline,
         Ghost::assume_new(),
@@ -511,8 +514,12 @@ fn unstarted() -> ! {
 impl<T: Table> Model for Components<T> {}
 
 impl<T: Table> PartitionCalls for Components<T> {
-    fn create_partition(&mut self, pre: Ghost<State>) -> (Result<u64, Status>, Ghost<State>) {
-        self.table_mut().create_partition(pre)
+    fn create_partition(
+        &mut self,
+        pre: Ghost<State>,
+        apic: bool,
+    ) -> (Result<u64, Status>, Ghost<State>) {
+        self.table_mut().create_partition(pre, apic)
     }
 
     fn delete_partition(
@@ -622,14 +629,7 @@ impl<T: Table> VpCalls for Components<T> {
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (
-        Status,
-        usize,
-        Ghost<State>,
-        Ghost<Output>,
-        Ghost<State>,
-        Ghost<State>,
-    ) {
+    ) -> VpCallResult {
         self.table_mut().vp_call(pre, cpu, regs, input, output)
     }
 }

@@ -115,12 +115,12 @@ last() {
 
 # journal <journalctl options>: the journal's records that the options select, for `rejoin`: in
 # JSON, one a line, with each one's text, its process, and why the journal ended it, if not at a
-# newline.
+# newline, beside the times that journalctl's JSON always has, such as `__MONOTONIC_TIMESTAMP`.
 journal() {
     journalctl --no-pager --quiet --output json --output-fields MESSAGE,_PID,_LINE_BREAK --all "$@"
 }
 
-# rejoin: an OpenVMM partition's output, from its journal's records on the standard input
+# rejoin [stamped]: an OpenVMM partition's output, from its journal's records on the standard input
 # (`journal`), a line at a time, with each of its child's console lines whole, and without carriage
 # returns. OpenVMM writes its child's serial output and its own log lines to its service's output
 # from more than one process. journald ends a record at each newline, and, in the middle of a line,
@@ -130,12 +130,16 @@ journal() {
 # the same process, and any other ends a line, which goes out at once, after what its process left
 # of it. A piece goes out as it is once nothing comes for 2 s, at the end of the input, or once it's
 # as long as a kernel-log line can be (`kmsg`). journald keeps a record with a control character as
-# its bytes, which `journal` writes as an array of numbers.
+# its bytes, which `journal` writes as an array of numbers. With `stamped`, each line starts with
+# when it began to reach the journal, its first record's monotonic time in microseconds, and a
+# space.
 rejoin() {
+    local stamped=${1-}
     local message='[{,] *"MESSAGE" *: *("(([^"\\]|\\.)*)"|\[([0-9, ]*)\])'
     local process='[{,] *"_PID" *: *"([0-9]+)"' cut='[{,] *"_LINE_BREAK" *: *"(pid-change|line-max)"'
-    local more='' record='' status text key byte bytes
-    local -A pieces=()
+    local stamp='[{,] *"__MONOTONIC_TIMESTAMP" *: *"([0-9]+)"'
+    local more='' record='' status text key byte bytes at
+    local -A pieces=() firsts=()
     while :; do
         IFS= read -r -t 2 more
         status=$?
@@ -144,9 +148,9 @@ rejoin() {
         if ((status > 128)); then
             if [[ -z $record ]]; then
                 for key in "${!pieces[@]}"; do
-                    printf '%s\n' "${pieces[$key]}"
+                    printf '%s\n' "${stamped:+${firsts[$key]} }${pieces[$key]}"
                 done
-                pieces=()
+                pieces=() firsts=()
             fi
             continue
         fi
@@ -166,18 +170,21 @@ rejoin() {
             fi
             key=pid
             [[ $record =~ $process ]] && key+=${BASH_REMATCH[1]}
+            # A line's time is its first piece's.
+            at=${firsts[$key]-}
+            [[ -n $at || ! $record =~ $stamp ]] || at=${BASH_REMATCH[1]}
             text=${pieces[$key]-}${text//$'\r'/}
-            unset "pieces[$key]"
+            unset "pieces[$key]" "firsts[$key]"
             if [[ $record =~ $cut ]] && ((${#text} < 1000)); then
-                pieces[$key]=$text
+                pieces[$key]=$text firsts[$key]=$at
             else
-                printf '%s\n' "$text"
+                printf '%s\n' "${stamped:+$at }$text"
             fi
         fi
         record=
         if ((status != 0)); then
             for key in "${!pieces[@]}"; do
-                printf '%s\n' "${pieces[$key]}"
+                printf '%s\n' "${stamped:+${firsts[$key]} }${pieces[$key]}"
             done
             return 0
         fi

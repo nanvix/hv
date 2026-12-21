@@ -92,11 +92,6 @@ pub trait Blocks<B: ControlBlock> {
             LAST_VP_TAG <= Self::caps().max_vp_tag,
     ;
 
-    /// Whether hv's processors give each child's VP a VP tag of its own (`tags::own_vp_tag`), as
-    /// VMX's do, a VPID per VP, rather than give every child's VP the children's shared one
-    /// (`dispatch::CHILD_VP_TAG`), as SVM's do, which map it to ASIDs on each CPU themselves.
-    fn own_tags() -> bool;
-
     /// Copies the root's page `page`, by page number, into `out`. The root may write the page at
     /// any time, so the copy may hold any bytes.
     fn read_root(page: u64, out: &mut Page);

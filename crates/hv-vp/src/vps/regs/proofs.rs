@@ -181,14 +181,15 @@ pub proof fn lemma_xmm_written(
     }
 }
 
-/// A record whose XSAVE area alone changed, as `regs::write_xmm` changes it, with XMM register `k`
-/// at `value`, every other XMM register and byte as before, and MXCSR's bytes and SSE's bit as
-/// XSAVE_REST reads them, moved XMM register `k` to `value`.
+/// A record whose XSAVE area alone changed, as `regs::write_xmm` changes it, in the same frame, with
+/// XMM register `k` at `value`, every other XMM register and byte as before, and MXCSR's bytes and
+/// SSE's bit as XSAVE_REST reads them, moved XMM register `k` to `value`.
 pub proof fn lemma_xmm_moved<B: ControlBlock>(old: Record<B>, new: Record<B>, k: usize, value: u128)
     requires
         k < 16,
         new == (Record { xsave_perm: new.xsave_perm, ..old }),
-        new.keeps_areas(old),
+        new.xsave_perm@.ptr() == old.xsave_perm@.ptr(),
+        new.xsave_perm@.is_init() == old.xsave_perm@.is_init(),
         area(old).len() == 4096,
         area(new).len() == 4096,
         xmm_bits(area(new), k as int) == value,

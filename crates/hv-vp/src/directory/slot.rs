@@ -47,6 +47,8 @@ use crate::apic::send::{self, Pend, Receipt, Sender};
 use crate::apic::{Activity, LocalCell, LocalPred};
 use crate::child::Events;
 #[cfg(verus_only)]
+use crate::tags::spec_child_vp_tag;
+#[cfg(verus_only)]
 use spec::{below, decode, valid};
 
 pub mod addressed;
@@ -240,23 +242,44 @@ pub struct Claim<R, M: Records<R>> {
 pub type Created<R, M> = (Claim<R, M>, Tracked<LocalHistory::mark>);
 
 /// The slots with keys 0 to `n - 1`, all empty, under one run-owner protocol, for VPs that run on
-/// the CPUs below `cpus`.
-pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
+/// the CPUs below `cpus`, and under the VP tag that CreateVp gives each slot's VP, its own if `own`
+/// (`tags::spec_child_vp_tag`).
+// Only ghost code reads `own`, and plain builds erase ghost code.
+#[allow(unused_variables)]
+pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>, own: Ghost<bool>) -> (s: Vec<Slot<R, M>>)
     requires
         cpus@ <= MAX_CPUS,
     ensures
         s.len() == n,
         forall|k: int| 0 <= k < n ==> #[trigger] s[k].key() == k,
         forall|k: int| 0 <= k < n ==> #[trigger] s[k].cpus() == cpus@,
+        forall|k: int|
+            0 <= k < n ==> #[trigger] s[k].tag() == spec_child_vp_tag(
+                own@,
+                k as nat / MAX_VPS as nat,
+                k as nat % MAX_VPS as nat,
+            ),
 {
     let ghost keys = Set::<nat>::range(0, n as nat);
+    let ghost tags = Map::new(
+        keys,
+        |k: nat| spec_child_vp_tag(own@, k / MAX_VPS as nat, k % MAX_VPS as nat),
+    );
     let tracked (Tracked(instance), Tracked(words), _, _) = RunProtocol::Instance::initialize(
         keys,
+        tags,
         Map::tracked_empty(),
     );
     proof {
         broadcast use vstd::set_lib::range_set_properties;
 
+        assert forall|j: nat| j < n implies #[trigger] tags[j] == spec_child_vp_tag(
+            own@,
+            j / MAX_VPS as nat,
+            j % MAX_VPS as nat,
+        ) by {
+            assert(keys.contains(j));
+        }
     }
     let tracked mut words = words;
     // hv's allocator never frees, so the vector takes its final size at once rather than grow.
@@ -268,6 +291,13 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
             s.len() == k,
             cpus@ <= MAX_CPUS,
             words.instance_id() == instance.id(),
+            instance.tags() == tags,
+            forall|j: nat|
+                j < n ==> #[trigger] tags[j] == spec_child_vp_tag(
+                    own@,
+                    j / MAX_VPS as nat,
+                    j % MAX_VPS as nat,
+                ),
             forall|j: nat|
                 k <= j < n ==> #[trigger] words.dom().contains(j) && words[j] == (Word {
                     frame: 0,
@@ -275,10 +305,21 @@ pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
                 }),
             forall|j: int| 0 <= j < k ==> #[trigger] s[j].key() == j,
             forall|j: int| 0 <= j < k ==> #[trigger] s[j].cpus() == cpus@,
+            forall|j: int|
+                0 <= j < k ==> #[trigger] s[j].tag() == spec_child_vp_tag(
+                    own@,
+                    j as nat / MAX_VPS as nat,
+                    j as nat % MAX_VPS as nat,
+                ),
         decreases n - k,
     {
         proof {
             assert(words.dom().contains(k as nat));
+            assert(tags[k as nat] == spec_child_vp_tag(
+                own@,
+                k as nat / MAX_VPS as nat,
+                k as nat % MAX_VPS as nat,
+            ));
             assert(0u64 & 0xfff == 0 && 0u64 & 0x000f_ffff_ffff_f000u64 == 0 && 0u64
                 & 0xfff0_0000_0000_0000u64 == 0) by (bit_vector);
         }
@@ -476,6 +517,12 @@ impl<R, M: Records<R>> Slot<R, M> {
         self.key@
     }
 
+    /// The VP tag under which the slot's VPs run, for good: the protocol parks and hands out the
+    /// slot's records only under it (`Records::parked`).
+    pub closed spec fn tag(&self) -> nat {
+        self.instance@.tags()[self.key@]
+    }
+
     pub closed spec fn instance_id(&self) -> InstanceId {
         self.instance@.id()
     }
@@ -595,8 +642,10 @@ impl<R, M: Records<R>> Slot<R, M> {
     #[verifier::exec_allows_no_decreases_clause]
     pub fn hold(&self, me: u64) -> (r: Result<Claim<R, M>, Observed>)
         ensures
-            r matches Ok(c) ==> self.owns(c) && c.status() is Held && M::parked(c.record())
-                && c.sealed() is Some,
+            r matches Ok(c) ==> self.owns(c) && c.status() is Held && M::parked(
+                self.tag(),
+                c.record(),
+            ) && c.sealed() is Some,
             r matches Err(Observed::Running { cpu }) ==> cpu < self.cpus() && cpu != me,
     {
         proof {
@@ -703,12 +752,12 @@ impl<R, M: Records<R>> Slot<R, M> {
         }
     }
 
-    /// Parks the record of the VP that `claim` owns: the VP is idle in a finalized partition. The
-    /// slot keeps the claim's seal of its APIC side until it's held again.
+    /// Parks the record of the VP that `claim` owns: the VP is idle in a finalized partition, under
+    /// the slot's VP tag. The slot keeps the claim's seal of its APIC side until it's held again.
     pub fn park(&self, claim: Claim<R, M>)
         requires
             self.owns(claim),
-            M::parked(claim.record()),
+            M::parked(self.tag(), claim.record()),
             claim.sealed() is Some,
     {
         proof {
@@ -742,7 +791,7 @@ impl<R, M: Records<R>> Slot<R, M> {
     >)
         requires
             self.owns(claim),
-            M::parked(claim.record()),
+            M::parked(self.tag(), claim.record()),
             claim.sealed() is None,
             mark@.instance_id() == self.apic_id(),
         ensures
@@ -789,7 +838,7 @@ impl<R, M: Records<R>> Slot<R, M> {
             c.status() is Held,
             c.frame() as nat == t@.value().0,
             c.record() == t@.value().1,
-            M::parked(c.record()),
+            M::parked(self.tag(), c.record()),
             c.sealed() is None,
     {
         proof {

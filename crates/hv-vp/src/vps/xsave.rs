@@ -607,7 +607,8 @@ pub fn valid(features: u64, state: &Page, Ghost(vp): Ghost<Vp>) -> (ok: bool)
 }
 
 /// Sets the XSAVE state of VP `vp`, whose record is `rec` and whose components are `features`, to
-/// `state`, which it can take, with registers that it may hold.
+/// `state`, which it can take, with registers that it may hold. Like `regs::set`, it leaves no CPU
+/// whose translations under the VP's tag are current for it (`Record::last_cpu`).
 pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
@@ -630,6 +631,8 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
+        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
+        final(rec).last_cpu is None,
         ({
             let regs = xsave_regs(vp, state@)->Some_0;
             &&& agrees(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }, features, *final(rec))
@@ -865,6 +868,7 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).limits == old(rec).limits,
         final(rec).apic == old(rec).apic,
         final(rec).side == old(rec).side,
+        final(rec).block.guest().vp_tag == old(rec).block.guest().vp_tag,
         match r {
             Some(l) => {
                 let cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));

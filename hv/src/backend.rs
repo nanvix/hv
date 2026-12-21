@@ -114,7 +114,8 @@ pub trait Backend: Sized + 'static {
 
     /// Whether each child's VP takes a VP tag of its own (`hv_vp::tags::own_vp_tag`), which the
     /// backend's processors use as it is, rather than the children's shared one, which they map to
-    /// tags of their own on each CPU (`hv_vp::vps::Blocks::own_tags`).
+    /// tags of their own on each CPU: the VP directory's slots keep the tag for good
+    /// (`hv_vp::directory::Directory::new`).
     const OWN_VP_TAGS: bool;
 
     /// A WRMSR of `value` to the synthetic MSR `msr` that places a page, the hypercall page's or the

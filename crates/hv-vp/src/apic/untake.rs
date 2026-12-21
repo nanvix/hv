@@ -13,6 +13,8 @@ use hv_spec::state::Event;
 use hv_virt::event::Injection;
 
 use super::history::LocalHistory;
+#[cfg(verus_keep_ghost)]
+use super::plan::spec::{tied_view, vlapic_regs_wf};
 use super::send::Entries;
 use super::{LocalCell, LocalPred};
 #[cfg(verus_only)]
@@ -37,7 +39,9 @@ verus! {
 /// the ISR, and the IRR holds it again unless it's below 16, which no IRR flag stands for. An
 /// external interrupt's vector 2 is the NMI's, as hv-spec numbers events. `e` comes from a source
 /// that hv-spec permits at the VP (`super::from_child`). A slot that holds no APIC side keeps none,
-/// and the write is a stutter. It returns the entries that the hold found and wrote.
+/// and the write is a stutter. It returns the entries that the hold found and wrote. The side that
+/// it found is tied, with a vLAPIC as hv-vlapic's always is (`vlapic_regs_wf`), so that hv-spec's
+/// model of the VP reads it (`switch::stage_b::side::lemma_apic_of_b`).
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn untake(
@@ -59,6 +63,7 @@ pub fn untake(
         r@.1.key() == r@.0.key() + 1,
         r@.0.value() is None <==> r@.1.value() is None,
         r@.0.value() is Some ==> r@.1.value()->Some_0 == untakes(r@.0.value()->Some_0, e),
+        r@.0.value() matches Some(f) ==> tied_view(f) && vlapic_regs_wf(f),
 {
     let (cell, handle) = lock.acquire_write();
     let LocalCell { local: held, clock: Tracked(mut clock) } = cell;
@@ -73,6 +78,10 @@ pub fn untake(
     };
     l.dirty = true;
     let ghost (first, before) = (l, view_of(Some(l))->Some_0);
+    proof {
+        l.vlapic.lemma_wf();
+        l.vlapic.lemma_ids();
+    }
     match i {
         Injection::Interrupt { vector } if vector != 2 => l.vlapic.undispatch(vector),
         _ => l.nmi = true,

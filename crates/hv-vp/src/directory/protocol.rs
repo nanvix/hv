@@ -7,10 +7,12 @@
 //! what the owner of a VP's record knows of the word while the VP isn't idle: the partition calls
 //! own it while the VP's partition is in setup or while they hold the VP, and so does the CPU that
 //! dispatches it. Only the owner changes the word then. `parked` holds the record of each idle VP,
-//! which nobody uses. `shut` is the frame and record of each VP that a triple fault shut down,
-//! while it's parked: whoever parked it keeps that token, and only the token's holder holds the
-//! VP again, so the record that it gets back is the one that it parked. Plain builds compile this
-//! module too, with its ghost code erased, because the directory's fields name the tokens.
+//! which nobody uses, and which carries its slot's VP tag (`tags`, fixed when the slots are made):
+//! an owner parks a record only under that tag, so each VP of a slot keeps it for its life. `shut`
+//! is the frame and record of each VP that a triple fault shut down, while it's parked: whoever
+//! parked it keeps that token, and only the token's holder holds the VP again, so the record that
+//! it gets back is the one that it parked. Plain builds compile this module too, with its ghost
+//! code erased, because the directory's fields name the tokens.
 
 // The machine's module is named after it, and only ghost code reads the fields of its state.
 #![allow(dead_code, non_snake_case)]
@@ -48,12 +50,12 @@ pub struct Word {
     pub status: Status,
 }
 
-/// `perm` is the record of an idle VP whose record is in frame `frame`: it's at the frame's
-/// address, initialized, and parked.
-pub open spec fn fits<R, M: Records<R>>(frame: nat, perm: PointsTo<R>) -> bool {
+/// `perm` is the record of an idle VP whose record is in frame `frame`, in a slot whose VPs run
+/// under VP tag `tag`: it's at the frame's address, initialized, and parked under that tag.
+pub open spec fn fits<R, M: Records<R>>(tag: nat, frame: nat, perm: PointsTo<R>) -> bool {
     &&& perm.ptr() == M::page::<R>(frame)
     &&& perm.is_init()
-    &&& M::parked(perm.value())
+    &&& M::parked(tag, perm.value())
 }
 
 } // verus!
@@ -63,6 +65,10 @@ tokenized_state_machine! {
         fields {
             #[sharding(constant)]
             pub records: PhantomData<M>,
+
+            /// The VP tag under which each slot's VPs run, for good.
+            #[sharding(constant)]
+            pub tags: Map<nat, nat>,
 
             /// Each slot's word.
             #[sharding(map)]
@@ -82,8 +88,9 @@ tokenized_state_machine! {
         }
 
         init! {
-            initialize(slots: Set<nat>) {
+            initialize(slots: Set<nat>, tags: Map<nat, nat>) {
                 init records = PhantomData;
+                init tags = tags;
                 init word = Map::new(slots, |k: nat| Word { frame: 0, status: Status::Empty });
                 init holder = Map::empty();
                 init parked = Map::empty();
@@ -111,7 +118,7 @@ tokenized_state_machine! {
                 add holder += [k => Word { frame: w.frame, status: Status::Held }];
                 birds_eye let perm = pre.parked[k];
                 withdraw parked -= [k => perm];
-                assert fits::<R, M>(w.frame, perm);
+                assert fits::<R, M>(pre.tags[k], w.frame, perm);
             }
         }
 
@@ -127,11 +134,12 @@ tokenized_state_machine! {
         }
 
         // The owner of the VP in slot `k` parks its record: the VP is idle, in a finalized
-        // partition. The call that finalizes a partition parks each of its VPs.
+        // partition, under its slot's VP tag. The call that finalizes a partition parks each of its
+        // VPs.
         transition! {
             park(k: nat, perm: PointsTo<R>) {
                 remove holder -= [k => let h];
-                require fits::<R, M>(h.frame, perm);
+                require fits::<R, M>(pre.tags[k], h.frame, perm);
                 remove word -= [k => let _w];
                 add word += [k => Word { frame: h.frame, status: Status::Idle }];
                 deposit parked += [k => perm];
@@ -144,7 +152,7 @@ tokenized_state_machine! {
         transition! {
             park_shut(k: nat, perm: PointsTo<R>) {
                 remove holder -= [k => let h];
-                require fits::<R, M>(h.frame, perm);
+                require fits::<R, M>(pre.tags[k], h.frame, perm);
                 remove word -= [k => let _w];
                 add word += [k => Word { frame: h.frame, status: Status::Shut }];
                 deposit parked += [k => perm];
@@ -162,7 +170,8 @@ tokenized_state_machine! {
                 add holder += [k => Word { frame: w.frame, status: Status::Held }];
                 birds_eye let perm = pre.parked[k];
                 withdraw parked -= [k => perm];
-                assert fits::<R, M>(w.frame, perm) && w.frame == s.0 && perm.value() == s.1;
+                assert fits::<R, M>(pre.tags[k], w.frame, perm) && w.frame == s.0
+                    && perm.value() == s.1;
             }
         }
 
@@ -197,13 +206,14 @@ tokenized_state_machine! {
         }
 
         /// The directory keeps a record exactly while its VP is idle, shut down or not, and the
-        /// record fits.
+        /// record fits, under its slot's VP tag.
         #[invariant]
         pub fn parked_records(&self) -> bool {
             forall|k: nat| #[trigger] self.word.contains_key(k) ==> {
                 &&& self.parked.contains_key(k) <==> (self.word[k].status is Idle
                     || self.word[k].status is Shut)
                 &&& self.parked.contains_key(k) ==> fits::<R, M>(
+                    self.tags[k],
                     self.word[k].frame,
                     self.parked[k],
                 )
@@ -225,7 +235,7 @@ tokenized_state_machine! {
         }
 
         #[inductive(initialize)]
-        fn initialize_inductive(post: Self, slots: Set<nat>) {}
+        fn initialize_inductive(post: Self, slots: Set<nat>, tags: Map<nat, nat>) {}
 
         #[inductive(create)]
         fn create_inductive(pre: Self, post: Self, k: nat, frame: nat) {}

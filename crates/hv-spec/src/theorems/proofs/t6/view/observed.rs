@@ -6,13 +6,18 @@
 //! say: an exit, an injection, or a run of one of its VPs, an interrupt made pending at one, or a
 //! hypercall on its behalf (`calls`); every other step keeps its view (`unobserved`).
 //! `lemma_t6_view` proves each kind of step in a lemma of its own: one query over every kind
-//! exceeds the rlimit with a solver of its own (`-V spinoff-all`).
+//! exceeds the rlimit with a solver of its own (`-V spinoff-all`). Likewise, `lemma_observed_exit`
+//! proves each kind of exit in a lemma of its own (`exits`).
 use vstd::prelude::*;
 
 use super::alike::*;
 use super::calls::*;
 use super::unobserved::*;
 use super::*;
+use crate::exit::Exit;
+use exits::*;
+
+pub mod exits;
 
 verus! {
 
@@ -28,9 +33,9 @@ pub proof fn lemma_view_to_root(
 )
     requires
         p != ROOT,
-        inv(s1),
         keeps_view(s1, s2, p),
         runs_vp_of(s1, cpu, p),
+        s1.has_vp(s1.running(cpu)),
     ensures
         keeps_view(
             crate::exit::to_root(s1, cpu, exit, info),
@@ -44,7 +49,6 @@ pub proof fn lemma_view_to_root(
         crate::exit::to_root(s1, cpu, exit, info),
         crate::exit::to_root(s2, cpu, exit, info),
     );
-    crate::state::proofs::lemma_running(s1, cpu);
     assert(s2.running(cpu) == v);
     assert(s2.vp(v) == s1.vp(v));
     let (u1, u2) = (s1.with_vp(v, t1.vp(v)), s2.with_vp(v, t2.vp(v)));
@@ -128,7 +132,8 @@ pub proof fn lemma_view_time_access(
 
 /// An exit, an injection, or an event put back at a VP of `p` acts alike on states that `p` can't
 /// tell apart: the VP's new state comes from its own, from what the step says, and from its
-/// partition's MSR policy and address space.
+/// partition's MSR policy and address space. Each kind of exit has a lemma of its own (`exits`),
+/// which unfolds only that kind's step.
 pub proof fn lemma_observed_exit(
     s1: State,
     s2: State,
@@ -150,77 +155,41 @@ pub proof fn lemma_observed_exit(
 {
     match step {
         Step::Exit { cpu, exit, info } => {
-            let v = s1.running(cpu);
             crate::state::proofs::lemma_running(s1, cpu);
             assert(runs_vp_of(s1, cpu, p));
-            assert(s2.running(cpu) == v);
-            assert(s2.vp(v) == s1.vp(v));
-            if exit is Cpuid {
-                lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
-            } else if exit is StageBHlt || exit is Apic {
-                // hv completes the VP's HLT or vLAPIC access from its own state, and either keeps
-                // it on its CPU or returns to the root as `to_root` does.
-                let r = VpRef { partition: ROOT, index: cpu };
-                lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
-                let (u1, u2) = (s1.with_vp(v, t1.vp(v)), s2.with_vp(v, t2.vp(v)));
-                if (exit is StageBHlt && !(exit->decision is Wake)) || (exit is Apic
-                    && crate::exit::eoi_broadcast(exit->result)) {
-                    let (w1, w2) = (u1.with_vp(r, t1.vp(r)), u2.with_vp(r, t2.vp(r)));
-                    lemma_keeps_view_vp(u1, p, r, t1.vp(r));
-                    lemma_keeps_view_vp(u2, p, r, t2.vp(r));
-                    lemma_keeps_view_both(u1, u2, w1, w2, p);
-                    lemma_view_cpu(w1, w2, p, cpu, t1.cpus[cpu], t2.cpus[cpu]);
-                    assert(t1 == State { cpus: w1.cpus.insert(cpu, t1.cpus[cpu]), ..w1 });
-                    assert(t2 == State { cpus: w2.cpus.insert(cpu, t2.cpus[cpu]), ..w2 });
-                } else {
-                    assert(t1 == u1);
-                    assert(t2 == u2);
-                }
-            } else if exit is Mmio || exit is UnknownMsr || exit is ExternalInterrupt || exit is Nmi
-                || exit is TripleFault || exit is PortIo || exit is Vmcall || exit is Hlt
-                || exit is Deliverable || exit is Yield {
-                lemma_view_to_root(s1, s2, p, cpu, exit, info);
-            } else if exit is FastCall || exit is FlushDone {
-                // A call that hv handles itself reads and writes only `p`'s partition.
-                match exit {
-                    crate::exit::Exit::FastCall { input } => {
-                        let c = crate::exit::flush::child_call(s1.vp(v).regs, input);
-                        crate::exit::proofs::lemma_fast_call_shape(s1, v, c, info);
-                        crate::exit::proofs::lemma_fast_call_shape(s2, v, c, info);
-                    },
-                    _ => {
-                        crate::exit::proofs::lemma_flush_done_shape(s1, v, info);
-                        crate::exit::proofs::lemma_flush_done_shape(s2, v, info);
-                    },
-                }
-                // The pre-states' partitions differ only in their generations, which the call
-                // neither reads nor writes, so the post-states' differ only there too.
-                let (a, b) = (s1.partitions[p], s2.partitions[p]);
-                assert(b == Partition { ept_gen: b.ept_gen, ..a });
-                let (a2, b2) = (t1.partitions[p], t2.partitions[p]);
-                assert(b2 == Partition { ept_gen: b2.ept_gen, ..a2 });
-                lemma_view_with_partition(s1, s2, p, a2, b2);
-            } else if crate::exit::page_exit(v, exit) {
-                match exit {
-                    crate::exit::Exit::Msr { msr, write, .. } => {
-                        lemma_view_page_access(s1, s2, p, v, msr, write, info);
-                    },
-                    _ => {},
-                }
-            } else if crate::exit::time::time_exit(v, exit) {
-                match exit {
-                    crate::exit::Exit::Msr { msr, write, tsc } => {
-                        lemma_view_time_access(s1, s2, p, v, msr, write, tsc, info);
-                    },
-                    _ => {},
-                }
-            } else {
-                let (f1, f2) = (crate::exit::cpuid_view(s1, v), crate::exit::cpuid_view(s2, v));
-                assert forall|l: nat, sl: nat| #[trigger] f1(l, sl) == f2(l, sl) by {}
-                assert(f1 =~= f2);
-                assert(t1 == crate::exit::handled(s1, v, exit, info));
-                assert(t2 == crate::exit::handled(s2, v, exit, info));
-                lemma_view_with_vp(s1, s2, p, v, t1.vp(v));
+            match exit {
+                Exit::Cpuid { .. } => lemma_exit_cpuid(s1, s2, t1, t2, p, cpu, exit, info),
+                Exit::StageBHlt { .. } | Exit::Apic { .. } => lemma_exit_stage_b(
+                    s1,
+                    s2,
+                    t1,
+                    t2,
+                    p,
+                    cpu,
+                    exit,
+                    info,
+                ),
+                Exit::Mmio { .. }
+                | Exit::UnknownMsr { .. }
+                | Exit::ExternalInterrupt
+                | Exit::Nmi
+                | Exit::TripleFault
+                | Exit::PortIo { .. }
+                | Exit::Vmcall
+                | Exit::Hlt
+                | Exit::Deliverable
+                | Exit::Yield => lemma_exit_forwarded(s1, s2, t1, t2, p, cpu, exit, info),
+                Exit::FastCall { .. } | Exit::FlushDone => lemma_exit_fast(
+                    s1,
+                    s2,
+                    t1,
+                    t2,
+                    p,
+                    cpu,
+                    exit,
+                    info,
+                ),
+                _ => lemma_exit_handled(s1, s2, t1, t2, p, cpu, exit, info),
             }
         },
         Step::Inject { cpu, .. } | Step::Untake { cpu, .. } => {
