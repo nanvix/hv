@@ -286,11 +286,14 @@ On the KVM lane's Xeon Platinum 8573C runners, check 0x33 has failed from below 
   differential tests. `acpi-<table>` runs hv-acpi's parser of each table that hv reads, seeded with the tables of
   the QEMU fixtures. `hypercalls` runs hv-partition's partition, memory, and pool calls, as the root's VMCALLs reach
   them, over doubles of hv-partition's ports. `vmcall` starts from the root's VMCALL instead: its registers and input
-  page, through hv-hypercall's dispatcher, over the same table and doubles; the VP, translation, event, and policy
-  calls fail there until hv-partition implements them. `root` runs hv-partition's root policies (CPUID, CR0 and CR4,
-  the exits that hv decides, XSETBV, the MSRs, with the shadow MTRRs, and port I/O) on what the root does and what
-  its CPU reports, and checks what root-partition.md says the root may see and do; its seeds are the policy tests'
-  cases and CPUID fixtures.
+  page, through hv-hypercall's dispatcher, over the same table and doubles, the VP, translation, event, and policy
+  calls included. Both run the table on a platform with stage B or one without it, as each input picks, whichever
+  hv's own is: they cover CreatePartition's stage B flag, which a platform without stage B refuses, and a stage B
+  child's calls. For a stage B child's AssertVirtualInterrupt, `vmcall` scripts the double of the interrupt ports
+  with a fixed answer, since the double doesn't model which VPs a destination names. `root` runs hv-partition's root
+  policies (CPUID, CR0 and CR4, the exits that hv decides, XSETBV, the MSRs, with the shadow MTRRs, and port I/O) on
+  what the root does and what its CPU reports, and checks what root-partition.md says the root may see and do; its
+  seeds are the policy tests' cases and CPUID fixtures.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, a minute each at least, and on demand; no
   pull request runs them ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a

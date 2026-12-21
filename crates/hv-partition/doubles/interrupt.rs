@@ -4,9 +4,10 @@
 //! A double of the VP directory's interrupt ports (`ports::interrupt`) on [`Directory`]: a test
 //! scripts the port's answer to the next setup delivery ([`NEXT`]) or finalized scan ([`SCAN`]), and
 //! the double checks that the table asks for exactly that. It scripts the port boundary, not the
-//! arbitration, which hv-vp exercises on the real receivers. fuzz/'s runs script nothing, and reach
-//! neither port: they make no stage B child, since their tables, like hv's, run on a platform
-//! without stage B, which refuses CreatePartition's FLAG_APIC.
+//! arbitration, which hv-vp exercises on the real receivers. fuzz/'s `vmcall` target scripts both
+//! for each AssertVirtualInterrupt whose input page holds a valid request to a child that its run
+//! made stage B: that request, with a fixed answer. Its `hypercalls` target makes no VP calls, so it
+//! reaches neither port.
 
 extern crate std;
 

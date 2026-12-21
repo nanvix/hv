@@ -40,14 +40,17 @@ fn every_seed_runs() {
     }
 }
 
-/// Runs `f` on hv at boot, with 4 slots and a pool of 16 frames that holds 8.
+/// Runs `f` on hv at boot, with 4 slots and a pool of 16 frames that holds 8, on a platform without
+/// stage B.
 fn with_hv(f: impl FnOnce(&mut Hv, &Handles)) {
     let ram = Ram::new(HIGH_RAM.end);
-    let (table, handles) = boot(&ram, 3, 15, 8);
+    let (table, handles) = boot(&ram, 3, 15, 8, false);
     let mut hv = Hv {
         table,
         pages: BTreeMap::new(),
         stopped: false,
+        stage_b: false,
+        stage_b_children: BTreeSet::new(),
     };
     f(&mut hv, &handles);
     drop(hv);

@@ -3,7 +3,8 @@
 
 //! The `vmcall` target: the root's VMCALLs as hv's dispatcher runs them (hv-hypercall's
 //! `vmcall::handle`), from the registers and input pages that the root chooses, over
-//! hv-partition's partition table on the port doubles, set up as `hypercalls` sets it up.
+//! hv-partition's partition table on the port doubles, set up as `hypercalls` sets it up, on a
+//! platform that runs stage B partitions or one that doesn't, as the input picks.
 //!
 //! Where `hypercalls` makes hv-partition's calls with arguments already decoded, this target starts
 //! from the VMCALL itself: the privilege check, the control word, the pages' alignment and frames,
@@ -25,17 +26,30 @@
 //!   success reaches;
 //! - CreatePartition's output names a child that the table has, and GetPartitionProperty's is the
 //!   property's value in the table;
-//! - a successful CreatePartition had no stage B flag, which the harness's platform doesn't take;
+//! - a CreatePartition that passes the generic checks fails with INVALID_PARAMETER if it sets a
+//!   flag that the platform doesn't take: a reserved one, or the stage B flag without stage B;
+//! - an AssertVirtualInterrupt reaches the interrupt ports only for a child whose CreatePartition
+//!   set the stage B flag, with the request that its input page holds, which the double checks; it
+//!   succeeds exactly when it does, with the ports' wake set as its output, and fails with
+//!   FEATURE_UNAVAILABLE only for a child whose CreatePartition didn't;
 //! - a successful CreateVp adds a VP to its child, and a successful DeleteVp removes one.
+//!
+//! The VP directory double's interrupt ports, which a stage B child's AssertVirtualInterrupt
+//! reaches, answer only what a run scripts for them: the request that the call's input page holds,
+//! with a fixed answer, no VP to wake and a destination that names one, since the double doesn't
+//! model which VPs a destination names, which hv-vp's vLAPICs decide.
 //!
 //! An IOTLB drain that times out ends the run, as it stops hv.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use arbitrary::Arbitrary;
 use hv_abi_verus::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
 use hv_abi_verus::hypercall::{CallCode, CallResult, Control as Word, PAGE_SIZE, Status};
 use hv_abi_verus::memory::Access;
+use hv_abi_verus::partition::create_partition_input::FLAG_APIC;
+use hv_abi_verus::vp::WakeSet;
+use hv_hypercall::call::event::Request;
 use hv_hypercall::control::{Form, form};
 use hv_hypercall::handler::{
     DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCallResult, VpCalls,
@@ -43,9 +57,11 @@ use hv_hypercall::handler::{
 use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
 use hv_hypercall::vmcall::{Return, VmcallRegs, handle};
+use hv_partition::ports::interrupt::Outcome;
 use hv_spec::state::State;
 use vstd::prelude::Ghost;
 
+use crate::doubles::interrupt::{NEXT, SCAN, Scan};
 use crate::partitions::{Frame, HIGH_RAM, Handles, Table, boot};
 use crate::ports::Ram;
 
@@ -58,6 +74,9 @@ pub use seeds::seeds;
 /// SS's attributes for a ring 0 data segment; the DPL, which is the CPL, is in bits 6:5.
 const KERNEL: u16 = 0x93;
 
+/// The CPU that the root's VMCALLs run on.
+const CPU: u32 = 0;
+
 /// hv's log, which the diagnostics calls read: the ring has kept every byte.
 const LOG: &[u8] = b"hv: the log that the vmcall target reads\n";
 
@@ -67,6 +86,7 @@ pub struct Input {
     slots: u8,
     capacity: u8,
     boot_pool: u8,
+    stage_b: bool,
     calls: Vec<Vmcall>,
 }
 
@@ -191,13 +211,18 @@ struct Faults {
     drain_times_out: bool,
 }
 
-/// What the dispatcher calls: the partition table, the root's memory, and whether hv stopped.
+/// What the dispatcher calls: the partition table, the root's memory, and whether hv stopped; and
+/// the platform's stage, and the children that the run made stage B ones.
 struct Hv {
     table: Table,
     /// The root's RAM frames that it or hv wrote to: the others hold zeroes.
     pages: BTreeMap<u64, Box<Page>>,
     /// An IOTLB drain timed out, which stops hv.
     stopped: bool,
+    /// Whether the platform runs stage B partitions.
+    stage_b: bool,
+    /// The children whose CreatePartition set the stage B flag.
+    stage_b_children: BTreeSet<u64>,
 }
 
 impl Hv {
@@ -222,6 +247,31 @@ impl Hv {
     fn read<const N: usize>(&self, frame: u64, offset: usize) -> [u8; N] {
         let bytes = self.pages.get(&frame).map(|page| &page[offset..offset + N]);
         bytes.map_or([0; N], |bytes| bytes.try_into().unwrap())
+    }
+
+    /// The child and the request of the AssertVirtualInterrupt with `regs`, if its input page, as
+    /// hv copies it in, holds a valid request to a child whose CreatePartition set the stage B
+    /// flag: the only requests that the table may pass the interrupt ports.
+    fn virtual_interrupt(&self, regs: VmcallRegs) -> Option<(u64, Request)> {
+        if regs.rcx as u16 != CallCode::ASSERT_VIRTUAL_INTERRUPT.0 {
+            return None;
+        }
+        let page = self.pages.get(&(regs.rdx / PAGE_SIZE as u64));
+        let (p, q) = Request::from_page(page.map_or(&[0; PAGE_SIZE], |page| &**page))?;
+        (q.valid() && self.stage_b_children.contains(&p)).then_some((p, q))
+    }
+
+    /// Records the children that the VMCALL with `regs` made, before which the table had the
+    /// children `before`, as stage B ones if its flags set the stage B flag, and forgets those that
+    /// it deleted.
+    fn record(&mut self, regs: VmcallRegs, before: &BTreeMap<u64, u32>) {
+        let after = children(&self.table);
+        let flags = u64::from_le_bytes(self.read(regs.rdx / PAGE_SIZE as u64, 0));
+        if flags & FLAG_APIC != 0 {
+            let made = after.keys().filter(|p| !before.contains_key(p));
+            self.stage_b_children.extend(made);
+        }
+        self.stage_b_children.retain(|p| after.contains_key(p));
     }
 }
 
@@ -435,11 +485,19 @@ impl Clock for Deadline {
 /// Runs `input`'s VMCALLs on a partition table at boot.
 pub fn run(input: Input) {
     let ram = Ram::new(HIGH_RAM.end);
-    let (table, handles) = boot(&ram, input.slots, input.capacity, input.boot_pool);
+    let (table, handles) = boot(
+        &ram,
+        input.slots,
+        input.capacity,
+        input.boot_pool,
+        input.stage_b,
+    );
     let mut hv = Hv {
         table,
         pages: BTreeMap::new(),
         stopped: false,
+        stage_b: input.stage_b,
+        stage_b_children: BTreeSet::new(),
     };
     for call in &input.calls {
         if !vmcall(&mut hv, &handles, call) {
@@ -471,15 +529,46 @@ fn vmcall(hv: &mut Hv, handles: &Handles, call: &Vmcall) -> bool {
             passed: false,
         };
         let (mut input, mut output) = ([0; PAGE_SIZE], [0; PAGE_SIZE]);
+        script(hv.virtual_interrupt(regs));
         let pre = Ghost::assume_new();
-        let (ret, _, _) = handle(hv, &mut clock, pre, 0, regs, &mut input, &mut output);
+        let (ret, _, _) = handle(hv, &mut clock, pre, CPU, regs, &mut input, &mut output);
+        let delivered = answered();
         if hv.stopped {
             return false;
         }
-        match check(hv, regs, ret, clock.passed, &before) {
+        match check(hv, regs, ret, clock.passed, delivered, &before) {
             Some(rcx) => regs.rcx = rcx,
-            None => return true,
+            None => break,
         }
+    }
+    hv.record(regs, &before);
+    true
+}
+
+/// Gives the interrupt ports (`crate::doubles::interrupt`) their answer to child `p`'s request `q`
+/// from `CPU`, whether the child is in setup or finalized, if `request` is `Some((p, q))`; else
+/// none, so that a call of either port fails the run.
+fn script(request: Option<(u64, Request)>) {
+    NEXT.set(request.map(|(p, q)| (p as u16, q, Some(answer()))));
+    SCAN.set(request.map(|(p, q)| Scan {
+        child: p as u16,
+        caller: CPU.into(),
+        request: q,
+        out: answer(),
+    }));
+}
+
+/// Takes back the answers that [`script`] gave, and returns whether the table took one of them.
+fn answered() -> bool {
+    NEXT.take().is_some() != SCAN.take().is_some()
+}
+
+/// The interrupt ports' answer: no VP to wake, and a destination that names one. It's fixed, since
+/// the double doesn't model which VPs a destination names, which hv-vp's vLAPICs decide.
+fn answer() -> Outcome {
+    Outcome {
+        wake: WakeSet::default(),
+        empty_destination: false,
     }
 }
 
@@ -490,13 +579,15 @@ fn children(table: &Table) -> BTreeMap<u64, u32> {
 }
 
 /// Checks how hv returns to the root from its VMCALL with `regs`, during which the rep call's
-/// deadline passed if `passed`, and before which the table had the children `before`; and returns
-/// the control word with which the root runs it again, if the call continues.
+/// deadline passed if `passed`, and the table took the interrupt ports' answer if `delivered`, and
+/// before which the table had the children `before`; and returns the control word with which the
+/// root runs it again, if the call continues.
 fn check(
     hv: &Hv,
     regs: VmcallRegs,
     ret: Return,
     passed: bool,
+    delivered: bool,
     before: &BTreeMap<u64, u32>,
 ) -> Option<u64> {
     let user = (regs.ss_attributes >> 5) & 3 != 0;
@@ -533,6 +624,7 @@ fn check(
             } else {
                 assert_eq!(reps, 0);
             }
+            check_status(hv, regs, code, status, delivered, before);
             if status == Status::SUCCESS {
                 check_output(hv, regs, code, before);
             }
@@ -541,16 +633,52 @@ fn check(
     }
 }
 
+/// Checks the status `status` of a completed call with `regs` and code `code`, during which the
+/// table took the interrupt ports' answer if `delivered`, and before which the table had the
+/// children `before`, against what the call asked.
+fn check_status(
+    hv: &Hv,
+    regs: VmcallRegs,
+    code: u16,
+    status: Status,
+    delivered: bool,
+    before: &BTreeMap<u64, u32>,
+) {
+    let input = regs.rdx / PAGE_SIZE as u64;
+    let asserted = code == CallCode::ASSERT_VIRTUAL_INTERRUPT.0;
+    assert_eq!(delivered, asserted && status == Status::SUCCESS);
+    if asserted && status == Status::FEATURE_UNAVAILABLE {
+        // A child whose CreatePartition didn't set the stage B flag.
+        let p = u64::from_le_bytes(hv.read(input, 0));
+        assert!(before.contains_key(&p) && !hv.stage_b_children.contains(&p));
+    }
+    if code == CallCode::CREATE_PARTITION.0 && well_formed(hv, regs) {
+        // hv-spec's decoding refuses a flag that the platform doesn't take.
+        let taken = if hv.stage_b { FLAG_APIC } else { 0 };
+        if u64::from_le_bytes(hv.read(input, 0)) & !taken != 0 {
+            assert_eq!(status, Status::INVALID_PARAMETER);
+        }
+    }
+}
+
+/// Whether the VMCALL with `regs`, of a simple call with an output page, passes the generic checks
+/// (hv-spec's `generic_failure`): its control word holds the call's code alone, and its input and
+/// output pages are aligned, distinct, and the root's RAM.
+fn well_formed(hv: &Hv, regs: VmcallRegs) -> bool {
+    let page = |gpa: u64| {
+        gpa.is_multiple_of(PAGE_SIZE as u64) && hv.table.root_ram(gpa / PAGE_SIZE as u64)
+    };
+    regs.rcx >> 16 == 0 && regs.rdx != regs.r8 && page(regs.rdx) && page(regs.r8)
+}
+
 /// Checks the output of a successful call with `regs` and code `code`, before which the table had
-/// the children `before`, against the table.
+/// the children `before`, against the table, and the interrupt ports' answer.
 fn check_output(hv: &Hv, regs: VmcallRegs, code: u16, before: &BTreeMap<u64, u32>) {
     let (input, output) = (regs.rdx / PAGE_SIZE as u64, regs.r8 / PAGE_SIZE as u64);
     let value = u64::from_le_bytes(hv.read(output, 0));
     let after = children(&hv.table);
     if code == CallCode::CREATE_PARTITION.0 {
-        // A child that the table didn't have before the call, without the stage B flag, which the
-        // harness's platform, like hv's, doesn't take.
-        assert_eq!(u64::from_le_bytes(hv.read(input, 0)), 0);
+        // A child that the table didn't have before the call.
         assert!(!before.contains_key(&value) && after.contains_key(&value));
     } else if code == CallCode::GET_PARTITION_PROPERTY.0 {
         let partition = u64::from_le_bytes(hv.read(input, 0));
@@ -564,5 +692,7 @@ fn check_output(hv: &Hv, regs: VmcallRegs, code: u16, before: &BTreeMap<u64, u32
         // A fast call, whose RDX is the child.
         let one_more = after.get(&regs.rdx).map(|vps| vps + 1);
         assert_eq!(one_more, before.get(&regs.rdx).copied());
+    } else if code == CallCode::ASSERT_VIRTUAL_INTERRUPT.0 {
+        assert_eq!(hv.read(output, 0), answer().wake.0);
     }
 }
