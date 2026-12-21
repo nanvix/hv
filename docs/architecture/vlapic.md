@@ -528,9 +528,12 @@ The verified fallback comes first, since it runs on every lane that hv tests: In
 under WHPX, and QEMU's TCG.
 1. **x2APIC,** through MSR exits. It needs no decoder and no new model. A child whose topology enables x2APIC at
    reset, as `hvctl`'s UEFI boots do, starts in x2APIC mode: `virt_hv` sets hv's `ApicBase` from that topology
-   (#2686). Linux keeps x2APIC mode only where something vouches for it without interrupt remapping, as the HV#1
-   interface does: without HV#1, Linux turns x2APIC off again, so a Linux child without it needs the xAPIC page
-   (#2066), and the stage B Linux scenarios run with HV#1 until then.
+   (#2686). Another starts in xAPIC mode, as `hvctl`'s direct boots do. Linux keeps or enters x2APIC mode only
+   where something vouches for it without interrupt remapping, as the HV#1 interface does: without HV#1, Linux
+   turns x2APIC off again, so a Linux child without it needs the xAPIC page (#2066), and the stage B Linux
+   scenarios run with HV#1 until then. Meanwhile, hv doesn't serve a stage B child's xAPIC page, so the child's
+   writes there never reach hv (#2686). A direct boot's go to OpenVMM's own APIC, which stage B leaves idle, so a
+   Linux child without HV#1 would program that APIC, not hv's.
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`; the page's own exits come later
    ([#2066](https://github.com/nanvix/hv/issues/2066)).
    - The page stays unmapped in the child's nested tables, so an access to it faults: an EPT violation, or a nested
