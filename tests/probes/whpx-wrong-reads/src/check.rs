@@ -7,6 +7,7 @@
 //! word that still differs after 100 ms counts as lasting, as a write would leave it.
 
 use core::arch::asm;
+use core::hint::spin_loop;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::{array, fmt, ptr};
@@ -24,6 +25,9 @@ const SETTLE_MS: u64 = 100;
 static COPIED: AtomicBool = AtomicBool::new(false);
 /// Whether CPU 1 is yet to inject a transient mismatch and an exception (`inject`).
 pub static INJECT: AtomicBool = AtomicBool::new(false);
+/// The word of the copy that `inject` flips, and whether a check has found it flipped.
+const FLIPPED: usize = 64;
+static FLIP_FOUND: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" {
     static __text_start: u8;
@@ -124,6 +128,10 @@ pub fn l1_text(cpu: usize) {
     let mut from = 0;
     while let Some(miss) = first_miss(live, &copied, from, words) {
         stats::found();
+        // No wrong read of the text would give exactly the flipped word's complement.
+        if miss.index == FLIPPED && miss.want == !miss.read {
+            FLIP_FOUND.store(true, Relaxed);
+        }
         let mismatch = settle(cpu, "l1-text", live, &copied, &miss);
         say!("wrr: mismatch {mismatch}");
         // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
@@ -139,19 +147,28 @@ pub fn l1_text(cpu: usize) {
     STATS[cpu].words.fetch_add((words - from) as u64, Relaxed);
 }
 
-/// The self-test that `inject` on the command line asks for, on CPU 1, once, 2 seconds in: a word
-/// of the text's copy holds other bytes for a millisecond, which the other CPUs' checks report as
-/// the copy's wrong read, and then a UD2, which the exception's report shows.
+/// The self-test that `inject` on the command line asks for, on CPU 1, once, 2 seconds into the run:
+/// a word of the text's copy is flipped until another CPU's check finds it, and a millisecond more,
+/// which that check's re-reads bracket and it reports as the copy's wrong read. If none finds it in
+/// a second, a line says that the self-test is incomplete. Then comes a UD2, which the exception's
+/// report shows.
 pub fn inject(cpu: usize) {
-    if cpu != 1 || !INJECT.swap(false, Relaxed) {
+    if cpu != 1 || !stats::started() || !INJECT.swap(false, Relaxed) {
         return;
     }
     time::wait(time::ms(2000));
-    let target = (COPY as *mut u64).wrapping_add(64);
+    let target = (COPY as *mut u64).wrapping_add(FLIPPED);
     let value = word(target, 0);
     write(target, !value);
+    let end = time::rdtsc() + time::ms(1000);
+    while !FLIP_FOUND.load(Relaxed) && time::rdtsc() < end {
+        spin_loop();
+    }
     time::wait(time::ms(1));
     write(target, value);
+    if !FLIP_FOUND.load(Relaxed) {
+        say!("wrr: inject: no check found the flipped word: the self-test is incomplete");
+    }
     // SAFETY: the UD2's exception starts the CPU's checks again.
     unsafe { asm!("ud2", options(nomem, nostack)) };
 }
