@@ -11,9 +11,9 @@
 # (#2638). With HV#1, Linux ticks on the synthetic timers, so it never arms hv's TSC-deadline timer,
 # which the root payloads' `stage_b` case covers (#2636).
 #
-# It runs under WHPX on an AMD host, and on the KVM lane's AMD jobs. Beyond svm-child-linux-hv1's
-# needs, this needs hv's stage B, and openvmm-hv with the backend's stage key (nanvix/openvmm#198)
-# and the minimal child with the init's check, from `linux-artifacts`.
+# It runs under WHPX on an AMD host, and on the KVM lane's AMD jobs when a dispatch names it. Beyond
+# svm-child-linux-hv1's needs, this needs hv's stage B, and openvmm-hv with the backend's stage key
+# (nanvix/openvmm#198) and the minimal child with the init's check, from `linux-artifacts`.
 timeout-secs = 600
 # Under KVM, the driver waits 4 times as long for the child (child-linux/timeouts-kvm.sh).
 kvm-timeout-secs = 1500
