@@ -6,8 +6,8 @@
 //! the double checks that the table asks for exactly that. It scripts the port boundary, not the
 //! arbitration, which hv-vp exercises on the real receivers. fuzz/'s `vmcall` target scripts both
 //! for each AssertVirtualInterrupt whose input page holds a valid request to a child that its run
-//! made stage B: that request, with an answer that wakes the child's highest-index VP, or none for
-//! a child without VPs. Its `hypercalls` target makes no VP calls, so it reaches neither port.
+//! made stage B: that request, with the answer that its input picks within what hv-vp's scan could
+//! give for the child's VPs. Its `hypercalls` target makes no VP calls, so it reaches neither port.
 
 extern crate std;
 
