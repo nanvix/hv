@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use hv_acpi::madt::Madt;
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
-use hv_smp::topology::{self, NoSmtLevel};
+use hv_smp::topology::{self, Leaves, Level, NoSmtLevel};
 use hv_svm::processor::Runner;
 
 use crate::gdt::{self, CpuTables};
@@ -428,10 +428,23 @@ fn apic_id() -> u32 {
     topology::apic_id_from_cpuid(max, level.ebx, level.edx, cpu::cpuid(1, 0).ebx)
 }
 
-/// The low x2APIC ID bits that number a core's hardware threads, if CPUID leaf 0x0B gives them:
-/// `hv_smp::topology` decodes the leaf. A leaf above CPUID's maximum leaf returns another leaf's
-/// registers, which the decoding ignores.
+/// The low x2APIC ID bits that number a core's hardware threads, if CPUID's topology leaves give
+/// them: `hv_smp::topology` decides from the leaves that this reads. A leaf above its maximum leaf
+/// returns another leaf's registers, which the decision ignores.
 fn thread_bits() -> Option<u32> {
-    let level = cpu::cpuid(0xb, 0);
-    topology::thread_bits_from_cpuid(cpu::cpuid(0, 0).eax, level.eax, level.ebx, level.ecx)
+    let level = |leaf| {
+        let registers = cpu::cpuid(leaf, 0);
+        Level {
+            eax: registers.eax,
+            ebx: registers.ebx,
+            ecx: registers.ecx,
+        }
+    };
+    topology::thread_bits_from_cpuid(&Leaves {
+        max_basic: cpu::cpuid(0, 0).eax,
+        max_extended: cpu::cpuid(0x8000_0000, 0).eax,
+        leaf_0b: level(0xb),
+        leaf_1f: level(0x1f),
+        leaf_8000_0026: level(0x8000_0026),
+    })
 }

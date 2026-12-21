@@ -67,10 +67,10 @@ machine check that finds CR4.MCE clear on any thread shuts the machine down. It 
 as Linux does with `nosmt`. With the explicit opt-in, `smt = true` in `hv.toml`, every thread becomes a root vCPU,
 the siblings included, and the root's Linux core scheduling of the VP threads separates the partitions on a core's
 threads, apart from the gaps that the [threat model](../threat-model.md#residual-risks-and-known-limitations) lists.
-hv warns of it on every boot, whatever the log level. The
-opt-in takes effect only where CPUID gives the SMT level, by which hv and the root's kernel tell a core's threads
-apart: without it, hv warns that SMT stays off. It also takes a root image whose tools are built from hv's tree, since
-an `hvctl` from before the opt-in starts VMMs without the cookies that core scheduling separates them by.
+hv warns of it on every boot, whatever the log level. The opt-in takes effect only where CPUID's topology leaves agree
+on the SMT level, by which hv and the root's kernel tell a core's threads apart: elsewhere, hv warns that SMT stays
+off. It also takes a root image whose tools are built from hv's tree, since an `hvctl` from before the opt-in starts
+VMMs without the cookies that core scheduling separates them by.
 
 ## VT-d first
 
@@ -481,9 +481,10 @@ The bootstrap processor lists the CPUs from the MADT: itself first, then the oth
 vCPUs with SMT off, then the SMT siblings. With SMT off, the first hardware thread of each core, by the SMT field of
 the x2APIC ID (CPUID leaf 0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread
 of that core is a sibling. If CPUID doesn't give that field, or gives it too few bits for the threads that it counts in
-a core, as some processors with SMT do, which threads share a core is unknown, so only the
-bootstrap processor runs a root vCPU, and SMT stays off even where `hv.toml` turns it on (`topology::smt_on`), since
-the root's kernel, which reads the same CPUID, couldn't tell a core's threads apart either. With SMT on, every listed
+a core, as some processors with SMT do, which threads share a core is unknown. So it is where one of the other topology
+leaves, 0x1F and AMD's 0x8000_0026, isn't empty and doesn't give the same field, since the root's kernel goes by those
+first, and would tell a core's threads apart differently. Then only the bootstrap processor runs a root vCPU, and SMT
+stays off even where `hv.toml` turns it on (`topology::thread_bits_from_cpuid` and `smt_on`). With SMT on, every listed
 CPU runs a root vCPU, and the list keeps the same order, so that a full list still leaves out siblings first. A CPU's
 index is its place in the list, so root vCPU *i* runs on CPU *i*. hv-smp proves that the list holds each CPU once, with
 those that run root vCPUs with SMT off first (`topology::spec::listed`). So, as the threads of a core share their
