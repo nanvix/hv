@@ -417,7 +417,11 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& partition::in_setup(s, vp.partition)
             &&& s.has_vp(vp)
             &&& forall|k: CpuidKey| #[trigger]
-                entries.contains_key(k) ==> vp::cpuid_allowed(k, entries[k])
+                entries.contains_key(k) ==> vp::cpuid_allowed_in(
+                    s.partitions[vp.partition].apic,
+                    k,
+                    entries[k],
+                )
             &&& vp::pkru_saved(s.vp(vp).cpuid.union_prefer_right(entries))
         },
         Call::GetSupportedCpuid { queries: _ } => true,

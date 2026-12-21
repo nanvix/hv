@@ -58,6 +58,15 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         *self.bus
     }
 
+    /// Entry `e`, if any, is of the history of the held slot's APIC side (`local`'s): one that a
+    /// hold of the side by the dispatch, or by its run, found or wrote.
+    pub open spec fn of_side(self, e: Option<LocalHistory::history>) -> bool {
+        e matches Some(x) ==> x.instance_id() == self@.directory().history_id(
+            self@.partition() as nat,
+            self@.vp() as nat,
+        )
+    }
+
     /// Bus `bus`, which is well formed, for the dispatch that holds its slot, with claim `claim`,
     /// and the seal of the slot's APIC side, unsealed, which the dispatch took from the claim.
     pub fn new(
@@ -146,16 +155,32 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
     }
 
     /// Sends `icr`, a completed x2APIC ICR of the bus's VP, to the VPs of the bus's partition
-    /// (`Directory::send_ipi`): the receivers that it woke, if any, and the send's trace.
-    pub fn send_ipi(&self, icr: u64) -> (r: (Option<WakeSet>, Ghost<Trace>))
+    /// (`Directory::send_ipi`): the receivers that it woke, if any, and the send's trace. `last`
+    /// takes the last entry of the VP's side that the send's holds found or wrote, if it held the
+    /// side: the scan reads every VP's, and a delivery that names the sender writes its own.
+    pub fn send_ipi(&self, icr: u64, last: &mut Tracked<Option<LocalHistory::history>>) -> (r: (
+        Option<WakeSet>,
+        Ghost<Trace>,
+    ))
+        requires
+            self.of_side(old(last)@),
         ensures
             self@.directory().sent(self@.partition(), self@.vp(), icr, true, reported(r.0), r.1@),
             r.0 is Some <==> reported(r.0).contains(true),
+            self.of_side(final(last)@),
     {
         proof {
             use_type_invariant(self);
         }
-        self.bus.send_ipi(icr)
+        let (wake, trace, Tracked(own)) = self.bus.send_ipi(icr);
+        let Tracked(before) = *last;
+        let tracked next = if own is Some {
+            own
+        } else {
+            before
+        };
+        *last = Tracked(next);
+        (wake, trace)
     }
 }
 

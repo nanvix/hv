@@ -40,17 +40,43 @@ fn every_seed_runs() {
     }
 }
 
-/// Runs `f` on hv at boot, with 4 slots and a pool of 16 frames that holds 8.
+/// Runs `f` on hv at boot, with 4 slots and a pool of 16 frames that holds 8, on a platform without
+/// stage B.
 fn with_hv(f: impl FnOnce(&mut Hv, &Handles)) {
     let ram = Ram::new(HIGH_RAM.end);
-    let (table, handles) = boot(&ram, 3, 15, 8);
+    let (table, handles) = boot(&ram, 3, 15, 8, false);
     let mut hv = Hv {
         table,
         pages: BTreeMap::new(),
         stopped: false,
+        stage_b: false,
+        stage_b_children: BTreeSet::new(),
+        empty_destinations: BTreeMap::new(),
     };
     f(&mut hv, &handles);
     drop(hv);
+}
+
+#[test]
+fn an_answer_wakes_only_the_childs_vps_and_names_none_only_if_none_wakes() {
+    let wake = |vps: &[u32]| {
+        let mut wake = WakeSet::default();
+        for vp in vps {
+            wake.0[*vp as usize / 8] |= 1 << (vp % 8);
+        }
+        wake
+    };
+    let answer = |wake, empty| Answer { wake, empty };
+    let vps = [0, 3, 200, 201, 202, 203, 204, 205, 255];
+    // The 9th VP takes the 1st's bit.
+    let some = outcome(vps.into_iter(), answer(0b1000_0101, true));
+    assert_eq!(some, (wake(&[0, 200, 205, 255]), false));
+    let none = outcome(vps.into_iter(), answer(0, false));
+    assert_eq!(none, (WakeSet::default(), false));
+    let empty = outcome(vps.into_iter(), answer(0, true));
+    assert_eq!(empty, (WakeSet::default(), true));
+    let childless = outcome([].into_iter(), answer(0xff, false));
+    assert_eq!(childless, (WakeSet::default(), true));
 }
 
 /// A VMCALL from ring 0 of the call with code `code`, well formed but for `reps`, with its input
@@ -68,6 +94,7 @@ fn call(code: CallCode, reps: Option<(u16, u16)>, input: Vec<u64>) -> Vmcall {
         input,
         deadline: None,
         faults: None,
+        answer: Answer::default(),
     }
 }
 

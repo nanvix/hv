@@ -29,7 +29,9 @@ const LOG: &[u8] = b"hv: hello";
 const STATE_SIZE: u64 = 0x1040;
 
 /// hv's components and the root's RAM, recording the calls that reach the components and the
-/// guest pages or frames of the reps that run. The rep that names `fail` fails.
+/// guest pages or frames of the reps that run. The rep that names `fail` fails. The platform runs
+/// stage B partitions if `stage_b`, and `apic` is the stage B flag of the last CreatePartition that
+/// reached the components.
 struct Hv {
     ram: [Page; RAM as usize],
     calls: [u16; 8],
@@ -40,6 +42,8 @@ struct Hv {
     begun: usize,
     ended: usize,
     large: usize,
+    stage_b: bool,
+    apic: Option<bool>,
 }
 
 impl Hv {
@@ -54,6 +58,8 @@ impl Hv {
             begun: 0,
             ended: 0,
             large: 0,
+            stage_b: false,
+            apic: None,
         }
     }
 
@@ -98,8 +104,16 @@ fn root_ram(frame: u64) -> bool {
 impl Model for Hv {}
 
 impl PartitionCalls for Hv {
-    fn create_partition(&mut self, pre: Ghost<State>) -> (Result<u64, Status>, Ghost<State>) {
+    fn create_partition(
+        &mut self,
+        pre: Ghost<State>,
+        apic: bool,
+    ) -> (Result<u64, Status>, Ghost<State>) {
         self.call(C::CREATE_PARTITION);
+        self.apic = Some(apic);
+        if apic && !self.stage_b {
+            return (Err(Status::INVALID_PARAMETER), pre);
+        }
         (Ok(CHILD), pre)
     }
 
@@ -226,9 +240,18 @@ impl VpCalls for Hv {
                 Ghost::assume_new(),
                 pre,
                 pre,
+                Ghost::assume_new(),
             );
         }
-        (Status::SUCCESS, 0, pre, Ghost::assume_new(), pre, pre)
+        (
+            Status::SUCCESS,
+            0,
+            pre,
+            Ghost::assume_new(),
+            pre,
+            pre,
+            Ghost::assume_new(),
+        )
     }
 }
 
@@ -485,8 +508,8 @@ fn acts_on_the_input_page_and_writes_the_output_page() {
     );
     assert_eq!(read_u64(&hv.ram[2], 0), CHILD);
     assert!(hv.ram[2][8..].iter().all(|&b| b == 0xaa));
-    // A reserved field set in the input page fails before any component, and writes nothing.
-    hv.ram[1][0] = 1;
+    // A reserved flag set in the input page fails before any component, and writes nothing.
+    hv.ram[1][0] = 2;
     hv.ram[2] = [0xaa; PAGE_SIZE];
     let r = vmcall(&mut hv, &mut never(), create, P, 2 * P);
     assert_eq!(r, completes(Status::INVALID_PARAMETER, 0));
@@ -496,6 +519,40 @@ fn acts_on_the_input_page_and_writes_the_output_page() {
     let r = vmcall(&mut hv, &mut never(), delete, CHILD + 1, 0);
     assert_eq!(r, completes(Status::INVALID_PARTITION_ID, 0));
     assert_eq!(hv.calls(), [C::CREATE_PARTITION.0, C::DELETE_PARTITION.0]);
+}
+
+#[test]
+fn hands_createpartitions_stage_b_flag_to_the_components() {
+    let create = C::CREATE_PARTITION.0 as u64;
+    for stage_b in [false, true] {
+        let mut hv = Hv::new();
+        hv.stage_b = stage_b;
+        hv.ram[2] = [0xaa; PAGE_SIZE];
+        assert_eq!(
+            vmcall(&mut hv, &mut never(), create, P, 2 * P),
+            completes(Status::SUCCESS, 0)
+        );
+        assert_eq!(hv.apic, Some(false));
+        // The flag reaches the components, which take it only on a platform with stage B.
+        hv.ram[1][0] = 1;
+        hv.ram[2] = [0xaa; PAGE_SIZE];
+        let r = vmcall(&mut hv, &mut never(), create, P, 2 * P);
+        assert_eq!(hv.apic, Some(true));
+        if stage_b {
+            assert_eq!(r, completes(Status::SUCCESS, 0));
+            assert_eq!(read_u64(&hv.ram[2], 0), CHILD);
+        } else {
+            assert_eq!(r, completes(Status::INVALID_PARAMETER, 0));
+            assert_eq!(hv.ram[2], [0xaa; PAGE_SIZE]);
+        }
+        // With a reserved bit too, the call fails before any component.
+        hv.ram[1][0] = 3;
+        hv.apic = None;
+        let r = vmcall(&mut hv, &mut never(), create, P, 2 * P);
+        assert_eq!(r, completes(Status::INVALID_PARAMETER, 0));
+        assert_eq!(hv.apic, None);
+        assert_eq!(hv.calls(), [C::CREATE_PARTITION.0; 2]);
+    }
 }
 
 #[test]

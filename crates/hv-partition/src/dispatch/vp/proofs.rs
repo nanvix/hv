@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
+use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, ASSERT_VIRTUAL_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::translate_flags;
 use hv_abi_verus::hypercall::status::{INVALID_PARTITION_STATE, UNKNOWN_REGISTER_NAME};
 use hv_abi_verus::hypercall::{PAGE_SIZE, Status};
@@ -16,6 +16,8 @@ use hv_abi_verus::vp::call_code::{
 };
 use hv_abi_verus::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX};
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
+use hv_hypercall::handler::VpCallResult;
+use hv_hypercall::handler::spec::{vp_scanned, vp_single};
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_hypercall::vmcall::VmcallRegs;
@@ -40,12 +42,13 @@ use hv_spec::abi::encode::{reg_bytes, register_values};
 use hv_spec::abi::explain::in_use;
 use hv_spec::abi::{U64_RANGE, apic, reg, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
-use hv_spec::env::{runs_settle, vps_run};
+use hv_spec::env::{runs_lag, runs_settle, vps_run};
 use hv_spec::exit::keeps_page;
 use hv_spec::exit::time::keeps_tsc_page;
 use hv_spec::hypercall::partition::in_setup;
 use hv_spec::hypercall::vp::{
-    cpuid_allowed, idle_child_vp, max_vps, page_regs_valid, pkru_saved, tsc_register, values_valid,
+    cpuid_allowed_in, idle_child_vp, max_vps, page_regs_valid, pkru_saved, tsc_register,
+    values_valid,
 };
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::invariant::inv;
@@ -60,6 +63,7 @@ use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{assoc_at, entry_at, range_at, refused, result_bytes, result_status};
 use super::super::spec::{vp_checked, vp_ran};
 use super::Translated;
+use super::interrupt::spec::{asserted, asserted_ran};
 use super::registers::Ran;
 use super::state::{StateRan, got, set_ran};
 use crate::partition::spec::{code_set, pool_moves, root_ram};
@@ -173,11 +177,20 @@ pub(super) proof fn lemma_cpuid_refused(
             Reason::State => s.is_child(v.partition)
                 && s.partitions[v.partition].phase is Finalized,
             Reason::VpIndex => in_setup(s, v.partition) && !s.has_vp(v),
-            Reason::Cpuid => exists|key: CpuidKey| #[trigger]
-                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf != 0xd,
-            Reason::CpuidXsave => (exists|key: CpuidKey| #[trigger]
-                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf == 0xd) || (
-            s.has_vp(v) && !pkru_saved(s.vp(v).cpuid.union_prefer_right(table))),
+            Reason::Cpuid => s.is_child(v.partition) && exists|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed_in(
+                    s.partitions[v.partition].apic,
+                    key,
+                    table[key],
+                ) && key.leaf != 0xd,
+            Reason::CpuidXsave => (s.is_child(v.partition) && exists|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed_in(
+                    s.partitions[v.partition].apic,
+                    key,
+                    table[key],
+                ) && key.leaf == 0xd) || (s.has_vp(v) && !pkru_saved(
+                s.vp(v).cpuid.union_prefer_right(table),
+            )),
             _ => false,
         },
     ensures
@@ -189,13 +202,14 @@ pub(super) proof fn lemma_cpuid_refused(
 {
     if let Err(Error::Invalid(reason)) = r {
         let call = Call::SetVpCpuid { vp: v, entries: table };
+        let apic = s.partitions[v.partition].apic;
         assert(call->entries == table);
         if (reason is Cpuid || reason is CpuidXsave) && exists|key: CpuidKey| #[trigger]
-            table.contains_key(key) && !cpuid_allowed(key, table[key]) && (key.leaf == 0xd
+            table.contains_key(key) && !cpuid_allowed_in(apic, key, table[key]) && (key.leaf == 0xd
                 <==> reason is CpuidXsave) {
             let key = choose|key: CpuidKey| #[trigger]
-                table.contains_key(key) && !cpuid_allowed(key, table[key]) && (key.leaf == 0xd
-                    <==> reason is CpuidXsave);
+                table.contains_key(key) && !cpuid_allowed_in(apic, key, table[key]) && (key.leaf
+                    == 0xd <==> reason is CpuidXsave);
             assert(call->entries.contains_key(key));
         }
         assert(refused(s, call, reason));
@@ -1071,6 +1085,7 @@ pub(super) proof fn lemma_vp_codes(s: State, i: Inputs)
             ||| c == value(GET_VP_REGISTERS) || c == value(SET_VP_REGISTERS)
             ||| c == value(GET_VP_STATE) || c == value(SET_VP_STATE)
             ||| c == value(TRANSLATE_GVA) || c == value(ASSERT_INTERRUPT)
+            ||| c == value(ASSERT_VIRTUAL_INTERRUPT)
             ||| c == value(GET_SUPPORTED_CPUID) || c == value(SET_VP_CPUID)
             ||| c == value(SET_MSR_POLICY) || c == value(SET_HYPERCALL_POLICY)
         }),
@@ -1221,7 +1236,7 @@ pub(super) proof fn lemma_got_ran(
         code(regs.rcx as nat) == value(GET_VP_STATE),
         r.1 <= PAGE_SIZE,
         runs_settle(pre, r.4@, cpu),
-        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu),
         got(input, output, r),
     ensures
         vp_ran(pre, cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5)),
@@ -1246,7 +1261,7 @@ pub(super) proof fn lemma_set_ran(
         code(regs.rcx as nat) == value(SET_VP_STATE),
         r.1 == 0,
         runs_settle(pre, r.4@, cpu),
-        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu),
         set_ran(input, r),
     ensures
         vp_ran(pre, cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5)),
@@ -1272,7 +1287,7 @@ pub(super) proof fn lemma_registers_ran(
         code(regs.rcx as nat) == value(GET_VP_REGISTERS),
         r.1 <= PAGE_SIZE,
         runs_settle(pre, r.4@, cpu),
-        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu),
         forall|i: Inputs|
             i.page == input && i.registers == r.6@ && code(i.rcx) == value(GET_VP_REGISTERS) ==> {
                 &&& simple_ran(r.4@, r.5@, #[trigger] decode_vp(r.4@, i), r.0, r.3@)
@@ -1310,7 +1325,7 @@ pub(super) proof fn lemma_translate_ran(
         code(regs.rcx as nat) == value(TRANSLATE_GVA),
         r.1 <= PAGE_SIZE,
         runs_settle(pre, r.4@, cpu),
-        r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu),
+        r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu),
         forall|i: Inputs|
             i.page == input && i.registers == r.6@ && i.guest == r.7@ && code(i.rcx) == value(
                 TRANSLATE_GVA,
@@ -1454,6 +1469,80 @@ pub(super) proof fn lemma_cpuid_invalid(p: Seq<u8>, count: nat)
             assert(cpuid_entry_wf(i.page, 16 + 32 * a));
         }
     }
+}
+
+/// A VP call from CPU `cpu`, with VMCALL registers `regs` and input page `input`, which returned
+/// `r` and left `output` in the output buffer, and ran in one hypercall step as `vp_ran`'s last two
+/// conjuncts say, ran with no holds, as hv-hypercall's contract has it (`vp_single`). It takes
+/// those conjuncts rather than `vp_ran`: with `vp_ran`'s `runs_settle` from the state before the
+/// call in its context, revealing `vp_single` costs several times as much.
+pub(super) proof fn lemma_no_holds(
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>),
+)
+    requires
+        r.5@ == r.2@ || runs_lag(r.2@, r.5@, cpu),
+        exists|i: Inputs|
+            {
+                &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+                &&& i.page == input
+                &&& simple_ran(r.4@, r.5@, #[trigger] abi_decode(r.4@, i), r.0, r.3@)
+                &&& simple_wrote(r.4@, i, abi_decode(r.4@, i), r.0, r.3@, output, r.1 as nat)
+            },
+    ensures
+        vp_single(cpu, regs, input, output, (r.0, r.1, r.2, r.3, r.4, r.5, Ghost(Map::empty()))),
+{
+    reveal(vp_single);
+}
+
+/// AssertVirtualInterrupt (0303h) from CPU `cpu`, with VMCALL registers `regs` that pass the generic
+/// checks in `pre` (`vp_checked`) and input page `input`, which the table ran, as its method says
+/// (`dispatch::vp::interrupt::spec::asserted_ran`), in a state `r.4` that other CPUs' runs reached
+/// from `pre` (`runs_settle(pre, r.4, cpu)`, in that direction, before the call; a finalized call's
+/// runs after it are `asserted_ran`'s), returning `r` and leaving `output` in the output buffer,
+/// ran as `VpCalls::vp_call` has a VP call run (`vp_single`, `vp_scanned`): hv-spec decodes the
+/// VMCALL in `r.4` as the call that its input page decodes to (`asserted`), since the generic checks
+/// read only the frames, which those runs keep.
+pub(super) proof fn lemma_asserted(
+    pre: State,
+    cpu: CpuId,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    output: Seq<u8>,
+    r: VpCallResult,
+)
+    requires
+        vp_checked(pre, regs),
+        code(regs.rcx as nat) == value(ASSERT_VIRTUAL_INTERRUPT),
+        runs_settle(pre, r.4@, cpu),
+        asserted_ran(cpu, input, output, r),
+    ensures
+        vp_single(cpu, regs, input, output, r) || vp_scanned(cpu, regs, input, output, r),
+{
+    let s = r.4@;
+    let i = Inputs {
+        rcx: regs.rcx as nat,
+        rdx: regs.rdx as nat,
+        r8: regs.r8 as nat,
+        page: input,
+        state: Seq::empty(),
+        control: Seq::empty(),
+        registers: Seq::empty(),
+        guest: Map::empty(),
+    };
+    assert(generic_failure(pre, i) is None);
+    assert(s.frames == pre.frames);
+    assert forall|f: Frame|
+        hv_spec::abi::decode::root_ram(s, f) == hv_spec::abi::decode::root_ram(pre, f) by {}
+    assert(generic_failure(s, i) == generic_failure(pre, i));
+    assert(abi_decode(s, i) == asserted(input));
+    reveal(asserted_ran);
+    reveal(vp_single);
+    reveal(vp_scanned);
+    assert(simple_wrote(s, i, asserted(input), r.0, r.3@, output, r.1 as nat));
 }
 
 } // verus!

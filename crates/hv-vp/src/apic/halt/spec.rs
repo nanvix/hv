@@ -15,7 +15,7 @@ use hv_virt::event::Injection;
 use super::{Halt, Waiting};
 use crate::apic::history::LocalView;
 use crate::apic::latched;
-use crate::apic::plan::spec::{accepts_pic, expires, interrupt, tied_view};
+use crate::apic::plan::spec::{accepts_pic, expires, interrupt, tied_view, vlapic_regs_wf};
 
 verus! {
 
@@ -80,7 +80,9 @@ pub open spec fn asleep(v: LocalView, halting: bool) -> Activity {
 /// (`same`), unless the timer was due at `tsc` and expired; `d` is none for an active VP that
 /// doesn't halt, and otherwise `decision` in the activity in which hv decides (`asleep`); and
 /// `after` is the side that the decision read, active if the VP wakes, and otherwise in that
-/// activity. The three are tied, and `before`'s registers are well formed.
+/// activity. The three are tied, `before`'s registers are well formed, and `start`'s vLAPIC is as
+/// hv-vlapic's always is (`plan::spec::vlapic_regs_wf`), so that hv-spec's model of the VP reads
+/// it, at the timer's expiry (`switch::stage_b::expire`).
 pub open spec fn holds(
     start: LocalView,
     before: LocalView,
@@ -100,6 +102,7 @@ pub open spec fn holds(
     &&& tied_view(before)
     &&& tied_view(after)
     &&& apic_wf(before.apic)
+    &&& vlapic_regs_wf(start)
     &&& same == !due(start.apic, start.deadline, tsc)
     &&& same ==> before == start
     &&& !same ==> expires(start, vp, tsc, before)
