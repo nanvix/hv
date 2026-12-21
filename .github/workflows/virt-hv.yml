@@ -6,8 +6,7 @@
 # job runs OpenVMM's rustfmt and house rules, then clippy, rustdoc and the tests of virt_hv and of
 # the crates that select and configure it, and the tests of hv1_emulator, hv1_hypercall, virt,
 # virt_support_apic and membacking, which the fork changes for virt_hv too. A Windows job checks the
-# openvmm binary that the Windows children's images take (tools/install-openvmm.ps1), without
-# blocking yet.
+# openvmm binary that the Windows children's images take (tools/install-openvmm.ps1).
 # It runs the commit's build scripts and tests, so dispatch it only on commits that the fleet wrote
 # and that you've read:
 #   gh workflow run virt-hv.yml -R nanvix/hv -f ref=<nanvix/openvmm commit>
@@ -129,13 +128,11 @@ jobs:
 
   # The Windows build of openvmm, which tools/install-openvmm.ps1 makes for the Windows children's
   # images. virt_hv doesn't build there, but the fork's changes to OpenVMM's shared crates do. It
-  # checks rather than builds, so it doesn't link. Until it has passed at three fork commits, a
-  # failure shows in the run without failing it; then a pull request drops continue-on-error, and
-  # docs/ci.md records the date. Like virt_hv, it has no cache.
+  # checks rather than builds, so it doesn't link. It blocks since it passed at three fork commits in
+  # a row (docs/ci.md). Like virt_hv, it has no cache.
   openvmm_windows:
     runs-on: windows-2025
     timeout-minutes: 60
-    continue-on-error: true
     defaults:
       run:
         shell: pwsh
