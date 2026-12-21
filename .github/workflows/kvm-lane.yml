@@ -86,11 +86,11 @@ env:
   # Azure Linux child under SVM, svm-child-azurelinux, whose UEFI firmware got through DXE there in
   # its manual trial run, on the three AMD runner models it drew: with hv's release build on all
   # three, and with its dev build on two. It joined non-blocking because, on the third, its
-  # firmware's DXE stack overflowed with the dev build (docs/ci.md). Their stage B twins,
-  # svm-child-linux-hv1-stageb and svm-child-azurelinux-stageb, run the stage B children under
-  # SVM (vlapic-hv). On the EPYC 7763, both Azure Linux children's firmware overflows its DXE
-  # stack with hv's dev build, which the list runs, and both pass there with its release build
-  # (docs/ci.md).
+  # firmware's DXE stack overflowed with the dev build (docs/ci.md). Its stage B twin,
+  # svm-child-azurelinux-stageb, and svm-child-linux-hv1-stageb, whose stage A twin isn't on the
+  # lane, run their children in stage B under SVM (vlapic-hv). On the EPYC 7763, both Azure Linux
+  # children's firmware overflows its DXE stack with hv's dev build, which the list runs, and both
+  # pass there with its release build (docs/ci.md).
   SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-linux-hv1-stageb svm-child-azurelinux-stageb' }}
 
 jobs:
