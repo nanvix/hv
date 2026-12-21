@@ -64,9 +64,10 @@ never failed in that day's runs, so being required with the rest costs nothing; 
 it for M8, since each takes seconds and needs no job of its own, and so did `hvloader` for the bare-metal ladder's
 loader. A scenario new to CI starts with `continue-on-error`: the summary shows its outcome, but a failure doesn't
 fail the job until its first clean day on `main`, when a PR drops that and records the date here.
-`svm-root-smoke` started so on 2026-12-07, and so did `svm-child-smoke`; `amdvi-boot` did on 2026-12-06. Their first
-clean days were the days they started. `svm-root-smoke` and `amdvi-boot` have blocked since 2026-12-21 (#2074): every
-run on `main` since their scenarios last changed, on 2026-12-17, had passed them, with clean days from 2026-12-18 on.
+`svm-root-smoke` started so on 2026-12-07, and so did `svm-child-smoke`; `amdvi-boot` did on 2026-12-08, when #2124
+had it run the root over AMD-Vi. `svm-root-smoke` and `amdvi-boot` had their first clean days on `main` the days they
+started, and have blocked since 2026-12-21 (#2074): every run on `main` since their scenarios last changed, on
+2026-12-17, had passed them, with clean days from 2026-12-18 on.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
