@@ -103,10 +103,12 @@ sequenceDiagram
 - **CPUID:** the backend starts from the root's CPUID at the leaves that a child gets, without the root's hypervisor
   bit or hv's own leaves, and keeps only what hv reports that it can virtualize: features, the XSAVE layout, and
   address widths. Over that, it merges the VMM's own leaves, which can hide features but not add them, and the
-  topology. It gives each VP its APIC ID, and hides x2APIC when the topology has none; where it has x2APIC, each APIC
-  starts in x2APIC mode. In stage A, it hides the TSC-deadline timer, which the user-mode APIC lacks; in stage B, it
-  reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). The leaves from `0x4000_0000` belong to the VMM, for
-  the Hyper-V interface.
+  topology. It gives each VP its APIC ID, and hides x2APIC when the topology has none; where the topology enables
+  x2APIC at reset, each APIC starts in x2APIC mode. In stage B, that's hv's: its APIC powers up in xAPIC mode, so the
+  backend sets each VP's `ApicBase` to the topology's reset value during setup, after the VP's CPUID, which hv
+  checks it against, as it would the guest's `WRMSR` (#2686). In stage A, it hides the TSC-deadline timer, which the
+  user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). The leaves from
+  `0x4000_0000` belong to the VMM, for the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
   always readable, and writable or executable as asked. A range that the guest may not write is RAM that the chipset
