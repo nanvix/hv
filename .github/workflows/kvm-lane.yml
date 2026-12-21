@@ -206,10 +206,10 @@ jobs:
       matrix:
         job: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-26.04
-    # An Intel job's scenarios take up to about 260 minutes at their timeouts: the VMX list about 30,
-    # then the image list 230. A job that its timeout cuts loses its summary and its artifact, so the
+    # An Intel job's scenarios take up to about 285 minutes at their timeouts: the VMX list about 30,
+    # then the image list 255. A job that its timeout cuts loses its summary and its artifact, so the
     # timeout leaves room for setup and firmware retries.
-    timeout-minutes: 270
+    timeout-minutes: 300
     steps:
       # The runner's CPU decides the job's lists, of which `none` runs none. A job keeps its
       # vendor's image list unless the run built no images, which skips the images job, so that it

@@ -353,7 +353,7 @@ request's, whose head branch a fork can name `main` too, and runs `cargo xtask i
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
 jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to about 200 minutes each.
+jobs, often of two models, boots the images on both, for up to about 255 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
 `svm-root-azurelinux` and `svm-child-azurelinux` by default);
