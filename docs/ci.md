@@ -67,8 +67,8 @@ fail the job until its first clean day on `main`, when a PR drops that and recor
 `svm-root-smoke` started so on 2026-12-07, and so did `svm-child-smoke`; `amdvi-boot` did on 2026-12-08, when #2124
 had it run the root over AMD-Vi. `svm-root-smoke` and `amdvi-boot` had their first clean days on `main` the days they
 started, and have blocked since 2026-12-21 (#2074): every run on `main` that ran them to the end since their
-scenarios last changed, on 2026-12-17, had passed them, with clean days from 2026-12-18 on; two runs that the next
-push cancelled gave no result.
+scenarios last changed, on 2026-12-17, had passed them, with clean days from 2026-12-18 on. Two runs that the next
+push cancelled are left out: neither finished `amdvi-boot`, and one passed `svm-root-smoke` first.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
