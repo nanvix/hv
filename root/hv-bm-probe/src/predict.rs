@@ -17,7 +17,7 @@ use std::fmt::Write;
 
 use anyhow::{Context, Result};
 use hv_acpi::madt::Madt;
-use hv_smp::topology::{self, MAX_CPUS};
+use hv_smp::topology::{self, Leaves, Level, MAX_CPUS};
 use serde::Serialize;
 
 use crate::Ctx;
@@ -178,9 +178,16 @@ pub fn cpus_of(ctx: &Ctx, madt: &Madt) -> Result<Cpus> {
         (ctx.cpu.cpuid(0, leaf, 0))
             .with_context(|| format!("failed to read CPUID leaf {leaf:#x} on CPU 0"))
     };
-    let (max, leaf_1, [eax, ebx, ecx, edx]) = (leaf(0)?[0], leaf(1)?, leaf(0xb)?);
-    let thread_bits = topology::thread_bits_from_cpuid(max, eax, ebx, ecx);
-    let bsp = topology::apic_id_from_cpuid(max, ebx, edx, leaf_1[1]);
+    let (max, leaf_1, leaf_0b) = (leaf(0)?[0], leaf(1)?, leaf(0xb)?);
+    let level = |[eax, ebx, ecx, _]: [u32; 4]| Level { eax, ebx, ecx };
+    let thread_bits = topology::thread_bits_from_cpuid(&Leaves {
+        max_basic: max,
+        max_extended: leaf(0x8000_0000)?[0],
+        leaf_0b: level(leaf_0b),
+        leaf_1f: level(leaf(0x1f)?),
+        leaf_8000_0026: level(leaf(0x8000_0026)?),
+    });
+    let bsp = topology::apic_id_from_cpuid(max, leaf_0b[1], leaf_0b[3], leaf_1[1]);
     let processors: Vec<u32> = (madt.entries())
         .filter_map(|entry| entry.enabled_processor())
         .collect();

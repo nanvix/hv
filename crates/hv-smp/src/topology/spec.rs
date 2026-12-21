@@ -5,6 +5,8 @@
 
 use vstd::prelude::*;
 
+use super::{Leaves, Level};
+
 verus! {
 
 /// The core of the CPU whose x2APIC ID is `id`: the bits above the `thread_bits` that number its
@@ -24,17 +26,34 @@ pub open spec fn runs_root(id: u32, bsp: u32, thread_bits: u32) -> bool {
     id == bsp || (first_thread(id, thread_bits) && core(id, thread_bits) != core(bsp, thread_bits))
 }
 
-/// The thread bits that CPUID gives, if it gives them: leaf 0x0B exists by the maximum leaf
-/// `max_leaf`, and the first level of leaf 0x0B's `eax`, `ebx`, and `ecx` is valid, is the SMT
-/// level, and counts no more threads in a core than its bits number.
-pub open spec fn thread_bits_from_cpuid(max_leaf: u32, eax: u32, ebx: u32, ecx: u32) -> Option<
-    u32,
-> {
-    let (bits, threads) = (eax & 0x1f, ebx & 0xffff);
-    if max_leaf >= 0xb && threads != 0 && (ecx >> 8) & 0xff == 1 && threads <= 1u32 << bits {
+/// The thread bits that a topology leaf's first level, `l`, gives: its shift, where it's the SMT
+/// level and counts at least one thread in a core, and no more than the bits number.
+pub open spec fn level_bits(l: Level) -> Option<u32> {
+    let (bits, threads) = (l.eax & 0x1f, l.ebx & 0xffff);
+    if (l.ecx >> 8) & 0xff == 1 && threads != 0 && threads <= 1u32 << bits {
         Some(bits)
     } else {
         None
+    }
+}
+
+/// Whether a topology leaf whose first level is `l` leaves the thread bits at `bits`: the leaf is
+/// empty, with neither a count nor a level type, or gives the same.
+pub open spec fn agrees(l: Level, bits: u32) -> bool {
+    (l.ebx & 0xffff == 0 && (l.ecx >> 8) & 0xff == 0) || level_bits(l) == Some(bits)
+}
+
+/// The thread bits that CPUID's topology leaves give, if leaf 0x0B exists and gives them, and leaves
+/// 0x1F and 0x8000_0026, where they exist, agree.
+pub open spec fn thread_bits_from_cpuid(c: Leaves) -> Option<u32> {
+    match level_bits(c.leaf_0b) {
+        Some(bits) => if c.max_basic >= 0xb && (c.max_basic >= 0x1f ==> agrees(c.leaf_1f, bits))
+            && (c.max_extended >= 0x8000_0026 ==> agrees(c.leaf_8000_0026, bits)) {
+            Some(bits)
+        } else {
+            None
+        },
+        None => None,
     }
 }
 
