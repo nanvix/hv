@@ -104,7 +104,7 @@ kernel-srpm = "kernel-6.18.64-1.1.azl4"
 # (docs/openvmm-integration.md). Bump `commit` together with the submodule.
 repository = "https://github.com/nanvix/openvmm.git"
 branch = "hv/main"
-commit = "dfb6722bff58b1ae755d6052df3f365b85341f79"
+commit = "a79eb31ec0c58839166f163c6fa24eb3a6a60f80"
 # The microsoft/openvmm main commit that hv/main is based on, or last merged from.
 upstream-base = "0f1f0f08d3010e83a1e102f59b67dc032dde3088"
 upstream-date = "2026-12-01"
