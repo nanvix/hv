@@ -69,7 +69,8 @@ the siblings included, and the root's Linux core scheduling of the VP threads se
 threads, apart from the gaps that the [threat model](../threat-model.md#residual-risks-and-known-limitations) lists.
 hv warns of it on every boot, whatever the log level. The
 opt-in takes effect only where CPUID gives the SMT level, by which hv and the root's kernel tell a core's threads
-apart: without it, hv warns that SMT stays off.
+apart: without it, hv warns that SMT stays off. It also takes a root image whose tools are built from hv's tree, since
+an `hvctl` from before the opt-in starts VMMs without the cookies that core scheduling separates them by.
 
 ## VT-d first
 

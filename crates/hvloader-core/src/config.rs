@@ -40,8 +40,10 @@
 //! once. Two partitions' VPs may then run at once on the threads of one core, which share its
 //! caches, buffers, and branch predictors, so isolation between them rests on the root's core
 //! scheduling: hvctl starts each partition's VMM under a core-scheduling cookie of its own
-//! (docs/threat-model.md). hv logs a warning on every boot with it, whatever `log` says. It takes
-//! effect only where CPUID gives the SMT level, without which hv warns that SMT stays off.
+//! (docs/threat-model.md). An hvctl from before the key gives none, so set it only with a root image
+//! whose hv-tools is built from the same tree as hv. hv logs a warning on every boot with it,
+//! whatever `log` says. It takes effect only where CPUID gives the SMT level, without which hv
+//! warns that SMT stays off.
 //!
 //! `unsafe_vtd_without_catch_all = true` is for development platforms only, such as QEMU, whose
 //! DMAR lists every device in a VT-d unit's device scope. It weakens hv's protections: hv then
