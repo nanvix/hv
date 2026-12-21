@@ -21,7 +21,7 @@ const TSC_HZ: u64 = 2_000_000_000;
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and 0x400..0x800 and hv's memory at
 /// 0x100..0x200, the rest reserved, whose pool holds the root's deposits of frames 0x80.. up to
 /// `pool` of them, which the root's identity maps hid. The root's EPT root table is hv's frame
-/// 0x100. Its platform runs no stage B partitions, as hv's doesn't yet.
+/// 0x100. Its platform runs no stage B partitions, unlike hv's: `stage_b` builds one that does.
 pub(super) fn table(capacity: usize, pool: u64) -> Table {
     build(capacity, pool, 0x100 << 12).unwrap()
 }

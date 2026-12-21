@@ -11,9 +11,10 @@
 # hv's hypercall page, as in svm-child-azurelinux. The driver fails the run at once unless hv
 # reports stage B, so this passes only on an hv that turns stage B on (#2638).
 #
-# It runs under WHPX on an AMD host, and on the KVM lane's AMD jobs when a dispatch names it. Beyond
-# svm-child-azurelinux's needs, this needs hv's stage B, and openvmm-hv with the backend's stage key
-# and its x2APIC setup (nanvix/openvmm#198 and nanvix/openvmm#199), from `linux-artifacts`.
+# It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking.
+# Beyond svm-child-azurelinux's needs, this needs hv's stage B, and openvmm-hv with the backend's
+# stage key and its x2APIC setup (nanvix/openvmm#198 and nanvix/openvmm#199), from
+# `linux-artifacts`.
 timeout-secs = 900
 debug-exit = 0x72
 svm = true
