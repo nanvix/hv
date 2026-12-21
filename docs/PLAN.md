@@ -683,8 +683,7 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - XSETBV, CR accesses, and policy-bound MSRs;
   - external interrupts, the preemption timer, and interrupt/NMI windows. Nested VMX has no preemption timer, so
     the root's own LAPIC timer bounds guest time there: any physical interrupt ends a dispatch (§4.4, §7.5);
-  - VMX instructions (inject #UD), and, under nested VMX, MONITOR and MWAIT, which the child's CPUID hides
-    (inject #UD);
+  - VMX instructions (inject #UD), and MONITOR and MWAIT, which the child's CPUID hides (inject #UD);
   - #AC and #DB, which hv always intercepts for children, whatever the VMM configures, and reflects back: without
     the intercept, a guest can hang the CPU in an exception-delivery loop with no exit (CVE-2015-5307,
     CVE-2015-8104). With it, every delivery exits to hv. When such an exit interrupted another event's delivery,
