@@ -43,7 +43,7 @@ use hv_spec::abi::apic::ids_unique;
 #[cfg(verus_only)]
 use hv_spec::hypercall::fast_path::needs_met;
 #[cfg(verus_only)]
-use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_property};
+use hv_spec::hypercall::partition::{create, delete, finalize, has_room, in_setup, set_property};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
@@ -187,7 +187,8 @@ pub struct Child<A> {
     mapped: u64,
     tables: u64,
     /// Whether it's a stage B partition, with hv's APIC for its VPs (docs/abi.md, "Stage B"),
-    /// which CreatePartition sets for good. None is until S15 (#2050) turns stage B on.
+    /// which CreatePartition sets for good from its stage B flag, which only a platform that runs
+    /// stage B partitions takes (`Partitions::apic`).
     apic: bool,
     /// Whether its hypercall policy holds the remote TLB flush's calls (fast path 1), the only fast
     /// path with calls that hv can have, rather than none: SetHypercallPolicy sets it, and
@@ -233,6 +234,9 @@ pub struct Partitions<A, S, E, I, V> {
     /// The TSC's frequency in Hz, which hv calibrated at boot: hv has the enlightenments' fast paths
     /// that it allows (`fast_paths`).
     tsc_hz: u64,
+    /// Whether the platform runs stage B partitions (hv-spec's `Platform::apic`), which hv fixes
+    /// at boot, as its discovery leaf reports: CreatePartition takes the stage B flag only then.
+    apic: bool,
     /// The root's generation when its invalidation was last done: every CPU that runs the root
     /// flushed it at that generation or a later one.
     root_flushed: Ghost<nat>,
@@ -497,9 +501,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// It refines every initial state of hv-spec with hv's frames, that cap, those generations,
     /// and that frame of all ones, ECAM frame and hidden functions, on a platform with the
     /// enlightenments' fast paths that hv has for a TSC of `tsc_hz` Hz (`fast_paths`), which its
-    /// discovery leaf reports. It refuses what hv-spec's initial states can't have (`ones_ok`): a
-    /// frame of all ones that isn't reserved, hidden functions without an ECAM frame or a frame of
-    /// all ones, or an ECAM page of theirs that isn't hv's. The root's generation begins at
+    /// discovery leaf reports, and that runs stage B partitions if `apic`. It refuses what
+    /// hv-spec's initial states can't have (`ones_ok`): a frame of all ones that isn't reserved,
+    /// hidden functions without an ECAM frame or a frame of all ones, or an ECAM page of theirs
+    /// that isn't hv's. The root's generation begins at
     /// its EPT's last memory, so its EPT is `settled`, and it has no child and nothing
     /// quarantined, so physical memory holds every table once it holds the root's current EPT
     /// memory (`lemma_system_base`). The table keeps the shootdown port that it's given, so
@@ -514,7 +519,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// from the physical-address width that hv's CPUs share.
     #[allow(
         clippy::too_many_arguments,
-        reason = "the table's frames, ports, and capacity, and the platform's frame of all ones, ECAM frame, hidden functions, and TSC frequency"
+        reason = "the table's frames, ports, and capacity, and the platform's frame of all ones, ECAM frame, hidden functions, TSC frequency, and stage"
     )]
     pub fn new(
         frames: Frames,
@@ -527,6 +532,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ecam: Option<u64>,
         hidden: &[u16],
         tsc_hz: u64,
+        apic: bool,
     ) -> (table: Option<Self>)
         requires
             frames.wf(),
@@ -565,6 +571,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     cpus.generation(ROOT)->0,
                     vps.cpus(),
                     tsc_hz as nat,
+                    apic,
                     vps.enterable(),
                     ones,
                     ecam,
@@ -628,6 +635,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ),
             vps,
             tsc_hz,
+            apic,
             root_flushed: Ghost(generation),
             released: Ghost(|p: PartitionId| current),
             incarnations: Ghost(|p: PartitionId| 0nat),
@@ -643,6 +651,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     table.cpus.generation(ROOT)->0,
                     table.vps.cpus(),
                     table.tsc_hz as nat,
+                    table.apic,
                     table.vps.enterable(),
                     ones,
                     ecam,
@@ -759,43 +768,53 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         None
     }
 
-    /// CreatePartition: a child in setup, with the next generation and an address space that maps
-    /// nothing, whose root table comes from hv's pool. Once every slot is live, hv holds as many
-    /// partitions as its cap, and the call is invalid: a deposit can't help.
-    pub fn create_partition(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Error>, Ghost<State>))
+    /// CreatePartition: a child in setup, a stage B one if `apic`, the call's stage B flag, with the
+    /// next generation and an address space that maps nothing, whose root table comes from hv's
+    /// pool. The flag needs a platform that runs stage B partitions (`apic`): elsewhere the call
+    /// fails with INVALID_PARAMETER before anything else, as hv-spec's decoding refuses the flag
+    /// there. Once every slot is live, hv holds as many partitions as its cap, and the call is
+    /// invalid: a deposit can't help.
+    pub fn create_partition(&mut self, apic: bool, pre: Ghost<State>) -> (r: (
+        Result<u64, Error>,
+        Ghost<State>,
+    ))
         requires
             old(self).refines(pre@),
             inv(pre@),
         ensures
             final(self).refines(r.1@),
             o1::call::kept(*final(self), *old(self)),
+            apic && !pre@.platform.apic ==> r.0 == Err::<u64, Error>(
+                Error::Invalid(Reason::Parameter),
+            ),
             match r.0 {
                 Ok(id) => {
-                    &&& valid(pre@, Call::CreatePartition { apic: false })
+                    &&& valid(pre@, Call::CreatePartition { apic })
                     &&& output(
                         pre@,
-                        Call::CreatePartition { apic: false },
+                        Call::CreatePartition { apic },
                         Output::Partition { id: id as nat },
                     )
                     &&& spec::lowest_unused(pre@.partitions.dom(), id as nat)
-                    &&& pool_moves(create(pre@, id as nat, false), r.1@)
+                    &&& pool_moves(create(pre@, id as nat, apic), r.1@)
                 },
                 Err(e) => {
                     &&& r.1@ == pre@
                     &&& match e {
-                        Error::InsufficientMemory => valid(
-                            pre@,
-                            Call::CreatePartition { apic: false },
-                        ),
-                        Error::Invalid(Reason::NoResources) => !valid(
-                            pre@,
-                            Call::CreatePartition { apic: false },
-                        ),
+                        Error::InsufficientMemory => valid(pre@, Call::CreatePartition { apic }),
+                        Error::Invalid(Reason::NoResources) => !has_room(pre@),
+                        Error::Invalid(Reason::Parameter) => apic && !pre@.platform.apic,
                         _ => false,
                     }
                 },
             },
     {
+        proof {
+            proofs::lemma_staged(*self, pre@);
+        }
+        if apic && !self.apic {
+            return (Err(Error::Invalid(Reason::Parameter)), pre);
+        }
         let id = match self.free_slot() {
             Some(id) => id,
             None => {
@@ -806,7 +825,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
         };
         proof {
-            proofs::lemma_room(*self, pre@, id as nat);
+            proofs::lemma_room(*self, pre@, id as nat, apic);
             proofs::lemma_lowest(*self, pre@, id as nat);
         }
         let ghost before = *self;
@@ -830,7 +849,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 tsc_offset: None,
                 mapped: 0,
                 tables: 1,
-                apic: false,
+                apic,
                 flush: false,
             },
         );
@@ -854,7 +873,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.released = Ghost(self.releasing(id as nat));
         // It's another child than any that held its identifier before.
         self.incarnations = Ghost(incarnated(self.incarnations@, id as nat));
-        let ghost post = State { frames: self.frames@, ..create(pre@, id as nat, false) };
+        let ghost post = State { frames: self.frames@, ..create(pre@, id as nat, apic) };
         proof {
             self.child(id as nat).space.lemma_empty();
             stats::proofs::lemma_counted_child(self.child(id as nat));
@@ -871,7 +890,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             o1::release::lemma_unreached_none(*self);
             self.child(id as nat).space.lemma_tables();
             o1::drops::lemma_drops_create(before, *self, id as nat);
-            proofs::lemma_create(before, *self, pre@, id as nat);
+            proofs::lemma_create(before, *self, pre@, id as nat, apic);
             o1::call::lemma_kept_create(before, *self, id as nat);
         }
         (Ok(id as u64), Ghost(post))
@@ -1153,11 +1172,5 @@ impl<A, S, E, I, V> Partitions<A, S, E, I, V> {
     /// The VP directory, for tests elsewhere in the crate that run its VPs.
     pub(crate) fn directory(&mut self) -> &mut V {
         &mut self.vps
-    }
-
-    /// Makes child `p` a stage B one, as only CreatePartition's FLAG_APIC does once S15 (#2050)
-    /// turns stage B on, for tests elsewhere in the crate.
-    pub(crate) fn stage_b(&mut self, p: usize) {
-        self.children[p].as_mut().unwrap().apic = true;
     }
 }

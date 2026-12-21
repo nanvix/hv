@@ -9,15 +9,17 @@
 //! the tests check that it decodes into these inputs and is up to date.
 
 use hv_abi_verus::diag::StatsScope;
-use hv_abi_verus::event::interrupt_type::NMI;
+use hv_abi_verus::event::InterruptType;
+use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
 use hv_abi_verus::hypercall::CallCode as C;
 use hv_abi_verus::memory::{Access, GpaPagesHeader};
+use hv_abi_verus::partition::create_partition_input::FLAG_APIC;
 use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
-use hv_abi_verus::register::register_name::RIP;
-use hv_abi_verus::vp::state_type::XSAVE;
+use hv_abi_verus::register::register_name::{APIC_BASE, CR8, INITIAL_APIC_ID, RIP};
+use hv_abi_verus::vp::state_type::{APIC, XSAVE};
 use hv_partition::partition::TSC_OFFSET;
 
-use super::{Code, Control, Faults, Input, Privilege, Register, Vmcall};
+use super::{Answer, Code, Control, Faults, Input, Privilege, Register, Vmcall};
 use crate::doubles::vps::HIDDEN_LEAF;
 use crate::encode::Encoder;
 use crate::partitions::Frame;
@@ -36,12 +38,14 @@ const READ: u64 = Access::READ.0;
 const READ_WRITE: u64 = Access::READ.0 | Access::WRITE.0;
 const LARGE: u64 = GpaPagesHeader::LARGE_PAGE;
 
-/// A run with 4 slots, the root's included, and a pool of 16 frames that holds 8 at boot.
+/// A run with 4 slots, the root's included, and a pool of 16 frames that holds 8 at boot, on a
+/// platform without stage B.
 fn run(calls: Vec<Vmcall>) -> Input {
     Input {
         slots: 3,
         capacity: 15,
         boot_pool: 8,
+        stage_b: false,
         calls,
     }
 }
@@ -64,6 +68,7 @@ fn call(code: C, reps: Option<(u16, u16)>, input: &[u64]) -> Vmcall {
         input: input.to_vec(),
         deadline: None,
         faults: None,
+        answer: Answer::default(),
     }
 }
 
@@ -96,10 +101,33 @@ fn pair(low: u32, high: u32) -> u64 {
     u64::from(low) | (u64::from(high) << 32)
 }
 
+/// AssertVirtualInterrupt of child `p`: an edge-triggered interrupt of type `kind` to physical
+/// destination `dest`, with vector `vector`.
+fn virtual_interrupt(p: u64, kind: InterruptType, dest: u64, vector: u32) -> Vmcall {
+    simple(
+        C::ASSERT_VIRTUAL_INTERRUPT,
+        &[p, kind.0.into(), dest, vector.into()],
+    )
+}
+
+/// `call`, to which the interrupt ports answer `Answer { wake, empty }`.
+fn answered(call: Vmcall, wake: u8, empty: bool) -> Vmcall {
+    Vmcall {
+        answer: Answer { wake, empty },
+        ..call
+    }
+}
+
 /// The seeds, by name.
 pub fn seeds() -> Vec<(&'static str, Input)> {
     let create = || simple(C::CREATE_PARTITION, &[]);
+    let create_with = |flags: u64| simple(C::CREATE_PARTITION, &[flags]);
     let (ss, rip) = (SUBLEAF_SIGNIFICANT, u64::from(RIP.0));
+    let (base, id, cr8) = (
+        u64::from(APIC_BASE.0),
+        u64::from(INITIAL_APIC_ID.0),
+        u64::from(CR8.0),
+    );
     let deposit = |frames: &[u64]| {
         let input: Vec<u64> = [0].iter().chain(frames).copied().collect();
         reps(C::DEPOSIT_MEMORY, frames.len() as u16, 0, &input)
@@ -319,6 +347,98 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
                 create(),
             ]),
         ),
+        (
+            "stage-b",
+            Input {
+                stage_b: true,
+                ..run(vec![
+                    deposit(&[0x20, 0x21, 0x22, 0x23]),
+                    // Child 1, a stage B one; a reserved flag; child 2, a stage A one.
+                    create_with(FLAG_APIC),
+                    create_with(FLAG_APIC | 2),
+                    create_with(0),
+                    // Before child 1 has VPs, no destination names one, which the double counts.
+                    virtual_interrupt(CHILD, FIXED, 0, 0x40),
+                    // VPs 0 and 1, and VP 1's APIC ID, 5, which only setup takes.
+                    simple(C::CREATE_VP, &[CHILD, 0, 0x30, 0x31]),
+                    simple(C::CREATE_VP, &[CHILD, 1, 0x32, 0x33]),
+                    simple(C::SET_VP_REGISTERS, &[CHILD, pair(1, 1), id, 0, 5, 0]),
+                    // VP 0, the BSP, in x2APIC mode, with a task-priority class of 3.
+                    simple(
+                        C::SET_VP_REGISTERS,
+                        &[CHILD, pair(0, 2), base, 0, 0xfee0_0d00, 0, cr8, 0, 3, 0],
+                    ),
+                    simple(
+                        C::GET_VP_REGISTERS,
+                        &[CHILD, pair(0, 3), pair(APIC_BASE.0, INITIAL_APIC_ID.0), cr8],
+                    ),
+                    // VP 0's `APIC` state, to root frame 40h and back.
+                    simple(C::GET_VP_STATE, &[CHILD, pair(0, APIC.0), 1, 0x40]),
+                    simple(C::SET_VP_STATE, &[CHILD, pair(0, APIC.0), 1, 0x40]),
+                    simple(C::ASSERT_INTERRUPT, &[CHILD, pair(0, FIXED.0), 0x30]),
+                    simple(C::ASSERT_INTERRUPT, &[CHILD, pair(0, NMI.0), 0]),
+                    // A leaf 1 entry for every subleaf with CPUID.01H:ECX's TSC-deadline mode,
+                    // which only a stage B child takes.
+                    simple(
+                        C::SET_VP_CPUID,
+                        &[CHILD, pair(0, 1), 1, 0, pair(0, 1 << 24), 0],
+                    ),
+                    // Interrupts to VP 1's APIC ID, which wakes it: the ports' setup delivery, then
+                    // their scan.
+                    answered(virtual_interrupt(CHILD, FIXED, 5, 0x40), 0b10, false),
+                    answered(virtual_interrupt(CHILD, NMI, 5, 0), 0b10, false),
+                    fast(C::FINALIZE_PARTITION, 1, 0),
+                    answered(virtual_interrupt(CHILD, FIXED, 5, 0x41), 0b10, false),
+                    simple(C::GET_VP_REGISTERS, &[CHILD, pair(1, 1), id]),
+                    stats(CHILD, StatsScope::PARTITION),
+                    // Child 2 has no stage B.
+                    virtual_interrupt(2, FIXED, 0, 0x40),
+                    fast(C::DELETE_VP, 1, 0),
+                    fast(C::DELETE_VP, 1, 1),
+                    fast(C::DELETE_PARTITION, 1, 0),
+                ])
+            },
+        ),
+        (
+            "stage-a-refuses-the-flag",
+            run(vec![
+                create_with(FLAG_APIC),
+                create_with(0),
+                // Child 1 has no stage B.
+                virtual_interrupt(CHILD, FIXED, 0, 0x40),
+            ]),
+        ),
+        (
+            "port-answers",
+            Input {
+                stage_b: true,
+                ..run(vec![
+                    deposit(&[0x20, 0x21, 0x22, 0x23, 0x24, 0x25]),
+                    create_with(FLAG_APIC),
+                    // Before child 1 has VPs, the destination names none of them, whatever the
+                    // answer, and the double counts it.
+                    answered(virtual_interrupt(CHILD, FIXED, 0, 0x40), 0xff, false),
+                    // VPs 0, 1, and 200, whose bit in the wake set is in its 26th byte.
+                    simple(C::CREATE_VP, &[CHILD, 0, 0x30, 0x31]),
+                    simple(C::CREATE_VP, &[CHILD, 1, 0x32, 0x33]),
+                    simple(C::CREATE_VP, &[CHILD, 200, 0x34, 0x35]),
+                    // In setup: VPs 0 and 200 wake; none wakes, of those that the destination
+                    // names; the destination names none, which the double counts; and VP 1
+                    // wakes, so the destination names it.
+                    answered(virtual_interrupt(CHILD, FIXED, 0, 0x40), 0b101, false),
+                    answered(virtual_interrupt(CHILD, FIXED, 0, 0x41), 0, false),
+                    answered(virtual_interrupt(CHILD, NMI, 0, 0), 0, true),
+                    answered(virtual_interrupt(CHILD, FIXED, 1, 0x42), 0b10, true),
+                    stats(CHILD, StatsScope::PARTITION),
+                    fast(C::FINALIZE_PARTITION, 1, 0),
+                    // Finalized: every VP wakes; then the destination names none, which the
+                    // double doesn't count for a finalized child.
+                    answered(virtual_interrupt(CHILD, FIXED, 0, 0x43), 0b111, false),
+                    answered(virtual_interrupt(CHILD, FIXED, 7, 0x44), 0, true),
+                    stats(CHILD, StatsScope::PARTITION),
+                ])
+            },
+        ),
     ]
 }
 
@@ -329,6 +449,7 @@ impl Input {
         out.u8(self.slots);
         out.u8(self.capacity);
         out.u8(self.boot_pool);
+        out.bool(self.stage_b);
         out.items(&self.calls, Vmcall::encode);
         out.0
     }
@@ -343,6 +464,8 @@ impl Vmcall {
         out.items(&self.input, |word, out| out.u64(*word));
         out.option(&self.deadline, |at, out| out.u8(*at));
         out.option(&self.faults, Faults::encode);
+        out.u8(self.answer.wake);
+        out.bool(self.answer.empty);
     }
 }
 

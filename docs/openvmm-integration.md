@@ -66,7 +66,7 @@ worker then drives the traits in this order:
 | Step | Trait (method) | What `virt_hv` does | hv mechanism |
 |---|---|---|---|
 | 1 | `Hypervisor::new_partition` | Rejects isolation and VTL2; reads the CPUID that hv supports; creates the partition | `GetSupportedCpuid`, `CreatePartition` |
-| 2 | `ProtoPartition::build` | Merges hv's CPUID, the VMM's overrides, and the topology leaves; derives `PartitionCapabilities`; pushes each VP's CPUID; creates the VPs and their run pages; finalizes | `SetVpCpuid`, `CreateVp`, `FinalizePartition` |
+| 2 | `ProtoPartition::build` | Merges hv's CPUID, the VMM's overrides, and the topology leaves; derives `PartitionCapabilities`; pushes each VP's CPUID; creates the VPs and their run pages, and in stage B sets each VP's `InitialApicId` and, where the topology enables x2APIC at reset, its `ApicBase`; finalizes | `SetVpCpuid`, `CreateVp`, `SetVpRegisters`, `FinalizePartition` |
 | 3 | `PartitionMemoryMap::map_range` / `unmap_range` | Maps the VMM's guest-RAM mappings into the child | hvdrv pins; `MapGpaPages`, `UnmapGpaPages` |
 | 4 | `BindProcessor::bind` | Runs on the VP's own thread; installs the kick signal handler | none |
 | 5 | `Processor::run_vp` | The dispatch loop: APIC scan, event injection, dispatch, exit handling | `DispatchVp`, the run page |
@@ -239,6 +239,15 @@ events that the VMM selects.
   ISR): one event per dispatch. If it can't, it sets `request_interrupt_window`, with the waiting
   interrupt's priority class (0 for ExtINT), or `request_nmi_window`, and hv exits with an
   interruption-deliverable message once the VP can take the event (§7).
+- A fixed interrupt, such as the synthetic timer's tick, that only `RFLAGS.IF` or the interrupt
+  shadow holds back goes in the run page too, rather than wait for the window's exit, and the APIC
+  acknowledges it (nanvix/openvmm#193, with tests in nanvix/openvmm#200). hv holds it and injects it
+  once the VP can take it, without an exit. The VMM posts only while nothing is in service, CR8 is
+  below the vector's class, no interrupt is posted yet, and the VP isn't halted. It forgets the post
+  at an exit with `IF = 1` and no shadow, or once the guest's EOI ends it, and at INIT or a restore.
+  A posted interrupt keeps an `STI; HLT` from halting the VP, and a VP that holds one can't be
+  saved. In stage A, hv doesn't check CR8 for an event that it holds (#2701), and such an event
+  survives the VMM's INIT and restore (#2700).
 - hv takes the event when the dispatch starts and zeroes the field, making the event pending as
   `AssertInterrupt` would, so the VMM can write the next one once the dispatch returns. hv
   re-checks the event against the live guest state before it injects it, because VM entry fails
@@ -370,7 +379,7 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
 | `DeleteVp` | partition, VP index | none | dropping the partition |
 | `DispatchVp` | partition, VP index (fast call from hvdrv, on the current CPU) | exit for the VMM, or interrupted | `Processor::run_vp` |
 | `GetVpRegisters` | partition, VP index, a count of register names (at most 256) | 128-bit values | `AccessVpState`, INIT |
-| `SetVpRegisters` | partition, VP index, a count of names and values (at most 127) | none | `AccessVpState`, INIT, the TPR |
+| `SetVpRegisters` | partition, VP index, a count of names and values (at most 127) | none | `AccessVpState`, INIT, the TPR; in stage B, `ProtoPartition::build` for `InitialApicId` and `ApicBase` |
 | `GetVpState` | partition, VP index, state type, buffer | the state | `AccessVpState::xsave`; `apic` in stage B |
 | `SetVpState` | partition, VP index, state type, the state | none | `AccessVpState::set_xsave`; `set_apic` in stage B |
 | `TranslateGva` | partition, VP index, GVA, checks (read, write, execute; privilege) | result code, GPA | optional (§10) |

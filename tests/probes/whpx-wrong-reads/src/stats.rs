@@ -6,7 +6,7 @@
 use core::arch::asm;
 use core::fmt;
 use core::hint::spin_loop;
-use core::sync::atomic::Ordering::{Relaxed, SeqCst};
+use core::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 
 use crate::{MAX_CPUS, say, serial, time};
@@ -51,19 +51,20 @@ static RUNNING: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// Whether any CPU found a word that differed, or took an exception.
 static FOUND: AtomicBool = AtomicBool::new(false);
 
-/// Starts the run's clock, for a run of `seconds` on `cpus` CPUs.
+/// Starts the run's clock, for a run of `seconds` on `cpus` CPUs. START comes last: once it's set, an
+/// exception starts the CPU's checks again, which need the deadline to end.
 pub fn start(seconds: u64, cpus: usize) {
     let now = time::rdtsc();
     CPUS.store(cpus, Relaxed);
     RUNNING.store((1 << cpus) - 1, SeqCst);
-    START.store(now, Relaxed);
     DEADLINE.store(now + seconds * time::ms(1000), Relaxed);
     NEXT_BEAT.store(now + time::ms(BEAT_MS), Relaxed);
+    START.store(now, Release);
 }
 
-/// Whether the run's clock has started.
+/// Whether the run's clock has started, with its deadline set.
 pub fn started() -> bool {
-    START.load(Relaxed) != 0
+    START.load(Acquire) != 0
 }
 
 /// Fails the run: a CPU found a word that differs, or took an exception.

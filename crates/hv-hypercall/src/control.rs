@@ -98,9 +98,10 @@ pub fn form(code: u16) -> (f: Option<Form>)
         0x0205 => Some(simple),
         0x0206 => Some(with_output),
         0x0207 => Some(simple),
-        // Translation and events: translate a GVA, assert an interrupt.
+        // Translation and events: translate a GVA, assert an interrupt, assert a virtual interrupt.
         0x0301 => Some(with_output),
         0x0302 => Some(simple),
+        0x0303 => Some(with_output),
         // Policy: get the supported CPUID, set a VP's CPUID, set the MSR policy, set the hypercall
         // policy.
         0x0401 => Some(with_output),

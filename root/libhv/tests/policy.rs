@@ -541,6 +541,9 @@ fn asserts_destination_based_interrupts_in_stage_b() {
     let stage_a = hv.create_partition().unwrap();
     let error = stage_a.assert_virtual_interrupt(msi).unwrap_err();
     assert_eq!(error.status(), Some(Status::FEATURE_UNAVAILABLE));
+    // hv checks the request before the stage: a malformed one is an invalid parameter there too.
+    let error = stage_a.assert_virtual_interrupt(refused[0]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
     assert_eq!(partition.stats().unwrap().empty_destinations, 1);
     assert_eq!(stage_a.stats().unwrap().empty_destinations, 0);
 }

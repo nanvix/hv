@@ -65,9 +65,9 @@ flowchart LR
 - **Checks:** GitHub runs neither upstream's workflows nor the fork's own for pull requests to `hv/main`. So hv's
   on-demand `virt-hv` workflow checks a fork commit: OpenVMM's formatting and house rules on what the commit
   changes, then lints, documentation, and `virt_hv`'s tests, which run against `libhv`'s fake, without hv. A second
-  job checks that `openvmm` still builds for Windows, for the Windows children's images, without blocking yet. Each
-  fork pull request links its run. The workflow runs the fork's code, so it saves no cache, and it's dispatched only
-  on commits that the fleet wrote and read.
+  job checks that `openvmm` still builds for Windows, for the Windows children's images. Each fork pull request links
+  its run. The workflow runs the fork's code, so it saves no cache, and it's dispatched only on commits that the
+  fleet wrote and read.
 - **Build:** the root's build makes OpenVMM from hv's submodule of the fork, after it checks that the submodule is at
   its pinned commit, with OpenVMM's default features plus `virt_hv`. It builds in the pinned Azure Linux 4 container
   with its own toolchain, the distribution's `protoc`, and the system OpenSSL, and like `kernel-hv`, it's cached by
@@ -103,10 +103,12 @@ sequenceDiagram
 - **CPUID:** the backend starts from the root's CPUID at the leaves that a child gets, without the root's hypervisor
   bit or hv's own leaves, and keeps only what hv reports that it can virtualize: features, the XSAVE layout, and
   address widths. Over that, it merges the VMM's own leaves, which can hide features but not add them, and the
-  topology. It gives each VP its APIC ID, and hides x2APIC when the topology has none; where it has x2APIC, each APIC
-  starts in x2APIC mode. In stage A, it hides the TSC-deadline timer, which the user-mode APIC lacks; in stage B, it
-  reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). The leaves from `0x4000_0000` belong to the VMM, for
-  the Hyper-V interface.
+  topology. It gives each VP its APIC ID, and hides x2APIC when the topology has none; where the topology enables
+  x2APIC at reset, each APIC starts in x2APIC mode. In stage B the APIC is hv's, which powers up in xAPIC mode, so
+  the backend sets each VP's `ApicBase` to the topology's reset value during setup, after the VP's CPUID, which hv
+  checks it against, as it would the guest's `WRMSR` (#2686). In stage A, it hides the TSC-deadline timer, which the
+  user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). The leaves from
+  `0x4000_0000` belong to the VMM, for the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
   always readable, and writable or executable as asked. A range that the guest may not write is RAM that the chipset
@@ -220,6 +222,15 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   register page, the VMM writes it to the run page, one event per run, and asks hv for an interrupt or NMI window
   for each event that it leaves pending. hv checks the event again against the VP's live state when it enters the
   VP.
+- A fixed interrupt that only RFLAGS.IF or the interrupt shadow holds back, as it does a synthetic-timer tick that
+  comes due in the guest's interrupt path, goes in the run page too (nanvix/openvmm#193, for #2374, with tests in
+  nanvix/openvmm#200). hv holds it and injects it once the VP can take it, so the tick costs no interrupt window's
+  round trip to the VMM. The VMM posts only while nothing is in service, CR8 is below the vector's class, no other
+  post is held, and the VP isn't halted, so nothing else is in service while hv holds the posted vector. An exit with
+  interrupts on and no shadow, the guest's EOI, an INIT, or a restore ends the post, after which interrupts nest as
+  usual; a posted interrupt keeps an `STI; HLT` from halting the VP, and a VP that holds one can't be saved. In
+  stage A, hv doesn't yet check CR8 for an event that it holds (#2701), or drop one at the VMM's INIT or restore
+  (#2700).
 - A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from
   running: the VP runs, with a wakeup set 1 ms later that kicks it back to a scan. So the timer's work, the APIC
   timer's or a synthetic timer's, runs within about 1 ms, even for a child that runs without exits.
@@ -235,8 +246,11 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
 **Stage B** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b), [vLAPIC](vlapic.md)): the verified
 `hv-vlapic` moves the APIC into hv. `virt_hv` picks stage B for each partition that it creates, whenever hv's
 discovery leaves offer it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A, for bring-up and for
-comparisons. Until stage B's scenarios pass, the option keeps stage A by default (2026-12-06), so only the backend's
-tests create stage B partitions. For such a partition:
+comparisons. Until stage B's scenarios pass, the option keeps stage A by default (2026-12-06), and a VM asks for
+stage B with `--hypervisor hv:stage=b`, which a manifest's `args` can pass ([hvctl](../hvctl.md#the-vmms-command-lines));
+`stage=a` keeps stage A, which it still does once stage B becomes the default (#2052). Once it has created a
+partition, the backend logs its stage, as "the partition runs in <stage>", with why a partition runs stage A where it
+does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B's flag. For a stage B partition:
 - **What leaves the backend:**
   - the user-mode APIC and its scan;
   - the APIC's MMIO and MSR exits;
@@ -249,8 +263,10 @@ tests create stage B partitions. For such a partition:
   - the PIT and the RTC, and the other devices;
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
-- **What the fork changes** (nanvix/openvmm#175 to #177):
+- **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, and nanvix/openvmm#199):
   - the stage B flag at partition creation;
+  - the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
+  - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
   - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no

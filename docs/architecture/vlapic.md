@@ -23,7 +23,11 @@ design provisionally on 2026-12-06, for the owner's review, and `vlapic-hv` buil
 **A partition picks its stage when it's created.** hv announces stage B in its discovery leaves (`4000_0002h`,
 bit 0, clear in v0; [ABI](../abi.md)), and a VMM that wants it sets the stage B flag of `CreatePartition`. The
 partition keeps its stage for its lifetime, and one created without the flag runs stage A as before. `virt_hv`
-([OpenVMM on hv](openvmm.md)) picks stage B whenever hv offers it. hv then keeps the whole APIC, as the Microsoft
+([OpenVMM on hv](openvmm.md)) picks stage B for each partition that it creates, whenever hv's discovery leaves offer
+it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A. Until stage B's scenarios pass, the option
+keeps stage A by default (`DEFAULT_KEEP_STAGE_A`), and a VM asks for stage B with OpenVMM's `--hypervisor hv:stage=b`;
+stage B becomes the fork's default in S18d
+([#2052](https://github.com/nanvix/hv/issues/2052)). In stage B, hv keeps the whole APIC, as the Microsoft
 hypervisor does for OpenVMM's MSHV backend. OpenVMM's other way to share an APIC, its user-mode APIC with the
 pending and in-service vectors offloaded to the hypervisor, isn't used.
 
@@ -149,12 +153,14 @@ flowchart LR
   view shows the VP that the call's step left there once other CPUs ran (`finalized::refreshed`): a VP that a
   triple fault shut down keeps the events that the call gave it, as hv-spec's `env::runs_settle` from the
   call's end needs. The scan changes nothing else, and the lock holder holds no VP during it. The table
-  runs the scan before releasing its membership hold. It hands back the scan's actual result internally;
-  the finalized `0303h` ABI return is not yet wired. The port's contract also gives each hold's position in
-  the scan's order, from which the table proves T7's steps for the call (`partition::vp::interrupt::walk`):
-  the scan is hv-spec's execution of the call, with one `InterruptVisit` per hold, in the scan's order, at the
-  VP as its hold found it once other CPUs ran, then the root's return. Other CPUs' runs then take that return
-  to the state that the table holds after the call, with the refreshed views.
+  runs the scan before releasing its membership hold, and its `0303h` method returns the scan's result as
+  the call's: success, with the wake set on the output page (`Partitions::virtual_interrupt_call`). The
+  port's contract also gives each hold's position in the scan's order, from which the table proves T7's
+  steps for the call (`partition::vp::interrupt::walk`): the scan is hv-spec's execution of the call, with one
+  `InterruptVisit` per hold, in the scan's order, at the VP as its hold found it once other CPUs ran, then the
+  root's return. Other CPUs' runs then take that return to the state that the table holds after the call,
+  with the refreshed views. The dispatcher returns the holds with the call, and hv-hypercall's `lemma_t7`
+  makes them T7's sequence.
 - **The PIC stays the VMM's,** with its INTR line. When its PIC raises an interrupt, the VMM kicks the VP's thread, as
   it does for every event of its own, as in stage A, and that thread asks for the run page's interrupt window before
   its next dispatch. In stage B the window opens once the VP can take an external interrupt and its vLAPIC accepts
@@ -176,7 +182,7 @@ flowchart LR
   vLAPIC records as an error. A masked pulse or one left to the PIC is not a wake. For a finalized receiver,
   the pin path checks the full `InitialApicId` and pulses the pin in the same APIC hold. A miss and a named
   drop leave the receiver's history unchanged; a taken pulse records its activity even if the event already
-  pends. This receiver operation does not enable the `0303h` dispatcher.
+  pends.
 
 **EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
 broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming
@@ -520,8 +526,14 @@ hv applies a child's INIT and SIPI as it applies the root's
 
 The verified fallback comes first, since it runs on every lane that hv tests: Intel's under nested KVM, nested SVM
 under WHPX, and QEMU's TCG.
-1. **x2APIC,** through MSR exits. It needs no decoder and no new model. Children start in x2APIC mode where their
-   topology has it, as `virt_hv` sets them up today, so Linux children need nothing more.
+1. **x2APIC,** through MSR exits. It needs no decoder and no new model. A child whose topology enables x2APIC at
+   reset, as `hvctl`'s UEFI boots do, starts in x2APIC mode: `virt_hv` sets hv's `ApicBase` from that topology
+   (#2686). Another starts in xAPIC mode, as `hvctl`'s direct boots do. Linux keeps or enters x2APIC mode only
+   where something vouches for it without interrupt remapping, as the HV#1 interface does: without HV#1, Linux
+   turns x2APIC off again, so a Linux child without it needs the xAPIC page (#2066), and the stage B Linux
+   scenarios run with HV#1 until then. Meanwhile, hv doesn't serve a stage B child's xAPIC page, so the child's
+   writes there never reach hv (#2686). A direct boot's go to OpenVMM's own APIC, which stage B leaves idle, so a
+   Linux child without HV#1 would program that APIC, not hv's.
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`; the page's own exits come later
    ([#2066](https://github.com/nanvix/hv/issues/2066)).
    - The page stays unmapped in the child's nested tables, so an access to it faults: an EPT violation, or a nested

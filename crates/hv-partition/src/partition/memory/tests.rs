@@ -17,8 +17,8 @@ const RW: Rights = Rights {
 /// 0x100..0x200, whose pool holds the root's deposits of frames 0x80..0x88.
 fn table() -> Table {
     let mut t = crate::partition::tests::table(4, 8);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(2));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(2));
     t
 }
 
@@ -403,7 +403,7 @@ fn large_mappings_refuse_mapped_pages_and_frames_that_are_not_the_roots_alone() 
 #[test]
 fn a_large_mapping_needs_pool_frames_for_its_tables() {
     let mut t = crate::partition::tests::table(4, 1);
-    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    assert_eq!(t.create_partition(false, Ghost::assume_new()).0, Ok(1));
     assert_eq!(
         map_large(&mut t, 1, 0x200, 0x400),
         Err(Error::InsufficientMemory)
