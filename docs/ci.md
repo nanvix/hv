@@ -13,7 +13,7 @@ checks run on a development machine.
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in five runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
-| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv`, and `openvmm_windows`, which doesn't block yet |
+| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` and `openvmm_windows` |
 | `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the nightly RPMs, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
 | `kvm-ept-repro.yml` | On demand, with its number of jobs | `repro`: 4 to 20 jobs, two at a time, each of which, on an Intel runner, runs a KVM selftest of nested EPT ([below](#the-kvm-ept-reproducer)) |
 
@@ -156,8 +156,9 @@ on a Windows runner (`windows-2025`) with the toolchain and protoc that `tools/v
 to either fails it until the pins follow. That's the binary that `tools\install-openvmm.ps1` builds for the Windows
 children's images ([development setup](dev-setup.md)). `virt_hv` doesn't build on Windows, but the fork's changes to
 OpenVMM's shared crates do. The job checks rather than builds, so a link error would show only in the script's
-build. It has `continue-on-error`, so a failure shows in the run without failing it, until it has passed at three
-fork commits; then a pull request drops `continue-on-error`, and this section records the date. The run executes the
+build. It started with `continue-on-error`, so that a failure showed in the run without failing it, and has blocked
+since 2026-12-21 (#2085): it had passed at every fork commit that it checked out since its first run, on
+2026-12-06, nanvix/openvmm#193's, #199's, and #200's among them. The run executes the
 commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so neither job has a cache step, and so
 they can't write cache entries that hv's CI would restore; dispatch it only on commits that the fleet wrote and that
 you've read.
