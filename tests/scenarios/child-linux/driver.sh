@@ -194,6 +194,21 @@ for name in "${children[@]}"; do
     hvctl create "$manifest" || fail "hvctl create $name failed"
 done
 
+# hvctl must start no VMM that it can't give a cookie (docs/hvctl.md, "Core scheduling"): run as a
+# partition's service runs it, but with its prctl refused, it must fail with its own error. A VMM
+# that started all the same would run on until the timeout.
+if [[ -n $cookies ]]; then
+    name=${children[0]}
+    out=$(timeout $((60 * timeout_scale)) systemd-run --quiet --wait --pipe --collect \
+        '--property=SystemCallFilter=~prctl' --property=SystemCallErrorNumber=EPERM \
+        /usr/bin/hvctl exec "$name" 2>&1) &&
+        fail "hvctl exec $name succeeded without a cookie: $(tail -n 3 <<<"$out" | paste -s -d '|')"
+    [[ $out == *"core-scheduling cookie of its own"* ]] ||
+        fail "hvctl exec $name didn't refuse to go on without a cookie:" \
+            "$(tail -n 3 <<<"$out" | paste -s -d '|')"
+    say "hvctl starts no VMM that it can't give a cookie"
+fi
+
 # snapshot <when>: logs what preempts and slows the children's VPs: hv's VM exits by reason, the
 # root's and the children's (`hvctl stats --exits`, counts since hv started), beside the root's
 # process starts (/proc/stat's `processes`), each of which costs the root dozens of CPUID exits in

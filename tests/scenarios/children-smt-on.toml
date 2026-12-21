@@ -5,9 +5,10 @@
 # docs/hvctl.md, "Core scheduling"): hv.toml sets `smt`, so every hardware thread of QEMU's two
 # cores of two threads each runs a root vCPU, and the root brings the SMT siblings online. The
 # root's command line starts child-linux/driver.sh from hv's ESP, which checks that the root runs
-# on SMT siblings and that the driver itself has no core-scheduling cookie, then creates and starts
-# minimal-1 and minimal-2 through hvctl, each in its own OpenVMM, from child-linux/concurrent.toml,
-# as child-linux-concurrent does. Once both are up, it checks with util-linux's coresched that
+# on SMT siblings and that the driver itself has no core-scheduling cookie, then creates minimal-1
+# and minimal-2 through hvctl, checks that hvctl starts no VMM where its prctl for the cookie is
+# refused, and starts both, each in its own OpenVMM, from child-linux/concurrent.toml, as
+# child-linux-concurrent does. Once both are up, it checks with util-linux's coresched that
 # each VMM's threads, its VP threads among them, share one core-scheduling cookie, which hvctl gave
 # it, and that the two VMMs' cookies differ: the cookies' assignment, not how the siblings run,
 # which on real siblings is a physical check (#2111). Then `hvctl stop` stops each one. It ends
@@ -62,6 +63,7 @@ com2 = [
     "hv-test: children-smt-on: the root booted",
     "hv-test: children-smt-on: /dev/hv is there",
     "hv-test: children-smt-on: the root runs on SMT siblings",
+    "hv-test: children-smt-on: hvctl starts no VMM that it can't give a cookie",
     "hv-test: children-smt-on: started minimal-1",
     "hv-test: children-smt-on: started minimal-2",
     "hv-test: children-smt-on: minimal-1 is up",
