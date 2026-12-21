@@ -320,10 +320,9 @@ selects: erased for plain builds, and through the Verus driver for verification,
   took 74.6% while its query held the composed VMCB's terms, from the callees that compose the entry, and
   38.1% at most, with no `spinoff_prover`, once those steps went to `prepare_entry`, which ensures only what
   the run and the exit read (#2524). A lemma routes too: hv-spec's T6 lemmas over a child's exits and calls
-  took up to 66.7% while each proved every kind of exit or call in one query, and at most 22.7% with each kind
-  in a lemma of its own, which takes only the facts that it uses. The system invariant was one of those: it
-  cost an exit kind's query about 14 points where all that the kind needed was the VP's existence, which the
-  router gets once (#2691).
+  took up to 66.7% while each proved every kind of exit or call in one query, and at most 22.8% with each kind
+  in a lemma of its own. What each kind's lemma takes counts as well: one that took the system invariant where
+  it needed only the VP's existence, which the router gets once, took 28.96% rather than 16.84% (#2691).
 - **An invariant keeps its definitions' bodies out of the queries that don't change what they say:** a
   quantifier in an invariant fires in every query that assumes the invariant and holds a term that matches
   its trigger. hv-vp's port invariant said of every record `r` that `M::parked(r) ==
