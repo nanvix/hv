@@ -29,7 +29,8 @@
 //! - a CreatePartition that passes the generic checks fails with INVALID_PARAMETER if it sets a
 //!   flag that the platform doesn't take: a reserved one, or the stage B flag without stage B;
 //! - an AssertVirtualInterrupt reaches the interrupt ports only for a child whose CreatePartition
-//!   set the stage B flag, with the request that its input page holds, which the double checks; it
+//!   set the stage B flag, with the request that its input page holds, which the double checks, and
+//!   one that passes the generic checks with a valid request to such a child always does; it
 //!   succeeds exactly when it does, with the ports' wake set as its output, and fails with
 //!   FEATURE_UNAVAILABLE only for a child whose CreatePartition didn't;
 //! - a successful CreateVp adds a VP to its child, and a successful DeleteVp removes one.
@@ -39,8 +40,9 @@
 //! with an answer that hv-vp's scan could give, though the double doesn't model which VPs a
 //! destination names, which hv-vp's vLAPICs decide. The child's highest-index VP wakes, and the
 //! destination names it; for a child without VPs, nothing wakes, and the destination names none.
-//! So a destination that names none of a child's VPs, the empty destination that the double counts
-//! and Stats reports, is fuzzed only for a child without VPs.
+//! So a destination that names none of a child's VPs, an empty destination, is fuzzed only for a
+//! child without VPs. The double counts empty destinations, which Stats reports, only for a child
+//! in setup, not for a finalized one.
 //!
 //! An IOTLB drain that times out ends the run, as it stops hv.
 
@@ -551,6 +553,14 @@ fn vmcall(hv: &mut Hv, handles: &Handles, call: &Vmcall) -> bool {
         let taken = answered();
         if hv.stopped {
             return false;
+        }
+        // The table refuses only a request that isn't valid, so a well-formed call with a valid
+        // request to a stage B child reaches the ports.
+        if scripted.is_some() && ret != Return::Ud && well_formed(hv, regs) {
+            assert!(
+                taken,
+                "a well-formed 0303h to a stage B child didn't reach the ports"
+            );
         }
         let delivered = scripted.filter(|_| taken).map(|(.., wake)| wake);
         match check(hv, regs, ret, clock.passed, delivered, &before) {
