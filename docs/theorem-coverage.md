@@ -1113,6 +1113,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     offset (`child::replanned`, `child::enter_planned`), which the VP's model doesn't read
     (`switch::stage_b::early::lemma_replanned_view`), and gives the plan's injection back as interrupted, which the
     run requeues with the PIC mark of the plan (`child::requeue`, from `child::enter_run`).
+  - A run that returns the CPU to the root before it plans an entry, for a partition that's closing
+    (`Host::refresh`), a VP that the CPU can't enter, or a stage B VP whose plan finds no APIC side, a VP that isn't
+    active, or a latched INIT or SIPI (`apic::plan::plan_take`), leaves the record and the run page's PIC vector as
+    its iteration found them: the run states it at those returns (`child::unplanned`), from `plan_entry`'s and
+    `plan_b`'s ensures. `switch::unplanned` proves that this is hv-spec's `Exit::Yield`: the record holds the VP as
+    `to_root` leaves it, its view in stage A (`lemma_unplanned_a`), and in stage B its model with that APIC side and
+    vector, PIC mark included (`lemma_unplanned_b`, #2231).
   - An exit's handling takes the PIC's vectors as the entry's plan left them (`child::pic_from`, which `plan_entry`
     ensures and `handle_exit`, `halt_exit` and `finish_exit` require): the carried one is the PIC's vector of the
     record's delivery to redo once the plan's injection is in (`switch::stage_b::early::lemma_late_carries`), so the
@@ -1189,13 +1196,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, world-switch (#2231).
     For a stage B VP, it ties stage B's step mappings (T5) to the run: the activity in which hv checks the VP's record
     and the one in which DispatchVp checks its model (`entry_activity`), the PIC's vectors through an exit's handling,
-    with one premise that hv-vp doesn't check yet (#2665's second review: the PIC mark at a return before an exit's
-    handling, proved for the returns after a plan, above, but not for those before a plan or for a failed entry's
-    machine check, which stops hv), and the HLT's saved state, which hv-spec now defines (`exit::saved`,
-    above): what's left is the run's other returns (`switch::exited` proves the forwarded exits', `switch::shut`
-    the shutdowns', `switch::served` and `switch::own` the exits that hv serves itself, given their registers (#2232), and
-    `switch::stage_b::halted` the HLT's, above), and the backend's report of a delivery that an exit cut short (#2635,
-    docs/composition.md).
+    with #2665's second review's premise, the PIC mark at a return before an exit's handling, proved for the returns
+    before and after a plan, above (a failed entry's machine check stops hv, so nothing reads its mark), and the HLT's
+    saved state, which hv-spec now defines (`exit::saved`, above): what's left is the run's other returns
+    (`switch::exited` proves the forwarded exits', `switch::shut` the shutdowns', `switch::served` and `switch::own`
+    the exits that hv serves itself, given their registers (#2232), `switch::stage_b::halted` the HLT's, and
+    `switch::unplanned` the returns before a plan, above), and the backend's report of a delivery that an exit cut
+    short (#2635, docs/composition.md).
   - The boundary: the calling CPU is a model CPU in root mode at CPL 0. CPL is proved; the rest comes from the
     root run loop's trusted glue (root-vmx). The hypercall glue is trusted (approved): it holds the lock from the
     table's first use to the VMCALL's end, copies root frames only after the table says the root reaches them,
