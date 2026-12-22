@@ -459,10 +459,11 @@ decides before the switch and rewrites the register page from the VP's record.
 
 ### IPIs and kicks
 
-After a completed x2APIC ICR write, DispatchVp delivers its fixed, lowest-priority or NMI interrupt, or its INIT or
-SIPI ([below](#init-and-sipi)), through the sender's directory. An INIT level de-assert delivers nothing, as for the
-root. It returns immediately only when there are sleeping receivers to wake. A final shutdown does not discard their
-wake set; delivery to active receivers alone leaves the sender running.
+After a completed ICR write, an x2APIC one or a store to the xAPIC page, whose destination is the ICR's bits 63:56,
+DispatchVp delivers its fixed, lowest-priority or NMI interrupt, or its INIT or SIPI ([below](#init-and-sipi)),
+through the sender's directory. An INIT level de-assert delivers nothing, as for the root. It returns immediately
+only when there are sleeping receivers to wake. A final shutdown does not discard their wake set; delivery to active
+receivers alone leaves the sender running.
 
 - **Receipt.** A fixed or lowest-priority IPI is edge-triggered at the receiver regardless of the ICR's trigger bit:
   accepting a legal vector sets its IRR bit and clears its TMR bit. A globally disabled vLAPIC ignores fixed and NMI IPIs; the VMM's
