@@ -114,6 +114,7 @@ use crate::switch::stage_b::hlt::completes;
 #[cfg(verus_keep_ghost)]
 use crate::switch::stage_b::lemma_record_agrees_b;
 use crate::time;
+use crate::vps::Blocks;
 #[cfg(verus_only)]
 use crate::vps::regs::Loc;
 #[cfg(verus_only)]
@@ -1093,8 +1094,8 @@ pub open spec fn serves_itself(apic: bool, d: Disposition, e: Exit) -> bool {
 /// whether it's a stage B VP's (`apic`), is one that its block lets it make (hv-virt's
 /// `Guest::allows_exit`, `cr_exit_ok`), and one that `d` has hv handle only where hv handles it:
 /// an access to an MSR that the vLAPIC takes or that a policy can hold (`spec::handleable`), a
-/// stage B VP's HLT, a VMCALL, an exception, a control-register access, or an exit that the host
-/// handles itself (`spec::host_handles`). Opaque, so that `run`'s loop only passes it on
+/// stage B VP's HLT, a VMCALL, an exception, a control-register access, CPUID, or an exit that the
+/// host handles itself (`spec::host_handles`). Opaque, so that `run`'s loop only passes it on
 /// (`vmm::lemma_handles`).
 #[verifier::opaque]
 pub open spec fn handles(g: Guest, apic: bool, d: Disposition, e: Exit) -> bool {
@@ -1103,7 +1104,7 @@ pub open spec fn handles(g: Guest, apic: bool, d: Disposition, e: Exit) -> bool 
     &&& d is Handle ==> match e {
         Exit::Msr { msr, .. } => (apic && spec_apic_msr(msr)) || spec::handleable(msr),
         Exit::Hlt => apic,
-        Exit::Hypercall | Exit::Exception { .. } | Exit::CrAccess { .. } => true,
+        Exit::Hypercall | Exit::Exception { .. } | Exit::CrAccess { .. } | Exit::Cpuid => true,
         _ => spec::host_handles(e),
     }
 }
@@ -1393,8 +1394,9 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
 /// an exit that it decodes itself (`fetch::fetch`): only outside the host's own walks of the
 /// partition's tables, such as `spurious`' and `read_input`'s.
 pub trait Host<B: ControlBlock>: RawReader {
-    /// Where hv keeps the VP directory's records, which the dispatch's APIC bus names.
-    type Memory: Records<Record<B>>;
+    /// Where hv keeps the VP directory's records, which the dispatch's APIC bus names, with hv's
+    /// CPUs, whose CPUID results and XSAVE layout the run's CPUID answer reads (`cpuid_exit`).
+    type Memory: Records<Record<B>> + Blocks<B>;
 
     /// The notification of the APIC bus of the dispatch, for a receiver that runs on another CPU.
     type Kicks: Kick;
@@ -1666,7 +1668,7 @@ pub trait Host<B: ControlBlock>: RawReader {
             f.wf(),
     ;
 
-    /// Handles exit `info`, which hv handles itself, other than an exception, a write to
+    /// Handles exit `info`, which hv handles itself, other than an exception, CPUID, a write to
     /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
     /// handles. It changes only the VP's general registers, and its XCR0 and IA32_XSS in its
     /// record, XCR0 only to one that XSETBV loads for the VP's XSAVE components, and completes the
@@ -3152,6 +3154,56 @@ fn mtrr_exit<B: ControlBlock, H: Host<B>>(
     mtrr::access(rec, msr, write, len, host.syscfg())
 }
 
+/// Handles the child's CPUID of `len` bytes, of the VP of record `rec`, whose areas `M` reaches:
+/// it completes with the results that the VP's CPUID table and registers give for the leaf in EAX
+/// and the subleaf in ECX (`exits::cpuid::answer`, hv-spec's `exit::cpuid_result`) in EAX, EBX,
+/// ECX, and EDX (`spec::with_cpuid`), and the rest of the record stays as it was. It keeps
+/// `handle_exit`'s frame of the record.
+fn cpuid_exit<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    rec: &mut Record<B>,
+    len: u8,
+) -> (h: Handled)
+    requires
+        old(rec).wf(),
+        old(rec).areas::<M>(),
+    ensures
+        h == Handled::Done,
+        *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest() == completed(
+            spec::with_cpuid(
+                old(rec).block.guest(),
+                exits::cpuid::child_cpuid(
+                    *old(rec),
+                    old(rec).block.guest().reg(Reg::Gpr(0)) as u32 as nat,
+                    old(rec).block.guest().reg(Reg::Gpr(1)) as u32 as nat,
+                ),
+            ),
+            len,
+        ),
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        steady(*old(rec), *final(rec)),
+{
+    let leaf = rec.block.reg(Reg::Gpr(0)) as u32;
+    let subleaf = rec.block.reg(Reg::Gpr(1)) as u32;
+    let r = exits::cpuid::answer::<B, M>(rec, leaf, subleaf);
+    let ghost before = rec.block;
+    rec.block.set_reg(Reg::Gpr(0), r[0] as u64);
+    rec.block.set_reg(Reg::Gpr(3), r[1] as u64);
+    rec.block.set_reg(Reg::Gpr(1), r[2] as u64);
+    rec.block.set_reg(Reg::Gpr(2), r[3] as u64);
+    complete(&mut rec.block, len);
+    proof {
+        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(rec.block, caps) by {
+            proofs::lemma_kept(before, rec.block, caps);
+        }
+    }
+    Handled::Done
+}
+
 /// Handles the child's VMCALL of `len` bytes, which `route` sends to hv: a call that the
 /// partition's hypercall policy lists, whose registers are `served` (`fast::served`), which hv
 /// serves (`fast::flush_call`); otherwise only a VMCALL that the TLFS refuses reaches here
@@ -3266,9 +3318,10 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info
 /// Handles exit `info` of the child's VP of record `rec`, which `route` sends to hv, and which is
 /// none of an exception, a stage B VP's HLT, and a stage B VP's access to its vLAPIC: an MSR
 /// access (`msr_exit`), a VMCALL whose registers are `served` (`call_exit`), a control-register
-/// access (`cr_exit`), or an exit that the host handles itself (`vmm_exit`). None goes to the VMM,
-/// as `handles` says (`vmm::lemma_host_handles`). Its own function, so that `handle_exit`'s query
-/// sees only this function's frame of the record and its `!(h is Vmm)` (#2483).
+/// access (`cr_exit`), CPUID (`cpuid_exit`), or an exit that the host handles itself (`vmm_exit`).
+/// None goes to the VMM, as `handles` says (`vmm::lemma_host_handles`). Its own function, so that
+/// `handle_exit`'s query sees only this function's frame of the record and its `!(h is Vmm)`
+/// (#2483).
 fn served_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
@@ -3278,6 +3331,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
 ) -> (h: Handled)
     requires
         old(rec).wf(),
+        old(rec).areas::<H::Memory>(),
         info.wf(),
         served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
         handles(old(rec).block.guest(), old(rec).apic, Disposition::Handle, info.exit),
@@ -3302,6 +3356,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
         Exit::Msr { msr, write } => msr_exit(rec, host, bus, info, msr, write),
         Exit::Hypercall => call_exit(rec, host, bus, served, info.insn_len),
         Exit::CrAccess { cr, op } => cr_exit(rec, cr, op, info.insn_len),
+        Exit::Cpuid => cpuid_exit::<B, H::Memory>(rec, info.insn_len),
         _ => {
             proof {
                 vmm::lemma_host_handles(
@@ -3345,6 +3400,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 ) -> (r: Option<(Stop, bool)>)
     requires
         old(rec).wf(),
+        old(rec).areas::<H::Memory>(),
         info.wf(),
         left matches Some(v) ==> 16 <= v,
         pic_from(entry, *old(rec), carried, left),
@@ -3601,6 +3657,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
 ) -> (r: (Option<(Stop, bool)>, Pic))
     requires
         old(rec).wf(),
+        old(rec).areas::<H::Memory>(),
         info.wf(),
         pic.wf(),
         pic_from(entry, *old(rec), pic.carried, pic.left),
@@ -3961,6 +4018,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
 ) -> (r: (Stop, u32, bool, Option<u8>, Option<WakeSet>))
     requires
         old(rec).wf(),
+        old(rec).areas::<H::Memory>(),
         old(cpu).current() == Some(old(rec).block.placement().id),
         old(rec).block.placement().cpu == Some(old(cpu).cpu()),
         old(cpu).caps().allows(old(rec).block.guest().intercepts),
@@ -3998,6 +4056,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             handled < HANDLED_LIMIT,
             rec.wf(),
             rec.keeps_areas(*old(rec)),
+            rec.areas::<H::Memory>(),
             cpu.cpu() == old(cpu).cpu(),
             cpu.caps() == old(cpu).caps(),
             cpu.current() == old(cpu).current(),
