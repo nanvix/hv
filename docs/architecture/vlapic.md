@@ -693,7 +693,12 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   `vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that
   frequency; until then the vLAPIC doesn't use it.
 - #2050's model of a displaced delivery: a displaced redo is an `Untake` whose source is the PIC exactly when the
-  VP's PIC origin (`PENDING_INTERRUPTION_ORIGIN`) is set ([Running a stage B VP](#running-a-stage-b-vp)).
+  VP's PIC origin (`PENDING_INTERRUPTION_ORIGIN`) is set ([Running a stage B VP](#running-a-stage-b-vp)). hv-vp proves
+  it on the model's side (`lemma_origin_b`, #2665), and hv-spec's `exit::injected` sets that origin as hv's record
+  does when a run ends before its entry (`lemma_late_b`, [#2231](https://github.com/nanvix/hv/issues/2231)). Tying it
+  to the rest of hv's run is #2231's, which removes, or states as premises, #2665's two: that the take-backs of one
+  exit and `Pic::handled` name the same carried vector, and that the run's returns before an exit's handling leave
+  the PIC mark (`redo_pic`) that the next run's tie reads.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

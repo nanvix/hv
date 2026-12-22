@@ -624,14 +624,42 @@ pub open spec fn can_take(regs: Regs, activity: Activity, e: Event) -> bool {
     }
 }
 
+/// The pending-interruption value (hv-abi's `PendingInterruption`) that queues event `e`: pending,
+/// with `e`'s vector, no error code and no instruction length, as an NMI (type 2) for vector 2,
+/// and as an external interrupt (type 0) otherwise.
+pub open spec fn interruption_of(e: Event) -> int {
+    use hv_abi_verus::register::pending_interruption as pending;
+    let kind = if e.vector == NMI_VECTOR {
+        pending::NMI
+    } else {
+        pending::EXTERNAL_INTERRUPT
+    };
+    1 + 2 * kind as int + 0x1_0000 * e.vector as int
+}
+
 /// A VP's registers once hv injects event `e` into it: `e` queued as its pending interruption
-/// (`delivery_pending`), which its next VM entry delivers. A run that ends before that entry,
-/// because hv's entry gate holds it back or the entry checks refuse it, keeps `e` there, as hv's
-/// delivery to redo. It neither reads nor writes the APIC's registers (`abi::apic`): the vLAPIC's
-/// own part of an injection in stage B is `inject`'s (`taken_regs`).
+/// (`delivery_pending`, `interruption_of`), which its next VM entry delivers. A run that ends before
+/// that entry, because hv's entry gate holds it back or the entry checks refuse it, keeps `e` there,
+/// as hv's delivery to redo. The pending interruption's PIC origin, hv's own register, which a
+/// child's VP holds (`child_init_state`), marks it the PIC's exactly for the PIC's event, which
+/// the run page leaves (`IrqSource::Pic`). It neither reads nor writes the APIC's registers
+/// (`abi::apic`): the vLAPIC's own part of an injection in stage B is `inject`'s (`taken_regs`).
 #[verifier::opaque]
 pub open spec fn injected(regs: Regs, e: Event) -> Regs {
-    arbitrary::<spec_fn(Regs, Event) -> Regs>()(regs, e)
+    let origin = reg(register_name::PENDING_INTERRUPTION_ORIGIN);
+    let queued = regs.insert(reg(register_name::PENDING_INTERRUPTION), interruption_of(e));
+    if regs.contains_key(origin) {
+        queued.insert(
+            origin,
+            if e.source is Pic {
+                1
+            } else {
+                0
+            },
+        )
+    } else {
+        queued
+    }
 }
 
 /// The root VP's state as DispatchVp returns: its own state, with the call's result and its

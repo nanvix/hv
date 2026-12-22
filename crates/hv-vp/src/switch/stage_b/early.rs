@@ -7,22 +7,32 @@
 //! that took nothing (`lemma_early_b`). hv returns the CPU to the root on its own, before any entry,
 //! and the model's yield keeps the VP's registers as the injection left them, with the event that
 //! it took waiting there as the delivery to redo (hv-spec's `exit::injected`), and the side that
-//! the hold wrote as the VP's vLAPIC, pending events and activity (`super::side::models_apic`). That
-//! hv's record holds the same delivery to redo, the plan's injection, is the run's refinement's
-//! (#2231), which defines `injected`.
+//! the hold wrote as the VP's vLAPIC, pending events and activity (`super::side::models_apic`).
+//! hv's record holds the same delivery to redo, the plan's injection, and the run page the PIC's
+//! vector that the plan left (`child::Late`), so the record and the run page that the run returns
+//! hold the VP as the yield leaves it (`lemma_late_b`, T7).
 
 use vstd::prelude::*;
 
-use hv_spec::exit::{Exit, ExitInfo, exit, inject, to_root};
-use hv_spec::prim::{CpuId, ROOT};
+use hv_abi_verus::register::register_name as name;
+use hv_hwspec::lapic::pending;
+use hv_spec::abi::apic::vlapic_names;
+use hv_spec::exit::{Exit, ExitInfo, exit, inject, injected, to_root};
+use hv_spec::prim::{CpuId, ROOT, Regs};
 use hv_spec::state::{Event, RunState, State, Vp};
 use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
 use hv_virt::event::spec::after_inject;
 
-use super::inject::lemma_inject_b;
+use super::inject::{lemma_inject_b, lemma_queued};
+use super::lemma_apart;
 use super::side::{models, models_apic};
+use crate::apic::history::LocalView;
 use crate::apic::plan::spec::fresh;
-use crate::child::PlannedB;
+use crate::apic::regs::spec::side_regs;
+use crate::child::{Late, PlannedB, spec_pic_of};
+use crate::vps::regs::proofs::lemma_origin_pic;
+use crate::vps::regs::spec::held;
 
 verus! {
 
@@ -83,6 +93,174 @@ pub proof fn lemma_early_b<B: ControlBlock>(
     assert(t.cpus == s.cpus && t.running(cpu) == v);
     let u = to_root(t, cpu, Exit::Yield, info);
     assert(u.vp(v) == (Vp { run: RunState::Idle, window: false, ..t.vp(v) }));
+    e
+}
+
+/// Registers that agree on the vLAPIC's names and outside them are the same.
+proof fn lemma_split(a: Regs, b: Regs)
+    requires
+        a.restrict(vlapic_names()) == b.restrict(vlapic_names()),
+        a.remove_keys(vlapic_names()) == b.remove_keys(vlapic_names()),
+    ensures
+        a == b,
+{
+    let n = vlapic_names();
+    assert forall|k: nat| #[trigger] a.contains_key(k) == b.contains_key(k) by {
+        if n.contains(k) {
+            assert(a.restrict(n).contains_key(k) == b.restrict(n).contains_key(k));
+        } else {
+            assert(a.remove_keys(n).contains_key(k) == b.remove_keys(n).contains_key(k));
+        }
+    }
+    assert forall|k: nat| #[trigger] a.contains_key(k) implies a[k] == b[k] by {
+        if n.contains(k) {
+            assert(a.restrict(n)[k] == b.restrict(n)[k]);
+        } else {
+            assert(a.remove_keys(n)[k] == b.remove_keys(n)[k]);
+        }
+    }
+    assert(a =~= b);
+}
+
+/// hv-spec's `exit::injected` writes the pending interruption and its PIC origin, which are none
+/// of the vLAPIC's names: it keeps the vLAPIC's registers of `regs`, and writes the others as it
+/// does for any registers `other` that agree with `regs` outside the vLAPIC's names.
+proof fn lemma_injected_apart(regs: Regs, other: Regs, e: Event)
+    requires
+        regs.remove_keys(vlapic_names()) == other.remove_keys(vlapic_names()),
+    ensures
+        injected(regs, e).restrict(vlapic_names()) == regs.restrict(vlapic_names()),
+        injected(regs, e).remove_keys(vlapic_names()) == injected(other, e).remove_keys(
+            vlapic_names(),
+        ),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    reveal(injected);
+    let n = vlapic_names();
+    let (pi, origin) = (
+        name::PENDING_INTERRUPTION.0 as nat,
+        name::PENDING_INTERRUPTION_ORIGIN.0 as nat,
+    );
+    lemma_apart(pi);
+    assert(!n.contains(origin));
+    assert(regs.remove_keys(n).contains_key(origin) == other.remove_keys(n).contains_key(origin));
+    assert(injected(regs, e).restrict(n) =~= regs.restrict(n));
+    let (a, b) = (injected(regs, e).remove_keys(n), injected(other, e).remove_keys(n));
+    assert forall|k: nat| #[trigger] a.contains_key(k) == b.contains_key(k) by {
+        if k != pi && k != origin && !n.contains(k) {
+            assert(regs.remove_keys(n).contains_key(k) == other.remove_keys(n).contains_key(k));
+        }
+    }
+    assert forall|k: nat| #[trigger] a.contains_key(k) implies a[k] == b[k] by {
+        if k != pi && k != origin {
+            assert(regs.remove_keys(n)[k] == other.remove_keys(n)[k]);
+        }
+    }
+    assert(a =~= b);
+}
+
+/// The model of a stage B VP with APIC side `l` holds registers `regs` with the side's in place of
+/// the vLAPIC's names (`apic::regs::spec::side_regs`): outside those names it holds `regs`, and
+/// on them it holds the same for any registers `other` that agree with `regs` there.
+proof fn lemma_side_apart(regs: Regs, other: Regs, l: LocalView)
+    requires
+        regs.restrict(vlapic_names()) == other.restrict(vlapic_names()),
+    ensures
+        side_regs(regs, l).restrict(vlapic_names()) == side_regs(other, l).restrict(vlapic_names()),
+        side_regs(regs, l).remove_keys(vlapic_names()) == regs.remove_keys(vlapic_names()),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let n = vlapic_names();
+    assert forall|k: nat| n.contains(k) implies #[trigger] regs.contains_key(k)
+        == other.contains_key(k) && (regs.contains_key(k) ==> regs[k] == other[k]) by {
+        assert(regs.restrict(n).contains_key(k) == other.restrict(n).contains_key(k));
+        if regs.contains_key(k) {
+            assert(regs.restrict(n)[k] == other.restrict(n)[k]);
+        }
+    }
+    assert(side_regs(regs, l).restrict(n) =~= side_regs(other, l).restrict(n));
+    assert(side_regs(regs, l).remove_keys(n) =~= regs.remove_keys(n));
+}
+
+/// A stage B VP's run that ends before the entry that it planned, as `late` says
+/// (`child::Late::ok`), from a state `s` whose VP on CPU `cpu` the model holds with the APIC side
+/// that the plan read (`models`), is hv-spec's `Exit::Yield`, with any report `info`, right after
+/// the plan hold's write (`lemma_early_b`), and the record and run page that the run leaves hold
+/// the VP as the yield leaves it (`Record::view_b`): the plan's fresh injection of event `e`, if
+/// any, waits as the delivery to redo, as hv-spec's `exit::injected` queues it, marked the PIC's
+/// exactly for the PIC's event (`lemma_queued`), and a stutter leaves the record's delivery as it
+/// was.
+pub proof fn lemma_late_b<B: ControlBlock>(
+    s: State,
+    cpu: CpuId,
+    late: Late<B>,
+    info: ExitInfo,
+) -> (e: Event)
+    requires
+        late.ok(),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+        s.partitions[s.running(cpu).partition].apic,
+        models(s.vp(s.running(cpu)), late.planned.rec, late.planned.before, late.planned.pic),
+    ensures
+        ({
+            let (v, p) = (s.running(cpu), late.planned);
+            let t = if fresh(p.redo, p.plan.inject) is Some {
+                after_inject(s, cpu, e)
+            } else {
+                s
+            };
+            &&& fresh(p.redo, p.plan.inject) is Some ==> inject(s, t, cpu, e)
+            &&& exit(t, to_root(t, cpu, Exit::Yield, info), cpu, Exit::Yield, info)
+            &&& to_root(t, cpu, Exit::Yield, info).vp(v) == late.rec.view_b(p.after, late.left)
+        }),
+{
+    reveal(Late::ok);
+    let p = late.planned;
+    let (v, rec, f) = (s.running(cpu), p.rec, p.rec.limits.features);
+    let e = lemma_inject_b(s, cpu, p);
+    let t = if fresh(p.redo, p.plan.inject) is Some {
+        after_inject(s, cpu, e)
+    } else {
+        s
+    };
+    assert(t.cpus == s.cpus && t.running(cpu) == v);
+    let u = to_root(t, cpu, Exit::Yield, info);
+    assert(u.vp(v) == (Vp { run: RunState::Idle, window: false, ..t.vp(v) }));
+    let y = late.rec.view_b(p.after, late.left);
+    reveal(spec_pic_of);
+    reveal(PlannedB::moved);
+    lemma_origin_pic(rec);
+    lemma_origin_pic(late.rec);
+    match fresh(p.redo, p.plan.inject) {
+        None => {
+            assert(late.rec.redo == rec.redo);
+            assert(held(late.rec, f) =~= held(rec, f));
+            assert(u.vp(v) == y);
+        },
+        Some(i) => {
+            if let Injection::Interrupt { vector } = i {
+                if !p.from {
+                    assert(pending(p.before.apic.ints) == Some(vector));
+                    assert(vector >> 4u8 > 0u8 ==> vector >= 16u8) by (bit_vector);
+                }
+                assert(vector >= 16);
+            }
+            lemma_queued(rec, f, i, e);
+            let h = held(rec, f);
+            let (x, z) = (s.vp(v), t.vp(v));
+            assert(y.regs == side_regs(injected(h, e), p.after));
+            assert(x.regs == side_regs(h, p.before));
+            lemma_injected_apart(h, h, e);
+            lemma_side_apart(injected(h, e), h, p.after);
+            lemma_side_apart(h, h, p.before);
+            lemma_injected_apart(x.regs, h, e);
+            lemma_split(z.regs, y.regs);
+            assert(u.vp(v) == y);
+        },
+    }
     e
 }
 

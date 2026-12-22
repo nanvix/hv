@@ -235,8 +235,11 @@ that stays unproven; see each path's "Nothing checks".
   unchanged, a stutter, and the run ends as hv's own return (`Yield`),
   as for an entry that the gate held back. A timer's deadline that `hvdrv`'s timer would miss ends the run the same
   way, after the hold's take, whose delivery waits in the record as the one to redo: in the model, `Yield` right after
-  the hold's `Inject` (`switch::stage_b::early::lemma_early_b`, #2657). That the record's delivery to redo is the
-  model's after that yield is the run's refinement's (#2231), which defines hv-spec's `exit::injected`. The dispatch's
+  the hold's `Inject` (`switch::stage_b::early::lemma_early_b`, #2657). The record's delivery to redo, and the PIC's
+  vector that the run returns, are the model's after that yield, with hv-spec's `exit::injected` queuing the injected
+  event as the pending interruption, with its PIC origin: the run states what it leaves at that return
+  (`child::Late`, `child::yielded`), and its record and run page hold the VP as the yield leaves it
+  (`switch::stage_b::early::lemma_late_b`, #2231). The dispatch's
   reads as it returns, of the TPR's class, which the VP's record takes for the register page and the exit message
   (hv-vp's `apic::regs::cr8`), and of the deadline, are holds that only read. The read of the TPR's class comes after
   the dispatch's holds of the side before it, its latch hold and its run's, by proof: the run leaves the last entry of
