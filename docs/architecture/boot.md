@@ -162,8 +162,9 @@ Each unit goes through the same steps:
 
 Every unit uses the same tables: one root table, whose entries all reference one context table, whose entries all
 send their requester to the identity domain (domain ID 1, 4-level second-stage tables, translation type 00b, which
-blocks translated requests). On a unit that doesn't snoop its table walks (ECAP.C = 0, as on QEMU), hv writes each
-changed table line back from the CPU caches, with CLFLUSH: hv doesn't start on a processor without it.
+blocks translated requests). For units that report that they don't snoop their table walks (ECAP.C = 0, as QEMU's
+does), hv writes each changed table line back from the CPU caches, with CLFLUSH: hv doesn't start on a processor
+without it.
 
 ## AMD-Vi first
 
@@ -177,7 +178,9 @@ tables cited below are its. hv's lock table knows no AMD host bridge, so hv star
 hv picks the IOMMUs' vendor from the ACPI tables, not from the processor: a DMAR picks VT-d, and an IVRS without a
 DMAR picks AMD-Vi. hv refuses firmware that lists both (virt-arch, 2026-12-06), and, as before, firmware that lists
 neither. hv-iommu proves AMD-Vi's isolation (A8), so the root runs over the IOMMUs, with their PCI functions hidden
-from it ([below](#amd-vi-first)), whatever the processor and the backend.
+from it ([below](#amd-vi-first)), whatever the processor and the backend. The order of CLFLUSH that hv relies on for
+VT-d units that don't snoop ([above](#vt-d-first)) is Intel's, so on any other vendor's processor, hv assumes that the
+units are emulated, as QEMU's are, and read its tables coherently, through the host's caches.
 
 hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved` every range that an IVMD block lists,
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
