@@ -54,7 +54,9 @@ impl ChildPort {
     ///
     /// `root` is the nested root of the child's VP that the calling CPU's dispatch runs: the root
     /// of its partition's nested tables, in the backend's format `N`, which DispatchVp's glue gives
-    /// the VP's control block.
+    /// the VP's control block. The calling CPU already publishes that partition to the shootdown
+    /// protocol (`shootdown::enter`): `withheld` keeps the tables of the partition that the CPU
+    /// publishes, not of any `root` passed here.
     pub unsafe fn read_u64<N: Nested>(&self, root: u64, gpa: u64) -> Option<u64> {
         if gpa & 7 != 0 {
             return None;

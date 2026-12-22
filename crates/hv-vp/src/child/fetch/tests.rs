@@ -78,9 +78,10 @@ fn block(cs: u64, cpl: u64) -> Block {
 }
 
 /// A guest in 64-bit code at CPL `cpl`, whose 4-level paging maps `CODE` to `FRAME` with the
-/// rights `flags` at every level, and the page after it not at all.
+/// rights `flags` at every level, and the page after it not at all. Its code segment is
+/// conforming, of DPL 0, which VMX allows at any CPL, so the CPL, SS's DPL, can differ from CS's.
 fn long_mode(memory: &mut Memory, flags: u64, cpl: u64) -> Block {
-    let mut b = block(0x209b, cpl);
+    let mut b = block(0x209f, cpl);
     b.set_reg(Reg::Cr0, PAGED);
     b.set_reg(Reg::Cr3, 0x1000);
     b.set_reg(Reg::Cr4, 0x20);
