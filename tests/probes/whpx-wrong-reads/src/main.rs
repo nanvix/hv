@@ -7,14 +7,15 @@
 //! reported on COM1 with its address, the bytes as read and as expected, and re-reads that tell a
 //! transient wrong read from a write.
 //!
-//! The BSP calibrates the TSC, copies L1's text aside, builds the NPT, and starts the APs, and fails
-//! the run if fewer CPUs start than the command line's `cpus=<n>`. Every CPU then runs an L2 of its
-//! own under SVM with nested paging, which checks the text through the nested translation, and
-//! exits to L1 after each round, and L1 then checks the text itself, until the run's time is up
-//! (`seconds=<n>`), while the BSP prints a heartbeat every 10 seconds. With `l1-only`, L1 checks its
-//! text alone; without it, a CPU that lacks SVM or nested paging fails the run. QEMU then exits with
-//! 33 if nothing read wrong and no exception or other L2 exit came, else with 35. With `inject`, CPUs
-//! 1 and 2 make one of each, between lines that say so.
+//! The BSP calibrates the TSC, copies L1's text aside, builds the NPT and fills the data pages, and
+//! starts the APs, and fails the run if fewer CPUs start than the command line's `cpus=<n>`. Every
+//! CPU then runs an L2 of its own under SVM with nested paging, which checks the text and the data
+//! pages through the nested translation, and exits to L1 after each round. L1 then checks the text
+//! itself, reads a slice of the data pages through its walk of the NPT, and fetches the bytes at
+//! L2's RIP, until the run's time is up (`seconds=<n>`), while the BSP prints a heartbeat every 10
+//! seconds. With `l1-only`, L1 checks its text alone; without it, a CPU that lacks SVM or nested
+//! paging fails the run. QEMU then exits with 33 if nothing read wrong and no exception or other L2
+//! exit came, else with 35. With `inject`, CPUs 1 and 2 make one of each, between lines that say so.
 
 #![no_std]
 #![no_main]
@@ -130,14 +131,16 @@ extern "C" fn run(cpu: usize) -> ! {
                 svm::ready(cpu, l2::main);
             }
             while exit(cpu, svm::enter(cpu)) {}
+            check::npt(cpu);
         }
         check::l1_text(View::L1, cpu);
     }
 }
 
 /// Handles CPU `cpu`'s L2 exit, given its code, information words, RIP and RAX, and says whether L2
-/// goes on at once. At a VMMCALL, L1 does what L2 asks for, and resumes L2 past it, at once if that's
-/// a flush, which L2 reads after. Any other exit is reported, and L2 starts again.
+/// goes on at once. At a VMMCALL, L1 does what L2 asks for, fetches the instruction again as hv's
+/// exits make it, and resumes L2 past it, but at once if that's a flush, which L2 reads after. Any
+/// other exit is reported, and L2 starts again.
 fn exit(cpu: usize, exit: [u64; 5]) -> bool {
     let [code, .., rip, rax] = exit;
     assert!(code != svm::EXIT_INVALID, "VMRUN refused CPU {cpu}'s VMCB");
@@ -154,6 +157,9 @@ fn exit(cpu: usize, exit: [u64; 5]) -> bool {
         Some(Message::Flush) | None => {}
     }
     let flush = matches!(message, Some(Message::Flush));
+    if !flush {
+        check::fetch(cpu, rip);
+    }
     svm::resume_at(cpu, rip + 3, flush);
     STATS[cpu].exits.fetch_add(1, Relaxed);
     flush

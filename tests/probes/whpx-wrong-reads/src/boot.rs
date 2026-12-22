@@ -30,6 +30,27 @@ static mut START_INFO: u32 = 0;
 /// How many CPUs have entered long mode: each takes the count as its index.
 static STARTED: AtomicU32 = AtomicU32::new(0);
 
+unsafe extern "C" {
+    static l1_pml4: u8;
+    static l1_pdpt: u8;
+    static l1_pd: u8;
+}
+
+/// The entries of the page tables on `address`'s walk, top down, each by its address and value:
+/// L1's map of the first 4 GiB to themselves, which L2 runs on too.
+pub fn walk(address: u64) -> [(u64, u64); 3] {
+    let tables = [&raw const l1_pml4, &raw const l1_pdpt, &raw const l1_pd];
+    let [pml4, pdpt, pd] = tables.map(|table| table as u64);
+    let gib = address >> 30;
+    let large = (address & !0x1f_ffff) | 0xe3 | (gib / 3 * 0x18);
+    let pdpte = (pdpt + 8 * gib, (pd + 4096 * gib) | 0x23);
+    [
+        (pml4, pdpt | 0x23),
+        pdpte,
+        (pd + 8 * (address >> 21), large),
+    ]
+}
+
 /// The command line (QEMU's `-append`), which the start info points to, or an empty one.
 pub fn cmdline() -> &'static str {
     // SAFETY: the PVH entry stored the start info's address, and the start info and its command
@@ -125,7 +146,7 @@ ap_trampoline32:
     mov ds, ax
     mov es, ax
     mov ss, ax
-    mov eax, offset pml4
+    mov eax, offset l1_pml4
     mov cr3, eax
     mov eax, cr4
     or eax, 1 << 5                  /* CR4.PAE */
@@ -189,17 +210,20 @@ cpu_entry:
     jmp 3b
 
     .section .data.boot, "aw"
+    /* Each entry has its accessed bit set, and a 2 MiB page's its dirty bit too, so that no walk
+       writes them, and `walk` gives them all. */
     .balign 4096
-pml4:
-    .quad pdpt + 0x03               /* present, writable */
+    .global l1_pml4, l1_pdpt, l1_pd
+l1_pml4:
+    .quad l1_pdpt + 0x23            /* present, writable, accessed */
     .fill 511, 8, 0
-pdpt:
-    .quad pd + 0x03, pd + 0x1003, pd + 0x2003, pd + 0x3003
+l1_pdpt:
+    .quad l1_pd + 0x23, l1_pd + 0x1023, l1_pd + 0x2023, l1_pd + 0x3023
     .fill 508, 8, 0
-pd:
+l1_pd:
     .set page, 0
-    .rept 2048                      /* present, writable, 2 MiB, and the 4th GiB uncached */
-    .quad (page << 21) | 0x83 | (page / 1536) * 0x18
+    .rept 2048                      /* and dirty, 2 MiB, and the 4th GiB uncached */
+    .quad (page << 21) | 0xe3 | (page / 1536) * 0x18
     .set page, page + 1
     .endr
 gdt:

@@ -1,27 +1,35 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The check of L1's text: each CPU compares it, word by word, with a copy that the BSP made at
-//! boot. A word that differs is read again, with the value it should hold, at doubling delays until
-//! the two agree: the side that changed back read wrong, and the delays bound how long it did. A
-//! word that still differs after 100 ms counts as lasting, as a write would leave it. L2 makes the
-//! same check through the nested translation, as the hardware walks it.
+//! The checks of memory whose contents the probe knows. L1's text is compared with a copy that the
+//! BSP made at boot, both by L1 and by L2, through the nested translation; the data pages hold
+//! words that name their own GPAs, which L2 reads where it sees them, and L1 through its walk of
+//! the NPT, whose entries it checks too, as it does those of the walk of L2's RIP at each exit.
+//!
+//! A word that reads otherwise is read again, with the value it should hold, at doubling delays
+//! until the two agree: the side that changed back read wrong, and the delays bound how long it
+//! did. A word that still differs after 100 ms counts as lasting, as a write would leave it.
 
 use core::arch::asm;
 use core::hint::spin_loop;
+use core::ops::Range;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use core::sync::atomic::{AtomicBool, AtomicU8};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
 use core::{array, fmt, ptr};
 
 use crate::l2::{self, Message};
 use crate::say;
 use crate::stats::{self, STATS};
+use crate::svm::{self, DATA_GPA, DATA_PA, DATA_SIZE};
 use crate::time::{self, Us};
+use crate::{MAX_CPUS, boot};
 
 /// Where the copy of L1's text lies: RAM, past the image, that nothing else uses.
 const COPY: u64 = 0x0200_0000;
 /// How long the re-reads go on, in milliseconds.
 pub const SETTLE_MS: u64 = 100;
+/// How much of the data pages a round of L2's or of L1's reads.
+const SLICE: u64 = 64 * 1024;
 
 /// Whether the BSP has made the copy.
 static COPIED: AtomicBool = AtomicBool::new(false);
@@ -36,6 +44,8 @@ const AT_UD2: u8 = 3;
 /// wait for, and whether a check has found it flipped.
 const FLIPPED: usize = 64;
 static FLIP_FOUND: AtomicBool = AtomicBool::new(false);
+/// How far each CPU's L2 and L1 have read the data pages.
+static READ: [[AtomicU64; 2]; MAX_CPUS] = [const { [const { AtomicU64::new(0) }; 2] }; MAX_CPUS];
 
 /// Who checks: L1 or L2.
 #[derive(Clone, Copy, PartialEq)]
@@ -84,8 +94,9 @@ pub fn rest_right() -> bool {
 /// read, and an aligned MOV is atomic, as the self-test's write is, so the two can't race.
 fn word(base: *const u64, index: usize) -> u64 {
     let value: u64;
-    // SAFETY: the callers' bases are the text and its copy, whole pages of RAM that the page tables
-    // map, and `index` stays within them. The MOV only reads.
+    // SAFETY: the callers' bases are the text, its copy, the data pages, where L1 or L2 sees them,
+    // and the entries of L1's and the NPT's tables, RAM that the page tables map, and `index` stays
+    // within them. The MOV only reads.
     unsafe {
         asm!("mov {}, qword ptr [{}]", out(reg) value, in(reg) base.wrapping_add(index),
             options(nostack, preserves_flags, readonly));
@@ -153,24 +164,24 @@ fn first_miss(
     None
 }
 
-/// Compares `words` words at `live` with what `want` says they hold, and reports each one that
-/// differs, from `view`.
+/// Compares the words at `live` whose indices `words` holds with what `want` says they hold, and
+/// reports each one that differs, from `view`.
 fn compare(
     view: View,
     cpu: usize,
     name: &'static str,
     live: *const u64,
     want: &dyn Fn(usize) -> u64,
-    words: usize,
+    words: Range<usize>,
 ) {
-    let mut from = 0;
-    while let Some(miss) = first_miss(live, want, from, words) {
+    let mut from = words.start;
+    while let Some(miss) = first_miss(live, want, from, words.end) {
         stats::found();
         // No wrong read of the text would give exactly the flipped word's complement.
         if miss.index == FLIPPED && miss.want == !miss.read {
             FLIP_FOUND.store(true, Relaxed);
         }
-        let mismatch = settle(view, cpu, name, live, want, &miss);
+        let mismatch = settle(view, cpu, name, live, want, &miss, &words);
         say!("wrr: mismatch {mismatch}");
         // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
         // time is up: words that differ for good, each re-read for SETTLE_MS, could otherwise put
@@ -183,17 +194,82 @@ fn compare(
             stats::tick(cpu);
         }
     }
-    STATS[cpu].words.fetch_add((words - from) as u64, Relaxed);
+    let rest = words.end - from;
+    STATS[cpu].words.fetch_add(rest as u64, Relaxed);
 }
 
 /// Compares L1's text with its copy once, as `view` reads them.
 pub fn l1_text(view: View, cpu: usize) {
     let (live, words) = text();
     let name = ["l1-text", "l2-text"][view as usize];
-    compare(view, cpu, name, live, &copied, words);
+    compare(view, cpu, name, live, &copied, 0..words);
     if view == View::L1 {
         STATS[cpu].passes.fetch_add(1, Relaxed);
     }
+}
+
+/// Where in the data pages `view`'s next round on CPU `cpu` reads, the CPUs starting apart.
+fn next_slice(view: View, cpu: usize) -> u64 {
+    let read = READ[cpu][view as usize].fetch_add(SLICE, Relaxed);
+    (read + cpu as u64 * (DATA_SIZE / MAX_CPUS as u64)) % DATA_SIZE
+}
+
+/// L2's round of the data pages: 64 KiB of them, where it sees them.
+pub fn data(cpu: usize) {
+    let gpa = DATA_GPA + next_slice(View::L2, cpu);
+    let want = |index: usize| svm::pattern(gpa + 8 * index as u64);
+    let words = 0..SLICE as usize / 8;
+    compare(View::L2, cpu, "l2-data", gpa as *const u64, &want, words);
+}
+
+/// L1's round of the data pages: 64 KiB of them, each page through L1's walk of the NPT, at the
+/// address where the walk puts it.
+pub fn npt(cpu: usize) {
+    let start = next_slice(View::L1, cpu);
+    for offset in (start..start + SLICE).step_by(4096) {
+        let (gpa, pa) = (DATA_GPA + offset, DATA_PA + offset);
+        walk(cpu, gpa);
+        let want = |index: usize| svm::pattern(gpa + 8 * index as u64);
+        compare(View::L1, cpu, "npt-data", pa as *const u64, &want, 0..512);
+    }
+}
+
+/// L1's walk of the NPT for `gpa`: each entry, against the one that L1 built.
+fn walk(cpu: usize, gpa: u64) {
+    let (entries, levels) = svm::npt_walk(gpa);
+    for &(address, value) in &entries[..levels] {
+        compare_few(cpu, "npt-entry", address, 1, &|_| value);
+    }
+}
+
+/// L1's fetch of the instruction at L2's RIP, as hv's fetches the root's at an exit: a walk of L2's
+/// page tables, L1's own, whose entries it reads through its walk of the NPT, then the two words
+/// that hold RIP's first bytes through it, each against what it should hold.
+pub fn fetch(cpu: usize, rip: u64) {
+    for (address, value) in boot::walk(rip) {
+        walk(cpu, address);
+        compare_few(cpu, "pt-entry", address, 1, &|_| value);
+    }
+    walk(cpu, rip);
+    if let Some(copy) = copy_of(rip & !7) {
+        let want = |index: usize| word(copy as *const u64, index);
+        compare_few(cpu, "l2-rip", rip & !7, 2, &want);
+    }
+}
+
+/// L1's comparison of a few words at `address`, wherever it lies in its 64-byte line, with what
+/// `want` says of each by its index from there.
+fn compare_few(
+    cpu: usize,
+    name: &'static str,
+    address: u64,
+    words: usize,
+    want: &dyn Fn(usize) -> u64,
+) {
+    let (line, skip) = (address & !63, (address & 63) as usize / 8);
+    let want = |index: usize| want(index - skip);
+    let words = skip..skip + words;
+    compare(View::L1, cpu, name, line as *const u64, &want, words);
 }
 
 /// The self-test that `inject` on the command line asks for, once, 2 seconds into the run. On CPU 1,
@@ -300,9 +376,9 @@ impl fmt::Display for Mismatch {
     }
 }
 
-/// Reads the 64-byte line that holds `miss`'s word at once, then the word and the value that it
-/// should hold again, at doubling delays, until they agree or SETTLE_MS has passed, and counts and
-/// returns what it read.
+/// Reads the 64-byte line that holds `miss`'s word at once, of which `want` knows the words in
+/// `words`, then the word and the value that it should hold again, at doubling delays, until they
+/// agree or SETTLE_MS has passed, and counts and returns what it read.
 fn settle(
     view: View,
     cpu: usize,
@@ -310,10 +386,14 @@ fn settle(
     live: *const u64,
     want: &dyn Fn(usize) -> u64,
     miss: &Miss,
+    words: &Range<usize>,
 ) -> Mismatch {
     let first = miss.index & !7;
     let line: [u64; 8] = array::from_fn(|i| word(live, first + i));
-    let differ = (0..8).filter(|&i| line[i] != want(first + i)).count();
+    let known = (first..first + 8).filter(|index| words.contains(index));
+    let differ = known
+        .filter(|&index| line[index - first] != want(index))
+        .count();
     let budget = time::ms(SETTLE_MS);
     let (mut delay, mut until, mut flushed) = (256, 0, false);
     let settled = loop {

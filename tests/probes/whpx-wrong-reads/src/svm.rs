@@ -3,8 +3,10 @@
 
 //! L1's SVM: each CPU runs an L2 of its own, from a VMCB of its own, on L1's code, page tables, GDT
 //! and IDT, through nested page tables (NPT) that every CPU shares, and that L1 builds once and
-//! never changes. They map the first GiB to itself in 2 MiB pages. Each entry has its accessed bit
-//! set, and a leaf its dirty bit too, so that no walk writes them.
+//! never changes. They map the first GiB to itself in 2 MiB pages, and the data pages, which L2
+//! only reads, at DATA_GPA to DATA_PA, in 4 KiB pages, read-only. Each entry has its accessed bit
+//! set, and a leaf its dirty bit too, so that no walk writes them, and `npt_walk` gives every entry
+//! of a walk, which builds them and against which L1's own walks check them.
 
 use core::arch::x86_64::__cpuid;
 use core::arch::{asm, global_asm};
@@ -12,6 +14,12 @@ use core::ptr;
 
 use crate::MAX_CPUS;
 
+/// Where L2 sees its data pages, where they lie, and their size.
+pub const DATA_GPA: u64 = 0x4000_0000;
+pub const DATA_PA: u64 = 0x1000_0000;
+pub const DATA_SIZE: u64 = 0x1000_0000;
+/// The PTs that map the data pages.
+const PTS: usize = (DATA_SIZE >> 21) as usize;
 /// L2's stack.
 const L2_STACK: usize = 16 * 1024;
 
@@ -55,9 +63,10 @@ const INTERCEPTS: [(usize, u32); 3] = [
 pub const EXIT_VMMCALL: u64 = 0x81;
 pub const EXIT_INVALID: u64 = u64::MAX;
 /// An NPT entry's flags: present, writable, user (as every NPT access is), and accessed; a 2 MiB
-/// page's are also dirty and large.
+/// page's are also dirty and large, and a data page's dirty and not writable.
 const NEXT: u64 = 0x27;
 const LARGE: u64 = 0xe7;
+const READ_ONLY: u64 = 0x65;
 
 #[repr(C, align(4096))]
 struct Page([u64; 512]);
@@ -68,8 +77,8 @@ static mut HSAVE: [Page; MAX_CPUS] = [ZERO; MAX_CPUS];
 static mut VMCBS: [Page; MAX_CPUS] = [ZERO; MAX_CPUS];
 static mut IOPM: [Page; 3] = [ZERO; 3];
 static mut MSRPM: [Page; 2] = [ZERO; 2];
-/// The NPT: its PML4, its PDPT, and the PD of the first GiB.
-static mut NPT: [Page; 3] = [ZERO; 3];
+/// The NPT: its PML4, its PDPT, the PDs of the first and second GiB, and the data pages' PTs.
+static mut NPT: [Page; 4 + PTS] = [ZERO; 4 + PTS];
 
 #[repr(C, align(4096))]
 struct Stacks([[u8; L2_STACK]; MAX_CPUS]);
@@ -81,19 +90,53 @@ fn table(index: usize) -> u64 {
     (&raw const NPT) as u64 + 4096 * index as u64
 }
 
-/// Builds the NPT and the permission maps.
+/// The NPT's entries on `gpa`'s walk, top down, each by its address and value, for a GPA that the
+/// NPT maps, and how many there are: 3 for the first GiB's 2 MiB pages, 4 for the data pages.
+pub fn npt_walk(gpa: u64) -> ([(u64, u64); 4], usize) {
+    let gib = (gpa >> 30) as usize;
+    let top = [
+        (table(0), table(1) | NEXT),
+        (table(1) + 8 * gib as u64, table(2 + gib) | NEXT),
+    ];
+    if gpa < DATA_GPA {
+        let pde = (table(2) + 8 * (gpa >> 21), (gpa & !0x1f_ffff) | LARGE);
+        ([top[0], top[1], pde, (0, 0)], 3)
+    } else {
+        let page = (gpa - DATA_GPA) >> 12;
+        let pde = (
+            table(3) + 8 * (page >> 9),
+            table(4 + (page >> 9) as usize) | NEXT,
+        );
+        let pte = (table(4) + 8 * page, (DATA_PA + (page << 12)) | READ_ONLY);
+        ([top[0], top[1], pde, pte], 4)
+    }
+}
+
+/// The word that the data pages hold at `gpa`: its own GPA, so that a word from another page names
+/// the page.
+pub fn pattern(gpa: u64) -> u64 {
+    0xa5a5 << 48 | gpa
+}
+
+/// Builds the NPT and the permission maps, and fills the data pages.
 pub fn init() {
-    let [pml4, pdpt, pd] = [0, 1, 2].map(|index| table(index) as *mut u64);
-    // SAFETY: the NPT and the maps are L1's own, which it builds before any L2 runs; every bit set
-    // in the maps makes every I/O port and MSR exit.
-    unsafe {
-        pml4.write(table(1) | NEXT);
-        pdpt.write(table(2) | NEXT);
-        for page in 0..512 {
-            pd.add(page).write((page as u64) << 21 | LARGE);
+    let large = (0..512).map(|page| page << 21);
+    let small = (0..DATA_SIZE >> 12).map(|page| DATA_GPA + (page << 12));
+    for gpa in large.chain(small) {
+        let (walk, levels) = npt_walk(gpa);
+        for &(address, value) in &walk[..levels] {
+            // SAFETY: the entry lies in the NPT, which L1 builds before any L2 runs.
+            unsafe { (address as *mut u64).write(value) };
         }
+    }
+    // SAFETY: the maps are L1's own, and every bit set makes every I/O port and MSR exit; the data
+    // pages are RAM that only the checks use, which the page tables map.
+    unsafe {
         ptr::write_bytes(&raw mut IOPM, 0xff, 1);
         ptr::write_bytes(&raw mut MSRPM, 0xff, 1);
+        for offset in (0..DATA_SIZE).step_by(8) {
+            ((DATA_PA + offset) as *mut u64).write(pattern(DATA_GPA + offset));
+        }
     }
 }
 

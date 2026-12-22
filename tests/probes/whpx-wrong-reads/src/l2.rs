@@ -1,9 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! L2, which every CPU runs from its VMCB: it checks L1's text through the nested translation, as
-//! the hardware walks it. A VMMCALL ends each round of its checks, so that L1 runs its own, and L2
-//! exits as often as hv's guests do. L2 has L1 print its lines, at VMMCALLs too.
+//! L2, which every CPU runs from its VMCB: it checks L1's text and the data pages through the nested
+//! translation, as the hardware walks it. A VMMCALL ends each round of its checks, so that L1 runs
+//! its own and reads L2's pages and the bytes at its RIP, as hv's exits make it read the root's. L2
+//! has L1 print its lines, at VMMCALLs too.
 
 use core::arch::asm;
 use core::{fmt, ptr};
@@ -23,6 +24,7 @@ pub extern "C" fn main(cpu: usize) -> ! {
     loop {
         check::inject(View::L2, cpu);
         check::l1_text(View::L2, cpu);
+        check::data(cpu);
         vmmcall(ptr::null());
     }
 }
