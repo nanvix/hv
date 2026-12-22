@@ -119,8 +119,9 @@ instruction:
 
 1. It takes the faulting address from the exit, and the instruction from the root's code, through the root's page
    tables, with hv-vp's verified instruction fetch, under both backends (`hvctl::serve`), which reads the root's
-   memory through its identity tables where a leaf is write-back (`RootMemory`), as a child's fetch reads its
-   own. The SVM backend uses no decode assists, so it never takes the VMCB's instruction bytes, on hardware either
+   memory through its identity tables where a leaf is write-back, as a child's fetch reads its own (`RootMemory`).
+   It reads each word once per fetch, so the root's other vCPUs can't mix an instruction from two moments. The SVM
+   backend uses no decode assists, so it never takes the VMCB's instruction bytes, on hardware either
    ([SVM backend](svm-backend.md)). It emulates only a data access whose final translation faulted: VMX's exit
    qualification and SVM's EXITINFO1 each tell that apart from a fault on a page-table walk or on an instruction
    fetch, as hv's exit decoding already does, and such a fault at these ranges stays a root failure, as at any of

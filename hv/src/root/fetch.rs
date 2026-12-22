@@ -34,12 +34,14 @@
 //! the root rewrites an instruction between its exit and the fetch, or refuses where it doesn't
 //! match the exit, which stops the root.
 
+use core::cell::RefCell;
 use core::fmt;
 use core::marker::PhantomData;
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_ept::child::lookup_in;
 use hv_ept::mtrr::Kind;
+use hv_guest::memo::MEMO_WORDS;
 use hv_guest::memory::GpaReader;
 use hv_paging::nested::{MemType, Nested};
 use hv_paging::npt::Npt;
@@ -115,18 +117,55 @@ impl RootPort {
 /// reading of the memory types' combinations, under EPT as under the NPT. A word under any other
 /// type, as every leaf is while the root's MTRRs are off, isn't readable: the fetch stops there.
 /// Like `read`, it must not run inside another `shootdown::withheld`.
-pub struct RootMemory<N>(PhantomData<fn() -> N>);
+///
+/// It reads each word once, and answers every later read of the word, readable or not, from that
+/// read, as hv-guest's memo does (`hv_guest::memo::Memo`): the fetch's proofs take repeated reads
+/// of a word to agree (`GpaReader::mem`), which the root's other vCPUs, or a deposit, could break
+/// between two live reads, mixing an instruction from two moments. So it serves one fetch only:
+/// hv makes one for each (`hvctl::serve`). Past `MEMO_WORDS` words, more than a fetch reads (two
+/// walks of 5 words and 3 words of bytes), it reads no more, and any word that it hasn't read
+/// isn't readable.
+pub struct RootMemory<N> {
+    words: RefCell<Words>,
+    format: PhantomData<fn() -> N>,
+}
+
+/// The words that a `RootMemory` has read, each with what its read returned.
+struct Words {
+    gpas: [u64; MEMO_WORDS],
+    values: [Option<u64>; MEMO_WORDS],
+    len: usize,
+}
 
 impl<N> Default for RootMemory<N> {
     fn default() -> Self {
-        Self(PhantomData)
+        Self {
+            words: RefCell::new(Words {
+                gpas: [0; MEMO_WORDS],
+                values: [None; MEMO_WORDS],
+                len: 0,
+            }),
+            format: PhantomData,
+        }
     }
 }
 
 impl<N: Nested> GpaReader for RootMemory<N> {
     fn read_u64(&self, gpa: u64) -> Option<u64> {
-        let root = tables_root()?;
-        read_in::<N>(root, gpa, |t| t == Some(MemType::WriteBack)).ok()
+        let mut words = self.words.borrow_mut();
+        let len = words.len;
+        if let Some(i) = words.gpas[..len].iter().position(|&g| g == gpa) {
+            return words.values[i];
+        }
+        if len == MEMO_WORDS {
+            return None;
+        }
+        let value = tables_root()
+            .and_then(|root| read_in::<N>(root, gpa, |t| t == Some(MemType::WriteBack)).ok());
+        words.gpas[len] = gpa;
+        words.values[len] = value;
+        words.len = len + 1;
+        value
     }
 }
 
