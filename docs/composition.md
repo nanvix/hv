@@ -175,8 +175,9 @@ that stays unproven; see each path's "Nothing checks".
   record's delivery to redo once the plan's injection is in (`switch::stage_b::early::lemma_late_carries`). The
   second, that the run's returns before an exit's handling leave the PIC mark (`redo_pic`) that the next run's tie
   reads, is proved for the returns after a plan, a late one and an entry that ran nothing, refused or gated
-  (`child::requeue`). The returns before a plan, and a failed entry's machine check, which stops hv, are still
-  #2231's, which the [vLAPIC](architecture/vlapic.md) page's open points and T7's row of
+  (`child::requeue`), and for the returns before a plan, which leave the record and the run page's vector as the
+  iteration found them (`child::unplanned`, `switch::unplanned`). A failed entry's machine check stops hv, so nothing
+  reads the mark that it leaves, as the [vLAPIC](architecture/vlapic.md) page's open points and T7's row of
   [theorem coverage](theorem-coverage.md) state.
 - **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
   and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
