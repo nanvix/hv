@@ -588,7 +588,9 @@ under WHPX, and QEMU's TCG.
      page faults there. hv serves only the page's faults, so an access that the partition's nested tables allow reaches
      the memory, not the vLAPIC, while one that they refuse, such as a store to a page mapped read-only, is hv's to
      serve. In the exit model, `route` still returns the fault to the root (`lemma_route`), so T7's refinement of the
-     run takes a served access as `Exit::Apic` ([#2231](https://github.com/nanvix/hv/issues/2231)).
+     run takes a served access as `Exit::Apic` ([#2231](https://github.com/nanvix/hv/issues/2231)), as far as the
+     vLAPIC goes: the registers that the MOV's completion writes are open
+     ([#2784](https://github.com/nanvix/hv/issues/2784)).
    - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
      approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the

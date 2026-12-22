@@ -251,7 +251,8 @@ that stays unproven; see each path's "Nothing checks".
   (`switch::stage_b::early::lemma_late_b`, #2231). An entry that the gate held back, or that the entry checks refused,
   leaves the VP the same way: its injection comes back as interrupted and waits in the record as the delivery to
   redo, with the same PIC mark, and the entry changed only the block's plan and TSC offset, which the model doesn't
-  read (`child::enter_run`, `child::requeue`, `child::replanned`, #2231). The dispatch's
+  read (`child::enter_run`, `child::requeue`, `child::replanned`, #2231). A stage A VP's entry that ran nothing has
+  no such tie yet (#2783). The dispatch's
   reads as it returns, of the TPR's class, which the VP's record takes for the register page and the exit message
   (hv-vp's `apic::regs::cr8`), and of the deadline, are holds that only read. The read of the TPR's class comes after
   the dispatch's holds of the side before it, its latch hold and its run's, by proof: the run leaves the last entry of
@@ -271,7 +272,8 @@ that stays unproven; see each path's "Nothing checks".
   stage B runtime paths must realize these receipts when wired. A stage B VP's access to its vLAPIC (hv-vp's
   `apic::access::apply`) is its exit step (`Apic`), which
   linearizes in its hold: a write at its write of the history, and a read or a fault, which write none, at the hold's
-  read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`, #2664). The
+  read of the side. hv-vp proves the access against the model (`switch::stage_b::access::lemma_access_b`, #2664), as
+  far as the vLAPIC goes; the registers that the instruction's completion writes are open (#2784). The
   run completes the instruction or raises #GP once it released the lock; until then the
   completion stays pending, unobservable, since only the dispatch reaches a running VP's registers. The VP port
   marks a stage B VP's side with the pending events that its view takes, and the side's activity, at each of its
@@ -381,12 +383,13 @@ that stays unproven; see each path's "Nothing checks".
      reads as the step's input, which the model leaves free;
   4. the exit that returns the CPU to the root, with the exit message.
 
-  Its T7 refinement is on main (#2231): every return of the run is the model's step, given four premises, each with
-  its issue under #2033, which the paragraph below names where it takes them: the registers of the exits that hv
-  serves itself (#2232), the backends' report of a delivery that an exit cut short (#2770), the registers of the
-  exits that take steps of their own and CPUID's glue (#2774), and the other CPUs' steps during a child's flush
-  (#2775). #912, on main, maps a parked VP's record to hv-spec's model of the VP, which it needs. For a stage B VP,
-  hv-vp maps each of its holds to hv-spec's steps on the VP's model
+  Its T7 refinement is on main (#2231): every return of the run is the model's step, but a stage A VP's after an
+  entry that ran nothing (#2783), given five premises, each with its issue under #2033, which the paragraph below
+  names where it takes them: the registers of the exits that hv serves itself (#2232), the backends' report of a
+  delivery that an exit cut short (#2770), the registers of the exits that take steps of their own and CPUID's glue
+  (#2774), the other CPUs' steps during a child's flush (#2775), and the registers that a stage B VP's vLAPIC access
+  completes (#2784). #912, on main, maps a parked VP's record to hv-spec's model of the VP, which it needs. For a
+  stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model
   (`Record::view_b`, `switch::stage_b`), as the steps above say, and the refinement ties those maps to the run (#2231).
   It also ties the activity in which hv checks a stage B VP's record to the one in which hv-spec's DispatchVp checks the
   VP's model (`entry_activity`), since hv's checks decide the same for the model only in the same activity
@@ -845,7 +848,9 @@ Nothing checks:
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
   on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the backends' report of a
   delivery that an exit cut short (#2770), the registers of the exits that take steps of their own and CPUID's glue
-  (#2774), and the other CPUs' steps during a child's flush (#2775).
+  (#2774), the other CPUs' steps during a child's flush (#2775), and the registers that a stage B VP's vLAPIC access
+  completes (#2784); and a stage A VP's return after an entry that ran nothing, which the refinement doesn't cover
+  yet (#2783).
 
 ## Hypercall entry
 
