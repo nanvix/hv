@@ -340,6 +340,16 @@ PIC's interrupts and no PIC vector waits in the run page, which hv's own window 
 VMM even when hv waits for it too, since the PIC goes first. The VMM's NMI window works as in stage A. Before each
 entry, hv checks the timer's deadline against the guest's TSC, and expires the timer when it's due.
 
+In hv-spec's model, #2050's, a displaced redo is an `Untake` whose source is the PIC exactly when the VP's PIC
+origin is set. hv-vp proves it on the model's side (`lemma_origin_b`, #2665), and hv-spec's `exit::injected` sets
+that origin as hv's record does when a run ends before its entry, or at an entry that ran nothing (`lemma_late_b`,
+`child::requeue`). #2665's two premises are proved: an exit's handling takes the PIC's vectors as the entry's plan
+left them (`child::pic_from`), so the take-backs of one exit and `Pic::handled` name the same carried vector, and
+the run's returns before an exit's handling, after a plan or before one, leave the PIC mark (`redo_pic`) that the
+next run's tie reads (`child::unplanned`, `switch::unplanned`). A failed entry's machine check stops hv, so nothing
+reads the mark that it leaves. The run's refinement carries these ties to each of its returns
+([#2231](https://github.com/nanvix/hv/issues/2231)).
+
 hv expires the timer, plans the entry, and takes what the plan injects in one hold of the VP's vLAPIC lock, so no
 sender's vector slips in between the plan and the take, and it releases the lock before the entry. The VP's vLAPIC
 is always there for its dispatch: FinalizePartition puts it in before the VP can first be dispatched, and DeleteVp
@@ -578,7 +588,9 @@ under WHPX, and QEMU's TCG.
      page faults there. hv serves only the page's faults, so an access that the partition's nested tables allow reaches
      the memory, not the vLAPIC, while one that they refuse, such as a store to a page mapped read-only, is hv's to
      serve. In the exit model, `route` still returns the fault to the root (`lemma_route`), so T7's refinement of the
-     run takes a served access as `Exit::Apic` ([#2231](https://github.com/nanvix/hv/issues/2231)).
+     run takes a served access as `Exit::Apic` ([#2231](https://github.com/nanvix/hv/issues/2231)), as far as the
+     vLAPIC goes: the registers that the MOV's completion writes are open
+     ([#2784](https://github.com/nanvix/hv/issues/2784)).
    - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
      approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the
@@ -729,16 +741,6 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   per partition that the VMM sets when it creates the partition (provisional, orchestrator, 2026-12-04;
   `vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that
   frequency; until then the vLAPIC doesn't use it.
-- #2050's model of a displaced delivery: a displaced redo is an `Untake` whose source is the PIC exactly when the
-  VP's PIC origin (`PENDING_INTERRUPTION_ORIGIN`) is set ([Running a stage B VP](#running-a-stage-b-vp)). hv-vp proves
-  it on the model's side (`lemma_origin_b`, #2665), and hv-spec's `exit::injected` sets that origin as hv's record
-  does when a run ends before its entry, or at an entry that ran nothing (`lemma_late_b`, `child::requeue`,
-  [#2231](https://github.com/nanvix/hv/issues/2231)). #2665's first premise, that the take-backs of one exit and
-  `Pic::handled` name the same carried vector, is proved: an exit's handling takes the PIC's vectors as the entry's
-  plan left them (`child::pic_from`). Its second, that the run's returns before an exit's handling leave the PIC mark
-  (`redo_pic`) that the next run's tie reads, is proved for the returns after a plan and for those before one
-  (`child::unplanned`, `switch::unplanned`). A failed entry's machine check stops hv, so nothing reads the mark that
-  it leaves.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

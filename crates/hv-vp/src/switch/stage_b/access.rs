@@ -12,7 +12,7 @@
 //! that the VP runs and with the value that a store writes, which the record holds as the model
 //! does (`lemma_page_b`). The instruction's completion, which writes the VP's other registers, is
 //! hv-spec's `exit::msr_read`, `msr_written`, `msr_refused`, `cr8_read`, `cr8_written`,
-//! `page_loaded` and `page_stored`, which the model leaves opaque for the run's refinement (#2231),
+//! `page_loaded` and `page_stored`, which the model leaves opaque for now (#2784),
 //! as it leaves a MOV to CR8's operand (`exit::cr8_source`): the lemma takes that operand as hv
 //! reads it, and the record's CPUID limits as the model's table's, as the VP port keeps them
 //! (`vps::policy::spec::limits_ok`).
