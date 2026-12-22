@@ -99,10 +99,17 @@ is logged in automatically. Once the boot has finished, a unit of the image,
 The minimal child has no disk: a VMM boots its `vmlinuz` and `initramfs.img` directly, with
 `console=ttyS0 earlycon=uart8250,io,0x3f8` on the command line. Its init prints
 `hv-minimal: kernel <release>, cpus <online CPUs>` on the console, then `HV_MINIMAL_SHELL_READY`,
-and then starts a shell. Five words on the command line change that:
+and then starts a shell. Six words on the command line change that:
 
 - `hv_minimal.cpus=N`: the marker needs N CPUs online. Otherwise init prints
   `HV_MINIMAL_FAIL: <reason>` instead, on one line.
+- `hv_minimal.hotplug`: before the marker, and before the checks below, init takes each CPU but CPU
+  0 offline and online again, so that each one takes an INIT and SIPIs after it ran, and not only at
+  boot, where it waits for them from the start. Until its INIT, an offline CPU halts with its
+  interrupts off. Init prints `hv-minimal: hotplug: cpu1 is offline`, then `hv-minimal: hotplug: cpu1
+  is back online`, for each. The first CPU that stays online, or that doesn't report within Linux's
+  10 s that it's alive, prints `HV_MINIMAL_FAIL: hotplug: <reason>` in place of the marker. If a CPU
+  hangs later than that, so does init, with the CPU's offline line as its last.
 - `hv_minimal.hv1`, for a child with the HV#1 interface (OpenVMM's `--hv`): before the marker,
   init reports, as `hv-minimal: hv1:` lines, what the child sees of the interface, and checks it:
   - each CPU's VP index (`HV_X64_MSR_VP_INDEX`, through the msr driver), which must be the CPU's
@@ -128,18 +135,24 @@ and then starts a shell. Five words on the command line change that:
   ([OpenVMM on hv](architecture/openvmm.md#interrupts)): before the marker, init checks that
   - each CPU has the TSC-deadline timer (`tsc_deadline_timer` in `/proc/cpuinfo`), which
     OpenVMM's CPUID reports only to a stage B partition;
-  - and each online CPU's clockevent device is the local APIC's in TSC-deadline mode
+  - each online CPU's clockevent device is the local APIC's in TSC-deadline mode
     (`lapic-deadline`), the only timer mode of hv's local APICs ([vLAPIC](architecture/vlapic.md)).
     With `hv_minimal.hv1`, Linux ticks on the HV#1 interface's synthetic timers instead, so init
-    checks only the CPUID flag.
+    checks only the CPUID flag;
+  - and each CPU's APIC is in the mode that Linux picks, which init reads from `IA32_APIC_BASE`
+    through the msr driver: x2APIC mode with `hv_minimal.hv1`, since the HV#1 interface vouches for
+    it without interrupt remapping, and xAPIC mode without it. hv serves the first through the
+    APIC's MSRs and the second through its page, so a child that a new kernel or VMM moved to the
+    other mode would no longer test the path that it's there for.
 
   It reports what it found, with the kernel's lines about the TSC-deadline timer, on
   `hv-minimal: stageb:` lines, and prints `HV_MINIMAL_FAIL: stageb: <reason>` in place of the
-  marker if either check fails.
-- `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, so that children
-  started one after another all run at once, however fast they boot (`children-4x`), or so that a
-  scenario can time the wait on the root's clock, since only the child's clockevent ends it
-  (`child-linux-stageb`).
+  marker if a check fails.
+- `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, and prints
+  `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept` right after
+  it. So children started one after another all run at once, however fast they boot
+  (`children-4x`), and a scenario can time the wait on the root's clock, since only the child's
+  clockevent ends it (`child-linux-stageb`).
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
   instead of starting a shell, so that the VMM exits. It closes the console first, which waits
   until the UART has sent everything: `poweroff -f` doesn't wait, and a fast child lost its marker
