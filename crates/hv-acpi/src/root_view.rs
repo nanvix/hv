@@ -11,6 +11,7 @@
 //! the firmware's.
 pub mod fadt;
 pub mod madt;
+pub mod mcfg;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 pub mod reserved;
