@@ -6,8 +6,9 @@
 # asks hv for stage B (`hv:stage=b`), where hv keeps the child's local APIC, and gives the child its
 # HV#1 interface (`--hv`), with which Linux runs its APIC in x2APIC mode without interrupt
 # remapping: stage B serves the APIC's MSRs, and the aligned MOVs to its xAPIC page (#2066), which
-# this child doesn't make. The child's init checks the interface (`hv_minimal.hv1`) and that its
-# CPU has the TSC-deadline timer (`hv_minimal.stageb`, docs/linux-images.md) before its marker. Like
+# this child makes only to read the APIC's ID and version as it boots, before it switches to x2APIC
+# mode. The child's init checks the interface (`hv_minimal.hv1`) and that its CPU has the
+# TSC-deadline timer (`hv_minimal.stageb`, docs/linux-images.md) before its marker. Like
 # minimal-hv1.toml's child, it powers off after its marker, which ends OpenVMM.
 name = "minimal-hv1-stageb"
 vmm = "openvmm"
