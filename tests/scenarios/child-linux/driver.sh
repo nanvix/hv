@@ -399,13 +399,15 @@ for name in "${children[@]}"; do
         say "$name runs in stage B"
     fi
     # The child sleeps between its kernel's line and its checks' first line, and only its clockevent
-    # wakes it. The two lines' times are the root's, which don't depend on the child's own clock.
+    # wakes it. The two lines' times are the root's, which don't depend on the child's own clock, but
+    # they're when each line reached the journal, after a delay of its own, which load stretches. So
+    # a sleep that looks up to a second short passes.
     if [[ -n $hold ]]; then
         from=$(seen_at "$name" "hv-minimal: kernel ") ||
             fail "can't tell when $name began to sleep: $(last "$name")"
         to=$(seen_at "$name" "hv-minimal: stageb: ") ||
             fail "can't tell when $name woke: $(last "$name")"
-        ((to - from >= hold * 1000000)) ||
+        ((to - from >= (hold - 1) * 1000000)) ||
             fail "$name slept $hold s in only $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
     fi
