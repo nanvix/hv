@@ -8,8 +8,9 @@
 //! hv injects a VP's pending events at its entries, one per entry: an NMI first, then the fixed
 //! interrupt with the highest vector, each once the VP can take it, and it opens the interrupt or
 //! NMI window when the VP can't yet. A pending event survives exits until hv injects it. In a
-//! stage B partition, the VP's fixed interrupts are its local APIC's, which hv keeps
-//! (docs/abi.md, "Stage B").
+//! stage A partition, a fixed interrupt also waits while the VP's CR8 is at or above its class, its
+//! vector's high 4 bits. In a stage B partition, the VP's fixed interrupts are its local APIC's,
+//! which hv keeps (docs/abi.md, "Stage B").
 
 use super::hypercall::CallCode;
 use super::partition::PartitionId;

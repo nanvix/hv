@@ -29,7 +29,9 @@ pub struct ControlPage {
     /// type, and vector set, for an external interrupt with a vector from 16 to 255 or an NMI
     /// (vector 2). Any other value fails `DISPATCH_VP` with `INVALID_PARAMETER`. hv takes it when
     /// the dispatch starts, as `ASSERT_INTERRUPT` would, and zeroes the field when the dispatch
-    /// ends. In a stage B partition, an NMI becomes the VP's pending NMI in the same way, but the
+    /// ends. So in a stage A partition, the external interrupt waits for CR8 as a fixed one does,
+    /// even if it's the PIC's, which the VMM then delivers another way (docs/abi.md, "The run
+    /// page"). In a stage B partition, an NMI becomes the VP's pending NMI in the same way, but the
     /// external interrupt is the PIC's: hv injects it outside the local APIC's IRR and ISR, only
     /// while the APIC accepts the PIC's interrupts, and takes it only once it has injected it.
     /// Then it zeroes the field when the dispatch ends; until then, the field stays as it is.

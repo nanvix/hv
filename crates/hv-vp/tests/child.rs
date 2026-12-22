@@ -2252,6 +2252,70 @@ fn the_vmm_gets_the_window_it_asked_for_once_cr8_allows_it() {
 }
 
 #[test]
+fn cr8_holds_an_asserted_interrupt_back_until_the_child_lowers_it() {
+    let interrupt = Injection::Interrupt { vector: 0x41 };
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.cr8 = 5;
+    let mut hv = Hv {
+        vectors: vec![0x41],
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(rec.block.injected.is_empty());
+    assert_eq!(hv.vectors, [0x41], "the interrupt stays asserted");
+    assert!(
+        !rec.block.interrupt_window,
+        "the window would open at once, whatever CR8 is"
+    );
+    // The child lowers CR8 to the vector's class, which still holds it back, and then below.
+    for (cr8, injected) in [(4, vec![]), (3, vec![interrupt])] {
+        cpu.script([mov_to_cr(8), Run::exit(Exit::Hlt, 1)]);
+        rec.block.set_reg(Reg::Gpr(0), cr8);
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+        assert_eq!(rec.block.injected, injected, "CR8 {cr8}");
+    }
+    assert!(hv.vectors.is_empty());
+}
+
+#[test]
+fn an_interrupt_that_cr8_holds_back_keeps_nothing_else_waiting() {
+    // An NMI, an interrupt of a higher class, and a delivery that an exit cut short all go in.
+    let opened = Run::exit(Exit::InterruptWindow, 0);
+    let (mut cpu, mut rec) = child([opened, Run::exit(Exit::Hlt, 1)]);
+    rec.cr8 = 5;
+    let mut hv = Hv {
+        nmi: true,
+        vectors: vec![0x41, 0x61],
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    let above = Injection::Interrupt { vector: 0x61 };
+    assert_eq!(rec.block.injected, [Injection::Nmi, above]);
+    assert_eq!(hv.vectors, [0x41]);
+    rec.redo = Some(Injection::Interrupt { vector: 0x31 });
+    rec.block.injected.clear();
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    let under_way = Injection::Interrupt { vector: 0x31 };
+    assert_eq!(rec.block.injected, [under_way], "CR8 is no matter to it");
+    // The VMM gets its window for an interrupt of a higher class, and for its PIC's, of class 0.
+    for class in [6, 0] {
+        hv.windows = Some(Windows {
+            interrupt: true,
+            class,
+            nmi: false,
+        });
+        cpu.script([Run::exit(Exit::InterruptWindow, 0)]);
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut hv).0,
+            exit(Exit::InterruptWindow, 0),
+            "class {class}"
+        );
+    }
+    assert_eq!(hv.vectors, [0x41]);
+}
+
+#[test]
 fn hvs_own_window_delivers_its_event_before_the_vmm_sees_one() {
     let opened = Run {
         writes: vec![(Reg::Rflags, IF | 2)],

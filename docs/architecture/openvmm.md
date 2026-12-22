@@ -229,8 +229,8 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   post is held, and the VP isn't halted, so nothing else is in service while hv holds the posted vector. An exit with
   interrupts on and no shadow, the guest's EOI, an INIT, or a restore ends the post, after which interrupts nest as
   usual; a posted interrupt keeps an `STI; HLT` from halting the VP, and a VP that holds one can't be saved. In
-  stage A, hv doesn't yet check CR8 for an event that it holds (#2701), or drop one at the VMM's INIT or restore
-  (#2700).
+  stage A, hv also holds a fixed interrupt back while the VP's CR8 is at or above its class, which the guest may have
+  raised since the VMM posted it (#2701), but it doesn't yet drop one at the VMM's INIT or restore (#2700).
 - A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from
   running: the VP runs, with a wakeup set 1 ms later that kicks it back to a scan. So the timer's work, the APIC
   timer's or a synthetic timer's, runs within about 1 ms, even for a child that runs without exits.

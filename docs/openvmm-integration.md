@@ -246,8 +246,9 @@ events that the VMM selects.
   below the vector's class, no interrupt is posted yet, and the VP isn't halted. It forgets the post
   at an exit with `IF = 1` and no shadow, or once the guest's EOI ends it, and at INIT or a restore.
   A posted interrupt keeps an `STI; HLT` from halting the VP, and a VP that holds one can't be
-  saved. In stage A, hv doesn't check CR8 for an event that it holds (#2701), and such an event
-  survives the VMM's INIT and restore (#2700).
+  saved. In stage A, hv holds a fixed interrupt back while CR8 is at or above its class, which the
+  guest may have raised since the post (#2701). An event that hv holds survives the VMM's INIT and
+  restore (#2700).
 - hv takes the event when the dispatch starts and zeroes the field, making the event pending as
   `AssertInterrupt` would, so the VMM can write the next one once the dispatch returns. hv
   re-checks the event against the live guest state before it injects it, because VM entry fails
@@ -255,10 +256,14 @@ events that the VMM selects.
   NMI needs no STI or MOV SS blocking (a processor may require the former) and, with virtual
   NMIs, no NMI blocking (SDM 325462-092US, Vol. 3C §29.3.1.4 and §29.3.1.5). If the event isn't
   deliverable, hv keeps it pending, opens the window, and injects it when the window opens,
-  without an exit. hv also re-injects, on its own, an event whose delivery an exit interrupted
+  without an exit. In stage A, an interrupt also waits, without a window, until the guest lowers
+  CR8 below its class. hv also re-injects, on its own, an event whose delivery an exit interrupted
   (IDT-vectoring information), and reports it as the register page's pending interruption.
 - The TPR doesn't mask ExtINT. The VMM asks the PIC for the vector
-  (`CpuIo::acknowledge_pic_interrupt`) only when the VP can take it.
+  (`CpuIo::acknowledge_pic_interrupt`) only when the VP can take it. In stage A, hv takes the
+  injection for a fixed interrupt, so a vector that CR8 would hold back has to go in as the pending
+  interruption instead ([the ABI](abi.md#the-run-page) lists what the VMM checks first), which
+  `virt_hv` doesn't do yet (#2701).
 - EOIs reach the user-mode APIC as xAPIC MMIO or x2APIC MSR exits, and it forwards level-triggered
   EOIs to the IOAPIC (`CpuIo::handle_eoi`). hv needs no EOI-exit bitmap in stage A.
 - The APIC page at `0xFEE00000` is unmapped in the child, so its accesses arrive as memory

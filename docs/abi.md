@@ -252,7 +252,11 @@ memory doesn't map, or doesn't let it read, ends the walk with `GPA_UNMAPPED` or
 non-canonical address, or a page beyond 52 bits, isn't present. The walk only reads: v0 doesn't take the TLFS flag
 that sets the accessed and dirty bits, which fails with `INVALID_PARAMETER`. `AssertInterrupt` makes an NMI or a
 fixed interrupt pending for a VP in any state; pending events are a set, and hv injects one per entry, NMIs first,
-then the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
+then the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet. In a stage A
+partition, a fixed interrupt also waits while CR8 is at or above its class, its vector's high 4 bits, as at the
+processor's APIC, and hv injects it once the VP lowers CR8. That goes for the run page's injection too, which hv
+takes as `AssertInterrupt` would, so a VMM may have to deliver its PIC's interrupt another way
+([the run page](#the-run-page)). CR8 holds back neither an NMI nor the pending interruption.
 
 **Policy.** CPUID is set per VP, because leaves 1, 0Bh, and 1Fh carry the VP's APIC ID. `GetSupportedCpuid`
 answers what hv can virtualize for a child: the CPU's features among those that hv offers a child, an allowlist
@@ -446,6 +450,21 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop; 0 for a deadline that has passed (1), for which `hvdrv` arms no timer either: hv's next `DispatchVp` expires the timer before it would enter the VP, and returns first if the guest sets a deadline again, so a timer that fired at once would only cost an entry and an exit. hv reads it once per `DispatchVp` |
 | 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP. Written whenever `DispatchVp` succeeds; zero except on `interrupted` or a superseding `UNRECOVERABLE_EXCEPTION` exit. A failed dispatch leaves it untouched and `hvdrv` ignores it |
 | 320 | Reserved | | | Zero; hv doesn't read it |
+
+**The PIC's interrupt in stage A.** The TPR doesn't hold back an interrupt from the PIC (ExtINT), but hv can't tell
+one in the injection from a fixed interrupt, and holds either back while CR8 is at or above its class. So a stage A
+VMM sets a PIC's interrupt that CR8 would hold back as the VP's pending interruption instead, with `SetVpRegisters`,
+as an external interrupt (type 0). The VP's next entry delivers it before any other event, whatever CR8 holds. The
+VMM first checks that:
+- RFLAGS.IF is set and the interrupt state has no shadow. `DispatchVp` takes the pending interruption without them,
+  but hv then holds it back until the VP can take it, and every other event behind it, NMIs included;
+- no interruption is pending, since the write replaces it;
+- pending event 0 isn't pending, since `DispatchVp` fails with `INVALID_REGISTER_VALUE` if both are;
+- the pending debug exceptions hold no single step, and no breakpoint that DR7 enables, since that entry would lose
+  them.
+
+An `X64_INTERRUPTION_DELIVERABLE` exit for the interrupt window, which the VMM asks for with priority 0 for its PIC,
+says that all of these hold, until the VMM changes the VP's state.
 
 **Page 1, registers:** the TLFS `HV_X64_REGISTER_PAGE` layout (version 1, valid from `CreateVp` on). hv rewrites it
 at every exit and whenever a call changes the VP's state. The VMM may change the general registers, RIP, RFLAGS,

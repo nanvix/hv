@@ -555,12 +555,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   site). The snapshot's call site in hv-vp's child loop (#1570, world-switch): before each entry, the run proves that
   it planned the entry from the slot's snapshot, whose words stand for the slot's ghost events and show them if no
   write cleared bits while it read them (`quiet`, which the DispatchVp glue's row assumes), with blocking that agrees
-  with hv-spec's of the record's view, and that its injection is `plan`'s choice from them (`Host::planned`,
-  `Planned::ok`), `lemma_plan_injects_first`'s premises at the VP's level. The DispatchVp glue row links the slot's
-  events to the model VP's, which AssertInterrupt and DispatchVp's injection add as the VMM's (approved on
-  2026-12-05). From the same links, a stage A VP's run that ends at an entry that ran nothing, refused or gated,
-  leaves its record as the model's `Yield` leaves the VP right after the `Inject` of the event that the plan took
-  fresh (`switch::unplanned::lemma_late_a`, T7, #2783).
+  with hv-spec's of the record's view, and that its injection is `plan`'s choice from them, but for an interrupt that
+  the record's CR8 holds back (`Host::planned`, `Planned::ok`, #2701), `lemma_plan_injects_first`'s premises at the
+  VP's level. The DispatchVp glue row links the slot's events to the model VP's, which AssertInterrupt and
+  DispatchVp's injection add as the VMM's (approved on 2026-12-05). From the same links, a stage A VP's run that ends
+  at an entry that ran nothing, refused or gated, leaves its record as the model's `Yield` leaves the VP right after
+  the `Inject` of the event that the plan took fresh (`switch::unplanned::lemma_late_a`, T7, #2783).
   Stage B, in which hv keeps each child VP's local APIC itself (M6, under #2025), vlapic-hv and spec-model: its
   design, ABI, and hv-abi's encodings are on main (#1815, #1819, #1837), and so is its model in hv-spec, a stage B
   VP's APIC registers and state (S2a, #1856, #1872, #1895, #1896), its events, injection, halts, latched INIT and
