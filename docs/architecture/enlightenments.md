@@ -160,6 +160,8 @@ remote flush, fast path 1, the VP index, fast path 3, reference time, fast path 
 not yet the others ([ABI](../abi.md#enlightenment-fast-paths)). OpenVMM opts an HV#1 child into each of fast paths 0,
 1, 3, and 4 that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)), fast path 1 only with fast path 0,
 which it needs, and every child, with the HV#1 interface or without, into fast path 5 where discovery reports it.
+Fast path 6, the APIC's synthetic MSRs and the VP assist page, is proposed, with its design questions open
+([below](#the-apics-synthetic-msrs-and-the-vp-assist-page)).
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -378,13 +380,255 @@ handler (#2108). Fast path 5 takes these MSRs into hv ([ABI](../abi.md#the-mtrrs
   back on before it returns (#2108), and on the KVM lane's Intel runners, where each read still costs an exit that
   hv completes, the child still fails in DXE ([performance](../perf.md#results)).
 
+### The APIC's synthetic MSRs and the VP assist page
+
+This is a proposal (#2405), not yet decided: fast path 6, for a stage B partition. Its
+[design questions](#design-questions) wait for the owner, and the text below takes each one's recommendation
+only to show the design whole.
+
+A guest that CPUID lets use the TLFS's APIC MSRs (leaf 4000_0003h EAX bit 4), and recommends them to (leaf
+4000_0004h EAX bit 3), reaches its APIC through synthetic MSRs, and skips most of its EOIs through the VP assist page:
+- **`EOI` (4000_0070h), `ICR` (4000_0071h), and `TPR` (4000_0072h)** stand for the APIC's registers of those names,
+  in xAPIC mode and in x2APIC mode. Linux uses all three in xAPIC mode, where each replaces an access to the APIC
+  page, and only `EOI` in x2APIC mode.
+- **`APIC_FREQUENCY` (4000_0023h)** reads the APIC timer's frequency.
+- **`VP_ASSIST_PAGE` (4000_0073h)** enables a guest page per VP. Its first DWORD, `apic_assist`, carries **lazy
+  EOI**: before an entry, the hypervisor sets its bit 0 where the guest's next EOI is unambiguous. The guest's EOI
+  clears the bit with an atomic exchange and skips its MSR write if the bit was set. At the next exit, the hypervisor
+  sends the EOI that the guest skipped. Linux writes the MSR on every VP, whatever CPUID offers, and uses lazy EOI
+  wherever it has the page and CPUID recommends the APIC MSRs.
+
+In stage B, nothing serves these MSRs today. The vLAPIC is hv's, so the VMM's APIC can't answer them, and the VMM
+recommends none of them ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). So every EOI of a stage B child exits
+to hv, which serves it in the run. Lazy EOI removes that exit for edge-triggered interrupts, which are most of them:
+the timer's, the IPIs, and MSIs. That is the fast path's gain, and a last PR measures it, as
+[performance](../perf.md#results) records fast path 5's.
+
+#### What hv-abi gets
+
+| Bit | Fast path | TLFS hypercalls | MSRs | Needs |
+|---|---|---|---|---|
+| 6 | APIC MSRs and VP assist page | None | `4000_0070h` to `4000_0073h`: `HV_X64_MSR_EOI`, `HV_X64_MSR_ICR`, `HV_X64_MSR_TPR`, and `HV_X64_MSR_VP_ASSIST_PAGE` | hv's APIC (stage B) |
+
+- **The next bit.** `FAST_PATHS` holds bits 0 to 5, and the list only grows at its end, so this fast path takes bit
+  6. If the SynIC's fast path (#2406) defines its bit first, this one takes the next.
+- **No hypercall page.** The fast path has no hypercalls, like fast paths 3, 4, and 5.
+- **Stage B only.** The MSRs act on hv's vLAPIC, so `SetMsrPolicy` refuses them in a partition without stage B, as
+  it refuses fast path 2's.
+- **The MSR policy's word.** `HANDLEABLE_MSRS` grows from 53 MSRs to 57. hv-vp keeps a partition's MSR policy as a
+  `u64` with one bit per handleable MSR, so 7 bits stay free. The SynIC's fast path (#2406) adds about 29 MSRs, so
+  it widens the word whichever of the two lands first.
+- **State.** `HvRegisterVpAssistPage` (0009_0013h) holds each VP's `VP_ASSIST_PAGE`, and is zero when the VP is
+  created. `GetVpRegisters` and `SetVpRegisters` reach it while the VP is idle, for a child whose MSR policy holds
+  fast path 6's MSRs. Elsewhere they fail with `UNKNOWN_REGISTER_NAME`, as for the hypercall page's registers. A
+  set applies the guest's WRMSR checks and fails with `INVALID_REGISTER_VALUE` where the WRMSR would raise #GP.
+- **No other state.** hv arms lazy EOI at an entry and settles it at the next exit, within one dispatch. So an idle VP
+  never has lazy EOI armed, and the register saves the fast path whole.
+- **Discovery.** Leaf 4000_0006h reports bit 6 last, once hv serves the whole fast path.
+
+#### What hv answers
+
+hv answers as the TLFS describes the MSRs, and as OpenVMM's APIC (`virt_support_apic`) serves them on OpenVMM's other
+backends, except where a design question says otherwise:
+- **While the vLAPIC is disabled** (IA32_APIC_BASE's EN flag clear), `EOI` and `ICR` raise #GP, as in OpenVMM.
+  `TPR` doesn't: OpenVMM serves it through CR8, and hv's vLAPIC serves CR8 in either state, so `TPR` does too.
+- **`EOI`.** A read raises #GP. A write is the vLAPIC's EOI, as a write to its EOI register. It ignores the value
+  ([question 5](#design-questions)), and broadcasts the EOI of a level-triggered vector, which ends the run with
+  `X64_APIC_EOI`, as [stage B](vlapic.md#the-contract-with-the-vmm) does.
+- **`ICR`.** A read gives the 64-bit ICR: the x2APIC ICR, or in xAPIC mode, the high DWORD over the low. A write
+  masks the reserved bits ([question 2](#design-questions)) and sends the IPI as an ICR write in the vLAPIC's mode:
+  the x2APIC ICR, or the xAPIC ICR's high DWORD, then its low. The IPI takes the vLAPIC's own path, so it reaches only
+  the partition's VPs (T5).
+- **`TPR`.** A read gives the vLAPIC's TPR, all 8 bits ([question 3](#design-questions)). A write above FFh raises
+  #GP, and any other write sets the TPR, as a CR8 write does, but at all 8 bits.
+- **`VP_ASSIST_PAGE`.** A read gives the register. A write raises #GP if it sets a reserved bit, 11:1. It also raises
+  #GP if it enables the page (bit 0) at a guest page (bits 63:12) that the child doesn't map writable, as for the
+  hypercall and reference TSC pages ([overlay pages](#overlay-pages)). Otherwise the write sets the register. If it
+  enables or moves the page, hv first stores 0 to `apic_assist` ([question 7](#design-questions)), so a stale bit
+  in the frame can't make the guest skip an EOI that hv never armed.
+- **`APIC_FREQUENCY`** stays with the VMM ([question 4](#design-questions)).
+- **Both modes,** xAPIC and x2APIC ([question 1](#design-questions)), through the vLAPIC's registers in its mode.
+
+#### Lazy EOI
+
+```mermaid
+sequenceDiagram
+    participant C as Child VP
+    participant H as hv
+    Note over H: before an entry, the vLAPIC's next EOI is unambiguous, and of an edge-triggered vector
+    H->>H: walk the child's tables to the assist page, store bit 0 of apic_assist
+    H->>C: enter, injecting the vector or with it in service
+    Note over C: the handler's EOI exchanges apic_assist with 0, finds bit 0 set, and skips the WRMSR
+    C->>H: the next exit, for any reason
+    H->>H: read apic_assist in the frame that the arm found
+    alt the guest cleared bit 0
+        H->>H: the vLAPIC's EOI, as an EOI write
+    else bit 0 is still set
+        H->>H: store 0, without an EOI
+    end
+    Note over H: then the exit's own handling
+```
+
+- **When hv arms.** hv uses OpenVMM's rule (`is_lazy_eoi_pending`), so its EOI ends the vector that the guest's
+  handler ends. The page must be enabled, and one of two cases must hold. Either the vector that this entry injects
+  is the IRR's only vector and the ISR is empty, or the IRR is empty and the EOI would end the ISR's highest vector.
+  That vector's TMR bit must be clear, so its EOI broadcasts nothing.
+- **When hv settles.** hv settles at every exit of a run that it armed. It does so after a displaced delivery goes
+  back to the IRR, before anything else reads or writes the vLAPIC, and before the CPU acks a shootdown's kick. A
+  dispatch never returns to the root with lazy EOI armed.
+- **The EOI is the vLAPIC's, without a broadcast** ([question 13](#design-questions)). If the guest cleared the
+  bit, hv ends the armed vector as the vLAPIC's EOI does. A level-triggered interrupt that the VMM asserts during the
+  run can set that vector's TMR bit (hv-vlapic's `receive`), but hv still sends no broadcast. The guest can't read
+  its vLAPIC without an exit, so its EOI may be taken as coming before that assertion. The level-triggered
+  interrupt's own EOI broadcasts later. A guest that clears the bit without taking the interrupt gets what a stray
+  EOI write gets, and no more.
+- **Reaching the page** ([question 8](#design-questions)). The arm walks the child's nested tables under
+  `shootdown::withheld`, as the flush reads its input page (`read_input`), once the entry has published the
+  partition. The walk takes the page only where the tables map it writable, write-back, to the root's RAM. Where it
+  finds no such page, hv doesn't arm. The settle reads and clears `apic_assist` in the frame that the arm found,
+  without a second walk. An unmap or a rights change during the run, such as a VMM's write protection for dirty-page
+  tracking, can hide the page from a second walk after the guest skipped its WRMSR, and losing that EOI would leave
+  the vector in service. The arm's frame stays usable: an unmap hands a frame back to the root, and the root unpins
+  it, only once every CPU that publishes the partition has acked. This CPU acks only after it settles, so the settle
+  is ordered before the change, as the guest's own accesses through translations that it still caches are. If a
+  kick comes between the arm and the entry, hv settles before it acks, with the bit still set, and arms again with
+  a new walk.
+
+#### The model
+
+hv-spec gets the fast path as it got fast paths 3 to 5 ([verification](verification.md)):
+- **Its MSRs.** `fast_path::msrs(6)` is an opaque `apic_msrs()`, as `mtrr_msrs()` is for fast path 5, so the
+  queries of T6's lemmas over a run's exits don't grow.
+- **The three APIC MSRs.** They join `Exit::Apic` as a new `ApicAccess` case, a synthetic MSR's read or write, which
+  hv serves only where the partition's MSR policy holds fast path 6's MSRs. `apic_allows` gives `EOI`'s and
+  `ICR`'s result as the result of the vLAPIC access that they stand for, through hv-hwspec's `read_allows` and
+  `write_allows` with their x2APIC flag. It gives `TPR`'s as its `Cr8Read` and `Cr8Write` cases do, in either state
+  of the vLAPIC, but at all 8 bits:
+  - `EOI`: the EOI register's write of 0;
+  - `ICR`: the x2APIC ICR's write, or the xAPIC ICR's high write, then its low;
+  - `TPR`: the TPR's read, or its write of up to FFh.
+
+  T5's and T7's proofs over `Exit::Apic` then cover these MSRs.
+- **The assist page's MSR.** The VP's registers gain `VP_ASSIST_PAGE`. Its read is `msr_read`, and its write is
+  `msr_written` or `msr_refused`. The enable's check is `assist_page_mapped`, as `tsc_page_mapped` is for the
+  reference TSC page. hv-spec names the 4-byte store to `apic_assist`, as it names the hypercall and TSC pages'
+  stores, and the model's state doesn't hold the page.
+- **Lazy EOI.** It is two steps of the run ([question 9](#design-questions)):
+  - an `arm` at an entry, which `lazy_eoi_allowed` permits by the rule above;
+  - a `settle` at the next exit, or at a kick before the entry, which carries the bit that hv read in the arm's
+    frame. The bit is an input, as the host's TSC is at a reference-time read, so the model assumes nothing about
+    guest memory. A `settle` that finds the bit cleared ends the vector that the arm recorded, as `apic_allows`'s EOI
+    write does, but without a broadcast.
+
+  The VP's model state gains an armed flag and the armed vector, which an idle VP never has set.
+- **The register.** `HvRegisterVpAssistPage` joins the register calls' model, with the enable's check.
+
+#### What hv proves
+
+- **T1 and T10.** hv reads and writes the assist page only through the child's own nested mappings, writable and
+  write-back, to the root's RAM. So it reaches only frames that the child owns or shares with the root. That holds for
+  the enable's check and for each arm's walk. The settle stores to the arm's frame, which the shootdown protocol
+  keeps the child's until this CPU acks. A trusted 4-byte store logs each store in ghost evidence, as the pages'
+  8-byte store does.
+- **T5.** The synthetic ICR sends through the vLAPIC's ICR path, so its targets are the partition's VPs. Lazy EOI
+  acts only on the VP's own vLAPIC.
+- **T6.** The register stays with its VP, and the armed flag never outlives a dispatch. hv's choices depend on the
+  VP's view and on the page's bit, which is the child's own memory.
+- **T7.** Each MSR's answer, the register calls, and lazy EOI's arm and settle refine hv-spec. `SetMsrPolicy` takes
+  fast path 6's MSRs all or none, and only in stage B.
+- **At rlimit 10.** hv-vp proves the run's code against these steps.
+
+#### The PRs
+
+As for fast path 5 (#2457):
+1. This design.
+2. **The ABI.** hv-abi gets bit 6, its four MSRs, `needs_apic`, and the register name, with their hv-abi-verus
+   mirrors. hv-spec gets `apic_msrs()` and `SetMsrPolicy`'s check, and `docs/abi.md` gets the table's row and the
+   register. Discovery's bit stays clear.
+3. **The model.** The synthetic `ApicAccess`, the assist page's MSR and register, lazy EOI's steps, and their T6
+   and T7 lemmas.
+4. **The three APIC MSRs in the run,** proved against the model, switched off.
+5. **The assist page's MSR and register,** with the enable's check, the 4-byte store's evidence, and the register
+   calls.
+6. **Lazy EOI's arm and settle.**
+7. **On.** Discovery reports bit 6 ([question 12](#design-questions)).
+8. **Tests** ([question 10](#design-questions)): a root-payloads case whose child takes the fast path, as fast path
+   5's `child_mtrr` case does. It also unmaps the assist page while lazy EOI is armed, and asserts a level-triggered
+   interrupt of the armed vector during a run.
+9. **The fork's opt-in.** OpenVMM opts a stage B HV#1 child into fast path 6 where discovery reports it. Its leaves
+   then offer and recommend the APIC MSRs, and it saves and restores `HvRegisterVpAssistPage` per VP rather than
+   `hv1`'s copy. This pins the fork in hv. `child-linux-hv1` in stage B then checks that Linux logs its enlightened
+   APIC, and that the EOI exits fall; until the fork opts in, Linux sees no APIC MSRs.
+10. **Performance,** recorded as [performance](../perf.md#results) records fast path 5's.
+
+The xAPIC page (#2066) is independent. It serves the APIC page, and this fast path serves the MSRs. A stage B guest
+in xAPIC mode needs both, so tests in xAPIC mode wait for #2066.
+
+#### Design questions
+
+Each question lists options, with a recommendation; the owner decides.
+1. **xAPIC mode.** (a) Serve the MSRs in both modes from the start, through the vLAPIC's xAPIC registers
+   (`xapic_read`, `xapic_write`), which need nothing from #2066. (b) Serve them in x2APIC mode only, with #GP in
+   xAPIC mode, and widen after #2066. *Recommended: (a).* The TLFS and OpenVMM define the MSRs in both modes, and
+   hv-hwspec already models xAPIC-mode registers and IPIs. Widening later would change the behavior of a bit that the
+   ABI has already fixed.
+2. **`ICR`'s reserved bits.** (a) Mask them, as OpenVMM does. (b) Raise #GP, as hv's x2APIC ICR does
+   (`wrmsr_faults`). *Recommended: (a),* the reference that guests are written against.
+3. **`TPR`'s read.** (a) The vLAPIC's TPR, all 8 bits, as hv's x2APIC TPR reads it. (b) Its class shifted left by 4,
+   as OpenVMM's MSR reads it, from CR8. *Recommended: (a).* The TLFS makes the MSR the TPR, and the vLAPIC keeps
+   the sub-class ([vLAPIC](vlapic.md)), so the two views agree.
+4. **`APIC_FREQUENCY`.** (a) Leave it to the VMM, outside fast path 6, as fast path 3 took `TSC_FREQUENCY` but not
+   this MSR. (b) Answer OpenVMM's 200 MHz. (c) Answer a frequency that the VMM sets per partition, as the
+   [vLAPIC's open points](vlapic.md#open-points) plan for the timer's one-shot and periodic modes.
+   *Recommended: (a).* A guest reads it once per VP, so hv gains nothing, and its value belongs to the timer modes'
+   design, which (c) can then join. The issue lists the MSR, so this is the owner's call.
+5. **`EOI`'s value.** (a) Ignore it, as OpenVMM does. (b) Raise #GP for any value but 0, as the x2APIC EOI
+   register does. *Recommended: (a).*
+6. **The register's home.** (a) A VP register, `HvRegisterVpAssistPage`, as `virt_mshv` reaches it in the
+   Microsoft hypervisor. (b) A new `GetVpState` type. *Recommended: (a).* The TLFS names it a register, as it does
+   the hypercall page's MSRs and the reference TSC page's.
+7. **What an enable writes.** (a) 0 to `apic_assist` only. (b) Zeros over the whole page, as `hv1`'s first enable
+   leaves it. (c) Nothing. *Recommended: (a).* A stale bit would cost an EOI, and the page's other fields belong to
+   features that hv doesn't offer. Linux zeroes the page itself.
+8. **Reaching the page at each run.** (a) Walk the child's tables under `shootdown::withheld` at the arm, as the
+   flush reads its input, and settle in the arm's frame before the CPU acks a shootdown's kick. (b) Walk again at
+   the settle, and take an unreachable page as a lost EOI, which leaves the vector in service if the guest had
+   cleared the bit. (c) Walk again at the settle, and take an unreachable page as an EOI, which ends a vector early
+   if the guest hadn't. (d) Keep the frame from the enable, and drop it in the unmap protocol. *Recommended: (a).* It
+   needs no partition-wide lock, never loses or invents an EOI, and reuses a proved walk. It does order the ack
+   after the settle, which the shootdown's proofs must then carry.
+9. **Lazy EOI's model.** (a) Two steps of the run, `arm` and `settle`, with an armed flag in the VP's model state.
+   (b) Folded into every exit step's effect. *Recommended: (a).* It leaves the existing exits' lemmas, and their
+   rlimit margins, alone.
+10. **The reference for the tests.** In stage B, no forwarded path serves these MSRs, and root-payloads run as hv's
+    root, so a stage A child's MSR exits reach the payload, not OpenVMM. (a) A root-payloads case whose expected
+    answers come from OpenVMM's semantics (`virt_support_apic` and its unit tests), as fast path 5's `child_mtrr`
+    case does. (b) Also a new guest payload under OpenVMM, run in stage A and in stage B, comparing the two.
+    *Recommended: (a),* with `child-linux-hv1` after the fork's opt-in as the check through OpenVMM. (b) needs the
+    fork's `virt_hv` to route `EOI`, `ICR`, and `TPR` to its APIC first: today it routes only `APIC_FREQUENCY` there,
+    and the other three fall to `hv1`, which doesn't serve them, so stage A would compare a fault with the fast path.
+    It also needs a flat payload that OpenVMM hosts, which hv's tests don't have: OpenVMM hosts only the Linux
+    children, and `child-payload` runs through hv-testvmm.
+11. **One bit or two.** (a) The MSRs and lazy EOI form one fast path, turned on once lazy EOI is in. (b) Lazy EOI
+    gets a later bit of its own. *Recommended: (a).* In x2APIC mode, Linux uses only the synthetic `EOI`, which costs
+    hv the same exit as the x2APIC EOI register, so the MSRs alone gain a stage B Linux child nothing. And one CPUID
+    recommendation turns on both, so a VMM couldn't recommend one part without the other.
+12. **Where discovery's bit goes.** (a) As for fast path 5: on, then the tests and the fork's opt-in, since
+    `SetMsrPolicy` refuses a fast path that discovery doesn't report. (b) Last, as #2405 lists it, with the tests
+    and the opt-in first, behind a switch for tests only. *Recommended: (a),* which needs no new switch.
+13. **A level-triggered assertion during an armed run.** The VMM can assert a level-triggered interrupt of the
+    armed vector during the run, which sets its TMR bit. (a) The settle's EOI ends the vector without a broadcast,
+    taking the guest's EOI as coming before the assertion; the level-triggered interrupt's own EOI broadcasts later.
+    (b) The settle broadcasts as the vLAPIC's EOI would then, and reports `X64_APIC_EOI` before the next entry,
+    which needs a pending broadcast saved with the VP. *Recommended: (a).* The guest can't observe the order without
+    an exit, and (a) adds no VP state.
+
 ### The other fast paths
 
-They come one at a time, each with its own design:
+The SynIC's comes next, with its own design (#2406):
 
 | Fast path | Synthetic MSRs | State that moves into hv | Depends on |
 |---|---|---|---|
-| APIC EOI, ICR, and TPR MSRs, the APIC timer's frequency, and the VP assist page's lazy EOI | `EOI`, `ICR`, `TPR`, `APIC_FREQUENCY`, `VP_ASSIST_PAGE` | The assist page's address | `vlapic-hv` |
 | Synthetic timers and the SynIC | `SCONTROL` to `EOM`, `SINT0` to `SINT15`, and the timers' | The SynIC's registers and the timers' state | `vlapic-hv` |
 
 Once the SynIC's message slots are hv's, the VMM can't write VMBus's messages into them itself: it posts them, and
@@ -439,6 +683,7 @@ signals its events, through new root calls, as `virt_mshv` does with the Microso
 ## Open points
 
 - The designs of the later fast paths: the SynIC's root calls (`hyperv-enlightenments`, step 2).
+- Fast path 6's [design questions](#design-questions), for the owner (#2405).
 - The stage B contract between hv and `virt_hv` ([vLAPIC](vlapic.md#open-points)), which the APIC, IPI, and SynIC
   fast paths build on (`vlapic-hv`).
 

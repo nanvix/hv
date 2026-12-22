@@ -19,6 +19,11 @@ name = "whpx-wrong-reads"
 test = false
 bench = false
 
+# CI runs the dev build, for its overflow checks. Unoptimized, it takes 20 seconds to fill the data
+# pages under TCG.
+[profile.dev]
+opt-level = 1
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

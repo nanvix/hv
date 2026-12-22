@@ -212,10 +212,90 @@ fn a_slot_without_an_apic_side_serves_no_access() {
         Access::Write(0x808),
         Access::Cr8Read,
         Access::Cr8Write,
+        Access::PageRead(0x8),
+        Access::PageWrite(0x8),
     ] {
         assert_eq!(apply_to(&lock, access, 0), Outcome::Gone);
     }
     let handle = lock.acquire_read();
     assert!(handle.borrow().local.is_none());
     handle.release_read();
+}
+
+#[test]
+fn the_xapic_page_serves_32_bit_registers_in_xapic_mode() {
+    let mut v = Vlapic::power_up(3, false);
+    let written = Outcome::Written(Effect::None);
+    // SVR, then the TPR, of which a store's low 32 bits count.
+    assert_eq!(serve(&mut v, Access::PageWrite(0xf), 0x1ff, 39), written);
+    assert_eq!(
+        serve(&mut v, Access::PageWrite(0x8), 0xffff_ffff_0000_0090, 39),
+        written
+    );
+    assert_eq!(
+        serve(&mut v, Access::PageRead(0x8), 0, 39),
+        Outcome::Read(0x90)
+    );
+    assert_eq!(serve(&mut v, Access::Cr8Read, 0, 39), Outcome::Read(9));
+    // The xAPIC ID is bits 31:24 of the ID register.
+    assert_eq!(
+        serve(&mut v, Access::PageRead(0x2), 0, 39),
+        Outcome::Read(3 << 24)
+    );
+    // A reserved offset reads 0 and ignores a store.
+    assert_eq!(
+        serve(&mut v, Access::PageRead(0x0), 0, 39),
+        Outcome::Read(0)
+    );
+    assert_eq!(serve(&mut v, Access::PageWrite(0x0), 0x1234, 39), written);
+    assert_eq!(
+        serve(&mut v, Access::PageRead(0x28), 0, 39),
+        Outcome::Read(0)
+    );
+}
+
+#[test]
+fn the_xapic_page_is_unclaimed_outside_xapic_mode() {
+    let lock = lock(Some(Local::power_up(1)));
+    let written = Outcome::Written(Effect::None);
+    assert_eq!(
+        apply_to(&lock, Access::Write(IA32_APIC_BASE), 0xfee0_0c00),
+        written
+    );
+    assert_eq!(
+        apply_to(&lock, Access::PageRead(0x2), 0),
+        Outcome::Unclaimed
+    );
+    assert_eq!(
+        apply_to(&lock, Access::PageWrite(0x8), 0x90),
+        Outcome::Unclaimed
+    );
+    assert_eq!(apply_to(&lock, Access::Cr8Read, 0), Outcome::Read(0));
+    // Globally disabled, the APIC has no page either.
+    assert_eq!(
+        apply_to(&lock, Access::Write(IA32_APIC_BASE), 0xfee0_0000),
+        written
+    );
+    assert_eq!(
+        apply_to(&lock, Access::PageRead(0x2), 0),
+        Outcome::Unclaimed
+    );
+}
+
+#[test]
+fn an_xapic_icr_write_records_the_send_error_before_any_receiver_is_visited() {
+    let lock = lock(Some(Local::power_up(0)));
+    let write = |index, v| apply_to(&lock, Access::PageWrite(index), v);
+    let read = |index| apply_to(&lock, Access::PageRead(index), 0);
+    assert_eq!(write(0xf, 0x1ff), Outcome::Written(Effect::None));
+    assert_eq!(write(0x37, 0xfe), Outcome::Written(Effect::None));
+
+    // VP 1 is absent, and a fixed send of vector 5 is illegal. The ICR's high half holds the
+    // destination, in bits 63:56 of the IPI's ICR value.
+    assert_eq!(write(0x31, 1 << 24), Outcome::Written(Effect::None));
+    let icr = (1_u64 << 56) | 5;
+    assert_eq!(write(0x30, 5), Outcome::Written(Effect::Ipi(icr)));
+    assert_eq!(read(0x27), Outcome::Read(1 << 30));
+    assert_eq!(write(0x28, 0), Outcome::Written(Effect::None));
+    assert_eq!(read(0x28), Outcome::Read(0x20));
 }

@@ -595,23 +595,19 @@ impl Vlapic {
 
     /// A write of `value` to index `i` of the xAPIC page: `None` outside xAPIC mode, where the
     /// page isn't the APIC's, and then nothing changes; otherwise the write's effect. A write that
-    /// changes the timer mode disarms the timer.
+    /// changes the timer mode disarms the timer, and one that records an error raises the error
+    /// interrupt.
     pub fn xapic_write(&mut self, i: u64, value: u32) -> (r: Option<Effect>)
         ensures
             r is None <==> !page_interface(apic_mode(old(self)@.0)),
             r is None ==> final(self)@ == old(self)@,
             final(self)@.0 == old(self)@.0,
-            r matches Some(e) ==> match xapic_reg(VERSION, i) {
-                Some(reg) => write_allows(
-                    old(self)@.1,
-                    final(self)@.1,
-                    reg,
-                    false,
-                    value as u64,
-                    e@,
-                ),
-                None => reserved_access_allows(old(self)@.1, final(self)@.1) && e is None,
-            },
+            r matches Some(e) ==> exists|mid: Apic|
+                #![trigger error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)]
+                match xapic_reg(VERSION, i) {
+                    Some(reg) => write_allows(old(self)@.1, mid, reg, false, value as u64, e@),
+                    None => reserved_access_allows(old(self)@.1, mid) && e is None,
+                } && error_allows(old(self)@.1.ints.errors, mid, final(self)@.1),
             final(self)@.2 == deadline_after(old(self)@.1, final(self)@.1, old(self)@.2),
     {
         proof {
@@ -619,8 +615,15 @@ impl Vlapic {
         }
         if self.base & EN != 0 && self.base & EXTD == 0 {
             let before = self.regs.timer_mode();
+            let errors = self.regs.errors();
             let r = self.regs.xapic_write(i, value);
+            let ghost mid = self.regs@;
+            self.regs.raise_error(errors);
             self.track_timer_mode(before);
+            assert(match xapic_reg(VERSION, i) {
+                Some(reg) => write_allows(old(self)@.1, mid, reg, false, value as u64, r@),
+                None => reserved_access_allows(old(self)@.1, mid) && r is None,
+            } && error_allows(old(self)@.1.ints.errors, mid, self@.1));
             Some(r)
         } else {
             None

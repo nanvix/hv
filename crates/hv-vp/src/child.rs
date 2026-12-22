@@ -490,8 +490,9 @@ pub struct Accessed<B> {
 
 impl<B: ControlBlock> Accessed<B> {
     /// The access is hv-spec's `Exit::Apic` on the VP's model (`Record::view_b`), through
-    /// `switch::stage_b::access::lemma_access_b`: its entries are its lock's history's, one write
-    /// for a write and none otherwise, and the vLAPIC took the access as
+    /// `switch::stage_b::access::lemma_access_b`: an access to an APIC MSR or to CR8, not yet to the
+    /// xAPIC page (#2066); its entries are its lock's history's, one write for a write and none
+    /// otherwise, and the vLAPIC took the access as
     /// `apic::access::spec::applies` says, from the side that the hold found, with EDX:EAX as a
     /// WRMSR's value, or the MOV's register as a MOV to CR8's (`spec::source`), and with the width
     /// of the record's CPUID limits, capped at 63; a slot that holds no APIC side gives
@@ -502,6 +503,7 @@ impl<B: ControlBlock> Accessed<B> {
         &&& self.left.instance_id() == self.inst
         &&& self.access matches Access::Read(msr) ==> spec_apic_msr(msr)
         &&& self.access matches Access::Write(msr) ==> spec_apic_msr(msr)
+        &&& !(self.access is PageRead || self.access is PageWrite)
         &&& self.operand == if self.access is Cr8Write {
             spec::source(g, self.gpr)
         } else {
@@ -1769,6 +1771,7 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
             &&& gpr < 16
             &&& access matches Access::Read(msr) ==> spec_apic_msr(msr)
             &&& access matches Access::Write(msr) ==> spec_apic_msr(msr)
+            &&& !(access is PageRead || access is PageWrite)
         },
 {
     match exit {
@@ -1807,6 +1810,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         gpr < 16,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
+        !(access is PageRead || access is PageWrite),
     ensures
         *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
         final(rec).block.placement() == old(rec).block.placement(),
