@@ -2,16 +2,17 @@
 // Licensed under the MIT License.
 
 //! What a stage B VP's accesses to its vLAPIC do once they exited to hv (hv-spec's `Exit::Apic`):
-//! a RDMSR or a WRMSR of one of the APIC's MSRs (`switch::spec::apic_msr`), or a MOV from or to
-//! CR8 (docs/architecture/vlapic.md, "Running a stage B VP"). hv serves each from the VP's vLAPIC
-//! under the slot's lock (`apic`'s rules), a read under a read hold and a write under a write hold,
-//! and completes the instruction, raises #GP, or ends the run for an EOI broadcast after it
-//! releases the lock.
+//! a RDMSR or a WRMSR of one of the APIC's MSRs (`switch::spec::apic_msr`), a MOV from or to
+//! CR8, or a 4-byte MOV from or to a register of its xAPIC page (docs/architecture/vlapic.md,
+//! "Running a stage B VP"). hv serves each from the VP's vLAPIC under the slot's lock (`apic`'s
+//! rules), a read under a read hold and a write under a write hold, and completes the instruction,
+//! raises #GP, or ends the run for an EOI broadcast after it releases the lock. Outside xAPIC mode,
+//! the xAPIC page isn't the APIC's, and its accesses are the VMM's (`Outcome::Unclaimed`).
 //!
 //! An access makes one write of the VP's APIC history if the vLAPIC takes it as a write, where
 //! the model's `Exit::Apic` step linearizes, and none otherwise: a read's hold only reads, a fault
-//! changes nothing, and a hold that finds no APIC side, which a dispatch never does (`apic`),
-//! leaves it so, and the run ends as hv's own return (hv-spec's `Exit::Yield`).
+//! or an unclaimed access changes nothing, and a hold that finds no APIC side, which a dispatch
+//! never does (`apic`), leaves it so, and the run ends as hv's own return (hv-spec's `Exit::Yield`).
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -23,6 +24,10 @@ mod tests;
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
+#[cfg(verus_only)]
+use hv_hwspec::lapic::mode::page_interface;
+#[cfg(verus_only)]
+use hv_hwspec::msr::apic_mode;
 #[cfg(verus_only)]
 use hv_spec::exit::{apic_allows, apic_events};
 use hv_spec::prim::VpRef;
@@ -68,6 +73,10 @@ pub enum Access {
     Cr8Read,
     /// MOV to CR8.
     Cr8Write,
+    /// A 4-byte MOV from register `index` of the xAPIC page, at offset `16 * index`.
+    PageRead(u64),
+    /// A 4-byte MOV to register `index` of the xAPIC page.
+    PageWrite(u64),
 }
 
 /// What the vLAPIC made of an access (hv-spec's `ApicResult`, with the vLAPIC's state after it).
@@ -88,17 +97,23 @@ pub enum Outcome {
     /// the run ends as hv's own return, with the VP as it was, to execute the access again at its
     /// next dispatch.
     Gone,
+    /// An access to the xAPIC page outside xAPIC mode, where the page isn't the APIC's (hv-hwspec's
+    /// `mode::page_interface`): nothing changed, and the access is the VMM's, as the nested fault
+    /// that it is.
+    Unclaimed,
 }
 
-/// Serves read `access`, a RDMSR or a MOV from CR8, from `vlapic`, which a read leaves as it is,
-/// whatever the VP's physical-address width and whatever a write's value would be.
+/// Serves read `access`, a RDMSR, a MOV from CR8 or a load from the xAPIC page, from `vlapic`,
+/// which a read leaves as it is, whatever the VP's physical-address width and whatever a write's
+/// value would be. A load outside xAPIC mode is `Outcome::Unclaimed`.
 pub fn read(vlapic: &Vlapic, access: Access) -> (o: Outcome)
     requires
-        access is Read || access is Cr8Read,
+        access is Read || access is Cr8Read || access is PageRead,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
     ensures
-        o is Read || o is Fault,
-        forall|width: nat, operand: u64| #[trigger]
+        o is Read || o is Fault || o is Unclaimed,
+        o is Unclaimed <==> access is PageRead && !page_interface(apic_mode(vlapic@.0)),
+        !(o is Unclaimed) ==> forall|width: nat, operand: u64| #[trigger]
             apic_allows(
                 vlapic@.1,
                 vlapic@.0,
@@ -109,6 +124,12 @@ pub fn read(vlapic: &Vlapic, access: Access) -> (o: Outcome)
                 result_of(o, vlapic@.0, vlapic@.1, vlapic@.2),
             ),
 {
+    if let Access::PageRead(index) = access {
+        return match vlapic.xapic_read(index) {
+            Some(value) => Outcome::Read(value as u64),
+            None => Outcome::Unclaimed,
+        };
+    }
     match access {
         Access::Read(msr) => if msr == IA32_APIC_BASE {
             Outcome::Read(vlapic.apic_base())
@@ -124,9 +145,10 @@ pub fn read(vlapic: &Vlapic, access: Access) -> (o: Outcome)
     }
 }
 
-/// Serves `access` from `vlapic`, where `operand` is a write's value (EDX:EAX, or the register of a
-/// MOV to CR8) and `maxphyaddr` the VP's physical-address width, as hv-spec's `exit::apic_allows`
-/// allows it. A read and a fault leave the vLAPIC as it was.
+/// Serves `access` from `vlapic`, where `operand` is a write's value (EDX:EAX, the register of a
+/// MOV to CR8, or a store's register or immediate) and `maxphyaddr` the VP's physical-address
+/// width, as hv-spec's `exit::apic_allows` allows it. A read, a fault and an access to the xAPIC
+/// page outside xAPIC mode (`Outcome::Unclaimed`) leave the vLAPIC as it was.
 pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64) -> (o: Outcome)
     requires
         maxphyaddr < 64,
@@ -134,8 +156,11 @@ pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64)
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
     ensures
         !(o is Gone),
-        o is Fault || o is Read ==> final(vlapic)@ == old(vlapic)@,
-        apic_allows(
+        o is Fault || o is Read || o is Unclaimed ==> final(vlapic)@ == old(vlapic)@,
+        o is Unclaimed <==> (access is PageRead || access is PageWrite) && !page_interface(
+            apic_mode(old(vlapic)@.0),
+        ),
+        !(o is Unclaimed) ==> apic_allows(
             old(vlapic)@.1,
             old(vlapic)@.0,
             old(vlapic)@.2,
@@ -176,6 +201,29 @@ pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64)
         } else {
             Outcome::Fault
         },
+        Access::PageWrite(index) => {
+            let ghost pre = vlapic@;
+            match vlapic.xapic_write(index, operand as u32) {
+                Some(effect) => {
+                    let ghost written = vlapic@.1;
+                    if let Effect::Ipi(icr) = effect {
+                        vlapic.send(icr);
+                    }
+                    proof {
+                        proofs::lemma_page_written(
+                            pre.1,
+                            written,
+                            vlapic@.1,
+                            index,
+                            operand,
+                            effect@,
+                        );
+                    }
+                    Outcome::Written(effect)
+                },
+                None => Outcome::Unclaimed,
+            }
+        },
         _ => read(vlapic, access),
     }
 }
@@ -184,11 +232,12 @@ pub fn serve(vlapic: &mut Vlapic, access: Access, operand: u64, maxphyaddr: u64)
 /// `instance`, where `operand` is a write's value and `width` the VP's physical-address width as
 /// hv-spec's `exit::maxphyaddr` has it: its CPUID table's, capped at 63, not the host's. A read
 /// goes under a read hold, and a write under a write hold, which writes the history once if the
-/// vLAPIC takes the write (`spec::applies`), and not if it faults. It returns the outcome, with
-/// the history's entries for the APIC side that the access found, at the hold's linearization
-/// point, and for the one that it left, which are one and the same but after a write. A slot
-/// that holds no APIC side gives `Outcome::Gone`, and the hold changes nothing. `vp` is the VP
-/// whose slot holds `lock` (`LocalPred::vp`): a write's new vectors pend from it.
+/// vLAPIC takes the write (`spec::applies`), and not if it faults or finds the xAPIC page
+/// unclaimed. It returns the outcome, with the history's entries for the APIC side that the access
+/// found, at the hold's linearization point, and for the one that it left, which are one and the
+/// same but after a write. A slot that holds no APIC side gives `Outcome::Gone`, and the hold
+/// changes nothing. `vp` is the VP whose slot holds `lock` (`LocalPred::vp`): a write's new vectors
+/// pend from it.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
 pub fn apply(
@@ -226,7 +275,7 @@ pub fn apply(
         ),
 {
     reveal(applies);
-    if matches!(access, Access::Read(_) | Access::Cr8Read) {
+    if matches!(access, Access::Read(_) | Access::Cr8Read | Access::PageRead(_)) {
         let handle = lock.acquire_read();
         let cell = handle.borrow();
         let tracked found = instance.borrow().observe(cell.clock.borrow());
