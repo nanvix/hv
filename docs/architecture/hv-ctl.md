@@ -171,9 +171,11 @@ sequenceDiagram
     end
 ```
 
-The glue is on `main` (`hv/src/hvctl.rs`), over the decoder, the emulation step, and the device model; the device
-stays out of the root's ACPI view until `hvctl::PRESENTED` is set ([#2068](https://github.com/nanvix/hv/issues/2068)).
-Three cases stay root failures, or #GP, by design:
+The glue is on `main` (`hv/src/hvctl.rs`), over the decoder, the emulation step, and the device model, and the root's
+ACPI view presents the device (`hvctl::PRESENTED`, [#2068](https://github.com/nanvix/hv/issues/2068)): in a
+root-azurelinux run, Linux finds the HVCT bridge on segment 0xffff, enumerates the device, and sizes BAR0. The SSDT
+defines no `_OSC` for the bridge, so Linux's evaluation logs `AE_NOT_FOUND`, and the platform keeps the bridge's PCIe
+features, which a conventional endpoint with no hot-plug, AER or PME doesn't use. Three cases stay root failures, or #GP, by design:
 
 - **An exit that interrupted an event's delivery.** Its access is the delivery's, such as a push to a stack in the
   device's ranges, not the instruction at RIP's, so hv doesn't emulate it, and the root fails.
@@ -257,7 +259,7 @@ When hv raises which entry is the [vLAPIC](vlapic.md)'s contract with `hvdrv`, w
   - that a message that hv sends is a fixed IPI, with the entry's vector, to a root vCPU that the entry names, and
     that hv sends nothing while the entry is masked;
   - the root's ACPI view: its MCFG entry and its SSDT, built from a byte-level specification like the rest of the
-    view (hv-acpi), which hv leaves out until `hvctl::PRESENTED` is set;
+    view (hv-acpi), which hv presents (`hvctl::PRESENTED`);
   - the root's e820 map: the ECAM range reserved and the window left out (hv-boot);
   - the MOV decoder, beside the guest page-table walker (hv-guest), against hv-hwspec's model of MOV's memory forms,
     which the orchestrator approved provisionally on 2026-12-06, pending the owner's review;
@@ -288,15 +290,13 @@ The device uses no configuration port, so it changes nothing in the root's port 
   ([#2097](https://github.com/nanvix/hv/issues/2097)).
 - The parts still to come, once stage B's first cut is in
   ([#2050](https://github.com/nanvix/hv/issues/2050)):
-  - setting `hvctl::PRESENTED`, which puts the device in the root's ACPI view, once a root run shows Linux probing
-    it ([#2068](https://github.com/nanvix/hv/issues/2068)); the glue that routes the root's faults at the device's
-    ranges to the model, fetches the instruction, sends the delivery's IPIs, and installs the model is on `main`,
-    with `hvctl::raise`, which nothing calls until the vLAPIC's wake-ups land (`vlapic-hv`);
+  - callers of `hvctl::raise`, which nothing calls until the vLAPIC's wake-ups land (`vlapic-hv`);
   - `hvdrv`'s driver: BAR0 mapped in place, Bus Master Enable set (`pci_set_master`), without which every message
     stays pending, and N MSI-X vectors that Linux doesn't manage, entry k aimed at root CPU k (`hvdrv-module`);
   - T3's documentation (`spec-model`).
 
   The verified device model, the frames from hv's boot pool with hvloader's reserve and the step that omits the
   register window from the e820 map and its EFI mirror, the root's ACPI view's MCFG entry and SSDT
-  ([#2067](https://github.com/nanvix/hv/issues/2067)), and the MOV decoder are on `main`.
+  ([#2067](https://github.com/nanvix/hv/issues/2067)), the MOV decoder, and the glue, with the device in the root's
+  ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), are on `main`.
 - The stage B rules for when hv raises which entry (`vlapic-hv`).
