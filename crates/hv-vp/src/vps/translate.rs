@@ -66,10 +66,12 @@ pub trait ChildMemory: RawReader {
     /// The child's address space.
     spec fn aspace(&self) -> Map<Gfn, GuestMapping>;
 
-    /// The walk can read a word exactly where the child's address space lets the child read it.
+    /// The walk can read a word exactly where the child's address space lets the child read it,
+    /// which holds still while the walk reads.
     proof fn lemma_readable(&self, gpa: u64)
         ensures
             self.readable(gpa) == translate::readable(self.aspace(), gpa as nat),
+            self.stable(),
     ;
 
     /// Whether the child's address space maps the guest frame that holds `gpa`.
@@ -250,6 +252,7 @@ pub fn translate_gva<G: ChildMemory>(
     let mut memo = Memo::new();
     proof {
         proofs::lemma_pae(*vp);
+        mem.lemma_readable(0);
     }
     let pdptes = if pae {
         match load_pdptes(mem, &mut memo, vp.cr3) {
@@ -431,6 +434,7 @@ fn unreadable<G: ChildMemory>(mem: &G, gpa: u64) -> (code: u32)
 /// the walk reads them again.
 fn load_pdptes<R: RawReader>(raw: &R, memo: &mut Memo, cr3: u64) -> (r: Result<[u64; 4], u64>)
     requires
+        raw.stable(),
         old(memo).wf(),
         old(memo).agrees(raw),
         old(memo).spec_len() == 0,
@@ -456,6 +460,7 @@ fn load_pdptes<R: RawReader>(raw: &R, memo: &mut Memo, cr3: u64) -> (r: Result<[
     while k < 4
         invariant
             k <= 4,
+            raw.stable(),
             base == cr3 & 0xffff_ffe0,
             memo.wf(),
             memo.agrees(raw),

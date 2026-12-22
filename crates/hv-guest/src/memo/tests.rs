@@ -120,6 +120,70 @@ fn the_walks_of_a_call_see_one_memory() {
     );
 }
 
+const INSN: [u8; 15] = [
+    0x48, 0x8b, 0x84, 0x24, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0,
+];
+
+/// [`four_level`] with linear page 6 mapped to guest frame 0x9a too, and [`INSN`] at linear
+/// address 0x5ffa, across the two pages.
+fn crossing() -> (Racy, Features, Regs) {
+    let (mut raw, features, regs) = four_level();
+    let mut word = |gpa: u64, bytes: [u8; 8]| raw.words.insert(gpa, u64::from_le_bytes(bytes));
+    word(0x4030, 0x9a_007u64.to_le_bytes());
+    let i = INSN;
+    word(0x99ff8, [0, 0, i[0], i[1], i[2], i[3], i[4], i[5]]);
+    word(
+        0x9a000,
+        [i[6], i[7], i[8], i[9], i[10], i[11], i[12], i[13]],
+    );
+    word(0x9a008, [i[14], 0, 0, 0, 0, 0, 0, 0]);
+    (raw, features, regs)
+}
+
+const LONG: CodeSegment = CodeSegment {
+    base: 0,
+    limit: 0,
+    long: true,
+    default_big: false,
+};
+
+#[test]
+fn a_fetch_through_a_memo_reads_each_word_once() {
+    let (raw, features, regs) = crossing();
+    let mut memo = Memo::new();
+    let r = fetch(&raw, &mut memo, &features, &regs, &LONG, 0x5ffa, false);
+    assert_eq!(r.len, MAX_INSTRUCTION_LEN);
+    assert_eq!(r.bytes, INSN);
+    // The fetch walks each page and reads each word again, from the memo; a second read through
+    // `raw` would have returned garbage.
+    assert_eq!(
+        raw.reads(),
+        [
+            (0x1000, 1),
+            (0x2000, 1),
+            (0x3000, 1),
+            (0x4028, 1),
+            (0x4030, 1),
+            (0x99ff8, 1),
+            (0x9a000, 1),
+            (0x9a008, 1),
+        ]
+        .into()
+    );
+}
+
+#[test]
+fn a_fetch_through_a_memo_ends_at_a_word_that_cant_be_read() {
+    let (mut raw, features, regs) = crossing();
+    raw.unreadable.insert(0x9a000);
+    let mut memo = Memo::new();
+    let r = fetch(&raw, &mut memo, &features, &regs, &LONG, 0x5ffa, false);
+    assert_eq!(r.len, 6);
+    assert_eq!(r.bytes[..6], INSN[..6]);
+    assert!(memo.holds(0x9a000) && memo.read_u64(0x9a000).is_none());
+    assert!(!raw.reads().contains_key(&0x9a008));
+}
+
 #[test]
 fn a_walk_reports_a_word_that_cant_be_read() {
     let (mut raw, features, regs) = four_level();

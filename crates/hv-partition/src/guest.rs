@@ -68,6 +68,11 @@ impl<'a, A: AddressSpace, R: HostRam> RawReader for SpaceMemory<'a, A, R> {
         &&& self.space().view()[gpa as nat / 4096].frame < 0x100_0000_0000
     }
 
+    /// The space holds still while the walk reads it, since the caller holds it.
+    open spec fn stable(&self) -> bool {
+        true
+    }
+
     /// The word at the host address that the space translates `gpa` to, where it can be read.
     fn read(&self, gpa: u64) -> (value: Option<u64>) {
         proof {
