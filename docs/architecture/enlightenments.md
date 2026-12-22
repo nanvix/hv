@@ -639,9 +639,11 @@ on the SynIC: the host posts its messages into the guest's slots and signals its
 
 In stage B today, `hv1`, OpenVMM's emulator, keeps the SynIC and the timers in the VMM. hv forwards every one of
 their MSRs, and `hv1` writes the pages itself and raises each vector through `AssertInterrupt`, without auto-EOI
-([vLAPIC](vlapic.md#the-contract-with-the-vmm)). So a timer tick costs exits to the VMM: the re-arm's
-`STIMER0_COUNT` write and the `EOM` after each message. The UEFI firmware ticks on the synthetic timers, and Linux
-uses them as its clockevent device under the HV#1 interface ([performance](../perf.md#results)). This fast path
+([vLAPIC](vlapic.md#the-contract-with-the-vmm)). So each timer tick costs the VMM's own expiry and
+`AssertInterrupt`, plus exits that depend on the timer's mode: a one-shot timer's re-arm writes its count, which a
+periodic one doesn't, and a message whose slot was full makes the guest write `EOM`, which neither direct mode nor a
+free slot needs. Linux uses one-shot timers, in direct mode where the VMM offers it, as its clockevent device under
+the HV#1 interface, and the UEFI firmware ticks on them too ([performance](../perf.md#results)). This fast path
 moves the SynIC and the timers into hv, so those accesses and the timers' expiry stay in hv.
 
 #### What hv-abi gets
