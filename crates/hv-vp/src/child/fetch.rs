@@ -11,9 +11,10 @@
 //! (`pae_mode`): VMX walks through the PDPTEs that it loaded at CR3's last write, which v0 doesn't
 //! keep, and DispatchVp never enters a VP in that mode (`dispatch::pae_paging`, a v0 restriction).
 //!
-//! The bytes stop at the first one that hv can't fetch, and the partition's other VPs may write
-//! them meanwhile: they're an instruction that the VP could have run, not necessarily the one that
-//! exited.
+//! The result is an unvalidated byte prefix, not an instruction: it stops at the first byte that hv
+//! can't fetch, possibly mid-instruction; the reader doesn't check the nested execute right; and
+//! the partition's other VPs may write the bytes meanwhile, so they can mix moments. The caller
+//! decodes them and checks the decoded access against the exit.
 
 #[cfg(verus_keep_ghost)]
 use hv_guest::fetch::MAX_INSTRUCTION_LEN;
@@ -33,7 +34,7 @@ mod tests;
 
 verus! {
 
-/// The bytes of the instruction at the CS:RIP of the guest in `block`'s view, as hv-guest fetches
+/// Up to 15 bytes at the CS:RIP of the guest in `block`'s view, as hv-guest fetches
 /// them on a processor with `features`: for an instruction fetch at the view's CPL, through the
 /// guest's segmentation and paging, over `mem`.
 pub fn fetch<B: ControlBlock, M: GpaReader>(block: &B, mem: &M, features: &Features) -> (r: Fetched)

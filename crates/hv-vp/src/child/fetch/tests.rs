@@ -168,4 +168,9 @@ fn pae_mode_is_the_processor_s_or_the_walker_s() {
     // Without CR4.PAE, it's 32-bit paging.
     b.set_reg(Reg::Cr4, 0);
     assert!(!pae_mode(&b));
+    // CR4.PAE without CR0.PG is no paging, which a VP can set before it enables paging.
+    b.set_reg(Reg::Cr0, 0x11);
+    b.set_reg(Reg::Cr4, 0x20);
+    b.set_reg(Reg::Efer, 0);
+    assert!(!pae_mode(&b));
 }
