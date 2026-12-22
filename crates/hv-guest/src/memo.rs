@@ -6,16 +6,21 @@
 //! Other processors may change a child's memory while hv reads it, so two reads of one word can
 //! return two values, and a walk that read both would follow no memory at all. A [`Memo`] reads
 //! each word once, through a [`RawReader`] that promises nothing about values, and answers every
-//! later read of the word from what it read. The walks of one call therefore all see one memory,
-//! the memo's, and the walker's proofs hold of it, whatever the child changes meanwhile.
+//! later read of the word from what it read, readable or not. The walks of one call therefore all
+//! see one memory, the memo's, and so does an instruction fetch through it ([`fetch`]); the
+//! walker's proofs hold of it, whatever the child changes meanwhile.
 
 use vstd::prelude::*;
 
+use crate::bits::{bit, mask};
+use crate::fetch::{CodeSegment, Fetched, MAX_INSTRUCTION_LEN, byte_linear_addr};
 use crate::memory::GpaReader;
 use crate::regs::{Features, Regs};
 use crate::translate::{self, Mapping};
-use crate::translation::Fault;
+use crate::translation::{Fault, PageSize};
 
+#[cfg(verus_only)]
+use crate::fetch::spec::{fetched, walk_blocked};
 #[cfg(verus_only)]
 use crate::translate::proofs::{
     lemma_linear_reads_aligned, lemma_linear_reads_grow, lemma_linear_set, linear_set,
@@ -37,17 +42,24 @@ mod tests;
 verus! {
 
 /// Guest memory as hv reads it, one 8-byte word at a time, with no promise about the values:
-/// another processor may change a word between two reads of it.
+/// another processor may change a word between two reads of it. Its readability may change too,
+/// for a live read that an unmap can race: then the reader isn't [`stable`](RawReader::stable), and
+/// a memo takes a word's readability, like its value, from its one read.
 pub trait RawReader {
-    /// Whether the 8 bytes at the 8-byte-aligned guest-physical address `gpa` can be read.
+    /// Whether the 8 bytes at the 8-byte-aligned guest-physical address `gpa` can be read, for a
+    /// stable reader.
     spec fn readable(&self, gpa: u64) -> bool;
+
+    /// Whether a word's readability holds still while hv reads, as under a lock that keeps the
+    /// child's address space: then a read succeeds exactly where the word is readable.
+    spec fn stable(&self) -> bool;
 
     /// Reads the 8 bytes at `gpa`, which is 8-byte aligned.
     fn read(&self, gpa: u64) -> (value: Option<u64>)
         requires
             gpa & 7 == 0,
         ensures
-            value is Some <==> self.readable(gpa),
+            self.stable() ==> (value is Some <==> self.readable(gpa)),
     ;
 }
 
@@ -161,10 +173,13 @@ impl Memo {
         self.len = n + 1;
         proof {
             proofs::lemma_append(old_memo, *self, gpa);
-            assert forall|g: u64| #[trigger] self.entry(g) is Some implies (self.entry(g)->0 is Some
-                <==> raw.readable(g)) by {
-                if g != gpa {
-                    assert(old_memo.entry(g) is Some);
+            if raw.stable() {
+                assert forall|g: u64| #[trigger] self.entry(g) is Some implies (self.entry(
+                    g,
+                )->0 is Some <==> raw.readable(g)) by {
+                    if g != gpa {
+                        assert(old_memo.entry(g) is Some);
+                    }
                 }
             }
             assert forall|g: u64| g != gpa implies #[trigger] self.entry(g) == old_memo.entry(
@@ -240,7 +255,7 @@ pub fn walk<R: RawReader>(
         ),
         r matches Err(Fault::Unreadable(gpa)) ==> (old(memo).spec_len() + 5 <= MEMO_WORDS ==> {
             &&& final(memo).entry(gpa) == Some(None::<u64>)
-            &&& !raw.readable(gpa)
+            &&& raw.stable() ==> !raw.readable(gpa)
         }),
         !(r matches Err(Fault::Unreadable(_))) ==> forall|gpa: u64| #[trigger]
             linear_reads(final(memo).mem(), features@, regs@, la, gpa) ==> final(memo).readable(
@@ -313,6 +328,140 @@ pub fn walk<R: RawReader>(
 impl Default for Memo {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Fetches up to 15 bytes of the instruction at `rip` in `cs` as [`crate::fetch::fetch`] does, but
+/// through `memo`. It first loads into the memo, through `raw`, the words that the fetch reads (the
+/// walks of the instruction's pages and the words that hold its bytes, each once), and then
+/// fetches from the memo alone. The bytes are therefore the model's for one memory, the memo's,
+/// whatever another processor changes meanwhile. A fetch reads at most 13 words, 2 walks' and 3 of
+/// bytes, so a new memo holds them all; a full one would end the bytes at a word it doesn't hold.
+pub fn fetch<R: RawReader>(
+    raw: &R,
+    memo: &mut Memo,
+    features: &Features,
+    regs: &Regs,
+    cs: &CodeSegment,
+    rip: u64,
+    cpl3: bool,
+) -> (r: Fetched)
+    requires
+        features.wf(),
+        old(memo).wf(),
+        old(memo).agrees(raw),
+    ensures
+        final(memo).wf(),
+        final(memo).agrees(raw),
+        final(memo).extends(&*old(memo)),
+        r.len <= MAX_INSTRUCTION_LEN,
+        forall|i: int|
+            0 <= i < r.len ==> #[trigger] fetched(
+                &*final(memo),
+                features@,
+                regs@,
+                cs@,
+                rip,
+                cpl3,
+                i,
+            ) == Some(r.bytes@[i]),
+        forall|i: int| r.len <= i < MAX_INSTRUCTION_LEN ==> r.bytes@[i] == 0,
+        r.len < MAX_INSTRUCTION_LEN ==> fetched(
+            &*final(memo),
+            features@,
+            regs@,
+            cs@,
+            rip,
+            cpl3,
+            r.len as int,
+        ) is None || walk_blocked(&*final(memo), features@, regs@, cs@, rip, r.len as int),
+{
+    load_instruction(raw, memo, features, regs, cs, rip);
+    crate::fetch::fetch(&*memo, features, regs, cs, rip, cpl3)
+}
+
+/// Loads into `memo`, through `raw`, the words that a fetch of the instruction at `rip` in `cs`
+/// reads: for each of its bytes in turn, the walk of the byte's page, once per page, and the word
+/// that holds the byte, until a byte whose address or walk fails. It loads a byte's word whether or
+/// not the fetch may execute it; the fetch checks that.
+fn load_instruction<R: RawReader>(
+    raw: &R,
+    memo: &mut Memo,
+    features: &Features,
+    regs: &Regs,
+    cs: &CodeSegment,
+    rip: u64,
+)
+    requires
+        features.wf(),
+        old(memo).wf(),
+        old(memo).agrees(raw),
+    ensures
+        final(memo).wf(),
+        final(memo).agrees(raw),
+        final(memo).extends(&*old(memo)),
+{
+    let paging = bit(regs.cr0, 31);
+    let mut walked: Option<(u64, u64, PageSize)> = None;
+    let mut i: usize = 0;
+    while i < MAX_INSTRUCTION_LEN
+        invariant
+            features.wf(),
+            memo.wf(),
+            memo.agrees(raw),
+            memo.extends(&*old(memo)),
+        decreases MAX_INSTRUCTION_LEN - i,
+    {
+        let la = match byte_linear_addr(regs, cs, rip, i as u64) {
+            Some(la) => la,
+            None => return,
+        };
+        let gpa = if !paging {
+            la & mask(31, 0)
+        } else {
+            let hit = match walked {
+                Some((page, frame, size)) => if page == la >> 12 {
+                    Some((frame, size))
+                } else {
+                    None
+                },
+                None => None,
+            };
+            let (frame, size) = match hit {
+                Some(hit) => hit,
+                None => {
+                    let ghost before = *memo;
+                    let r = walk(raw, memo, features, regs, la);
+                    proof {
+                        proofs::lemma_extends_trans(*old(memo), before, *memo);
+                    }
+                    match r {
+                        Ok(Mapping::Paged(t)) => {
+                            walked = Some((la >> 12, t.page, t.size));
+                            (t.page, t.size)
+                        },
+                        _ => return,
+                    }
+                },
+            };
+            frame | (la & mask(size.shift() - 1, 0))
+        };
+        let ghost before = *memo;
+        let word = gpa & !7u64;
+        assert(word & 7 == 0) by (bit_vector)
+            requires
+                word == gpa & !7u64,
+        ;
+        if memo.load(raw, word).is_none() {
+            proof {
+                proofs::lemma_extends_trans(*old(memo), before, *memo);
+            }
+            return;
+        }
+        proof {
+            proofs::lemma_extends_trans(*old(memo), before, *memo);
+        }
+        i += 1;
     }
 }
 

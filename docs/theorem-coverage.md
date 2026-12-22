@@ -813,13 +813,16 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   calls' adapter, which hands their reps to the table with the statuses that hv-spec's explanations name (#611),
   hypercall-core. hv-hwspec defines the words that each guest page walk reads (#1091), and the walker never fills
   a memo that has room for a walk's five words, so an unreadable word that TranslateGva reports is one that it read
-  (#1100), guest-pt-walker. A walk reads at most one word that holds 0 (#1140), and a walk that reports no
-  unreadable word read only words that the child could read (#1194), vp-regs, as TranslateGva's result needs. The
-  diagnostics calls proved one call per function, with encoders for the counters, so that the dispatcher's proof
-  stays within its budget as hv-spec's state grows (#1113), hypercall-core. The table's counters for Stats (#674) and
-  its drain of the root domain's DMA faults (#775), with hv-iommu's side, which takes the units' fault reports one at
-  a time (#778, vtd-iommu). Stats' exits scope and frame census, in the model (#949 and #1063, hv-abi-v0, which
-  #1108 carried) and served by the dispatcher (#1108), with the table's census for the glue (#1123), hypercall-core.
+  (#1100), guest-pt-walker. An instruction fetch through a memo returns the fetch model's bytes for the memo's
+  memory, which reads each word once, and a memo takes a live reader's readability, which an unmap can race, from
+  that read too (#2066), guest-pt-walker. A walk reads at most one word that holds 0 (#1140), and a walk that
+  reports no unreadable word read only words that the child could read (#1194), vp-regs, as TranslateGva's result
+  needs. The diagnostics calls proved one call per function, with encoders for the counters, so that the
+  dispatcher's proof stays within its budget as hv-spec's state grows (#1113), hypercall-core. The table's counters
+  for Stats (#674) and its drain of the root domain's DMA faults (#775), with hv-iommu's side, which takes the units'
+  fault reports one at a time (#778, vtd-iommu). Stats' exits scope and frame census, in the model (#949 and #1063,
+  hv-abi-v0, which #1108 carried) and served by the dispatcher (#1108), with the table's census for the glue (#1123),
+  hypercall-core.
   The dispatcher's decoding of CreateVp, AssertInterrupt, and SetMsrPolicy, with its forwarders and the Stats counts
   fitted to the VP calls (#675, #676), and of SetVpCpuid and GetSupportedCpuid (#683), hypercall-core. hv-vp's
   run-owner protocol for the children's VPs, their slots, and their directory (#593, #595, #596), and its run of a
