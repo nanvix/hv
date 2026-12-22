@@ -26,6 +26,7 @@ void hvdrv_local_irq_enable(void);
 void hvdrv_xfer_to_guest_mode_prepare(void);
 bool hvdrv_xfer_to_guest_mode_work_pending(void);
 void hvdrv_init_waitqueue_head(struct wait_queue_head *wq_head);
+void hvdrv_init_sleepers(struct wait_queue_head *wq_head);
 
 unsigned long hvdrv_page_to_pfn(struct page *page)
 {
@@ -95,6 +96,13 @@ bool hvdrv_xfer_to_guest_mode_work_pending(void)
 
 // With the lock class that the macro defines for hvdrv's queues.
 void hvdrv_init_waitqueue_head(struct wait_queue_head *wq_head)
+{
+	init_waitqueue_head(wq_head);
+}
+
+// With a lock class of its own, for the CPUs' sleepers: waking them takes a VP's queue's lock
+// while it holds theirs (halt.rs).
+void hvdrv_init_sleepers(struct wait_queue_head *wq_head)
 {
 	init_waitqueue_head(wq_head);
 }

@@ -108,11 +108,29 @@ impl Halt {
     /// has passed, for which no timer wakes it ([`PASSED`]), or `stop` already holds. `stop` is
     /// checked again only after a wake: like KVM's `immediate_exit`, the run page's doesn't wake a
     /// sleeping thread, so a VMM's kick signals the thread (docs/abi.md, "The run loop"). A wake
-    /// that comes while the thread runs only costs a dispatch.
-    pub(crate) fn sleep(&self, stop: impl Fn() -> bool) {
+    /// that comes while the thread runs only costs a dispatch. While it sleeps, the VP is among
+    /// `sleepers`, its CPU's, so that waking them wakes it too (`run::wake_sleepers`).
+    pub(crate) fn sleep(
+        &self,
+        sleepers: &Opaque<bindings::wait_queue_head>,
+        stop: impl Fn() -> bool,
+    ) {
         if self.deadline.load(Ordering::Relaxed) == PASSED {
             return;
         }
+        // Among the sleepers before the thread checks the flag, as on the VP's queue below.
+        let sleeper = Opaque::new(bindings::wait_queue_entry {
+            flags: 0,
+            private: ptr::from_ref(self).cast_mut().cast(),
+            func: Some(sleeper_woken),
+            entry: bindings::list_head {
+                next: ptr::null_mut(),
+                prev: ptr::null_mut(),
+            },
+        });
+        // SAFETY: The sleepers are initialized, and `sleeper` is valid, and stays in place until
+        // `remove_wait_queue` takes it off them.
+        unsafe { bindings::add_wait_queue(sleepers.get(), sleeper.get()) };
         let entry = Opaque::<bindings::wait_queue_entry>::uninit();
         // SAFETY: `entry` is valid, and stays in place until `finish_wait` takes it off the queue.
         unsafe { bindings::init_wait_entry(entry.get(), 0) };
@@ -135,6 +153,9 @@ impl Halt {
         }
         // SAFETY: As above.
         unsafe { bindings::finish_wait(self.queue.get(), entry.get()) };
+        // Under the sleepers' lock, so no wake runs `sleeper_woken` for this `Halt` from then on.
+        // SAFETY: `add_wait_queue` put `sleeper` on the sleepers above.
+        unsafe { bindings::remove_wait_queue(sleepers.get(), sleeper.get()) };
     }
 
     /// Takes the deadline that the run page reports as a dispatch of the VP returns.
@@ -206,6 +227,21 @@ unsafe extern "C" fn expired(timer: *mut bindings::hrtimer) -> bindings::hrtimer
     halt.fired.store(true, Ordering::Release);
     halt.wake();
     bindings::hrtimer_restart::HRTIMER_NORESTART
+}
+
+/// The wake function of a sleeping VP's entry among its CPU's sleepers: wakes the VP, under the
+/// sleepers' lock, which nests the VP's queue's lock in it.
+unsafe extern "C" fn sleeper_woken(
+    entry: *mut bindings::wait_queue_entry,
+    _mode: c_uint,
+    _flags: c_int,
+    _key: *mut c_void,
+) -> c_int {
+    // SAFETY: Only `Halt::sleep` puts an entry with this function on the sleepers, with its `Halt`
+    // as `private`, and takes it off, under their lock, which the caller holds, before it returns.
+    let halt = unsafe { &*(*entry).private.cast::<Halt>() };
+    halt.wake();
+    1
 }
 
 /// The monotonic time at which the root's TSC reaches `deadline`, rounded up, at a TSC frequency
