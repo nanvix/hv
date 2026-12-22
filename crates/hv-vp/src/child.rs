@@ -1001,6 +1001,45 @@ proof fn lemma_shut_off<B: ControlBlock>(
     reveal(Exited::shut);
 }
 
+/// What a record's view holds besides the VP's registers and pending events (`Record::view`) is the
+/// same in records `a` and `b`: the guest's activity, the CPUID table's entries that the VP sees,
+/// and the run page's frames.
+pub open spec fn steady<B: ControlBlock>(a: Record<B>, b: Record<B>) -> bool {
+    &&& b.block.guest().activity == a.block.guest().activity
+    &&& b.cpuid_len == a.cpuid_len
+    &&& b.cpuid_perm@.value() == a.cpuid_perm@.value()
+    &&& b.run_page == a.run_page
+}
+
+/// hv serves exit `e`, which disposition `d` routes, of a VP whose record says whether it's a stage
+/// B VP's (`apic`), as hv-spec's `exit::handled` has it: `d` handles it, and it's none of a stage B
+/// VP's HLT (`halt_exit`) and accesses to its vLAPIC (`vlapic_op`), which take steps of their own.
+pub open spec fn serves_itself(apic: bool, d: Disposition, e: Exit) -> bool {
+    &&& d is Handle
+    &&& !(apic && (e is Hlt || hv_virt::exit::spec::apic_access(e) is Some))
+}
+
+impl<B: ControlBlock> Exited<B> {
+    /// The run's handling of the exit kept what the record's view holds besides the VP's registers
+    /// (`steady`). So, given the registers that hv-spec's `exit::handled` leaves, the record holds
+    /// the VP as that step leaves it, and as `exit::to_root` leaves it after the yield that ends
+    /// the run (`switch::served`). Opaque, as `ok` is.
+    #[verifier::opaque]
+    pub open spec fn served(self) -> bool {
+        steady(self.ran, self.rec)
+    }
+}
+
+/// Right after a VP's run served an exit itself (`serves_itself`), and before the VP runs again or
+/// the run yields the CPU to the root, for the proofs (T7): the run left the VP as `exited` says
+/// (`Exited::served`), which is hv-spec's `exit::handled` (`switch::served`). Like `exited`, it
+/// only requires, and it does nothing.
+pub proof fn handled_itself<B: ControlBlock>(exited: Exited<B>)
+    requires
+        exited.served(),
+{
+}
+
 /// What a stage B VP's run left of the VP once hv completed its HLT, right before hv decides the
 /// halt (`halt_exit`), for the proofs (T7): the VP's record as the exit left it (`ran`) and once hv
 /// completed the HLT (`rec`), the exit's report (`info`), and the delivery that the entry held back
@@ -2854,6 +2893,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
             final(rec).xcr0,
             old(rec).limits.features,
         ),
+        steady(*old(rec), *final(rec)),
 {
     if write && msr == IA32_DEBUGCTL {
         write_debugctl(&mut rec.block, info.insn_len)
@@ -2892,6 +2932,7 @@ fn synthetic_exit<B: ControlBlock, H: Host<B>>(
             final(rec).xcr0,
             old(rec).limits.features,
         ),
+        steady(*old(rec), *final(rec)),
 {
     // The VP's index comes from `bus` in `synthetic_access`, which keeps the bus's invariant out of
     // this query.
@@ -2921,7 +2962,11 @@ fn mtrr_exit<B: ControlBlock, H: Host<B>>(
             final(rec).xcr0,
             old(rec).limits.features,
         ),
+        steady(*old(rec), *final(rec)),
 {
+    proof {
+        reveal(mtrr::spec::access);
+    }
     mtrr::access(rec, msr, write, len, host.syscfg())
 }
 
@@ -2950,9 +2995,15 @@ fn call_exit<B: ControlBlock, H: Host<B>>(
             final(rec).xcr0,
             old(rec).limits.features,
         ),
+        steady(*old(rec), *final(rec)),
 {
     if let Some(r) = served {
-        fast::flush_call(&mut rec.block, host, bus, r, len)
+        let ghost before = rec.block.guest();
+        let h = fast::flush_call(&mut rec.block, host, bus, r, len);
+        proof {
+            fast::lemma_returned_activity(r, before, rec.block.guest(), len);
+        }
+        h
     } else {
         Handled::Raise { vector: 6, error_code: None }
     }
@@ -2976,6 +3027,7 @@ fn cr_exit<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (
             final(rec).xcr0,
             old(rec).limits.features,
         ),
+        steady(*old(rec), *final(rec)),
 {
     cr_access(rec, cr, op, len)
 }
@@ -2997,11 +3049,13 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info
             final(rec).xcr0,
             old(rec).limits.features,
         ),
+        steady(*old(rec), *final(rec)),
 {
     let ghost before = *rec;
     let h = host.handle(rec, info);
     proof {
         proofs::lemma_handled_xcr0(before, *rec, h is Done, info.insn_len);
+        proofs::lemma_handled_steady(before, *rec, h is Done, info.insn_len);
         assert forall|caps: Caps| #[trigger] ready(before.block, caps) implies ready(
             rec.block,
             caps,
@@ -3066,6 +3120,9 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         bus.of_side(final(last)@),
         forwarded(disposition, info.exit) ==> redone(*old(rec), *final(rec), info, held),
         shuts(disposition, info.exit) ==> shut_off(*old(rec), *final(rec), info, held),
+        serves_itself(old(rec).apic, disposition, info.exit) && (r is None || r == Some(
+            (Stop::Interrupted, true),
+        )) ==> steady(*old(rec), *final(rec)),
 {
     // These hides stay: without them this query costs nearly the whole rlimit, and with `ready`
     // and `settled` opaque instead it costs about what it does with them (#2314,
@@ -3344,6 +3401,12 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         if shuts(disposition, info.exit) && r is Some {
             lemma_shut_off(ran, handled, *rec, info, held);
             shut_down(Exited { ran, rec: *rec, info, held });
+        }
+        if serves_itself(ran.apic, disposition, info.exit) && (r is None || r == Some(
+            (Stop::Interrupted, true),
+        )) {
+            reveal(Exited::served);
+            handled_itself(Exited { ran, rec: *rec, info, held });
         }
     }
     (r, pic)

@@ -401,6 +401,12 @@ that stays unproven; see each path's "Nothing checks".
   The return after a triple fault, or an exit that hv doesn't support, is the model's `to_root` for
   `Exit::TripleFault` the same way: the run also sets the guest's activity to a shutdown (`child::Exited::shut`),
   so the record holds the VP shut down, as `to_root` leaves it (`switch::shut::lemma_shut_a`, `lemma_shut_b`).
+  An exit that hv serves itself (`child::serves_itself`) is the model's `handled`, where hv-spec has no step of its
+  own for it (CPUID, the hypercall page's and reference time's MSRs, and the fast calls have theirs, not yet tied to
+  the run), and a yield that ends the run after it is `to_root` for `Exit::Yield` (hv-virt's `exit::spec::yielded`): the run keeps what the record's view
+  holds besides the registers (`child::Exited::served`), so the record holds the VP as those steps leave it
+  (`switch::served::lemma_served_a`, `lemma_served_b`), given that its registers are the ones that hv-spec's opaque
+  `exit::handled_effect` gives (#2232).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
