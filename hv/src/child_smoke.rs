@@ -31,6 +31,8 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_abi::vp::WakeSet;
+use hv_guest::memory::GpaReader;
+use hv_guest::regs::Features;
 use hv_intrinsics::msr;
 use hv_smp::x2apic::Icr;
 use hv_virt::block::ControlBlock;
@@ -281,6 +283,13 @@ impl<K> Smoke<K> {
     }
 }
 
+/// The child's memory, which the smoke's run never fetches an instruction from: it reads nothing.
+impl<K> GpaReader for Smoke<K> {
+    fn read_u64(&self, _: u64) -> Option<u64> {
+        None
+    }
+}
+
 impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     type Memory = Image;
     type Kicks = smp::VpKicks;
@@ -396,6 +405,16 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
 
     fn read_input(&mut self, _: u64, _: u64, _: &mut [u8; 4096]) -> bool {
         false
+    }
+
+    fn features(&self) -> Features {
+        // The child's memory reads nothing, so no fetch walks with these.
+        Features {
+            maxphyaddr: 52,
+            page_1g: false,
+            pse36: false,
+            amd: false,
+        }
     }
 
     fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {

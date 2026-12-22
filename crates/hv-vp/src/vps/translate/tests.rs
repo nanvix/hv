@@ -373,9 +373,9 @@ fn pae_paging_refuses_the_pdptes_that_mov_to_cr3_refuses() {
 
 /// A control block that holds the registers written to it, and hv's ownership of CR0's and CR4's
 /// bits.
-struct Block {
-    regs: Vec<(Reg, u64)>,
-    owned: (Owned, Owned),
+pub(crate) struct Block {
+    pub(crate) regs: Vec<(Reg, u64)>,
+    pub(crate) owned: (Owned, Owned),
 }
 
 impl ControlBlock for Block {

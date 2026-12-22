@@ -29,6 +29,8 @@ use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
 use hv_ept::child as ept;
 use hv_ept::mtrr::Kind;
+use hv_guest::memory::GpaReader;
+use hv_guest::regs::Features;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
 use hv_paging::nested::{MemType, Nested};
@@ -55,9 +57,10 @@ use hv_vp::switch::{
     IA32_XSS, SWITCHED_MSRS,
 };
 use hv_vp::vps::policy;
-use hv_vp::vps::{page, regs};
+use hv_vp::vps::{Paging, page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
+use super::fetch::ChildPort;
 use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
 use crate::backend::{Backend, RootBackend};
 use crate::hypercall::PartitionTable;
@@ -155,6 +158,7 @@ fn run<K: RootBackend>(
         run_page: [0; 2],
         armed: 0,
         nested_root: 0,
+        entered: None,
         mapped: false,
         windows: Windows {
             interrupt: false,
@@ -409,6 +413,10 @@ struct Child<'a, K: RootBackend> {
     armed: u64,
     /// The root of the partition's EPT, which the VP's control block holds.
     nested_root: u64,
+    /// The nested root that `refresh` last published to the shootdown protocol for this CPU's
+    /// entry into the partition, at which the run's `GpaReader` reads: none before `refresh` first
+    /// publishes one, or after it fails to.
+    entered: Option<u64>,
     /// The last EPT violation that wasn't spurious hit a page that the partition maps.
     mapped: bool,
     windows: Windows,
@@ -650,6 +658,22 @@ impl<K: RootBackend> Child<'_, K> {
     }
 }
 
+/// The partition's memory, at the nested root that `refresh` last published to the shootdown
+/// protocol for this CPU's entry into the partition, as `world::fetch` reads it: nothing before
+/// `refresh` first publishes one, whether or not the VP then enters. hv-vp reads it only from its
+/// handling of an exit, outside `spurious`' and `read_input`'s walks, so never inside another
+/// `shootdown::withheld`.
+impl<K: RootBackend> GpaReader for Child<'_, K> {
+    fn read_u64(&self, gpa: u64) -> Option<u64> {
+        let root = self.entered?;
+        // SAFETY: `refresh` published `root` to the shootdown protocol for this CPU's entry into
+        // the partition: the nested root of the VP's control block, which DispatchVp's glue gives
+        // the root of the partition's nested tables, in the backend's format, and the dispatch
+        // runs the VP on this CPU.
+        unsafe { ChildPort.read_u64::<K::Nested>(root, gpa) }
+    }
+}
+
 impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     type Memory = Frames<K>;
     type Kicks = smp::VpKicks;
@@ -852,7 +876,9 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
 
     fn refresh(&mut self, root: u64, _: Ghost<K::Block>) -> bool {
         // hv-vp's run hands the nested root of the VP's block, which it enters next.
-        shootdown::enter(self.partition, root)
+        let entered = shootdown::enter(self.partition, root);
+        self.entered = entered.then_some(root);
+        entered
     }
 
     fn tsc_offset(&self) -> u64 {
@@ -1034,6 +1060,11 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             }
             true
         })
+    }
+
+    fn features(&self) -> Features {
+        // The features of the CPUID leaves that the directory recorded, which every CPU shares.
+        *Paging::new::<K::Block, Frames<K>>().features()
     }
 
     fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {

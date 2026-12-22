@@ -11,6 +11,8 @@ use std::alloc::{Layout, alloc};
 use std::cell::{Cell, OnceCell};
 
 use hv_abi_verus::vp::WakeSet;
+use hv_guest::memory::GpaReader;
+use hv_guest::regs::Features;
 use hv_partition::ports::vps::CpuidEntry;
 use hv_shootdown::partition::Kick;
 use hv_virt::block::ControlBlock;
@@ -264,6 +266,15 @@ impl<'a> Hv<'a> {
     }
 }
 
+/// The partition's memory, by 8-byte word: its RAM (`ram`), and nothing above it.
+impl GpaReader for Hv<'_> {
+    fn read_u64(&self, gpa: u64) -> Option<u64> {
+        let start = usize::try_from(gpa).ok()?;
+        let word = self.ram.get(start..start.checked_add(8)?)?;
+        Some(u64::from_le_bytes(word.try_into().unwrap()))
+    }
+}
+
 impl Host<Block> for Hv<'_> {
     type Memory = Heap;
     type Kicks = Kicks;
@@ -464,6 +475,15 @@ impl Host<Block> for Hv<'_> {
                 true
             }
             None => false,
+        }
+    }
+
+    fn features(&self) -> Features {
+        Features {
+            maxphyaddr: 46,
+            page_1g: true,
+            pse36: true,
+            amd: false,
         }
     }
 

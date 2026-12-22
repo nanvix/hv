@@ -1,0 +1,72 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Which bytes the fetch returns: hv-guest's, for the registers and the code segment that the
+//! block's view holds, over the partition's memory, as hv-svm's `fetch::spec` has them.
+
+use hv_guest::fetch::spec::{fetched, walk_blocked};
+use hv_guest::memory::GpaReader;
+use hv_hwspec::bits::bit;
+use hv_hwspec::linear::{Features, LinearRegs};
+use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{Reg, Segment};
+use vstd::prelude::*;
+
+use crate::dispatch::spec_pae_paging;
+
+verus! {
+
+/// The guest in view `g` is in 32-bit PAE paging mode as the processor has it, by IA32_EFER.LMA
+/// (`dispatch::spec_pae_paging`), or as hv-hwspec's `linear::paging_kind` selects it, by
+/// IA32_EFER.LME (bit 8): CR0.PG (bit 31) and CR4.PAE (bit 5) are set, and that bit is clear.
+pub open spec fn pae_mode(g: Guest) -> bool {
+    spec_pae_paging(g) || (g.reg(Reg::Cr0) & 0x8000_0000 != 0 && g.reg(Reg::Cr4) & 0x20 != 0
+        && g.reg(Reg::Efer) & 0x100 == 0)
+}
+
+/// The registers through which the guest in view `g` translates an instruction fetch outside
+/// 32-bit PAE paging: its CR0, CR3, CR4, and EFER, and zeros for the others, which such a fetch
+/// doesn't read.
+pub open spec fn regs(g: Guest) -> LinearRegs {
+    LinearRegs {
+        cr0: g.reg(Reg::Cr0),
+        cr3: g.reg(Reg::Cr3),
+        cr4: g.reg(Reg::Cr4),
+        efer: g.reg(Reg::Efer),
+        pdptes: Seq::new(4, |j: int| 0u64),
+        pkru: 0,
+        pkrs: 0,
+    }
+}
+
+/// The code segment of the guest in view `g`: CS's base and limit, and its L and D/B bits, bits
+/// 13 and 14 of hv-virt's attributes.
+pub open spec fn code_segment(g: Guest) -> hv_hwspec::fetch::CodeSegment {
+    let attributes = g.reg(Reg::Attributes(Segment::Cs));
+    hv_hwspec::fetch::CodeSegment {
+        base: g.reg(Reg::Base(Segment::Cs)),
+        limit: g.reg(Reg::Limit(Segment::Cs)) as u32,
+        long: bit(attributes, 13),
+        default_big: bit(attributes, 14),
+    }
+}
+
+/// The guest in view `g` runs at CPL 3: SS's DPL, bits 6:5 of its attributes.
+pub open spec fn cpl3(g: Guest) -> bool {
+    (g.reg(Reg::Attributes(Segment::Ss)) >> 5) & 3 == 3
+}
+
+/// Byte `i` of the instruction at the CS:RIP of the guest in view `g`, if hv-guest fetches it on a
+/// processor with `features`, over `mem`.
+pub open spec fn byte<M: GpaReader>(mem: &M, features: Features, g: Guest, i: int) -> Option<u8> {
+    fetched(mem, features, regs(g), code_segment(g), g.reg(Reg::Rip), cpl3(g), i)
+}
+
+/// Translating the linear address of byte `i` reads a paging-structure entry that `mem` can't
+/// read: a refusal of the software walk's reader, from which nothing follows about what the
+/// processor's own walk would do.
+pub open spec fn blocked<M: GpaReader>(mem: &M, features: Features, g: Guest, i: int) -> bool {
+    walk_blocked(mem, features, regs(g), code_segment(g), g.reg(Reg::Rip), i)
+}
+
+} // verus!
