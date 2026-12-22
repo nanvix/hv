@@ -58,6 +58,15 @@ pub(super) closed spec fn returned_from(r: CallRegs, before: Guest, after: Guest
         }
 }
 
+/// A call that returned (`returned_from`) keeps the guest's activity.
+pub(super) proof fn lemma_returned_activity(r: CallRegs, before: Guest, after: Guest, len: u8)
+    requires
+        returned_from(r, before, after, len),
+    ensures
+        after.activity == before.activity,
+{
+}
+
 /// The registers of the child's VMCALL in `block`, XMM0 to XMM5 included (`Host::xmm`), if hv
 /// serves its call, which exit `exit` is: if hv keeps the partition's hypercall page, by the
 /// partition's MSR policy, the TLFS doesn't refuse the VMCALL (`refused`), and the partition's
