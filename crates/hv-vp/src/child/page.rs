@@ -72,10 +72,10 @@ fn code_mode<B: ControlBlock>(block: &B) -> (m: Mode)
 ///   the receivers that an IPI woke (`wake`), the VMM's IOAPIC, or a slot that holds no APIC side.
 ///   A vLAPIC that no longer claims the page resumes the VP, as a MOV of the wrong direction does.
 ///
-/// The delivery to redo is the one that the exit cut short, or else `held` (`keep`, which gives
-/// back a displaced one, but the PIC's vector `carried`). It keeps `handle_exit`'s frame of the
-/// record, and `last` takes the last entry of its holds of the APIC side. A run that it ends for
-/// the root without a stop of its own is `handle_exit`'s forwarded one (`redone`).
+/// The delivery to redo is `held`: the exit cut no delivery short, since `handle_exit` takes a
+/// fault that did, so nothing is displaced. It keeps `handle_exit`'s frame of the record, and
+/// `last` takes the last entry of its holds of the APIC side. A run that it ends for the root
+/// without a stop of its own is `handle_exit`'s forwarded one (`redone`).
 #[verifier::spinoff_prover]
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the fault's address and rights")]
 pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
@@ -159,9 +159,8 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
         return Some(None);
     }
-    // An access that starts before the page faults at its offset 0, which is reserved.
-
     if size != 4 || !gpa.is_multiple_of(16) || gpa.is_multiple_of(4096) {
+        // An access that starts before the page faults at its offset 0, which is reserved.
         return None;
     }
     let page = if load {
