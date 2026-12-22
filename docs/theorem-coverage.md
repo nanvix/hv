@@ -1116,7 +1116,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - An exit's handling takes the PIC's vectors as the entry's plan left them (`child::pic_from`, which `plan_entry`
     ensures and `handle_exit`, `halt_exit` and `finish_exit` require): the carried one is the PIC's vector of the
     record's delivery to redo once the plan's injection is in (`switch::stage_b::early::lemma_late_carries`), so the
-    take-backs of one exit and `Pic::handled` name the same carried vector, #2665's first premise.
+    take-backs of one exit and `Pic::handled` name the same carried vector, #2665's first premise. hv's serving of an
+    xAPIC page access (`child::page`) takes nothing back: a fault that cut a delivery short goes to `handle_exit`.
   - For a stage B VP's HLT, hv-spec defines `exit::saved`: an event whose delivery the exit cut short
     (`exit::cut_short`) becomes the VP's pending interruption, and a HLT completes as hv completes every instruction
     that it emulates (`abi::past_vmcall`). hv-vp proves that hv's completion of the HLT (`root::complete`) leaves the
@@ -1131,14 +1132,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and the external interrupts and NMIs), the run changes only the record's delivery to redo, to the one that the
     exit cut short, or else the one that the entry held back, and its PIC mark: the run states it at that return
     (`child::Exited`, `child::exited`), from `handle_exit`'s and `keep`'s ensures. The exception is a stage B VP's
-    access to its xAPIC page that hv serves (`child::page`) and that ends the run, for a receiver that it woke or an
-    EOI that the vLAPIC broadcast: the run returns with the MOV completed, and states no `Exited`, as
-    `child::finish_exit` says. `switch::exited` proves that the record then holds the VP as hv-spec's `to_root`
-    leaves it, from the registers that the VP ran to the exit with, the record's own, which `env::run` allows: its
-    view in stage A (`lemma_exited_a`), and in stage B its model with the APIC side and the run page's vector that the
-    run leaves (`lemma_exited_b`). It rests on one premise about the backend (`switch::exited::reports`): its report
-    of the delivery that the exit cut short is hv-spec's (`exit::cut_short`), which hv-vmx's `exits::event` decodes,
-    not yet proven (#2231).
+    access to its xAPIC page that hv takes back (`child::page`): hv completes the MOV, or has the VP make it again.
+    If the run then returns, for a receiver that the access woke, an EOI that the vLAPIC broadcast, or the limit of
+    handled exits, it states no `Exited`, as `child::finish_exit` says. `switch::exited` proves that the record then
+    holds the VP as hv-spec's `to_root` leaves it, from the registers that the VP ran to the exit with, the record's
+    own, which `env::run` allows: its view in stage A (`lemma_exited_a`), and in stage B its model with the APIC side
+    and the run page's vector that the run leaves (`lemma_exited_b`). It rests on one premise about the backend
+    (`switch::exited::reports`): its report of the delivery that the exit cut short is hv-spec's (`exit::cut_short`),
+    which hv-vmx's `exits::event` decodes, not yet proven (#2231).
 - **Open.**
   - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, world-switch (#2231).
     For a stage B VP, it ties stage B's step mappings (T5) to the run: the activity in which hv checks the VP's record

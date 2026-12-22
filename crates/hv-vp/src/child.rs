@@ -857,9 +857,10 @@ fn requeue<B: ControlBlock>(
 /// hv forwards exit `e`, which disposition `d` routes, to the root without changing the VP's state
 /// but its delivery to redo (`keep`): `d` returns the CPU to the root, and `e` is no HLT, which hv
 /// completes, and no triple fault or unsupported exit, which shut the VP down. A stage B VP's
-/// access to its xAPIC page is one too, since `d` returns it to the root, but hv may serve it
-/// (`page::page_exit`): the run then returns to the root with the MOV completed if the access woke
-/// a receiver or the vLAPIC broadcast an EOI, so `finish_exit` states no `exited` there.
+/// access to its xAPIC page is one too, since `d` returns it to the root, but hv may take it back
+/// (`page::page_exit`): hv completes the MOV, or has the VP make it again. If the run then returns,
+/// for a receiver that the access woke, an EOI that the vLAPIC broadcast, or the limit of handled
+/// exits, `finish_exit` states no `exited` there.
 pub open spec fn forwarded(d: Disposition, e: Exit) -> bool {
     &&& d is ToRoot
     &&& !(e is Hlt || e is TripleFault || e is Unsupported)

@@ -397,10 +397,10 @@ that stays unproven; see each path's "Nothing checks".
   (`child::Exited`), so the record holds the VP as `to_root` leaves it from the registers that the VP ran to the exit
   with, which `env::run` lets be the record's (`switch::exited::lemma_exited_a`, `lemma_exited_b`), given that the
   backend reports the cut-short delivery as `exit::cut_short` decodes it (`switch::exited::reports`). The exception
-  is a stage B VP's access to its xAPIC page that hv serves (`child::page`) and that ends the run, for a receiver
-  that it woke or an EOI that the vLAPIC broadcast: the run returns with the MOV completed, and states no
-  `child::Exited`. For a stage B VP, the `Untake` steps of the deliveries that the exit's handling displaced come
-  first (`switch::stage_b::untake`).
+  is a stage B VP's access to its xAPIC page that hv takes back (`child::page`): hv completes the MOV, or has the VP
+  make it again. If the run then returns, for a receiver that the access woke, an EOI that the vLAPIC broadcast, or
+  the limit of handled exits, it states no `child::Exited`. For a stage B VP, the `Untake` steps of the deliveries that
+  the exit's handling displaced come first (`switch::stage_b::untake`).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 

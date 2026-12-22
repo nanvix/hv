@@ -542,10 +542,11 @@ no kick call.
   to the VMM. They aren't handleable MSRs, so no MSR policy names them. A MOV to or from CR8 sets or reads the
   vLAPIC's task-priority class.
 - **The xAPIC page** (provisional, added with [#2066](https://github.com/nanvix/hv/issues/2066)). While a VP's vLAPIC
-  is in xAPIC mode, hv completes its aligned 4-byte MOVs to and from the page that IA32_APIC_BASE gives, where the
-  partition doesn't map that page. They don't exit to the VMM, but for the EOI of a level-triggered vector, which hv
-  completes and reports as `X64_APIC_EOI`. Every other access to the page exits as `UNMAPPED_GPA`, as in stage A. hv
-  serves only the page's faults, so a VP whose APIC base lies over memory that the partition maps reaches the memory.
+  is in xAPIC mode, hv completes its 4-byte MOVs to and from the page that IA32_APIC_BASE gives, at offsets that are
+  multiples of 16 other than 0, where the partition's mapping doesn't allow the access and hv can fetch and decode the
+  MOV. They don't exit to the VMM, but for the EOI of a level-triggered vector, which hv completes and reports as
+  `X64_APIC_EOI`. An access that the mapping allows reaches the memory. Every other one exits as in stage A, as
+  `UNMAPPED_GPA` where the page isn't mapped.
 - **Halts.** hv completes a child's `HLT`, and sends no `X64_HALT`. Once it expired a timer that's due, it enters
   the VP again if the VP has an event that it can take, a PIC vector in the run page's injection and a delivery that
   its registers hold among them.
