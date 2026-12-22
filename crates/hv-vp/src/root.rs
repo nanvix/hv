@@ -29,6 +29,7 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use hv_virt::reflect::RFLAGS_RF;
 
+pub mod hvctl;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]

@@ -18,7 +18,7 @@ use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use super::{Next, Platform, Policy, complete, handle};
 
 /// A control block that only records the guest state.
-struct Block {
+pub(super) struct Block {
     regs: Vec<(Reg, u64)>,
     activity: Activity,
     blocking: (bool, bool),
@@ -171,7 +171,7 @@ const MSR_VALUE: u64 = 0x0123_4567_89ab_cdef;
 const RIP: u64 = 0xffff_ffff_8100_0000;
 
 /// A root VP in 64-bit mode, in an STI shadow.
-fn root() -> Block {
+pub(super) fn root() -> Block {
     let mut block = Block {
         regs: Vec::new(),
         activity: Activity::Active,
