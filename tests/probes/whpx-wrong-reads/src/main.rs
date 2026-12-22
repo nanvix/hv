@@ -11,6 +11,7 @@
 //! fewer CPUs start than the command line's `cpus=<n>`. Every CPU then compares the text with its
 //! copy until the run's time is up (`seconds=<n>`), while the BSP prints a heartbeat every 10
 //! seconds. QEMU then exits with 33 if nothing read wrong and no exception came, else with 35.
+//! With `inject`, CPU 1 makes one of each, between lines that say so.
 
 #![no_std]
 #![no_main]
@@ -24,6 +25,7 @@ mod time;
 
 use core::arch::asm;
 use core::panic::PanicInfo;
+use core::sync::atomic::Ordering::Relaxed;
 
 /// The most CPUs that the probe runs on: QEMU's others stay parked.
 pub const MAX_CPUS: usize = 16;
@@ -63,6 +65,10 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
                 .find_map(|word| word.strip_prefix(key)?.parse().ok())
         };
         let (seconds, expected) = (value("seconds=").unwrap_or(60), value("cpus="));
+        let inject = words.clone().any(|word| word == "inject");
+        if inject {
+            check::INJECT.store(check::DUE, Relaxed);
+        }
         time::calibrate();
         check::init();
         let cpus = boot::start_aps(expected.map_or(MAX_CPUS, |expected| expected as usize));
@@ -74,7 +80,7 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
             );
         }
         stats::start(seconds, cpus);
-        say!("wrr: start seconds={seconds} cpus={cpus}");
+        say!("wrr: start seconds={seconds} cpus={cpus} inject={inject}");
     } else {
         idt::load();
     }
@@ -82,9 +88,10 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
 }
 
 /// Runs CPU `cpu`'s checks until the run's time is up. Each round starts with the tick, so that a CPU
-/// whose checks fault every time ends too.
+/// whose checks fault every time ends too, and with `inject` before it, whose last line comes first.
 extern "C" fn run(cpu: usize) -> ! {
     loop {
+        check::inject(cpu);
         stats::tick(cpu);
         check::l1_text(cpu);
     }

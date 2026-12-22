@@ -7,8 +7,9 @@
 //! word that still differs after 100 ms counts as lasting, as a write would leave it.
 
 use core::arch::asm;
-use core::sync::atomic::AtomicBool;
+use core::hint::spin_loop;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use core::sync::atomic::{AtomicBool, AtomicU8};
 use core::{array, fmt, ptr};
 
 use crate::say;
@@ -22,6 +23,16 @@ pub const SETTLE_MS: u64 = 100;
 
 /// Whether the BSP has made the copy.
 static COPIED: AtomicBool = AtomicBool::new(false);
+/// How far the self-test (`inject`) has got: due, under way, or at its UD2, whose exception brings
+/// CPU 1 back to it. It's 0 if the self-test isn't asked for, or is over.
+pub static INJECT: AtomicU8 = AtomicU8::new(0);
+pub const DUE: u8 = 1;
+const UNDER_WAY: u8 = 2;
+const AT_UD2: u8 = 3;
+/// The word of the copy that `inject` flips, in the first page, which an exception's entry doesn't
+/// wait for, and whether a check has found it flipped.
+const FLIPPED: usize = 64;
+static FLIP_FOUND: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "C" {
     static __text_start: u8;
@@ -60,7 +71,7 @@ pub fn rest_right() -> bool {
 }
 
 /// Word `index` at `base`, read with one MOV. The compiler can't skip it or merge it with another
-/// read, and an aligned MOV is atomic, so no write to the word can race it.
+/// read, and an aligned MOV is atomic, as the self-test's write is, so the two can't race.
 fn word(base: *const u64, index: usize) -> u64 {
     let value: u64;
     // SAFETY: the callers' bases are the text and its copy, whole pages of RAM that the page tables
@@ -70,6 +81,15 @@ fn word(base: *const u64, index: usize) -> u64 {
             options(nostack, preserves_flags, readonly));
     }
     value
+}
+
+/// Writes `value` to the word at `target` with one MOV, which the checks' reads can't race.
+fn write(target: *mut u64, value: u64) {
+    // SAFETY: the only caller's target is a word of the copy, which only the checks read.
+    unsafe {
+        asm!("mov qword ptr [{}], {}", in(reg) target, in(reg) value,
+            options(nostack, preserves_flags));
+    }
 }
 
 /// The copy's word `index`.
@@ -129,6 +149,10 @@ pub fn l1_text(cpu: usize) {
     let mut from = 0;
     while let Some(miss) = first_miss(live, &copied, from, words) {
         stats::found();
+        // No wrong read of the text would give exactly the flipped word's complement.
+        if miss.index == FLIPPED && miss.want == !miss.read {
+            FLIP_FOUND.store(true, Relaxed);
+        }
         let mismatch = settle(cpu, "l1-text", live, &copied, &miss);
         say!("wrr: mismatch {mismatch}");
         // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
@@ -142,6 +166,46 @@ pub fn l1_text(cpu: usize) {
     }
     STATS[cpu].passes.fetch_add(1, Relaxed);
     STATS[cpu].words.fetch_add((words - from) as u64, Relaxed);
+}
+
+/// The self-test that `inject` on the command line asks for, on CPU 1, once, 2 seconds into the run.
+/// It flips a word of the text's copy until another CPU's check finds it, for a second at most, and
+/// for a millisecond more, which that check's re-reads bracket and it reports as the copy's wrong
+/// read. Then it takes a UD2, whose exception is reported, and brings CPU 1 back here to say whether
+/// it did all that. It didn't if no check found the word, or if another exception cut it short. Its
+/// lines tell its findings from the run's own, and run.ps1 checks that the log has both reports.
+pub fn inject(cpu: usize) {
+    let step = INJECT.load(Relaxed);
+    if cpu != 1 || step == 0 || !stats::started() {
+        return;
+    }
+    let live = text().0.wrapping_add(FLIPPED);
+    let (value, target) = (word(live, 0), (COPY as *mut u64).wrapping_add(FLIPPED));
+    if step != DUE {
+        // An exception that came during the flip left the word flipped.
+        write(target, value);
+        INJECT.store(0, Relaxed);
+        let outcome = match (step, FLIP_FOUND.load(Relaxed)) {
+            (AT_UD2, true) => "done",
+            (AT_UD2, false) => "not done: no check found the flipped word",
+            _ => "not done: another exception cut it short",
+        };
+        say!("wrr: inject cpu={cpu}: {outcome}");
+        return;
+    }
+    INJECT.store(UNDER_WAY, Relaxed);
+    time::wait(time::ms(2000));
+    say!("wrr: inject cpu={cpu}: flips the copy of the text's word at {live:p}, then takes a UD2");
+    write(target, !value);
+    let end = time::rdtsc() + time::ms(1000);
+    while !FLIP_FOUND.load(Relaxed) && time::rdtsc() < end {
+        spin_loop();
+    }
+    time::wait(time::ms(1));
+    write(target, value);
+    INJECT.store(AT_UD2, Relaxed);
+    // SAFETY: the UD2's exception starts the CPU's checks again on a fresh stack.
+    unsafe { asm!("ud2", options(noreturn)) };
 }
 
 /// What the re-reads of a word that read otherwise found.
