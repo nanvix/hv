@@ -486,8 +486,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     is proven: each VP slot has its VP's tag for good, CreateVp gives a new VP its slot's tag, and the slots' run-owner
     protocol parks and hands out a VP's record only under it (`directory::Records::parked`), which DispatchVp's run
     keeps through each iteration of its loop (`Record::keeps_areas`) and asserts of each entry: the loop hands the
-    helper that enters the VP the tag that the run started with, which its precondition checks against the block, and
-    the helper asserts it of the block that it enters (`child::enter_planned`). The calls that set a VP's registers or
+    helpers that enter the VP the tag that the run started with (`child::enter_run`), which their preconditions check
+    against the block, and the last asserts it of the block that it enters (`child::enter_planned`). The calls that set a VP's registers or
     its XSAVE state, or make it active, leave its record with no CPU whose translations under its tag are current for
     it (`last_cpu` none), which their contracts name (`vps::regs::set`, for every register but hv's own PIC origin,
     which is no paging state, `regs::activate`, and `xsave::set_state`), as an INIT's does (`latch::latch_hold`):
@@ -815,7 +815,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   a memo that has room for a walk's five words, so an unreadable word that TranslateGva reports is one that it read
   (#1100), guest-pt-walker. An instruction fetch through a memo returns the fetch model's bytes for the memo's
   memory, which reads each word once, and a memo takes a live reader's readability, which an unmap can race, from
-  that read too (#2066), guest-pt-walker. A walk reads at most one word that holds 0 (#1140), and a walk that
+  that read too (#2066), guest-pt-walker; hv-svm's fetch, its PDPTE loads included, and hv-vp's `child::fetch`
+  read through one, so their bytes are the model's for the memo's memory, and their ports promise nothing about
+  what they read (#2066). A walk reads at most one word that holds 0 (#1140), and a walk that
   reports no unreadable word read only words that the child could read (#1194), vp-regs, as TranslateGva's result
   needs. The diagnostics calls proved one call per function, with encoders for the counters, so that the
   dispatcher's proof stays within its budget as hv-spec's state grows (#1113), hypercall-core. The table's counters

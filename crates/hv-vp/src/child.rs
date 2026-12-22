@@ -39,7 +39,7 @@ use hv_abi_verus::policy::{
     MSR_VP_INDEX,
 };
 use hv_abi_verus::vp::WakeSet;
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hwspec::cr::CrState;
 use hv_shootdown::partition::Kick;
@@ -1134,11 +1134,11 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
 /// the exits that hv handles itself, which follow the partition's and the VP's policies, and where
 /// hv's exit statistics and watchdog learn of each entry and exit.
 ///
-/// As a `GpaReader`, it's the guest-physical memory of the dispatch's partition, as hv reads it at
+/// As a `RawReader`, it's the guest-physical memory of the dispatch's partition, as hv reads it at
 /// the nested root that the VP's control block holds, from which the run fetches the instruction of
 /// an exit that it decodes itself (`fetch::fetch`): only outside the host's own walks of the
 /// partition's tables, such as `spurious`' and `read_input`'s.
-pub trait Host<B: ControlBlock>: GpaReader {
+pub trait Host<B: ControlBlock>: RawReader {
     /// Where hv keeps the VP directory's records, which the dispatch's APIC bus names.
     type Memory: Records<Record<B>>;
 
@@ -3373,13 +3373,17 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
 }
 
 /// Enters the planned entry of the VP of record `rec` on `cpu` (`enter_planned`), with `held` the
-/// delivery that waits in the record, as each iteration of `run` does, and returns the entry's
-/// exit, or the stop that ends the run where the entry ran nothing: the entry checks refused it
-/// (`Stop::Invalid`), the backend held it back (`Exit::Gated`), or a machine check failed it. Its
-/// delivery to redo is then the plan's injection, or else `held`, and a stage B VP's run leaves the
-/// VP as `entry` says (`requeue`); for an exit, `entry` still names the PIC's vectors, `carried` and
-/// `left`, of the record (`pic_from`). Its own function, so that `run`'s loop doesn't carry these
-/// returns.
+/// delivery that waits in the record and `carried` the PIC's vector of a stage B VP's delivery
+/// (`Pic::carried`), as each iteration of `run` does, and returns the entry's exit, or the stop
+/// that ends the run where the entry ran nothing: the entry checks refused it (`Stop::Invalid`),
+/// the backend held it back (`Exit::Gated`), which never left hv, or a machine check failed it.
+/// Its delivery to redo is then the plan's injection, or else the entry's (`keep`, with `last`):
+/// the one that came back as interrupted, or else `held`, marked the PIC's if `carried` is. A
+/// stage B VP's refused or gated entry leaves the VP as the model's yielded one, as `entry` says
+/// (`requeue`). The host learns of every exit but the gate's (`Host::exited`). An exit leaves the
+/// record but for its control block as it was, and `entry` still names the PIC's vectors of the
+/// record, `carried` and `left` (`pic_from`). Its own function, so that `run`'s loop holds only
+/// this contract for the entry and the returns where it ran nothing (#2746).
 #[allow(clippy::too_many_arguments, reason = "`enter_planned`'s, with the run's deliveries")]
 #[verifier::spinoff_prover]
 fn enter_run<P: Processor, H: Host<P::Block>>(

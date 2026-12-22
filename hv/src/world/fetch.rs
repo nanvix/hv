@@ -5,7 +5,7 @@
 //! hands it as its port (`hv_svm::fetch::Port`) beside the root's (`root::fetch::RootPort`) while
 //! DispatchVp runs one of the child's VPs (`svm::Wiring`), for the child's exits that the SVM
 //! backend completes; and hv-vp's, under either backend, for the exits that DispatchVp decodes
-//! itself (`hv_vp::child::fetch`, through its host's `GpaReader`). It's the words of the root's RAM
+//! itself (`hv_vp::child::fetch`, through its host's `RawReader`). It's the words of the root's RAM
 //! that the child's nested tables map, read through hv's direct map.
 //!
 //! Each read walks the child's nested tables from their root without a lock (hv-ept's `lookup_in`,
@@ -38,9 +38,11 @@ pub struct ChildPort;
 
 impl ChildPort {
     /// The 8 bytes at the guest-physical address `gpa` of the child whose nested root is `root`,
-    /// with `hv_svm::fetch::Port::read_u64`'s contract: `gpa` is 8-byte aligned; the result is
-    /// `Some` if and only if the word is readable, and then it's the word that the child's memory
-    /// holds at `gpa`, read once.
+    /// for `hv_svm::fetch::Port::read_u64` and hv-guest's `RawReader::read`: `gpa` is 8-byte
+    /// aligned; the result is `Some` only where the word is readable, and then it's the word that
+    /// the child's memory holds at `gpa`, read once. An unmap may hide the word between two reads,
+    /// so the port isn't stable (`RawReader::stable`), and both fetches take the word's
+    /// readability and value from its one read, through a memo.
     ///
     /// A word is readable if the child's nested tables, in format `N`, map `gpa` write-back to a
     /// frame of the root's RAM (`root::frame_kind`). An unaligned `gpa`, which the contract

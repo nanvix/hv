@@ -18,7 +18,7 @@ use core::fmt;
 
 use hv_guest::access::{Access, AccessKind, permitted};
 use hv_guest::fetch::{CodeSegment, Fetched, MAX_INSTRUCTION_LEN};
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::{Memo, RawReader};
 use hv_guest::regs::Regs;
 use hv_guest::translate::{self, Mapping};
 use hv_guest::translation::Fault;
@@ -205,16 +205,17 @@ impl Wiring {
     }
 
     /// The fetch at `rip` again, as `v` takes it: through this wiring's port, at the root's
-    /// identity NPT, and hv-guest's walk. Only while the wiring is the root's, whose port reads at
-    /// that NPT.
+    /// identity NPT, and hv-guest's fetch through a new memo, as the run's. Only while the wiring
+    /// is the root's, whose port reads at that NPT.
     fn refetch(&self, v: &View, rip: u64) -> Result<Fetched, &'static str> {
         if self.partition != hv_vp::shootdown::ROOT {
             return Err("the wiring isn't the root's");
         }
         let root = RootPort::nested_root().ok_or("hv hasn't built the root's tables")?;
-        let mem = Partition { port: self, root };
-        Ok(hv_guest::fetch::fetch(
-            &mem,
+        let partition = Partition { port: self, root };
+        Ok(hv_guest::memo::fetch(
+            &partition,
+            &mut Memo::new(),
             v.paging.features(),
             &v.regs,
             &v.cs,
@@ -272,33 +273,42 @@ fn view(r: &Refused) -> Result<View, &'static str> {
 }
 
 /// The reads at the end of `reads` that the fetch at `rip`, as `v` takes it, made, and which gave
-/// `fetched`: the shortest run at their end that hv-guest's fetch, replayed over it in order
-/// (`Replay`), makes whole and gets `fetched` from. A fetch makes its reads in an order that the
-/// words it reads set, from its walk's top entry, so a run that one makes whole is one fetch's
-/// reads. A fetch that crosses into the next page walks again from RIP's own top entry; the run of
-/// that second walk alone, where it fails, replays whole at RIP but gets no bytes, while the fetch
-/// got some before it crossed, so the bytes rule it out.
+/// `fetched`: the shortest run at their end that hv-guest's fetch through a new memo, replayed
+/// over it in order (`Replay`), makes whole and gets `fetched` from. A fetch makes its reads in an
+/// order that the words it reads set, from its walk's top entry, so a run that one makes whole is
+/// one fetch's reads. A fetch that crosses into the next page walks again, reading only the words
+/// that its memo doesn't hold; the run of that second walk alone, where it fails, may replay whole
+/// but gets no bytes, while the fetch got some before it crossed, so the bytes rule it out.
 fn own_reads<'a>(reads: &'a [Read], v: &View, rip: u64, fetched: &Fetched) -> Option<&'a [Read]> {
     (0..=reads.len()).rev().map(|k| &reads[k..]).find(|own| {
         let replay = Replay::new(own);
-        let again =
-            hv_guest::fetch::fetch(&replay, v.paging.features(), &v.regs, &v.cs, rip, v.cpl3);
+        let features = v.paging.features();
+        let again = hv_guest::memo::fetch(
+            &replay,
+            &mut Memo::new(),
+            features,
+            &v.regs,
+            &v.cs,
+            rip,
+            v.cpl3,
+        );
         replay.whole() && again == *fetched
     })
 }
 
 /// Logs, as `what`, the fetch at `rip` that made the reads `own`, in order, and gave `fetched`:
-/// RIP's guest-physical address, from hv-guest's walk replayed over the reads (`Replay`), or why
-/// the walk has none, and whether the translation denies the fetch, as hv-guest's fetch checks it,
-/// or, where the fetch stopped at the next page, whether that page's does; and the reads, in
-/// order. A word that changed within the fetch shows in them as a second word at one address.
-/// Where hv-guest's fetch, replayed over the reads, doesn't make them all or gives other bytes than
-/// `fetched`, it says so.
+/// RIP's guest-physical address, from hv-guest's walk over the words that hv-guest's fetch,
+/// replayed over the reads (`Replay`), loaded into its memo, or why the walk has none, and whether
+/// the translation denies the fetch, as hv-guest's fetch checks it, or, where the fetch stopped at
+/// the next page, whether that page's does; and the reads, in order. The fetch reads each word
+/// once, so a word that changed within it doesn't show in them. Where hv-guest's fetch, replayed
+/// over the reads, doesn't make them all or gives other bytes than `fetched`, it says so.
 fn log_reads(index: usize, what: &str, v: &View, rip: u64, own: &[Read], fetched: &Fetched) {
     let features = v.paging.features();
     let replay = Replay::new(own);
-    let again = hv_guest::fetch::fetch(&replay, features, &v.regs, &v.cs, rip, v.cpl3);
-    let walk = translate::walk(&Replay::new(own), features, &v.regs, rip);
+    let mut memo = Memo::new();
+    let again = hv_guest::memo::fetch(&replay, &mut memo, features, &v.regs, &v.cs, rip, v.cpl3);
+    let walk = translate::walk(&memo, features, &v.regs, rip);
     let access = Access {
         kind: AccessKind::Execute,
         cpl3: v.cpl3,
@@ -309,16 +319,13 @@ fn log_reads(index: usize, what: &str, v: &View, rip: u64, own: &[Read], fetched
         Ok(Mapping::Paged(t)) => !permitted(features, &v.regs, &t, &access),
         _ => false,
     };
-    // A fetch that stopped at a page's start may have stopped at that page's walk, its last reads.
+    // A fetch that stopped at a page's start may have stopped at that page's walk, whose words its
+    // memo holds.
     let next = rip.wrapping_add(fetched.len as u64);
     let next_denied = fetched.len > 0
         && fetched.len < MAX_INSTRUCTION_LEN
         && next & 0xfff == 0
-        && (0..=own.len()).rev().any(|k| {
-            let tail = Replay::new(&own[k..]);
-            let walk = translate::walk(&tail, features, &v.regs, next);
-            tail.whole() && denied(walk)
-        });
+        && denied(translate::walk(&memo, features, &v.regs, next));
     let denies = if denied(walk) {
         ", whose translation denies the fetch"
     } else if next_denied {
@@ -368,11 +375,10 @@ impl fmt::Display for Rip {
 /// order: each read asked of it takes the next one, which must be at the address asked, and gives
 /// its word, or nothing where the port refused it. A read at another address, or past the last,
 /// gives nothing, and so does every read after it: the replay is then off its reads (`whole`).
-/// hv-guest's walk and fetch make their reads in an order that the words they read set, so a fetch
-/// over the reads that a fetch made makes all of them, in order, and gives the same bytes, even
-/// where a word changed between two of its reads at one address. There, and off its reads, it
-/// doesn't meet `GpaReader`'s contract, one memory for every read, so what it shows rests on
-/// hv-guest's code, its order of reads, rather than on its proofs; it's for hv's log alone.
+/// hv-guest's fetch through a memo makes its reads in an order that the words it reads set, so a
+/// fetch over the reads that a fetch made makes all of them, in order, and gives the same bytes.
+/// A `RawReader` promises nothing about the words it gives, so the replay meets its contract; what
+/// it shows rests on hv-guest's code, its order of reads; it's for hv's log alone.
 struct Replay<'a> {
     reads: &'a [Read],
     next: Cell<usize>,
@@ -394,8 +400,8 @@ impl<'a> Replay<'a> {
     }
 }
 
-impl GpaReader for Replay<'_> {
-    fn read_u64(&self, gpa: GuestPhysAddr) -> Option<u64> {
+impl RawReader for Replay<'_> {
+    fn read(&self, gpa: GuestPhysAddr) -> Option<u64> {
         let k = self.next.get();
         match self.reads.get(k) {
             Some(&(at, word)) if at == gpa && !self.off.get() => {

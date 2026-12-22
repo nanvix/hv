@@ -4,6 +4,7 @@
 extern crate std;
 
 use std::boxed::Box;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use hv_guest::fetch::MAX_INSTRUCTION_LEN;
@@ -44,11 +45,12 @@ const BYTES: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 /// One partition's guest-physical memory, which holds the 8-byte words written to it and 0
 /// elsewhere, with words that can't be read. It checks that the fetch reads at the block's nested
-/// root.
+/// root, and counts its reads of each word.
 #[derive(Default)]
 struct Memory {
     words: BTreeMap<u64, u64>,
     hidden: BTreeSet<u64>,
+    reads: RefCell<BTreeMap<u64, usize>>,
 }
 
 impl Memory {
@@ -74,6 +76,7 @@ impl Port for Memory {
     fn read_u64(&self, root: u64, gpa: u64) -> Option<u64> {
         assert_eq!(root, ROOT);
         assert_eq!(gpa & 7, 0);
+        *self.reads.borrow_mut().entry(gpa).or_insert(0) += 1;
         if self.hidden.contains(&gpa) {
             None
         } else {
@@ -212,6 +215,26 @@ fn pae_reads_the_pdptes_at_cr3() {
     memory.write(0x1020, 0x3001);
     memory.hide(0x1020);
     assert_eq!(fetch(&b, &memory, &FEATURES).len, 0);
+}
+
+#[test]
+fn the_fetch_reads_each_word_once() {
+    let mut memory = Memory::default();
+    let mut b = long_mode(&mut memory, 3, 0);
+    memory.write_bytes(FRAME, &BYTES);
+    b.set_reg(Reg::Rip, CODE);
+    assert_eq!(fetch(&b, &memory, &FEATURES).len, MAX_INSTRUCTION_LEN);
+    // The 4 levels of the walk and the 2 words of the bytes, each once, though 15 bytes are read.
+    assert_eq!(memory.reads.borrow().len(), 6);
+    assert!(memory.reads.borrow().values().all(|&n| n == 1));
+    // Under PAE paging, the 4 PDPTEs too.
+    let mut memory = Memory::default();
+    let mut b = pae(&mut memory);
+    memory.write_bytes(FRAME, &BYTES);
+    b.set_reg(Reg::Rip, CODE);
+    assert_eq!(fetch(&b, &memory, &FEATURES).len, MAX_INSTRUCTION_LEN);
+    assert_eq!(memory.reads.borrow().len(), 8);
+    assert!(memory.reads.borrow().values().all(|&n| n == 1));
 }
 
 #[test]

@@ -11,7 +11,7 @@ use std::alloc::{Layout, alloc};
 use std::cell::{Cell, OnceCell};
 
 use hv_abi_verus::vp::WakeSet;
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_partition::ports::vps::CpuidEntry;
 use hv_shootdown::partition::Kick;
@@ -267,8 +267,8 @@ impl<'a> Hv<'a> {
 }
 
 /// The partition's memory, by 8-byte word: its RAM (`ram`), and nothing above it.
-impl GpaReader for Hv<'_> {
-    fn read_u64(&self, gpa: u64) -> Option<u64> {
+impl RawReader for Hv<'_> {
+    fn read(&self, gpa: u64) -> Option<u64> {
         let start = usize::try_from(gpa).ok()?;
         let word = self.ram.get(start..start.checked_add(8)?)?;
         Some(u64::from_le_bytes(word.try_into().unwrap()))
@@ -949,6 +949,35 @@ fn a_pic_vector_that_an_exit_cuts_short_stays_the_pics_across_dispatches() {
         (Stop::Interrupted, Some(0x30))
     );
     read(&hv, |l| assert_eq!(l.vlapic.pending(), None));
+}
+
+#[test]
+fn a_pic_vector_whose_entry_ran_nothing_stays_the_pics() {
+    // The gate holds the entry back, a machine check fails it, or its block fails the entry checks.
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    for (exit, stop) in [
+        (Some(Exit::Gated), Stop::Interrupted),
+        (Some(Exit::MachineCheck { entry: true }), Stop::MachineCheck),
+        (None, Stop::Invalid),
+    ] {
+        let (mut cpu, mut rec) = child(exit.map(|exit| Run::exit(exit, 0)));
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        if exit.is_none() {
+            rec.block.set_reg(Reg::Rip, 0x8000_0000_0000);
+        }
+        let mut hv = Hv::default();
+        stage_b(&mut rec, &hv, Some(extint(&[])));
+        assert_eq!(
+            run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
+            (stop, None),
+            "taken from the run page"
+        );
+        assert_eq!(
+            (rec.redo, rec.redo_pic),
+            (Some(interrupt), true),
+            "{stop:?}"
+        );
+    }
 }
 
 #[test]
