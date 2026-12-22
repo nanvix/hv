@@ -8,8 +8,9 @@
 //! vLAPIC's registers, which `Record::view_b` writes over the view (`lemma_past_written`). So the
 //! model's halted VP (`exit::hlt_vp`) is the record's once hv completed the HLT (`lemma_hlt_saved`),
 //! and hv's halt decision, which reads that record (`switch::halt::lemma_halt_b`), is the model's
-//! (`lemma_hlt_decision`). A HLT exit, an instruction's, cuts no delivery short, so the delivery
-//! that `exit::saved` puts back is the run's to prove, with the other exits (#2231).
+//! (`lemma_hlt_decision`). The delivery that the exit cut short, which `exit::saved` puts back as
+//! the VP's pending interruption, is the record's delivery to redo (`switch::exited::cut_held`),
+//! and `halted` ties these lemmas to the run (#2231).
 
 use vstd::arithmetic::power2::{lemma_pow2_adds, lemma2_to64, lemma2_to64_rest, pow2};
 use vstd::prelude::*;
@@ -20,7 +21,7 @@ use hv_hwspec::lapic::mode::apic_wf;
 use hv_spec::abi::apic::{apic_names, apic_of, lapic_of, vlapic_names, written_regs};
 use hv_spec::abi::xsave::XSAVE_REST;
 use hv_spec::abi::{DEBUGCTL, U64_RANGE, field, long_mode, past_vmcall, reg, reg_value};
-use hv_spec::exit::{self as model, Exit, ExitInfo, cut_short};
+use hv_spec::exit::{self as model, Exit, ExitInfo};
 use hv_spec::prim::{CpuId, Regs};
 use hv_spec::state::{Activity, Event, State, Vp};
 use hv_virt::block::ControlBlock;
@@ -32,6 +33,7 @@ use crate::apic::history::LocalView;
 use crate::apic::plan::spec::tied_view;
 use crate::record::Record;
 use crate::root::spec::{advance, completed};
+use crate::switch::exited::{cut_held, lemma_saved_same};
 use crate::switch::halt::{lemma_halt_b, model_halt, waiting};
 use crate::vps::regs::proofs::lemma_loc;
 use crate::vps::regs::spec::{held, interrupt_bits, names, segment_bits};
@@ -270,7 +272,7 @@ proof fn lemma_past_written(regs: Regs, apic: LocalView, len: nat)
 /// A stage B VP's HLT, `len` bytes long, which hv completes from record `before` to `after`
 /// (`completes`), with IA32_DEBUGCTL at 0, leaves the VP's model (`Record::view_b`) with APIC side
 /// `apic` and the PIC's vector `pic` as hv-spec saves it (`exit::saved`), for an exit `info` of
-/// that length that cut no delivery short.
+/// that length whose cut-short delivery, if any, `before` holds (`switch::exited::cut_held`).
 pub proof fn lemma_hlt_saved<B: ControlBlock>(
     before: Record<B>,
     after: Record<B>,
@@ -283,15 +285,20 @@ pub proof fn lemma_hlt_saved<B: ControlBlock>(
         completes(before, after, len),
         before.block.guest().reg(Reg::DebugCtl) == 0,
         info.instruction_length == len as nat,
-        cut_short(info) == 0,
+        cut_held(held(before, before.limits.features), info),
     ensures
         ({
             let b = before.view_b(apic, pic);
             after.view_b(apic, pic) == Vp { regs: model::saved(Exit::Hlt, b.regs, info), ..b }
         }),
 {
-    reveal(model::saved);
+    broadcast use vstd::set_lib::range_set_properties;
+
     let b = before.view_b(apic, pic);
+    assert(!vlapic_names().contains(reg(name::PENDING_INTERRUPTION)));
+    assert(!vlapic_names().contains(reg(name::PENDING_INTERRUPTION_ORIGIN)));
+    assert(cut_held(b.regs, info));
+    lemma_saved_same(Exit::Hlt, b.regs, info);
     lemma_completed_held(before, after, len);
     lemma_past_written(before.view(b.events).regs, apic, len as nat);
     assert(after.view(b.events).regs == past_vmcall(before.view(b.events).regs, len as nat));
@@ -316,7 +323,7 @@ pub proof fn lemma_hlt_decision<B: ControlBlock>(
         completes(before, after, len),
         before.block.guest().reg(Reg::DebugCtl) == 0,
         info.instruction_length == len as nat,
-        cut_short(info) == 0,
+        cut_held(held(before, before.limits.features), info),
         tied_view(apic),
         apic_wf(apic.apic),
         pic matches Some(v) ==> 16 <= v,
