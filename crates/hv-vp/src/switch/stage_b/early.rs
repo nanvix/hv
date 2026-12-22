@@ -30,7 +30,8 @@ use super::side::{models, models_apic};
 use crate::apic::history::LocalView;
 use crate::apic::plan::spec::fresh;
 use crate::apic::regs::spec::side_regs;
-use crate::child::{Late, PlannedB, spec_pic_of};
+use crate::child::{Late, PlannedB, replanned, spec_pic_of};
+use crate::record::Record;
 use crate::vps::regs::proofs::lemma_origin_pic;
 use crate::vps::regs::spec::held;
 
@@ -184,7 +185,41 @@ proof fn lemma_side_apart(regs: Regs, other: Regs, l: LocalView)
     assert(side_regs(regs, l).remove_keys(n) =~= regs.remove_keys(n));
 }
 
-/// A stage B VP's run that ends before the entry that it planned, as `late` says
+/// Records that differ only in a control block whose guest took another plan and TSC offset
+/// (`child::replanned`), as an entry that ran nothing leaves it, hold the same stage B VP: the VP's
+/// model reads none of those.
+proof fn lemma_replanned_view<B: ControlBlock>(
+    a: Record<B>,
+    b: Record<B>,
+    l: LocalView,
+    pic: Option<u8>,
+)
+    requires
+        b == (Record { block: b.block, ..a }),
+        replanned(a.block.guest(), b.block.guest()),
+    ensures
+        b.view_b(l, pic) == a.view_b(l, pic),
+{
+    reveal(replanned);
+    assert(held(b, a.limits.features) =~= held(a, a.limits.features));
+}
+
+/// The PIC's vector that a stage B VP's entry carries (`child::Late::carries`) is the one that the
+/// plan left for the run (`child::PlannedB::moved`): the run page's vector, if the plan injects it
+/// fresh, and otherwise the PIC's vector of the record's delivery to redo, which the plan injects
+/// again, if it injects anything (hv-virt's `chosen`).
+pub proof fn lemma_late_carries<B: ControlBlock>(late: Late<B>)
+    requires
+        late.ok(),
+    ensures
+        late.carries() == late.planned.moved(late.planned.pic, late.carried).1,
+{
+    reveal(Late::ok);
+    reveal(PlannedB::moved);
+    reveal(spec_pic_of);
+}
+
+/// A stage B VP's run that ends before the entry that it planned ran anything, as `late` says
 /// (`child::Late::ok`), from a state `s` whose VP on CPU `cpu` the model holds with the APIC side
 /// that the plan read (`models`), is hv-spec's `Exit::Yield`, with any report `info`, right after
 /// the plan hold's write (`lemma_early_b`), and the record and run page that the run leaves hold
@@ -229,15 +264,18 @@ pub proof fn lemma_late_b<B: ControlBlock>(
     assert(t.cpus == s.cpus && t.running(cpu) == v);
     let u = to_root(t, cpu, Exit::Yield, info);
     assert(u.vp(v) == (Vp { run: RunState::Idle, window: false, ..t.vp(v) }));
-    let y = late.rec.view_b(p.after, late.left);
+    // The record as the plan left it, before an entry that ran nothing took its block.
+    let planned = Record { block: rec.block, ..late.rec };
+    lemma_replanned_view(planned, late.rec, p.after, late.left);
+    let y = planned.view_b(p.after, late.left);
     reveal(spec_pic_of);
     reveal(PlannedB::moved);
     lemma_origin_pic(rec);
-    lemma_origin_pic(late.rec);
+    lemma_origin_pic(planned);
     match fresh(p.redo, p.plan.inject) {
         None => {
-            assert(late.rec.redo == rec.redo);
-            assert(held(late.rec, f) =~= held(rec, f));
+            assert(planned.redo == rec.redo);
+            assert(held(planned, f) =~= held(rec, f));
             assert(u.vp(v) == y);
         },
         Some(i) => {

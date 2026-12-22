@@ -50,6 +50,8 @@ use hv_virt::event::spec::{agrees, chosen, debug_pending as debug_pending_spec};
 use hv_virt::event::{Injection, Interruptibility, Plan, debug_pending, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::flush::Flush;
+#[cfg(verus_keep_ghost)]
+use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
@@ -105,6 +107,8 @@ use crate::switch::halt::{lemma_halt_b, model_halt, waiting};
 use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
 use crate::switch::spec::apic_msr as spec_apic_msr;
+#[cfg(verus_keep_ghost)]
+use crate::switch::stage_b::early::lemma_late_carries;
 #[cfg(verus_keep_ghost)]
 use crate::switch::stage_b::hlt::completes;
 #[cfg(verus_keep_ghost)]
@@ -666,11 +670,14 @@ pub proof fn pic_back(back: PicBack)
 {
 }
 
-/// What a stage B VP's run left of the VP when it ended before the entry that it planned, so that
-/// hvdrv re-arms its timer (`apic::timer::rearms`), for the proofs (T7): what the run planned the
-/// entry from (`planned`), the VP's record as the run leaves it (`rec`), the PIC's vector of the
-/// record's delivery to redo before the plan (`carried`, `Pic::carried`), and the run page's vector
-/// that the run returns (`left`).
+/// What a stage B VP's run left of the VP when it ended before the entry that it planned ran
+/// anything, for the proofs (T7): so that hvdrv re-arms its timer (`apic::timer::rearms`), at an
+/// entry that the backend held back (`Exit::Gated`), or at one that the entry checks refused. What
+/// the run planned the entry from (`planned`), the VP's record as the run leaves it (`rec`), the
+/// PIC's vector of the record's delivery to redo before the plan (`carried`, `Pic::carried`), and
+/// the run page's vector that the run returns (`left`). It's also the entry that an exit's handling
+/// then takes its carried PIC vector from (`handle_exit`): the record's delivery to redo once the
+/// plan's injection is in (`Late::carries`).
 pub struct Late<B> {
     pub planned: PlannedB<B>,
     pub rec: Record<B>,
@@ -696,9 +703,11 @@ impl<B: ControlBlock> Late<B> {
     /// vector `carried` as the record marks it (`spec_pic_of`); the run page's vector is the one
     /// that the plan left (`PlannedB::moved`), and the record is the planned one, requeued with the
     /// plan's injection, marked the PIC's if the plan left the PIC's vector of the VP's delivery
-    /// set. So the record and the run page's vector hold the VP as hv-spec's `Exit::Yield` leaves
-    /// it, right after the plan's injection (`switch::stage_b::early::lemma_late_b`). It's opaque,
-    /// so that `run`, which only passes it on from `plan_entry`, doesn't unfold it.
+    /// set, and with a control block whose guest only took another plan and TSC offset
+    /// (`replanned`), as an entry that ran nothing leaves it. So the record and the run page's
+    /// vector hold the VP as hv-spec's `Exit::Yield` leaves it, right after the plan's injection
+    /// (`switch::stage_b::early::lemma_late_b`). It's opaque, so that `run`, which only passes it
+    /// on from `plan_entry`, doesn't unfold it.
     #[verifier::opaque]
     pub open spec fn ok(self) -> bool {
         let p = self.planned;
@@ -707,18 +716,141 @@ impl<B: ControlBlock> Late<B> {
         &&& p.rec.apic
         &&& self.carried == spec_pic_of(p.rec.redo, p.rec.redo_pic)
         &&& self.left == moved.0
-        &&& self.rec == requeued(p.rec, p.plan.inject, moved.1 is Some)
+        &&& self.rec == Record {
+            block: self.rec.block,
+            ..requeued(p.rec, p.plan.inject, moved.1 is Some)
+        }
+        &&& replanned(p.rec.block.guest(), self.rec.block.guest())
+    }
+
+    /// The PIC's vector of the delivery that the entry carries: the record's delivery to redo once
+    /// the plan's injection is in, as the record marks it the PIC's (`spec_pic_of`), which is the
+    /// one that the plan left for the run (`switch::stage_b::early::lemma_late_carries`).
+    pub open spec fn carries(self) -> Option<u8> {
+        spec_pic_of(self.rec.redo, self.rec.redo_pic)
+    }
+
+    /// The entry is the one that a stage B VP's plan of record `rec` leaves (`Late::ok`), with the
+    /// plan's injection `inject` requeued, marked the PIC's if `pic` (`requeued`). It's opaque, so
+    /// that `run` only passes it on from `plan_entry` to `requeue`.
+    #[verifier::opaque]
+    pub open spec fn of(self, rec: Record<B>, inject: Option<Injection>, pic: bool) -> bool {
+        rec.apic ==> self.ok() && self.rec == requeued(rec, inject, pic)
     }
 }
 
-/// Right before a stage B VP's run ends before the entry that it planned, for the proofs (T7): the
-/// run left the VP as `late` says (`Late::ok`), which is hv-spec's `Exit::Yield` right after the
-/// plan's injection (`switch::stage_b::early::lemma_late_b`). Like `untaken`, it only requires,
-/// and it does nothing.
+/// Guest `b` is `a` with another plan for the next entry, its injection and windows, and another
+/// TSC offset (`ControlBlock::set_plan`, `ControlBlock::set_tsc_offset`), as `enter_planned` leaves
+/// a block whose entry ran nothing: none of what the VP's model reads from the record
+/// (`Record::view`).
+#[verifier::opaque]
+pub open spec fn replanned(a: Guest, b: Guest) -> bool {
+    b == Guest {
+        injection: b.injection,
+        interrupt_window: b.interrupt_window,
+        nmi_window: b.nmi_window,
+        tsc_offset: b.tsc_offset,
+        ..a
+    }
+}
+
+/// A run's record that differs from the one that `late` leaves only in a control block that took
+/// another plan and TSC offset (`replanned`) leaves the VP as `late` does.
+proof fn lemma_replanned_late<B: ControlBlock>(late: Late<B>, rec: Record<B>)
+    requires
+        late.ok(),
+        rec == (Record { block: rec.block, ..late.rec }),
+        replanned(late.rec.block.guest(), rec.block.guest()),
+    ensures
+        (Late { rec, ..late }).ok(),
+{
+    reveal(Late::ok);
+    reveal(replanned);
+}
+
+/// The PIC's vectors that an exit's handling takes, the one that the entry carried (`carried`) and
+/// the run page's (`left`), are those that the plan of the entry left a stage B VP of record `rec`
+/// with, as `entry` witnesses it (`Late::ok`): the one that the record's delivery to redo carries
+/// once the plan's injection is in (`Late::carries`), and the run page's, for an entry that ran
+/// from `rec` but for its control block. So a take-back of the handling and `Pic::handled` name
+/// the PIC's vector of the VP's delivery.
+#[verifier::opaque]
+pub open spec fn pic_from<B: ControlBlock>(
+    entry: Late<B>,
+    rec: Record<B>,
+    carried: Option<u8>,
+    left: Option<u8>,
+) -> bool {
+    rec.apic ==> {
+        &&& entry.ok()
+        &&& entry.planned.rec == Record { block: entry.planned.rec.block, ..rec }
+        &&& carried == entry.carries()
+        &&& left == entry.left
+    }
+}
+
+/// An entry's PIC vectors stay those of its plan (`pic_from`) while only the record's control block
+/// changes, as the entry runs.
+proof fn lemma_pic_from_block<B: ControlBlock>(
+    entry: Late<B>,
+    a: Record<B>,
+    b: Record<B>,
+    carried: Option<u8>,
+    left: Option<u8>,
+)
+    requires
+        pic_from(entry, a, carried, left),
+        b == (Record { block: b.block, ..a }),
+    ensures
+        pic_from(entry, b, carried, left),
+{
+    reveal(pic_from);
+}
+
+/// Right before a stage B VP's run ends before the entry that it planned ran anything, for the
+/// proofs (T7): the run left the VP as `late` says (`Late::ok`), which is hv-spec's `Exit::Yield`
+/// right after the plan's injection (`switch::stage_b::early::lemma_late_b`). Like `untaken`, it
+/// only requires, and it does nothing.
 pub proof fn yielded<B: ControlBlock>(late: Late<B>)
     requires
         late.ok(),
 {
+}
+
+/// Leaves `redo` as the delivery to redo of record `rec`, marked the PIC's if `pic`, as a run that
+/// ends before the entry that it planned from record `planned` ran anything does: `redo` is the
+/// plan's injection `inject`, if any, or else the delivery that waited, and the entry changed only
+/// the guest's plan and TSC offset (`replanned`). For a stage B VP, the run then left the VP as
+/// `entry` says (`yielded`). Its own function, so that `run`'s loop doesn't carry the proof.
+fn requeue<B: ControlBlock>(
+    rec: &mut Record<B>,
+    redo: Option<Injection>,
+    pic: bool,
+    Ghost(entry): Ghost<Late<B>>,
+    Ghost(planned): Ghost<Record<B>>,
+    Ghost(inject): Ghost<Option<Injection>>,
+)
+    requires
+        *old(rec) == (Record { block: old(rec).block, ..planned }),
+        old(rec).block == planned.block || replanned(planned.block.guest(), old(rec).block.guest()),
+        redo == match inject {
+            Some(i) => Some(i),
+            None => planned.redo,
+        },
+        entry.of(planned, inject, pic),
+    ensures
+        *final(rec) == (Record { redo, redo_pic: pic, ..*old(rec) }),
+{
+    rec.redo = redo;
+    rec.redo_pic = pic;
+    proof {
+        reveal(Late::of);
+        reveal(replanned);
+        if planned.apic {
+            lemma_replanned_late(entry, *rec);
+            yielded(Late { rec: *rec, ..entry });
+        }
+    }
 }
 
 /// hv forwards exit `e`, which disposition `d` routes, to the root without changing the VP's state
@@ -2428,7 +2560,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
     rec: &Record<B>,
     pic: &mut Pic,
     last: &mut Tracked<Option<LocalHistory::history>>,
-) -> (r: Option<(Plan, Windows, bool, Ghost<Planning<B>>)>)
+) -> (r: Option<(Plan, Windows, bool, Ghost<Planning<B>>, Ghost<Late<B>>)>)
     requires
         rec.block.guest().activity is Active || rec.block.guest().activity is Halted,
         old(pic).wf(),
@@ -2437,32 +2569,49 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
     ensures
         final(pic).wf(),
         r is None ==> rec.apic,
-        r matches Some((plan, _, late, witness)) ==> match witness@ {
+        r matches Some((_, _, _, _, entry)) ==> pic_from(
+            entry@,
+            *rec,
+            final(pic).carried,
+            final(pic).left,
+        ),
+        r matches Some((plan, _, late, witness, entry)) ==> match witness@ {
             Planning::A(a) => !rec.apic && !late && a.ok() && a.rec == *rec && a.inject
                 == plan.inject,
-            Planning::B(b) => {
-                &&& rec.apic && b.ok() && b.rec == *rec && b.plan == plan
-                &&& late ==> (Late {
-                    planned: b,
-                    rec: requeued(*rec, plan.inject, final(pic).carried is Some),
-                    carried: old(pic).carried,
-                    left: final(pic).left,
-                }).ok()
-            },
+            Planning::B(b) => rec.apic && b.ok() && b.rec == *rec && b.plan == plan,
         },
+        r matches Some((plan, _, _, _, entry)) ==> entry@.of(
+            *rec,
+            plan.inject,
+            final(pic).carried is Some,
+        ),
         bus.of_side(final(last)@),
 {
     let state = rec.block.interruptibility();
     let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
     if rec.apic {
         let (p, windows, late, Ghost(b)) = plan_b(host, bus, rec, state, debug, pic, last)?;
+        let ghost entry = Late {
+            planned: b,
+            rec: requeued(*rec, p.inject, pic.carried is Some),
+            carried: old(pic).carried,
+            left: pic.left,
+        };
         proof {
             reveal(Late::ok);
+            reveal(Late::of);
+            reveal(pic_from);
+            reveal(replanned);
+            lemma_late_carries(entry);
         }
-        Some((p, windows, late, Ghost(Planning::B(b))))
+        Some((p, windows, late, Ghost(Planning::B(b)), Ghost(entry)))
     } else {
         let (p, windows, Ghost(a)) = plan_a(host, rec, state, debug);
-        Some((p, windows, false, Ghost(Planning::A(a))))
+        proof {
+            reveal(Late::of);
+            reveal(pic_from);
+        }
+        Some((p, windows, false, Ghost(Planning::A(a)), Ghost(arbitrary())))
     }
 }
 
@@ -2551,11 +2700,12 @@ pub(crate) fn stop_of(d: Halt) -> Option<Stop> {
 /// delivery to redo is the one that the entry held back, `held`, or that the exit cut short (`keep`,
 /// which gives back a displaced one, but the PIC's vector `carried`); then hv completes the HLT,
 /// which ends an STI shadow and sets RFLAGS.TF's single step pending, and decides as for a halted
-/// VP (`halt`), with the PIC's vector `left` in the run page. It returns None if the VP wakes, so
-/// that the run's next plan injects what woke it, and otherwise the stop that ends the run, which
-/// hv handled itself: hv's own return for a latched INIT or SIPI, the VMM's window exit, or
-/// `Stop::Halted`. It keeps a ready block ready, as `handle_exit` does, with the same frame, and
-/// `last` takes the last entry of its holds of the APIC side.
+/// VP (`halt`), with the PIC's vector `left` in the run page, both as the entry's plan left them
+/// (`pic_from`, which `entry` witnesses). It returns None if the VP wakes, so that the run's next
+/// plan injects what woke it, and otherwise the stop that ends the run, which hv handled itself:
+/// hv's own return for a latched INIT or SIPI, the VMM's window exit, or `Stop::Halted`. It keeps a
+/// ready block ready, as `handle_exit` does, with the same frame, and `last` takes the last entry
+/// of its holds of the APIC side.
 #[verifier::spinoff_prover]
 #[allow(clippy::too_many_arguments, reason = "the exit, the run's deliveries, and its ghost entry")]
 fn halt_exit<B: ControlBlock, H: Host<B>>(
@@ -2566,12 +2716,14 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
     held: Option<Injection>,
     carried: Option<u8>,
     left: Option<u8>,
+    Ghost(entry): Ghost<Late<B>>,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: Option<(Stop, bool)>)
     requires
         old(rec).wf(),
         info.wf(),
         left matches Some(v) ==> 16 <= v,
+        pic_from(entry, *old(rec), carried, left),
         bus.of_side(old(last)@),
     ensures
         final(rec).wf(),
@@ -2789,7 +2941,8 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info
 /// sends to `disposition`, with `held` the delivery that the entry held back, `carried` the PIC's
 /// vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
 /// vLAPIC, and `left` the PIC's vector in its run page (`Pic::left`), which a stage B VP's HLT
-/// reads (`halt_exit`), and `served` the registers of a VMCALL that hv serves (`fast::served`):
+/// reads (`halt_exit`), both as the entry's plan left them (`pic_from`, which `entry` witnesses),
+/// and `served` the registers of a VMCALL that hv serves (`fast::served`):
 /// hv handles the exit itself and the VP runs again (None), or the run stops, for the reason that
 /// it returns, and with whether hv handled this exit itself first. It keeps a ready block ready,
 /// so its caller, `finish_exit`, sees only these ensures of each exit's handling, and `last` takes
@@ -2806,6 +2959,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     held: Option<Injection>,
     carried: Option<u8>,
     left: Option<u8>,
+    Ghost(entry): Ghost<Late<P::Block>>,
     served: Option<CallRegs>,
     wake: &mut Option<WakeSet>,
     last: &mut Tracked<Option<LocalHistory::history>>,
@@ -2814,6 +2968,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         old(rec).wf(),
         info.wf(),
         left matches Some(v) ==> 16 <= v,
+        pic_from(entry, *old(rec), carried, left),
         *old(wake) == None,
         served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
         bus.of_side(old(last)@),
@@ -2846,7 +3001,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     reveal(redone);
     // A stage B VP's HLT is hv's to complete and decide on.
     if let (Disposition::Handle, Exit::Hlt, true) = (disposition, info.exit, rec.apic) {
-        return halt_exit(rec, host, bus, info, held, carried, left, last);
+        return halt_exit(rec, host, bus, info, held, carried, left, Ghost(entry), last);
     }
     let ghost caps = cpu.caps();
     let ghost ok = ready(rec.block, caps);
@@ -3035,11 +3190,12 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 }
 
 /// Handles exit `info` as `handle_exit` does, with its result, and then settles the run's PIC
-/// vectors `pic`, which it returns: a vector that the handling displaced goes back to the run page
-/// (`Pic::handled`), and the record's PIC mark follows. If the run then returns the CPU to the root
-/// after an exit that it forwards, it states what the run left of the VP, for the proofs
-/// (`exited`). Its own function, so that `run`'s loop, whose proof it made too costly, doesn't see
-/// what a forwarded exit leaves of the record (`redone`).
+/// vectors `pic`, as the entry's plan left them (`pic_from`, which `entry` witnesses), which it
+/// returns: a vector that the handling displaced goes back to the run page (`Pic::handled`), and
+/// the record's PIC mark follows. If the run then returns the CPU to the root after an exit that it
+/// forwards, it states what the run left of the VP, for the proofs (`exited`). Its own function, so
+/// that `run`'s loop, whose proof it made too costly, doesn't see what a forwarded exit leaves of
+/// the record (`redone`).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the run's PIC vectors")]
 #[verifier::spinoff_prover]
 fn finish_exit<P: Processor, H: Host<P::Block>>(
@@ -3051,6 +3207,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
     disposition: Disposition,
     held: Option<Injection>,
     pic: Pic,
+    Ghost(entry): Ghost<Late<P::Block>>,
     served: Option<CallRegs>,
     wake: &mut Option<WakeSet>,
     last: &mut Tracked<Option<LocalHistory::history>>,
@@ -3059,6 +3216,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         old(rec).wf(),
         info.wf(),
         pic.wf(),
+        pic_from(entry, *old(rec), pic.carried, pic.left),
         *old(wake) == None,
         served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
         bus.of_side(old(last)@),
@@ -3093,6 +3251,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         held,
         pic.carried,
         pic.left,
+        Ghost(entry),
         served,
         wake,
         last,
@@ -3114,11 +3273,13 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
 /// `planning` witnesses, and the partition's TSC offset `offset`, and the VP enters only if the
 /// block then passes the entry checks (T8), outside 32-bit PAE paging mode, after the host's
 /// `entering`. It returns the entry's exit, or none, with no injection planned, where the checks
-/// fail. The entry runs the VP under the nested root `root` and the VP tag `tag` that the block
-/// held before, which the plan's setters keep: `run` passes the tag that it started with, so each
-/// of its entries runs under it. A ready block stays ready (`record::spec::ready`). Its own
-/// function, so that `run`'s loop doesn't carry these steps, with which an assertion of the
-/// entry's tag made the loop's proof unstable (#2602).
+/// fail. An entry that ran nothing, refused or held back, changes only the guest's plan and TSC
+/// offset (`replanned`), and gives the plan's injection back as interrupted. The entry runs the VP
+/// under the nested root `root` and the VP tag `tag` that the block held before, which the plan's
+/// setters keep: `run` passes the tag that it started with, so each of its entries runs under it. A
+/// ready block stays ready (`record::spec::ready`). Its own function, so that `run`'s loop doesn't
+/// carry these steps, with which an assertion of the entry's tag made the loop's proof unstable
+/// (#2602).
 #[allow(clippy::too_many_arguments, reason = "the entry's plan and offset, and its ghost facts")]
 #[verifier::spinoff_prover]
 fn enter_planned<P: Processor, H: Host<P::Block>>(
@@ -3158,7 +3319,13 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         final(block).guest().vp_tag == tag,
         ok ==> ready(*final(block), caps),
         r matches Some(info) ==> info.wf(),
+        r is None || !r->Some_0.exit.entered() ==> replanned(
+            old(block).guest(),
+            final(block).guest(),
+        ),
+        r is Some && !r->Some_0.exit.entered() ==> r->Some_0.interrupted == p.inject,
 {
+    reveal(replanned);
     let ghost top = *block;
     block.set_plan(p);
     block.set_tsc_offset(offset);
@@ -3203,6 +3370,117 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         }
     }
     Some(info)
+}
+
+/// Enters the planned entry of the VP of record `rec` on `cpu` (`enter_planned`), with `held` the
+/// delivery that waits in the record, as each iteration of `run` does, and returns the entry's
+/// exit, or the stop that ends the run where the entry ran nothing: the entry checks refused it
+/// (`Stop::Invalid`), the backend held it back (`Exit::Gated`), or a machine check failed it. Its
+/// delivery to redo is then the plan's injection, or else `held`, and a stage B VP's run leaves the
+/// VP as `entry` says (`requeue`); for an exit, `entry` still names the PIC's vectors, `carried` and
+/// `left`, of the record (`pic_from`). Its own function, so that `run`'s loop doesn't carry these
+/// returns.
+#[allow(clippy::too_many_arguments, reason = "`enter_planned`'s, with the run's deliveries")]
+#[verifier::spinoff_prover]
+fn enter_run<P: Processor, H: Host<P::Block>>(
+    cpu: &mut P,
+    rec: &mut Record<P::Block>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
+    plan: Plan,
+    held: Option<Injection>,
+    carried: Option<u8>,
+    Ghost(left): Ghost<Option<u8>>,
+    Ghost(planning): Ghost<Planning<P::Block>>,
+    Ghost(entry): Ghost<Late<P::Block>>,
+    Ghost(caps): Ghost<Caps>,
+    Ghost(ok): Ghost<bool>,
+    Ghost(root): Ghost<u64>,
+    Ghost(tag): Ghost<u64>,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+) -> (r: Result<ExitInfo, Stop>)
+    requires
+        old(rec).wf(),
+        old(cpu).current() == Some(old(rec).block.placement().id),
+        old(rec).block.placement().cpu == Some(old(cpu).cpu()),
+        old(cpu).caps() == caps,
+        caps.allows(old(rec).block.guest().intercepts),
+        old(rec).block.guest().activity.enterable(caps),
+        ok ==> ready(old(rec).block, caps),
+        planning.ok(),
+        old(rec).block.guest().nested_root == root,
+        old(rec).block.guest().vp_tag == tag,
+        held == (if plan.inject is None {
+            old(rec).redo
+        } else {
+            None
+        }),
+        entry.of(*old(rec), plan.inject, carried is Some),
+        pic_from(entry, *old(rec), carried, left),
+        bus.of_side(old(last)@),
+    ensures
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() == old(cpu).current(),
+        *final(rec) == (Record {
+            block: final(rec).block,
+            redo: final(rec).redo,
+            redo_pic: final(rec).redo_pic,
+            ..*old(rec)
+        }),
+        final(rec).wf(),
+        final(rec).block.placement().id == old(rec).block.placement().id,
+        final(rec).block.placement().cpu == old(rec).block.placement().cpu,
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).block.guest().vp_tag == tag,
+        ok ==> ready(final(rec).block, caps),
+        r matches Ok(info) ==> {
+            &&& info.wf()
+            &&& final(rec).redo == old(rec).redo
+            &&& final(rec).redo_pic == old(rec).redo_pic
+            &&& pic_from(entry, *final(rec), carried, left)
+        },
+        bus.of_side(final(last)@),
+{
+    let ghost planned = *rec;
+    let offset = host.tsc_offset();
+    let Some(info) = enter_planned(
+        cpu,
+        &mut rec.block,
+        host,
+        plan,
+        offset,
+        Ghost(planning),
+        Ghost(caps),
+        Ghost(ok),
+        Ghost(root),
+        Ghost(tag),
+    ) else {
+        let redo = match plan.inject {
+            Some(e) => Some(e),
+            None => held,
+        };
+        requeue(rec, redo, carried.is_some(), Ghost(entry), Ghost(planned), Ghost(plan.inject));
+        return Err(Stop::Invalid);
+    };
+    // An entry that ran nothing displaces nothing: its injection comes back as interrupted
+    // (`Processor::enter`), so the delivery to redo is the entry's, and the PIC's vectors stay.
+    if let Exit::Gated = info.exit {
+        let redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+        requeue(rec, redo, carried.is_some(), Ghost(entry), Ghost(planned), Ghost(plan.inject));
+        return Err(Stop::Interrupted);
+    }
+    host.exited(&info);
+    if let Exit::MachineCheck { entry: true } = info.exit {
+        // A machine check that failed the entry ran nothing either, and it stops hv.
+        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+        rec.redo_pic = carried.is_some();
+        return Err(Stop::MachineCheck);
+    }
+    proof {
+        lemma_pic_from_block(entry, planned, *rec, carried, left);
+    }
+    Ok(info)
 }
 
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
@@ -3308,8 +3586,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // timer's deadline that hvdrv's timer would miss, so that hvdrv re-arms it at the deadline
         // that the dispatch reports, with what the plan took waiting in the record.
 
-        let ghost carried = pic.carried;
-        let Some((mine, windows, late, Ghost(planning))) = plan_entry(
+        let Some((mine, windows, late, Ghost(planning), Ghost(entry))) = plan_entry(
             host,
             bus,
             rec,
@@ -3318,19 +3595,22 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         ) else {
             return (Stop::Interrupted, handled, entered, pic.left, None);
         };
+        // A stage B VP's entry as planned (`entry`), which an exit's handling takes the PIC's
+        // vectors from (`pic_from`), and which a run that ends before the entry ran anything leaves.
+        let ghost planned = *rec;
         if late {
-            let ghost planned = *rec;
-            rec.redo = match mine.inject {
+            let redo = match mine.inject {
                 Some(e) => Some(e),
                 None => rec.redo,
             };
-            rec.redo_pic = pic.carried.is_some();
-            proof {
-                if let Planning::B(b) = planning {
-                    assert(*rec == requeued(planned, mine.inject, pic.carried is Some));
-                    yielded(Late { planned: b, rec: *rec, carried, left: pic.left });
-                }
-            }
+            requeue(
+                rec,
+                redo,
+                pic.carried.is_some(),
+                Ghost(entry),
+                Ghost(planned),
+                Ghost(mine.inject),
+            );
             return (Stop::Interrupted, handled, entered, pic.left, None);
         }
         let held = if mine.inject.is_none() {
@@ -3347,42 +3627,28 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             interrupt_window: mine.interrupt_window || interrupt_window,
             nmi_window: mine.nmi_window || nmi_window,
         };
-        let offset = host.tsc_offset();
         // The entry runs under the nested root that `refresh` handed the protocol, and under the
         // VP tag that the run started with, which the loop keeps (`Record::keeps_areas`).
-        let Some(info) = enter_planned(
+        let info = match enter_run(
             cpu,
-            &mut rec.block,
+            rec,
             host,
+            bus,
             plan,
-            offset,
+            held,
+            pic.carried,
+            Ghost(pic.left),
             Ghost(planning),
+            Ghost(entry),
             Ghost(caps),
             Ghost(ok),
             Ghost(root),
             Ghost(old(rec).block.guest().vp_tag),
-        ) else {
-            rec.redo = match mine.inject {
-                Some(e) => Some(e),
-                None => held,
-            };
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::Invalid, handled, entered, pic.left, None);
+            last,
+        ) {
+            Ok(info) => info,
+            Err(stop) => return (stop, handled, entered, pic.left, None),
         };
-        // An entry that ran nothing displaces nothing: its injection comes back as interrupted
-        // (`Processor::enter`), so the delivery to redo is the entry's, and `pic` stays as it is.
-        if let Exit::Gated = info.exit {
-            rec.redo = keep(host, bus, rec.apic, pic.carried, info.interrupted, held, last);
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::Interrupted, handled, entered, pic.left, None);
-        }
-        host.exited(&info);
-        if let Exit::MachineCheck { entry: true } = info.exit {
-            // A machine check that failed the entry ran nothing either, and it stops hv.
-            rec.redo = keep(host, bus, rec.apic, pic.carried, info.interrupted, held, last);
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::MachineCheck, handled, entered, pic.left, None);
-        }
         entered = true;
         // A stage B VP's VMM asks for the interrupt window only for its PIC, which goes ahead of
         // the vLAPIC's vectors, so the window's exit is the VMM's even if hv waits for it too.
@@ -3431,6 +3697,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             disposition,
             held,
             pic,
+            Ghost(entry),
             served,
             &mut wake,
             last,
