@@ -451,8 +451,10 @@ that stays unproven; see each path's "Nothing checks".
   such as port I/O, still go to the VMM. hv finishes an exit that it serves itself in one of three ways, each of
   which is one of hv-spec's helpers for `handled_effect`, over the record's registers and its stage B model
   (`switch::handled`): the delivery that it keeps to redo is `redo`'s (`lemma_redo`), its completion of the
-  instruction is `completed` (`lemma_completed`), and a fault that it raises is `raised` (`lemma_raised`). The proofs
-  of each exit's handler, which compose these with the handler's own writes, are still to come (#2232, #2774).
+  instruction is `completed` (`lemma_completed`), and a fault that it raises is `raised` (`lemma_raised`). On these,
+  `switch::synthetic` proves the handlers of the synthetic MSRs' registers hv-spec's `msr_read`, `msr_written` and
+  `msr_refused` (#2774), given the value that an RDMSR reads and whether the partition takes a WRMSR. The proofs of
+  the other exits' handlers, which compose these with the handler's own writes, are still to come (#2232, #2774).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 

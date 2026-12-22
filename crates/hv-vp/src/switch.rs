@@ -48,6 +48,8 @@ pub mod shut;
 pub mod spec;
 #[cfg(verus_keep_ghost)]
 pub mod stage_b;
+#[cfg(verus_keep_ghost)]
+pub mod synthetic;
 #[cfg(test)]
 mod tests;
 #[cfg(verus_keep_ghost)]
