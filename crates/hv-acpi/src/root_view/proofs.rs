@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! Lemmas for the root's view of the ACPI tables.
-use super::AcpiMemory;
 use super::spec::*;
+use super::{AcpiMemory, Added};
 use crate::bytes::proofs::{lemma_u32_at, lemma_u64_at};
 use crate::bytes::spec::spec_u32;
 use crate::sdt::HEADER_LEN;
@@ -133,6 +133,7 @@ pub(super) proof fn lemma_listed<M: AcpiMemory>(mem: &M, t: Seq<u8>, pos: int, w
 pub(super) proof fn lemma_root_entries<M: AcpiMemory>(
     mem: &M,
     madt: u64,
+    added: Option<Added>,
     t: Seq<u8>,
     wide: bool,
     c: Seq<u8>,
@@ -140,39 +141,50 @@ pub(super) proof fn lemma_root_entries<M: AcpiMemory>(
     requires
         HEADER_LEN <= t.len(),
         !wide ==> madt <= u32::MAX,
-        is_root_copy(mem, madt, t, wide, c),
+        added_fit(added, wide),
+        is_root_copy(mem, madt, added, t, wide, c),
         all_valid(mem, listed(t, HEADER_LEN as int, wide)),
     ensures
-        lists(mem, madt, t, wide, c),
+        lists(mem, madt, added, t, wide, c),
 {
     let header = c.subrange(0, HEADER_LEN as int);
-    assert(c =~= header + kept(mem, madt, t, HEADER_LEN as int, wide));
-    lemma_kept(mem, madt, t, HEADER_LEN as int, wide, header);
-    lemma_resolves(mem, madt, listed(t, HEADER_LEN as int, wide));
+    assert(c =~= header + kept(mem, madt, added, t, HEADER_LEN as int, wide));
+    lemma_kept(mem, madt, added, t, HEADER_LEN as int, wide, header);
+    lemma_resolves(mem, madt, added, listed(t, HEADER_LEN as int, wide));
 }
 
 /// After any `p`, the entries that the root's copy keeps for `t[pos..]` list the root's entries for
 /// the addresses that `t` lists from `pos` on.
-proof fn lemma_kept<M: AcpiMemory>(mem: &M, madt: u64, t: Seq<u8>, pos: int, wide: bool, p: Seq<u8>)
+proof fn lemma_kept<M: AcpiMemory>(
+    mem: &M,
+    madt: u64,
+    added: Option<Added>,
+    t: Seq<u8>,
+    pos: int,
+    wide: bool,
+    p: Seq<u8>,
+)
     requires
         0 <= pos,
         !wide ==> madt <= u32::MAX,
+        added_fit(added, wide),
     ensures
-        listed(p + kept(mem, madt, t, pos, wide), p.len() as int, wide) == root_entries(
+        listed(p + kept(mem, madt, added, t, pos, wide), p.len() as int, wide) == root_entries(
             mem,
             madt,
+            added,
             listed(t, pos, wide),
         ),
     decreases t.len() - pos,
 {
-    let s = p + kept(mem, madt, t, pos, wide);
+    let s = p + kept(mem, madt, added, t, pos, wide);
     let w = width(wide);
     if pos + w <= t.len() {
         let signature = signature(mem, entry_at(t, pos, wide));
-        let rest = kept(mem, madt, t, pos + w, wide);
+        let rest = kept(mem, madt, added, t, pos + w, wide);
         assert(listed(t, pos, wide).drop_first() =~= listed(t, pos + w, wide));
-        if hidden(signature) {
-            lemma_kept(mem, madt, t, pos + w, wide, p);
+        if dropped(signature, added) {
+            lemma_kept(mem, madt, added, t, pos + w, wide, p);
         } else {
             let chunk = if signature == crate::madt::SIGNATURE@ {
                 lemma_encoded(madt, wide);
@@ -181,11 +193,38 @@ proof fn lemma_kept<M: AcpiMemory>(mem: &M, madt: u64, t: Seq<u8>, pos: int, wid
                 lemma_entry_copy(t, pos, wide);
                 t.subrange(pos, pos + w)
             };
-            lemma_kept(mem, madt, t, pos + w, wide, p + chunk);
+            lemma_kept(mem, madt, added, t, pos + w, wide, p + chunk);
             lemma_listed_after(p, chunk, rest, wide);
         }
     } else {
-        assert(s =~= p);
+        lemma_added(p, added, wide);
+    }
+}
+
+/// After any `p`, the entries of the tables that the view adds for hv-ctl list their addresses.
+proof fn lemma_added(p: Seq<u8>, added: Option<Added>, wide: bool)
+    requires
+        added_fit(added, wide),
+    ensures
+        listed(p + added_entries(added, wide), p.len() as int, wide) == added_addresses(added),
+{
+    let w = width(wide);
+    match added {
+        Some(a) => {
+            let (mcfg, ssdt) = (encoded(a.mcfg, wide), encoded(a.ssdt, wide));
+            lemma_encoded(a.mcfg, wide);
+            lemma_encoded(a.ssdt, wide);
+            lemma_listed_after(p, mcfg, ssdt, wide);
+            assert(ssdt + seq![] =~= ssdt);
+            lemma_listed_after(p + mcfg, ssdt, seq![], wide);
+            assert((p + mcfg) + ssdt =~= p + (mcfg + ssdt));
+            assert(((p + mcfg) + ssdt) + seq![] =~= (p + mcfg) + ssdt);
+            assert(listed((p + mcfg) + ssdt, p.len() + 2 * w, wide) =~= seq![]);
+            assert(listed(p + (mcfg + ssdt), p.len() as int, wide) =~= seq![a.mcfg, a.ssdt]);
+        },
+        None => {
+            assert(p + added_entries(added, wide) =~= p);
+        },
     }
 }
 
@@ -248,11 +287,11 @@ proof fn lemma_listed_after(p: Seq<u8>, chunk: Seq<u8>, rest: Seq<u8>, wide: boo
 }
 
 /// The root's entries for valid tables resolve.
-proof fn lemma_resolves<M: AcpiMemory>(mem: &M, madt: u64, es: Seq<u64>)
+proof fn lemma_resolves<M: AcpiMemory>(mem: &M, madt: u64, added: Option<Added>, es: Seq<u64>)
     requires
         all_valid(mem, es),
     ensures
-        resolves(mem, madt, root_entries(mem, madt, es)),
+        resolves(mem, madt, added, root_entries(mem, madt, added, es)),
     decreases es.len(),
 {
     if es.len() > 0 {
@@ -261,13 +300,18 @@ proof fn lemma_resolves<M: AcpiMemory>(mem: &M, madt: u64, es: Seq<u64>)
         assert forall|i: int| 0 <= i < rest.len() implies #[trigger] valid(mem, rest[i]) by {
             assert(rest[i] == es[i + 1]);
         }
-        lemma_resolves(mem, madt, rest);
-        let entries = root_entries(mem, madt, es);
-        let tail = root_entries(mem, madt, rest);
+        lemma_resolves(mem, madt, added, rest);
+        let entries = root_entries(mem, madt, added, es);
+        let tail = root_entries(mem, madt, added, rest);
         if entries.len() > tail.len() {
             assert forall|i: int| 0 < i < entries.len() implies entries[i] == tail[i - 1] by {}
             assert(entries[0] == madt || entries[0] == es[0]);
         }
+    } else {
+        let entries = added_addresses(added);
+        assert forall|i: int| 0 <= i < entries.len() implies entries.contains(
+            #[trigger] entries[i],
+        ) by {}
     }
 }
 

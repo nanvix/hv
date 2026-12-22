@@ -102,32 +102,97 @@ fn checked<M: AcpiMemory>(mem: &M, address: u64) -> (r: Result<&[u8], Error>)
     Ok(t)
 }
 
+/// The tables that the root's view adds for hv-ctl (docs/architecture/hv-ctl.md, "Where it
+/// appears"), at these physical addresses: the root's MCFG, in place of the firmware's, and
+/// hv-ctl's SSDT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Added {
+    /// The root's MCFG, with an allocation for hv-ctl's segment.
+    pub mcfg: u64,
+    /// hv-ctl's SSDT.
+    pub ssdt: u64,
+}
+
+/// Writes the root table entry that holds `address` to `out[at..]`: 8 bytes if `wide`, 4 if not.
+fn write_entry(out: &mut [u8], at: usize, address: u64, wide: bool)
+    requires
+        at + spec::width(wide) <= old(out).len(),
+        !wide ==> address <= u32::MAX,
+    ensures
+        same_outside(old(out)@, final(out)@, at as int, at + spec::width(wide)),
+        final(out)@.subrange(at as int, at + spec::width(wide)) == spec::encoded(address, wide),
+{
+    if wide {
+        write_u64(out, at, address);
+    } else {
+        write_u32(out, at, address as u32);
+    }
+}
+
+/// Writes the root table entries of the tables `added` for hv-ctl, if any, to `out[at..]`.
+fn write_added(out: &mut [u8], at: usize, added: Option<Added>, wide: bool)
+    requires
+        at + spec::extra(added, wide) <= old(out).len(),
+        spec::added_fit(added, wide),
+    ensures
+        same_outside(old(out)@, final(out)@, at as int, at + spec::extra(added, wide)),
+        final(out)@.subrange(at as int, at + spec::extra(added, wide)) == spec::added_entries(
+            added,
+            wide,
+        ),
+{
+    if let Some(a) = added {
+        let width: usize = if wide {
+            8
+        } else {
+            4
+        };
+        let ghost before = out@;
+        write_entry(out, at, a.mcfg, wide);
+        let ghost middle = out@;
+        write_entry(out, at + width, a.ssdt, wide);
+        proof {
+            let (mcfg, ssdt) = (spec::encoded(a.mcfg, wide), spec::encoded(a.ssdt, wide));
+            assert(out@.subrange(at as int, at + width) =~= middle.subrange(at as int, at + width));
+            assert(out@.subrange(at as int, at + 2 * width) =~= mcfg + ssdt);
+            assert(same_outside(before, out@, at as int, at + 2 * width));
+        }
+    }
+}
+
 /// Copies the root table at `root`, the XSDT if `wide` and the RSDT otherwise, to `out[off..]`, and
 /// returns the copy's length. The copy lists the tables that the firmware's lists, apart from the
-/// ones that the root doesn't see, with `madt` in place of the MADT. Fails if the root table, a
-/// table that it lists, or the DSDT or FACS of an FADT that it lists isn't valid, or if
-/// `out[off..]` is shorter than the root table.
+/// ones that the root doesn't see, with `madt` in place of the MADT. With tables `added` for
+/// hv-ctl, it also leaves out the firmware's MCFG, and lists the added ones last. Fails if the
+/// root table, a table that it lists, or the DSDT or FACS of an FADT that it lists isn't valid, if
+/// the added entries would take the copy's length past what its 32-bit length field holds, or if
+/// `out[off..]` has no room for the root table and the added entries.
 pub fn copy_root<M: AcpiMemory>(
     mem: &M,
     root: u64,
     wide: bool,
     madt: u64,
+    added: Option<Added>,
     out: &mut [u8],
     off: usize,
 ) -> (r: Result<usize, Error>)
     requires
         !wide ==> madt <= u32::MAX,
+        spec::added_fit(added, wide),
     ensures
-        r is Ok <==> (spec::root_table(mem, root, wide) matches Some(t) && off + t.len() <= old(
-            out,
-        ).len() && spec::all_valid(mem, spec::listed(t, HEADER_LEN as int, wide))),
+        r is Ok <==> (spec::root_table(mem, root, wide) matches Some(t) && t.len() + spec::extra(
+            added,
+            wide,
+        ) <= u32::MAX && off + t.len() + spec::extra(added, wide) <= old(out).len()
+            && spec::all_valid(mem, spec::listed(t, HEADER_LEN as int, wide))),
         r matches Ok(n) ==> spec::root_table(mem, root, wide) matches Some(t) && spec::is_root_copy(
             mem,
             madt,
+            added,
             t,
             wide,
             final(out)@.subrange(off as int, off + n),
-        ) && spec::lists(mem, madt, t, wide, final(out)@.subrange(off as int, off + n)),
+        ) && spec::lists(mem, madt, added, t, wide, final(out)@.subrange(off as int, off + n)),
         r matches Ok(n) ==> off + n <= old(out).len() && same_outside(
             old(out)@,
             final(out)@,
@@ -144,14 +209,22 @@ pub fn copy_root<M: AcpiMemory>(
     if !starts_with(t, 0, signature) {
         return Err(Error::Signature);
     }
-    if off > out.len() || out.len() - off < t.len() {
-        return Err(Error::Space);
-    }
     let width: usize = if wide {
         8
     } else {
         4
     };
+    let extra = if added.is_some() {
+        2 * width
+    } else {
+        0
+    };
+    if t.len() > u32::MAX as usize - extra {
+        return Err(Error::Length);
+    }
+    if off > out.len() || out.len() - off < t.len() || out.len() - off - t.len() < extra {
+        return Err(Error::Space);
+    }
     copy(out, off, &t[..HEADER_LEN]);
     let mut pos = HEADER_LEN;
     let mut end = off + HEADER_LEN;
@@ -160,9 +233,11 @@ pub fn copy_root<M: AcpiMemory>(
             spec::root_table(mem, root, wide) == Some(t@),
             HEADER_LEN <= pos <= t.len() <= u32::MAX,
             off + HEADER_LEN <= end <= off + pos,
-            off + t.len() <= out.len(),
+            off + t.len() + extra <= out.len(),
             width == spec::width(wide),
+            extra == spec::extra(added, wide),
             !wide ==> madt <= u32::MAX,
+            spec::added_fit(added, wide),
             spec::all_valid(mem, spec::listed(t@, HEADER_LEN as int, wide)) == spec::all_valid(
                 mem,
                 spec::listed(t@, pos as int, wide),
@@ -172,10 +247,11 @@ pub fn copy_root<M: AcpiMemory>(
             out@.subrange(off + HEADER_LEN, end as int) + spec::kept(
                 mem,
                 madt,
+                added,
                 t@,
                 pos as int,
                 wide,
-            ) == spec::kept(mem, madt, t@, HEADER_LEN as int, wide),
+            ) == spec::kept(mem, madt, added, t@, HEADER_LEN as int, wide),
         decreases t.len() - pos,
     {
         let address = if wide {
@@ -185,19 +261,16 @@ pub fn copy_root<M: AcpiMemory>(
         };
         proof { proofs::lemma_listed(mem, t@, pos as int, wide) }
         let listed = checked(mem, address)?;
-        if !starts_with(listed, 0, &crate::dmar::SIGNATURE) && !starts_with(
+        let dropped = starts_with(listed, 0, &crate::dmar::SIGNATURE) || starts_with(
             listed,
             0,
             &crate::ivrs::SIGNATURE,
-        ) {
+        ) || (added.is_some() && starts_with(listed, 0, &crate::mcfg::SIGNATURE));
+        if !dropped {
             let ghost before = out@;
             let ghost entry;
             if starts_with(listed, 0, &crate::madt::SIGNATURE) {
-                if wide {
-                    write_u64(out, end, madt);
-                } else {
-                    write_u32(out, end, madt as u32);
-                }
+                write_entry(out, end, madt, wide);
                 proof { entry = spec::encoded(madt, wide) }
             } else {
                 copy(out, end, &t[pos..pos + width]);
@@ -211,21 +284,45 @@ pub fn copy_root<M: AcpiMemory>(
                     off + HEADER_LEN,
                     end as int,
                     entry,
-                    spec::kept(mem, madt, t@, pos + width, wide),
-                    spec::kept(mem, madt, t@, HEADER_LEN as int, wide),
+                    spec::kept(mem, madt, added, t@, pos + width, wide),
+                    spec::kept(mem, madt, added, t@, HEADER_LEN as int, wide),
                 )
             }
             end += width;
         }
         pos += width;
     }
+    let ghost before = out@;
+    write_added(out, end, added, wide);
+    proof {
+        let entries = spec::added_entries(added, wide);
+        assert(entries + seq![] =~= entries);
+        lemma_append(
+            before,
+            out@,
+            off as int,
+            off + HEADER_LEN,
+            end as int,
+            entries,
+            seq![],
+            spec::kept(mem, madt, added, t@, HEADER_LEN as int, wide),
+        );
+    }
+    end += extra;
     let ghost copied = out@;
     finish(out, off, end);
     proof {
         let entries = copied.subrange(off + HEADER_LEN, end as int);
-        assert(entries + spec::kept(mem, madt, t@, pos as int, wide) =~= entries);
+        assert(entries + seq![] =~= entries);
         lemma_finished(copied, out@, t@, off as int, end as int, HEADER_LEN as int);
-        proofs::lemma_root_entries(mem, madt, t@, wide, out@.subrange(off as int, end as int));
+        proofs::lemma_root_entries(
+            mem,
+            madt,
+            added,
+            t@,
+            wide,
+            out@.subrange(off as int, end as int),
+        );
     }
     Ok(end - off)
 }
@@ -353,30 +450,43 @@ pub fn max_len<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<u64, Error>)
 }
 
 /// Copies the root table at `root`, the XSDT if `wide`, to the first multiple of 8 at or after
-/// `at` in `out`, which lies at `base`, with `madt` as the MADT copy's address. Returns the copy's
-/// address and where it ends.
+/// `at` in `out`, which lies at `base`, with `madt` as the MADT copy's address and the tables
+/// `added` for hv-ctl. Returns the copy's address and where it ends.
+#[allow(clippy::too_many_arguments, reason = "the table, what the copy lists, and where it goes")]
 fn copy_next<M: AcpiMemory>(
     mem: &M,
     root: u64,
     wide: bool,
     madt: u64,
+    added: Option<Added>,
     out: &mut [u8],
     base: u64,
     at: usize,
 ) -> (r: Result<(u64, usize), Error>)
     requires
         madt <= u32::MAX,
+        spec::added_fit(added, wide),
         base + old(out).len() <= LIMIT,
     ensures
         r matches Ok((address, end)) ==> {
             &&& at <= address - base <= end <= old(out).len()
             &&& base <= address
             &&& same_outside(old(out)@, final(out)@, at as int, end as int)
-            &&& spec::root_copied(mem, madt, root, wide, final(out)@, base, address, end as int)
+            &&& spec::root_copied(
+                mem,
+                madt,
+                added,
+                root,
+                wide,
+                final(out)@,
+                base,
+                address,
+                end as int,
+            )
         },
 {
     let off = next_copy(at, out.len())?;
-    let len = copy_root(mem, root, wide, madt, out, off)?;
+    let len = copy_root(mem, root, wide, madt, added, out, off)?;
     let address = base + off as u64;
     proof { proofs::lemma_placed(out@, base, address, len as int) }
     Ok((address, off + len))
@@ -410,7 +520,7 @@ pub fn build<M: AcpiMemory>(mem: &M, rsdp: u64, apic_ids: &[u32], out: &mut [u8]
     let mut xsdt_at = 0;
     if xsdt != 0 {
         let ghost before = out@;
-        let (address, next) = copy_next(mem, xsdt, true, madt_at, out, base, end)?;
+        let (address, next) = copy_next(mem, xsdt, true, madt_at, None, out, base, end)?;
         proof { proofs::lemma_kept_at(before, out@, end as int, next as int, base, madt_at) }
         xsdt_at = address;
         end = next;
@@ -419,7 +529,7 @@ pub fn build<M: AcpiMemory>(mem: &M, rsdp: u64, apic_ids: &[u32], out: &mut [u8]
     if firmware.rsdt_address != 0 {
         let ghost before = out@;
         let root = firmware.rsdt_address as u64;
-        let (address, next) = copy_next(mem, root, false, madt_at, out, base, end)?;
+        let (address, next) = copy_next(mem, root, false, madt_at, None, out, base, end)?;
         proof {
             proofs::lemma_kept_at(before, out@, end as int, next as int, base, madt_at);
             if xsdt != 0 {
