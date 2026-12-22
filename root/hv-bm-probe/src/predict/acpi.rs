@@ -23,7 +23,7 @@ use hv_acpi::rsdt::Rsdt;
 use hv_acpi::sleep::controls;
 use hv_acpi::xsdt::Xsdt;
 use hv_boot::linux::NoRoot;
-use hv_smp::topology::{MAX_CPUS, More, NoSmtLevel};
+use hv_smp::topology::{MAX_CPUS, More};
 use hv_smp::tsc::{self, Uncalibrated};
 
 use super::{Cpus, Prediction, STOPPED, cpus_of};
@@ -121,22 +121,26 @@ fn found(tables: &Tables) -> String {
     )
 }
 
-/// `survey-smt`: CPUID gives the SMT level.
+/// `survey-smt`: CPUID gives the SMT level, and doesn't contradict itself on it.
 fn smt(cpus: &Cpus) -> Prediction {
     match cpus.thread_bits {
-        Some(bits) => Prediction::pass(IDS[1], format!("a core's threads take {bits} ID bits")),
-        None => Prediction::refuse(IDS[1], NoSmtLevel.to_string()),
+        Ok(bits) => Prediction::pass(IDS[1], format!("a core's threads take {bits} ID bits")),
+        Err(why) => Prediction::refuse(IDS[1], why.to_string()),
     }
 }
 
-/// `survey-cpus`: the MADT lists no more processors than hv runs on, `roots` of them root vCPUs.
+/// `survey-cpus`: the MADT lists no more processors than hv runs on, `roots` of them root vCPUs
+/// with SMT off.
 fn processors(cpus: &Cpus, roots: Option<&[u32]>) -> Prediction {
     let (Some(ids), Some(roots)) = (&cpus.ids, roots) else {
         return Prediction::unknown(IDS[2], cpus.unlisted());
     };
     let (count, roots) = (ids.len(), roots.len());
     match cpus.more {
-        0 => Prediction::pass(IDS[2], format!("hv runs on {count} CPUs, roots on {roots}")),
+        0 => Prediction::pass(
+            IDS[2],
+            format!("hv runs on {count} CPUs, roots on {roots} with SMT off"),
+        ),
         more => Prediction::refuse(
             IDS[2],
             More {
@@ -201,10 +205,10 @@ fn sleep(regions: &Regions, tables: &Tables) -> Prediction {
     }
 }
 
-/// `acpi-root-view`: hv builds the root's view for the root vCPUs `roots`, as `hv/src/linux.rs`
-/// does, and reserves its pages, the DMAR's RMRRs, and the IVRS's IVMD ranges. hv's other reasons
-/// to run no root, the root kernel's image and the e820 map's size and layout, aren't the
-/// firmware's and aren't predicted.
+/// `acpi-root-view`: hv builds the root's view for the root vCPUs `roots`, those that hv runs with
+/// SMT off, as `hv/src/linux.rs` does, and reserves its pages, the DMAR's RMRRs, and the IVRS's
+/// IVMD ranges. hv's other reasons to run no root, the root kernel's image and the e820 map's size
+/// and layout, aren't the firmware's and aren't predicted.
 fn view(
     regions: &Regions,
     rsdp: u64,
@@ -233,7 +237,7 @@ fn view(
     match build().and_then(|view| reserved::reserved(dmar, ivrs, &view, &mut kept)) {
         Ok(_) => Prediction::pass(
             IDS[5],
-            format!("hv builds it for {} root vCPUs", roots.len()),
+            format!("hv builds it for {} root vCPUs with SMT off", roots.len()),
         ),
         Err(error) => Prediction::refuse(IDS[5], NoRoot(root_view::Refusal(error)).to_string()),
     }

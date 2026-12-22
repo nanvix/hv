@@ -17,7 +17,7 @@ use std::fmt::Write;
 
 use anyhow::{Context, Result};
 use hv_acpi::madt::Madt;
-use hv_smp::topology::{self, Leaves, Level, MAX_CPUS};
+use hv_smp::topology::{self, Leaves, Level, MAX_CPUS, UnknownTopology};
 use serde::Serialize;
 
 use crate::Ctx;
@@ -151,8 +151,8 @@ pub struct Cpus {
     pub ids: Option<Vec<u32>>,
     /// The bootstrap processor's x2APIC ID.
     pub bsp: u32,
-    /// The low ID bits that number a core's threads, if CPUID gives them.
-    pub thread_bits: Option<u32>,
+    /// The low ID bits that number a core's threads, if CPUID gives them, or why it doesn't.
+    pub thread_bits: Result<u32, UnknownTopology>,
     /// How many more processors the MADT lists than hv runs on, once `ids` lists them.
     pub more: usize,
     /// How many enabled processors the MADT lists.
@@ -160,9 +160,10 @@ pub struct Cpus {
 }
 
 impl Cpus {
-    /// Whether the CPU whose x2APIC ID is `id` runs a root vCPU.
+    /// Whether the CPU whose x2APIC ID is `id` runs a root vCPU with SMT off: no `hv.toml` that
+    /// xtask writes on a ladder stick sets `smt`, and the probe reads none.
     pub fn root(&self, id: u32) -> bool {
-        topology::runs_root_with(id, self.bsp, self.thread_bits)
+        topology::runs_root_with(id, self.bsp, self.thread_bits.ok())
     }
 
     /// Why the probe predicts nothing that hv's list of CPUs decides, when it has no list.
@@ -200,7 +201,7 @@ pub fn cpus_of(ctx: &Ctx, madt: &Madt) -> Result<Cpus> {
     };
     if processors.len() <= MAX_PROCESSORS {
         let mut ids = vec![0; MAX_CPUS];
-        let (count, more) = topology::list(&processors, bsp, thread_bits, &mut ids);
+        let (count, more) = topology::list(&processors, bsp, thread_bits.ok(), &mut ids);
         ids.truncate(count);
         (cpus.ids, cpus.more) = (Some(ids), more);
     }
