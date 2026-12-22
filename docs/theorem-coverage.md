@@ -1207,11 +1207,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     leave the caller's CPU and VP but for its registers (`lemma_flush_steps`, #2775), and that the record then holds
     the VP as the steps leave it, and as `to_root` leaves it after the yield
     (`lemma_answered_a`, `lemma_answered_b`, which `switch::served` takes for `handled`). It rests on the same
-    kind of premise about the registers: the record's are the ones that the step gives, which hv-spec's opaque
-    `cpuid_return`, `msr_read`, `msr_written` and `msr_refused` leave open, and which
-    `exit::flush::fast_return` defines for the fast calls, from what hv-vp's call path proves
-    (`child::fast::returned_from`), which this doesn't yet tie to the view's registers; and CPUID's register writes
-    are the glue's (#2774).
+    kind of premise about the registers: the record's are the ones that the step gives, which hv-spec defines on
+    `exit::handled`'s helpers: `cpuid_return` and `msr_read` write the result to EAX to EDX or to EDX:EAX and
+    complete the instruction (`handled::completed`), `msr_written` completes it, and `msr_refused` raises #GP(0)
+    (`handled::raised`); and `exit::flush::fast_return` defines them for the fast calls. Neither hv-vp's MSR
+    handlers nor its call path (`child::fast::returned_from`) is yet tied to these functions of the view's
+    registers, and CPUID's register writes are the glue's (#2774).
   - So DispatchVp's run and its exit are the model's step (#2231), world-switch, given five premises, for every
     return of the run (`child::run`) but a stage A VP's after an entry that ran nothing (#2783). Each such return
     states the record that it leaves, and a lemma of `switch` proves that record the VP as the model's steps leave

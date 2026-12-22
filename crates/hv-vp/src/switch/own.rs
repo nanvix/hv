@@ -11,8 +11,8 @@
 //! `lemma_flush_steps`), as `handled` does: the partition's hypercall page, reference TSC page and
 //! flushes are the partition's, not the run's. The run keeps what the record's view holds besides
 //! the registers (`child::Exited::served`), so, given that the record's registers are the ones
-//! that the step gives, which hv-spec's opaque `cpuid_return`, `msr_read`, `msr_written` and
-//! `msr_refused` leave open and `flush::fast_return` defines, the record holds the VP as the step
+//! that the step gives, which hv-spec's `cpuid_return`, `msr_read`, `msr_written`,
+//! `msr_refused` and `flush::fast_return` define, the record holds the VP as the step
 //! leaves it, and as the yield that may end the run then leaves it (`lemma_answered_a`,
 //! `lemma_answered_b`, which `super::served` takes for `handled`).
 
