@@ -2407,6 +2407,41 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
     }
 }
 
+/// Completes the stage B VP's vLAPIC access `access` of `len` bytes, of block `block`, whose outcome
+/// is `o` (`spec::vlapic_access`): a read's value goes to general register `gpr` for a MOV from CR8
+/// or a load from the xAPIC page, and to EDX:EAX otherwise, and a read or a write completes the
+/// instruction. Any other outcome leaves the block as it was. A ready block stays ready.
+fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, gpr: u8, len: u8)
+    requires
+        gpr < 16,
+    ensures
+        final(block).guest() == spec::vlapic_access(old(block).guest(), access, o, gpr, len),
+        final(block).placement() == old(block).placement(),
+        !(o is Read || o is Written) ==> *final(block) == *old(block),
+        forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
+{
+    let ghost before = *block;
+    match o {
+        Outcome::Read(value) => {
+            if let Access::Cr8Read
+            | Access::PageRead(_) = access {
+                block.set_reg(Reg::Gpr(gpr), value);
+            } else {
+                block.set_reg(Reg::Gpr(0), value & 0xffff_ffff);
+                block.set_reg(Reg::Gpr(2), value >> 32);
+            }
+            complete(block, len);
+        },
+        Outcome::Written(_) => complete(block, len),
+        _ => {},
+    }
+    proof {
+        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(*block, caps) by {
+            proofs::lemma_kept(before, *block, caps);
+        }
+    }
+}
+
 /// Serves the stage B VP of record `rec`'s access `access` to its vLAPIC, of `len` bytes, which is
 /// hv-spec's `op`, from the APIC side that the host's lock holds (`apic::access::apply`),
 /// against the physical-address width of the VP's CPUID, capped at 63 (hv-spec's
@@ -2481,25 +2516,8 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         width,
     );
     let ghost found = *rec;
-    let ghost before = rec.block;
-    match o {
-        Outcome::Read(value) => {
-            if let Access::Cr8Read
-            | Access::PageRead(_) = access {
-                rec.block.set_reg(Reg::Gpr(gpr), value);
-            } else {
-                rec.block.set_reg(Reg::Gpr(0), value & 0xffff_ffff);
-                rec.block.set_reg(Reg::Gpr(2), value >> 32);
-            }
-            complete(&mut rec.block, len);
-        },
-        Outcome::Written(_) => complete(&mut rec.block, len),
-        _ => {},
-    }
+    complete_access(&mut rec.block, access, o, gpr, len);
     proof {
-        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(rec.block, caps) by {
-            proofs::lemma_kept(before, rec.block, caps);
-        }
         accessed(
             Accessed {
                 rec: found,
