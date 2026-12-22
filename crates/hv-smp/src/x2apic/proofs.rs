@@ -52,4 +52,21 @@ pub(super) proof fn lemma_startup(d: u64, page: u64)
 {
 }
 
+/// The fields of a fixed, edge-triggered IPI to `d` with vector `v`.
+#[verifier::bit_vector]
+pub(super) proof fn lemma_fixed(d: u64, v: u64)
+    requires
+        d <= 0xffff_ffff,
+        v <= 0xff,
+    ensures
+        ((d << 32) | v) & 0xfff3_2000 == 0,
+        (((d << 32) | v) >> 11) & 1 == 0,
+        (((d << 32) | v) >> 18) & 3 == 0,
+        ((d << 32) | v) >> 32 == d,
+        (((d << 32) | v) >> 8) & 7 == 0,
+        ((d << 32) | v) & 0xff == v,
+        ((d << 32) | v) & 0x8000 == 0,
+{
+}
+
 } // verus!

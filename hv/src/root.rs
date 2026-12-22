@@ -72,6 +72,8 @@ pub use ept::{frame_kind, tables_load, tables_root};
 pub use policy::{Facts, io as io_policy};
 
 use crate::backend::{RootBackend, Vmx};
+#[cfg(not(feature = "test-root"))]
+use crate::hvctl;
 use crate::hypercall::PartitionTable;
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
@@ -618,12 +620,24 @@ pub fn run<K: RootBackend>(cpu: &'static PerCpu, start: Start<'_, K::Block>) {
                 }
             }
             // Of the root's CR0 accesses that exit, the dispatcher resets only on a write that would
-            // leave the root in PAE paging, which hv doesn't run it in.
+            // leave the root in PAE paging, which hv doesn't run it in. A nested fault is an access
+            // to hv's frames, which hv serves if it's one to the hv-ctl device, unless the exit
+            // interrupted an event's delivery, whose access isn't the instruction at RIP's.
             Next::Reset => match info.exit {
                 Exit::CrAccess { cr: 0, .. } => {
                     reset(index, "its CR0 write would leave it in PAE paging")
                 }
                 exit => {
+                    #[cfg(not(feature = "test-root"))]
+                    if info.interrupted.is_none()
+                        && let Some(Next::Enter { raise }) =
+                            hvctl::serve::<K>(&mut block, &exit, &root)
+                    {
+                        if let Some(fault) = raise {
+                            first(&mut interrupted, fault, &mut local, &mut held);
+                        }
+                        continue;
+                    }
                     // root-smoke ends its hiding checks with such a root failure, once the root
                     // has written a hidden function through the ports.
                     #[cfg(feature = "test-root")]
