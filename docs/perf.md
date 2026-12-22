@@ -349,7 +349,7 @@ T1−T0 and T2−T0, in seconds, per job, with each job's run:
 - **Future work, outside v0.** Where hv runs under KVM or Hyper-V, the enlightened VMCS that they offer a nested
   hypervisor would make VMREAD and VMWRITE memory accesses.
 
-**A stage B VP's timer tick (fixed in hvdrv, unmeasured).** When the guest's TSC reaches a stage
+**A stage B VP's timer tick (fixed in hvdrv, measured 2026-12-21).** When the guest's TSC reaches a stage
 B VP's deadline, hvdrv's timer ends the VP's run, and hv reports the deadline as passed (1), since it expires the
 timer only in the next dispatch's hold. hvdrv used to arm its timer there, in the past, and tell hv so in `armed`:
 the next dispatch expired the timer and entered the VP, which then exited at once for that timer's interrupt, one
@@ -359,10 +359,31 @@ again then, without the extra round (#2104). A halted VP's thread doesn't sleep 
 
 - **What's checked.** hvdrv's test against its fake hv checks that a deadline that has passed reaches hv's next
   dispatch as `armed` 0, and that a halted VP's thread doesn't sleep for it.
-- **What remains.** hv runs stage B children since S15f (#2638), but no child's tick has been measured
-  yet. To measure, with a stage B Linux child that keeps its CPU busy, under QEMU/WHPX or on the KVM lane: the child
-  VP's external-interrupt exits per second (`hvctl stats --exits`), against the child's timer ticks, which should
-  come to one exit per tick, where the old hvdrv took two.
+- **How it was measured.** On an Intel server-class host, nested under QEMU/WHPX, with the root's images from
+  main's linux-artifacts at release 14, and the old hvdrv rebuilt from the same tree with #2488's change undone. The
+  child was the minimal one, with 1 VP, in stage B and without `--hv`, so that Linux ticks on hv's TSC-deadline
+  timer rather than on Hyper-V's synthetic timers. OpenVMM started its APIC in x2APIC mode (`--x2apic on`), and the
+  kernel's `noapic` kept it there, since Linux leaves x2APIC on without interrupt remapping when it skips the
+  IO-APIC's setup. `idle=poll nohz=off` kept its tick periodic, at 100 Hz (`lapic-deadline`). Over a 60 s window,
+  `hvctl stats --exits` before and after, against the child's local timer interrupts (`LOC`) over the same window;
+  three runs of each hvdrv, taking turns. The harness isn't in the tree.
+
+| Per child tick | Old hvdrv | hvdrv after #2488 |
+| --- | --- | --- |
+| Child's external-interrupt exits | 2.31, 2.44, 2.41 | 1.93, 1.96, 1.78 |
+| Child's exits in all | 4.62, 4.86, 4.61 | 4.10, 4.13, 3.92 |
+| Root's VMCALL exits (hvdrv's dispatches among them) | 3.44, 3.59, 3.56 | 3.06, 3.11, 2.92 |
+| Child's WRMSR exits (the deadline and the EOI) | 1.99, 1.99, 2.01 | 1.99, 2.00, 2.00 |
+| Child's ticks per second | 92.2, 87.5, 97.5 | 96.9, 98.3, 99.6 |
+
+- **What that says.** hvdrv after #2488 saves about half an external-interrupt exit per tick, 2.39 to 1.89 on
+  average, and with it half a dispatch from the root, 3.53 to 3.03, and 0.64 of the child's exits in all, interrupt
+  windows among them. So the old hvdrv's extra round showed on about half the ticks here, not on every one. What's
+  left per tick is hvdrv's timer for the next deadline, one external interrupt, the guest's two WRMSRs, and the
+  root's own interrupts on the VP's CPU, which take the rest of the external-interrupt exits in both. The child kept
+  closer to its 100 Hz with the new hvdrv.
+- **What it can't say.** Three runs of each on one host under nesting, where the VP's thread moves between the
+  root's CPUs and takes their interrupts with it. Bare metal is deferred to v2 (#2053).
 
 **A child's halts (by design, unmeasured).** hv forces HLT exiting for children on every platform, so that a child's
 VP never halts in its control block. Each HLT ends the dispatch: hv completes it, and the VMM gets `X64_HALT`. The
