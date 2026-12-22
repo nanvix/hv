@@ -1,0 +1,24 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-azurelinux-stagea and svm-child-azurelinux-stagea scenarios' partition
+# (tests/scenarios/child-azurelinux-stagea.toml; docs/hvctl.md): child-azurelinux's Azure Linux
+# child (azurelinux.toml), on one VP, in stage A even where hv offers stage B (`hv:stage=a`):
+# OpenVMM's own local APIC, which starts in x2APIC mode, takes the firmware's and the kernel's
+# x2APIC accesses as MSR exits, and the VMBus devices' interrupts. The child reports the end of its
+# boot on its console, and runs until `hvctl stop`.
+name = "azurelinux-stagea"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 1024
+args = ["--hypervisor", "hv:stage=a"]
+
+[boot]
+mode = "uefi"
+firmware = "/usr/share/openvmm/MSVM.fd"
+
+[[disk]]
+path = "/dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvchild"
+
+[[nic]]
+backend = "consomme"

@@ -12,6 +12,11 @@
 # docs/hvctl.md), and OpenVMM must say that the partition runs in it. The child's kernel reports the
 # TSC-deadline timer, which OpenVMM's CPUID offers only to a stage B partition.
 #
+# The child has two VPs (#2052), and its kernel says that it brought both CPUs online. The firmware
+# runs on the first VP, and the kernel starts the second one, whose APIC is in x2APIC mode from the
+# start: no other scenario has an AP that waits for its SIPI in that mode. The driver fails the run
+# if OpenVMM logs that the AP ran before its SIPI (#2692).
+#
 # Beyond child-azurelinux's needs, this needs hv's stage B, and openvmm-hv with the backend's stage
 # key and its x2APIC setup (nanvix/openvmm#198 and nanvix/openvmm#199), from `linux-artifacts`.
 timeout-secs = 900
@@ -53,6 +58,7 @@ com2 = [
     "hv-test: child-azurelinux-stageb: started azurelinux-stageb",
     "the partition runs in stage B",
     "TSC deadline timer available",
+    "smp: Brought up 1 node, 2 CPUs",
     "hv_vmbus: Vmbus version:",
     "scsi host0: storvsc_host_t",
     "EXT4-fs (sda2): mounted filesystem",

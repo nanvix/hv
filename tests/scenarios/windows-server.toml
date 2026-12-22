@@ -11,7 +11,9 @@
 # runs OpenVMM with hv's backend, which boots the child through mu_msvm's firmware (openvmm-hv), as
 # OpenVMM on WHP booted it while it was installed. The driver relays the child's console to the
 # root's (COM2), waits for SAC's banner, stops the child with `hvctl stop`, and ends the run through
-# isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that says what failed.
+# isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that says what failed. The child asks
+# for stage A, OpenVMM's local APICs, since nobody has run Windows in stage B yet (#2052), and
+# OpenVMM must say that it keeps stage A for that reason.
 #
 # Beyond child-azurelinux's needs, Windows needs what docs/architecture/windows-child.md lists, and
 # the timeouts come from measured runs once it boots (its "The cost of nesting"). Like the other
@@ -49,7 +51,9 @@ com2 = [
     "hv-test: windows-server: the root booted",
     "hv-test: windows-server: /dev/hv is there",
     "hv-test: windows-server: started windows",
+    "the partition runs in stage A, the VMM's APICs, which the backend keeps",
     "SAC started and initialized",
+    "hv-test: windows-server: windows runs in stage A",
     "hv-test: windows-server: stopped windows",
     "hv-test: windows-server: passed",
 ]
