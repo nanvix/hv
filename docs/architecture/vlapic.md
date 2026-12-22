@@ -535,7 +535,8 @@ under WHPX, and QEMU's TCG.
    writes there never reach hv (#2686). A direct boot's go to OpenVMM's own APIC, which stage B leaves idle, so a
    Linux child without HV#1 would program that APIC, not hv's.
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`, as is the page's step in hv-spec's exit
-   model; the page's own exits come later ([#2066](https://github.com/nanvix/hv/issues/2066)).
+   model and hv-vp's service of a page access from the VP's vLAPIC (`apic::access`); the page's own exits come later
+   ([#2066](https://github.com/nanvix/hv/issues/2066)).
    - The page stays unmapped in the child's nested tables, so an access to it faults: an EPT violation, or a nested
      page fault.
    - hv fetches the instruction through the verified walker, and the decoder reads a load or a store from it, between
@@ -549,6 +550,9 @@ under WHPX, and QEMU's TCG.
      the VP's code (IA32_EFER.LMA, CS.L, and CS.D); and the vLAPIC, in xAPIC mode, allows the result as hv-hwspec's
      register model says, with an xAPIC ICR write's send errors. The completions, `exit::page_loaded` and
      `page_stored`, are opaque, as the MSR and CR8 completions are, for the run's refinement.
+   - hv-vp serves the access from the VP's vLAPIC under its slot's lock, as it does an MSR's (`apic::access`), with a
+     store's low 32 bits. Outside xAPIC mode, the page isn't the APIC's: the vLAPIC leaves the access, unchanged,
+     to the VMM, as the nested fault that it is (`Outcome::Unclaimed`).
    - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
      approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the
@@ -680,7 +684,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   SIPI needs no state that a backend lacks.
 - **The TSC-deadline timer comes first**, since Linux prefers it. The one-shot and periodic modes wait until a child
   needs them: Linux uses TSC-deadline mode, and the UEFI firmware, mu_msvm, ticks on the SynIC's synthetic timers,
-  which stay in the VMM and whose interrupts reach the vLAPIC as fixed interrupts that the VMM asserts.
+  which stay in the VMM and whose interrupts reach the vLAPIC as fixed interrupts that the VMM asserts, until
+  their fast path ([enlightenments](enlightenments.md#the-synic-and-the-synthetic-timers)).
 - **Stage A came first** to run children early on OpenVMM's APIC. Stage B then moves the hot paths into hv for
   latency, with proofs.
 
