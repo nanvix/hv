@@ -205,13 +205,20 @@ fn prepare(
         layout.firmware.start,
     )
     .map_err(Error::Acpi)?;
-    match view.hvctl {
-        Some(presented) => info!(
-            "the root's ACPI view presents hv-ctl in segment {:#x}",
-            presented.segment
-        ),
-        None if device.is_some() => info!("the root's ACPI view has no free segment for hv-ctl"),
-        None => {}
+    // hv emulates the device that the view presents, with an MSI-X entry for each processor that
+    // its MADT lists (`hvctl::install`).
+    match (view.hvctl, hvctl) {
+        (Some(presented), Some(frames)) => {
+            info!(
+                "the root's ACPI view presents hv-ctl in segment {:#x}",
+                presented.segment
+            );
+            hvctl::install(frames, ids.len());
+        }
+        (None, _) if device.is_some() => {
+            info!("the root's ACPI view has no free segment for hv-ctl")
+        }
+        _ => {}
     }
     let empty = Reserved {
         start: 0,
