@@ -15,16 +15,16 @@
 //! In each case the delivery that the exit cut short, if any, waits first (`redo`), as it does
 //! after an exit that hv forwards (`super::saved`), and a raised exception displaces it: hv puts
 //! an NMI or an interrupt back as hv-spec's `Untake` step, outside the registers. The effects of
-//! the CR accesses, the MSRs that `handled` covers, XSETBV and the exceptions that hv reflects are
-//! their own functions, which this file leaves opaque for now (#2232). The root's exits all are
-//! (`root_effect`, #2788).
+//! the CR accesses, the MSRs that `handled` covers, and XSETBV are their own functions, which this
+//! file leaves opaque for now (#2232); the reflection of an exception is `reflect`'s. The root's
+//! exits all are opaque (`root_effect`, #2788).
 
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name;
 use hv_hwspec::vmx::exit_info::{
-    EXIT_EXCEPTION_OR_NMI, EXIT_GETSEC, EXIT_INVD, EXIT_MACHINE_CHECK, EXIT_MONITOR, EXIT_MWAIT,
-    EXIT_PAUSE, EXIT_RDPMC, EXIT_WBINVD,
+    EXIT_EXCEPTION_OR_NMI, EXIT_GETSEC, EXIT_INVD, EXIT_MONITOR, EXIT_MWAIT, EXIT_PAUSE,
+    EXIT_RDPMC, EXIT_WBINVD,
 };
 use vstd::arithmetic::power2::pow2;
 
@@ -34,6 +34,9 @@ use crate::prim::*;
 use crate::state::*;
 
 pub mod proofs;
+pub mod reflect;
+
+pub use reflect::reflected;
 
 verus! {
 
@@ -165,14 +168,6 @@ pub open spec fn msr_effect(
     >()(msr, write, info, regs, cpuid, policy, backend)
 }
 
-/// The effect of an exception that hv intercepts in a child and reflects (#AC, #DB, and #MC),
-/// which the exit's interruption information and qualification detail. Opaque until #2232
-/// defines it.
-#[verifier::opaque]
-pub open spec fn reflected(info: ExitInfo, regs: Regs) -> Regs {
-    arbitrary::<spec_fn(ExitInfo, Regs) -> Regs>()(info, regs)
-}
-
 /// The effect of an exit of the root's VP that hv handles itself. Opaque: #2788 defines each case
 /// together with its proof against hv-vp's `root::spec::step`.
 #[verifier::opaque]
@@ -206,11 +201,14 @@ pub open spec fn root_effect(
 ///   coherent, so the caches hold nothing to write back or drop for it;
 /// - the preemption timer only bounds the run, so it keeps the registers but for the delivery to
 ///   redo;
-/// - the CR accesses, the MSRs, XSETBV, and the exceptions that hv reflects are their own
-///   functions (`cr_effect`, `msr_effect`, `xsetbv_effect`, `reflected`).
+/// - the CR accesses, the MSRs, XSETBV, and the exceptions that hv reflects (an exception exit,
+///   basic reason 0) are their own functions (`cr_effect`, `msr_effect`, `xsetbv_effect`,
+///   `reflect::reflected`).
 ///
 /// The model sends a child no other exit to `handled` (`super::exit`), and the backend reports no
 /// other reason for `Local` (#2787), so the rest keep the registers but for the delivery to redo.
+/// A child's machine check, an exception exit for vector 18 or a VM-entry failure (basic reason
+/// 41), resets the platform instead (hv-virt's `Disposition::Reset`), so hv handles none.
 pub open spec fn child_effect(
     exit: Exit,
     info: ExitInfo,
@@ -231,8 +229,7 @@ pub open spec fn child_effect(
             } else if reason == EXIT_INVD as nat || reason == EXIT_WBINVD as nat || reason
                 == EXIT_PAUSE as nat {
                 completed(regs, info)
-            } else if reason == EXIT_EXCEPTION_OR_NMI as nat || reason
-                == EXIT_MACHINE_CHECK as nat {
+            } else if reason == EXIT_EXCEPTION_OR_NMI as nat {
                 reflected(info, regs)
             } else {
                 redo(regs, info)

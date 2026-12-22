@@ -435,13 +435,14 @@ that stays unproven; see each path's "Nothing checks".
   that `handled` left. The run clears the record's delivery to redo and sets the guest's activity to a shutdown
   (`child::Exited::reflected`), so the record holds the VP shut down, as those steps leave it
   (`switch::reflected::lemma_reflected_a`, `lemma_reflected_b`), given the same premise about its registers, here with
-  no pending interruption (#2232). No such exit, one that `route` has hv serve itself (`child::serves_itself`),
-  ends the run for the VMM (`Handled::Vmm`): the record's invariant keeps the exits that `route` has hv handle to
-  those that hv handles (`record::spec::child_exits`), so `handle_exit` returns no `Stop::Exit` for them
-  (`child::handles`, `child::vmm`), given the glue's `Host::covered` and `Host::handle`, whose `ensures` keep the
-  host's MSRs to those that a policy can hold, and its own exits from the VMM, and its `Blocks::fresh`, whose
-  `ensures` gives every child's block the children's filter. The exits that `route` forwards, such as port I/O,
-  still go to the VMM.
+  no pending interruption, which hv-spec's reflection gives such an exception (`exit::handled::reflect::reflected`,
+  `reflect::proofs::lemma_shutdown`; #2232). No such exit, one that `route` has hv serve itself
+  (`child::serves_itself`), ends the run for the VMM (`Handled::Vmm`): the record's invariant keeps the exits that
+  `route` has hv handle to those that hv handles (`record::spec::child_exits`), so `handle_exit` returns no
+  `Stop::Exit` for them (`child::handles`, `child::vmm`), given the glue's `Host::covered` and `Host::handle`, whose
+  `ensures` keep the host's MSRs to those that a policy can hold, and its own exits from the VMM, and its
+  `Blocks::fresh`, whose `ensures` gives every child's block the children's filter. The exits that `route` forwards,
+  such as port I/O, still go to the VMM.
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
