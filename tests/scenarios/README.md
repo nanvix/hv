@@ -70,6 +70,14 @@ the hv.toml that `[root] boot` generates. Only vtd-catch-all leaves out the firs
 check each refusal. A `[usb] ladder` stick has its own hv.toml, which sets neither, so hv refuses, as on a machine
 that it doesn't know.
 
+hv also refuses to start on a CPU that's known to lack a fix against speculation that it needs, unless hv.toml sets the
+development-only `unsafe_missing_microcode = true` (docs/architecture/boot.md, "Starting hv's CPUs"). A scenario's
+hv.toml sets it only where the scenario takes the fixes away itself: missing-microcode-allowed's, which vendor-refusal
+shares, and vmx-root-payloads-no-spec-ctrl's. Where the host hides them, xtask sets it in each hv.toml on the ESP, and
+says so: under KVM where the host's CPUID lists no IBPB, as on most hosted runners, and under WHPX on an AMD host.
+Either way, hv warns of the setting, and of what each CPU lacks. missing-microcode leaves the setting out, on TCG's
+plain `max`, to check the refusal. xtask leaves a `[usb] ladder` stick's hv.toml as it is.
+
 A failed run prints the last lines of both serial logs.
 
 Under TCG, a scenario that boots hv gets a CPU whose CPUID also lists the fixes against speculation that hv looks for
@@ -77,7 +85,7 @@ on AMD's processors, the vendor of TCG's CPU: IBRS, IBPB, an LFENCE that always 
 Plain `max` lists none of them. TCG never speculates, so it has nothing to fix, and it drops the MSR writes that they
 announce, but hv then runs its mitigations as on a current processor. A `-cpu` in `qemu-args` replaces xtask's CPU,
 these flags included, while `["-global", "max-x86_64-cpu.<property>=<value>"]` changes one property of it, under every
-accelerator.
+accelerator. Under TCG, a feature that a scenario turns on this way stays listed even where TCG doesn't emulate it.
 
 A `[root]` scenario's root skips Linux's boot-time check that the PIT's ticks reach it through the I/O APIC
 (`no_timer_check`): under nested virtualization on a loaded host, QEMU's ticks can come too late for the check,

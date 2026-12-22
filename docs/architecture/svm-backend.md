@@ -530,7 +530,7 @@ each names its owners here:
     VMRUN on the CPUs that TSA affects;
   - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
     unless the CPU says it always is; where the bit doesn't read back set, as an outer hypervisor may drop it, hv
-    names the gap and warns;
+    names the gap, and refuses to start, as where microcode is missing (below);
   - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
     quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
     FPDSS (Zen1), and Zen2's op-cache isolation;
@@ -543,10 +543,11 @@ each names its owners here:
   isolation, and Zen4's fix, to the outer hypervisor, and says so in its log.
 
   Some measures need microcode: IBPB itself, IBPB's dropping of the predicted branch types against SRSO, and the fix
-  that makes VERW clear what TSA reads. Where a CPU lacks one, hv still runs children there, and warns, naming the
-  CPU, the vulnerability, and what's missing; so does a CPU with neither IBRS nor Automatic IBRS (orchestrator,
-  2026-12-05, provisional). hv's isolation against side channels assumes current microcode, and a strict mode that
-  refuses such CPUs may come later as a boot setting.
+  that makes VERW clear what TSA reads. On a CPU that's known to lack one, hv refuses to start, naming the CPU, the
+  vulnerability, and what's missing, and so it does on a CPU with neither IBRS nor Automatic IBRS (owner decision,
+  2026-12-22). It warns instead where the CPU doesn't say, as for TSA on family 19h, on a CPU below the floor, and,
+  for test setups, where `hv.toml` sets `unsafe_missing_microcode`
+  ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)).
 
   As on VMX, the parts that run at each exit protect hv from children, and indirect-branch protection and the
   IA32_SPEC_CTRL switch cover every guest, so the gate holds the root too. The world switch's page lists the
@@ -590,7 +591,10 @@ each names its owners here:
     carries those on returns and SRSO too, with the trampoline's fill, or, where the CPU has ERAPS, with IBPB_RET's
     clear and ERAPS's split of host and guest mode (`lemma_change_return`, `lemma_change_srso`). After the root's run,
     which has no fill, only IBPB_RET drops the root's pushes, since children trust the root;
-  - each claim's premise about what the CPU has holds unless hv names the gap and warns (`lemma_gaps`).
+  - each claim's premise about what the CPU has holds unless hv names the gap (`lemma_gaps`), so wherever hv starts
+    without `unsafe_missing_microcode`, all of them hold on every CPU above the floor that can take hv's
+    IA32_SPEC_CTRL, which is every one that runs guests, but for TSA's on family 19h, which never says whether it has
+    the fix (`lemma_started`).
 
   With them, the `svm-root` switch built without test-root (#2044), and since #2143 every build picks SVM on AMD's and
   Hygon's processors.

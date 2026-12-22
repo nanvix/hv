@@ -327,6 +327,11 @@ impl UnsafeSettings {
     /// hv. QEMU's q35 has none of these locks. hv also takes an AMD IOMMU whose capability block
     /// doesn't lock, with Enable clear after hv writes it, as on QEMU's AMD IOMMU.
     pub const UNLOCKED_PLATFORM: u32 = 1 << 1;
+    /// `unsafe_missing_microcode` in `hv.toml`: hv starts even on a CPU that's known to lack a fix
+    /// against a speculation vulnerability that affects it, most of which only microcode brings.
+    /// Then a child may read hv's memory, or another partition's, through the CPU's side channels.
+    /// Outer hypervisors hide some of the fixes from a nested hv, as on CI's hosted runners.
+    pub const MISSING_MICROCODE: u32 = 1 << 2;
 }
 
 /// Settings from `hv.toml` that choose how hv runs. Every flag is clear by default.

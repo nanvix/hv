@@ -47,8 +47,10 @@
 //! (`Enumerated::below_floor`): the root still runs there (`Enumerated::runs_children`).
 //!
 //! Some mitigations need what only the CPU's microcode gives, such as IBPB, or VERW that clears
-//! the buffers. Where a CPU lacks it, hv still runs children there, and warns of each gap that
-//! `Enumerated::gaps` finds: hv's isolation against these side channels assumes current microcode.
+//! the buffers. `Enumerated::gaps` finds what each CPU lacks. hv refuses to start where one is known
+//! to lack a fix that it needs, unless hv.toml's development-only override lets it, and warns of
+//! each other gap (`refusal`): where a CPU doesn't say whether it has the fix, hv's isolation
+//! against these side channels assumes current microcode.
 
 use vstd::prelude::*;
 
@@ -273,9 +275,8 @@ pub struct Enumerated {
 }
 
 /// What a CPU lacks against the vulnerabilities that affect it, which hv can't make up for, since
-/// the CPU, or its microcode, doesn't have what the mitigation needs. hv still runs children on
-/// such a CPU, and warns, naming each (the rule for missing microcode, which assumes current
-/// microcode).
+/// the CPU, or its microcode, doesn't have what the mitigation needs. hv refuses to start on a CPU
+/// that's known to have one of these gaps, or warns of each (`refusal`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gaps {
     /// Nothing keeps a guest's branch training from steering hv's indirect branches: hv's

@@ -13,8 +13,7 @@
 //!   children.
 //!
 //! [`Refused`] says why, in the words of hv's log, so that tools that predict hv's refusals off the
-//! machine print hv's own line. hv's glue doesn't ask for the decision yet, and warns of every gap
-//! until it does (#2794).
+//! machine print hv's own line.
 
 use core::fmt;
 
@@ -43,8 +42,8 @@ impl Gaps {
     /// Microcode doesn't close every one of them: some CPUs never had what the mitigation needs, and
     /// an outer hypervisor may hide it, or drop hv's write (`lfence`).
     ///
-    /// Two that stay may be open on a CPU whose current microcode has the fix, since it doesn't say
-    /// so: `mmio`, on an 11th-generation Core that enumerates neither FB_CLEAR nor the three bits by
+    /// Two that stay may be open on a CPU that has the fix, or needs none, without saying so:
+    /// `mmio`, on an 11th-generation Core that enumerates neither FB_CLEAR nor the three bits by
     /// which MMIO stale data spares it, where hv is strict by the owner's decision (2026-12-22); and
     /// `ibpb_brtype`, on Zen 2's models 90h and 91h, which AMD's SRSO paper leaves out of the models
     /// whose IBPB drops the predicted types of branches.

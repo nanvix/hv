@@ -22,12 +22,14 @@ it resets the platform, and whether every hardware thread runs a root vCPU (`smt
 default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at most 16,384), 30 seconds, and one
 thread per core. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
 104 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
-of being ignored. Two more settings are for development platforms only and weaken hv's protections:
+of being ignored. Three more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
-as on QEMU, and `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
+as on QEMU; `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
 platform's lock bits, as on QEMU's q35, which has none, or when an AMD IOMMU's capability block doesn't lock, as
-QEMU's doesn't ([AMD-Vi first](#amd-vi-first)). They're off by default, and hv logs a warning on every boot
-with each, whatever the log level.
+QEMU's doesn't ([AMD-Vi first](#amd-vi-first)); and `unsafe_missing_microcode = true` lets it start on a CPU that's
+known to lack a fix against a speculation vulnerability, as where an outer hypervisor hides the CPU's fixes
+([below](#starting-hvs-cpus)). They're off by default, and hv logs a warning on every boot with each, whatever the log
+level.
 
 ## End-to-end sequence
 
@@ -52,7 +54,7 @@ sequenceDiagram
     Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
     Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is on<br/>x2APIC mode and VMXON, or SVM, on the others
-    Note over B: x2APIC mode, VMXON or SVM, finish the root partition
+    Note over B: refuse to start if a CPU lacks a fix against speculation<br/>x2APIC mode, VMXON or SVM, finish the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
     B->>R: enter root vCPU 0 at the Linux 64-bit entry point
@@ -521,6 +523,12 @@ hv-boot's verified `cpus::offline_root` decides that, after the SMRR check, so a
 for that first. An SMT sibling that isn't online, with SMT off, parks as it would online, and hv goes on without it;
 with SMT on, it runs a root vCPU, so hv refuses to start without it. So every CPU that runs a root vCPU comes online
 and enters its root vCPU's loop (`root::run`), and every other AP parks in hv, where NMI kicks reach those online.
+
+Before any guest runs, hv also refuses to start where an online CPU is known to lack a fix against a speculation
+vulnerability that affects it, such as IBPB, and names what each such CPU lacks (hv-vp's verified `SpecCtrl::refusal`;
+[speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)). hv loads no microcode, so on a real
+machine, only newer firmware brings a fix. On a test setup whose outer hypervisor hides the fixes,
+`unsafe_missing_microcode = true` in `hv.toml` lets hv start.
 
 ## Root construction
 
