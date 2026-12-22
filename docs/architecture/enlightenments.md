@@ -586,10 +586,12 @@ Each question lists options, with a recommendation; the owner decides.
 10. **The reference for the tests.** In stage B, no forwarded path serves these MSRs, and root-payloads run as hv's
     root, so a stage A child's MSR exits reach the payload, not OpenVMM. (a) A root-payloads case whose expected
     answers come from OpenVMM's semantics (`virt_support_apic` and its unit tests), as fast path 5's `child_mtrr`
-    case does. (b) Also a new guest payload under OpenVMM, run in stage A, where `virt_hv` routes `EOI`, `ICR`, and
-    `TPR` to its APIC, and in stage B, comparing the two. *Recommended: (a),* with `child-linux-hv1` after the
-    fork's opt-in as the check through OpenVMM. (b) needs a flat payload that OpenVMM hosts, which hv's tests don't
-    have: OpenVMM hosts only the Linux children, and `child-payload` runs through hv-testvmm.
+    case does. (b) Also a new guest payload under OpenVMM, run in stage A and in stage B, comparing the two.
+    *Recommended: (a),* with `child-linux-hv1` after the fork's opt-in as the check through OpenVMM. (b) needs the
+    fork's `virt_hv` to route `EOI`, `ICR`, and `TPR` to its APIC first: today it routes only `APIC_FREQUENCY` there,
+    and the other three fall to `hv1`, which doesn't serve them, so stage A would compare a fault with the fast path.
+    It also needs a flat payload that OpenVMM hosts, which hv's tests don't have: OpenVMM hosts only the Linux
+    children, and `child-payload` runs through hv-testvmm.
 11. **One bit or two.** (a) The MSRs and lazy EOI form one fast path, turned on once lazy EOI is in. (b) Lazy EOI
     gets a later bit of its own. *Recommended: (a).* In x2APIC mode, Linux uses only the synthetic `EOI`, which costs
     hv the same exit as the x2APIC EOI register, so the MSRs alone gain a stage B Linux child nothing. And one CPUID
