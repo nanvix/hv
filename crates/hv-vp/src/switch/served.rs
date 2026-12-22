@@ -25,7 +25,7 @@ use hv_virt::block::ControlBlock;
 
 use crate::apic::history::LocalView;
 use crate::child::Exited;
-use crate::switch::own::{lemma_answered_a, lemma_answered_b, regs_only};
+use crate::switch::own::{lemma_answered_a, lemma_answered_b, lemma_regs_only_stays, regs_only};
 use crate::switch::stage_b::side::models;
 
 verus! {
@@ -67,6 +67,7 @@ pub proof fn lemma_served_a<B: ControlBlock>(
     let v = s.running(cpu);
     let u = handled(s, v, x, m);
     assert(regs_only(s, u, cpu));
+    lemma_regs_only_stays(s, u, cpu);
     lemma_answered_a(s, u, cpu, exited, m);
 }
 
@@ -110,6 +111,7 @@ pub proof fn lemma_served_b<B: ControlBlock>(
     let v = s.running(cpu);
     let u = handled(s, v, x, m);
     assert(regs_only(s, u, cpu));
+    lemma_regs_only_stays(s, u, cpu);
     lemma_answered_b(s, u, cpu, exited, l, pic, m);
 }
 
