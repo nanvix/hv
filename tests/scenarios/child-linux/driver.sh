@@ -195,17 +195,24 @@ for name in "${children[@]}"; do
 done
 
 # hvctl must start no VMM that it can't give a cookie (docs/hvctl.md, "Core scheduling"): run as a
-# partition's service runs it, but with its prctl refused, it must fail with its own error. A VMM
-# that started all the same would run on until systemd stops it, which ends the output that the
-# driver reads.
+# partition's service runs it, but with its prctl refused, it must fail with its own error, and
+# print nothing else. In that unit, a stand-in that says that it started takes OpenVMM's place, so
+# an hvctl that starts the VMM all the same ends without a failure, or with one more line.
 if [[ -n $cookies ]]; then
-    name=${children[0]}
-    out=$(systemd-run --quiet --wait --pipe --collect '--property=SystemCallFilter=~prctl' \
-        --property=SystemCallErrorNumber=EPERM --property=RuntimeMaxSec=$((60 * timeout_scale)) \
-        /usr/bin/hvctl exec "$name" 2>&1) &&
-        fail "hvctl exec $name succeeded without a cookie: $(tail -n 3 <<<"$out" | paste -s -d '|')"
-    [[ $out == *"core-scheduling cookie of its own"* ]] ||
-        fail "hvctl exec $name didn't refuse to go on without a cookie:" \
+    name=${children[0]} unit=hv-test-no-cookie.service vmm=/run/hv-test/vmm
+    printf '#!/bin/sh\necho "a VMM started"\n' >"$vmm" || fail "can't write $vmm"
+    chmod +x "$vmm" || fail "can't make $vmm executable"
+    out=$(systemd-run --quiet --wait --pipe --unit="$unit" \
+        '--property=SystemCallFilter=~prctl' --property=SystemCallErrorNumber=EPERM \
+        "--property=BindReadOnlyPaths=$vmm:/usr/bin/openvmm" \
+        /usr/bin/hvctl exec "$name" 2>&1)
+    # systemd keeps a unit that failed, and so its result, until `reset-failed`: `exit-code` means
+    # that the unit's process exited with a failure, not that systemd or a signal stopped it.
+    result=$(systemctl show --property=Result --value "$unit")
+    systemctl reset-failed "$unit" 2>/dev/null
+    [[ $result == exit-code && $out != *$'\n'* &&
+        $out == "hvctl: failed to give the VMM a core-scheduling cookie of its own"* ]] ||
+        fail "hvctl exec $name didn't refuse to go on without a cookie (result: $result):" \
             "$(tail -n 3 <<<"$out" | paste -s -d '|')"
     say "hvctl starts no VMM that it can't give a cookie"
 fi
