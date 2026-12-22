@@ -4,8 +4,13 @@
 //! The root's view of the ACPI tables.
 use super::fadt::spec::targets;
 use super::madt::spec::{filtered, is_copy};
-use super::{APIC_ID_LIMIT, AcpiMemory, Added, COPIES, RootView};
+use super::mcfg::FRESH;
+use super::mcfg::spec::is_root_mcfg;
+use super::ssdt::SSDT_LEN;
+use super::ssdt::spec::is_ssdt;
+use super::{APIC_ID_LIMIT, AcpiMemory, Added, COPIES, Device, Presented, RootView};
 use crate::bytes::spec::{spec_u32, spec_u64};
+use crate::mcfg::{ALLOCATION_LEN, FIXED_LEN};
 use crate::rsdp::spec::{spec_rsdp, valid_rsdp};
 use crate::rsdp::{Rsdp, V2_LEN};
 use crate::sdt::HEADER_LEN;
@@ -226,6 +231,23 @@ pub open spec fn root_entries<M: AcpiMemory>(
     }
 }
 
+/// `out`, which lies at `base`, presents hv-ctl's device as `hvctl` says if there's one, `device`,
+/// in its first `len` bytes, and doesn't present it if there's none.
+pub open spec fn shows<M: AcpiMemory>(
+    mem: &M,
+    firmware: Rsdp,
+    device: Option<Device>,
+    out: Seq<u8>,
+    base: u64,
+    hvctl: Option<Presented>,
+    len: int,
+) -> bool {
+    match device {
+        Some(d) => presents(mem, firmware, d, out, base, hvctl, len),
+        None => hvctl is None,
+    }
+}
+
 /// Every address in `addresses` is `madt`, or that of a table that the view adds for hv-ctl, or
 /// holds a valid table that the root's copy keeps and that isn't a MADT.
 pub open spec fn resolves<M: AcpiMemory>(
@@ -318,8 +340,10 @@ pub open spec fn size(t: Option<Seq<u8>>) -> int {
 }
 
 /// How much memory the root's view needs at most for the firmware's RSDP `firmware`: the RSDP's
-/// slot, the MADT, and each root table that the firmware has, with up to 7 bytes of padding.
-pub open spec fn max_len<M: AcpiMemory>(mem: &M, firmware: Rsdp) -> int {
+/// slot, the MADT, and each root table that the firmware has, with up to 7 bytes of padding; and if
+/// it presents hv-ctl's device, `device`, the root's MCFG and hv-ctl's SSDT, each with up to 7 bytes
+/// of padding, and the root tables' entries for them.
+pub open spec fn max_len<M: AcpiMemory>(mem: &M, firmware: Rsdp, device: bool) -> int {
     let xsdt = if xsdt_of(firmware) != 0 {
         7 + size(table(mem, xsdt_of(firmware)))
     } else {
@@ -330,7 +354,62 @@ pub open spec fn max_len<M: AcpiMemory>(mem: &M, firmware: Rsdp) -> int {
     } else {
         0
     };
-    COPIES + size(found(mem, firmware, crate::madt::SIGNATURE@)) + xsdt + rsdt
+    let hvctl = if device {
+        7 + source(mem, firmware).len() + ALLOCATION_LEN + 7 + SSDT_LEN + 16 + 8
+    } else {
+        0
+    };
+    COPIES + size(found(mem, firmware, crate::madt::SIGNATURE@)) + xsdt + rsdt + hvctl
+}
+
+/// The MCFG that the root's MCFG copies: the firmware's, or [`FRESH`] if the firmware lists none,
+/// or one too short for an MCFG's fixed part.
+pub open spec fn source<M: AcpiMemory>(mem: &M, firmware: Rsdp) -> Seq<u8> {
+    let found = found(mem, firmware, crate::mcfg::SIGNATURE@);
+    if found is Some && found.unwrap().len() >= FIXED_LEN {
+        found.unwrap()
+    } else {
+        FRESH@
+    }
+}
+
+/// The tables that the view adds for hv-ctl's device, if it presents it.
+pub open spec fn added_of(hvctl: Option<Presented>) -> Option<Added> {
+    match hvctl {
+        Some(p) => Some(p.tables),
+        None => None,
+    }
+}
+
+/// `out`, which lies at `base`, presents hv-ctl's device `device` as `hvctl` says, in its first
+/// `len` bytes: if it does, the root's MCFG, a copy of [`source`] with an allocation for
+/// `hvctl`'s segment, the highest one that the source doesn't list, and hv-ctl's SSDT for that
+/// segment; if it doesn't, the source lists every segment.
+pub open spec fn presents<M: AcpiMemory>(
+    mem: &M,
+    firmware: Rsdp,
+    device: Device,
+    out: Seq<u8>,
+    base: u64,
+    hvctl: Option<Presented>,
+    len: int,
+) -> bool {
+    let source = source(mem, firmware);
+    match hvctl {
+        Some(p) => {
+            &&& super::mcfg::spec::free(source, p.segment)
+            &&& placed(out, base, p.tables.mcfg, len)
+            &&& is_root_mcfg(
+                source,
+                p.segment,
+                device.ecam as u64,
+                copy_at(out, base, p.tables.mcfg),
+            )
+            &&& placed(out, base, p.tables.ssdt, len)
+            &&& is_ssdt(copy_at(out, base, p.tables.ssdt), p.segment, device.ecam, device.window)
+        },
+        None => forall|u: u16| super::mcfg::spec::listed(source, u),
+    }
 }
 
 /// The table at the physical address `address` in `out`, which lies at `base`, by its own `Length`.
@@ -377,12 +456,16 @@ pub open spec fn reachable(apic_ids: Seq<u32>) -> bool {
 /// - the root's RSDP at `base`, with the firmware's OEM ID and revision, leading to the copies;
 /// - the copy of the firmware's MADT that lists only the processors in `apic_ids`, which device
 ///   interrupts can all reach;
+/// - with `device`, hv-ctl's device, the root's MCFG and hv-ctl's SSDT, unless the firmware's MCFG
+///   lists every segment;
 /// - a copy of each root table that the firmware has, without the tables that the root doesn't
-///   see, with the MADT copy in place of the MADT, and with every address in it resolving.
+///   see, with the MADT copy in place of the MADT, with the root's MCFG and hv-ctl's SSDT in place
+///   of the firmware's MCFG if the view has them, and with every address in it resolving.
 pub open spec fn is_view<M: AcpiMemory>(
     mem: &M,
     rsdp: u64,
     apic_ids: Seq<u32>,
+    device: Option<Device>,
     base: u64,
     out: Seq<u8>,
     view: RootView,
@@ -413,13 +496,14 @@ pub open spec fn is_view<M: AcpiMemory>(
                 apic_ids,
                 copy_at(out, base, view.madt),
             ) && filtered(madt, apic_ids, copy_at(out, base, view.madt))
+            &&& shows(mem, firmware, device, out, base, view.hvctl, len)
             &&& if xsdt_of(firmware) == 0 {
                 view.xsdt == 0
             } else {
                 root_copied(
                     mem,
                     view.madt,
-                    None,
+                    added_of(view.hvctl),
                     xsdt_of(firmware),
                     true,
                     out,
@@ -434,7 +518,7 @@ pub open spec fn is_view<M: AcpiMemory>(
                 root_copied(
                     mem,
                     view.madt,
-                    None,
+                    added_of(view.hvctl),
                     firmware.rsdt_address as u64,
                     false,
                     out,

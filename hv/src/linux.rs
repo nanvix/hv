@@ -133,7 +133,16 @@ fn prepare(
     let rsdp = boot.firmware.acpi_rsdp;
     let found = lookup::tables(&memory, rsdp).map_err(Error::Acpi)?;
     let (dmar, ivrs) = (found.dmar, found.ivrs);
-    let view_len = root_view::max_len(&memory, rsdp).map_err(Error::Acpi)?;
+    // The device that the view describes, if hv presents it: its ECAM range lies below 4 GiB.
+    let device = hvctl.filter(|_| hvctl::PRESENTED).and_then(|frames| {
+        u32::try_from(frames.ecam)
+            .ok()
+            .map(|ecam| root_view::Device {
+                ecam,
+                window: frames.window,
+            })
+    });
+    let view_len = root_view::max_len(&memory, rsdp, device.is_some()).map_err(Error::Acpi)?;
     if view_len > u64::from(u32::MAX) {
         return Err(Error::Acpi(hv_acpi::Error::Space));
     }
@@ -191,8 +200,23 @@ fn prepare(
         .filter(|cpu| cpu.role == Role::Root)
         .map(|cpu| cpu.apic_id)
         .collect();
-    let view = root_view::build(&memory, rsdp, &ids, view_block, layout.firmware.start)
-        .map_err(Error::Acpi)?;
+    let view = root_view::build(
+        &memory,
+        rsdp,
+        &ids,
+        device,
+        view_block,
+        layout.firmware.start,
+    )
+    .map_err(Error::Acpi)?;
+    match (device, view.hvctl) {
+        (Some(_), Some(presented)) => info!(
+            "the root's ACPI view presents hv-ctl in segment {:#x}",
+            presented.segment
+        ),
+        (Some(_), None) => info!("the root's ACPI view has no free segment for hv-ctl"),
+        (None, _) => {}
+    }
     let empty = Reserved {
         start: 0,
         end: 0,
