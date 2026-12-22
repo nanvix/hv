@@ -66,6 +66,8 @@ pub struct Block {
     /// The guest's IA32_SPEC_CTRL, which the trampoline loads before each entry and saves after
     /// each exit, where the processor switches it (`cpu::Mitigations::spec_ctrl`).
     pub(crate) spec_ctrl: u64,
+    /// hv-spec's report of the last exit (`ControlBlock::exit_report`), which `Cpu::enter` sets.
+    pub(crate) exit_report: Ghost<hv_spec::exit::ExitInfo>,
 }
 
 /// A part of a segment register, as hv-virt names it.
@@ -156,6 +158,7 @@ impl Block {
             launched: false,
             child,
             spec_ctrl: 0,
+            exit_report: Ghost(arbitrary()),
         };
         proof {
             assert(forall|x: u32| x & 0x28 == 0x28 ==> (x & 0x20 != 0) == (x & 8 != 0))
@@ -757,6 +760,10 @@ impl ControlBlock for Block {
 
     open spec fn placement(&self) -> Placement {
         self.placed()
+    }
+
+    open spec fn exit_report(&self) -> hv_spec::exit::ExitInfo {
+        self.last_report()
     }
 
     open spec fn filter_view(filter: &Filter) -> Intercepted {

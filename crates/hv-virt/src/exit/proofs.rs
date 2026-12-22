@@ -118,4 +118,28 @@ pub proof fn lemma_yield(s: State, cpu: CpuId, x: Option<model::Exit>, info: Mod
 {
 }
 
+/// A `reportable` exit's own report of it (`ExitInfo::report`) reports it (`ExitInfo::reports`):
+/// hv-spec decodes its IDT-vectoring information as the delivery that the exit cut short
+/// (`event::proofs::lemma_vectored`, `event::proofs::lemma_encoded`), with the exit's instruction
+/// length, which is a software event's own as far as its pending interruption holds it.
+pub proof fn lemma_report(info: ExitInfo)
+    requires
+        info.reportable(),
+    ensures
+        info.reports(info.report()),
+{
+    use crate::event::spec::{encoded, interruption};
+    let (m, len) = (info.report(), info.insn_len);
+    let (vectoring, code) = encoded(info.interrupted);
+    crate::event::proofs::lemma_vectored(m, vectoring, code, len);
+    crate::event::proofs::lemma_encoded(info.interrupted, len);
+    if let Some(Injection::Software { insn_len, .. }) = info.interrupted {
+        assert(len & 0xf == insn_len & 0xf) by (bit_vector)
+            requires
+                len == insn_len & 0xf,
+        ;
+    }
+    assert(model::cut_short(m) == interruption(info.interrupted) as int);
+}
+
 } // verus!

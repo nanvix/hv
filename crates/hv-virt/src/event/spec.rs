@@ -264,4 +264,38 @@ pub open spec fn vectored(info: u32, error_code: u32, insn_len: u8) -> Option<In
     }
 }
 
+/// The IDT-vectoring information and error code, in VMX's format, that report the delivery of `i`
+/// cut short, which `vectored` decodes back (`proofs::lemma_encoded`): none, an external interrupt
+/// (type 0), an NMI (type 2, vector 2), a hardware exception (type 3, with bit 11 for an error
+/// code), or a software interrupt (type 4) or exception (type 6).
+pub open spec fn encoded(i: Option<Injection>) -> (u32, u32) {
+    match i {
+        None => (0, 0),
+        Some(Injection::Interrupt { vector }) => (0x8000_0000u32 | vector as u32, 0),
+        Some(Injection::Nmi) => (0x8000_0202u32, 0),
+        Some(Injection::Exception { vector, error_code }) => match error_code {
+            Some(code) => (0x8000_0b00u32 | vector as u32, code),
+            None => (0x8000_0300u32 | vector as u32, 0),
+        },
+        Some(Injection::Software { vector, exception, .. }) => (
+            if exception {
+                0x8000_0600u32
+            } else {
+                0x8000_0400u32
+            } | vector as u32,
+            0,
+        ),
+    }
+}
+
+/// The instruction length that an exit reports where it cut the delivery of `i` short and hv
+/// completes no instruction (hv-virt's `exit::ExitInfo::reportable`): a software event's, as far
+/// as its pending interruption holds it (`event_bits`), and 0 otherwise.
+pub open spec fn cut_len(i: Option<Injection>) -> u8 {
+    match i {
+        Some(Injection::Software { insn_len, .. }) => insn_len & 0xf,
+        _ => 0,
+    }
+}
+
 } // verus!

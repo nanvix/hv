@@ -21,6 +21,8 @@ use crate::guest::{Activity, Fixed, Owned, Reg};
 pub mod spec;
 
 #[cfg(verus_only)]
+use hv_spec::exit::ExitInfo as ExitReport;
+#[cfg(verus_only)]
 use spec::Placement;
 
 verus! {
@@ -36,6 +38,11 @@ pub trait ControlBlock {
     spec fn guest(&self) -> Guest;
 
     spec fn placement(&self) -> Placement;
+
+    /// hv-spec's report of the block's last exit (`Processor::enter`): for an exit that reached
+    /// the processor, the backend's decoding of what the processor saved; for one that didn't, or
+    /// whose state the backend put back, `exit::ExitInfo::report`.
+    spec fn exit_report(&self) -> ExitReport;
 
     /// What `filter` intercepts. A backend builds a filter from a policy as `filter::spec::built`
     /// states.

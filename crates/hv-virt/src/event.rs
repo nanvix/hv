@@ -120,6 +120,24 @@ pub fn debug_pending(pending: u64, dr7: u64) -> (r: bool)
     pending & (0x10 | enabled_breakpoints(dr7)) != 0
 }
 
+/// The instruction length that an exit reports where it cut the delivery of `i` short and hv
+/// completes no instruction (`spec::cut_len`): a software event's, and 0 otherwise.
+pub fn cut_len(i: Option<Injection>) -> (l: u8)
+    ensures
+        l == spec::cut_len(i),
+        l <= 15,
+{
+    match i {
+        Some(Injection::Software { insn_len, .. }) => {
+            proof {
+                assert(insn_len & 0xf <= 15) by (bit_vector);
+            }
+            insn_len & 0xf
+        },
+        _ => 0,
+    }
+}
+
 /// Plans an entry with the delivery that the last exit interrupted, a pending NMI, the pending
 /// external interrupt, and whether the entry delivers a debug exception first (`debug_pending`):
 /// hv injects what `spec::chosen` says, only ever an event that the guest can take (T8), and

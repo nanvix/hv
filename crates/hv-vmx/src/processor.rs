@@ -32,10 +32,13 @@ use hv_hwspec::vmx::caps::VmxCaps;
 #[cfg(verus_only)]
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_intrinsics::vmx::{InveptType, InvvpidType, invept, invvpid, vmclear, vmptrld};
+use hv_spec::exit as model;
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps as Shared;
-use hv_virt::event::Injection;
+use hv_virt::event::{Injection, cut_len};
+#[cfg(verus_only)]
+use hv_virt::exit::proofs::lemma_report;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
@@ -384,7 +387,7 @@ impl Cpu {
         saved: Saved,
         planned: Option<Injection>,
         Ghost(prepared): Ghost<Block>,
-    ) -> (info: ExitInfo)
+    ) -> (r: (ExitInfo, Ghost<model::ExitInfo>))
         requires
             !(outcome matches Err(run::NotRun::Failed(_))),
             run::spec::kept(prepared.vmcs, old(block).vmcs),
@@ -408,8 +411,9 @@ impl Cpu {
             saved.spec_ctrl == prepared.spec_ctrl,
             planned == prepared.guest().injection,
         ensures
-            spec::concluded(prepared, *final(block), info),
+            spec::concluded(prepared, *final(block), r.0),
             self.spec_valid(final(block)),
+            r.0.reports(r.1@),
     {
         // A machine check failed the entry (basic reason 41 with bit 31): the guest didn't run,
         // the VMCS keeps its launch state, and what the exit saved is stale but for the exit
@@ -429,11 +433,13 @@ impl Cpu {
             } else {
                 (Exit::MachineCheck { entry: true }, 0x8000_0029)
             };
+            let info = ExitInfo { exit, insn_len: cut_len(planned), interrupted: planned, reason };
             proof {
                 let ghost d = prepared.guest().reg(Reg::DebugCtl);
                 assert(d & !d == 0) by (bit_vector);
+                lemma_report(info);
             }
-            return ExitInfo { exit, insn_len: 0, interrupted: planned, reason };
+            return (info, Ghost(info.report()));
         }
         self.finish(block, outcome, saved, planned, Ghost(prepared))
     }
@@ -450,7 +456,7 @@ impl Cpu {
         saved: Saved,
         planned: Option<Injection>,
         Ghost(prepared): Ghost<Block>,
-    ) -> (info: ExitInfo)
+    ) -> (r: (ExitInfo, Ghost<model::ExitInfo>))
         requires
             !(outcome matches Err(run::NotRun::Failed(_))),
             !(outcome matches Err(run::NotRun::Gated)),
@@ -475,8 +481,9 @@ impl Cpu {
             saved.spec_ctrl == prepared.spec_ctrl,
             planned == prepared.guest().injection,
         ensures
-            spec::concluded(prepared, *final(block), info),
+            spec::concluded(prepared, *final(block), r.0),
             self.spec_valid(final(block)),
+            r.0.reports(r.1@),
     {
         let ghost entered = *block;
         block.vmcs.checked.controls.event = 0;
@@ -489,9 +496,14 @@ impl Cpu {
         let ghost post = *block;
         // The exit reason, which hv's exit statistics count: 0 if no exit reached the processor.
         let mut reason: u32 = 0;
+        // hv-spec's report of the exit that reached the processor, if one did.
+        let ghost mut report = arbitrary();
         let decoded = match outcome {
             Ok(exit) => {
                 reason = exit.reason;
+                proof {
+                    report = run::spec::report(exit);
+                }
                 self.take(&exit, block)
             },
             Err(_) => None,
@@ -506,10 +518,14 @@ impl Cpu {
                         proofs::lemma_child_kept(prepared, *block);
                     }
                 }
-                return info;
+                return (info, Ghost(report));
             }
         }
-        self.restore(block, saved, planned, reason, Ghost(prepared), Ghost(entered))
+        let info = self.restore(block, saved, planned, reason, Ghost(prepared), Ghost(entered));
+        proof {
+            lemma_report(info);
+        }
+        (info, Ghost(info.report()))
     }
 
     /// Puts back the state that `enter` prepared (`prepared`, whose state that a run may change
@@ -585,7 +601,7 @@ impl Cpu {
             }),
             info == (ExitInfo {
                 exit: Exit::Unsupported { reason: u32::MAX },
-                insn_len: 0,
+                insn_len: hv_virt::event::spec::cut_len(planned),
                 interrupted: planned,
                 reason,
             }),
@@ -614,7 +630,7 @@ impl Cpu {
         }
         ExitInfo {
             exit: Exit::Unsupported { reason: u32::MAX },
-            insn_len: 0,
+            insn_len: cut_len(planned),
             interrupted: planned,
             reason,
         }
@@ -642,10 +658,14 @@ impl Cpu {
                     raw.idt_vectoring_info,
                 )
                 &&& info.reason == raw.reason
+                &&& info.reports(run::spec::report(*raw))
             },
     {
         let info = exits::decode(raw, block);
         let ghost decoded = *block;
+        proof {
+            assert(run::spec::reported(*raw, run::spec::report(*raw)));
+        }
         if crate::block::canonicalize(&mut block.vmcs.checked.guest) && self.passes(block) {
             proof {
                 assert(block.guest().regs =~= decoded.guest().regs);
@@ -877,7 +897,7 @@ impl Processor for Cpu {
             assert forall|b: Block| #[trigger]
                 self.spec_controls_ok(&b) == old(self).spec_controls_ok(&b) by {}
         }
-        let info = self.conclude(block, ran, saved, planned, Ghost(prepared));
+        let (info, report) = self.conclude(block, ran, saved, planned, Ghost(prepared));
         proof {
             proofs::lemma_adopted_again(
                 self.caps@,
@@ -892,6 +912,11 @@ impl Processor for Cpu {
         // The decoder checked the controls; an access to CR0 or CR4 must also be one that exits.
         let r = exits::confirm_cr(info, block);
         self.keep_refused(ran, &info, &r);
+        let ghost before = *block;
+        block.exit_report = report;
+        proof {
+            assert(block.guest().regs =~= before.guest().regs);
+        }
         r
     }
 

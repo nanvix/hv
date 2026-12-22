@@ -118,7 +118,9 @@ pub enum CrOp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExitInfo {
     pub exit: Exit,
-    /// The length of the instruction that exited, which hv skips when it completes it.
+    /// The length of the instruction that exited, which hv skips when it completes it. For an exit
+    /// that cut a software event's delivery short (`interrupted`) instead, it's that event's
+    /// (`event::spec::cut_len`), which hv-spec's report of the exit holds (`ExitInfo::reports`).
     pub insn_len: u8,
     /// The event whose delivery the exit interrupted, which hv redelivers (`event::plan`): some
     /// exactly when the exit interrupted a delivery (VMX: the IDT-vectoring information is valid;
