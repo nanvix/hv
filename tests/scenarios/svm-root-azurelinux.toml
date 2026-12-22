@@ -51,6 +51,8 @@ com2 = [
     "hv-test: ok: multi-user.target is active (system running)",
     "hv-test: ok: CPUs 0-3 are online",
     "hv-test: ok: no DMAR, no bad ACPI checksum, ACPI tables reserved",
+    "hv-test: ok: hv-ctl is ffff:00:00.0, whose configuration space reads 256 bytes",
+    "hv-test: ok: hvdrv drives hv-ctl, with BAR0 claimed, memory decoding and bus mastering on",
     "hv-test: ok: the virtio disk reads",
     "hv-test: ok: hv's pool is reserved",
     "hv-test: ok: CPU offline and online",
