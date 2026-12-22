@@ -816,15 +816,22 @@ impl Enumerated {
         )
     }
 
-    /// Whether this CPU may run children, where `boot` is the bootstrap processor's record: it
-    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and the other facts
-    /// about speculation that a child's CPUID offers (`offered_facts`), so that what the child's
-    /// CPUID promises holds on every CPU that its VP moves to, and it isn't below v0's floor for
-    /// AMD's CPUs (`below_floor`).
+    /// This CPU may run children, where `boot` is the bootstrap processor's record: it enumerates
+    /// the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and the other facts about
+    /// speculation that a child's CPUID offers (`offered_facts`), so that what the child's CPUID
+    /// promises holds on every CPU that its VP moves to, and it isn't below v0's floor for AMD's
+    /// CPUs (`below_floor`).
+    pub open spec fn spec_runs_children(self, boot: Enumerated) -> bool {
+        &&& self.controls() == boot.controls()
+        &&& self.offered_facts() == boot.offered_facts()
+        &&& !self.below_floor()
+    }
+
+    /// Whether this CPU may run children, as `spec_runs_children` says.
+    #[verifier::when_used_as_spec(spec_runs_children)]
     pub fn runs_children(self, boot: Enumerated) -> (r: bool)
         ensures
-            r == (self.controls() == boot.controls() && self.offered_facts() == boot.offered_facts()
-                && !self.below_floor()),
+            r == self.runs_children(boot),
     {
         boot.same_controls(self) && self.leaf7_edx & MD_CLEAR == boot.leaf7_edx & MD_CLEAR
             && self.leaf7_2_edx & MCDT_NO == boot.leaf7_2_edx & MCDT_NO && self.leaf8000_0008_ebx
