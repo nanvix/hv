@@ -49,6 +49,8 @@ use crate::state::*;
 #[cfg(verus_keep_ghost)]
 pub mod flush;
 #[cfg(verus_keep_ghost)]
+pub mod handled;
+#[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod time;
@@ -235,11 +237,15 @@ pub enum ApicResult {
 }
 
 /// The effect of an exit that hv handles: a function of the exit, what the VMCS reports about it,
-/// the VP's own state, which includes what CPUID reports to it (`cpuid`, from `cpuid_view`), and
-/// its partition's MSR policy only (T6). CPUID says which features the VP has, and so which writes
-/// hv accepts, such as the XCR0 bits that XSETBV may set. For a VMX instruction, for the root's
-/// VMCALL outside CPL 0, and for a child's `VmcallRefused`, it injects #UD. root-vmx and
-/// world-switch define it against hv-hwspec.
+/// the VP's own state, which includes what CPUID reports to it (`cpuid`, from `cpuid_view`), its
+/// partition's MSR policy, the platform's backend, and whether the VP is the root's, only (T6).
+/// CPUID says which features the VP has, and so which writes hv accepts, such as the XCR0 bits
+/// that XSETBV may set. The backend says which MSRs the processors have, such as AMD's SYSCFG.
+/// hv answers some exits of the root and a child differently: a WRMSR of BTF to IA32_DEBUGCTL sets
+/// the root's, and leaves a child's 0 (`abi::DEBUGCTL`). Two states that T6 compares have the same
+/// platform, and the VP is the same in both. A child's effect is `handled::child_effect`, which
+/// world-switch defines against hv-hwspec (#2232). The root's is `handled::root_effect`, which
+/// root-vmx defines (#2788).
 #[verifier::opaque]
 pub open spec fn handled_effect(
     exit: Exit,
@@ -247,10 +253,14 @@ pub open spec fn handled_effect(
     regs: Regs,
     cpuid: spec_fn(nat, nat) -> (nat, nat, nat, nat),
     policy: Policy,
+    backend: Backend,
+    root: bool,
 ) -> Regs {
-    arbitrary::<
-        spec_fn(Exit, ExitInfo, Regs, spec_fn(nat, nat) -> (nat, nat, nat, nat), Policy) -> Regs,
-    >()(exit, info, regs, cpuid, policy)
+    if root {
+        handled::root_effect(exit, info, regs, cpuid, policy, backend)
+    } else {
+        handled::child_effect(exit, info, regs, cpuid, policy, backend)
+    }
 }
 
 /// The hypervisor CPUID range, 0x4000_0000 to 0x4FFF_FFFF, which holds hv's discovery leaves.
@@ -914,7 +924,15 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
 /// hv handles an exit of VP `v`, which keeps running: only `v`'s own state changes.
 pub open spec fn handled(s: State, v: VpRef, exit: Exit, info: ExitInfo) -> State {
     let policy = s.partitions[v.partition].policy;
-    let regs = handled_effect(exit, info, s.vp(v).regs, cpuid_view(s, v), policy);
+    let regs = handled_effect(
+        exit,
+        info,
+        s.vp(v).regs,
+        cpuid_view(s, v),
+        policy,
+        s.platform.backend,
+        v.partition == ROOT,
+    );
     s.with_vp(v, Vp { regs, ..s.vp(v) })
 }
 
@@ -1307,9 +1325,10 @@ pub open spec fn cut_short(info: ExitInfo) -> int {
 /// which the VMCS reports with `info`, from `regs`, those that the VP ran to the exit with:
 /// - an event whose delivery the exit cut short (`cut_short`) becomes the VP's pending
 ///   interruption, which hv delivers again at the VP's next entry, so the event isn't lost and the
-///   VMM sees it. Its PIC origin, hv's own register, which a child's VP holds
-///   (`child_init_state`), stays the PIC's only if the pending interruption was the PIC's, and
-///   the exit cut that same interruption short; otherwise it's clear (hv-vp's `child::Pic`);
+///   VMM sees it, as after an exit that hv handles (`handled::redo`). Its PIC origin, hv's own
+///   register, which a child's VP holds (`child_init_state`), stays the PIC's only if the pending
+///   interruption was the PIC's, and the exit cut that same interruption short; otherwise it's
+///   clear (hv-vp's `child::Pic`);
 /// - hv completes a HLT as it completes every instruction that it emulates (`abi::past_vmcall`):
 ///   RIP past the instruction, whose length `info` reports, no blocking by STI or MOV SS, RFLAGS.RF
 ///   clear, and the single step that it raises pending, so the VP doesn't execute it again when the
@@ -1319,23 +1338,7 @@ pub open spec fn cut_short(info: ExitInfo) -> int {
 /// so, and `switch::stage_b::halted` that hv's run of the HLT is `Exit::StageBHlt` (#2231).
 #[verifier::opaque]
 pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
-    let pending = reg(register_name::PENDING_INTERRUPTION);
-    let origin = reg(register_name::PENDING_INTERRUPTION_ORIGIN);
-    let c = cut_short(info);
-    let kept = if c == 0 {
-        regs
-    } else if regs.contains_key(origin) {
-        regs.insert(pending, c).insert(
-            origin,
-            if reg_value(regs, origin) == 1 && reg_value(regs, pending) == c {
-                1
-            } else {
-                0
-            },
-        )
-    } else {
-        regs.insert(pending, c)
-    };
+    let kept = handled::redo(regs, info);
     if exit is Hlt {
         past_vmcall(kept, info.instruction_length)
     } else {

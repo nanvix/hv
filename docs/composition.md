@@ -426,9 +426,9 @@ that stays unproven; see each path's "Nothing checks".
   registers (#2775). The yield is `to_root` for `Exit::Yield` (hv-virt's `exit::spec::yielded`): the run keeps what the
   record's view holds besides the registers (`child::Exited::served`), so the record holds the VP as those steps leave
   it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`), given
-  that its registers are the ones that the step gives, which hv-spec leaves opaque but for the fast calls'
-  (`exit::handled_effect`, #2232; `cpuid_return` and the MSRs', with CPUID's glue, #2774). For a stage B VP, the
-  `Untake` steps of the deliveries
+  that its registers are the ones that the step gives, which hv-spec defines for the fast calls and a child's simplest
+  exits, and leaves opaque for the rest (`exit::handled_effect`, #2232; `cpuid_return` and the MSRs', with CPUID's
+  glue, #2774). For a stage B VP, the `Untake` steps of the deliveries
   that a raised or reflected exception displaced come first, as for the forwarded exits. A reflected exception that
   shuts the VP down (`Reflection::Shutdown`) is two of the model's steps for the one exit: `handled`, and then
   `to_root` for `Exit::TripleFault` with a report that cuts nothing short, so the triple fault keeps the registers
