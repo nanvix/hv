@@ -280,4 +280,20 @@ pub proof fn lemma_handled_xcr0<B: ControlBlock>(
     reveal(handled);
 }
 
+/// The host's handling of an exit keeps what the record's view holds besides the VP's registers
+/// (`super::steady`), since it sets only registers, XCR0 and IA32_XSS (`spec::handled`).
+pub proof fn lemma_handled_steady<B: ControlBlock>(
+    before: Record<B>,
+    after: Record<B>,
+    done: bool,
+    len: u8,
+)
+    requires
+        handled(before, after, done, len),
+    ensures
+        super::steady(before, after),
+{
+    reveal(handled);
+}
+
 } // verus!
