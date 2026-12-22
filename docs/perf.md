@@ -376,14 +376,15 @@ again then, without the extra round (#2104). A halted VP's thread doesn't sleep 
 | Child's WRMSR exits (the deadline and the EOI) | 1.99, 1.99, 2.01 | 1.99, 2.00, 2.00 |
 | Child's ticks per second | 92.2, 87.5, 97.5 | 96.9, 98.3, 99.6 |
 
-- **What that says.** hvdrv after #2488 saves about half an external-interrupt exit per tick, 2.39 to 1.89 on
-  average, and with it half a dispatch from the root, 3.53 to 3.03, and 0.64 of the child's exits in all, interrupt
-  windows among them. So the old hvdrv's extra round showed on about half the ticks here, not on every one. What's
-  left per tick is hvdrv's timer for the next deadline, one external interrupt, the guest's two WRMSRs, and the
-  root's own interrupts on the VP's CPU, which take the rest of the external-interrupt exits in both. The child kept
-  closer to its 100 Hz with the new hvdrv.
-- **What it can't say.** Three runs of each on one host under nesting, where the VP's thread moves between the
-  root's CPUs and takes their interrupts with it. Bare metal is deferred to v2 (#2053).
+- **What that says.** With hvdrv after #2488, the child takes about half an external-interrupt exit fewer per tick,
+  2.39 to 1.89 on average, and the root half a VMCALL fewer, 3.53 to 3.03, and the child 0.64 fewer exits in all.
+  That net reduction is consistent with the fix. The guest's WRMSRs, two per tick, are the same in both. The child
+  kept closer to its 100 Hz with the new hvdrv.
+- **What it can't say.** hv's counters count exits by reason, not interrupts by source. So they can't say on which
+  ticks the old hvdrv's extra round happened, nor which of the root's interrupts make up the external-interrupt
+  exits beyond hvdrv's timer for each next deadline. The VP's thread moves between the root's CPUs, whose
+  interrupt load varies. These are three runs of each on one host under nesting; bare metal is deferred to v2
+  (#2053).
 
 **A child's halts (by design, unmeasured).** hv forces HLT exiting for children on every platform, so that a child's
 VP never halts in its control block. Each HLT ends the dispatch: hv completes it, and the VMM gets `X64_HALT`. The
