@@ -126,6 +126,11 @@ mod fast;
 pub mod fetch;
 mod held;
 pub mod mtrr;
+#[allow(
+    dead_code,
+    reason = "#2750 calls `page_exit` from `finish_exit`, stacked on this"
+)]
+mod page;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -2296,6 +2301,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
             gpr,
             len,
         ),
+        !(r.0 is Read || r.0 is Written) ==> *final(rec) == *old(rec),
         forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
         bus@.routed(r.0, !(access is PageWrite), r.1, r.2@),
         r.1 matches Some(w) ==> bits(w).contains(true),
