@@ -398,6 +398,9 @@ that stays unproven; see each path's "Nothing checks".
   with, which `env::run` lets be the record's (`switch::exited::lemma_exited_a`, `lemma_exited_b`), given that the
   backend reports the cut-short delivery as `exit::cut_short` decodes it (`switch::exited::reports`). For a stage B
   VP, the `Untake` steps of the deliveries that the exit's handling displaced come first (`switch::stage_b::untake`).
+  The return after a triple fault, or an exit that hv doesn't support, is the model's `to_root` for
+  `Exit::TripleFault` the same way: the run also sets the guest's activity to a shutdown (`child::Exited::shut`),
+  so the record holds the VP shut down, as `to_root` leaves it (`switch::shut::lemma_shut_a`, `lemma_shut_b`).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
