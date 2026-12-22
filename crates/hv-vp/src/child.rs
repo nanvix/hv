@@ -732,7 +732,7 @@ impl<B: ControlBlock> Late<B> {
 
     /// The entry is the one that a stage B VP's plan of record `rec` leaves (`Late::ok`), with the
     /// plan's injection `inject` requeued, marked the PIC's if `pic` (`requeued`). It's opaque, so
-    /// that `run` only passes it on from `plan_entry` to `requeue`.
+    /// that `run` only passes it on from `plan_entry` to `requeue`, itself or through `enter_run`.
     #[verifier::opaque]
     pub open spec fn of(self, rec: Record<B>, inject: Option<Injection>, pic: bool) -> bool {
         rec.apic ==> self.ok() && self.rec == requeued(rec, inject, pic)

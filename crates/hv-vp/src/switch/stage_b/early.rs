@@ -10,7 +10,11 @@
 //! the hold wrote as the VP's vLAPIC, pending events and activity (`super::side::models_apic`).
 //! hv's record holds the same delivery to redo, the plan's injection, and the run page the PIC's
 //! vector that the plan left (`child::Late`), so the record and the run page that the run returns
-//! hold the VP as the yield leaves it (`lemma_late_b`, T7).
+//! hold the VP as the yield leaves it (`lemma_late_b`, T7). An entry that ran nothing, refused or
+//! gated, leaves the VP the same way: it changes only the block's plan and TSC offset
+//! (`child::replanned`), which the VP's model doesn't read (`lemma_replanned_view`), and gives the
+//! plan's injection back to requeue. An exit's handling takes the PIC's vector that the record's
+//! delivery to redo carries once the plan's injection is in (`lemma_late_carries`).
 
 use vstd::prelude::*;
 

@@ -166,10 +166,15 @@ that stays unproven; see each path's "Nothing checks".
   the PIC's exactly when the VP's PIC origin is set (`lemma_origin_b`). The PIC's vector that hv keeps for a VP stands
   for the model's one PIC event, which meets `inv_pic`'s clause for the VP (`switch::stage_b::pic::lemma_pic_b`, #2672).
   Carrying those ties through a run, from each entry's plan to the handling and to each return, is the run's
-  refinement's (#2231), with two premises that hv-vp doesn't check, from #2665's second review: that the take-backs of
-  one exit and `Pic::handled` name the same carried vector, and that the run's returns before an exit's handling leave
-  the PIC mark (`redo_pic`) that the next run's tie reads. #2231 removes them, or states them in the
-  [vLAPIC](architecture/vlapic.md) page's open points and in T7's row of [theorem coverage](theorem-coverage.md).
+  refinement's (#2231). #2665's second review named two premises that hv-vp didn't check. The first, that the
+  take-backs of one exit and `Pic::handled` name the same carried vector, is proved: an exit's handling takes the
+  PIC's vectors as the entry's plan left them (`child::pic_from`), the carried one being the PIC's vector of the
+  record's delivery to redo once the plan's injection is in (`switch::stage_b::early::lemma_late_carries`). The
+  second, that the run's returns before an exit's handling leave the PIC mark (`redo_pic`) that the next run's tie
+  reads, is proved for the returns after a plan, a late one and an entry that ran nothing, refused or gated
+  (`child::requeue`). The returns before a plan, and a failed entry's machine check, which stops hv, are still
+  #2231's, which the [vLAPIC](architecture/vlapic.md) page's open points and T7's row of
+  [theorem coverage](theorem-coverage.md) state.
 - **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
   and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
   delivery, an injection's take, an expiry, a halt's, an access's write, or a call's: DispatchVp's, SetVpState's), makes
@@ -239,7 +244,10 @@ that stays unproven; see each path's "Nothing checks".
   vector that the run returns, are the model's after that yield, with hv-spec's `exit::injected` queuing the injected
   event as the pending interruption, with its PIC origin: the run states what it leaves at that return
   (`child::Late`, `child::yielded`), and its record and run page hold the VP as the yield leaves it
-  (`switch::stage_b::early::lemma_late_b`, #2231). The dispatch's
+  (`switch::stage_b::early::lemma_late_b`, #2231). An entry that the gate held back, or that the entry checks refused,
+  leaves the VP the same way: its injection comes back as interrupted and waits in the record as the delivery to
+  redo, with the same PIC mark, and the entry changed only the block's plan and TSC offset, which the model doesn't
+  read (`child::enter_run`, `child::requeue`, `child::replanned`, #2231). The dispatch's
   reads as it returns, of the TPR's class, which the VP's record takes for the register page and the exit message
   (hv-vp's `apic::regs::cr8`), and of the deadline, are holds that only read. The read of the TPR's class comes after
   the dispatch's holds of the side before it, its latch hold and its run's, by proof: the run leaves the last entry of
