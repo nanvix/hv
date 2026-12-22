@@ -1295,6 +1295,132 @@ fn a_stage_b_access_that_finds_no_apic_side_returns_with_the_vp_as_it_was() {
     );
 }
 
+/// A nested fault of a read, or of a write if `write`, at `gpa`.
+const fn page_fault(gpa: u64, write: bool) -> Exit {
+    Exit::NestedFault {
+        gpa,
+        access: Rights {
+            read: !write,
+            write,
+            execute: false,
+        },
+        linear: None,
+        final_translation: true,
+    }
+}
+
+/// VP 0's APIC side in xAPIC mode, at the reset page FEE00000H, software-enabled.
+fn xapic() -> Local {
+    let mut local = Local::power_up(0);
+    assert!(local.vlapic.xapic_write(0xf, 0x1ff).is_some());
+    local
+}
+
+/// A stage B VP in 32-bit flat protected mode, at RIP 100H, whose partition's RAM holds `code`
+/// there, that runs `script`, with its slot holding `local`.
+fn xapic_child(
+    code: &[u8],
+    script: impl IntoIterator<Item = Run>,
+    local: Local,
+) -> (Cpu, Record<Block>, Hv<'static>) {
+    let (cpu, mut rec) = child(script);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    rec.block.set_reg(Reg::Attributes(Segment::Cs), 0xc09b);
+    rec.block.set_reg(Reg::Limit(Segment::Cs), 0xffff_ffff);
+    rec.block.set_reg(Reg::Rip, 0x100);
+    let mut ram = vec![0u8; 0x200];
+    ram[0x100..0x100 + code.len()].copy_from_slice(code);
+    let hv = Hv {
+        ram,
+        ..Hv::default()
+    };
+    stage_b(&mut rec, &hv, Some(local));
+    (cpu, rec, hv)
+}
+
+#[test]
+fn a_stage_b_vps_vlapic_serves_its_xapic_pages_movs() {
+    // MOV DWORD [FEE00080H], 20H; MOV EBX, [FEE00080H]: the TPR, set and read back.
+    let code = [
+        0xc7, 0x05, 0x80, 0x00, 0xe0, 0xfe, 0x20, 0x00, 0x00, 0x00, // store
+        0x8b, 0x1d, 0x80, 0x00, 0xe0, 0xfe, // load
+    ];
+    let script = [
+        Run::exit(page_fault(0xfee0_0080, true), 0),
+        Run::exit(page_fault(0xfee0_0080, false), 0),
+        Run::exit(IO, 1),
+    ];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&code, script, xapic());
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 2, true));
+    assert_eq!(
+        (rec.block.reg(Reg::Gpr(3)), rec.block.reg(Reg::Rip)),
+        (0x20, 0x110)
+    );
+    read(&hv, |l| assert_eq!(l.vlapic.cr8(), 2));
+}
+
+#[test]
+fn an_eoi_that_a_stage_b_vps_xapic_store_broadcasts_ends_the_run_for_the_vmm() {
+    // MOV [FEE000B0H], EBX.
+    let code = [0x89, 0x1d, 0xb0, 0x00, 0xe0, 0xfe];
+    let mut local = xapic();
+    local.vlapic.assert_fixed(0x51, true);
+    local.vlapic.dispatch(0x51);
+    let script = [Run::exit(page_fault(0xfee0_00b0, true), 0)];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&code, script, local);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        (Stop::ApicEoi { vector: 0x51 }, 1, true)
+    );
+    assert_eq!(rec.block.reg(Reg::Rip), 0x106, "hv completed the EOI");
+}
+
+#[test]
+fn a_stage_b_vp_runs_its_mov_again_where_its_direction_isnt_the_faults() {
+    // MOV EAX, [FEE00080H], for a fault of a write: the bytes changed since the exit.
+    let code = [0x8b, 0x05, 0x80, 0x00, 0xe0, 0xfe];
+    let script = [
+        Run::exit(page_fault(0xfee0_0080, true), 0),
+        Run::exit(IO, 1),
+    ];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&code, script, xapic());
+    rec.block.set_reg(Reg::Gpr(0), 7);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 1, true));
+    assert_eq!(
+        (rec.block.reg(Reg::Gpr(0)), rec.block.reg(Reg::Rip)),
+        (7, 0x100)
+    );
+}
+
+#[test]
+fn the_vmm_gets_an_xapic_page_access_that_hv_doesnt_serve() {
+    let tpr = page_fault(0xfee0_0080, true);
+    // A byte store, a misaligned load, a load from another page, and a store in x2APIC mode.
+    let byte = [0xc6, 0x05, 0x80, 0x00, 0xe0, 0xfe, 0x20];
+    let misaligned = [0x8b, 0x05, 0x84, 0x00, 0xe0, 0xfe];
+    let other = [0x8b, 0x05, 0x80, 0x00, 0xd0, 0xfe];
+    let dword = [0xc7, 0x05, 0x80, 0x00, 0xe0, 0xfe, 0x20, 0x00, 0x00, 0x00];
+    for (code, fault, local) in [
+        (&byte[..], tpr, xapic()),
+        (&misaligned[..], page_fault(0xfee0_0084, false), xapic()),
+        (&other[..], page_fault(0xfed0_0080, false), xapic()),
+        (&dword[..], tpr, x2apic(&[])),
+    ] {
+        let (mut cpu, mut rec, mut hv) = xapic_child(code, [Run::exit(fault, 0)], local);
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(fault, 0), 0, true));
+        assert_eq!(rec.block.reg(Reg::Rip), 0x100, "{fault:?}");
+        read(&hv, |l| assert_eq!(l.vlapic.cr8(), 0));
+    }
+    // A slot that holds no APIC side: the VP makes the access again.
+    let (mut cpu, mut rec, mut hv) = xapic_child(&dword, [Run::exit(tpr, 0)], xapic());
+    hv.drops = true;
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut hv),
+        (Stop::Interrupted, 0, true)
+    );
+    assert_eq!(rec.block.reg(Reg::Rip), 0x100);
+}
+
 #[test]
 fn hv_returns_after_a_run_of_handled_exits() {
     let cpuids = (0..=HANDLED_LIMIT).map(|_| Run::exit(Exit::Cpuid, 2));

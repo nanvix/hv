@@ -23,11 +23,11 @@
 //! back to the run page (`Pic::handled`). Its VMM's interrupt window is for its PIC alone. The
 //! hold expires the vLAPIC's timer first if it's due at the guest's TSC, and the run ends before
 //! the entry, as hv's own return, if the timer's deadline is below the one that hvdrv armed, or
-//! hvdrv armed none (`apic::timer::rearms`), so that hvdrv re-arms it. Its
-//! accesses to its vLAPIC, the APIC's MSRs and CR8, are served from that side as well
-//! (`apic::access::apply`), whatever its partition's MSR policy holds, and an EOI that the vLAPIC
-//! broadcasts ends the run, for the VMM's IOAPIC. Its HLT is hv's too: hv completes it, and decides
-//! in one hold whether the VP wakes (`halt_exit`), as a halted VP's dispatch does
+//! hvdrv armed none (`apic::timer::rearms`), so that hvdrv re-arms it. Its accesses to its
+//! vLAPIC, the APIC's MSRs, CR8 and its xAPIC page's MOVs (`page`), are served from that side as
+//! well (`apic::access::apply`), whatever its partition's MSR policy holds, and an EOI that the
+//! vLAPIC broadcasts ends the run, for the VMM's IOAPIC. Its HLT is hv's too: hv completes it, and
+//! decides in one hold whether the VP wakes (`halt_exit`), as a halted VP's dispatch does
 //! (`dispatch::latch`). A VP that wakes runs on, and the next entry injects what woke it; one that
 //! doesn't ends the run with its VMM's interrupt window's exit, or with `Stop::Halted`.
 
@@ -120,6 +120,7 @@ mod fast;
 pub mod fetch;
 mod held;
 pub mod mtrr;
+mod page;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -2014,6 +2015,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
             gpr,
             len,
         ),
+        !(r.0 is Read || r.0 is Written) ==> *final(rec) == *old(rec),
         forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
         bus@.routed(r.0, r.1, r.2@),
         r.1 matches Some(w) ==> bits(w).contains(true),
@@ -2993,12 +2995,13 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     }
 }
 
-/// Handles exit `info` as `handle_exit` does, with its result, and then settles the run's PIC
-/// vectors `pic`, which it returns: a vector that the handling displaced goes back to the run page
-/// (`Pic::handled`), and the record's PIC mark follows. If the run then returns the CPU to the root
-/// after an exit that it forwards, it states what the run left of the VP, for the proofs
-/// (`exited`). Its own function, so that `run`'s loop, whose proof it made too costly, doesn't see
-/// what a forwarded exit leaves of the record (`redone`).
+/// Handles exit `info` as `handle_exit` does, or a stage B VP's access to its xAPIC page as
+/// `page::page_exit` does, with its result, and then settles the run's PIC vectors `pic`, which it
+/// returns: a vector that the handling displaced goes back to the run page (`Pic::handled`), and
+/// the record's PIC mark follows. If the run then returns the CPU to the root after an exit that it
+/// forwards, it states what the run left of the VP, for the proofs (`exited`). Its own function,
+/// so that `run`'s loop, whose proof it made too costly, doesn't see what a forwarded exit leaves
+/// of the record (`redone`).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the run's PIC vectors")]
 #[verifier::spinoff_prover]
 fn finish_exit<P: Processor, H: Host<P::Block>>(
@@ -3042,25 +3045,38 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         r.1.carried == spec_pic_of(final(rec).redo, final(rec).redo_pic),
 {
     let ghost ran = *rec;
-    let r = handle_exit(
-        cpu,
-        rec,
-        host,
-        bus,
-        info,
-        disposition,
-        held,
-        pic.carried,
-        pic.left,
-        served,
-        wake,
-        last,
-    );
+    // A stage B VP's access to its xAPIC page, which hv serves if the vLAPIC claims the page.
+    let page = if let (
+        Disposition::ToRoot,
+        Exit::NestedFault { gpa, access, final_translation: true, .. },
+        true,
+    ) = (disposition, info.exit, rec.apic) {
+        page::page_exit(rec, host, bus, info, gpa, access, held, pic.carried, wake, last)
+    } else {
+        None
+    };
+    let r = match page {
+        Some(r) => r,
+        None => handle_exit(
+            cpu,
+            rec,
+            host,
+            bus,
+            info,
+            disposition,
+            held,
+            pic.carried,
+            pic.left,
+            served,
+            wake,
+            last,
+        ),
+    };
     let ghost handled = *rec;
     let pic = pic.handled(held, info.interrupted, rec.redo);
     rec.redo_pic = pic.carried.is_some();
     proof {
-        if forwarded(disposition, info.exit) && r is Some {
+        if forwarded(disposition, info.exit) && (r matches Some((_, false))) {
             lemma_redone(ran, handled, *rec, info, held);
             exited(Exited { ran, rec: *rec, info, held });
         }
