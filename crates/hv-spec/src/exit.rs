@@ -323,32 +323,54 @@ pub open spec fn cpuid_result(s: State, v: VpRef, leaf: nat, subleaf: nat) -> (n
     cpuid_dynamic(base, s.vp(v).regs, leaf, subleaf)
 }
 
-/// A VP's state after CPUID returns `result`: EAX to EDX hold it, and RIP is past the
-/// instruction, whose length `info` reports.
+/// The 64-bit value of a general register to which an instruction writes doubleword `value`'s
+/// bits 31:0: CPUID and RDMSR clear the upper 32 bits of the registers that they write, in every
+/// mode (Intel SDM Vol. 2A, CPUID; Vol. 2B, RDMSR).
+pub open spec fn dword(value: nat) -> int {
+    field(value, 0, pow2(32)) as int
+}
+
+/// A VP's state after CPUID returns `result`: EAX, EBX, ECX, and EDX hold its four parts, each
+/// zero-extended (`dword`), and hv completes the instruction (`handled::completed`): the delivery
+/// that the exit cut short, if any, waits, and RIP is past the instruction, whose length `info`
+/// reports.
 #[verifier::opaque]
 pub open spec fn cpuid_return(regs: Regs, result: (nat, nat, nat, nat), info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(Regs, (nat, nat, nat, nat), ExitInfo) -> Regs>()(regs, result, info)
+    use register_name::*;
+    handled::completed(
+        regs.insert(reg(RAX), dword(result.0)).insert(reg(RBX), dword(result.1)).insert(
+            reg(RCX),
+            dword(result.2),
+        ).insert(reg(RDX), dword(result.3)),
+        info,
+    )
 }
 
-/// A VP's state after RDMSR returns `value`: EDX:EAX hold it, and RIP is past the instruction,
-/// whose length `info` reports. world-switch defines it.
+/// A VP's state after RDMSR returns `value`: EDX:EAX hold its bits 63:0, EAX the low half and
+/// EDX the high half, each zero-extended (`dword`), and hv completes the instruction
+/// (`handled::completed`), whose length `info` reports.
 #[verifier::opaque]
 pub open spec fn msr_read(regs: Regs, value: nat, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(Regs, nat, ExitInfo) -> Regs>()(regs, value, info)
+    use register_name::*;
+    handled::completed(
+        regs.insert(reg(RAX), dword(value)).insert(reg(RDX), dword(value / pow2(32))),
+        info,
+    )
 }
 
-/// A VP's state after hv completes its WRMSR: RIP is past the instruction, whose length `info`
-/// reports. world-switch defines it.
+/// A VP's state after hv completes its WRMSR (`handled::completed`): the delivery that the exit
+/// cut short, if any, waits, and RIP is past the instruction, whose length `info` reports.
 #[verifier::opaque]
 pub open spec fn msr_written(regs: Regs, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(0, regs, info)
+    handled::completed(regs, info)
 }
 
 /// A VP's state after hv refuses its RDMSR, WRMSR, or MOV to CR8 with #GP(0), which the VP takes at
-/// its next entry. world-switch defines it.
+/// its next entry, with RIP still at the instruction (`handled::raised`). The refusal doesn't
+/// depend on what `info` reports.
 #[verifier::opaque]
 pub open spec fn msr_refused(regs: Regs, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(1, regs, info)
+    handled::raised(regs, handled::GP_VECTOR, Some(0))
 }
 
 /// The value that a MOV to CR8 writes, from the general register that the exit reports with
@@ -366,8 +388,7 @@ pub open spec fn cr8_read(regs: Regs, value: nat, info: ExitInfo) -> Regs {
 }
 
 /// A VP's state after hv completes its MOV to CR8: RIP is past the instruction, whose length
-/// `info` reports. world-switch defines it. Its tag keeps it apart from `msr_written` and
-/// `msr_refused`, which share its type.
+/// `info` reports. world-switch defines it.
 #[verifier::opaque]
 pub open spec fn cr8_written(regs: Regs, info: ExitInfo) -> Regs {
     arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(2, regs, info)

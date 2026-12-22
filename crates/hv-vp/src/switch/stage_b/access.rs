@@ -11,8 +11,8 @@
 //! activity (`lemma_access_b`). An access to the xAPIC page is the MOV that hv decoded, in the code
 //! that the VP runs and with the value that a store writes, which the record holds as the model
 //! does (`lemma_page_b`). The instruction's completion, which writes the VP's other registers, is
-//! hv-spec's `exit::msr_read`, `msr_written`, `msr_refused`, `cr8_read`, `cr8_written`,
-//! `page_loaded` and `page_stored`, which the model leaves opaque for now (#2784),
+//! hv-spec's `exit::msr_read`, `msr_written`, `msr_refused`, which #2774 defines, and `cr8_read`,
+//! `cr8_written`, `page_loaded` and `page_stored`, which the model leaves opaque for now (#2784),
 //! as it leaves a MOV to CR8's operand (`exit::cr8_source`): the lemma takes that operand as hv
 //! reads it, and the record's CPUID limits as the model's table's, as the VP port keeps them
 //! (`vps::policy::spec::limits_ok`).
@@ -392,9 +392,9 @@ pub proof fn lemma_fault_alike(
 /// exit is an instruction's, which interrupts no delivery (VMX's IDT-vectoring information and
 /// SVM's EXITINTINFO are valid only for an exit during an event's delivery), and with none
 /// interrupted, `child::keep` keeps the delivery that the entry held. Putting the take-back first
-/// instead would also need world-switch's `exit::cr8_source` and `exit::msr_refused`, which the
-/// model leaves opaque, not to read the vLAPIC's names that the take-back changes; the vLAPIC's
-/// own state doesn't decide a fault (`lemma_fault_alike`).
+/// instead would also need world-switch's `exit::cr8_source`, which the model leaves opaque, not
+/// to read the vLAPIC's names that the take-back changes, as `exit::msr_refused` doesn't; the
+/// vLAPIC's own state doesn't decide a fault (`lemma_fault_alike`).
 pub proof fn lemma_access_b<B: ControlBlock>(
     s: State,
     cpu: CpuId,
