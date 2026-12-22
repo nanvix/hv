@@ -21,7 +21,7 @@ use hv_vp::vps::blocks::RESET_CR0;
 use hv_vp::vps::regs::reset;
 use vstd::prelude::Tracked;
 
-use super::{CODE, PAGES, PML4, Ports, SmokeBackend, Vps, page};
+use super::{CODE, FILTER, PAGES, PML4, SmokeBackend, Vps, page};
 use crate::backend::Svm;
 use crate::mitigation;
 use crate::percpu::PerCpu;
@@ -144,7 +144,7 @@ impl SmokeBackend for Svm {
         // which don't change from now on. They're 4-KByte aligned in hv's image, whose frames are
         // physically contiguous, at this address.
         let filter = unsafe {
-            let kept = (*maps).fill(&Ports);
+            let kept = (*maps).fill(&FILTER);
             Filter::new(&*maps, physical(maps as u64), kept)
         };
         let caps = runner.svm_caps().svm();

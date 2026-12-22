@@ -5,12 +5,13 @@
 //! hv-vp's `dispatch`, as DispatchVp does for the root, on every CPU in turn, so that the VP
 //! migrates from CPU to CPU. The child is a real-mode guest whose nested tables map only its code
 //! page, with a child's control block (its forced intercepts: external interrupts, NMIs, #AC, #DB,
-//! RDPMC, and CR8, and hv's ownership of the child's bits of CR0 and CR4) and a filter that sends
-//! every port access to its VMM. Its code writes port E9h, which goes to the VMM (the smoke test,
-//! which completes it), halts, which goes to the VMM too, and then loops on CPUID, which hv handles
-//! itself, so every later dispatch returns once hv has handled 64 exits in a row, which the smoke
-//! counts. The bootstrap processor builds the child and dispatches it three times, each AP
-//! dispatches it once as it starts, and the bootstrap processor dispatches it once more after the
+//! RDPMC, and CR8, and hv's ownership of its bits of CR0 and CR4, `hv_vp::exits::OWNED_CR0` and
+//! `OWNED_CR4`) and the children's filter, which sends every port access to its VMM. Its code
+//! writes port E9h, which goes to the VMM (the smoke test, which completes it), halts, which goes
+//! to the VMM too, and then loops on CPUID, which hv handles itself, so every later dispatch
+//! returns once hv has handled 64 exits in a row, which the smoke counts. The bootstrap processor
+//! builds the child and dispatches it three times, each AP dispatches it once as it starts, and
+//! the bootstrap processor dispatches it once more after the
 //! APs. Then it dispatches the child's second VP, whose #DB deliveries each raise another #DB (a
 //! data breakpoint on its interrupt table's entry), a delivery loop that hv's bounds still end, and
 //! last the first VP again with an interrupt waiting, which ends the run with an external-interrupt
@@ -39,9 +40,8 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
-use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
+use hv_virt::guest::{Owned, Reg, Segment};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
@@ -51,9 +51,11 @@ use hv_vp::child::{ApicBus, Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::events::Entry;
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, dispatch};
+use hv_vp::exits::{OWNED_CR0, OWNED_CR4};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{Record, XsaveArea};
 use hv_vp::root::complete;
+use hv_vp::switch::ChildFilter;
 use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
@@ -173,18 +175,9 @@ impl<B> Records<Record<B>> for Image {
     }
 }
 
-/// A filter policy that sends every port access to the VMM, and no MSR access.
-struct Ports;
-
-impl FilterPolicy for Ports {
-    fn msr_exits(&self, _msr: u32, _write: bool) -> bool {
-        false
-    }
-
-    fn port_exits(&self, _port: u16) -> bool {
-        true
-    }
-}
+/// The children's filter, as hv builds every child's block with it (`hv_vp::switch::ChildFilter`),
+/// where hv doesn't switch IA32_SPEC_CTRL: every port access goes to the VMM.
+const FILTER: ChildFilter = ChildFilter { spec_ctrl: false };
 
 /// What the smoke test needs of a backend beyond `Backend`. The bootstrap processor builds the
 /// child before the children's statics exist, and under VMX before it shares what the CPUs'
@@ -212,7 +205,7 @@ pub trait SmokeBackend: Backend {
     unsafe fn with<R>(cpu: &PerCpu, f: impl FnOnce(&mut Self::Processor) -> R) -> Option<R>;
 
     /// New control blocks for the child's two VPs, from the bootstrap processor, `processor`, each
-    /// in the backend's frame for it, with a filter that `Ports` describes.
+    /// in the backend's frame for it, with the children's filter (`FILTER`).
     ///
     /// # Safety
     ///
@@ -240,7 +233,7 @@ impl SmokeBackend for Vmx {
         let bitmaps = &raw mut BITMAPS;
         // SAFETY: as the caller guarantees, no CPU runs the child yet, so nothing reads the
         // bitmaps.
-        unsafe { (*bitmaps).fill(&Ports) };
+        unsafe { (*bitmaps).fill(&FILTER) };
         // SAFETY: the bitmaps don't change from now on, and they're in hv's image, at this address.
         let filter = unsafe { Filter::new(&*bitmaps, physical(bitmaps as u64)) };
         [&raw mut VMCS, &raw mut LOOP_VMCS].map(|region| {
@@ -418,8 +411,13 @@ impl<K: SmokeBackend> Host<K::Block> for Smoke<K> {
     }
 
     fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {
+        // The child makes no exit that hv handles but CPUID: any other raises #UD, as hv's own
+        // handling does for the instructions that it doesn't emulate.
         if info.exit != Exit::Cpuid {
-            return Handled::Vmm;
+            return Handled::Raise {
+                vector: 6,
+                error_code: None,
+            };
         }
         self.cpuids += 1;
         for r in 0..4 {
@@ -501,7 +499,7 @@ fn child_block<K: SmokeBackend>(
         .for_child(),
     );
     let owned = |mask| Owned { mask, shadow: 0 };
-    block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
+    block.set_cr_ownership(owned(OWNED_CR0), owned(OWNED_CR4));
     block.set_reg(Reg::Base(Segment::Cs), CODE_GPA);
     block
 }

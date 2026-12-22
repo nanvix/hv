@@ -18,7 +18,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
 use hv_virt::guest::spec::{Guest, GuestState};
-use hv_virt::guest::{Activity as Run, CHILD_CR0, Fixed, Reg, Segment};
+use hv_virt::guest::{Activity as Run, CHILD_CR0, Fixed, Owned, Reg, Segment};
 use hv_virt::processor::Processor;
 
 use super::*;
@@ -28,6 +28,7 @@ use crate::apic::regs::spec::side_regs;
 use crate::child::spec_delivery_ok;
 use crate::directory::Records;
 use crate::exits::{MsrRules, OWNED_CR0, OWNED_CR4, msr_values_ok};
+use crate::switch::children_filter;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     agrees, delivery, held, lemma_agrees, name_of, names, plain, segment_index, value,
@@ -35,6 +36,16 @@ use crate::vps::regs::spec::{
 use crate::vps::xsave::spec::{features_hosted, xstate_ok};
 
 verus! {
+
+/// Guest `g`, a child's, exits only as hv's handling of its exits expects (`child::handle_exit`):
+/// hv owns exactly its bits of CR0 and CR4 (`OWNED_CR0`, `OWNED_CR4`), so the child's LMSW and
+/// CLTS never exit and, with CR4's shadow 0, its MOV to CR4 exits only where it sets one of them;
+/// and the children's filter decides its MSR and port exits (`switch::children_filter`).
+pub open spec fn child_exits(g: Guest) -> bool {
+    &&& g.cr0_owned.mask == OWNED_CR0
+    &&& g.cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 })
+    &&& children_filter(g.filter)
+}
 
 impl<B: ControlBlock> Record<B> {
     /// The record can be an idle VP's: its control block is active on no CPU and clear, so any
@@ -68,11 +79,13 @@ impl<B: ControlBlock> Record<B> {
     }
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
-    /// off, with hv owning the child's bits of CR0 and CR4; and its task priority fits CR8.
+    /// off, with hv owning the child's bits of CR0 and CR4, and exits only as hv's handling expects
+    /// (`child_exits`); and its task priority fits CR8.
     pub open spec fn wf(&self) -> bool {
         &&& self.block.placement().child
         &&& self.block.guest().intercepts.child_safe()
         &&& self.block.guest().child_owned()
+        &&& child_exits(self.block.guest())
         &&& self.cr8 < 16
     }
 

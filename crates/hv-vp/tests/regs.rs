@@ -20,6 +20,7 @@ use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 use hv_vp::directory::Records;
 use hv_vp::record::{CpuidTable, Record};
 use hv_vp::signal::child;
+use hv_vp::switch::ChildFilter;
 use hv_vp::tags::own_vp_tag;
 use hv_vp::vps::blocks::Blocks;
 use hv_vp::vps::regs::{build, read, write};
@@ -55,6 +56,7 @@ impl HostRam for NoRam {
 impl Blocks<Block> for Heap {
     unsafe fn fresh(region: u64) -> Block {
         let mut b = Block::for_child(region, Self::forced());
+        b.set_filter(&mock::Filter::build(&ChildFilter { spec_ctrl: true }));
         for r in [
             Reg::Rip,
             Reg::Gpr(2),

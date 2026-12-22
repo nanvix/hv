@@ -201,4 +201,14 @@ impl FilterPolicy for ChildFilter {
     }
 }
 
+/// `f` is the children's filter (`ChildFilter`), whether hv switches IA32_SPEC_CTRL or not, as
+/// the glue builds every child's block with it (`vps::blocks::Blocks::fresh`). A backend expresses
+/// each MSR that the filter lets a child reach natively (`ControlBlock::msr_covered`), so its
+/// filter is the policy's. Opaque, so that a record's invariant (`record::spec::child_exits`) only
+/// carries it.
+#[verifier::opaque]
+pub open spec fn children_filter(f: Filter) -> bool {
+    f == (ChildFilter { spec_ctrl: true }).view() || f == (ChildFilter { spec_ctrl: false }).view()
+}
+
 } // verus!

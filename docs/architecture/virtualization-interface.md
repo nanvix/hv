@@ -94,9 +94,10 @@ the filter's ranges always exits. A MOV to CR0 or CR4 exits exactly when its ope
 outside 64-bit mode, would change an owned bit from what the guest reads for it, and LMSW and CLTS likewise
 (`Owned::write_exits`, `lmsw_exits`, and `clts_exits`); reads of CR0 and CR4 never exit, and the other writes run,
 and leave the owned bits. A processor reports no other access to them as an exit, and none to CR0 outside CPL 0, or
-in virtual-8086 mode, where it faults first (`Guest::cr_exit_ok`, `Guest::cpl0`). Only reads
-of the TSC are offset, so a child's filter intercepts writes to it, and the guest timer counts in the CPU's TSC. hv
-reads and writes a block only through typed accessors. A processor loads, clears, and enters blocks on its CPU.
+in virtual-8086 mode, where it faults first (`Guest::cr_exit_ok`, `Guest::cpl0`), and reports an access to CR8 only
+as a MOV, since LMSW and CLTS write only CR0. Only reads of the TSC are offset, so a child's filter intercepts writes
+to it, and the guest timer counts in the CPU's TSC. hv reads and writes a block only through typed accessors. A
+processor loads, clears, and enters blocks on its CPU.
 
 ```mermaid
 stateDiagram-v2

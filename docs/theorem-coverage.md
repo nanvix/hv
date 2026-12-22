@@ -1165,8 +1165,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `to_root` leaves it after the yield: its view in stage A (`lemma_served_a`), and in stage B its model with the
     APIC side and the run page's vector after the `Untake` steps of the deliveries that a raised or reflected
     exception displaced (`lemma_served_b`). It rests on a premise about the registers: the record's are the ones
-    that hv-spec's `exit::handled_effect`, which hv-spec leaves opaque, gives (#2232). One outcome of such an exit is
-    still open: an exit that the host leaves to the VMM (`Handled::Vmm`).
+    that hv-spec's `exit::handled_effect`, which hv-spec leaves opaque, gives (#2232). No such exit ends the run for
+    the VMM (`Handled::Vmm`): `handle_exit` proves that a served exit (`child::serves_itself`) returns no
+    `Stop::Exit`, since the child's block lets it make only the exits that its record's invariant allows
+    (`record::spec::child_exits`: hv's exact masks of CR0 and CR4, CR4's shadow 0, and the children's filter,
+    `switch::children_filter`), and `route` has hv handle only an MSR that a policy can hold or that the vLAPIC takes
+    (`child::handles`, `child::vmm`). It rests on the glue's `Host::covered` and `Host::handle`, whose `ensures` say
+    that the host covers only such MSRs and leaves none of the exits that it handles itself to the VMM
+    (`child::spec::handleable`, `host_handles`, [TRUSTED.md](TRUSTED.md)), and on its `Blocks::fresh`, whose
+    `ensures` gives every child's block the children's filter.
   - For a reflected exception that shuts the VP down (`Reflection::Shutdown`: a #DF, or a #MC on top of a #MC, in
     the delivery that the exit cut short), the run takes two of the model's steps for the one exit, as hv-virt's
     `exit::spec::yielded` does: `exit::handled`, and then `to_root` for `Exit::TripleFault` with a report of its own
@@ -1601,8 +1608,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     #1545 adds to hv-virt, and hv-vmx proves it equal to VMX's model (#1559), root-vmx; hv-partition gives the root's
     CR ownership as hv-virt's `Owned` (#1569), root-vmx. `Processor::enter`'s promise is on main (#1571, root-vmx): a
     CR0 or CR4 access exits only as the interface says (`Guest::cr_exit_ok`, with the operand's low 32 bits outside
-    64-bit mode and no read, and one to CR0 only at CPL 0 outside virtual-8086 mode, #2389), and hv-vmx checks it
-    after each run (`exits::confirm_cr`). hv-svm's exit layer (V8)
+    64-bit mode and no read, and one to CR0 only at CPL 0 outside virtual-8086 mode, #2389, and one to CR8 only as a
+    MOV), and hv-vmx checks it after each run (`exits::confirm_cr`). hv-svm's exit layer (V8)
     meets it, completing a CR write as the processor would, by hv-hwspec's control-register model (#1552, hwspec;
     #1549, #1554, design), on main. T3's statement takes the backend (#1451): under SVM, the root's
     intercepts keep EFER.SVME hv's and refuse the SVM instructions and INVLPGB. hv-partition's description follows the

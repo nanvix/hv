@@ -58,12 +58,16 @@ pub(super) closed spec fn returned_from(r: CallRegs, before: Guest, after: Guest
         }
 }
 
-/// A call that returned (`returned_from`) keeps the guest's activity.
+/// A call that returned (`returned_from`) keeps the guest's activity, hv's ownership of CR0's and
+/// CR4's bits, and its filter.
 pub(super) proof fn lemma_returned_activity(r: CallRegs, before: Guest, after: Guest, len: u8)
     requires
         returned_from(r, before, after, len),
     ensures
         after.activity == before.activity,
+        after.cr0_owned == before.cr0_owned,
+        after.cr4_owned == before.cr4_owned,
+        after.filter == before.filter,
 {
 }
 

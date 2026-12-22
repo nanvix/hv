@@ -243,7 +243,8 @@ pub trait Processor {
     /// CR0 or CR4 exits only as the interface says (`Guest::cr_exit_ok`), and one to CR0 only at
     /// CPL 0 (`Guest::cpl0`), which a backend can also check without trusting the hardware, in the
     /// state that the exit saved: VMX's exits are those (SDM Vol. 3C §28.1.3), and SVM completes
-    /// the other accesses itself.
+    /// the other accesses itself. An access to CR8 exits only as a MOV, since LMSW and CLTS write
+    /// only CR0, which VMX's backend checks too.
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),

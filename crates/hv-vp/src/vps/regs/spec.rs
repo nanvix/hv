@@ -32,7 +32,7 @@ use crate::apic::regs::setup::lemma_names;
 use crate::apic::regs::spec::{side_name, side_regs, tpr_class};
 use crate::exits::OWNED_CR4;
 use crate::record::Record;
-use crate::record::spec::determined;
+use crate::record::spec::{child_exits, determined};
 
 verus! {
 
@@ -522,7 +522,8 @@ pub open spec fn fits(l: Loc, value: int) -> bool {
 
 /// The record's parts that a register write keeps: its stage and the APIC side that it holds in
 /// setup, where its control block stands, its intercepts and activity, hv's ownership of the
-/// child's CR0 and CR4 bits, CR8's range, its areas and its VP tag (`Record::keeps_areas`), and the
+/// child's CR0 and CR4 bits and how the child exits (`record::spec::child_exits`), CR8's range,
+/// its areas and its VP tag (`Record::keeps_areas`), and the
 /// bytes of its XSAVE area that no XMM register holds, but SSE's bit of XSTATE_BV, which only turns
 /// on, and MXCSR's, which keep the value that XSAVE_REST reads; the control block's other controls
 /// (the root of the nested tables, the guest timer, and whether its filter is usable), its planned
@@ -538,6 +539,7 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& h.activity == g.activity
     &&& h.intercepts == g.intercepts
     &&& g.child_owned() ==> h.child_owned()
+    &&& child_exits(g) ==> child_exits(h)
     &&& old.cr8 < 16 ==> new.cr8 < 16
     &&& new.run_page == old.run_page
     &&& new.last_cpu == old.last_cpu

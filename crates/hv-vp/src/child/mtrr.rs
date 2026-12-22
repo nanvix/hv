@@ -156,9 +156,11 @@ pub fn access<B: ControlBlock>(
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).keeps_areas(*old(rec)),
         forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
+        spec::answered(msr) ==> !(h is Vmm),
 {
     proof {
         reveal(spec::access);
+        reveal(spec::answered);
     }
     let ghost before = *rec;
     let gp = Handled::Raise { vector: 13, error_code: Some(0) };

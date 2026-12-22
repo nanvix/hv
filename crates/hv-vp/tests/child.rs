@@ -107,13 +107,17 @@ fn record() -> Record<Block> {
     )
 }
 
-/// A child's control block: the intercepts that a child can't turn off, hv owning the child's bits
-/// of CR0 and CR4, and the children's shared VP tag.
+/// A child's control block: the intercepts that a child can't turn off, hv's ownership of the
+/// child's bits of CR0 and CR4 and the children's filter, as hv builds it (`record::spec::child_exits`),
+/// and the children's shared VP tag.
 fn block() -> Block {
-    use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
+    use hv_virt::guest::Owned;
+    use hv_vp::exits::{OWNED_CR0, OWNED_CR4};
+    use hv_vp::switch::ChildFilter;
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
     let owned = |mask| Owned { mask, shadow: 0 };
-    block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
+    block.set_cr_ownership(owned(OWNED_CR0), owned(OWNED_CR4));
+    block.set_filter(&mock::Filter::build(&ChildFilter { spec_ctrl: true }));
     block.set_translation(0, CHILD_VP_TAG);
     block
 }
@@ -420,8 +424,7 @@ impl Host<Block> for Hv<'_> {
     }
 
     fn covered(&self, msr: u32) -> bool {
-        msr == 0x10
-            || (msr == 0x1d9 && self.debugctl)
+        (msr == 0x1d9 && self.debugctl)
             || (msr == 0x48 && self.spec_ctrl)
             || (msr >> 1 == GUEST_OS_ID >> 1 && self.page)
             || (READ_ONLY.contains(&msr) && self.read_only)
@@ -1665,13 +1668,6 @@ fn hv_keeps_a_childs_task_priority_and_its_cr4_bits() {
             "CR{cr}"
         );
     }
-    // A CR4 write that sets none of hv's bits goes to the VMM.
-    let (mut cpu, mut rec) = child([mov_to_cr(4)]);
-    rec.block.set_reg(Reg::Gpr(0), 0x20);
-    assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()),
-        (Stop::Exit(mov_to_cr(4).exit), 0, true)
-    );
 }
 
 #[test]
@@ -1759,7 +1755,9 @@ fn hv_handles_a_childs_debugctl_write_where_the_policy_holds_debugctl() {
 
 #[test]
 fn hv_raises_gp_for_a_childs_spec_ctrl_access_where_the_policy_holds_it() {
-    // A child's accesses to IA32_SPEC_CTRL exit only where hv doesn't switch it.
+    // A child's accesses to IA32_SPEC_CTRL exit only where hv doesn't switch it, by the children's
+    // filter for such CPUs.
+    let unswitched = mock::Filter::build(&hv_vp::switch::ChildFilter { spec_ctrl: false });
     let gp = Injection::Exception {
         vector: 13,
         error_code: Some(0),
@@ -1767,6 +1765,7 @@ fn hv_raises_gp_for_a_childs_spec_ctrl_access_where_the_policy_holds_it() {
     for write in [false, true] {
         let spec_ctrl = Exit::Msr { msr: 0x48, write };
         let (mut cpu, mut rec) = child([Run::exit(spec_ctrl, 2), Run::exit(IO, 1)]);
+        rec.block.set_filter(&unswitched);
         rec.block.set_reg(Reg::Cr0, 0x11);
         let mut hv = Hv {
             spec_ctrl: true,
@@ -1782,6 +1781,7 @@ fn hv_raises_gp_for_a_childs_spec_ctrl_access_where_the_policy_holds_it() {
         write: false,
     };
     let (mut cpu, mut rec) = child([Run::exit(spec_ctrl, 2)]);
+    rec.block.set_filter(&unswitched);
     assert_eq!(
         run(&mut cpu, &mut rec, &mut Hv::default()),
         (exit(spec_ctrl, 2), 0, true)
