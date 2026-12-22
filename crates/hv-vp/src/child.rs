@@ -283,6 +283,22 @@ impl<B: ControlBlock> PlannedB<B> {
         &&& self.redo == self.rec.redo
         &&& agrees(self.state, vp.regs, vp.activity)
     }
+
+    /// The run page's vector and the PIC's vector of the VP's delivery (`Pic`), `left` and
+    /// `carried` before the plan, once it took them: the run page's vector becomes the delivery's
+    /// if the plan injects it fresh (`from`), and they stay otherwise. It's opaque, so that what
+    /// only passes it on (`plan_b`'s callers) doesn't unfold it.
+    #[verifier::opaque]
+    pub open spec fn moved(self, left: Option<u8>, carried: Option<u8>) -> (
+        Option<u8>,
+        Option<u8>,
+    ) {
+        if self.from {
+            (None, left)
+        } else {
+            (left, carried)
+        }
+    }
 }
 
 /// What hv decided for a stage B VP that halted, or waits for a SIPI, from what (T5), for the
@@ -639,6 +655,61 @@ impl PicBack {
 pub proof fn pic_back(back: PicBack)
     requires
         back.ok(),
+{
+}
+
+/// What a stage B VP's run left of the VP when it ended before the entry that it planned, so that
+/// hvdrv re-arms its timer (`apic::timer::rearms`), for the proofs (T7): what the run planned the
+/// entry from (`planned`), the VP's record as the run leaves it (`rec`), the PIC's vector of the
+/// record's delivery to redo before the plan (`carried`, `Pic::carried`), and the run page's vector
+/// that the run returns (`left`).
+pub struct Late<B> {
+    pub planned: PlannedB<B>,
+    pub rec: Record<B>,
+    pub carried: Option<u8>,
+    pub left: Option<u8>,
+}
+
+/// The record `rec` with the plan's injection `inject`, if any, as its delivery to redo, marked the
+/// PIC's if `pic`: the record that a run leaves when it ends before the entry that it planned.
+pub open spec fn requeued<B>(rec: Record<B>, inject: Option<Injection>, pic: bool) -> Record<B> {
+    Record {
+        redo: match inject {
+            Some(i) => Some(i),
+            None => rec.redo,
+        },
+        redo_pic: pic,
+        ..rec
+    }
+}
+
+impl<B: ControlBlock> Late<B> {
+    /// The plan is as `PlannedB::ok` says, for a stage B VP whose delivery to redo is the PIC's
+    /// vector `carried` as the record marks it (`spec_pic_of`); the run page's vector is the one
+    /// that the plan left (`PlannedB::moved`), and the record is the planned one, requeued with the
+    /// plan's injection, marked the PIC's if the plan left the PIC's vector of the VP's delivery
+    /// set. So the record and the run page's vector hold the VP as hv-spec's `Exit::Yield` leaves
+    /// it, right after the plan's injection (`switch::stage_b::early::lemma_late_b`). It's opaque,
+    /// so that `run`, which only passes it on from `plan_entry`, doesn't unfold it.
+    #[verifier::opaque]
+    pub open spec fn ok(self) -> bool {
+        let p = self.planned;
+        let moved = p.moved(p.pic, self.carried);
+        &&& p.ok()
+        &&& p.rec.apic
+        &&& self.carried == spec_pic_of(p.rec.redo, p.rec.redo_pic)
+        &&& self.left == moved.0
+        &&& self.rec == requeued(p.rec, p.plan.inject, moved.1 is Some)
+    }
+}
+
+/// Right before a stage B VP's run ends before the entry that it planned, for the proofs (T7): the
+/// run left the VP as `late` says (`Late::ok`), which is hv-spec's `Exit::Yield` right after the
+/// plan's injection (`switch::stage_b::early::lemma_late_b`). Like `untaken`, it only requires,
+/// and it does nothing.
+pub proof fn yielded<B: ControlBlock>(late: Late<B>)
+    requires
+        late.ok(),
 {
 }
 
@@ -2136,6 +2207,11 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
             &&& planned@.ok()
             &&& planned@.rec == *rec
             &&& planned@.plan == p
+            &&& planned@.pic == old(pic).left
+            &&& (final(pic).left, final(pic).carried) == planned@.moved(
+                old(pic).left,
+                old(pic).carried,
+            )
         },
         bus.of_side(final(last)@),
 {
@@ -2185,6 +2261,9 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         pic.carried = left;
         pic.left = None;
     }
+    proof {
+        reveal(PlannedB::moved);
+    }
     let vmm = host.windows();
     let windows = Windows {
         interrupt: vmm.interrupt && t.accepts && pic.left.is_none(),
@@ -2208,6 +2287,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
     requires
         rec.block.guest().activity is Active || rec.block.guest().activity is Halted,
         old(pic).wf(),
+        old(pic).carried == spec_pic_of(rec.redo, rec.redo_pic),
         bus.of_side(old(last)@),
     ensures
         final(pic).wf(),
@@ -2215,7 +2295,15 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
         r matches Some((plan, _, late, witness)) ==> match witness@ {
             Planning::A(a) => !rec.apic && !late && a.ok() && a.rec == *rec && a.inject
                 == plan.inject,
-            Planning::B(b) => rec.apic && b.ok() && b.rec == *rec && b.plan == plan,
+            Planning::B(b) => {
+                &&& rec.apic && b.ok() && b.rec == *rec && b.plan == plan
+                &&& late ==> (Late {
+                    planned: b,
+                    rec: requeued(*rec, plan.inject, final(pic).carried is Some),
+                    carried: old(pic).carried,
+                    left: final(pic).left,
+                }).ok()
+            },
         },
         bus.of_side(final(last)@),
 {
@@ -2223,6 +2311,9 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
     let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
     if rec.apic {
         let (p, windows, late, Ghost(b)) = plan_b(host, bus, rec, state, debug, pic, last)?;
+        proof {
+            reveal(Late::ok);
+        }
         Some((p, windows, late, Ghost(Planning::B(b))))
     } else {
         let (p, windows, Ghost(a)) = plan_a(host, rec, state, debug);
@@ -2991,6 +3082,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // timer's deadline that hvdrv's timer would miss, so that hvdrv re-arms it at the deadline
         // that the dispatch reports, with what the plan took waiting in the record.
 
+        let ghost carried = pic.carried;
         let Some((mine, windows, late, Ghost(planning))) = plan_entry(
             host,
             bus,
@@ -3001,11 +3093,18 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             return (Stop::Interrupted, handled, entered, pic.left, None);
         };
         if late {
+            let ghost planned = *rec;
             rec.redo = match mine.inject {
                 Some(e) => Some(e),
                 None => rec.redo,
             };
             rec.redo_pic = pic.carried.is_some();
+            proof {
+                if let Planning::B(b) = planning {
+                    assert(*rec == requeued(planned, mine.inject, pic.carried is Some));
+                    yielded(Late { planned: b, rec: *rec, carried, left: pic.left });
+                }
+            }
             return (Stop::Interrupted, handled, entered, pic.left, None);
         }
         let held = if mine.inject.is_none() {

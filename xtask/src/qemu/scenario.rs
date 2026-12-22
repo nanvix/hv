@@ -226,6 +226,9 @@ pub struct Root {
     pub cmdline: Option<String>,
     /// The partition cap that hv.toml sets, the root's included: hv's default without it.
     pub partitions: Option<u32>,
+    /// Whether hv.toml turns SMT on (`smt`), so that every hardware thread runs a root vCPU.
+    #[serde(default)]
+    pub smt: bool,
 }
 
 /// A disk image that a tool makes outside the repository, in the local images' directory
@@ -489,10 +492,11 @@ impl Scenario {
                 "a ladder's stick boots from USB, since its command line keeps NVMe disks down"
             );
             ensure!(
-                (scenario.root.as_ref())
-                    .is_none_or(|root| root.cmdline.is_none() && root.partitions.is_none()),
+                (scenario.root.as_ref()).is_none_or(|root| {
+                    root.cmdline.is_none() && root.partitions.is_none() && !root.smt
+                }),
                 "a ladder's stick boots with its own command line and hv.toml: its [root] takes \
-                 no cmdline or partitions"
+                 no cmdline, partitions, or smt"
             );
             ensure!(
                 scenario.hv_features.is_empty()

@@ -49,6 +49,7 @@ const VIEW: RootView = RootView {
     madt: 0x1f_f028,
     xsdt: 0x1f_f0b8,
     rsdt: 0x1f_f110,
+    hvctl: None,
     len: 0x1100,
 };
 

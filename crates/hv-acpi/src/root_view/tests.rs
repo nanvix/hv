@@ -1,5 +1,6 @@
 use super::*;
 use crate::madt::{Madt, MadtEntry};
+use crate::mcfg::{Mcfg, McfgAllocation};
 use crate::rsdt::Rsdt;
 use crate::testing::{Memory, fix_checksum, table as new_table};
 use crate::xsdt::Xsdt;
@@ -200,9 +201,9 @@ fn at(out: &[u8], view: RootView, address: u64) -> &[u8] {
 fn the_view_hides_the_dmar_the_ivrs_and_the_parked_processors() {
     for revision in [0, 2] {
         let memory = firmware(revision);
-        let max = usize::try_from(max_len(&memory, RSDP).unwrap()).unwrap();
+        let max = usize::try_from(max_len(&memory, RSDP, false).unwrap()).unwrap();
         let mut out = vec![0; max];
-        let view = build(&memory, RSDP, &[2, 0], &mut out, BASE).unwrap();
+        let view = build(&memory, RSDP, &[2, 0], None, &mut out, BASE).unwrap();
         assert!(view.len <= max);
         assert_eq!(view.rsdp, BASE);
         let rsdp = Rsdp::parse(at(&out, view, view.rsdp)).unwrap();
@@ -224,6 +225,54 @@ fn the_view_hides_the_dmar_the_ivrs_and_the_parked_processors() {
     }
 }
 
+const DEVICE: Device = Device {
+    ecam: 0x7fe0_0000,
+    window: 0x7fdf_e000,
+};
+
+#[test]
+fn the_view_presents_hv_ctls_device_with_a_fresh_mcfg() {
+    for revision in [0, 2] {
+        let memory = firmware(revision);
+        let max = usize::try_from(max_len(&memory, RSDP, true).unwrap()).unwrap();
+        let mut out = vec![0; max];
+        let view = build(&memory, RSDP, &[0], Some(DEVICE), &mut out, BASE).unwrap();
+        assert!(view.len <= max);
+        let hvctl = view.hvctl.unwrap();
+        assert_eq!(hvctl.segment, 0xffff);
+        let mcfg = Mcfg::parse(at(&out, view, hvctl.tables.mcfg)).unwrap();
+        let allocation = McfgAllocation {
+            base_address: 0x7fe0_0000,
+            segment: 0xffff,
+            start_bus: 0,
+            end_bus: 0,
+        };
+        assert_eq!(mcfg.allocations().collect::<Vec<_>>(), [allocation]);
+        crate::sdt::validate(at(&out, view, hvctl.tables.ssdt), *b"SSDT", HEADER_LEN).unwrap();
+        let added = hvctl.tables;
+        let listed = [0x1000, view.madt, 0x4000, added.mcfg, added.ssdt];
+
+        let rsdt = Rsdt::parse(at(&out, view, view.rsdt)).unwrap();
+        assert_eq!(rsdt.entries().collect::<Vec<_>>(), listed);
+        if revision >= 2 {
+            let xsdt = Xsdt::parse(at(&out, view, view.xsdt)).unwrap();
+            assert_eq!(xsdt.entries().collect::<Vec<_>>(), listed);
+        }
+    }
+}
+
+#[test]
+fn the_view_refuses_a_register_window_at_the_address_spaces_end() {
+    let memory = firmware(2);
+    let mut out = vec![0; 0x400];
+    let device = Device {
+        window: 0xffff_ffff_ffff_f000,
+        ..DEVICE
+    };
+    let view = build(&memory, RSDP, &[0], Some(device), &mut out, BASE);
+    assert_eq!(view, Err(Error::Range));
+}
+
 #[test]
 fn the_view_needs_a_madt_and_room_below_4_gib() {
     let mut out = vec![0; 0x200];
@@ -237,7 +286,7 @@ fn the_view_needs_a_madt_and_room_below_4_gib() {
     ];
     for (memory, len, base, error) in cases {
         assert_eq!(
-            build(&memory, RSDP, &[0], &mut out[..len], base),
+            build(&memory, RSDP, &[0], None, &mut out[..len], base),
             Err(error)
         );
     }
@@ -249,11 +298,11 @@ fn the_view_refuses_root_vcpus_that_device_interrupts_cant_reach() {
     let mut out = vec![0; 0x200];
     for apic_ids in [&[0, 255][..], &[u32::MAX]] {
         assert_eq!(
-            build(&memory, RSDP, apic_ids, &mut out, BASE),
+            build(&memory, RSDP, apic_ids, None, &mut out, BASE),
             Err(Error::ApicId)
         );
     }
-    assert!(build(&memory, RSDP, &[0, APIC_ID_LIMIT - 1], &mut out, BASE).is_ok());
+    assert!(build(&memory, RSDP, &[0, APIC_ID_LIMIT - 1], None, &mut out, BASE).is_ok());
 }
 
 /// The reason that hv logs when it can't build the view.

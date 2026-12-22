@@ -70,7 +70,7 @@ use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
 use core::{slice, str};
 
-use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, LogLevel};
+use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, LogLevel, Settings};
 use hv_acpi::lookup::{self, Tables};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::cpus::{Started, offline_root};
@@ -84,7 +84,7 @@ use hv_partition::root::msr::Vendor;
 use hv_smp::tsc::Uncalibrated;
 
 use crate::backend::{RootBackend, Svm, Vmx};
-use crate::log::{error, info};
+use crate::log::{error, info, warning};
 use crate::percpu::Role;
 use crate::ports::iommu::{AmdVi, AmdViDomain, VendorDomain, VtdDomain};
 use crate::trampoline::Trampoline;
@@ -193,7 +193,11 @@ extern "C" fn main(boot_info: u64) -> ! {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("{}", lookup::Refusal(error))),
         };
-        survey(&tables, boot.entry.identity_end);
+        survey(
+            &tables,
+            boot.entry.identity_end,
+            boot.settings.flags & Settings::SMT != 0,
+        );
         // hv drives one vendor's IOMMUs: VT-d's where the firmware lists a DMAR, and AMD-Vi's where
         // it lists an IVRS alone (docs/architecture/boot.md, "AMD-Vi first").
         let iommus = match (tables.dmar, tables.ivrs) {
@@ -546,10 +550,10 @@ fn partitions<K: RootBackend, D: VendorDomain>(
     cap
 }
 
-/// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
-/// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
-/// place.
-fn survey(tables: &Tables, identity_end: u64) {
+/// Lists the CPUs from the ACPI `tables`, with SMT on where `smt` says and CPUID gives the SMT
+/// level, calibrates the TSC with the timers that they name, and logs what it found. The entry
+/// identity map, which ends at `identity_end`, must still be in place.
+fn survey(tables: &Tables, identity_end: u64, smt: bool) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
@@ -571,18 +575,32 @@ fn survey(tables: &Tables, identity_end: u64) {
          DMAR of {dmar} bytes, IVRS of {ivrs} bytes"
     );
     // SAFETY: no AP runs yet.
-    let more = unsafe { percpu::list(&tables.madt) };
+    let (more, smt_on) = unsafe { percpu::list(&tables.madt, smt) };
     if more != 0 {
         let max = percpu::MAX_CPUS;
         error!("{}", hv_smp::topology::More { more, max });
     }
     let cpus = percpu::cpus();
-    let siblings = cpus.iter().filter(|cpu| cpu.role == Role::Sibling);
-    info!(
-        "{} CPUs, {} of them SMT siblings",
-        cpus.len(),
-        siblings.count()
-    );
+    if smt && !smt_on {
+        warning!(
+            "hv.toml's smt is set, but CPUID doesn't give the SMT level, without which neither hv \
+             nor the root's core scheduling tells a core's threads apart: SMT stays off"
+        );
+    }
+    if smt_on {
+        warning!(
+            "hv.toml's smt is set: every hardware thread runs a root vCPU, and isolation between \
+             the partitions that a core's threads run rests on the root's core scheduling"
+        );
+    }
+    let siblings = (cpus.iter())
+        .filter(|cpu| cpu.role == Role::Sibling)
+        .count();
+    if smt_on && siblings == 0 {
+        info!("{} CPUs, SMT on: each runs a root vCPU", cpus.len());
+    } else {
+        info!("{} CPUs, {siblings} of them SMT siblings", cpus.len());
+    }
     let Some((tsc_hz, source)) =
         tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
     else {

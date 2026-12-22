@@ -8,20 +8,21 @@
 //! injection (hv-spec's `exit::inject`, hv-virt's `after_inject`) leaves the VP as the model holds
 //! it with the side that the hold wrote, as far as the vLAPIC goes (`super::side::models_apic`):
 //! the vLAPIC's registers, with the ISR that the injection of the vLAPIC's vector sets, the pending
-//! events and the activity. Its other registers are hv-spec's `exit::injected`'s, which the model
-//! leaves opaque for the run's refinement (#2231). An injection of the PIC's interrupt, the run
-//! page's vector with the vLAPIC accepting the PIC's interrupts, leaves the side as it is, and the
-//! model takes the PIC's event at the hold, so the model's VP has no PIC vector from then on: the
-//! run carries it (`child::Pic::carried`). A plan that injects nothing fresh, a redelivery's
-//! included, leaves the side as it is, a stutter.
+//! events and the activity. Its other registers are hv-spec's `exit::injected`'s: the event queued
+//! as the pending interruption, as a record holds it as its delivery to redo (`lemma_queued`). An
+//! injection of the PIC's interrupt, the run page's vector with the vLAPIC accepting the PIC's
+//! interrupts, leaves the side as it is, and the model takes the PIC's event at the hold, so the
+//! model's VP has no PIC vector from then on: the run carries it (`child::Pic::carried`). A plan
+//! that injects nothing fresh, a redelivery's included, leaves the side as it is, a stutter.
 
 use vstd::prelude::*;
 
+use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::access::Apic;
 use hv_hwspec::lapic::mode::apic_wf;
 use hv_hwspec::lapic::{dispatch, pending};
 use hv_spec::abi::apic::{isr_regs, lapic_of, nmi_pending, vlapic_names, with_vlapic_regs};
-use hv_spec::exit::{self as model, inject, injected};
+use hv_spec::exit::{self as model, inject, injected, interruption_of};
 use hv_spec::prim::{CpuId, Regs};
 use hv_spec::state::{Event, IrqSource, State, Vp};
 use hv_virt::block::ControlBlock;
@@ -37,8 +38,68 @@ use crate::apic::plan::spec::{accepts_pic, fresh, interrupt, tied_view};
 use crate::apic::regs::spec::side_regs;
 use crate::child::PlannedB;
 use crate::record::Record;
+use crate::vps::regs::Loc;
+use crate::vps::regs::proofs::{lemma_loc, lemma_loc_injective, lemma_origin_pic};
+use crate::vps::regs::spec::{event_bits, held, interruption, loc, names, value};
 
 verus! {
+
+/// The pending-interruption value of a delivery to redo, an NMI or an external interrupt that
+/// delivers event `e` (`vps::regs::spec::interruption`), is the one that queues `e` (hv-spec's
+/// `exit::interruption_of`).
+proof fn lemma_interruption_of(i: Injection, e: Event)
+    requires
+        delivers(i, e),
+        (i is Nmi) == (e.vector == 2),
+    ensures
+        interruption(Some(i)) as int == interruption_of(e),
+{
+    if let Injection::Interrupt { vector } = i {
+        let b = event_bits(0, vector, 0);
+        assert(b == 1u64 + 0x1_0000u64 * (vector as u64)) by (bit_vector)
+            requires
+                b == 1u64 | (0u64 << 1u64) | (((0u8 & 0xf) as u64) << 5u64) | ((vector as u64)
+                    << 16u64),
+        ;
+    } else {
+        assert(event_bits(2, 2, 0) == 0x2_0005) by (compute_only);
+    }
+}
+
+/// A stage B VP's record with no delivery to redo, once a run that ends before its entry keeps the
+/// NMI or external interrupt `i` that delivers event `e` as its delivery to redo, marked the PIC's
+/// exactly for the PIC's event (`child::Late`), holds the registers that hv-spec's
+/// `exit::injected` leaves of the ones that it held: `e` queued as the pending interruption, with
+/// its PIC origin (`vps::regs::spec::origin`).
+pub proof fn lemma_queued<B: ControlBlock>(rec: Record<B>, features: u64, i: Injection, e: Event)
+    requires
+        rec.apic,
+        rec.redo is None,
+        delivers(i, e),
+        (i is Nmi) == (e.vector == 2),
+        e.source is Pic ==> e.vector >= 16,
+    ensures
+        held(Record { redo: Some(i), redo_pic: e.source is Pic, ..rec }, features) == injected(
+            held(rec, features),
+            e,
+        ),
+{
+    reveal(injected);
+    let new = Record { redo: Some(i), redo_pic: e.source is Pic, ..rec };
+    let pi = name::PENDING_INTERRUPTION.0 as nat;
+    lemma_interruption_of(i, e);
+    lemma_origin_pic(rec);
+    lemma_origin_pic(new);
+    lemma_loc(pi);
+    assert(names().contains(pi));
+    assert forall|n: nat| n != pi implies #[trigger] value(new, n) == value(rec, n) by {
+        lemma_loc(n);
+        if loc(n) == Loc::Pending {
+            lemma_loc_injective(n, pi);
+        }
+    }
+    assert(held(new, features) =~= injected(held(rec, features), e));
+}
 
 /// What a change of a VP's other registers keeps of its vLAPIC's (hv-spec's
 /// `abi::apic::with_vlapic_regs`): the vLAPIC's names as `before` holds them, and the other names
