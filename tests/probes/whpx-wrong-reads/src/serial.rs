@@ -10,6 +10,8 @@ use core::hint::spin_loop;
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
+use crate::time;
+
 const COM1: u16 = 0x3f8;
 const LINE_STATUS: u16 = COM1 + 5;
 const TRANSMIT_EMPTY: u8 = 1 << 5;
@@ -17,8 +19,9 @@ const TRANSMIT_EMPTY: u8 = 1 << 5;
 /// `(value << 1) | 1`.
 const DEBUG_EXIT: u16 = 0xf4;
 
-/// The CPU that prints a line, plus one, or 0.
+/// The CPU that prints a line, plus one, or 0, or LAST once the run's last line has COM1.
 static HOLDER: AtomicUsize = AtomicUsize::new(0);
+const LAST: usize = usize::MAX;
 
 struct Com1;
 
@@ -47,22 +50,34 @@ pub fn line(args: fmt::Arguments) {
     take();
     let _ = Com1.write_fmt(args);
     let _ = Com1.write_str("\n");
-    HOLDER.store(0, Release);
+    free(crate::cpu());
 }
 
-/// Prints `args` as the run's last line, and ends the run as `exit` does. It keeps COM1, so no
-/// other CPU's line can start after it and be cut short when QEMU exits.
+/// Prints `args` as the run's last line, and ends the run as `exit` does. It waits a second at most
+/// for a line under way, as the CPU that prints it may be stuck, and then keeps COM1, so no other
+/// CPU's line can start after it and be cut short when QEMU exits.
 pub fn last(args: fmt::Arguments, clean: bool) -> ! {
-    take();
+    let end = time::rdtsc() + time::ms(1000);
+    while HOLDER.compare_exchange(0, LAST, Acquire, Relaxed).is_err() && time::rdtsc() < end {
+        spin_loop();
+    }
+    HOLDER.store(LAST, Relaxed);
     let _ = Com1.write_fmt(args);
     let _ = Com1.write_str("\n");
     exit(clean)
 }
 
-/// Frees COM1 if CPU `cpu` held it, as when a panic cut its line short, and ends that line.
+/// Frees COM1 if CPU `cpu` held it, as when an exception or a panic cut its line short, and says
+/// whether it did.
+pub fn free(cpu: usize) -> bool {
+    HOLDER
+        .compare_exchange(cpu + 1, 0, Release, Relaxed)
+        .is_ok()
+}
+
+/// Frees COM1 if CPU `cpu` held it, and ends the line that it cut short.
 pub fn release(cpu: usize) {
-    let me = cpu + 1;
-    if HOLDER.compare_exchange(me, 0, Release, Relaxed).is_ok() {
+    if free(cpu) {
         line(format_args!(""));
     }
 }
