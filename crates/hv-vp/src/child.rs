@@ -673,19 +673,21 @@ pub proof fn pic_back(back: PicBack)
 {
 }
 
-/// What a stage B VP's run left of the VP when it ended before the entry that it planned ran
-/// anything, for the proofs (T7): so that hvdrv re-arms its timer (`apic::timer::rearms`), at an
-/// entry that the backend held back (`Exit::Gated`), or at one that the entry checks refused. What
-/// the run planned the entry from (`planned`), the VP's record as the run leaves it (`rec`), the
-/// PIC's vector of the record's delivery to redo before the plan (`carried`, `Pic::carried`), and
-/// the run page's vector that the run returns (`left`). It's also the entry that an exit's handling
-/// then takes its carried PIC vector from (`handle_exit`): the record's delivery to redo once the
-/// plan's injection is in (`Late::carries`).
+/// What a VP's run left of the VP when it ended before the entry that it planned ran anything, for
+/// the proofs (T7): at an entry that the backend held back (`Exit::Gated`), or at one that the
+/// entry checks refused, and for a stage B VP also so that hvdrv re-arms its timer
+/// (`apic::timer::rearms`). What a stage B VP's run planned the entry from (`planned`), the VP's
+/// record as the run leaves it (`rec`), the PIC's vector of the record's delivery to redo before
+/// the plan (`carried`, `Pic::carried`), the run page's vector that the run returns (`left`), and
+/// what a stage A VP's run planned the entry from (`planned_a`). It's also the entry that an exit's
+/// handling then takes its carried PIC vector from (`handle_exit`): the record's delivery to redo
+/// once the plan's injection is in (`Late::carries`).
 pub struct Late<B> {
     pub planned: PlannedB<B>,
     pub rec: Record<B>,
     pub carried: Option<u8>,
     pub left: Option<u8>,
+    pub planned_a: Planned<B>,
 }
 
 /// The record `rec` with the plan's injection `inject`, if any, as its delivery to redo, marked the
@@ -733,12 +735,36 @@ impl<B: ControlBlock> Late<B> {
         spec_pic_of(self.rec.redo, self.rec.redo_pic)
     }
 
-    /// The entry is the one that a stage B VP's plan of record `rec` leaves (`Late::ok`), with the
-    /// plan's injection `inject` requeued, marked the PIC's if `pic` (`requeued`). It's opaque, so
-    /// that `run` only passes it on from `plan_entry` to `requeue`, itself or through `enter_run`.
+    /// The plan is as `Planned::ok` says, for a stage A VP that's active or halted, as `plan_entry`
+    /// finds it; and the record is the planned one, requeued with the plan's injection, whatever
+    /// its PIC mark, which a stage A VP's view doesn't read (`vps::regs::spec::origin`), and with a
+    /// control block whose guest only took another plan and TSC offset (`replanned`), as an entry
+    /// that ran nothing leaves it. So the record holds the VP as hv-spec's `Exit::Yield` leaves it,
+    /// right after the plan's injection (`switch::unplanned::lemma_late_a`). Opaque, as `ok` is.
+    #[verifier::opaque]
+    pub open spec fn ok_a(self) -> bool {
+        let a = self.planned_a;
+        let activity = a.rec.block.guest().activity;
+        &&& a.ok()
+        &&& !a.rec.apic
+        &&& activity is Active || activity is Halted
+        &&& self.rec == Record {
+            block: self.rec.block,
+            redo_pic: self.rec.redo_pic,
+            ..requeued(a.rec, a.inject, false)
+        }
+        &&& replanned(a.rec.block.guest(), self.rec.block.guest())
+    }
+
+    /// The entry is the one that a VP's plan of record `rec` leaves, a stage B VP's (`Late::ok`)
+    /// or a stage A VP's (`Late::ok_a`), with the plan's injection `inject` requeued, marked the
+    /// PIC's if `pic` (`requeued`). It's opaque, so that `run` only passes it on from `plan_entry`
+    /// to `requeue`, itself or through `enter_run`.
     #[verifier::opaque]
     pub open spec fn of(self, rec: Record<B>, inject: Option<Injection>, pic: bool) -> bool {
-        rec.apic ==> self.ok() && self.rec == requeued(rec, inject, pic)
+        &&& rec.apic ==> self.ok()
+        &&& !rec.apic ==> self.ok_a()
+        &&& self.rec == requeued(rec, inject, pic)
     }
 }
 
@@ -768,6 +794,19 @@ proof fn lemma_replanned_late<B: ControlBlock>(late: Late<B>, rec: Record<B>)
         (Late { rec, ..late }).ok(),
 {
     reveal(Late::ok);
+    reveal(replanned);
+}
+
+/// `lemma_replanned_late`, for a stage A VP's entry (`Late::ok_a`).
+proof fn lemma_replanned_late_a<B: ControlBlock>(late: Late<B>, rec: Record<B>)
+    requires
+        late.ok_a(),
+        rec == (Record { block: rec.block, ..late.rec }),
+        replanned(late.rec.block.guest(), rec.block.guest()),
+    ensures
+        (Late { rec, ..late }).ok_a(),
+{
+    reveal(Late::ok_a);
     reveal(replanned);
 }
 
@@ -820,6 +859,14 @@ pub proof fn yielded<B: ControlBlock>(late: Late<B>)
 {
 }
 
+/// `yielded`, for a stage A VP: the run left the VP as `late` says (`Late::ok_a`), which is
+/// hv-spec's `Exit::Yield` right after the plan's injection (`switch::unplanned::lemma_late_a`).
+pub proof fn yielded_a<B: ControlBlock>(late: Late<B>)
+    requires
+        late.ok_a(),
+{
+}
+
 /// Right before a VP's run returns the CPU to the root before it planned an entry, for the proofs
 /// (T7): the record `rec` and the run page's PIC vector `pic` are the ones that the run's iteration
 /// started with (`start`, `left`), as the run's start or the last exit's handling left them, PIC
@@ -835,8 +882,9 @@ pub proof fn unplanned<B>(start: Record<B>, rec: Record<B>, left: Option<u8>, pi
 /// Leaves `redo` as the delivery to redo of record `rec`, marked the PIC's if `pic`, as a run that
 /// ends before the entry that it planned from record `planned` ran anything does: `redo` is the
 /// plan's injection `inject`, if any, or else the delivery that waited, and the entry changed only
-/// the guest's plan and TSC offset (`replanned`). For a stage B VP, the run then left the VP as
-/// `entry` says (`yielded`). Its own function, so that `run`'s loop doesn't carry the proof.
+/// the guest's plan and TSC offset (`replanned`). The run then left the VP as `entry` says, a
+/// stage B VP's (`yielded`) or a stage A VP's (`yielded_a`). Its own function, so that `run`'s
+/// loop doesn't carry the proof.
 fn requeue<B: ControlBlock>(
     rec: &mut Record<B>,
     redo: Option<Injection>,
@@ -864,6 +912,9 @@ fn requeue<B: ControlBlock>(
         if planned.apic {
             lemma_replanned_late(entry, *rec);
             yielded(Late { rec: *rec, ..entry });
+        } else {
+            lemma_replanned_late_a(entry, *rec);
+            yielded_a(Late { rec: *rec, ..entry });
         }
     }
 }
@@ -2818,6 +2869,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
             rec: requeued(*rec, p.inject, pic.carried is Some),
             carried: old(pic).carried,
             left: pic.left,
+            planned_a: arbitrary(),
         };
         proof {
             reveal(Late::ok);
@@ -2829,11 +2881,20 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
         Some((p, windows, late, Ghost(Planning::B(b)), Ghost(entry)))
     } else {
         let (p, windows, Ghost(a)) = plan_a(host, rec, state, debug);
+        let ghost entry = Late {
+            planned: arbitrary(),
+            rec: requeued(*rec, p.inject, pic.carried is Some),
+            carried: arbitrary(),
+            left: arbitrary(),
+            planned_a: a,
+        };
         proof {
+            reveal(Late::ok_a);
             reveal(Late::of);
             reveal(pic_from);
+            reveal(replanned);
         }
-        Some((p, windows, false, Ghost(Planning::A(a)), Ghost(arbitrary())))
+        Some((p, windows, false, Ghost(Planning::A(a)), Ghost(entry)))
     }
 }
 
@@ -3746,8 +3807,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
 /// the backend held it back (`Exit::Gated`), which never left hv, or a machine check failed it.
 /// Its delivery to redo is then the plan's injection, or else the entry's (`keep`, with `last`):
 /// the one that came back as interrupted, or else `held`, marked the PIC's if `carried` is. A
-/// stage B VP's refused or gated entry leaves the VP as the model's yielded one, as `entry` says
-/// (`requeue`). The host learns of every exit but the gate's (`Host::exited`). An exit leaves the
+/// refused or gated entry leaves the VP as the model's yielded one, as `entry` says (`requeue`). The host learns of every exit but the gate's (`Host::exited`). An exit leaves the
 /// record but for its control block as it was, and `entry` still names the PIC's vectors of the
 /// record, `carried` and `left` (`pic_from`). Its own function, so that `run`'s loop holds only
 /// this contract for the entry and the returns where it ran nothing (#2746).

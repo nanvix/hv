@@ -149,7 +149,8 @@ pub proof fn lemma_t6_time_access(
 }
 
 /// An exit that hv handles keeps states agreeing: its effect on the VP depends only on the VP's
-/// own state, its CPUID view, and its partition's policy.
+/// own state, its CPUID view, its partition's policy, the platform's backend, which both states
+/// share, and whether the VP is the root's.
 pub proof fn lemma_t6_handled(
     s1: State,
     s2: State,
@@ -171,8 +172,10 @@ pub proof fn lemma_t6_handled(
     if v.partition == p {
         assert(c1 =~= c2);
     }
-    let r1 = handled_effect(exit, info, s1.vp(v).regs, c1, policy);
-    let r2 = handled_effect(exit, info, s2.vp(v).regs, c2, policy);
+    let (backend, root) = (s1.platform.backend, v.partition == ROOT);
+    assert(s2.platform.backend == backend);
+    let r1 = handled_effect(exit, info, s1.vp(v).regs, c1, policy, backend, root);
+    let r2 = handled_effect(exit, info, s2.vp(v).regs, c2, policy, backend, root);
     lemma_agree_regs(s1, s2, p, v, r1, r2);
 }
 
