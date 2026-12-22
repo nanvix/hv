@@ -34,7 +34,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_abi::vp::WakeSet;
 use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
-use hv_hypercall::page::Page;
+use hv_hypercall::page::Page as HypercallPage;
 use hv_intrinsics::msr;
 use hv_paging::mem::DirectRam;
 use hv_partition::ports::Stores;
@@ -59,6 +59,7 @@ use hv_vp::dispatch::{Binding, dispatch};
 use hv_vp::exits::{OWNED_CR0, OWNED_CR4};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
+use hv_vp::root::complete;
 use hv_vp::switch::ChildFilter;
 use hv_vp::tags::child_vp_tag;
 use hv_vp::vps::Blocks;
@@ -208,7 +209,7 @@ impl<B: ControlBlock> Blocks<B> for Image {
         stop::fatal(|| error!("child: the smoke builds its blocks itself"))
     }
 
-    fn read_root(_: u64, _: &mut Page) {
+    fn read_root(_: u64, _: &mut HypercallPage) {
         stop::fatal(|| error!("child: the smoke's VPs have no run page"))
     }
 
