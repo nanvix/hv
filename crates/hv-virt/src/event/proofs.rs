@@ -1,10 +1,12 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use vstd::arithmetic::power2::lemma2_to64;
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::proofs::lemma_highest;
 use hv_spec::abi::apic::{irr, lapic_of, nmi_pending, vlapic_events};
+use hv_spec::abi::field;
 use hv_spec::exit as model;
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, VpRef};
@@ -232,6 +234,112 @@ pub proof fn lemma_pic_alone(s: State, v: VpRef)
 {
     hv_spec::invariant::pic::lemma_pic_one(s, v);
     lemma_pic_vector(s.vp(v).events);
+}
+
+/// A TLFS pending interruption without an error code, of a type below 8 and a length below 16, is
+/// the sum of its fields, as hv-spec's `exit::cut_short` builds it.
+proof fn lemma_event_value(kind: u64, vector: u8, insn_len: u8)
+    requires
+        kind < 8,
+        insn_len < 16,
+    ensures
+        event_bits(kind, vector, insn_len) as int == 1 + 2 * kind + 0x20 * insn_len + 0x1_0000
+            * vector,
+{
+    let (x, l) = (vector as u64, insn_len as u64);
+    assert((insn_len & 0xf) as u64 == l) by (bit_vector)
+        requires
+            insn_len < 16,
+            l == insn_len as u64,
+    ;
+    let w = 1u64 | (kind << 1u64) | (l << 5u64) | (x << 16u64);
+    assert(w == add(add(add(1, mul(2, kind)), mul(0x20, l)), mul(0x1_0000, x))) by (bit_vector)
+        requires
+            kind < 8,
+            l < 16,
+            x < 0x100,
+            w == 1u64 | (kind << 1u64) | (l << 5u64) | (x << 16u64),
+    ;
+}
+
+/// A TLFS pending interruption with error code `code` is the one without, plus the error code's
+/// valid bit and the code in bits 63:32.
+proof fn lemma_code_value(kind: u64, vector: u8, code: u32)
+    requires
+        kind < 8,
+    ensures
+        pending_bits(kind, vector, Some(code), 0) as int == event_bits(kind, vector, 0) as int
+            + 0x10 + 0x1_0000_0000 * code,
+{
+    let (e, c, x) = (event_bits(kind, vector, 0), code as u64, vector as u64);
+    assert((0u8 & 0xf) as u64 == 0) by (bit_vector);
+    let p = e | 0x10u64 | (c << 32u64);
+    assert(e < 0x100_0000 && p == add(add(e, 0x10), mul(0x1_0000_0000, c))) by (bit_vector)
+        requires
+            e == 1u64 | (kind << 1u64) | (0u64 << 5u64) | (x << 16u64),
+            kind < 8,
+            x < 0x100,
+            c < 0x1_0000_0000,
+            p == e | 0x10u64 | (c << 32u64),
+    ;
+}
+
+/// The fields of IDT-vectoring information `info` that hv-spec's `exit::cut_short` reads, as bits.
+proof fn lemma_vectoring_fields(info: u32)
+    ensures
+        field(info as nat, 0, 0x100) == (info & 0xff) as nat,
+        field(info as nat, 8, 8) == ((info >> 8u32) & 7) as nat,
+        (field(info as nat, 11, 2) == 1) == (info & 0x800 != 0),
+        (field(info as nat, 31, 2) == 0) == (info & 0x8000_0000 == 0),
+{
+    lemma2_to64();
+    assert(info % 0x100 == info & 0xff && (info / 0x100) % 8 == (info >> 8u32) & 7) by (bit_vector);
+    assert(((info / 0x800) % 2 == 1) == (info & 0x800 != 0) && ((info / 0x8000_0000) % 2 == 0) == (
+    info & 0x8000_0000 == 0)) by (bit_vector);
+}
+
+/// The event whose delivery an exit cut short, as hv-spec reads it from the exit's report `m`
+/// (`exit::cut_short`), is the one that the report's IDT-vectoring information and error code
+/// give (`spec::vectored`), as hv delivers it again (`spec::interruption`), with the report's
+/// instruction length, for a length that fits the interruption's 4 bits.
+pub proof fn lemma_vectored(m: model::ExitInfo, info: u32, error_code: u32, insn_len: u8)
+    requires
+        m.idt_vectoring_info == info as nat,
+        m.idt_vectoring_error_code == error_code as nat,
+        m.instruction_length == insn_len as nat,
+        insn_len <= 15,
+    ensures
+        model::cut_short(m) == interruption(vectored(info, error_code, insn_len)) as int,
+{
+    lemma_vectoring_fields(info);
+    lemma2_to64();
+    assert(field(error_code as nat, 0, 0x1_0000_0000) == error_code as nat);
+    let vector = (info & 0xff) as u8;
+    assert(vector as nat == (info & 0xff) as nat) by (bit_vector)
+        requires
+            vector == (info & 0xff) as u8,
+    ;
+    match vectored(info, error_code, insn_len) {
+        None => {},
+        Some(Injection::Interrupt { vector }) => lemma_event_value(0, vector, 0),
+        Some(Injection::Nmi) => lemma_event_value(2, 2, 0),
+        Some(Injection::Exception { vector, error_code: code }) => {
+            lemma_event_value(3, vector, 0);
+            if let Some(c) = code {
+                lemma_code_value(3, vector, c);
+            }
+        },
+        Some(Injection::Software { vector, insn_len, exception }) => {
+            let kind: u64 = if !exception {
+                4
+            } else if vector == 1 {
+                5
+            } else {
+                6
+            };
+            lemma_event_value(kind, vector, insn_len);
+        },
+    }
 }
 
 } // verus!
