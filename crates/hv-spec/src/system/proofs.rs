@@ -7,6 +7,8 @@ use super::*;
 use crate::intercepts::*;
 use crate::invariant::*;
 
+pub mod elsewhere;
+
 verus! {
 
 /// The initial states satisfy the invariant.
