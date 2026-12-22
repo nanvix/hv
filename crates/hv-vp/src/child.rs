@@ -818,6 +818,18 @@ pub proof fn yielded<B: ControlBlock>(late: Late<B>)
 {
 }
 
+/// Right before a VP's run returns the CPU to the root before it planned an entry, for the proofs
+/// (T7): the record `rec` and the run page's PIC vector `pic` are the ones that the run's iteration
+/// started with (`start`, `left`), as the run's start or the last exit's handling left them, PIC
+/// mark included, which is hv-spec's `Exit::Yield` from there (`switch::unplanned`). Like
+/// `yielded`, it only requires, and it does nothing.
+pub proof fn unplanned<B>(start: Record<B>, rec: Record<B>, left: Option<u8>, pic: Option<u8>)
+    requires
+        rec == start,
+        pic == left,
+{
+}
+
 /// Leaves `redo` as the delivery to redo of record `rec`, marked the PIC's if `pic`, as a run that
 /// ends before the entry that it planned from record `planned` ran anything does: `redo` is the
 /// plan's injection `inject`, if any, or else the delivery that waited, and the entry changed only
@@ -2598,6 +2610,7 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
         old(pic).wf(),
     ensures
         final(pic).wf(),
+        r is None ==> *final(pic) == *old(pic),
         r matches Some((p, _, _, planned)) ==> {
             &&& planned@.ok()
             &&& planned@.rec == *rec
@@ -2690,7 +2703,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
         bus.of_side(old(last)@),
     ensures
         final(pic).wf(),
-        r is None ==> rec.apic,
+        r is None ==> rec.apic && *final(pic) == *old(pic),
         r matches Some((_, _, _, _, entry)) ==> pic_from(
             entry@,
             *rec,
@@ -3747,11 +3760,20 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             bus.of_side(last@),
         decreases HANDLED_LIMIT - handled,
     {
+        // What the iteration starts from, which a return before the plan leaves (`unplanned`).
+        let ghost start = *rec;
+        let ghost left = pic.left;
         let root = rec.block.nested_root();
         if !host.refresh(root, Ghost(rec.block)) {
+            proof {
+                unplanned(start, *rec, left, pic.left);
+            }
             return (Stop::Interrupted, handled, entered, pic.left, None);
         }
         if !rec.block.activity().enterable(cpu.capabilities()) {
+            proof {
+                unplanned(start, *rec, left, pic.left);
+            }
             return (Stop::Idle, handled, entered, pic.left, None);
         }
         // A stage B VP's plan takes what it injects in its own hold (`plan_b`), and a slot that
@@ -3766,6 +3788,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             &mut pic,
             last,
         ) else {
+            proof {
+                unplanned(start, *rec, left, pic.left);
+            }
             return (Stop::Interrupted, handled, entered, pic.left, None);
         };
         // A stage B VP's entry as planned (`entry`), which an exit's handling takes the PIC's

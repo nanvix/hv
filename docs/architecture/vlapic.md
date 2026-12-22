@@ -737,8 +737,9 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   [#2231](https://github.com/nanvix/hv/issues/2231)). #2665's first premise, that the take-backs of one exit and
   `Pic::handled` name the same carried vector, is proved: an exit's handling takes the PIC's vectors as the entry's
   plan left them (`child::pic_from`). Its second, that the run's returns before an exit's handling leave the PIC mark
-  (`redo_pic`) that the next run's tie reads, is proved for the returns after a plan. What's left of it, the returns
-  before a plan and a failed entry's machine check, which stops hv, is #2231's.
+  (`redo_pic`) that the next run's tie reads, is proved for the returns after a plan and for those before one
+  (`child::unplanned`, `switch::unplanned`). A failed entry's machine check stops hv, so nothing reads the mark that
+  it leaves.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),
