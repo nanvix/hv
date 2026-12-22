@@ -62,7 +62,11 @@ $serial = Join-Path $run 'serial.log'
 $lines = @(Select-String -Path $serial -Pattern '^wrr: (?!beat)' -ErrorAction SilentlyContinue | ForEach-Object Line)
 $lines
 if ($Inject) {
-    $complete = @($lines -match '^wrr: inject cpu=\d+: complete$').Count
-    'self-test: ' + $(if ($complete -eq $(if ($L1Only) { 1 } else { 2 })) { 'complete' } else { 'incomplete' })
+    # The self-test is complete if the log has the reports that it's there to show, not only the probe's word.
+    $at = if ("$lines" -match 'inject cpu=1: .* at (0x[0-9a-f]+)') { $Matches[1] }
+    $wanted = @("^wrr: mismatch .* at=$at .* wrong=copy ", '^wrr: exception cpu=1 vector=6 ', '^wrr: inject cpu=1: done$')
+    if (-not $L1Only) { $wanted += '^wrr: l2-exit cpu=2 code=0x46 ', '^wrr: inject cpu=2: done$' }
+    $missing = @($wanted | Where-Object { -not ($lines -match $_) })
+    'self-test: ' + $(if ($missing) { "incomplete: no line in the log like $($missing -join ', or like ')" } else { 'complete' })
 }
-"run=$run exit=$code (33: nothing read wrong and every CPU finished, 35: otherwise, 0: the guest reset, as on a triple fault)"
+"run=$run exit=$code (33: nothing read wrong, no exception came and every CPU finished; 35: otherwise; 0: the guest reset, as on a triple fault; stopped: the probe didn't end its run)"

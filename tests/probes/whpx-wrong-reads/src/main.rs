@@ -29,6 +29,7 @@ mod svm;
 mod time;
 
 use core::arch::asm;
+use core::mem;
 use core::panic::PanicInfo;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::Relaxed;
@@ -113,19 +114,21 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
     run(cpu)
 }
 
-/// Runs CPU `cpu`'s checks, and its L2's, until the run's time is up.
+/// Runs CPU `cpu`'s checks, and its L2's, until the run's time is up. Each round starts with the tick,
+/// so that a CPU that faults every time ends too, and with `inject` before it, whose last line comes
+/// first.
 extern "C" fn run(cpu: usize) -> ! {
-    let l2 = !L1_ONLY.load(Relaxed);
-    if l2 {
-        svm::ready(cpu, l2::main);
-    }
+    let mut ready = false;
     loop {
         check::inject(View::L1, cpu);
-        if l2 {
+        stats::tick(cpu);
+        if !L1_ONLY.load(Relaxed) {
+            if !mem::replace(&mut ready, true) {
+                svm::ready(cpu, l2::main);
+            }
             exit(cpu, svm::enter(cpu));
         }
         check::l1_text(View::L1, cpu);
-        stats::tick(cpu);
     }
 }
 

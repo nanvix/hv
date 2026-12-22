@@ -21,7 +21,7 @@ use crate::time::{self, Us};
 /// Where the copy of L1's text lies: RAM, past the image, that nothing else uses.
 const COPY: u64 = 0x0200_0000;
 /// How long the re-reads go on, in milliseconds.
-const SETTLE_MS: u64 = 100;
+pub const SETTLE_MS: u64 = 100;
 
 /// Whether the BSP has made the copy.
 static COPIED: AtomicBool = AtomicBool::new(false);
@@ -32,7 +32,8 @@ pub static INJECT: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
 pub const DUE: u8 = 1;
 const UNDER_WAY: u8 = 2;
 const AT_UD2: u8 = 3;
-/// The word of the copy that `inject` flips, and whether a check has found it flipped.
+/// The word of the copy that `inject` flips, in the first page, which an exception's entry doesn't
+/// wait for, and whether a check has found it flipped.
 const FLIPPED: usize = 64;
 static FLIP_FOUND: AtomicBool = AtomicBool::new(false);
 
@@ -61,6 +62,22 @@ pub fn copy_of(address: u64) -> Option<u64> {
     let offset = address.checked_sub(start as u64)?;
     let held = COPIED.load(Acquire) && offset <= 8 * words as u64 - 16;
     held.then_some(COPY + offset)
+}
+
+/// Whether the text past its first page reads as its copy, once that's made. The entry of the
+/// exceptions, which lies in the first page, asks this before it calls anything, so it's inlined.
+#[inline(always)]
+pub fn rest_right() -> bool {
+    let (text, words) = text();
+    let same: u8;
+    // SAFETY: the text and its copy are whole pages of RAM, more than one, which the page tables map.
+    // CMPSQ only reads them, upwards, as DF is clear.
+    unsafe {
+        asm!("repe cmpsq", "sete {}", out(reg_byte) same, inout("rsi") text.wrapping_add(512) => _,
+            inout("rdi") COPY + 4096 => _, inout("rcx") words - 512 => _,
+            options(nostack, readonly));
+    }
+    COPIED.load(Acquire) && same != 0
 }
 
 /// Word `index` at `base`, read with one MOV. The compiler can't skip it or merge it with another
@@ -183,9 +200,9 @@ pub fn l1_text(view: View, cpu: usize) {
 /// L1 flips a word of the text's copy until another CPU's check finds it, in L1 or in L2, for a
 /// second at most, and for a millisecond more, which that check's re-reads bracket and it reports as
 /// the copy's wrong read. Then it takes a UD2, whose exception is reported. On CPU 2, L2 takes a UD2,
-/// which L1 reports as an exit. Each UD2 brings its CPU's L1 or L2 back here to say whether its part
-/// is complete. It isn't if no check found the word, or if another exception cut it short. The
-/// self-test's lines tell its findings from the run's own.
+/// which L1 reports as an exit. Each UD2 brings its CPU's L1 or L2 back here to say whether it did
+/// all that. It didn't if no check found the word, or if another exception cut it short. Its lines
+/// tell its findings from the run's own, and run.ps1 checks that the log has all three reports.
 pub fn inject(view: View, cpu: usize) {
     let state = &INJECT[view as usize];
     let step = state.load(Relaxed);
@@ -200,12 +217,12 @@ pub fn inject(view: View, cpu: usize) {
             write(target, value);
         }
         state.store(0, Relaxed);
-        let verdict = match (step, view == View::L2 || FLIP_FOUND.load(Relaxed)) {
-            (AT_UD2, true) => "complete",
-            (AT_UD2, false) => "incomplete: no check found the flipped word",
-            _ => "incomplete: another exception cut it short",
+        let outcome = match (step, view == View::L2 || FLIP_FOUND.load(Relaxed)) {
+            (AT_UD2, true) => "done",
+            (AT_UD2, false) => "not done: no check found the flipped word",
+            _ => "not done: another exception cut it short",
         };
-        say!("wrr: inject cpu={cpu}: {verdict}");
+        say!("wrr: inject cpu={cpu}: {outcome}");
         return;
     }
     state.store(UNDER_WAY, Relaxed);
