@@ -3205,14 +3205,59 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     Some(info)
 }
 
+/// Ends the run if its entry ran nothing of the child's VP of record `rec`, as exit `info` says, and
+/// returns why: hv's own return for an entry that the gate held back, which never left hv, or hv's
+/// stop for a machine check that failed the entry. The delivery to redo is then the entry's
+/// (`keep`, with `last`): the one that came back as interrupted, or else the held one, `held`, the
+/// PIC's if the entry carried its vector (`carried`, `Pic::carried`). For an entry that ran the VP,
+/// it returns None and leaves the record as it was. The host learns of every exit but the gate's
+/// (`Host::exited`). Its own function, so that `enter_run` proves its ensures once for both
+/// (#2746).
+#[verifier::spinoff_prover]
+fn ran_nothing<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    info: &ExitInfo,
+    held: Option<Injection>,
+    carried: Option<u8>,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+) -> (r: Option<Stop>)
+    requires
+        bus.of_side(old(last)@),
+    ensures
+        *final(rec) == (Record {
+            redo: final(rec).redo,
+            redo_pic: final(rec).redo_pic,
+            ..*old(rec)
+        }),
+        r is None ==> *final(rec) == *old(rec),
+        bus.of_side(final(last)@),
+{
+    let stop = if let Exit::Gated = info.exit {
+        Stop::Interrupted
+    } else {
+        host.exited(info);
+        if let Exit::MachineCheck { entry: true } = info.exit {
+            // A machine check that failed the entry ran nothing either, and it stops hv.
+            Stop::MachineCheck
+        } else {
+            return None;
+        }
+    };
+    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+    rec.redo_pic = carried.is_some();
+    Some(stop)
+}
+
 /// Enters the planned entry of the VP of record `rec` on `cpu` (`enter_planned`), with `held` the
 /// delivery that waits in the record and `carried` the PIC's vector of a stage B VP's delivery
 /// (`Pic::carried`), as each iteration of `run` does, and returns the entry's exit, or the stop
 /// that ends the run where the entry ran nothing: the entry checks refused it (`Stop::Invalid`),
-/// the backend held it back (`Exit::Gated`), or a machine check failed it. Its delivery to redo is
-/// then the plan's injection, or else `held` (`keep`), marked the PIC's if `carried` is. An exit
-/// leaves the record but for its control block as it was. Its own function, so that `run`'s loop
-/// doesn't carry these returns, whose proof made the loop's proof costly.
+/// the backend held it back (`Exit::Gated`), or a machine check failed it (`ran_nothing`). Its
+/// delivery to redo is then the plan's injection, or else `held` (`keep`), marked the PIC's if
+/// `carried` is. An exit leaves the record but for its control block as it was. Its own function,
+/// so that `run`'s loop holds only this contract for the entry and the returns where it ran nothing.
 #[allow(clippy::too_many_arguments, reason = "`enter_planned`'s, with the run's deliveries")]
 #[verifier::spinoff_prover]
 fn enter_run<P: Processor, H: Host<P::Block>>(
@@ -3288,17 +3333,8 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
     // An entry that ran nothing displaces nothing: its injection comes back as interrupted
     // (`Processor::enter`), so the delivery to redo is the entry's, and the run page's PIC vector
     // stays as it is.
-    if let Exit::Gated = info.exit {
-        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
-        rec.redo_pic = carried.is_some();
-        return Err(Stop::Interrupted);
-    }
-    host.exited(&info);
-    if let Exit::MachineCheck { entry: true } = info.exit {
-        // A machine check that failed the entry ran nothing either, and it stops hv.
-        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
-        rec.redo_pic = carried.is_some();
-        return Err(Stop::MachineCheck);
+    if let Some(stop) = ran_nothing(rec, host, bus, &info, held, carried, last) {
+        return Err(stop);
     }
     Ok(info)
 }
