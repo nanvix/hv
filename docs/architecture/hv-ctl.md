@@ -247,7 +247,9 @@ When hv raises which entry is the [vLAPIC](vlapic.md)'s contract with `hvdrv`, w
     addresses resets the platform until then;
   - the root's e820 map: the ECAM range reserved and the window left out (hv-boot);
   - the MOV decoder, beside the guest page-table walker (hv-guest), against hv-hwspec's model of MOV's memory forms,
-    which the orchestrator approved provisionally on 2026-12-06, pending the owner's review.
+    which the orchestrator approved provisionally on 2026-12-06, pending the owner's review;
+  - the decode in the root's CPU mode (hv-vp's `root::hvctl`): the mode that the root's code runs in, the MOV that
+    the fetched bytes encode in it, what a load leaves in its register, and what a store writes.
 - **Trusted,** once the glue lands, as routine glue and thin wrappers: the glue that routes the root's faults at the
   device's addresses to the model, fetches the instruction, writes the loaded value back, and advances RIP; the
   device's lock; and the ICR write that sends an IPI, which hv's kicks already use. What to send, and whether, stays
