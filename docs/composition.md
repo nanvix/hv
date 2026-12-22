@@ -406,8 +406,9 @@ that stays unproven; see each path's "Nothing checks".
   (`switch::shut::lemma_shut_a`, `lemma_shut_b`). An exit that hv serves itself (`child::serves_itself`), after which
   the VP runs again or the run yields as hv's own return (`Some((Stop::Interrupted, true))`), is the model's `handled`,
   or the step that hv-spec gives it instead: CPUID's, the hypercall page's and reference time's MSRs', a refused fast
-  call's, and a flush's `fast_call` and `FlushDone`, each of which changes the VP only in its registers
-  (`switch::own`). The yield is `to_root` for `Exit::Yield` (hv-virt's `exit::spec::yielded`): the run keeps what the
+  call's, and a flush's `fast_call` and `FlushDone`. Each changes the VP only in its registers (`switch::own`), and
+  so does the flush as a whole, given that the other CPUs' steps in between leave the caller's CPU and VP but for its
+  registers. The yield is `to_root` for `Exit::Yield` (hv-virt's `exit::spec::yielded`): the run keeps what the
   record's view holds besides the registers (`child::Exited::served`), so the record holds the VP as those steps leave
   it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`), given
   that its registers are the ones that the step gives, which hv-spec leaves opaque but for the fast calls'

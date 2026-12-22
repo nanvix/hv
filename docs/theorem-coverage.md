@@ -1164,9 +1164,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a
-    flush, which hv completes in the run, as `fast_call` and then `FlushDone` (`exit::flush::flush_done`).
-    `switch::own` proves that each changes the VP only in its registers (`lemma_own_step`, `lemma_flush_steps`),
-    and that the record then holds the VP as the step leaves it, and as `to_root` leaves it after the yield
+    flush, which hv completes in the run, as `fast_call` and then `FlushDone` (`exit::flush::flush_done`), with the
+    other CPUs' steps in between while its targets stop. `switch::own` proves that each changes the VP only in its
+    registers (`lemma_own_step`, `lemma_flush_done`), and so the flush as a whole, given that the steps in between
+    leave the caller's CPU and VP but for its registers (`lemma_flush_steps`), and that the record then holds the
+    VP as the steps leave it, and as `to_root` leaves it after the yield
     (`lemma_answered_a`, `lemma_answered_b`, which `switch::served` takes for `handled`). It rests on the same
     kind of premise about the registers: the record's are the ones that the step gives, which hv-spec's opaque
     `cpuid_return`, `msr_read`, `msr_written` and `msr_refused` leave open (#2232), and which

@@ -66,7 +66,7 @@ pub proof fn lemma_served_a<B: ControlBlock>(
 {
     let v = s.running(cpu);
     let u = handled(s, v, x, m);
-    assert(regs_only(s, u, v));
+    assert(regs_only(s, u, cpu));
     lemma_answered_a(s, u, cpu, exited, m);
 }
 
@@ -109,7 +109,7 @@ pub proof fn lemma_served_b<B: ControlBlock>(
 {
     let v = s.running(cpu);
     let u = handled(s, v, x, m);
-    assert(regs_only(s, u, v));
+    assert(regs_only(s, u, cpu));
     lemma_answered_b(s, u, cpu, exited, l, pic, m);
 }
 
