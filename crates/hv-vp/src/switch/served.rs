@@ -20,11 +20,12 @@ use vstd::prelude::*;
 
 use hv_spec::exit::{Exit, ExitInfo as Report, handled, to_root};
 use hv_spec::prim::{CpuId, ROOT};
-use hv_spec::state::{RunState, State, Vp};
+use hv_spec::state::{State, Vp};
 use hv_virt::block::ControlBlock;
 
 use crate::apic::history::LocalView;
 use crate::child::Exited;
+use crate::switch::own::{lemma_answered_a, lemma_answered_b, regs_only};
 use crate::switch::stage_b::side::models;
 
 verus! {
@@ -64,13 +65,9 @@ pub proof fn lemma_served_a<B: ControlBlock>(
         }),
 {
     let v = s.running(cpu);
-    let vp = s.vp(v);
-    reveal(Exited::served);
     let u = handled(s, v, x, m);
-    assert(u.vp(v) == Vp { run: vp.run, window: vp.window, ..exited.rec.view(vp.events) });
-    assert(u.running(cpu) == v);
-    let w = to_root(u, cpu, Exit::Yield, m);
-    assert(w.vp(v) == Vp { run: RunState::Idle, window: false, ..u.vp(v) });
+    assert(regs_only(s, u, cpu));
+    lemma_answered_a(s, u, cpu, exited, m);
 }
 
 /// A stage B VP's run that serves exit `x` itself, as `exited` says (`child::Exited::served`), from
@@ -111,13 +108,9 @@ pub proof fn lemma_served_b<B: ControlBlock>(
         }),
 {
     let v = s.running(cpu);
-    let vp = s.vp(v);
-    reveal(Exited::served);
     let u = handled(s, v, x, m);
-    assert(u.vp(v) == Vp { run: vp.run, window: vp.window, ..exited.rec.view_b(l, pic) });
-    assert(u.running(cpu) == v);
-    let w = to_root(u, cpu, Exit::Yield, m);
-    assert(w.vp(v) == Vp { run: RunState::Idle, window: false, ..u.vp(v) });
+    assert(regs_only(s, u, cpu));
+    lemma_answered_b(s, u, cpu, exited, l, pic, m);
 }
 
 } // verus!

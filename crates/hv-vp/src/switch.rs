@@ -33,6 +33,8 @@ pub mod inject;
 pub mod latch;
 pub mod msrs;
 #[cfg(verus_keep_ghost)]
+pub mod own;
+#[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod served;
