@@ -66,14 +66,14 @@ proof fn lemma_interruption_of(i: Injection, e: Event)
     }
 }
 
-/// A stage B VP's record with no delivery to redo, once a run that ends before its entry keeps the
-/// NMI or external interrupt `i` that delivers event `e` as its delivery to redo, marked the PIC's
-/// exactly for the PIC's event (`child::Late`), holds the registers that hv-spec's
-/// `exit::injected` leaves of the ones that it held: `e` queued as the pending interruption, with
-/// its PIC origin (`vps::regs::spec::origin`).
+/// A VP's record with no delivery to redo, once a run that ends before its entry keeps the NMI or
+/// external interrupt `i` that delivers event `e` as its delivery to redo, marked the PIC's exactly
+/// for the PIC's event (`child::Late`), holds the registers that hv-spec's `exit::injected` leaves
+/// of the ones that it held: `e` queued as the pending interruption, with its PIC origin
+/// (`vps::regs::spec::origin`), which only a stage B VP's record holds the PIC's.
 pub proof fn lemma_queued<B: ControlBlock>(rec: Record<B>, features: u64, i: Injection, e: Event)
     requires
-        rec.apic,
+        rec.apic || !(e.source is Pic),
         rec.redo is None,
         delivers(i, e),
         (i is Nmi) == (e.vector == 2),
