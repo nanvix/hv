@@ -672,7 +672,8 @@ no kick call.
   - `TSC_DEADLINE` (`0008_0095h`): the vLAPIC's IA32_TSC_DEADLINE, in the guest's TSC, read and written as the
     guest's `RDMSR` and `WRMSR` would. It reads 0 once the timer fires, and outside TSC-deadline mode.
   - The internal activity state (`0000_0004h`): 0 for an active VP, bit 0 (startup suspend) for one that waits for a
-    SIPI, and bit 1 (halt suspend) for a halted one. Any other value fails with `INVALID_REGISTER_VALUE`. A SIPI that
+    SIPI, and bit 1 (halt suspend) for a halted one. Any other value fails with `INVALID_REGISTER_VALUE`. Every VP
+    starts active, so a VMM sets startup suspend, during setup, for each AP that must wait for its SIPI. A SIPI that
     a VP latched applies at its next dispatch only if the VP still waits for one then. Setting this register, even to
     the VP's current activity, or setting the `APIC` state, clears a latched INIT or SIPI; no other register does,
     `ApicBase` included. A latched one applies once the dispatch took the register page's fields and its entry checks
