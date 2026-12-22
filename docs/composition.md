@@ -388,8 +388,8 @@ that stays unproven; see each path's "Nothing checks".
   that ran nothing included (#2783), given five premises, each with its issue under #2033, which the paragraph below
   names where it takes them: the registers of the exits that hv serves itself (#2232), the backends' report of a
   delivery that an exit cut short (#2770), the registers of the exits that take steps of their own and CPUID's glue
-  (#2774), the other CPUs' steps during a child's flush (#2775), and the registers that a stage B VP's vLAPIC access
-  completes (#2784). #912, on main, maps a parked VP's record to hv-spec's model of the VP, which it needs. For a
+  (#2774), a flush wait's end and a stage B VP's events after it (#2789), and the registers that a stage B VP's vLAPIC
+  access completes (#2784). #912, on main, maps a parked VP's record to hv-spec's model of the VP, which it needs. For a
   stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model
   (`Record::view_b`, `switch::stage_b`), as the steps above say, and the refinement ties those maps to the run (#2231).
   It also ties the activity in which hv checks a stage B VP's record to the one in which hv-spec's DispatchVp checks the
@@ -422,15 +422,19 @@ that stays unproven; see each path's "Nothing checks".
   (`switch::shut::lemma_shut_a`, `lemma_shut_b`). An exit that hv serves itself (`child::serves_itself`), after which
   the VP runs again or the run yields as hv's own return (`Some((Stop::Interrupted, true))`), is the model's `handled`,
   or the step that hv-spec gives it instead: CPUID's, the hypercall page's and reference time's MSRs', a refused fast
-  call's, and a flush's `fast_call` and `FlushDone`. Each changes the VP only in its registers (`switch::own`), and
-  so does the flush as a whole, given that the other CPUs' steps in between leave the caller's CPU and VP but for its
-  registers (#2775). The yield is `to_root` for `Exit::Yield` (hv-virt's `exit::spec::yielded`): the run keeps what the
-  record's view holds besides the registers (`child::Exited::served`), so the record holds the VP as those steps leave
-  it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`), given
-  that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
+  call's, and a flush's `fast_call` and `FlushDone`. Each changes the VP only in its registers (`switch::own`). The
+  steps in between, which the VP doesn't take (hv-spec's `system::elsewhere`), keep the caller's CPU and VP but for
+  its registers and pending events, which an IPI or an interrupt may change, as hv-spec proves from its step relation
+  (`system::stays`, #2775), and so does the flush as a whole. The yield is `to_root` for `Exit::Yield` (hv-virt's
+  `exit::spec::yielded`): the run keeps what the record's view holds besides the registers
+  (`child::Exited::served`), and the VP's slot keeps its pending events, so the record holds the VP as those steps
+  leave it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
+  given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
   steps' MSRs and a child's simplest exits, and leaves opaque for the rest (`exit::handled_effect`, #2232). hv's
   handling isn't yet tied to `cpuid_return` and the MSRs' functions, and CPUID's register writes are the glue's
-  (#2774). For a stage B VP, the `Untake` steps of the deliveries
+  (#2774). After a flush, it's also given that the wait ends at `flushed` and, for a stage B VP, that its APIC side
+  and run page hold the events that reached it meanwhile (#2789).
+  For a stage B VP, the `Untake` steps of the deliveries
   that a raised or reflected exception displaced come first, as for the forwarded exits. A reflected exception that
   shuts the VP down (`Reflection::Shutdown`) is two of the model's steps for the one exit: `handled`, and then
   `to_root` for `Exit::TripleFault` with a report that cuts nothing short, so the triple fault keeps the registers
@@ -851,8 +855,8 @@ Nothing checks:
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
   on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the backends' report of a
   delivery that an exit cut short (#2770), the registers of the exits that take steps of their own and CPUID's glue
-  (#2774), the other CPUs' steps during a child's flush (#2775), and the registers that a stage B VP's vLAPIC access
-  completes (#2784).
+  (#2774), a flush wait's end and a stage B VP's events after it (#2789), and the registers that a stage B VP's
+  vLAPIC access completes (#2784).
 
 ## Hypercall entry
 
