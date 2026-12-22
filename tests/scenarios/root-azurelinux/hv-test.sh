@@ -8,11 +8,13 @@
 # COM2 shows, and ends a run through QEMU's isa-debug-exit: "r" (0x72) when every check passes,
 # "f" (0x66) when one fails. A power-off ends the poweroff mode's run instead.
 #
-# Usage: hv-test.sh azurelinux|poweroff|reboot
+# Usage: hv-test.sh azurelinux|hvctl-raise|poweroff|reboot
 #   azurelinux  boot to multi-user.target with no failed unit; all CPUs online; no DMAR and no bad
-#               ACPI checksum; hv-ctl enumerated and bound to hvdrv where the root's ACPI view
-#               presents it; the virtio and e1000e devices working; hv's memory reserved; CPU
-#               offline and online
+#               ACPI checksum; hv-ctl enumerated and bound to hvdrv, with a vector for each CPU,
+#               and unbound and bound again, where the root's ACPI view presents it; the virtio and
+#               e1000e devices working; hv's memory reserved; CPU offline and online
+#   hvctl-raise boot as azurelinux does, with hv-ctl presented; then each of its entries' messages,
+#               which hv's test-hvctl build raised, reached the CPU that its vector is aimed at
 #   poweroff    boot, then power off (S5), which ends QEMU
 #   reboot      boot, then reboot; after the reset, which boots hv again, boot again and end the run
 set -u
@@ -94,6 +96,59 @@ hvctl() {
     [ $((command & 6)) -eq 6 ] || fail "hv-ctl's Command register is $command, without MSE and BME"
     grep -q ' : hvdrv$' /proc/iomem || fail "/proc/iomem has no BAR0 that hvdrv claims"
     pass "hvdrv drives hv-ctl, with BAR0 claimed, memory decoding and bus mastering on"
+    aimed
+}
+
+# Checks that hv-ctl, $device, has an MSI-X vector for each entry, with entry k aimed at CPU k.
+aimed() {
+    # Linux numbers the vectors in the order of their entries.
+    count=0
+    for irq in $(vectors "$device"); do
+        aim=$(cat "/proc/irq/$irq/effective_affinity_list")
+        [ "$aim" = "$count" ] || fail "hv-ctl's entry $count (IRQ $irq) is aimed at CPU $aim"
+        count=$((count + 1))
+    done
+    [ "$count" -gt 0 ] || fail "hv-ctl has no MSI-X vector"
+    pass "hv-ctl has $count MSI-X vectors, entry k aimed at CPU k"
+}
+
+# Unbinds hv-ctl, $device, from hvdrv, which frees its interrupts and vectors and releases BAR0,
+# and binds it again, which sets them up again, where hvctl found it.
+rebind() {
+    [ -n "${device-}" ] || return
+    echo "${device##*/}" >/sys/bus/pci/drivers/hvdrv/unbind || fail "hvdrv doesn't unbind hv-ctl"
+    [ ! -e "$device/driver" ] || fail "hv-ctl stays bound"
+    [ -z "$(ls "$device/msi_irqs" 2>/dev/null)" ] || fail "hv-ctl keeps its MSI-X vectors"
+    ! grep -q hvdrv /proc/interrupts || fail "/proc/interrupts keeps hvdrv's interrupts"
+    ! grep -q ' : hvdrv$' /proc/iomem || fail "/proc/iomem keeps hvdrv's BAR0"
+    command=$(od -An -tu2 -j4 -N2 "$device/config")
+    [ $((command & 4)) -eq 0 ] || fail "hv-ctl's Command register is $command, with BME"
+    echo "${device##*/}" >/sys/bus/pci/drivers/hvdrv/bind || fail "hvdrv doesn't bind hv-ctl again"
+    aimed
+    pass "hvdrv unbinds hv-ctl and binds it again"
+}
+
+# The IRQs of device $1's MSI-X vectors, in increasing order.
+vectors() {
+    ls "$1/msi_irqs" | sort -n
+}
+
+# Checks that each of hv-ctl's entries interrupted the CPU that its vector is aimed at, with the
+# message that hv's test-hvctl build raised before the root booted: /proc/interrupts counts it in
+# that CPU's column. hvctl, which runs first, checks the aim, and leaves $device set.
+raised() {
+    k=0
+    for irq in $(vectors "$device"); do
+        # The IRQ's line: "<irq>:", then a count for each online CPU.
+        line=$(grep "^ *$irq:" /proc/interrupts) || fail "/proc/interrupts doesn't list IRQ $irq"
+        # shellcheck disable=SC2086
+        set -- $line
+        [ $# -gt $((k + 1)) ] || fail "/proc/interrupts has no count for IRQ $irq on CPU $k"
+        shift $((k + 1))
+        [ "$1" -ge 1 ] || fail "hv-ctl's entry $k (IRQ $irq) didn't interrupt CPU $k"
+        k=$((k + 1))
+    done
+    pass "each of hv-ctl's $k entries interrupted its CPU"
 }
 
 # The network interface that driver $1 drives.
@@ -165,9 +220,19 @@ azurelinux)
     cpus
     acpi
     hvctl
+    rebind
     devices
     memory
     hotplug
+    log "passed"
+    finish r
+    ;;
+hvctl-raise)
+    booted
+    cpus
+    hvctl
+    [ -n "${device-}" ] || fail "the root's ACPI view doesn't present hv-ctl"
+    raised
     log "passed"
     finish r
     ;;
@@ -188,6 +253,6 @@ reboot)
     systemctl reboot
     ;;
 *)
-    fail "usage: hv-test.sh azurelinux|poweroff|reboot"
+    fail "usage: hv-test.sh azurelinux|hvctl-raise|poweroff|reboot"
     ;;
 esac

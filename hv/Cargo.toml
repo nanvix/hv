@@ -52,7 +52,9 @@ bench = false
 # with test-shootdown, the CPUs run hv's side of the EPT invalidation protocol before the root
 # runs; with test-child, hv dispatches a child's VP on every CPU in turn; with test-svm, every CPU
 # with SVM enabled runs a trivial guest through the VMRUN trampoline; with test-db, hv recovers from
-# a general-detect #DB at each of four MOVs of DR0.
+# a general-detect #DB at each of four MOVs of DR0; with test-hvctl, hv raises each of hv-ctl's
+# MSI-X entries once when it installs the device, so that each message waits until the root unmasks
+# its entry.
 [features]
 test-gp = []
 test-db = []
@@ -69,6 +71,7 @@ test-mce = []
 test-dma = ["hv-iommu/test-dma"]
 test-takeover = []
 test-queue-stays-on = ["test-takeover"]
+test-hvctl = []
 
 # `cargo xtask build` builds this package for this target only.
 [package.metadata.hv]

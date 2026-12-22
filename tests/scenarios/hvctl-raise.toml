@@ -1,0 +1,49 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv-ctl's messages reach the root (docs/architecture/hv-ctl.md, "Delivery"; docs/hvdrv.md,
+# "hv-ctl"). hv, built with test-hvctl, raises each of hv-ctl's MSI-X entries once when it installs
+# the device, before the root boots: each message waits in the PBA, since every entry is masked.
+# The root boots as in root-azurelinux, and hvdrv allocates a vector for each CPU, aims entry k at
+# CPU k, and requests its handler, which unmasks the entry, so that hv sends its message. Then
+# root-azurelinux/hv-test.sh checks that hvdrv drives hv-ctl, with entry k aimed at CPU k, and that
+# /proc/interrupts counts each entry's message on its CPU. Nothing else in hv raises an entry yet.
+timeout-secs = 300
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+hv-features = ["test-hvctl"]
+# root-azurelinux's NICs and disk, without which systemd-networkd-wait-online fails.
+qemu-args = [
+    "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+    "-netdev", "user,id=net1", "-device", "e1000e,netdev=net1",
+    "-blockdev", "driver=null-co,node-name=null0,size=67108864,read-zeroes=on",
+    "-device", "virtio-blk-pci,drive=null0",
+]
+
+[esp.files]
+'hv-test.sh' = "tests/scenarios/root-azurelinux/hv-test.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in root-azurelinux, in the hvctl-raise mode.
+cmdline = "systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec sh /run/hv-esp/hv-test.sh hvctl-raise'\""
+
+[serial]
+com1 = [
+    "hv: test-hvctl: hv raised hv-ctl's 4 entries",
+    "hv: starting the root",
+]
+# Kernel messages only, as in root-azurelinux.
+com2 = [
+    "hvdrv ffff:00:00.0: hv-ctl: 4 MSI-X vectors, entry k aimed at CPU k",
+    "hv-test: ok: multi-user.target is active (system running)",
+    "hv-test: ok: CPUs 0-3 are online",
+    "hv-test: ok: hv-ctl is ffff:00:00.0, whose configuration space reads 256 bytes",
+    "hv-test: ok: hvdrv drives hv-ctl, with BAR0 claimed, memory decoding and bus mastering on",
+    "hv-test: ok: hv-ctl has 4 MSI-X vectors, entry k aimed at CPU k",
+    "hv-test: ok: each of hv-ctl's 4 entries interrupted its CPU",
+    "hv-test: passed",
+]
