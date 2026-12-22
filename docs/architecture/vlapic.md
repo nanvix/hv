@@ -459,10 +459,11 @@ decides before the switch and rewrites the register page from the VP's record.
 
 ### IPIs and kicks
 
-After a completed x2APIC ICR write, DispatchVp delivers its fixed, lowest-priority or NMI interrupt, or its INIT or
-SIPI ([below](#init-and-sipi)), through the sender's directory. An INIT level de-assert delivers nothing, as for the
-root. It returns immediately only when there are sleeping receivers to wake. A final shutdown does not discard their
-wake set; delivery to active receivers alone leaves the sender running.
+After a completed ICR write, an x2APIC one or a store to the xAPIC page, whose destination is the ICR's bits 63:56,
+DispatchVp delivers its fixed, lowest-priority or NMI interrupt, or its INIT or SIPI ([below](#init-and-sipi)),
+through the sender's directory. An INIT level de-assert delivers nothing, as for the root. It returns immediately
+only when there are sleeping receivers to wake. A final shutdown does not discard their wake set; delivery to active
+receivers alone leaves the sender running.
 
 - **Receipt.** A fixed or lowest-priority IPI is edge-triggered at the receiver regardless of the ICR's trigger bit:
   accepting a legal vector sets its IRR bit and clears its TMR bit. A globally disabled vLAPIC ignores fixed and NMI IPIs; the VMM's
@@ -570,8 +571,11 @@ under WHPX, and QEMU's TCG.
      whose direction isn't the fault's, after the partition's other VPs changed its bytes, resumes the VP, which runs
      the instruction again. The vLAPIC serves an aligned 4-byte MOV, and the VP runs on, unless the access ends the
      run as an MSR's does: an IPI that woke receivers, an EOI that the vLAPIC broadcasts, or a slot that holds no APIC
-     side. In the exit model, `route` still returns the fault to the root (`lemma_route`), so T7's refinement of the
-     run takes a served access as `Exit::Apic` ([#2231](https://github.com/nanvix/hv/issues/2231)).
+     side. A fault at the page's offset 0, which is reserved, goes to the VMM, since an access that starts before the
+     page faults there. hv serves only the page's faults, so a guest whose APIC base lies over memory that the
+     partition's nested tables map reaches the memory, not the vLAPIC. In the exit model, `route` still returns the
+     fault to the root (`lemma_route`), so T7's refinement of the run takes a served access as `Exit::Apic`
+     ([#2231](https://github.com/nanvix/hv/issues/2231)).
    - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
      approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the
@@ -677,6 +681,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | AMD's extended APIC registers (840H to 857H) | Not offered: their MSRs raise #GP | The same; the VMM's CPUID clears the extended APIC space |
 | The TPR's sub-class across a save and restore | Lost: the TPR comes back from CR8, its class | The TLFS's state has no TPR; only the class decides dispatch |
 | An xAPIC page access other than a 4-byte load or store at an offset that's a multiple of 16 | Goes to the VMM, as the nested fault that it is | The SDM leaves other sizes and alignments model-specific, and hv-hwspec doesn't model them |
+| A fault at the xAPIC page's offset 0 | Goes to the VMM, as the nested fault that it is | The offset is reserved, and an access that starts before the page faults there, so the VMM's emulator does both halves |
 | A VMM's interrupt whose destination names no VP | Dropped, and counted | It has no receiver |
 | A HLT under RFLAGS.TF | Wakes the VP at once, for the single step's #DB | As KVM does, and hv-spec counts the trap as a delivery that wakes the VP (`delivery_pending`); bare hardware stays halted until an interrupt, then delivers the #DB first, which only a debugger that steps through `hlt` can tell |
 

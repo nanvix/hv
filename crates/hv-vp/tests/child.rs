@@ -1443,6 +1443,100 @@ fn hv_serves_no_xapic_page_fault_of_an_events_delivery_nor_a_spurious_one() {
 }
 
 #[test]
+fn an_ipi_through_a_stage_b_vps_xapic_page_reaches_the_vp_that_it_names() {
+    // MOV DWORD [FEE00310H], 09000000H; MOV DWORD [FEE00300H], 51H: vector 51H to xAPIC ID 9.
+    let code = [
+        0xc7, 0x05, 0x10, 0x03, 0xe0, 0xfe, 0x00, 0x00, 0x00, 0x09, // ICR bits 63:32
+        0xc7, 0x05, 0x00, 0x03, 0xe0, 0xfe, 0x51, 0x00, 0x00, 0x00, // ICR bits 31:0
+    ];
+    let dir = idle(|rec| {
+        rec.apic = true;
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.block.set_reg(Reg::Attributes(Segment::Cs), 0xc09b);
+        rec.block.set_reg(Reg::Limit(Segment::Cs), 0xffff_ffff);
+        rec.block.set_reg(Reg::Rip, 0x100);
+    });
+    add(&dir, 9, |rec| rec.apic = true);
+    let (lock, history) = dir.slot(0, 0).local();
+    store(lock, history, Some(xapic()), Tracked::assume_new());
+    let (lock, history) = dir.slot(0, 9).local();
+    let mut local = Local::power_up(9);
+    assert!(local.vlapic.xapic_write(0xf, 0x1ff).is_some());
+    local.activity = Side::Halted;
+    store(lock, history, Some(local), Tracked::assume_new());
+    let mut ram = vec![0u8; 0x200];
+    ram[0x100..0x100 + code.len()].copy_from_slice(&code);
+    let mut hv = Hv {
+        ram,
+        bus: Some(&dir),
+        ..Hv::default()
+    };
+    let mut cpu = Cpu::new(0, caps());
+    cpu.script([
+        Run::exit(page_fault(0xfee0_0310, true), 0),
+        Run::exit(page_fault(0xfee0_0300, true), 0),
+        Run::exit(IO, 1),
+    ]);
+    let mut binding = Binding { cpu: 0, last: None };
+    let stop = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(stop, Ok(Stop::Interrupted), "the sender ends for the wake");
+    let hold = lock.acquire_read();
+    let pending = hold.borrow().local.as_ref().unwrap().vlapic.pending();
+    hold.release_read();
+    let mut expected = WakeSet::default();
+    expected.0[1] = 1 << 1; // VP 9.
+    assert_eq!((pending, hv.wakes), (Some(0x51), vec![expected]));
+}
+
+#[test]
+fn an_access_that_runs_into_a_stage_b_vps_xapic_page_goes_to_the_vmm() {
+    // MOV DWORD [FEDFFFFEH], 11223344H: its last two bytes are the page's first two, where it
+    // faults.
+    let code = [0xc7, 0x05, 0xfe, 0xff, 0xdf, 0xfe, 0x44, 0x33, 0x22, 0x11];
+    let fault = page_fault(0xfee0_0000, true);
+    let script = [Run::exit(fault, 0), Run::exit(IO, 1)];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&code, script, xapic());
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(fault, 0), 0, true));
+    assert_eq!(rec.block.reg(Reg::Rip), 0x100);
+}
+
+#[test]
+fn a_stage_b_vps_load_from_its_xapic_page_in_64_bit_code_fills_the_whole_register() {
+    // MOV R8D, [FEE00080H] (sign-extended), through 4-level paging that maps linear page 0 to
+    // frame 5000H.
+    let code = [0x44, 0x8b, 0x04, 0x25, 0x80, 0x00, 0xe0, 0xfe];
+    let mut local = xapic();
+    assert!(local.vlapic.xapic_write(0x8, 0x20).is_some());
+    let script = [
+        Run::exit(page_fault(0xfee0_0080, false), 0),
+        Run::exit(IO, 1),
+    ];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&[], script, local);
+    hv.ram = vec![0u8; 0x6000];
+    for (table, entry) in [
+        (0x1000, 0x2003u64),
+        (0x2000, 0x3003),
+        (0x3000, 0x4003),
+        (0x4000, 0x5003),
+    ] {
+        hv.ram[table..table + 8].copy_from_slice(&entry.to_le_bytes());
+    }
+    hv.ram[0x5100..0x5100 + code.len()].copy_from_slice(&code);
+    rec.block.set_reg(Reg::Cr0, 0x8000_0011);
+    rec.block.set_reg(Reg::Cr3, 0x1000);
+    rec.block.set_reg(Reg::Cr4, 0x20);
+    rec.block.set_reg(Reg::Efer, 0xd01);
+    rec.block.set_reg(Reg::Attributes(Segment::Cs), 0xa09b);
+    rec.block.set_reg(Reg::Gpr(8), !0);
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 1, true));
+    assert_eq!(
+        (rec.block.reg(Reg::Gpr(8)), rec.block.reg(Reg::Rip)),
+        (0x20, 0x108),
+        "the load clears R8's upper half"
+    );
+}
+
+#[test]
 fn hv_returns_after_a_run_of_handled_exits() {
     let cpuids = (0..=HANDLED_LIMIT).map(|_| Run::exit(Exit::Cpuid, 2));
     let (mut cpu, mut rec) = child(cpuids);

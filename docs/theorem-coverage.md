@@ -1121,12 +1121,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - For a run that returns the CPU to the root after an exit that hv forwards (`child::forwarded`: the VMM's exits,
     and the external interrupts and NMIs), the run changes only the record's delivery to redo, to the one that the
     exit cut short, or else the one that the entry held back, and its PIC mark: the run states it at that return
-    (`child::Exited`, `child::exited`), from `handle_exit`'s and `keep`'s ensures. `switch::exited` proves that the
-    record then holds the VP as hv-spec's `to_root` leaves it, from the registers that the VP ran to the exit with,
-    the record's own, which `env::run` allows: its view in stage A (`lemma_exited_a`), and in stage B its model with
-    the APIC side and the run page's vector that the run leaves (`lemma_exited_b`). It rests on one premise about
-    the backend (`switch::exited::reports`): its report of the delivery that the exit cut short is hv-spec's
-    (`exit::cut_short`), which hv-vmx's `exits::event` decodes, not yet proven (#2231).
+    (`child::Exited`, `child::exited`), from `handle_exit`'s and `keep`'s ensures. The exception is a stage B VP's
+    access to its xAPIC page that hv serves (`child::page`) and that ends the run, for a receiver that it woke or an
+    EOI that the vLAPIC broadcast: the run returns with the MOV completed, and states no `Exited`, as
+    `child::finish_exit` says. `switch::exited` proves that the record then holds the VP as hv-spec's `to_root`
+    leaves it, from the registers that the VP ran to the exit with, the record's own, which `env::run` allows: its
+    view in stage A (`lemma_exited_a`), and in stage B its model with the APIC side and the run page's vector that the
+    run leaves (`lemma_exited_b`). It rests on one premise about the backend (`switch::exited::reports`): its report
+    of the delivery that the exit cut short is hv-spec's (`exit::cut_short`), which hv-vmx's `exits::event` decodes,
+    not yet proven (#2231).
 - **Open.**
   - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, world-switch (#2231).
     For a stage B VP, it ties stage B's step mappings (T5) to the run: the activity in which hv checks the VP's record

@@ -154,25 +154,28 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
         self.bus.finish_flush()
     }
 
-    /// Sends `icr`, a completed x2APIC ICR of the bus's VP, to the VPs of the bus's partition
+    /// Sends `icr`, a completed ICR of the bus's VP, of its x2APIC interface if `x2apic` and of its
+    /// xAPIC page otherwise, to the VPs of the bus's partition
     /// (`Directory::send_ipi`): the receivers that it woke, if any, and the send's trace. `last`
     /// takes the last entry of the VP's side that the send's holds found or wrote, if it held the
     /// side: the scan reads every VP's, and a delivery that names the sender writes its own.
-    pub fn send_ipi(&self, icr: u64, last: &mut Tracked<Option<LocalHistory::history>>) -> (r: (
-        Option<WakeSet>,
-        Ghost<Trace>,
-    ))
+    pub fn send_ipi(
+        &self,
+        icr: u64,
+        x2apic: bool,
+        last: &mut Tracked<Option<LocalHistory::history>>,
+    ) -> (r: (Option<WakeSet>, Ghost<Trace>))
         requires
             self.of_side(old(last)@),
         ensures
-            self@.directory().sent(self@.partition(), self@.vp(), icr, true, reported(r.0), r.1@),
+            self@.directory().sent(self@.partition(), self@.vp(), icr, x2apic, reported(r.0), r.1@),
             r.0 is Some <==> reported(r.0).contains(true),
             self.of_side(final(last)@),
     {
         proof {
             use_type_invariant(self);
         }
-        let (wake, trace, Tracked(own)) = self.bus.send_ipi(icr);
+        let (wake, trace, Tracked(own)) = self.bus.send_ipi(icr, x2apic);
         let Tracked(before) = *last;
         let tracked next = if own is Some {
             own

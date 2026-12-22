@@ -64,7 +64,8 @@ fn code_mode<B: ControlBlock>(block: &B) -> (m: Mode)
 /// - a MOV whose direction isn't the exit's resumes the VP, which runs the instruction again: the
 ///   partition's other VPs changed its bytes since the exit;
 /// - bytes that encode no MOV that the decoder knows, and a MOV other than an aligned 4-byte one,
-///   which hv-hwspec doesn't model, return None, with the VP as it was: the VMM takes the access
+///   which hv-hwspec doesn't model, or one that faults at the page's reserved offset 0, as one that
+///   starts before the page does, return None, with the VP as it was: the VMM takes the access
 ///   (docs/architecture/vlapic.md, "Edge cases");
 /// - and the vLAPIC serves the others (`vlapic_access`), with the MOV's register or immediate, and
 ///   the VP runs on, or the run ends as `handle_exit` ends it after an access to the vLAPIC: for
@@ -158,7 +159,9 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
         return Some(None);
     }
-    if size != 4 || !gpa.is_multiple_of(16) {
+    // An access that starts before the page faults at its offset 0, which is reserved.
+
+    if size != 4 || !gpa.is_multiple_of(16) || gpa.is_multiple_of(4096) {
         return None;
     }
     let page = if load {

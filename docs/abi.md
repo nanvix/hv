@@ -540,6 +540,11 @@ no kick call.
   x2APIC registers (800h to BFFh, the range that hv-hwspec's model gives them) go to the VP's vLAPIC, and never exit
   to the VMM. They aren't handleable MSRs, so no MSR policy names them. A MOV to or from CR8 sets or reads the
   vLAPIC's task-priority class.
+- **The xAPIC page.** In xAPIC mode, a child's aligned 4-byte MOV to or from a register of its APIC page, which the
+  VMM leaves unmapped, goes to the VP's vLAPIC too: hv completes it, and sends no `UNMAPPED_GPA`, though the EOI of a
+  level-triggered vector still reaches the VMM as `X64_APIC_EOI`. The page's other accesses, other instructions and
+  sizes among them, still arrive as `UNMAPPED_GPA`. hv serves only the page's faults, so a child whose APIC base lies
+  over memory that the VMM mapped reaches the memory.
 - **Halts.** hv completes a child's `HLT`, and sends no `X64_HALT`. Once it expired a timer that's due, it enters
   the VP again if the VP has an event that it can take, a PIC vector in the run page's injection and a delivery that
   its registers hold among them.

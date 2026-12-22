@@ -724,7 +724,10 @@ pub proof fn yielded<B: ControlBlock>(late: Late<B>)
 
 /// hv forwards exit `e`, which disposition `d` routes, to the root without changing the VP's state
 /// but its delivery to redo (`keep`): `d` returns the CPU to the root, and `e` is no HLT, which hv
-/// completes, and no triple fault or unsupported exit, which shut the VP down.
+/// completes, and no triple fault or unsupported exit, which shut the VP down. A stage B VP's
+/// access to its xAPIC page is one too, since `d` returns it to the root, but hv may serve it
+/// (`page::page_exit`): the run then returns to the root with the MOV completed if the access woke
+/// a receiver or the vLAPIC broadcast an EOI, so `finish_exit` states no `exited` there.
 pub open spec fn forwarded(d: Disposition, e: Exit) -> bool {
     &&& d is ToRoot
     &&& !(e is Hlt || e is TripleFault || e is Unsupported)
@@ -937,9 +940,10 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         self.directory.slot(self.partition, self.vp as u64).local()
     }
 
-    /// Sends `icr`, the sender's completed x2APIC ICR, within its partition (`HeldBus::send_ipi`),
-    /// with the last entry of the sender's side that the send's holds found or wrote, if any.
-    fn send_ipi(&self, icr: u64) -> (r: (
+    /// Sends `icr`, the sender's completed ICR, of its x2APIC interface if `x2apic` and of its
+    /// xAPIC page otherwise, within its partition (`HeldBus::send_ipi`), with the last entry of the
+    /// sender's side that the send's holds found or wrote, if any.
+    fn send_ipi(&self, icr: u64, x2apic: bool) -> (r: (
         Option<WakeSet>,
         Ghost<Trace>,
         Tracked<Option<LocalHistory::history>>,
@@ -951,7 +955,7 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
                 self.partition(),
                 self.vp(),
                 icr,
-                true,
+                x2apic,
                 crate::directory::ipi::spec::reported(r.0),
                 r.1@,
             ),
@@ -961,7 +965,7 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
                 self.vp() as nat,
             ),
     {
-        self.directory.send_ipi(self.partition, self.vp, self.cpu, icr, true, self.kicks)
+        self.directory.send_ipi(self.partition, self.vp, self.cpu, icr, x2apic, self.kicks)
     }
 
     /// Reads and clears the sender's stale mark (`HeldBus::take_stale`).
@@ -2018,7 +2022,7 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
 /// a slot that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't claim
 /// (`Outcome::Unclaimed`), leave the VP as it was. A ready block stays ready. It then states what
 /// it served, for the proofs (`accessed`), and `last` takes the hold's last entry. A completed
-/// x2APIC ICR is sent on the same bus, the dispatch's, within its partition, after the sender's
+/// ICR, an xAPIC one for a store to the page and an x2APIC one otherwise, is sent on the same bus, the dispatch's, within its partition, after the sender's
 /// lock is free, and `last` then takes the send's last entry of the sender's side, if the send held
 /// it (`HeldBus::send_ipi`).
 #[allow(clippy::too_many_arguments, reason = "the VP, its bus, the access and its MOV, and its ghost state")]
@@ -2056,7 +2060,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         ),
         !(r.0 is Read || r.0 is Written) ==> *final(rec) == *old(rec),
         forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
-        bus@.routed(r.0, r.1, r.2@),
+        bus@.routed(r.0, !(access is PageWrite), r.1, r.2@),
         r.1 matches Some(w) ==> bits(w).contains(true),
         bus.of_side(final(last)@),
 {
@@ -2120,7 +2124,8 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     }
     *last = Tracked(Some(entries.1));
     if let Outcome::Written(Effect::Ipi(icr)) = o {
-        let (wake, Ghost(trace)) = bus.send_ipi(icr, last);
+        let x2apic = !matches!(access, Access::PageWrite(_));
+        let (wake, Ghost(trace)) = bus.send_ipi(icr, x2apic, last);
         (o, wake, Ghost(Some(trace)))
     } else {
         (o, None, Ghost(None))
@@ -3096,6 +3101,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
     } else {
         None
     };
+    let ghost forwards = page is None;
     let r = match page {
         Some(r) => r,
         None => handle_exit(
@@ -3117,7 +3123,9 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
     let pic = pic.handled(held, info.interrupted, rec.redo);
     rec.redo_pic = pic.carried.is_some();
     proof {
-        if forwarded(disposition, info.exit) && (r matches Some((_, false))) {
+        if forwarded(disposition, info.exit) && (forwards && r is Some || (r matches Some(
+            (_, false),
+        ))) {
             lemma_redone(ran, handled, *rec, info, held);
             exited(Exited { ran, rec: *rec, info, held });
         }
