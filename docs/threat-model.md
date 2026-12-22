@@ -76,7 +76,8 @@ flowchart LR
   microcode are trustworthy.
 - VT-d units on a processor that isn't Intel's are emulated, as QEMU's are, and read hv's tables coherently, through
   the host's caches: the order of CLFLUSH that hv relies on for units that don't snoop is Intel's
-  ([boot](architecture/boot.md#amd-vi-first)).
+  ([boot](architecture/boot.md#amd-vi-first)). hv starts on such a processor only with the development-only
+  `unsafe_unlocked_platform`.
 - No device sends an AMD IOMMU a request with a PASID TLP prefix behind another TLP prefix. AMD's IOMMU specification
   leaves undefined what the IOMMU does with one (48882 §2.2.7.7), so `hv-hwspec`'s `amdvi` model leaves such requests
   out, and AMD-Vi's DMA isolation (T2, T3, and T4 on AMD's IOMMUs) assumes that no device sends one. A request whose
