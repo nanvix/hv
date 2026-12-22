@@ -3205,6 +3205,51 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     Some(info)
 }
 
+/// Ends the run if its entry ran nothing of the child's VP of record `rec`, as exit `info` says, and
+/// returns why: hv's own return for an entry that the gate held back, which never left hv, or hv's
+/// stop for a machine check that failed the entry. The delivery to redo is then the entry's
+/// (`keep`, with `last`): the one that came back as interrupted, or else the held one, `held`, the
+/// PIC's if the entry carried its vector (`carried`, `Pic::carried`). For an entry that ran the VP,
+/// it returns None and leaves the record as it was. The host learns of every exit but the gate's
+/// (`Host::exited`). Its own function, so that `run`'s loop proves its ensures once for both
+/// (#2746).
+#[verifier::spinoff_prover]
+fn ran_nothing<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    info: &ExitInfo,
+    held: Option<Injection>,
+    carried: Option<u8>,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+) -> (r: Option<Stop>)
+    requires
+        bus.of_side(old(last)@),
+    ensures
+        *final(rec) == (Record {
+            redo: final(rec).redo,
+            redo_pic: final(rec).redo_pic,
+            ..*old(rec)
+        }),
+        r is None ==> *final(rec) == *old(rec),
+        bus.of_side(final(last)@),
+{
+    let stop = if let Exit::Gated = info.exit {
+        Stop::Interrupted
+    } else {
+        host.exited(info);
+        if let Exit::MachineCheck { entry: true } = info.exit {
+            // A machine check that failed the entry ran nothing either, and it stops hv.
+            Stop::MachineCheck
+        } else {
+            return None;
+        }
+    };
+    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+    rec.redo_pic = carried.is_some();
+    Some(stop)
+}
+
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, whether
 /// an entry ran the VP at all, which a closing partition, a block that fails the entry checks, a VP
@@ -3371,17 +3416,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         };
         // An entry that ran nothing displaces nothing: its injection comes back as interrupted
         // (`Processor::enter`), so the delivery to redo is the entry's, and `pic` stays as it is.
-        if let Exit::Gated = info.exit {
-            rec.redo = keep(host, bus, rec.apic, pic.carried, info.interrupted, held, last);
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::Interrupted, handled, entered, pic.left, None);
-        }
-        host.exited(&info);
-        if let Exit::MachineCheck { entry: true } = info.exit {
-            // A machine check that failed the entry ran nothing either, and it stops hv.
-            rec.redo = keep(host, bus, rec.apic, pic.carried, info.interrupted, held, last);
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::MachineCheck, handled, entered, pic.left, None);
+        if let Some(stop) = ran_nothing(rec, host, bus, &info, held, pic.carried, last) {
+            return (stop, handled, entered, pic.left, None);
         }
         entered = true;
         // A stage B VP's VMM asks for the interrupt window only for its PIC, which goes ahead of
