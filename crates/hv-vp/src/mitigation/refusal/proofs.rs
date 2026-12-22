@@ -1,0 +1,38 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What hv's start without its override gives the mitigations gate (`mitigation::proofs`).
+
+use vstd::prelude::*;
+
+use hv_hwspec::svm::predict::*;
+
+use super::super::proofs::lemma_gaps;
+use super::super::spec::*;
+use super::super::*;
+
+verus! {
+
+/// **Where hv starts.** On an AMD CPU that hv doesn't refuse (`Enumerated::missing`), above v0's
+/// floor, the premises of the gate's claims about what the CPU has all hold (`lemma_gaps`), but for
+/// TSA's on family 19h, which never says whether its microcode has the fix: Automatic IBRS or IBRS;
+/// IBPB, which drops the predicted types of branches where SRSO affects the CPU, and the return
+/// predictions under ERAPS; VERW that clears what TSA reads; and a dispatch-serializing LFENCE.
+pub proof fn lemma_started(cpu: PredCpu, e: Enumerated, m: Mitigations, value: SpecCtrl)
+    requires
+        runs(cpu, e, m),
+        chosen(e, m),
+        !e.below_floor(),
+        e.missing(value) is None,
+    ensures
+        value.msr && value.ibrs || e.leaf8000_0021_eax & AMD_AUTO_IBRS != 0 && e.auto_ibrs_set,
+        e.leaf8000_0008_ebx & AMD_IBPB != 0,
+        e.srso() ==> e.ibpb_brtype(),
+        e.leaf8000_0021_eax & AMD_ERAPS != 0 ==> e.leaf8000_0008_ebx & AMD_IBPB_RET != 0,
+        e.tsa() ==> e.family() == 0x19 || e.leaf8000_0021_eax & AMD_VERW_CLEAR != 0,
+        lfence_serializes(cpu),
+{
+    lemma_gaps(cpu, e, m, value);
+}
+
+} // verus!
