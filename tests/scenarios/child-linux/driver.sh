@@ -401,7 +401,9 @@ for name in "${children[@]}"; do
     # The child sleeps between its kernel's line and its checks' first line, and only its clockevent
     # wakes it. The two lines' times are the root's, which don't depend on the child's own clock, but
     # they're when each line reached the journal, after a delay of its own, which load stretches. So
-    # a sleep that looks up to a second short passes.
+    # a sleep may look up to a second short, and up to twice its length: a child's clock that runs
+    # fast shortens one, and a late timer stretches it. On the KVM lane's Intel jobs, children-4x's
+    # 5 s holds took 5.2 to 6.1 s.
     if [[ -n $hold ]]; then
         from=$(seen_at "$name" "hv-minimal: kernel ") ||
             fail "can't tell when $name began to sleep: $(last "$name")"
@@ -409,6 +411,8 @@ for name in "${children[@]}"; do
             fail "can't tell when $name woke: $(last "$name")"
         ((to - from >= (hold - 1) * 1000000)) ||
             fail "$name slept $hold s in only $(secs $((to - from))) s of the root's time"
+        ((to - from <= 2 * hold * 1000000)) ||
+            fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
     fi
     say "$name is up${powers_off:+, and powered off}"

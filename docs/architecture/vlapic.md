@@ -531,10 +531,10 @@ under WHPX, and QEMU's TCG.
    reset, as `hvctl`'s UEFI boots do, starts in x2APIC mode: `virt_hv` sets hv's `ApicBase` from that topology
    (#2686). Another starts in xAPIC mode, as `hvctl`'s direct boots do. Linux keeps or enters x2APIC mode only
    where something vouches for it without interrupt remapping, as the HV#1 interface does: without HV#1, Linux
-   turns x2APIC off again, so a Linux child without it needs the xAPIC page, which hv serves (below, #2066). So Linux
-   children need no HV#1 in stage B: `child-linux-stageb` runs one without it, which ticks on the APIC's own timer,
-   and `svm-child-linux-stageb` does so under SVM (#2688). An access to the page that hv leaves to the VMM goes to
-   OpenVMM's own APIC, which stage B leaves idle (#2686).
+   turns x2APIC off again, so a Linux child without it needs the xAPIC page, which hv serves (below, #2066). So a
+   Linux child needs no HV#1 for its APIC in stage B: `child-linux-stageb` runs one without it, on one VP, which
+   ticks on the APIC's own timer, and `svm-child-linux-stageb` does so under SVM (#2688). An access to the page that
+   hv leaves to the VMM goes to OpenVMM's own APIC, which stage B leaves idle (#2686).
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`, as are the page's step in hv-spec's exit
    model, hv-vp's service of a page access from the VP's vLAPIC (`apic::access`), and its fetch of a child's
    instruction under either backend (`child::fetch`), and the run's handling of the page's exits (`child::page`,

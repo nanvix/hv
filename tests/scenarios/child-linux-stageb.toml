@@ -9,8 +9,8 @@
 #
 # Without HV#1 or interrupt remapping, Linux keeps its APIC in xAPIC mode, so its accesses go through
 # the APIC's page, which hv serves (#2066): the TPR, the LVT timer and each EOI among them, but no
-# IPI, which one CPU doesn't send. It ticks on the APIC's TSC-deadline timer, the only timer mode of
-# hv's local APICs. The child sleeps 5 s on it (`hv_minimal.hold`), which the driver times on the
+# IPI, which this child doesn't send. It ticks on the APIC's TSC-deadline timer, the only timer mode
+# of hv's local APICs. The child sleeps 5 s on it (`hv_minimal.hold`), which the driver times on the
 # root's clock, and its init then checks that its clockevent device is that timer, lapic-deadline
 # (`hv_minimal.stageb`, docs/linux-images.md). A child whose accesses to the page don't reach hv's
 # local APIC loses its tick once Linux moves it there, so it's never up.
