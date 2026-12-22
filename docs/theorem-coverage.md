@@ -1166,13 +1166,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     APIC side and the run page's vector after the `Untake` steps of the deliveries that a raised or reflected
     exception displaced (`lemma_served_b`). It rests on a premise about the registers: the record's are the ones
     that hv-spec's `exit::handled_effect`, which hv-spec leaves opaque, gives (#2232). No such exit ends the run for
-    the VMM (`Handled::Vmm`): `handle_exit` proves that a served exit returns no `Stop::Exit`, since the child's
-    block lets it make only the exits that its record's invariant allows (`record::spec::child_exits`: hv's exact
-    masks of CR0 and CR4, CR4's shadow 0, and the children's filter, `switch::children_filter`), and `route` has hv
-    handle only an MSR that a policy can hold or that the vLAPIC takes (`child::handles`, `child::vmm`). It rests on
-    the glue's `Host::covered` and `Host::handle`, whose `ensures` say that the host covers only such MSRs and leaves
-    none of the exits that it handles itself to the VMM (`child::spec::handleable`, `host_handles`,
-    [TRUSTED.md](TRUSTED.md)).
+    the VMM (`Handled::Vmm`): `handle_exit` proves that a served exit (`child::serves_itself`) returns no
+    `Stop::Exit`, since the child's block lets it make only the exits that its record's invariant allows
+    (`record::spec::child_exits`: hv's exact masks of CR0 and CR4, CR4's shadow 0, and the children's filter,
+    `switch::children_filter`), and `route` has hv handle only an MSR that a policy can hold or that the vLAPIC takes
+    (`child::handles`, `child::vmm`). It rests on the glue's `Host::covered` and `Host::handle`, whose `ensures` say
+    that the host covers only such MSRs and leaves none of the exits that it handles itself to the VMM
+    (`child::spec::handleable`, `host_handles`, [TRUSTED.md](TRUSTED.md)), and on its `Blocks::fresh`, whose
+    `ensures` gives every child's block the children's filter.
   - For a reflected exception that shuts the VP down (`Reflection::Shutdown`: a #DF, or a #MC on top of a #MC, in
     the delivery that the exit cut short), the run takes two of the model's steps for the one exit, as hv-virt's
     `exit::spec::yielded` does: `exit::handled`, and then `to_root` for `Exit::TripleFault` with a report of its own

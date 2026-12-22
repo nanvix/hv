@@ -211,7 +211,7 @@ fn cr_accesses_exit_where_hv_owns_bits() {
     assert_eq!(decode(&mov_cr8, &block).exit, exit);
 }
 
-/// The exit that `raw` reports for `block`, once `confirm_cr` checked an access to CR0 or CR4.
+/// The exit that `raw` reports for `block`, once `confirm_cr` checked a control-register access.
 fn confirmed(raw: run::Exit, block: &Block) -> Exit {
     confirm_cr(decode(&raw, block), block).exit
 }
@@ -258,6 +258,22 @@ fn cr_accesses_exit_only_as_the_interface_says() {
         op: CrOp::Clts,
     };
     assert_eq!(confirmed(raw(28, 0x20), &block), clts);
+    // With both CR8 exits on, MOVs to and from CR8 pass, and an LMSW or CLTS that names CR8, which
+    // `decode` reports as such, is refused.
+    block.vmcs.checked.controls.proc1 |= 0x18_0000;
+    let cr8 = |op| Exit::CrAccess { cr: 8, op };
+    assert_eq!(
+        confirmed(raw(28, 0x108), &block),
+        cr8(CrOp::Write { gpr: 1 })
+    );
+    assert_eq!(
+        confirmed(raw(28, 0x118), &block),
+        cr8(CrOp::Read { gpr: 1 })
+    );
+    for (qualification, op) in [(0x28, CrOp::Clts), (0x9_0038, CrOp::Lmsw { source: 9 })] {
+        assert_eq!(decode(&raw(28, qualification), &block).exit, cr8(op));
+        assert_eq!(confirmed(raw(28, qualification), &block), unsupported);
+    }
     // Other exits pass through.
     assert_eq!(confirmed(raw(10, 0), &block), Exit::Cpuid);
 }
