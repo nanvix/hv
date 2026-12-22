@@ -460,7 +460,7 @@ sequenceDiagram
     H->>C: enter, injecting the vector or with it in service
     Note over C: the handler's EOI exchanges apic_assist with 0, finds bit 0 set, and skips the WRMSR
     C->>H: the next exit, for any reason
-    H->>H: walk again, and read apic_assist
+    H->>H: read apic_assist in the frame that the arm found
     alt the guest cleared bit 0
         H->>H: the vLAPIC's EOI, as an EOI write
     else bit 0 is still set
@@ -474,14 +474,25 @@ sequenceDiagram
   is the IRR's only vector and the ISR is empty, or the IRR is empty and the EOI would end the ISR's highest vector.
   That vector's TMR bit must be clear, so its EOI broadcasts nothing.
 - **When hv settles.** hv settles at every exit of a run that it armed. It does so after a displaced delivery goes
-  back to the IRR, and before anything else reads or writes the vLAPIC. A dispatch never returns to the root with
-  lazy EOI armed.
-- **The EOI is the vLAPIC's.** If the guest cleared the bit, hv performs exactly the vLAPIC's EOI, whatever its state
-  is then. A guest that clears the bit without taking the interrupt gets what a stray EOI write gets, and no more.
-- **Reaching the page** ([question 8](#design-questions)). Each arm and settle walks the child's nested tables
-  under `shootdown::withheld`, as the flush reads its input page (`read_input`). The walk takes the page only where
-  they map it writable, write-back, to the root's RAM. Where the walk finds no such page, hv doesn't arm. At a
-  settle, it then takes the guest's EOI as lost with its page, and sends no EOI.
+  back to the IRR, before anything else reads or writes the vLAPIC, and before the CPU acks a shootdown's kick. A
+  dispatch never returns to the root with lazy EOI armed.
+- **The EOI is the vLAPIC's, without a broadcast** ([question 13](#design-questions)). If the guest cleared the
+  bit, hv ends the armed vector as the vLAPIC's EOI does. A level-triggered interrupt that the VMM asserts during the
+  run can set that vector's TMR bit (hv-vlapic's `receive`), but hv still sends no broadcast. The guest can't read
+  its vLAPIC without an exit, so its EOI may be taken as coming before that assertion. The level-triggered
+  interrupt's own EOI broadcasts later. A guest that clears the bit without taking the interrupt gets what a stray
+  EOI write gets, and no more.
+- **Reaching the page** ([question 8](#design-questions)). The arm walks the child's nested tables under
+  `shootdown::withheld`, as the flush reads its input page (`read_input`), once the entry has published the
+  partition. The walk takes the page only where the tables map it writable, write-back, to the root's RAM. Where it
+  finds no such page, hv doesn't arm. The settle reads and clears `apic_assist` in the frame that the arm found,
+  without a second walk. An unmap or a rights change during the run, such as a VMM's write protection for dirty-page
+  tracking, can hide the page from a second walk after the guest skipped its WRMSR, and losing that EOI would leave
+  the vector in service. The arm's frame stays usable: an unmap hands a frame back to the root, and the root unpins
+  it, only once every CPU that publishes the partition has acked. This CPU acks only after it settles, so the settle
+  is ordered before the change, as the guest's own accesses through translations that it still caches are. If a
+  kick comes between the arm and the entry, hv settles before it acks, with the bit still set, and arms again with
+  a new walk.
 
 #### The model
 
@@ -504,19 +515,21 @@ hv-spec gets the fast path as it got fast paths 3 to 5 ([verification](verificat
   stores, and the model's state doesn't hold the page.
 - **Lazy EOI.** It is two steps of the run ([question 9](#design-questions)):
   - an `arm` at an entry, which `lazy_eoi_allowed` permits by the rule above;
-  - a `settle` at the next exit, which carries the bit that hv read, or none where the walk found no page. The bit is
-    an input, as the host's TSC is at a reference-time read, so the model assumes nothing about guest memory. A
-    `settle` that finds the bit cleared is `apic_allows`'s EOI write.
+  - a `settle` at the next exit, or at a kick before the entry, which carries the bit that hv read in the arm's
+    frame. The bit is an input, as the host's TSC is at a reference-time read, so the model assumes nothing about
+    guest memory. A `settle` that finds the bit cleared ends the vector that the arm recorded, as `apic_allows`'s EOI
+    write does, but without a broadcast.
 
-  The VP's model state gains an armed flag, which an idle VP never has set.
+  The VP's model state gains an armed flag and the armed vector, which an idle VP never has set.
 - **The register.** `HvRegisterVpAssistPage` joins the register calls' model, with the enable's check.
 
 #### What hv proves
 
 - **T1 and T10.** hv reads and writes the assist page only through the child's own nested mappings, writable and
   write-back, to the root's RAM. So it reaches only frames that the child owns or shares with the root. That holds for
-  the enable's check and for each arm's and settle's walk. A trusted 4-byte store logs each store in ghost evidence,
-  as the pages' 8-byte store does.
+  the enable's check and for each arm's walk. The settle stores to the arm's frame, which the shootdown protocol
+  keeps the child's until this CPU acks. A trusted 4-byte store logs each store in ghost evidence, as the pages'
+  8-byte store does.
 - **T5.** The synthetic ICR sends through the vLAPIC's ICR path, so its targets are the partition's VPs. Lazy EOI
   acts only on the VP's own vLAPIC.
 - **T6.** The register stays with its VP, and the armed flag never outlives a dispatch. hv's choices depend on the
@@ -540,7 +553,8 @@ As for fast path 5 (#2457):
 6. **Lazy EOI's arm and settle.**
 7. **On.** Discovery reports bit 6 ([question 12](#design-questions)).
 8. **Tests** ([question 10](#design-questions)): a root-payloads case whose child takes the fast path, as fast path
-   5's `child_mtrr` case does.
+   5's `child_mtrr` case does. It also unmaps the assist page while lazy EOI is armed, and asserts a level-triggered
+   interrupt of the armed vector during a run.
 9. **The fork's opt-in.** OpenVMM opts a stage B HV#1 child into fast path 6 where discovery reports it. Its leaves
    then offer and recommend the APIC MSRs, and it saves and restores `HvRegisterVpAssistPage` per VP rather than
    `hv1`'s copy. This pins the fork in hv. `child-linux-hv1` in stage B then checks that Linux logs its enlightened
@@ -576,10 +590,13 @@ Each question lists options, with a recommendation; the owner decides.
 7. **What an enable writes.** (a) 0 to `apic_assist` only. (b) Zeros over the whole page, as `hv1`'s first enable
    leaves it. (c) Nothing. *Recommended: (a).* A stale bit would cost an EOI, and the page's other fields belong to
    features that hv doesn't offer. Linux zeroes the page itself.
-8. **Reaching the page at each run.** (a) Walk the child's tables under `shootdown::withheld`, as the flush reads
-   its input. (b) Take the partition's mapping lock, as the pages' writers do. (c) Keep the frame from the enable,
-   and drop it in the unmap protocol. *Recommended: (a).* It needs no partition-wide lock at each entry, and reuses
-   a proved walk. With it, an unreachable page means no arm, and no EOI at a settle.
+8. **Reaching the page at each run.** (a) Walk the child's tables under `shootdown::withheld` at the arm, as the
+   flush reads its input, and settle in the arm's frame before the CPU acks a shootdown's kick. (b) Walk again at
+   the settle, and take an unreachable page as a lost EOI, which leaves the vector in service if the guest had
+   cleared the bit. (c) Walk again at the settle, and take an unreachable page as an EOI, which ends a vector early
+   if the guest hadn't. (d) Keep the frame from the enable, and drop it in the unmap protocol. *Recommended: (a).* It
+   needs no partition-wide lock, never loses or invents an EOI, and reuses a proved walk. It does order the ack
+   after the settle, which the shootdown's proofs must then carry.
 9. **Lazy EOI's model.** (a) Two steps of the run, `arm` and `settle`, with an armed flag in the VP's model state.
    (b) Folded into every exit step's effect. *Recommended: (a).* It leaves the existing exits' lemmas, and their
    rlimit margins, alone.
@@ -599,6 +616,12 @@ Each question lists options, with a recommendation; the owner decides.
 12. **Where discovery's bit goes.** (a) As for fast path 5: on, then the tests and the fork's opt-in, since
     `SetMsrPolicy` refuses a fast path that discovery doesn't report. (b) Last, as #2405 lists it, with the tests
     and the opt-in first, behind a switch for tests only. *Recommended: (a),* which needs no new switch.
+13. **A level-triggered assertion during an armed run.** The VMM can assert a level-triggered interrupt of the
+    armed vector during the run, which sets its TMR bit. (a) The settle's EOI ends the vector without a broadcast,
+    taking the guest's EOI as coming before the assertion; the level-triggered interrupt's own EOI broadcasts later.
+    (b) The settle broadcasts as the vLAPIC's EOI would then, and reports `X64_APIC_EOI` before the next entry,
+    which needs a pending broadcast saved with the VP. *Recommended: (a).* The guest can't observe the order without
+    an exit, and (a) adds no VP state.
 
 ### The other fast paths
 
