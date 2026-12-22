@@ -8,7 +8,8 @@
 # PARTUUID from the NVMe disk, and boots to multi-user.target. Then root-azurelinux/hv-test.sh, from
 # hv's ESP, checks what the root sees: no failed unit; every CPU online; no DMAR and no ACPI table
 # with a bad checksum; hv-ctl, which the root's ACPI view presents, enumerated, with its
-# configuration space readable through hv's emulation; the virtio and e1000e NICs (on QEMU's user
+# configuration space readable through hv's emulation, and bound to hvdrv, which claims its BAR0 and
+# turns on its memory decoding and bus mastering; the virtio and e1000e NICs (on QEMU's user
 # networking), the virtio disk (a null block device), and the NVMe root disk working; hv's memory
 # reserved; and each CPU taken offline and brought back, which hv sees as INIT and SIPI. It ends the
 # run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") when a check fails.
@@ -59,6 +60,7 @@ com2 = [
     "hv-test: ok: CPUs 0-3 are online",
     "hv-test: ok: no DMAR, no bad ACPI checksum, ACPI tables reserved",
     "hv-test: ok: hv-ctl is ffff:00:00.0, whose configuration space reads 256 bytes",
+    "hv-test: ok: hvdrv drives hv-ctl, with BAR0 claimed, memory decoding and bus mastering on",
     "hv-test: ok: the virtio disk reads",
     "hv-test: ok: hv's pool is reserved",
     "hv-test: ok: CPU offline and online",
