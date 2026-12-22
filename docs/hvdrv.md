@@ -131,14 +131,14 @@ at a time.
 |---|---|---|---|
 | `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version, the features that hvdrv serves too (stage B's `APIC` at most), the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
 | `GET_INFO_EX` | `InfoEx` | From version 1: what the discovery leaves report beyond `Info`: the enlightenment fast paths that hv has (`fast_paths`, hv-abi's `FastPaths`; 0 from an hv whose leaves end before theirs) | None |
-| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup, in stage B with hv-abi's `FLAG_APIC` when `GET_INFO`'s features have `APIC`; beyond hv's partition cap, fails with `ENOSPC`, and while any core has two threads online, with `EPERM` unless the calling thread has a core-scheduling cookie that no other partition has | `CreatePartition` |
+| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup, in stage B with hv-abi's `FLAG_APIC` when `GET_INFO`'s features have `APIC`; beyond hv's partition cap, fails with `ENOSPC`, and while any core has two threads online, with `EPERM` unless the calling thread has a core-scheduling cookie that no other partition has, and Linux pairs each core's threads | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
 | `MAP_GPA` | `MapGpa` | Pins memory of the caller's, and maps it into the partition | `MapGpaPages` |
 | `UNMAP_GPA` | `UnmapGpa` | Unmaps the mappings inside a range, and unpins their memory | `UnmapGpaPages` |
 | `CREATE_VP` | `CreateVp` | Creates a VP and its run page, and returns the run page's `mmap` offset | `CreateVp` |
 | `DELETE_VP` | `Vp` | Deletes a VP that isn't running | `DeleteVp` |
-| `RUN_VP` | `Vp` | Runs the VP until it exits to the VMM, or `immediate_exit` or a signal stops it; while any core has two threads online, only on a thread with the partition's cookie (`EPERM`) | `DispatchVp` |
+| `RUN_VP` | `Vp` | Runs the VP until it exits to the VMM, or `immediate_exit` or a signal stops it; while any core has two threads online, only on a thread with the partition's cookie, and only if Linux pairs each core's threads (`EPERM`) | `DispatchVp` |
 | `GET_VP_STATE`, `SET_VP_STATE` | `VpState` | Copies a VP's state, such as its XSAVE state, from or to the caller's buffer | `GetVpState`, `SetVpState` |
 | `HVCALL` | `Hvcall` | Makes a hypercall from a short list, with an input that the caller encodes | One of `HVCALLS` |
 
@@ -256,6 +256,14 @@ refuses a partition, since CPUs may have gone offline. It logs each change, with
 kernel's `sched_smt_active()` wouldn't do, since Linux turns it on only once two threads are in each other's sibling
 masks. With hv's SMT off, hv shows the root one thread per core, and none of this applies.
 
+Core scheduling goes by the same sibling masks, and Linux builds those from more than the topology that CPUID gives.
+It leaves two threads of a core out of each other's masks (`thread_siblings_list`) where the firmware's SRAT puts them
+on different NUMA nodes, or, on processors with AMD's TOPOEXT, where their node or last-level-cache IDs differ, and
+runs threads with different cookies on them at once. So while two online threads of a core aren't in each other's
+masks, `CREATE_PARTITION` and `RUN_VP` fail with `EPERM` whatever cookie the thread has, for every partition, also for
+VPs that already run, and hvdrv logs an error that names the two CPUs. With one of the two offline, partitions run
+again once a `CREATE_PARTITION` has looked at the CPUs, as above.
+
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID, MSR, and hypercall policies, the log, and
 counters).
@@ -281,7 +289,7 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
 
 | errno | Cause |
 |---|---|
-| `EPERM` | `open` without `CAP_SYS_ADMIN`; while any core has two threads online, `CREATE_PARTITION` on a thread without a core-scheduling cookie, or with another partition's, and `RUN_VP` on a thread without the partition's |
+| `EPERM` | `open` without `CAP_SYS_ADMIN`; while any core has two threads online, `CREATE_PARTITION` on a thread without a core-scheduling cookie, or with another partition's, `RUN_VP` on a thread without the partition's, and both while Linux doesn't pair a core's threads |
 | `ENOTTY` | An unknown ioctl, including a known one with another size |
 | `EINVAL` | A malformed argument (a reserved field, alignment, a size), a call outside `HVCALLS`, or `INVALID_PARAMETER`, `UNKNOWN_PROPERTY`, `PROPERTY_VALUE_OUT_OF_RANGE`, `INVALID_VP_INDEX`, `INVALID_REGISTER_VALUE`, `UNKNOWN_REGISTER_NAME`, and the CPUID validation errors |
 | `ENOENT` | A partition or VP that isn't the file's, or `INVALID_PARTITION_ID` |
@@ -315,7 +323,9 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
   has given that partition's number again, and take the cookie once that partition is gone; run a VP on a thread with
   the partition's cookie until another thread changes it, and not on one without a cookie, or with another; and, with
   the siblings offline, run a partition without a cookie until they come back. The last case takes the siblings offline
-  and back.
+  and back. `hvdrv-test unpaired [--fake]` has the case for a root where Linux doesn't pair one core's threads, such as
+  QEMU's with a `-numa cpu` option for each thread that puts two of a core on different nodes: a thread with a cookie
+  gets no partition, and with one of the two CPUs offline, it gets one that runs until the CPU is back.
 - **The run-loop stress test** (`hvdrv-test stress [--fake] [--no-hotplug] [--pin] [seconds]`, `tests/user/stress.rs`)
   runs a VP on each CPU of its affinity mask, each on its own thread, for 60 seconds or `seconds`, while signals hit
   the threads every millisecond, migrations move them between those CPUs every 2 ms, timers interrupt each of them
