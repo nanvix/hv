@@ -675,7 +675,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   SIPI needs no state that a backend lacks.
 - **The TSC-deadline timer comes first**, since Linux prefers it. The one-shot and periodic modes wait until a child
   needs them: Linux uses TSC-deadline mode, and the UEFI firmware, mu_msvm, ticks on the SynIC's synthetic timers,
-  which stay in the VMM and whose interrupts reach the vLAPIC as fixed interrupts that the VMM asserts.
+  which stay in the VMM and whose interrupts reach the vLAPIC as fixed interrupts that the VMM asserts, until
+  their fast path ([enlightenments](enlightenments.md#the-synic-and-the-synthetic-timers)).
 - **Stage A came first** to run children early on OpenVMM's APIC. Stage B then moves the hot paths into hv for
   latency, with proofs.
 
