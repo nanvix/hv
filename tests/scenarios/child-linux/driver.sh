@@ -3,10 +3,10 @@
 # Licensed under the MIT License.
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
-# child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, child-azurelinux.toml,
-# windows-server.toml, and the stage B scenarios child-linux-hv1-stageb.toml and
-# child-azurelinux-stageb.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`,
-# `windows-child`, and `vlapic-hv`).
+# child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, children-smt-on.toml,
+# child-azurelinux.toml, windows-server.toml, and the stage B scenarios child-linux-hv1-stageb.toml
+# and child-azurelinux-stageb.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`,
+# `perf-hardening`, `windows-child`, and `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -18,8 +18,8 @@
 # says what failed.
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
-# child-linux-concurrent, children-4x, child-azurelinux, windows-server, child-linux-hv1-stageb, or
-# child-azurelinux-stageb
+# child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, windows-server,
+# child-linux-hv1-stageb, or child-azurelinux-stageb
 set -uo pipefail
 
 scenario=${1-}
@@ -45,10 +45,12 @@ fi
 # unit that failed. A line that fails the child even once it's up, if any, is `fatal`: the driver
 # looks for it before the up line, and again right before `hvctl stop`. Children that power off
 # `at_once` must also all have run at once, and leave hv holding as many children as before.
+# Children whose `cookies` the driver checks run on a root with SMT siblings, and their VMMs each
+# under a core-scheduling cookie of their own (docs/hvctl.md, "Core scheduling").
 # Children that `stage_b` names ask OpenVMM for stage B, where hv keeps their local APICs
 # (`hv:stage=b` in their manifests, docs/hvctl.md): the run fails at once unless hv reports stage B,
 # and passes only once OpenVMM says that each runs in it.
-shared= fatal= at_once=
+shared= fatal= at_once= cookies=
 stage_b=
 case $scenario in
 child-linux)
@@ -67,6 +69,10 @@ child-linux-concurrent)
 children-4x)
     children=(child-1 child-2 child-3 child-4) shared=children-4x at_once=1
     up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    ;;
+children-smt-on)
+    children=(minimal-1 minimal-2) shared=concurrent cookies=1
+    up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off= timeout=300
     ;;
 child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
@@ -89,7 +95,7 @@ windows-server)
     powers_off= timeout=1800
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|child-azurelinux|windows-server|child-linux-hv1-stageb|child-azurelinux-stageb"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-hv1-stageb|child-azurelinux-stageb"
     ;;
 esac
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
@@ -110,6 +116,16 @@ command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
 [[ -x /usr/bin/openvmm ]] || fail "no /usr/bin/openvmm: the root image has no openvmm-hv"
 say "OpenVMM is $(rpm -q openvmm-hv 2>/dev/null || echo 'not from openvmm-hv')"
 need_hv
+if [[ -n $cookies ]]; then
+    command -v coresched >/dev/null || fail "no coresched: the root image has no util-linux"
+    control=$(</sys/devices/system/cpu/smt/control)
+    [[ $(</sys/devices/system/cpu/smt/active) == 1 ]] ||
+        fail "the root has no SMT siblings online (smt/control: $control)"
+    say "the root runs on SMT siblings (smt/control: $control)"
+    # The driver itself has none, so that the VMMs' cookies can only be hvctl's.
+    line=$(coresched get -s $$ 2>&1) || fail "coresched get -s $$ (the driver) failed: $line"
+    [[ $line =~ is\ 0x0$ ]] || fail "the driver has a core-scheduling cookie: $line"
+fi
 
 # hv's TSC rate, from hvdrv's line about hv ("..., TSC at <Hz> Hz"), in kHz. Linux only warns
 # about a `tsc_early_khz` that isn't a number, and then calibrates the TSC, slowly.
@@ -177,6 +193,29 @@ for name in "${children[@]}"; do
         >"$manifest" || fail "can't write $manifest"
     hvctl create "$manifest" || fail "hvctl create $name failed"
 done
+
+# hvctl must start no VMM that it can't give a cookie (docs/hvctl.md, "Core scheduling"): run as a
+# partition's service runs it, but with its prctl refused, it must fail with its own error, and
+# print nothing else. In that unit, a stand-in that says that it started takes OpenVMM's place, so
+# an hvctl that starts the VMM all the same ends without a failure, or with one more line.
+if [[ -n $cookies ]]; then
+    name=${children[0]} unit=hv-test-no-cookie.service vmm=/run/hv-test/vmm
+    printf '#!/bin/sh\necho "a VMM started"\n' >"$vmm" || fail "can't write $vmm"
+    chmod +x "$vmm" || fail "can't make $vmm executable"
+    out=$(systemd-run --quiet --wait --pipe --unit="$unit" \
+        '--property=SystemCallFilter=~prctl' --property=SystemCallErrorNumber=EPERM \
+        "--property=BindReadOnlyPaths=$vmm:/usr/bin/openvmm" \
+        /usr/bin/hvctl exec "$name" 2>&1)
+    # systemd keeps a unit that failed, and so its result, until `reset-failed`: `exit-code` means
+    # that the unit's process exited with a failure, not that systemd or a signal stopped it.
+    result=$(systemctl show --property=Result --value "$unit")
+    systemctl reset-failed "$unit" 2>/dev/null
+    [[ $result == exit-code && $out != *$'\n'* &&
+        $out == "hvctl: failed to give the VMM a core-scheduling cookie of its own"* ]] ||
+        fail "hvctl exec $name didn't refuse to go on without a cookie (result: $result):" \
+            "$(tail -n 3 <<<"$out" | paste -s -d '|')"
+    say "hvctl starts no VMM that it can't give a cookie"
+fi
 
 # snapshot <when>: logs what preempts and slows the children's VPs: hv's VM exits by reason, the
 # root's and the children's (`hvctl stats --exits`, counts since hv started), beside the root's
@@ -355,6 +394,42 @@ for name in "${children[@]}"; do
     fi
     say "$name is up${powers_off:+, and powered off}"
 done
+
+# Each VMM's threads, in all its processes, its VP threads among them, must share one
+# core-scheduling cookie, which hvctl created for it: no other child's thread has it. coresched
+# reads a thread's cookie as a hash, "cookie of pid <tid> is 0x<hash>", or 0x0 for none. The
+# threads are those of the service's cgroup and of any cgroup below it.
+if [[ -n $cookies ]]; then
+    shopt -s globstar nullglob
+    seen=()
+    for name in "${children[@]}"; do
+        cgroup=$(systemctl show --property ControlGroup --value "hv-partition@$name.service")
+        [[ -n $cgroup ]] || fail "can't find $name's VMM's cgroup"
+        lists=("/sys/fs/cgroup$cgroup"/**/cgroup.threads)
+        ((${#lists[@]})) || fail "can't find $name's VMM's threads (cgroup: $cgroup)"
+        cookie= threads=0
+        while read -r tid; do
+            line=$(coresched get -s "$tid" 2>&1) || {
+                # A thread that ended since the list was read has no cookie to read.
+                [[ -d /proc/$tid ]] || continue
+                fail "coresched get -s $tid ($name) failed: $line"
+            }
+            [[ $line =~ is\ (0x[0-9a-f]+)$ ]] || fail "coresched's answer for $name's $tid: $line"
+            [[ ${BASH_REMATCH[1]} != 0x0 ]] ||
+                fail "$name's thread $tid ($(<"/proc/$tid/comm")) has no cookie"
+            [[ -z $cookie || ${BASH_REMATCH[1]} == "$cookie" ]] ||
+                fail "$name's threads have two cookies, $cookie and ${BASH_REMATCH[1]}"
+            cookie=${BASH_REMATCH[1]} threads=$((threads + 1))
+        done < <(cat "${lists[@]}")
+        [[ -n $cookie ]] || fail "$name's VMM has no threads"
+        for other in "${seen[@]}"; do
+            [[ $other != "$cookie" ]] || fail "$name's cookie, $cookie, is another child's too"
+        done
+        seen+=("$cookie")
+        say "$name's threads share a cookie of their own ($threads threads)"
+    done
+    shopt -u globstar nullglob
+fi
 
 # Children that power off `at_once` must all have run at once: every one's kernel must have started
 # before any one was up, which is the last that it prints before it powers off. The times are when

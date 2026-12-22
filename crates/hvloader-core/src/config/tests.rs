@@ -28,6 +28,7 @@ reserve_mib = 1_024
 deposit_mib = 2048
 partitions = 1024
 panic_seconds = 0
+smt = true
 unsafe_vtd_without_catch_all = true
 unsafe_unlocked_platform = true
 
@@ -50,6 +51,7 @@ max_boots = 48
             deposit_mib: Some(2048),
             partitions: 1024,
             panic_seconds: 0,
+            smt: true,
             unsafe_vtd_without_catch_all: true,
             unsafe_unlocked_platform: true,
         },
@@ -78,6 +80,7 @@ fn applies_defaults() {
     assert_eq!(config.hv.deposit_mib, None);
     assert_eq!(config.hv.partitions, 256);
     assert_eq!(config.hv.panic_seconds, 30);
+    assert!(!config.hv.smt);
     assert!(!config.hv.unsafe_vtd_without_catch_all);
     assert!(!config.hv.unsafe_unlocked_platform);
     assert_eq!(config.root.initrd, None);
@@ -195,9 +198,12 @@ fn rejects_invalid_values() {
             "",
         );
         rejects(&format!("[hv]\nunsafe_unlocked_platform = {value}"), 2, "");
+        rejects(&format!("[hv]\nsmt = {value}"), 2, "");
     }
+    rejects("[hv]\nsmt = 1", 2, "`hv.smt` must be `true` or `false`");
     assert!(!with_hv("unsafe_vtd_without_catch_all = false").unsafe_vtd_without_catch_all);
     assert!(!with_hv("unsafe_unlocked_platform = false").unsafe_unlocked_platform);
+    assert!(!with_hv("smt = false").smt);
     rejects("[hv]\nimage = '\\x", 2, "unterminated string");
 }
 

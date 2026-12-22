@@ -7,13 +7,32 @@ use std::string::ToString;
 use std::vec::Vec;
 
 use super::{
-    More, NoSmtLevel, apic_id_from_cpuid, list, runs_root, runs_root_with, thread_bits_from_cpuid,
+    Leaves, Level, More, NoSmtLevel, apic_id_from_cpuid, list, runs_root, runs_root_smt,
+    runs_root_with, thread_bits_from_cpuid,
 };
 
 /// Leaf 0x0B's ECX for subleaf 0 when its level is the SMT level, type 1 (SDM Vol. 2A, CPUID).
 const SMT_LEVEL: u32 = 1 << 8;
 /// Leaf 0x0B's ECX for subleaf 0 when its level is the core level, type 2.
 const CORE_LEVEL: u32 = 2 << 8;
+/// A topology leaf that the processor reports empty.
+const EMPTY: Level = level(0, 0, 0);
+
+const fn level(eax: u32, ebx: u32, ecx: u32) -> Level {
+    Level { eax, ebx, ecx }
+}
+
+/// The thread bits where leaf 0x0B's first level has these registers, on a processor whose maximum
+/// basic leaf is `max` and whose other topology leaves are empty.
+fn from_leaf_0b(max: u32, eax: u32, ebx: u32, ecx: u32) -> Option<u32> {
+    thread_bits_from_cpuid(&Leaves {
+        max_basic: max,
+        max_extended: 0x8000_0026,
+        leaf_0b: level(eax, ebx, ecx),
+        leaf_1f: EMPTY,
+        leaf_8000_0026: EMPTY,
+    })
+}
 
 #[test]
 fn the_first_thread_of_each_core_runs_a_root_vcpu() {
@@ -42,22 +61,69 @@ fn without_smt_every_cpu_runs_a_root_vcpu() {
 #[test]
 fn cpuid_gives_the_smt_levels_shift() {
     // Two threads per core: a shift of 1, 2 logical processors at the level.
-    assert_eq!(thread_bits_from_cpuid(0x1f, 1, 2, SMT_LEVEL), Some(1));
+    assert_eq!(from_leaf_0b(0x1f, 1, 2, SMT_LEVEL), Some(1));
+    // One thread of the two that the shift numbers, as on a hybrid processor's cores without SMT.
+    assert_eq!(from_leaf_0b(0x1f, 1, 1, SMT_LEVEL), Some(1));
     // EAX[31:5] are reserved, and ECX[7:0] is the subleaf.
-    assert_eq!(
-        thread_bits_from_cpuid(0xb, 0xffff_ffe0, 1, SMT_LEVEL | 0xff),
-        Some(0)
-    );
+    assert_eq!(from_leaf_0b(0xb, 0xffff_ffe0, 1, SMT_LEVEL | 0xff), Some(0));
 }
 
 #[test]
 fn the_topology_is_unknown_without_a_valid_smt_level() {
     // TCG's maximum leaf is 0xd, and a leaf above it returns another leaf's registers.
-    assert_eq!(thread_bits_from_cpuid(0xa, 1, 2, SMT_LEVEL), None);
+    assert_eq!(from_leaf_0b(0xa, 1, 2, SMT_LEVEL), None);
     // The first level is invalid, or isn't the SMT level.
-    assert_eq!(thread_bits_from_cpuid(0x1f, 1, 0, SMT_LEVEL), None);
-    assert_eq!(thread_bits_from_cpuid(0x1f, 4, 8, CORE_LEVEL), None);
-    assert_eq!(thread_bits_from_cpuid(0x1f, 0, 0, 0), None);
+    assert_eq!(from_leaf_0b(0x1f, 1, 0, SMT_LEVEL), None);
+    assert_eq!(from_leaf_0b(0x1f, 4, 8, CORE_LEVEL), None);
+    assert_eq!(from_leaf_0b(0x1f, 0, 0, 0), None);
+}
+
+#[test]
+fn the_topology_is_unknown_where_the_shift_is_too_small_for_the_threads() {
+    // Two threads per core at a shift of 0: taking the shift would run a root vCPU on each of them.
+    assert_eq!(from_leaf_0b(0xb, 0, 2, SMT_LEVEL), None);
+    assert!(runs_root(1, 0, 0) && !runs_root_with(1, 0, None));
+    assert_eq!(from_leaf_0b(0x1f, 1, 3, SMT_LEVEL), None);
+}
+
+#[test]
+fn the_topology_is_unknown_where_its_leaves_disagree() {
+    // Two threads per core by leaf 0x0B, and leaves 0x1F and 0x8000_0026 as given.
+    let two = level(1, 2, SMT_LEVEL);
+    let leaves = |leaf_1f, leaf_8000_0026| Leaves {
+        max_basic: 0x1f,
+        max_extended: 0x8000_0026,
+        leaf_0b: two,
+        leaf_1f,
+        leaf_8000_0026,
+    };
+    let bits = |leaf_1f, leaf_8000_0026| thread_bits_from_cpuid(&leaves(leaf_1f, leaf_8000_0026));
+    assert_eq!(bits(EMPTY, EMPTY), Some(1));
+    assert_eq!(bits(two, two), Some(1));
+    for other in [
+        // Another shift: one thread per core, and four.
+        level(0, 1, SMT_LEVEL),
+        level(2, 4, SMT_LEVEL),
+        // Another type of level first.
+        level(1, 2, CORE_LEVEL),
+        // A count that the shift doesn't number.
+        level(1, 3, SMT_LEVEL),
+        // A type and no count, which the root's view of the leaf fills in.
+        level(0, 0, CORE_LEVEL),
+        level(1, 0, SMT_LEVEL),
+        // A count and no type.
+        level(1, 2, 0),
+    ] {
+        assert_eq!(bits(other, EMPTY), None, "leaf 0x1F: {other:x?}");
+        assert_eq!(bits(EMPTY, other), None, "leaf 0x8000_0026: {other:x?}");
+    }
+    // Above the maximum leaves, the other leaves' registers don't count.
+    let absent = Leaves {
+        max_basic: 0x1e,
+        max_extended: 0x8000_0025,
+        ..leaves(level(0, 1, SMT_LEVEL), level(0, 1, SMT_LEVEL))
+    };
+    assert_eq!(thread_bits_from_cpuid(&absent), Some(1));
 }
 
 #[test]
@@ -72,6 +138,15 @@ fn with_an_unknown_topology_only_the_bootstrap_processor_runs_a_root_vcpu() {
 #[test]
 fn with_a_known_topology_the_rule_is_runs_roots() {
     assert!((0..8).all(|id| runs_root_with(id, 1, Some(1)) == runs_root(id, 1, 1)));
+}
+
+#[test]
+fn with_smt_on_every_cpu_runs_a_root_vcpu() {
+    // Four cores of two threads each, and a topology that CPUID doesn't give.
+    for bits in [Some(1), None] {
+        assert!((0..8).all(|id| runs_root_smt(id, 3, bits, true)));
+        assert!((0..8).all(|id| runs_root_smt(id, 3, bits, false) == runs_root_with(id, 3, bits)));
+    }
 }
 
 /// `list`'s CPUs and how many more processors there were, with room for `cap` CPUs.

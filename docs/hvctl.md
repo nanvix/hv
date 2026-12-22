@@ -133,11 +133,11 @@ udev rule creates: without hv there's no `/dev/hv`, so a partition doesn't start
 
 ## Core scheduling
 
-With SMT on in hv (`smt` in `hv.toml`, with #2599), every hardware thread of a core runs a root vCPU, so the root may
-run two partitions' VPs on one core's threads at once, which share the core's caches, buffers, and branch predictors.
-Linux's core scheduling separates them by cookie: when one of a core's threads picks its next task, Linux picks for
-the core's other threads too, tasks with the same cookie, or idle, and they switch once they take the reschedule
-interrupt that the pick sends them. So `hvctl exec` gives itself a cookie of its own before it becomes the VMM
+With SMT on in hv (`smt` in `hv.toml`), every hardware thread of a core runs a root vCPU, so the root may run two
+partitions' VPs on one core's threads at once, which share the core's caches, buffers, and branch predictors. Linux's
+core scheduling separates them by cookie: when one of a core's threads picks its next task, Linux picks for the core's
+other threads too, tasks with the same cookie, or idle, and they switch once they take the reschedule interrupt that
+the pick sends them. So `hvctl exec` gives itself a cookie of its own before it becomes the VMM
 (`PR_SCHED_CORE_CREATE`, for its thread group), and the VMM inherits it, with every thread and process that it
 starts, its VP threads among them: a core's threads then run one partition's VMM, or the root's other tasks, at a
 time, apart from the gaps that the [threat model](threat-model.md#residual-risks-and-known-limitations) lists, such as
@@ -158,8 +158,9 @@ CPUs with the root role, from which Linux, since 6.9, counts a core's threads, a
 (0BH and 1FH) keep the processor's shifts but count only those CPUs, from which older kernels count them: either way,
 the root sees one thread per core with hv's SMT off. (A kernel before 6.9 on an AMD processor without leaf 0BH counts
 them from leaf 8000_001EH instead, which hv passes through, so it reads `on`, and hvctl refuses every VMM there.) And
-hv turns SMT on (with #2599) only where CPUID gives the processor's SMT level, so that with SMT on, the root finds
-each core's threads, and reads `notsupported` only where no core has two.
+hv turns SMT on only where CPUID gives the processor's SMT level, alike in every topology leaf that isn't empty (0BH,
+1FH, and AMD's 8000_0026H), so that with SMT on, the root finds each core's threads by whichever leaf its kernel reads,
+and reads `notsupported` only where no core has two.
 
 ## Restarts
 

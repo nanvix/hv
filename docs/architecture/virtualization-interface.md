@@ -57,12 +57,13 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
   others (WBINVD exiting). Every control block has the forced intercepts on, only available ones, and NMI exits,
   since hv owns the physical NMIs, which carry its kicks
   ([root partition](root-partition.md#the-nmi-policy-mailboxes-and-kicks)). A child's block also has hv's own on,
-  whatever its VMM asks: external interrupts, #AC, #DB, RDPMC, CR8 accesses, and HLT
+  whatever its VMM asks: external interrupts, #AC, #DB, RDPMC, CR8 accesses, HLT, MONITOR, and MWAIT
   ([exits and interrupts](exits-and-interrupts.md)). hv answers RDPMC with #GP: the PMU stays hidden from children,
   and in kernel mode RDPMC would read the CPU's counters. CR8 is the CPU's TPR, which belongs to the root: a child
   that set it could mask the interrupts that end its runs. A child's HLT exits on bare metal too, where nothing
   forces it: hv completes it, and the VMM, which owns a child's halts, learns of each one, so a child's VP never
-  halts in its block.
+  halts in its block. Its MONITOR and MWAIT exit too, and raise #UD, since its CPUID hides them, so no child takes
+  its CPU out of C0 itself (CVE-2022-27672, [threat model](../threat-model.md)).
 - **Bounded runs:** a guest timer (the VMX preemption timer) where available; otherwise external-interrupt exits,
   so the root's own LAPIC timer ends every child run. Nested VMX and SVM use the fallback.
 - **Halted state:** where the backend has one, hv resumes a halted root VP in the guest; a child's VP never halts

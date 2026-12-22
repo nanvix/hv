@@ -43,7 +43,8 @@ pub open spec fn models<B: ControlBlock>(
 /// of the vLAPIC's names (`abi::apic::vlapic_names`), its pending events and its activity are the
 /// model's. A step that writes the side, such as an injection's take or a vLAPIC access, leaves the
 /// VP's other registers as the step has them (hv-spec's `exit::injected`, or an access's
-/// completion), which the run's refinement relates to the record (#2231).
+/// completion), which the run's refinement relates to the record (T7, #2231; for a run that ends
+/// before its entry, `super::early::lemma_late_b`).
 pub open spec fn models_apic<B: ControlBlock>(
     y: Vp,
     rec: Record<B>,
