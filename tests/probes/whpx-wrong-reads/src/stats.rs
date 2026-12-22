@@ -138,21 +138,19 @@ pub fn tick(cpu: usize) {
 }
 
 /// Ends the run, on CPU `cpu`, once the other CPUs have stopped, each at its next tick, so all that
-/// they found is in. QEMU exits with 33 if no CPU found a word that differed or took an exception,
-/// else with 35. CPUs that are yet to stop after STOP_MS, as a stuck one would be, fail the run too.
+/// they found is in. QEMU exits with 33 if every CPU made a pass, and none found a word that differed
+/// or took an exception, else with 35. CPUs that are yet to stop after STOP_MS, as a stuck one would
+/// be, fail the run too.
 fn finish(cpu: usize) -> ! {
     let others = || RUNNING.load(SeqCst) & !(1 << cpu);
     let wait = time::rdtsc() + time::ms(STOP_MS);
     while others() != 0 && time::rdtsc() < wait {
         spin_loop();
     }
-    let unstopped = others();
-    for stuck in (0..MAX_CPUS).filter(|stuck| unstopped & 1 << stuck != 0) {
-        // The last line needs COM1, which that CPU may hold for good.
-        serial::free(stuck);
-    }
-    let clean = unstopped == 0 && !FOUND.load(SeqCst);
-    let unstopped = unstopped.count_ones();
+    let unstopped = others().count_ones();
+    let mut cpus = STATS[..CPUS.load(Relaxed)].iter();
+    let checked = cpus.all(|stats| stats.passes.load(Relaxed) != 0);
+    let clean = unstopped == 0 && checked && !FOUND.load(SeqCst);
     serial::last(
         format_args!("wrr: done {Totals} unstopped={unstopped}"),
         clean,

@@ -55,5 +55,10 @@ if ($proc.WaitForExit([int]($seconds * 1.1 + 120) * 1000)) { $code = $proc.ExitC
 }
 $serial = Join-Path $run 'serial.log'
 # A QEMU that fails before it opens its serial ports leaves no log, and its exit code says why.
-Select-String -Path $serial -Pattern '^wrr: (?!beat)' -ErrorAction SilentlyContinue | ForEach-Object Line
-"run=$run exit=$code (33: nothing read wrong, no exception came and every CPU finished; 35: otherwise; 0: the guest reset, as on a triple fault; stopped: the probe didn't end its run)"
+$lines = @(Select-String -Path $serial -Pattern '^wrr: (?!beat)' -ErrorAction SilentlyContinue | ForEach-Object Line)
+$lines
+# 33, with its done line: every CPU checked to the end, nothing read wrong, and no exception came. 35: not so, as
+# the log says. Anything else is no verdict, such as 0, when the guest reset, as on a triple fault.
+$verdict = if ($code -eq 33 -and $lines -match '^wrr: done ') { 'clean' } elseif ($code -eq 35) { 'not clean' } else { 'no verdict' }
+"run=$run exit=$code verdict: $verdict"
+exit $(switch ($verdict) { 'clean' { 0 } 'not clean' { 1 } default { 2 } })
