@@ -59,8 +59,8 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
     }
 
     /// Only a completed ICR sends, of the x2APIC interface if `x2apic` and of the xAPIC page
-    /// otherwise. Its bitmap describes the receipts in this sender's directory,
-    /// not a second read of the targets' activity after the delivery.
+    /// otherwise. Its bitmap describes the receipts in this sender's directory, not a second read
+    /// of the targets' activity after the delivery.
     #[verifier::opaque]
     pub open spec fn routed(
         &self,

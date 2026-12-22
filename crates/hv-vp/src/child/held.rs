@@ -155,10 +155,10 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
     }
 
     /// Sends `icr`, a completed ICR of the bus's VP, of its x2APIC interface if `x2apic` and of its
-    /// xAPIC page otherwise, to the VPs of the bus's partition
-    /// (`Directory::send_ipi`): the receivers that it woke, if any, and the send's trace. `last`
-    /// takes the last entry of the VP's side that the send's holds found or wrote, if it held the
-    /// side: the scan reads every VP's, and a delivery that names the sender writes its own.
+    /// xAPIC page otherwise, to the VPs of the bus's partition (`Directory::send_ipi`): the
+    /// receivers that it woke, if any, and the send's trace. `last` takes the last entry of the VP's
+    /// side that the send's holds found or wrote, if it held the side: the scan reads every VP's,
+    /// and a delivery that names the sender writes its own.
     pub fn send_ipi(
         &self,
         icr: u64,

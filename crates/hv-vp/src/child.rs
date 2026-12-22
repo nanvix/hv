@@ -2154,9 +2154,9 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
 /// a slot that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't claim
 /// (`Outcome::Unclaimed`), leave the VP as it was. A ready block stays ready. It then states what
 /// it served, for the proofs (`accessed`), and `last` takes the hold's last entry. A completed
-/// ICR, an xAPIC one for a store to the page and an x2APIC one otherwise, is sent on the same bus, the dispatch's, within its partition, after the sender's
-/// lock is free, and `last` then takes the send's last entry of the sender's side, if the send held
-/// it (`HeldBus::send_ipi`).
+/// ICR, an xAPIC one for a store to the page and an x2APIC one otherwise, is sent on the same bus,
+/// the dispatch's, within its partition, after the sender's lock is free, and `last` then takes
+/// the send's last entry of the sender's side, if the send held it (`HeldBus::send_ipi`).
 #[allow(clippy::too_many_arguments, reason = "the VP, its bus, the access and its MOV, and its ghost state")]
 fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     rec: &mut Record<B>,
