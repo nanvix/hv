@@ -251,13 +251,9 @@ fn the_view_presents_hv_ctls_device_with_a_fresh_mcfg() {
         let view_memory = Memory(vec![(BASE, out[..view.len].to_vec())]);
         let ssdt = table(&view_memory, hvctl.tables.ssdt).unwrap();
         assert_eq!(&ssdt[..4], b"SSDT");
-        let listed = vec![
-            0x1000,
-            view.madt,
-            0x4000,
-            hvctl.tables.mcfg,
-            hvctl.tables.ssdt,
-        ];
+        let added = hvctl.tables;
+        let listed = [0x1000, view.madt, 0x4000, added.mcfg, added.ssdt];
+
         let rsdt = Rsdt::parse(at(&out, view, view.rsdt)).unwrap();
         assert_eq!(rsdt.entries().collect::<Vec<_>>(), listed);
         if revision >= 2 {

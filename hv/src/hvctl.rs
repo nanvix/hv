@@ -22,6 +22,7 @@ pub const WINDOW_BYTES: u64 = 8 << 10;
 /// (`linux::load`). Not yet: the root's EPT leaves the frames out, and an access to them resets the
 /// platform, until hv emulates the device's ECAM range and register window (#2068).
 pub const PRESENTED: bool = false;
+
 /// The first address past the ECAM range's reach: Linux may ignore an MCFG range above 4 GiB, and
 /// with it every other one.
 const ECAM_LIMIT: u64 = 1 << 32;
