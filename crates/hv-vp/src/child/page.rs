@@ -56,10 +56,11 @@ fn code_mode<B: ControlBlock>(block: &B) -> (m: Mode)
 
 /// Handles exit `info` of the stage B VP of record `rec`, a nested fault of its final translation
 /// at `gpa`, which `route` returns to the root, if the access is the VP's MOV from or to its xAPIC
-/// page; otherwise it returns None, with the VP as it was, and the exit is the VMM's. A read hold
-/// of the VP's APIC side first checks that the vLAPIC claims the page, outside 32-bit PAE paging,
-/// whose PDPTEs hv doesn't keep, for a read or a write (`access`). hv then fetches the instruction
-/// at the VP's RIP and decodes it, and:
+/// page; otherwise it returns None, with the VP as it was, and `handle_exit` takes the exit. A read
+/// hold of the VP's APIC side first checks that the vLAPIC claims the page, outside 32-bit PAE
+/// paging, whose PDPTEs hv doesn't keep, for a read or a write (`access`) that no event's delivery
+/// made (`info.interrupted`), and that the nested tables still refuse (`Host::spurious`). hv then
+/// fetches the instruction at the VP's RIP and decodes it, and:
 /// - a MOV whose direction isn't the exit's resumes the VP, which runs the instruction again: the
 ///   partition's other VPs changed its bytes since the exit;
 /// - bytes that encode no MOV that the decoder knows, and a MOV other than an aligned 4-byte one,
@@ -108,7 +109,8 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
         r matches Some(Some((_, false))) ==> redone(*old(rec), *final(rec), info, held),
 {
     reveal(redone);
-    if access.execute || fetch::pae_mode(&rec.block) {
+    // A fault of an event's delivery isn't the instruction's access.
+    if access.execute || info.interrupted.is_some() || fetch::pae_mode(&rec.block) {
         return None;
     }
     let (lock, instance) = bus.local();
@@ -123,7 +125,10 @@ pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
     );
     *last = Tracked(Some(entries.1));
     match probe {
-        Outcome::Read(_) => {},
+        // Tables that now allow the access leave it to `handle_exit`, which runs the VP again.
+        Outcome::Read(_) => if host.spurious(gpa, access) {
+            return None;
+        },
         // The run ends as hv's own return, and the VP makes the access again.
         Outcome::Gone => {
             rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);

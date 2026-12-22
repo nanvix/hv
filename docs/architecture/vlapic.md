@@ -565,12 +565,13 @@ under WHPX, and QEMU's TCG.
      whose PDPTEs v0 doesn't keep: the run leaves the page's accesses under it to the VMM.
    - In the run (`child::page`), a nested fault of a stage B VP's final translation, which `route` returns to the
      root, goes to the vLAPIC first: a read hold checks that the vLAPIC claims the page, and only then does hv fetch
-     and decode. A MOV whose direction isn't the fault's, after the partition's other VPs changed its bytes, resumes
-     the VP, which runs the instruction again. The vLAPIC serves an aligned 4-byte MOV, and the VP runs on, unless
-     the access ends the run as an MSR's does: an IPI that woke receivers, an EOI that the vLAPIC broadcasts, or a
-     slot that holds no APIC side. In the exit model, `route` still returns the fault to the root
-     (`lemma_route`), so T7's refinement of the run takes a served access as `Exit::Apic`
-     ([#2231](https://github.com/nanvix/hv/issues/2231)).
+     and decode. hv leaves two faults to `handle_exit`, as before: one of an event's delivery, such as an interrupt's
+     stack push, which isn't the instruction's, and a spurious one, which the nested tables now allow. A MOV
+     whose direction isn't the fault's, after the partition's other VPs changed its bytes, resumes the VP, which runs
+     the instruction again. The vLAPIC serves an aligned 4-byte MOV, and the VP runs on, unless the access ends the
+     run as an MSR's does: an IPI that woke receivers, an EOI that the vLAPIC broadcasts, or a slot that holds no APIC
+     side. In the exit model, `route` still returns the fault to the root (`lemma_route`), so T7's refinement of the
+     run takes a served access as `Exit::Apic` ([#2231](https://github.com/nanvix/hv/issues/2231)).
    - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
      approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the

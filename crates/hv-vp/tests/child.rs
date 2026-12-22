@@ -1422,6 +1422,27 @@ fn the_vmm_gets_an_xapic_page_access_that_hv_doesnt_serve() {
 }
 
 #[test]
+fn hv_serves_no_xapic_page_fault_of_an_events_delivery_nor_a_spurious_one() {
+    let dword = [0xc7, 0x05, 0x80, 0x00, 0xe0, 0xfe, 0x20, 0x00, 0x00, 0x00];
+    let tpr = page_fault(0xfee0_0080, true);
+    // An interrupt's delivery that faults at the page, as its stack push would: the VMM gets it.
+    let mut cut = Run::exit(tpr, 0);
+    cut.exit.interrupted = Some(Injection::Interrupt { vector: 0x40 });
+    let stop = Stop::Exit(cut.exit);
+    let (mut cpu, mut rec, mut hv) = xapic_child(&dword, [cut], xapic());
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (stop, 0, true));
+    assert_eq!(rec.block.reg(Reg::Rip), 0x100, "no MOV ran");
+    read(&hv, |l| assert_eq!(l.vlapic.cr8(), 0));
+    // Nested tables that now allow the access: the VP makes it again.
+    let script = [Run::exit(tpr, 0), Run::exit(IO, 1)];
+    let (mut cpu, mut rec, mut hv) = xapic_child(&dword, script, xapic());
+    hv.widened = true;
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), (exit(IO, 1), 1, true));
+    assert_eq!(rec.block.reg(Reg::Rip), 0x100);
+    read(&hv, |l| assert_eq!(l.vlapic.cr8(), 0));
+}
+
+#[test]
 fn hv_returns_after_a_run_of_handled_exits() {
     let cpuids = (0..=HANDLED_LIMIT).map(|_| Run::exit(Exit::Cpuid, 2));
     let (mut cpu, mut rec) = child(cpuids);
