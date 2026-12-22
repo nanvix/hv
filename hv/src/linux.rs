@@ -135,12 +135,8 @@ fn prepare(
     let (dmar, ivrs) = (found.dmar, found.ivrs);
     // The device that the view describes, if hv presents it: its ECAM range lies below 4 GiB.
     let device = hvctl.filter(|_| hvctl::PRESENTED).and_then(|frames| {
-        u32::try_from(frames.ecam)
-            .ok()
-            .map(|ecam| root_view::Device {
-                ecam,
-                window: frames.window,
-            })
+        let (ecam, window) = (u32::try_from(frames.ecam).ok()?, frames.window);
+        Some(root_view::Device { ecam, window })
     });
     let view_len = root_view::max_len(&memory, rsdp, device.is_some()).map_err(Error::Acpi)?;
     if view_len > u64::from(u32::MAX) {

@@ -265,11 +265,7 @@ fn the_root_view_presents_hv_ctl_beside_qemus_mcfg() {
         });
         let mcfg = Mcfg::parse(root(hvctl.tables.mcfg)).unwrap();
         assert_eq!(mcfg.allocations().collect::<Vec<_>>(), expected, "{config}");
-        let ssdt = root(hvctl.tables.ssdt);
-        assert!(
-            sdt::validate(ssdt, *b"SSDT", HEADER_LEN).is_ok(),
-            "{config}"
-        );
+        sdt::validate(root(hvctl.tables.ssdt), *b"SSDT", HEADER_LEN).unwrap();
         let rsdp = Rsdp::parse(root(view.rsdp)).unwrap();
         let firmware_xsdt = firmware.table(original.xsdt_address.unwrap());
         let mut listed: Vec<_> = Xsdt::parse(&firmware_xsdt)

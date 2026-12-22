@@ -248,9 +248,7 @@ fn the_view_presents_hv_ctls_device_with_a_fresh_mcfg() {
             end_bus: 0,
         };
         assert_eq!(mcfg.allocations().collect::<Vec<_>>(), [allocation]);
-        let view_memory = Memory(vec![(BASE, out[..view.len].to_vec())]);
-        let ssdt = table(&view_memory, hvctl.tables.ssdt).unwrap();
-        assert_eq!(&ssdt[..4], b"SSDT");
+        crate::sdt::validate(at(&out, view, hvctl.tables.ssdt), *b"SSDT", HEADER_LEN).unwrap();
         let added = hvctl.tables;
         let listed = [0x1000, view.madt, 0x4000, added.mcfg, added.ssdt];
 
