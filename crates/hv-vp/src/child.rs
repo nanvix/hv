@@ -60,7 +60,7 @@ use hv_vlapic::registers::Effect;
 use vstd::rwlock::RwLock;
 
 #[cfg(verus_keep_ghost)]
-use crate::apic::access::spec::applies;
+use crate::apic::access::spec::{access_view, applies};
 use crate::apic::access::{Access, Outcome, apic_msr, apply};
 #[cfg(verus_keep_ghost)]
 use crate::apic::halt::spec::{asleep, pended};
@@ -485,8 +485,9 @@ impl<B: ControlBlock> Unhalted<B> {
 }
 
 /// What a stage B VP's run served of an access to its vLAPIC (T5), for the proofs: the VP's record
-/// as the access found it (`rec`); the access, with the MOV's general register (`gpr`) and the
-/// instruction's length (`len`); the value that a write writes (`operand`) and the VP's
+/// as the access found it (`rec`); the access, with the MOV's general register (`gpr`), the
+/// instruction's length (`len`), and hv-spec's access that it is (`op`), whose MOV, for the xAPIC
+/// page, hv decoded; the value that a write writes (`operand`) and the VP's
 /// physical-address width (`width`), as the vLAPIC took them; what the vLAPIC made of it
 /// (`outcome`); and the entries of the VP's history that the access's hold found and left
 /// (`apic::access::apply`), with the instance of the history of the lock that it held (`inst`), and
@@ -496,6 +497,7 @@ impl<B: ControlBlock> Unhalted<B> {
 pub struct Accessed<B> {
     pub rec: Record<B>,
     pub access: Access,
+    pub op: hv_spec::exit::ApicAccess,
     pub gpr: u8,
     pub len: u8,
     pub operand: u64,
@@ -509,24 +511,28 @@ pub struct Accessed<B> {
 
 impl<B: ControlBlock> Accessed<B> {
     /// The access is hv-spec's `Exit::Apic` on the VP's model (`Record::view_b`), through
-    /// `switch::stage_b::access::lemma_access_b`: an access to an APIC MSR or to CR8, not yet to the
-    /// xAPIC page (#2066); its entries are its lock's history's, one write for a write and none
-    /// otherwise, and the vLAPIC took the access as
+    /// `switch::stage_b::access::lemma_access_b`: an access to an APIC MSR, to CR8, or to the
+    /// xAPIC page with the MOV that `spec::page_op` says; its entries are its lock's history's,
+    /// one write for a write and none otherwise, and the vLAPIC took the access as
     /// `apic::access::spec::applies` says, from the side that the hold found, with EDX:EAX as a
-    /// WRMSR's value, or the MOV's register as a MOV to CR8's (`spec::source`), and with the width
-    /// of the record's CPUID limits, capped at 63; a slot that holds no APIC side gives
-    /// `Outcome::Gone`.
+    /// WRMSR's value, the MOV's register as a MOV to CR8's (`spec::source`), or the store's
+    /// register or immediate, and with the width of the record's CPUID limits, capped at 63; a
+    /// slot that holds no APIC side gives `Outcome::Gone`.
     pub open spec fn ok(self) -> bool {
         let g = self.rec.block.guest();
         &&& self.found.instance_id() == self.inst
         &&& self.left.instance_id() == self.inst
         &&& self.access matches Access::Read(msr) ==> spec_apic_msr(msr)
         &&& self.access matches Access::Write(msr) ==> spec_apic_msr(msr)
-        &&& !(self.access is PageRead || self.access is PageWrite)
-        &&& self.operand == if self.access is Cr8Write {
-            spec::source(g, self.gpr)
+        &&& if self.access is PageRead || self.access is PageWrite {
+            spec::page_op(g, self.access, self.op, self.gpr, self.len, self.operand)
         } else {
-            edx_eax_of(g)
+            &&& self.op == access_view(self.access)
+            &&& self.operand == if self.access is Cr8Write {
+                spec::source(g, self.gpr)
+            } else {
+                edx_eax_of(g)
+            }
         }
         &&& self.width == if self.rec.limits.physical > 63 {
             63
@@ -1962,29 +1968,39 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
     }
 }
 
-/// Serves the stage B VP of record `rec`'s access `access` to its vLAPIC, of `len` bytes, from the
-/// APIC side that the host's lock holds (`apic::access::apply`), against the physical-address
-/// width of the VP's CPUID, capped at 63 (hv-spec's `exit::maxphyaddr`), and completes the
-/// instruction once the hold ended (`spec::vlapic_access`): a RDMSR with the value in EDX:EAX, a
-/// MOV from CR8 with it in general register `gpr`, and a write of EDX:EAX, or of `gpr` for a MOV
-/// to CR8. A fault, and a slot that holds no APIC side, leave the VP as it was. A ready block
-/// stays ready. It then states what it served, for the proofs (`accessed`), and `last` takes the
-/// hold's last entry. A completed x2APIC ICR is sent on the same bus, the dispatch's, within its
-/// partition, after the sender's lock is free, and `last` then takes the send's last entry of the
-/// sender's side, if the send held it (`HeldBus::send_ipi`).
+/// Serves the stage B VP of record `rec`'s access `access` to its vLAPIC, of `len` bytes, which is
+/// hv-spec's `op`, from the APIC side that the host's lock holds (`apic::access::apply`),
+/// against the physical-address width of the VP's CPUID, capped at 63 (hv-spec's
+/// `exit::maxphyaddr`), and completes the instruction once the hold ended
+/// (`spec::vlapic_access`): a RDMSR with the value in EDX:EAX, a MOV from CR8 or a load from the
+/// xAPIC page with it in general register `gpr`, and a write of EDX:EAX, of `gpr` for a MOV to
+/// CR8, or of `store` for a store to the xAPIC page, the MOV that `spec::page_op` says. A fault,
+/// a slot that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't claim
+/// (`Outcome::Unclaimed`), leave the VP as it was. A ready block stays ready. It then states what
+/// it served, for the proofs (`accessed`), and `last` takes the hold's last entry. A completed
+/// x2APIC ICR is sent on the same bus, the dispatch's, within its partition, after the sender's
+/// lock is free, and `last` then takes the send's last entry of the sender's side, if the send held
+/// it (`HeldBus::send_ipi`).
+#[allow(clippy::too_many_arguments, reason = "the VP, its bus, the access and its MOV, and its ghost state")]
 fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     rec: &mut Record<B>,
     bus: &HeldBus<'_, '_, Record<B>, M, K>,
     access: Access,
+    Ghost(op): Ghost<hv_spec::exit::ApicAccess>,
     gpr: u8,
     len: u8,
+    store: u64,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
     requires
         gpr < 16,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
-        !(access is PageRead || access is PageWrite),
+        if access is PageRead || access is PageWrite {
+            spec::page_op(old(rec).block.guest(), access, op, gpr, len, store)
+        } else {
+            op == access_view(access)
+        },
     ensures
         *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
         final(rec).block.placement() == old(rec).block.placement(),
@@ -2004,10 +2020,10 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         bus.of_side(final(last)@),
 {
     reveal(ApicBus::routed);
-    let operand = if let Access::Cr8Write = access {
-        source(&rec.block, gpr)
-    } else {
-        edx_eax(&rec.block)
+    let operand = match access {
+        Access::Cr8Write => source(&rec.block, gpr),
+        Access::PageRead(_) | Access::PageWrite(_) => store,
+        _ => edx_eax(&rec.block),
     };
     let width = if rec.limits.physical > 63 {
         63
@@ -2028,7 +2044,8 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     let ghost before = rec.block;
     match o {
         Outcome::Read(value) => {
-            if let Access::Cr8Read = access {
+            if let Access::Cr8Read
+            | Access::PageRead(_) = access {
                 rec.block.set_reg(Reg::Gpr(gpr), value);
             } else {
                 rec.block.set_reg(Reg::Gpr(0), value & 0xffff_ffff);
@@ -2047,6 +2064,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
             Accessed {
                 rec: found,
                 access,
+                op,
                 gpr,
                 len,
                 operand,
@@ -2831,8 +2849,10 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     rec,
                     bus,
                     access,
+                    Ghost(crate::apic::access::spec::access_view(access)),
                     gpr,
                     info.insn_len,
+                    0,
                     last,
                 );
                 if let Some(w) = receivers {

@@ -552,8 +552,10 @@ under WHPX, and QEMU's TCG.
      register model says, with an xAPIC ICR write's send errors. The completions, `exit::page_loaded` and
      `page_stored`, are opaque, as the MSR and CR8 completions are, for the run's refinement.
    - hv-vp serves the access from the VP's vLAPIC under its slot's lock, as it does an MSR's (`apic::access`), with a
-     store's low 32 bits. Outside xAPIC mode, the page isn't the APIC's: the vLAPIC leaves the access, unchanged,
-     to the VMM, as the nested fault that it is (`Outcome::Unclaimed`).
+     store's low 32 bits. Outside xAPIC mode, and outside the page that IA32_APIC_BASE gives, which the hold
+     checks with the mode, the address isn't the APIC's: the vLAPIC leaves the access, unchanged, to the VMM, as
+     the nested fault that it is (`Outcome::Unclaimed`). With the MOV that hv decoded, a load completing into its
+     register, the access is `Exit::Apic` on the VP's model (`switch::stage_b::access::lemma_access_b`).
    - hv-vp's `child::fetch` fetches the instruction at the VP's CS:RIP, with hv-guest's verified fetch through a
      memo that reads each word once, as hv-svm's fetch does for SVM's own exits: through the segmentation and
      paging that the VP's control block holds, at its CPL, over the partition's memory as DispatchVp's glue reads
