@@ -132,11 +132,15 @@ cost() {
 # INIT and SIPIs after it ran, and the checks that follow see it then. Until its
 # INIT, an offline CPU halts with its interrupts off. It prints HV_MINIMAL_FAIL
 # and why at the first CPU that stays online, or that doesn't come back: Linux
-# gives a CPU 10 s to report that it's alive. If one hangs later than that, so
-# does init, and its last line is that the CPU is offline.
+# gives a CPU 10 s to report that it's alive. It waits for the rest without a
+# limit, so if a CPU hangs there, init does too, and its last line names the step.
+# A child with one CPU fails: nothing would be tested.
 hotplug() {
+    [ -e /sys/devices/system/cpu/cpu1 ] ||
+        { echo "HV_MINIMAL_FAIL: hotplug: no CPU but CPU 0"; return 1; }
     for dir in /sys/devices/system/cpu/cpu[1-9]*; do
         cpu=${dir##*/}
+        echo "hv-minimal: hotplug: taking $cpu offline"
         echo 0 >"$dir/online"
         [ "$(cat "$dir/online")" = 0 ] ||
             { echo "HV_MINIMAL_FAIL: hotplug: $cpu didn't go offline"; return 1; }
@@ -212,50 +216,47 @@ hv1() {
 # and TSC-deadline mode is the only timer mode of hv's local APICs, so each CPU
 # must have the timer, and its clockevent device must be the local APIC's in
 # that mode, lapic-deadline. With the HV#1 interface, Linux ticks on its
-# synthetic timers instead (hv1 above), so then only the CPUID flag tells. The
-# clockevent check takes the online CPUs, as the flag's count does, since an
-# offline CPU's clockevent is empty.
+# synthetic timers instead (hv1 above), so then only the CPUID flag tells.
 # Each APIC must also be in the mode that Linux picks: x2APIC with the HV#1
 # interface, which vouches for it without interrupt remapping, and xAPIC without
 # it. hv serves the first through MSRs and the second through the APIC's page, so
 # a child in the other mode would leave the path that it's there to test alone.
+# The checks take the online CPUs, as the flag's count does: an offline CPU's
+# clockevent is empty, and its MSRs can't be read.
 # It prints what it found, with the kernel's lines about the TSC-deadline timer,
 # and HV_MINIMAL_FAIL and why if a check fails.
 stageb() {
-    [ -e /dev/cpu/0/msr ] || { echo "HV_MINIMAL_FAIL: stageb: no /dev/cpu/0/msr"; return 1; }
     deadline=$(grep -c -w tsc_deadline_timer /proc/cpuinfo)
     devices=
     wrong=
-    if [ -z "$hv1" ]; then
-        for cpu in /sys/devices/system/cpu/cpu[0-9]*; do
-            # The boot CPU may have no online file: it's online.
-            [ "$(cat "$cpu/online" 2>/dev/null)" = 0 ] && continue
-            clockevent=clockevent${cpu##*cpu}
-            device=$(cat "/sys/devices/system/clockevents/$clockevent/current_device")
-            devices="$devices $clockevent $device"
-            [ "$device" = lapic-deadline ] || wrong="$clockevent's device is $device"
-        done
-    fi
-    echo "hv-minimal: stageb: tsc_deadline_timer on $deadline of $count CPUs," \
-        "clockevents:${devices:- not checked, with hv1}"
-    # Never a line with a frequency, or cycles, which give one.
-    dmesg | grep -i -e 'tsc.deadline' | grep -v -i -e hz -e frequency -e cycles |
-        sed 's/^/hv-minimal: stageb: kernel: /'
     modes=
     other=
     expected=xAPIC
     [ -z "$hv1" ] || expected=x2APIC
-    for dir in /dev/cpu/[0-9]*; do
-        cpu=${dir##*/}
+    for dir in /sys/devices/system/cpu/cpu[0-9]*; do
+        # The boot CPU may have no online file: it's online.
+        [ "$(cat "$dir/online" 2>/dev/null)" = 0 ] && continue
+        cpu=${dir##*cpu}
+        if [ -z "$hv1" ]; then
+            device=$(cat "/sys/devices/system/clockevents/clockevent$cpu/current_device")
+            devices="$devices clockevent$cpu $device"
+            [ "$device" = lapic-deadline ] || wrong="clockevent$cpu's device is $device"
+        fi
         base=$(msr "$cpu" $APIC_BASE)
-        case $((${base:-0} >> 10 & 3)) in
+        case ${base:+$((base >> 10 & 3))} in
         2) mode=xAPIC ;;
         3) mode=x2APIC ;;
+        "") mode=unreadable ;;
         *) mode=disabled ;;
         esac
         modes="$modes cpu$cpu $mode"
         [ "$mode" = "$expected" ] || other="cpu$cpu's APIC mode is $mode"
     done
+    echo "hv-minimal: stageb: tsc_deadline_timer on $deadline of $count CPUs," \
+        "clockevents:${devices:- not checked, with hv1}"
+    # Never a line with a frequency, or cycles, which give one.
+    dmesg | grep -i -e 'tsc.deadline' | grep -v -i -e hz -e frequency -e cycles |
+        sed 's/^/hv-minimal: stageb: kernel: /'
     echo "hv-minimal: stageb: APIC modes:$modes"
     [ "$deadline" = "$count" ] ||
         { echo "HV_MINIMAL_FAIL: stageb: $deadline of $count CPUs have the TSC-deadline timer"; return 1; }

@@ -106,10 +106,11 @@ and then starts a shell. Six words on the command line change that:
 - `hv_minimal.hotplug`: before the marker, and before the checks below, init takes each CPU but CPU
   0 offline and online again, so that each one takes an INIT and SIPIs after it ran, and not only at
   boot, where it waits for them from the start. Until its INIT, an offline CPU halts with its
-  interrupts off. Init prints `hv-minimal: hotplug: cpu1 is offline`, then `hv-minimal: hotplug: cpu1
-  is back online`, for each. The first CPU that stays online, or that doesn't report within Linux's
-  10 s that it's alive, prints `HV_MINIMAL_FAIL: hotplug: <reason>` in place of the marker. If a CPU
-  hangs later than that, so does init, with the CPU's offline line as its last.
+  interrupts off. For each CPU, init prints three `hv-minimal: hotplug:` lines: `taking cpu1
+  offline`, `cpu1 is offline`, and `cpu1 is back online`. If a CPU stays online, or doesn't report
+  within Linux's 10 s that it's alive, or if the child has only CPU 0, init prints
+  `HV_MINIMAL_FAIL: hotplug: <reason>` in place of the marker. Linux waits for the rest without a
+  limit: if a CPU hangs there, init does too, and its last line names the step.
 - `hv_minimal.hv1`, for a child with the HV#1 interface (OpenVMM's `--hv`): before the marker,
   init reports, as `hv-minimal: hv1:` lines, what the child sees of the interface, and checks it:
   - each CPU's VP index (`HV_X64_MSR_VP_INDEX`, through the msr driver), which must be the CPU's
