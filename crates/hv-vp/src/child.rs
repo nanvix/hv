@@ -2265,7 +2265,10 @@ pub enum Planning<B> {
 }
 
 impl<B: ControlBlock> Planning<B> {
-    /// The plan's facts at the VP's level (T5): `Planned::ok` or `PlannedB::ok`.
+    /// The plan's facts at the VP's level (T5): `Planned::ok` or `PlannedB::ok`. Opaque, so that
+    /// `run`, which only passes them on from `plan_entry` to `enter_planned`, doesn't unfold them
+    /// (#2746).
+    #[verifier::opaque]
     pub open spec fn ok(self) -> bool {
         match self {
             Planning::A(p) => p.ok(),
@@ -2437,21 +2440,24 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
     ensures
         final(pic).wf(),
         r is None ==> rec.apic,
-        r matches Some((plan, _, late, witness)) ==> match witness@ {
-            Planning::A(a) => !rec.apic && !late && a.ok() && a.rec == *rec && a.inject
-                == plan.inject,
-            Planning::B(b) => {
-                &&& rec.apic && b.ok() && b.rec == *rec && b.plan == plan
-                &&& late ==> (Late {
-                    planned: b,
-                    rec: requeued(*rec, plan.inject, final(pic).carried is Some),
-                    carried: old(pic).carried,
-                    left: final(pic).left,
-                }).ok()
-            },
+        r matches Some((plan, _, late, witness)) ==> {
+            &&& witness@.ok()
+            &&& match witness@ {
+                Planning::A(a) => !rec.apic && !late && a.rec == *rec && a.inject == plan.inject,
+                Planning::B(b) => {
+                    &&& rec.apic && b.rec == *rec && b.plan == plan
+                    &&& late ==> (Late {
+                        planned: b,
+                        rec: requeued(*rec, plan.inject, final(pic).carried is Some),
+                        carried: old(pic).carried,
+                        left: final(pic).left,
+                    }).ok()
+                },
+            }
         },
         bus.of_side(final(last)@),
 {
+    reveal(Planning::ok);
     let state = rec.block.interruptibility();
     let debug = debug_pending(rec.block.reg(Reg::PendingDebug), rec.block.reg(Reg::Dr7));
     if rec.apic {
@@ -3177,6 +3183,7 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     }
     host.entering();
     proof {
+        reveal(Planning::ok);
         match planning {
             Planning::A(a) => host.planned(a),
             Planning::B(b) => host.planned_b(b),
