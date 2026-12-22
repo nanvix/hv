@@ -399,11 +399,12 @@ for name in "${children[@]}"; do
         say "$name runs in stage B"
     fi
     # The child sleeps between its kernel's line and its checks' first line, and only its clockevent
-    # wakes it. The two lines' times are the root's, which don't depend on the child's own clock, but
-    # they're when each line reached the journal, after a delay of its own, which load stretches. So
-    # a sleep may look up to a second short, and up to twice its length: a child's clock that runs
-    # fast shortens one, and a late timer stretches it. On the KVM lane's Intel jobs, children-4x's
-    # 5 s holds took 5.2 to 6.1 s.
+    # wakes it. The two lines' times are the root's, which don't depend on the child's own clock: one
+    # that runs fast shortens the sleep, and a late timer stretches it. But each line reaches the
+    # journal after a delay of its own, and the child starts a few programs between the two, which
+    # can take it seconds where its exits are slow: on the KVM lane, its 5 s took 5.5 to 8.1 s on six
+    # Intel jobs, and 5.1 to 5.2 s on twelve AMD ones. So a sleep may look up to a second too short,
+    # and up to 5 s too long, or timeout_scale times that under KVM.
     if [[ -n $hold ]]; then
         from=$(seen_at "$name" "hv-minimal: kernel ") ||
             fail "can't tell when $name began to sleep: $(last "$name")"
@@ -411,7 +412,7 @@ for name in "${children[@]}"; do
             fail "can't tell when $name woke: $(last "$name")"
         ((to - from >= (hold - 1) * 1000000)) ||
             fail "$name slept $hold s in only $(secs $((to - from))) s of the root's time"
-        ((to - from <= 2 * hold * 1000000)) ||
+        ((to - from <= (hold + 5 * timeout_scale) * 1000000)) ||
             fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
     fi

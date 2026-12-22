@@ -9,7 +9,7 @@
 # local APICs offer on AMD's processors too. child-linux-stageb's driver case, with its lines, checks
 # each step, the child's sleep on that timer among them.
 #
-# It runs under WHPX on an AMD host, and on the KVM lane's AMD jobs when a dispatch names it: TCG has
+# It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking: TCG has
 # neither XSAVEC nor XSAVES, without which hv runs no children. Beyond svm-child-linux's needs, this
 # needs hv's stage B with the xAPIC page, and openvmm-hv with the backend's stage key
 # (nanvix/openvmm#198) and the minimal child with the init's check, from `linux-artifacts`.
