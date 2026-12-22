@@ -930,6 +930,77 @@ proof fn lemma_redone<B>(
     reveal(Exited::ok);
 }
 
+/// hv shuts the VP down at exit `e`, which disposition `d` routes: `d` returns the CPU to the root,
+/// and `e` is a triple fault, or an exit that hv doesn't support, which hv-virt's `model_exit` maps
+/// to hv-spec's `Exit::TripleFault`.
+pub open spec fn shuts(d: Disposition, e: Exit) -> bool {
+    &&& d is ToRoot
+    &&& (e is TripleFault || e is Unsupported)
+}
+
+impl<B: ControlBlock> Exited<B> {
+    /// The run changed the record's delivery to redo, as `ok` says, and its PIC mark, and shut the
+    /// VP down: the guest's activity is a shutdown, and nothing else of the record changed. So the
+    /// record holds the VP as hv-spec's `exit::to_root` leaves it after a triple fault
+    /// (`switch::shut`). Opaque, as `ok` is.
+    #[verifier::opaque]
+    pub open spec fn shut(self) -> bool {
+        &&& self.rec == Record {
+            block: self.rec.block,
+            redo: spec_keep(self.info.interrupted, self.held),
+            redo_pic: self.rec.redo_pic,
+            ..self.ran
+        }
+        &&& self.rec.block.guest() == Guest {
+            activity: Activity::Shutdown,
+            ..self.ran.block.guest()
+        }
+    }
+}
+
+/// Right before a VP's run returns the CPU to the root after an exit that shuts the VP down, for
+/// the proofs (T7): the run left the VP as `exited` says (`Exited::shut`), which is hv-spec's
+/// `exit::to_root` after a triple fault (`switch::shut`). Like `exited`, it only requires, and it
+/// does nothing.
+pub proof fn shut_down<B: ControlBlock>(exited: Exited<B>)
+    requires
+        exited.shut(),
+{
+}
+
+/// `handle_exit` shut the VP down at an exit (`shuts`): it changed only the record's delivery to
+/// redo, from `ran` to `rec` (`spec_keep`), and the guest's activity, to a shutdown. Opaque, as
+/// `redone` is.
+#[verifier::opaque]
+pub open spec fn shut_off<B: ControlBlock>(
+    ran: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+) -> bool {
+    &&& rec == Record { block: rec.block, redo: spec_keep(info.interrupted, held), ..ran }
+    &&& rec.block.guest() == Guest { activity: Activity::Shutdown, ..ran.block.guest() }
+}
+
+/// A record that `handle_exit` shut the VP down in (`shut_off`), and that the run then gave only a
+/// new PIC mark, is the one that `shut_down` requires.
+proof fn lemma_shut_off<B: ControlBlock>(
+    ran: Record<B>,
+    handled_rec: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+)
+    requires
+        shut_off(ran, handled_rec, info, held),
+        rec == (Record { redo_pic: rec.redo_pic, ..handled_rec }),
+    ensures
+        (Exited { ran, rec, info, held }).shut(),
+{
+    reveal(shut_off);
+    reveal(Exited::shut);
+}
+
 /// What a stage B VP's run left of the VP once hv completed its HLT, right before hv decides the
 /// halt (`halt_exit`), for the proofs (T7): the VP's record as the exit left it (`ran`) and once hv
 /// completed the HLT (`rec`), the exit's report (`info`), and the delivery that the entry held back
@@ -2994,6 +3065,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         ),
         bus.of_side(final(last)@),
         forwarded(disposition, info.exit) ==> redone(*old(rec), *final(rec), info, held),
+        shuts(disposition, info.exit) ==> shut_off(*old(rec), *final(rec), info, held),
 {
     // These hides stay: without them this query costs nearly the whole rlimit, and with `ready`
     // and `settled` opaque instead it costs about what it does with them (#2314,
@@ -3175,6 +3247,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                                 proofs::lemma_shut(b, rec.block, caps);
                             }
                         }
+                        reveal(shut_off);
                     }
                     Some((Stop::Shutdown, false))
                 },
@@ -3267,6 +3340,10 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         if forwarded(disposition, info.exit) && r is Some {
             lemma_redone(ran, handled, *rec, info, held);
             exited(Exited { ran, rec: *rec, info, held });
+        }
+        if shuts(disposition, info.exit) && r is Some {
+            lemma_shut_off(ran, handled, *rec, info, held);
+            shut_down(Exited { ran, rec: *rec, info, held });
         }
     }
     (r, pic)
