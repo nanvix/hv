@@ -119,6 +119,30 @@ pub open spec fn runs(s: State, steps: Seq<Step>, t: State) -> bool
     }
 }
 
+/// Step `step` isn't one of the steps that the VP on CPU `cpu` takes: an exit, an injection, an
+/// event put back, a run, or an IPI that it sends. The other CPUs' steps, the root's calls, and
+/// the devices' and the platform's steps are, as the caches' and the pool's are on any CPU.
+pub open spec fn elsewhere(step: Step, cpu: CpuId) -> bool {
+    match step {
+        Step::Exit { cpu: c, .. } => c != cpu,
+        Step::Inject { cpu: c, .. } => c != cpu,
+        Step::Untake { cpu: c, .. } => c != cpu,
+        Step::Run { cpu: c, .. } => c != cpu,
+        Step::Ipi { cpu: c, .. } => c != cpu,
+        _ => true,
+    }
+}
+
+/// From `s` to `t`, CPU `cpu` keeps its mode, so it runs the same VP, and that VP changes only in
+/// its registers and its pending events, as the steps `elsewhere` leave a child VP that waits in hv
+/// (`proofs::elsewhere::lemma_runs_stay`): an IPI or an interrupt may reach it meanwhile.
+pub open spec fn stays(s: State, t: State, cpu: CpuId) -> bool {
+    let v = s.running(cpu);
+    &&& t.cpus.contains_key(cpu) == s.cpus.contains_key(cpu)
+    &&& t.cpus[cpu].mode == s.cpus[cpu].mode
+    &&& t.vp(v) == Vp { regs: t.vp(v).regs, events: t.vp(v).events, ..s.vp(v) }
+}
+
 /// The states hv starts the root in (§4.2), on a platform that meets the boot preconditions:
 /// closed lock bits, and SMT off unless enabled explicitly, with at most one thread per core among
 /// the CPUs that run guests. The frame table holds only hv, root,
