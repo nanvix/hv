@@ -71,6 +71,27 @@ hvdrv makes every hypercall with VMCALL, or with VMMCALL on AMD's and Hygon's pr
 ([the ABI](abi.md#calling-convention)). It chooses the instruction once, when it loads, from the processor's vendor in
 CPUID's leaf 0; Linux prefers VMMCALL on the same vendors.
 
+## hv-ctl
+
+Under hv, `hvdrv` also registers a PCI driver, named `hvdrv`, for [hv-ctl](architecture/hv-ctl.md), the virtual
+function through which hv interrupts the root; without hv, it registers none, and the device doesn't exist. The
+driver matches hv-abi's `hvctl::VENDOR_ID` and `hvctl::DEVICE_ID`, which the module's alias carries, so udev would
+load `hvdrv` for the device too. 6.18's Rust PCI bindings can't match the class in the same entry, so the probe
+checks `hvctl::CLASS` and `hvctl::REVISION`, and refuses a device that differs, with an error that gives both.
+
+The probe enables the device's memory decoding, without which hv doesn't decode BAR0, sets Bus Master Enable, without
+which hv keeps every message pending, and maps BAR0 where it sits, claiming it as `hvdrv` in `/proc/iomem`. Then it
+logs:
+
+```text
+hvdrv ffff:00:00.0: hv-ctl: BAR0 at <address>, memory decoding and bus mastering on
+```
+
+Unbinding unmaps BAR0 and disables the device, which turns bus mastering off, so that hv keeps any message pending;
+Linux's `pci_disable_device` leaves memory decoding on. The
+[root-azurelinux scenario](../tests/scenarios/root-azurelinux.toml) checks that `hvdrv` drives hv-ctl, with BAR0
+claimed and both bits set in the Command register.
+
 ## The `/dev/hv` interface
 
 > **Status: decided by the owner (2026-12-02).** Later versions add ioctls without changing these, and `HVCALLS`

@@ -10,8 +10,9 @@
 #
 # Usage: hv-test.sh azurelinux|poweroff|reboot
 #   azurelinux  boot to multi-user.target with no failed unit; all CPUs online; no DMAR and no bad
-#               ACPI checksum; hv-ctl enumerated where the root's ACPI view presents it; the virtio
-#               and e1000e devices working; hv's memory reserved; CPU offline and online
+#               ACPI checksum; hv-ctl enumerated and bound to hvdrv where the root's ACPI view
+#               presents it; the virtio and e1000e devices working; hv's memory reserved; CPU
+#               offline and online
 #   poweroff    boot, then power off (S5), which ends QEMU
 #   reboot      boot, then reboot; after the reset, which boots hv again, boot again and end the run
 set -u
@@ -67,7 +68,8 @@ acpi() {
 }
 
 # Checks hv-ctl where the root's ACPI view presents it, with an SSDT whose OEM table ID is "HV-CTL":
-# Linux enumerates the device, and its configuration space reads, each read through hv's emulation.
+# Linux enumerates the device, and its configuration space reads, each read through hv's emulation;
+# hvdrv binds it, claims its BAR0, and turns on its memory decoding and bus mastering.
 hvctl() {
     presented=
     for table in /sys/firmware/acpi/tables/SSDT*; do
@@ -85,6 +87,13 @@ hvctl() {
     bytes=$(dd if="$device/config" bs=256 count=1 status=none | wc -c)
     [ "$bytes" -ge 64 ] || fail "hv-ctl's configuration space reads $bytes bytes"
     pass "hv-ctl is ${device##*/}, whose configuration space reads $bytes bytes"
+    driver=$(readlink "$device/driver")
+    [ "${driver##*/}" = hvdrv ] || fail "hv-ctl's driver is '${driver##*/}', not hvdrv"
+    # The Command register: memory space enable (bit 1) and bus master enable (bit 2).
+    command=$(od -An -tu2 -j4 -N2 "$device/config")
+    [ $((command & 6)) -eq 6 ] || fail "hv-ctl's Command register is $command, without MSE and BME"
+    grep -q ' : hvdrv$' /proc/iomem || fail "/proc/iomem has no BAR0 that hvdrv claims"
+    pass "hvdrv drives hv-ctl, with BAR0 claimed, memory decoding and bus mastering on"
 }
 
 # The network interface that driver $1 drives.
