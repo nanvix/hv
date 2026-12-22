@@ -562,8 +562,8 @@ As for fast path 5 (#2457):
    APIC, and that the EOI exits fall; until the fork opts in, Linux sees no APIC MSRs.
 10. **Performance,** recorded as [performance](../perf.md#results) records fast path 5's.
 
-The xAPIC page (#2066) is independent. It serves the APIC page, and this fast path serves the MSRs. A stage B guest
-in xAPIC mode needs both, so tests in xAPIC mode wait for #2066.
+The xAPIC page (#2066) is independent. hv serves the page's aligned 4-byte MOVs, and this fast path serves the MSRs.
+A stage B guest in xAPIC mode needs both, and no scenario runs one in xAPIC mode yet.
 
 #### Design questions
 

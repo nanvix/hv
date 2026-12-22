@@ -166,10 +166,15 @@ that stays unproven; see each path's "Nothing checks".
   the PIC's exactly when the VP's PIC origin is set (`lemma_origin_b`). The PIC's vector that hv keeps for a VP stands
   for the model's one PIC event, which meets `inv_pic`'s clause for the VP (`switch::stage_b::pic::lemma_pic_b`, #2672).
   Carrying those ties through a run, from each entry's plan to the handling and to each return, is the run's
-  refinement's (#2231), with two premises that hv-vp doesn't check, from #2665's second review: that the take-backs of
-  one exit and `Pic::handled` name the same carried vector, and that the run's returns before an exit's handling leave
-  the PIC mark (`redo_pic`) that the next run's tie reads. #2231 removes them, or states them in the
-  [vLAPIC](architecture/vlapic.md) page's open points and in T7's row of [theorem coverage](theorem-coverage.md).
+  refinement's (#2231). #2665's second review named two premises that hv-vp didn't check. The first, that the
+  take-backs of one exit and `Pic::handled` name the same carried vector, is proved: an exit's handling takes the
+  PIC's vectors as the entry's plan left them (`child::pic_from`), the carried one being the PIC's vector of the
+  record's delivery to redo once the plan's injection is in (`switch::stage_b::early::lemma_late_carries`). The
+  second, that the run's returns before an exit's handling leave the PIC mark (`redo_pic`) that the next run's tie
+  reads, is proved for the returns after a plan, a late one and an entry that ran nothing, refused or gated
+  (`child::requeue`). The returns before a plan, and a failed entry's machine check, which stops hv, are still
+  #2231's, which the [vLAPIC](architecture/vlapic.md) page's open points and T7's row of
+  [theorem coverage](theorem-coverage.md) state.
 - **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
   and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
   delivery, an injection's take, an expiry, a halt's, an access's write, or a call's: DispatchVp's, SetVpState's), makes
@@ -239,7 +244,10 @@ that stays unproven; see each path's "Nothing checks".
   vector that the run returns, are the model's after that yield, with hv-spec's `exit::injected` queuing the injected
   event as the pending interruption, with its PIC origin: the run states what it leaves at that return
   (`child::Late`, `child::yielded`), and its record and run page hold the VP as the yield leaves it
-  (`switch::stage_b::early::lemma_late_b`, #2231). The dispatch's
+  (`switch::stage_b::early::lemma_late_b`, #2231). An entry that the gate held back, or that the entry checks refused,
+  leaves the VP the same way: its injection comes back as interrupted and waits in the record as the delivery to
+  redo, with the same PIC mark, and the entry changed only the block's plan and TSC offset, which the model doesn't
+  read (`child::enter_run`, `child::requeue`, `child::replanned`, #2231). The dispatch's
   reads as it returns, of the TPR's class, which the VP's record takes for the register page and the exit message
   (hv-vp's `apic::regs::cr8`), and of the deadline, are holds that only read. The read of the TPR's class comes after
   the dispatch's holds of the side before it, its latch hold and its run's, by proof: the run leaves the last entry of
@@ -388,8 +396,26 @@ that stays unproven; see each path's "Nothing checks".
   record's delivery to redo, to the one that the exit cut short, as `exit::saved` puts it back, and its PIC mark
   (`child::Exited`), so the record holds the VP as `to_root` leaves it from the registers that the VP ran to the exit
   with, which `env::run` lets be the record's (`switch::exited::lemma_exited_a`, `lemma_exited_b`), given that the
-  backend reports the cut-short delivery as `exit::cut_short` decodes it (`switch::exited::reports`). For a stage B
-  VP, the `Untake` steps of the deliveries that the exit's handling displaced come first (`switch::stage_b::untake`).
+  backend reports the cut-short delivery as `exit::cut_short` decodes it (`switch::exited::reports`). The exception is a
+  stage B VP's access to its xAPIC page that hv takes back (`child::page`): hv completes the MOV, or has the VP make it
+  again. If the run then returns, for a receiver that the access woke, an EOI that the vLAPIC broadcast, or the limit of
+  handled exits, it states no `child::Exited`. For a stage B VP, the `Untake` steps of the deliveries that the exit's
+  handling displaced come first (`switch::stage_b::untake`). The return after a triple fault, or an exit that hv doesn't
+  support, is the model's `to_root` for `Exit::TripleFault` the same way: the run also sets the guest's activity to a
+  shutdown (`child::Exited::shut`), so the record holds the VP shut down, as `to_root` leaves it
+  (`switch::shut::lemma_shut_a`, `lemma_shut_b`). An exit that hv serves itself (`child::serves_itself`), after which
+  the VP runs again or the run yields as hv's own return (`Some((Stop::Interrupted, true))`), is the model's `handled`,
+  or the step that hv-spec gives it instead: CPUID's, the hypercall page's and reference time's MSRs', a refused fast
+  call's, and a flush's `fast_call` and `FlushDone`. Each changes the VP only in its registers (`switch::own`), and
+  so does the flush as a whole, given that the other CPUs' steps in between leave the caller's CPU and VP but for its
+  registers. The yield is `to_root` for `Exit::Yield` (hv-virt's `exit::spec::yielded`): the run keeps what the
+  record's view holds besides the registers (`child::Exited::served`), so the record holds the VP as those steps leave
+  it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`), given
+  that its registers are the ones that the step gives, which hv-spec leaves opaque but for the fast calls'
+  (`exit::handled_effect`, `cpuid_return`, and the MSRs', #2232). For a stage B VP, the `Untake` steps of the deliveries
+  that a raised or reflected exception displaced come first, as for the forwarded exits. Two outcomes of such an exit
+  are still open: a reflected exception that shuts the VP down (`Reflection::Shutdown`), and an exit that the host
+  leaves to the VMM (`Handled::Vmm`), which ends the run with `Stop::Exit`.
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 

@@ -5,7 +5,7 @@
 # runners, which nest VMX on Intel CPUs and SVM on AMD ones, so that CI takes over the VT-x runs that
 # only an Intel host could do. Each job runs the list of its runner's vendor: the VMX scenarios on an
 # Intel runner, those that need no images and then those that boot the Linux images, which the
-# images job builds once for the run from the latest nightly linux-artifacts run's RPMs; and the SVM
+# images job builds once for the run from the newest linux-artifacts run's RPMs on main; and the SVM
 # ones on an AMD runner, under a QEMU that the AMD jobs build and cache. About 28% of jobs land on
 # Intel, so six jobs give a run about 86% odds of at least one Intel job: dispatch it again if none
 # lands. It runs nightly and on demand, not on pull requests.
@@ -39,7 +39,7 @@ on:
   schedule:
     - cron: "37 5 * * *"
 
-# actions: read lets the images job download the nightly linux-artifacts run's artifact, and the
+# actions: read lets the images job download the newest linux-artifacts run's artifact, and the
 # Intel jobs the images job's.
 permissions:
   contents: read
@@ -96,7 +96,7 @@ env:
 
 jobs:
   # The Linux images for the jobs' image-based scenarios, built once for the run on any
-  # runner, from the latest successful nightly linux-artifacts run's RPMs and minimal child, so that
+  # runner, from the newest successful linux-artifacts run's RPMs and minimal child on main, so that
   # no job builds a kernel. The disks go out compressed, and the jobs boot them as snapshots.
   images:
     if: inputs.images != 'none' || inputs.svm-images != 'none'
@@ -123,29 +123,65 @@ jobs:
           # stdout holds only the tag; anything else means that changed, so stop here.
           [[ $tag =~ ^hv-build:[0-9a-f]{12}$ ]] || { echo "::error::unexpected tag: $tag"; exit 1; }
 
-      # Only a run that main's own workflow started, on its schedule or by a dispatch: a pull
-      # request's run, whose head branch a fork can name main too, mustn't hand the privileged Image
-      # Customizer its RPMs.
-      - name: Download the nightly RPMs
-        id: nightly
+      # Only a run that main's own workflow started, on its schedule, by a dispatch, or for a push to
+      # main: a pull request's run, whose head branch a fork can name main too, mustn't hand the
+      # privileged Image Customizer its RPMs. A fork's pushes run in the fork, not here.
+      - name: Download the newest RPMs
+        id: artifacts
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # The newest successful run of each event that only main's own workflow starts.
+          # The newest successful run of each event that only main's own workflow starts, as its ID
+          # and commit.
           newest() {
             gh run list -R "$REPO" --workflow linux-artifacts.yml --branch main --status success \
-              --event "$1" --limit 1 --json databaseId --jq '.[0].databaseId // 0'
+              --event "$1" --limit 1 --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"'
           }
-          scheduled=$(newest schedule)
-          dispatched=$(newest workflow_dispatch)
-          run=$((scheduled > dispatched ? scheduled : dispatched))
+          run=0 sha=
+          for event in schedule workflow_dispatch push; do
+            line=$(newest "$event")
+            [[ -n $line ]] || continue
+            read -r id head <<<"$line"
+            if ((id > run)); then
+              run=$id sha=$head
+            fi
+          done
           if ((run == 0)); then
-            echo "::error::no successful scheduled or dispatched linux-artifacts run on main"
+            echo "::error::no successful scheduled, dispatched, or push linux-artifacts run on main"
             exit 1
           fi
           gh run download "$run" -R "$REPO" -n linux-artifacts -D "$RUNNER_TEMP/linux-artifacts"
           echo "run=$run" >>"$GITHUB_OUTPUT"
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+
+      # A merge that changes the artifacts' inputs starts a linux-artifacts run, but a lane run that
+      # starts before that run ends takes the older artifacts. The paths are linux-artifacts.yml's
+      # (its on.pull_request.paths), as git's glob pathspecs, and the diff is up to the commit that
+      # this run tests, main's for a scheduled run. A failure to compare warns and goes on.
+      - name: Compare the artifacts' inputs
+        id: inputs
+        env:
+          SHA: ${{ steps.artifacts.outputs.sha }}
+          STALE: ${{ runner.temp }}/stale-inputs.txt
+        run: |
+          mapfile -t paths < <(sed -n '/^    paths: /,/^  [a-z]/s/^      - \(.*\)$/:(glob)\1/p' \
+            .github/workflows/linux-artifacts.yml)
+          if ((${#paths[@]} == 0)); then
+            echo "::warning::found no paths in linux-artifacts.yml to compare the artifacts' commit with"
+            exit 0
+          fi
+          if ! git fetch -q --no-tags --depth=1 origin "$SHA" ||
+            ! git diff --name-only "$SHA" HEAD -- "${paths[@]}" >"$STALE"; then
+            echo "::warning::couldn't compare the artifacts' commit, ${SHA:0:12}, with this run's"
+            exit 0
+          fi
+          count=$(wc -l <"$STALE")
+          echo "stale=$count" >>"$GITHUB_OUTPUT"
+          if ((count > 0)); then
+            echo "::warning::the artifacts come from ${SHA:0:12}, and $count of their inputs" \
+              "have changed since: the images may lack the changes"
+          fi
 
       # Ubuntu 26.04's AppArmor profile for lsblk leaves out loop devices, so the Image Customizer's
       # lsblk, in its container, can't read the partitions of the loop device that it attaches
@@ -158,7 +194,7 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/lsblk
           fi
 
-      # The nightly's minimal child, where it has one, spares building its kernel here.
+      # The artifact's minimal child, where it has one, spares building its kernel here.
       - name: Build the images
         env:
           HV_CACHE_DIR: ${{ runner.temp }}/hv-cache
@@ -188,12 +224,31 @@ jobs:
       - name: Summary
         if: ${{ !cancelled() }}
         env:
-          RUN: ${{ steps.nightly.outputs.run }}
+          RUN: ${{ steps.artifacts.outputs.run }}
+          SHA: ${{ steps.artifacts.outputs.sha }}
+          COUNT: ${{ steps.inputs.outputs.stale }}
+          STALE: ${{ runner.temp }}/stale-inputs.txt
           SERVER: ${{ github.server_url }}
           REPO: ${{ github.repository }}
         run: |
-          echo "### Images from linux-artifacts run [$RUN]($SERVER/$REPO/actions/runs/$RUN)" \
-            >>"$GITHUB_STEP_SUMMARY"
+          {
+            echo "### Images from linux-artifacts run [$RUN]($SERVER/$REPO/actions/runs/$RUN)"
+            if [[ -n $SHA ]]; then
+              echo
+              echo "Its artifacts were built from commit [\`${SHA:0:12}\`]($SERVER/$REPO/commit/$SHA)."
+            fi
+            if ((${COUNT:-0} > 0)); then
+              echo
+              echo "**Warning:** $COUNT of the artifacts' inputs have changed between that commit and" \
+                "this run's, so the images may lack those changes until a \`linux-artifacts\` run on" \
+                "\`main\` builds them:"
+              echo
+              head -n 20 "$STALE" | sed 's/.*/- `&`/'
+              if ((COUNT > 20)); then
+                echo "- and $((COUNT - 20)) more"
+              fi
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
 
       # setup-rust saves target/ to main's cache after the job: not the images, part of which the
       # build's containers leave owned by root.

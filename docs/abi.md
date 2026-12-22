@@ -527,10 +527,11 @@ no kick call.
 ## Stage B: hv's APIC for children
 
 > **Status: ratified by the owner on 2026-12-21, as this section states it, but for the four decisions on stage B's
-> ABI that [#2099](https://github.com/nanvix/hv/issues/2099) lists (items 1 to 4), which stay provisional; hv-abi
-> defines its encodings, and hv runs stage B partitions, as leaf `4000_0002h` reports. ABI: v0, additive.** In a
-> partition that its VMM creates in stage B, hv's verified vLAPIC keeps every VP's APIC
-> ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for stage B sees v0 unchanged.
+> ABI that [#2099](https://github.com/nanvix/hv/issues/2099) lists (items 1 to 4) and the xAPIC page
+> ([#2066](https://github.com/nanvix/hv/issues/2066)), which stay provisional; hv-abi defines its encodings, and hv
+> runs stage B partitions, as leaf `4000_0002h` reports. ABI: v0, additive.** In a partition that its VMM creates in
+> stage B, hv's verified vLAPIC keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for
+> stage B sees v0 unchanged.
 
 - **Discovery and creation.** Leaf `4000_0002h`'s EAX bit 0 is set when hv runs stage B partitions. Then
   `CreatePartition`'s flag bit 0 creates one, which stays in stage B for its lifetime. An hv without stage B fails
@@ -540,6 +541,12 @@ no kick call.
   x2APIC registers (800h to BFFh, the range that hv-hwspec's model gives them) go to the VP's vLAPIC, and never exit
   to the VMM. They aren't handleable MSRs, so no MSR policy names them. A MOV to or from CR8 sets or reads the
   vLAPIC's task-priority class.
+- **The xAPIC page** (provisional, added with [#2066](https://github.com/nanvix/hv/issues/2066)). While a VP's vLAPIC
+  is in xAPIC mode, hv completes its 4-byte MOVs to and from the page that IA32_APIC_BASE gives, at offsets that are
+  multiples of 16 other than 0, where the partition's mapping doesn't allow the access and hv can fetch and decode the
+  MOV. They don't exit to the VMM, but for the EOI of a level-triggered vector, which hv completes and reports as
+  `X64_APIC_EOI`. An access that the mapping allows reaches the memory. Every other one exits as in stage A, as
+  `UNMAPPED_GPA` where the page isn't mapped.
 - **Halts.** hv completes a child's `HLT`, and sends no `X64_HALT`. Once it expired a timer that's due, it enters
   the VP again if the VP has an event that it can take, a PIC vector in the run page's injection and a delivery that
   its registers hold among them.

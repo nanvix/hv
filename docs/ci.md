@@ -10,11 +10,11 @@ checks run on a development machine.
 | Workflow | Runs on | Jobs |
 |---|---|---|
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
-| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
+| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow, and pushes to `main` that change them; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in five runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
 | `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` and `openvmm_windows` |
-| `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the nightly RPMs, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
+| `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the newest RPMs on `main`, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
 | `kvm-ept-repro.yml` | On demand, with its number of jobs | `repro`: 4 to 20 jobs, two at a time, each of which, on an Intel runner, runs a KVM selftest of nested EPT ([below](#the-kvm-ept-reproducer)) |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
@@ -120,8 +120,14 @@ take an hour. Its artifact then holds only the package list. A change to the roo
 `root/hv-testvmm`, `root/libhv`, and the `child-payload` scenario's payload and driver) runs the workflow too, for
 the `hv-tools` RPM, and skips the RPMs the same way, since it doesn't change `kernel-hv` either. `rpms.sh` builds
 `hv-tools` after `kernel-hv`, so such a run doesn't build `hv-tools` either: the next run that builds the RPMs does,
-at the latest the nightly one, which always builds them. A change to the tools' packaging (`packaging/rpm/hv-tools`)
-always builds the RPMs.
+at the latest the one that the pull request's merge starts, which, like the nightly one, always builds them. A
+change to the tools' packaging (`packaging/rpm/hv-tools`) always builds the RPMs.
+
+A push to `main` that changes one of the workflow's paths, a merge's, runs it too, so that the KVM lane, which
+takes the newest run's artifacts on `main`, tests `main` with them. The run shares `main`'s concurrency group with
+the nightly and dispatched ones, in which a newer run cancels an older one, so merges in a row cost one build: about
+11 minutes with a warm cache, and up to 105 with a cold `kernel-hv` build. Its run on `main` also saves the RPM
+caches where the pull requests' runs can restore them.
 
 OpenVMM's `virt_hv` links `libhv`, and OpenVMM builds with its own toolchain (1.97.1, `[openvmm]` in
 `tools/versions.toml`), so `libhv` builds with it as well as with `rust-toolchain.toml`'s (owner decision,
@@ -365,11 +371,12 @@ stall (#2715). The lane's `svm-child-smoke` stays non-blocking while #2130 watch
 
 
 The lane's `images` job builds the Linux images once per run, on any runner, before the other jobs start. It downloads
-the artifact of the latest successful `linux-artifacts` run that `main`'s schedule or a dispatch started, never a pull
-request's, whose head branch a fork can name `main` too, and runs `cargo xtask images --rpms` on its RPMs, with
-`--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
-jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
-boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
+the artifact of the latest successful `linux-artifacts` run that `main`'s schedule, a dispatch, or a push to `main`
+started, never a pull request's, whose head branch a fork can name `main` too (a fork's pushes run in the fork), and
+runs `cargo xtask images --rpms` on its RPMs, with `--minimal` on its minimal child, so that no job builds a kernel
+([docker/README.md](../docker/README.md)). Its summary names that run and the commit that it built the artifacts
+from. The jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse,
+and boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
 jobs, often of two models, boots the images on both, for up to about 275 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
@@ -381,12 +388,14 @@ then fails, with its image-based scenarios listed as not run. Neither the images
 scenarios' disks go into `setup-rust`'s cache.
 
 The images job builds what the run's configurations in `images/` name, from the RPMs of the last `linux-artifacts`
-run on `main`, so a package that a merge adds to them fails the job until `linux-artifacts` runs again: dispatch it
-(`gh workflow run linux-artifacts.yml --ref main`) rather than wait for the nightly, which GitHub may start hours
-late. The root's kernel and tools come from those RPMs too (hvdrv, hv-tools' hvctl, their tests, and OpenVMM), while
-hv and the scenarios' scripts come from the run's ref. So a change to one of those tools reaches the lane only once
-`linux-artifacts` has run on `main` with it, and until then a change to hv's interface with one runs at once, against
-the tools of that last run, which may not match it.
+run on `main`. The root's kernel and tools come from those RPMs too (hvdrv, hv-tools' hvctl, their tests, and
+OpenVMM), while hv and the scenarios' scripts come from the run's ref. A merge that changes one of their inputs starts
+a `linux-artifacts` run (above), but a lane run that starts before that run ends takes the older artifacts: a package
+that the merge adds to `images/` then fails the job, and a change to hv's interface with one of the tools runs
+against the older tool, which may not match it. So the job diffs the paths that `linux-artifacts.yml` watches between
+the artifacts' commit and the run's, `main`'s for a scheduled run, and when one differs, it warns, and its summary
+lists the changed files. Such a run says nothing about the change: run the lane again once `linux-artifacts` has
+finished on `main`.
 
 Linux children are slow on the lane. Under the hosted runners' nesting (KVM in an Azure VM, then hv, then the
 child, which the root's OpenVMM serves), each of a child's exits that goes to the root, every external interrupt on

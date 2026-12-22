@@ -11,7 +11,10 @@
 //! `to_root` leaves it: its view in stage A (`lemma_exited_a`), and in stage B its model with the
 //! APIC side and the run page's PIC vector that the run leaves (`lemma_exited_b`), after the
 //! `Untake` steps of the deliveries that the exit's handling displaced (`stage_b::untake`), which
-//! write the vLAPIC's ISR and the VP's events, and no other register.
+//! write the vLAPIC's ISR and the VP's events, and no other register. The one exception is a
+//! stage B VP's access to its xAPIC page that hv takes back (`child::page`): hv completes the MOV,
+//! or has the VP make it again. If the run then returns, for a receiver that the access woke, an
+//! EOI that the vLAPIC broadcast, or the limit of handled exits, it states no `Exited`.
 
 use vstd::prelude::*;
 

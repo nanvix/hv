@@ -1,13 +1,15 @@
 # Linux-side artifacts, built in the pinned Azure Linux 4 build image (docs/PLAN.md sections 2.1
-# and 7.3): when their inputs change, and nightly. The same image tests hv-abi with the kernel's
-# Rust, and libhv with OpenVMM's. Draft pull requests skip the job until they're marked ready for
-# review.
+# and 7.3): when a pull request or a merge to main changes their inputs, and nightly. The same image
+# tests hv-abi with the kernel's Rust, and libhv with OpenVMM's. Draft pull requests skip the job
+# until they're marked ready for review.
 name: Linux artifacts
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
+    # The KVM lane reads this list to tell whether main has changed the inputs of the artifacts that
+    # it takes since they were built (kvm-lane.yml), so it stays one list of plain paths and globs.
+    paths: &inputs
       - docker/**
       - packaging/**
       - images/**
@@ -24,6 +26,13 @@ on:
       - tools/versions.toml
       - third_party/openvmm
       - .github/workflows/linux-artifacts.yml
+  # A merge that changes the inputs rebuilds the artifacts, so that the KVM lane, which takes the
+  # newest run's on main, tests main with them. Its run shares main's concurrency group (below) with
+  # the nightly and dispatched ones: a newer run cancels an older one, so merges in a row cost one
+  # build.
+  push:
+    branches: [main]
+    paths: *inputs
   schedule:
     - cron: "37 4 * * *"
   workflow_dispatch:
@@ -154,7 +163,8 @@ jobs:
       # RPM, and libhv's for its test too. If the cache has no kernel-hv, a pull request that changes no
       # other path that this workflow watches skips the RPMs, rather than spend an hour rebuilding
       # kernel-hv, which none of them changes. rpms.sh builds hv-tools after kernel-hv, so such a run
-      # builds no hv-tools either; the next run that builds the RPMs, at the latest the nightly one, does.
+      # builds no hv-tools either; the next run that builds the RPMs, at the latest the one that the
+      # pull request's merge starts, does.
       - name: Decide whether to build the RPMs
         id: scope
         run: |
