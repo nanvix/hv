@@ -18,6 +18,11 @@ pub const ECAM_BYTES: u64 = 1 << 20;
 /// The bytes of the register window, BAR0, and their alignment.
 pub const WINDOW_BYTES: u64 = 8 << 10;
 
+/// Whether the root's ACPI view describes the device, with an MCFG allocation and an SSDT
+/// (`linux::load`). Not yet: the root's EPT leaves the frames out, and an access to them resets the
+/// platform, until hv emulates the device's ECAM range and register window (#2068).
+pub const PRESENTED: bool = false;
+
 /// The first address past the ECAM range's reach: Linux may ignore an MCFG range above 4 GiB, and
 /// with it every other one.
 const ECAM_LIMIT: u64 = 1 << 32;

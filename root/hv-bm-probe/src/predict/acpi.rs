@@ -213,11 +213,12 @@ fn view(
     roots: &[u32],
 ) -> Prediction {
     let build = || -> Result<RootView, hv_acpi::Error> {
-        let len = root_view::max_len(regions, rsdp)?;
+        let len = root_view::max_len(regions, rsdp, false)?;
         if len > u64::from(u32::MAX) {
             return Err(hv_acpi::Error::Space);
         }
-        root_view::build(regions, rsdp, roots, &mut vec![0; len as usize], VIEW_BASE)
+        let mut out = vec![0; len as usize];
+        root_view::build(regions, rsdp, roots, None, &mut out, VIEW_BASE)
     };
     // hv's room for the reserved ranges, `ranges` in `hv/src/linux.rs`: one per RMRR, which takes
     // 24 bytes of the DMAR or more (hv's `RMRR_LEN`), one per IVMD, which takes 32 bytes of the
