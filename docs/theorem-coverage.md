@@ -729,8 +729,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     its CPUID view, its partition's policy, the platform's backend, and whether the VP is the root's, which T6's
     `lemma_t6_handled` shows two agreeing states share. For a child, `exit::handled::child_effect` defines the
     exceptions that hv raises (#UD, and #GP for RDPMC), the instructions that it completes (INVD, WBINVD, PAUSE),
-    and the exits that only interrupt the VP; the CR accesses, XSETBV, the MSRs, and the exceptions that hv reflects
-    are opaque functions still (#2232). The root's exits are one opaque function (`root_effect`, #2788), and hv's
+    and the exits that only interrupt the VP, and `exit::handled::reflect::reflected` defines the exceptions that hv
+    reflects, as hv-virt's `reflect::reflection` decides them: the delivery's records, a double fault, or a shutdown
+    with no pending interruption (`reflect::proofs::lemma_shutdown`). The CR accesses, XSETBV, and the MSRs are
+    opaque functions still (#2232). The root's exits are one opaque function (`root_effect`, #2788), and hv's
     proof rests on the backends reporting the exit that it handles (#2787).
   - Resource channels: the pool, the identifier table, the frame table, and the frames of VPs' run pages carry the
     root's decisions, never register state, and lie outside T6, like timing. In the model, a call may fail with
@@ -1208,7 +1210,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     stage A (`lemma_reflected_a`), and in stage B its model with the APIC side and the run page's vector after the
     `Untake` step of the delivery that the entry held back (`lemma_reflected_b`). It rests on the same premise about
     the registers as `switch::served` (#2232), in the case where `handled_effect` leaves no pending interruption: for
-    such an exception, hv clears the delivery that it would redo.
+    such an exception, hv clears the delivery that it would redo, and hv-spec's `exit::handled::reflect::reflected`
+    leaves a pending interruption of 0 (`reflect::proofs::lemma_shutdown`).
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a
