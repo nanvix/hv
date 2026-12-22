@@ -236,14 +236,15 @@ When hv raises which entry is the [vLAPIC](vlapic.md)'s contract with `hvdrv`, w
 
 ## Verified, trusted, and T3
 
-- **Verified,** all on `main` but the ACPI view ([#2067](https://github.com/nanvix/hv/issues/2067)):
+- **Verified,** all on `main`:
   - the device model: the configuration space, BAR0's decoding, the MSI-X table and PBA, `raise` with the unmasking
     rule, and the sending of what waits after each write, each read and write proven against a specification of
     this page's tables;
   - that a message that hv sends is a fixed IPI, with the entry's vector, to a root vCPU that the entry names, and
     that hv sends nothing while the entry is masked;
   - the root's ACPI view: its MCFG entry and its SSDT, built from a byte-level specification like the rest of the
-    view (hv-acpi);
+    view (hv-acpi), which hv leaves out until the glue lands (`hvctl::PRESENTED`), since an access to the device's
+    addresses resets the platform until then;
   - the root's e820 map: the ECAM range reserved and the window left out (hv-boot);
   - the MOV decoder, beside the guest page-table walker (hv-guest), against hv-hwspec's model of MOV's memory forms,
     which the orchestrator approved provisionally on 2026-12-06, pending the owner's review.
@@ -269,13 +270,14 @@ The device uses no configuration port, so it changes nothing in the root's port 
   ([#2097](https://github.com/nanvix/hv/issues/2097)).
 - The parts still to come, once stage B's first cut is in
   ([#2050](https://github.com/nanvix/hv/issues/2050)):
-  - the root's ACPI view's MCFG entry and SSDT ([#2067](https://github.com/nanvix/hv/issues/2067));
   - the glue: routing the root's faults at the device's ranges to the model, fetching and decoding the instruction,
-    the delivery's ICR writes, and wiring the raises and the frames ([#2068](https://github.com/nanvix/hv/issues/2068));
+    the delivery's ICR writes, wiring the raises and the frames, and setting `hvctl::PRESENTED`, which puts the
+    device in the root's ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068));
   - `hvdrv`'s driver: BAR0 mapped in place, Bus Master Enable set (`pci_set_master`), without which every message
     stays pending, and N MSI-X vectors that Linux doesn't manage, entry k aimed at root CPU k (`hvdrv-module`);
   - T3's documentation (`spec-model`).
 
   The verified device model, the frames from hv's boot pool with hvloader's reserve and the step that omits the
-  register window from the e820 map and its EFI mirror, and the MOV decoder are on `main`.
+  register window from the e820 map and its EFI mirror, the root's ACPI view's MCFG entry and SSDT
+  ([#2067](https://github.com/nanvix/hv/issues/2067)), and the MOV decoder are on `main`.
 - The stage B rules for when hv raises which entry (`vlapic-hv`).

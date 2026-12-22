@@ -9,6 +9,11 @@
 //! the FADT points at. The root doesn't see the DMAR or the IVRS, because hv owns the IOMMUs: its
 //! RSDT and XSDT list every other table that the firmware's list, with the root's MADT in place of
 //! the firmware's.
+//!
+//! Given hv-ctl's device, the view also presents it on a segment that the firmware's MCFG doesn't
+//! list (docs/architecture/hv-ctl.md, "Where it appears"): the root's MCFG, a copy of the
+//! firmware's, or a fresh one, with the device's allocation added, takes the firmware's place, and
+//! the root's RSDT and XSDT list it and hv-ctl's SSDT last.
 pub mod fadt;
 pub mod madt;
 pub mod mcfg;
@@ -26,6 +31,7 @@ use core::fmt;
 
 use crate::Error;
 use crate::bytes::{read_u32, read_u64, starts_with};
+use crate::mcfg::{ALLOCATION_LEN, FIXED_LEN};
 use crate::rsdp::Rsdp;
 #[cfg(verus_only)]
 use crate::rsdp::V2_LEN;
@@ -38,7 +44,9 @@ use crate::write::proofs::{lemma_append, lemma_finished};
 use crate::write::spec::same_outside;
 use crate::write::{copy, finish, write_u32, write_u64};
 use madt::copy_madt;
+use mcfg::copy_mcfg;
 use rsdp::write_rsdp;
+use ssdt::{SSDT_LEN, write_ssdt};
 use vstd::prelude::*;
 
 verus! {
@@ -338,8 +346,29 @@ pub struct RootView {
     pub xsdt: u64,
     /// The root's copy of the RSDT, or 0 if the firmware has no RSDT.
     pub rsdt: u64,
+    /// hv-ctl's device, if the view presents it.
+    pub hvctl: Option<Presented>,
     /// How many bytes of the memory the view takes, from its start.
     pub len: usize,
+}
+
+/// hv-ctl's device (docs/architecture/hv-ctl.md, "Where it appears"), for the root's view to
+/// present: physical addresses in hv's memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Device {
+    /// The ECAM range of the device's segment, bus 0: 1 MiB below 4 GiB.
+    pub ecam: u32,
+    /// The register window: 8 KiB.
+    pub window: u64,
+}
+
+/// How the root's view presents hv-ctl's device: its tables, and its segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Presented {
+    /// The root's MCFG and hv-ctl's SSDT.
+    pub tables: Added,
+    /// The device's PCI segment.
+    pub segment: u16,
 }
 
 /// The first table with `signature` that the RSDP's root table lists: the XSDT if the RSDP gives
@@ -425,13 +454,15 @@ pub const COPIES: usize = 40;
 
 /// How much memory `build` needs at most for the root's view of the tables that the firmware's
 /// RSDP at `rsdp` leads to: the RSDP's slot, then room for the firmware's MADT, XSDT, and RSDT,
-/// each copy aligned to 8, since no copy is longer than its source. Fails as `build` does on an
-/// invalid RSDP, MADT, or root table.
-pub fn max_len<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<u64, Error>)
+/// each copy aligned to 8, since no copy is longer than its source; and with hv-ctl's device,
+/// `device`, room for the root's MCFG and hv-ctl's SSDT, and their entries in the root tables.
+/// Fails as `build` does on an invalid RSDP, MADT, MCFG, or root table.
+pub fn max_len<M: AcpiMemory>(mem: &M, rsdp: u64, device: bool) -> (r: Result<u64, Error>)
     ensures
         r matches Ok(n) ==> mem.spec_bytes_at(rsdp) matches Some(bytes) && n == spec::max_len(
             mem,
             crate::rsdp::spec::spec_rsdp(bytes),
+            device,
         ),
 {
     let firmware = match mem.bytes_at(rsdp) {
@@ -446,7 +477,87 @@ pub fn max_len<M: AcpiMemory>(mem: &M, rsdp: u64) -> (r: Result<u64, Error>)
     if firmware.rsdt_address != 0 {
         len += 7 + table(mem, firmware.rsdt_address as u64)?.len() as u64;
     }
+    if device {
+        let room = 7 + ALLOCATION_LEN + 7 + SSDT_LEN + 16 + 8;
+        len += source(mem, &firmware)?.len() as u64 + room as u64;
+    }
     Ok(len)
+}
+
+/// The MCFG that the root's MCFG copies: the firmware's, or [`mcfg::FRESH`] if the firmware lists
+/// none, or one too short for an MCFG's fixed part, which Linux would ignore. Fails as `find` does
+/// on an invalid root table, or an invalid table before the MCFG.
+fn source<'m, M: AcpiMemory>(mem: &'m M, firmware: &Rsdp) -> (r: Result<&'m [u8], Error>)
+    ensures
+        r matches Ok(t) ==> t@ == spec::source(mem, *firmware) && FIXED_LEN <= t.len() <= u32::MAX,
+{
+    match find(mem, firmware, &crate::mcfg::SIGNATURE) {
+        Ok(t) => {
+            if t.len() >= FIXED_LEN {
+                Ok(t)
+            } else {
+                Ok(&mcfg::FRESH)
+            }
+        },
+        Err(Error::Missing) => Ok(&mcfg::FRESH),
+        Err(error) => Err(error),
+    }
+}
+
+/// Writes the root's MCFG and hv-ctl's SSDT for hv-ctl's device, if there's one, `device`, to `out`, which lies at `base`, each at
+/// the first multiple of 8 at or after where the last ends, from `at` on. Returns how the view
+/// presents the device and where the tables end: it doesn't, and writes nothing, if there's none,
+/// or if the MCFG that the root's copies lists every segment. Fails if `device`'s register window runs past the
+/// address space's end, if the MCFG can't be found, or if `out` has no room for the tables.
+fn write_hvctl<M: AcpiMemory>(
+    mem: &M,
+    firmware: &Rsdp,
+    device: Option<Device>,
+    out: &mut [u8],
+    base: u64,
+    at: usize,
+) -> (r: Result<(Option<Presented>, usize), Error>)
+    requires
+        base + old(out).len() <= LIMIT,
+        at <= old(out).len(),
+    ensures
+        r matches Ok((hvctl, end)) ==> {
+            &&& at <= end <= old(out).len()
+            &&& same_outside(old(out)@, final(out)@, at as int, end as int)
+            &&& spec::shows(mem, *firmware, device, final(out)@, base, hvctl, end as int)
+            &&& hvctl matches Some(p) ==> at <= p.tables.mcfg - base && at <= p.tables.ssdt - base
+                && spec::added_fit(Some(p.tables), false)
+        },
+{
+    let device = match device {
+        Some(device) => device,
+        None => return Ok((None, at)),
+    };
+    if device.window > 0xffff_ffff_ffff_e000 {
+        return Err(Error::Range);
+    }
+    let source = source(mem, firmware)?;
+    let segment = match mcfg::segment(source) {
+        Some(segment) => segment,
+        None => return Ok((None, at)),
+    };
+    let mcfg_off = next_copy(at, out.len())?;
+    let mcfg_len = copy_mcfg(source, segment, device.ecam as u64, out, mcfg_off)?;
+    let mcfg_at = base + mcfg_off as u64;
+    proof { proofs::lemma_placed(out@, base, mcfg_at, mcfg_len as int) }
+    let ssdt_off = next_copy(mcfg_off + mcfg_len, out.len())?;
+    if out.len() - ssdt_off < SSDT_LEN {
+        return Err(Error::Space);
+    }
+    let ghost before = out@;
+    write_ssdt(segment, device.ecam, device.window, out, ssdt_off);
+    let ssdt_at = base + ssdt_off as u64;
+    proof {
+        proofs::lemma_kept_at(before, out@, ssdt_off as int, ssdt_off + SSDT_LEN, base, mcfg_at);
+        proofs::lemma_placed(out@, base, ssdt_at, SSDT_LEN as int);
+    }
+    let tables = Added { mcfg: mcfg_at, ssdt: ssdt_at };
+    Ok((Some(Presented { tables, segment }), ssdt_off + SSDT_LEN))
 }
 
 /// Copies the root table at `root`, the XSDT if `wide`, to the first multiple of 8 at or after
@@ -492,14 +603,102 @@ fn copy_next<M: AcpiMemory>(
     Ok((address, off + len))
 }
 
+/// Copies the root tables that the firmware's RSDP `firmware` gives, the XSDT and then the RSDT,
+/// each to the first multiple of 8 at or after where the last copy ends, from `at` on, in `out`,
+/// which lies at `base`, with `madt` as the MADT copy's address and the tables `added` for hv-ctl.
+/// Returns the copies' addresses, 0 for a root table that the firmware doesn't have, and where
+/// they end.
+fn copy_roots<M: AcpiMemory>(
+    mem: &M,
+    firmware: &Rsdp,
+    madt: u64,
+    added: Option<Added>,
+    out: &mut [u8],
+    base: u64,
+    at: usize,
+) -> (r: Result<(u64, u64, usize), Error>)
+    requires
+        madt <= u32::MAX,
+        spec::added_fit(added, false),
+        base + old(out).len() <= LIMIT,
+        at <= old(out).len(),
+    ensures
+        r matches Ok((xsdt_at, rsdt_at, end)) ==> {
+            &&& at <= end <= old(out).len()
+            &&& same_outside(old(out)@, final(out)@, at as int, end as int)
+            &&& rsdt_at <= u32::MAX
+            &&& if spec::xsdt_of(*firmware) == 0 {
+                xsdt_at == 0
+            } else {
+                at <= xsdt_at - base && spec::root_copied(
+                    mem,
+                    madt,
+                    added,
+                    spec::xsdt_of(*firmware),
+                    true,
+                    final(out)@,
+                    base,
+                    xsdt_at,
+                    end as int,
+                )
+            }
+            &&& if firmware.rsdt_address == 0 {
+                rsdt_at == 0
+            } else {
+                at <= rsdt_at - base && spec::root_copied(
+                    mem,
+                    madt,
+                    added,
+                    firmware.rsdt_address as u64,
+                    false,
+                    final(out)@,
+                    base,
+                    rsdt_at,
+                    end as int,
+                )
+            }
+        },
+{
+    let mut end = at;
+    let xsdt = firmware.xsdt_address.unwrap_or(0);
+    let mut xsdt_at = 0;
+    if xsdt != 0 {
+        let (address, next) = copy_next(mem, xsdt, true, madt, added, out, base, end)?;
+        xsdt_at = address;
+        end = next;
+    }
+    let mut rsdt_at = 0;
+    if firmware.rsdt_address != 0 {
+        let ghost before = out@;
+        let root = firmware.rsdt_address as u64;
+        let (address, next) = copy_next(mem, root, false, madt, added, out, base, end)?;
+        proof {
+            if xsdt != 0 {
+                proofs::lemma_kept_at(before, out@, end as int, next as int, base, xsdt_at);
+            }
+        }
+        rsdt_at = address;
+        end = next;
+    }
+    Ok((xsdt_at, rsdt_at, end))
+}
+
 /// Builds the root's ACPI view in `out`, the memory that hv reserves for it at the physical address
 /// `base`, below 4 GiB, from the firmware's RSDP at `rsdp`. `apic_ids` lists the x2APIC IDs of
-/// the root vCPUs, which must all be below [`APIC_ID_LIMIT`]. The view starts with the root's RSDP,
-/// followed by the root's copies of the MADT, the XSDT, and the RSDT.
-pub fn build<M: AcpiMemory>(mem: &M, rsdp: u64, apic_ids: &[u32], out: &mut [u8], base: u64) -> (r:
-    Result<RootView, Error>)
+/// the root vCPUs, which must all be below [`APIC_ID_LIMIT`]. With `device`, the view presents
+/// hv-ctl's device, unless the firmware's MCFG lists every PCI segment. The view starts with the
+/// root's RSDP, followed by the root's copies of the MADT, the root's MCFG and hv-ctl's SSDT if it
+/// presents the device, and the root's copies of the XSDT and the RSDT.
+pub fn build<M: AcpiMemory>(
+    mem: &M,
+    rsdp: u64,
+    apic_ids: &[u32],
+    device: Option<Device>,
+    out: &mut [u8],
+    base: u64,
+) -> (r: Result<RootView, Error>)
     ensures
-        r matches Ok(view) ==> spec::is_view(mem, rsdp, apic_ids@, base, final(out)@, view),
+        r matches Ok(view) ==> spec::is_view(mem, rsdp, apic_ids@, device, base, final(out)@, view),
 {
     if !reachable(apic_ids) {
         return Err(Error::ApicId);
@@ -516,41 +715,59 @@ pub fn build<M: AcpiMemory>(mem: &M, rsdp: u64, apic_ids: &[u32], out: &mut [u8]
     let madt_at = base + COPIES as u64;
     proof { proofs::lemma_placed(out@, base, madt_at, madt_len as int) }
     let mut end = COPIES + madt_len;
-    let xsdt = firmware.xsdt_address.unwrap_or(0);
-    let mut xsdt_at = 0;
-    if xsdt != 0 {
-        let ghost before = out@;
-        let (address, next) = copy_next(mem, xsdt, true, madt_at, None, out, base, end)?;
-        proof { proofs::lemma_kept_at(before, out@, end as int, next as int, base, madt_at) }
-        xsdt_at = address;
-        end = next;
+    let ghost before = out@;
+    let (hvctl, next) = write_hvctl(mem, &firmware, device, out, base, end)?;
+    proof { proofs::lemma_kept_at(before, out@, end as int, next as int, base, madt_at) }
+    end = next;
+    #[allow(clippy::manual_map, reason = "Verus doesn't prove what Option::map returns here")]
+    let added = match hvctl {
+        Some(p) => Some(p.tables),
+        None => None,
+    };
+    let ghost (before, len) = (out@, end as int);
+    let (xsdt_at, rsdt_at, next) = copy_roots(mem, &firmware, madt_at, added, out, base, end)?;
+    proof {
+        proofs::lemma_kept_at(before, out@, len, next as int, base, madt_at);
+        proofs::lemma_presents_kept(
+            mem,
+            firmware,
+            device,
+            hvctl,
+            before,
+            out@,
+            base,
+            len,
+            next as int,
+            len,
+            next as int,
+        );
     }
-    let mut rsdt_at = 0;
-    if firmware.rsdt_address != 0 {
-        let ghost before = out@;
-        let root = firmware.rsdt_address as u64;
-        let (address, next) = copy_next(mem, root, false, madt_at, None, out, base, end)?;
-        proof {
-            proofs::lemma_kept_at(before, out@, end as int, next as int, base, madt_at);
-            if xsdt != 0 {
-                proofs::lemma_kept_at(before, out@, end as int, next as int, base, xsdt_at);
-            }
-        }
-        rsdt_at = address;
-        end = next;
-    }
+    end = next;
     let ghost before = out@;
     write_rsdp(&firmware, rsdt_at as u32, xsdt_at, out, 0);
     proof {
         proofs::lemma_kept_at(before, out@, 0, V2_LEN as int, base, madt_at);
-        if xsdt != 0 {
+        if spec::xsdt_of(firmware) != 0 {
             proofs::lemma_kept_at(before, out@, 0, V2_LEN as int, base, xsdt_at);
         }
         if firmware.rsdt_address != 0 {
             proofs::lemma_kept_at(before, out@, 0, V2_LEN as int, base, rsdt_at);
         }
+        proofs::lemma_presents_kept(
+            mem,
+            firmware,
+            device,
+            hvctl,
+            before,
+            out@,
+            base,
+            end as int,
+            end as int,
+            0,
+            V2_LEN as int,
+        );
     }
-    Ok(RootView { rsdp: base, madt: madt_at, xsdt: xsdt_at, rsdt: rsdt_at, len: end })
+    Ok(RootView { rsdp: base, madt: madt_at, xsdt: xsdt_at, rsdt: rsdt_at, hvctl, len: end })
 }
 
 /// Device interrupts reach only the x2APIC IDs below this without interrupt remapping: MSIs and
