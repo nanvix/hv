@@ -16,7 +16,7 @@ use core::{
     sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
 };
 
-use kernel::{bindings, c_str, cpu, prelude::*};
+use kernel::{bindings, c_str, cpu, prelude::*, task, types::Opaque};
 
 use crate::{
     helpers,
@@ -28,16 +28,24 @@ use crate::{
     partition::Partition,
 };
 
-/// Each CPU's mark, which a CPU holds while a VP runs on it.
+/// Each CPU's mark, which a CPU holds while a VP runs on it, and its sleepers.
 #[repr(align(64))]
 struct Mark {
     running: AtomicBool,
     /// How many times the CPU went offline. Linux moves a CPU's hrtimers elsewhere then, pinned
     /// ones too, so a VP's timer that was armed on it before isn't on it anymore (`halt.rs`).
     offlined: AtomicU64,
+    /// The halted VPs whose threads went to sleep on the CPU, which hv-ctl's entry for the CPU
+    /// wakes ([`wake_sleepers`]).
+    sleepers: Opaque<bindings::wait_queue_head>,
 }
 
-/// The marks of `cpu::nr_cpu_ids()` CPUs, for the CPU hotplug callback.
+// SAFETY: The queue is the kernel's, which any thread may use; the rest is atomic.
+unsafe impl Send for Mark {}
+// SAFETY: As for `Send`.
+unsafe impl Sync for Mark {}
+
+/// The marks of `cpu::nr_cpu_ids()` CPUs, for the CPU hotplug callback and hv-ctl's handlers.
 static MARKS: AtomicPtr<Mark> = AtomicPtr::new(ptr::null_mut());
 
 /// The CPUs' marks, and the CPU hotplug state that refuses to take a marked CPU offline.
@@ -54,8 +62,14 @@ impl Marks {
             let mark = Mark {
                 running: AtomicBool::new(false),
                 offlined: AtomicU64::new(0),
+                sleepers: Opaque::uninit(),
             };
             marks.push(mark, GFP_KERNEL)?;
+        }
+        for mark in marks.iter() {
+            // SAFETY: The queue stays in place: `marks` is full, so it never moves its marks, and
+            // frees them only when it's dropped.
+            unsafe { helpers::hvdrv_init_sleepers(mark.sleepers.get()) };
         }
         MARKS.store(marks.as_mut_ptr(), Ordering::Release);
         // SAFETY: The name is static, and `offline` runs only while the state is set up, during
@@ -81,6 +95,11 @@ impl Marks {
     fn current(&self) -> &Mark {
         let cpu = cpu::CpuId::current().as_u32() as usize;
         &self.marks[cpu]
+    }
+
+    /// The current CPU's sleepers. The thread may move to another CPU afterwards.
+    fn sleepers(&self) -> &Opaque<bindings::wait_queue_head> {
+        &self.current().sleepers
     }
 }
 
@@ -108,6 +127,21 @@ unsafe extern "C" fn offline(cpu: c_uint) -> c_int {
     }
     mark.offlined.fetch_add(1, Ordering::Relaxed);
     0
+}
+
+/// Wakes the halted VPs whose threads went to sleep on `cpu`, for hv-ctl's entry for it, in any
+/// context, on any CPU (hv-ctl.md, "Delivery").
+pub(crate) fn wake_sleepers(cpu: u32) {
+    let marks = MARKS.load(Ordering::Acquire);
+    if marks.is_null() || cpu >= cpu::nr_cpu_ids() {
+        return;
+    }
+    // SAFETY: `MARKS` points at a mark for each of the `nr_cpu_ids` CPUs, with its sleepers
+    // initialized, while the marks live, and hv-ctl's handlers, the only callers, are freed before
+    // them (`HvDrv` in hvdrv_main.rs).
+    let mark = unsafe { &*marks.add(cpu as usize) };
+    // SAFETY: The queue is initialized. Its entries are all `Halt::sleep`'s, which wake their VPs.
+    unsafe { bindings::__wake_up(mark.sleepers.get(), task::TASK_NORMAL, 0, ptr::null_mut()) };
 }
 
 impl Partition {
@@ -172,9 +206,12 @@ impl Partition {
                         }
                         return Ok(Status::SUCCESS);
                     }
-                    // The VP sleeps until a wake, its timer's among them, and the loop's checks
-                    // then end the run for a signal or `immediate_exit`.
-                    DispatchOutcome::HALTED => vp.halt.sleep(|| vp.immediate_exit()),
+                    // The VP sleeps until a wake, its timer's and its CPU's hv-ctl entry's among
+                    // them, and the loop's checks then end the run for a signal or
+                    // `immediate_exit`.
+                    DispatchOutcome::HALTED => {
+                        vp.halt.sleep(marks.sleepers(), || vp.immediate_exit())
+                    }
                     // The VPs that the VP's events woke wake before anything ends the run.
                     DispatchOutcome::INTERRUPTED if self.stage_b => self.wake(&vp.wake_set()),
                     // hv returns `INTERRUPTED` for a physical interrupt, and to bound its time.

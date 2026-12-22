@@ -22,6 +22,8 @@ unsafe extern "C" {
     pub(crate) fn hvdrv_vma_is_sealed(vma: *mut bindings::vm_area_struct) -> bool;
     /// `init_waitqueue_head`.
     pub(crate) fn hvdrv_init_waitqueue_head(wq_head: *mut bindings::wait_queue_head);
+    /// `init_waitqueue_head`, with a lock class of its own, for the CPUs' sleepers.
+    pub(crate) fn hvdrv_init_sleepers(wq_head: *mut bindings::wait_queue_head);
 }
 
 unsafe extern "C" {

@@ -4,7 +4,8 @@
 //! hv-ctl's PCI driver (docs/hvdrv.md, "hv-ctl"; docs/architecture/hv-ctl.md): hvdrv binds the
 //! virtual function through which hv interrupts the root, maps its BAR0 where it sits, and turns
 //! on its memory decoding and bus mastering, without which hv keeps every message pending. It
-//! allocates an MSI-X vector for each root CPU, entry k aimed at CPU k, with a handler for each.
+//! allocates an MSI-X vector for each root CPU, entry k aimed at CPU k, whose handler wakes the
+//! halted VPs whose threads went to sleep on CPU k.
 
 use core::ptr;
 
@@ -21,7 +22,7 @@ use kernel::{
     sync::aref::ARef,
 };
 
-use crate::hv_abi::hvctl;
+use crate::{hv_abi::hvctl, run};
 
 /// BAR0's size, which bounds the mapping's accesses at compile time.
 const BAR0_SIZE: usize = hvctl::BAR0_SIZE as usize;
@@ -110,11 +111,15 @@ impl pci::Driver for HvCtl {
     }
 }
 
-/// Entry k's handler.
-struct Entry {}
+/// Entry k's handler, which wakes the halted VPs whose threads went to sleep on CPU k, on whichever
+/// CPU it runs: Linux moves the vector elsewhere while CPU k is offline (hv-ctl.md, "Delivery").
+struct Entry {
+    cpu: u32,
+}
 
 impl irq::Handler for Entry {
     fn handle(&self, _device: &Device<Bound>) -> IrqReturn {
+        run::wake_sleepers(self.cpu);
         IrqReturn::Handled
     }
 }
@@ -166,7 +171,7 @@ impl Vectors {
                 k,
                 irq::Flags::TRIGGER_NONE,
                 c_str!("hvdrv"),
-                try_init!(Entry {}),
+                try_init!(Entry { cpu: k }),
             )?;
             handlers.push(KBox::pin_init(handler, GFP_KERNEL)?, GFP_KERNEL)?;
         }

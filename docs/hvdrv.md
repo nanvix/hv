@@ -94,8 +94,9 @@ has (hv gives it one for each CPU that the root's MADT lists), and warns if it h
 `hvdrv`, which unmasks the entry, so its first message already goes to CPU k. A failed aim only warns: the entry still
 works, wherever Linux points it. When CPU k goes offline, Linux moves its vector to another CPU, and leaves it there
 when CPU k comes back; the vectors don't set `IRQF_NOBALANCING`, which `irqbalance`, absent from the root's image,
-would honour. Each entry's handler only acknowledges its interrupt so far: the wake-ups come with
-[#2613](https://github.com/nanvix/hv/issues/2613)'s next step. Then the probe logs:
+would honour. Entry k's handler wakes every halted VP whose thread went to sleep on CPU k
+([`/dev/hv`](#the-devhv-interface)), on whichever CPU it runs: hv writes neither k nor a `woken` flag into the run
+page yet, so the handler wakes them all, and a VP with nothing new costs only a dispatch. Then the probe logs:
 
 ```text
 hvdrv ffff:00:00.0: hv-ctl: <N> MSI-X vectors, entry k aimed at CPU k
@@ -212,6 +213,8 @@ exit that superseded it, for the VPs in its run page's wake set, before redispat
 from a successful `ASSERT_INTERRUPT`, for the VP that it names;
 from a successful `ASSERT_VIRTUAL_INTERRUPT`, for the VPs in the wake set that hv writes to its output;
 from a successful `SET_VP_REGISTERS` that sets a VP's TSC, which moves every deadline of the partition, for all its VPs;
+from [hv-ctl](#hv-ctl)'s entry k, for every VP whose thread went to sleep on CPU k, since the thread joins CPU k's
+sleepers before it checks its wake flag and leaves them once it's awake;
 and from the VP's timer. hvdrv reads the run page's deadline as each dispatch returns, and arms a per-VP hrtimer there,
 on the CPU that dispatches the VP: it moves the timer to that CPU before each dispatch, and arms it again there once the
 CPU has gone offline, when Linux moved it, so the timer's interrupt ends the VP's run, or wakes its sleeping thread, and
