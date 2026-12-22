@@ -209,13 +209,13 @@ fn prepare(
         layout.firmware.start,
     )
     .map_err(Error::Acpi)?;
-    match (device, view.hvctl) {
-        (Some(_), Some(presented)) => info!(
+    match view.hvctl {
+        Some(presented) => info!(
             "the root's ACPI view presents hv-ctl in segment {:#x}",
             presented.segment
         ),
-        (Some(_), None) => info!("the root's ACPI view has no free segment for hv-ctl"),
-        (None, _) => {}
+        None if device.is_some() => info!("the root's ACPI view has no free segment for hv-ctl"),
+        None => {}
     }
     let empty = Reserved {
         start: 0,
