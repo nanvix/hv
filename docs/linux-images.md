@@ -137,7 +137,9 @@ and then starts a shell. Five words on the command line change that:
   `hv-minimal: stageb:` lines, and prints `HV_MINIMAL_FAIL: stageb: <reason>` in place of the
   marker if either check fails.
 - `hv_minimal.hold=S`: init waits S seconds before the marker, or the failure, so that children
-  started one after another all run at once, however fast they boot (`children-4x`).
+  started one after another all run at once, however fast they boot (`children-4x`), or so that a
+  scenario can time the wait on the root's clock, since only the child's clockevent ends it
+  (`child-linux-stageb`).
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
   instead of starting a shell, so that the VMM exits. It closes the console first, which waits
   until the UART has sent everything: `poweroff -f` doesn't wait, and a fast child lost its marker
