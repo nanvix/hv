@@ -27,6 +27,7 @@ mod uapi;
 mod cpu;
 
 mod bytes;
+mod cookies;
 mod cores;
 mod deposits;
 mod device;

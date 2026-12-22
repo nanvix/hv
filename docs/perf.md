@@ -44,7 +44,8 @@ hv-testvmm --memory-mib 16 --bench perf-payload.bin
 ```
 
 These runs start `hv-testvmm` by hand, so it keeps its launcher's core-scheduling cookie rather than take one of its
-own, as VMMs that `hvctl` starts do: run them with hv's SMT off, its default ([hvctl](hvctl.md#core-scheduling)).
+own, as VMMs that `hvctl` starts do: run them with hv's SMT off, its default ([hvctl](hvctl.md#core-scheduling)). With
+SMT on, hvdrv creates no partition for them (`EPERM`), unless each has a cookie of its own (`coresched new`).
 
 ## Guest-memory benchmark
 

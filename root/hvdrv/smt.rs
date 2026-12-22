@@ -8,7 +8,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use kernel::{cpu, prelude::*};
+use kernel::{bindings, cpu, prelude::*};
 
 use crate::{cores, helpers};
 
@@ -26,8 +26,31 @@ pub(crate) fn refresh() {
     let pair = cores::sharing(cpu::nr_cpu_ids(), online, core);
     if SHARED.swap(pair.is_some(), Ordering::SeqCst) != pair.is_some() {
         match pair {
-            Some((a, b)) => pr_info!("CPUs {a} and {b} are threads of one core\n"),
+            Some((a, b)) => pr_info!(
+                "CPUs {a} and {b} are threads of one core: a partition needs a cookie of its own\n"
+            ),
             None => pr_info!("no core has two threads online\n"),
         }
     }
+}
+
+/// Whether a partition's VPs may run: with a cookie that's the partition's alone, or while no core
+/// has two threads online.
+pub(crate) fn allows(cookie: bool) -> bool {
+    cookie || !SHARED.load(Ordering::SeqCst)
+}
+
+/// [`allows`], but looks at the CPUs again before it says no, since one that went offline leaves
+/// `SHARED` set. Not for CPU hotplug callbacks.
+pub(crate) fn allows_now(cookie: bool) -> bool {
+    if allows(cookie) {
+        return true;
+    }
+    // SAFETY: The thread runs in process context, and holds no lock that a hotplug callback takes.
+    unsafe { bindings::cpus_read_lock() };
+    refresh();
+    let allowed = allows(cookie);
+    // SAFETY: Undoes the above.
+    unsafe { bindings::cpus_read_unlock() };
+    allowed
 }

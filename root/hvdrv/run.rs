@@ -157,7 +157,8 @@ pub(crate) fn wake_sleepers(cpu: u32) {
 impl Partition {
     /// `RUN_VP`: runs VP `index` on the calling thread, with PLAN §4.4's protocol, until an exit
     /// needs the VMM (its message is in the run page), or `immediate_exit` or a signal stops it
-    /// (`EINTR`). Returns the status of `DispatchVp`.
+    /// (`EINTR`), or the thread mustn't run it (`EPERM`, [`Self::may_run`]). Returns the status of
+    /// `DispatchVp`.
     pub(crate) fn run_vp(&self, index: VpIndex, marks: &Marks) -> Result<Status> {
         let vp = self.vp(index).ok_or(ENOENT)?;
         let _claim = vp.claim()?;
@@ -183,7 +184,8 @@ impl Partition {
                 helpers::hvdrv_xfer_to_guest_mode_prepare();
                 helpers::hvdrv_xfer_to_guest_mode_work_pending()
             };
-            let outcome = (!pending && !vp.immediate_exit()).then(|| {
+            let may_run = self.may_run();
+            let outcome = (may_run && !pending && !vp.immediate_exit()).then(|| {
                 let mark = marks.current();
                 mark.running.store(true, Ordering::Relaxed);
                 vp.halt.clear();
@@ -207,6 +209,9 @@ impl Partition {
             unsafe {
                 helpers::hvdrv_local_irq_enable();
                 helpers::hvdrv_preempt_enable();
+            }
+            if !may_run {
+                return Err(EPERM);
             }
             match outcome {
                 Some((Status::SUCCESS, rdx)) => match DispatchOutcome(rdx) {

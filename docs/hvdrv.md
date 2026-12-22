@@ -131,14 +131,14 @@ at a time.
 |---|---|---|---|
 | `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version, the features that hvdrv serves too (stage B's `APIC` at most), the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
 | `GET_INFO_EX` | `InfoEx` | From version 1: what the discovery leaves report beyond `Info`: the enlightenment fast paths that hv has (`fast_paths`, hv-abi's `FastPaths`; 0 from an hv whose leaves end before theirs) | None |
-| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup, in stage B with hv-abi's `FLAG_APIC` when `GET_INFO`'s features have `APIC`; beyond hv's partition cap, fails with `ENOSPC` | `CreatePartition` |
+| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup, in stage B with hv-abi's `FLAG_APIC` when `GET_INFO`'s features have `APIC`; beyond hv's partition cap, fails with `ENOSPC`, and while any core has two threads online, with `EPERM` unless the calling thread has a core-scheduling cookie that no other partition has | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
 | `MAP_GPA` | `MapGpa` | Pins memory of the caller's, and maps it into the partition | `MapGpaPages` |
 | `UNMAP_GPA` | `UnmapGpa` | Unmaps the mappings inside a range, and unpins their memory | `UnmapGpaPages` |
 | `CREATE_VP` | `CreateVp` | Creates a VP and its run page, and returns the run page's `mmap` offset | `CreateVp` |
 | `DELETE_VP` | `Vp` | Deletes a VP that isn't running | `DeleteVp` |
-| `RUN_VP` | `Vp` | Runs the VP until it exits to the VMM, or `immediate_exit` or a signal stops it | `DispatchVp` |
+| `RUN_VP` | `Vp` | Runs the VP until it exits to the VMM, or `immediate_exit` or a signal stops it; while any core has two threads online, only on a thread with the partition's cookie (`EPERM`) | `DispatchVp` |
 | `GET_VP_STATE`, `SET_VP_STATE` | `VpState` | Copies a VP's state, such as its XSAVE state, from or to the caller's buffer | `GetVpState`, `SetVpState` |
 | `HVCALL` | `Hvcall` | Makes a hypercall from a short list, with an input that the caller encodes | One of `HVCALLS` |
 
@@ -234,11 +234,27 @@ stage A; so does this one under an hv that reports no TSC frequency, which the t
 the pages that it gets: a set first asks hv for the state's size, so a buffer that ends inside the state's last page
 fails (`ENOSPC`) instead of setting zeros.
 
-**SMT siblings.** With hv's SMT on, both threads of a core run root vCPUs. hvdrv finds out whether any core has two
-threads online by the CPUs' x2APIC IDs, above the bits that CPUID gives for a core's threads: as it loads, and as a CPU
-comes online, before the CPU runs user tasks. It logs each change, with two CPUs that share a core. The kernel's
-`sched_smt_active()` wouldn't do, since Linux turns it on only once two threads are in each other's sibling masks. With
-hv's SMT off, hv shows the root one thread per core.
+**SMT siblings.** With hv's SMT on, both threads of a core run root vCPUs, and so may run two partitions' VPs, which
+then share the core's caches, buffers, and branch predictors. Linux's core scheduling runs only threads with the same
+cookie on a core's threads at once ([hvctl](hvctl.md#core-scheduling)), so hvdrv ties each partition to one. While any
+core has two threads online, `CREATE_PARTITION` fails with `EPERM`, before it asks hv for anything, unless the calling
+thread has a cookie that no other partition has, of any file. The cookie is then the partition's until the partition
+goes. `RUN_VP` checks that the calling thread has the partition's cookie, with interrupts disabled, right before each
+dispatch, and ends with `EPERM` otherwise, also once another thread changes the cookie (`PR_SCHED_CORE`). The threads
+that a partition's creator starts inherit its cookie. A partition that was created without one, while no core had two
+threads online, runs until a core has.
+
+hvdrv compares cookies as Linux does, by number, and Linux gives a number again once no thread has it. A partition can
+outlive its number's last thread: its creator took another cookie, or another process holds its file. It keeps the
+number then, so the number's new threads can't create another partition, and no two partitions ever run under one
+cookie: a reused number can refuse a VMM a partition, but never let two partitions share a core. So a process with
+several partitions creates each under a cookie of its own, and keeps a thread with each one's cookie.
+
+hvdrv finds out whether any core has two threads online by the CPUs' x2APIC IDs, above the bits that CPUID gives for a
+core's threads: as it loads, as a CPU comes online, before the CPU runs user tasks, and before `CREATE_PARTITION`
+refuses a partition, since CPUs may have gone offline. It logs each change, with two CPUs that share a core. The
+kernel's `sched_smt_active()` wouldn't do, since Linux turns it on only once two threads are in each other's sibling
+masks. With hv's SMT off, hv shows the root one thread per core, and none of this applies.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID, MSR, and hypercall policies, the log, and
@@ -265,7 +281,7 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
 
 | errno | Cause |
 |---|---|
-| `EPERM` | `open` without `CAP_SYS_ADMIN` |
+| `EPERM` | `open` without `CAP_SYS_ADMIN`; while any core has two threads online, `CREATE_PARTITION` on a thread without a core-scheduling cookie, or with another partition's, and `RUN_VP` on a thread without the partition's |
 | `ENOTTY` | An unknown ioctl, including a known one with another size |
 | `EINVAL` | A malformed argument (a reserved field, alignment, a size), a call outside `HVCALLS`, or `INVALID_PARAMETER`, `UNKNOWN_PROPERTY`, `PROPERTY_VALUE_OUT_OF_RANGE`, `INVALID_VP_INDEX`, `INVALID_REGISTER_VALUE`, `UNKNOWN_REGISTER_NAME`, and the CPUID validation errors |
 | `ENOENT` | A partition or VP that isn't the file's, or `INVALID_PARTITION_ID` |
@@ -289,9 +305,17 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
   the user-space test, `tests/user/`, drives its ioctls. `tests/build.sh` builds both with the kernel's
   toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the
-  test build, runs the user-space test with 4 huge pages reserved and then the stress test below against the fake hv
-  for 10 seconds (`HVDRV_STRESS_SECONDS`), checks that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an
-  open file keeps the module loaded, fails on any kernel warning or hvdrv error, and loads the installed hvdrv again.
+  test build, runs the user-space test with 4 huge pages reserved, the cookies' cases below if the root has SMT
+  siblings online, and then the stress test below against the fake hv for 10 seconds (`HVDRV_STRESS_SECONDS`), checks
+  that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an open file keeps the module loaded, fails on any
+  kernel warning or hvdrv error, and loads the installed hvdrv again.
+- **The cookies' cases** (`hvdrv-test cookies [--fake]`, `tests/user/cookies.rs`) cover what hvdrv does about SMT
+  siblings (above), on a root that has them online, such as QEMU's `-smp 4,cores=2,threads=2`, against hv, or the fake
+  hv. hvdrv must refuse a partition to a thread without a cookie, and to one with another partition's, also where Linux
+  has given that partition's number again, and take the cookie once that partition is gone; run a VP on a thread with
+  the partition's cookie until another thread changes it, and not on one without a cookie, or with another; and, with
+  the siblings offline, run a partition without a cookie until they come back. The last case takes the siblings offline
+  and back.
 - **The run-loop stress test** (`hvdrv-test stress [--fake] [--no-hotplug] [--pin] [seconds]`, `tests/user/stress.rs`)
   runs a VP on each CPU of its affinity mask, each on its own thread, for 60 seconds or `seconds`, while signals hit
   the threads every millisecond, migrations move them between those CPUs every 2 ms, timers interrupt each of them
