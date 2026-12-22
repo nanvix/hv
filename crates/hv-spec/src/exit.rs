@@ -8,17 +8,22 @@ use vstd::prelude::*;
 use hv_abi_verus::policy::{MSR_GUEST_OS_ID, hypercall_msr};
 #[cfg(verus_only)]
 use hv_abi_verus::register::register_name;
+#[cfg(verus_only)]
+use hv_hwspec::insn::Mode;
+use hv_hwspec::insn::mov::Mov;
+#[cfg(verus_only)]
+use hv_hwspec::insn::mov::{encodes, store_value};
 use hv_hwspec::lapic::access::{Apic, Effect};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::access::{read_allows, write_allows};
+use hv_hwspec::lapic::access::{read_allows, reserved_access_allows, write_allows};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::ipi::send_allows;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::local::error_allows;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::mode::msr_interface;
+use hv_hwspec::lapic::mode::{msr_interface, page_interface};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg};
+use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_reg};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::{
     deadline_after, deadline_read_allows, deadline_write_allows, due, expire_allows,
@@ -36,7 +41,7 @@ use crate::abi::apic::{
     with_vlapic_regs, written_regs,
 };
 #[cfg(verus_only)]
-use crate::abi::{field, reg, reg_value, segment, table};
+use crate::abi::{field, long_mode, reg, reg_value, segment, table};
 use crate::prim::*;
 #[cfg(verus_only)]
 use crate::state::*;
@@ -204,13 +209,20 @@ pub enum Halt {
 }
 
 /// A stage B VP's access to its vLAPIC (`Exit::Apic`): an RDMSR or a WRMSR, of EDX:EAX
-/// (`wrmsr_value`), of one of the APIC's MSRs (`abi::apic::apic_msr`), or a MOV from or to CR8,
-/// whose general register the exit reports.
+/// (`wrmsr_value`), of one of the APIC's MSRs (`abi::apic::apic_msr`), a MOV from or to CR8,
+/// whose general register the exit reports, or a MOV between its xAPIC page and a general register
+/// or an immediate (`Page`).
 pub enum ApicAccess {
     Read { msr: nat },
     Write { msr: nat },
     Cr8Read,
     Cr8Write,
+    /// A MOV of register `index` of the xAPIC page, at offset `16 * index`, which faulted where
+    /// the partition doesn't map the page: `insn`, the bytes that hv fetched at the VP's RIP after
+    /// the exit, begin with `mov`, `len` bytes long, in the VP's code (`code_mode`), as hv-hwspec's
+    /// `insn::mov::encodes` relates them. The partition's other VPs may change the bytes after the
+    /// exit, so the MOV is one that the VP could have run there.
+    Page { index: nat, mov: Mov, len: nat, insn: Seq<u8> },
 }
 
 /// What the vLAPIC makes of an access (`apic_allows`): #GP, the value that a read gives, or the
@@ -349,6 +361,75 @@ pub open spec fn cr8_read(regs: Regs, value: nat, info: ExitInfo) -> Regs {
 #[verifier::opaque]
 pub open spec fn cr8_written(regs: Regs, info: ExitInfo) -> Regs {
     arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(2, regs, info)
+}
+
+/// A VP's state after its load `mov`, `len` bytes long, reads `value` from its xAPIC page: the
+/// register that the load names holds it as hv-hwspec's `insn::mov::load_writes` says, and RIP is
+/// past the instruction, which hv decoded, since the exit doesn't report its length. world-switch
+/// defines it.
+#[verifier::opaque]
+pub open spec fn page_loaded(regs: Regs, mov: Mov, len: nat, value: nat) -> Regs {
+    arbitrary::<spec_fn(Regs, Mov, nat, nat) -> Regs>()(regs, mov, len, value)
+}
+
+/// A VP's state after hv completes its store to its xAPIC page, `len` bytes long: RIP is past the
+/// instruction. world-switch defines it.
+#[verifier::opaque]
+pub open spec fn page_stored(regs: Regs, len: nat) -> Regs {
+    arbitrary::<spec_fn(Regs, nat) -> Regs>()(regs, len)
+}
+
+/// The code that a VP with registers `regs` runs, as hv-hwspec's `insn::Mode` has it: 64-bit code
+/// with IA32_EFER.LMA and CS.L (`abi::long_mode`), and otherwise code whose default operand size
+/// CS.D, bit 14 of CS's attributes, chooses.
+pub open spec fn code_mode(regs: Regs) -> Mode {
+    if long_mode(regs) {
+        Mode::Long
+    } else {
+        Mode::Legacy { d: field(reg_value(regs, reg(register_name::CS)) as nat, 126, 2) == 1 }
+    }
+}
+
+/// The value of general-purpose register `index`, 0 to 15, in the order of ModRM and REX (RAX,
+/// RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8 to R15), which the TLFS's register names follow from RAX.
+pub open spec fn gpr_value(regs: Regs, index: nat) -> u64 {
+    reg_value(regs, reg(register_name::RAX) + index) as u64
+}
+
+/// The size, in bytes, of MOV `mov`'s memory access.
+pub open spec fn mov_size(mov: Mov) -> nat {
+    match mov {
+        Mov::Load { size, .. } => size as nat,
+        Mov::Store { size, .. } => size as nat,
+        Mov::StoreImm { size, .. } => size as nat,
+    }
+}
+
+/// The rights that MOV `mov` needs of the page that it accesses: read for a load, write for a
+/// store.
+pub open spec fn mov_rights(mov: Mov) -> Perms {
+    Perms { read: mov is Load, write: !(mov is Load), execute: false }
+}
+
+/// The value that store `mov` writes from registers `regs`: its register's, as hv-hwspec's
+/// `insn::mov::store_value` takes it, or its immediate. A load writes nothing, so 0.
+pub open spec fn page_operand(regs: Regs, mov: Mov) -> u64 {
+    match mov {
+        Mov::Store { size, src } => store_value(
+            size as nat,
+            src,
+            gpr_value(regs, src.index as nat),
+        ),
+        Mov::StoreImm { imm, .. } => imm,
+        Mov::Load { .. } => 0,
+    }
+}
+
+/// The guest-physical address of register `index` of the xAPIC page of a VP whose IA32_APIC_BASE
+/// holds `base`: the page that bits (MAXPHYADDR-1):12 give, which a write keeps below MAXPHYADDR
+/// (`msr::apic_base_write_faults`), and offset `16 * index`.
+pub open spec fn page_address(base: u64, index: nat) -> nat {
+    (base as nat / 4096) * 4096 + 16 * index
 }
 
 /// The value that WRMSR writes from registers `regs`: EDX:EAX.
@@ -783,6 +864,14 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& match access {
                 ApicAccess::Read { msr } => apic_msr(msr),
                 ApicAccess::Write { msr } => apic_msr(msr),
+                ApicAccess::Page { index, mov, len, insn } => {
+                    let gpa = info.guest_physical_address;
+                    &&& index < 256
+                    &&& gpa == page_address(base(vp.regs), index)
+                    &&& !(a.contains_key(gpa / 4096) && mov_rights(mov).within(a[gpa / 4096].perms))
+                    &&& mov_size(mov) == 4
+                    &&& encodes(code_mode(vp.regs), insn, mov, len)
+                },
                 _ => true,
             }
             &&& vp_apic_allows(vp, access, result, info)
@@ -801,18 +890,19 @@ pub open spec fn handled(s: State, v: VpRef, exit: Exit, info: ExitInfo) -> Stat
     s.with_vp(v, Vp { regs, ..s.vp(v) })
 }
 
-/// The vLAPIC's result for `vp`'s access, using the MOV's source for a CR8 write and EDX:EAX
-/// for a WRMSR. Reads do not depend on the operand.
+/// The vLAPIC's result for `vp`'s access, using the MOV's source for a CR8 write, the store's
+/// register or immediate for the xAPIC page (`page_operand`), and EDX:EAX for a WRMSR. Reads do not
+/// depend on the operand.
 pub open spec fn vp_apic_allows(
     vp: Vp,
     access: ApicAccess,
     result: ApicResult,
     info: ExitInfo,
 ) -> bool {
-    let operand = if access is Cr8Write {
-        cr8_source(vp.regs, info)
-    } else {
-        wrmsr_value(vp.regs) as u64
+    let operand = match access {
+        ApicAccess::Cr8Write => cr8_source(vp.regs, info),
+        ApicAccess::Page { mov, .. } => page_operand(vp.regs, mov),
+        _ => wrmsr_value(vp.regs) as u64,
     };
     apic_allows(
         apic_of(vp),
@@ -825,20 +915,32 @@ pub open spec fn vp_apic_allows(
     )
 }
 
-/// The x2APIC sender after the register write, before it raises its error interrupt. Sending
-/// changes only its errors, even when the IPI addresses no VP.
-pub open spec fn send_errors(written: Apic, icr: u64, sent: Apic) -> bool {
-    &&& send_allows(written.ints.errors, icr, true, true, sent.ints.errors)
+/// The sender after the register write, before it raises its error interrupt, in x2APIC mode if
+/// `x2apic` and in xAPIC mode otherwise. Sending changes only its errors, even when the IPI
+/// addresses no VP.
+pub open spec fn send_errors(written: Apic, icr: u64, x2apic: bool, sent: Apic) -> bool {
+    &&& send_allows(written.ints.errors, icr, x2apic, true, sent.ints.errors)
     &&& sent == (Apic { ints: Lapic { errors: sent.ints.errors, ..written.ints }, ..written })
 }
 
-/// The local effect of a register write. An ICR write records the sender's error exactly once,
-/// as part of this access; each receiver's subsequent delivery has its own `env::ipi` step.
-pub open spec fn write_errors(before: u32, written: Apic, e: Effect, post: Apic) -> bool {
+/// The local effect of a register write, in x2APIC mode if `x2apic` and in xAPIC mode otherwise.
+/// An ICR write records the sender's error exactly once, as part of this access; each receiver's
+/// subsequent delivery has its own `env::ipi` step.
+pub open spec fn write_errors(
+    before: u32,
+    written: Apic,
+    e: Effect,
+    x2apic: bool,
+    post: Apic,
+) -> bool {
     match e {
         Effect::Ipi(icr) => exists|sent: Apic|
             #![trigger error_allows(written.ints.errors, sent, post)]
-            send_errors(written, icr, sent) && error_allows(written.ints.errors, sent, post),
+            send_errors(written, icr, x2apic, sent) && error_allows(
+                written.ints.errors,
+                sent,
+                post,
+            ),
         _ => error_allows(before, written, post),
     }
 }
@@ -855,6 +957,13 @@ pub open spec fn write_errors(before: u32, written: Apic, e: Effect, post: Apic)
 ///   (`regs::rdmsr_faults`, `regs::wrmsr_faults`); otherwise as `access::read_allows` and
 ///   `access::write_allows` say, with send errors and the error interrupt (`write_errors`),
 ///   and the timer disarmed if its mode changes.
+/// - The xAPIC page: only in xAPIC mode (`mode::page_interface`), outside which the vLAPIC allows
+///   no access, and never #GP. A load reads its register's 32 bits as `access::read_allows` says,
+///   and a store writes its operand there as `access::write_allows` says in xAPIC mode, with send
+///   errors and the error interrupt, and the timer disarmed if its mode changes. At a reserved
+///   offset, a load gives any 32 bits, 0 from hv's vLAPIC, and a store changes nothing but the
+///   illegal-register-address error that it may record (`access::reserved_access_allows`), with
+///   the error interrupt; hv's vLAPIC records none.
 /// - CR8: a read gives the TPR's class; a write sets the TPR from it, or faults if it sets one of
 ///   bits 63:4, whatever IA32_APIC_BASE's EN flag says.
 pub open spec fn apic_allows(
@@ -910,7 +1019,7 @@ pub open spec fn apic_allows(
                     true,
                     operand,
                     result->effect,
-                ) && write_errors(a.ints.errors, mid, result->effect, result->apic)
+                ) && write_errors(a.ints.errors, mid, result->effect, true, result->apic)
         },
         ApicAccess::Cr8Read => result == (ApicResult::Read { value: cr8_from_tpr(a.ints.tpr) }),
         ApicAccess::Cr8Write => if operand >> 4u64 != 0 {
@@ -922,6 +1031,39 @@ pub open spec fn apic_allows(
                 deadline,
                 effect: Effect::None,
             })
+        },
+        ApicAccess::Page { index, mov, .. } => {
+            let r = xapic_reg(VERSION, index as u64);
+            &&& page_interface(apic_mode(base))
+            &&& if mov is Load {
+                &&& result is Read
+                &&& result->value <= 0xffff_ffff
+                &&& r matches Some(reg) ==> read_allows(a, reg, false, result->value)
+            } else {
+                &&& result is Written
+                &&& result->base == base
+                &&& result->deadline == deadline_after(a, result->apic, deadline)
+                &&& match r {
+                    Some(reg) => exists|mid: Apic| #[trigger]
+                        write_allows(a, mid, reg, false, operand, result->effect) && write_errors(
+                            a.ints.errors,
+                            mid,
+                            result->effect,
+                            false,
+                            result->apic,
+                        ),
+                    None => {
+                        &&& result->effect is None
+                        &&& exists|mid: Apic|
+                            #![trigger error_allows(a.ints.errors, mid, result->apic)]
+                            reserved_access_allows(a, mid) && error_allows(
+                                a.ints.errors,
+                                mid,
+                                result->apic,
+                            )
+                    },
+                }
+            }
         },
     }
 }
@@ -960,7 +1102,8 @@ pub open spec fn written_events(events: Set<Event>, a: Apic, v: VpRef) -> Set<Ev
 
 /// A VP's registers `regs` once hv serves its vLAPIC access `access` with `result`, which the exit
 /// reports with `info`: #GP(0) for a fault (`msr_refused`); a read completes with its value; and a
-/// write completes. The completion leaves the vLAPIC's registers as they were
+/// write completes, an xAPIC page's MOV past the length that hv decoded (`page_loaded`,
+/// `page_stored`). The completion leaves the vLAPIC's registers as they were
 /// (`abi::apic::with_vlapic_regs`, as `taken_regs` keeps them across an injection), and a write
 /// then sets those that it leaves (`abi::apic::written_regs`), so the vLAPIC holds exactly what
 /// `apic_allows` accepted.
@@ -973,15 +1116,21 @@ pub open spec fn apic_regs(
     let cr8 = access is Cr8Read || access is Cr8Write;
     let done = match result {
         ApicResult::Fault => msr_refused(regs, info),
-        ApicResult::Read { value } => if cr8 {
-            cr8_read(regs, value as nat, info)
-        } else {
-            msr_read(regs, value as nat, info)
+        ApicResult::Read { value } => match access {
+            ApicAccess::Page { mov, len, .. } => page_loaded(regs, mov, len, value as nat),
+            _ => if cr8 {
+                cr8_read(regs, value as nat, info)
+            } else {
+                msr_read(regs, value as nat, info)
+            },
         },
-        ApicResult::Written { .. } => if cr8 {
-            cr8_written(regs, info)
-        } else {
-            msr_written(regs, info)
+        ApicResult::Written { .. } => match access {
+            ApicAccess::Page { len, .. } => page_stored(regs, len),
+            _ => if cr8 {
+                cr8_written(regs, info)
+            } else {
+                msr_written(regs, info)
+            },
         },
     };
     let kept = with_vlapic_regs(done, regs);

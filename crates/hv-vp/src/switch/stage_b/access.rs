@@ -21,7 +21,7 @@ use vstd::prelude::*;
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::access::{Apic, Effect, write_allows};
 use hv_hwspec::lapic::local::error_allows;
-use hv_hwspec::lapic::regs::x2apic_reg;
+use hv_hwspec::lapic::regs::{Reg as LapicReg, x2apic_reg, xapic_reg};
 use hv_spec::abi::apic::{
     MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_names, apic_of, base, deadline, irr,
     vlapic_events, vlapic_names, written_regs,
@@ -55,8 +55,9 @@ verus! {
 /// A write that the vLAPIC with APIC `a` allows (`exit::apic_allows`) keeps its x2APIC ID, which
 /// hv-spec's model of a stage B VP holds as `InitialApicId`, and which an access's completion keeps
 /// too (`exit::apic_regs`): a change of IA32_APIC_BASE's mode keeps both IDs, a write of
-/// IA32_TSC_DEADLINE or CR8 keeps the APIC's registers but the TPR, and an x2APIC register's write,
-/// its send and its error interrupt change neither ID.
+/// IA32_TSC_DEADLINE or CR8 keeps the APIC's registers but the TPR, a register's write, its send
+/// and its error interrupt change neither ID, and an xAPIC page's write changes the xAPIC ID at
+/// most.
 proof fn lemma_written_id(
     a: Apic,
     base: u64,
@@ -72,28 +73,50 @@ proof fn lemma_written_id(
     ensures
         result->apic.x2apic_id == a.x2apic_id,
 {
-    if let ApicAccess::Write { msr } = op {
-        if msr != MSR_APIC_BASE && msr != MSR_TSC_DEADLINE {
-            let r = x2apic_reg(VERSION, msr as u32)->0;
-            let mid = choose|mid: Apic| #[trigger]
-                write_allows(a, mid, r, true, operand, result->effect) && write_errors(
-                    a.ints.errors,
-                    mid,
-                    result->effect,
-                    result->apic,
-                );
-            assert(mid.x2apic_id == a.x2apic_id);
-            if let Effect::Ipi(icr) = result->effect {
-                let sent = choose|sent: Apic|
-                    #![trigger error_allows(mid.ints.errors, sent, result->apic)]
-                    send_errors(mid, icr, sent) && error_allows(
-                        mid.ints.errors,
-                        sent,
-                        result->apic,
-                    );
-                assert(sent.x2apic_id == mid.x2apic_id);
-            }
-        }
+    match op {
+        ApicAccess::Write { msr } => if msr != MSR_APIC_BASE && msr != MSR_TSC_DEADLINE {
+            lemma_reg_written_id(a, x2apic_reg(VERSION, msr as u32)->0, true, operand, result);
+        },
+        ApicAccess::Page { index, .. } => if let Some(r) = xapic_reg(VERSION, index as u64) {
+            lemma_reg_written_id(a, r, false, operand, result);
+        },
+        _ => {},
+    }
+}
+
+/// A write of register `r`, in x2APIC mode if `x2apic` and in xAPIC mode otherwise, with its send
+/// errors and its error interrupt (`exit::write_errors`), keeps the x2APIC ID (`lemma_written_id`).
+proof fn lemma_reg_written_id(a: Apic, r: LapicReg, x2apic: bool, operand: u64, result: ApicResult)
+    requires
+        exists|mid: Apic| #[trigger]
+            write_allows(a, mid, r, x2apic, operand, result->effect) && write_errors(
+                a.ints.errors,
+                mid,
+                result->effect,
+                x2apic,
+                result->apic,
+            ),
+    ensures
+        result->apic.x2apic_id == a.x2apic_id,
+{
+    let mid = choose|mid: Apic| #[trigger]
+        write_allows(a, mid, r, x2apic, operand, result->effect) && write_errors(
+            a.ints.errors,
+            mid,
+            result->effect,
+            x2apic,
+            result->apic,
+        );
+    assert(mid.x2apic_id == a.x2apic_id);
+    if let Effect::Ipi(icr) = result->effect {
+        let sent = choose|sent: Apic|
+            #![trigger error_allows(mid.ints.errors, sent, result->apic)]
+            send_errors(mid, icr, x2apic, sent) && error_allows(
+                mid.ints.errors,
+                sent,
+                result->apic,
+            );
+        assert(sent.x2apic_id == mid.x2apic_id);
     }
 }
 
