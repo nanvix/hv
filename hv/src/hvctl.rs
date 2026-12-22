@@ -42,9 +42,9 @@ pub const ECAM_BYTES: u64 = 1 << 20;
 pub const WINDOW_BYTES: u64 = 8 << 10;
 
 /// Whether the root's ACPI view describes the device, with an MCFG allocation and an SSDT
-/// (`linux::load`). Not yet: hv emulates the device's ECAM range and register window ([`serve`]),
-/// but the device stays out of the root's view until a root run shows Linux probing it (#2068).
-pub const PRESENTED: bool = false;
+/// (`linux::load`): hv emulates the device's ECAM range and register window ([`serve`]), and a
+/// root-azurelinux run shows Linux probing it, its configuration space and BAR0, without a fault.
+pub const PRESENTED: bool = true;
 
 /// The first address past the ECAM range's reach: Linux may ignore an MCFG range above 4 GiB, and
 /// with it every other one.

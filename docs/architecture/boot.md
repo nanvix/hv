@@ -591,8 +591,8 @@ flowchart LR
   firmware's ACPI regions. An IVMD whose range runs into the address space's last page leaves hv running without a
   root.
 - **The hv-ctl device.** Where hv takes the [hv-ctl device](hv-ctl.md#where-it-appears)'s frames at boot, the e820
-  map reserves its ECAM range and leaves its register window out. Once hv presents the device, with its glue
-  ([#2068](https://github.com/nanvix/hv/issues/2068)), the view also gains an MCFG entry and an SSDT for its segment:
+  map reserves its ECAM range and leaves its register window out, and the view gains an MCFG entry and an SSDT for
+  the device's segment, where a segment is free ([#2068](https://github.com/nanvix/hv/issues/2068)):
   the root's MCFG, a copy of the firmware's, or a fresh one if the firmware has none, with the device's allocation
   added, takes the place of the firmware's, and the RSDT and XSDT list it and the SSDT last.
 

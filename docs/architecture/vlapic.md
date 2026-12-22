@@ -707,9 +707,9 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
   `vlapic-hv`).
-- The [hv-ctl device](hv-ctl.md) in the root's ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and
-  the wake-ups that raise its entries; its verified model, its ACPI view
-  ([#2067](https://github.com/nanvix/hv/issues/2067)), and the glue that emulates it are on `main`.
+- The wake-ups that raise the [hv-ctl device](hv-ctl.md)'s entries; its verified model, its ACPI view
+  ([#2067](https://github.com/nanvix/hv/issues/2067)), and the glue that emulates it, with the device in the root's
+  ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), are on `main`.
 - The one-shot and periodic timer modes, when a child first needs them: a model for the owner, and a timer frequency
   per partition that the VMM sets when it creates the partition (provisional, orchestrator, 2026-12-04;
   `vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that

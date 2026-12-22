@@ -10,8 +10,8 @@
 #
 # Usage: hv-test.sh azurelinux|poweroff|reboot
 #   azurelinux  boot to multi-user.target with no failed unit; all CPUs online; no DMAR and no bad
-#               ACPI checksum; the virtio and e1000e devices working; hv's memory reserved; CPU
-#               offline and online
+#               ACPI checksum; hv-ctl enumerated where the root's ACPI view presents it; the virtio
+#               and e1000e devices working; hv's memory reserved; CPU offline and online
 #   poweroff    boot, then power off (S5), which ends QEMU
 #   reboot      boot, then reboot; after the reset, which boots hv again, boot again and end the run
 set -u
@@ -64,6 +64,27 @@ acpi() {
     ! dmesg | grep -q 'Incorrect checksum' || fail "an ACPI table has a bad checksum"
     grep -q ' : ACPI Tables$' /proc/iomem || fail "/proc/iomem has no ACPI tables"
     pass "no DMAR, no bad ACPI checksum, ACPI tables reserved"
+}
+
+# Checks hv-ctl where the root's ACPI view presents it, with an SSDT whose OEM table ID is "HV-CTL":
+# Linux enumerates the device, and its configuration space reads, each read through hv's emulation.
+hvctl() {
+    presented=
+    for table in /sys/firmware/acpi/tables/SSDT*; do
+        [ "$(dd if="$table" bs=1 skip=16 count=6 status=none 2>/dev/null)" = HV-CTL ] && presented=1
+    done
+    if [ -z "$presented" ]; then
+        pass "the root's ACPI view doesn't present hv-ctl"
+        return
+    fi
+    device=
+    for dev in /sys/bus/pci/devices/*; do
+        [ "$(cat "$dev/vendor"):$(cat "$dev/device")" = 0x1414:0x6876 ] && device=$dev
+    done
+    [ -n "$device" ] || fail "the root's ACPI view presents hv-ctl, but Linux didn't enumerate it"
+    bytes=$(dd if="$device/config" bs=256 count=1 status=none | wc -c)
+    [ "$bytes" -ge 64 ] || fail "hv-ctl's configuration space reads $bytes bytes"
+    pass "hv-ctl is ${device##*/}, whose configuration space reads $bytes bytes"
 }
 
 # The network interface that driver $1 drives.
@@ -134,6 +155,7 @@ azurelinux)
     booted
     cpus
     acpi
+    hvctl
     devices
     memory
     hotplug
