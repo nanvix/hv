@@ -767,7 +767,11 @@ sequenceDiagram
   the flags, whose bit 0 is message-pending, and 2 reserved bytes. hv stores the payload first and the header last,
   through a compare-exchange from the free header it read, and sets message-pending through a compare-exchange too
   ([question 6](#the-synics-design-questions)). So a guest that frees the slot meanwhile, from another VP, never has
-  its write undone: hv reads the slot again, and fails only if it still holds a message.
+  its write undone: hv reads the slot again. It does so a bounded number of times, since another VP can keep changing
+  a free slot's flags so that every compare-exchange fails, and an endless retry would hold the CPU, and under
+  `shootdown::withheld` the unmaps that wait for its ack. Once the budget runs out, the slot counts as full: a root
+  post fails with `OBJECT_IN_USE`, so the VMM asks for deliverability, which hv answers before the next entry if the
+  slot reads free, and a timer's message stays pending. The cost of a guest that fights its own slot falls on it.
 - **Events.** `SignalEventDirect` sets the flag with a 1-byte atomic OR on the event flags page, at the SINT's 256
   bytes. If the flag was clear and the SINT is unmasked and doesn't poll, the SINT's vector goes into the vLAPIC as
   `AssertInterrupt`'s does, with the same kick of a running VP. It works in any VP state, since the guest clears
@@ -777,6 +781,13 @@ sequenceDiagram
   writable, write-back, to the root's RAM. Each write completes within the call or the step that walked, so no
   frame outlives its walk, and nothing waits for a settle as fast path 6's lazy EOI does. A page that the VMM
   unmapped since the enable fails the root call with `INVALID_SYNIC_STATE`, and leaves a timer's message pending.
+- **Keeping the tables during a walk** ([question 16](#the-synics-design-questions)). `shootdown::withheld` keeps
+  only the tables of the partition that the CPU publishes, and two of the writers don't publish the child. The
+  dispatch's hold (`latch::latch_hold`) comes before `child::run` publishes the partition (`host.refresh`), so the
+  hold only decides which timers are due, and their posts go after the publication, before the entry, where fast
+  path 6 arms. A halted VP that the hold woke for a timer whose post then finds its slot full stays halted. The root
+  calls run on a CPU that publishes the root or another partition, so they take the lock that serializes every
+  partition and memory hypercall in v0, which an unmap holds until its shootdown is acked.
 
 #### The timers
 
@@ -785,11 +796,11 @@ sequenceDiagram
 - **Expiry.** hv expires a VP's due timers where it expires the vLAPIC's timer: in the dispatch's hold before each
   entry, and as it decides whether a halted VP wakes ([vLAPIC](vlapic.md#the-timer)). It takes reference time from
   the host's TSC as fast path 4 does. A due timer in direct mode puts its vector into the vLAPIC, edge-triggered.
-  Otherwise hv posts `HvMessageTypeTimerExpired` (`8000_0010h`) into its SINT's slot: the timer's index, the due
-  time as the expiration time, and the current reference time as the delivery time. Where the SINT is masked, its
-  slot holds a message, or the VMM waits for that slot, the message stays pending, and hv retries at the guest's
-  `EOM`, at a write that unmasks the SINT, and at each expiry. A full slot also gets its message-pending flag, so
-  that the guest writes `EOM`.
+  Otherwise hv posts `HvMessageTypeTimerExpired` (`8000_0010h`) into its SINT's slot, once the entry has published
+  the partition ([above](#messages-and-events)): the timer's index, the due time as the expiration time, and the
+  current reference time as the delivery time. Where the SINT is masked, its slot holds a message, or the VMM waits
+  for that slot, the message stays pending, and hv retries at the guest's `EOM`, at a write that unmasks the SINT,
+  and at each expiry. A full slot also gets its message-pending flag, so that the guest writes `EOM`.
 - **Re-arming.** A one-shot timer disables itself once it delivers. A periodic one becomes due again at the
   reference time of the delivery plus its count, as in `hv1` ([question 12](#the-synics-design-questions)).
 - **The deadline.** The run page's deadline becomes the earliest of the vLAPIC's deadline and the VP's timers' due
@@ -823,7 +834,9 @@ hv-spec gets the fast path as it got fast paths 3 to 5, and as fast path 6 propo
 
 - **T1 and T10.** hv writes the message and event flags pages only through the child's own nested mappings,
   writable and write-back, to the root's RAM, each found by a walk under `shootdown::withheld` within the step that
-  writes. So it reaches only frames that the child owns or shares with the root. Trusted primitives log each store,
+  writes. Each walk runs where the CPU publishes the child, or under the lock that unmaps take, so no unmap frees the
+  tables or hands back the frame before the write ends, and the proof carries that as the walk's precondition. So it
+  reaches only frames that the child owns or shares with the root. Trusted primitives log each store,
   compare-exchange, and OR in ghost evidence, as the pages' 8-byte store does.
 - **T5.** A root call names one VP of the partition, and every SINT or timer vector goes into that VP's own
   vLAPIC, so no interrupt reaches another partition.
@@ -848,8 +861,9 @@ As for fast paths 5 and 6:
    lemmas.
 5. **The SynIC's MSRs and registers in the run,** with the pages' enable checks, proved against the model, switched
    off.
-6. **The pages:** the slot's and the flag's trusted primitives, the root calls, and the deliverability exit.
-7. **The timers:** expiry, their messages and direct mode, the deadline, and the state type.
+6. **The pages:** the slot's and the flag's trusted primitives, the root calls under the v0 lock, and the
+   deliverability exit.
+7. **The timers:** expiry, their messages after the publication and direct mode, the deadline, and the state type.
 8. **On.** Discovery reports bit 7 ([question 13](#the-synics-design-questions)).
 9. **Tests** ([question 15](#the-synics-design-questions)): a root-payloads case for what Linux doesn't reach: a full
    slot, a masked or polling SINT, deliverability, an unmapped page, and each root call on an idle and on a running
@@ -899,7 +913,10 @@ Each question lists options, with a recommendation; the owner decides.
    `EOM`. (c) The VMM retries before each dispatch. *Recommended: (a).* (c) spins while the guest keeps a slot full.
 6. **The slot's writes.** (a) The header through compare-exchanges, as above. (b) Plain stores, as `hv1` does.
    *Recommended: (a).* `hv1`'s read-modify-write can set message-pending on a slot that another VP just freed, and
-   so bring back a message that the guest already took. It costs a trusted compare-exchange.
+   so bring back a message that the guest already took. It costs a trusted compare-exchange. With (a), the retries'
+   budget: (i) a few compare-exchanges per write, say 4, enough for an honest guest's free between the read and the
+   write; (ii) one, with a failure taken as a full slot. *Recommended: (i).* (ii) costs a deliverability round trip
+   for each such race.
 7. **What an enable writes.** (a) Nothing. (b) Zeros over the page, as an overlay page starts. *Recommended:
    (a).* A restore sets `SIMP` and `SIEFP` through the WRMSR's path, and zeros would wipe the pages that the VMM
    restored with memory. Linux zeroes them itself.
@@ -930,6 +947,12 @@ Each question lists options, with a recommendation; the owner decides.
 15. **The tests' reference.** (a) The Linux children, stage B, with and without the opt-in, plus the root-payloads
     case. (b) The root-payloads case alone, as fast path 6's question 10 recommends for it. *Recommended: (a),*
     since `hv1` gives a forwarded reference here.
+16. **Keeping the tables during a walk.** For the timers' posts: (a) decide in the hold and post after the
+    publication, before the entry; (b) publish the child before the hold, which reorders the verified dispatch; (c)
+    take the v0 lock at each post. For the root calls: (i) the v0 lock; (ii) a new `shootdown` primitive that makes
+    the calling CPU ack the child's unmaps for the walk's span. *Recommended: (a) and (i).* (a) is where fast path 6
+    arms, and (i) reuses the unmap's own serialization, which the planned per-partition mapping locks narrow later.
+    (c) would serialize every timer expiry with every partition hypercall.
 
 ### Verification
 
