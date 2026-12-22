@@ -543,6 +543,7 @@ impl<K: RootBackend> Child<'_, K> {
                 gpa,
                 access: rights,
                 linear,
+                ..
             } => message(
                 // A mapped page whose rights deny the access, or none (docs/abi.md).
                 if self.mapped {

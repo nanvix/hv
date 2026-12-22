@@ -303,6 +303,7 @@ fn an_interrupted_delivery_comes_back_for_redelivery() {
         gpa: 0xfee0_0000,
         access,
         linear: None,
+        final_translation: false,
     };
     assert_eq!(info.exit, exit);
     let page_fault = Injection::Exception {
@@ -316,24 +317,27 @@ fn an_interrupted_delivery_comes_back_for_redelivery() {
 fn a_nested_fault_carries_its_linear_address_where_the_qualification_says_so() {
     // A write to a linear address's translation (bits 1, 7, and 8), a read of a guest
     // paging-structure entry while translating one (bits 0 and 7), and a read without a valid
-    // linear address (bit 0).
+    // linear address (bit 0). Only the first is the access's final translation.
     let cases = [
-        (0x182, Some((0x7fff_1234, true))),
-        (0x81, Some((0x7fff_1234, false))),
-        (0x1, None),
+        (0x182, Some((0x7fff_1234, true)), true),
+        (0x81, Some((0x7fff_1234, false)), false),
+        (0x1, None, false),
     ];
-    for (qualification, linear) in cases {
+    for (qualification, linear, translation) in cases {
         let mut ept_violation = raw(48, qualification);
         ept_violation.guest_physical = 0x1234_5000;
         ept_violation.guest_linear = 0x7fff_1234;
         let linear = linear.map(|(addr, translated)| Linear { addr, translated });
         let Exit::NestedFault {
-            linear: decoded, ..
+            linear: decoded,
+            final_translation,
+            ..
         } = decode(&ept_violation, &block()).exit
         else {
             panic!("an EPT violation decodes to a nested fault");
         };
         assert_eq!(decoded, linear);
+        assert_eq!(final_translation, translation, "{qualification:#x}");
     }
 }
 

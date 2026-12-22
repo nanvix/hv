@@ -73,7 +73,11 @@ pub enum Exit {
     PortIo { port: u16, size: u8, write: bool, string: bool, rep: bool },
     /// A guest-physical access that the nested tables don't allow (VMX: EPT violation; SVM:
     /// nested page fault), with the guest-linear address behind it if the backend reports one.
-    NestedFault { gpa: u64, access: Rights, linear: Option<Linear> },
+    /// `final_translation` says that `gpa` is the access's own address, the final translation of
+    /// a linear address, rather than a guest paging-structure entry that translating one read, or
+    /// an access without a linear address (VMX: the qualification's bits 7 and 8; SVM: EXITINFO1
+    /// bit 32). Only such a fault is the guest's data access or instruction fetch at `gpa`.
+    NestedFault { gpa: u64, access: Rights, linear: Option<Linear>, final_translation: bool },
     /// A malformed nested paging structure (VMX: EPT misconfiguration; SVM: a nested page fault
     /// on a reserved bit).
     NestedMisconfig { gpa: u64 },
