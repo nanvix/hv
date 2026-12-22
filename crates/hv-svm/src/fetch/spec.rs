@@ -2,9 +2,11 @@
 // Licensed under the MIT License.
 
 //! Which bytes the fetch returns: hv-guest's, for the registers and the code segment that the
-//! block's view holds, over the partition's memory at its nested root; and which nested types a
-//! port that reads through hv's write-back direct map reads.
+//! block's view holds, over the memory that the fetch's memo read at the block's nested root; and
+//! which nested types a port that reads through hv's write-back direct map reads.
 
+use hv_guest::fetch::Fetched;
+use hv_guest::fetch::MAX_INSTRUCTION_LEN;
 use hv_guest::fetch::spec::{fetched, walk_blocked};
 use hv_guest::memory::GpaReader;
 use hv_hwspec::bits::bit;
@@ -14,7 +16,6 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
 
-use super::{Partition, Port};
 use crate::block::entry::spec::view_cpl;
 
 verus! {
@@ -26,11 +27,6 @@ pub open spec fn readable_type(memtype: Option<MemType>) -> bool {
         Some(MemType::WriteCombining) | None => false,
         Some(_) => true,
     }
-}
-
-/// The reader of the guest-physical memory of the guest in view `g`: `port` at its nested root.
-pub open spec fn reader<'a, P: Port>(port: &'a P, g: Guest) -> Partition<'a, P> {
-    Partition { port, root: g.nested_root }
 }
 
 /// The 8-byte word at `gpa` as `mem` reads it, or 0, which isn't a present PDPTE, if it can't.
@@ -96,17 +92,34 @@ pub open spec fn cpl3(g: Guest) -> bool {
 }
 
 /// Byte `i` of the instruction at the CS:RIP of the guest in view `g`, if hv-guest fetches it on a
-/// processor with `features`, over `port` at the guest's nested root.
-pub open spec fn byte<P: Port>(port: &P, features: Features, g: Guest, i: int) -> Option<u8> {
-    let mem = reader(port, g);
-    fetched(&mem, features, regs(&mem, g), code_segment(g), g.reg(Reg::Rip), cpl3(g), i)
+/// processor with `features`, over `mem`.
+pub open spec fn byte<M: GpaReader>(mem: &M, features: Features, g: Guest, i: int) -> Option<u8> {
+    fetched(mem, features, regs(mem, g), code_segment(g), g.reg(Reg::Rip), cpl3(g), i)
 }
 
-/// Translating the linear address of byte `i` reads a paging-structure entry that `port` can't
+/// Translating the linear address of byte `i` reads a paging-structure entry that `mem` can't
 /// read, which a hardware walk would turn into a nested page fault.
-pub open spec fn blocked<P: Port>(port: &P, features: Features, g: Guest, i: int) -> bool {
-    let mem = reader(port, g);
-    walk_blocked(&mem, features, regs(&mem, g), code_segment(g), g.reg(Reg::Rip), i)
+pub open spec fn blocked<M: GpaReader>(mem: &M, features: Features, g: Guest, i: int) -> bool {
+    walk_blocked(mem, features, regs(mem, g), code_segment(g), g.reg(Reg::Rip), i)
+}
+
+/// `r` holds the bytes of the instruction at the CS:RIP of the guest in view `g` that hv-guest
+/// fetches on a processor with `features`, over `mem`: each that it fetches, up to the first that
+/// it can't, and zeros after them.
+pub open spec fn instruction<M: GpaReader>(
+    mem: &M,
+    features: Features,
+    g: Guest,
+    r: Fetched,
+) -> bool {
+    &&& forall|i: int| 0 <= i < r.len ==> #[trigger] byte(mem, features, g, i) == Some(r.bytes@[i])
+    &&& forall|i: int| r.len <= i < MAX_INSTRUCTION_LEN ==> r.bytes@[i] == 0
+    &&& r.len < MAX_INSTRUCTION_LEN ==> byte(mem, features, g, r.len as int) is None || blocked(
+        mem,
+        features,
+        g,
+        r.len as int,
+    )
 }
 
 } // verus!

@@ -554,13 +554,14 @@ under WHPX, and QEMU's TCG.
    - hv-vp serves the access from the VP's vLAPIC under its slot's lock, as it does an MSR's (`apic::access`), with a
      store's low 32 bits. Outside xAPIC mode, the page isn't the APIC's: the vLAPIC leaves the access, unchanged,
      to the VMM, as the nested fault that it is (`Outcome::Unclaimed`).
-   - hv-vp's `child::fetch` fetches the instruction at the VP's CS:RIP, with hv-guest's verified fetch, as
-     hv-svm's fetch does for SVM's own exits: through the segmentation and paging that the VP's control block holds,
-     at its CPL, over the partition's memory as DispatchVp's glue reads it (its host's `GpaReader`: the root's RAM
-     that the partition's nested tables map write-back, read through `world::fetch` at the VP's nested root). The
-     fetch works the same under VMX and SVM, since it reads the block only through hv-virt's backend-neutral view.
-     The run doesn't call it yet: the xAPIC page's exit handling is to, once both fetches read through hv-guest's
-     memo. Its caller must rule out 32-bit PAE paging (`pae_mode`), whose PDPTEs v0 doesn't keep.
+   - hv-vp's `child::fetch` fetches the instruction at the VP's CS:RIP, with hv-guest's verified fetch through a
+     memo that reads each word once, as hv-svm's fetch does for SVM's own exits: through the segmentation and
+     paging that the VP's control block holds, at its CPL, over the partition's memory as DispatchVp's glue reads
+     it (its host's `RawReader`: the root's RAM that the partition's nested tables map write-back, read through
+     `world::fetch` at the VP's nested root). The bytes are the fetch model's for one memory, the memo's, whatever
+     the partition's other VPs write meanwhile. The fetch works the same under VMX and SVM, since it reads the
+     block only through hv-virt's backend-neutral view. The run doesn't call it yet: the xAPIC page's exit
+     handling is to. Its caller must rule out 32-bit PAE paging (`pae_mode`), whose PDPTEs v0 doesn't keep.
    - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
      approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the

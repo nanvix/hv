@@ -5,25 +5,27 @@
 //! decodes itself, under either backend: a stage B VP's access to its xAPIC page, whose exit gives
 //! neither the instruction nor its length. hv-guest's verified fetch reads it as the VP's
 //! own instruction fetch could: through the segmentation and paging that the VP's control block
-//! holds, at its CPL, over the partition's memory as the host reads it (`Host`, a `GpaReader`),
-//! with the paging features of hv's CPUs (`Host::features`). It's hv-svm's `fetch::fetch`, over any
-//! backend's control block, but for a VP in 32-bit PAE paging mode, where the caller must skip it
-//! (`pae_mode`; nothing checks the mode at run time): VMX walks through the PDPTEs that it loaded
-//! at CR3's last write, which v0 doesn't keep, and DispatchVp never enters a VP in that mode
-//! (`dispatch::pae_paging`, a v0 restriction).
+//! holds, at its CPL, over the partition's memory as the host reads it (`Host`, a `RawReader`),
+//! through a memo that reads each word once (hv-guest's `memo::fetch`), with the paging features of
+//! hv's CPUs (`Host::features`). It's hv-svm's `fetch::fetch`, over any backend's control block,
+//! but for a VP in 32-bit PAE paging mode, where the caller must skip it (`pae_mode`; nothing
+//! checks the mode at run time): VMX walks through the PDPTEs that it loaded at CR3's last write,
+//! which v0 doesn't keep, and DispatchVp never enters a VP in that mode (`dispatch::pae_paging`, a
+//! v0 restriction).
 //!
 //! The result is an unvalidated byte prefix, not an instruction: it stops at the first byte that hv
 //! can't fetch, possibly mid-instruction; the reader doesn't check the nested execute right; and
-//! the partition's other VPs may write the bytes meanwhile, so they can mix moments. Nor is it a
-//! replay of the VP's own fetch: the processor may have fetched through translations that it
-//! cached, while this walks the paging structures as they are now, so the prefix can differ from
-//! the bytes that exited even where memory doesn't change. The caller decodes them and checks the
-//! decoded access against the exit.
+//! the partition's other VPs may write the bytes meanwhile, but the memo reads each word once, so
+//! they're those of one memory, the memo's, though not of one moment. Nor is it a replay of the
+//! VP's own fetch: the processor may have fetched through translations that it cached, while this
+//! walks the paging structures as they are now, so the prefix can differ from the bytes that
+//! exited even where memory doesn't change. The caller decodes them and checks the decoded access
+//! against the exit.
 
 #[cfg(verus_keep_ghost)]
 use hv_guest::fetch::MAX_INSTRUCTION_LEN;
 use hv_guest::fetch::{CodeSegment, Fetched};
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::{Memo, RawReader};
 use hv_guest::regs::{Features, Regs};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
@@ -40,30 +42,32 @@ verus! {
 
 /// Up to 15 bytes at the CS:RIP of the guest in `block`'s view, as hv-guest fetches
 /// them on a processor with `features`: for an instruction fetch at the view's CPL, through the
-/// guest's segmentation and paging, over `mem`. The caller must skip it where [`pae_mode`] holds:
+/// guest's segmentation and paging, over `raw`, through a new memo, so that they're the bytes of one
+/// memory, the memo's (`spec::instruction`). The caller must skip it where [`pae_mode`] holds:
 /// nothing checks that mode at run time, and the walk would read zeros for the PDPTEs.
-pub fn fetch<B: ControlBlock, M: GpaReader>(block: &B, mem: &M, features: &Features) -> (r: Fetched)
+pub fn fetch<B: ControlBlock, R: RawReader>(block: &B, raw: &R, features: &Features) -> (r: Fetched)
     requires
         features.wf(),
         !spec::pae_mode(block.guest()),
     ensures
         r.len <= MAX_INSTRUCTION_LEN,
-        forall|i: int|
-            0 <= i < r.len ==> #[trigger] spec::byte(mem, features@, block.guest(), i) == Some(
-                r.bytes@[i],
-            ),
-        forall|i: int| r.len <= i < MAX_INSTRUCTION_LEN ==> r.bytes@[i] == 0,
-        r.len < MAX_INSTRUCTION_LEN ==> spec::byte(
-            mem,
-            features@,
-            block.guest(),
-            r.len as int,
-        ) is None || spec::blocked(mem, features@, block.guest(), r.len as int),
+        exists|memo: Memo| #[trigger] spec::instruction(&memo, features@, block.guest(), r),
 {
     let regs = regs(block);
     let cs = code_segment(block);
     let cpl = (block.reg(Reg::Attributes(Segment::Ss)) >> 5) & 3;
-    hv_guest::fetch::fetch(mem, features, &regs, &cs, block.reg(Reg::Rip), cpl == 3)
+    let mut memo = Memo::new();
+    let r = hv_guest::memo::fetch(
+        raw,
+        &mut memo,
+        features,
+        &regs,
+        &cs,
+        block.reg(Reg::Rip),
+        cpl == 3,
+    );
+    assert(spec::instruction(&memo, features@, block.guest(), r));
+    r
 }
 
 /// Whether the guest in `block`'s view is in 32-bit PAE paging mode, where the caller must not call

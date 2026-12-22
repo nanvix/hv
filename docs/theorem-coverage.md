@@ -815,7 +815,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   a memo that has room for a walk's five words, so an unreadable word that TranslateGva reports is one that it read
   (#1100), guest-pt-walker. An instruction fetch through a memo returns the fetch model's bytes for the memo's
   memory, which reads each word once, and a memo takes a live reader's readability, which an unmap can race, from
-  that read too (#2066), guest-pt-walker. A walk reads at most one word that holds 0 (#1140), and a walk that
+  that read too (#2066), guest-pt-walker; hv-svm's fetch, its PDPTE loads included, and hv-vp's `child::fetch`
+  read through one, so their bytes are the model's for the memo's memory, and their ports promise nothing about
+  what they read (#2066). A walk reads at most one word that holds 0 (#1140), and a walk that
   reports no unreadable word read only words that the child could read (#1194), vp-regs, as TranslateGva's result
   needs. The diagnostics calls proved one call per function, with encoders for the counters, so that the
   dispatcher's proof stays within its budget as hv-spec's state grows (#1113), hypercall-core. The table's counters

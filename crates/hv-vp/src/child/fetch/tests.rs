@@ -6,9 +6,10 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use hv_guest::fetch::MAX_INSTRUCTION_LEN;
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Owned, Reg, Segment};
@@ -36,11 +37,12 @@ const FRAME: u64 = 0x5000;
 const BYTES: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 /// A partition's guest-physical memory, which holds the 8-byte words written to it and 0
-/// elsewhere, with words that can't be read.
+/// elsewhere, with words that can't be read, which counts its reads of each word.
 #[derive(Default)]
 struct Memory {
     words: BTreeMap<u64, u64>,
     hidden: BTreeSet<u64>,
+    reads: RefCell<BTreeMap<u64, usize>>,
 }
 
 impl Memory {
@@ -58,9 +60,10 @@ impl Memory {
     }
 }
 
-impl GpaReader for Memory {
-    fn read_u64(&self, gpa: u64) -> Option<u64> {
+impl RawReader for Memory {
+    fn read(&self, gpa: u64) -> Option<u64> {
         assert_eq!(gpa & 7, 0);
+        *self.reads.borrow_mut().entry(gpa).or_insert(0) += 1;
         (!self.hidden.contains(&gpa)).then(|| self.words.get(&gpa).copied().unwrap_or(0))
     }
 }
@@ -113,6 +116,18 @@ fn long_mode_walks_the_guest_tables_up_to_an_unmapped_page() {
     memory.hidden.insert(0x4000);
     b.set_reg(Reg::Rip, CODE);
     assert_eq!(fetch(&b, &memory, &FEATURES).len, 0);
+}
+
+#[test]
+fn the_fetch_reads_each_word_once() {
+    let mut memory = Memory::default();
+    let mut b = long_mode(&mut memory, 3, 0);
+    memory.write_bytes(FRAME, &BYTES);
+    b.set_reg(Reg::Rip, CODE);
+    assert_eq!(fetch(&b, &memory, &FEATURES).len, MAX_INSTRUCTION_LEN);
+    // The 4 levels of the walk and the 2 words of the bytes, each once, though 15 bytes are read.
+    assert_eq!(memory.reads.borrow().len(), 6);
+    assert!(memory.reads.borrow().values().all(|&n| n == 1));
 }
 
 #[test]

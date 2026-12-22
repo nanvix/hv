@@ -39,7 +39,7 @@ use hv_abi_verus::policy::{
     MSR_VP_INDEX,
 };
 use hv_abi_verus::vp::WakeSet;
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hwspec::cr::CrState;
 use hv_shootdown::partition::Kick;
@@ -957,11 +957,11 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
 /// the exits that hv handles itself, which follow the partition's and the VP's policies, and where
 /// hv's exit statistics and watchdog learn of each entry and exit.
 ///
-/// As a `GpaReader`, it's the guest-physical memory of the dispatch's partition, as hv reads it at
+/// As a `RawReader`, it's the guest-physical memory of the dispatch's partition, as hv reads it at
 /// the nested root that the VP's control block holds, from which the run fetches the instruction of
 /// an exit that it decodes itself (`fetch::fetch`): only outside the host's own walks of the
 /// partition's tables, such as `spurious`' and `read_input`'s.
-pub trait Host<B: ControlBlock>: GpaReader {
+pub trait Host<B: ControlBlock>: RawReader {
     /// Where hv keeps the VP directory's records, which the dispatch's APIC bus names.
     type Memory: Records<Record<B>>;
 
