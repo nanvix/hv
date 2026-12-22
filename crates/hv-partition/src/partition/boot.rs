@@ -47,7 +47,9 @@ pub struct Boot {
     /// The CPUs that run guests, hv's `sipi::root_cpus` (hv-spec's `Platform::guest_cpus`).
     pub guest_cpus: Set<CpuId>,
     /// The CPUs whose CPUID reports what hv and its children rely on as the boot CPU's does:
-    /// those of them that run guests run children (hv-spec's `Platform::child_cpus`).
+    /// those of them that run guests run children (hv-spec's `Platform::child_cpus`). They're the
+    /// CPUs on which the checks that hv's glue makes before every DispatchVp pass (hv-vp's
+    /// `dispatch::cpus::Enumerations::runs_children`).
     pub runs_children: Set<CpuId>,
     /// Whether hv's lock check passed, which the development-only override waives.
     pub locked: bool,

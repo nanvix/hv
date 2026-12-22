@@ -67,6 +67,8 @@ use hv_spec::abi::xsave::{area_size, area_valid};
 #[cfg(test)]
 mod tests;
 
+#[cfg(verus_keep_ghost)]
+pub mod cpus;
 pub mod latch;
 
 verus! {
