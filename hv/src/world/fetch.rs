@@ -47,8 +47,9 @@ impl ChildPort {
     /// excludes, isn't.
     ///
     /// It must not run inside another `shootdown::withheld`, which stops hv where uses nest: the
-    /// fetch runs within the processor's handling of an exit, or DispatchVp's, outside the
-    /// dispatch's two: its check of a spurious nested fault and its read of a fast call's input.
+    /// fetch runs within the processor's handling of an exit or its entry (hv-svm's shadow step
+    /// for an NMI window, before VMRUN), or DispatchVp's handling, outside the dispatch's two: its
+    /// check of a spurious nested fault and its read of a fast call's input.
     ///
     /// # Safety
     ///

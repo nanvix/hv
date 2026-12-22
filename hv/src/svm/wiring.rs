@@ -458,9 +458,10 @@ impl Port for Wiring {
             // SAFETY: hv's glue sets a child's partition only for the dispatch of one of the
             // child's VPs on this CPU (`Backend::wire`), and the processor reads at the nested
             // root of the block that it runs: the VP's, which is the root of the partition's NPT,
-            // as DispatchVp's glue gives the VP's control block. It reads only for an exit of
-            // that block, whose entry this CPU published to the shootdown protocol before
-            // (DispatchVp's `Host::refresh`, or `reenter`).
+            // as DispatchVp's glue gives the VP's control block. This CPU publishes the partition
+            // to the shootdown protocol before the runner starts (DispatchVp's `Host::refresh`),
+            // and again before each later iteration of the run (`reenter`), so the reads for an
+            // exit, and those before a VMRUN (the shadow step for an NMI window), follow it.
             unsafe { ChildPort.read_u64::<Npt>(root, gpa) }
         }
     }
@@ -473,7 +474,7 @@ impl Reentry for Wiring {
     /// (`shootdown::reenter`, which keeps the nested root that the run's own entry handed), and hv
     /// may be stopping. Returns false where the partition is closing, so that `enter` returns hv's
     /// NMI and the loop handles the closed partition as it does before its own entries. The fetch
-    /// port's reads before it were for earlier exits.
+    /// port's reads before it were for earlier exits or entries.
     fn reenter(&mut self) -> bool {
         self.unread.set(None);
         watchdog::enter();
