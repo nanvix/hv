@@ -30,7 +30,8 @@ pub enum Refusal {
     Route,
     /// The state that the pipeline left fails the entry checks.
     Checks,
-    /// A child's guest gained a bit of IA32_DEBUGCTL, or halted, since the run's start.
+    /// A child's guest gained a bit of IA32_DEBUGCTL, halted, or waited for a SIPI, since the run's
+    /// start.
     Kept,
     /// The pipeline reported an exit that didn't enter the guest.
     NotEntered,
@@ -111,7 +112,7 @@ impl fmt::Display for Cause {
         let why = match r.why {
             Refusal::Route => "the run gave up: the exit pipeline refused the exit",
             Refusal::Checks => "the run gave up: the state after the exit fails the entry checks",
-            Refusal::Kept => "the run gave up: the child gained a bit of IA32_DEBUGCTL, or halted",
+            Refusal::Kept => "the run gave up: the child gained a bit of IA32_DEBUGCTL, halted, or waited for a SIPI",
             Refusal::NotEntered => "the run gave up: the exit that it reported didn't enter",
             Refusal::Reported => "the exit pipeline reported the exit as unsupported",
         };

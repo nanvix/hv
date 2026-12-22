@@ -7,8 +7,8 @@
 //! two register maps that differ only there are both enterable, or neither is, in any activity
 //! (`lemma_enterable_apart`). So hv's checks of a stage B VP's record, which read the record's view
 //! (`record::proofs::lemma_refused`), decide the same for the VP's model in the same activity
-//! (`Record::view_b`, `lemma_view_b_enterable`): that hv checks in the activity that hv-spec's
-//! DispatchVp checks in is the run's refinement's (#2231). And hv-spec's timer expiry
+//! (`Record::view_b`, `lemma_view_b_enterable`), and hv checks in the activity that hv-spec's
+//! DispatchVp checks in (`lemma_refused_b`, #2231). And hv-spec's timer expiry
 //! (`Step::Expire`), which changes only the vLAPIC's registers and the VP's pending events, can't
 //! change DispatchVp's checks (`lemma_expire_valid`): hv checks the VP's state before the
 //! dispatch's hold expires the timer (`dispatch::latch::latch_hold`), and hv-spec checks it after
@@ -23,15 +23,19 @@ use hv_spec::abi::{reg, reg_value};
 use hv_spec::exit::{expire, expired};
 use hv_spec::hypercall::vp::{entry_activity, state_valid, values_valid};
 use hv_spec::prim::{Regs, VpRef};
-use hv_spec::state::{Activity, Event, State, Vp};
+use hv_spec::state::{Activity, Event, Partition, State, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Fixed, Reg};
 use hv_virt::processor::Processor;
 
 use crate::apic::history::LocalView;
-use crate::exits::MsrRules;
+use crate::child::{both_pending, spec_delivery_ok};
+use crate::dispatch::spec_pae_paging;
+use crate::exits::{MsrRules, msr_values_ok};
 use crate::record::Record;
-use crate::record::spec::{deliverable, enterable, msrs_ok, reg_of, state_of};
+use crate::record::proofs::lemma_refused;
+use crate::record::spec::{checkable, deliverable, enterable, msrs_ok, reg_of, state_of};
+use crate::switch::alike::redo_wf;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{name_of, plain, segment_index};
 
@@ -227,8 +231,8 @@ pub proof fn lemma_expire_valid<P: Processor>(
 /// (`Record::view`), in any activity: the model differs from the view only in the vLAPIC's names,
 /// which it takes from the VP's APIC side. So hv's checks of a stage B VP's record, which read the
 /// view (`record::proofs::lemma_refused`), decide hv-spec's `state_valid` of the VP's model too,
-/// in the same activity. That hv checks in the activity that hv-spec's DispatchVp checks in
-/// (`entry_activity`) is the run's refinement's (#2231).
+/// in the same activity, which is the one that hv-spec's DispatchVp checks in (`entry_activity`,
+/// `lemma_refused_b`).
 pub proof fn lemma_view_b_enterable<P: Processor>(
     rec: Record<P::Block>,
     l: LocalView,
@@ -247,6 +251,53 @@ pub proof fn lemma_view_b_enterable<P: Processor>(
     let (m, v) = (rec.view_b(l, pic), rec.view(events));
     assert(m.regs.remove_keys(vlapic_names()) =~= v.regs.remove_keys(vlapic_names()));
     lemma_enterable_apart::<P>(caps, rules, m.regs, v.regs, a);
+}
+
+/// hv refuses a stage B VP's record exactly when hv-spec's DispatchVp refuses the VP's model
+/// (#2231): hv's checks (`record::proofs::lemma_refused`) fail exactly when the model's registers
+/// (`Record::view_b`) aren't enterable in the activity that DispatchVp checks in, which is active
+/// in a stage B partition (`hypercall::vp::entry_activity`), on a platform whose enterable set is
+/// `record::spec::enterable` of the CPU's entry capabilities and rules `rules`. hv checks the
+/// record's view, in its control block's activity, once the dispatch has refused a VP that shut
+/// down (`dispatch::dispatch`), as DispatchVp refuses one first: a stage B VP's control block never
+/// waits for a SIPI (`Record::wf`), so it's active or halted, which is active in the view.
+pub proof fn lemma_refused_b<P: Processor>(
+    cpu: &P,
+    rec: Record<P::Block>,
+    l: LocalView,
+    pic: Option<u8>,
+    part: Partition,
+    rules: MsrRules,
+)
+    requires
+        checkable(rec, cpu.caps()),
+        redo_wf(rec.redo),
+        rec.wf(),
+        rec.apic,
+        part.apic,
+        !(rec.block.guest().activity is Shutdown),
+    ensures
+        (both_pending(rec) || !spec_delivery_ok(
+            rec.block.guest().reg(Reg::Cr0),
+            rec.redo,
+            rec.event0,
+        ) || spec_pae_paging(rec.block.guest()) || !cpu.valid(&rec.block) || !msr_values_ok(
+            rec.msrs[0],
+            rec.msrs[1],
+            rec.msrs[2],
+            rec.msrs[3],
+            rec.msrs[4],
+            rec.msrs[5],
+            rec.msrs[6],
+            rules,
+        )) == !enterable::<P>(cpu.entry_caps(), rules).contains(
+            (rec.view_b(l, pic).regs, entry_activity(part, rec.view_b(l, pic))),
+        ),
+{
+    let events = l.events;
+    lemma_refused(cpu, rec, events, rules);
+    assert(rec.view(events).activity == Activity::Active);
+    lemma_view_b_enterable::<P>(rec, l, pic, events, Activity::Active, cpu.entry_caps(), rules);
 }
 
 } // verus!

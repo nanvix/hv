@@ -101,7 +101,9 @@ fn save(b: &Block) -> (s: Saved)
 
 /// Whether a child's run, from guest state `before` to `after`, kept what hv-virt's `enter`
 /// promises of it (`spec::child_kept`): IA32_DEBUGCTL gained no bit, and the processor isn't
-/// halted unless it was.
+/// halted, or waiting for a SIPI, unless it was. The last never fails on real hardware, since an
+/// INIT signal causes a VM exit rather than the wait-for-SIPI state (SDM Vol. 3C §28.2), but the
+/// backend checks it rather than trusting the hardware for it.
 fn child_kept(
     before: &hv_hwspec::vmx::guest::VmcsGuest,
     after: &hv_hwspec::vmx::guest::VmcsGuest,
@@ -109,7 +111,8 @@ fn child_kept(
     ensures
         r == spec::child_kept(*before, *after),
 {
-    after.debugctl & !before.debugctl == 0 && (before.activity == 1 || after.activity != 1)
+    after.debugctl & !before.debugctl == 0 && (before.activity == 1 || after.activity != 1) && (
+    before.activity == 3 || after.activity != 3)
 }
 
 impl Cpu {

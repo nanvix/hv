@@ -209,10 +209,11 @@ pub open spec fn accepts(caps: VmxCaps, s: GuestState) -> bool {
 
 /// What hv-virt's `Processor::enter` promises of a child's run, on its guest state before the run
 /// (`before`) and after it (`after`): IA32_DEBUGCTL gains no bit, and the processor isn't in the
-/// HLT activity state (1) unless it was.
+/// HLT activity state (1), or the wait-for-SIPI one (3), unless it was.
 pub open spec fn child_kept(before: VmcsGuest, after: VmcsGuest) -> bool {
     &&& after.debugctl & !before.debugctl == 0
     &&& before.activity != 1 ==> after.activity != 1
+    &&& before.activity != 3 ==> after.activity != 3
 }
 
 /// Guest state `g`, with no blocking by NMI (interruptibility bit 3) where `planned` is an NMI's
@@ -245,6 +246,8 @@ pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo)
         == 0
     &&& prepared.child && prepared.guest().activity != Activity::Halted ==> block.guest().activity
         != Activity::Halted
+    &&& prepared.child && prepared.guest().activity != Activity::WaitForSipi
+        ==> block.guest().activity != Activity::WaitForSipi
     &&& block.vmcs.checked.controls == (VmcsControls {
         event: 0,
         event_error_code: 0,

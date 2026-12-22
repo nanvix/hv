@@ -33,3 +33,13 @@ fn a_childs_run_that_halts_it_is_refused() {
     assert!(child_kept(&guest(0, 1), &guest(0, 1)));
     assert!(child_kept(&guest(0, 1), &guest(0, 0)));
 }
+
+#[test]
+fn a_childs_run_that_leaves_it_waiting_for_a_sipi_is_refused() {
+    // Activity state 3 is wait-for-SIPI.
+    assert!(!child_kept(&guest(0, 0), &guest(0, 3)));
+    assert!(!child_kept(&guest(0, 1), &guest(0, 3)));
+    // A child that was waiting may stay waiting, or start.
+    assert!(child_kept(&guest(0, 3), &guest(0, 3)));
+    assert!(child_kept(&guest(0, 3), &guest(0, 0)));
+}

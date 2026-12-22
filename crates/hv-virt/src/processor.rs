@@ -234,17 +234,19 @@ pub trait Processor {
     /// before the entry and reports an unsupported exit. An exit that interrupts an NMI's delivery
     /// leaves NMIs unblocked, since no handler runs yet: the backend drops the blocking that the
     /// processor set for that delivery (VMX), so that hv can deliver the NMI again. A child's run
-    /// sets no bit of its IA32_DEBUGCTL and doesn't halt it unless it was halted: the backend
-    /// checks both in the state that the exit saved and, should a check fail, puts back the state
-    /// from before the entry and reports an unsupported exit, as for the other checks. A backend may
-    /// hold the entry back when hv has work for the CPU (`Exit::Gated`), and a machine check may
-    /// fail it (`Exit::MachineCheck` with `entry`): then nothing runs, the block keeps its launch
-    /// state, and the planned injection comes back as interrupted (`Exit::entered`). An access to
-    /// CR0 or CR4 exits only as the interface says (`Guest::cr_exit_ok`), and one to CR0 only at
-    /// CPL 0 (`Guest::cpl0`), which a backend can also check without trusting the hardware, in the
-    /// state that the exit saved: VMX's exits are those (SDM Vol. 3C §28.1.3), and SVM completes
-    /// the other accesses itself. An access to CR8 exits only as a MOV, since LMSW and CLTS write
-    /// only CR0, which VMX's backend checks too.
+    /// sets no bit of its IA32_DEBUGCTL, doesn't halt it unless it was halted, and doesn't leave it
+    /// waiting for a SIPI unless it was waiting: an INIT exits from a VMX guest (SDM Vol. 3C
+    /// §28.2), and an SVM guest has no such state. The backend checks all three in the state that
+    /// the exit saved and, should a check fail, puts back the state from before the entry and
+    /// reports an unsupported exit, as for the other checks. A backend may hold the entry back when
+    /// hv has work for the CPU (`Exit::Gated`), and a machine check may fail it
+    /// (`Exit::MachineCheck` with `entry`): then nothing runs, the block keeps its launch state,
+    /// and the planned injection comes back as interrupted (`Exit::entered`). An access to CR0 or
+    /// CR4 exits only as the interface says (`Guest::cr_exit_ok`), and one to CR0 only at CPL 0
+    /// (`Guest::cpl0`), which a backend can also check without trusting the hardware, in the state
+    /// that the exit saved: VMX's exits are those (SDM Vol. 3C §28.1.3), and SVM completes the
+    /// other accesses itself. An access to CR8 exits only as a MOV, since LMSW and CLTS write only
+    /// CR0, which VMX's backend checks too.
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),
@@ -278,6 +280,8 @@ pub trait Processor {
             ).guest().reg(Reg::DebugCtl) == 0,
             old(block).placement().child && old(block).guest().activity != Activity::Halted
                 ==> final(block).guest().activity != Activity::Halted,
+            old(block).placement().child && old(block).guest().activity != Activity::WaitForSipi
+                ==> final(block).guest().activity != Activity::WaitForSipi,
             final(self).valid(final(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
             old(block).canonical() ==> final(block).canonical(),

@@ -32,10 +32,14 @@ pub open spec fn usable(caps: SvmCaps) -> bool {
 }
 
 /// Guest `g`, a child's if `child`, keeps what the interface promises of a child's run since a
-/// start with IA32_DEBUGCTL `debugctl`, halted if `halted`: the MSR has gained no bit, and the guest
-/// isn't halted unless it was.
-pub open spec fn child_kept(child: bool, debugctl: u64, halted: bool, g: Guest) -> bool {
-    child ==> g.reg(Reg::DebugCtl) & !debugctl == 0 && (halted || g.activity != Activity::Halted)
+/// start with IA32_DEBUGCTL `debugctl` and activity `activity`: the MSR has gained no bit, and the
+/// guest isn't halted, or waiting for a SIPI, unless it was.
+pub open spec fn child_kept(child: bool, debugctl: u64, activity: Activity, g: Guest) -> bool {
+    child ==> {
+        &&& g.reg(Reg::DebugCtl) & !debugctl == 0
+        &&& activity == Activity::Halted || g.activity != Activity::Halted
+        &&& activity == Activity::WaitForSipi || g.activity != Activity::WaitForSipi
+    }
 }
 
 /// Runner `r` holds what it held as `r0` that hv-virt reads, but the tags.
@@ -74,7 +78,7 @@ pub open spec fn ran_on<H>(
     &&& child_kept(
         b0.placement().child,
         b0.guest().reg(Reg::DebugCtl),
-        b0.guest().activity == Activity::Halted,
+        b0.guest().activity,
         b.guest(),
     )
     &&& r.spec_valid(&b)

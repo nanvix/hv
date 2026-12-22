@@ -3680,6 +3680,8 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         final(block).guest().cr4_owned == old(block).guest().cr4_owned,
         final(block).guest().filter == old(block).guest().filter,
         final(block).guest().vp_tag == tag,
+        old(block).guest().activity != Activity::WaitForSipi ==> final(block).guest().activity
+            != Activity::WaitForSipi,
         ok ==> ready(*final(block), caps),
         r matches Some(info) ==> info.wf(),
         r matches Some(info) ==> final(block).guest().allows_exit(info.exit),
