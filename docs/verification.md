@@ -319,10 +319,13 @@ selects: erased for plain builds, and through the Verus driver for verification,
   record's frame, as `halt_exit` does (#2483). The steps before a call count too: hv-svm's `Runner::enter_once`
   took 74.6% while its query held the composed VMCB's terms, from the callees that compose the entry, and
   38.1% at most, with no `spinoff_prover`, once those steps went to `prepare_entry`, which ensures only what
-  the run and the exit read (#2524). A lemma routes too: hv-spec's T6 lemmas over a child's exits and calls
-  took up to 66.7% while each proved every kind of exit or call in one query, and at most 22.8% with each kind
-  in a lemma of its own. What each kind's lemma takes counts as well: one that took the system invariant where
-  it needed only the VP's existence, which the router gets once, took 28.96% rather than 16.84% (#2691).
+  the run and the exit read (#2524). Returns count as well, since each one proves all of the function's ensures:
+  the loop of hv-vp's `child::run`, with nine returns, took from 34.6% to 83.7% under seeds 0 to 13, and from
+  22.4% to 39.4% once the two for an entry that ran nothing shared a function, `ran_nothing` (#2746). A lemma
+  routes too: hv-spec's T6 lemmas over a child's exits and calls took up to 66.7% while each proved every kind of
+  exit or call in one query, and at most 22.8% with each kind in a lemma of its own. What each kind's lemma takes
+  counts as well: one that took the system invariant where it needed only the VP's existence, which the router
+  gets once, took 28.96% rather than 16.84% (#2691).
 - **An invariant keeps its definitions' bodies out of the queries that don't change what they say:** a
   quantifier in an invariant fires in every query that assumes the invariant and holds a term that matches
   its trigger. hv-vp's port invariant said of every record `r` that `M::parked(r) ==

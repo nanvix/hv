@@ -106,6 +106,8 @@ use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
 use crate::switch::spec::apic_msr as spec_apic_msr;
 #[cfg(verus_keep_ghost)]
+use crate::switch::stage_b::hlt::completes;
+#[cfg(verus_keep_ghost)]
 use crate::switch::stage_b::lemma_record_agrees_b;
 use crate::time;
 #[cfg(verus_only)]
@@ -795,6 +797,43 @@ proof fn lemma_redone<B>(
 {
     reveal(redone);
     reveal(Exited::ok);
+}
+
+/// What a stage B VP's run left of the VP once hv completed its HLT, right before hv decides the
+/// halt (`halt_exit`), for the proofs (T7): the VP's record as the exit left it (`ran`) and once hv
+/// completed the HLT (`rec`), the exit's report (`info`), and the delivery that the entry held back
+/// (`held`).
+pub struct Halting<B> {
+    pub ran: Record<B>,
+    pub rec: Record<B>,
+    pub info: ExitInfo,
+    pub held: Option<Injection>,
+}
+
+impl<B: ControlBlock> Halting<B> {
+    /// The record that the VP halts from: the one that the exit left, with the delivery to redo
+    /// that the exit cut short, or else the held one (`spec_keep`).
+    pub open spec fn kept(self) -> Record<B> {
+        Record { redo: spec_keep(self.info.interrupted, self.held), ..self.ran }
+    }
+
+    /// hv completed the HLT from the kept record, and changed nothing else
+    /// (`switch::stage_b::hlt::completes`). So the record holds the VP as hv-spec's `exit::hlt_vp`
+    /// halts it, hv's decision, which reads it, is the model's, and the run leaves the VP as the
+    /// model's `Exit::StageBHlt` does (`switch::stage_b::halted::lemma_halted_b`).
+    pub open spec fn ok(self) -> bool {
+        completes(self.kept(), self.rec, self.info.insn_len)
+    }
+}
+
+/// Right before hv decides a stage B VP's halt at its HLT, for the proofs (T7): the run left the VP
+/// as `halting` says (`Halting::ok`), which is hv-spec's `exit::hlt_vp`
+/// (`switch::stage_b::halted::lemma_halted_b`). Like `untaken`, it only requires, and it does
+/// nothing.
+pub proof fn halting<B: ControlBlock>(halting: Halting<B>)
+    requires
+        halting.ok(),
+{
 }
 
 /// What hv did with an exit that it handles itself.
@@ -2546,6 +2585,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         final(rec).xcr0 == old(rec).xcr0,
         bus.of_side(final(last)@),
 {
+    let ghost ran = *rec;
     rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
     let ghost before = rec.block;
     complete(&mut rec.block, info.insn_len);
@@ -2553,6 +2593,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         assert forall|caps: Caps| #[trigger] ready(before, caps) implies ready(rec.block, caps) by {
             proofs::lemma_completed(before, rec.block, caps, info.insn_len);
         }
+        halting(Halting { ran, rec: *rec, info, held });
     }
     let stop = halt(host, bus, rec, false, true, left, last)?;
     Some((stop, true))
@@ -3180,6 +3221,51 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     Some(info)
 }
 
+/// Ends the run if its entry ran nothing of the child's VP of record `rec`, as exit `info` says, and
+/// returns why: hv's own return for an entry that the gate held back, which never left hv, or hv's
+/// stop for a machine check that failed the entry. The delivery to redo is then the entry's
+/// (`keep`, with `last`): the one that came back as interrupted, or else the held one, `held`, the
+/// PIC's if the entry carried its vector (`carried`, `Pic::carried`). For an entry that ran the VP,
+/// it returns None and leaves the record as it was. The host learns of every exit but the gate's
+/// (`Host::exited`). Its own function, so that `run`'s loop proves its ensures once for both
+/// (#2746).
+#[verifier::spinoff_prover]
+fn ran_nothing<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    info: &ExitInfo,
+    held: Option<Injection>,
+    carried: Option<u8>,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+) -> (r: Option<Stop>)
+    requires
+        bus.of_side(old(last)@),
+    ensures
+        *final(rec) == (Record {
+            redo: final(rec).redo,
+            redo_pic: final(rec).redo_pic,
+            ..*old(rec)
+        }),
+        r is None ==> *final(rec) == *old(rec),
+        bus.of_side(final(last)@),
+{
+    let stop = if let Exit::Gated = info.exit {
+        Stop::Interrupted
+    } else {
+        host.exited(info);
+        if let Exit::MachineCheck { entry: true } = info.exit {
+            // A machine check that failed the entry ran nothing either, and it stops hv.
+            Stop::MachineCheck
+        } else {
+            return None;
+        }
+    };
+    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+    rec.redo_pic = carried.is_some();
+    Some(stop)
+}
+
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, whether
 /// an entry ran the VP at all, which a closing partition, a block that fails the entry checks, a VP
@@ -3346,17 +3432,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         };
         // An entry that ran nothing displaces nothing: its injection comes back as interrupted
         // (`Processor::enter`), so the delivery to redo is the entry's, and `pic` stays as it is.
-        if let Exit::Gated = info.exit {
-            rec.redo = keep(host, bus, rec.apic, pic.carried, info.interrupted, held, last);
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::Interrupted, handled, entered, pic.left, None);
-        }
-        host.exited(&info);
-        if let Exit::MachineCheck { entry: true } = info.exit {
-            // A machine check that failed the entry ran nothing either, and it stops hv.
-            rec.redo = keep(host, bus, rec.apic, pic.carried, info.interrupted, held, last);
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::MachineCheck, handled, entered, pic.left, None);
+        if let Some(stop) = ran_nothing(rec, host, bus, &info, held, pic.carried, last) {
+            return (stop, handled, entered, pic.left, None);
         }
         entered = true;
         // A stage B VP's VMM asks for the interrupt window only for its PIC, which goes ahead of
