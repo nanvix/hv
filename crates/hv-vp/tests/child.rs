@@ -952,6 +952,35 @@ fn a_pic_vector_that_an_exit_cuts_short_stays_the_pics_across_dispatches() {
 }
 
 #[test]
+fn a_pic_vector_whose_entry_ran_nothing_stays_the_pics() {
+    // The gate holds the entry back, a machine check fails it, or its block fails the entry checks.
+    let interrupt = Injection::Interrupt { vector: 0x30 };
+    for (exit, stop) in [
+        (Some(Exit::Gated), Stop::Interrupted),
+        (Some(Exit::MachineCheck { entry: true }), Stop::MachineCheck),
+        (None, Stop::Invalid),
+    ] {
+        let (mut cpu, mut rec) = child(exit.map(|exit| Run::exit(exit, 0)));
+        rec.block.set_reg(Reg::Rflags, IF | 2);
+        if exit.is_none() {
+            rec.block.set_reg(Reg::Rip, 0x8000_0000_0000);
+        }
+        let mut hv = Hv::default();
+        stage_b(&mut rec, &hv, Some(extint(&[])));
+        assert_eq!(
+            run_b(&mut cpu, &mut rec, &mut hv, Some(0x30)),
+            (stop, None),
+            "taken from the run page"
+        );
+        assert_eq!(
+            (rec.redo, rec.redo_pic),
+            (Some(interrupt), true),
+            "{stop:?}"
+        );
+    }
+}
+
+#[test]
 fn a_displaced_pic_vector_is_lost_where_the_vmm_left_another_in_the_run_page() {
     // The record owes the PIC's 30H, and the VMM put 31H in the run page without waiting for its
     // window: the #DB that cuts 30H short displaces it, and 30H never reaches the IRR.
