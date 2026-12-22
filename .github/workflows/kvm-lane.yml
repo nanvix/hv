@@ -65,12 +65,12 @@ env:
   # The lists. boot-smoke and smp-smoke are the firmware's and the boot's baselines. The root
   # payloads take `nested=kvm` under KVM, where MONITOR's leaf passes through (#1753).
   # svm-root-dma-isolation needs the AMD jobs' own QEMU (below).
-  VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt root-dma-isolation exception-ud' }}
-  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-dma-isolation exception-ud' }}
+  VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke smp-smoke-smt-on smp-smoke-smt-no-level vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt vmx-root-payloads-smt-on root-dma-isolation exception-ud' }}
+  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-dma-isolation exception-ud' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke
   # stays while #2130 watches its #DB delivery loop.
-  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux child-linux-hv1-stageb svm-child-linux-hv1-stageb svm-child-azurelinux-stageb
+  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux child-linux-hv1-stageb svm-child-linux-hv1-stageb svm-child-azurelinux-stageb smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, and children-4x boot
   # minimal Linux children, and wait longer under KVM (kvm-timeout-secs). child-linux-hv1 stays
   # non-blocking while one runner model's slow exits keep its child from coming up, and
@@ -86,11 +86,11 @@ env:
   # Azure Linux child under SVM, svm-child-azurelinux, whose UEFI firmware got through DXE there in
   # its manual trial run, on the three AMD runner models it drew: with hv's release build on all
   # three, and with its dev build on two. It joined non-blocking because, on the third, its
-  # firmware's DXE stack overflowed with the dev build (docs/ci.md). Their stage B twins,
-  # svm-child-linux-hv1-stageb and svm-child-azurelinux-stageb, run the stage B children under
-  # SVM (vlapic-hv). On the EPYC 7763, both Azure Linux children's firmware overflows its DXE
-  # stack with hv's dev build, which the list runs, and both pass there with its release build
-  # (docs/ci.md).
+  # firmware's DXE stack overflowed with the dev build (docs/ci.md). Its stage B twin,
+  # svm-child-azurelinux-stageb, and svm-child-linux-hv1-stageb, whose stage A twin isn't on the
+  # lane, run their children in stage B under SVM (vlapic-hv). On the EPYC 7763, both Azure Linux
+  # children's firmware overflows its DXE stack with hv's dev build, which the list runs, and both
+  # pass there with its release build (docs/ci.md).
   SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-linux-hv1-stageb svm-child-azurelinux-stageb' }}
 
 jobs:
@@ -210,10 +210,10 @@ jobs:
       matrix:
         job: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-26.04
-    # An Intel job's scenarios take up to about 285 minutes at their timeouts: the VMX list about 30,
+    # An Intel job's scenarios take up to about 300 minutes at their timeouts: the VMX list about 45,
     # then the image list 255. A job that its timeout cuts loses its summary and its artifact, so the
     # timeout leaves room for setup and firmware retries.
-    timeout-minutes: 300
+    timeout-minutes: 315
     steps:
       # The runner's CPU decides the job's lists, of which `none` runs none. A job keeps its
       # vendor's image list unless the run built no images, which skips the images job, so that it
