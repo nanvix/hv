@@ -234,6 +234,12 @@ stage A; so does this one under an hv that reports no TSC frequency, which the t
 the pages that it gets: a set first asks hv for the state's size, so a buffer that ends inside the state's last page
 fails (`ENOSPC`) instead of setting zeros.
 
+**SMT siblings.** With hv's SMT on, both threads of a core run root vCPUs. hvdrv finds out whether any core has two
+threads online by the CPUs' x2APIC IDs, above the bits that CPUID gives for a core's threads: as it loads, and as a CPU
+comes online, before the CPU runs user tasks. It logs each change, with two CPUs that share a core. The kernel's
+`sched_smt_active()` wouldn't do, since Linux turns it on only once two threads are in each other's sibling masks. With
+hv's SMT off, hv shows the root one thread per core.
+
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID, MSR, and hypercall policies, the log, and
 counters).

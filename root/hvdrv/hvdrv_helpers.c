@@ -4,13 +4,16 @@
 // The kernel functions that hvdrv calls but are macros or inlines in C, which Rust can't call
 // (docs/hvdrv.md): one wrapper each, declared for Rust in helpers.rs.
 
+#include <linux/cpumask.h>
 #include <linux/entry-virt.h>
 #include <linux/irqflags.h>
 #include <linux/mm.h>
 #include <linux/preempt.h>
 #include <linux/sched/signal.h>
 #include <linux/shmem_fs.h>
+#include <linux/topology.h>
 #include <linux/wait.h>
+#include <asm/processor.h>
 
 unsigned long hvdrv_page_to_pfn(struct page *page);
 void *hvdrv_page_address(struct page *page);
@@ -27,6 +30,8 @@ void hvdrv_xfer_to_guest_mode_prepare(void);
 bool hvdrv_xfer_to_guest_mode_work_pending(void);
 void hvdrv_init_waitqueue_head(struct wait_queue_head *wq_head);
 void hvdrv_init_sleepers(struct wait_queue_head *wq_head);
+bool hvdrv_cpu_online(unsigned int cpu);
+unsigned int hvdrv_core(unsigned int cpu);
 
 unsigned long hvdrv_page_to_pfn(struct page *page)
 {
@@ -105,4 +110,15 @@ void hvdrv_init_waitqueue_head(struct wait_queue_head *wq_head)
 void hvdrv_init_sleepers(struct wait_queue_head *wq_head)
 {
 	init_waitqueue_head(wq_head);
+}
+
+bool hvdrv_cpu_online(unsigned int cpu)
+{
+	return cpu_online(cpu);
+}
+
+// The CPU's core: its x2APIC ID above the bits that number a core's threads.
+unsigned int hvdrv_core(unsigned int cpu)
+{
+	return cpu_data(cpu).topo.apicid >> topology_get_domain_shift(TOPO_CORE_DOMAIN);
 }
