@@ -64,6 +64,25 @@ fn decodes_no_window_at_reset() {
     );
 }
 
+/// The device takes exactly its ECAM range and its register window.
+#[test]
+fn contains_its_two_ranges() {
+    let d = Device::new(ECAM, WINDOW, 3);
+    for addr in [ECAM, ECAM + 0xf_ffff, WINDOW, WINDOW + 0x1fff] {
+        assert!(d.contains(addr), "{addr:#x}");
+    }
+    for addr in [
+        ECAM - 1,
+        ECAM + 0x10_0000,
+        WINDOW - 1,
+        WINDOW + 0x2000,
+        0,
+        u64::MAX,
+    ] {
+        assert!(!d.contains(addr), "{addr:#x}");
+    }
+}
+
 /// hv refuses a read that the range doesn't take.
 #[test]
 fn refuses_what_the_ranges_dont_take() {
