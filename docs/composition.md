@@ -387,7 +387,7 @@ that stays unproven; see each path's "Nothing checks".
   Its T7 refinement is on main (#2231): every return of the run is the model's step, a stage A VP's after an entry
   that ran nothing included (#2783), given five premises, each with its issue under #2033, which the paragraph below
   names where it takes them: the registers of the exits that hv serves itself (#2232), the backends' report of a
-  delivery that an exit cut short (#2770), the registers of the exits that take steps of their own and CPUID's glue
+  delivery that an exit cut short (#2770), the registers of the exits that take steps of their own
   (#2774), a flush wait's end and a stage B VP's events after it (#2789), and the registers that a stage B VP's vLAPIC
   access completes (#2784). #912, on main, maps a parked VP's record to hv-spec's model of the VP, which it needs. For a
   stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model
@@ -430,9 +430,10 @@ that stays unproven; see each path's "Nothing checks".
   (`child::Exited::served`), and the VP's slot keeps its pending events, so the record holds the VP as those steps
   leave it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
-  steps' MSRs and a child's simplest exits, and leaves opaque for the rest (`exit::handled_effect`, #2232). hv's
-  handling isn't yet tied to `cpuid_return` and the MSRs' functions, and CPUID's register writes are the glue's
-  (#2774). After a flush, it's also given that the wait ends at `flushed` and, for a stage B VP, that its APIC side
+  steps' MSRs and a child's simplest exits, and leaves opaque for the rest (`exit::handled_effect`, #2232). hv-vp
+  answers CPUID in verified code (`child::cpuid_exit`), from the VP's table and registers as hv-spec's
+  `exit::cpuid_result` gives them, but neither that answer nor the MSRs' handling is yet tied to `cpuid_return` and
+  the MSRs' functions (#2774). After a flush, it's also given that the wait ends at `flushed` and, for a stage B VP, that its APIC side
   and run page hold the events that reached it meanwhile (#2789).
   For a stage B VP, the `Untake` steps of the deliveries
   that a raised or reflected exception displaced come first, as for the forwarded exits. A reflected exception that
@@ -854,7 +855,7 @@ Nothing checks:
   #MC to the fatal path (#1035) and the exits counted: review only;
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
   on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the backends' report of a
-  delivery that an exit cut short (#2770), the registers of the exits that take steps of their own and CPUID's glue
+  delivery that an exit cut short (#2770), the registers of the exits that take steps of their own
   (#2774), a flush wait's end and a stage B VP's events after it (#2789), and the registers that a stage B VP's
   vLAPIC access completes (#2784).
 
