@@ -722,8 +722,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   new clause awaits the owner's review with T1–T10's statements (#2100). hv's finalized return is T7's `execution`
   with the holds that hv took (hv-hypercall's `lemma_t7`, #2049), so the clause holds of hv's return too (#2635).
 - **Open.**
-  - The other exits that hv handles itself, refined to the model's `exit::handled_effect`, which is a placeholder
-    today, and on which DispatchVp's T7 (#2231) rests for their registers: #2232 (world-switch).
+  - The other exits that hv handles itself, refined to the model's `exit::handled_effect` (#2232, world-switch), on
+    which DispatchVp's T7 (#2231) rests for their registers. Its inputs are the exit, its report, the VP's registers,
+    its CPUID view, its partition's policy, the platform's backend, and whether the VP is the root's, which T6's
+    `lemma_t6_handled` shows two agreeing states share. For a child, `exit::handled::child_effect` defines the
+    exceptions that hv raises (#UD, and #GP for RDPMC), the instructions that it completes (INVD, WBINVD, PAUSE),
+    and the exits that only interrupt the VP; the CR accesses, XSETBV, the MSRs, and the exceptions that hv reflects
+    are opaque functions still (#2232). The root's exits are one opaque function (`root_effect`, #2788), and hv's
+    proof rests on the backends reporting the exit that it handles (#2787).
   - Resource channels: the pool, the identifier table, the frame table, and the frames of VPs' run pages carry the
     root's decisions, never register state, and lie outside T6, like timing. In the model, a call may fail with
     InsufficientMemory only if it's valid and `needs_memory` (a rep: `rep_valid` and `rep_needs_memory`), and
@@ -1171,9 +1177,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `to_root` leaves it after the yield: its view in stage A (`lemma_served_a`), and in stage B its model with the
     APIC side and the run page's vector after the `Untake` steps of the deliveries that a raised or reflected
     exception displaced (`lemma_served_b`). It rests on a premise about the registers: the record's are the ones
-    that hv-spec's `exit::handled_effect`, which hv-spec leaves opaque, gives (#2232). No such exit ends the run for
-    the VMM (`Handled::Vmm`): `handle_exit` proves that a served exit (`child::serves_itself`) returns no
-    `Stop::Exit`, since the child's block lets it make only the exits that its record's invariant allows
+    that hv-spec's `exit::handled_effect` gives, which hv-spec defines for a child's simplest exits and leaves opaque
+    for the rest (#2232). No such exit ends the run for the VMM (`Handled::Vmm`): `handle_exit` proves that a served
+    exit (`child::serves_itself`) returns no `Stop::Exit`, since the child's block lets it make only the exits that
+    its record's invariant allows
     (`record::spec::child_exits`: hv's exact masks of CR0 and CR4, CR4's shadow 0, and the children's filter,
     `switch::children_filter`), and `route` has hv handle only an MSR that a policy can hold or that the vLAPIC takes
     (`child::handles`, `child::vmm`). It rests on the glue's `Host::covered` and `Host::handle`, whose `ensures` say
@@ -1216,8 +1223,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`child::accessed`, `lemma_access_b`). No exit that hv serves itself ends the run for the VMM, and hv checks a
     stage B VP's record in the activity in which DispatchVp checks its model. The premises, each with its issue under
     #2033, are:
-    - the registers that hv-spec's `exit::handled_effect` gives the exits that it handles, which the model leaves
-      opaque (#2232);
+    - the registers that hv-spec's `exit::handled_effect` gives the exits that it handles, which the model defines
+      for a child's simplest exits and leaves opaque for the rest (#2232);
     - the backends' report of a delivery that an exit cut short (`switch::exited::reports`, #2770);
     - the registers of the exits that take steps of their own, and CPUID's register writes in the glue (#2774);
     - the other CPUs' steps during a child's flush (`lemma_flush_steps`' `regs_only`, #2775);
