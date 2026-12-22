@@ -61,12 +61,19 @@ $serial = Join-Path $run 'serial.log'
 # A QEMU that fails before it opens its serial ports leaves no log, and its exit code says why.
 $lines = @(Select-String -Path $serial -Pattern '^wrr: (?!beat)' -ErrorAction SilentlyContinue | ForEach-Object Line)
 $lines
+# 33, with its done line: every CPU checked to the end, nothing read wrong, and no exception came. 35: not so, as
+# the log says. Anything else is no verdict, such as 0, when the guest reset, as on a triple fault.
+$verdict = if ($code -eq 33 -and $lines -match '^wrr: done ') { 'clean' } elseif ($code -eq 35) { 'not clean' } else { 'no verdict' }
+$status = switch ($verdict) { 'clean' { 0 } 'not clean' { 1 } default { 2 } }
 if ($Inject) {
-    # The self-test is complete if the log has the reports that it's there to show, not only the probe's word.
-    $at = if ("$lines" -match 'inject cpu=1: .* at (0x[0-9a-f]+)') { $Matches[1] }
+    # The self-test is complete if the log has the reports that it's there to show, not only the probe's word. Its
+    # run is never clean, so it passes if it's complete and ended with 35.
+    $at = $lines -match '^wrr: inject cpu=1: .* at 0x' -replace '^.* at (0x[0-9a-f]+).*$', '$1'
     $wanted = @("^wrr: mismatch .* at=$at .* wrong=copy ", '^wrr: exception cpu=1 vector=6 ', '^wrr: inject cpu=1: done$')
     if (-not $L1Only) { $wanted += '^wrr: l2-exit cpu=2 code=0x46 ', '^wrr: inject cpu=2: done$' }
     $missing = @($wanted | Where-Object { -not ($lines -match $_) })
     'self-test: ' + $(if ($missing) { "incomplete: no line in the log like $($missing -join ', or like ')" } else { 'complete' })
+    if ($missing) { $status = [math]::Max($status, 1) } elseif ($code -eq 35) { $status = 0 }
 }
-"run=$run exit=$code (33: nothing read wrong, no exception came and every CPU finished; 35: otherwise; 0: the guest reset, as on a triple fault; stopped: the probe didn't end its run)"
+"run=$run exit=$code verdict: $verdict"
+exit $status

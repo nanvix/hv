@@ -100,16 +100,13 @@ impl RipBytes {
     #[inline(always)]
     fn read(rip: u64) -> Self {
         let (start, taken) = (time::rdtsc(), At::read(rip));
-        loop {
-            let after = time::rdtsc() - start;
-            if check::rest_right() || after >= time::ms(check::SETTLE_MS) {
-                return Self {
-                    taken,
-                    later: At::read(rip),
-                    after,
-                    copy: check::copy_of(rip).map_or(At(None), At::read),
-                };
-            }
+        while !check::rest_right() && time::rdtsc() - start < time::ms(check::SETTLE_MS) {}
+        let later = At::read(rip);
+        Self {
+            taken,
+            later,
+            after: time::rdtsc() - start,
+            copy: check::copy_of(rip).map_or(At(None), At::read),
         }
     }
 }
