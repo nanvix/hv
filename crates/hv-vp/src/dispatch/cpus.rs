@@ -38,10 +38,13 @@ pub struct Enumerations<X> {
 impl<X> Enumerations<X> {
     /// Whether the glue's checks pass on CPU `c`: the CPU may run children against the boot CPU's
     /// record (`Enumerated::runs_children`), and enumerates the state that hv switches for
-    /// children as the boot CPU does.
+    /// children as the boot CPU does. Both CPUs must have both enumerations, so that no check
+    /// compares values outside the maps.
     pub open spec fn passes(self, c: CpuId) -> bool {
         &&& self.mitigations.contains_key(c)
         &&& self.xsave.contains_key(c)
+        &&& self.mitigations.contains_key(self.boot)
+        &&& self.xsave.contains_key(self.boot)
         &&& self.mitigations[c].runs_children(self.mitigations[self.boot])
         &&& self.xsave[c] == self.xsave[self.boot]
     }
