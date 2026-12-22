@@ -8,7 +8,7 @@
 # CPU k, and requests its handler, which unmasks the entry, so that hv sends its message. Then
 # root-azurelinux/hv-test.sh checks that hvdrv drives hv-ctl, with entry k aimed at CPU k, and that
 # /proc/interrupts counts each entry's message on its CPU. Nothing else in hv raises an entry yet.
-timeout-secs = 600
+timeout-secs = 300
 debug-exit = 0x72
 vmx = true
 smp = 4
