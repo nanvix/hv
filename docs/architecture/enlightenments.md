@@ -677,9 +677,13 @@ moves the SynIC and the timers into hv, so those accesses and the timers' expiry
   `INVALID_REGISTER_VALUE` where the WRMSR would raise #GP. A set of a timer's count takes the current reference time,
   as the guest's write does. `DeliverabilityNotifications` (`0001_0006h`) joins them: the VMM sets its SINT bits,
   63:48, to ask for a deliverability exit ([below](#messages-and-events)).
-- **State.** A new `GetVpState` and `SetVpState` type, `SYNTHETIC_TIMERS`, holds what no register carries, in the
-  TLFS layout (`HV_SYNTHETIC_TIMERS_STATE`): per timer, its config and count, an undelivered message's pending flag
-  and expiration time, and the time adjustment, which hv keeps at 0. It takes type 3, hv's next
+- **State.** A new `GetVpState` and `SetVpState` type, `SYNTHETIC_TIMERS`, holds each timer whole: its config and
+  count, whether it's armed and its due time, a reference time, and whether its message is pending and that
+  message's expiration time. A set restores them as they are, without a count write's rescheduling, so an armed
+  periodic timer keeps its due time rather than restarting its interval at the restore's reference time. The fork's
+  `hv1` keeps it the same way (`set_stimer_count_at`). So the VMM restores the timers through this type, after
+  `SCONTROL` and the SINTs, and not through their registers. The type takes number 3, hv's next, in hv's own layout,
+  since the TLFS's (`HV_SYNTHETIC_TIMERS_STATE`) has no field for the due time
   ([question 11](#the-synics-design-questions)). The message and event flags pages are guest RAM, which the VMM saves
   with the rest of memory, so they need no state type.
 - **Root calls.** Two new calls in the events class:
@@ -719,8 +723,8 @@ question says otherwise:
   interrupt. A new VP starts with every SINT masked. hv keeps the bits that `hv1` keeps
   ([question 9](#the-synics-design-questions)), and the auto-EOI bit has no effect
   ([question 8](#the-synics-design-questions)).
-- **`EOM`** reads 0. A write tells hv that the guest freed a slot. hv then retries each timer's pending message, and
-  checks the SINTs that the VMM asked about ([below](#messages-and-events)).
+- **`EOM`** reads 0. A write tells hv that the guest freed a slot. hv then checks the SINTs that the VMM asked
+  about first, and retries each timer's pending message on the others ([below](#messages-and-events)).
 - **The timers' MSRs.** A config holds enabled (bit 0), periodic (1), lazy (2), auto-enable (3), the direct-mode
   vector (11:4), direct mode (12), and the SINT (19:16). A count write with auto-enable set and a nonzero count enables
   the timer. An enabled timer with a nonzero count is due at its count, a reference time, if it is one-shot, or at
@@ -755,8 +759,10 @@ sequenceDiagram
 - **Deliverability.** When a post fails with `OBJECT_IN_USE`, the VMM sets the SINT's bit in
   `DeliverabilityNotifications` ([question 5](#the-synics-design-questions)). At the guest's `EOM`, and before an
   entry, hv checks those SINTs' slots. If any is free, hv clears its bits and ends the dispatch with
-  `SYNIC_SINT_DELIVERABLE`, naming them. The register's other bits, which the TLFS uses for NMI and interrupt
-  windows, take only 0: the run page's window serves those.
+  `SYNIC_SINT_DELIVERABLE`, naming them. Until then, each of those SINTs' slots is the VMM's: hv posts no timer
+  message into it, and the timer's message stays pending, as `hv1`'s pending SINTs hold timers back. So a periodic
+  timer that shares the SINT can't refill the slot at each `EOM` and starve the VMM's queue. The register's other
+  bits, which the TLFS uses for NMI and interrupt windows, take only 0: the run page's window serves those.
 - **The slot's header.** Its first 8 bytes are the message type (4 bytes, 0 for a free slot), the payload's size,
   the flags, whose bit 0 is message-pending, and 2 reserved bytes. hv stores the payload first and the header last,
   through a compare-exchange from the free header it read, and sets message-pending through a compare-exchange too
@@ -780,9 +786,10 @@ sequenceDiagram
   entry, and as it decides whether a halted VP wakes ([vLAPIC](vlapic.md#the-timer)). It takes reference time from
   the host's TSC as fast path 4 does. A due timer in direct mode puts its vector into the vLAPIC, edge-triggered.
   Otherwise hv posts `HvMessageTypeTimerExpired` (`8000_0010h`) into its SINT's slot: the timer's index, the due
-  time as the expiration time, and the current reference time as the delivery time. Where the SINT is masked, or
-  its slot holds a message, the message stays pending, and hv retries at the guest's `EOM`, at a write that unmasks
-  the SINT, and at each expiry. A full slot also gets its message-pending flag, so that the guest writes `EOM`.
+  time as the expiration time, and the current reference time as the delivery time. Where the SINT is masked, its
+  slot holds a message, or the VMM waits for that slot, the message stays pending, and hv retries at the guest's
+  `EOM`, at a write that unmasks the SINT, and at each expiry. A full slot also gets its message-pending flag, so
+  that the guest writes `EOM`.
 - **Re-arming.** A one-shot timer disables itself once it delivers. A periodic one becomes due again at the
   reference time of the delivery plus its count, as in `hv1` ([question 12](#the-synics-design-questions)).
 - **The deadline.** The run page's deadline becomes the earliest of the vLAPIC's deadline and the VP's timers' due
@@ -810,6 +817,7 @@ hv-spec gets the fast path as it got fast paths 3 to 5, and as fast path 6 propo
   any of them raises enters the vLAPIC through hv-vlapic's `receive`, edge-triggered, as `AssertInterrupt`'s does.
 - **The deadline.** The run page's deadline is the earliest of the two, and the earlier-deadline rule reads it.
 - **The registers and the state type** join the register calls' and the state calls' models, with the WRMSR checks.
+  A timer register's set reschedules as the guest's write does; the state type's set restores the due time as given.
 
 #### What hv proves
 
@@ -906,9 +914,11 @@ Each question lists options, with a recommendation; the owner decides.
 10. **Fast path 4.** (a) `FAST_PATH_NEEDS` lists fast path 4, so a partition with this fast path takes reference
     time from hv too. (b) A platform condition only: discovery reports bit 7 only with bit 4. *Recommended: (b).*
     The VMM's reference time is hv's formula on the same TSC and offset, so the clocks agree either way.
-11. **The state type's number.** (a) 3, hv's next. (b) 4, the TLFS's `SYNTHETIC_TIMERS`. *Recommended: (a).* hv's
-    types already differ from the TLFS's: `APIC` is 2, not 0. If fast path 6's question 6 takes a state type, the
-    two take 3 and 4 in their ABI PRs' order.
+11. **The state type.** (a) Number 3, hv's next, in hv's own layout, with each timer's due time. (b) Number 4, the
+    TLFS's `SYNTHETIC_TIMERS`, in the TLFS's layout, which has no due time, so a restore restarts an armed periodic
+    timer's interval. *Recommended: (a).* hv's types already differ from the TLFS's (`APIC` is 2, not 0), and the
+    restore stays exact. If fast path 6's question 6 takes a state type, the two take 3 and 4 in their ABI PRs'
+    order.
 12. **A periodic timer's next due time.** (a) The delivery's reference time plus the count, as in `hv1`. (b) The due
     time plus the count, skipping missed periods. *Recommended: (a),* which the forwarded tests compare with.
 13. **Where discovery's bit goes.** (a) As for fast path 5: on, then the tests and the opt-in. (b) Last, as #2406
