@@ -381,8 +381,8 @@ jobs, often of two models, boots the images on both, for up to about 275 minutes
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
 `svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`,
-`svm-child-linux-stageb`, `svm-child-linux-smp-hv1-stageb`, `svm-child-linux-smp-stageb`, and
-`svm-children-smt-on` by default);
+`svm-child-linux-stageb`, `svm-child-linux-smp-hv1-stageb`, `svm-child-linux-smp-stageb`,
+`svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, and `svm-children-smt-on` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -460,8 +460,16 @@ The minimal child's stage B scenarios run on two VPs too, since OpenVMM has hv h
 - On the AMD jobs' image list, `svm-child-linux-smp-hv1-stageb` and `svm-child-linux-smp-stageb` joined their one-VP
   twins.
 
-A stage B run fails at once if its OpenVMM logs an AP's fetch from the reset vector. A child whose APs don't wait for
-their SIPIs usually comes up all the same, but it can also hang.
+A run fails at once if a child's OpenVMM logs an AP's fetch from the reset vector, in either stage. A child whose APs
+don't wait for their SIPIs usually comes up all the same, but it can also hang.
+
+Two scenarios keep their minimal children in stage A, OpenVMM's local APICs, whatever OpenVMM's default is:
+`child-linux-smp-stagea`, and `child-linux-hv1-stagea` with the HV#1 interface, each on two VPs (#2052). Without them,
+nothing would test stage A end to end once children run in stage B by default. Their SVM twins,
+`svm-child-linux-smp-stagea` and `svm-child-linux-hv1-stagea`, are on the AMD jobs' image list, non-blocking, as
+scenarios new to the lane are. The VT-x ones stay out of the Intel jobs' list for now, and a dispatch can name them:
+`child-linux-smp` and `child-linux-hv1` run in stage A there too while it's the default, and the time limit has no room
+for more.
 
 #### The AMD jobs' QEMU
 

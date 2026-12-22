@@ -182,6 +182,10 @@ flowchart LR
   `svm-child-linux-stageb` and `svm-child-linux-smp-stageb` run these two children with the root under SVM. The KVM
   lane's AMD jobs run the SVM scenarios, non-blocking, and its Intel jobs the VT-x ones only when a dispatch names them
   (S20h, #2688).
+  `child-linux-smp-stagea` and `child-linux-hv1-stagea` run `child-linux-smp`'s and `child-linux-hv1`'s children in
+  stage A, with OpenVMM keeping their local APICs, whatever its default is, so that stage A keeps scenarios of its own
+  (#2052). `svm-child-linux-smp-stagea` and `svm-child-linux-hv1-stagea` run them with the root under SVM. The KVM
+  lane's AMD jobs run these two, non-blocking, and its Intel jobs the VT-x ones only when a dispatch names them.
   `svm-child-linux` and `svm-child-linux-hv1` run those minimal children with the root under SVM instead, and
   `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM lane's AMD
   jobs, non-blocking. The root's command line starts the
