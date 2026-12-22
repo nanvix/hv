@@ -59,7 +59,7 @@ fn xsdt_copy_hides_the_dmar_and_the_ivrs_and_lists_the_madt_copy() {
     let xsdt = new_table(b"XSDT", 1, &entries);
     tables.push((0x5000, xsdt.clone()));
     let mut out = vec![0xcc; 8 + xsdt.len()];
-    let n = copy_root(&Memory(tables), 0x5000, true, MADT_COPY, &mut out, 8).unwrap();
+    let n = copy_root(&Memory(tables), 0x5000, true, MADT_COPY, None, &mut out, 8).unwrap();
     assert!(out[..8].iter().all(|&b| b == 0xcc));
     let (orig, copy) = (
         Xsdt::parse(&xsdt).unwrap(),
@@ -86,7 +86,7 @@ fn rsdt_copy_drops_a_trailing_partial_entry() {
     entries.extend_from_slice(&[0xee, 0xee]);
     tables.push((0x5000, new_table(b"RSDT", 1, &entries)));
     let mut out = vec![0; 64];
-    let n = copy_root(&Memory(tables), 0x5000, false, MADT_COPY, &mut out, 0).unwrap();
+    let n = copy_root(&Memory(tables), 0x5000, false, MADT_COPY, None, &mut out, 0).unwrap();
     assert_eq!(n, 36 + 3 * 4);
     assert_eq!(
         Rsdt::parse(&out[..n])
@@ -105,11 +105,43 @@ fn root_copy_fails_on_an_invalid_table_or_too_little_memory() {
     tables.push((0x6000, new_table(b"XSDT", 1, &addresses[0].to_le_bytes())));
     let memory = Memory(tables);
     let mut out = vec![0; 64];
-    let copy = |root, wide, out: &mut [u8]| copy_root(&memory, root, wide, MADT_COPY, out, 0);
+    let copy = |root, wide, out: &mut [u8]| copy_root(&memory, root, wide, MADT_COPY, None, out, 0);
     assert_eq!(copy(0x5000, true, &mut out), Err(Error::Address));
     assert_eq!(copy(0x6000, false, &mut out), Err(Error::Signature));
     assert_eq!(copy(0x6000, true, &mut out[..43]), Err(Error::Space));
     assert_eq!(copy(0x6000, true, &mut out[..44]), Ok(44));
+}
+
+#[test]
+fn root_copy_swaps_the_mcfg_for_hv_ctls_tables() {
+    let (mut tables, addresses) = tables();
+    tables.push((0x4c00, new_table(b"MCFG", 1, &[0; 8])));
+    let listed = [addresses[0], 0x4c00, addresses[3]];
+    let added = Some(Added {
+        mcfg: 0xa000,
+        ssdt: 0xb000,
+    });
+    let xsdt = new_table(b"XSDT", 1, &listed.map(u64::to_le_bytes).concat());
+    let rsdt = listed.map(|a| u32::try_from(a).unwrap().to_le_bytes());
+    tables.push((0x5000, xsdt.clone()));
+    tables.push((0x6000, new_table(b"RSDT", 1, &rsdt.concat())));
+    let memory = Memory(tables);
+    let mut out = vec![0; xsdt.len() + 16];
+    let n = copy_root(&memory, 0x5000, true, MADT_COPY, added, &mut out, 0).unwrap();
+    let entries = Xsdt::parse(&out[..n])
+        .unwrap()
+        .entries()
+        .collect::<Vec<_>>();
+    assert_eq!(entries, [0x1000, 0x4000, 0xa000, 0xb000]);
+    let n = copy_root(&memory, 0x6000, false, MADT_COPY, added, &mut out, 0).unwrap();
+    let entries = Rsdt::parse(&out[..n])
+        .unwrap()
+        .entries()
+        .collect::<Vec<_>>();
+    assert_eq!(entries, [0x1000, 0x4000, 0xa000, 0xb000]);
+    let short = &mut out[..xsdt.len() + 15];
+    let copy = copy_root(&memory, 0x5000, true, MADT_COPY, added, short, 0);
+    assert_eq!(copy, Err(Error::Space));
 }
 
 const RSDP: u64 = 0xe000;
