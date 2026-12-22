@@ -3,7 +3,9 @@
 
 //! The root's memory for hv-svm's instruction fetch, which hv's SVM wiring hands it as its port
 //! (`hv_svm::fetch::Port`), for the root's exits that the SVM backend completes: the words of the
-//! root's RAM that its identity NPT maps, read through hv's direct map.
+//! root's RAM that its identity NPT maps, read through hv's direct map. Under either backend, the
+//! same reads, but only through write-back leaves, are hv-vp's instruction fetch's memory
+//! (`RootMemory`), for the root's accesses to hv-ctl's device (`hvctl::serve`).
 //!
 //! Each read walks the root's NPT without a lock (`tables_load`, hv-ept's `lookup_in`), and loads
 //! the word while the CPU holds back its side of the shootdown protocol (`shootdown::withheld`),
@@ -33,10 +35,12 @@
 //! match the exit, which stops the root.
 
 use core::fmt;
+use core::marker::PhantomData;
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_ept::child::lookup_in;
 use hv_ept::mtrr::Kind;
+use hv_guest::memo::RawReader;
 use hv_paging::nested::{MemType, Nested};
 use hv_paging::npt::Npt;
 use hv_svm::fetch::readable_type;
@@ -98,32 +102,72 @@ impl RootPort {
     ///
     /// It must not run inside another `shootdown::withheld`, which stops hv where uses nest.
     pub fn read(&self, root: u64, gpa: u64) -> Result<u64, Unread> {
-        if gpa & 7 != 0 {
-            return Err(Unread::Unaligned);
-        }
-        if tables_root() != Some(root) {
-            return Err(Unread::OtherRoot);
-        }
-        shootdown::withheld(|| {
-            // SAFETY: the walk starts at the root table that `tables_root` gives, and the frame
-            // that it finds is read in the same `withheld` (`tables_load`'s contract).
-            let loads = unsafe { tables_load() };
-            let (pa, attrs) = lookup_in::<Npt, _>(&loads, root, gpa).ok_or(Unread::Unmapped)?;
-            let memtype = Npt::memtype_of(attrs);
-            if !readable_type(memtype) {
-                return Err(Unread::Type(memtype));
-            }
-            let kind = frame_kind(pa / PAGE_SIZE);
-            if kind != Some(Kind::Ram) {
-                return Err(Unread::Frame(kind));
-            }
-            // SAFETY: `pa` is 8-byte aligned, since a page maps `gpa` at the same offset in it. Its
-            // frame is the root's RAM, which hv's direct map covers: hv-mm gives the root only the
-            // memory map's RAM, which the direct map covers but for hv's image, and the image holds
-            // none of the root's frames. The CPU holds back its side of the shootdown protocol, so
-            // the frame stays the root's until the load ends. The root may write the word
-            // meanwhile, so it's loaded once, volatile.
-            Ok(unsafe { memory::virt(pa).cast::<u64>().read_volatile() })
-        })
+        read_in::<Npt>(root, gpa, readable_type)
     }
+}
+
+/// The root's memory for hv-vp's instruction fetch (`hv_vp::child::fetch::fetch`), which hv-ctl's
+/// glue hands it as its `RawReader` (`hvctl::serve`), under either backend: the words of the
+/// root's RAM that its identity tables, in format `N`, the backend's (`RootBackend::Nested`), map
+/// write-back, read through hv's direct map.
+///
+/// It reads as `RootPort::read` does, at the root table of the root's identity tables
+/// (`tables_root`), but only where the leaf's type is write-back, as a child's fetch port does
+/// (`world::fetch`): hv's write-back read is then coherent with the root's own accesses, with no
+/// reading of the memory types' combinations, under EPT as under the NPT. A word under any other
+/// type, as every leaf is while the root's MTRRs are off, isn't readable: the fetch stops there.
+/// A deposit may hide a word between two reads, so the reader isn't stable
+/// (`RawReader::stable`), and the fetch takes each word's readability and value from its one
+/// read, through hv-guest's memo. Like `read`, it must not run inside another
+/// `shootdown::withheld`.
+pub struct RootMemory<N>(PhantomData<fn() -> N>);
+
+impl<N> Default for RootMemory<N> {
+    fn default() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<N: Nested> RawReader for RootMemory<N> {
+    fn read(&self, gpa: u64) -> Option<u64> {
+        let root = tables_root()?;
+        read_in::<N>(root, gpa, |t| t == Some(MemType::WriteBack)).ok()
+    }
+}
+
+/// The 8 bytes at `gpa` of the root's memory, through its identity tables in format `N`, whose
+/// root table is `root`, as `RootPort::read` reads them, where `readable` accepts the leaf's
+/// memory type.
+fn read_in<N: Nested>(
+    root: u64,
+    gpa: u64,
+    readable: fn(Option<MemType>) -> bool,
+) -> Result<u64, Unread> {
+    if gpa & 7 != 0 {
+        return Err(Unread::Unaligned);
+    }
+    if tables_root() != Some(root) {
+        return Err(Unread::OtherRoot);
+    }
+    shootdown::withheld(|| {
+        // SAFETY: the walk starts at the root table that `tables_root` gives, and the frame
+        // that it finds is read in the same `withheld` (`tables_load`'s contract).
+        let loads = unsafe { tables_load() };
+        let (pa, attrs) = lookup_in::<N, _>(&loads, root, gpa).ok_or(Unread::Unmapped)?;
+        let memtype = N::memtype_of(attrs);
+        if !readable(memtype) {
+            return Err(Unread::Type(memtype));
+        }
+        let kind = frame_kind(pa / PAGE_SIZE);
+        if kind != Some(Kind::Ram) {
+            return Err(Unread::Frame(kind));
+        }
+        // SAFETY: `pa` is 8-byte aligned, since a page maps `gpa` at the same offset in it. Its
+        // frame is the root's RAM, which hv's direct map covers: hv-mm gives the root only the
+        // memory map's RAM, which the direct map covers but for hv's image, and the image holds
+        // none of the root's frames. The CPU holds back its side of the shootdown protocol, so
+        // the frame stays the root's until the load ends. The root may write the word
+        // meanwhile, so it's loaded once, volatile.
+        Ok(unsafe { memory::virt(pa).cast::<u64>().read_volatile() })
+    })
 }
