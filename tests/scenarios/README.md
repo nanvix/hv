@@ -72,6 +72,13 @@ that it doesn't know.
 
 A failed run prints the last lines of both serial logs.
 
+Under TCG, a scenario that boots hv gets a CPU whose CPUID also lists the fixes against speculation that hv looks for
+on AMD's processors, the vendor of TCG's CPU: IBRS, IBPB, an LFENCE that always serializes, and that SRSO spares it.
+Plain `max` lists none of them. TCG never speculates, so it has nothing to fix, and it drops the MSR writes that they
+announce, but hv then runs its mitigations as on a current processor. A `-cpu` in `qemu-args` replaces xtask's CPU,
+these flags included, while `["-global", "max-x86_64-cpu.<property>=<value>"]` changes one property of it, under every
+accelerator.
+
 A `[root]` scenario's root skips Linux's boot-time check that the PIT's ticks reach it through the I/O APIC
 (`no_timer_check`): under nested virtualization on a loaded host, QEMU's ticks can come too late for the check,
 and the root then panics although the route works. The bare-metal image (`cargo xtask image usb`) keeps the check.

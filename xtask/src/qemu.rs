@@ -52,6 +52,14 @@ const FIRMWARE_WATCHDOG: Duration = Duration::from_secs(30);
 /// Under KVM, how many times a run boots in all, where each boot but the last hung in the firmware.
 const FIRMWARE_TRIES: u32 = 3;
 
+/// The CPU flags with which a TCG run of hv lists the fixes against speculation that hv looks for on
+/// AMD's processors, the vendor of TCG's CPU: IBRS, IBPB, an LFENCE that always serializes, and that
+/// SRSO spares the CPU. TCG never speculates, so nothing is missing without them, and it drops hv's
+/// writes to IA32_SPEC_CTRL and IA32_PRED_CMD, which it doesn't emulate. `x-force-features` keeps
+/// it from hiding what it doesn't emulate, and `check=off` from warning of each flag on each vCPU.
+const TCG_FIXES: &str =
+    ",check=off,x-force-features=on,+ibrs,+ibpb,+lfence-always-serializing,+srso-no";
+
 #[derive(clap::Args)]
 pub struct Args {
     /// The scenario: tests/scenarios/<SCENARIO>.toml
@@ -226,6 +234,10 @@ fn run_once(workspace: &Workspace, args: &Args, scenario: &Scenario) -> Result<(
         (Accel::Kvm, _, _) => ("kvm", "host"),
     };
     let mut cpu = cpu.to_owned();
+    // The kernels that QEMU boots by itself, such as the SVM probe's, look for none of them.
+    if matches!(args.accel, Accel::Tcg) && scenario.kernel.is_none() {
+        cpu.push_str(TCG_FIXES);
+    }
     for flag in &scenario.kvm_cpu_flags {
         cpu.push(',');
         cpu.push_str(flag);

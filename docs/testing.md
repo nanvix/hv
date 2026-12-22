@@ -44,7 +44,9 @@ the SVM backend's scenarios (M8). Its probe passed on CI's QEMU ([nested-svm-pro
 doesn't save the next RIP and has no decode assists, flush by ASID, or vNMI; as the owner decided, the backend does
 without them everywhere, so its scenarios run there. TCG's `max` model is AMD's, with SVM and nested paging even
 without the flags, so hv, which picks its backend by the CPU's vendor, takes SVM in every TCG scenario: those with a
-placeholder kernel, such as `boot-smoke`, build the root's NPT and then run no root. TCG also flushes its TLB on
+placeholder kernel, such as `boot-smoke`, build the root's NPT and then run no root. Its CPUID lists none of the fixes
+against speculation that hv looks for, so xtask has it list them ([scenarios](../tests/scenarios/README.md)): TCG never
+speculates, so nothing is missing. TCG also flushes its TLB on
 every VMRUN, so a missing TLB invalidation shows only on AMD hardware: a manual run on an AMD machine checks the
 backend's TLB behavior, which is deferred to v2 and unverified until then (#2073). TCG has neither XSAVEC nor
 XSAVES, without which hv runs no child through DispatchVp, so the SVM scenarios that do (`svm-root-payloads`,

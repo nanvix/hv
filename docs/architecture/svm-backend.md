@@ -553,8 +553,10 @@ each names its owners here:
   8000_0021h's EAX and ECX) beside Intel's, and hv's IA32_SPEC_CTRL value holds IBRS wherever every CPU can hold
   it. The SVM glue hands each CPU's mitigations, that value among them, to hv-svm's trampoline before the CPU's first
   guest entry (`mitigation::apply_svm`). The mitigations run before STGI, so no NMI can arrive first, and every path
-  out of a conditional one reaches an LFENCE before hv's first return. TCG can't test them, and WHPX's nested CPU lists
-  none of their features (#1972) and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So
+  out of a conditional one reaches an LFENCE before hv's first return. TCG never speculates, so its runs can't show
+  what the measures keep out. xtask has TCG's CPUID list IBRS, IBPB, and a serializing LFENCE, though, so CI's runs go
+  through the trampoline's IA32_SPEC_CTRL write and its IBPB, both of which TCG drops. WHPX's nested CPU lists none of
+  their features (#1972) and doesn't keep IA32_SPEC_CTRL's value ([scenarios and CI](#scenarios-and-ci)). So
   bare-metal runs check the measures, and WHPX's runs check only the trampoline's sequences that svm-guest turns on and
   hv's warnings for what's missing. What the measures rely on from the hardware is hwspec's
   [model 11](#hardware-models), one PR per measure: IBRS, Automatic IBRS, IBPB with the return address predictor,
