@@ -99,6 +99,12 @@ pub(crate) fn defer_tsc_rearms(words: &[u64]) {
 /// rest wait for the next call.
 const FAULTS_PER_CALL: usize = 64;
 
+/// Whether the platform runs stage B partitions, whose VPs' local APICs hv keeps (docs/abi.md,
+/// "Stage B: hv's APIC for children"), as it does under both backends. `start` passes it to the
+/// partition table, which takes CreatePartition's stage B flag only then, and discovery's features
+/// leaf reports it (`root::policy`), so that the two agree, as hv-spec's `Platform::apic` has them.
+pub(crate) const STAGE_B: bool = true;
+
 /// The partition table under backend `K` over hv's ports: the children's spaces and the root's
 /// identity tables, both in `K`'s format (`RootBackend::Nested`: EPTs under VMX, NPTs under SVM),
 /// the invalidation protocol's generations, the root's identity domain `D`, over VT-d's units or
@@ -305,8 +311,8 @@ pub fn start<K: RootBackend, D: VendorDomain>(
         hiding.ecam,
         hiding.hidden,
         crate::tsc::hz(),
-        // The platform runs no stage B partitions, as the discovery leaf's features report.
-        false,
+        // The platform's stage, which discovery's features leaf reports from the same constant.
+        STAGE_B,
     ) else {
         stop::fatal(|| {
             error!(

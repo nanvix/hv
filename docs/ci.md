@@ -9,7 +9,7 @@ checks run on a development machine.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, svm-probe, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in five runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
@@ -34,6 +34,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `exception-pf` | `cargo xtask qemu exception-pf --accel tcg` | The `exception-pf` scenario passes: hv's test-pf hook reads an address that no page table maps, and hv's exception report gives the page fault, the registers, RIP's physical address through hv's page tables, and the bytes at RIP, read twice ([crash diagnostics](architecture/crash-diagnostics.md#the-bytes-at-rip)). Blocking since its clean days on `main` (below) |
 | `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Blocking since its clean days on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
+| `wrong-reads` | `cargo xtask qemu wrong-reads --accel tcg` | The `wrong-reads` scenario passes: the probe for the wrong reads under nested WHPX (#2590) runs for 10 seconds, with an L2 under SVM with nested paging on each of four CPUs, and ends with nothing read wrong ([testing](testing.md)). Non-blocking until its first clean day on `main` (below) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
 | `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
 | `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Blocking since its clean days on `main` (below) |
@@ -74,7 +75,7 @@ hand are left out: neither finished `amdvi-boot`, and one passed `svm-root-smoke
 blocked since 2026-12-21 (#2706): every run on `main` that ran them to the end since they last changed, on 2026-12-19
 for `svm-child-smoke` and `exception-pf` and on 2026-12-17 for `vendor-refusal`, had passed them, with clean days
 from 2026-12-20 on. The two runs cancelled by hand fall in `exception-pf`'s and `vendor-refusal`'s windows, and one
-of them passed both first.
+of them passed both first. `wrong-reads` starts so with #2652.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
@@ -206,6 +207,7 @@ cargo xtask verify
 cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
 cargo xtask qemu vendor-refusal --accel tcg  # no root on another vendor's CPU with SVM, as in CI
 cargo xtask qemu svm-probe --accel tcg    # nested SVM under TCG, as in CI
+cargo xtask qemu wrong-reads --accel tcg  # the wrong-reads probe under TCG, as in CI
 cargo xtask qemu svm-smoke --accel tcg    # hv on four SVM CPUs under TCG, as in CI
 cargo xtask qemu svm-guest --accel tcg    # a guest on every SVM CPU, as in CI
 cargo xtask qemu svm-root-smoke --accel tcg  # the root under SVM, as in CI
@@ -364,10 +366,11 @@ request's, whose head branch a fork can name `main` too, and runs `cargo xtask i
 `--minimal` on its minimal child, so that no job builds a kernel ([docker/README.md](../docker/README.md)). The
 jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse, and
 boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to about 200 minutes each.
+jobs, often of two models, boots the images on both, for up to about 255 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
-`svm-root-azurelinux` and `svm-child-azurelinux` by default);
+`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, and `svm-child-azurelinux-stageb` by
+default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -416,16 +419,20 @@ that the 8573C runners overran ([performance](perf.md#results)). The firmware's 
 for the lane #2093's. The lane is for VT-x validation, not performance (docs/PLAN.md section 7.6): the children's own
 validation is under SVM on an AMD host, and on Intel hardware.
 
-The stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb`, `svm-child-linux-hv1-stageb`,
-`child-azurelinux-stageb`, and `svm-child-azurelinux-stageb`, are on no list, and a dispatch can name them: on
-`main`'s hv, which doesn't report stage B, they fail at once by design, until hv turns stage B on (#2638). S20f
-(#2678) lists them then, the Azure Linux pair only where a probe has shown its firmware finishing within OpenVMM's
-watchdog. The pair's probe with stage B on and hv's release build, lane run 50718447254, nested: under SVM, the
-firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock, and the child was up 154 to 184 s after the driver
-started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763, the firmware overflowed its DXE stack at 7.6 s,
-with SynicTimerDxe on the stack, as `svm-child-azurelinux`'s does there with hv's dev build, and the child
-triple-faulted. On two Xeon 6975P-C runners, `child-azurelinux-stageb`'s firmware was still in DXE when the watchdog
-fired, at 121.6 s, as `child-azurelinux`'s is.
+The stage B scenarios (`vlapic-hv`) fail at once by design on an hv that doesn't report stage B, which `main`'s hv
+reports since S15f (#2638). Three of them joined the lane's lists with S20f (#2678), non-blocking, as scenarios new
+to the lane do: `child-linux-hv1-stageb` the image list, and `svm-child-linux-hv1-stageb` and
+`svm-child-azurelinux-stageb` the AMD jobs' image list. `child-azurelinux-stageb` stays out, and a dispatch can name
+it: in the Azure Linux pair's probe with stage B on and hv's release build, lane run 50718447254, nested, its
+firmware was still in DXE on two Xeon 6975P-C runners when OpenVMM's watchdog fired, at 121.6 s, as
+`child-azurelinux`'s is. Under SVM in that probe, the firmware's ReadyToBoot came at 54 to 61 s on OpenVMM's clock,
+and the child was up 154 to 184 s after the driver started it, on two EPYC 9V74 runners and a 9V45; on an EPYC 7763,
+the firmware overflowed its DXE stack at 7.6 s, with SynicTimerDxe on the stack, and the child triple-faulted. That
+hasn't recurred: two AMD-only dispatches with both Azure Linux children on hv's release build and stage B on, lane
+runs 50852309442 and 50858405240, passed `svm-child-azurelinux-stageb` and `svm-child-azurelinux` on all ten of their
+AMD jobs, three EPYC 7763 ones among them, with the firmware's ReadyToBoot at 47 to 112 s. With hv's dev build, which
+the list runs, both overflow their firmware's DXE stack on the 7763, as in S20f's dispatch, lane run 50838690633, at
+9.7 and 7.4 s.
 
 #### The AMD jobs' QEMU
 

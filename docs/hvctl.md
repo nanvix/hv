@@ -29,7 +29,7 @@ All of them need root.
 | `hvctl stats` | Prints hv's counters: its children, and the most it can hold (`partitions_max`, one fewer than hv's partition limit, which counts the root; when hv reports the limit), the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
 | `hvctl stats --exits` | Prints the VM exits that hv has taken since it started, by VMX basic exit reason (SDM Vol. 3D, Appendix C): a line for each reason that the root's or the children's VPs exited for, with its number, its name (Linux's, where Linux names it), and the root's and the children's counts. Under SVM, hv counts each exit at the reason that VMX gives the same kind of exit, and a last line, `128 other`, counts the exits of a kind that VMX has no reason for, such as the SVM instructions; an hv from before that count reports none. While VPs run, the counts aren't a snapshot |
 | `hvctl stats --frames` | Prints the census of the frames that hv's frame table covers, by owner, as `name value` lines: all of them (`frames`), then hv's (`hv`), the root's own RAM (`root`), the root RAM that a child also maps (`shared`, zero once no child maps any), the deposited pool frames that hold no metadata and those that do (`pool_free`, `pool_used`), and firmware memory and MMIO (`reserved`). The classes add up to `frames` |
-| `hvctl exec <name>` | What the service runs: checks the manifest, pins itself to `vp_cpus`, and replaces itself with the VMM |
+| `hvctl exec <name>` | What the service runs: checks the manifest, pins itself to `vp_cpus`, gives itself a core-scheduling cookie of its own where the root's CPUs may have SMT siblings ([below](#core-scheduling)), and replaces itself with the VMM |
 
 ## Manifests
 
@@ -130,6 +130,36 @@ it a pipe that never ends: the VMM also inherits the pipe's write end, which not
 Both VMMs write the guest's console, port 0xE9 for `hv-testvmm` and COM1 for OpenVMM, to the service's output,
 so the journal keeps it, and `hvctl console` shows it. The service binds to `dev-hv.device`, which hvdrv's
 udev rule creates: without hv there's no `/dev/hv`, so a partition doesn't start, and it stops if hvdrv unloads.
+
+## Core scheduling
+
+With SMT on in hv (`smt` in `hv.toml`, with #2599), every hardware thread of a core runs a root vCPU, so the root may
+run two partitions' VPs on one core's threads at once, which share the core's caches, buffers, and branch predictors.
+Linux's core scheduling separates them by cookie: when one of a core's threads picks its next task, Linux picks for
+the core's other threads too, tasks with the same cookie, or idle, and they switch once they take the reschedule
+interrupt that the pick sends them. So `hvctl exec` gives itself a cookie of its own before it becomes the VMM
+(`PR_SCHED_CORE_CREATE`, for its thread group), and the VMM inherits it, with every thread and process that it
+starts, its VP threads among them: a core's threads then run one partition's VMM, or the root's other tasks, at a
+time, apart from the gaps that the [threat model](threat-model.md#residual-risks-and-known-limitations) lists, such as
+the time until the other threads take that interrupt and the root's kernel contexts. That isolation rests on the
+root's kernel, which has `CONFIG_SCHED_CORE` (kernel-hv pins it), and on the VMMs, which hvctl starts this way, each
+with a cookie that only its own threads and the processes that it starts have.
+
+A VMM that starts any other way, such as `hv-testvmm` run by hand in [perf](perf.md)'s benchmarks, keeps its
+launcher's cookie, which is none unless the launcher took one, and so may share a core with other partitions and with
+the root's tasks: with SMT on, start VMMs through `hvctl`.
+
+Where the root's kernel says that its CPUs can't have SMT siblings, in `/sys/devices/system/cpu/smt/control`
+(`notsupported`, as with hv's SMT off, which shows the root one thread per core, or `forceoff`), `hvctl exec` needs
+no cookie. Anywhere else it must create one, or it refuses to start the VMM: on a root whose siblings are all
+offline but may come back (`off`), it can't, since Linux creates cookies only while siblings are online. The skip
+trusts the root's kernel to count a core's threads from the topology that hv shows it. The root's MADT lists only the
+CPUs with the root role, from which Linux, since 6.9, counts a core's threads, and the root's CPUID topology leaves
+(0BH and 1FH) keep the processor's shifts but count only those CPUs, from which older kernels count them: either way,
+the root sees one thread per core with hv's SMT off. (A kernel before 6.9 on an AMD processor without leaf 0BH counts
+them from leaf 8000_001EH instead, which hv passes through, so it reads `on`, and hvctl refuses every VMM there.) And
+hv turns SMT on (with #2599) only where CPUID gives the processor's SMT level, so that with SMT on, the root finds
+each core's threads, and reads `notsupported` only where no core has two.
 
 ## Restarts
 

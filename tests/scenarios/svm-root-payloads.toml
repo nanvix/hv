@@ -55,5 +55,10 @@ com2 = [
     "PASS: world: a VP that sets STAR's bits 31:0 itself runs again",
     "PASS: world: one VP runs on two CPUs in turn, each run going on where the last one stopped",
     "PASS: world: WithdrawMemory gives the root its pages back",
+    "PASS: stage_b: a VP's fixed IPI to a VP that runs on another CPU ends that run INTERRUPTED, and a later entry of the receiver delivers it",
+    "PASS: stage_b: AssertInterrupt to a VP that runs on another CPU ends that run INTERRUPTED, and a later entry of the VP delivers it",
+    "PASS: stage_b: AssertVirtualInterrupt (0303h) to a VP that runs on another CPU ends that run INTERRUPTED, leaves the VP out of its wake set, and a later entry of the VP delivers it",
+    "PASS: stage_b: a TSC offset set while a VP runs on another CPU, with its timer armed, ends that run INTERRUPTED, and the run page's deadline is then the guest's less the new offset",
+    "PASS: stage_b: WithdrawMemory gives back exactly the pages that the case deposited",
     "payloads: passed",
 ]

@@ -21,7 +21,7 @@ design provisionally on 2026-12-06, for the owner's review, and `vlapic-hv` buil
   keeps the IOAPIC, the PIC, and the device models, and asserts their interrupts into the vLAPIC.
 
 **A partition picks its stage when it's created.** hv announces stage B in its discovery leaves (`4000_0002h`,
-bit 0, clear in v0; [ABI](../abi.md)), and a VMM that wants it sets the stage B flag of `CreatePartition`. The
+bit 0; [ABI](../abi.md)), and a VMM that wants it sets the stage B flag of `CreatePartition`. The
 partition keeps its stage for its lifetime, and one created without the flag runs stage A as before. `virt_hv`
 ([OpenVMM on hv](openvmm.md)) picks stage B for each partition that it creates, whenever hv's discovery leaves offer
 it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A. Until stage B's scenarios pass, the option
@@ -197,8 +197,8 @@ the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does.
   is an Intel-style local APIC on every host, as KVM's is, so AMD's extended registers (840H to 857H) raise #GP,
   like every unlisted x2APIC MSR.
 - **No synthetic APIC MSRs or lazy EOI.** With `--hv`, the VMM recommends neither until hv's APIC fast path takes
-  them ([enlightenments](enlightenments.md)). Otherwise a guest would write the synthetic EOI MSR, which only the
-  VMM's APIC served.
+  them ([enlightenments](enlightenments.md#the-apics-synthetic-msrs-and-the-vp-assist-page)). Otherwise a guest would
+  write the synthetic EOI MSR, which only the VMM's APIC served.
 
 **A VP's APIC in its state.** The VMM saves and restores a VP whole, as in stage A:
 - **The APIC state type.** `GetVpState` and `SetVpState` take it in the TLFS's interrupt-controller layout, the
@@ -534,8 +534,8 @@ under WHPX, and QEMU's TCG.
    scenarios run with HV#1 until then. Meanwhile, hv doesn't serve a stage B child's xAPIC page, so the child's
    writes there never reach hv (#2686). A direct boot's go to OpenVMM's own APIC, which stage B leaves idle, so a
    Linux child without HV#1 would program that APIC, not hv's.
-2. **The xAPIC page,** through the verified MOV decoder, which is on `main`; the page's own exits come later
-   ([#2066](https://github.com/nanvix/hv/issues/2066)).
+2. **The xAPIC page,** through the verified MOV decoder, which is on `main`, as is the page's step in hv-spec's exit
+   model; the page's own exits come later ([#2066](https://github.com/nanvix/hv/issues/2066)).
    - The page stays unmapped in the child's nested tables, so an access to it faults: an EPT violation, or a nested
      page fault.
    - hv fetches the instruction through the verified walker, and the decoder reads a load or a store from it, between
@@ -544,6 +544,11 @@ under WHPX, and QEMU's TCG.
      the exit, so what hv completes is a MOV that the guest could have run itself. The vLAPIC completes a 4-byte
      access at an offset that's a multiple of 16: the access that the SDM has software use, and that hv-hwspec
      models. Any other access, a MOV of another size or alignment included, stops the VP, as an unsupported exit.
+   - In hv-spec, the access is `Exit::Apic` with `ApicAccess::Page`: the faulting address is the APIC page's register
+     `index`, in a frame that the partition doesn't map with the access's rights; the fetched bytes encode the MOV in
+     the VP's code (IA32_EFER.LMA, CS.L, and CS.D); and the vLAPIC, in xAPIC mode, allows the result as hv-hwspec's
+     register model says, with an xAPIC ICR write's send errors. The completions, `exit::page_loaded` and
+     `page_stored`, are opaque, as the MSR and CR8 completions are, for the run's refinement.
    - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
      approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the
@@ -681,7 +686,6 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- Stage B remains disabled until #2050.
 - The xAPIC page ([#2066](https://github.com/nanvix/hv/issues/2066)), after #2050: the MOV decoder and its encoding
   model are on `main`, the model pending the owner's review (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).

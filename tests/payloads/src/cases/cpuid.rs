@@ -3,15 +3,16 @@
 
 //! CPUID. Under hv, the root sees the processor's CPUID minus the features that hv keeps for itself
 //! or doesn't virtualize, VMX and the hypervisor bit among them, plus hv's discovery leaves
-//! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view). hv shows the x2APIC, which it
-//! switches the root's APICs to, and IA32_ARCH_CAPABILITIES, which presents that x2APIC as locked.
+//! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view), whose features leaf reports
+//! stage B, hv's own local APICs for children. hv shows the x2APIC, which it switches the root's
+//! APICs to, and IA32_ARCH_CAPABILITIES, which presents that x2APIC as locked.
 //! When hv runs nested under a hypervisor that forces MWAIT and MONITOR exits, as WHPX's does, it
 //! hides MONITOR and MWAIT too (`nested`); under KVM's nesting, which forces neither, it leaves
 //! their leaf to the root (`nested=kvm`). The limits leaf reports the partition cap
 //! that hv.toml sets, which the command line repeats (`partitions=`).
 
 use hv_abi::boot::DEFAULT_PARTITIONS;
-use hv_abi::discovery::LEAF_LIMITS;
+use hv_abi::discovery::{Features, LEAF_FEATURES, LEAF_LIMITS};
 
 use crate::cmdline::{self, Env};
 use crate::harness::Harness;
@@ -164,6 +165,13 @@ pub fn run(h: &mut Harness) {
     } else {
         h.check("hv's discovery leaves are absent", !signed);
     }
+    h.check_under_hv(
+        "hv's features leaf reports stage B, its own local APICs for children, and nothing else",
+        || {
+            let features = x86::cpuid(LEAF_FEATURES, 0);
+            [features.eax, features.ebx, features.ecx, features.edx] == [Features::APIC.0, 0, 0, 0]
+        },
+    );
     h.check_under_hv(
         "hv's discovery leaves reach the fast-path leaf, which reports the hypercall page, the \
          remote flush, the VP index, reference time where the TSC runs faster than 10 MHz, and the \

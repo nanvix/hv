@@ -9,7 +9,7 @@
 //! own values as it starts its root vCPU.
 
 use hv_abi::discovery::{
-    GUEST_WIDTH, LEAF_FAST_PATHS, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION,
+    Features, GUEST_WIDTH, LEAF_FAST_PATHS, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION,
 };
 use hv_acpi::fadt::Fadt;
 use hv_acpi::root_view::AcpiMemory;
@@ -23,6 +23,7 @@ use hv_virt::caps::Caps;
 use hv_vp::root::Policy;
 
 use crate::backend::RootBackend;
+use crate::hypercall::STAGE_B;
 use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
 use crate::stop;
@@ -39,6 +40,10 @@ const IA32_MISC_ENABLE: u32 = 0x1a0;
 const ARCH_CAPABILITIES: u32 = 1 << 29;
 const CORE_CAPABILITIES: u32 = 1 << 30;
 const XSAVES: u32 = 1 << 3;
+
+/// The features that discovery's features leaf reports: stage B where the platform runs it, from
+/// the constant that hv's hypercall glue passes the partition table (`hypercall::STAGE_B`).
+const FEATURES: Features = if STAGE_B { Features::APIC } else { Features(0) };
 
 /// Whether the root's CPUID view hides CET (`cpuid::Config::hide_cet`) under a backend whose MSRs are
 /// `vendor`'s, whose CR4 bit hv then owns (`hv_partition::root::cr::cr4_mask`): VMX's root keeps its
@@ -186,8 +191,9 @@ pub fn new<K: RootBackend>(
 /// hv's discovery leaves, 4000_0000H to 4000_0006H, for a TSC of `tsc_hz` Hz and a cap of
 /// `partition_cap` partitions (hv-abi's `discovery`, and hv-spec's `abi::discovery` with the
 /// enlightenments' fast paths that hv has at that frequency, hv-partition's verified `fast_paths`,
-/// which the table's refinement gives the platform): v0 offers no features, the root may make
-/// every call, and the highest leaf is the fast-path leaf where hv has a fast path.
+/// and the platform's stage, `hypercall::STAGE_B`, both of which the table's refinement gives the
+/// platform): the features leaf reports stage B where the platform runs it (`FEATURES`), the root
+/// may make every call, and the highest leaf is the fast-path leaf where hv has a fast path.
 fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 7] {
     let regs = |eax, ebx, ecx, edx| Regs { eax, ebx, ecx, edx };
     let paths = fast_paths(tsc_hz);
@@ -199,7 +205,7 @@ fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 7] {
     [
         regs(highest, SIGNATURE[0], SIGNATURE[1], SIGNATURE[2]),
         regs(VERSION, 0, 0, 0),
-        regs(0, 0, 0, 0),
+        regs(FEATURES.0, 0, 0, 0),
         regs(Privileges::ROOT.0, 0, 0, 0),
         regs(MAX_VPS, GUEST_WIDTH, partition_cap, 0),
         regs(tsc_hz as u32, (tsc_hz >> 32) as u32, 0, 0),
