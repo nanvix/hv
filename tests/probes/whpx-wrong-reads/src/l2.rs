@@ -10,10 +10,12 @@ use core::{fmt, ptr};
 
 use crate::check::{self, View};
 
-/// What L2 has L1 print: a line, or the run's last one and whether the run is clean.
+/// What L2 asks L1 for: to print a line, or the run's last one, given whether the run is clean, or to
+/// flush L2's TLB.
 pub enum Message<'a> {
     Line(fmt::Arguments<'a>),
     Last(fmt::Arguments<'a>, bool),
+    Flush,
 }
 
 /// L2's start, with its CPU's index, which L1 passes in RDI.

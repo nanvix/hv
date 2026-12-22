@@ -1,12 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The check of L1's text, which L1 and L2 both compare with a copy that the BSP made at boot: L2
-//! through the nested translation, as the hardware walks it.
-//!
-//! A word that reads otherwise is read again, with the value it should hold, at doubling delays
-//! until the two agree: the side that changed back read wrong, and the delays bound how long it
-//! did. A word that still differs after 100 ms counts as lasting, as a write would leave it.
+//! The check of L1's text: each CPU compares it, word by word, with a copy that the BSP made at
+//! boot. A word that differs is read again, with the value it should hold, at doubling delays until
+//! the two agree: the side that changed back read wrong, and the delays bound how long it did. A
+//! word that still differs after 100 ms counts as lasting, as a write would leave it. L2 makes the
+//! same check through the nested translation, as the hardware walks it.
 
 use core::arch::asm;
 use core::hint::spin_loop;
@@ -14,6 +13,7 @@ use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU8};
 use core::{array, fmt, ptr};
 
+use crate::l2::{self, Message};
 use crate::say;
 use crate::stats::{self, STATS};
 use crate::time::{self, Us};
@@ -170,7 +170,7 @@ fn compare(
         if miss.index == FLIPPED && miss.want == !miss.read {
             FLIP_FOUND.store(true, Relaxed);
         }
-        let mismatch = settle(cpu, name, live, want, &miss);
+        let mismatch = settle(view, cpu, name, live, want, &miss);
         say!("wrr: mismatch {mismatch}");
         // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
         // time is up: words that differ for good, each re-read for SETTLE_MS, could otherwise put
@@ -252,8 +252,9 @@ fn ud2(state: &AtomicU8) -> ! {
 /// What the re-reads of a word that read otherwise found.
 pub struct Settled {
     /// Which read was wrong: the `live` one if the word came back to the value that it should hold,
-    /// the `copy` one if that value came back to the word's, `both` if they met elsewhere, or none
-    /// yet, `lasting`, if they still differed after SETTLE_MS, as a write would leave them.
+    /// the `copy` one if that value came back to the word's, `both` if they met elsewhere, their
+    /// `translation` if they met only once the TLB was flushed, after SETTLE_MS, or none yet,
+    /// `lasting`, if they still differed then, as a write would leave them.
     wrong: &'static str,
     /// When they last differed, and the last re-read, in ticks after the first read.
     until: u64,
@@ -303,6 +304,7 @@ impl fmt::Display for Mismatch {
 /// should hold again, at doubling delays, until they agree or SETTLE_MS has passed, and counts and
 /// returns what it read.
 fn settle(
+    view: View,
     cpu: usize,
     name: &'static str,
     live: *const u64,
@@ -313,7 +315,7 @@ fn settle(
     let line: [u64; 8] = array::from_fn(|i| word(live, first + i));
     let differ = (0..8).filter(|&i| line[i] != want(first + i)).count();
     let budget = time::ms(SETTLE_MS);
-    let (mut delay, mut until) = (256, 0);
+    let (mut delay, mut until, mut flushed) = (256, 0, false);
     let settled = loop {
         let now = [word(live, miss.index), want(miss.index)];
         let after = time::rdtsc() - miss.at;
@@ -325,9 +327,20 @@ fn settle(
                 delay *= 2;
                 continue;
             }
+            if !flushed {
+                // Unless only its translation was wrong, which the TLB may still hold.
+                flushed = true;
+                match view {
+                    // SAFETY: reloading CR3 with the same value only flushes the TLB.
+                    View::L1 => unsafe { asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _) },
+                    View::L2 => l2::vmmcall(&Message::Flush),
+                }
+                continue;
+            }
         }
         let wrong = match now {
             [read, want] if read != want => "lasting",
+            _ if flushed => "translation",
             [read, _] if read == miss.want => "live",
             [read, _] if read == miss.read => "copy",
             _ => "both",

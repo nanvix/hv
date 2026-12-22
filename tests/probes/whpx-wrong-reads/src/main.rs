@@ -11,10 +11,10 @@
 //! the run if fewer CPUs start than the command line's `cpus=<n>`. Every CPU then runs an L2 of its
 //! own under SVM with nested paging, which checks the text through the nested translation, and
 //! exits to L1 after each round, and L1 then checks the text itself, until the run's time is up
-//! (`seconds=<n>`), while the BSP prints a heartbeat every 10 seconds. With `l1-only`, or without
-//! SVM and nested paging, L1 checks its text alone. QEMU then exits with 33 if nothing read wrong
-//! and no exception or other L2 exit came, else with 35. With `inject`, CPUs 1 and 2 make one of
-//! each, between lines that say so.
+//! (`seconds=<n>`), while the BSP prints a heartbeat every 10 seconds. With `l1-only`, L1 checks its
+//! text alone; without it, a CPU that lacks SVM or nested paging fails the run. QEMU then exits with
+//! 33 if nothing read wrong and no exception or other L2 exit came, else with 35. With `inject`, CPUs
+//! 1 and 2 make one of each, between lines that say so.
 
 #![no_std]
 #![no_main]
@@ -43,7 +43,7 @@ pub const MAX_CPUS: usize = 16;
 /// Each CPU's stack.
 pub const STACK_SIZE: usize = 64 * 1024;
 
-/// Whether the CPUs run no L2.
+/// Whether the CPUs run no L2, as `l1-only` asks.
 static L1_ONLY: AtomicBool = AtomicBool::new(false);
 
 #[repr(C, align(4096))]
@@ -88,7 +88,10 @@ extern "C" fn cpu_main(cpu: usize) -> ! {
         for step in check::INJECT.iter().filter(|_| inject) {
             step.store(check::DUE, Relaxed);
         }
-        let l1_only = words.clone().any(|word| word == "l1-only") || !svm::available();
+        let l1_only = words.clone().any(|word| word == "l1-only");
+        if !l1_only && !svm::available() {
+            serial::last(format_args!("wrr: no SVM with nested paging for L2"), false);
+        }
         L1_ONLY.store(l1_only, Relaxed);
         time::calibrate();
         check::init();
@@ -126,30 +129,34 @@ extern "C" fn run(cpu: usize) -> ! {
             if !mem::replace(&mut ready, true) {
                 svm::ready(cpu, l2::main);
             }
-            exit(cpu, svm::enter(cpu));
+            while exit(cpu, svm::enter(cpu)) {}
         }
         check::l1_text(View::L1, cpu);
     }
 }
 
-/// Handles CPU `cpu`'s L2 exit, given its code, information words, RIP and RAX. At a VMMCALL, L1
-/// prints what L2 asks for, and resumes L2 past it. Any other exit is reported, and L2 starts again.
-fn exit(cpu: usize, exit: [u64; 5]) {
+/// Handles CPU `cpu`'s L2 exit, given its code, information words, RIP and RAX, and says whether L2
+/// goes on at once. At a VMMCALL, L1 does what L2 asks for, and resumes L2 past it, at once if that's
+/// a flush, which L2 reads after. Any other exit is reported, and L2 starts again.
+fn exit(cpu: usize, exit: [u64; 5]) -> bool {
     let [code, .., rip, rax] = exit;
     assert!(code != svm::EXIT_INVALID, "VMRUN refused CPU {cpu}'s VMCB");
     if code != svm::EXIT_VMMCALL {
         idt::l2_exit(cpu, exit);
         svm::ready(cpu, l2::main);
-        return;
+        return false;
     }
     // SAFETY: RAX is null or a message of L2's, which L2 leaves alone until L1 resumes it.
-    match unsafe { (rax as *const Message).as_ref() } {
+    let message = unsafe { (rax as *const Message).as_ref() };
+    match message {
         Some(&Message::Line(args)) => serial::line(args),
         Some(&Message::Last(args, clean)) => serial::last(args, clean),
-        None => {}
+        Some(Message::Flush) | None => {}
     }
-    svm::resume_at(cpu, rip + 3);
+    let flush = matches!(message, Some(Message::Flush));
+    svm::resume_at(cpu, rip + 3, flush);
     STATS[cpu].exits.fetch_add(1, Relaxed);
+    flush
 }
 
 /// Starts CPU `cpu`'s checks again on a fresh stack, as after an exception.

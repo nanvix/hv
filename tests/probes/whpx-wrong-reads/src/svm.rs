@@ -22,6 +22,7 @@ const MISC2: usize = 0x010;
 const IOPM_BASE: usize = 0x040;
 const MSRPM_BASE: usize = 0x048;
 const ASID: usize = 0x058;
+const TLB_CONTROL: usize = 0x05c;
 const EXIT_CODE: usize = 0x070;
 const EXIT_INFO1: usize = 0x078;
 const EXIT_INFO2: usize = 0x080;
@@ -42,15 +43,12 @@ const RSP: usize = 0x5d8;
 const RAX: usize = 0x5f8;
 const G_PAT: usize = 0x668;
 /// The intercepts, so that nothing but its checks runs in L2 without L1 seeing it: every exception
-/// but vectors 2 and 9, whose intercepts the processor doesn't implement, and NMIs; CPUID, INVD, HLT,
-/// INVLPGA, I/O and MSR accesses (through maps that take them all), task switches and shutdown; and
-/// VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, ICEBP, WBINVD, MONITOR, MWAIT and XSETBV.
+/// but vectors 2 and 9, whose intercepts the processor doesn't implement, and NMIs; CPUID, INTn, INVD,
+/// HLT, INVLPGA, I/O and MSR accesses (through maps that take them all), task switches and shutdown;
+/// and VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, ICEBP, WBINVD, MONITOR, MWAIT and XSETBV.
 const INTERCEPTS: [(usize, u32); 3] = [
     (EXCEPTIONS, !(1 << 2 | 1 << 9)),
-    (
-        MISC1,
-        1 << 1 | 1 << 18 | 1 << 22 | 1 << 24 | 1 << 26 | 1 << 27 | 1 << 28 | 1 << 29 | 1 << 31,
-    ),
+    (MISC1, 0xbd64_0002),
     (MISC2, 0x3f7f),
 ];
 /// The exit codes of VMMCALL and of a VMRUN that refused its VMCB.
@@ -135,13 +133,8 @@ pub fn ready(cpu: usize, main: extern "C" fn(usize) -> !) {
     set(cpu, NP_ENABLE, 1u64);
     set(cpu, N_CR3, table(0));
     // ES, CS, SS and DS: a selector, attributes, a limit, and a base of 0.
-    let segments = [
-        (0x10u16, 0xc93u16),
-        (0x08, 0xa9b),
-        (0x10, 0xc93),
-        (0x10, 0xc93),
-    ];
-    for (i, (selector, attributes)) in segments.into_iter().enumerate() {
+    let (data, code) = ((0x10u16, 0xc93u16), (0x08, 0xa9b));
+    for (i, (selector, attributes)) in [data, code, data, data].into_iter().enumerate() {
         set(cpu, ES + 16 * i, selector);
         set(cpu, ES + 16 * i + 2, attributes);
         set(cpu, ES + 16 * i + 4, u32::MAX);
@@ -178,9 +171,10 @@ pub fn enter(cpu: usize) -> [u64; 5] {
     [EXIT_CODE, EXIT_INFO1, EXIT_INFO2, RIP, RAX].map(|field| get(cpu, field))
 }
 
-/// Resumes CPU `cpu`'s L2 at `rip`.
-pub fn resume_at(cpu: usize, rip: u64) {
+/// Resumes CPU `cpu`'s L2 at `rip`, with the TLB flushed first if `flush`.
+pub fn resume_at(cpu: usize, rip: u64, flush: bool) {
     set(cpu, RIP, rip);
+    set(cpu, TLB_CONTROL, u32::from(flush));
 }
 
 unsafe extern "C" {

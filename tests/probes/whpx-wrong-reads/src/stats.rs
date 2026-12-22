@@ -142,9 +142,9 @@ pub fn tick(cpu: usize) {
 }
 
 /// Ends the run, on CPU `cpu`, once the other CPUs have stopped, each at its next tick, so all that
-/// they found is in. QEMU exits with 33 if every CPU made a pass, and none found a word that differed
-/// or took an exception, else with 35. CPUs that are yet to stop after STOP_MS, as a stuck one would
-/// be, fail the run too.
+/// they found is in. QEMU exits with 33 if every CPU made a pass, each of which follows a round of its
+/// L2 unless there's none, and no CPU found a word that differed or took an exception, else with 35.
+/// CPUs that are yet to stop after STOP_MS, as a stuck one would be, fail the run too.
 fn finish(cpu: usize) -> ! {
     let others = || RUNNING.load(SeqCst) & !(1 << cpu);
     let wait = time::rdtsc() + time::ms(STOP_MS);
