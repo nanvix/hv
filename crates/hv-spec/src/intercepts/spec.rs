@@ -319,9 +319,9 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
 /// `confines` checks only each handling's kind. What a handling means is an obligation on hv's
 /// code: hv-partition proves that the root's MSR and port policies do what their handlings say,
 /// the configuration ports' included (`config_hidden`), and hv-vp proves that the IPIs of its ICR
-/// emulation meet `ipi_confined`, which `Ipi` stands for. Until those proofs land, T3's conjuncts
-/// about them rest on them. It's opaque, so the proofs that carry the invariant don't see its
-/// quantifiers; the ones that need them reveal it.
+/// emulation meet `ipi_confined`, which `Ipi` stands for. T3's conjuncts about them rest on those
+/// proofs. It's opaque, so the proofs that carry the invariant don't see its quantifiers; the ones
+/// that need them reveal it.
 #[verifier::opaque]
 pub open spec fn confines(i: RootIntercepts, backend: Backend) -> bool {
     &&& i.msr_default is Contained
