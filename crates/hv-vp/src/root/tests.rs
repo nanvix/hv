@@ -149,7 +149,7 @@ impl Platform for Cpu {
     }
 }
 
-const GP: Next = Next::Enter {
+pub(super) const GP: Next = Next::Enter {
     raise: Some(Injection::Exception {
         vector: 13,
         error_code: Some(0),
@@ -163,12 +163,12 @@ const UD: Next = Next::Enter {
     }),
 };
 
-const ENTER: Next = Next::Enter { raise: None };
+pub(super) const ENTER: Next = Next::Enter { raise: None };
 
 /// What the CPU's RDMSR reads, where it takes one.
 const MSR_VALUE: u64 = 0x0123_4567_89ab_cdef;
 
-const RIP: u64 = 0xffff_ffff_8100_0000;
+pub(super) const RIP: u64 = 0xffff_ffff_8100_0000;
 
 /// A root VP in 64-bit mode, in an STI shadow.
 pub(super) fn root() -> Block {
