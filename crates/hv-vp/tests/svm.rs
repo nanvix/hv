@@ -33,6 +33,7 @@ use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
+use hv_vp::switch::ChildFilter;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
 use vstd::prelude::{Ghost, Tracked};
@@ -158,7 +159,9 @@ impl Records<Record<SvmBlock>> for Host {
 
 impl Blocks<SvmBlock> for Host {
     unsafe fn fresh(region: u64) -> SvmBlock {
-        SvmBlock(mock::Block::for_child(region, Self::forced()))
+        let mut b = mock::Block::for_child(region, Self::forced());
+        b.set_filter(&mock::Filter::build(&ChildFilter { spec_ctrl: true }));
+        SvmBlock(b)
     }
 
     fn forced() -> Intercepts {

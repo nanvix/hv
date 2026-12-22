@@ -424,8 +424,7 @@ impl Host<Block> for Hv<'_> {
     }
 
     fn covered(&self, msr: u32) -> bool {
-        msr == 0x10
-            || (msr == 0x1d9 && self.debugctl)
+        (msr == 0x1d9 && self.debugctl)
             || (msr == 0x48 && self.spec_ctrl)
             || (msr >> 1 == GUEST_OS_ID >> 1 && self.page)
             || (READ_ONLY.contains(&msr) && self.read_only)

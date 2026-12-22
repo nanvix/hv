@@ -37,6 +37,7 @@ use hv_vp::directory::slot::Observed;
 use hv_vp::directory::{Directory, Phase, Records};
 use hv_vp::exits::MsrRules;
 use hv_vp::record::Record;
+use hv_vp::switch::ChildFilter;
 use hv_vp::tags::own_vp_tag;
 use hv_vp::vps::Children;
 use hv_vp::vps::blocks::Blocks;
@@ -129,7 +130,9 @@ impl Records<Record<Block>> for Host {
 
 impl Blocks<Block> for Host {
     unsafe fn fresh(region: u64) -> Block {
-        Block::for_child(region, Self::forced())
+        let mut b = Block::for_child(region, Self::forced());
+        b.set_filter(&mock::Filter::build(&ChildFilter { spec_ctrl: true }));
+        b
     }
 
     fn forced() -> Intercepts {
