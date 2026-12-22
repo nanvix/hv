@@ -1057,6 +1057,60 @@ pub proof fn handled_itself<B: ControlBlock>(exited: Exited<B>)
 {
 }
 
+/// `handle_exit` shut the VP down, from record `ran` to `rec`, where an exception that it reflects
+/// shuts the VP down (`Reflection::Shutdown`): it cleared the record's delivery to redo, set the
+/// guest's activity to a shutdown, and kept what the record's view holds besides the VP's
+/// registers and activity. Opaque, as `redone` is.
+#[verifier::opaque]
+pub open spec fn reflected_off<B: ControlBlock>(ran: Record<B>, rec: Record<B>) -> bool {
+    &&& rec.redo is None
+    &&& rec.block.guest().activity == Activity::Shutdown
+    &&& rec.cpuid_len == ran.cpuid_len
+    &&& rec.cpuid_perm@.value() == ran.cpuid_perm@.value()
+    &&& rec.run_page == ran.run_page
+}
+
+impl<B: ControlBlock> Exited<B> {
+    /// The run shut the VP down where an exception that it reflects shuts the VP down, as
+    /// `reflected_off` says. So, given the registers that hv-spec's `exit::handled` leaves, the
+    /// record holds the VP as that step leaves it and then as `exit::to_root` leaves it after a
+    /// triple fault that cuts nothing short (`switch::reflected`). Opaque, as `ok` is.
+    #[verifier::opaque]
+    pub open spec fn reflected(self) -> bool {
+        reflected_off(self.ran, self.rec)
+    }
+}
+
+/// A record that `handle_exit` shut the VP down in where an exception that it reflects shuts the VP
+/// down (`reflected_off`), and that the run then gave only a new PIC mark, is the one that
+/// `reflected_shut` requires.
+proof fn lemma_reflected_off<B: ControlBlock>(
+    ran: Record<B>,
+    handled_rec: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+)
+    requires
+        reflected_off(ran, handled_rec),
+        rec == (Record { redo_pic: rec.redo_pic, ..handled_rec }),
+    ensures
+        (Exited { ran, rec, info, held }).reflected(),
+{
+    reveal(reflected_off);
+    reveal(Exited::reflected);
+}
+
+/// Right before a VP's run returns the CPU to the root where an exception that hv reflects shuts
+/// the VP down (`Reflection::Shutdown`), for the proofs (T7): the run left the VP as `exited` says
+/// (`Exited::reflected`), which is hv-spec's `exit::handled` and then `exit::to_root` after a
+/// triple fault (`switch::reflected`). Like `exited`, it only requires, and it does nothing.
+pub proof fn reflected_shut<B: ControlBlock>(exited: Exited<B>)
+    requires
+        exited.reflected(),
+{
+}
+
 /// What a stage B VP's run left of the VP once hv completed its HLT, right before hv decides the
 /// halt (`halt_exit`), for the proofs (T7): the VP's record as the exit left it (`ran`) and once hv
 /// completed the HLT (`rec`), the exit's report (`info`), and the delivery that the entry held back
@@ -3144,6 +3198,8 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         serves_itself(old(rec).apic, disposition, info.exit) && (r is None || r == Some(
             (Stop::Interrupted, true),
         )) ==> steady(*old(rec), *final(rec)),
+        serves_itself(old(rec).apic, disposition, info.exit) && r == Some((Stop::Shutdown, false))
+            ==> reflected_off(*old(rec), *final(rec)),
 {
     // These hides stay: without them this query costs nearly the whole rlimit, and with `ready`
     // and `settled` opaque instead it costs about what it does with them (#2314,
@@ -3183,6 +3239,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                                 proofs::lemma_shut(b, rec.block, caps);
                             }
                         }
+                        reveal(reflected_off);
                     }
                     return Some((Stop::Shutdown, false));
                 },
@@ -3445,6 +3502,10 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         )) {
             reveal(Exited::served);
             handled_itself(Exited { ran, rec: *rec, info, held });
+        }
+        if serves_itself(ran.apic, disposition, info.exit) && r == Some((Stop::Shutdown, false)) {
+            lemma_reflected_off(ran, handled, *rec, info, held);
+            reflected_shut(Exited { ran, rec: *rec, info, held });
         }
     }
     (r, pic)

@@ -417,9 +417,14 @@ that stays unproven; see each path's "Nothing checks".
   it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`), given
   that its registers are the ones that the step gives, which hv-spec leaves opaque but for the fast calls'
   (`exit::handled_effect`, `cpuid_return`, and the MSRs', #2232). For a stage B VP, the `Untake` steps of the deliveries
-  that a raised or reflected exception displaced come first, as for the forwarded exits. Two outcomes of such an exit
-  are still open: a reflected exception that shuts the VP down (`Reflection::Shutdown`), and an exit that the host
-  leaves to the VMM (`Handled::Vmm`), which ends the run with `Stop::Exit`.
+  that a raised or reflected exception displaced come first, as for the forwarded exits. A reflected exception that
+  shuts the VP down (`Reflection::Shutdown`) is two of the model's steps for the one exit: `handled`, and then
+  `to_root` for `Exit::TripleFault` with a report that cuts nothing short, so the triple fault keeps the registers
+  that `handled` left. The run clears the record's delivery to redo and sets the guest's activity to a shutdown
+  (`child::Exited::reflected`), so the record holds the VP shut down, as those steps leave it
+  (`switch::reflected::lemma_reflected_a`, `lemma_reflected_b`), given the same premise about its registers, here with
+  no pending interruption (#2232). One outcome of such an exit is still open: an exit that the host leaves to the VMM
+  (`Handled::Vmm`), which ends the run with `Stop::Exit`.
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
