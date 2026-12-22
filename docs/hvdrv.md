@@ -87,7 +87,8 @@ logs:
 hvdrv ffff:00:00.0: hv-ctl: BAR0 at <address>, memory decoding and bus mastering on
 ```
 
-Unbinding unmaps BAR0 and disables the device, which turns both off. The
+Unbinding unmaps BAR0 and disables the device, which turns bus mastering off, so that hv keeps any message pending;
+Linux's `pci_disable_device` leaves memory decoding on. The
 [root-azurelinux scenario](../tests/scenarios/root-azurelinux.toml) checks that `hvdrv` drives hv-ctl, with BAR0
 claimed and both bits set in the Command register.
 

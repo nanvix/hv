@@ -75,7 +75,8 @@ impl pci::Driver for HvCtl {
     }
 }
 
-/// hv-ctl's memory decoding and bus mastering, which dropping turns off.
+/// hv-ctl's memory decoding and bus mastering. Dropping disables the device, which turns bus mastering
+/// off; Linux leaves memory decoding on.
 struct Enabled(ARef<pci::Device>);
 
 impl Enabled {
