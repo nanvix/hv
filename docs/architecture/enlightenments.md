@@ -161,7 +161,8 @@ not yet the others ([ABI](../abi.md#enlightenment-fast-paths)). OpenVMM opts an 
 1, 3, and 4 that discovery reports ([OpenVMM](openvmm.md#the-hyper-v-interface)), fast path 1 only with fast path 0,
 which it needs, and every child, with the HV#1 interface or without, into fast path 5 where discovery reports it.
 Fast path 6, the APIC's synthetic MSRs and the VP assist page, is proposed, with its design questions open
-([below](#the-apics-synthetic-msrs-and-the-vp-assist-page)).
+([below](#the-apics-synthetic-msrs-and-the-vp-assist-page)), and so is fast path 7, the SynIC and the synthetic
+timers ([below](#the-synic-and-the-synthetic-timers)).
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -623,16 +624,342 @@ Each question lists options, with a recommendation; the owner decides.
     which needs a pending broadcast saved with the VP. *Recommended: (a).* The guest can't observe the order without
     an exit, and (a) adds no VP state.
 
-### The other fast paths
+### The SynIC and the synthetic timers
 
-The SynIC's comes next, with its own design (#2406):
+This is a proposal (#2406), not yet decided: fast path 7, for a stage B partition, after #2405's fast path 6 above.
+Its [design questions](#the-synics-design-questions) wait for the owner, and the text below takes each one's
+recommendation only to show the design whole. Where a question depends on one of fast path 6's, which are open
+too, it says so.
 
-| Fast path | Synthetic MSRs | State that moves into hv | Depends on |
-|---|---|---|---|
-| Synthetic timers and the SynIC | `SCONTROL` to `EOM`, `SINT0` to `SINT15`, and the timers' | The SynIC's registers and the timers' state | `vlapic-hv` |
+The SynIC is the TLFS's per-VP synthetic interrupt controller. It has 16 synthetic interrupt sources (SINTs), each
+with a vector, and two guest pages per VP. The message page holds one 256-byte message slot per SINT, and the event
+flags page holds 2048 flags per SINT. Each VP also has four synthetic timers, whose due times are reference times.
+A due timer posts a timer-expired message to its SINT's slot, or, in direct mode, raises its own vector. VMBus runs
+on the SynIC: the host posts its messages into the guest's slots and signals its events through the flags.
 
-Once the SynIC's message slots are hv's, the VMM can't write VMBus's messages into them itself: it posts them, and
-signals its events, through new root calls, as `virt_mshv` does with the Microsoft hypervisor.
+In stage B today, `hv1`, OpenVMM's emulator, keeps the SynIC and the timers in the VMM. hv forwards every one of
+their MSRs, and `hv1` writes the pages itself and raises each vector through `AssertInterrupt`, without auto-EOI
+([vLAPIC](vlapic.md#the-contract-with-the-vmm)). So each timer tick costs the VMM's own expiry and
+`AssertInterrupt`, plus exits that depend on the timer's mode: a one-shot timer's re-arm writes its count, which a
+periodic one doesn't, and a message whose slot was full makes the guest write `EOM`, which neither direct mode nor a
+free slot needs. Linux uses one-shot timers, in direct mode where the VMM offers it, as its clockevent device under
+the HV#1 interface, and the UEFI firmware ticks on them too ([performance](../perf.md#results)). This fast path
+moves the SynIC and the timers into hv, so those accesses and the timers' expiry stay in hv.
+
+#### What hv-abi gets
+
+| Bit | Fast path | TLFS hypercalls | MSRs | Needs |
+|---|---|---|---|---|
+| 7 | SynIC and synthetic timers | None | `4000_0080h` to `4000_0084h` (`SCONTROL`, `SVERSION`, `SIEFP`, `SIMP`, `EOM`), `4000_0090h` to `4000_009Fh` (`SINT0` to `SINT15`), and `4000_00B0h` to `4000_00B7h` (`STIMER0_CONFIG` to `STIMER3_COUNT`) | hv's APIC (stage B) |
+
+- **The next bit.** Fast path 6's text already says that whichever of the two defines its bit first takes 6, and
+  the other takes the next. This design assumes that #2405's ABI PR lands first, so this fast path takes bit 7
+  ([question 1](#the-synics-design-questions)). If fast path 6 gets a second bit for lazy EOI (its question 11), this
+  one moves up by one more.
+- **No hypercall page.** The guest's `HvPostMessage` and `HvSignalEvent` hypercalls carry messages and events from
+  the guest to the VMM, and they stay forwarded to the VMM's ports, as `virt_mshv` serves them. So the fast path
+  has no hypercalls, like fast paths 3 to 6.
+- **Stage B only.** The SINTs' and the timers' vectors go into hv's vLAPIC, so `SetMsrPolicy` refuses the MSRs in a
+  partition without stage B, as it refuses fast path 2's and 6's.
+- **Reference time.** Due times are reference times, which hv computes only where it has fast path 4. So hv has
+  this fast path only where it has fast path 4, but a partition can use it without fast path 4: the VMM computes
+  the same clock ([question 10](#the-synics-design-questions)).
+- **The MSR policy's word, widened.** `HANDLEABLE_MSRS` grows by 29 MSRs, from 53 to 82, or to 86 with fast path
+  6's. hv-vp keeps a partition's MSR policy as a `u64` with one bit per handleable MSR: its `policy::bits` and
+  `policy::default`, the directory entry's `AtomicU64`, and `covered` in the dispatch glue. So this fast path
+  widens it to two `u64` words ([question 2](#the-synics-design-questions)). The second word is a second
+  `AtomicU64`, set in setup only, as the first is, and read without the lock at dispatch. The change is internal:
+  the ABI passes the policy as MSR ranges, and hv-spec's policy is a set of MSRs, which only `HANDLEABLE_MSRS`'s
+  length bounds. The widening is its own PR, before the ABI's, and fast path 6 doesn't need it.
+- **Registers.** The SynIC's MSRs take their TLFS register names, as [state](#the-opt-in) says:
+  `Sint0` to `Sint15` (`000A_0000h` to `000A_000Fh`), `Scontrol`, `Sversion`, `Sifp`, `Sipp`, and `Eom`
+  (`000A_0010h` to `000A_0014h`), and `Stimer0Config` to `Stimer3Count` (`000B_0000h` to `000B_0007h`).
+  `GetVpRegisters` and `SetVpRegisters` reach them while the VP is idle, for a child whose MSR policy holds fast path
+  7's MSRs, and fail with `UNKNOWN_REGISTER_NAME` elsewhere. A set applies the guest's WRMSR checks and fails with
+  `INVALID_REGISTER_VALUE` where the WRMSR would raise #GP. A set of a timer's count takes the current reference time,
+  as the guest's write does. `DeliverabilityNotifications` (`0001_0006h`) joins them: the VMM sets its SINT bits,
+  63:48, to ask for a deliverability exit ([below](#messages-and-events)).
+- **State.** A new `GetVpState` and `SetVpState` type, `SYNTHETIC_TIMERS`, holds each timer whole: its config and
+  count, whether it's armed and its due time, a reference time, and whether its message is pending and that
+  message's expiration time. A set restores them as they are, without a count write's rescheduling, so an armed
+  periodic timer keeps its due time rather than restarting its interval at the restore's reference time. The fork's
+  `hv1` keeps it the same way (`set_stimer_count_at`). So the VMM restores the timers through this type, after
+  `SCONTROL` and the SINTs, and not through their registers. The type takes number 3, hv's next, in hv's own layout,
+  since the TLFS's (`HV_SYNTHETIC_TIMERS_STATE`) has no field for the due time
+  ([question 11](#the-synics-design-questions)). The message and event flags pages are guest RAM, which the VMM saves
+  with the rest of memory, so they need no state type.
+- **Root calls.** Two new calls in the events class:
+  - **`PostMessageDirect`** (`0304h`, simple) takes the TLFS's `HV_INPUT_POST_MESSAGE_DIRECT`, 280 bytes: the
+    partition (8), the VP index (4), the VTL (1, 0) and 3 reserved bytes, the SINT (1) and 3 reserved bytes, the
+    256-byte message, and 4 reserved bytes. hv writes the message into the SINT's slot and raises the SINT. It
+    fails with `OBJECT_IN_USE` if the slot holds a message, after setting the slot's message-pending flag, so that
+    the guest's handler writes `EOM`. The VP must be idle ([question 3](#the-synics-design-questions)).
+  - **`SignalEventDirect`** (`0305h`, simple) takes `HV_INPUT_SIGNAL_EVENT_DIRECT`, 16 bytes: the partition (8),
+    the VP index (4), the VTL (1, 0), the SINT (1), and the flag (2), below 2048. hv sets the flag, and raises the
+    SINT if the flag was clear. The output is the TLFS's: 1 if the flag was clear, then 7 reserved bytes. The VP may
+    be in any state.
+
+  Both fail with `INVALID_PARTITION_ID` for a partition that isn't a child, `FEATURE_UNAVAILABLE` for one whose MSR
+  policy lacks fast path 7, `INVALID_VP_INDEX` for a VP that the partition lacks, and `INVALID_PARAMETER` for a VTL
+  other than 0, a SINT above 15, or a reserved bit. They fail with a new status, `INVALID_SYNIC_STATE` (`0018h`, the
+  TLFS's), if the SynIC, the page, or the SINT is disabled or masked, or the page isn't mapped writable
+  ([question 4](#the-synics-design-questions)). After a successful call, `hvdrv` wakes the VP that the call names,
+  as after `AssertInterrupt`.
+- **An exit message.** `SYNIC_SINT_DELIVERABLE` (`8000_0062h`), with the TLFS payload: the intercept header, then
+  the deliverable SINTs (2 bytes) and 6 reserved bytes. The VMM's reply is nothing; it posts again.
+- **Discovery.** Leaf 4000_0006h reports bit 7 once hv serves the whole fast path
+  ([question 13](#the-synics-design-questions)).
+
+#### What hv answers
+
+hv answers as the TLFS describes the MSRs, and as `hv1` serves them in the forwarded path, except where a design
+question says otherwise:
+- **`SCONTROL`.** Bit 0 enables the SynIC, and a new VP starts with it set, as in `hv1`. A disabled SynIC posts and
+  signals nothing.
+- **`SVERSION`** reads 1, and a write raises #GP.
+- **`SIMP` and `SIEFP`.** Bit 0 enables the message or the event flags page, at the guest page in bits 63:12. A
+  write raises #GP if it enables a page that the child doesn't map writable, as for the other
+  [overlay pages](#overlay-pages). hv writes nothing into the page when the guest enables it
+  ([question 7](#the-synics-design-questions)).
+- **`SINT0` to `SINT15`.** The vector (bits 7:0), masked (16), auto-EOI (17), and polling (18), which raises no
+  interrupt. A new VP starts with every SINT masked. hv keeps the bits that `hv1` keeps
+  ([question 9](#the-synics-design-questions)), and the auto-EOI bit has no effect
+  ([question 8](#the-synics-design-questions)).
+- **`EOM`** reads 0. A write tells hv that the guest freed a slot. hv then checks the SINTs that the VMM asked
+  about first, and retries each timer's pending message on the others ([below](#messages-and-events)).
+- **The timers' MSRs.** A config holds enabled (bit 0), periodic (1), lazy (2), auto-enable (3), the direct-mode
+  vector (11:4), direct mode (12), and the SINT (19:16). A count write with auto-enable set and a nonzero count enables
+  the timer. An enabled timer with a nonzero count is due at its count, a reference time, if it is one-shot, or at
+  the reference time of the write plus its count if it is periodic, as in `hv1`.
+
+#### Messages and events
+
+```mermaid
+sequenceDiagram
+    participant V as VMM
+    participant H as hv
+    participant C as Child VP
+    V->>H: PostMessageDirect(VP, SINT, message), between the VP's dispatches
+    H->>H: walk the child's tables to the message page, read the SINT's slot header
+    alt the slot is free
+        H->>H: store the payload, then compare-exchange the header from free to the message's
+        H->>H: the SINT's vector into the vLAPIC, edge-triggered, unless polling
+        H->>V: success
+    else the slot holds a message
+        H->>H: compare-exchange the header to set message-pending
+        H->>V: OBJECT_IN_USE, and the VMM sets the SINT in DeliverabilityNotifications
+    end
+    C->>C: the handler takes the message, frees the slot, and seeing message-pending, writes EOM
+    C->>H: WRMSR to EOM
+    H->>H: the SINT is in DeliverabilityNotifications and its slot is free: clear its bit
+    H->>V: the dispatch ends with SYNIC_SINT_DELIVERABLE, and the VMM posts again
+```
+
+- **Posting from the VP's thread.** `virt_mshv` queues each VP's messages, and the VP's own thread posts them
+  between dispatches. So `PostMessageDirect` needs an idle VP, and fails with `INVALID_VP_STATE` otherwise. The
+  target VP can't touch its slot meanwhile.
+- **Deliverability.** When a post fails with `OBJECT_IN_USE`, the VMM sets the SINT's bit in
+  `DeliverabilityNotifications` ([question 5](#the-synics-design-questions)). At the guest's `EOM`, and before an
+  entry, hv checks those SINTs' slots. If any is free, hv clears its bits and ends the dispatch with
+  `SYNIC_SINT_DELIVERABLE`, naming them. Until then, each of those SINTs' slots is the VMM's: hv posts no timer
+  message into it, and the timer's message stays pending, as `hv1`'s pending SINTs hold timers back. So a periodic
+  timer that shares the SINT can't refill the slot at each `EOM` and starve the VMM's queue. The register's other
+  bits, which the TLFS uses for NMI and interrupt windows, take only 0: the run page's window serves those.
+- **The slot's header.** Its first 8 bytes are the message type (4 bytes, 0 for a free slot), the payload's size,
+  the flags, whose bit 0 is message-pending, and 2 reserved bytes. hv stores the payload first and the header last,
+  through a compare-exchange from the free header it read, and sets message-pending through a compare-exchange too
+  ([question 6](#the-synics-design-questions)). So a guest that frees the slot meanwhile, from another VP, never has
+  its write undone: hv reads the slot again. It does so a bounded number of times, since another VP can keep changing
+  a free slot's flags so that every compare-exchange fails, and an endless retry would hold the CPU, and under
+  `shootdown::withheld` the unmaps that wait for its ack. Once the budget runs out, the slot counts as full: a root
+  post fails with `OBJECT_IN_USE`, so the VMM asks for deliverability, which hv answers before the next entry if the
+  slot reads free, and a timer's message stays pending. The cost of a guest that fights its own slot falls on it.
+- **Events.** `SignalEventDirect` sets the flag with a 1-byte atomic OR on the event flags page, at the SINT's 256
+  bytes. If the flag was clear and the SINT is unmasked and doesn't poll, the SINT's vector goes into the vLAPIC as
+  `AssertInterrupt`'s does, with the same kick of a running VP. It works in any VP state, since the guest clears
+  flags with atomic operations of its own.
+- **Reaching the pages** ([question 14](#the-synics-design-questions)). Each write walks the child's nested tables
+  under `shootdown::withheld`, as the flush reads its input page, and takes the page only where the tables map it
+  writable, write-back, to the root's RAM. Each write completes within the call or the step that walked, so no
+  frame outlives its walk, and nothing waits for a settle as fast path 6's lazy EOI does. A page that the VMM
+  unmapped since the enable fails the root call with `INVALID_SYNIC_STATE`, and leaves a timer's message pending.
+- **Keeping the tables during a walk** ([question 16](#the-synics-design-questions)). `shootdown::withheld` keeps
+  only the tables of the partition that the CPU publishes, and two of the writers don't publish the child. The
+  dispatch's hold (`latch::latch_hold`) comes before `child::run` publishes the partition (`host.refresh`), and a VP
+  that stays asleep never reaches `child::run`. So the hold only decides which timers are due, and where one has a
+  message to post, the dispatch publishes the partition as `host.refresh` does and posts before it commits either
+  the entry or the sleep, so that a polling SINT's slot fills while its VP sleeps too. A post that raises an
+  unmasked SINT's vector wakes a halted VP; one into a polling SINT, or that finds the slot full, leaves it asleep.
+  The root calls run on a CPU that publishes the root or another partition, so they take the lock that serializes
+  every partition and memory hypercall in v0, which an unmap holds until its shootdown is acked.
+
+#### The timers
+
+- **Each VP's own.** A VP's four timers, with their configs, counts, due times, and pending messages, are its VP
+  state. Only that VP's steps, and the VMM's calls on it while it's idle, read or change them (T6).
+- **Expiry.** hv expires a VP's due timers where it expires the vLAPIC's timer: in the dispatch's hold before each
+  entry, and as it decides whether a halted VP wakes ([vLAPIC](vlapic.md#the-timer)). It takes reference time from
+  the host's TSC as fast path 4 does. A due timer in direct mode puts its vector into the vLAPIC, edge-triggered.
+  Otherwise hv posts `HvMessageTypeTimerExpired` (`8000_0010h`) into its SINT's slot, once the dispatch has
+  published the partition ([above](#messages-and-events)): the timer's index, the due time as the expiration time,
+  and the current reference time as the delivery time. Where the SINT is masked, its slot holds a message, or the
+  VMM waits for that slot, the message stays pending, and hv retries at the guest's `EOM`, at a write that unmasks
+  the SINT, and at each expiry. A full slot also gets its message-pending flag, so that the guest writes `EOM`.
+- **Re-arming.** A one-shot timer disables itself once it delivers. A periodic one becomes due again at the
+  reference time of the delivery plus its count, as in `hv1` ([question 12](#the-synics-design-questions)).
+- **The deadline.** The run page's deadline becomes the earliest of the vLAPIC's deadline and the VP's timers' due
+  times, in the root's TSC ([ABI](../abi.md#the-run-page)). A due time converts to the first root TSC value at which
+  reference time reaches it, so the conversion rounds up, and `hvdrv`'s timer never fires before the timer is due.
+  A timer whose message is pending adds nothing: hv retries it at the events above. The vLAPIC's rule for an earlier
+  deadline covers the timers too: a count or config write that makes a timer due sooner than the run page's armed
+  value ends the run, **interrupted**, so that `hvdrv` re-arms. `hvdrv` doesn't change.
+
+#### The model
+
+hv-spec gets the fast path as it got fast paths 3 to 5, and as fast path 6 proposes:
+- **Its MSRs.** `fast_path::msrs(7)` is an opaque `synic_msrs()`, as `mtrr_msrs()` is for fast path 5.
+- **The VP's model state** gains the SynIC: `SCONTROL`, `SIMP`, `SIEFP`, the 16 SINTs, the four timers with their
+  due times and pending messages, and `DeliverabilityNotifications`. A new VP's state is the reset state above.
+- **The MSRs.** Each access is an `Exit::Msr`, whose host TSC already gives the reference time that a count write
+  and `EOM`'s retry take. Its read is `msr_read`, and its write `msr_written` or `msr_refused`, with the page
+  enables' checks as `synic_page_mapped`, as `tsc_page_mapped` is for the reference TSC page.
+- **The pages.** hv-spec names hv's stores: the payload's 8-byte stores, then the header's compare-exchange; the
+  message-pending compare-exchange; and the flag's 1-byte OR. The model's state doesn't hold the pages. What hv
+  reads there, a slot's header or a flag byte's old value, is an input to the step, as lazy EOI's bit is, so the
+  model assumes nothing about guest memory.
+- **The steps.** `expire` at an entry or a halt decision, with the host's TSC as input, whose posts precede the
+  entry or the sleep, so a VP that stays asleep gets them too; `eom`, which can end the run with the deliverable
+  exit; and the root calls' `post_message_direct` and `signal_event_direct`. A vector that any of them raises enters
+  the vLAPIC through hv-vlapic's `receive`, edge-triggered, as `AssertInterrupt`'s does.
+- **The deadline.** The run page's deadline is the earliest of the two, and the earlier-deadline rule reads it.
+- **The registers and the state type** join the register calls' and the state calls' models, with the WRMSR checks.
+  A timer register's set reschedules as the guest's write does; the state type's set restores the due time as given.
+
+#### What hv proves
+
+- **T1 and T10.** hv writes the message and event flags pages only through the child's own nested mappings,
+  writable and write-back, to the root's RAM, each found by a walk under `shootdown::withheld` within the step that
+  writes. Each walk runs where the CPU publishes the child, or under the lock that unmaps take, so no unmap frees the
+  tables or hands back the frame before the write ends, and the proof carries that as the walk's precondition. So it
+  reaches only frames that the child owns or shares with the root. Trusted primitives log each store,
+  compare-exchange, and OR in ghost evidence, as the pages' 8-byte store does.
+- **T5.** A root call names one VP of the partition, and every SINT or timer vector goes into that VP's own
+  vLAPIC, so no interrupt reaches another partition.
+- **T6.** Each VP's SynIC and timers are its own: no step of one VP reads or writes another's. hv's choices depend
+  on the VP's view, on reference time, and on the pages' bytes, which are the child's own memory.
+- **T7.** Each MSR's answer, the register and state calls, the root calls, `expire`, `eom`, and the deadline refine
+  hv-spec. `SetMsrPolicy` takes fast path 7's MSRs all or none, and only in stage B.
+- **The wider word.** hv-vp's policy proofs (`policy::bits`, `bit_holds`, `policy_holds`) carry over to two words,
+  so `covered` still answers exactly the policy's MSRs.
+- **At rlimit 10.** hv-vp proves the run's code against these steps.
+
+#### The PRs
+
+As for fast paths 5 and 6:
+1. This design.
+2. **The wider word.** hv-vp's policy word, the directory, and the dispatch glue take two `u64` words, with no
+   change of behavior.
+3. **The ABI.** hv-abi gets bit 7, its 29 MSRs, `needs_apic`, the register names, the root calls' codes and
+   layouts, the state type, the exit message, and the status, with their hv-abi-verus mirrors. hv-spec gets
+   `synic_msrs()` and `SetMsrPolicy`'s check, and `docs/abi.md` gets them all. Discovery's bit stays clear.
+4. **The model.** The SynIC's state, its MSRs, `expire`, `eom`, the root calls, the deadline, and their T6 and T7
+   lemmas.
+5. **The SynIC's MSRs and registers in the run,** with the pages' enable checks, proved against the model, switched
+   off.
+6. **The pages:** the slot's and the flag's trusted primitives, the root calls under the v0 lock, and the
+   deliverability exit.
+7. **The timers:** expiry, their messages after the dispatch publishes the partition, direct mode, the deadline, and
+   the state type.
+8. **On.** Discovery reports bit 7 ([question 13](#the-synics-design-questions)).
+9. **Tests** ([question 15](#the-synics-design-questions)): a root-payloads case for what Linux doesn't reach: a full
+   slot, a masked or polling SINT, deliverability, an unmapped page, and each root call on an idle and on a running
+   VP.
+10. **The fork's opt-in.** OpenVMM's `virt_hv` opts a stage B HV#1 child into fast path 7 where discovery reports
+    it. Its SynIC then posts and signals through the root calls, as `virt_mshv`'s does, and it saves and restores
+    the registers and the state type rather than `hv1`'s copy. This pins the fork in hv. `child-linux-hv1-stageb`
+    and `child-azurelinux-stageb` then check the timers and VMBus against their forwarded runs. Linux's minimal
+    init measures a forwarded MSR's cost with `SCONTROL` ([Linux images](../linux-images.md)), which hv then
+    answers, so it moves to another MSR that the VMM answers.
+11. **Performance:** the firmware's timer tick, as [performance](../perf.md#results) plans with #2108.
+
+#### Interactions with fast path 6
+
+- **The bit.** Fast path 6 takes bit 6 if its ABI PR lands first, and this one the next; its question 11 can shift
+  both.
+- **The word.** Fast path 6 fits in the `u64`, so it doesn't wait for the widening, and the widening doesn't wait
+  for it.
+- **Lazy EOI.** The SINTs' and direct timers' vectors are edge-triggered, so lazy EOI can arm on them. The vector
+  of a SINT that the guest marks auto-EOI enters the ISR all the same ([question 8](#the-synics-design-questions)).
+- **Shared answers.** Where both fast paths face the same choice, this design follows fast path 6's answer: how a
+  run reaches a guest page (its question 8, this one's 14), and where discovery's bit goes (its 12, this one's 13).
+  Fast path 6 asks whether its value is a register or a state type (its 6). Here the TLFS names the SynIC's values
+  as registers, and [state](#the-opt-in) already puts the timers' state in a state type.
+- **The tests.** Fast path 6 has no forwarded path in stage B to compare with (its question 10). This one does:
+  `hv1` serves the SynIC in stage B today, so the Linux children run with and without the opt-in.
+
+#### The SynIC's design questions
+
+Each question lists options, with a recommendation; the owner decides.
+1. **The bit.** (a) Whichever of #2405's and #2406's ABI PRs lands first takes bit 6, and the other bit 7, as fast
+   path 6's text says. (b) Fix the order now: 6 for #2405 and 7 for this, so this ABI PR waits for #2405's.
+   *Recommended: (a).* The list only grows at its end, and neither fast path needs the other. It depends on fast
+   path 6's question 11: a second bit for lazy EOI comes before this one's if it lands first.
+2. **The wider word.** (a) Two `u64` words, up to 128 MSRs, each an `AtomicU64` in the directory. (b) One `u128`,
+   which vstd has no atomic for. (c) One bit per fast path, plus v0's 17 MSRs, since a policy holds each fast path
+   whole. *Recommended: (a).* Its proofs follow the one word's, bit for bit. (c) would never need widening again,
+   but changes `covered`'s proof and the policy's meaning.
+3. **`PostMessageDirect`'s VP.** (a) An idle VP only, as `virt_mshv` posts from the VP's own thread. (b) Any VP,
+   under the VP's lock, with a kick of a running one. *Recommended: (a).* The guest's handler can't race with the
+   post, and the VMM already posts between dispatches.
+4. **The status for a disabled SynIC.** (a) Add the TLFS's `INVALID_SYNIC_STATE` (`0018h`) to hv's statuses, which
+   `virt_mshv` expects, and tolerates from `SignalEventDirect`. (b) Reuse `INVALID_VP_STATE`. (c) For
+   `SignalEventDirect`, succeed with 0, as `hv1`'s does. *Recommended: (a),* for both calls.
+5. **Deliverability.** (a) `DeliverabilityNotifications`' SINT bits and the `SYNIC_SINT_DELIVERABLE` exit, as
+   `virt_mshv` uses them. (b) Forward `EOM` to the VMM, which splits the fast path's MSRs and costs an exit per
+   `EOM`. (c) The VMM retries before each dispatch. *Recommended: (a).* (c) spins while the guest keeps a slot full.
+6. **The slot's writes.** (a) The header through compare-exchanges, as above. (b) Plain stores, as `hv1` does.
+   *Recommended: (a).* `hv1`'s read-modify-write can set message-pending on a slot that another VP just freed, and
+   so bring back a message that the guest already took. It costs a trusted compare-exchange. With (a), the retries'
+   budget: (i) a few compare-exchanges per write, say 4, enough for an honest guest's free between the read and the
+   write; (ii) one, with a failure taken as a full slot. *Recommended: (i).* (ii) costs a deliverability round trip
+   for each such race.
+7. **What an enable writes.** (a) Nothing. (b) Zeros over the page, as an overlay page starts. *Recommended:
+   (a).* A restore sets `SIMP` and `SIEFP` through the WRMSR's path, and zeros would wipe the pages that the VMM
+   restored with memory. Linux zeroes them itself.
+8. **Auto-EOI.** (a) The vLAPIC gains auto-EOI: the vector is delivered without entering the ISR. (b) No auto-EOI,
+   as in today's forwarded stage B: the bit is kept but has no effect, and the VMM's leaves recommend that the
+   guest not use it (leaf 4000_0004h EAX bit 9, `DEPRECATING_AEOI_RECOMMENDED`). (c) #GP for a SINT write that
+   sets it. *Recommended: (b).* It matches the forwarded reference, and changes neither the vLAPIC nor its model.
+   (a) is a model change for guests that ignore the recommendation; (c) would break them at once.
+9. **The SINTs' other bits.** Reserved bits, the proxy bit (20), and a vector below 16. (a) Keep the value as
+   written, as `hv1` does, with a proxied SINT taken as masked, as `hv1`'s posts do. (b) #GP for a reserved or proxy
+   bit, and for an unmasked vector below 16. *Recommended: (a),* the forwarded path's behavior.
+10. **Fast path 4.** (a) `FAST_PATH_NEEDS` lists fast path 4, so a partition with this fast path takes reference
+    time from hv too. (b) A platform condition only: discovery reports bit 7 only with bit 4. *Recommended: (b).*
+    The VMM's reference time is hv's formula on the same TSC and offset, so the clocks agree either way.
+11. **The state type.** (a) Number 3, hv's next, in hv's own layout, with each timer's due time. (b) Number 4, the
+    TLFS's `SYNTHETIC_TIMERS`, in the TLFS's layout, which has no due time, so a restore restarts an armed periodic
+    timer's interval. *Recommended: (a).* hv's types already differ from the TLFS's (`APIC` is 2, not 0), and the
+    restore stays exact. If fast path 6's question 6 takes a state type, the two take 3 and 4 in their ABI PRs'
+    order.
+12. **A periodic timer's next due time.** (a) The delivery's reference time plus the count, as in `hv1`. (b) The due
+    time plus the count, skipping missed periods. *Recommended: (a),* which the forwarded tests compare with.
+13. **Where discovery's bit goes.** (a) As for fast path 5: on, then the tests and the opt-in. (b) Last, as #2406
+    lists it, behind a switch for tests only. *Recommended:* fast path 6's answer to its question 12, which
+    recommends (a).
+14. **Reaching the pages.** (a) A walk under `shootdown::withheld` at each write. (b) The frames found at the
+    enable, dropped by the unmap protocol. *Recommended: (a),* as fast path 6's question 8 recommends, but simpler:
+    nothing outlives the step. If the owner takes (d) there, this one's (b) follows.
+15. **The tests' reference.** (a) The Linux children, stage B, with and without the opt-in, plus the root-payloads
+    case. (b) The root-payloads case alone, as fast path 6's question 10 recommends for it. *Recommended: (a),*
+    since `hv1` gives a forwarded reference here.
+16. **Keeping the tables during a walk.** For the timers' posts: (a) decide in the hold, then publish the partition
+    and post before the entry or the sleep commits; (b) publish the child before the hold, which reorders the
+    verified dispatch; (c) take the v0 lock at each post. For the root calls: (i) the v0 lock; (ii) a new `shootdown`
+    primitive that makes the calling CPU ack the child's unmaps for the walk's span. *Recommended: (a) and (i).* (a)
+    publishes only when a timer has a message to post, and posts where fast path 6 arms when the VP enters; (i)
+    reuses the unmap's own serialization, which the planned per-partition mapping locks narrow later. (c) would
+    serialize every timer expiry with every partition hypercall.
 
 ### Verification
 
@@ -682,8 +1009,8 @@ signals its events, through new root calls, as `virt_mshv` does with the Microso
 
 ## Open points
 
-- The designs of the later fast paths: the SynIC's root calls (`hyperv-enlightenments`, step 2).
 - Fast path 6's [design questions](#design-questions), for the owner (#2405).
+- Fast path 7's [design questions](#the-synics-design-questions), for the owner (#2406).
 - The stage B contract between hv and `virt_hv` ([vLAPIC](vlapic.md#open-points)), which the APIC, IPI, and SynIC
   fast paths build on (`vlapic-hv`).
 
