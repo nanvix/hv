@@ -58,7 +58,7 @@ on WHPX (no hv).
 | Word accesses to pages shared with user space (`READ_ONCE` on `immediate_exit`) | `Page` has copies only, no mapped pointer | `kmap_local_page` through bindings, and volatile accesses |
 | C functions that take kernel structs, in our own `extern` blocks | `improper_ctypes` fires (an empty `struct lockdep_map`) | `#[allow(improper_ctypes)]`, as `kernel::bindings` does |
 | A VMCALL that survives #UD (exception table) | No `_ASM_EXTABLE` for `asm!` | None needed: hvdrv calls hv only after discovery finds its signature |
-| MSI-X vectors (stage B's hv-ctl device, M6) | `request_irq` by vector, no `pci_alloc_irq_vectors` | Not needed until M6: bindings |
+| MSI-X vectors (stage B's hv-ctl device, M6) | `request_irq` by vector, no `pci_alloc_irq_vectors` (6.19 adds `alloc_irq_vectors`); no `irq_set_affinity` | `kernel::bindings`: `pci_msix_vec_count`, `pci_alloc_irq_vectors`, `pci_free_irq_vectors`, `irq_set_affinity` ([hvdrv](hvdrv.md#hv-ctl)); `hvdrv` moves to `alloc_irq_vectors` once kernel-hv reaches a kernel that has it |
 
 The misc device itself (`MiscDevice`: `open`, `release`, `mmap`, `ioctl`, `read_iter`,
 `write_iter`, `show_fdinfo`), user copies (`UserSlice`), `ioctl` encodings, mutexes, and page

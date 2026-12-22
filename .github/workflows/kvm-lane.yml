@@ -70,7 +70,7 @@ env:
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke
   # stays while #2130 watches its #DB delivery loop.
-  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux child-linux-hv1-stageb svm-child-linux-hv1-stageb svm-child-azurelinux-stageb smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on children-smt-on svm-children-smt-on
+  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux child-linux-hv1-stageb svm-child-linux-hv1-stageb svm-child-azurelinux-stageb smp-smoke-smt-on smp-smoke-smt-no-level vmx-root-payloads-smt-on svm-root-payloads-smt-on children-smt-on svm-children-smt-on hvctl-raise
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, and wait longer under KVM (kvm-timeout-secs).
   # child-linux-hv1 stays non-blocking while one runner model's slow exits keep its child from
@@ -80,7 +80,7 @@ env:
   # local APIC (vlapic-hv). child-azurelinux, whose UEFI firmware the hosted runners' nesting
   # slows past its watchdog (docs/ci.md), stays out, and so does its stage B twin,
   # child-azurelinux-stageb, whose firmware does the same: a dispatch can name them.
-  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-hv1-stageb children-smt-on' }}
+  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-hv1-stageb children-smt-on hvctl-raise' }}
   # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
   # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144), and so does the
   # Azure Linux child under SVM, svm-child-azurelinux, whose UEFI firmware got through DXE there in

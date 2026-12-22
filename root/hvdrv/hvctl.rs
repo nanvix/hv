@@ -3,12 +3,22 @@
 
 //! hv-ctl's PCI driver (docs/hvdrv.md, "hv-ctl"; docs/architecture/hv-ctl.md): hvdrv binds the
 //! virtual function through which hv interrupts the root, maps its BAR0 where it sits, and turns
-//! on its memory decoding and bus mastering, without which hv keeps every message pending.
+//! on its memory decoding and bus mastering, without which hv keeps every message pending. It
+//! allocates an MSI-X vector for each root CPU, entry k aimed at CPU k, with a handler for each.
 
 use core::ptr;
 
 use kernel::{
-    bindings, c_str, device::Core, devres::Devres, driver, pci, prelude::*, sync::aref::ARef,
+    bindings, c_str, cpu,
+    cpumask::CpumaskVar,
+    device::{Bound, Core, Device},
+    devres::Devres,
+    driver,
+    error::to_result,
+    irq::{self, IrqReturn},
+    pci,
+    prelude::*,
+    sync::aref::ARef,
 };
 
 use crate::hv_abi::hvctl;
@@ -34,13 +44,23 @@ kernel::pci_device_table!(
     )]
 );
 
-/// A bound hv-ctl. Its fields drop in order: BAR0's mapping, then the device's enablement.
+/// A bound hv-ctl. Its fields drop in order: BAR0's mapping, then the rest.
 #[pin_data]
 pub(crate) struct HvCtl {
     /// BAR0, which holds the MSI-X table and the pending bit array.
     #[pin]
     bar: Devres<pci::Bar<BAR0_SIZE>>,
-    enabled: Enabled,
+    live: Live,
+}
+
+/// hv-ctl's interrupts and its enablement, in one value, so that they drop in their fields' order
+/// wherever the probe fails: the handlers, then the vectors that they handle, then the device's
+/// enablement.
+struct Live {
+    /// Entry k's handler, for each entry that has a vector.
+    _handlers: KVec<Pin<KBox<irq::Registration<Entry>>>>,
+    vectors: Vectors,
+    _enabled: Enabled,
 }
 
 impl pci::Driver for HvCtl {
@@ -59,10 +79,20 @@ impl pci::Driver for HvCtl {
             );
             return Err(ENODEV);
         }
+        // Each step's guard undoes it if a later one fails, in the reverse order: the handlers go
+        // before the vectors.
+        let enabled = Enabled::new(pdev)?;
+        let vectors = Vectors::new(pdev)?;
+        let handlers = vectors.handle(pdev)?;
+        let live = Live {
+            _handlers: handlers,
+            vectors,
+            _enabled: enabled,
+        };
         let this = KBox::try_pin_init(
             try_pin_init!(Self {
-                enabled: Enabled::new(pdev)?,
                 bar <- pdev.iomap_region_sized::<BAR0_SIZE>(0, c_str!("hvdrv")),
+                live,
             }),
             GFP_KERNEL,
         )?;
@@ -71,11 +101,104 @@ impl pci::Driver for HvCtl {
             "hv-ctl: BAR0 at {:#x}, memory decoding and bus mastering on\n",
             pdev.resource_start(0)?,
         );
+        dev_info!(
+            pdev.as_ref(),
+            "hv-ctl: {} MSI-X vectors, entry k aimed at CPU k\n",
+            this.live.vectors.count,
+        );
         Ok(this)
     }
 }
 
-/// hv-ctl's memory decoding and bus mastering, which dropping turns off.
+/// Entry k's handler.
+struct Entry {}
+
+impl irq::Handler for Entry {
+    fn handle(&self, _device: &Device<Bound>) -> IrqReturn {
+        IrqReturn::Handled
+    }
+}
+
+/// hv-ctl's MSI-X vectors: one for each of the first `count` entries, as many as the table has or
+/// Linux has CPU IDs, if fewer. Dropping frees them, which the handlers must be gone for.
+struct Vectors {
+    pdev: ARef<pci::Device>,
+    count: u32,
+}
+
+impl Vectors {
+    /// Allocates the vectors, without Linux's affinity management, so that Linux moves a vector
+    /// to another CPU, rather than shuts it down, when its CPU goes offline (hv-ctl.md,
+    /// "Delivery").
+    fn new(pdev: &pci::Device<Core>) -> Result<Self> {
+        // SAFETY: `pdev` is valid, and bound to this driver while it probes.
+        let entries = unsafe { bindings::pci_msix_vec_count(raw(pdev)) };
+        to_result(entries)?;
+        let count = entries.unsigned_abs().min(cpu::nr_cpu_ids());
+        if count < cpu::nr_cpu_ids() {
+            dev_warn!(
+                pdev.as_ref(),
+                "hv-ctl has {count} MSI-X entries, for {} CPU IDs\n",
+                cpu::nr_cpu_ids(),
+            );
+        }
+        // SAFETY: As above. `drop` frees the vectors, once.
+        let allocated = unsafe {
+            bindings::pci_alloc_irq_vectors(raw(pdev), count, count, bindings::PCI_IRQ_MSIX)
+        };
+        to_result(allocated)?;
+        Ok(Self {
+            pdev: pdev.into(),
+            count,
+        })
+    }
+
+    /// Aims each entry's vector at its CPU, and requests its handler.
+    fn handle(
+        &self,
+        pdev: &pci::Device<Core>,
+    ) -> Result<KVec<Pin<KBox<irq::Registration<Entry>>>>> {
+        let mut handlers = KVec::with_capacity(self.count as usize, GFP_KERNEL)?;
+        for k in 0..self.count {
+            // Before the vector starts, so that its first message goes to CPU k too.
+            aim(pdev, k)?;
+            let handler = pdev.request_irq(
+                k,
+                irq::Flags::TRIGGER_NONE,
+                c_str!("hvdrv"),
+                try_init!(Entry {}),
+            )?;
+            handlers.push(KBox::pin_init(handler, GFP_KERNEL)?, GFP_KERNEL)?;
+        }
+        Ok(handlers)
+    }
+}
+
+impl Drop for Vectors {
+    fn drop(&mut self) {
+        // SAFETY: `new` allocated the vectors, which this frees once, after their handlers.
+        unsafe { bindings::pci_free_irq_vectors(raw(&self.pdev)) };
+    }
+}
+
+/// Aims entry `k`'s vector at CPU `k`. Linux keeps the vector where it is if the CPU is offline,
+/// and the handler doesn't depend on its CPU, so that only warns.
+fn aim(pdev: &pci::Device<Core>, k: u32) -> Result {
+    let irq = pdev.irq_vector(k)?.irq();
+    let mut cpus = CpumaskVar::new_zero(GFP_KERNEL)?;
+    cpus.set(cpu::CpuId::from_u32(k).ok_or(EINVAL)?);
+    // SAFETY: `irq` is this driver's vector, and `cpus` is a valid mask, which Linux copies.
+    let aimed = unsafe { bindings::irq_set_affinity(irq, cpus.as_raw()) };
+    if let Err(e) = to_result(aimed) {
+        dev_warn!(
+            pdev.as_ref(),
+            "hv-ctl can't aim entry {k} at CPU {k}: {e:?}\n"
+        );
+    }
+    Ok(())
+}
+
+/// hv-ctl's memory decoding and bus mastering. Dropping disables the device, which turns bus mastering\n/// off; Linux leaves memory decoding on.
 struct Enabled(ARef<pci::Device>);
 
 impl Enabled {

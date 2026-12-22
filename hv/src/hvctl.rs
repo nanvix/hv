@@ -118,9 +118,26 @@ pub fn install(frames: Frames, cpus: usize) {
         }
     };
     let device = Device::new(frames.ecam, frames.window, entries);
+    #[cfg(feature = "test-hvctl")]
+    let device = raise_all(device, entries);
     let mut guard = DEVICE.lock();
     *guard.get_mut() = Some(device);
     guard.unlock();
+}
+
+/// With test-hvctl, raises each of `device`'s `entries` once, at reset, where every entry is
+/// masked: each waits in the PBA until the root's driver unmasks it, and then goes to the CPU that
+/// the driver aims it at (tests/scenarios/hvctl-raise.toml). It needs no root vCPU, since nothing
+/// is sent.
+#[cfg(feature = "test-hvctl")]
+fn raise_all(mut device: Device, entries: u16) -> Device {
+    if let Some(none) = RootCpus::new(&[]) {
+        for k in 0..entries {
+            device.raise(k, &none, &mut Ipis);
+        }
+    }
+    info!("test-hvctl: hv raised hv-ctl's {entries} entries");
+    device
 }
 
 /// Serves `exit`, the root vCPU's exit from `block` under backend `K`, if it's an access to the
