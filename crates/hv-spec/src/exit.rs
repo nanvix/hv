@@ -41,7 +41,7 @@ use crate::abi::apic::{
     with_vlapic_regs, written_regs,
 };
 #[cfg(verus_only)]
-use crate::abi::{field, long_mode, reg, reg_value, segment, table};
+use crate::abi::{field, long_mode, past_vmcall, reg, reg_value, segment, table};
 use crate::prim::*;
 #[cfg(verus_only)]
 use crate::state::*;
@@ -1256,15 +1256,92 @@ pub open spec fn cpuid_view(s: State, v: VpRef) -> spec_fn(nat, nat) -> (nat, na
     |leaf: nat, subleaf: nat| cpuid_result(s, v, leaf, subleaf)
 }
 
-/// A child VP's state as hv saves it when the VP's CPU returns to the root after `exit`, which the
-/// VMCS reports with `info`. An event whose delivery the exit interrupted (`info`'s IDT-vectoring
-/// information) becomes the VP's pending interruption, which hv delivers again at the VP's next
-/// entry, so the event isn't lost and the VMM sees it. hv completes a HLT: RIP past the
-/// instruction, whose length `info` reports, and no STI blocking, so the VP doesn't execute it
-/// again when the VMM dispatches it after a wakeup (§4.6). world-switch defines it.
+/// The TLFS pending-interruption value (hv-abi's `PendingInterruption`) of the event whose
+/// delivery the exit that `info` reports cut short, or 0 if none. `info`'s IDT-vectoring
+/// information (Intel SDM Vol. 3C, "Information for VM Exits During Event Delivery") holds it: bit
+/// 31 set, the vector in bits 7:0, the interruption type in bits 10:8, which the TLFS value holds
+/// in bits 3:1, and an error code (`idt_vectoring_error_code`) if bit 11 is set. hv delivers the
+/// event again as it decodes it (hv-vmx's `exits::event`, hv-vp's `vps::regs::spec::interruption`):
+/// an external interrupt (type 0) with its vector, an NMI (type 2) as vector 2, a hardware
+/// exception (type 3) with its vector and error code, and a software interrupt (type 4) or
+/// exception (type 5 for INT1's vector 1, and 6 for the others) with its vector and the
+/// instruction's length, which the exit reports, or 0 if that doesn't fit bits 8:5. Types 1 and
+/// 7, which the information doesn't use, stand for no event.
+pub open spec fn cut_short(info: ExitInfo) -> int {
+    use hv_abi_verus::register::pending_interruption as pending;
+    let v = info.idt_vectoring_info;
+    let vector = field(v, 0, 0x100) as int;
+    let kind = field(v, 8, 8);
+    let code = field(info.idt_vectoring_error_code, 0, 0x1_0000_0000) as int;
+    if field(v, 31, 2) == 0 || kind == 1 || kind == 7 {
+        0
+    } else if kind == pending::EXTERNAL_INTERRUPT as nat {
+        1 + 0x1_0000 * vector
+    } else if kind == pending::NMI as nat {
+        1 + 2 * pending::NMI as int + 0x1_0000 * NMI_VECTOR as int
+    } else if kind == pending::EXCEPTION as nat {
+        let error = if field(v, 11, 2) == 1 {
+            0x10 + 0x1_0000_0000 * code
+        } else {
+            0
+        };
+        1 + 2 * pending::EXCEPTION as int + 0x1_0000 * vector + error
+    } else {
+        let len = if info.instruction_length <= 15 {
+            info.instruction_length as int
+        } else {
+            0
+        };
+        let soft = if kind == pending::SOFTWARE_INTERRUPT as nat {
+            pending::SOFTWARE_INTERRUPT
+        } else if vector == 1 {
+            pending::PRIVILEGED_SOFTWARE_EXCEPTION
+        } else {
+            pending::SOFTWARE_EXCEPTION
+        };
+        1 + 2 * soft as int + 0x20 * len + 0x1_0000 * vector
+    }
+}
+
+/// A child VP's registers as hv saves them when the VP's CPU returns to the root after `exit`,
+/// which the VMCS reports with `info`, from `regs`, those that the VP ran to the exit with:
+/// - an event whose delivery the exit cut short (`cut_short`) becomes the VP's pending
+///   interruption, which hv delivers again at the VP's next entry, so the event isn't lost and the
+///   VMM sees it. Its PIC origin, hv's own register, which a child's VP holds
+///   (`child_init_state`), stays the PIC's only if the pending interruption was the PIC's, and
+///   the exit cut that same interruption short; otherwise it's clear (hv-vp's `child::Pic`);
+/// - hv completes a HLT as it completes every instruction that it emulates (`abi::past_vmcall`):
+///   RIP past the instruction, whose length `info` reports, no blocking by STI or MOV SS, RFLAGS.RF
+///   clear, and the single step that it raises pending, so the VP doesn't execute it again when the
+///   VMM dispatches it after a wakeup (§4.6).
+///
+/// hv-vp's `switch::stage_b::hlt` proves that hv's completion of a HLT (`root::complete`) saves it
+/// so, for an exit that cut no delivery short; the cut-short case is the run's refinement's
+/// (#2231).
 #[verifier::opaque]
 pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(Exit, Regs, ExitInfo) -> Regs>()(exit, regs, info)
+    let pending = reg(register_name::PENDING_INTERRUPTION);
+    let origin = reg(register_name::PENDING_INTERRUPTION_ORIGIN);
+    let c = cut_short(info);
+    let kept = if c == 0 {
+        regs
+    } else if regs.contains_key(origin) {
+        regs.insert(pending, c).insert(
+            origin,
+            if reg_value(regs, origin) == 1 && reg_value(regs, pending) == c {
+                1
+            } else {
+                0
+            },
+        )
+    } else {
+        regs.insert(pending, c)
+    };
+    if exit is Hlt {
+        past_vmcall(kept, info.instruction_length)
+    } else {
+        kept
+    }
 }
 
 /// The child VP on `cpu` stops, and the CPU returns to its root VP, which resumes from
