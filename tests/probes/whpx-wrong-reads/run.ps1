@@ -6,13 +6,15 @@
 # max,+svm,+npt), with QEMU found as xtask finds it ($HV_QEMU_DIR, else tools/versions.toml's pin).
 # Each run gets a directory under the clone's target\wrong-reads, with COM1's log (serial.log) and
 # QEMU's command line. The probe looks for the failure that docs/testing.md's "Wrong reads under
-# nested WHPX" describes. -Inject has it show what it reports: a transient mismatch and an exception.
-# Usage: .\run.ps1 [-Accel whpx|tcg] [-Minutes <n>] [-Inject] [-NoBuild]
+# nested WHPX" describes. -Inject has it show what it reports: a transient mismatch, an exception,
+# and an L2 exit. -L1Only runs no L2, which tells whether the wrong reads need nested SVM.
+# Usage: .\run.ps1 [-Accel whpx|tcg] [-Minutes <n>] [-Inject] [-L1Only] [-NoBuild]
 [CmdletBinding()]
 param(
     [ValidateSet('whpx', 'tcg')] [string]$Accel = 'whpx',
     [double]$Minutes = 60,
     [switch]$Inject,
+    [switch]$L1Only,
     [switch]$NoBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -34,7 +36,7 @@ $elf = Join-Path $PSScriptRoot 'target\x86_64-unknown-none\release\whpx-wrong-re
 $run = Join-Path $repo ('target\wrong-reads\' + (Get-Date -Format 'yyyyMMdd-HHmmss') + "-$Accel")
 New-Item -ItemType Directory -Force $run | Out-Null
 $seconds = [int][math]::Ceiling($Minutes * 60)
-$cmdline = "seconds=$seconds cpus=4" + $(if ($Inject) { ' inject' } else { '' })
+$cmdline = "seconds=$seconds cpus=4" + $(if ($Inject) { ' inject' }) + $(if ($L1Only) { ' l1-only' })
 $cpu = if ($Accel -eq 'whpx') { 'host' } else { 'max,+svm,+npt' }
 # xtask's machine for an SVM scenario of 4 CPUs and 4 GiB, with the probe as its kernel and COM2 unused.
 $qemuArgs = @(
@@ -68,6 +70,7 @@ if ($Inject) {
     # run is never clean, so it passes if it's complete and ended with 35.
     $at = $lines -match '^wrr: inject cpu=1: .* at 0x' -replace '^.* at (0x[0-9a-f]+).*$', '$1'
     $wanted = @("^wrr: mismatch .* at=$at .* wrong=copy ", '^wrr: exception cpu=1 vector=6 ', '^wrr: inject cpu=1: done$')
+    if (-not $L1Only) { $wanted += '^wrr: l2-exit cpu=2 code=0x46 ', '^wrr: inject cpu=2: done$' }
     $missing = @($wanted | Where-Object { -not ($lines -match $_) })
     'self-test: ' + $(if ($missing) { "incomplete: no line in the log like $($missing -join ', or like ')" } else { 'complete' })
     if ($missing) { $status = [math]::Max($status, 1) } elseif ($code -eq 35) { $status = 0 }

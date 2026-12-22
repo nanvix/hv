@@ -10,7 +10,8 @@ use core::hint::spin_loop;
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
-use crate::time;
+use crate::l2::{self, Message};
+use crate::{svm, time};
 
 const COM1: u16 = 0x3f8;
 const LINE_STATUS: u16 = COM1 + 5;
@@ -45,8 +46,12 @@ fn take() {
     }
 }
 
-/// Prints `args` and a newline, as one line.
+/// Prints `args` and a newline, as one line. L2 has L1 print them, as its own port accesses exit to
+/// L1, which could then wait for good for the lock that L2 holds.
 pub fn line(args: fmt::Arguments) {
+    if svm::l2_cpu().is_some() {
+        return l2::vmmcall(&Message::Line(args));
+    }
     take();
     let _ = Com1.write_fmt(args);
     let _ = Com1.write_str("\n");
@@ -57,6 +62,9 @@ pub fn line(args: fmt::Arguments) {
 /// for a line under way, as the CPU that prints it may be stuck, and then keeps COM1, so no other
 /// CPU's line can start after it and be cut short when QEMU exits.
 pub fn last(args: fmt::Arguments, clean: bool) -> ! {
+    while svm::l2_cpu().is_some() {
+        l2::vmmcall(&Message::Last(args, clean));
+    }
     let end = time::rdtsc() + time::ms(1000);
     while HOLDER.compare_exchange(0, LAST, Acquire, Relaxed).is_err() && time::rdtsc() < end {
         spin_loop();

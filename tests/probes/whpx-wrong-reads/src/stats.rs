@@ -22,18 +22,21 @@ const STOP_MS: u64 = 30_000;
 pub struct Stats {
     /// Rounds of its checks.
     pub passes: AtomicU64,
+    /// Its L2's VMMCALLs: each ends a round, or has L1 print a line.
+    pub exits: AtomicU64,
     /// The words that its checks compared.
     pub words: AtomicU64,
     /// The words that read wrong and then right, and those that still differed.
     pub transient: AtomicU64,
     pub lasting: AtomicU64,
-    /// The exceptions that it took.
+    /// The exceptions that it took, and its L2's other exits.
     pub exceptions: AtomicU64,
 }
 
 pub static STATS: [Stats; MAX_CPUS] = [const {
     Stats {
         passes: AtomicU64::new(0),
+        exits: AtomicU64::new(0),
         words: AtomicU64::new(0),
         transient: AtomicU64::new(0),
         lasting: AtomicU64::new(0),
@@ -113,9 +116,10 @@ impl fmt::Display for Totals {
         };
         let (words, transient) = (sum(|s| &s.words), sum(|s| &s.transient));
         let (lasting, exceptions) = (sum(|s| &s.lasting), sum(|s| &s.exceptions));
+        write!(f, " exits={} words={words}", sum(|s| &s.exits))?;
         write!(
             f,
-            " words={words} transient={transient} lasting={lasting} exceptions={exceptions}"
+            " transient={transient} lasting={lasting} exceptions={exceptions}"
         )
     }
 }
@@ -138,9 +142,9 @@ pub fn tick(cpu: usize) {
 }
 
 /// Ends the run, on CPU `cpu`, once the other CPUs have stopped, each at its next tick, so all that
-/// they found is in. QEMU exits with 33 if every CPU made a pass, and none found a word that differed
-/// or took an exception, else with 35. CPUs that are yet to stop after STOP_MS, as a stuck one would
-/// be, fail the run too.
+/// they found is in. QEMU exits with 33 if every CPU made a pass, each of which follows a round of its
+/// L2 unless there's none, and no CPU found a word that differed or took an exception, else with 35.
+/// CPUs that are yet to stop after STOP_MS, as a stuck one would be, fail the run too.
 fn finish(cpu: usize) -> ! {
     let others = || RUNNING.load(SeqCst) & !(1 << cpu);
     let wait = time::rdtsc() + time::ms(STOP_MS);

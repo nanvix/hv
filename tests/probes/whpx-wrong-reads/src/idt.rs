@@ -195,6 +195,16 @@ fn exception(vector: usize, frame: *const u64, bytes: RipBytes) -> ! {
     crate::restart(cpu)
 }
 
+/// Reports CPU `cpu`'s L2 exit other than a VMMCALL, such as an exception that L1 intercepts, by
+/// its code, information words and RIP, with the bytes there, which L1's map has too.
+pub fn l2_exit(cpu: usize, [code, info1, info2, rip, _]: [u64; 5]) {
+    let bytes = RipBytes::read(rip);
+    stats::found();
+    STATS[cpu].exceptions.fetch_add(1, Relaxed);
+    say!("wrr: l2-exit cpu={cpu} code={code:#x} info1={info1:#x} info2={info2:#x} rip={rip:#x}");
+    say!("wrr: l2-exit cpu={cpu} {bytes}");
+}
+
 global_asm!(
     r#"
     .section .text.boot, "ax"

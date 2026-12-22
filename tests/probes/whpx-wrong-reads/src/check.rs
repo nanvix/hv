@@ -4,7 +4,8 @@
 //! The check of L1's text: each CPU compares it, word by word, with a copy that the BSP made at
 //! boot. A word that differs is read again, with the value it should hold, at doubling delays until
 //! the two agree: the side that changed back read wrong, and the delays bound how long it did. A
-//! word that still differs after 100 ms counts as lasting, as a write would leave it.
+//! word that still differs after 100 ms counts as lasting, as a write would leave it. L2 makes the
+//! same check through the nested translation, as the hardware walks it.
 
 use core::arch::asm;
 use core::hint::spin_loop;
@@ -12,6 +13,7 @@ use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU8};
 use core::{array, fmt, ptr};
 
+use crate::l2::{self, Message};
 use crate::say;
 use crate::stats::{self, STATS};
 use crate::time::{self, Us};
@@ -23,9 +25,10 @@ pub const SETTLE_MS: u64 = 100;
 
 /// Whether the BSP has made the copy.
 static COPIED: AtomicBool = AtomicBool::new(false);
-/// How far the self-test (`inject`) has got: due, under way, or at its UD2, whose exception brings
-/// CPU 1 back to it. It's 0 if the self-test isn't asked for, or is over.
-pub static INJECT: AtomicU8 = AtomicU8::new(0);
+/// How far each part of the self-test (`inject`) has got, CPU 1's L1's and CPU 2's L2's: due, under
+/// way, or at its UD2, which brings it back to `inject`. It's 0 if the self-test isn't asked for, or
+/// the part is over.
+pub static INJECT: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
 pub const DUE: u8 = 1;
 const UNDER_WAY: u8 = 2;
 const AT_UD2: u8 = 3;
@@ -33,6 +36,13 @@ const AT_UD2: u8 = 3;
 /// wait for, and whether a check has found it flipped.
 const FLIPPED: usize = 64;
 static FLIP_FOUND: AtomicBool = AtomicBool::new(false);
+
+/// Who checks: L1 or L2.
+#[derive(Clone, Copy, PartialEq)]
+pub enum View {
+    L1,
+    L2,
+}
 
 unsafe extern "C" {
     static __text_start: u8;
@@ -143,49 +153,71 @@ fn first_miss(
     None
 }
 
-/// Compares L1's text with its copy once, and reports each word that differs.
-pub fn l1_text(cpu: usize) {
-    let (live, words) = text();
+/// Compares `words` words at `live` with what `want` says they hold, and reports each one that
+/// differs, from `view`.
+fn compare(
+    view: View,
+    cpu: usize,
+    name: &'static str,
+    live: *const u64,
+    want: &dyn Fn(usize) -> u64,
+    words: usize,
+) {
     let mut from = 0;
-    while let Some(miss) = first_miss(live, &copied, from, words) {
+    while let Some(miss) = first_miss(live, want, from, words) {
         stats::found();
         // No wrong read of the text would give exactly the flipped word's complement.
         if miss.index == FLIPPED && miss.want == !miss.read {
             FLIP_FOUND.store(true, Relaxed);
         }
-        let mismatch = settle(cpu, "l1-text", live, &copied, &miss);
+        let mismatch = settle(view, cpu, name, live, want, &miss);
         say!("wrr: mismatch {mismatch}");
         // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
         // time is up: words that differ for good, each re-read for SETTLE_MS, could otherwise put
-        // that off for minutes.
+        // that off for minutes. After L2's line, L1 ticks as at each of L2's exits.
         STATS[cpu]
             .words
             .fetch_add((miss.index + 1 - from) as u64, Relaxed);
         from = miss.index + 1;
-        stats::tick(cpu);
+        if view == View::L1 {
+            stats::tick(cpu);
+        }
     }
-    STATS[cpu].passes.fetch_add(1, Relaxed);
     STATS[cpu].words.fetch_add((words - from) as u64, Relaxed);
 }
 
-/// The self-test that `inject` on the command line asks for, on CPU 1, once, 2 seconds into the run.
-/// It flips a word of the text's copy until another CPU's check finds it, for a second at most, and
-/// for a millisecond more, which that check's re-reads bracket and it reports as the copy's wrong
-/// read. Then it takes a UD2, whose exception is reported, and brings CPU 1 back here to say whether
-/// it did all that. It didn't if no check found the word, or if another exception cut it short. Its
-/// lines tell its findings from the run's own, and run.ps1 checks that the log has both reports.
-pub fn inject(cpu: usize) {
-    let step = INJECT.load(Relaxed);
-    if cpu != 1 || step == 0 || !stats::started() {
+/// Compares L1's text with its copy once, as `view` reads them.
+pub fn l1_text(view: View, cpu: usize) {
+    let (live, words) = text();
+    let name = ["l1-text", "l2-text"][view as usize];
+    compare(view, cpu, name, live, &copied, words);
+    if view == View::L1 {
+        STATS[cpu].passes.fetch_add(1, Relaxed);
+    }
+}
+
+/// The self-test that `inject` on the command line asks for, once, 2 seconds into the run. On CPU 1,
+/// L1 flips a word of the text's copy until another CPU's check finds it, in L1 or in L2, for a
+/// second at most, and for a millisecond more, which that check's re-reads bracket and it reports as
+/// the copy's wrong read. Then it takes a UD2, whose exception is reported. On CPU 2, L2 takes a UD2,
+/// which L1 reports as an exit. Each UD2 brings its CPU's L1 or L2 back here to say whether it did
+/// all that. It didn't if no check found the word, or if another exception cut it short. Its lines
+/// tell its findings from the run's own, and run.ps1 checks that the log has all three reports.
+pub fn inject(view: View, cpu: usize) {
+    let state = &INJECT[view as usize];
+    let step = state.load(Relaxed);
+    if cpu != 1 + view as usize || step == 0 || !stats::started() {
         return;
     }
     let live = text().0.wrapping_add(FLIPPED);
     let (value, target) = (word(live, 0), (COPY as *mut u64).wrapping_add(FLIPPED));
     if step != DUE {
-        // An exception that came during the flip left the word flipped.
-        write(target, value);
-        INJECT.store(0, Relaxed);
-        let outcome = match (step, FLIP_FOUND.load(Relaxed)) {
+        if view == View::L1 {
+            // An exception that came during the flip left the word flipped.
+            write(target, value);
+        }
+        state.store(0, Relaxed);
+        let outcome = match (step, view == View::L2 || FLIP_FOUND.load(Relaxed)) {
             (AT_UD2, true) => "done",
             (AT_UD2, false) => "not done: no check found the flipped word",
             _ => "not done: another exception cut it short",
@@ -193,8 +225,12 @@ pub fn inject(cpu: usize) {
         say!("wrr: inject cpu={cpu}: {outcome}");
         return;
     }
-    INJECT.store(UNDER_WAY, Relaxed);
+    state.store(UNDER_WAY, Relaxed);
     time::wait(time::ms(2000));
+    if view == View::L2 {
+        say!("wrr: inject cpu={cpu}: L2 takes a UD2");
+        ud2(state);
+    }
     say!("wrr: inject cpu={cpu}: flips the copy of the text's word at {live:p}, then takes a UD2");
     write(target, !value);
     let end = time::rdtsc() + time::ms(1000);
@@ -203,16 +239,22 @@ pub fn inject(cpu: usize) {
     }
     time::wait(time::ms(1));
     write(target, value);
-    INJECT.store(AT_UD2, Relaxed);
-    // SAFETY: the UD2's exception starts the CPU's checks again on a fresh stack.
+    ud2(state);
+}
+
+/// Takes the UD2 that ends a part of the self-test, whose `state` it moves on.
+fn ud2(state: &AtomicU8) -> ! {
+    state.store(AT_UD2, Relaxed);
+    // SAFETY: L1's exception, or L2's exit, starts its checks again on a fresh stack.
     unsafe { asm!("ud2", options(noreturn)) };
 }
 
 /// What the re-reads of a word that read otherwise found.
 pub struct Settled {
     /// Which read was wrong: the `live` one if the word came back to the value that it should hold,
-    /// the `copy` one if that value came back to the word's, `both` if they met elsewhere, or none
-    /// yet, `lasting`, if they still differed after SETTLE_MS, as a write would leave them.
+    /// the `copy` one if that value came back to the word's, `both` if they met elsewhere, their
+    /// `translation` if they met only once the TLB was flushed, after SETTLE_MS, or none yet,
+    /// `lasting`, if they still differed then, as a write would leave them.
     wrong: &'static str,
     /// When they last differed, and the last re-read, in ticks after the first read.
     until: u64,
@@ -262,6 +304,7 @@ impl fmt::Display for Mismatch {
 /// should hold again, at doubling delays, until they agree or SETTLE_MS has passed, and counts and
 /// returns what it read.
 fn settle(
+    view: View,
     cpu: usize,
     name: &'static str,
     live: *const u64,
@@ -272,7 +315,7 @@ fn settle(
     let line: [u64; 8] = array::from_fn(|i| word(live, first + i));
     let differ = (0..8).filter(|&i| line[i] != want(first + i)).count();
     let budget = time::ms(SETTLE_MS);
-    let (mut delay, mut until) = (256, 0);
+    let (mut delay, mut until, mut flushed) = (256, 0, false);
     let settled = loop {
         let now = [word(live, miss.index), want(miss.index)];
         let after = time::rdtsc() - miss.at;
@@ -284,9 +327,20 @@ fn settle(
                 delay *= 2;
                 continue;
             }
+            if !flushed {
+                // Unless only its translation was wrong, which the TLB may still hold.
+                flushed = true;
+                match view {
+                    // SAFETY: reloading CR3 with the same value only flushes the TLB.
+                    View::L1 => unsafe { asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _) },
+                    View::L2 => l2::vmmcall(&Message::Flush),
+                }
+                continue;
+            }
         }
         let wrong = match now {
             [read, want] if read != want => "lasting",
+            _ if flushed => "translation",
             [read, _] if read == miss.want => "live",
             [read, _] if read == miss.read => "copy",
             _ => "both",
