@@ -494,8 +494,8 @@ the guest's hypercall page is disabled, is the VMM's to inject, as pending event
 #UD itself.
 
 hv handles CPUID (from the VP's CPUID table), XSETBV, control-register accesses, the MSRs in the policy, external
-interrupts, its own injection windows, VMX instructions (#UD), MONITOR and MWAIT, which the VP's CPUID hides
-under nested VMX and which raise #UD there, and #AC and #DB, which hv intercepts for every child and reflects into
+interrupts, its own injection windows, VMX instructions (#UD), MONITOR and MWAIT, which the VP's CPUID hides and
+which raise #UD, and #AC and #DB, which hv intercepts for every child and reflects into
 it, so that a guest can't hang a CPU in a loop of their deliveries (CVE-2015-5307, CVE-2015-8104), all without an
 exit for the VMM. An intercept that interrupted an event delivery can't be emulated, and OpenVMM treats it as fatal.
 

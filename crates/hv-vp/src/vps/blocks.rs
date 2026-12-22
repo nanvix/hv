@@ -51,6 +51,8 @@ pub open spec fn child_intercepts(forced: Intercepts) -> Intercepts {
         rdpmc: true,
         cr8: true,
         hlt: true,
+        mwait: true,
+        monitor: true,
         exceptions: forced.exceptions | CHILD_EXCEPTIONS,
         ..forced
     }

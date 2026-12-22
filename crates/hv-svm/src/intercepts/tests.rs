@@ -111,9 +111,9 @@ fn nmis_exit_by_their_own_intercept() {
 fn a_childs_vectors_intercept_what_every_child_needs() {
     let child = Vectors::of(NONE.for_child(), true);
     let none = Vectors::of(NONE, true);
-    // INTR, NMI, RDPMC, and HLT; CR8's reads and writes; and #DB, #AC, and #MC.
+    // INTR, NMI, RDPMC, and HLT; CR8's reads and writes; #DB, #AC, and #MC; and MONITOR and MWAIT.
     assert_eq!(child.misc1 ^ none.misc1, word(&[0, 1, 15, 24]));
     assert_eq!(child.cr, word(&[8, 24]));
     assert_eq!(child.exceptions, word(&[1, 17, 18]));
-    assert_eq!(child.misc2, none.misc2);
+    assert_eq!(child.misc2 ^ none.misc2, word(&[10, 11]));
 }
