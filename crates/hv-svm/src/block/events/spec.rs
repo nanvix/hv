@@ -82,10 +82,7 @@ pub open spec fn interrupted(info: u64, insn: Option<Decoded>) -> Option<Injecti
     } else if event_type(info) == EVENT_NMI {
         Some(Injection::Nmi)
     } else if soft(info) {
-        let insn_len = match insn {
-            Some(d) => d.len,
-            None => 0,
-        };
+        let insn_len = soft_len(insn);
         let exception = event_type(info) == EVENT_EXCEPTION;
         Some(Injection::Software { vector, insn_len, exception })
     } else {
@@ -95,6 +92,48 @@ pub open spec fn interrupted(info: u64, insn: Option<Decoded>) -> Option<Injecti
             None
         };
         Some(Injection::Exception { vector, error_code })
+    }
+}
+
+/// The length of the instruction `insn` that raised a software event (`interrupted`), and 0
+/// without one.
+pub open spec fn soft_len(insn: Option<Decoded>) -> u8 {
+    match insn {
+        Some(d) => d.len,
+        None => 0,
+    }
+}
+
+/// EXITINTINFO `info` in VMX's IDT-vectoring format (Intel SDM Vol. 3C §30.2.4), which hv-spec's
+/// exit report holds (`exit::ExitInfo::idt_vectoring_info`): 0 unless V is set, and otherwise V,
+/// the vector, and the interruption type that VMX gives the event that `interrupted` redelivers:
+/// an interrupt (0) or an NMI (2) as itself, a software interrupt (4) as itself, INT3's and INTO's
+/// exceptions as software exceptions (6), and every other TYPE as a hardware exception (3), with
+/// EV as its error-code bit (bit 11). hv-virt's `event::spec::vectored` decodes it back as
+/// `interrupted` decodes `info` (`proofs::lemma_interrupted_vectored`).
+pub open spec fn idt_vectoring(info: u64) -> u32 {
+    let kind: u32 = if event_type(info) == EVENT_INTR {
+        0
+    } else if event_type(info) == EVENT_NMI {
+        2
+    } else if soft(info) {
+        if event_type(info) == EVENT_SOFTWARE_INT {
+            4
+        } else {
+            6
+        }
+    } else {
+        3
+    };
+    let ev: u32 = if kind == 3 && event_ev(info) {
+        0x800
+    } else {
+        0
+    };
+    if !event_valid(info) {
+        0
+    } else {
+        0x8000_0000u32 | ev | (kind << 8u32) | (event_vector(info) as u32)
     }
 }
 
