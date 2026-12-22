@@ -1152,8 +1152,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `exit::handled` leaves it, running, for the exits that the model handles so (`exit::exit`'s fall-through, not
     CPUID, the hypercall page's and reference time's MSRs, or the fast calls, whose steps are their own), and as
     `to_root` leaves it after the yield: its view in stage A (`lemma_served_a`), and in stage B its model with the
-    APIC side and the run page's vector (`lemma_served_b`). It rests on a premise about the registers: the record's
-    are the ones that hv-spec's `exit::handled_effect`, which hv-spec leaves opaque, gives (#2232).
+    APIC side and the run page's vector after the `Untake` steps of the deliveries that a raised or reflected
+    exception displaced (`lemma_served_b`). It rests on a premise about the registers: the record's are the ones
+    that hv-spec's `exit::handled_effect`, which hv-spec leaves opaque, gives (#2232). Such an exit's other two
+    outcomes are still open: a reflected exception that shuts the VP down (`Reflection::Shutdown`), and an exit that
+    the host leaves to the VMM (`Handled::Vmm`).
 - **Open.**
   - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, world-switch (#2231).
     For a stage B VP, it ties stage B's step mappings (T5) to the run: the activity in which hv checks the VP's record

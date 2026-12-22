@@ -1,15 +1,20 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A VP's run that serves an exit itself (`child::serves_itself`) takes hv-spec's `exit::handled`
-//! step, and, where the run then yields the CPU to the root, `exit::to_root` for `Exit::Yield`
-//! (hv-virt's `exit::spec::yielded`) (T7). `handled` changes only the VP's registers, by
-//! `exit::handled_effect`, which hv-spec leaves opaque: this file takes as its premise that the
-//! record's registers are the ones that it gives (#2232). The run keeps what the record's view
-//! holds besides the registers (`child::Exited::served`), so the record holds the VP as `handled`
-//! leaves it, running, and as `to_root` leaves it after the yield, which keeps the registers: its
-//! view in stage A (`lemma_served_a`), and in stage B its model with the APIC side and the run
-//! page's PIC vector, which hv's own handling of an exit doesn't change (`lemma_served_b`).
+//! A VP's run that serves an exit itself (`child::serves_itself`), and then runs the VP again or
+//! yields as hv's own return, takes hv-spec's `exit::handled` step, and, where the run then yields
+//! the CPU to the root, `exit::to_root` for `Exit::Yield` (hv-virt's `exit::spec::yielded`) (T7).
+//! `handled` changes only the VP's registers, by `exit::handled_effect`, which hv-spec leaves
+//! opaque: this file takes as its premise that the record's registers are the ones that it gives
+//! (#2232). The run keeps what the record's view holds besides the registers
+//! (`child::Exited::served`), so the record holds the VP as `handled` leaves it, running, and as
+//! `to_root` leaves it after the yield, which keeps the registers: its view in stage A
+//! (`lemma_served_a`), and in stage B its model with the APIC side and the run page's PIC vector as
+//! the handling leaves them (`lemma_served_b`). The handling can change both: it gives back the
+//! deliveries that a raised or reflected exception displaced, which restores a displaced PIC vector
+//! to the run page (`child::Pic::handled`). So, as for the forwarded exits (`super::exited`), the
+//! side and the vector are the ones after those deliveries' `Untake` steps (`stage_b::untake`),
+//! which come first.
 
 use vstd::prelude::*;
 
@@ -73,8 +78,9 @@ pub proof fn lemma_served_a<B: ControlBlock>(
 /// the PIC's vector `pic` in its run page, as the record that the exit left has it
 /// (`stage_b::side::models`), is hv-spec's `exit::handled` step for `x`, which the backend reports
 /// as `m`, where the record's model's registers are the ones that the step gives: it leaves the VP
-/// as the record's model with the same side and vector, running. The yield that may end the run
-/// then leaves the VP as that model (`exit::to_root`).
+/// as the record's model with the same side and vector, running. `l` and `pic` are the side and the
+/// vector once the handling's displaced deliveries took their `Untake` steps (`stage_b::untake`).
+/// The yield that may end the run then leaves the VP as that model (`exit::to_root`).
 pub proof fn lemma_served_b<B: ControlBlock>(
     s: State,
     cpu: CpuId,
