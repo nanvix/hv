@@ -7,6 +7,8 @@ use super::*;
 use crate::invariant::*;
 use crate::state::proofs::*;
 
+pub mod cpuid;
+
 verus! {
 
 pub proof fn lemma_create(s: State, v: VpRef, run_page: Set<Frame>)

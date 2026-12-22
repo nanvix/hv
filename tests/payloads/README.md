@@ -75,6 +75,19 @@ The `tsc_offset` case gives a child a TSC_OFFSET far from 0 both ways modulo 2^6
 its VP's RDTSC returns the host's TSC plus that offset, modulo 2^64, between the root's reads of
 the TSC around the dispatch that ran it; a window too wide to tell the offset from 0 fails the
 check, and the case prints no counter values.
+The `stage_b` case runs a stage B child, whose VPs' APICs hv keeps, once hv's discovery leaf
+4000_0002h reports stage B, and skips, saying so, until then. Its two VPs run code that the case
+assembles and copies into the child: VP 0 in 64-bit mode, and VP 1 in real mode from the SIPI
+that VP 0 sends it. The case dispatches them as hvdrv's run loop does, and checks that their
+APIC accesses and CR8 never exit to the VMM; that INIT, SIPI, and a fixed IPI to a halted VP end
+the sender's dispatch with the receiver in its wake set, and reach the receiver at its next
+dispatch; that a halt with nothing pending returns HALTED with the timer's deadline in the root's
+TSC, and that the timer's vector arrives once it passed, and not before; that GetVpState gives the
+`APIC` state as VP 1 set it, and that SetVpState takes it with a vector added to the IRR, which
+VP 1 then takes; and that AssertInterrupt and AssertVirtualInterrupt reach a halted VP. Last, an
+AP that listens runs VP 1 while it counts: VP 0's fixed IPI, AssertInterrupt,
+AssertVirtualInterrupt, and a TSC offset that SetVpRegisters sets must each end that run, as hv's
+kicks do, within 10 s, which only a failed check waits out.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's

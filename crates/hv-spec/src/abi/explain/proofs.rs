@@ -190,9 +190,17 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
         } else if !s.has_vp(v) {
             status::INVALID_VP_INDEX.0 as nat
         } else if exists|k: CpuidKey| #[trigger]
-            entries.contains_key(k) && !cpuid_allowed(k, entries[k]) {
+            entries.contains_key(k) && !cpuid_allowed_in(
+                s.partitions[v.partition].apic,
+                k,
+                entries[k],
+            ) {
             let k = choose|k: CpuidKey| #[trigger]
-                entries.contains_key(k) && !cpuid_allowed(k, entries[k]);
+                entries.contains_key(k) && !cpuid_allowed_in(
+                    s.partitions[v.partition].apic,
+                    k,
+                    entries[k],
+                );
             cpuid_status(k).0 as nat
         } else {
             status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR.0 as nat

@@ -248,9 +248,10 @@ pub trait Vps: Sized {
     spec fn backend() -> Backend;
 
     /// Whether hv accepts `result` for `key` in a child VP's CPUID table (hv-abi's
-    /// `cpuid_allowed`): any results in the hypervisor leaves, 4000_0000h to 4FFF_FFFFh (hv-spec's
-    /// `exit::hypervisor_leaf`), which the VMM emulates, and elsewhere only features that hv can
-    /// virtualize.
+    /// `cpuid_allowed`), whatever the child's stage: any results in the hypervisor leaves,
+    /// 4000_0000h to 4FFF_FFFFh (hv-spec's `exit::hypervisor_leaf`), which the VMM emulates, and
+    /// elsewhere only features that hv can virtualize, those of its own local APIC among them,
+    /// which SetVpCpuid refuses in a stage A child (hv-spec's `cpuid_allowed_in`).
     spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool;
 
     /// What hv can virtualize for CPUID leaf and subleaf `query` (hv-abi's `supported_cpuid`): the
@@ -1537,7 +1538,8 @@ pub trait Vps: Sized {
             self.phase(p as nat) == Some(Phase::Setup),
     ;
 
-    /// Whether hv accepts CPUID entry `entry` in a child VP's CPUID table.
+    /// Whether hv accepts CPUID entry `entry` in a child VP's CPUID table, whatever the child's
+    /// stage (`cpuid_allowed`).
     fn allowed(&self, entry: CpuidEntry) -> (r: bool)
         ensures
             r == Self::cpuid_allowed(entry@.0, entry@.1),

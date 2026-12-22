@@ -39,7 +39,7 @@ pub mod spec;
 mod tests;
 
 #[cfg(verus_keep_ghost)]
-use spec::{accepts_pic, plans};
+use spec::{accepts_pic, plans, vlapic_regs_wf};
 
 verus! {
 
@@ -76,7 +76,9 @@ pub struct Taken {
 /// leaves it (`Taken`), or `None` for a slot that holds no APIC side, one whose VP isn't active,
 /// or one with a latched INIT or SIPI, which it leaves as it is: a halted VP's plan waits for hv's
 /// decision that it wakes (`halt`), which makes it active, and a latched one's for its next
-/// dispatch, which applies the latches.
+/// dispatch, which applies the latches. The vLAPICs of the side that the hold found and of the one
+/// that the plan read are as hv-vlapic's always are (`spec::vlapic_regs_wf`), so that hv-spec's
+/// model of the VP reads them (`switch::stage_b::side::lemma_apic_of_b`).
 // Only ghost code reads `instance`, and plain builds erase ghost code; the plan needs each of its
 // eight inputs.
 #[allow(unused_variables, clippy::too_many_arguments)]
@@ -126,6 +128,8 @@ pub fn plan_take(
                 t.pic,
             )
             &&& t.accepts == accepts_pic(r.1@.1.value()->Some_0)
+            &&& vlapic_regs_wf(r.1@.0.value()->Some_0)
+            &&& vlapic_regs_wf(r.1@.1.value()->Some_0)
         },
 {
     let (cell, handle) = lock.acquire_write();
@@ -167,6 +171,7 @@ pub fn plan_take(
     let ghost read = view_of(Some(l))->Some_0;
     proof {
         l.vlapic.lemma_wf();
+        l.vlapic.lemma_ids();
     }
     let accepted = l.vlapic.accepts_pic();
     let interrupt = if accepted && pic.is_some() {

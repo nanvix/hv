@@ -11,29 +11,42 @@
 //! did. A word that still differs after 100 ms counts as lasting, as a write would leave it.
 
 use core::arch::asm;
-use core::sync::atomic::Ordering::Relaxed;
-use core::sync::atomic::{AtomicBool, AtomicU64};
+use core::hint::spin_loop;
+use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
 use core::{array, fmt, ptr};
 
+use crate::l2::{self, Message};
+use crate::say;
 use crate::stats::{self, STATS};
 use crate::svm::{self, DATA_GPA, DATA_PA, DATA_SIZE};
 use crate::time::{self, Us};
-use crate::{MAX_CPUS, boot, l2, say};
+use crate::{MAX_CPUS, boot};
 
 /// Where the copy of L1's text lies: RAM, past the image, that nothing else uses.
 const COPY: u64 = 0x0200_0000;
 /// How long the re-reads go on, in milliseconds.
-const SETTLE_MS: u64 = 100;
+pub const SETTLE_MS: u64 = 100;
 /// How much of the data pages a round of L2's or of L1's reads.
 const SLICE: u64 = 64 * 1024;
 
-/// Whether CPU 1's L1, and CPU 2's L2, are yet to inject what `inject` asks for.
-pub static INJECT: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+/// Whether the BSP has made the copy.
+static COPIED: AtomicBool = AtomicBool::new(false);
+/// How far each part of the self-test (`inject`) has got, CPU 1's L1's and CPU 2's L2's: due, under
+/// way, or at its UD2, which brings it back to `inject`. It's 0 if the self-test isn't asked for, or
+/// the part is over.
+pub static INJECT: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
+pub const DUE: u8 = 1;
+const UNDER_WAY: u8 = 2;
+const AT_UD2: u8 = 3;
+/// The word of the copy that `inject` flips, in the first page, which an exception's entry doesn't
+/// wait for, and whether a check has found it flipped.
+const FLIPPED: usize = 64;
+static FLIP_FOUND: AtomicBool = AtomicBool::new(false);
 /// How far each CPU's L2 and L1 have read the data pages.
-static READ: [[AtomicU64; 2]; MAX_CPUS] =
-    [const { [AtomicU64::new(0), AtomicU64::new(0)] }; MAX_CPUS];
+static READ: [[AtomicU64; 2]; MAX_CPUS] = [const { [const { AtomicU64::new(0) }; 2] }; MAX_CPUS];
 
-/// Who checks: L1, which reports what it finds, or L2, which hands it to L1.
+/// Who checks: L1 or L2.
 #[derive(Clone, Copy, PartialEq)]
 pub enum View {
     L1,
@@ -46,16 +59,34 @@ unsafe extern "C" {
 }
 
 /// L1's text: its first word, and how many it holds.
-fn text_words() -> (*const u64, usize) {
+fn text() -> (*const u64, usize) {
     let (start, end) = (&raw const __text_start, &raw const __text_end);
     (start.cast(), (end as usize - start as usize) / 8)
 }
 
-/// Where the copy holds the text's byte at `address`, if the text holds it.
+/// Where the copy holds the text's 16 bytes at `address`, if the text holds them all, and once the
+/// copy is made.
 pub fn copy_of(address: u64) -> Option<u64> {
-    let (start, words) = text_words();
+    let (start, words) = text();
     let offset = address.checked_sub(start as u64)?;
-    (offset < 8 * words as u64).then_some(COPY + offset)
+    let held = COPIED.load(Acquire) && offset <= 8 * words as u64 - 16;
+    held.then_some(COPY + offset)
+}
+
+/// Whether the text past its first page reads as its copy, once that's made. The entry of the
+/// exceptions, which lies in the first page, asks this before it calls anything, so it's inlined.
+#[inline(always)]
+pub fn rest_right() -> bool {
+    let (text, words) = text();
+    let same: u8;
+    // SAFETY: the text and its copy are whole pages of RAM, more than one, which the page tables map.
+    // CMPSQ only reads them, upwards, as DF is clear.
+    unsafe {
+        asm!("repe cmpsq", "sete {}", out(reg_byte) same, inout("rsi") text.wrapping_add(512) => _,
+            inout("rdi") COPY + 4096 => _, inout("rcx") words - 512 => _,
+            options(nostack, readonly));
+    }
+    COPIED.load(Acquire) && same != 0
 }
 
 /// Word `index` at `base`, read with one MOV. The compiler can't skip it or merge it with another
@@ -89,11 +120,12 @@ fn copied(index: usize) -> u64 {
 /// Copies the text, until the copy reads back the same. A copy that reads back otherwise is a wrong
 /// read too, which fails the run.
 pub fn init() {
-    let (text, words) = text_words();
+    let (text, words) = text();
     loop {
         // SAFETY: the copy lies in RAM that nothing else uses, and holds as many words as the text.
         unsafe { ptr::copy_nonoverlapping(text, COPY as *mut u64, words) };
         if first_miss(text, &copied, 0, words).is_none() {
+            COPIED.store(true, Release);
             return;
         }
         stats::found();
@@ -144,34 +176,31 @@ fn compare(
     let mut from = 0;
     while let Some(miss) = first_miss(live, want, from, words) {
         stats::found();
-        let mismatch = settle(cpu, name, live, want, &miss);
-        // Counts the words compared so far, as the run may end before the rest are.
+        // No wrong read of the text would give exactly the flipped word's complement.
+        if miss.index == FLIPPED && miss.want == !miss.read {
+            FLIP_FOUND.store(true, Relaxed);
+        }
+        let mismatch = settle(view, cpu, name, live, want, &miss);
+        say!("wrr: mismatch {mismatch}");
+        // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
+        // time is up: words that differ for good, each re-read for SETTLE_MS, could otherwise put
+        // that off for minutes. After L2's line, L1 ticks as at each of L2's exits.
         STATS[cpu]
             .words
             .fetch_add((miss.index + 1 - from) as u64, Relaxed);
         from = miss.index + 1;
-        match view {
-            View::L1 => {
-                say!("wrr: mismatch {mismatch}");
-                // Ticks, which stops the CPU or ends the run once its time is up: words that differ
-                // for good, each re-read for SETTLE_MS, could otherwise put that off for minutes.
-                // L2's reports reach L1's own ticks at the VMMCALLs that hand them over.
-                stats::tick(cpu);
-            }
-            View::L2 => l2::hand_over(cpu, mismatch),
+        if view == View::L1 {
+            stats::tick(cpu);
         }
     }
-    STATS[cpu].words.fetch_add((words - from) as u64, Relaxed);
+    let rest = words - from;
+    STATS[cpu].words.fetch_add(rest as u64, Relaxed);
 }
 
 /// Compares L1's text with its copy once, as `view` reads them.
-pub fn text(view: View, cpu: usize) {
-    let (live, words) = text_words();
-    let name = if view == View::L1 {
-        "l1-text"
-    } else {
-        "l2-text"
-    };
+pub fn l1_text(view: View, cpu: usize) {
+    let (live, words) = text();
+    let name = ["l1-text", "l2-text"][view as usize];
     compare(view, cpu, name, live, &copied, words);
     if view == View::L1 {
         STATS[cpu].passes.fetch_add(1, Relaxed);
@@ -188,14 +217,8 @@ fn next_slice(view: View, cpu: usize) -> u64 {
 pub fn data(cpu: usize) {
     let gpa = DATA_GPA + next_slice(View::L2, cpu);
     let want = |index: usize| svm::pattern(gpa + 8 * index as u64);
-    compare(
-        View::L2,
-        cpu,
-        "l2-data",
-        gpa as *const u64,
-        &want,
-        (SLICE / 8) as usize,
-    );
+    let words = SLICE as usize / 8;
+    compare(View::L2, cpu, "l2-data", gpa as *const u64, &want, words);
 }
 
 /// L1's round of the data pages: 64 KiB of them, each page through L1's walk of the NPT, at the
@@ -203,17 +226,10 @@ pub fn data(cpu: usize) {
 pub fn npt(cpu: usize) {
     let start = next_slice(View::L1, cpu);
     for offset in (start..start + SLICE).step_by(4096) {
-        let gpa = DATA_GPA + offset;
+        let (gpa, pa) = (DATA_GPA + offset, DATA_PA + offset);
         walk(cpu, gpa);
         let want = |index: usize| svm::pattern(gpa + 8 * index as u64);
-        compare(
-            View::L1,
-            cpu,
-            "npt-data",
-            (DATA_PA + offset) as *const u64,
-            &want,
-            512,
-        );
+        compare(View::L1, cpu, "npt-data", pa as *const u64, &want, 512);
     }
 }
 
@@ -221,14 +237,8 @@ pub fn npt(cpu: usize) {
 fn walk(cpu: usize, gpa: u64) {
     let (entries, levels) = svm::npt_walk(gpa);
     for &(address, value) in &entries[..levels] {
-        compare(
-            View::L1,
-            cpu,
-            "npt-entry",
-            address as *const u64,
-            &|_| value,
-            1,
-        );
+        let entry = address as *const u64;
+        compare(View::L1, cpu, "npt-entry", entry, &|_| value, 1);
     }
 }
 
@@ -238,49 +248,76 @@ fn walk(cpu: usize, gpa: u64) {
 pub fn fetch(cpu: usize, rip: u64) {
     for (address, value) in boot::walk(rip) {
         walk(cpu, address);
-        compare(
-            View::L1,
-            cpu,
-            "pt-entry",
-            address as *const u64,
-            &|_| value,
-            1,
-        );
+        let entry = address as *const u64;
+        compare(View::L1, cpu, "pt-entry", entry, &|_| value, 1);
     }
     walk(cpu, rip);
-    let base = rip & !7;
-    if let Some(copy) = copy_of(base) {
+    if let Some(copy) = copy_of(rip & !7) {
         let want = |index: usize| word(copy as *const u64, index);
-        compare(View::L1, cpu, "l2-rip", base as *const u64, &want, 2);
+        let code = (rip & !7) as *const u64;
+        compare(View::L1, cpu, "l2-rip", code, &want, 2);
     }
 }
 
-/// The self-test that `inject` on the command line asks for, once, 2 seconds in. On CPU 1, L1 has a
-/// word of the text's copy hold other bytes for 20 milliseconds, longer than a round of the checks
-/// takes under TCG, which the checks of the other CPUs, and their L2s, report as the copy's wrong
-/// read, and then takes a UD2, which the exception's report shows. On CPU 2, L2 takes a UD2, which
-/// L1 reports as an exit.
+/// The self-test that `inject` on the command line asks for, once, 2 seconds into the run. On CPU 1,
+/// L1 flips a word of the text's copy until another CPU's check finds it, in L1 or in L2, for a
+/// second at most, and for a millisecond more, which that check's re-reads bracket and it reports as
+/// the copy's wrong read. Then it takes a UD2, whose exception is reported. On CPU 2, L2 takes a UD2,
+/// which L1 reports as an exit. Each UD2 brings its CPU's L1 or L2 back here to say whether it did
+/// all that. It didn't if no check found the word, or if another exception cut it short. Its lines
+/// tell its findings from the run's own, and run.ps1 checks that the log has all three reports.
 pub fn inject(view: View, cpu: usize) {
-    if cpu != 1 + view as usize || !INJECT[view as usize].swap(false, Relaxed) {
+    let state = &INJECT[view as usize];
+    let step = state.load(Relaxed);
+    if cpu != 1 + view as usize || step == 0 || !stats::started() {
         return;
     }
-    time::wait(time::ms(2000));
-    let target = (COPY as *mut u64).wrapping_add(64);
-    if view == View::L1 {
-        let value = word(target, 0);
-        write(target, !value);
-        time::wait(time::ms(20));
-        write(target, value);
+    let live = text().0.wrapping_add(FLIPPED);
+    let (value, target) = (word(live, 0), (COPY as *mut u64).wrapping_add(FLIPPED));
+    if step != DUE {
+        if view == View::L1 {
+            // An exception that came during the flip left the word flipped.
+            write(target, value);
+        }
+        state.store(0, Relaxed);
+        let outcome = match (step, view == View::L2 || FLIP_FOUND.load(Relaxed)) {
+            (AT_UD2, true) => "done",
+            (AT_UD2, false) => "not done: no check found the flipped word",
+            _ => "not done: another exception cut it short",
+        };
+        say!("wrr: inject cpu={cpu}: {outcome}");
+        return;
     }
-    // SAFETY: L1's UD2 starts its CPU's checks again, and L2's exits to L1.
-    unsafe { asm!("ud2", options(nomem, nostack)) };
+    state.store(UNDER_WAY, Relaxed);
+    time::wait(time::ms(2000));
+    if view == View::L2 {
+        say!("wrr: inject cpu={cpu}: L2 takes a UD2");
+        ud2(state);
+    }
+    say!("wrr: inject cpu={cpu}: flips the copy of the text's word at {live:p}, then takes a UD2");
+    write(target, !value);
+    let end = time::rdtsc() + time::ms(1000);
+    while !FLIP_FOUND.load(Relaxed) && time::rdtsc() < end {
+        spin_loop();
+    }
+    time::wait(time::ms(1));
+    write(target, value);
+    ud2(state);
+}
+
+/// Takes the UD2 that ends a part of the self-test, whose `state` it moves on.
+fn ud2(state: &AtomicU8) -> ! {
+    state.store(AT_UD2, Relaxed);
+    // SAFETY: L1's exception, or L2's exit, starts its checks again on a fresh stack.
+    unsafe { asm!("ud2", options(noreturn)) };
 }
 
 /// What the re-reads of a word that read otherwise found.
 pub struct Settled {
     /// Which read was wrong: the `live` one if the word came back to the value that it should hold,
-    /// the `copy` one if that value came back to the word's, `both` if they met elsewhere, or none
-    /// yet, `lasting`, if they still differed after SETTLE_MS, as a write would leave them.
+    /// the `copy` one if that value came back to the word's, `both` if they met elsewhere, their
+    /// `translation` if they met only once the TLB was flushed, after SETTLE_MS, or none yet,
+    /// `lasting`, if they still differed then, as a write would leave them.
     wrong: &'static str,
     /// When they last differed, and the last re-read, in ticks after the first read.
     until: u64,
@@ -330,6 +367,7 @@ impl fmt::Display for Mismatch {
 /// should hold again, at doubling delays, until they agree or SETTLE_MS has passed, and counts and
 /// returns what it read.
 fn settle(
+    view: View,
     cpu: usize,
     name: &'static str,
     live: *const u64,
@@ -340,7 +378,7 @@ fn settle(
     let line: [u64; 8] = array::from_fn(|i| word(live, first + i));
     let differ = (0..8).filter(|&i| line[i] != want(first + i)).count();
     let budget = time::ms(SETTLE_MS);
-    let (mut delay, mut until) = (256, 0);
+    let (mut delay, mut until, mut flushed) = (256, 0, false);
     let settled = loop {
         let now = [word(live, miss.index), want(miss.index)];
         let after = time::rdtsc() - miss.at;
@@ -352,9 +390,20 @@ fn settle(
                 delay *= 2;
                 continue;
             }
+            if !flushed {
+                // Unless only its translation was wrong, which the TLB may still hold.
+                flushed = true;
+                match view {
+                    // SAFETY: reloading CR3 with the same value only flushes the TLB.
+                    View::L1 => unsafe { asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _) },
+                    View::L2 => l2::vmmcall(&Message::Flush),
+                }
+                continue;
+            }
         }
         let wrong = match now {
             [read, want] if read != want => "lasting",
+            _ if flushed => "translation",
             [read, _] if read == miss.want => "live",
             [read, _] if read == miss.read => "copy",
             _ => "both",

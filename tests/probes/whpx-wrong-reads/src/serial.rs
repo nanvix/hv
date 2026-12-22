@@ -10,6 +10,9 @@ use core::hint::spin_loop;
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
+use crate::l2::{self, Message};
+use crate::{svm, time};
+
 const COM1: u16 = 0x3f8;
 const LINE_STATUS: u16 = COM1 + 5;
 const TRANSMIT_EMPTY: u8 = 1 << 5;
@@ -17,8 +20,9 @@ const TRANSMIT_EMPTY: u8 = 1 << 5;
 /// `(value << 1) | 1`.
 const DEBUG_EXIT: u16 = 0xf4;
 
-/// The CPU that prints a line, plus one, or 0.
+/// The CPU that prints a line, plus one, or 0, or LAST once the run's last line has COM1.
 static HOLDER: AtomicUsize = AtomicUsize::new(0);
+const LAST: usize = usize::MAX;
 
 struct Com1;
 
@@ -42,18 +46,30 @@ fn take() {
     }
 }
 
-/// Prints `args` and a newline, as one line.
+/// Prints `args` and a newline, as one line. L2 has L1 print them, as its own port accesses exit to
+/// L1, which could then wait for good for the lock that L2 holds.
 pub fn line(args: fmt::Arguments) {
+    if svm::l2_cpu().is_some() {
+        return l2::vmmcall(&Message::Line(args));
+    }
     take();
     let _ = Com1.write_fmt(args);
     let _ = Com1.write_str("\n");
-    HOLDER.store(0, Release);
+    free(crate::cpu());
 }
 
-/// Prints `args` as the run's last line, and ends the run as `exit` does. It keeps COM1, so no
-/// other CPU's line can start after it and be cut short when QEMU exits.
+/// Prints `args` as the run's last line, and ends the run as `exit` does. It waits a second at most
+/// for a line under way, as the CPU that prints it may be stuck, and then keeps COM1, so no other
+/// CPU's line can start after it and be cut short when QEMU exits.
 pub fn last(args: fmt::Arguments, clean: bool) -> ! {
-    take();
+    while svm::l2_cpu().is_some() {
+        l2::vmmcall(&Message::Last(args, clean));
+    }
+    let end = time::rdtsc() + time::ms(1000);
+    while HOLDER.compare_exchange(0, LAST, Acquire, Relaxed).is_err() && time::rdtsc() < end {
+        spin_loop();
+    }
+    HOLDER.store(LAST, Relaxed);
     let _ = Com1.write_fmt(args);
     let _ = Com1.write_str("\n");
     exit(clean)

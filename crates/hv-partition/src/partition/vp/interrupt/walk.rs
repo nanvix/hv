@@ -11,9 +11,10 @@
 
 use hv_spec::env::proofs::{lemma_runs_settle_refl, lemma_runs_settle_trans};
 use hv_spec::env::runs_settle;
+use hv_spec::hypercall::interrupt::proofs::flags;
 use hv_spec::hypercall::interrupt::scan;
 use hv_spec::hypercall::interrupt::scan::proofs::{lemma_execution, lemma_visit};
-use hv_spec::hypercall::interrupt::scan::spec::execution;
+use hv_spec::hypercall::interrupt::scan::spec::{execution, wakes};
 use hv_spec::hypercall::{Hypercall, returned, root_caller, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, PartitionId, ROOT, VpIndex, VpRef};
@@ -23,10 +24,14 @@ use hv_spec::system::proofs::lemma_next;
 use hv_spec::system::{Step, next};
 use vstd::prelude::*;
 
+use super::proofs::lemma_child;
+use crate::partition::Partitions;
 use crate::partition::vp::proofs::lemma_settles;
 use crate::ports::interrupt::finalized::{Scanned, model, refreshed, scanned, settles};
-use crate::ports::interrupt::{Outcome, Request};
-use crate::ports::vps::from_child;
+use crate::ports::interrupt::spec::bits;
+use crate::ports::interrupt::{FinalizedInterrupts, Outcome, Request};
+use crate::ports::vps::{MAX_VPS, from_child};
+use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown};
 
 verus! {
 
@@ -432,8 +437,8 @@ impl Walk {
 /// T7 for the finalized call (`hv_spec::theorems::t7_hypercall_correctness`): the VP port's scan
 /// `s` of child `p`, whose VPs `pre` shows as their idle views, for request `q` from CPU `cpu`, the
 /// root's, with outcome `out` (`scanned`), is hv-spec's execution of the call from `pre` with the
-/// scan's holds (`execution`), to `mid`, the root's return: one `InterruptVisit` at each VP that the
-/// scan held, in the scan's order, at the VP as its hold found it, once other CPUs ran
+/// scan's holds (`execution`), to `mid`, the root's return from `scan_end`: one `InterruptVisit` at
+/// each VP that the scan held, in the scan's order, at the VP as its hold found it, once other CPUs ran
 /// (`env::runs_settle`). Other CPUs' runs then take `mid` to the root's return from `pre` with the
 /// child's views `views`, which the scan refreshed (`refreshed`): the state that hv holds once the
 /// call returns.
@@ -466,6 +471,7 @@ pub(crate) proof fn lemma_executed(
             len,
             model(s.holds),
         ),
+        mid == returned(scan_end(pre, cpu, p, q, s), cpu, q@.outcome(model(s.holds), s.took), len),
         runs_settle(
             mid,
             returned(
@@ -516,6 +522,114 @@ pub(crate) proof fn lemma_executed(
     assert(settled.partitions[p].vps =~= views);
     assert(settled.partitions =~= returned(post, cpu, q@.outcome(h, s.took), len).partitions);
     mid
+}
+
+/// The state once the walk of scan `s` of child `p`, for request `q` from CPU `cpu`, from `pre`, has
+/// visited every VP that the scan held: the root returns from it (`lemma_executed`'s `mid`), whatever
+/// the VMCALL's length.
+pub(crate) closed spec fn scan_end(
+    pre: State,
+    cpu: CpuId,
+    p: PartitionId,
+    q: Request,
+    s: Scanned,
+) -> State {
+    Walk { pre, cpu, p, q: q@, order: s.order, h: model(s.holds), took: s.took }.reached(
+        s.order.len(),
+    )
+}
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: FinalizedInterrupts> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
+    /// The state that hv holds once the table `self` scanned child `p` from `pre`: `pre` with the
+    /// child's views that the scan refreshed (`Partitions::refreshed_interrupt`).
+    pub(crate) closed spec fn scanned_post(&self, pre: State, p: PartitionId) -> State {
+        pre.with_partition(p, Partition { vps: self.vps.vps(p), ..pre.partitions[p] })
+    }
+}
+
+/// T7 for the table's finalized call: the table `before`, which refined `pre`, scanned child `p`
+/// for request `q` with outcome `out` (`Partitions::scanned_interrupt`), leaving `after`, which only
+/// refreshed the child's views (`Partitions::refreshed_interrupt`). `after` refines the state that
+/// hv holds after the call (`scanned_post`), and the outcome's wake bitmap is the scan's wake set.
+/// If CPU `cpu` runs the root at CPL 0 in `pre`, then for a VMCALL of any length, the scan is
+/// hv-spec's execution of the call from `pre` with the scan's holds, to the root's return from
+/// `scan_end`, from where other CPUs' runs reach the root's return from the state that hv holds.
+pub(crate) proof fn lemma_finalized<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: FinalizedInterrupts,
+>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    pre: State,
+    cpu: CpuId,
+    p: PartitionId,
+    q: Request,
+    s: Scanned,
+    out: Outcome,
+)
+    requires
+        before.refines(pre),
+        inv(pre),
+        valid(pre, q@.call(p)),
+        pre.partitions[p].phase is Finalized,
+        p <= u16::MAX,
+        before.scanned_interrupt(p as u16, q, s, out),
+        after.refreshed_interrupt(before, pre, p as u16, s),
+    ensures
+        after.refines(after.scanned_post(pre, p)),
+        bits(out.wake) == flags(wakes(model(s.holds), s.took), MAX_VPS as nat),
+        root_caller(pre, cpu) ==> forall|len: nat|
+            #![trigger returned(scan_end(pre, cpu, p, q, s), cpu, q@.outcome(model(s.holds), s.took), len)]
+            {
+                let outcome = q@.outcome(model(s.holds), s.took);
+                let mid = returned(scan_end(pre, cpu, p, q, s), cpu, outcome, len);
+                &&& execution(
+                    pre,
+                    mid,
+                    cpu,
+                    Hypercall::Simple { call: q@.call(p) },
+                    outcome,
+                    len,
+                    model(s.holds),
+                )
+                &&& runs_settle(mid, returned(after.scanned_post(pre, p), cpu, outcome, len), cpu)
+            },
+{
+    lemma_child(before, pre, p);
+    let vps = pre.partitions[p].vps;
+    assert forall|i: VpIndex| #[trigger] vps.contains_key(i) implies vps[i].run is Idle by {
+        assert(before.vps.vps(p)[i].run is Idle);
+    }
+    let views = after.vps.vps(p);
+    if root_caller(pre, cpu) {
+        let outcome = q@.outcome(model(s.holds), s.took);
+        assert forall|len: nat|
+            #![trigger returned(scan_end(pre, cpu, p, q, s), cpu, outcome, len)]
+            {
+                let mid = returned(scan_end(pre, cpu, p, q, s), cpu, outcome, len);
+                &&& execution(
+                    pre,
+                    mid,
+                    cpu,
+                    Hypercall::Simple { call: q@.call(p) },
+                    outcome,
+                    len,
+                    model(s.holds),
+                )
+                &&& runs_settle(mid, returned(after.scanned_post(pre, p), cpu, outcome, len), cpu)
+            } by {
+            lemma_executed(pre, cpu, p, q, s, out, views, len);
+        }
+    }
 }
 
 } // verus!

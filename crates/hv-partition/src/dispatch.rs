@@ -148,11 +148,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
         *self == *old || call::kept(*self, *old)
     }
 
-    proof fn lemma_stage_a(&self, s: State) {
-        // Dormant until S15 (#2050): hv-hypercall refuses CreatePartition's FLAG_APIC with it.
-        Partitions::lemma_stage_a(self, s);
-    }
-
     proof fn lemma_kept_refl(&self) {
     }
 
@@ -170,18 +165,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> PartitionCalls
     I,
     V,
 > {
-    fn create_partition(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Status>, Ghost<State>)) {
-        let (r, post) = Partitions::create_partition(self, pre);
+    fn create_partition(&mut self, pre: Ghost<State>, apic: bool) -> (r: (
+        Result<u64, Status>,
+        Ghost<State>,
+    )) {
+        let (r, post) = Partitions::create_partition(self, apic, pre);
         match r {
             Ok(id) => {
                 proof {
-                    proofs::lemma_pool_moves(create(pre@, id as nat, false), post@);
+                    proofs::lemma_pool_moves(create(pre@, id as nat, apic), post@);
                 }
                 (Ok(id), post)
             },
             Err(e) => {
                 proof {
-                    proofs::lemma_fails(pre@, Call::CreatePartition { apic: false }, e);
+                    proofs::lemma_fails(pre@, Call::CreatePartition { apic }, e);
                 }
                 (Err(status(e)), post)
             },

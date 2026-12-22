@@ -108,8 +108,9 @@ flowchart TD
   delivery's 32 wake bytes to the dispatcher's output buffer, leaving the rest alone. Refusals write
   nothing. For a finalized child the table keeps membership stable, and its own state unchanged, while the VP
   port runs the [ordered receiver scan](vlapic.md). That port owns the kicks and counts an empty destination once.
-  The table returns the scan's outcome and hold trace internally, not a single post-state or a successful
-  ABI reply. The output buffer stays untouched and `0303h` stays disabled pending the finalized return.
+  The table writes the scan's 32 wake bytes to the output buffer too, and returns success with the scan's
+  holds, not a single post-state: the dispatcher returns them, and hv-hypercall's `lemma_t7` makes the call
+  T7's sequence, one `InterruptVisit` per hold, then the root's return.
 - **One write out:** at the end of the execution, hv writes the call's outputs once. A simple call writes all of
   them, such as the new partition's ID or the log records; a rep call writes only the output elements of the reps
   that this execution completed, so an earlier execution's elements stay. For an output page, hv re-checks the

@@ -8,6 +8,7 @@
 //! set, and a leaf its dirty bit too, so that no walk writes them, and `npt_walk` gives every entry
 //! of a walk, which builds them and against which L1's own walks check them.
 
+use core::arch::x86_64::__cpuid;
 use core::arch::{asm, global_asm};
 use core::ptr;
 
@@ -29,6 +30,7 @@ const MISC2: usize = 0x010;
 const IOPM_BASE: usize = 0x040;
 const MSRPM_BASE: usize = 0x048;
 const ASID: usize = 0x058;
+const TLB_CONTROL: usize = 0x05c;
 const EXIT_CODE: usize = 0x070;
 const EXIT_INFO1: usize = 0x078;
 const EXIT_INFO2: usize = 0x080;
@@ -46,17 +48,15 @@ const DR6: usize = 0x568;
 const RFLAGS: usize = 0x570;
 const RIP: usize = 0x578;
 const RSP: usize = 0x5d8;
+const RAX: usize = 0x5f8;
 const G_PAT: usize = 0x668;
-/// The intercepts, so that nothing but its checks runs in L2 without L1 seeing it: every exception;
-/// CPUID, INVD, HLT, INVLPGA, I/O and MSR accesses (through maps that take them all), task
-/// switches and shutdown; and VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, ICEBP, WBINVD,
-/// MONITOR, MWAIT and XSETBV.
+/// The intercepts, so that nothing but its checks runs in L2 without L1 seeing it: every exception
+/// but vectors 2 and 9, whose intercepts the processor doesn't implement, and NMIs; CPUID, INTn, INVD,
+/// HLT, INVLPGA, I/O and MSR accesses (through maps that take them all), task switches and shutdown;
+/// and VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, ICEBP, WBINVD, MONITOR, MWAIT and XSETBV.
 const INTERCEPTS: [(usize, u32); 3] = [
-    (EXCEPTIONS, u32::MAX),
-    (
-        MISC1,
-        1 << 18 | 1 << 22 | 1 << 24 | 1 << 26 | 1 << 27 | 1 << 28 | 1 << 29 | 1 << 31,
-    ),
+    (EXCEPTIONS, !(1 << 2 | 1 << 9)),
+    (MISC1, 0xbd64_0002),
     (MISC2, 0x3f7f),
 ];
 /// The exit codes of VMMCALL and of a VMRUN that refused its VMCB.
@@ -176,13 +176,8 @@ pub fn ready(cpu: usize, main: extern "C" fn(usize) -> !) {
     set(cpu, NP_ENABLE, 1u64);
     set(cpu, N_CR3, table(0));
     // ES, CS, SS and DS: a selector, attributes, a limit, and a base of 0.
-    let segments = [
-        (0x10u16, 0xc93u16),
-        (0x08, 0xa9b),
-        (0x10, 0xc93),
-        (0x10, 0xc93),
-    ];
-    for (i, (selector, attributes)) in segments.into_iter().enumerate() {
+    let (data, code) = ((0x10u16, 0xc93u16), (0x08, 0xa9b));
+    for (i, (selector, attributes)) in [data, code, data, data].into_iter().enumerate() {
         set(cpu, ES + 16 * i, selector);
         set(cpu, ES + 16 * i + 2, attributes);
         set(cpu, ES + 16 * i + 4, u32::MAX);
@@ -207,8 +202,8 @@ pub fn ready(cpu: usize, main: extern "C" fn(usize) -> !) {
 }
 
 /// Runs CPU `cpu`'s L2 until it exits, with `cpu` in RDI, which L2's `main` takes on its first
-/// entry, and returns the exit's code, information words and RIP.
-pub fn enter(cpu: usize) -> [u64; 4] {
+/// entry, and returns the exit's code and information words, and L2's RIP and RAX.
+pub fn enter(cpu: usize) -> [u64; 5] {
     // SAFETY: `ready` turned SVM on and readied the CPU's VMCB; VMRUN saves L1's state in its host
     // save area and restores it at the exit, and the wrapper keeps L1's callee-saved registers. STGI
     // sets GIF again, which the exit cleared.
@@ -216,12 +211,13 @@ pub fn enter(cpu: usize) -> [u64; 4] {
         wrr_vmrun(vmcb(cpu) as u64, cpu);
         asm!("stgi", options(nomem, nostack));
     }
-    [EXIT_CODE, EXIT_INFO1, EXIT_INFO2, RIP].map(|field| get(cpu, field))
+    [EXIT_CODE, EXIT_INFO1, EXIT_INFO2, RIP, RAX].map(|field| get(cpu, field))
 }
 
-/// Resumes CPU `cpu`'s L2 at `rip`.
-pub fn resume_at(cpu: usize, rip: u64) {
+/// Resumes CPU `cpu`'s L2 at `rip`, with the TLB flushed first if `flush`.
+pub fn resume_at(cpu: usize, rip: u64, flush: bool) {
     set(cpu, RIP, rip);
+    set(cpu, TLB_CONTROL, u32::from(flush));
 }
 
 unsafe extern "C" {
@@ -252,21 +248,19 @@ wrr_vmrun:
 "#
 );
 
-/// Whether the CPU has SVM with nested paging: CPUID 8000_0001h ECX[2], and 8000_000Ah EDX[0].
-pub fn available() -> bool {
-    cpuid(0x8000_0001)[2] & 1 << 2 != 0 && cpuid(0x8000_000a)[3] & 1 != 0
+/// The index of the CPU whose L2 runs this, by the stack that it runs on, or none in L1.
+pub fn l2_cpu() -> Option<usize> {
+    let offset = crate::rsp().checked_sub((&raw const L2_STACKS) as usize)?;
+    (offset < MAX_CPUS * L2_STACK).then_some(offset / L2_STACK)
 }
 
-fn cpuid(leaf: u32) -> [u32; 4] {
-    let (eax, ebx, ecx, edx): (u32, u64, u32, u32);
-    // SAFETY: CPUID only reports the processor's features. LLVM reserves RBX, which this saves and
-    // restores around it.
-    unsafe {
-        asm!("mov {b}, rbx", "cpuid", "xchg {b}, rbx", b = out(reg) ebx,
-            inout("eax") leaf => eax, inout("ecx") 0 => ecx, out("edx") edx,
-            options(nomem, nostack, preserves_flags));
-    }
-    [eax, ebx as u32, ecx, edx]
+/// Whether the CPU has SVM with nested paging (CPUID 8000_0001h ECX[2], and 8000_000Ah EDX[0]), and
+/// lets L1 turn it on: VM_CR's SVMDIS, bit 4, is clear.
+pub fn available() -> bool {
+    const VM_CR: u32 = 0xc001_0114;
+    __cpuid(0x8000_0001).ecx & 1 << 2 != 0
+        && rdmsr(VM_CR) & 1 << 4 == 0
+        && __cpuid(0x8000_000a).edx & 1 != 0
 }
 
 /// GDTR's and IDTR's limits and bases.
