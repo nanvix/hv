@@ -63,7 +63,8 @@ pub open spec fn byte<M: GpaReader>(mem: &M, features: Features, g: Guest, i: in
 }
 
 /// Translating the linear address of byte `i` reads a paging-structure entry that `mem` can't
-/// read, which a hardware walk would turn into a nested fault.
+/// read: a refusal of the software walk's reader, from which nothing follows about what the
+/// processor's own walk would do.
 pub open spec fn blocked<M: GpaReader>(mem: &M, features: Features, g: Guest, i: int) -> bool {
     walk_blocked(mem, features, regs(g), code_segment(g), g.reg(Reg::Rip), i)
 }
