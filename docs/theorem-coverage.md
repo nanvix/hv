@@ -638,10 +638,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   jobs (#2636).
 - **Open.** For the vLAPIC: the rest of stage B (M6, under #2025). The partition table keeps each child's stage
   (#2183), which CreatePartition takes from its stage B flag where the platform runs stage B partitions, a setting
-  that the table takes at boot (#2637), and hv's platform runs them since S15f (#2638); a child still runs in stage A
-  unless its VMM picks stage B, as OpenVMM doesn't by default until S18d. The run's refinement, which ties stage B's
-  step mappings above to hv's run, rests on T7's premises (#2232, #2774, #2784, #2820). Then come the stage B
-  scenarios (S20, #2051) and stage B as the fork's default (S18d, #2052).
+  that the table takes at boot (#2637), and hv's platform runs them since S15f (#2638). The stage B scenarios have landed
+  (S20, #2051), and OpenVMM picks stage B for its children by default (S18d, #2052). The run's refinement, which ties
+  stage B's step mappings above to hv's run, rests on T7's premises (#2232, #2774, #2784, #2820).
 
 ## T6: CPU-state isolation
 

@@ -109,12 +109,19 @@ the ticks nest, a floor only makes the nesting less likely. On a nested Intel ho
 overflowed with a 50 ms floor, and with 1000 ms the child still failed later in DXE, its exception unlogged, so no
 value is known to be enough. The cause is the firmware's timer path (#2108, #2372;
 [OpenVMM on hv](architecture/openvmm.md)).
-The backend's `stage=b` asks for stage B, where hv keeps the guest's local APICs, and `stage=a` keeps stage A, the
-VMM's, which is the default until #2052. Where hv doesn't offer stage B, the guest runs stage A all the same: the
-line "the partition runs in <stage>", which OpenVMM writes to the partition's journal once it has created the
-partition, says which stage it runs in, and why it's stage A where it is
-([OpenVMM on hv](architecture/openvmm.md#interrupts)). A snapshot of a guest restores only in the stage that saved
-it: in the other one, OpenVMM refuses it, with an error that names the option to pass.
+
+The backend's `stage=` picks who keeps the guest's local APICs: hv in stage B, `stage=b`, the default, and OpenVMM in
+stage A, `stage=a`. **If a guest hangs, try `args = ["--hypervisor", "hv:stage=a"]`.** In stage B, a guest that uses its
+APIC timer in one-shot or periodic mode gets no timer interrupts, until hv's APIC has those modes
+([#2803](https://github.com/nanvix/hv/issues/2803)). Its timer has only TSC-deadline mode, which the guest's CPUID
+reports, and which Linux uses. [OpenVMM on hv](architecture/openvmm.md#what-stage-b-lacks) lists what else stage B
+lacks. A snapshot restores only in the stage that saved it: in the other one, OpenVMM refuses it, with an error that
+names the option to pass.
+
+Where hv doesn't offer stage B, the guest runs stage A all the same. The line "the partition runs in <stage>", which
+OpenVMM writes to the partition's journal once it has created the partition, says which stage it runs in, and why it's
+stage A where it is. `hvctl console` shows it.
+
 The root runs no other backend, so a manifest that names another is invalid.
 
 The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service

@@ -109,9 +109,8 @@ flowchart LR
 Each child's VMM is an OpenVMM process, whose `virt_hv` backend drives the child through `libhv` and `/dev/hv`. It
 creates the partition and its VPs, maps child RAM that `hvdrv` pins, reaches VP state through hv's calls, and runs
 each VP on a thread of its own, which other threads kick. In stage A, OpenVMM's own APIC emulates the child's
-interrupts; in stage B, hv's verified vLAPIC does ([vLAPIC](vlapic.md)), and the backend keeps stage A by default
-until stage B's scenarios pass. [OpenVMM on hv](openvmm.md) describes the backend, which lands in steps, where it
-lives, and how it's checked and built.
+interrupts; in stage B, the default where hv offers it, hv's verified vLAPIC does ([vLAPIC](vlapic.md)). [OpenVMM on
+hv](openvmm.md) describes the backend, which lands in steps, where it lives, and how it's checked and built.
 
 ## Partitions as services
 

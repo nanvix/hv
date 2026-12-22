@@ -254,13 +254,12 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   PIC's interrupt has no place in that state, so a restored VP 0 asks the PIC for it, if its LINT0 takes the PIC's.
 
 **Stage B** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b), [vLAPIC](vlapic.md)): the verified
-`hv-vlapic` moves the APIC into hv. `virt_hv` picks stage B for each partition that it creates, whenever hv's
-discovery leaves offer it, unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A, for bring-up and for
-comparisons. Until stage B's scenarios pass, the option keeps stage A by default (2026-12-06), and a VM asks for
-stage B with `--hypervisor hv:stage=b`, which a manifest's `args` can pass ([hvctl](../hvctl.md#the-vmms-command-lines));
-`stage=a` keeps stage A, which it still does once stage B becomes the default (#2052). Once it has created a
-partition, the backend logs its stage, as "the partition runs in <stage>", with why a partition runs stage A where it
-does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B's flag. For a stage B partition:
+`hv-vlapic` moves the APIC into hv. `virt_hv` picks stage B for each partition that it creates, whenever hv's discovery
+leaves offer it (#2052), unless the backend's option, `Hv::set_keep_stage_a`, keeps stage A: `--hypervisor hv:stage=a`,
+which a manifest's `args` can pass ([hvctl](../hvctl.md#the-vmms-command-lines)), for comparisons, and for guests that
+need [what stage B lacks](#what-stage-b-lacks). Once it has created a partition, the backend logs its stage, as "the
+partition runs in <stage>", with why a partition runs stage A where it does: the option keeps it, hv doesn't offer stage
+B, or `hvdrv` refused stage B's flag. For a stage B partition:
 - **What leaves the backend:**
   - the user-mode APIC and its scan;
   - the APIC's MMIO and MSR exits;
@@ -274,9 +273,9 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
 - **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199,
-  nanvix/openvmm#201, nanvix/openvmm#202, and nanvix/openvmm#203):
+  nanvix/openvmm#201 to nanvix/openvmm#203, and nanvix/openvmm#207):
   - the stage B flag at partition creation;
-  - the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
+  - stage B by default, the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
   - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
   - each AP's internal activity state during setup, startup suspend, so that hv holds the AP until its SIPI, since hv
     creates every VP active (#2692);
@@ -301,6 +300,29 @@ does: the option keeps it, hv doesn't offer stage B, or `hvdrv` refused stage B'
   and periodic mode in stage A. A saved state has a TSC deadline only if stage B saved it, which tells the stage. In
   the other stage, the restore fails before it sets anything, and its error names the option that restores the state,
   `--hypervisor hv:stage=a` or `hv:stage=b`.
+
+### What stage B lacks
+
+hv's APIC does less than OpenVMM's. **If a guest hangs in stage B, try stage A,** with `--hypervisor hv:stage=a`
+([hvctl](../hvctl.md#the-vmms-command-lines)). It's for guests that need one of these:
+- **The APIC timer's one-shot and periodic modes.** In stage B, a guest that uses its APIC timer in either mode gets no
+  timer interrupts, until hv's APIC has those modes ([#2803](https://github.com/nanvix/hv/issues/2803)): the timer's
+  counts read 0 and ignore writes. The timer has only TSC-deadline mode, which CPUID reports to every stage B guest.
+  Linux uses that mode, or the synthetic timers where it has the HV#1 interface, and mu_msvm uses the synthetic timers.
+  Which timer Windows uses isn't known ([Windows children](windows-child.md)).
+- **Accesses to the xAPIC page other than aligned 4-byte MOVs.** The backend's emulator drops them, with zeros for a
+  read, and logs a rate-limited warning ([#2883](https://github.com/nanvix/hv/issues/2883)). mu_msvm, a UEFI guest's
+  firmware, makes two such reads in each boot, `AND`s of the spurious-interrupt vector register and of LINT1's LVT
+  entry, unless its APICs start in x2APIC mode, as `hvctl`'s do. They do no harm: the bits that it keeps of the two are
+  0 after a reset.
+- **Auto-EOI for a SINT,** which the HV#1 interface tells guests not to use. The guest gets the interrupt without it,
+  and OpenVMM logs a warning.
+- **MSIs that deliver an INIT, a SIPI, or an ExtINT.** hv refuses them, and OpenVMM logs a warning.
+- **An INIT that restarts the BSP.** In stage A, the BSP then starts at the reset vector, as a processor's does. In stage
+  B, it waits for a SIPI ([ABI](../abi.md#stage-b-hvs-apic-for-children)), and nothing warns of it. No guest is known to
+  need it.
+
+What stage B gains is in [performance](../perf.md#results).
 
 ## The Hyper-V interface
 

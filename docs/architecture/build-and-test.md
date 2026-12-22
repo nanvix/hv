@@ -170,9 +170,9 @@ flowchart LR
   `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
   Its stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb` on one VP and `child-linux-smp-hv1-stageb` on two, run
   `child-linux-hv1`'s child with hv keeping its local APICs. They fail at once on an hv that doesn't report stage B,
-  which hv reports since S15f (#2638). The second is on the KVM lane's image list, non-blocking, in place of the first,
-  which only a dispatch runs there now (#2678, #2692). `svm-child-linux-hv1-stageb` and
-  `svm-child-linux-smp-hv1-stageb` run the two children with the root under SVM.
+  which hv reports since S15f (#2638). On the KVM lane's image list, the second, non-blocking, stands for
+  `child-linux-hv1` too, whose child runs in stage B as well, OpenVMM's default (#2052). `svm-child-linux-hv1-stageb`
+  and `svm-child-linux-smp-hv1-stageb` run the two children with the root under SVM.
   `child-azurelinux-stageb` runs the Azure Linux child in stage B, and `svm-child-azurelinux-stageb` runs it
   with the root under SVM. The three under SVM run on the KVM lane's AMD jobs too, non-blocking, and
   `child-azurelinux-stageb`, like `child-azurelinux`, only when a dispatch names it.
@@ -185,7 +185,8 @@ flowchart LR
   `child-linux-smp-stagea` and `child-linux-hv1-stagea` run `child-linux-smp`'s and `child-linux-hv1`'s children in
   stage A, with OpenVMM keeping their local APICs, whatever its default is, so that stage A keeps scenarios of its own
   (#2052). `svm-child-linux-smp-stagea` and `svm-child-linux-hv1-stagea` run them with the root under SVM. The KVM
-  lane's AMD jobs run these two, non-blocking, and its Intel jobs the VT-x ones only when a dispatch names them.
+  lane's AMD jobs run these two, non-blocking. Its Intel jobs run `child-linux-smp-stagea`, non-blocking too, and
+  `child-linux-hv1-stagea` only when a dispatch names it.
   `child-azurelinux-stagea` and `svm-child-azurelinux-stagea` keep the Azure Linux child in stage A in the same way,
   and run where `child-azurelinux` and `svm-child-azurelinux` do. The stage B child of `child-azurelinux-stageb` and
   its SVM twin has two VPs, so that a VP waits for its SIPI in x2APIC mode too.
