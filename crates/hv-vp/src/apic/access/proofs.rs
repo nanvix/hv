@@ -76,6 +76,84 @@ pub proof fn lemma_written_mid(
     assert(write_allows(pre, mid, x2apic_reg(VERSION, msr as nat as u32)->0, true, value, e));
 }
 
+/// `Vlapic::xapic_write` of a store's low 32 bits, followed only for an ICR by `Vlapic::send`,
+/// refines one `Exit::Apic` of the xAPIC page with the store's operand: an xAPIC-mode write reads
+/// only its value's low 32 bits. Writing the ICR itself detects no error; its send can change the
+/// IRR but not the timer mode.
+pub proof fn lemma_page_written(
+    pre: Apic,
+    written: Apic,
+    post: Apic,
+    index: u64,
+    operand: u64,
+    e: Effect,
+)
+    requires
+        exists|mid: Apic|
+            #![trigger error_allows(pre.ints.errors, mid, written)]
+            match xapic_reg(hv_vlapic::regs::VERSION, index) {
+                Some(reg) => write_allows(pre, mid, reg, false, (operand as u32) as u64, e),
+                None => reserved_access_allows(pre, mid) && e is None,
+            } && error_allows(pre.ints.errors, mid, written),
+        if e is Ipi {
+            write_errors(pre.ints.errors, written, e, false, post)
+        } else {
+            post == written
+        },
+    ensures
+        post.lvt == written.lvt,
+        match xapic_reg(VERSION, index as nat as u64) {
+            Some(reg) => exists|mid: Apic| #[trigger]
+                write_allows(pre, mid, reg, false, operand, e) && write_errors(
+                    pre.ints.errors,
+                    mid,
+                    e,
+                    false,
+                    post,
+                ),
+            None => {
+                &&& e is None
+                &&& exists|mid: Apic|
+                    #![trigger error_allows(pre.ints.errors, mid, post)]
+                    reserved_access_allows(pre, mid) && error_allows(pre.ints.errors, mid, post)
+            },
+        },
+{
+    let mid = choose|mid: Apic|
+        #![trigger error_allows(pre.ints.errors, mid, written)]
+        match xapic_reg(hv_vlapic::regs::VERSION, index) {
+            Some(reg) => write_allows(pre, mid, reg, false, (operand as u32) as u64, e),
+            None => reserved_access_allows(pre, mid) && e is None,
+        } && error_allows(pre.ints.errors, mid, written);
+    if let Some(reg) = xapic_reg(VERSION, index) {
+        assert(mask(31, 0) == 0xffff_ffff) by (compute);
+        assert(((operand as u32) as u64 & 0xffff_ffffu64) as u32 == (operand
+            & 0xffff_ffffu64) as u32) by (bit_vector);
+        assert(write_allows(pre, mid, reg, false, operand, e));
+        if let Effect::Ipi(icr) = e {
+            assert(reg is Icr);
+            assert(mid == written);
+            let sent = choose|sent: Apic|
+                #![trigger error_allows(written.ints.errors, sent, post)]
+                send_errors(written, icr, false, sent) && error_allows(
+                    written.ints.errors,
+                    sent,
+                    post,
+                );
+            assert(sent.lvt == post.lvt);
+        }
+        assert(write_allows(pre, mid, reg, false, operand, e) && write_errors(
+            pre.ints.errors,
+            mid,
+            e,
+            false,
+            post,
+        ));
+    } else {
+        assert(reserved_access_allows(pre, mid) && error_allows(pre.ints.errors, mid, post));
+    }
+}
+
 /// A register write sets no IRR flag below 16 (`access::write_allows`): only an x2APIC SELF IPI
 /// pends a vector here, and receiving an illegal one records an error instead. An ICR write's IPI,
 /// the self shorthand's included, leaves as the write's effect, for the sender to deliver after the
