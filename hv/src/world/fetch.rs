@@ -1,12 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A child's memory for hv-svm's instruction fetch, which hv's SVM wiring hands it as its port
-//! (`hv_svm::fetch::Port`) beside the root's (`root::fetch::RootPort`) while DispatchVp runs one of
-//! the child's VPs (`svm::Wiring`), for the child's exits that the SVM backend completes: the words
-//! of the root's RAM that the child's NPT maps, read through hv's direct map.
+//! A child's memory for the instruction fetches of a child's exits: hv-svm's, which hv's SVM wiring
+//! hands it as its port (`hv_svm::fetch::Port`) beside the root's (`root::fetch::RootPort`) while
+//! DispatchVp runs one of the child's VPs (`svm::Wiring`), for the child's exits that the SVM
+//! backend completes; and hv-vp's, under either backend, for the exits that DispatchVp decodes
+//! itself (`hv_vp::child::fetch`, through its host's `GpaReader`). It's the words of the root's RAM
+//! that the child's nested tables map, read through hv's direct map.
 //!
-//! Each read walks the child's NPT from its nested root without a lock (hv-ept's `lookup_in`,
+//! Each read walks the child's nested tables from their root without a lock (hv-ept's `lookup_in`,
 //! through `ports::space::direct_load`), and loads the word while the CPU holds back its side of
 //! the shootdown protocol (`shootdown::withheld`), as DispatchVp's check of a spurious nested
 //! fault walks the child's tables: a table or a frame that the walk finds stays the child's until
@@ -16,23 +18,22 @@
 //! `shootdown::enter`). A read after an unmap has hidden the page finds none, which stops the
 //! fetch.
 //!
-//! It reads only the root's RAM, where the NPT maps it write-back: never MMIO, whose reads may have
-//! side effects, nor memory that hv's direct map doesn't cover. A frame that the root deposited
-//! with hv after boot is still RAM by `root::frame_kind`, which records the boot's memory map, but
-//! no child's NPT maps one of hv's frames (T2, hv-partition's verified invariant), so the fetch
-//! never reads a partition's metadata.
+//! It reads only the root's RAM, where the nested tables map it write-back: never MMIO, whose
+//! reads may have side effects, nor memory that hv's direct map doesn't cover. A frame that the
+//! root deposited with hv after boot is still RAM by `root::frame_kind`, which records the boot's
+//! memory map, but no child's nested tables map one of hv's frames (T2, hv-partition's verified
+//! invariant), so the fetch never reads a partition's metadata.
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_ept::child::lookup_in;
 use hv_ept::mtrr::Kind;
 use hv_paging::nested::{MemType, Nested};
-use hv_paging::npt::Npt;
 
 use crate::ports::space;
 use crate::root::frame_kind;
 use crate::{memory, shootdown};
 
-/// A child's memory, for hv-svm's instruction fetch: the root's RAM, as the child's NPT maps it.
+/// A child's memory, for an instruction fetch: the root's RAM, as the child's nested tables map it.
 pub struct ChildPort;
 
 impl ChildPort {
@@ -41,28 +42,30 @@ impl ChildPort {
     /// `Some` if and only if the word is readable, and then it's the word that the child's memory
     /// holds at `gpa`, read once.
     ///
-    /// A word is readable if the child's NPT maps `gpa` write-back to a frame of the root's RAM
-    /// (`root::frame_kind`). An unaligned `gpa`, which the contract excludes, isn't.
+    /// A word is readable if the child's nested tables, in format `N`, map `gpa` write-back to a
+    /// frame of the root's RAM (`root::frame_kind`). An unaligned `gpa`, which the contract
+    /// excludes, isn't.
     ///
     /// It must not run inside another `shootdown::withheld`, which stops hv where uses nest: the
-    /// fetch runs within the processor's handling of an exit, outside the dispatch's two: its check
-    /// of a spurious nested fault and its read of a fast call's input.
+    /// fetch runs within the processor's handling of an exit, or DispatchVp's, outside the
+    /// dispatch's two: its check of a spurious nested fault and its read of a fast call's input.
     ///
     /// # Safety
     ///
     /// `root` is the nested root of the child's VP that the calling CPU's dispatch runs: the root
-    /// of its partition's NPT, which DispatchVp's glue gives the VP's control block.
-    pub unsafe fn read_u64(&self, root: u64, gpa: u64) -> Option<u64> {
+    /// of its partition's nested tables, in the backend's format `N`, which DispatchVp's glue gives
+    /// the VP's control block.
+    pub unsafe fn read_u64<N: Nested>(&self, root: u64, gpa: u64) -> Option<u64> {
         if gpa & 7 != 0 {
             return None;
         }
         shootdown::withheld(|| {
-            // SAFETY: the walk reads only the child's NPT, from its root, as the caller guarantees,
-            // and it ends, with the load, within `withheld`, before the CPU refreshes its
-            // shootdown generation (`space::direct_load`'s contract).
+            // SAFETY: the walk reads only the child's nested tables, from their root, as the caller
+            // guarantees, and it ends, with the load, within `withheld`, before the CPU refreshes
+            // its shootdown generation (`space::direct_load`'s contract).
             let load = unsafe { space::direct_load() };
-            let (pa, attrs) = lookup_in::<Npt, _>(&load, root, gpa)?;
-            let write_back = matches!(Npt::memtype_of(attrs), Some(MemType::WriteBack));
+            let (pa, attrs) = lookup_in::<N, _>(&load, root, gpa)?;
+            let write_back = matches!(N::memtype_of(attrs), Some(MemType::WriteBack));
             if !write_back || frame_kind(pa / PAGE_SIZE) != Some(Kind::Ram) {
                 return None;
             }

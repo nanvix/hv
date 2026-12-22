@@ -111,12 +111,13 @@ pub mod regs;
 mod spec;
 #[cfg(test)]
 mod tests;
-mod translate;
+pub(crate) mod translate;
 pub mod xsave;
 
 pub use blocks::Blocks;
 use policy::Limits;
-use translate::{Paging, VpRegs, translate_gva};
+pub use translate::Paging;
+use translate::{VpRegs, translate_gva};
 
 verus! {
 

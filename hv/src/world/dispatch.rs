@@ -29,6 +29,8 @@ use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
 use hv_ept::child as ept;
 use hv_ept::mtrr::Kind;
+use hv_guest::memory::GpaReader;
+use hv_guest::regs::Features;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
 use hv_paging::nested::{MemType, Nested};
@@ -55,9 +57,10 @@ use hv_vp::switch::{
     IA32_XSS, SWITCHED_MSRS,
 };
 use hv_vp::vps::policy;
-use hv_vp::vps::{page, regs};
+use hv_vp::vps::{Paging, page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
+use super::fetch::ChildPort;
 use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same};
 use crate::backend::{Backend, RootBackend};
 use crate::hypercall::PartitionTable;
@@ -649,6 +652,18 @@ impl<K: RootBackend> Child<'_, K> {
     }
 }
 
+/// The partition's memory, at the root of its nested tables that the VP's control block holds, as
+/// `world::fetch` reads it. hv-vp reads it only from its handling of an exit, outside `spurious`'
+/// and `read_input`'s walks, so never inside another `shootdown::withheld`.
+impl<K: RootBackend> GpaReader for Child<'_, K> {
+    fn read_u64(&self, gpa: u64) -> Option<u64> {
+        // SAFETY: `inputs` took the nested root from the VP's control block, which DispatchVp's
+        // glue gives the root of the partition's nested tables, in the backend's format, before
+        // the dispatch's first entry, and the dispatch runs the VP on this CPU.
+        unsafe { ChildPort.read_u64::<K::Nested>(self.nested_root, gpa) }
+    }
+}
+
 impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
     type Memory = Frames<K>;
     type Kicks = smp::VpKicks;
@@ -1033,6 +1048,11 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             }
             true
         })
+    }
+
+    fn features(&self) -> Features {
+        // The features of the CPUID leaves that the directory recorded, which every CPU shares.
+        *Paging::new::<K::Block, Frames<K>>().features()
     }
 
     fn handle(&mut self, rec: &mut Record<K::Block>, info: ExitInfo) -> Handled {

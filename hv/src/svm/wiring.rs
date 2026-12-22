@@ -23,6 +23,7 @@ use hv_guest::regs::Regs;
 use hv_guest::translate::{self, Mapping};
 use hv_guest::translation::Fault;
 use hv_hwspec::addr::GuestPhysAddr;
+use hv_paging::npt::Npt;
 use hv_svm::cpu::Paging;
 use hv_svm::fetch::{Partition, Port};
 use hv_svm::processor::Reentry;
@@ -458,7 +459,7 @@ impl Port for Wiring {
             // child's VPs on this CPU (`Backend::wire`), and the processor reads at the nested
             // root of the block that it runs: the VP's, which is the root of the partition's NPT,
             // as DispatchVp's glue gives the VP's control block.
-            unsafe { ChildPort.read_u64(root, gpa) }
+            unsafe { ChildPort.read_u64::<Npt>(root, gpa) }
         }
     }
 }
