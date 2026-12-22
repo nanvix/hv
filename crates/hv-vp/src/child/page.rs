@@ -1,0 +1,205 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A stage B VP's accesses to its xAPIC page in its run (docs/architecture/vlapic.md, "The assists,
+//! in order"): the page stays unmapped in the partition's nested tables, so each access is a nested
+//! fault, which `route` returns to the root, and which hv takes back where the vLAPIC claims the
+//! page (`page_exit`). hv fetches the VP's instruction (`fetch::fetch`), decodes the MOV in the
+//! VP's code (`code_mode`, `hv_guest::mov::decode`), and serves an aligned 4-byte access from the
+//! VP's vLAPIC (`vlapic_access`), as hv-spec's `Exit::Apic` with `ApicAccess::Page` says.
+
+use vstd::prelude::*;
+use vstd::slice::slice_subrange;
+
+use hv_abi_verus::vp::WakeSet;
+use hv_guest::mov::decode;
+use hv_hwspec::insn::Mode;
+use hv_hwspec::insn::mov::Mov;
+use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
+use hv_virt::exit::ExitInfo;
+use hv_virt::guest::{Reg, Segment};
+use hv_virt::nested::Rights;
+use hv_vlapic::registers::Effect;
+
+use super::{HeldBus, Host, Stop, fetch, keep, vlapic_access};
+#[cfg(verus_keep_ghost)]
+use super::{redone, spec};
+#[cfg(verus_keep_ghost)]
+use crate::apic::access::spec::spec_page_index;
+use crate::apic::access::{Access, Outcome, apply};
+use crate::apic::history::LocalHistory;
+#[cfg(verus_only)]
+use crate::directory::ipi::spec::bits;
+use crate::record::Record;
+#[cfg(verus_keep_ghost)]
+use crate::record::spec::ready;
+use crate::root::hvctl::store_value;
+#[cfg(verus_keep_ghost)]
+use hv_virt::caps::Caps;
+
+verus! {
+
+/// The code that the VP of `block` runs (`spec::code_mode`): 64-bit code with IA32_EFER.LMA and
+/// CS.L, and otherwise code whose default operand size CS.D gives.
+fn code_mode<B: ControlBlock>(block: &B) -> (m: Mode)
+    ensures
+        m == spec::code_mode(block.guest()),
+{
+    let cs = block.reg(Reg::Attributes(Segment::Cs));
+    if block.reg(Reg::Efer) & 0x400 != 0 && cs & 0x2000 != 0 {
+        Mode::Long
+    } else {
+        Mode::Legacy { d: cs & 0x4000 != 0 }
+    }
+}
+
+/// Handles exit `info` of the stage B VP of record `rec`, a nested fault of its final translation
+/// at `gpa`, which `route` returns to the root, if the access is the VP's MOV from or to its xAPIC
+/// page; otherwise it returns None, with the VP as it was, and `handle_exit` takes the exit. A read
+/// hold of the VP's APIC side first checks that the vLAPIC claims the page, outside 32-bit PAE
+/// paging, whose PDPTEs hv doesn't keep, for a read or a write (`access`) that no event's delivery
+/// made (`info.interrupted`), and that the nested tables still refuse (`Host::spurious`). hv then
+/// fetches the instruction at the VP's RIP and decodes it, and:
+/// - a MOV whose direction isn't the exit's resumes the VP, which runs the instruction again: the
+///   partition's other VPs changed its bytes since the exit;
+/// - bytes that encode no MOV that the decoder knows, and a MOV other than an aligned 4-byte one,
+///   which hv-hwspec doesn't model, or one that faults at the page's reserved offset 0, as one that
+///   starts before the page does, return None, with the VP as it was: the VMM takes the access
+///   (docs/architecture/vlapic.md, "Edge cases");
+/// - and the vLAPIC serves the others (`vlapic_access`), with the MOV's register or immediate, and
+///   the VP runs on, or the run ends as `handle_exit` ends it after an access to the vLAPIC: for
+///   the receivers that an IPI woke (`wake`), the VMM's IOAPIC, or a slot that holds no APIC side.
+///   A vLAPIC that no longer claims the page resumes the VP, as a MOV of the wrong direction does.
+///
+/// The delivery to redo is the one that the exit cut short, or else `held` (`keep`, which gives
+/// back a displaced one, but the PIC's vector `carried`). It keeps `handle_exit`'s frame of the
+/// record, and `last` takes the last entry of its holds of the APIC side. A run that it ends for
+/// the root without a stop of its own is `handle_exit`'s forwarded one (`redone`).
+#[verifier::spinoff_prover]
+#[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the fault's address and rights")]
+pub(super) fn page_exit<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    info: ExitInfo,
+    gpa: u64,
+    access: Rights,
+    held: Option<Injection>,
+    carried: Option<u8>,
+    wake: &mut Option<WakeSet>,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+) -> (r: Option<Option<(Stop, bool)>>)
+    requires
+        old(rec).wf(),
+        info.wf(),
+        *old(wake) == None,
+        bus.of_side(old(last)@),
+    ensures
+        r is None ==> *final(rec) == *old(rec) && *final(wake) == None,
+        *final(wake) != None ==> r == Some(Some((Stop::Interrupted, true))),
+        *final(wake) matches Some(w) ==> bits(w).contains(true),
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        final(rec).limits == old(rec).limits,
+        final(rec).xcr0 == old(rec).xcr0,
+        bus.of_side(final(last)@),
+        r matches Some(Some((_, false))) ==> redone(*old(rec), *final(rec), info, held),
+{
+    reveal(redone);
+    // A fault of an event's delivery isn't the instruction's access.
+    if access.execute || info.interrupted.is_some() || fetch::pae_mode(&rec.block) {
+        return None;
+    }
+    let (lock, instance) = bus.local();
+    let (probe, Tracked(entries)) = apply(
+        lock,
+        instance,
+        bus.seal(),
+        Ghost(lock.pred().vp),
+        Access::PageRead(gpa),
+        0,
+        0,
+    );
+    *last = Tracked(Some(entries.1));
+    match probe {
+        // Tables that now allow the access leave it to `handle_exit`, which runs the VP again.
+        Outcome::Read(_) => if host.spurious(gpa, access) {
+            return None;
+        },
+        // The run ends as hv's own return, and the VP makes the access again.
+        Outcome::Gone => {
+            rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+            return Some(Some((Stop::Interrupted, false)));
+        },
+        _ => return None,
+    }
+    let features = host.features();
+    let f = fetch::fetch(&rec.block, &*host, &features);
+    let mode = code_mode(&rec.block);
+    let bytes = slice_subrange(&f.bytes, 0, f.len);
+    let found = decode(&mode, bytes)?;
+    proof {
+        crate::root::hvctl::proofs::lemma_gprs(mode, bytes@, found.mov, found.len as nat);
+    }
+    let (load, size, gpr, store) = match found.mov {
+        Mov::Load { size, dst } => (true, size, dst.index, 0),
+        Mov::Store { size, src } => (
+            false,
+            size,
+            0,
+            store_value(size, &src, rec.block.reg(Reg::Gpr(src.index))),
+        ),
+        Mov::StoreImm { size, imm } => (false, size, 0, imm),
+    };
+    if load == access.write {
+        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+        return Some(None);
+    }
+    // An access that starts before the page faults at its offset 0, which is reserved.
+
+    if size != 4 || !gpa.is_multiple_of(16) || gpa.is_multiple_of(4096) {
+        return None;
+    }
+    let page = if load {
+        Access::PageRead(gpa)
+    } else {
+        Access::PageWrite(gpa)
+    };
+    let ghost op = hv_spec::exit::ApicAccess::Page {
+        index: spec_page_index(gpa) as nat,
+        mov: found.mov,
+        len: found.len as nat,
+        insn: bytes@,
+    };
+    let (outcome, receivers, _) = vlapic_access(
+        rec,
+        bus,
+        page,
+        Ghost(op),
+        gpr,
+        found.len,
+        store,
+        last,
+    );
+    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+    if let Some(w) = receivers {
+        *wake = Some(w);
+        return Some(Some((Stop::Interrupted, true)));
+    }
+    match outcome {
+        // hv completed the EOI, which the VMM's IOAPIC takes.
+        Outcome::Written(Effect::EoiBroadcast(vector)) => Some(
+            Some((Stop::ApicEoi { vector }, true)),
+        ),
+        Outcome::Gone => Some(Some((Stop::Interrupted, false))),
+        // A completed access, or one to a page that the vLAPIC no longer claims, which the VP
+        // makes again.
+        _ => Some(None),
+    }
+}
+
+} // verus!
