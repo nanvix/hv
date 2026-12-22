@@ -104,8 +104,8 @@ PCI device that no other unit lists (INCLUDE_PCI_ALL): a device that no unit cov
 QEMU's DMAR lists its devices explicitly instead, so a development-only `hv.toml` override, off by default and
 documented as unsafe, lets hv start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD with the
 root identity domain,
-which maps every frame below the end of the memory that the platform describes, except hv's (orchestrator
-decision, provisional, 2026-12-04). That end is the highest among the first 4 GiB, the memory map's RAM and hv's
+which maps every frame below the end of the memory that the platform describes, except hv's (confirmed by the owner,
+2026-12-04). That end is the highest among the first 4 GiB, the memory map's RAM and hv's
 regions (the frame table's span), and the RMRRs, or the address width that the domain translates if that's lower.
 So the domain's tables grow with the memory installed, not with the address width, which on units without 1-GiB
 pages could make them outgrow the boot pool. hv still refuses to start where they do, with units that have only
