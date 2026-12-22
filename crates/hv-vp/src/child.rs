@@ -106,6 +106,8 @@ use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
 use crate::switch::spec::apic_msr as spec_apic_msr;
 #[cfg(verus_keep_ghost)]
+use crate::switch::stage_b::hlt::completes;
+#[cfg(verus_keep_ghost)]
 use crate::switch::stage_b::lemma_record_agrees_b;
 use crate::time;
 #[cfg(verus_only)]
@@ -794,6 +796,43 @@ proof fn lemma_redone<B>(
 {
     reveal(redone);
     reveal(Exited::ok);
+}
+
+/// What a stage B VP's run left of the VP once hv completed its HLT, right before hv decides the
+/// halt (`halt_exit`), for the proofs (T7): the VP's record as the exit left it (`ran`) and once hv
+/// completed the HLT (`rec`), the exit's report (`info`), and the delivery that the entry held back
+/// (`held`).
+pub struct Halting<B> {
+    pub ran: Record<B>,
+    pub rec: Record<B>,
+    pub info: ExitInfo,
+    pub held: Option<Injection>,
+}
+
+impl<B: ControlBlock> Halting<B> {
+    /// The record that the VP halts from: the one that the exit left, with the delivery to redo
+    /// that the exit cut short, or else the held one (`spec_keep`).
+    pub open spec fn kept(self) -> Record<B> {
+        Record { redo: spec_keep(self.info.interrupted, self.held), ..self.ran }
+    }
+
+    /// hv completed the HLT from the kept record, and changed nothing else
+    /// (`switch::stage_b::hlt::completes`). So the record holds the VP as hv-spec's `exit::hlt_vp`
+    /// halts it, hv's decision, which reads it, is the model's, and the run leaves the VP as the
+    /// model's `Exit::StageBHlt` does (`switch::stage_b::halted::lemma_halted_b`).
+    pub open spec fn ok(self) -> bool {
+        completes(self.kept(), self.rec, self.info.insn_len)
+    }
+}
+
+/// Right before hv decides a stage B VP's halt at its HLT, for the proofs (T7): the run left the VP
+/// as `halting` says (`Halting::ok`), which is hv-spec's `exit::hlt_vp`
+/// (`switch::stage_b::halted::lemma_halted_b`). Like `untaken`, it only requires, and it does
+/// nothing.
+pub proof fn halting<B: ControlBlock>(halting: Halting<B>)
+    requires
+        halting.ok(),
+{
 }
 
 /// What hv did with an exit that it handles itself.
@@ -2544,6 +2583,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         final(rec).xcr0 == old(rec).xcr0,
         bus.of_side(final(last)@),
 {
+    let ghost ran = *rec;
     rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
     let ghost before = rec.block;
     complete(&mut rec.block, info.insn_len);
@@ -2551,6 +2591,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         assert forall|caps: Caps| #[trigger] ready(before, caps) implies ready(rec.block, caps) by {
             proofs::lemma_completed(before, rec.block, caps, info.insn_len);
         }
+        halting(Halting { ran, rec: *rec, info, held });
     }
     let stop = halt(host, bus, rec, false, true, left, last)?;
     Some((stop, true))
