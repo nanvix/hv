@@ -8,17 +8,20 @@
 //! physical-address width (`exit::vp_apic_allows`), and the step (`exit::apic_served`) leaves the
 //! VP as the model holds it with the side that the hold left, as far as the vLAPIC goes
 //! (`super::side::models_apic`): its registers of the vLAPIC's names, its pending events and its
-//! activity (`lemma_access_b`). The instruction's completion, which writes the VP's other
-//! registers, is hv-spec's `exit::msr_read`, `msr_written`, `msr_refused`, `cr8_read` and
-//! `cr8_written`, which the model leaves opaque for the run's refinement (#2231), as it leaves a
-//! MOV to CR8's operand (`exit::cr8_source`): the lemma takes that operand as hv reads it, and the
-//! record's CPUID limits as the model's table's, as the VP port keeps them
+//! activity (`lemma_access_b`). An access to the xAPIC page is the MOV that hv decoded, in the code
+//! that the VP runs and with the value that a store writes, which the record holds as the model
+//! does (`lemma_page_b`). The instruction's completion, which writes the VP's other registers, is
+//! hv-spec's `exit::msr_read`, `msr_written`, `msr_refused`, `cr8_read`, `cr8_written`,
+//! `page_loaded` and `page_stored`, which the model leaves opaque for the run's refinement (#2231),
+//! as it leaves a MOV to CR8's operand (`exit::cr8_source`): the lemma takes that operand as hv
+//! reads it, and the record's CPUID limits as the model's table's, as the VP port keeps them
 //! (`vps::policy::spec::limits_ok`).
 
-use vstd::arithmetic::power2::lemma2_to64;
+use vstd::arithmetic::power2::{lemma_pow2_adds, lemma2_to64, lemma2_to64_rest, pow2};
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
+use hv_hwspec::insn::mov::Mov;
 use hv_hwspec::lapic::access::{Apic, Effect, write_allows};
 use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::regs::{Reg as LapicReg, x2apic_reg, xapic_reg};
@@ -26,8 +29,8 @@ use hv_spec::abi::apic::{
     MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_names, apic_of, base, deadline, irr,
     vlapic_events, vlapic_names, written_regs,
 };
-use hv_spec::abi::reg;
 use hv_spec::abi::registers::physical_width;
+use hv_spec::abi::{field, reg, reg_value};
 use hv_spec::exit as model;
 use hv_spec::exit::{
     ApicAccess, ApicResult, apic_allows, apic_events, eoi_broadcast, send_errors, write_errors,
@@ -36,19 +39,23 @@ use hv_spec::exit::{
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
 use hv_spec::state::{Event, IrqSource, RunState, State, Vp};
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::Reg;
+use hv_virt::guest::{Reg, Segment};
 
 use super::lemma_view_b_regs;
 use super::side::{lemma_apic_of_b, lemma_vlapic_regs_wf, models, models_apic};
 use crate::apic::access::Access;
-use crate::apic::access::spec::{access_view, applies, result_of};
+use crate::apic::access::spec::{access_view, applies, page_gpa, result_of};
 use crate::apic::history::LocalView;
 use crate::apic::regs::spec::side_regs;
 use crate::child::Accessed;
+use crate::child::spec::code_mode;
 use crate::record::Record;
+use crate::root::hvctl::proofs::lemma_gprs;
+use crate::root::hvctl::spec::{names_gprs, operand};
 use crate::root::spec::edx_eax;
 use crate::switch::spec::apic_msr as hv_apic_msr;
 use crate::switch::view::lemma_held;
+use crate::vps::regs::spec::segment_bits;
 
 verus! {
 
@@ -173,6 +180,85 @@ proof fn lemma_wrmsr_b<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Optio
     lemma2_to64();
 }
 
+/// CS.L and CS.D, bits 13 and 14 of CS's attributes, are bits 125 and 126 of its TLFS value, where
+/// its fields fit.
+proof fn lemma_cs_bits(base: u64, limit: u64, selector: u64, attributes: u64)
+    requires
+        limit <= 0xffff_ffff,
+        selector <= 0xffff,
+        attributes <= 0xffff,
+    ensures
+        (field(segment_bits(base, limit, selector, attributes) as nat, 125, 2) == 1) == (attributes
+            & 0x2000 != 0),
+        (field(segment_bits(base, limit, selector, attributes) as nat, 126, 2) == 1) == (attributes
+            & 0x4000 != 0),
+{
+    let v = segment_bits(base, limit, selector, attributes);
+    lemma2_to64();
+    lemma2_to64_rest();
+    lemma_pow2_adds(64, 61);
+    lemma_pow2_adds(64, 62);
+    assert(pow2(64) * pow2(61) == 0x2000_0000_0000_0000_0000_0000_0000_0000 && pow2(64) * pow2(62)
+        == 0x4000_0000_0000_0000_0000_0000_0000_0000) by (nonlinear_arith)
+        requires
+            pow2(64) == 0x1_0000_0000_0000_0000,
+            pow2(61) == 0x2000_0000_0000_0000,
+            pow2(62) == 0x4000_0000_0000_0000,
+    ;
+    assert(((v / 0x2000_0000_0000_0000_0000_0000_0000_0000u128) % 2 == 1) == (attributes & 0x2000
+        != 0) && ((v / 0x4000_0000_0000_0000_0000_0000_0000_0000u128) % 2 == 1) == (attributes
+        & 0x4000 != 0)) by (bit_vector)
+        requires
+            v == (base as u128) | ((limit as u128) << 64u128) | ((selector as u128) << 96u128) | ((
+            attributes as u128) << 112u128),
+            limit <= 0xffff_ffff,
+            selector <= 0xffff,
+            attributes <= 0xffff,
+    ;
+}
+
+/// The code that a stage B VP runs, and the value that its store `mov` writes, as hv reads them
+/// from the VP's record (`child::spec::code_mode`, `root::hvctl::spec::operand`), are the ones
+/// that hv-spec reads from the VP's model (`exit::code_mode`, `exit::page_operand`): the record
+/// holds IA32_EFER, CS and the general registers as the model has them, outside the vLAPIC's
+/// names.
+proof fn lemma_page_b<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Option<u8>, mov: Mov)
+    requires
+        names_gprs(mov),
+    ensures
+        model::code_mode(rec.view_b(l, pic).regs) == code_mode(rec.block.guest()),
+        model::page_operand(rec.view_b(l, pic).regs, mov) == operand(rec.block.guest(), mov),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let v = rec.view_b(l, pic);
+    let g = rec.block.guest();
+    let (efer, cs) = (name::EFER.0 as nat, name::CS.0 as nat);
+    assert(!vlapic_names().contains(efer) && !apic_names().contains(efer));
+    lemma_view_b_regs(rec, l, pic, cs);
+    lemma_held(rec, v.events, efer);
+    lemma_held(rec, v.events, cs);
+    let c = Segment::Cs;
+    rec.block.lemma_regs_fit();
+    assert(Reg::Limit(c).fits(g.reg(Reg::Limit(c))));
+    assert(Reg::Selector(c).fits(g.reg(Reg::Selector(c))));
+    assert(Reg::Attributes(c).fits(g.reg(Reg::Attributes(c))));
+    lemma_cs_bits(
+        g.reg(Reg::Base(c)),
+        g.reg(Reg::Limit(c)),
+        g.reg(Reg::Selector(c)),
+        g.reg(Reg::Attributes(c)),
+    );
+    let e = g.reg(Reg::Efer);
+    lemma2_to64();
+    assert(((e / 0x400) % 2 == 1) == (e & 0x400 != 0)) by (bit_vector);
+    if let Mov::Store { src, .. } = mov {
+        let n = (name::RAX.0 + src.index) as nat;
+        lemma_view_b_regs(rec, l, pic, n);
+        lemma_held(rec, v.events, n);
+    }
+}
+
 /// An MSR that hv serves as one of the APIC's (`switch::spec::apic_msr`) is one that hv-spec's
 /// `Exit::Apic` takes (`abi::apic::apic_msr`).
 proof fn lemma_apic_msr(msr: u32)
@@ -238,6 +324,22 @@ proof fn lemma_stopped(s: State, cpu: CpuId, vp: Vp, root: Regs)
 {
 }
 
+/// The xAPIC register at guest-physical address `gpa`, a multiple of 16 in the page that bits 63:12
+/// of IA32_APIC_BASE's `base` give, is at hv-spec's `exit::page_address` of its index.
+proof fn lemma_page_address(gpa: u64, base: u64)
+    requires
+        gpa % 16 == 0,
+        gpa / 4096 == base / 4096,
+    ensures
+        gpa as nat == model::page_address(base, ((gpa % 4096) / 16) as nat),
+        (gpa % 4096) / 16 < 256,
+{
+    assert(gpa == (gpa / 4096) * 4096 + 16 * ((gpa % 4096) / 16)) by (nonlinear_arith)
+        requires
+            gpa % 16 == 0,
+    ;
+}
+
 /// Whether the vLAPIC refuses an access with #GP (`exit::apic_allows`' `Fault`) doesn't depend on
 /// its APIC registers or its IA32_TSC_DEADLINE: only on IA32_APIC_BASE, whose mode an x2APIC
 /// register's access needs, on the access, its operand and the physical-address width. So a fault
@@ -270,9 +372,11 @@ pub proof fn lemma_fault_alike(
 /// from APIC side `f`, the side that its hold found, and left as side `l`, is hv-spec's
 /// `Exit::Apic` with the access and the hold's result, in any state `s` whose VP `v`, which CPU
 /// `cpu` runs, the model holds with the record as the access found it and `f` (`models`), with any
-/// PIC vector `pic`, given that the record's CPUID limits are the model's table's, and that a MOV
-/// to CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`, which the
-/// model leaves opaque). The vLAPIC allows the result with the model's operand and physical-address
+/// PIC vector `pic`, given that the record's CPUID limits are the model's table's, that a MOV to
+/// CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`, which the
+/// model leaves opaque), and that an access to the xAPIC page is the exit's, at an address that
+/// the VP's partition doesn't map for the MOV. An access to the xAPIC page that the vLAPIC
+/// doesn't claim (`Outcome::Unclaimed`) isn't an `Exit::Apic`. The vLAPIC allows the result with the model's operand and physical-address
 /// width (`exit::vp_apic_allows`), and the step leaves VP `v` as the model holds it with `l`, as
 /// far as the vLAPIC goes (`models_apic`). An access whose hold found no APIC side
 /// (`Outcome::Gone`) ends the run as hv's own return instead, with the VP as it was.
@@ -307,11 +411,17 @@ pub proof fn lemma_access_b<B: ControlBlock>(
         s.partitions[a.vp.partition].apic,
         models(s.vp(a.vp), a.rec, a.found.value()->Some_0, pic),
         a.rec.limits.physical as nat == physical_width(s.vp(a.vp).cpuid),
+        !(a.outcome is Unclaimed),
         a.access is Cr8Write ==> a.operand == model::cr8_source(s.vp(a.vp).regs, info),
+        a.op matches ApicAccess::Page { mov, .. } ==> {
+            let (gpa, m) = (info.guest_physical_address, s.aspace(a.vp.partition));
+            &&& gpa == page_gpa(a.access)
+            &&& !(m.contains_key(gpa / 4096) && model::mov_rights(mov).within(m[gpa / 4096].perms))
+        },
     ensures
         ({
             let l = a.left.value()->Some_0;
-            let op = access_view(a.access);
+            let op = a.op;
             let result = result_of(a.outcome, l.base, l.apic, l.deadline);
             let step = model::Exit::Apic { op, result };
             let post = model::apic_served(s, cpu, step, op, result, info);
@@ -322,7 +432,7 @@ pub proof fn lemma_access_b<B: ControlBlock>(
 {
     let (v, x, rec) = (a.vp, s.vp(a.vp), a.rec);
     let (f, l) = (a.found.value()->Some_0, a.left.value()->Some_0);
-    let op = access_view(a.access);
+    let op = a.op;
     let result = result_of(a.outcome, l.base, l.apic, l.deadline);
     let step = model::Exit::Apic { op, result };
     let post = model::apic_served(s, cpu, step, op, result, info);
@@ -333,6 +443,22 @@ pub proof fn lemma_access_b<B: ControlBlock>(
     assert(apic_of(x) == f.apic && base(x.regs) == f.base && deadline(x.regs) == f.deadline);
     if !(a.access is Cr8Write) {
         lemma_wrmsr_b(rec, f, pic);
+    }
+    if let ApicAccess::Page { index, mov, len, insn } = op {
+        let g = rec.block.guest();
+        lemma_gprs(code_mode(g), insn, mov, len);
+        lemma_page_b(rec, f, pic, mov);
+        lemma_page_address(page_gpa(a.access), f.base);
+        assert(apic_allows(f.apic, f.base, f.deadline, a.width as nat, op, a.operand, result)
+            == apic_allows(
+            f.apic,
+            f.base,
+            f.deadline,
+            a.width as nat,
+            access_view(a.access),
+            a.operand,
+            result,
+        ));
     }
     assert(model::vp_apic_allows(x, op, result, info));
     match a.access {

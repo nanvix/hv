@@ -19,23 +19,57 @@ use crate::apic::plan::spec::{tied_view, vlapic_regs_wf};
 
 verus! {
 
-/// hv-spec's access for `access`. For the xAPIC page, it's a 4-byte MOV of register `index`, a
-/// load for a read and a store for a write, with no instruction bytes: what the vLAPIC allows of
-/// one depends on nothing else (`exit::apic_allows`), so it stands for the MOV that the VP ran.
+/// The register of the xAPIC page at guest-physical address `gpa` (`super::page_index`): its
+/// offset in the page, over 16.
+pub open spec fn spec_page_index(gpa: u64) -> u64 {
+    (gpa % 4096) / 16
+}
+
+/// The guest-physical address of `access` to the xAPIC page, and 0 for any other access.
+pub open spec fn page_gpa(access: Access) -> u64 {
+    match access {
+        Access::PageRead(gpa) => gpa,
+        Access::PageWrite(gpa) => gpa,
+        _ => 0,
+    }
+}
+
+/// The xAPIC page of a vLAPIC whose IA32_APIC_BASE is `base` holds guest-physical address `gpa`,
+/// and it's the APIC's: the vLAPIC is in xAPIC mode (hv-hwspec's `mode::page_interface`), and
+/// `gpa` is in the page that bits 63:12 of `base` give.
+pub open spec fn claimed(base: u64, gpa: u64) -> bool {
+    page_interface(apic_mode(base)) && gpa / 4096 == base / 4096
+}
+
+/// `access` is to the xAPIC page, at a guest-physical address that the vLAPIC whose
+/// IA32_APIC_BASE is `base` doesn't claim (`claimed`), so it's the VMM's
+/// (`Outcome::Unclaimed`).
+pub open spec fn unclaimed(access: Access, base: u64) -> bool {
+    match access {
+        Access::PageRead(gpa) => !claimed(base, gpa),
+        Access::PageWrite(gpa) => !claimed(base, gpa),
+        _ => false,
+    }
+}
+
+/// hv-spec's access for `access`. For the xAPIC page, it's a 4-byte MOV of the register at its
+/// address, a load for a read and a store for a write, with no instruction bytes: what the vLAPIC
+/// allows of one depends on nothing else (`exit::apic_allows`), so it stands for the MOV that the
+/// VP ran.
 pub open spec fn access_view(access: Access) -> ApicAccess {
     match access {
         Access::Read(msr) => ApicAccess::Read { msr: msr as nat },
         Access::Write(msr) => ApicAccess::Write { msr: msr as nat },
         Access::Cr8Read => ApicAccess::Cr8Read,
         Access::Cr8Write => ApicAccess::Cr8Write,
-        Access::PageRead(index) => ApicAccess::Page {
-            index: index as nat,
+        Access::PageRead(gpa) => ApicAccess::Page {
+            index: spec_page_index(gpa) as nat,
             mov: Mov::Load { size: 4, dst: Gpr { index: 0, high: false } },
             len: 0,
             insn: Seq::empty(),
         },
-        Access::PageWrite(index) => ApicAccess::Page {
-            index: index as nat,
+        Access::PageWrite(gpa) => ApicAccess::Page {
+            index: spec_page_index(gpa) as nat,
             mov: Mov::StoreImm { size: 4, imm: 0 },
             len: 0,
             insn: Seq::empty(),
@@ -58,8 +92,9 @@ pub open spec fn result_of(o: Outcome, base: u64, apic: Apic, deadline: u64) -> 
 /// `width`, found the VP's APIC side `found` and left it `after`, both tied, with outcome `o`, as
 /// hv-spec's `Exit::Apic` has it: the vLAPIC allows the result (`exit::apic_allows`); a write
 /// leaves the vLAPIC as its result says, and the events that a write leaves (`exit::apic_events`);
-/// and a read or a fault leaves the side as it was. An access to the xAPIC page outside xAPIC mode
-/// isn't the vLAPIC's (`Outcome::Unclaimed`), and leaves the side as it was too. The found side's
+/// and a read or a fault leaves the side as it was. An access to the xAPIC page that the vLAPIC
+/// doesn't claim (`unclaimed`) isn't the vLAPIC's (`Outcome::Unclaimed`), and leaves the side as
+/// it was too. The found side's
 /// vLAPIC is as hv-vlapic's always is (`vlapic_regs_wf`), so that hv-spec's model of the VP reads
 /// it (`switch::stage_b::side::lemma_apic_of_b`). It's opaque, so that the run's access
 /// (`child::vlapic_access`), which hands it on, doesn't unfold the vLAPIC's model: `super::apply`
@@ -79,9 +114,7 @@ pub open spec fn applies(
     &&& vlapic_regs_wf(found)
     &&& tied_view(after)
     &&& !(o is Gone)
-    &&& o is Unclaimed <==> (access is PageRead || access is PageWrite) && !page_interface(
-        apic_mode(found.base),
-    )
+    &&& o is Unclaimed <==> unclaimed(access, found.base)
     &&& !(o is Unclaimed) ==> apic_allows(
         found.apic,
         found.base,
