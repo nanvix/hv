@@ -4,9 +4,9 @@
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
 # child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, children-smt-on.toml,
-# child-azurelinux.toml, windows-server.toml, and the stage B scenarios child-linux-hv1-stageb.toml
-# and child-azurelinux-stageb.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`,
-# `perf-hardening`, `windows-child`, and `vlapic-hv`).
+# child-azurelinux.toml, windows-server.toml, and the stage B scenarios child-linux-stageb.toml,
+# child-linux-hv1-stageb.toml and child-azurelinux-stageb.toml; docs/PLAN.md section 9.4,
+# `linux-child`, `child-tests`, `perf-hardening`, `windows-child`, and `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -19,7 +19,7 @@
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
 # child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, windows-server,
-# child-linux-hv1-stageb, or child-azurelinux-stageb
+# child-linux-stageb, child-linux-hv1-stageb, or child-azurelinux-stageb
 set -uo pipefail
 
 scenario=${1-}
@@ -49,9 +49,11 @@ fi
 # under a core-scheduling cookie of their own (docs/hvctl.md, "Core scheduling").
 # Children that `stage_b` names ask OpenVMM for stage B, where hv keeps their local APICs
 # (`hv:stage=b` in their manifests, docs/hvctl.md): the run fails at once unless hv reports stage B,
-# and passes only once OpenVMM says that each runs in it.
+# and passes only once OpenVMM says that each runs in it. Those that tick on hv's local APIC also
+# sleep `hold` seconds on its timer before their checks (their manifests' `hv_minimal.hold`), which
+# the root's clock must confirm.
 shared= fatal= at_once= cookies=
-stage_b=
+stage_b= hold=
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
@@ -78,6 +80,10 @@ child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
     timeout=600
     ;;
+child-linux-stageb)
+    children=(minimal-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
+    timeout=300 stage_b=1 hold=5
+    ;;
 child-linux-hv1-stageb)
     children=(minimal-hv1-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
     timeout=300 stage_b=1
@@ -95,7 +101,7 @@ windows-server)
     powers_off= timeout=1800
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-hv1-stageb|child-azurelinux-stageb"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-stageb|child-linux-hv1-stageb|child-azurelinux-stageb"
     ;;
 esac
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
@@ -391,6 +397,17 @@ for name in "${children[@]}"; do
         [[ -n $stage ]] || stage="OpenVMM didn't log the partition's stage"
         [[ $stage == "the partition runs in stage B"* ]] || fail "$name doesn't run in stage B: $stage"
         say "$name runs in stage B"
+    fi
+    # The child sleeps between its kernel's line and its checks' first line, and only its clockevent
+    # wakes it. The two lines' times are the root's, which don't depend on the child's own clock.
+    if [[ -n $hold ]]; then
+        from=$(seen_at "$name" "hv-minimal: kernel ") ||
+            fail "can't tell when $name began to sleep: $(last "$name")"
+        to=$(seen_at "$name" "hv-minimal: stageb: ") ||
+            fail "can't tell when $name woke: $(last "$name")"
+        ((to - from >= hold * 1000000)) ||
+            fail "$name slept $hold s in only $(secs $((to - from))) s of the root's time"
+        say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
     fi
     say "$name is up${powers_off:+, and powered off}"
 done

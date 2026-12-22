@@ -435,7 +435,8 @@ hasn't recurred: two AMD-only dispatches with both Azure Linux children on hv's 
 runs 50852309442 and 50858405240, passed `svm-child-azurelinux-stageb` and `svm-child-azurelinux` on all ten of their
 AMD jobs, three EPYC 7763 ones among them, with the firmware's ReadyToBoot at 47 to 112 s. With hv's dev build, which
 the list runs, both overflow their firmware's DXE stack on the 7763, as in S20f's dispatch, lane run 50838690633, at
-9.7 and 7.4 s.
+9.7 and 7.4 s. `child-linux-stageb` and `svm-child-linux-stageb`, the minimal child in stage B without the HV#1
+interface (#2688), are on no list yet, and a dispatch can name them.
 
 #### The AMD jobs' QEMU
 

@@ -1,0 +1,24 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-linux-stageb scenario's partition (tests/scenarios/child-linux-stageb.toml;
+# docs/hvctl.md): child-linux's minimal child (minimal.toml), on one VP, in stage B. OpenVMM asks hv
+# for stage B (`hv:stage=b`), where hv keeps the child's local APIC. Without the HV#1 interface or
+# interrupt remapping, Linux doesn't use x2APIC mode, so it reaches its APIC through the xAPIC page,
+# which hv serves (#2066), and it ticks on the APIC's TSC-deadline timer. The child sleeps 5 s on
+# that timer (`hv_minimal.hold`), and then checks that it's its clockevent device
+# (`hv_minimal.stageb`, docs/linux-images.md) before its marker. Like minimal.toml's child, it
+# powers off after its marker, which ends OpenVMM. The driver writes its copy with hv's TSC rate in
+# kHz in place of @TSC_KHZ@.
+name = "minimal-stageb"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 256
+args = ["--hypervisor", "hv:stage=b"]
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/child/vmlinuz"
+initrd = "/run/hv-esp/child/initramfs.img"
+# As in minimal.toml, with `hv_minimal.stageb` and `hv_minimal.hold`.
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 hv_minimal.stageb hv_minimal.hold=5 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"
