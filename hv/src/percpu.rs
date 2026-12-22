@@ -6,8 +6,9 @@
 //! same address there.
 //!
 //! The bootstrap processor lists the CPUs once, before it starts the others: itself first, then
-//! the MADT's other enabled processors that run root vCPUs, then the SMT siblings, each group in
-//! the MADT's order. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*.
+//! the MADT's other enabled processors that run root vCPUs with SMT off, then the SMT siblings,
+//! which run root vCPUs too with SMT on, each group in the MADT's order. A CPU's index is its place
+//! in the list, so root vCPU *i* runs on CPU *i*.
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
@@ -17,7 +18,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use hv_acpi::madt::Madt;
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
-use hv_smp::topology::{self, NoSmtLevel};
+use hv_smp::topology::{self, Leaves, Level, NoSmtLevel};
 use hv_svm::processor::Runner;
 
 use crate::gdt::{self, CpuTables};
@@ -36,7 +37,7 @@ pub use hv_smp::topology::MAX_CPUS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     /// It runs a root vCPU: it's the bootstrap processor, or the first hardware thread of
-    /// another core.
+    /// another core, or, with SMT on, any CPU.
     Root,
     /// It's parked in hv for good: another hardware thread of a core, since SMT is off, or any CPU
     /// but the bootstrap processor where CPUID doesn't give the topology.
@@ -343,14 +344,17 @@ pub unsafe fn adopt_stacks() {
 }
 
 /// Lists the MADT's other enabled processors after the bootstrap processor, each once and at most
-/// [`MAX_CPUS`] in all, with their roles: `hv_smp::topology::list` decides. Returns how many more
-/// processors there were.
+/// [`MAX_CPUS`] in all, with their roles, where `smt` says whether `hv.toml` turns SMT on: SMT is
+/// on only where CPUID also gives the SMT level (`hv_smp::topology::smt_on`), and
+/// `hv_smp::topology::list` and `hv_smp::topology::runs_root_smt` decide. Returns how many more
+/// processors there were, and whether SMT is on.
 ///
 /// # Safety
 ///
 /// The bootstrap processor calls this once, after [`install_bsp`] and before it starts any AP.
-pub unsafe fn list(madt: &Madt) -> usize {
+pub unsafe fn list(madt: &Madt, smt: bool) -> (usize, bool) {
     let (bsp, bits) = (apic_id(), thread_bits());
+    let smt = topology::smt_on(smt, bits);
     if bits.is_none() {
         error!("{NoSmtLevel}");
     }
@@ -368,18 +372,19 @@ pub unsafe fn list(madt: &Madt) -> usize {
             let cpu = &raw mut (*cpus)[index];
             (*cpu).index = index as u32;
             (*cpu).apic_id = id;
-            (*cpu).role = role(id, bsp, bits);
+            (*cpu).role = role(id, bsp, bits, smt);
         }
     }
     COUNT.store(count, Ordering::Release);
-    more
+    (more, smt)
 }
 
-/// The role of the CPU whose x2APIC ID is `id`, where the bootstrap processor's is `bsp` and the
-/// low `bits` bits, if CPUID gives them, number a core's threads: `hv_smp::topology` decides, and
-/// proves that no two CPUs that may be threads of one core both run a root vCPU.
-fn role(id: u32, bsp: u32, bits: Option<u32>) -> Role {
-    if topology::runs_root_with(id, bsp, bits) {
+/// The role of the CPU whose x2APIC ID is `id`, where the bootstrap processor's is `bsp`, the low
+/// `bits` bits, if CPUID gives them, number a core's threads, and `smt` says whether SMT is on:
+/// `hv_smp::topology` decides, and proves that with SMT off, no two CPUs that may be threads of one
+/// core both run a root vCPU.
+fn role(id: u32, bsp: u32, bits: Option<u32>, smt: bool) -> Role {
+    if topology::runs_root_smt(id, bsp, bits, smt) {
         Role::Root
     } else {
         Role::Sibling
@@ -423,10 +428,23 @@ fn apic_id() -> u32 {
     topology::apic_id_from_cpuid(max, level.ebx, level.edx, cpu::cpuid(1, 0).ebx)
 }
 
-/// The low x2APIC ID bits that number a core's hardware threads, if CPUID leaf 0x0B gives them:
-/// `hv_smp::topology` decodes the leaf. A leaf above CPUID's maximum leaf returns another leaf's
-/// registers, which the decoding ignores.
+/// The low x2APIC ID bits that number a core's hardware threads, if CPUID's topology leaves give
+/// them: `hv_smp::topology` decides from the leaves that this reads. A leaf above its maximum leaf
+/// returns another leaf's registers, which the decision ignores.
 fn thread_bits() -> Option<u32> {
-    let level = cpu::cpuid(0xb, 0);
-    topology::thread_bits_from_cpuid(cpu::cpuid(0, 0).eax, level.eax, level.ebx, level.ecx)
+    let level = |leaf| {
+        let registers = cpu::cpuid(leaf, 0);
+        Level {
+            eax: registers.eax,
+            ebx: registers.ebx,
+            ecx: registers.ecx,
+        }
+    };
+    topology::thread_bits_from_cpuid(&Leaves {
+        max_basic: cpu::cpuid(0, 0).eax,
+        max_extended: cpu::cpuid(0x8000_0000, 0).eax,
+        leaf_0b: level(0xb),
+        leaf_1f: level(0x1f),
+        leaf_8000_0026: level(0x8000_0026),
+    })
 }

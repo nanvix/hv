@@ -17,9 +17,10 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 
 hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command
 line, and hv's settings. Those are the serial port, the log level, the size of hv's reserved memory, the capacity of
-its deposit pool, the most partitions that it holds, the root's included, and how long hv shows its panic screen
-before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
-most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
+its deposit pool, the most partitions that it holds, the root's included, how long hv shows its panic screen before
+it resets the platform, and whether every hardware thread runs a root vCPU (`smt`, [below](#end-to-end-sequence)): by
+default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at most 16,384), 30 seconds, and one
+thread per core. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
 104 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
 of being ignored. Two more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
@@ -50,7 +51,7 @@ sequenceDiagram
     Note over B: the root's backend, by the CPU's vendor (VMX on Intel's, SVM on AMD's)<br/>the root's EPT, or its NPT under SVM<br/>the root kernel's boot setup, on the entry identity map
     Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
-    Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good<br/>x2APIC mode and VMXON, or SVM, on the others
+    Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is on<br/>x2APIC mode and VMXON, or SVM, on the others
     Note over B: x2APIC mode, VMXON or SVM, finish the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
@@ -60,11 +61,16 @@ sequenceDiagram
     Note over R: dracut, systemd, root filesystem,<br/>hvdrv, configured children
 ```
 
-Root vCPU *i* is permanently bound to physical CPU *i*. SMT is off: only one hardware thread per core becomes a root
-vCPU. An explicit opt-in to SMT comes later (`perf-hardening`), together with Linux core scheduling of the VP
-threads, which then keeps siblings from running different partitions (orchestrator, 2026-12-02). hv still starts
-every sibling thread once, to enable machine checks on it, because a broadcast machine check that finds CR4.MCE
-clear on any thread shuts the machine down. It then parks the sibling in hv for good, as Linux does with `nosmt`.
+Root vCPU *i* is permanently bound to physical CPU *i*. SMT is off by default: only one hardware thread per core
+becomes a root vCPU. hv still starts every sibling thread once, to enable machine checks on it, because a broadcast
+machine check that finds CR4.MCE clear on any thread shuts the machine down. It then parks the sibling in hv for good,
+as Linux does with `nosmt`. With the explicit opt-in, `smt = true` in `hv.toml`, every thread becomes a root vCPU,
+the siblings included, and the root's Linux core scheduling of the VP threads separates the partitions on a core's
+threads, apart from the gaps that the [threat model](../threat-model.md#residual-risks-and-known-limitations) lists.
+hv warns of it on every boot, whatever the log level. The opt-in takes effect only where CPUID's topology leaves agree
+on the SMT level, by which hv and the root's kernel tell a core's threads apart: elsewhere, hv warns that SMT stays
+off. It also takes a root image whose tools are built from hv's tree, since an `hvctl` from before the opt-in starts
+VMMs without the cookies that core scheduling separates them by.
 
 ## VT-d first
 
@@ -472,14 +478,19 @@ and the registers, then stops as after a panic. A fault while it reports one sto
 ## Starting hv's CPUs
 
 The bootstrap processor lists the CPUs from the MADT: itself first, then the other enabled processors that run root
-vCPUs, then the SMT siblings. The first hardware thread of each core, by the SMT field of the x2APIC ID (CPUID leaf
-0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread of that core is a
-sibling. If CPUID doesn't give that field, which threads share a core is unknown, so only the bootstrap processor
-runs a root vCPU. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*. hv-smp proves that the list
-holds each CPU once, with those that run root vCPUs first (`topology::spec::listed`). So, as the threads of a core share
-their x2APIC IDs' bits above the SMT field (SDM Vol. 3A §11.9; AMD's APM Vol. 3, §E.3.8), each CPU that runs a root vCPU
-is its core's first on the list (#2390). For now, hv runs on at most 64 CPUs. The bootstrap processor lists the CPUs,
-and calibrates the TSC, before it moves onto its own page tables: until then, the entry page tables' identity map
+vCPUs with SMT off, then the SMT siblings. With SMT off, the first hardware thread of each core, by the SMT field of
+the x2APIC ID (CPUID leaf 0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread
+of that core is a sibling. If CPUID doesn't give that field, or gives it too few bits for the threads that it counts in
+a core, as some processors with SMT do, which threads share a core is unknown. So it is where one of the other topology
+leaves, 0x1F and AMD's 0x8000_0026, isn't empty and doesn't give the same field, since the root's kernel goes by those
+first, and would tell a core's threads apart differently. Then only the bootstrap processor runs a root vCPU, and SMT
+stays off even where `hv.toml` turns it on (`topology::thread_bits_from_cpuid` and `smt_on`). With SMT on, every listed
+CPU runs a root vCPU, and the list keeps the same order, so that a full list still leaves out siblings first. A CPU's
+index is its place in the list, so root vCPU *i* runs on CPU *i*. hv-smp proves that the list holds each CPU once, with
+those that run root vCPUs with SMT off first (`topology::spec::listed`). So, as the threads of a core share their
+x2APIC IDs' bits above the SMT field (SDM Vol. 3A §11.9; AMD's APM Vol. 3, §E.3.8), each CPU that runs a root vCPU with
+SMT off is its core's first on the list (#2390). For now, hv runs on at most 64 CPUs. The bootstrap processor lists the
+CPUs, and calibrates the TSC, before it moves onto its own page tables: until then, the entry page tables' identity map
 reaches the ACPI tables and the HPET's registers.
 
 hv then starts each AP in turn, on its own page tables, following the SDM's MP initialization sequence: INIT,
@@ -504,9 +515,9 @@ to come online: milliseconds suffice on hardware, but an emulator on a busy host
 startup tables stay in place until it has moved onto hv's. hv logs every AP that isn't online by then. If one of them
 runs a root vCPU, hv refuses to start (#2540): the root's MADT lists that CPU, but it would never run its vCPU.
 hv-boot's verified `cpus::offline_root` decides that, after the SMRR check, so an AP whose SMRR differs is refused
-for that first. An SMT sibling that isn't online parks as it would online, and hv goes on without it. So every CPU
-that runs a root vCPU comes online and enters its root vCPU's loop (`root::run`), and every other AP parks in hv,
-where NMI kicks reach those online.
+for that first. An SMT sibling that isn't online, with SMT off, parks as it would online, and hv goes on without it;
+with SMT on, it runs a root vCPU, so hv refuses to start without it. So every CPU that runs a root vCPU comes online
+and enters its root vCPU's loop (`root::run`), and every other AP parks in hv, where NMI kicks reach those online.
 
 ## Root construction
 
@@ -514,7 +525,8 @@ Before the first root VM entry, hv builds:
 - an **identity EPT** (guest-physical = host-physical) over all RAM except hv-owned frames, with MMIO passed
   through except the IOMMU registers;
 - a **root ACPI view** ([below](#the-roots-acpi-view)): root-owned copies of the RSDP, RSDT, and XSDT without
-  DMAR, and of the MADT without the parked SMT siblings, with fixed checksums and every table address validated;
+  DMAR, and of the MADT without the parked SMT siblings, if SMT is off, with fixed checksums and every table address
+  validated;
 - the **VT-d root identity domain**, already active since the VT-d step, which leaves out hv's frames;
 - the **partition table**, without children, for the partition identifiers that the boot configuration allows
   ([hypercall dispatch](hypercall-dispatch.md#construction-at-boot));
@@ -559,10 +571,13 @@ flowchart LR
 - **No DMAR or IVRS.** hv owns the IOMMUs, so the root's RSDT and XSDT list the firmware's tables in their order,
   without the DMAR and the IVRS, and with the root's MADT in place of the firmware's.
 - **Only the root vCPUs in the MADT.** The MADT copy drops the local APIC and local x2APIC structures of every
-  processor that isn't a root vCPU: the SMT siblings, which hv starts once and then parks. Its list of root vCPUs,
-  by x2APIC ID, is the one that the ICR intercept uses, with one exception in v0: it still lists a root CPU that hv
-  failed to start. That CPU runs no root vCPU, so an INIT or SIPI to it starts nothing, and Linux gives up on it
-  after its start-up timeout. Every other structure stays as it is, so the root sees the physical APIC IDs.
+  processor that isn't a root vCPU, such as the SMT siblings that hv starts once and then parks while SMT is off; with
+  SMT on, they're root vCPUs and stay. Its list of root vCPUs, by x2APIC ID, is the one that the ICR intercept uses,
+  with one exception in v0: it still lists a CPU with the root role that came online but doesn't run guests, because
+  it isn't in the backend's operation or the bootstrap processor left it out of the shared capabilities
+  (`RootBackend::runs_guests`). That CPU runs no root vCPU, so an INIT or SIPI to it starts nothing, and Linux gives
+  up on it after its start-up timeout. A CPU with the root role that doesn't come online stops hv's boot instead
+  ([above](#starting-hvs-cpus)). Every other structure stays as it is, so the root sees the physical APIC IDs.
 - **Validated table addresses.** Every firmware table in the view, whether the root's RSDT and XSDT list it or
   the FADT points at it as the DSDT or the FACS, lies whole within one of the memory map's ACPI regions, with a
   valid checksum if it has one. Otherwise hv stops the boot: in v0 it refuses an invalid table rather than leave it
