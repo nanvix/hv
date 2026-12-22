@@ -188,11 +188,11 @@ pub open spec fn long_mode(regs: Regs) -> bool {
 pub spec const DEBUGCTL: RegId = 0x1_0000_0005;
 
 /// `regs` once the VMCALL that they made, `len` bytes long, completes, as hv completes every
-/// instruction that it emulates (hv-vp's `root::completed`): RIP past the instruction, wrapping at
-/// 2^64 in 64-bit mode and at 2^32 outside it; the interrupt state without the blocking by STI or
-/// MOV SS that the instruction was under (TLFS `InterruptShadow`, bit 0); RFLAGS.RF (bit 16) clear,
-/// as after every instruction that completes; and the single step that the VMCALL raises pending
-/// (`stepped`).
+/// instruction that it emulates (hv-vp's `root::completed`), a child's HLT among them
+/// (`exit::saved`): RIP past the instruction, wrapping at 2^64 in 64-bit mode and at 2^32 outside
+/// it; the interrupt state without the blocking by STI or MOV SS that the instruction was under
+/// (TLFS `InterruptShadow`, bit 0); RFLAGS.RF (bit 16) clear, as after every instruction that
+/// completes; and the single step that the VMCALL raises pending (`stepped`).
 pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
     let rip = reg(register_name::RIP);
     let width = if long_mode(regs) {
