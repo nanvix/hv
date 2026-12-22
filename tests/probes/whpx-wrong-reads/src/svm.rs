@@ -41,15 +41,15 @@ const RIP: usize = 0x578;
 const RSP: usize = 0x5d8;
 const RAX: usize = 0x5f8;
 const G_PAT: usize = 0x668;
-/// The intercepts, so that nothing but its checks runs in L2 without L1 seeing it: every exception;
-/// CPUID, INVD, HLT, INVLPGA, I/O and MSR accesses (through maps that take them all), task
-/// switches and shutdown; and VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, ICEBP, WBINVD,
-/// MONITOR, MWAIT and XSETBV.
+/// The intercepts, so that nothing but its checks runs in L2 without L1 seeing it: every exception
+/// but vectors 2 and 9, whose intercepts the processor doesn't implement, and NMIs; CPUID, INVD, HLT,
+/// INVLPGA, I/O and MSR accesses (through maps that take them all), task switches and shutdown; and
+/// VMRUN, VMMCALL, VMLOAD, VMSAVE, STGI, CLGI, SKINIT, ICEBP, WBINVD, MONITOR, MWAIT and XSETBV.
 const INTERCEPTS: [(usize, u32); 3] = [
-    (EXCEPTIONS, u32::MAX),
+    (EXCEPTIONS, !(1 << 2 | 1 << 9)),
     (
         MISC1,
-        1 << 18 | 1 << 22 | 1 << 24 | 1 << 26 | 1 << 27 | 1 << 28 | 1 << 29 | 1 << 31,
+        1 << 1 | 1 << 18 | 1 << 22 | 1 << 24 | 1 << 26 | 1 << 27 | 1 << 28 | 1 << 29 | 1 << 31,
     ),
     (MISC2, 0x3f7f),
 ];
