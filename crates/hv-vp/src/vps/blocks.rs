@@ -32,6 +32,8 @@ use crate::directory::rearm::spec::marked;
 use crate::dispatch::CHILD_VP_TAG;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 #[cfg(verus_only)]
+use crate::switch::children_filter;
+#[cfg(verus_only)]
 use crate::tags::LAST_VP_TAG;
 
 #[cfg(verus_only)]
@@ -83,6 +85,7 @@ pub trait Blocks<B: ControlBlock> {
             b.canonical(),
             b.guest().timer is None,
             b.filter_ok(Self::caps()),
+            children_filter(b.guest().filter),
     ;
 
     /// The exits that hv's CPUs force on, which hv checked at boot that its CPUs allow together
@@ -229,6 +232,7 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(
         b.guest().reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0,
         b.guest().reg(Reg::Cr4) == B::spec_fixed().cr4,
         b.guest().injection is None,
+        children_filter(b.guest().filter),
         b.canonical(),
         controls_wf(&b, K::caps()),
 {

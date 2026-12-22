@@ -237,14 +237,15 @@ impl Guest {
     }
 
     /// Exit `e`, where it's an access to CR0 or CR4, is one that exits as the interface says
-    /// (`cr_access_exits`), with the guest state that the exit saved, and an access to CR0 exits
-    /// only at CPL 0 (`cpl0`), as the processor's own checks have it, which the backend checks
-    /// rather than trusts.
+    /// (`cr_access_exits`), with the guest state that the exit saved, an access to CR0 exits
+    /// only at CPL 0 (`cpl0`), as the processor's own checks have it, and an access to CR8 is a
+    /// MOV, since LMSW and CLTS write only CR0. The backend checks these rather than trusts them.
     pub open spec fn cr_exit_ok(self, e: Exit) -> bool {
         match e {
             Exit::CrAccess { cr, op } => {
                 &&& (cr == 0 || cr == 4) ==> self.cr_access_exits(cr, op)
                 &&& cr == 0 ==> self.cpl0()
+                &&& cr == 8 ==> (op is Read || op is Write)
             },
             _ => true,
         }

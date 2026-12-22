@@ -131,6 +131,8 @@ mod page;
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(verus_keep_ghost)]
+mod vmm;
 
 pub use held::HeldBus;
 
@@ -1036,6 +1038,25 @@ pub open spec fn serves_itself(apic: bool, d: Disposition, e: Exit) -> bool {
     &&& !(apic && (e is Hlt || hv_virt::exit::spec::apic_access(e) is Some))
 }
 
+/// Exit `e`, which disposition `d` routes, of a child's VP with guest `g`, whose record says
+/// whether it's a stage B VP's (`apic`), is one that its block lets it make (hv-virt's
+/// `Guest::allows_exit`, `cr_exit_ok`), and one that `d` has hv handle only where hv handles it:
+/// an access to an MSR that the vLAPIC takes or that a policy can hold (`spec::handleable`), a
+/// stage B VP's HLT, a VMCALL, an exception, a control-register access, or an exit that the host
+/// handles itself (`spec::host_handles`). Opaque, so that `run`'s loop only passes it on
+/// (`vmm::lemma_handles`).
+#[verifier::opaque]
+pub open spec fn handles(g: Guest, apic: bool, d: Disposition, e: Exit) -> bool {
+    &&& g.allows_exit(e)
+    &&& g.cr_exit_ok(e)
+    &&& d is Handle ==> match e {
+        Exit::Msr { msr, .. } => (apic && spec_apic_msr(msr)) || spec::handleable(msr),
+        Exit::Hlt => apic,
+        Exit::Hypercall | Exit::Exception { .. } | Exit::CrAccess { .. } => true,
+        _ => spec::host_handles(e),
+    }
+}
+
 impl<B: ControlBlock> Exited<B> {
     /// The run's handling of the exit kept what the record's view holds besides the VP's registers
     /// (`steady`). So, given the registers that hv-spec's `exit::handled` leaves, the record holds
@@ -1536,8 +1557,12 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// for the root.
     fn nmi(&mut self);
 
-    /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM.
-    fn covered(&self, msr: u32) -> bool;
+    /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM. Only
+    /// an MSR that a policy can hold is covered (`spec::handleable`).
+    fn covered(&self, msr: u32) -> (r: bool)
+        ensures
+            r ==> spec::handleable(msr),
+    ;
 
     /// Whether the CPUs that run children have AMD's SYSCFG (C001_0010h), as AMD's and Hygon's do,
     /// on which hv runs children under SVM: a child then reads it as 0 where hv answers it
@@ -1594,7 +1619,8 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
     /// handles. It changes only the VP's general registers, and its XCR0 and IA32_XSS in its
     /// record, XCR0 only to one that XSETBV loads for the VP's XSAVE components, and completes the
-    /// instruction where it returns `Handled::Done` (`spec::handled`).
+    /// instruction where it returns `Handled::Done` (`spec::handled`). It leaves none of the exits
+    /// that it handles itself to the VMM (`spec::host_handles`).
     fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
         requires
             old(rec).wf(),
@@ -1604,6 +1630,7 @@ pub trait Host<B: ControlBlock>: RawReader {
             final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
             final(rec).keeps_areas(*old(rec)),
             spec::handled(*old(rec), *final(rec), h is Done, info.insn_len),
+            spec::host_handles(info.exit) ==> !(h is Vmm),
     ;
 }
 
@@ -1890,6 +1917,7 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
         final(block).guest().intercepts == old(block).guest().intercepts,
         final(block).guest().cr0_owned == old(block).guest().cr0_owned,
         final(block).guest().cr4_owned == old(block).guest().cr4_owned,
+        final(block).guest().filter == old(block).guest().filter,
         final(block).guest().activity == old(block).guest().activity,
         final(block).guest().vp_tag == old(block).guest().vp_tag,
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
@@ -2085,6 +2113,7 @@ fn read_only_access<B: ControlBlock, H: Host<B>>(
 fn synthetic(exit: Exit) -> (r: Option<(u32, bool)>)
     ensures
         r matches Some((msr, write)) ==> exit == (Exit::Msr { msr, write }),
+        r is None ==> (exit matches Exit::Msr { msr, .. } ==> !spec::synthetic_msr(msr)),
 {
     match exit {
         Exit::Msr { msr, write } => if places_page(msr) || msr == MSR_VP_INDEX || msr
@@ -2098,7 +2127,10 @@ fn synthetic(exit: Exit) -> (r: Option<(u32, bool)>)
 }
 
 /// `msr` is a synthetic MSR that places a page: the hypercall page's, or the reference TSC page's.
-fn places_page(msr: u32) -> bool {
+fn places_page(msr: u32) -> (r: bool)
+    ensures
+        r == (msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC),
+{
     msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC
 }
 
@@ -2306,6 +2338,7 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
             &&& access matches Access::Write(msr) ==> spec_apic_msr(msr)
             &&& !(access is PageRead || access is PageWrite)
         },
+        exit matches Exit::Msr { msr, .. } ==> (r is Some <==> spec_apic_msr(msr)),
 {
     match exit {
         Exit::Msr { msr, write } => if !apic_msr(msr) {
@@ -2957,6 +2990,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         info.exit == (Exit::Msr { msr, write }),
+        old(rec).block.guest().allows_exit(info.exit),
     ensures
         final(rec).wf(),
         final(rec).keeps_areas(*old(rec)),
@@ -2969,6 +3003,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
             old(rec).limits.features,
         ),
         steady(*old(rec), *final(rec)),
+        spec::handleable(msr) ==> !(h is Vmm),
 {
     if write && msr == IA32_DEBUGCTL {
         write_debugctl(&mut rec.block, info.insn_len)
@@ -2979,6 +3014,11 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
     } else if mtrr::answered(msr) {
         mtrr_exit(rec, host, msr, write, info.insn_len)
     } else {
+        proof {
+            if spec::handleable(msr) {
+                vmm::lemma_msr_host(rec.block.guest(), msr, write);
+            }
+        }
         vmm_exit(rec, host, info)
     }
 }
@@ -3008,6 +3048,7 @@ fn synthetic_exit<B: ControlBlock, H: Host<B>>(
             old(rec).limits.features,
         ),
         steady(*old(rec), *final(rec)),
+        !(h is Vmm),
 {
     // The VP's index comes from `bus` in `synthetic_access`, which keeps the bus's invariant out of
     // this query.
@@ -3026,6 +3067,7 @@ fn mtrr_exit<B: ControlBlock, H: Host<B>>(
 ) -> (h: Handled)
     requires
         old(rec).wf(),
+        mtrr::spec::answered(msr),
     ensures
         final(rec).wf(),
         final(rec).keeps_areas(*old(rec)),
@@ -3038,6 +3080,7 @@ fn mtrr_exit<B: ControlBlock, H: Host<B>>(
             old(rec).limits.features,
         ),
         steady(*old(rec), *final(rec)),
+        !(h is Vmm),
 {
     proof {
         reveal(mtrr::spec::access);
@@ -3071,6 +3114,7 @@ fn call_exit<B: ControlBlock, H: Host<B>>(
             old(rec).limits.features,
         ),
         steady(*old(rec), *final(rec)),
+        !(h is Vmm),
 {
     if let Some(r) = served {
         let ghost before = rec.block.guest();
@@ -3085,12 +3129,15 @@ fn call_exit<B: ControlBlock, H: Host<B>>(
 }
 
 /// Handles the child's MOV to or from control register `cr` (`op`), of `len` bytes, which exited
-/// (`cr_access`). It keeps `handle_exit`'s frame of the record.
+/// (`cr_access`), as the block lets it exit, so never for the VMM (`vmm::lemma_cr_host`). It keeps
+/// `handle_exit`'s frame of the record.
 fn cr_exit<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (h: Handled)
     requires
         old(rec).wf(),
         op matches CrOp::Write { gpr } ==> gpr < 16,
         op matches CrOp::Read { gpr } ==> gpr < 16,
+        old(rec).block.guest().allows_exit(Exit::CrAccess { cr, op }),
+        old(rec).block.guest().cr_exit_ok(Exit::CrAccess { cr, op }),
     ensures
         final(rec).wf(),
         final(rec).keeps_areas(*old(rec)),
@@ -3103,12 +3150,17 @@ fn cr_exit<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (
             old(rec).limits.features,
         ),
         steady(*old(rec), *final(rec)),
+        !(h is Vmm),
 {
+    proof {
+        vmm::lemma_cr_host(rec.block.guest(), rec.cr8, cr, op, len, B::spec_fixed());
+    }
     cr_access(rec, cr, op, len)
 }
 
 /// Hands exit `info` of the child's VP of record `rec` to the host, which handles it or leaves it
-/// to the VMM (`Host::handle`). It keeps `handle_exit`'s frame of the record.
+/// to the VMM (`Host::handle`), but for the exits that it handles itself (`spec::host_handles`).
+/// It keeps `handle_exit`'s frame of the record.
 fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info: ExitInfo) -> (h:
     Handled)
     requires
@@ -3125,6 +3177,7 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info
             old(rec).limits.features,
         ),
         steady(*old(rec), *final(rec)),
+        spec::host_handles(info.exit) ==> !(h is Vmm),
 {
     let ghost before = *rec;
     let h = host.handle(rec, info);
@@ -3176,6 +3229,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         *old(wake) == None,
         served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
         bus.of_side(old(last)@),
+        handles(old(rec).block.guest(), old(rec).apic, disposition, info.exit),
     ensures
         *final(wake) != None ==> r == Some((Stop::Interrupted, true)),
         *final(wake) matches Some(w) ==> bits(w).contains(true),
@@ -3200,6 +3254,9 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         )) ==> steady(*old(rec), *final(rec)),
         serves_itself(old(rec).apic, disposition, info.exit) && r == Some((Stop::Shutdown, false))
             ==> reflected_off(*old(rec), *final(rec)),
+        serves_itself(old(rec).apic, disposition, info.exit) ==> r is None || r == Some(
+            (Stop::Interrupted, true),
+        ) || r == Some((Stop::Shutdown, false)),
 {
     // These hides stay: without them this query costs nearly the whole rlimit, and with `ready`
     // and `settled` opaque instead it costs about what it does with them (#2314,
@@ -3285,6 +3342,9 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             } else {
                 // Each exit kind's handling is a function of its own, which keeps this function's
                 // frame of the record, so that this query only routes (#2483).
+                proof {
+                    reveal(handles);
+                }
                 match info.exit {
                     Exit::Msr { msr, write } => msr_exit(rec, host, bus, info, msr, write),
                     Exit::Hypercall => call_exit(rec, host, bus, served, info.insn_len),
@@ -3433,6 +3493,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         *old(wake) == None,
         served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
         bus.of_side(old(last)@),
+        handles(old(rec).block.guest(), old(rec).apic, disposition, info.exit),
     ensures
         *final(wake) != None ==> r.0 == Some((Stop::Interrupted, true)),
         *final(wake) matches Some(w) ==> bits(w).contains(true),
@@ -3452,6 +3513,9 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         bus.of_side(final(last)@),
         r.1.wf(),
         r.1.carried == spec_pic_of(final(rec).redo, final(rec).redo_pic),
+        serves_itself(old(rec).apic, disposition, info.exit) ==> r.0 is None || r.0 == Some(
+            (Stop::Interrupted, true),
+        ) || r.0 == Some((Stop::Shutdown, false)),
 {
     let ghost ran = *rec;
     // A stage B VP's access to its xAPIC page, which hv serves if the vLAPIC claims the page.
@@ -3559,9 +3623,14 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
         final(block).placement().child == old(block).placement().child,
         final(block).guest().intercepts == old(block).guest().intercepts,
         final(block).guest().child_owned(),
+        final(block).guest().cr0_owned == old(block).guest().cr0_owned,
+        final(block).guest().cr4_owned == old(block).guest().cr4_owned,
+        final(block).guest().filter == old(block).guest().filter,
         final(block).guest().vp_tag == tag,
         ok ==> ready(*final(block), caps),
         r matches Some(info) ==> info.wf(),
+        r matches Some(info) ==> final(block).guest().allows_exit(info.exit),
+        r matches Some(info) ==> final(block).guest().cr_exit_ok(info.exit),
         r is None || !r->Some_0.exit.entered() ==> replanned(
             old(block).guest(),
             final(block).guest(),
@@ -3686,6 +3755,8 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
             &&& final(rec).redo == old(rec).redo
             &&& final(rec).redo_pic == old(rec).redo_pic
             &&& pic_from(entry, *final(rec), carried, left)
+            &&& final(rec).block.guest().allows_exit(info.exit)
+            &&& final(rec).block.guest().cr_exit_ok(info.exit)
         },
         bus.of_side(final(last)@),
 {
@@ -3728,6 +3799,22 @@ fn enter_run<P: Processor, H: Host<P::Block>>(
         lemma_pic_from_block(entry, planned, *rec, carried, left);
     }
     Ok(info)
+}
+
+/// Whether exit `exit`'s MSR is covered, as hv-spec's `exit::covers` has it: a stage B VP's
+/// (`apic`) vLAPIC takes its MSRs regardless of the policy, and otherwise the partition's MSR policy
+/// decides (`Host::covered`). Every other exit is covered. A covered MSR is the vLAPIC's or one that
+/// a policy can hold (`spec::handleable`).
+fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: bool)
+    ensures
+        r ==> (exit matches Exit::Msr { msr, .. } ==> (apic && spec_apic_msr(msr))
+            || spec::handleable(msr)),
+        !(exit is Msr) ==> r,
+{
+    match exit {
+        Exit::Msr { msr, .. } => (apic && apic_msr(msr)) || host.covered(msr),
+        _ => true,
+    }
 }
 
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
@@ -3916,11 +4003,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             Exit::NmiWindow => nmi_window && !mine.nmi_window,
             _ => false,
         };
-        let covered = match info.exit {
-            // hv-spec's `exit::covers`: a stage B vLAPIC takes its MSRs regardless of policy.
-            Exit::Msr { msr, .. } => (rec.apic && apic_msr(msr)) || host.covered(msr),
-            _ => true,
-        };
+        let covered = covers(host, rec.apic, info.exit);
         // A VMCALL that the TLFS refuses is hv's to refuse while hv keeps the partition's hypercall
         // page, which it does where the partition's MSR policy covers both of the page's MSRs
         // (hv-spec's `Exit::VmcallRefused`), by the hypercall MSR's mirror (`Host::page_read`).
@@ -3946,6 +4029,16 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             refused || served.is_some(),
             rec.apic,
         );
+        proof {
+            vmm::lemma_handles(
+                rec.block.guest(),
+                rec.apic,
+                info.exit,
+                covered,
+                vmm_window,
+                refused || served is Some,
+            );
+        }
         let mut wake = None;
         let (r, settled_pic) = finish_exit(
             cpu,

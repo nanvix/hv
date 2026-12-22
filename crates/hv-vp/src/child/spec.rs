@@ -7,6 +7,10 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::hypercall_msr::ENABLE;
+use hv_abi_verus::policy::{
+    HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MSR_REFERENCE_TSC, MSR_TIME_REF_COUNT,
+    MSR_TSC_FREQUENCY, MSR_VP_INDEX,
+};
 use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
@@ -16,7 +20,7 @@ use hv_shootdown::partition::Kick;
 use hv_spec::exit::{ApicAccess, mov_size};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
-use hv_virt::exit::CrOp;
+use hv_virt::exit::{CrOp, Exit};
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 use hv_vlapic::registers::Effect;
@@ -29,10 +33,11 @@ use crate::directory::ipi::Trace;
 use crate::directory::ipi::spec::reported;
 use crate::directory::slot::Claim;
 use crate::directory::spec::key;
-use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::exits::{IA32_PRED_CMD, OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
 use crate::root::hvctl::spec::operand;
 use crate::root::spec::{completed, cr_state, long_mode, with_edx_eax};
+use crate::switch::IA32_XSS;
 use crate::vps::xsave::spec::xcr0_ok;
 
 verus! {
@@ -259,6 +264,40 @@ pub open spec fn handled<B: ControlBlock>(
     &&& after == (Record { block: after.block, xcr0: after.xcr0, msrs: after.msrs, ..before })
     &&& after.msrs@.subrange(0, 6) == before.msrs@.subrange(0, 6)
     &&& after.xcr0 == before.xcr0 || xcr0_ok(after.xcr0, before.limits.features)
+}
+
+/// MSR `msr` is one that a partition's MSR policy can hold (hv-abi's `HANDLEABLE_MSRS`), which
+/// `Host::covered` asks the policy of.
+pub open spec fn handleable(msr: u32) -> bool {
+    exists|i: int| 0 <= i < HANDLEABLE_MSRS@.len() && HANDLEABLE_MSRS@[i] == msr
+}
+
+/// MSR `msr` is a synthetic MSR that hv answers in the run (`child::synthetic`): one that places a
+/// page, or one that the guest only reads.
+pub open spec fn synthetic_msr(msr: u32) -> bool {
+    ||| msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC
+    ||| msr == MSR_VP_INDEX || msr == MSR_TSC_FREQUENCY || msr == MSR_TIME_REF_COUNT
+}
+
+/// The exits that the host handles itself, never leaving them to the VMM (`Host::handle`): CPUID,
+/// XSETBV, RDPMC, MWAIT, MONITOR, GETSEC, the virtualization instructions, INVD, WBINVD, PAUSE,
+/// and the accesses to IA32_XSS and IA32_PRED_CMD. They are every exit that hv handles but the
+/// ones that the run handles itself (`child::handle_exit`).
+pub open spec fn host_handles(e: Exit) -> bool {
+    match e {
+        Exit::Cpuid
+        | Exit::Xsetbv
+        | Exit::Rdpmc
+        | Exit::Mwait
+        | Exit::Monitor
+        | Exit::Getsec
+        | Exit::VirtInstruction
+        | Exit::Invd
+        | Exit::Wbinvd
+        | Exit::Pause => true,
+        Exit::Msr { msr, .. } => msr == IA32_XSS || msr == IA32_PRED_CMD,
+        _ => false,
+    }
 }
 
 } // verus!

@@ -66,9 +66,9 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
 
 /// `info`, or an unsupported exit with its reason if `info` reports an access to CR0 or CR4 that
 /// hv-virt's interface says doesn't exit (`Guest::cr_exit_ok`), by `block`'s guest/host mask and
-/// read shadow for the register and the guest state that the exit saved there, or an access to CR0
-/// outside CPL 0 (`cpl0`). The processor exits on no other access (§28.1.1, §28.1.3), so this
-/// trusts it no more than `decode` does.
+/// read shadow for the register and the guest state that the exit saved there, an access to CR0
+/// outside CPL 0 (`cpl0`), or an LMSW or CLTS that names CR8. The processor exits on no other
+/// access (§28.1.1, §28.1.3, Table 28-3), so this trusts it no more than `decode` does.
 pub fn confirm_cr(info: ExitInfo, block: &Block) -> (r: ExitInfo)
     requires
         info.wf(),
@@ -84,7 +84,8 @@ pub fn confirm_cr(info: ExitInfo, block: &Block) -> (r: ExitInfo)
     let refused = match info.exit {
         Exit::CrAccess { cr, op } => {
             let unmasked = (cr == 0 || cr == 4) && !cr_exits(block, cr, op);
-            unmasked || (cr == 0 && !cpl0(block))
+            let not_mov = cr == 8 && matches!(op, CrOp::Clts | CrOp::Lmsw { .. });
+            unmasked || not_mov || (cr == 0 && !cpl0(block))
         },
         _ => false,
     };
