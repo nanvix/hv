@@ -158,6 +158,7 @@ fn run<K: RootBackend>(
         run_page: [0; 2],
         armed: 0,
         nested_root: 0,
+        entered: None,
         mapped: false,
         windows: Windows {
             interrupt: false,
@@ -412,6 +413,9 @@ struct Child<'a, K: RootBackend> {
     armed: u64,
     /// The root of the partition's EPT, which the VP's control block holds.
     nested_root: u64,
+    /// The nested root that `refresh` last published this CPU's entry into the partition with, at
+    /// which the run's `GpaReader` reads: none before the dispatch's first entry.
+    entered: Option<u64>,
     /// The last EPT violation that wasn't spurious hit a page that the partition maps.
     mapped: bool,
     windows: Windows,
@@ -652,15 +656,18 @@ impl<K: RootBackend> Child<'_, K> {
     }
 }
 
-/// The partition's memory, at the root of its nested tables that the VP's control block holds, as
-/// `world::fetch` reads it. hv-vp reads it only from its handling of an exit, outside `spurious`'
-/// and `read_input`'s walks, so never inside another `shootdown::withheld`.
+/// The partition's memory, at the nested root that this CPU published its entry into the partition
+/// with (`refresh`), as `world::fetch` reads it: nothing before the dispatch's first entry, which
+/// publishes none. hv-vp reads it only from its handling of an exit, outside `spurious`' and
+/// `read_input`'s walks, so never inside another `shootdown::withheld`.
 impl<K: RootBackend> GpaReader for Child<'_, K> {
     fn read_u64(&self, gpa: u64) -> Option<u64> {
-        // SAFETY: `inputs` took the nested root from the VP's control block, which DispatchVp's
-        // glue gives the root of the partition's nested tables, in the backend's format, before
-        // the dispatch's first entry, and the dispatch runs the VP on this CPU.
-        unsafe { ChildPort.read_u64::<K::Nested>(self.nested_root, gpa) }
+        let root = self.entered?;
+        // SAFETY: `refresh` published that this CPU enters the partition with `root`, the nested
+        // root of the VP's control block, which DispatchVp's glue gives the root of the
+        // partition's nested tables, in the backend's format, and the dispatch runs the VP on this
+        // CPU.
+        unsafe { ChildPort.read_u64::<K::Nested>(root, gpa) }
     }
 }
 
@@ -866,7 +873,9 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
 
     fn refresh(&mut self, root: u64, _: Ghost<K::Block>) -> bool {
         // hv-vp's run hands the nested root of the VP's block, which it enters next.
-        shootdown::enter(self.partition, root)
+        let entered = shootdown::enter(self.partition, root);
+        self.entered = entered.then_some(root);
+        entered
     }
 
     fn tsc_offset(&self) -> u64 {
