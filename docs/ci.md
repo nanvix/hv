@@ -380,8 +380,8 @@ and boot them as snapshots. Every Intel job runs the whole image list, as it doe
 jobs, often of two models, boots the images on both, for up to about 275 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
-`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`, and
-`svm-children-smt-on` by default);
+`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`,
+`svm-child-linux-stageb`, and `svm-children-smt-on` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -445,7 +445,11 @@ hasn't recurred: two AMD-only dispatches with both Azure Linux children on hv's 
 runs 50852309442 and 50858405240, passed `svm-child-azurelinux-stageb` and `svm-child-azurelinux` on all ten of their
 AMD jobs, three EPYC 7763 ones among them, with the firmware's ReadyToBoot at 47 to 112 s. With hv's dev build, which
 the list runs, both overflow their firmware's DXE stack on the 7763, as in S20f's dispatch, lane run 50838690633, at
-9.7 and 7.4 s.
+9.7 and 7.4 s. `svm-child-linux-stageb`, the minimal child in stage B without the HV#1 interface, joined the AMD jobs'
+image list with S20h (#2688), non-blocking too, once lane runs 51073602863 and 51076365980 had passed it on all twelve
+of their AMD jobs. Its VT-x twin, `child-linux-stageb`, passed on all six Intel jobs of lane run 51079383846, and stays
+out, since its 25 minutes at its KVM timeout don't fit beside the list in an Intel job's time limit: a dispatch can name
+it.
 
 #### The AMD jobs' QEMU
 

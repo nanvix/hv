@@ -1165,9 +1165,19 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     `to_root` leaves it after the yield: its view in stage A (`lemma_served_a`), and in stage B its model with the
     APIC side and the run page's vector after the `Untake` steps of the deliveries that a raised or reflected
     exception displaced (`lemma_served_b`). It rests on a premise about the registers: the record's are the ones
-    that hv-spec's `exit::handled_effect`, which hv-spec leaves opaque, gives (#2232). Such an exit's other two
-    outcomes are still open: a reflected exception that shuts the VP down (`Reflection::Shutdown`), and an exit that
-    the host leaves to the VMM (`Handled::Vmm`).
+    that hv-spec's `exit::handled_effect`, which hv-spec leaves opaque, gives (#2232). One outcome of such an exit is
+    still open: an exit that the host leaves to the VMM (`Handled::Vmm`).
+  - For a reflected exception that shuts the VP down (`Reflection::Shutdown`: a #DF, or a #MC on top of a #MC, in
+    the delivery that the exit cut short), the run takes two of the model's steps for the one exit, as hv-virt's
+    `exit::spec::yielded` does: `exit::handled`, and then `to_root` for `Exit::TripleFault` with a report of its own
+    that cuts nothing short (`switch::reflected::uncut`), so that `exit::saved` keeps the registers that `handled`
+    left. The run clears the record's delivery to redo, sets the guest's activity to a shutdown, and keeps the rest
+    of the record's view but the registers (`child::Exited::reflected`, from `handle_exit`'s ensures).
+    `switch::reflected` proves that the record then holds the VP as the two steps leave it, shut down: its view in
+    stage A (`lemma_reflected_a`), and in stage B its model with the APIC side and the run page's vector after the
+    `Untake` step of the delivery that the entry held back (`lemma_reflected_b`). It rests on the same premise about
+    the registers as `switch::served` (#2232), in the case where `handled_effect` leaves no pending interruption: for
+    such an exception, hv clears the delivery that it would redo.
   - The exits that hv serves itself and that hv-spec gives steps of their own take those steps: CPUID
     (`exit::cpuid_return`), an access to the hypercall page's MSRs (`exit::page_access`) or to the VP index's and
     reference time's (`exit::time::time_access`), a fast call that hv refuses (`exit::flush::fast_call`), and a
@@ -1200,7 +1210,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     before and after a plan, above (a failed entry's machine check stops hv, so nothing reads its mark), and the HLT's
     saved state, which hv-spec now defines (`exit::saved`, above): what's left is the run's other returns
     (`switch::exited` proves the forwarded exits', `switch::shut` the shutdowns', `switch::served` and `switch::own`
-    the exits that hv serves itself, given their registers (#2232), `switch::stage_b::halted` the HLT's, and
+    the exits that hv serves itself, given their registers (#2232), `switch::reflected` a reflected exception's
+    shutdown, given the same, `switch::stage_b::halted` the HLT's, and
     `switch::unplanned` the returns before a plan, above), and the backend's report of a delivery that an exit cut
     short (#2635, docs/composition.md).
   - The boundary: the calling CPU is a model CPU in root mode at CPL 0. CPL is proved; the rest comes from the
