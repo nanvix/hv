@@ -291,9 +291,9 @@ The device uses no configuration port, so it changes nothing in the root's port 
 - The parts still to come, once stage B's first cut is in
   ([#2050](https://github.com/nanvix/hv/issues/2050)):
   - callers of `hvctl::raise`, which nothing calls until the vLAPIC's wake-ups land (`vlapic-hv`);
-  - `hvdrv`'s N MSI-X vectors, which Linux doesn't manage, entry k aimed at root CPU k, and their wake handlers
-    ([#2613](https://github.com/nanvix/hv/issues/2613)); its driver already maps BAR0 in place and sets Bus Master
-    Enable ([hvdrv](../hvdrv.md#hv-ctl));
+  - the wake handlers of `hvdrv`'s MSI-X vectors ([#2613](https://github.com/nanvix/hv/issues/2613)); its driver
+    already maps BAR0 in place, sets Bus Master Enable, and allocates N vectors, which Linux doesn't manage, entry k
+    aimed at root CPU k ([hvdrv](../hvdrv.md#hv-ctl));
   - T3's documentation (`spec-model`).
 
   The verified device model, the frames from hv's boot pool with hvloader's reserve and the step that omits the

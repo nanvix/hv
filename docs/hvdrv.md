@@ -80,17 +80,36 @@ load `hvdrv` for the device too. 6.18's Rust PCI bindings can't match the class 
 checks `hvctl::CLASS` and `hvctl::REVISION`, and refuses a device that differs, with an error that gives both.
 
 The probe enables the device's memory decoding, without which hv doesn't decode BAR0, sets Bus Master Enable, without
-which hv keeps every message pending, and maps BAR0 where it sits, claiming it as `hvdrv` in `/proc/iomem`. Then it
-logs:
+which hv keeps every message pending, and maps BAR0 where it sits, claiming it as `hvdrv` in `/proc/iomem`. It logs:
 
 ```text
 hvdrv ffff:00:00.0: hv-ctl: BAR0 at <address>, memory decoding and bus mastering on
 ```
 
-Unbinding unmaps BAR0 and disables the device, which turns bus mastering off, so that hv keeps any message pending;
-Linux's `pci_disable_device` leaves memory decoding on. The
+Then the probe allocates the device's MSI-X vectors, one for each possible CPU, up to the entries that the device
+has (hv gives it one for each CPU that the root's MADT lists), and warns if it has fewer. Linux doesn't manage them:
+6.18's Rust PCI bindings have no `alloc_irq_vectors`, so `hvdrv` calls `pci_alloc_irq_vectors` through
+`kernel::bindings`, with `PCI_IRQ_MSIX` alone, and frees them with `pci_free_irq_vectors`
+([R4L notes](r4l-notes.md)). It aims entry k at CPU k with `irq_set_affinity`, then requests its interrupt, as
+`hvdrv`, which unmasks the entry, so its first message already goes to CPU k. A failed aim only warns: the entry still
+works, wherever Linux points it. When CPU k goes offline, Linux moves its vector to another CPU, and leaves it there
+when CPU k comes back; the vectors don't set `IRQF_NOBALANCING`, which `irqbalance`, absent from the root's image,
+would honour. Each entry's handler only acknowledges its interrupt so far: the wake-ups come with
+[#2613](https://github.com/nanvix/hv/issues/2613)'s next step. Then the probe logs:
+
+```text
+hvdrv ffff:00:00.0: hv-ctl: <N> MSI-X vectors, entry k aimed at CPU k
+```
+
+Unbinding unmaps BAR0, frees the interrupts, then the vectors, and disables the device, which turns bus mastering off,
+so that hv keeps any message pending; Linux's `pci_disable_device` leaves memory decoding on. A probe that fails at
+any step undoes the steps before it in the same order, so the vectors are freed only once no handler is left. The
 [root-azurelinux scenario](../tests/scenarios/root-azurelinux.toml) checks that `hvdrv` drives hv-ctl, with BAR0
-claimed and both bits set in the Command register.
+claimed, both bits set in the Command register, and entry k's vector aimed at CPU k; then that unbinding leaves no
+interrupt, vector, or claim of BAR0, and Bus Master Enable clear, and that binding again sets it all up again. The
+[hvctl-raise scenario](../tests/scenarios/hvctl-raise.toml) checks that the messages arrive: hv, built with
+`test-hvctl`, raises every entry before the root boots, and each message waits, masked, until `hvdrv` unmasks its
+entry, and then interrupts CPU k, as `/proc/interrupts` counts.
 
 ## The `/dev/hv` interface
 

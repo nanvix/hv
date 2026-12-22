@@ -531,9 +531,11 @@ under WHPX, and QEMU's TCG.
    reset, as `hvctl`'s UEFI boots do, starts in x2APIC mode: `virt_hv` sets hv's `ApicBase` from that topology
    (#2686). Another starts in xAPIC mode, as `hvctl`'s direct boots do. Linux keeps or enters x2APIC mode only
    where something vouches for it without interrupt remapping, as the HV#1 interface does: without HV#1, Linux
-   turns x2APIC off again, so a Linux child without it needs the xAPIC page, which hv serves (below, #2066). An
-   access to the page that hv leaves to the VMM reaches no APIC: OpenVMM's instruction emulator drops it, with zeros
-   for a read, and logs a rate-limited warning of it (nanvix/openvmm#201, #2757).
+   turns x2APIC off again, so a Linux child without it needs the xAPIC page, which hv serves (below, #2066). So a
+   Linux child needs no HV#1 for its APIC in stage B: `child-linux-stageb` runs one without it, on one VP, which
+   ticks on the APIC's own timer, and `svm-child-linux-stageb` does so under SVM (#2688). An access to the page that
+   hv leaves to the VMM reaches no APIC: OpenVMM's instruction emulator drops it, with zeros for a read, and logs a
+   rate-limited warning of it (nanvix/openvmm#201, #2757).
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`, as are the page's step in hv-spec's exit
    model, hv-vp's service of a page access from the VP's vLAPIC (`apic::access`), and its fetch of a child's
    instruction under either backend (`child::fetch`), and the run's handling of the page's exits (`child::page`,
@@ -734,8 +736,9 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   [#2231](https://github.com/nanvix/hv/issues/2231)). #2665's first premise, that the take-backs of one exit and
   `Pic::handled` name the same carried vector, is proved: an exit's handling takes the PIC's vectors as the entry's
   plan left them (`child::pic_from`). Its second, that the run's returns before an exit's handling leave the PIC mark
-  (`redo_pic`) that the next run's tie reads, is proved for the returns after a plan. What's left of it, the returns
-  before a plan and a failed entry's machine check, which stops hv, is #2231's.
+  (`redo_pic`) that the next run's tie reads, is proved for the returns after a plan and for those before one
+  (`child::unplanned`, `switch::unplanned`). A failed entry's machine check stops hv, so nothing reads the mark that
+  it leaves.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

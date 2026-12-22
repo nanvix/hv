@@ -47,6 +47,8 @@ pub mod stage_b;
 #[cfg(test)]
 mod tests;
 #[cfg(verus_keep_ghost)]
+pub mod unplanned;
+#[cfg(verus_keep_ghost)]
 pub mod view;
 
 use vstd::prelude::*;

@@ -176,6 +176,10 @@ flowchart LR
   `child-azurelinux-stageb` runs the Azure Linux child in stage B, and `svm-child-azurelinux-stageb` runs it
   with the root under SVM. The two under SVM run on the KVM lane's AMD jobs too, non-blocking, and
   `child-azurelinux-stageb`, like `child-azurelinux`, only when a dispatch names it.
+  `child-linux-stageb` runs `child-linux`'s child in stage B without the HV#1 interface, so that Linux reaches its
+  APIC through the xAPIC page, which hv serves, and ticks on the APIC's own timer, and `svm-child-linux-stageb` runs
+  it with the root under SVM. The KVM lane's AMD jobs run the second, non-blocking, and its Intel jobs the first
+  only when a dispatch names it (S20h, #2688).
   `svm-child-linux` and `svm-child-linux-hv1` run those minimal children with the root under SVM instead, and
   `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM lane's AMD
   jobs, non-blocking. The root's command line starts the

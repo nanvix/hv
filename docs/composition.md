@@ -87,8 +87,11 @@ that stays unproven; see each path's "Nothing checks".
     (`mitigation::runs_children`): their IA32_SPEC_CTRL controls, and the facts about speculation that a child's CPUID
     offers, are the boot CPU's, and on AMD on bare metal they're at or above v0's floor, Zen 2 (#1497); and that
     enumerate the state that hv switches for children as the boot CPU does, which each CPU checks at its first
-    DispatchVp (`world::xsave_same`). Both answers follow from CPUID, so they're fixed. Nothing ties them to the
-    model's set but review yet: that's part of DispatchVp's refinement;
+    DispatchVp (`world::xsave_same`). Both answers follow from CPUID, so they're fixed. Where boot's record takes the
+    CPUs on which both checks pass (hv-vp's `dispatch::cpus::Enumerations::runs_children`), the model's set is
+    exactly those that run guests, and the model refuses DispatchVp on a CPU that runs guests exactly where a check
+    fails there (`dispatch::cpus::proofs`, #2231). That the glue makes both checks, and records each CPU's
+    enumerations, is the DispatchVp section's row;
   - the VP states that the CPUs can enter (`enterable`): the table's refinement takes them from the VP port
     (`Vps::enterable`), which hv-vp defines when the port starts, from the backend's processor, the children's entry
     capabilities, and the switched MSRs' rules that the VP directory keeps (`Partitions::represents`,
@@ -172,8 +175,9 @@ that stays unproven; see each path's "Nothing checks".
   record's delivery to redo once the plan's injection is in (`switch::stage_b::early::lemma_late_carries`). The
   second, that the run's returns before an exit's handling leave the PIC mark (`redo_pic`) that the next run's tie
   reads, is proved for the returns after a plan, a late one and an entry that ran nothing, refused or gated
-  (`child::requeue`). The returns before a plan, and a failed entry's machine check, which stops hv, are still
-  #2231's, which the [vLAPIC](architecture/vlapic.md) page's open points and T7's row of
+  (`child::requeue`), and for the returns before a plan, which leave the record and the run page's vector as the
+  iteration found them (`child::unplanned`, `switch::unplanned`). A failed entry's machine check stops hv, so nothing
+  reads the mark that it leaves, as the [vLAPIC](architecture/vlapic.md) page's open points and T7's row of
   [theorem coverage](theorem-coverage.md) state.
 - **A stage B VP's APIC history** (hv-vp's `apic::history`) records the VP's APIC side, its vLAPIC, pending events
   and activity, as the model's VP has it. Each write under the VP's lock, a step that may change that side (a
@@ -770,7 +774,7 @@ trait, whose SVM instance switches a child's SYSCALL MSRs through its VMCB and g
 - **Per call.** The VMCALL's dispatcher returns DispatchVp. The glue then:
   1. releases the table lock;
   2. checks the partition and the VP's index, then that this CPU can run children (`mitigation::runs_children`,
-     `world::xsave_same`);
+     `world::xsave_same`), where the CPUs that pass both are the model's (`hv_vp::dispatch::cpus`, #2231);
   3. runs `hv_vp::dispatch::dispatch`;
   4. parks a VP that the dispatch hands back shut down, under the table lock (`park_shut`);
   5. writes the exit message;
@@ -795,6 +799,7 @@ trait, whose SVM instance switches a child's SYSCALL MSRs through its VMCB and g
 | `Host::covered` is the partition's MSR policy's membership of each MSR whose accesses exit: the glue asks the filter that the children's bitmaps were filled from (hv-vp's verified `ChildFilter::any_exits`), which, of the MSRs that a policy can hold, names IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, IA32_SPEC_CTRL where hv doesn't switch it, and the fast paths' MSRs, the synthetic ones and the MTRRs (`switch::proofs::lemma_policy_exits`). A child reaches the others natively. The run also counts the APIC's MSRs as covered in stage B, as hv-spec's `exit::covers` and hv-virt's `lemma_route` require | Review; hv-vp's `lemma_policy_exits`; hv-vp's run tests, with a mock policy |
 | A child's VMCALL is one that hv refuses itself (hv-vp's run's `refused`, which `route` sends to hv) exactly when hv-spec's `keeps_page` and `refused` hold of the VP's partition and registers, and while hv keeps the page, the call isn't in the partition's hypercall policy, as hv-virt's `lemma_route` assumes: `keeps_page` is the policy's cover of both of the page's MSRs (`Host::covered`, the row above); `vmcall_refused` reads CR0.PE and the CPL from the VP's block, which the record's view gives the model, and the hypercall MSR from the VP directory's mirror, which equals the partition's whenever the table's lock is free (the DispatchVp glue's row); and a call that the policy lists, only fast path 1's four flush calls (`fast_path::hypercall_policy_valid`), is hv-vp's `fast::served`'s, hv-spec's `Exit::FastCall`, outside `lemma_route` | Review; hv-vp's run tests of refused VMCALLs (#1902) |
 | `Host::handle` changes only the VP's general registers, and its XCR0, to a value that XSETBV loads for the VP's components, and IA32_XSS in its record, and completes the instruction where it returns `Done` (`child::spec::handled`, #1741). `Host::leave` changes only the switched MSRs and the XSAVE area's content (#1741). hv-vp's run handles the control-register accesses and IA32_DEBUGCTL's writes itself, and the MTRRs, IA32_MTRRCAP, and SYSCFG where the policy covers them (`child::mtrr`), with `Host::syscfg`, whether the CPUs have SYSCFG, which the glue gives by the root backend's vendor | Review; TRUSTED: the DispatchVp glue |
+| DispatchVp runs a VP only on a CPU that passes both checks, the model's `child_cpus` where boot's record takes those CPUs (`Boot::runs_children`): `mitigation::runs_children` reads the answer that hv-vp's verified `Enumerated::runs_children` gave against the bootstrap processor's record, `world::xsave_same` compares the CPU's enumeration of the state that hv switches with the bootstrap processor's, and hv-vp's `dispatch::cpus` proves that the model's set and its refusal (`hypercall::unavailable`) are exactly those of the CPUs that pass both (#2231) | Review; TRUSTED: the DispatchVp glue, the speculation-mitigation glue |
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
 | The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |

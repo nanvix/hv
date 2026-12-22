@@ -343,7 +343,8 @@ jobs (#2335). `exception-ud`, whose report gives the bytes at RIP, read twice, j
 non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, whose report gives them too, under TCG.
 The scenarios with `hv.toml`'s `smt` set (#2399) joined non-blocking with it: `smp-smoke-smt-on`,
 `smp-smoke-smt-no-level`, and `vmx-root-payloads-smt-on` the VMX list, `svm-root-payloads-smt-on` the SVM list,
-`children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list.
+`children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list. `hvctl-raise`, whose hv raises
+each of hv-ctl's MSI-X entries for `hvdrv`'s vectors to deliver (#2613), joined the image list non-blocking.
 `svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
 2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
 on all six of its AMD jobs, 2026-12-07 for `child-tests-stick`, `child-restart`, and `svm-root-smoke`, and 2026-12-08
@@ -376,11 +377,11 @@ runs `cargo xtask images --rpms` on its RPMs, with `--minimal` on its minimal ch
 ([docker/README.md](../docker/README.md)). Its summary names that run and the commit that it built the artifacts
 from. The jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse,
 and boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to about 270 minutes each.
+jobs, often of two models, boots the images on both, for up to about 275 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
-`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`, and
-`svm-children-smt-on` by default);
+`svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`,
+`svm-child-linux-stageb`, and `svm-children-smt-on` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -444,7 +445,11 @@ hasn't recurred: two AMD-only dispatches with both Azure Linux children on hv's 
 runs 50852309442 and 50858405240, passed `svm-child-azurelinux-stageb` and `svm-child-azurelinux` on all ten of their
 AMD jobs, three EPYC 7763 ones among them, with the firmware's ReadyToBoot at 47 to 112 s. With hv's dev build, which
 the list runs, both overflow their firmware's DXE stack on the 7763, as in S20f's dispatch, lane run 50838690633, at
-9.7 and 7.4 s.
+9.7 and 7.4 s. `svm-child-linux-stageb`, the minimal child in stage B without the HV#1 interface, joined the AMD jobs'
+image list with S20h (#2688), non-blocking too, once lane runs 51073602863 and 51076365980 had passed it on all twelve
+of their AMD jobs. Its VT-x twin, `child-linux-stageb`, passed on all six Intel jobs of lane run 51079383846, and stays
+out, since its 25 minutes at its KVM timeout don't fit beside the list in an Intel job's time limit: a dispatch can name
+it.
 
 #### The AMD jobs' QEMU
 
