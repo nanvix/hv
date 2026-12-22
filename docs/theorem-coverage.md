@@ -173,8 +173,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   per backend (#1451, spec-model, provisionally approved on 2026-12-04): under VMX as above, and under SVM with
   EFER.SVME and CR4.CET kept hv's (CR4.CET's since #1643, acpi-root-view, with spec-model's conjunct) and the SVM
   instructions and INVLPGB refused in place of VMX's and SMX's, while the sealed MSRs include AMD's that place SMRAM,
-  decide what is DRAM or MMIO, belong to SVM, SEV, or SNP, or load microcode, and the root changes no bit that hv pins
-  in IA32_MISC_ENABLE, HWCR, or AMD's speculation controls. hv-svm keeps EFER.SVME hv's: the MSRPM intercepts every
+  decide what is DRAM or MMIO, belong to SVM, SEV, or SNP, load microcode, or override what CPUID reports (all four
+  of those since #2810), and the root changes no bit that hv pins in IA32_MISC_ENABLE, HWCR, or AMD's speculation
+  controls. hv-svm keeps EFER.SVME hv's: the MSRPM intercepts every
   access to IA32_EFER whatever the policy says (`filter::spec::guarded`), and hv-svm completes those that the policy
   lets run natively against the guest's own EFER, whose SVME is clear while the VMCB's stays set, faulting where
   hv-hwspec's `svm::efer` model says (`exits::msr::complete`, #1592, #1619), so the root sees its own bit. root-smoke's

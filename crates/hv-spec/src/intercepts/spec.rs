@@ -139,7 +139,7 @@ pub open spec fn msr_handling(
 ///   SMM_CTL, VM_HSAVE_PA, SVM_KEY, SMM_KEY, Local_SMI_Status, and the AVIC doorbell (C001_0114H to
 ///   C001_011BH), which belong to SVM and SMM or send an interrupt to another core; VMPAGE_FLUSH
 ///   (C001_011EH), and SEV's and SNP's (C001_0130H to C001_013AH), among them the RMP's base, end,
-///   and configuration, and SNP's wake-up ICR; and the CPUID overrides (C001_1004H and C001_1005H),
+///   and configuration, and SNP's wake-up ICR; and the CPUID overrides (C001_1002H to C001_1005H),
 ///   which change what CPUID reports to hv.
 pub open spec fn sealed(msr: nat) -> bool {
     ||| msr == 0x1b
@@ -163,7 +163,7 @@ pub open spec fn sealed(msr: nat) -> bool {
     ||| 0xc001_0111 <= msr <= 0xc001_011b
     ||| msr == 0xc001_011e
     ||| 0xc001_0130 <= msr <= 0xc001_013a
-    ||| 0xc001_1004 <= msr <= 0xc001_1005
+    ||| 0xc001_1002 <= msr <= 0xc001_1005
 }
 
 /// The MTRRs (SDM Vol. 3A §13.11): the variable ranges (200H to 21FH), the fixed ranges (250H,
