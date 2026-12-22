@@ -2,10 +2,11 @@
 // Licensed under the MIT License.
 
 //! hvdrv: hv's driver in the root partition's kernel (docs/hvdrv.md). It finds hv through hv's
-//! CPUID discovery leaves, and under hv it registers `/dev/hv`; without hv, it says so, and the
-//! module stays loaded without the device.
+//! CPUID discovery leaves, and under hv it registers `/dev/hv` and hv-ctl's PCI driver; without
+//! hv, it says so, and the module stays loaded without either.
 
 use kernel::{
+    c_str,
     ioctl::{_IOR, _IOW, _IOWR},
     prelude::*,
 };
@@ -31,6 +32,7 @@ mod device;
 mod discovery;
 mod halt;
 mod helpers;
+mod hvctl;
 mod hypercall;
 mod memory;
 mod partition;
@@ -48,24 +50,33 @@ module! {
     license: "Dual MIT/GPL",
 }
 
+// The fields drop in order: hv-ctl's driver, then `/dev/hv`.
 struct HvDrv {
+    _hvctl: Option<Pin<KBox<hvctl::Registration>>>,
     _device: Option<Pin<KBox<device::Device>>>,
 }
 
 impl kernel::Module for HvDrv {
-    fn init(_module: &'static ThisModule) -> Result<Self> {
+    fn init(module: &'static ThisModule) -> Result<Self> {
         cpu::choose_hypercall();
-        let device = match discovery::probe() {
+        match discovery::probe() {
             Ok(hv) => {
                 pr_info!("found hv: {hv}\n");
-                Some(KBox::pin_init(device::Device::register(hv), GFP_KERNEL)?)
+                let device = KBox::pin_init(device::Device::register(hv), GFP_KERNEL)?;
+                let hvctl = hvctl::Registration::new(c_str!("hvdrv"), module);
+                Ok(Self {
+                    _hvctl: Some(KBox::pin_init(hvctl, GFP_KERNEL)?),
+                    _device: Some(device),
+                })
             }
             Err(absent) => {
                 pr_info!("hv isn't running, so there's no /dev/hv: {absent}\n");
-                None
+                Ok(Self {
+                    _hvctl: None,
+                    _device: None,
+                })
             }
-        };
-        Ok(Self { _device: device })
+        }
     }
 }
 
