@@ -486,8 +486,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     is proven: each VP slot has its VP's tag for good, CreateVp gives a new VP its slot's tag, and the slots' run-owner
     protocol parks and hands out a VP's record only under it (`directory::Records::parked`), which DispatchVp's run
     keeps through each iteration of its loop (`Record::keeps_areas`) and asserts of each entry: the loop hands the
-    helper that enters the VP the tag that the run started with, which its precondition checks against the block, and
-    the helper asserts it of the block that it enters (`child::enter_planned`). The calls that set a VP's registers or
+    helpers that enter the VP the tag that the run started with (`child::enter_run`), which their preconditions check
+    against the block, and the last asserts it of the block that it enters (`child::enter_planned`). The calls that set a VP's registers or
     its XSAVE state, or make it active, leave its record with no CPU whose translations under its tag are current for
     it (`last_cpu` none), which their contracts name (`vps::regs::set`, for every register but hv's own PIC origin,
     which is no paging state, `regs::activate`, and `xsave::set_state`), as an INIT's does (`latch::latch_hold`):

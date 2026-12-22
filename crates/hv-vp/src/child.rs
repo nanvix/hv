@@ -3205,6 +3205,104 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     Some(info)
 }
 
+/// Enters the planned entry of the VP of record `rec` on `cpu` (`enter_planned`), with `held` the
+/// delivery that waits in the record and `carried` the PIC's vector of a stage B VP's delivery
+/// (`Pic::carried`), as each iteration of `run` does, and returns the entry's exit, or the stop
+/// that ends the run where the entry ran nothing: the entry checks refused it (`Stop::Invalid`),
+/// the backend held it back (`Exit::Gated`), or a machine check failed it. Its delivery to redo is
+/// then the plan's injection, or else `held` (`keep`), marked the PIC's if `carried` is. An exit
+/// leaves the record but for its control block as it was. Its own function, so that `run`'s loop
+/// doesn't carry these returns, whose proof made the loop's proof costly.
+#[allow(clippy::too_many_arguments, reason = "`enter_planned`'s, with the run's deliveries")]
+#[verifier::spinoff_prover]
+fn enter_run<P: Processor, H: Host<P::Block>>(
+    cpu: &mut P,
+    rec: &mut Record<P::Block>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
+    plan: Plan,
+    held: Option<Injection>,
+    carried: Option<u8>,
+    Ghost(planning): Ghost<Planning<P::Block>>,
+    Ghost(caps): Ghost<Caps>,
+    Ghost(ok): Ghost<bool>,
+    Ghost(root): Ghost<u64>,
+    Ghost(tag): Ghost<u64>,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+) -> (r: Result<ExitInfo, Stop>)
+    requires
+        old(rec).wf(),
+        old(cpu).current() == Some(old(rec).block.placement().id),
+        old(rec).block.placement().cpu == Some(old(cpu).cpu()),
+        old(cpu).caps() == caps,
+        caps.allows(old(rec).block.guest().intercepts),
+        old(rec).block.guest().activity.enterable(caps),
+        ok ==> ready(old(rec).block, caps),
+        planning.ok(),
+        old(rec).block.guest().nested_root == root,
+        old(rec).block.guest().vp_tag == tag,
+        bus.of_side(old(last)@),
+    ensures
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() == old(cpu).current(),
+        *final(rec) == (Record {
+            block: final(rec).block,
+            redo: final(rec).redo,
+            redo_pic: final(rec).redo_pic,
+            ..*old(rec)
+        }),
+        final(rec).wf(),
+        final(rec).block.placement().id == old(rec).block.placement().id,
+        final(rec).block.placement().cpu == old(rec).block.placement().cpu,
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).block.guest().vp_tag == tag,
+        ok ==> ready(final(rec).block, caps),
+        r matches Ok(info) ==> {
+            &&& info.wf()
+            &&& final(rec).redo == old(rec).redo
+            &&& final(rec).redo_pic == old(rec).redo_pic
+        },
+        bus.of_side(final(last)@),
+{
+    let offset = host.tsc_offset();
+    let Some(info) = enter_planned(
+        cpu,
+        &mut rec.block,
+        host,
+        plan,
+        offset,
+        Ghost(planning),
+        Ghost(caps),
+        Ghost(ok),
+        Ghost(root),
+        Ghost(tag),
+    ) else {
+        rec.redo = match plan.inject {
+            Some(e) => Some(e),
+            None => held,
+        };
+        rec.redo_pic = carried.is_some();
+        return Err(Stop::Invalid);
+    };
+    // An entry that ran nothing displaces nothing: its injection comes back as interrupted
+    // (`Processor::enter`), so the delivery to redo is the entry's, and the run page's PIC vector
+    // stays as it is.
+    if let Exit::Gated = info.exit {
+        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+        rec.redo_pic = carried.is_some();
+        return Err(Stop::Interrupted);
+    }
+    host.exited(&info);
+    if let Exit::MachineCheck { entry: true } = info.exit {
+        // A machine check that failed the entry ran nothing either, and it stops hv.
+        rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+        rec.redo_pic = carried.is_some();
+        return Err(Stop::MachineCheck);
+    }
+    Ok(info)
+}
+
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, whether
 /// an entry ran the VP at all, which a closing partition, a block that fails the entry checks, a VP
@@ -3347,42 +3445,26 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             interrupt_window: mine.interrupt_window || interrupt_window,
             nmi_window: mine.nmi_window || nmi_window,
         };
-        let offset = host.tsc_offset();
         // The entry runs under the nested root that `refresh` handed the protocol, and under the
         // VP tag that the run started with, which the loop keeps (`Record::keeps_areas`).
-        let Some(info) = enter_planned(
+        let info = match enter_run(
             cpu,
-            &mut rec.block,
+            rec,
             host,
+            bus,
             plan,
-            offset,
+            held,
+            pic.carried,
             Ghost(planning),
             Ghost(caps),
             Ghost(ok),
             Ghost(root),
             Ghost(old(rec).block.guest().vp_tag),
-        ) else {
-            rec.redo = match mine.inject {
-                Some(e) => Some(e),
-                None => held,
-            };
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::Invalid, handled, entered, pic.left, None);
+            last,
+        ) {
+            Ok(info) => info,
+            Err(stop) => return (stop, handled, entered, pic.left, None),
         };
-        // An entry that ran nothing displaces nothing: its injection comes back as interrupted
-        // (`Processor::enter`), so the delivery to redo is the entry's, and `pic` stays as it is.
-        if let Exit::Gated = info.exit {
-            rec.redo = keep(host, bus, rec.apic, pic.carried, info.interrupted, held, last);
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::Interrupted, handled, entered, pic.left, None);
-        }
-        host.exited(&info);
-        if let Exit::MachineCheck { entry: true } = info.exit {
-            // A machine check that failed the entry ran nothing either, and it stops hv.
-            rec.redo = keep(host, bus, rec.apic, pic.carried, info.interrupted, held, last);
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::MachineCheck, handled, entered, pic.left, None);
-        }
         entered = true;
         // A stage B VP's VMM asks for the interrupt window only for its PIC, which goes ahead of
         // the vLAPIC's vectors, so the window's exit is the VMM's even if hv waits for it too.
