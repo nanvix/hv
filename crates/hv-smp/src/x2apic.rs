@@ -127,6 +127,23 @@ impl Icr {
         Icr((destination as u64) << 32 | 0x600 | page as u64)
     }
 
+    /// A fixed, edge-triggered IPI with `vector` to the processor whose x2APIC ID is
+    /// `destination`.
+    pub fn fixed(destination: u32, vector: u8) -> (icr: Icr)
+        requires
+            destination != BROADCAST,
+        ensures
+            icr.is_physical(destination),
+            mode_of(icr.0) == 0,
+            vector_of(icr.0) == vector,
+            icr.0 & 0x8000 == 0,
+    {
+        proof {
+            proofs::lemma_fixed(destination as u64, vector as u64);
+        }
+        Icr((destination as u64) << 32 | vector as u64)
+    }
+
     /// Whether the value sets no reserved bit.
     pub fn is_valid(self) -> (valid: bool)
         ensures

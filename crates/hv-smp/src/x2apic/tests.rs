@@ -8,6 +8,8 @@ fn composed_ipis_have_the_sdm_encodings() {
     assert_eq!(Icr::nmi(5), Icr(0x5_0000_0400));
     assert_eq!(Icr::init(1), Icr(0x1_0000_c500));
     assert_eq!(Icr::startup(2, 0x9f), Icr(0x2_0000_069f));
+    assert_eq!(Icr::fixed(0xfe, 0xec), Icr(0xfe_0000_00ec));
+    assert_eq!(Icr::fixed(3, 0xec).mode(), DeliveryMode::Fixed);
 }
 
 #[test]
