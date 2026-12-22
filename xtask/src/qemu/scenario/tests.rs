@@ -85,6 +85,9 @@ fn root_scenarios_boot_a_disk_through_the_esp() {
     assert_eq!(root_disk.disk, "target/images/root.raw");
     assert_eq!(root_disk.cmdline.as_deref(), Some("hv.test=child-payload"));
     assert_eq!(root_disk.partitions, None);
+    assert!(!root_disk.smt);
+    let smt = Scenario::parse(&format!("{root}smt = true\n")).unwrap();
+    assert!(smt.root.unwrap().smt);
     let cap = |count: u32| Scenario::parse(&format!("{root}partitions = {count}\n"));
     assert_eq!(cap(5).unwrap().root.unwrap().partitions, Some(5));
     for count in [0, 16385] {
@@ -422,6 +425,11 @@ fn a_ladders_scenario_boots_its_own_stick_until_it_powers_off() {
         .map(|error| error.to_string())
         .unwrap_or_default();
     assert!(cmdline.contains("takes no cmdline"), "{cmdline}");
+    // Nor hv.toml's SMT setting, which the stick's hv.toml leaves off.
+    let smt = head.replace("boot = ", "smt = true\nboot = ");
+    let smt = Scenario::parse(&format!("{smt}{usb}")).err();
+    let smt = smt.map(|error| error.to_string()).unwrap_or_default();
+    assert!(smt.contains("or smt"), "{smt}");
     assert!(error(&format!("{usb}[ladder]\nend = \"done\"\n")).contains("unknown variant"));
     let debug_exit = Scenario::parse(&format!(
         "timeout-secs = 1\ndebug-exit = 0x10\n{}{usb}",

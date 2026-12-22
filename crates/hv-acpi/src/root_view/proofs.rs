@@ -3,7 +3,7 @@
 
 //! Lemmas for the root's view of the ACPI tables.
 use super::spec::*;
-use super::{AcpiMemory, Added};
+use super::{AcpiMemory, Added, Device, Presented};
 use crate::bytes::proofs::{lemma_u32_at, lemma_u64_at};
 use crate::bytes::spec::spec_u32;
 use crate::sdt::HEADER_LEN;
@@ -69,6 +69,39 @@ pub(super) proof fn lemma_placed(out: Seq<u8>, base: u64, address: u64, len: int
     let c = out.subrange(off, off + len);
     assert forall|x: int| 0 <= x < len implies #[trigger] out[off + x] == c[0 + x] by {}
     lemma_u32_at(out, off, c, 0, len, 4);
+}
+
+/// hv-ctl's tables in `before` stay in `after` when `after` changes only bytes outside them, and
+/// `before`'s first `len` bytes hold them as `after`'s first `grown` bytes do.
+pub(super) proof fn lemma_presents_kept<M: AcpiMemory>(
+    mem: &M,
+    firmware: crate::rsdp::Rsdp,
+    device: Option<Device>,
+    hvctl: Option<Presented>,
+    before: Seq<u8>,
+    after: Seq<u8>,
+    base: u64,
+    len: int,
+    grown: int,
+    start: int,
+    end: int,
+)
+    requires
+        shows(mem, firmware, device, before, base, hvctl, len),
+        len <= grown <= before.len(),
+        same_outside(before, after, start, end),
+        hvctl matches Some(p) ==> len <= start || (end <= p.tables.mcfg - base && end
+            <= p.tables.ssdt - base),
+    ensures
+        shows(mem, firmware, device, after, base, hvctl, grown),
+{
+    match hvctl {
+        Some(p) => {
+            lemma_kept_at(before, after, start, end, base, p.tables.mcfg);
+            lemma_kept_at(before, after, start, end, base, p.tables.ssdt);
+        },
+        None => {},
+    }
 }
 
 /// The copy at `address` in `before` stays in `after` when `after` changes only bytes outside it.

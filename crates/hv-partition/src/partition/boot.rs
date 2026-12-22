@@ -38,7 +38,9 @@ pub struct Boot {
     pub thread_bits: Option<u32>,
     /// Whether SMT is on (hv-spec's `Platform::smt`), which takes an explicit opt-in: then every
     /// CPU that hv lists has the root role, siblings included (hv-smp's
-    /// `topology::spec::runs_root_smt`). hv's boot leaves it off.
+    /// `topology::spec::runs_root_smt`). It's `hv.toml`'s `smt`, which BootInfo's settings carry
+    /// to hv's CPU roles, where CPUID gives `thread_bits`, and off without them (hv-smp's
+    /// `topology::smt_on`).
     pub smt: bool,
     /// The physical core of each CPU (hv-spec's `Platform::cores`).
     pub cores: Map<CpuId, nat>,

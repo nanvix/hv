@@ -690,7 +690,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   SIPI needs no state that a backend lacks.
 - **The TSC-deadline timer comes first**, since Linux prefers it. The one-shot and periodic modes wait until a child
   needs them: Linux uses TSC-deadline mode, and the UEFI firmware, mu_msvm, ticks on the SynIC's synthetic timers,
-  which stay in the VMM and whose interrupts reach the vLAPIC as fixed interrupts that the VMM asserts.
+  which stay in the VMM and whose interrupts reach the vLAPIC as fixed interrupts that the VMM asserts, until
+  their fast path ([enlightenments](enlightenments.md#the-synic-and-the-synthetic-timers)).
 - **Stage A came first** to run children early on OpenVMM's APIC. Stage B then moves the hot paths into hv for
   latency, with proofs.
 
@@ -701,14 +702,19 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
   `vlapic-hv`).
-- The [hv-ctl device](hv-ctl.md)'s ACPI view and glue ([#2067](https://github.com/nanvix/hv/issues/2067),
-  [#2068](https://github.com/nanvix/hv/issues/2068)), after stage B's first cut; its verified model is on `main`.
+- The [hv-ctl device](hv-ctl.md)'s glue ([#2068](https://github.com/nanvix/hv/issues/2068)), after stage B's first
+  cut; its verified model and its ACPI view ([#2067](https://github.com/nanvix/hv/issues/2067)) are on `main`.
 - The one-shot and periodic timer modes, when a child first needs them: a model for the owner, and a timer frequency
   per partition that the VMM sets when it creates the partition (provisional, orchestrator, 2026-12-04;
   `vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that
   frequency; until then the vLAPIC doesn't use it.
 - #2050's model of a displaced delivery: a displaced redo is an `Untake` whose source is the PIC exactly when the
-  VP's PIC origin (`PENDING_INTERRUPTION_ORIGIN`) is set ([Running a stage B VP](#running-a-stage-b-vp)).
+  VP's PIC origin (`PENDING_INTERRUPTION_ORIGIN`) is set ([Running a stage B VP](#running-a-stage-b-vp)). hv-vp proves
+  it on the model's side (`lemma_origin_b`, #2665), and hv-spec's `exit::injected` sets that origin as hv's record
+  does when a run ends before its entry (`lemma_late_b`, [#2231](https://github.com/nanvix/hv/issues/2231)). Tying it
+  to the rest of hv's run is #2231's, which removes, or states as premises, #2665's two: that the take-backs of one
+  exit and `Pic::handled` name the same carried vector, and that the run's returns before an exit's handling leave
+  the PIC mark (`redo_pic`) that the next run's tie reads.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

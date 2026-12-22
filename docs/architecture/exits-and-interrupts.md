@@ -11,7 +11,7 @@ device goes to the child's VMM through the per-VP **run page**.
 flowchart TD
     X["VM exit from a child VP"] --> K{"Exit reason"}
     K -- "CPUID, XSETBV, CR access, policy-bound MSR" --> H["hv emulates it from the VMM's policies"]
-    K -- "VMX instruction, MONITOR or MWAIT under nested VMX,<br/>or a VMCALL that the TLFS refuses while hv keeps<br/>the partition's hypercall page" --> UD["hv injects an invalid-opcode fault"]
+    K -- "VMX instruction, MONITOR or MWAIT,<br/>or a VMCALL that the TLFS refuses while hv keeps<br/>the partition's hypercall page" --> UD["hv injects an invalid-opcode fault"]
     K -- "alignment check or debug exception" --> RF["hv reflects the exception into the child"]
     K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
@@ -52,8 +52,9 @@ exits by their VMX basic exit reason ([crash diagnostics](crash-diagnostics.md#c
 - VMX instructions, by injecting #UD, since partitions get no nested virtualization;
 - a VMCALL that the TLFS refuses, outside protected mode, above CPL 0, or while the hypercall page is disabled, by
   injecting #UD, for a partition whose hypercall page hv keeps;
-- MONITOR and MWAIT under nested VMX, where their exits are forced on, by injecting #UD, since the child's CPUID
-  hides them there;
+- MONITOR and MWAIT, whose exits hv forces on for every child (hv-virt's `Intercepts::child_safe`), by injecting
+  #UD, since the child's CPUID hides them: so no child takes its CPU out of C0 itself, which on AMD's Family 17h and
+  Hygon's Family 18h processors would let the SMT sibling use the return predictions that it left (CVE-2022-27672);
 - #AC and #DB, which hv always intercepts and reflects back into the child. If the exception's exit interrupted
   another event's delivery, hv combines the two as the processor would, so an exception during a double fault's
   delivery is a triple fault, which goes to the VMM. A child can make delivering one of them raise it again, and
@@ -285,11 +286,11 @@ offers, and the exit design works without these features:
   interrupt, so the root's own LAPIC timer, through external-interrupt exits, gets the CPU back whenever the root
   needs it. Stage B's TSC-deadline timers run on `hvdrv`'s hrtimer there, as on every CPU without the preemption
   timer ([vLAPIC](vlapic.md#the-timer)).
-- **HLT, MWAIT, and MONITOR exits are forced on.** hv forces HLT exiting for children anyway, so this changes
-  nothing for them. hv never enters a VP in the HLT activity state there: WHPX advertises it, but every VM entry
+- **HLT, MWAIT, and MONITOR exits are forced on.** hv forces them on for children anyway, so this changes nothing
+  for them. hv never enters a VP in the HLT activity state there: WHPX advertises it, but every VM entry
   in it fails ([virtualization interface](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)).
-  hv leaves MONITOR and MWAIT out of the CPUID it offers children there, and injects #UD if a child executes them
-  anyway, as for VMX instructions. The root's side is on the [root partition](root-partition.md#intercepts) page.
+  hv leaves MONITOR and MWAIT out of the CPUID it offers children, and injects #UD if a child executes them anyway,
+  as for VMX instructions. The root's side is on the [root partition](root-partition.md#intercepts) page.
 - **No APICv or posted interrupts,** so stage B relies on its verified fallback.
 - **INITs sent to a CPU that runs a partition are dropped.** hv doesn't need them: INIT and SIPI for the root's
   CPUs are hv's own signals on every platform ([boot](boot.md#ap-start-the-initsipi-state-machine)), and a child's
