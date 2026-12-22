@@ -90,8 +90,8 @@ leaves both out for now.
 - **Stage A,** today: EOIs and the x2APIC MSRs exit to the VMM, each a round trip to the root
   ([interrupts](openvmm.md#interrupts)). Stage B moves them into hv's vLAPIC ([vLAPIC](vlapic.md)).
 - **x2APIC:** a UEFI child's APIC starts in x2APIC mode ([hvctl](../hvctl.md#the-vmms-command-lines)), which
-  Windows supports. Stage B serves only x2APIC mode until the xAPIC page comes
-  ([the assists](vlapic.md#the-assists-in-order)).
+  Windows supports. Stage B serves x2APIC mode, and in xAPIC mode only the aligned 4-byte MOVs to the xAPIC page,
+  whose other accesses go to the VMM ([the assists](vlapic.md#the-assists-in-order)).
 - **The APIC timer:** stage A's has no TSC-deadline mode, and stage B's has only that mode, until its one-shot and
   periodic modes come. Which timer Windows takes, the synthetic timers or the APIC's, decides whether stage B needs
   them.
