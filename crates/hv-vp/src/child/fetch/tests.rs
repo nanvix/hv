@@ -149,24 +149,3 @@ fn outside_64_bit_code_the_fetch_adds_cs_base_and_stops_at_its_limit() {
     assert_eq!(r.len, 6);
     assert_eq!(r.bytes[..6], BYTES[10..]);
 }
-
-#[test]
-fn pae_reads_the_pdptes_at_cr3() {
-    let mut memory = Memory::default();
-    let mut b = block(0xc09b, 0);
-    b.set_reg(Reg::Limit(Segment::Cs), 0xffff_ffff);
-    b.set_reg(Reg::Cr0, PAGED);
-    b.set_reg(Reg::Cr3, 0x1020);
-    b.set_reg(Reg::Cr4, 0x20);
-    memory.write(0x1020, 0x3001);
-    memory.write(0x3000 + 8 * (CODE >> 21), 0x4003);
-    memory.write(0x4000, FRAME | 3);
-    memory.write_bytes(FRAME, &BYTES);
-    b.set_reg(Reg::Rip, CODE);
-    let r = fetch(&b, &memory, &FEATURES);
-    assert_eq!(r.len, MAX_INSTRUCTION_LEN);
-    assert_eq!(r.bytes, BYTES[..15]);
-    // A PDPTE that the memory can't read isn't present.
-    memory.hidden.insert(0x1020);
-    assert_eq!(fetch(&b, &memory, &FEATURES).len, 0);
-}

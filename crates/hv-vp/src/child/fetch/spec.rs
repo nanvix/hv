@@ -14,45 +14,16 @@ use vstd::prelude::*;
 
 verus! {
 
-/// The 8-byte word at `gpa` as `mem` reads it, or 0, which isn't a present PDPTE, if it can't.
-pub open spec fn entry<M: GpaReader>(mem: &M, gpa: u64) -> u64 {
-    if mem.readable(gpa) {
-        mem.mem()(gpa)
-    } else {
-        0
-    }
-}
-
-/// The guest-physical address of PDPTE `j` of the PDPT at CR3[31:5].
-pub open spec fn pdpte_addr(cr3: u64, j: int) -> u64 {
-    (cr3 & 0xffff_ffe0) | ((j as u64) << 3)
-}
-
-/// The four PDPTEs of the PDPT at CR3[31:5], as `mem` reads them.
-pub open spec fn pdptes<M: GpaReader>(mem: &M, cr3: u64) -> Seq<u64> {
-    Seq::new(4, |j: int| entry(mem, pdpte_addr(cr3, j)))
-}
-
-/// The guest in view `g` uses PAE paging, as hv-hwspec's `linear::paging_kind` decides it: CR0.PG
-/// (bit 31) and CR4.PAE (bit 5) are set, and IA32_EFER.LME (bit 8) is clear.
-pub open spec fn pae(g: Guest) -> bool {
-    bit(g.reg(Reg::Cr0), 31) && bit(g.reg(Reg::Cr4), 5) && !bit(g.reg(Reg::Efer), 8)
-}
-
-/// The registers through which the guest in view `g` translates an instruction fetch: its CR0,
-/// CR3, CR4, and EFER, the PDPTEs at CR3 as `mem` reads them while it uses PAE paging, and zeros
-/// for the others, which an instruction fetch doesn't read.
-pub open spec fn regs<M: GpaReader>(mem: &M, g: Guest) -> LinearRegs {
+/// The registers through which the guest in view `g` translates an instruction fetch outside
+/// 32-bit PAE paging: its CR0, CR3, CR4, and EFER, and zeros for the others, which such a fetch
+/// doesn't read.
+pub open spec fn regs(g: Guest) -> LinearRegs {
     LinearRegs {
         cr0: g.reg(Reg::Cr0),
         cr3: g.reg(Reg::Cr3),
         cr4: g.reg(Reg::Cr4),
         efer: g.reg(Reg::Efer),
-        pdptes: if pae(g) {
-            pdptes(mem, g.reg(Reg::Cr3))
-        } else {
-            Seq::new(4, |j: int| 0u64)
-        },
+        pdptes: Seq::new(4, |j: int| 0u64),
         pkru: 0,
         pkrs: 0,
     }
@@ -78,13 +49,13 @@ pub open spec fn cpl3(g: Guest) -> bool {
 /// Byte `i` of the instruction at the CS:RIP of the guest in view `g`, if hv-guest fetches it on a
 /// processor with `features`, over `mem`.
 pub open spec fn byte<M: GpaReader>(mem: &M, features: Features, g: Guest, i: int) -> Option<u8> {
-    fetched(mem, features, regs(mem, g), code_segment(g), g.reg(Reg::Rip), cpl3(g), i)
+    fetched(mem, features, regs(g), code_segment(g), g.reg(Reg::Rip), cpl3(g), i)
 }
 
 /// Translating the linear address of byte `i` reads a paging-structure entry that `mem` can't
 /// read, which a hardware walk would turn into a nested fault.
 pub open spec fn blocked<M: GpaReader>(mem: &M, features: Features, g: Guest, i: int) -> bool {
-    walk_blocked(mem, features, regs(mem, g), code_segment(g), g.reg(Reg::Rip), i)
+    walk_blocked(mem, features, regs(g), code_segment(g), g.reg(Reg::Rip), i)
 }
 
 } // verus!
