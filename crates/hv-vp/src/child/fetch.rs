@@ -13,8 +13,11 @@
 //!
 //! The result is an unvalidated byte prefix, not an instruction: it stops at the first byte that hv
 //! can't fetch, possibly mid-instruction; the reader doesn't check the nested execute right; and
-//! the partition's other VPs may write the bytes meanwhile, so they can mix moments. The caller
-//! decodes them and checks the decoded access against the exit.
+//! the partition's other VPs may write the bytes meanwhile, so they can mix moments. Nor is it a
+//! replay of the VP's own fetch: the processor may have fetched through translations that it
+//! cached, while this walks the paging structures as they are now, so the prefix can differ from
+//! the bytes that exited even where memory doesn't change. The caller decodes them and checks the
+//! decoded access against the exit.
 
 #[cfg(verus_keep_ghost)]
 use hv_guest::fetch::MAX_INSTRUCTION_LEN;
