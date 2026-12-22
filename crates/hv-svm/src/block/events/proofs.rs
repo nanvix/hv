@@ -6,10 +6,11 @@
 
 use hv_hwspec::svm::delivery::interrupt_shadow;
 use hv_hwspec::svm::event::{event_error_code, event_ev, event_type, event_valid, event_vector};
+use hv_virt::event::spec::vectored;
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 
-use super::spec::exit_interrupted;
+use super::spec::{exit_interrupted, idt_vectoring, interrupted, soft, soft_len};
 use crate::decode::Decoded;
 
 verus! {
@@ -53,6 +54,65 @@ pub proof fn lemma_shadow(s: u64)
         interrupt_shadow(s) == (s & 1 != 0),
 {
     assert(s & (1u64 << 0u64) == s & 1u64) by (bit_vector);
+}
+
+/// The event that EXITINTINFO `info` reports interrupted, as hv redelivers it (`spec::interrupted`),
+/// is the one that its VMX form (`spec::idt_vectoring`) gives as VMX's IDT-vectoring information
+/// (hv-virt's `event::spec::vectored`), with its error code and the length of the instruction
+/// `insn` that raised a software event. So hv-spec's `exit::cut_short` of a report with those
+/// fields is the event's redelivery (hv-virt's `event::proofs::lemma_vectored`).
+pub proof fn lemma_interrupted_vectored(info: u64, insn: Option<Decoded>)
+    ensures
+        interrupted(info, insn) == vectored(
+            idt_vectoring(info),
+            event_error_code(info) as u32,
+            soft_len(insn),
+        ),
+{
+    lemma_fields(info);
+    let v = idt_vectoring(info);
+    let (kind, vector) = ((info >> 8u64) & 7, info & 0xff);
+    if event_valid(info) {
+        let k: u32 = if kind == 0 {
+            0
+        } else if kind == 2 {
+            2
+        } else if soft(info) {
+            if kind == 4 {
+                4
+            } else {
+                6
+            }
+        } else {
+            3
+        };
+        let ev: u32 = if k == 3 && info & 0x800 != 0 {
+            0x800
+        } else {
+            0
+        };
+        let x = vector as u32;
+        assert(vector < 0x100) by (bit_vector)
+            requires
+                vector == info & 0xff,
+        ;
+        assert(v == 0x8000_0000u32 | ev | (k << 8u32) | x);
+        assert(v & 0x8000_0000 != 0 && (v >> 8u32) & 7 == k && v & 0xff == x && (v & 0x800 != 0)
+            == (ev != 0)) by (bit_vector)
+            requires
+                v == 0x8000_0000u32 | ev | (k << 8u32) | x,
+                k < 8,
+                x < 0x100,
+                ev == 0 || ev == 0x800,
+        ;
+        assert((x & 0xff) as u8 == vector as u8) by (bit_vector)
+            requires
+                x == vector as u32,
+                vector < 0x100,
+        ;
+    } else {
+        assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
+    }
 }
 
 } // verus!

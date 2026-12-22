@@ -192,13 +192,22 @@ pub fn insn_matches(exitintinfo: u64, d: &Decoded) -> (r: bool)
 }
 
 /// The event whose delivery an exit interrupted, as its EXITINTINFO (088h) reports it, with the
-/// length of `insn` for a software event (`spec::interrupted`).
+/// length of `insn` for a software event (`spec::interrupted`): the event that VMX's IDT-vectoring
+/// information would report (hv-virt's `event::spec::vectored`) in EXITINTINFO's VMX form
+/// (`spec::idt_vectoring`), whose redelivery is hv-spec's `exit::cut_short` of a report with it
+/// (hv-virt's `event::proofs::lemma_vectored`).
 pub fn interrupted(exitintinfo: u64, insn: Option<Decoded>) -> (i: Option<Injection>)
     ensures
         i == spec::interrupted(exitintinfo, insn),
+        i == hv_virt::event::spec::vectored(
+            spec::idt_vectoring(exitintinfo),
+            hv_hwspec::svm::event::event_error_code(exitintinfo) as u32,
+            spec::soft_len(insn),
+        ),
 {
     proof {
         proofs::lemma_fields(exitintinfo);
+        proofs::lemma_interrupted_vectored(exitintinfo, insn);
     }
     let vector = (exitintinfo & 0xff) as u8;
     let kind = (exitintinfo >> 8) & 7;
