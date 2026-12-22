@@ -76,9 +76,10 @@ impl Memo {
         self.words_from(0)
     }
 
-    /// Whether each word that the memo holds is readable exactly when `raw` can read it.
+    /// Whether each word that the memo holds is readable exactly when `raw` can read it, for a
+    /// stable `raw`; a live one's readability is the memo's own.
     pub open spec fn agrees<R: RawReader>(&self, raw: &R) -> bool {
-        forall|gpa: u64| #[trigger]
+        raw.stable() ==> forall|gpa: u64| #[trigger]
             self.entry(gpa) is Some ==> (self.entry(gpa)->0 is Some <==> raw.readable(gpa))
     }
 

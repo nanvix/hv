@@ -39,7 +39,7 @@ use hv_abi_verus::policy::{
     MSR_VP_INDEX,
 };
 use hv_abi_verus::vp::WakeSet;
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hwspec::cr::CrState;
 use hv_shootdown::partition::Kick;
@@ -60,7 +60,7 @@ use hv_vlapic::registers::Effect;
 use vstd::rwlock::RwLock;
 
 #[cfg(verus_keep_ghost)]
-use crate::apic::access::spec::applies;
+use crate::apic::access::spec::{access_view, applies};
 use crate::apic::access::{Access, Outcome, apic_msr, apply};
 #[cfg(verus_keep_ghost)]
 use crate::apic::halt::spec::{asleep, pended};
@@ -105,6 +105,8 @@ use crate::switch::halt::{lemma_halt_b, model_halt, waiting};
 use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
 use crate::switch::spec::apic_msr as spec_apic_msr;
+#[cfg(verus_keep_ghost)]
+use crate::switch::stage_b::hlt::completes;
 #[cfg(verus_keep_ghost)]
 use crate::switch::stage_b::lemma_record_agrees_b;
 use crate::time;
@@ -485,8 +487,9 @@ impl<B: ControlBlock> Unhalted<B> {
 }
 
 /// What a stage B VP's run served of an access to its vLAPIC (T5), for the proofs: the VP's record
-/// as the access found it (`rec`); the access, with the MOV's general register (`gpr`) and the
-/// instruction's length (`len`); the value that a write writes (`operand`) and the VP's
+/// as the access found it (`rec`); the access, with the MOV's general register (`gpr`), the
+/// instruction's length (`len`), and hv-spec's access that it is (`op`), whose MOV, for the xAPIC
+/// page, hv decoded; the value that a write writes (`operand`) and the VP's
 /// physical-address width (`width`), as the vLAPIC took them; what the vLAPIC made of it
 /// (`outcome`); and the entries of the VP's history that the access's hold found and left
 /// (`apic::access::apply`), with the instance of the history of the lock that it held (`inst`), and
@@ -496,6 +499,7 @@ impl<B: ControlBlock> Unhalted<B> {
 pub struct Accessed<B> {
     pub rec: Record<B>,
     pub access: Access,
+    pub op: hv_spec::exit::ApicAccess,
     pub gpr: u8,
     pub len: u8,
     pub operand: u64,
@@ -509,24 +513,28 @@ pub struct Accessed<B> {
 
 impl<B: ControlBlock> Accessed<B> {
     /// The access is hv-spec's `Exit::Apic` on the VP's model (`Record::view_b`), through
-    /// `switch::stage_b::access::lemma_access_b`: an access to an APIC MSR or to CR8, not yet to the
-    /// xAPIC page (#2066); its entries are its lock's history's, one write for a write and none
-    /// otherwise, and the vLAPIC took the access as
+    /// `switch::stage_b::access::lemma_access_b`: an access to an APIC MSR, to CR8, or to the
+    /// xAPIC page with the MOV that `spec::page_op` says; its entries are its lock's history's,
+    /// one write for a write and none otherwise, and the vLAPIC took the access as
     /// `apic::access::spec::applies` says, from the side that the hold found, with EDX:EAX as a
-    /// WRMSR's value, or the MOV's register as a MOV to CR8's (`spec::source`), and with the width
-    /// of the record's CPUID limits, capped at 63; a slot that holds no APIC side gives
-    /// `Outcome::Gone`.
+    /// WRMSR's value, the MOV's register as a MOV to CR8's (`spec::source`), or the store's
+    /// register or immediate, and with the width of the record's CPUID limits, capped at 63; a
+    /// slot that holds no APIC side gives `Outcome::Gone`.
     pub open spec fn ok(self) -> bool {
         let g = self.rec.block.guest();
         &&& self.found.instance_id() == self.inst
         &&& self.left.instance_id() == self.inst
         &&& self.access matches Access::Read(msr) ==> spec_apic_msr(msr)
         &&& self.access matches Access::Write(msr) ==> spec_apic_msr(msr)
-        &&& !(self.access is PageRead || self.access is PageWrite)
-        &&& self.operand == if self.access is Cr8Write {
-            spec::source(g, self.gpr)
+        &&& if self.access is PageRead || self.access is PageWrite {
+            spec::page_op(g, self.access, self.op, self.gpr, self.len, self.operand)
         } else {
-            edx_eax_of(g)
+            &&& self.op == access_view(self.access)
+            &&& self.operand == if self.access is Cr8Write {
+                spec::source(g, self.gpr)
+            } else {
+                edx_eax_of(g)
+            }
         }
         &&& self.width == if self.rec.limits.physical > 63 {
             63
@@ -790,6 +798,43 @@ proof fn lemma_redone<B>(
     reveal(Exited::ok);
 }
 
+/// What a stage B VP's run left of the VP once hv completed its HLT, right before hv decides the
+/// halt (`halt_exit`), for the proofs (T7): the VP's record as the exit left it (`ran`) and once hv
+/// completed the HLT (`rec`), the exit's report (`info`), and the delivery that the entry held back
+/// (`held`).
+pub struct Halting<B> {
+    pub ran: Record<B>,
+    pub rec: Record<B>,
+    pub info: ExitInfo,
+    pub held: Option<Injection>,
+}
+
+impl<B: ControlBlock> Halting<B> {
+    /// The record that the VP halts from: the one that the exit left, with the delivery to redo
+    /// that the exit cut short, or else the held one (`spec_keep`).
+    pub open spec fn kept(self) -> Record<B> {
+        Record { redo: spec_keep(self.info.interrupted, self.held), ..self.ran }
+    }
+
+    /// hv completed the HLT from the kept record, and changed nothing else
+    /// (`switch::stage_b::hlt::completes`). So the record holds the VP as hv-spec's `exit::hlt_vp`
+    /// halts it, hv's decision, which reads it, is the model's, and the run leaves the VP as the
+    /// model's `Exit::StageBHlt` does (`switch::stage_b::halted::lemma_halted_b`).
+    pub open spec fn ok(self) -> bool {
+        completes(self.kept(), self.rec, self.info.insn_len)
+    }
+}
+
+/// Right before hv decides a stage B VP's halt at its HLT, for the proofs (T7): the run left the VP
+/// as `halting` says (`Halting::ok`), which is hv-spec's `exit::hlt_vp`
+/// (`switch::stage_b::halted::lemma_halted_b`). Like `untaken`, it only requires, and it does
+/// nothing.
+pub proof fn halting<B: ControlBlock>(halting: Halting<B>)
+    requires
+        halting.ok(),
+{
+}
+
 /// What hv did with an exit that it handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
@@ -957,11 +1002,11 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
 /// the exits that hv handles itself, which follow the partition's and the VP's policies, and where
 /// hv's exit statistics and watchdog learn of each entry and exit.
 ///
-/// As a `GpaReader`, it's the guest-physical memory of the dispatch's partition, as hv reads it at
+/// As a `RawReader`, it's the guest-physical memory of the dispatch's partition, as hv reads it at
 /// the nested root that the VP's control block holds, from which the run fetches the instruction of
 /// an exit that it decodes itself (`fetch::fetch`): only outside the host's own walks of the
 /// partition's tables, such as `spurious`' and `read_input`'s.
-pub trait Host<B: ControlBlock>: GpaReader {
+pub trait Host<B: ControlBlock>: RawReader {
     /// Where hv keeps the VP directory's records, which the dispatch's APIC bus names.
     type Memory: Records<Record<B>>;
 
@@ -1962,29 +2007,39 @@ fn vlapic_op(exit: Exit) -> (r: Option<(Access, u8)>)
     }
 }
 
-/// Serves the stage B VP of record `rec`'s access `access` to its vLAPIC, of `len` bytes, from the
-/// APIC side that the host's lock holds (`apic::access::apply`), against the physical-address
-/// width of the VP's CPUID, capped at 63 (hv-spec's `exit::maxphyaddr`), and completes the
-/// instruction once the hold ended (`spec::vlapic_access`): a RDMSR with the value in EDX:EAX, a
-/// MOV from CR8 with it in general register `gpr`, and a write of EDX:EAX, or of `gpr` for a MOV
-/// to CR8. A fault, and a slot that holds no APIC side, leave the VP as it was. A ready block
-/// stays ready. It then states what it served, for the proofs (`accessed`), and `last` takes the
-/// hold's last entry. A completed x2APIC ICR is sent on the same bus, the dispatch's, within its
-/// partition, after the sender's lock is free, and `last` then takes the send's last entry of the
-/// sender's side, if the send held it (`HeldBus::send_ipi`).
+/// Serves the stage B VP of record `rec`'s access `access` to its vLAPIC, of `len` bytes, which is
+/// hv-spec's `op`, from the APIC side that the host's lock holds (`apic::access::apply`),
+/// against the physical-address width of the VP's CPUID, capped at 63 (hv-spec's
+/// `exit::maxphyaddr`), and completes the instruction once the hold ended
+/// (`spec::vlapic_access`): a RDMSR with the value in EDX:EAX, a MOV from CR8 or a load from the
+/// xAPIC page with it in general register `gpr`, and a write of EDX:EAX, of `gpr` for a MOV to
+/// CR8, or of `store` for a store to the xAPIC page, the MOV that `spec::page_op` says. A fault,
+/// a slot that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't claim
+/// (`Outcome::Unclaimed`), leave the VP as it was. A ready block stays ready. It then states what
+/// it served, for the proofs (`accessed`), and `last` takes the hold's last entry. A completed
+/// x2APIC ICR is sent on the same bus, the dispatch's, within its partition, after the sender's
+/// lock is free, and `last` then takes the send's last entry of the sender's side, if the send held
+/// it (`HeldBus::send_ipi`).
+#[allow(clippy::too_many_arguments, reason = "the VP, its bus, the access and its MOV, and its ghost state")]
 fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     rec: &mut Record<B>,
     bus: &HeldBus<'_, '_, Record<B>, M, K>,
     access: Access,
+    Ghost(op): Ghost<hv_spec::exit::ApicAccess>,
     gpr: u8,
     len: u8,
+    store: u64,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
     requires
         gpr < 16,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
-        !(access is PageRead || access is PageWrite),
+        if access is PageRead || access is PageWrite {
+            spec::page_op(old(rec).block.guest(), access, op, gpr, len, store)
+        } else {
+            op == access_view(access)
+        },
     ensures
         *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
         final(rec).block.placement() == old(rec).block.placement(),
@@ -2004,10 +2059,10 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         bus.of_side(final(last)@),
 {
     reveal(ApicBus::routed);
-    let operand = if let Access::Cr8Write = access {
-        source(&rec.block, gpr)
-    } else {
-        edx_eax(&rec.block)
+    let operand = match access {
+        Access::Cr8Write => source(&rec.block, gpr),
+        Access::PageRead(_) | Access::PageWrite(_) => store,
+        _ => edx_eax(&rec.block),
     };
     let width = if rec.limits.physical > 63 {
         63
@@ -2028,7 +2083,8 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     let ghost before = rec.block;
     match o {
         Outcome::Read(value) => {
-            if let Access::Cr8Read = access {
+            if let Access::Cr8Read
+            | Access::PageRead(_) = access {
                 rec.block.set_reg(Reg::Gpr(gpr), value);
             } else {
                 rec.block.set_reg(Reg::Gpr(0), value & 0xffff_ffff);
@@ -2047,6 +2103,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
             Accessed {
                 rec: found,
                 access,
+                op,
                 gpr,
                 len,
                 operand,
@@ -2526,6 +2583,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         final(rec).xcr0 == old(rec).xcr0,
         bus.of_side(final(last)@),
 {
+    let ghost ran = *rec;
     rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
     let ghost before = rec.block;
     complete(&mut rec.block, info.insn_len);
@@ -2533,6 +2591,7 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
         assert forall|caps: Caps| #[trigger] ready(before, caps) implies ready(rec.block, caps) by {
             proofs::lemma_completed(before, rec.block, caps, info.insn_len);
         }
+        halting(Halting { ran, rec: *rec, info, held });
     }
     let stop = halt(host, bus, rec, false, true, left, last)?;
     Some((stop, true))
@@ -2831,8 +2890,10 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     rec,
                     bus,
                     access,
+                    Ghost(crate::apic::access::spec::access_view(access)),
                     gpr,
                     info.insn_len,
+                    0,
                     last,
                 );
                 if let Some(w) = receivers {
@@ -3144,6 +3205,51 @@ fn enter_planned<P: Processor, H: Host<P::Block>>(
     Some(info)
 }
 
+/// Ends the run if its entry ran nothing of the child's VP of record `rec`, as exit `info` says, and
+/// returns why: hv's own return for an entry that the gate held back, which never left hv, or hv's
+/// stop for a machine check that failed the entry. The delivery to redo is then the entry's
+/// (`keep`, with `last`): the one that came back as interrupted, or else the held one, `held`, the
+/// PIC's if the entry carried its vector (`carried`, `Pic::carried`). For an entry that ran the VP,
+/// it returns None and leaves the record as it was. The host learns of every exit but the gate's
+/// (`Host::exited`). Its own function, so that `run`'s loop proves its ensures once for both
+/// (#2746).
+#[verifier::spinoff_prover]
+fn ran_nothing<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    info: &ExitInfo,
+    held: Option<Injection>,
+    carried: Option<u8>,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+) -> (r: Option<Stop>)
+    requires
+        bus.of_side(old(last)@),
+    ensures
+        *final(rec) == (Record {
+            redo: final(rec).redo,
+            redo_pic: final(rec).redo_pic,
+            ..*old(rec)
+        }),
+        r is None ==> *final(rec) == *old(rec),
+        bus.of_side(final(last)@),
+{
+    let stop = if let Exit::Gated = info.exit {
+        Stop::Interrupted
+    } else {
+        host.exited(info);
+        if let Exit::MachineCheck { entry: true } = info.exit {
+            // A machine check that failed the entry ran nothing either, and it stops hv.
+            Stop::MachineCheck
+        } else {
+            return None;
+        }
+    };
+    rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
+    rec.redo_pic = carried.is_some();
+    Some(stop)
+}
+
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, whether
 /// an entry ran the VP at all, which a closing partition, a block that fails the entry checks, a VP
@@ -3310,17 +3416,8 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         };
         // An entry that ran nothing displaces nothing: its injection comes back as interrupted
         // (`Processor::enter`), so the delivery to redo is the entry's, and `pic` stays as it is.
-        if let Exit::Gated = info.exit {
-            rec.redo = keep(host, bus, rec.apic, pic.carried, info.interrupted, held, last);
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::Interrupted, handled, entered, pic.left, None);
-        }
-        host.exited(&info);
-        if let Exit::MachineCheck { entry: true } = info.exit {
-            // A machine check that failed the entry ran nothing either, and it stops hv.
-            rec.redo = keep(host, bus, rec.apic, pic.carried, info.interrupted, held, last);
-            rec.redo_pic = pic.carried.is_some();
-            return (Stop::MachineCheck, handled, entered, pic.left, None);
+        if let Some(stop) = ran_nothing(rec, host, bus, &info, held, pic.carried, last) {
+            return (stop, handled, entered, pic.left, None);
         }
         entered = true;
         // A stage B VP's VMM asks for the interrupt window only for its PIC, which goes ahead of

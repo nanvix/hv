@@ -34,15 +34,13 @@
 //! the root rewrites an instruction between its exit and the fetch, or refuses where it doesn't
 //! match the exit, which stops the root.
 
-use core::cell::RefCell;
 use core::fmt;
 use core::marker::PhantomData;
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_ept::child::lookup_in;
 use hv_ept::mtrr::Kind;
-use hv_guest::memo::MEMO_WORDS;
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::RawReader;
 use hv_paging::nested::{MemType, Nested};
 use hv_paging::npt::Npt;
 use hv_svm::fetch::readable_type;
@@ -91,9 +89,11 @@ impl RootPort {
     }
 
     /// The 8 bytes at the guest-physical address `gpa` of the partition whose nested root is
-    /// `root`, with `hv_svm::fetch::Port::read_u64`'s contract, but for an `Err` in place of
-    /// `None`, which says why: `gpa` is 8-byte aligned; the result is `Ok` if and only if the word
-    /// is readable, and then it's the word that the partition's memory holds at `gpa`, read once.
+    /// `root`, for `hv_svm::fetch::Port::read_u64`, but for an `Err` in place of `None`, which says
+    /// why: `gpa` is 8-byte aligned; the result is `Ok` only where the word is readable, and then
+    /// it's the word that the partition's memory holds at `gpa`, read once. A deposit may hide the
+    /// word between two reads, so the port isn't stable (`Port::stable`), and hv-svm's fetch takes
+    /// the word's readability and value from its one read, through a memo.
     ///
     /// A word is readable if `root` is the root table of the root's identity tables
     /// (`tables_root`), and they map `gpa` to a frame of the root's RAM (`frame_kind`) with a type
@@ -107,7 +107,7 @@ impl RootPort {
 }
 
 /// The root's memory for hv-vp's instruction fetch (`hv_vp::child::fetch::fetch`), which hv-ctl's
-/// glue hands it as its `GpaReader` (`hvctl::serve`), under either backend: the words of the
+/// glue hands it as its `RawReader` (`hvctl::serve`), under either backend: the words of the
 /// root's RAM that its identity tables, in format `N`, the backend's (`RootBackend::Nested`), map
 /// write-back, read through hv's direct map.
 ///
@@ -116,56 +116,22 @@ impl RootPort {
 /// (`world::fetch`): hv's write-back read is then coherent with the root's own accesses, with no
 /// reading of the memory types' combinations, under EPT as under the NPT. A word under any other
 /// type, as every leaf is while the root's MTRRs are off, isn't readable: the fetch stops there.
-/// Like `read`, it must not run inside another `shootdown::withheld`.
-///
-/// It reads each word once, and answers every later read of the word, readable or not, from that
-/// read, as hv-guest's memo does (`hv_guest::memo::Memo`): the fetch's proofs take repeated reads
-/// of a word to agree (`GpaReader::mem`), which the root's other vCPUs, or a deposit, could break
-/// between two live reads, mixing an instruction from two moments. So it serves one fetch only:
-/// hv makes one for each (`hvctl::serve`). Past `MEMO_WORDS` words, more than a fetch reads (two
-/// walks of 5 words and 3 words of bytes), it reads no more, and any word that it hasn't read
-/// isn't readable.
-pub struct RootMemory<N> {
-    words: RefCell<Words>,
-    format: PhantomData<fn() -> N>,
-}
-
-/// The words that a `RootMemory` has read, each with what its read returned.
-struct Words {
-    gpas: [u64; MEMO_WORDS],
-    values: [Option<u64>; MEMO_WORDS],
-    len: usize,
-}
+/// A deposit may hide a word between two reads, so the reader isn't stable
+/// (`RawReader::stable`), and the fetch takes each word's readability and value from its one
+/// read, through hv-guest's memo. Like `read`, it must not run inside another
+/// `shootdown::withheld`.
+pub struct RootMemory<N>(PhantomData<fn() -> N>);
 
 impl<N> Default for RootMemory<N> {
     fn default() -> Self {
-        Self {
-            words: RefCell::new(Words {
-                gpas: [0; MEMO_WORDS],
-                values: [None; MEMO_WORDS],
-                len: 0,
-            }),
-            format: PhantomData,
-        }
+        Self(PhantomData)
     }
 }
 
-impl<N: Nested> GpaReader for RootMemory<N> {
-    fn read_u64(&self, gpa: u64) -> Option<u64> {
-        let mut words = self.words.borrow_mut();
-        let len = words.len;
-        if let Some(i) = words.gpas[..len].iter().position(|&g| g == gpa) {
-            return words.values[i];
-        }
-        if len == MEMO_WORDS {
-            return None;
-        }
-        let value = tables_root()
-            .and_then(|root| read_in::<N>(root, gpa, |t| t == Some(MemType::WriteBack)).ok());
-        words.gpas[len] = gpa;
-        words.values[len] = value;
-        words.len = len + 1;
-        value
+impl<N: Nested> RawReader for RootMemory<N> {
+    fn read(&self, gpa: u64) -> Option<u64> {
+        let root = tables_root()?;
+        read_in::<N>(root, gpa, |t| t == Some(MemType::WriteBack)).ok()
     }
 }
 

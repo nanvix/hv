@@ -147,7 +147,6 @@ pub fn serve<K: RootBackend>(block: &mut K::Block, exit: &Exit, cpus: &RootCpus)
     // The paging features of the CPUID leaves that the VP directory recorded, at boot, before any
     // root vCPU runs (`world::start`).
     let features = *Paging::new::<K::Block, Blocks<K>>().features();
-    // A fresh memory for each fetch, which reads each word once (`RootMemory`).
     let fetched = fetch::fetch(block, &RootMemory::<K::Nested>::default(), &features);
     let bytes = &fetched.bytes[..fetched.len];
     let mut guard = DEVICE.lock();

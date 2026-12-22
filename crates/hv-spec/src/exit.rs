@@ -1316,8 +1316,7 @@ pub open spec fn cut_short(info: ExitInfo) -> int {
 ///   VMM dispatches it after a wakeup (§4.6).
 ///
 /// hv-vp's `switch::stage_b::hlt` proves that hv's completion of a HLT (`root::complete`) saves it
-/// so, for an exit that cut no delivery short; the cut-short case is the run's refinement's
-/// (#2231).
+/// so, and `switch::stage_b::halted` that hv's run of the HLT is `Exit::StageBHlt` (#2231).
 #[verifier::opaque]
 pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
     let pending = reg(register_name::PENDING_INTERRUPTION);

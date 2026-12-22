@@ -10,7 +10,10 @@ use hv_abi_verus::policy::hypercall_msr::ENABLE;
 use hv_abi_verus::vp::WakeSet;
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
+use hv_hwspec::insn::Mode;
+use hv_hwspec::insn::mov::{Mov, encodes};
 use hv_shootdown::partition::Kick;
+use hv_spec::exit::{ApicAccess, mov_size};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::exit::CrOp;
@@ -19,6 +22,7 @@ use hv_virt::guest::{CHILD_CR0, Fixed, Owned, Reg, Segment};
 use hv_vlapic::registers::Effect;
 
 use super::{ApicBus, Handled};
+use crate::apic::access::spec::{page_gpa, spec_page_index};
 use crate::apic::access::{Access, Outcome};
 use crate::directory::Records;
 use crate::directory::ipi::Trace;
@@ -27,6 +31,7 @@ use crate::directory::slot::Claim;
 use crate::directory::spec::key;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
+use crate::root::hvctl::spec::operand;
 use crate::root::spec::{completed, cr_state, long_mode, with_edx_eax};
 use crate::vps::xsave::spec::xcr0_ok;
 
@@ -169,13 +174,53 @@ pub open spec fn cr_access(g: Guest, cr8: u8, cr: u8, op: CrOp, len: u8, fixed: 
     }
 }
 
+/// The code that a child's VP with guest `g` runs, as hv-spec's `exit::code_mode` reads it from the
+/// VP's registers: 64-bit code with IA32_EFER.LMA and CS.L (`root::spec::long_mode`), and
+/// otherwise code whose default operand size CS.D, bit 14 of CS's access rights, chooses.
+pub open spec fn code_mode(g: Guest) -> Mode {
+    if long_mode(g) {
+        Mode::Long
+    } else {
+        Mode::Legacy { d: g.reg(Reg::Attributes(Segment::Cs)) & 0x4000 != 0 }
+    }
+}
+
+/// hv-spec's access `op` is the MOV that a stage B VP with guest `g` made to its xAPIC page as
+/// `access`, `len` bytes long, with general register `gpr` and the value `value` that it writes
+/// (`Exit::Apic`'s conditions): a 4-byte MOV that its bytes encode in the VP's code (`code_mode`),
+/// a load for a read and a store for a write, at a multiple of 16 in the page, of the register
+/// there; a load's register is `gpr`, and `value` is the store's register or immediate, as the
+/// root's hv-ctl reads them (`root::hvctl::spec::operand`), and 0 for a load.
+pub open spec fn page_op(
+    g: Guest,
+    access: Access,
+    op: ApicAccess,
+    gpr: u8,
+    len: u8,
+    value: u64,
+) -> bool {
+    let gpa = page_gpa(access);
+    &&& access is PageRead || access is PageWrite
+    &&& op matches ApicAccess::Page { index, mov, len: l, insn } && {
+        &&& gpa % 16 == 0
+        &&& index == spec_page_index(gpa) as nat
+        &&& l == len as nat
+        &&& mov_size(mov) == 4
+        &&& (mov is Load) == (access is PageRead)
+        &&& encodes(code_mode(g), insn, mov, l)
+        &&& mov matches Mov::Load { dst, .. } ==> dst.index == gpr
+        &&& value == operand(g, mov)
+    }
+}
+
 /// Guest `g` once hv serves a stage B VP's access `access` to its vLAPIC, of `len` bytes, with
 /// outcome `o` (`child::vlapic_access`): a read completes with its value in EDX:EAX, or, for a MOV
-/// from CR8, in general register `gpr`; a write completes; and a fault, and a slot that holds no
-/// APIC side, leave `g` as it was.
+/// from CR8 or a load from the xAPIC page, in general register `gpr`; a write completes; and a
+/// fault, a slot that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't
+/// claim, leave `g` as it was.
 pub open spec fn vlapic_access(g: Guest, access: Access, o: Outcome, gpr: u8, len: u8) -> Guest {
     match o {
-        Outcome::Read(value) => if access is Cr8Read {
+        Outcome::Read(value) => if access is Cr8Read || access is PageRead {
             completed(g.with_reg(Reg::Gpr(gpr), value), len)
         } else {
             completed(with_edx_eax(g, value), len)
