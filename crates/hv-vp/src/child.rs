@@ -2990,7 +2990,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
     requires
         old(rec).wf(),
         info.exit == (Exit::Msr { msr, write }),
-        old(rec).block.guest().allows_exit(info.exit),
+        handles(old(rec).block.guest(), old(rec).apic, Disposition::Handle, info.exit),
     ensures
         final(rec).wf(),
         final(rec).keeps_areas(*old(rec)),
@@ -3003,8 +3003,11 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
             old(rec).limits.features,
         ),
         steady(*old(rec), *final(rec)),
-        spec::handleable(msr) ==> !(h is Vmm),
+        !(old(rec).apic && spec_apic_msr(msr)) ==> !(h is Vmm),
 {
+    proof {
+        reveal(handles);
+    }
     if write && msr == IA32_DEBUGCTL {
         write_debugctl(&mut rec.block, info.insn_len)
     } else if msr == IA32_SPEC_CTRL {
@@ -3136,8 +3139,12 @@ fn cr_exit<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (
         old(rec).wf(),
         op matches CrOp::Write { gpr } ==> gpr < 16,
         op matches CrOp::Read { gpr } ==> gpr < 16,
-        old(rec).block.guest().allows_exit(Exit::CrAccess { cr, op }),
-        old(rec).block.guest().cr_exit_ok(Exit::CrAccess { cr, op }),
+        handles(
+            old(rec).block.guest(),
+            old(rec).apic,
+            Disposition::Handle,
+            Exit::CrAccess { cr, op },
+        ),
     ensures
         final(rec).wf(),
         final(rec).keeps_areas(*old(rec)),
@@ -3153,6 +3160,7 @@ fn cr_exit<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (
         !(h is Vmm),
 {
     proof {
+        reveal(handles);
         vmm::lemma_cr_host(rec.block.guest(), rec.cr8, cr, op, len, B::spec_fixed());
     }
     cr_access(rec, cr, op, len)
@@ -3192,6 +3200,59 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info
         }
     }
     h
+}
+
+/// Handles exit `info` of the child's VP of record `rec`, which `route` sends to hv, and which is
+/// none of an exception, a stage B VP's HLT, and a stage B VP's access to its vLAPIC: an MSR
+/// access (`msr_exit`), a VMCALL whose registers are `served` (`call_exit`), a control-register
+/// access (`cr_exit`), or an exit that the host handles itself (`vmm_exit`). None goes to the VMM,
+/// as `handles` says (`vmm::lemma_host_handles`). Its own function, so that `handle_exit`'s query
+/// sees only this function's frame of the record and its `!(h is Vmm)` (#2483).
+fn served_exit<B: ControlBlock, H: Host<B>>(
+    rec: &mut Record<B>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
+    info: ExitInfo,
+    served: Option<CallRegs>,
+) -> (h: Handled)
+    requires
+        old(rec).wf(),
+        info.wf(),
+        served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
+        handles(old(rec).block.guest(), old(rec).apic, Disposition::Handle, info.exit),
+        !(info.exit is Exception),
+        !(old(rec).apic && info.exit is Hlt),
+        old(rec).apic ==> (info.exit matches Exit::Msr { msr, .. } ==> !spec_apic_msr(msr)),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        forall|caps: Caps| #[trigger] ready(old(rec).block, caps) ==> ready(final(rec).block, caps),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
+        steady(*old(rec), *final(rec)),
+        !(h is Vmm),
+{
+    match info.exit {
+        Exit::Msr { msr, write } => msr_exit(rec, host, bus, info, msr, write),
+        Exit::Hypercall => call_exit(rec, host, bus, served, info.insn_len),
+        Exit::CrAccess { cr, op } => cr_exit(rec, cr, op, info.insn_len),
+        _ => {
+            proof {
+                vmm::lemma_host_handles(
+                    rec.block.guest(),
+                    rec.apic,
+                    Disposition::Handle,
+                    info.exit,
+                );
+            }
+            vmm_exit(rec, host, info)
+        },
+    }
 }
 
 /// Handles exit `info` of an entry that ran the child's VP of record `rec` on `cpu`, which `route`
@@ -3342,15 +3403,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             } else {
                 // Each exit kind's handling is a function of its own, which keeps this function's
                 // frame of the record, so that this query only routes (#2483).
-                proof {
-                    reveal(handles);
-                }
-                match info.exit {
-                    Exit::Msr { msr, write } => msr_exit(rec, host, bus, info, msr, write),
-                    Exit::Hypercall => call_exit(rec, host, bus, served, info.insn_len),
-                    Exit::CrAccess { cr, op } => cr_exit(rec, cr, op, info.insn_len),
-                    _ => vmm_exit(rec, host, info),
-                }
+                served_exit(rec, host, bus, info, served)
             };
             match h {
                 Handled::Done => rec.redo = keep(

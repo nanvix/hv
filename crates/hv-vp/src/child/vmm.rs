@@ -11,7 +11,7 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::HANDLEABLE_MSRS;
-use hv_virt::exit::{CrOp, Exit, spec_route};
+use hv_virt::exit::{CrOp, Disposition, Exit, spec_route};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::guest::Fixed;
 use hv_virt::guest::spec::Guest;
@@ -23,7 +23,7 @@ use crate::exits::{IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
 use crate::record::spec::child_exits;
 use crate::switch::proofs::lemma_policy_exits;
 use crate::switch::spec::apic_msr;
-use crate::switch::{ChildFilter, IA32_SPEC_CTRL};
+use crate::switch::{ChildFilter, IA32_SPEC_CTRL, children_filter};
 
 verus! {
 
@@ -44,6 +44,7 @@ pub proof fn lemma_msr_host(g: Guest, msr: u32, write: bool)
     ensures
         host_handles(Exit::Msr { msr, write }),
 {
+    reveal(children_filter);
     let i = choose|i: int| 0 <= i < HANDLEABLE_MSRS@.len() && HANDLEABLE_MSRS@[i] == msr;
     let f = if g.filter == (ChildFilter { spec_ctrl: true }).view() {
         ChildFilter { spec_ctrl: true }
@@ -106,6 +107,24 @@ pub proof fn lemma_handles(
         )),
     ensures
         handles(g, apic, spec_route(e, false, covered, vmm_window, refused, apic), e),
+{
+    reveal(handles);
+}
+
+/// An exit that `d` has hv handle (`child::handles`), and that is none of an MSR access, a
+/// VMCALL, a control-register access, an exception, and a stage B VP's HLT, is one that the host
+/// handles itself (`child::handle_exit`'s hand-off to `vmm_exit`).
+pub proof fn lemma_host_handles(g: Guest, apic: bool, d: Disposition, e: Exit)
+    requires
+        handles(g, apic, d, e),
+        d is Handle,
+        !(e is Msr),
+        !(e is Hypercall),
+        !(e is CrAccess),
+        !(e is Exception),
+        !(apic && e is Hlt),
+    ensures
+        host_handles(e),
 {
     reveal(handles);
 }
