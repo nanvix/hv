@@ -369,7 +369,7 @@ that stays unproven; see each path's "Nothing checks".
      reads as the step's input, which the model leaves free;
   4. the exit that returns the CPU to the root, with the exit message.
 
-  No T7 refinement of this sequence exists yet (#2231). #912, on main, maps a parked VP's record to hv-spec's model of
+  Its T7 refinement is under way (#2231). #912, on main, maps a parked VP's record to hv-spec's model of
   the VP, which it needs. For a stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model
   (`Record::view_b`, `switch::stage_b`), as the steps above say, and the refinement ties those maps to the run (#2231).
   It also ties the activity in which hv checks a stage B VP's record to the one in which hv-spec's DispatchVp checks the
@@ -381,7 +381,13 @@ that stays unproven; see each path's "Nothing checks".
   hv-vp proves that hv's completion leaves the VP's model so (`switch::stage_b::hlt::lemma_hlt_saved`), and that hv's
   decision on that record, the one that `switch::halt::lemma_halt_b` reads, is the model's HLT step's
   (`lemma_hlt_decision`); tying both to `child::halt_exit`'s run is the refinement's (#2231). That state is what lets
-  `sti; hlt` with a pending interrupt wake (#2050's carry-forward from S10, recorded on #2231).
+  `sti; hlt` with a pending interrupt wake (#2050's carry-forward from S10, recorded on #2231). The run's return after
+  an exit that hv forwards to the root (`child::forwarded`) is the model's `to_root`: the run changes only the
+  record's delivery to redo, to the one that the exit cut short, as `exit::saved` puts it back, and its PIC mark
+  (`child::Exited`), so the record holds the VP as `to_root` leaves it from the registers that the VP ran to the exit
+  with, which `env::run` lets be the record's (`switch::exited::lemma_exited_a`, `lemma_exited_b`), given that the
+  backend reports the cut-short delivery as `exit::cut_short` decodes it (`switch::exited::reports`). For a stage B
+  VP, the `Untake` steps of the deliveries that the exit's handling displaced come first (`switch::stage_b::untake`).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 

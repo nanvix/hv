@@ -1,0 +1,183 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A VP's run that returns the CPU to the root after an exit that hv forwards
+//! (`child::forwarded`) is hv-spec's `exit::to_root` (T7). hv-spec saves the delivery that the
+//! exit cut short as the VP's pending interruption (`exit::saved`), and hv's record holds it as its
+//! delivery to redo (`child::keep`), where the backend reports the exit as hv-spec's report of it
+//! (`reports`). The run changes no other register (`child::Exited`), and hv-spec lets a running
+//! VP's registers be any (`env::run`), so the VP may run to the exit with the record's registers,
+//! which `exit::saved` then keeps (`lemma_held_saved`). So the record holds the VP as the model's
+//! `to_root` leaves it: its view in stage A (`lemma_exited_a`), and in stage B its model with the
+//! APIC side and the run page's PIC vector that the run leaves (`lemma_exited_b`), after the
+//! `Untake` steps of the deliveries that the exit's handling displaced (`stage_b::untake`), which
+//! write the vLAPIC's ISR and the VP's events, and no other register.
+
+use vstd::prelude::*;
+
+use hv_abi_verus::register::register_name as name;
+use hv_spec::abi::apic::vlapic_names;
+use hv_spec::abi::reg;
+use hv_spec::exit::{Exit, ExitInfo as Report, cut_short, saved, to_root};
+use hv_spec::prim::{CpuId, ROOT, Regs};
+use hv_spec::state::{RunState, State, Vp};
+use hv_virt::block::ControlBlock;
+use hv_virt::exit::ExitInfo;
+
+use crate::apic::history::LocalView;
+use crate::child::Exited;
+use crate::switch::stage_b::side::models;
+use crate::vps::regs::proofs::{lemma_loc, lemma_origin_pic};
+use crate::vps::regs::spec::{held, interruption, names};
+
+verus! {
+
+/// The backend reports exit `info` of a child's VP as hv-spec's report `m` of it: the delivery
+/// that the exit cut short, as hv-spec decodes it from the IDT-vectoring information
+/// (`exit::cut_short`), is the one that hv delivers again (`vps::regs::spec::interruption`), and
+/// the instruction's length is the one that hv completes. hv-vmx's `exits::event` decodes the
+/// information so; this is the run's premise about it.
+pub open spec fn reports(info: ExitInfo, m: Report) -> bool {
+    &&& cut_short(m) == interruption(info.interrupted) as int
+    &&& m.instruction_length == info.insn_len as nat
+}
+
+/// hv-spec's `exit::saved` keeps registers `regs` after an exit `x` other than a HLT, where they
+/// hold the delivery that the exit cut short as their pending interruption, if it cut one short,
+/// and a PIC origin of 0 or 1.
+proof fn lemma_saved_same(x: Exit, regs: Regs, m: Report)
+    requires
+        !(x is Hlt),
+        regs.contains_key(reg(name::PENDING_INTERRUPTION)),
+        regs.contains_key(reg(name::PENDING_INTERRUPTION_ORIGIN)),
+        cut_short(m) != 0 ==> regs[reg(name::PENDING_INTERRUPTION)] == cut_short(m),
+        regs[reg(name::PENDING_INTERRUPTION_ORIGIN)] == 0 || regs[reg(
+            name::PENDING_INTERRUPTION_ORIGIN,
+        )] == 1,
+    ensures
+        saved(x, regs, m) == regs,
+{
+    reveal(saved);
+    let (pending, origin, c) = (
+        reg(name::PENDING_INTERRUPTION),
+        reg(name::PENDING_INTERRUPTION_ORIGIN),
+        cut_short(m),
+    );
+    if c != 0 {
+        assert(regs.insert(pending, c) =~= regs);
+        assert(regs.insert(pending, c).insert(origin, regs[origin]) =~= regs);
+    }
+}
+
+/// The registers that the record of `exited` holds (`vps::regs::spec::held`) hold the delivery
+/// that the exit cut short as their pending interruption, where the backend reports the exit as
+/// `m` and it cut one short, and a PIC origin of 0 or 1.
+proof fn lemma_held_saved<B: ControlBlock>(exited: Exited<B>, m: Report)
+    requires
+        exited.ok(),
+        reports(exited.info, m),
+    ensures
+        ({
+            let h = held(exited.rec, exited.rec.limits.features);
+            let (pending, origin) = (
+                reg(name::PENDING_INTERRUPTION),
+                reg(name::PENDING_INTERRUPTION_ORIGIN),
+            );
+            &&& h.contains_key(pending)
+            &&& h.contains_key(origin)
+            &&& cut_short(m) != 0 ==> h[pending] == cut_short(m)
+            &&& h[origin] == 0 || h[origin] == 1
+        }),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    reveal(Exited::ok);
+    let pending = name::PENDING_INTERRUPTION.0 as nat;
+    lemma_loc(pending);
+    lemma_origin_pic(exited.rec);
+    assert(names().contains(pending));
+    if cut_short(m) != 0 {
+        assert(exited.info.interrupted is Some);
+        assert(exited.rec.redo == exited.info.interrupted);
+    }
+}
+
+/// A stage A VP's run that returns the CPU to the root after an exit that hv forwards, as `exited`
+/// says (`child::Exited::ok`), from a state `s` whose VP on CPU `cpu` the model holds as the
+/// record's view, whatever its run state and window request, is hv-spec's `exit::to_root` for any
+/// exit `x` but a HLT, a yield and a triple fault, which the backend reports as `m`: it leaves the
+/// VP as the record's view.
+pub proof fn lemma_exited_a<B: ControlBlock>(
+    s: State,
+    cpu: CpuId,
+    exited: Exited<B>,
+    x: Exit,
+    m: Report,
+)
+    requires
+        exited.ok(),
+        reports(exited.info, m),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+        ({
+            let vp = s.vp(s.running(cpu));
+            vp == Vp { run: vp.run, window: vp.window, ..exited.rec.view(vp.events) }
+        }),
+        !(x is Hlt || x is Yield || x is TripleFault),
+    ensures
+        ({
+            let v = s.running(cpu);
+            to_root(s, cpu, x, m).vp(v) == exited.rec.view(s.vp(v).events)
+        }),
+{
+    let v = s.running(cpu);
+    lemma_held_saved(exited, m);
+    lemma_saved_same(x, s.vp(v).regs, m);
+    let u = to_root(s, cpu, x, m);
+    assert(u.vp(v) == Vp { run: RunState::Idle, window: false, ..s.vp(v) });
+}
+
+/// A stage B VP's run that returns the CPU to the root after an exit that hv forwards, as `exited`
+/// says (`child::Exited::ok`), from a state `s` whose VP on CPU `cpu` the model holds with APIC
+/// side `l` and the PIC's vector `pic` in its run page (`stage_b::side::models`), is hv-spec's
+/// `exit::to_root` for any exit `x` but a HLT, a yield and a triple fault, which the backend
+/// reports as `m`: it leaves the VP as the record's model with that side and vector
+/// (`Record::view_b`). The pending interruption and its PIC origin, which `exit::saved` writes,
+/// are none of the vLAPIC's names, so they're the record's.
+pub proof fn lemma_exited_b<B: ControlBlock>(
+    s: State,
+    cpu: CpuId,
+    exited: Exited<B>,
+    l: LocalView,
+    pic: Option<u8>,
+    x: Exit,
+    m: Report,
+)
+    requires
+        exited.ok(),
+        reports(exited.info, m),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+        models(s.vp(s.running(cpu)), exited.rec, l, pic),
+        !(x is Hlt || x is Yield || x is TripleFault),
+    ensures
+        to_root(s, cpu, x, m).vp(s.running(cpu)) == exited.rec.view_b(l, pic),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let v = s.running(cpu);
+    let (pending, origin) = (
+        reg(name::PENDING_INTERRUPTION),
+        reg(name::PENDING_INTERRUPTION_ORIGIN),
+    );
+    lemma_held_saved(exited, m);
+    assert(!vlapic_names().contains(pending));
+    assert(!vlapic_names().contains(origin));
+    let regs = s.vp(v).regs;
+    assert(regs.contains_key(pending) && regs.contains_key(origin));
+    lemma_saved_same(x, regs, m);
+    let u = to_root(s, cpu, x, m);
+    assert(u.vp(v) == Vp { run: RunState::Idle, window: false, ..s.vp(v) });
+}
+
+} // verus!
