@@ -12,6 +12,7 @@
 
 use core::arch::asm;
 use core::hint::spin_loop;
+use core::ops::Range;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
 use core::{array, fmt, ptr};
@@ -163,24 +164,24 @@ fn first_miss(
     None
 }
 
-/// Compares `words` words at `live` with what `want` says they hold, and reports each one that
-/// differs, from `view`.
+/// Compares the words at `live` whose indices `words` holds with what `want` says they hold, and
+/// reports each one that differs, from `view`.
 fn compare(
     view: View,
     cpu: usize,
     name: &'static str,
     live: *const u64,
     want: &dyn Fn(usize) -> u64,
-    words: usize,
+    words: Range<usize>,
 ) {
-    let mut from = 0;
-    while let Some(miss) = first_miss(live, want, from, words) {
+    let mut from = words.start;
+    while let Some(miss) = first_miss(live, want, from, words.end) {
         stats::found();
         // No wrong read of the text would give exactly the flipped word's complement.
         if miss.index == FLIPPED && miss.want == !miss.read {
             FLIP_FOUND.store(true, Relaxed);
         }
-        let mismatch = settle(view, cpu, name, live, want, &miss);
+        let mismatch = settle(view, cpu, name, live, want, &miss, &words);
         say!("wrr: mismatch {mismatch}");
         // Counts the words compared so far, and ticks, which stops the CPU or ends the run once its
         // time is up: words that differ for good, each re-read for SETTLE_MS, could otherwise put
@@ -193,7 +194,7 @@ fn compare(
             stats::tick(cpu);
         }
     }
-    let rest = words - from;
+    let rest = words.end - from;
     STATS[cpu].words.fetch_add(rest as u64, Relaxed);
 }
 
@@ -201,7 +202,7 @@ fn compare(
 pub fn l1_text(view: View, cpu: usize) {
     let (live, words) = text();
     let name = ["l1-text", "l2-text"][view as usize];
-    compare(view, cpu, name, live, &copied, words);
+    compare(view, cpu, name, live, &copied, 0..words);
     if view == View::L1 {
         STATS[cpu].passes.fetch_add(1, Relaxed);
     }
@@ -217,7 +218,7 @@ fn next_slice(view: View, cpu: usize) -> u64 {
 pub fn data(cpu: usize) {
     let gpa = DATA_GPA + next_slice(View::L2, cpu);
     let want = |index: usize| svm::pattern(gpa + 8 * index as u64);
-    let words = SLICE as usize / 8;
+    let words = 0..SLICE as usize / 8;
     compare(View::L2, cpu, "l2-data", gpa as *const u64, &want, words);
 }
 
@@ -229,7 +230,7 @@ pub fn npt(cpu: usize) {
         let (gpa, pa) = (DATA_GPA + offset, DATA_PA + offset);
         walk(cpu, gpa);
         let want = |index: usize| svm::pattern(gpa + 8 * index as u64);
-        compare(View::L1, cpu, "npt-data", pa as *const u64, &want, 512);
+        compare(View::L1, cpu, "npt-data", pa as *const u64, &want, 0..512);
     }
 }
 
@@ -237,8 +238,7 @@ pub fn npt(cpu: usize) {
 fn walk(cpu: usize, gpa: u64) {
     let (entries, levels) = svm::npt_walk(gpa);
     for &(address, value) in &entries[..levels] {
-        let entry = address as *const u64;
-        compare(View::L1, cpu, "npt-entry", entry, &|_| value, 1);
+        compare_few(cpu, "npt-entry", address, 1, &|_| value);
     }
 }
 
@@ -248,15 +248,28 @@ fn walk(cpu: usize, gpa: u64) {
 pub fn fetch(cpu: usize, rip: u64) {
     for (address, value) in boot::walk(rip) {
         walk(cpu, address);
-        let entry = address as *const u64;
-        compare(View::L1, cpu, "pt-entry", entry, &|_| value, 1);
+        compare_few(cpu, "pt-entry", address, 1, &|_| value);
     }
     walk(cpu, rip);
     if let Some(copy) = copy_of(rip & !7) {
         let want = |index: usize| word(copy as *const u64, index);
-        let code = (rip & !7) as *const u64;
-        compare(View::L1, cpu, "l2-rip", code, &want, 2);
+        compare_few(cpu, "l2-rip", rip & !7, 2, &want);
     }
+}
+
+/// L1's comparison of a few words at `address`, wherever it lies in its 64-byte line, with what
+/// `want` says of each by its index from there.
+fn compare_few(
+    cpu: usize,
+    name: &'static str,
+    address: u64,
+    words: usize,
+    want: &dyn Fn(usize) -> u64,
+) {
+    let (line, skip) = (address & !63, (address & 63) as usize / 8);
+    let want = |index: usize| want(index - skip);
+    let words = skip..skip + words;
+    compare(View::L1, cpu, name, line as *const u64, &want, words);
 }
 
 /// The self-test that `inject` on the command line asks for, once, 2 seconds into the run. On CPU 1,
@@ -363,9 +376,9 @@ impl fmt::Display for Mismatch {
     }
 }
 
-/// Reads the 64-byte line that holds `miss`'s word at once, then the word and the value that it
-/// should hold again, at doubling delays, until they agree or SETTLE_MS has passed, and counts and
-/// returns what it read.
+/// Reads the 64-byte line that holds `miss`'s word at once, of which `want` knows the words in
+/// `words`, then the word and the value that it should hold again, at doubling delays, until they
+/// agree or SETTLE_MS has passed, and counts and returns what it read.
 fn settle(
     view: View,
     cpu: usize,
@@ -373,10 +386,14 @@ fn settle(
     live: *const u64,
     want: &dyn Fn(usize) -> u64,
     miss: &Miss,
+    words: &Range<usize>,
 ) -> Mismatch {
     let first = miss.index & !7;
     let line: [u64; 8] = array::from_fn(|i| word(live, first + i));
-    let differ = (0..8).filter(|&i| line[i] != want(first + i)).count();
+    let known = (first..first + 8).filter(|index| words.contains(index));
+    let differ = known
+        .filter(|&index| line[index - first] != want(index))
+        .count();
     let budget = time::ms(SETTLE_MS);
     let (mut delay, mut until, mut flushed) = (256, 0, false);
     let settled = loop {
