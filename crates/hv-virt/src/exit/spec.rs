@@ -57,6 +57,16 @@ impl ExitInfo {
     pub open spec fn wf(self) -> bool {
         self.exit.wf() && self.insn_len <= 15
     }
+
+    /// The exit is the one that hv-spec's exit report `m` describes, as far as what the VP's
+    /// registers keep of it reads: the event whose delivery the report says that the exit cut
+    /// short (`model::cut_short`) is the one that hv delivers again
+    /// (`event::spec::interruption`), and the report's instruction length is the exit's, which,
+    /// when the exit cut a software event's delivery short, is that event's.
+    pub open spec fn reports(self, m: model::ExitInfo) -> bool {
+        &&& model::cut_short(m) == crate::event::spec::interruption(self.interrupted) as int
+        &&& m.instruction_length == self.insn_len as nat
+    }
 }
 
 /// The vLAPIC operation a stage B child makes on exit `e`, if any. Only MOV reads or writes CR8.

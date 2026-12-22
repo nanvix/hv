@@ -194,4 +194,74 @@ pub open spec fn agrees(state: Interruptibility, regs: Regs, activity: Activity)
         ) ==> model::can_take(regs, activity, f)
 }
 
+/// The TLFS pending interruption of type `kind`, with `vector` and instruction length `insn_len`,
+/// and no error code.
+pub open spec fn event_bits(kind: u64, vector: u8, insn_len: u8) -> u64 {
+    1u64 | (kind << 1u64) | (((insn_len & 0xf) as u64) << 5u64) | ((vector as u64) << 16u64)
+}
+
+/// The TLFS pending interruption of type `kind`, with `vector`, error code `error_code`, and
+/// instruction length `insn_len`.
+pub open spec fn pending_bits(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8) -> u64 {
+    match error_code {
+        Some(code) => event_bits(kind, vector, insn_len) | 0x10u64 | ((code as u64) << 32u64),
+        None => event_bits(kind, vector, insn_len),
+    }
+}
+
+/// The TLFS pending-interruption value of delivery `redo`, which the VP's next entry makes first:
+/// a software exception is privileged (type 5) for vector 1, INT1, as VMX encodes it.
+pub open spec fn interruption(redo: Option<Injection>) -> u64 {
+    match redo {
+        None => 0,
+        Some(Injection::Interrupt { vector }) => pending_bits(0, vector, None, 0),
+        Some(Injection::Nmi) => pending_bits(2, 2, None, 0),
+        Some(Injection::Exception { vector, error_code }) => pending_bits(3, vector, error_code, 0),
+        Some(Injection::Software { vector, insn_len, exception }) => pending_bits(
+            if !exception {
+                4
+            } else if vector == 1 {
+                5
+            } else {
+                6
+            },
+            vector,
+            None,
+            insn_len,
+        ),
+    }
+}
+
+/// The event whose delivery IDT-vectoring information `info` reports cut short (VMX's format,
+/// Intel SDM Vol. 3C §30.2.4), with error code `error_code` and, for a software interrupt or
+/// exception, instruction length `insn_len`: none unless `info` is valid (bit 31), and none for
+/// the interruption types that the information doesn't use (1 and 7, bits 10:8). An exception
+/// (type 3) has its error code where bit 11 is set. hv-spec decodes the information so
+/// (`exit::cut_short`, `proofs::lemma_vectored`), and a backend reports it so (hv-virt's
+/// `exit::ExitInfo::reports`).
+pub open spec fn vectored(info: u32, error_code: u32, insn_len: u8) -> Option<Injection> {
+    let vector = (info & 0xff) as u8;
+    if info & 0x8000_0000 == 0 {
+        None
+    } else {
+        match (info >> 8u32) & 7 {
+            0 => Some(Injection::Interrupt { vector }),
+            2 => Some(Injection::Nmi),
+            3 => Some(
+                Injection::Exception {
+                    vector,
+                    error_code: if info & 0x800 != 0 {
+                        Some(error_code)
+                    } else {
+                        None
+                    },
+                },
+            ),
+            4 => Some(Injection::Software { vector, insn_len, exception: false }),
+            5 | 6 => Some(Injection::Software { vector, insn_len, exception: true }),
+            _ => None,
+        }
+    }
+}
+
 } // verus!
