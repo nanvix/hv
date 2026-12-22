@@ -7,9 +7,10 @@
 //! own instruction fetch could: through the segmentation and paging that the VP's control block
 //! holds, at its CPL, over the partition's memory as the host reads it (`Host`, a `GpaReader`),
 //! with the paging features of hv's CPUs (`Host::features`). It's hv-svm's `fetch::fetch`, over any
-//! backend's control block, but for a VP in 32-bit PAE paging mode, which the caller must refuse
-//! (`pae_mode`): VMX walks through the PDPTEs that it loaded at CR3's last write, which v0 doesn't
-//! keep, and DispatchVp never enters a VP in that mode (`dispatch::pae_paging`, a v0 restriction).
+//! backend's control block, but for a VP in 32-bit PAE paging mode, where the caller must skip it
+//! (`pae_mode`; nothing checks the mode at run time): VMX walks through the PDPTEs that it loaded
+//! at CR3's last write, which v0 doesn't keep, and DispatchVp never enters a VP in that mode
+//! (`dispatch::pae_paging`, a v0 restriction).
 //!
 //! The result is an unvalidated byte prefix, not an instruction: it stops at the first byte that hv
 //! can't fetch, possibly mid-instruction; the reader doesn't check the nested execute right; and
@@ -39,7 +40,8 @@ verus! {
 
 /// Up to 15 bytes at the CS:RIP of the guest in `block`'s view, as hv-guest fetches
 /// them on a processor with `features`: for an instruction fetch at the view's CPL, through the
-/// guest's segmentation and paging, over `mem`.
+/// guest's segmentation and paging, over `mem`. The caller must skip it where [`pae_mode`] holds:
+/// nothing checks that mode at run time, and the walk would read zeros for the PDPTEs.
 pub fn fetch<B: ControlBlock, M: GpaReader>(block: &B, mem: &M, features: &Features) -> (r: Fetched)
     requires
         features.wf(),
@@ -64,9 +66,10 @@ pub fn fetch<B: ControlBlock, M: GpaReader>(block: &B, mem: &M, features: &Featu
     hv_guest::fetch::fetch(mem, features, &regs, &cs, block.reg(Reg::Rip), cpl == 3)
 }
 
-/// Whether the guest in `block`'s view is in 32-bit PAE paging mode, which the fetch refuses: as
-/// the processor has it, by IA32_EFER.LMA (`dispatch::pae_paging`), or as hv-guest's walker selects
-/// it, by IA32_EFER.LME, which a view that hasn't passed the entry checks may set apart from LMA.
+/// Whether the guest in `block`'s view is in 32-bit PAE paging mode, where the caller must not call
+/// [`fetch`], which doesn't check it at run time. The mode is as the processor has it, by
+/// IA32_EFER.LMA (`dispatch::pae_paging`), or as hv-guest's walker selects it, by IA32_EFER.LME,
+/// which a view that hasn't passed the entry checks may set apart from LMA.
 pub fn pae_mode<B: ControlBlock>(block: &B) -> (r: bool)
     ensures
         r == spec::pae_mode(block.guest()),
