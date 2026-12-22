@@ -514,10 +514,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and the new record's `last_cpu`, which `build`'s contract names; that nothing but a dispatch on a CPU sets
     `last_cpu` to that CPU in between is part of the per-record relation that stays argued above), and another
     partition's VPs use theirs only under their own nested root, which hv reuses only after the retire protocol has
-    purged it from every CPU, as for any EPT root. That's the form in which T4's clause, that VPID tags are reused only
-    after every CPU has invalidated them, holds for VPIDs. A mistake in the flush rule could confuse only one
-    partition's VPs about their own memory, never break isolation, since the EPT root keeps partitions apart, those
-    whose VPs share VPIDs included (world-switch).
+    purged it from every CPU, as for any EPT root. So no CPU uses a cached translation under a reused VPID before it
+    has invalidated it, as T4 says. A mistake in the flush rule could confuse only one partition's VPs about their own
+    memory, never break isolation, since the EPT root keeps partitions apart, those whose VPs share VPIDs included
+    (world-switch).
   - That a shootdown's wait ends rests on NMI delivery and trusted kick glue; liveness is out of scope.
 
 ## T5: interrupt isolation
@@ -1012,8 +1012,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and VP-addressed `AssertInterrupt` still take one step. hv decodes the call, and the dispatcher hands it to the
     table's method, which returns the scan's wake set and holds, which `lemma_t7` makes T7's sequence (#2049); the
     Stats block's count of the call's empty destinations is on main (#2252): the call's deliveries add to it, in setup
-    and after finalization, which calls reach since S15f turned stage B on (#2638). The scoped T7 statement
-    awaits the owner's review on #2100.
+    and after finalization, which calls reach since S15f turned stage B on (#2638). The owner ratified the
+    scoped T7 statement on 2026-12-22 (#2100).
   - DispatchVp's chain, world-switch: a child resumes after a spurious EPT violation (#929); a dispatch takes the
     register page's fields only for a run, and puts back what they replaced when it refuses (`inputs::take`,
     `restore`, #943); a GPA intercept is told from an unmapped GPA (#959), from one walk of the child's tables since
@@ -1847,7 +1847,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   leaves memory contents out, so the zeroing is tested rather than proved, and it assumes that the EPTs' accessed
   and dirty flags stay off. On 2026-12-04 the owner confirmed every decision taken provisionally until then, among
   them T4 proved CPU by CPU with H1 explicit, T3's statement that the root never runs with CR0.NW (#1287), and the
-  CPU check for a child's IA32_SPEC_CTRL (T6). The owner's review of T1–T10's statements is still to come.
+  CPU check for a child's IA32_SPEC_CTRL (T6). The owner's review of T1–T10's statements comes in batches, before the
+  first release (#2100). On 2026-12-22 the owner ratified T4's running clause and its wording on reused EPT roots and
+  VPIDs; T7 for a finalized AssertVirtualInterrupt (#2049), and for DispatchVp's run with its premises (#2231); the
+  plan for T6's handled exits (#2232); the starting state's premises (#2525, #2531); and T8's premise under SVM, that
+  CR3 is below 4 GiB when the root leaves long mode (#2389, #2563).
 - **VT-d covers every device** (owner decision, which hv enforces at boot, #795). hv refuses a platform with no
   DMAR, and one where no remapping unit is a catch-all, unless hv.toml sets an
   override that waives only the catch-all. With the override, a device that no unit lists
