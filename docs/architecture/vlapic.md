@@ -534,7 +534,8 @@ under WHPX, and QEMU's TCG.
    turns x2APIC off again, so a Linux child without it needs the xAPIC page, which hv serves (below, #2066). So a
    Linux child needs no HV#1 for its APIC in stage B: `child-linux-stageb` runs one without it, on one VP, which
    ticks on the APIC's own timer, and `svm-child-linux-stageb` does so under SVM (#2688). An access to the page that
-   hv leaves to the VMM goes to OpenVMM's own APIC, which stage B leaves idle (#2686).
+   hv leaves to the VMM reaches no APIC: OpenVMM's instruction emulator drops it, with zeros for a read, and logs a
+   rate-limited warning of it (nanvix/openvmm#201, #2757).
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`, as are the page's step in hv-spec's exit
    model, hv-vp's service of a page access from the VP's vLAPIC (`apic::access`), and its fetch of a child's
    instruction under either backend (`child::fetch`), and the run's handling of the page's exits (`child::page`,
@@ -717,9 +718,7 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- The xAPIC page's accesses that hv leaves to the VMM, which OpenVMM's idle APIC takes: the fork is to warn of them
-  ([#2066](https://github.com/nanvix/hv/issues/2066)). The MOV decoder's encoding model is pending the owner's review
-  (`vlapic-hv`).
+- The MOV decoder's encoding model is pending the owner's review (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
   `vlapic-hv`).
