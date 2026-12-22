@@ -20,9 +20,8 @@ const TRANSMIT_EMPTY: u8 = 1 << 5;
 /// `(value << 1) | 1`.
 const DEBUG_EXIT: u16 = 0xf4;
 
-/// The CPU that prints a line, plus one, or 0, or LAST once the run's last line has COM1.
+/// The CPU that prints a line, plus one, or 0.
 static HOLDER: AtomicUsize = AtomicUsize::new(0);
-const LAST: usize = usize::MAX;
 
 struct Com1;
 
@@ -65,11 +64,11 @@ pub fn last(args: fmt::Arguments, clean: bool) -> ! {
     while svm::l2_cpu().is_some() {
         l2::vmmcall(&Message::Last(args, clean));
     }
-    let end = time::rdtsc() + time::ms(1000);
-    while HOLDER.compare_exchange(0, LAST, Acquire, Relaxed).is_err() && time::rdtsc() < end {
+    let (me, end) = (crate::cpu() + 1, time::rdtsc() + time::ms(1000));
+    while HOLDER.compare_exchange(0, me, Acquire, Relaxed).is_err() && time::rdtsc() < end {
         spin_loop();
     }
-    HOLDER.store(LAST, Relaxed);
+    HOLDER.store(me, Relaxed);
     let _ = Com1.write_fmt(args);
     let _ = Com1.write_str("\n");
     exit(clean)
