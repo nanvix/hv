@@ -292,9 +292,9 @@ TPR, and SVM's virtual TPR plays no part. Every child's accesses to the APIC's M
 the children's filter lets none through (hv-vp's `lemma_apic_msrs_exit`). The interface's exits serve them unchanged:
 the APIC's MSRs count as covered for a stage B partition. In the exit model, their reads and writes and MOVs to and
 from CR8 take `Exit::Apic`, never an ordinary MSR or control-register step. HLT's route also depends on the stage
-([virtualization interface](virtualization-interface.md#exits-and-routing)). So does, once the xAPIC page comes
-([below](#the-assists-in-order)), a nested fault at the VP's APIC page while its vLAPIC is in xAPIC mode, which the
-vLAPIC takes. Every other exit is routed as in stage A, other nested faults included. Neither backend turns on the
+([virtualization interface](virtualization-interface.md#exits-and-routing)). Every other exit is routed as in stage A,
+nested faults included, but hv takes back a nested fault at the VP's APIC page while its vLAPIC is in xAPIC mode,
+which the vLAPIC serves ([below](#the-assists-in-order)). Neither backend turns on the
 CPU's own APIC virtualization for any guest (hv-virt's `Processor::apic_unvirtualized`), so a stage B child's only
 APIC is its vLAPIC.
 
@@ -531,14 +531,12 @@ under WHPX, and QEMU's TCG.
    reset, as `hvctl`'s UEFI boots do, starts in x2APIC mode: `virt_hv` sets hv's `ApicBase` from that topology
    (#2686). Another starts in xAPIC mode, as `hvctl`'s direct boots do. Linux keeps or enters x2APIC mode only
    where something vouches for it without interrupt remapping, as the HV#1 interface does: without HV#1, Linux
-   turns x2APIC off again, so a Linux child without it needs the xAPIC page (#2066), and the stage B Linux
-   scenarios run with HV#1 until then. Meanwhile, hv doesn't serve a stage B child's xAPIC page, so the child's
-   writes there never reach hv (#2686). A direct boot's go to OpenVMM's own APIC, which stage B leaves idle, so a
-   Linux child without HV#1 would program that APIC, not hv's.
+   turns x2APIC off again, so a Linux child without it needs the xAPIC page, which hv serves (below, #2066). An
+   access to the page that hv leaves to the VMM goes to OpenVMM's own APIC, which stage B leaves idle (#2686).
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`, as are the page's step in hv-spec's exit
    model, hv-vp's service of a page access from the VP's vLAPIC (`apic::access`), and its fetch of a child's
-   instruction under either backend (`child::fetch`); the page's own exits come later
-   ([#2066](https://github.com/nanvix/hv/issues/2066)).
+   instruction under either backend (`child::fetch`), and the run's handling of the page's exits (`child::page`,
+   [#2066](https://github.com/nanvix/hv/issues/2066)).
    - The page stays unmapped in the child's nested tables, so an access to it faults: an EPT violation, or a nested
      page fault.
    - hv fetches the instruction through the verified walker, and the decoder reads a load or a store from it, between
@@ -546,7 +544,8 @@ under WHPX, and QEMU's TCG.
      memory forms relates them. The address is the exit's, and the partition's other VPs may change the bytes after
      the exit, so what hv completes is a MOV that the guest could have run itself. The vLAPIC completes a 4-byte
      access at an offset that's a multiple of 16: the access that the SDM has software use, and that hv-hwspec
-     models. Any other access, a MOV of another size or alignment included, stops the VP, as an unsupported exit.
+     models. Any other access, bytes that encode no MOV that the decoder knows or a MOV of another size or alignment,
+     goes to the VMM, unchanged, as the nested fault that it is.
    - In hv-spec, the access is `Exit::Apic` with `ApicAccess::Page`: the faulting address is the APIC page's register
      `index`, in a frame that the partition doesn't map with the access's rights; the fetched bytes encode the MOV in
      the VP's code (IA32_EFER.LMA, CS.L, and CS.D); and the vLAPIC, in xAPIC mode, allows the result as hv-hwspec's
@@ -563,8 +562,20 @@ under WHPX, and QEMU's TCG.
      it (its host's `RawReader`: the root's RAM that the partition's nested tables map write-back, read through
      `world::fetch` at the VP's nested root). The bytes are the fetch model's for one memory, the memo's, whatever
      the partition's other VPs write meanwhile. The fetch works the same under VMX and SVM, since it reads the
-     block only through hv-virt's backend-neutral view. The run doesn't call it yet: the xAPIC page's exit
-     handling is to. Its caller must rule out 32-bit PAE paging (`pae_mode`), whose PDPTEs v0 doesn't keep.
+     block only through hv-virt's backend-neutral view. Its caller must rule out 32-bit PAE paging (`pae_mode`),
+     whose PDPTEs v0 doesn't keep: the run leaves the page's accesses under it to the VMM.
+   - In the run (`child::page`), a nested fault of a stage B VP's final translation, which `route` returns to the
+     root, goes to the vLAPIC first: a read hold checks that the vLAPIC claims the page, and only then does hv fetch
+     and decode. hv leaves two faults to `handle_exit`, as before: one of an event's delivery, such as an interrupt's
+     stack push, which isn't the instruction's, and a spurious one, which the nested tables now allow. A MOV
+     whose direction isn't the fault's, after the partition's other VPs changed its bytes, resumes the VP, which runs
+     the instruction again. The vLAPIC serves an aligned 4-byte MOV, and the VP runs on, unless the access ends the
+     run as an MSR's does: an IPI that woke receivers, an EOI that the vLAPIC broadcasts, or a slot that holds no APIC
+     side. A fault at the page's offset 0, which is reserved, goes to the VMM, since an access that starts before the
+     page faults there. hv serves only the page's faults, so an access that the partition's nested tables allow reaches
+     the memory, not the vLAPIC, while one that they refuse, such as a store to a page mapped read-only, is hv's to
+     serve. In the exit model, `route` still returns the fault to the root (`lemma_route`), so T7's refinement of the
+     run takes a served access as `Exit::Apic` ([#2231](https://github.com/nanvix/hv/issues/2231)).
    - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
      approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the
@@ -669,7 +680,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | Bit 12 of an x2APIC ICR write | Ignored, on every host | The vLAPIC is an Intel-style APIC everywhere, as KVM's is; AMD's processors require the bit clear |
 | AMD's extended APIC registers (840H to 857H) | Not offered: their MSRs raise #GP | The same; the VMM's CPUID clears the extended APIC space |
 | The TPR's sub-class across a save and restore | Lost: the TPR comes back from CR8, its class | The TLFS's state has no TPR; only the class decides dispatch |
-| An xAPIC page access other than a 4-byte load or store at an offset that's a multiple of 16 | Stops the VP | The SDM leaves other sizes and alignments model-specific, and hv-hwspec doesn't model them |
+| An xAPIC page access other than a 4-byte load or store at an offset that's a multiple of 16 | Goes to the VMM, as the nested fault that it is | The SDM leaves other sizes and alignments model-specific, and hv-hwspec doesn't model them |
+| A fault at the xAPIC page's offset 0 | Goes to the VMM, as the nested fault that it is | The offset is reserved, and an access that starts before the page faults there, so the VMM's emulator does both halves |
 | A VMM's interrupt whose destination names no VP | Dropped, and counted | It has no receiver |
 | A HLT under RFLAGS.TF | Wakes the VP at once, for the single step's #DB | As KVM does, and hv-spec counts the trap as a delivery that wakes the VP (`delivery_pending`); bare hardware stays halted until an interrupt, then delivers the #DB first, which only a debugger that steps through `hlt` can tell |
 
@@ -703,8 +715,9 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- The xAPIC page ([#2066](https://github.com/nanvix/hv/issues/2066)), after #2050: the MOV decoder and its encoding
-  model are on `main`, the model pending the owner's review (`vlapic-hv`).
+- The xAPIC page's accesses that hv leaves to the VMM, which OpenVMM's idle APIC takes: the fork is to warn of them
+  ([#2066](https://github.com/nanvix/hv/issues/2066)). The MOV decoder's encoding model is pending the owner's review
+  (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
 - Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
   `vlapic-hv`).

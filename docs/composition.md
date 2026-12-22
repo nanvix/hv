@@ -396,19 +396,21 @@ that stays unproven; see each path's "Nothing checks".
   record's delivery to redo, to the one that the exit cut short, as `exit::saved` puts it back, and its PIC mark
   (`child::Exited`), so the record holds the VP as `to_root` leaves it from the registers that the VP ran to the exit
   with, which `env::run` lets be the record's (`switch::exited::lemma_exited_a`, `lemma_exited_b`), given that the
-  backend reports the cut-short delivery as `exit::cut_short` decodes it (`switch::exited::reports`). For a stage B
-  VP, the `Untake` steps of the deliveries that the exit's handling displaced come first (`switch::stage_b::untake`).
-  The return after a triple fault, or an exit that hv doesn't support, is the model's `to_root` for
-  `Exit::TripleFault` the same way: the run also sets the guest's activity to a shutdown (`child::Exited::shut`),
-  so the record holds the VP shut down, as `to_root` leaves it (`switch::shut::lemma_shut_a`, `lemma_shut_b`).
-  An exit that hv serves itself (`child::serves_itself`), after which the VP runs again or the run yields as hv's
-  own return (`Some((Stop::Interrupted, true))`), is the model's `handled`, or the step that hv-spec gives it
-  instead: CPUID's, the hypercall page's and reference time's MSRs', a refused fast call's, and a flush's
-  `fast_call` and `FlushDone`, each of which changes the VP only in its registers (`switch::own`). The yield is
-  `to_root` for `Exit::Yield` (hv-virt's `exit::spec::yielded`): the run keeps what the record's view holds
-  besides the registers (`child::Exited::served`), so the record holds the VP as those steps leave it
-  (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
-  given that its registers are the ones that the step gives, which hv-spec leaves opaque but for the fast calls'
+  backend reports the cut-short delivery as `exit::cut_short` decodes it (`switch::exited::reports`). The exception is a
+  stage B VP's access to its xAPIC page that hv takes back (`child::page`): hv completes the MOV, or has the VP make it
+  again. If the run then returns, for a receiver that the access woke, an EOI that the vLAPIC broadcast, or the limit of
+  handled exits, it states no `child::Exited`. For a stage B VP, the `Untake` steps of the deliveries that the exit's
+  handling displaced come first (`switch::stage_b::untake`). The return after a triple fault, or an exit that hv doesn't
+  support, is the model's `to_root` for `Exit::TripleFault` the same way: the run also sets the guest's activity to a
+  shutdown (`child::Exited::shut`), so the record holds the VP shut down, as `to_root` leaves it
+  (`switch::shut::lemma_shut_a`, `lemma_shut_b`). An exit that hv serves itself (`child::serves_itself`), after which
+  the VP runs again or the run yields as hv's own return (`Some((Stop::Interrupted, true))`), is the model's `handled`,
+  or the step that hv-spec gives it instead: CPUID's, the hypercall page's and reference time's MSRs', a refused fast
+  call's, and a flush's `fast_call` and `FlushDone`, each of which changes the VP only in its registers
+  (`switch::own`). The yield is `to_root` for `Exit::Yield` (hv-virt's `exit::spec::yielded`): the run keeps what the
+  record's view holds besides the registers (`child::Exited::served`), so the record holds the VP as those steps leave
+  it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`), given
+  that its registers are the ones that the step gives, which hv-spec leaves opaque but for the fast calls'
   (`exit::handled_effect`, `cpuid_return`, and the MSRs', #2232). For a stage B VP, the `Untake` steps of the deliveries
   that a raised or reflected exception displaced come first, as for the forwarded exits. Two outcomes of such an exit
   are still open: a reflected exception that shuts the VP down (`Reflection::Shutdown`), and an exit that the host
