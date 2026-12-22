@@ -12,7 +12,8 @@
 //! routes it (`Block::route`), with the bytes at the guest's RIP where it asks for them, fetched
 //! through hv's wiring (`fetch::fetch`). The run ends:
 //! - with an exit that the block allows, once the block passes the entry checks again, and a
-//!   child's IA32_DEBUGCTL has gained no bit and the child isn't halted unless it was;
+//!   child's IA32_DEBUGCTL has gained no bit and the child isn't halted, or waiting for a SIPI,
+//!   unless it was;
 //! - with the gate's hold before anything ran (`Exit::Gated`), or as hv's NMI (`Exit::Nmi`, reason
 //!   0) where the gate or the wiring held back a VMRUN after the guest ran: hv's work comes first;
 //! - with a triple fault or an unsupported exit, with the block put back as it was before its last
@@ -77,7 +78,7 @@ const DEBUG_UNCHECKED: u32 = u32::MAX;
 struct Start {
     child: bool,
     debugctl: u64,
-    halted: bool,
+    activity: Activity,
 }
 
 impl Start {
@@ -86,7 +87,7 @@ impl Start {
         ensures
             s.child == block.placement().child,
             s.debugctl == block.guest().reg(Reg::DebugCtl),
-            s.halted == (block.guest().activity == Activity::Halted),
+            s.activity == block.guest().activity,
     {
         proof {
             hv_virt::guest::proofs::lemma_regs(Reg::DebugCtl);
@@ -94,20 +95,26 @@ impl Start {
         Start {
             child: block.child(),
             debugctl: block.reg(Reg::DebugCtl),
-            halted: matches!(block.activity(), Activity::Halted),
+            activity: block.activity(),
         }
     }
 
     /// Whether `block` keeps what the interface promises of a child's run since the start.
     fn kept(&self, block: &Block) -> (ok: bool)
         ensures
-            ok == child_kept(self.child, self.debugctl, self.halted, block.guest()),
+            ok == child_kept(self.child, self.debugctl, self.activity, block.guest()),
     {
         proof {
             hv_virt::guest::proofs::lemma_regs(Reg::DebugCtl);
         }
-        !self.child || (block.reg(Reg::DebugCtl) & !self.debugctl == 0 && (self.halted
-            || !matches!(block.activity(), Activity::Halted)))
+        let a = block.activity();
+        !self.child || (block.reg(Reg::DebugCtl) & !self.debugctl == 0 && (
+        matches!(
+            self.activity,
+            Activity::Halted,
+        )
+            || !matches!(a, Activity::Halted)) && (matches!(self.activity, Activity::WaitForSipi)
+            || !matches!(a, Activity::WaitForSipi)))
     }
 }
 
@@ -201,7 +208,7 @@ impl<H: Port + Reentry> Runner<H> {
             child_kept(
                 b0.placement().child,
                 b0.guest().reg(Reg::DebugCtl),
-                b0.guest().activity == Activity::Halted,
+                b0.guest().activity,
                 old(block).guest(),
             ),
             exit is Nmi || exit is TripleFault || exit is Unsupported,
@@ -298,7 +305,7 @@ impl<H: Port + Reentry> Runner<H> {
             child_kept(
                 b0.placement().child,
                 b0.guest().reg(Reg::DebugCtl),
-                b0.guest().activity == Activity::Halted,
+                b0.guest().activity,
                 taken.guest(),
             ),
         ensures
@@ -398,10 +405,10 @@ impl<H: Port + Reentry> Runner<H> {
     ) -> (n: Next)
         requires
             looping(r0, *self, b0, taken, armed),
-            child_kept(start.child, start.debugctl, start.halted, taken.guest()),
+            child_kept(start.child, start.debugctl, start.activity, taken.guest()),
             start.child == b0.placement().child,
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
-            start.halted == (b0.guest().activity == Activity::Halted),
+            start.activity == b0.guest().activity,
             holds(*s, taken),
             save_defined(old(block).page().control.exit_code),
             old(block).guest() == (Guest { regs: old(block).guest().regs, ..taken.guest() }),
@@ -413,7 +420,7 @@ impl<H: Port + Reentry> Runner<H> {
             n matches Next::Done(info) ==> ran_on(r0, *self, b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
                 &&& looping(r0, *self, b0, *final(block), a)
-                &&& child_kept(start.child, start.debugctl, start.halted, final(block).guest())
+                &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
             },
     {
         let rip = block.exit_rip();
@@ -502,16 +509,16 @@ impl<H: Port + Reentry> Runner<H> {
     ) -> (end: Option<ExitInfo>)
         requires
             looping(r0, *self, b0, *old(block), None),
-            child_kept(start.child, start.debugctl, start.halted, old(block).guest()),
+            child_kept(start.child, start.debugctl, start.activity, old(block).guest()),
             start.child == b0.placement().child,
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
-            start.halted == (b0.guest().activity == Activity::Halted),
+            start.activity == b0.guest().activity,
         ensures
             end matches Some(info) ==> ran_on(r0, *self, b0, *final(block), info),
             end is None ==> looping(r0, *self, b0, *final(block), None) && child_kept(
                 start.child,
                 start.debugctl,
-                start.halted,
+                start.activity,
                 final(block).guest(),
             ),
     {
@@ -559,7 +566,7 @@ impl<H: Port + Reentry> Runner<H> {
             child_kept(
                 b0.placement().child,
                 b0.guest().reg(Reg::DebugCtl),
-                b0.guest().activity == Activity::Halted,
+                b0.guest().activity,
                 old(block).guest(),
             ),
         ensures
@@ -607,16 +614,16 @@ impl<H: Port + Reentry> Runner<H> {
     ) -> (n: Next)
         requires
             looping(r0, *old(self), b0, *old(block), armed),
-            child_kept(start.child, start.debugctl, start.halted, old(block).guest()),
+            child_kept(start.child, start.debugctl, start.activity, old(block).guest()),
             start.child == b0.placement().child,
             start.debugctl == b0.guest().reg(Reg::DebugCtl),
-            start.halted == (b0.guest().activity == Activity::Halted),
+            start.activity == b0.guest().activity,
             holds(*first, b0),
         ensures
             n matches Next::Done(info) ==> ran_on(r0, *final(self), b0, *final(block), info),
             n matches Next::Again { armed: a, .. } ==> {
                 &&& looping(r0, *final(self), b0, *final(block), a)
-                &&& child_kept(start.child, start.debugctl, start.halted, final(block).guest())
+                &&& child_kept(start.child, start.debugctl, start.activity, final(block).guest())
             },
     {
         let (outcome, s, taken) = self.enter_once(block, armed, kick);
@@ -679,10 +686,10 @@ impl<H: Port + Reentry> Runner<H> {
                 r0 == *old(self),
                 b0 == *old(block),
                 looping(r0, *self, b0, *block, armed),
-                child_kept(start.child, start.debugctl, start.halted, block.guest()),
+                child_kept(start.child, start.debugctl, start.activity, block.guest()),
                 start.child == b0.placement().child,
                 start.debugctl == b0.guest().reg(Reg::DebugCtl),
-                start.halted == (b0.guest().activity == Activity::Halted),
+                start.activity == b0.guest().activity,
                 holds(first, b0),
                 !again ==> armed is None,
         {

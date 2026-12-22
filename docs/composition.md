@@ -386,8 +386,11 @@ that stays unproven; see each path's "Nothing checks".
   (`Record::view_b`, `switch::stage_b`), as the steps above say, and the refinement ties those maps to the run (#2231).
   It also ties the activity in which hv checks a stage B VP's record to the one in which hv-spec's DispatchVp checks the
   VP's model (`entry_activity`), since hv's checks decide the same for the model only in the same activity
-  (`lemma_view_b_enterable`). hv-spec decides a stage B VP's halt at its HLT (`exit::hlt_vp`) on the registers that
-  `exit::saved` gives, which hv-spec now defines as hv's record once hv completed the HLT (hv-vp's
+  (`lemma_view_b_enterable`): a stage B VP's control block never waits for a SIPI (`Record::wf`), since no child's run
+  leaves it waiting unless it was (hv-virt's `Processor::enter`), so once the dispatch has refused a VP that shut down,
+  hv checks the record in the active state that DispatchVp checks the model in
+  (`switch::stage_b::valid::lemma_refused_b`). hv-spec decides a stage B VP's halt at its HLT (`exit::hlt_vp`) on the
+  registers that `exit::saved` gives, which hv-spec now defines as hv's record once hv completed the HLT (hv-vp's
   `root::spec::completed`, hv-spec's `abi::past_vmcall`): RIP past the instruction, no STI blocking, RFLAGS.RF clear,
   and, if RFLAGS.TF single-steps the VP, the single step's trap pending, as hv-vp's `child::halt_exit` leaves it.
   hv-vp proves that hv's completion leaves the VP's model so (`switch::stage_b::hlt::lemma_hlt_saved`), and that hv's

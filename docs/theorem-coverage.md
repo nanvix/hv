@@ -1098,11 +1098,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`switch::stage_b::valid::lemma_enterable_apart`). So hv-spec's timer expiry, which comes after hv's checks of the
     VP's state in hv and before DispatchVp's in the model, can't change their outcome (`lemma_expire_valid`), and hv's
     checks of a stage B VP's record decide the same for the VP's model in the same activity (`lemma_view_b_enterable`,
-    #2672). The dispatch's read of the TPR's class, which the register page and the exit message show as the VP's CR8,
-    comes at or after the last entry of the side's history that the dispatch's holds before it, its latch hold and its
-    run's, found or wrote: `Host::shown` requires it (`Shown::ok`), so a dispatch that read the CR8 before its run
-    wouldn't verify (#2679). That the entry that the dispatch hands the hook is its run's last rests on the code that
-    threads it.
+    #2672), which is the one that hv-spec's DispatchVp checks in (`entry_activity`, active in a stage B partition):
+    a stage B VP's control block never waits for a SIPI (`Record::wf`), since no child's run leaves it waiting unless
+    it was (hv-virt's `Processor::enter`, which both backends check in the state that the exit saved), and the
+    dispatch refuses a VP that shut down first, as DispatchVp does, so hv checks the record in the active state
+    (`lemma_refused_b`, #2231). The dispatch's read of the TPR's class, which the register page and the exit message
+    show as the VP's CR8, comes at or after the last entry of the side's history that the dispatch's holds before it,
+    its latch hold and its run's, found or wrote: `Host::shown` requires it (`Shown::ok`), so a dispatch that read the
+    CR8 before its run wouldn't verify (#2679). That the entry that the dispatch hands the hook is its run's last rests
+    on the code that threads it.
   - For a stage B VP's run that ends before its entry, since hvdrv's timer would miss the vLAPIC's deadline, the
     run's record and the PIC's vector that it returns hold the VP as hv-spec's `Yield` right after the plan hold's
     `Inject` leaves it: the run states what it leaves at that return (hv-vp's `child::Late`, `child::yielded`), and
@@ -1211,8 +1215,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     INVALID_PARTITION_ID before it reaches that refusal, which stays as defense in depth.
 - **Open.**
   - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, world-switch (#2231).
-    For a stage B VP, it ties stage B's step mappings (T5) to the run: the activity in which hv checks the VP's record
-    and the one in which DispatchVp checks its model (`entry_activity`), the PIC's vectors through an exit's handling,
+    For a stage B VP, it ties stage B's step mappings (T5) to the run: the PIC's vectors through an exit's handling,
     with #2665's second review's premise, the PIC mark at a return before an exit's handling, proved for the returns
     before and after a plan, above (a failed entry's machine check stops hv, so nothing reads its mark), and the HLT's
     saved state, which hv-spec now defines (`exit::saved`, above): what's left is the run's other returns
@@ -1286,7 +1289,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   requires, and, under SVM, CR3 is below 4 GiB where the switch leaves IA-32e mode (#2563). What a child's run keeps
   (#1282), vmx-enable: hv-virt's
   `Processor::enter` now promises that a child's IA32_DEBUGCTL gains no bit, and that a child that wasn't halted
-  isn't halted after a run. hv-vmx checks both at every exit, in the state that the exit saved; should a check fail,
+  isn't halted after a run, and (#2231) that one that wasn't waiting for a SIPI isn't waiting after it. hv-vmx and
+  hv-svm check all three at every exit, in the state that the exit saved; should a check fail,
   it puts back the state from before the entry and reports an unsupported exit. `ControlBlock::lemma_absent` adds
   that a register that isn't well-formed reads 0, which hv-vmx proves of its view. A new VP's control block, as
   CreateVp builds it, is in real mode at hv-virt's view, which is #965's premise for a new VP (#931), vp-regs. A child

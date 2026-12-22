@@ -7,8 +7,8 @@
 
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
-use hv_virt::guest::Reg;
 use hv_virt::guest::spec::{Guest, ran};
+use hv_virt::guest::{Activity, Reg};
 use vstd::prelude::*;
 
 use super::Runner;
@@ -83,8 +83,8 @@ pub proof fn lemma_debug_taken(g0: Guest, g: Guest, h: Guest)
         h == debug_taken(g),
     ensures
         ran(g0, Guest { injection: None, ..g }) ==> ran(g0, Guest { injection: None, ..h }),
-        forall|child: bool, debugctl: u64, halted: bool| #[trigger]
-            child_kept(child, debugctl, halted, g) ==> child_kept(child, debugctl, halted, h),
+        forall|child: bool, debugctl: u64, activity: Activity| #[trigger]
+            child_kept(child, debugctl, activity, g) ==> child_kept(child, debugctl, activity, h),
 {
     assert(h.reg(Reg::Cr0) == g.reg(Reg::Cr0) && h.reg(Reg::Cr4) == g.reg(Reg::Cr4));
     assert(h.reg(Reg::DebugCtl) == g.reg(Reg::DebugCtl));

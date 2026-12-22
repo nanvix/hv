@@ -80,13 +80,17 @@ impl<B: ControlBlock> Record<B> {
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
     /// off, with hv owning the child's bits of CR0 and CR4, and exits only as hv's handling expects
-    /// (`child_exits`); and its task priority fits CR8.
+    /// (`child_exits`); its task priority fits CR8; and a stage B VP's control block never waits
+    /// for a SIPI, since its APIC side keeps that state, so the activity in which hv checks the
+    /// record is the one in which DispatchVp checks its model (`hypercall::vp::entry_activity`,
+    /// `switch::stage_b::valid::lemma_refused_b`).
     pub open spec fn wf(&self) -> bool {
         &&& self.block.placement().child
         &&& self.block.guest().intercepts.child_safe()
         &&& self.block.guest().child_owned()
         &&& child_exits(self.block.guest())
         &&& self.cr8 < 16
+        &&& self.apic ==> self.block.guest().activity != Run::WaitForSipi
     }
 
     /// The record is an idle VP's that CPUs with capabilities `caps` can run, and that
