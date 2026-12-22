@@ -2551,6 +2551,10 @@ fn plan_b<B: ControlBlock, H: Host<B>>(
     Some((t.plan, windows, late, Ghost(planned)))
 }
 
+/// An entry's plan, its interrupt windows, whether the root must rearm its timer first, and the
+/// stage-specific witnesses of the plan and of the entry it leaves (`plan_entry`).
+type EntryPlan<B> = (Plan, Windows, bool, Ghost<Planning<B>>, Ghost<Late<B>>);
+
 /// Plan one entry and carry its stage-specific witness without expanding the APIC history in
 /// the run loop. Only stage B can ask the root to rearm its timer before entry, and only stage B's
 /// plan holds the APIC side, whose last entry `last` then takes.
@@ -2560,7 +2564,7 @@ fn plan_entry<B: ControlBlock, H: Host<B>>(
     rec: &Record<B>,
     pic: &mut Pic,
     last: &mut Tracked<Option<LocalHistory::history>>,
-) -> (r: Option<(Plan, Windows, bool, Ghost<Planning<B>>, Ghost<Late<B>>)>)
+) -> (r: Option<EntryPlan<B>>)
     requires
         rec.block.guest().activity is Active || rec.block.guest().activity is Halted,
         old(pic).wf(),
