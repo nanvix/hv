@@ -17,6 +17,7 @@ pub mod reserved;
 pub mod rsdp;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+pub mod ssdt;
 #[cfg(test)]
 mod tests;
 
