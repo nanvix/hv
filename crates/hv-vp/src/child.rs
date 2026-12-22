@@ -713,6 +713,83 @@ pub proof fn yielded<B: ControlBlock>(late: Late<B>)
 {
 }
 
+/// hv forwards exit `e`, which disposition `d` routes, to the root without changing the VP's state
+/// but its delivery to redo (`keep`): `d` returns the CPU to the root, and `e` is no HLT, which hv
+/// completes, and no triple fault or unsupported exit, which shut the VP down.
+pub open spec fn forwarded(d: Disposition, e: Exit) -> bool {
+    &&& d is ToRoot
+    &&& !(e is Hlt || e is TripleFault || e is Unsupported)
+}
+
+/// What a VP's run left of the VP when it returned the CPU to the root after an exit that it
+/// forwards (`forwarded`), for the proofs (T7): the VP's record as the exit left it (`ran`) and as
+/// the run returns it (`rec`), the exit's report (`info`), and the delivery that the entry held
+/// back (`held`).
+pub struct Exited<B> {
+    pub ran: Record<B>,
+    pub rec: Record<B>,
+    pub info: ExitInfo,
+    pub held: Option<Injection>,
+}
+
+impl<B> Exited<B> {
+    /// The run changed only the record's delivery to redo, to the one that the exit cut short, or
+    /// else the held one (`spec_keep`), and its PIC mark. So the record holds the VP as hv-spec's
+    /// `exit::to_root` leaves it from the registers that the VP ran to the exit with
+    /// (`switch::exited::lemma_exited_b`). Opaque, as `Late::ok` is, for the query that states it,
+    /// `finish_exit`'s (#2602).
+    #[verifier::opaque]
+    pub open spec fn ok(self) -> bool {
+        self.rec == Record {
+            redo: spec_keep(self.info.interrupted, self.held),
+            redo_pic: self.rec.redo_pic,
+            ..self.ran
+        }
+    }
+}
+
+/// Right before a VP's run returns the CPU to the root after an exit that it forwards, for the
+/// proofs (T7): the run left the VP as `exited` says (`Exited::ok`), which is hv-spec's
+/// `exit::to_root` (`switch::exited::lemma_exited_b`). Like `untaken`, it only requires, and it
+/// does nothing.
+pub proof fn exited<B: ControlBlock>(exited: Exited<B>)
+    requires
+        exited.ok(),
+{
+}
+
+/// `handle_exit` forwarded an exit (`forwarded`): it changed only the record's delivery to redo,
+/// from `ran` to `rec` (`spec_keep`). Opaque, so that `finish_exit`'s query doesn't reason about
+/// records' fields (#2602).
+#[verifier::opaque]
+pub open spec fn redone<B>(
+    ran: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+) -> bool {
+    rec == Record { redo: spec_keep(info.interrupted, held), ..ran }
+}
+
+/// A record that `handle_exit` forwarded an exit with (`redone`), and that the run then gave only a
+/// new PIC mark, is the one that `exited` requires.
+proof fn lemma_redone<B>(
+    ran: Record<B>,
+    handled_rec: Record<B>,
+    rec: Record<B>,
+    info: ExitInfo,
+    held: Option<Injection>,
+)
+    requires
+        redone(ran, handled_rec, info, held),
+        rec == (Record { redo_pic: rec.redo_pic, ..handled_rec }),
+    ensures
+        (Exited { ran, rec, info, held }).ok(),
+{
+    reveal(redone);
+    reveal(Exited::ok);
+}
+
 /// What hv did with an exit that it handles itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handled {
@@ -1364,6 +1441,16 @@ fn give_back<B: ControlBlock, H: Host<B>>(
     }
 }
 
+/// `keep`'s delivery to redo: the one that the exit interrupted, or else the one that waited.
+pub open spec fn spec_keep(interrupted: Option<Injection>, held: Option<Injection>) -> Option<
+    Injection,
+> {
+    match interrupted {
+        Some(e) => Some(e),
+        None => held,
+    }
+}
+
 /// The delivery to redo after an exit that interrupted `interrupted`, or none, when `held` waited
 /// in the record: the interrupted delivery goes first, and a held event that it displaces goes
 /// back (`give_back`, to a stage B VP's APIC side if `apic`, but for the PIC's vector `carried`,
@@ -1378,11 +1465,12 @@ fn keep<B: ControlBlock, H: Host<B>>(
     interrupted: Option<Injection>,
     held: Option<Injection>,
     last: &mut Tracked<Option<LocalHistory::history>>,
-) -> Option<Injection>
+) -> (r: Option<Injection>)
     requires
         bus.of_side(old(last)@),
     ensures
         bus.of_side(final(last)@),
+        r == spec_keep(interrupted, held),
 {
     match (interrupted, held) {
         (Some(e), Some(h)) => {
@@ -2645,8 +2733,8 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info
 /// reads (`halt_exit`), and `served` the registers of a VMCALL that hv serves (`fast::served`):
 /// hv handles the exit itself and the VP runs again (None), or the run stops, for the reason that
 /// it returns, and with whether hv handled this exit itself first. It keeps a ready block ready,
-/// so `run`'s loop sees only these ensures of each exit's handling, and `last` takes the last entry
-/// of the handling's holds of a stage B VP's APIC side, if it holds the side.
+/// so its caller, `finish_exit`, sees only these ensures of each exit's handling, and `last` takes
+/// the last entry of the handling's holds of a stage B VP's APIC side, if it holds the side.
 #[allow(clippy::too_many_arguments, reason = "the exit, its route, and the run's deliveries")]
 #[verifier::spinoff_prover]
 fn handle_exit<P: Processor, H: Host<P::Block>>(
@@ -2687,6 +2775,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             old(rec).limits.features,
         ),
         bus.of_side(final(last)@),
+        forwarded(disposition, info.exit) ==> redone(*old(rec), *final(rec), info, held),
 {
     // These hides stay: without them this query costs nearly the whole rlimit, and with `ready`
     // and `settled` opaque instead it costs about what it does with them (#2314,
@@ -2695,6 +2784,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     hide(settled);
     hide(bits);
     hide(spec::vlapic_access);
+    reveal(redone);
     // A stage B VP's HLT is hv's to complete and decide on.
     if let (Disposition::Handle, Exit::Hlt, true) = (disposition, info.exit, rec.apic) {
         return halt_exit(rec, host, bus, info, held, carried, left, last);
@@ -2881,6 +2971,81 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             _ => Some((Stop::Exit(info), false)),
         }
     }
+}
+
+/// Handles exit `info` as `handle_exit` does, with its result, and then settles the run's PIC
+/// vectors `pic`, which it returns: a vector that the handling displaced goes back to the run page
+/// (`Pic::handled`), and the record's PIC mark follows. If the run then returns the CPU to the root
+/// after an exit that it forwards, it states what the run left of the VP, for the proofs
+/// (`exited`). Its own function, so that `run`'s loop, whose proof it made too costly, doesn't see
+/// what a forwarded exit leaves of the record (`redone`).
+#[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the run's PIC vectors")]
+#[verifier::spinoff_prover]
+fn finish_exit<P: Processor, H: Host<P::Block>>(
+    cpu: &mut P,
+    rec: &mut Record<P::Block>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
+    info: ExitInfo,
+    disposition: Disposition,
+    held: Option<Injection>,
+    pic: Pic,
+    served: Option<CallRegs>,
+    wake: &mut Option<WakeSet>,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+) -> (r: (Option<(Stop, bool)>, Pic))
+    requires
+        old(rec).wf(),
+        info.wf(),
+        pic.wf(),
+        *old(wake) == None,
+        served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
+        bus.of_side(old(last)@),
+    ensures
+        *final(wake) != None ==> r.0 == Some((Stop::Interrupted, true)),
+        *final(wake) matches Some(w) ==> bits(w).contains(true),
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() == old(cpu).current(),
+        ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
+        bus.of_side(final(last)@),
+        r.1.wf(),
+        r.1.carried == spec_pic_of(final(rec).redo, final(rec).redo_pic),
+{
+    let ghost ran = *rec;
+    let r = handle_exit(
+        cpu,
+        rec,
+        host,
+        bus,
+        info,
+        disposition,
+        held,
+        pic.carried,
+        pic.left,
+        served,
+        wake,
+        last,
+    );
+    let ghost handled = *rec;
+    let pic = pic.handled(held, info.interrupted, rec.redo);
+    rec.redo_pic = pic.carried.is_some();
+    proof {
+        if forwarded(disposition, info.exit) && r is Some {
+            lemma_redone(ran, handled, *rec, info, held);
+            exited(Exited { ran, rec: *rec, info, held });
+        }
+    }
+    (r, pic)
 }
 
 /// Enters the VP whose control block is `block` on `cpu`, where the block is current, as each
@@ -3196,7 +3361,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             rec.apic,
         );
         let mut wake = None;
-        let r = handle_exit(
+        let (r, settled_pic) = finish_exit(
             cpu,
             rec,
             host,
@@ -3204,15 +3369,12 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             info,
             disposition,
             held,
-            pic.carried,
-            pic.left,
+            pic,
             served,
             &mut wake,
             last,
         );
-        // A PIC's vector that the handling displaced goes back to the run page.
-        pic = pic.handled(held, info.interrupted, rec.redo);
-        rec.redo_pic = pic.carried.is_some();
+        pic = settled_pic;
         if let Some((stop, counted)) = r {
             return (
                 stop,
