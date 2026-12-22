@@ -32,7 +32,7 @@ use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_SHUTDOWN};
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
-use hv_virt::event::Injection;
+use hv_virt::event::{Injection, cut_len};
 use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{Guest, ran};
@@ -122,12 +122,13 @@ enum Next {
 
 /// What `Runner::route_exit` leaves of block `b` with route `r`, from the run's start `b0`: every
 /// route but `PutBack` leaves the view as runs from `b0` could (hv-virt's `ran`), but for the plan's
-/// next injection, and a report is of a well-formed exit that `b0` allows, as `exit::spec::routed`
-/// says of the exit's own view.
+/// next injection, and a report is of a well-formed exit that `b0` allows, which hv-spec's exit
+/// report can give (`ExitInfo::reportable`), as `exit::spec::routed` says of the exit's own view.
 spec fn routed_from(b0: Block, b: Block, r: Route) -> bool {
     &&& !(r is PutBack) ==> ran(b0.guest(), Guest { injection: None, ..b.guest() })
     &&& r matches Route::Report(info) ==> {
         &&& info.wf()
+        &&& info.reportable()
         &&& b0.guest().allows_exit(info.exit)
         &&& b.guest().cr_exit_ok(info.exit)
         &&& b.guest().injection is None
@@ -230,7 +231,7 @@ impl<H: Port + Reentry> Runner<H> {
             super::proofs::lemma_valid_controls(self, *block);
             super::proofs::lemma_valid_controls(&r0, b0);
         }
-        ExitInfo { exit, insn_len: 0, interrupted: i, reason: code as u32 }
+        ExitInfo { exit, insn_len: cut_len(i), interrupted: i, reason: code as u32 }
     }
 
     /// Ends the run with the gate's hold before anything ran (`Exit::Gated`): puts back the block
@@ -267,7 +268,7 @@ impl<H: Port + Reentry> Runner<H> {
             let d = b0.guest().reg(Reg::DebugCtl);
             assert(d & !d == 0) by (bit_vector);
         }
-        ExitInfo { exit: Exit::Gated, insn_len: 0, interrupted: i, reason: 0 }
+        ExitInfo { exit: Exit::Gated, insn_len: cut_len(i), interrupted: i, reason: 0 }
     }
 
     /// Puts back the block as snapshot `s` holds it, `taken`, from before its last VMRUN, which

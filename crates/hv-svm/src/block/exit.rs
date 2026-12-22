@@ -30,7 +30,9 @@ use hv_hwspec::svm::exit::{VMEXIT_EXCP0, VMEXIT_IOIO, VMEXIT_IRET, VMEXIT_NMI};
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::exit::{rip_defined, save_defined};
 use hv_virt::block::ControlBlock;
-use hv_virt::event::Injection;
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::cut_len as cut_len_spec;
+use hv_virt::event::{Injection, cut_len};
 use hv_virt::exit::{Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::{Guest, ran};
@@ -282,7 +284,7 @@ impl Block {
         let (code, info1, info2) = exit;
         match decode_exit(code, info1, info2, self.reg(Reg::Dr6)) {
             Decoded::Again => self.again(Ghost(b0), i, true),
-            Decoded::Exit(e) => self.report(Ghost(b0), e, 0, i, code),
+            Decoded::Exit(e) => self.report(Ghost(b0), e, cut_len(i), i, code),
             Decoded::Instruction => {
                 if i.is_some() {
                     return Route::PutBack;
@@ -346,8 +348,9 @@ impl Block {
 
     /// Reports exit `e`, of an instruction of `len` bytes, which interrupted the delivery of `i`,
     /// with exit code `code`, where the block allows it (`allows`), and asks for the state from
-    /// before the entry back otherwise. Where `i` is an NMI, NMIs are unblocked, since its handler
-    /// doesn't run yet.
+    /// before the entry back otherwise. Where `i` is a software event, `len` is its
+    /// (`event::spec::cut_len`), as hv-spec's report of the exit gives it. Where `i` is an NMI,
+    /// NMIs are unblocked, since its handler doesn't run yet.
     fn report(
         &mut self,
         Ghost(b0): Ghost<Block>,
@@ -361,6 +364,7 @@ impl Block {
             e.wf(),
             old(self).guest().cr_exit_ok(e),
             len <= 15,
+            i matches Some(Injection::Software { .. }) ==> len == cut_len_spec(i),
         ensures
             r is Report || r is PutBack,
             spec::kept(*old(self), *final(self)),

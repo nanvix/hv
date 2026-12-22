@@ -82,6 +82,7 @@ pub open spec fn ran_on<H>(
     &&& b0.canonical() ==> b.canonical()
     &&& forall|c: Caps| #[trigger] b.filter_ok(c) == b0.filter_ok(c)
     &&& info.wf()
+    &&& info.reportable()
     &&& b0.guest().allows_exit(info.exit)
     &&& b.guest().cr_exit_ok(info.exit)
 }

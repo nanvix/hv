@@ -342,4 +342,21 @@ pub open spec fn reported(raw: Exit, m: model::ExitInfo) -> bool {
     &&& m.guest_linear_address == raw.guest_linear as nat
 }
 
+/// hv-spec's exit report of exit `raw` (`reported`), with no VM-exit instruction information,
+/// which `run` doesn't read.
+pub open spec fn report(raw: Exit) -> model::ExitInfo {
+    model::ExitInfo {
+        reason: (raw.reason & 0xffff) as nat,
+        qualification: raw.qualification as nat,
+        instruction_length: length(raw) as nat,
+        instruction_info: 0,
+        interruption_info: raw.interruption_info as nat,
+        interruption_error_code: raw.interruption_error_code as nat,
+        idt_vectoring_info: raw.idt_vectoring_info as nat,
+        idt_vectoring_error_code: raw.idt_vectoring_error_code as nat,
+        guest_physical_address: raw.guest_physical as nat,
+        guest_linear_address: raw.guest_linear as nat,
+    }
+}
+
 } // verus!

@@ -218,6 +218,11 @@ impl Block {
         }
     }
 
+    /// hv-spec's report of the block's last exit (`ControlBlock::exit_report`).
+    pub open(crate) spec fn last_report(&self) -> hv_spec::exit::ExitInfo {
+        self.exit_report@
+    }
+
     /// The block's state beyond hv-virt's view follows from the view (`canonical_guest`,
     /// `canonical_controls`).
     pub open(crate) spec fn is_canonical(&self) -> bool {

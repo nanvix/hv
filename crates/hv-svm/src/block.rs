@@ -121,6 +121,8 @@ pub struct Block {
     /// The block's ASID on the processor that ran it last, which that processor's pool takes as
     /// valid while it is (`asid::Pool::assign`).
     asid: Tag,
+    /// hv-spec's report of the last exit (`ControlBlock::exit_report`), which `Cpu::enter` sets.
+    exit_report: Ghost<hv_spec::exit::ExitInfo>,
 }
 
 /// What a block holds of hv-virt's view beside the VMCB but the registers, and where it stands.
@@ -422,6 +424,7 @@ impl Block {
                 iret_step: false,
             },
             asid: Tag::stale(),
+            exit_report: Ghost(arbitrary()),
         }
     }
 
@@ -1014,6 +1017,32 @@ impl Block {
             proofs::lemma_placed(*old(self), *self);
         }
     }
+
+    /// Keeps hv-spec's report `m` of the block's last exit (`ControlBlock::exit_report`), which
+    /// changes nothing else.
+    pub(crate) fn set_exit_report(&mut self, Ghost(m): Ghost<hv_spec::exit::ExitInfo>)
+        ensures
+            final(self).exit_report() == m,
+            final(self).placement() == old(self).placement(),
+            final(self).guest() == old(self).guest(),
+            final(self).canonical() == old(self).canonical(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::valid(c, *final(self)) == entry::spec::valid(c, *old(self)),
+            forall|c: SvmCaps| #[trigger]
+                entry::spec::controls_ok(c, *final(self)) == entry::spec::controls_ok(
+                    c,
+                    *old(self),
+                ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.exit_report = Ghost(m);
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
 }
 
 impl ControlBlock for Block {
@@ -1025,6 +1054,10 @@ impl ControlBlock for Block {
 
     open spec fn placement(&self) -> Placement {
         self.placed()
+    }
+
+    open spec fn exit_report(&self) -> hv_spec::exit::ExitInfo {
+        self.last_report()
     }
 
     open spec fn filter_view(filter: &Filter) -> Intercepted {

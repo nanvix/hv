@@ -286,6 +286,11 @@ pub trait Processor {
             forall|b: Self::Block| #[trigger]
                 final(self).controls_ok(&b) == old(self).controls_ok(&b),
             info.wf(),
+            // The block keeps hv-spec's report of the exit (`ControlBlock::exit_report`), which
+            // gives the delivery that the exit cut short and the exit's instruction length as
+            // `info` does (`exit::ExitInfo::reports`): VMX decodes the IDT-vectoring information
+            // so (`exits::event`), and SVM EXITINTINFO (`block::events::interrupted`).
+            info.reports(final(block).exit_report()),
             old(block).guest().allows_exit(info.exit),
             final(block).guest().cr_exit_ok(info.exit),
     ;

@@ -70,6 +70,11 @@ impl Block {
         }
     }
 
+    /// hv-spec's report of the block's last exit (`ControlBlock::exit_report`).
+    pub open(super) spec fn last_report(&self) -> hv_spec::exit::ExitInfo {
+        self.exit_report@
+    }
+
     /// The block's state beyond hv-virt's view is in hv's form, which the models of VMRUN and of
     /// what it reads assume (`hv_hwspec::svm::vmrun::vmcb_modeled`): the fields that hold registers
     /// are canonical; the bytes that the VMCB doesn't name are 0; nested paging is on, and nothing

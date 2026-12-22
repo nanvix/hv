@@ -342,4 +342,73 @@ pub proof fn lemma_vectored(m: model::ExitInfo, info: u32, error_code: u32, insn
     }
 }
 
+/// The fields that `vectored` reads of IDT-vectoring information `b | x`, valid, with type and
+/// error-code bits from `b`, and vector `x`.
+proof fn lemma_encoded_fields(b: u32, x: u8)
+    requires
+        b & 0x8000_0000 != 0,
+        b & 0xff == 0,
+    ensures
+        (b | x as u32) & 0x8000_0000 != 0,
+        ((b | x as u32) & 0xff) as u8 == x,
+        ((b | x as u32) >> 8u32) & 7 == (b >> 8u32) & 7,
+        ((b | x as u32) & 0x800 != 0) == (b & 0x800 != 0),
+{
+    let v = x as u32;
+    assert({
+        &&& (b | v) & 0x8000_0000 != 0
+        &&& (b | v) & 0xff == v
+        &&& ((b | v) >> 8u32) & 7 == (b >> 8u32) & 7
+        &&& ((b | v) & 0x800 != 0) == (b & 0x800 != 0)
+    }) by (bit_vector)
+        requires
+            b & 0x8000_0000 != 0,
+            b & 0xff == 0,
+            v < 0x100,
+    ;
+}
+
+/// `vectored` decodes the IDT-vectoring information and error code that report the delivery of
+/// `i` cut short (`spec::encoded`) as `i`, with instruction length `len` for a software event.
+pub proof fn lemma_encoded(i: Option<Injection>, len: u8)
+    ensures
+        vectored(encoded(i).0, encoded(i).1, len) == match i {
+            Some(Injection::Software { vector, exception, .. }) => Some(
+                Injection::Software { vector, insn_len: len, exception },
+            ),
+            _ => i,
+        },
+{
+    match i {
+        None => assert(0u32 & 0x8000_0000 == 0) by (bit_vector),
+        Some(Injection::Interrupt { vector }) => {
+            assert(0x8000_0000u32 & 0x8000_0000 != 0 && 0x8000_0000u32 & 0xff == 0) by (bit_vector);
+            assert((0x8000_0000u32 >> 8u32) & 7 == 0) by (bit_vector);
+            lemma_encoded_fields(0x8000_0000, vector);
+        },
+        Some(Injection::Nmi) => {
+            assert(0x8000_0202u32 & 0x8000_0000 != 0) by (bit_vector);
+            assert((0x8000_0202u32 >> 8u32) & 7 == 2) by (bit_vector);
+        },
+        Some(Injection::Exception { vector, .. }) => {
+            assert(0x8000_0b00u32 & 0x8000_0000 != 0 && 0x8000_0b00u32 & 0xff == 0) by (bit_vector);
+            assert((0x8000_0b00u32 >> 8u32) & 7 == 3 && 0x8000_0b00u32 & 0x800 != 0)
+                by (bit_vector);
+            assert(0x8000_0300u32 & 0x8000_0000 != 0 && 0x8000_0300u32 & 0xff == 0) by (bit_vector);
+            assert((0x8000_0300u32 >> 8u32) & 7 == 3 && 0x8000_0300u32 & 0x800 == 0)
+                by (bit_vector);
+            lemma_encoded_fields(0x8000_0b00, vector);
+            lemma_encoded_fields(0x8000_0300, vector);
+        },
+        Some(Injection::Software { vector, .. }) => {
+            assert(0x8000_0600u32 & 0x8000_0000 != 0 && 0x8000_0600u32 & 0xff == 0) by (bit_vector);
+            assert((0x8000_0600u32 >> 8u32) & 7 == 6) by (bit_vector);
+            assert(0x8000_0400u32 & 0x8000_0000 != 0 && 0x8000_0400u32 & 0xff == 0) by (bit_vector);
+            assert((0x8000_0400u32 >> 8u32) & 7 == 4) by (bit_vector);
+            lemma_encoded_fields(0x8000_0600, vector);
+            lemma_encoded_fields(0x8000_0400, vector);
+        },
+    }
+}
+
 } // verus!

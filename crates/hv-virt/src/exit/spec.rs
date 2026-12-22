@@ -67,6 +67,36 @@ impl ExitInfo {
         &&& model::cut_short(m) == crate::event::spec::interruption(self.interrupted) as int
         &&& m.instruction_length == self.insn_len as nat
     }
+
+    /// The exit's instruction length is one that an exit report can give with the delivery that
+    /// the exit cut short (`reports`): at most 15 bytes, and, where the exit cut a software event's
+    /// delivery short, that event's (`event::spec::cut_len`), which hv-spec's `exit::cut_short`
+    /// reads from the report's instruction length.
+    pub open spec fn reportable(self) -> bool {
+        &&& self.insn_len <= 15
+        &&& self.interrupted matches Some(Injection::Software { .. }) ==> self.insn_len
+            == crate::event::spec::cut_len(self.interrupted)
+    }
+
+    /// hv-spec's report of the exit as the backend states it, where no exit reached the processor
+    /// or hv puts back the state from before the entry: the delivery that the exit cut short, in
+    /// VMX's IDT-vectoring format (`event::spec::encoded`), and the exit's instruction length. It
+    /// reports the exit (`reports`) if the exit is `reportable` (`proofs::lemma_report`).
+    pub open spec fn report(self) -> model::ExitInfo {
+        let (vectoring, code) = crate::event::spec::encoded(self.interrupted);
+        model::ExitInfo {
+            reason: 0,
+            qualification: 0,
+            instruction_length: self.insn_len as nat,
+            instruction_info: 0,
+            interruption_info: 0,
+            interruption_error_code: 0,
+            idt_vectoring_info: vectoring as nat,
+            idt_vectoring_error_code: code as nat,
+            guest_physical_address: 0,
+            guest_linear_address: 0,
+        }
+    }
 }
 
 /// The vLAPIC operation a stage B child makes on exit `e`, if any. Only MOV reads or writes CR8.
