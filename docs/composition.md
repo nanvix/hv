@@ -448,7 +448,11 @@ that stays unproven; see each path's "Nothing checks".
   `Stop::Exit` for them (`child::handles`, `child::vmm`), given the glue's `Host::covered` and `Host::handle`, whose
   `ensures` keep the host's MSRs to those that a policy can hold, and its own exits from the VMM, and its
   `Blocks::fresh`, whose `ensures` gives every child's block the children's filter. The exits that `route` forwards,
-  such as port I/O, still go to the VMM.
+  such as port I/O, still go to the VMM. hv finishes an exit that it serves itself in one of three ways, each of
+  which is one of hv-spec's helpers for `handled_effect`, over the record's registers and its stage B model
+  (`switch::handled`): the delivery that it keeps to redo is `redo`'s (`lemma_redo`), its completion of the
+  instruction is `completed` (`lemma_completed`), and a fault that it raises is `raised` (`lemma_raised`). The proofs
+  of each exit's handler, which compose these with the handler's own writes, are still to come (#2232, #2774).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 

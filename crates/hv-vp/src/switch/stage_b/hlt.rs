@@ -226,7 +226,7 @@ pub proof fn lemma_completed_held<B: ControlBlock>(before: Record<B>, after: Rec
 
 /// hv-spec's `past_vmcall` reads and writes none of the vLAPIC's registers, so it commutes with
 /// `Record::view_b`'s writes of APIC side `apic` over registers `regs`.
-proof fn lemma_past_written(regs: Regs, apic: LocalView, len: nat)
+pub proof fn lemma_past_written(regs: Regs, apic: LocalView, len: nat)
     ensures
         ({
             let id = reg(name::INITIAL_APIC_ID);
