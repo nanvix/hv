@@ -9,7 +9,7 @@ checks run on a development machine.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, svm-probe, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in five runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
@@ -34,6 +34,7 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 | `exception-pf` | `cargo xtask qemu exception-pf --accel tcg` | The `exception-pf` scenario passes: hv's test-pf hook reads an address that no page table maps, and hv's exception report gives the page fault, the registers, RIP's physical address through hv's page tables, and the bytes at RIP, read twice ([crash diagnostics](architecture/crash-diagnostics.md#the-bytes-at-rip)). Blocking since its clean days on `main` (below) |
 | `vendor-refusal` | `cargo xtask qemu vendor-refusal --accel tcg` | The `vendor-refusal` scenario passes: on TCG's CPU model with the vendor `CentaurHauls`, which keeps SVM and nested paging, hv names the vendor and runs no root rather than take SVM, then stops as in `boot-smoke`. Blocking since its clean days on `main` (below) |
 | `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
+| `wrong-reads` | `cargo xtask qemu wrong-reads --accel tcg` | The `wrong-reads` scenario passes: the probe for the wrong reads under nested WHPX (#2590) runs for 10 seconds, with an L2 under SVM with nested paging on each of four CPUs, and ends with nothing read wrong ([testing](testing.md)). Non-blocking until its first clean day on `main` (below) |
 | `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
 | `svm-guest` | `cargo xtask qemu svm-guest --accel tcg` | The `svm-guest` scenario passes: every CPU runs a trivial guest through the VMRUN trampoline, the SVM backend's second stage |
 | `svm-root-smoke` | `cargo xtask qemu svm-root-smoke --accel tcg` | The `svm-root-smoke` scenario passes: hv's real-mode test guest runs as the root under SVM, with test-root, the backend's third stage, which hv picks on TCG's CPU model, AMD's. Blocking since its clean days on `main` (below) |
@@ -74,7 +75,7 @@ hand are left out: neither finished `amdvi-boot`, and one passed `svm-root-smoke
 blocked since 2026-12-21 (#2706): every run on `main` that ran them to the end since they last changed, on 2026-12-19
 for `svm-child-smoke` and `exception-pf` and on 2026-12-17 for `vendor-refusal`, had passed them, with clean days
 from 2026-12-20 on. The two runs cancelled by hand fall in `exception-pf`'s and `vendor-refusal`'s windows, and one
-of them passed both first.
+of them passed both first. `wrong-reads` starts so with #2652.
 Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
@@ -206,6 +207,7 @@ cargo xtask verify
 cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
 cargo xtask qemu vendor-refusal --accel tcg  # no root on another vendor's CPU with SVM, as in CI
 cargo xtask qemu svm-probe --accel tcg    # nested SVM under TCG, as in CI
+cargo xtask qemu wrong-reads --accel tcg  # the wrong-reads probe under TCG, as in CI
 cargo xtask qemu svm-smoke --accel tcg    # hv on four SVM CPUs under TCG, as in CI
 cargo xtask qemu svm-guest --accel tcg    # a guest on every SVM CPU, as in CI
 cargo xtask qemu svm-root-smoke --accel tcg  # the root under SVM, as in CI

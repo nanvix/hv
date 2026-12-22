@@ -10,10 +10,10 @@ use vstd::prelude::*;
 use hv_hwspec::bits::mask;
 use hv_hwspec::lapic::Lapic;
 use hv_hwspec::lapic::access::{
-    Apic, Effect, LVT_MASK, SEND_ILLEGAL_VECTOR, lvt_index, write_allows,
+    Apic, Effect, LVT_MASK, SEND_ILLEGAL_VECTOR, lvt_index, reserved_access_allows, write_allows,
 };
 use hv_hwspec::lapic::local::error_allows;
-use hv_hwspec::lapic::regs::{Lvt, Reg, x2apic_reg};
+use hv_hwspec::lapic::regs::{Lvt, Reg, x2apic_reg, xapic_reg};
 use hv_spec::abi::apic::{VERSION, nmi_pending};
 use hv_spec::exit::proofs::lemma_written_irr;
 use hv_spec::exit::{
@@ -51,7 +51,7 @@ pub proof fn lemma_written_mid(
                 e,
             ) && error_allows(pre.ints.errors, mid, written),
         if e is Ipi {
-            write_errors(pre.ints.errors, written, e, post)
+            write_errors(pre.ints.errors, written, e, true, post)
         } else {
             post == written
         },
@@ -59,7 +59,7 @@ pub proof fn lemma_written_mid(
         post.lvt == written.lvt,
         exists|mid: Apic| #[trigger]
             write_allows(pre, mid, x2apic_reg(VERSION, msr as nat as u32)->0, true, value, e)
-                && write_errors(pre.ints.errors, mid, e, post),
+                && write_errors(pre.ints.errors, mid, e, true, post),
 {
     let mid = choose|mid: Apic|
         #![trigger error_allows(pre.ints.errors, mid, written)]
@@ -70,19 +70,97 @@ pub proof fn lemma_written_mid(
         assert(mid == written);
         let sent = choose|sent: Apic|
             #![trigger error_allows(written.ints.errors, sent, post)]
-            send_errors(written, icr, sent) && error_allows(written.ints.errors, sent, post);
+            send_errors(written, icr, true, sent) && error_allows(written.ints.errors, sent, post);
         assert(sent.lvt == post.lvt);
     }
     assert(write_allows(pre, mid, x2apic_reg(VERSION, msr as nat as u32)->0, true, value, e));
 }
 
-/// A register write in x2APIC mode sets no IRR flag below 16 (`access::write_allows`): only a
-/// SELF IPI pends a vector here, and receiving an illegal one records an error instead. An ICR
-/// write's IPI, the self shorthand's included, leaves as the write's effect, for the sender to
-/// deliver after the hold, where receiving an illegal vector records an error too.
-proof fn lemma_write_low(pre: Apic, post: Apic, r: Reg, value: u64, e: Effect)
+/// `Vlapic::xapic_write` of a store's low 32 bits, followed only for an ICR by `Vlapic::send`,
+/// refines one `Exit::Apic` of the xAPIC page with the store's operand: an xAPIC-mode write reads
+/// only its value's low 32 bits. Writing the ICR itself detects no error; its send can change the
+/// IRR but not the timer mode.
+pub proof fn lemma_page_written(
+    pre: Apic,
+    written: Apic,
+    post: Apic,
+    index: u64,
+    operand: u64,
+    e: Effect,
+)
     requires
-        write_allows(pre, post, r, true, value, e),
+        exists|mid: Apic|
+            #![trigger error_allows(pre.ints.errors, mid, written)]
+            match xapic_reg(hv_vlapic::regs::VERSION, index) {
+                Some(reg) => write_allows(pre, mid, reg, false, (operand as u32) as u64, e),
+                None => reserved_access_allows(pre, mid) && e is None,
+            } && error_allows(pre.ints.errors, mid, written),
+        if e is Ipi {
+            write_errors(pre.ints.errors, written, e, false, post)
+        } else {
+            post == written
+        },
+    ensures
+        post.lvt == written.lvt,
+        match xapic_reg(VERSION, index as nat as u64) {
+            Some(reg) => exists|mid: Apic| #[trigger]
+                write_allows(pre, mid, reg, false, operand, e) && write_errors(
+                    pre.ints.errors,
+                    mid,
+                    e,
+                    false,
+                    post,
+                ),
+            None => {
+                &&& e is None
+                &&& exists|mid: Apic|
+                    #![trigger error_allows(pre.ints.errors, mid, post)]
+                    reserved_access_allows(pre, mid) && error_allows(pre.ints.errors, mid, post)
+            },
+        },
+{
+    let mid = choose|mid: Apic|
+        #![trigger error_allows(pre.ints.errors, mid, written)]
+        match xapic_reg(hv_vlapic::regs::VERSION, index) {
+            Some(reg) => write_allows(pre, mid, reg, false, (operand as u32) as u64, e),
+            None => reserved_access_allows(pre, mid) && e is None,
+        } && error_allows(pre.ints.errors, mid, written);
+    if let Some(reg) = xapic_reg(VERSION, index) {
+        assert(mask(31, 0) == 0xffff_ffff) by (compute);
+        assert(((operand as u32) as u64 & 0xffff_ffffu64) as u32 == (operand
+            & 0xffff_ffffu64) as u32) by (bit_vector);
+        assert(write_allows(pre, mid, reg, false, operand, e));
+        if let Effect::Ipi(icr) = e {
+            assert(reg is Icr);
+            assert(mid == written);
+            let sent = choose|sent: Apic|
+                #![trigger error_allows(written.ints.errors, sent, post)]
+                send_errors(written, icr, false, sent) && error_allows(
+                    written.ints.errors,
+                    sent,
+                    post,
+                );
+            assert(sent.lvt == post.lvt);
+        }
+        assert(write_allows(pre, mid, reg, false, operand, e) && write_errors(
+            pre.ints.errors,
+            mid,
+            e,
+            false,
+            post,
+        ));
+    } else {
+        assert(reserved_access_allows(pre, mid) && error_allows(pre.ints.errors, mid, post));
+    }
+}
+
+/// A register write sets no IRR flag below 16 (`access::write_allows`): only an x2APIC SELF IPI
+/// pends a vector here, and receiving an illegal one records an error instead. An ICR write's IPI,
+/// the self shorthand's included, leaves as the write's effect, for the sender to deliver after the
+/// hold, where receiving an illegal vector records an error too.
+proof fn lemma_write_low(pre: Apic, post: Apic, r: Reg, x2apic: bool, value: u64, e: Effect)
+    requires
+        write_allows(pre, post, r, x2apic, value, e),
         pre.ints.irr.len() == 256,
         forall|w: int| 0 <= w < 16 ==> !#[trigger] pre.ints.irr[w],
     ensures
@@ -122,8 +200,9 @@ proof fn lemma_error_low(before: u32, mid: Apic, post: Apic)
 /// A write that the vLAPIC with registers `a` allows (`exit::apic_allows`' `Written` result) pends
 /// no vector below 16 if none pended before, as every APIC's IRR: so `exit::proofs::
 /// lemma_written_irr`'s premise holds of the registers that the write leaves. A change of
-/// IA32_APIC_BASE's mode keeps the IRR or clears it, IA32_TSC_DEADLINE and CR8 leave it, and an
-/// x2APIC register's write and its error interrupt (including a send error's) pend only legal vectors.
+/// IA32_APIC_BASE's mode keeps the IRR or clears it, IA32_TSC_DEADLINE and CR8 leave it, a write to
+/// a reserved offset of the xAPIC page leaves it but for its error interrupt, and a register's
+/// write and its error interrupt (including a send error's) pend only legal vectors.
 pub proof fn lemma_written_low(
     a: Apic,
     base: u64,
@@ -142,30 +221,67 @@ pub proof fn lemma_written_low(
         result->apic.ints.irr.len() == 256,
         forall|w: int| 0 <= w < 16 ==> !#[trigger] result->apic.ints.irr[w],
 {
-    if let ApicAccess::Write { msr } = access {
-        if msr != hv_spec::abi::apic::MSR_APIC_BASE && msr != hv_spec::abi::apic::MSR_TSC_DEADLINE {
-            let r = x2apic_reg(VERSION, msr as u32)->0;
-            let mid = choose|mid: Apic| #[trigger]
-                write_allows(a, mid, r, true, operand, result->effect) && write_errors(
-                    a.ints.errors,
-                    mid,
-                    result->effect,
-                    result->apic,
-                );
-            lemma_write_low(a, mid, r, operand, result->effect);
-            if let Effect::Ipi(icr) = result->effect {
-                let sent = choose|sent: Apic|
-                    #![trigger error_allows(mid.ints.errors, sent, result->apic)]
-                    send_errors(mid, icr, sent) && error_allows(
-                        mid.ints.errors,
-                        sent,
+    match access {
+        ApicAccess::Write { msr } => if msr != hv_spec::abi::apic::MSR_APIC_BASE && msr
+            != hv_spec::abi::apic::MSR_TSC_DEADLINE {
+            lemma_reg_written_low(a, x2apic_reg(VERSION, msr as u32)->0, true, operand, result);
+        },
+        ApicAccess::Page { index, .. } => match xapic_reg(VERSION, index as u64) {
+            Some(r) => lemma_reg_written_low(a, r, false, operand, result),
+            None => {
+                let mid = choose|mid: Apic|
+                    #![trigger error_allows(a.ints.errors, mid, result->apic)]
+                    reserved_access_allows(a, mid) && error_allows(
+                        a.ints.errors,
+                        mid,
                         result->apic,
                     );
-                lemma_error_low(mid.ints.errors, sent, result->apic);
-            } else {
                 lemma_error_low(a.ints.errors, mid, result->apic);
-            }
-        }
+            },
+        },
+        _ => {},
+    }
+}
+
+/// A write of register `r`, in x2APIC mode if `x2apic` and in xAPIC mode otherwise, with its send
+/// errors and its error interrupt (`exit::write_errors`), pends no vector below 16 if none pended
+/// before (`lemma_written_low`).
+proof fn lemma_reg_written_low(a: Apic, r: Reg, x2apic: bool, operand: u64, result: ApicResult)
+    requires
+        exists|mid: Apic| #[trigger]
+            write_allows(a, mid, r, x2apic, operand, result->effect) && write_errors(
+                a.ints.errors,
+                mid,
+                result->effect,
+                x2apic,
+                result->apic,
+            ),
+        a.ints.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] a.ints.irr[w],
+    ensures
+        result->apic.ints.irr.len() == 256,
+        forall|w: int| 0 <= w < 16 ==> !#[trigger] result->apic.ints.irr[w],
+{
+    let mid = choose|mid: Apic| #[trigger]
+        write_allows(a, mid, r, x2apic, operand, result->effect) && write_errors(
+            a.ints.errors,
+            mid,
+            result->effect,
+            x2apic,
+            result->apic,
+        );
+    lemma_write_low(a, mid, r, x2apic, operand, result->effect);
+    if let Effect::Ipi(icr) = result->effect {
+        let sent = choose|sent: Apic|
+            #![trigger error_allows(mid.ints.errors, sent, result->apic)]
+            send_errors(mid, icr, x2apic, sent) && error_allows(
+                mid.ints.errors,
+                sent,
+                result->apic,
+            );
+        lemma_error_low(mid.ints.errors, sent, result->apic);
+    } else {
+        lemma_error_low(a.ints.errors, mid, result->apic);
     }
 }
 
@@ -186,10 +302,14 @@ pub proof fn lemma_eoi_irr(
     ensures
         result->apic.ints.irr == a.ints.irr,
 {
-    if let ApicAccess::Write { msr } = access {
-        let r = x2apic_reg(VERSION, msr as u32)->0;
+    let reg = match access {
+        ApicAccess::Write { msr } => Some((x2apic_reg(VERSION, msr as u32)->0, true)),
+        ApicAccess::Page { index, .. } => Some((xapic_reg(VERSION, index as u64)->0, false)),
+        _ => None,
+    };
+    if let Some((r, x2)) = reg {
         let mid = choose|mid: Apic| #[trigger]
-            write_allows(a, mid, r, true, operand, result->effect) && error_allows(
+            write_allows(a, mid, r, x2, operand, result->effect) && error_allows(
                 a.ints.errors,
                 mid,
                 result->apic,
