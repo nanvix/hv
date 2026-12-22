@@ -55,9 +55,11 @@ pub spec const CONFIG_DATA: nat = 0xcfc;
 
 /// HWCR's bits that hv relies on (AMD64 APM Vol. 2 §3.2.10, and AMD's PPRs): SmmLock (bit 0) and
 /// SmmPgCfgLock (bit 33), which lock SMM's configuration; McStatusWrEn (bit 18), which lets
-/// software write the machine-check banks' status; LockTscToCurrentP0 (bit 21), which changes the
-/// TSC's rate; and ReportSameFpWidth (bit 40), which changes what CPUID reports to hv.
-pub spec const HWCR_PINNED: u64 = 0x102_0024_0001;
+/// software write the machine-check banks' status; IoCfgGpFault (bit 20), which makes accesses to
+/// the ports of PCI's configuration mechanism raise #GP, hv's own for the root among them;
+/// LockTscToCurrentP0 (bit 21), which changes the TSC's rate; and ReportSameFpWidth (bit 40), which
+/// changes what CPUID reports to hv.
+pub spec const HWCR_PINNED: u64 = 0x102_0034_0001;
 
 /// The bits of MSR `msr` that the root can't change, since hv relies on them, or 0 for an MSR whose
 /// bits hv doesn't pin:
