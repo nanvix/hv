@@ -29,7 +29,7 @@ use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex, WakeSet};
 use hv_ept::child as ept;
 use hv_ept::mtrr::Kind;
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_hypercall::result;
 use hv_intrinsics::{cpu, msr};
@@ -414,7 +414,7 @@ struct Child<'a, K: RootBackend> {
     /// The root of the partition's EPT, which the VP's control block holds.
     nested_root: u64,
     /// The nested root that `refresh` last published to the shootdown protocol for this CPU's
-    /// entry into the partition, at which the run's `GpaReader` reads: none before `refresh` first
+    /// entry into the partition, at which the run's `RawReader` reads: none before `refresh` first
     /// publishes one, or after it fails to.
     entered: Option<u64>,
     /// The last EPT violation that wasn't spurious hit a page that the partition maps.
@@ -663,8 +663,8 @@ impl<K: RootBackend> Child<'_, K> {
 /// `refresh` first publishes one, whether or not the VP then enters. hv-vp reads it only from its
 /// handling of an exit, outside `spurious`' and `read_input`'s walks, so never inside another
 /// `shootdown::withheld`.
-impl<K: RootBackend> GpaReader for Child<'_, K> {
-    fn read_u64(&self, gpa: u64) -> Option<u64> {
+impl<K: RootBackend> RawReader for Child<'_, K> {
+    fn read(&self, gpa: u64) -> Option<u64> {
         let root = self.entered?;
         // SAFETY: `refresh` published `root` to the shootdown protocol for this CPU's entry into
         // the partition: the nested root of the VP's control block, which DispatchVp's glue gives

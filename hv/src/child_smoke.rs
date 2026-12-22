@@ -31,7 +31,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_abi::vp::WakeSet;
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_intrinsics::msr;
 use hv_smp::x2apic::Icr;
@@ -284,8 +284,8 @@ impl<K> Smoke<K> {
 }
 
 /// The child's memory, which the smoke's run never fetches an instruction from: it reads nothing.
-impl<K> GpaReader for Smoke<K> {
-    fn read_u64(&self, _: u64) -> Option<u64> {
+impl<K> RawReader for Smoke<K> {
+    fn read(&self, _: u64) -> Option<u64> {
         None
     }
 }

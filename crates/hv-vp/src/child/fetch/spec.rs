@@ -2,9 +2,11 @@
 // Licensed under the MIT License.
 
 //! Which bytes the fetch returns: hv-guest's, for the registers and the code segment that the
-//! block's view holds, over the partition's memory, as hv-svm's `fetch::spec` has them.
+//! block's view holds, over the memory that the fetch's memo read, as hv-svm's `fetch::spec` has
+//! them.
 
 use hv_guest::fetch::spec::{fetched, walk_blocked};
+use hv_guest::fetch::{Fetched, MAX_INSTRUCTION_LEN};
 use hv_guest::memory::GpaReader;
 use hv_hwspec::bits::bit;
 use hv_hwspec::linear::{Features, LinearRegs};
@@ -67,6 +69,25 @@ pub open spec fn byte<M: GpaReader>(mem: &M, features: Features, g: Guest, i: in
 /// processor's own walk would do.
 pub open spec fn blocked<M: GpaReader>(mem: &M, features: Features, g: Guest, i: int) -> bool {
     walk_blocked(mem, features, regs(g), code_segment(g), g.reg(Reg::Rip), i)
+}
+
+/// `r` holds the bytes of the instruction at the CS:RIP of the guest in view `g` that hv-guest
+/// fetches on a processor with `features`, over `mem`: each that it fetches, up to the first that
+/// it can't, and zeros after them.
+pub open spec fn instruction<M: GpaReader>(
+    mem: &M,
+    features: Features,
+    g: Guest,
+    r: Fetched,
+) -> bool {
+    &&& forall|i: int| 0 <= i < r.len ==> #[trigger] byte(mem, features, g, i) == Some(r.bytes@[i])
+    &&& forall|i: int| r.len <= i < MAX_INSTRUCTION_LEN ==> r.bytes@[i] == 0
+    &&& r.len < MAX_INSTRUCTION_LEN ==> byte(mem, features, g, r.len as int) is None || blocked(
+        mem,
+        features,
+        g,
+        r.len as int,
+    )
 }
 
 } // verus!

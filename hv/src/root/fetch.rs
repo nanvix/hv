@@ -85,9 +85,11 @@ impl RootPort {
     }
 
     /// The 8 bytes at the guest-physical address `gpa` of the partition whose nested root is
-    /// `root`, with `hv_svm::fetch::Port::read_u64`'s contract, but for an `Err` in place of
-    /// `None`, which says why: `gpa` is 8-byte aligned; the result is `Ok` if and only if the word
-    /// is readable, and then it's the word that the partition's memory holds at `gpa`, read once.
+    /// `root`, for `hv_svm::fetch::Port::read_u64`, but for an `Err` in place of `None`, which says
+    /// why: `gpa` is 8-byte aligned; the result is `Ok` only where the word is readable, and then
+    /// it's the word that the partition's memory holds at `gpa`, read once. A deposit may hide the
+    /// word between two reads, so the port isn't stable (`Port::stable`), and hv-svm's fetch takes
+    /// the word's readability and value from its one read, through a memo.
     ///
     /// A word is readable if `root` is the root table of the root's identity tables
     /// (`tables_root`), and they map `gpa` to a frame of the root's RAM (`frame_kind`) with a type
