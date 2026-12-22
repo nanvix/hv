@@ -13,7 +13,7 @@ use hv_guest::regs::Features;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Owned, Reg, Segment};
 
-use super::fetch;
+use super::{fetch, pae_mode};
 use crate::vps::translate::tests::Block;
 
 /// A processor with a 46-bit physical-address width, whose paging is Intel's.
@@ -148,4 +148,24 @@ fn outside_64_bit_code_the_fetch_adds_cs_base_and_stops_at_its_limit() {
     let r = fetch(&b, &memory, &FEATURES);
     assert_eq!(r.len, 6);
     assert_eq!(r.bytes[..6], BYTES[10..]);
+}
+
+#[test]
+fn pae_mode_is_the_processor_s_or_the_walker_s() {
+    let mut b = block(0xc09b, 0);
+    b.set_reg(Reg::Cr0, PAGED);
+    b.set_reg(Reg::Cr4, 0x20);
+    // 32-bit PAE paging: LME and LMA clear.
+    assert!(pae_mode(&b));
+    // IA-32e paging: LME and LMA set.
+    b.set_reg(Reg::Efer, 0x500);
+    assert!(!pae_mode(&b));
+    // Either one clear is PAE paging to the processor or to the walker.
+    b.set_reg(Reg::Efer, 0x400);
+    assert!(pae_mode(&b));
+    b.set_reg(Reg::Efer, 0x100);
+    assert!(pae_mode(&b));
+    // Without CR4.PAE, it's 32-bit paging.
+    b.set_reg(Reg::Cr4, 0);
+    assert!(!pae_mode(&b));
 }

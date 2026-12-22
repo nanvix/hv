@@ -7,9 +7,9 @@
 //! own instruction fetch could: through the segmentation and paging that the VP's control block
 //! holds, at its CPL, over the partition's memory as the host reads it (`Host`, a `GpaReader`),
 //! with the paging features of hv's CPUs (`Host::features`). It's hv-svm's `fetch::fetch`, over any
-//! backend's control block, but for a VP in 32-bit PAE paging mode, which the caller must refuse:
-//! VMX walks through the PDPTEs that it loaded at CR3's last write, which v0 doesn't keep, and
-//! DispatchVp never enters a VP in that mode (`dispatch::pae_paging`, a v0 restriction).
+//! backend's control block, but for a VP in 32-bit PAE paging mode, which the caller must refuse
+//! (`pae_mode`): VMX walks through the PDPTEs that it loaded at CR3's last write, which v0 doesn't
+//! keep, and DispatchVp never enters a VP in that mode (`dispatch::pae_paging`, a v0 restriction).
 //!
 //! The bytes stop at the first one that hv can't fetch, and the partition's other VPs may write
 //! them meanwhile: they're an instruction that the VP could have run, not necessarily the one that
@@ -24,8 +24,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
 
-#[cfg(verus_keep_ghost)]
-use crate::dispatch::spec_pae_paging;
+use crate::dispatch::pae_paging;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -40,7 +39,7 @@ verus! {
 pub fn fetch<B: ControlBlock, M: GpaReader>(block: &B, mem: &M, features: &Features) -> (r: Fetched)
     requires
         features.wf(),
-        !spec_pae_paging(block.guest()),
+        !spec::pae_mode(block.guest()),
     ensures
         r.len <= MAX_INSTRUCTION_LEN,
         forall|i: int|
@@ -59,6 +58,17 @@ pub fn fetch<B: ControlBlock, M: GpaReader>(block: &B, mem: &M, features: &Featu
     let cs = code_segment(block);
     let cpl = (block.reg(Reg::Attributes(Segment::Ss)) >> 5) & 3;
     hv_guest::fetch::fetch(mem, features, &regs, &cs, block.reg(Reg::Rip), cpl == 3)
+}
+
+/// Whether the guest in `block`'s view is in 32-bit PAE paging mode, which the fetch refuses: as
+/// the processor has it, by IA32_EFER.LMA (`dispatch::pae_paging`), or as hv-guest's walker selects
+/// it, by IA32_EFER.LME, which a view that hasn't passed the entry checks may set apart from LMA.
+pub fn pae_mode<B: ControlBlock>(block: &B) -> (r: bool)
+    ensures
+        r == spec::pae_mode(block.guest()),
+{
+    pae_paging(block) || block.reg(Reg::Cr0) & 0x8000_0000 != 0 && block.reg(Reg::Cr4) & 0x20 != 0
+        && block.reg(Reg::Efer) & 0x100 == 0
 }
 
 /// The registers through which the guest in `block`'s view translates its instruction fetches:

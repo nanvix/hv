@@ -12,7 +12,17 @@ use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
 
+use crate::dispatch::spec_pae_paging;
+
 verus! {
+
+/// The guest in view `g` is in 32-bit PAE paging mode as the processor has it, by IA32_EFER.LMA
+/// (`dispatch::spec_pae_paging`), or as hv-hwspec's `linear::paging_kind` selects it, by
+/// IA32_EFER.LME (bit 8): CR0.PG (bit 31) and CR4.PAE (bit 5) are set, and that bit is clear.
+pub open spec fn pae_mode(g: Guest) -> bool {
+    spec_pae_paging(g) || (g.reg(Reg::Cr0) & 0x8000_0000 != 0 && g.reg(Reg::Cr4) & 0x20 != 0
+        && g.reg(Reg::Efer) & 0x100 == 0)
+}
 
 /// The registers through which the guest in view `g` translates an instruction fetch outside
 /// 32-bit PAE paging: its CR0, CR3, CR4, and EFER, and zeros for the others, which such a fetch
