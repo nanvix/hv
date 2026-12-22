@@ -177,7 +177,9 @@ tables cited below are its. hv's lock table knows no AMD host bridge, so hv star
 hv picks the IOMMUs' vendor from the ACPI tables, not from the processor: a DMAR picks VT-d, and an IVRS without a
 DMAR picks AMD-Vi. hv refuses firmware that lists both (virt-arch, 2026-12-06), and, as before, firmware that lists
 neither. hv-iommu proves AMD-Vi's isolation (A8), so the root runs over the IOMMUs, with their PCI functions hidden
-from it ([below](#amd-vi-first)), whatever the processor and the backend.
+from it ([below](#amd-vi-first)), whatever the processor and the backend. The order of CLFLUSH that hv relies on for
+VT-d units that don't snoop ([above](#vt-d-first)) is Intel's, so on any other vendor's processor, hv assumes that the
+units are emulated, as QEMU's are in most SVM scenarios, and read its tables coherently, through the host's caches.
 
 hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved` every range that an IVMD block lists,
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
