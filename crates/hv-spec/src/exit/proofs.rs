@@ -6,7 +6,7 @@ use vstd::prelude::*;
 use hv_abi_verus::hypercall::status;
 use hv_hwspec::lapic::access::{Apic, write_allows};
 use hv_hwspec::lapic::local::error_allows;
-use hv_hwspec::lapic::regs::x2apic_reg;
+use hv_hwspec::lapic::regs::{x2apic_reg, xapic_reg};
 
 use super::flush::*;
 use super::*;
@@ -329,6 +329,19 @@ pub proof fn lemma_eoi_events(
             let r = x2apic_reg(VERSION, msr as u32)->0;
             let mid = choose|mid: Apic| #[trigger]
                 write_allows(a, mid, r, true, operand, result->effect) && error_allows(
+                    a.ints.errors,
+                    mid,
+                    b,
+                );
+            assert(r is Eoi);
+            assert(hv_hwspec::lapic::eoi(a.ints).0.irr == a.ints.irr);
+            assert(b == mid);
+            assert(b.ints.irr == irr(vp.events));
+        },
+        ApicAccess::Page { index, .. } => {
+            let r = xapic_reg(VERSION, index as u64)->0;
+            let mid = choose|mid: Apic| #[trigger]
+                write_allows(a, mid, r, false, operand, result->effect) && error_allows(
                     a.ints.errors,
                     mid,
                     b,
