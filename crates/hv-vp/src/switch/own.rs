@@ -6,22 +6,30 @@
 //! access to the hypercall page's MSRs (`page_access`) or to the VP index's and reference time's
 //! (`time::time_access`), a fast call that hv refuses (`flush::fast_call`), and a flush, which hv
 //! completes in the run, as the model's `fast_call` and then, once its targets let it, its
-//! `FlushDone` (`flush::flush_done`); the other CPUs' steps may come in between. Each step changes
-//! the VP only in its registers (`regs_only`, `lemma_own_step`, `lemma_flush_done`,
-//! `lemma_flush_steps`), as `handled` does: the partition's hypercall page, reference TSC page and
-//! flushes are the partition's, not the run's. The run keeps what the record's view holds besides
-//! the registers (`child::Exited::served`), so, given that the record's registers are the ones
-//! that the step gives, which hv-spec's `cpuid_return`, `msr_read`, `msr_written`,
-//! `msr_refused` and `flush::fast_return` define, the record holds the VP as the step
-//! leaves it, and as the yield that may end the run then leaves it (`lemma_answered_a`,
-//! `lemma_answered_b`, which `super::served` takes for `handled`).
+//! `FlushDone` (`flush::flush_done`). Each step changes the VP only in its registers (`regs_only`,
+//! `lemma_own_step`, `lemma_flush_done`), as `handled` does: the partition's hypercall page,
+//! reference TSC page and flushes are the partition's, not the run's. The steps that come between
+//! a flush's `fast_call` and its `FlushDone`, which the VP doesn't take (hv-spec's
+//! `system::elsewhere`), may also send the VP an IPI or an interrupt, so the flush keeps the VP but
+//! for its registers and pending events (`system::stays`, `lemma_flush_steps`). The run keeps what
+//! the record's view holds besides the registers (`child::Exited::served`), and the VP's slot
+//! keeps its pending events, so, given that the record's registers are the ones that the step
+//! gives, which hv-spec's `cpuid_return`, `msr_read`, `msr_written`, `msr_refused` and
+//! `flush::fast_return` define, the record holds the VP as the step leaves it, and as the yield
+//! that may end the run then leaves it (`lemma_answered_a`, `lemma_answered_b`, which
+//! `super::served` takes for `handled`). In stage B, the record's model takes its pending events
+//! from the APIC side, which must then hold the ones that reached the VP meanwhile.
 
 use vstd::prelude::*;
 
 use hv_spec::exit::time::time_exit;
 use hv_spec::exit::{Exit, ExitInfo as Report, exit, page_exit, to_root};
+use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT};
 use hv_spec::state::{RunState, State, Vp};
+use hv_spec::system::proofs::elsewhere::{lemma_runs_stay, lemma_stays_trans};
+use hv_spec::system::proofs::lemma_next;
+use hv_spec::system::{Step, elsewhere, runs, stays};
 use hv_virt::block::ControlBlock;
 
 use crate::apic::history::LocalView;
@@ -71,24 +79,26 @@ pub proof fn lemma_flush_done(s: State, t: State, cpu: CpuId, m: Report)
 {
 }
 
-/// `regs_only` composes.
-pub proof fn lemma_regs_only_trans(s: State, t: State, u: State, cpu: CpuId)
+/// A change to the VP's registers alone (`regs_only`) keeps the VP (hv-spec's `system::stays`).
+pub proof fn lemma_regs_only_stays(s: State, t: State, cpu: CpuId)
     requires
         regs_only(s, t, cpu),
-        regs_only(t, u, cpu),
     ensures
-        regs_only(s, u, cpu),
+        stays(s, t, cpu),
 {
-    assert(t.running(cpu) == s.running(cpu));
 }
 
 /// A child's flush, which hv completes in one run: the model's `fast_call` from `s` to `t`, the
-/// other CPUs' steps from `t` to `w`, which wait for the flush's targets and leave the caller's
-/// CPU and VP but for its registers (`regs_only`), and the flush's `FlushDone` from `w` to `u`,
-/// change the VP only in its registers. With no steps in between, `w` is `t`.
+/// steps `steps` from `t` to `w` that the VP doesn't take (hv-spec's `system::elsewhere`), which
+/// come while hv waits for the flush's targets, and the flush's `FlushDone` from `w` to `u`, keep
+/// the VP but for its registers and pending events (`system::stays`). The steps in between are the
+/// other CPUs', the root's calls, and the devices', the platform's, the caches' and the pool's:
+/// they leave the caller's CPU as it is but for its caches, and may send the VP an IPI or an
+/// interrupt (`system::proofs::elsewhere::lemma_runs_stay`). With no steps in between, `w` is `t`.
 pub proof fn lemma_flush_steps(
     s: State,
     t: State,
+    steps: Seq<Step>,
     w: State,
     u: State,
     cpu: CpuId,
@@ -97,24 +107,31 @@ pub proof fn lemma_flush_steps(
     n: Report,
 )
     requires
+        inv(s),
         exit(s, t, cpu, Exit::FastCall { input }, m),
-        regs_only(t, w, cpu),
+        runs(t, steps, w),
+        forall|i: int| 0 <= i < steps.len() ==> elsewhere(#[trigger] steps[i], cpu),
         exit(w, u, cpu, Exit::FlushDone, n),
     ensures
-        regs_only(s, u, cpu),
+        stays(s, u, cpu),
 {
     lemma_own_step(s, t, cpu, Exit::FastCall { input }, m);
-    lemma_regs_only_trans(s, t, w, cpu);
+    lemma_regs_only_stays(s, t, cpu);
+    lemma_next(s, t, Step::Exit { cpu, exit: Exit::FastCall { input }, info: m });
+    lemma_runs_stay(t, steps, w, cpu);
+    lemma_stays_trans(s, t, w, cpu);
     lemma_flush_done(w, u, cpu, n);
-    lemma_regs_only_trans(s, w, u, cpu);
+    lemma_regs_only_stays(w, u, cpu);
+    lemma_stays_trans(s, w, u, cpu);
 }
 
 /// A stage A VP's run that serves an exit itself, as `exited` says (`child::Exited::served`), from
 /// a state `s` whose VP on CPU `cpu` the model holds as the view of the record that the exit left,
-/// whatever its registers, run state and window request, to a state `t` that changes the VP only
-/// in its registers (`regs_only`), to the record's: `t` holds the VP as the record's view, running.
-/// The yield that may end the run then leaves the VP as the record's view (`exit::to_root`), which
-/// the backend reports as `m`.
+/// whatever its registers, run state and window request, to a state `t` that keeps the VP but for
+/// its registers and pending events (hv-spec's `system::stays`), to the record's: `t` holds the VP
+/// as the record's view with `t`'s pending events, which the VP's slot keeps rather than its
+/// record, running. The yield that may end the run then leaves the VP as that view
+/// (`exit::to_root`), which the backend reports as `m`.
 pub proof fn lemma_answered_a<B: ControlBlock>(
     s: State,
     t: State,
@@ -130,36 +147,40 @@ pub proof fn lemma_answered_a<B: ControlBlock>(
             let vp = s.vp(s.running(cpu));
             vp == Vp { run: vp.run, window: vp.window, regs: vp.regs, ..exited.ran.view(vp.events) }
         }),
-        regs_only(s, t, cpu),
-        exited.rec.view(s.vp(s.running(cpu)).events).regs == t.vp(s.running(cpu)).regs,
+        stays(s, t, cpu),
+        ({
+            let v = s.running(cpu);
+            exited.rec.view(t.vp(v).events).regs == t.vp(v).regs
+        }),
     ensures
         ({
-            let vp = s.vp(s.running(cpu));
-            &&& t.vp(s.running(cpu)) == Vp {
-                run: vp.run,
-                window: vp.window,
-                ..exited.rec.view(vp.events)
-            }
-            &&& to_root(t, cpu, Exit::Yield, m).vp(s.running(cpu)) == exited.rec.view(vp.events)
+            let v = s.running(cpu);
+            let vp = s.vp(v);
+            let events = t.vp(v).events;
+            &&& t.vp(v) == Vp { run: vp.run, window: vp.window, ..exited.rec.view(events) }
+            &&& to_root(t, cpu, Exit::Yield, m).vp(v) == exited.rec.view(events)
         }),
 {
     let v = s.running(cpu);
     let vp = s.vp(v);
+    let events = t.vp(v).events;
     reveal(Exited::served);
-    assert(t.vp(v) == Vp { run: vp.run, window: vp.window, ..exited.rec.view(vp.events) });
+    assert(t.vp(v) == Vp { run: vp.run, window: vp.window, ..exited.rec.view(events) });
     assert(t.running(cpu) == v);
     let w = to_root(t, cpu, Exit::Yield, m);
     assert(w.vp(v) == Vp { run: RunState::Idle, window: false, ..t.vp(v) });
 }
 
 /// A stage B VP's run that serves an exit itself, as `exited` says (`child::Exited::served`), from
-/// a state `s` whose VP on CPU `cpu` the model holds, but for its registers, with APIC side `l` and
-/// the PIC's vector `pic` in its run page, as the record that the exit left has it
-/// (`stage_b::side::models`), to a state `t` that changes the VP only in its registers
-/// (`regs_only`), to the record's model's: `t` holds the VP as the record's model with the same
-/// side and vector, running. `l` and `pic` are the side and the vector once the handling's
-/// displaced deliveries took their `Untake` steps (`stage_b::untake`). The yield that may end the
-/// run then leaves the VP as that model (`exit::to_root`), which the backend reports as `m`.
+/// a state `s` whose VP on CPU `cpu` the model holds, but for its registers and pending events,
+/// with APIC side `l` and the PIC's vector `pic` in its run page, as the record that the exit left
+/// has it (`stage_b::side::models`), to a state `t` that keeps the VP but for its registers and
+/// pending events (hv-spec's `system::stays`), with the record's model's registers and pending
+/// events: `t` holds the VP as the record's model with the same side and vector, running. `l` and
+/// `pic` are the side and the vector once the handling's displaced deliveries took their `Untake`
+/// steps (`stage_b::untake`), and, for a flush, once the side took the events that reached the VP
+/// while hv waited for the flush's targets. The yield that may end the run then leaves the VP as
+/// that model (`exit::to_root`), which the backend reports as `m`.
 pub proof fn lemma_answered_b<B: ControlBlock>(
     s: State,
     t: State,
@@ -175,10 +196,12 @@ pub proof fn lemma_answered_b<B: ControlBlock>(
         s.running(cpu).partition != ROOT,
         ({
             let vp = s.vp(s.running(cpu));
-            models(Vp { regs: exited.ran.view_b(l, pic).regs, ..vp }, exited.ran, l, pic)
+            let x = exited.ran.view_b(l, pic);
+            models(Vp { regs: x.regs, events: x.events, ..vp }, exited.ran, l, pic)
         }),
-        regs_only(s, t, cpu),
+        stays(s, t, cpu),
         exited.rec.view_b(l, pic).regs == t.vp(s.running(cpu)).regs,
+        exited.rec.view_b(l, pic).events == t.vp(s.running(cpu)).events,
     ensures
         models(t.vp(s.running(cpu)), exited.rec, l, pic),
         to_root(t, cpu, Exit::Yield, m).vp(s.running(cpu)) == exited.rec.view_b(l, pic),
