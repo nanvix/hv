@@ -12,8 +12,12 @@
 //! virtual-8086 mode, where the processor faults first (`Guest::cr_exit_ok`).
 
 #[cfg(verus_only)]
+use hv_spec::exit as model;
+#[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+#[cfg(verus_only)]
+use hv_virt::event::spec::{interruption, vectored};
 use hv_virt::exit::{CrOp, Exit, ExitInfo, Linear};
 use hv_virt::guest::{Reg, Segment};
 use hv_virt::nested::Rights;
@@ -45,9 +49,23 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
             || info.exit is Unsupported,
         info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(raw.idt_vectoring_info),
+        forall|m: model::ExitInfo| #[trigger] run::spec::reported(*raw, m) ==> info.reports(m),
 {
     let length = raw.instruction_length;
     let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
+    proof {
+        assert forall|m: model::ExitInfo| #[trigger]
+            run::spec::reported(*raw, m) implies model::cut_short(m) == interruption(
+            interrupted,
+        ) as int by {
+            hv_virt::event::proofs::lemma_vectored(
+                m,
+                raw.idt_vectoring_info,
+                raw.idt_vectoring_error_code,
+                run::spec::length(*raw),
+            );
+        }
+    }
     ExitInfo {
         exit: if raw.idt_vectoring_info & 0x8000_0000 != 0 && interrupted.is_none() {
             Exit::Unsupported { reason: raw.reason }
@@ -160,6 +178,15 @@ fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
     ensures
         r is Some ==> info & 0x8000_0000 != 0,
         r == Some(Injection::Nmi) ==> run::nmi_cut_short(info),
+        r == vectored(
+            info,
+            error_code,
+            if length <= 15 {
+                length as u8
+            } else {
+                0
+            },
+        ),
 {
     if info & 0x8000_0000 == 0 {
         return None;

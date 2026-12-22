@@ -19,6 +19,8 @@ use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
+// hv-virt's backends report the delivery that an exit cut short with this encoding too.
+pub use hv_virt::event::spec::{event_bits, interruption, pending_bits};
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 
@@ -388,44 +390,6 @@ pub open spec fn xmm_bits(area: Seq<u8>, k: int) -> u128 {
         le_u128(area, 160 + 16 * k)
     } else {
         0
-    }
-}
-
-/// The TLFS pending interruption of type `kind`, with `vector` and instruction length `insn_len`,
-/// and no error code.
-pub open spec fn event_bits(kind: u64, vector: u8, insn_len: u8) -> u64 {
-    1u64 | (kind << 1u64) | (((insn_len & 0xf) as u64) << 5u64) | ((vector as u64) << 16u64)
-}
-
-/// The TLFS pending interruption of type `kind`, with `vector`, error code `error_code`, and
-/// instruction length `insn_len`.
-pub open spec fn pending_bits(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8) -> u64 {
-    match error_code {
-        Some(code) => event_bits(kind, vector, insn_len) | 0x10u64 | ((code as u64) << 32u64),
-        None => event_bits(kind, vector, insn_len),
-    }
-}
-
-/// The TLFS pending-interruption value of delivery `redo`, which the VP's next entry makes first:
-/// a software exception is privileged (type 5) for vector 1, INT1, as VMX encodes it.
-pub open spec fn interruption(redo: Option<Injection>) -> u64 {
-    match redo {
-        None => 0,
-        Some(Injection::Interrupt { vector }) => pending_bits(0, vector, None, 0),
-        Some(Injection::Nmi) => pending_bits(2, 2, None, 0),
-        Some(Injection::Exception { vector, error_code }) => pending_bits(3, vector, error_code, 0),
-        Some(Injection::Software { vector, insn_len, exception }) => pending_bits(
-            if !exception {
-                4
-            } else if vector == 1 {
-                5
-            } else {
-                6
-            },
-            vector,
-            None,
-            insn_len,
-        ),
     }
 }
 

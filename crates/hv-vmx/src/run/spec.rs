@@ -14,6 +14,7 @@ use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::entry::vm_entry_checks_pass;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
+use hv_spec::exit as model;
 use vstd::prelude::*;
 
 use super::{Exit, NotRun};
@@ -314,6 +315,31 @@ pub open spec fn kept(old: Vmcs, new: Vmcs) -> bool {
     &&& new.unchecked.cr4_read_shadow == old.unchecked.cr4_read_shadow
     &&& new.unchecked.tsc_offset == old.unchecked.tsc_offset
     &&& new.unchecked.xss_exiting == old.unchecked.xss_exiting
+}
+
+/// The length of the instruction that exit `raw` reports, which hv takes only up to 15 bytes, an
+/// instruction's longest (§30.2.5): 0 for a longer one.
+pub open spec fn length(raw: Exit) -> u8 {
+    if raw.instruction_length <= 15 {
+        raw.instruction_length as u8
+    } else {
+        0
+    }
+}
+
+/// hv-spec's exit report `m` (`exit::ExitInfo`) is one that exit `raw` reports: its basic exit
+/// reason, the exit's information fields, and its instruction length up to 15 bytes (`length`).
+/// `run` doesn't read the VM-exit instruction information, so `m` has any.
+pub open spec fn reported(raw: Exit, m: model::ExitInfo) -> bool {
+    &&& m.reason == (raw.reason & 0xffff) as nat
+    &&& m.qualification == raw.qualification as nat
+    &&& m.instruction_length == length(raw) as nat
+    &&& m.interruption_info == raw.interruption_info as nat
+    &&& m.interruption_error_code == raw.interruption_error_code as nat
+    &&& m.idt_vectoring_info == raw.idt_vectoring_info as nat
+    &&& m.idt_vectoring_error_code == raw.idt_vectoring_error_code as nat
+    &&& m.guest_physical_address == raw.guest_physical as nat
+    &&& m.guest_linear_address == raw.guest_linear as nat
 }
 
 } // verus!
