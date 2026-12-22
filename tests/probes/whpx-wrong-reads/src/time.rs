@@ -10,8 +10,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::serial::{inb, outb};
 
-/// TSC ticks per millisecond.
-static KHZ: AtomicU64 = AtomicU64::new(1);
+/// TSC ticks per millisecond: a guess, for a report during the boot, until `calibrate` counts them.
+static KHZ: AtomicU64 = AtomicU64::new(1_000_000);
 
 pub fn rdtsc() -> u64 {
     let (low, high): (u32, u32);
@@ -47,7 +47,9 @@ pub fn ms(ms: u64) -> u64 {
     ms * KHZ.load(Ordering::Relaxed)
 }
 
-/// Spins for `ticks` TSC ticks.
+/// Spins for `ticks` TSC ticks. It's inlined, as the re-reads of a wrong word wait with it, and its
+/// own page may be the one that reads wrong.
+#[inline(always)]
 pub fn wait(ticks: u64) {
     let end = rdtsc() + ticks;
     while rdtsc() < end {

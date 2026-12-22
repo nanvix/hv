@@ -4,7 +4,7 @@
 //! The root's view of the ACPI tables.
 use super::fadt::spec::targets;
 use super::madt::spec::{filtered, is_copy};
-use super::{APIC_ID_LIMIT, AcpiMemory, COPIES, RootView};
+use super::{APIC_ID_LIMIT, AcpiMemory, Added, COPIES, RootView};
 use crate::bytes::spec::{spec_u32, spec_u64};
 use crate::rsdp::spec::{spec_rsdp, valid_rsdp};
 use crate::rsdp::{Rsdp, V2_LEN};
@@ -62,6 +62,44 @@ pub open spec fn hidden(signature: Seq<u8>) -> bool {
     signature == crate::dmar::SIGNATURE@ || signature == crate::ivrs::SIGNATURE@
 }
 
+/// Whether the root's copy of a root table drops the entries of the tables with this signature:
+/// those that the root doesn't see, and the firmware's MCFG if the view adds hv-ctl's tables, whose
+/// MCFG takes its place.
+pub open spec fn dropped(signature: Seq<u8>, added: Option<Added>) -> bool {
+    hidden(signature) || (added is Some && signature == crate::mcfg::SIGNATURE@)
+}
+
+/// The addresses of the tables that the view adds for hv-ctl, if any: its MCFG, then its SSDT.
+pub open spec fn added_addresses(added: Option<Added>) -> Seq<u64> {
+    match added {
+        Some(a) => seq![a.mcfg, a.ssdt],
+        None => seq![],
+    }
+}
+
+/// The root table entries that hold the addresses of the tables that the view adds for hv-ctl.
+pub open spec fn added_entries(added: Option<Added>, wide: bool) -> Seq<u8> {
+    match added {
+        Some(a) => encoded(a.mcfg, wide) + encoded(a.ssdt, wide),
+        None => seq![],
+    }
+}
+
+/// How many bytes the root's copy of a root table `wide` may take beyond the firmware's: room for
+/// the entries of the tables that the view adds for hv-ctl.
+pub open spec fn extra(added: Option<Added>, wide: bool) -> int {
+    if added is Some {
+        2 * width(wide)
+    } else {
+        0
+    }
+}
+
+/// An RSDT's 32-bit entries can hold the addresses of the tables that the view adds for hv-ctl.
+pub open spec fn added_fit(added: Option<Added>, wide: bool) -> bool {
+    !wide ==> (added matches Some(a) ==> a.mcfg <= u32::MAX && a.ssdt <= u32::MAX)
+}
+
 /// The table at `address` is valid, and so are the tables that it points at if it's an FADT.
 pub open spec fn valid<M: AcpiMemory>(mem: &M, address: u64) -> bool {
     table(mem, address) matches Some(t) && (t.subrange(0, 4) == crate::fadt::SIGNATURE@ ==> targets(
@@ -115,17 +153,22 @@ pub open spec fn encoded(address: u64, wide: bool) -> Seq<u8> {
 }
 
 /// The entries that the root's copy of the root table `t` has for the entries of `t` from `pos` on:
-/// none for a table that the root doesn't see, `madt` for the MADT, and the same entry for any
-/// other table.
-pub open spec fn kept<M: AcpiMemory>(mem: &M, madt: u64, t: Seq<u8>, pos: int, wide: bool) -> Seq<
-    u8,
->
+/// none for a table that it drops, `madt` for the MADT, and the same entry for any other table;
+/// then those of the tables that the view adds for hv-ctl.
+pub open spec fn kept<M: AcpiMemory>(
+    mem: &M,
+    madt: u64,
+    added: Option<Added>,
+    t: Seq<u8>,
+    pos: int,
+    wide: bool,
+) -> Seq<u8>
     decreases t.len() - pos,
 {
     if 0 <= pos && pos + width(wide) <= t.len() {
         let signature = signature(mem, entry_at(t, pos, wide));
-        let rest = kept(mem, madt, t, pos + width(wide), wide);
-        if hidden(signature) {
+        let rest = kept(mem, madt, added, t, pos + width(wide), wide);
+        if dropped(signature, added) {
             rest
         } else if signature == crate::madt::SIGNATURE@ {
             encoded(madt, wide) + rest
@@ -133,7 +176,7 @@ pub open spec fn kept<M: AcpiMemory>(mem: &M, madt: u64, t: Seq<u8>, pos: int, w
             t.subrange(pos, pos + width(wide)) + rest
         }
     } else {
-        seq![]
+        added_entries(added, wide)
     }
 }
 
@@ -142,11 +185,12 @@ pub open spec fn kept<M: AcpiMemory>(mem: &M, madt: u64, t: Seq<u8>, pos: int, w
 pub open spec fn is_root_copy<M: AcpiMemory>(
     mem: &M,
     madt: u64,
+    added: Option<Added>,
     t: Seq<u8>,
     wide: bool,
     c: Seq<u8>,
 ) -> bool {
-    let entries = kept(mem, madt, t, HEADER_LEN as int, wide);
+    let entries = kept(mem, madt, added, t, HEADER_LEN as int, wide);
     &&& c.len() == HEADER_LEN + entries.len()
     &&& c.subrange(0, 4) == t.subrange(0, 4)
     &&& spec_u32(c, 4) == c.len()
@@ -157,17 +201,22 @@ pub open spec fn is_root_copy<M: AcpiMemory>(
 }
 
 /// The addresses that the root's copy of a root table lists for the addresses `es` that the
-/// firmware's lists: none for a table that the root doesn't see, `madt` for the MADT, and the same
-/// address for any other table.
-pub open spec fn root_entries<M: AcpiMemory>(mem: &M, madt: u64, es: Seq<u64>) -> Seq<u64>
+/// firmware's lists: none for a table that it drops, `madt` for the MADT, and the same address for
+/// any other table; then those of the tables that the view adds for hv-ctl.
+pub open spec fn root_entries<M: AcpiMemory>(
+    mem: &M,
+    madt: u64,
+    added: Option<Added>,
+    es: Seq<u64>,
+) -> Seq<u64>
     decreases es.len(),
 {
     if es.len() == 0 {
-        seq![]
+        added_addresses(added)
     } else {
         let signature = signature(mem, es[0]);
-        let rest = root_entries(mem, madt, es.drop_first());
-        if hidden(signature) {
+        let rest = root_entries(mem, madt, added, es.drop_first());
+        if dropped(signature, added) {
             rest
         } else if signature == crate::madt::SIGNATURE@ {
             seq![madt] + rest
@@ -177,13 +226,21 @@ pub open spec fn root_entries<M: AcpiMemory>(mem: &M, madt: u64, es: Seq<u64>) -
     }
 }
 
-/// Every address in `addresses` is `madt`, or holds a valid table that the root sees and that isn't
-/// a MADT.
-pub open spec fn resolves<M: AcpiMemory>(mem: &M, madt: u64, addresses: Seq<u64>) -> bool {
+/// Every address in `addresses` is `madt`, or that of a table that the view adds for hv-ctl, or
+/// holds a valid table that the root's copy keeps and that isn't a MADT.
+pub open spec fn resolves<M: AcpiMemory>(
+    mem: &M,
+    madt: u64,
+    added: Option<Added>,
+    addresses: Seq<u64>,
+) -> bool {
     forall|i: int|
-        0 <= i < addresses.len() ==> #[trigger] addresses[i] == madt || (valid(mem, addresses[i])
-            && !hidden(signature(mem, addresses[i])) && signature(mem, addresses[i])
-            != crate::madt::SIGNATURE@)
+        0 <= i < addresses.len() ==> #[trigger] addresses[i] == madt || added_addresses(
+            added,
+        ).contains(addresses[i]) || (valid(mem, addresses[i]) && !dropped(
+            signature(mem, addresses[i]),
+            added,
+        ) && signature(mem, addresses[i]) != crate::madt::SIGNATURE@)
 }
 
 /// The root table `c` lists the root's entries for the addresses that the root table `t` lists,
@@ -191,13 +248,14 @@ pub open spec fn resolves<M: AcpiMemory>(mem: &M, madt: u64, addresses: Seq<u64>
 pub open spec fn lists<M: AcpiMemory>(
     mem: &M,
     madt: u64,
+    added: Option<Added>,
     t: Seq<u8>,
     wide: bool,
     c: Seq<u8>,
 ) -> bool {
     let entries = listed(c, HEADER_LEN as int, wide);
-    &&& entries == root_entries(mem, madt, listed(t, HEADER_LEN as int, wide))
-    &&& resolves(mem, madt, entries)
+    &&& entries == root_entries(mem, madt, added, listed(t, HEADER_LEN as int, wide))
+    &&& resolves(mem, madt, added, entries)
 }
 
 /// The first of the tables at `addresses` that has `signature`, if every table before it is valid.
@@ -290,10 +348,12 @@ pub open spec fn placed(out: Seq<u8>, base: u64, address: u64, len: int) -> bool
 }
 
 /// `out`, which lies at `base`, holds at `address` the root's copy of the root table at `root` (the
-/// XSDT if `wide`), with `madt` as the MADT copy's address, in its first `len` bytes.
+/// XSDT if `wide`), with `madt` as the MADT copy's address and the tables `added` for hv-ctl, in
+/// its first `len` bytes.
 pub open spec fn root_copied<M: AcpiMemory>(
     mem: &M,
     madt: u64,
+    added: Option<Added>,
     root: u64,
     wide: bool,
     out: Seq<u8>,
@@ -303,13 +363,8 @@ pub open spec fn root_copied<M: AcpiMemory>(
 ) -> bool {
     let c = copy_at(out, base, address);
     &&& placed(out, base, address, len)
-    &&& root_table(mem, root, wide) matches Some(t) && is_root_copy(mem, madt, t, wide, c) && lists(
-        mem,
-        madt,
-        t,
-        wide,
-        c,
-    )
+    &&& root_table(mem, root, wide) matches Some(t) && is_root_copy(mem, madt, added, t, wide, c)
+        && lists(mem, madt, added, t, wide, c)
 }
 
 /// Device interrupts can reach every root vCPU in `apic_ids` without interrupt remapping.
@@ -361,7 +416,17 @@ pub open spec fn is_view<M: AcpiMemory>(
             &&& if xsdt_of(firmware) == 0 {
                 view.xsdt == 0
             } else {
-                root_copied(mem, view.madt, xsdt_of(firmware), true, out, base, view.xsdt, len)
+                root_copied(
+                    mem,
+                    view.madt,
+                    None,
+                    xsdt_of(firmware),
+                    true,
+                    out,
+                    base,
+                    view.xsdt,
+                    len,
+                )
             }
             &&& if firmware.rsdt_address == 0 {
                 view.rsdt == 0
@@ -369,6 +434,7 @@ pub open spec fn is_view<M: AcpiMemory>(
                 root_copied(
                     mem,
                     view.madt,
+                    None,
                     firmware.rsdt_address as u64,
                     false,
                     out,
