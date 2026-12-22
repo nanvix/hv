@@ -251,8 +251,9 @@ that stays unproven; see each path's "Nothing checks".
   (`switch::stage_b::early::lemma_late_b`, #2231). An entry that the gate held back, or that the entry checks refused,
   leaves the VP the same way: its injection comes back as interrupted and waits in the record as the delivery to
   redo, with the same PIC mark, and the entry changed only the block's plan and TSC offset, which the model doesn't
-  read (`child::enter_run`, `child::requeue`, `child::replanned`, #2231). A stage A VP's entry that ran nothing has
-  no such tie yet (#2783). The dispatch's
+  read (`child::enter_run`, `child::requeue`, `child::replanned`, #2231). A stage A VP's entry that ran nothing
+  leaves its record as `Yield` leaves the VP right after the plan's `Inject`, from T5's links in the glue
+  (`child::Late::ok_a`, `switch::unplanned::lemma_late_a`, #2783). The dispatch's
   reads as it returns, of the TPR's class, which the VP's record takes for the register page and the exit message
   (hv-vp's `apic::regs::cr8`), and of the deadline, are holds that only read. The read of the TPR's class comes after
   the dispatch's holds of the side before it, its latch hold and its run's, by proof: the run leaves the last entry of
@@ -383,8 +384,8 @@ that stays unproven; see each path's "Nothing checks".
      reads as the step's input, which the model leaves free;
   4. the exit that returns the CPU to the root, with the exit message.
 
-  Its T7 refinement is on main (#2231): every return of the run is the model's step, but a stage A VP's after an
-  entry that ran nothing (#2783), given five premises, each with its issue under #2033, which the paragraph below
+  Its T7 refinement is on main (#2231): every return of the run is the model's step, a stage A VP's after an entry
+  that ran nothing included (#2783), given five premises, each with its issue under #2033, which the paragraph below
   names where it takes them: the registers of the exits that hv serves itself (#2232), the backends' report of a
   delivery that an exit cut short (#2770), the registers of the exits that take steps of their own and CPUID's glue
   (#2774), the other CPUs' steps during a child's flush (#2775), and the registers that a stage B VP's vLAPIC access
@@ -849,8 +850,7 @@ Nothing checks:
   on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the backends' report of a
   delivery that an exit cut short (#2770), the registers of the exits that take steps of their own and CPUID's glue
   (#2774), the other CPUs' steps during a child's flush (#2775), and the registers that a stage B VP's vLAPIC access
-  completes (#2784); and a stage A VP's return after an entry that ran nothing, which the refinement doesn't cover
-  yet (#2783).
+  completes (#2784).
 
 ## Hypercall entry
 

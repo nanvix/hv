@@ -8,18 +8,30 @@
 //! INIT or SIPI (`child::plan_b`). It then leaves the record and the run page's PIC vector as its
 //! iteration found them: as the run's start, or the last exit's handling, left them. So the record
 //! holds the VP as the yield leaves it: its view in stage A (`lemma_unplanned_a`), and in stage B
-//! its model with that APIC side and vector (`lemma_unplanned_b`), its PIC mark included.
+//! its model with that APIC side and vector (`lemma_unplanned_b`), its PIC mark included. A stage A
+//! VP's run that ends at an entry that ran nothing, refused or gated, leaves its record as the yield
+//! leaves the VP right after the injection of what the plan took fresh (`lemma_late_a`), as a
+//! stage B VP's does (`stage_b::early::lemma_late_b`).
 
 use vstd::prelude::*;
 
-use hv_spec::exit::{Exit, ExitInfo as Report, exit, to_root};
+use hv_spec::exit::{Exit, ExitInfo as Report, exit, inject, to_root};
 use hv_spec::prim::{CpuId, ROOT};
-use hv_spec::state::{RunState, State, Vp};
+use hv_spec::state::{Event, RunState, State, Vp};
 use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
+use hv_virt::event::proofs::lemma_plan_injects_first;
+use hv_virt::event::spec::{after_inject, without_pic};
 
 use crate::apic::history::LocalView;
+use crate::apic::plan::spec::fresh;
+use crate::child::{Late, replanned};
+use crate::directory::events::spec::vectors;
 use crate::record::Record;
+use crate::switch::stage_b::inject::lemma_queued;
 use crate::switch::stage_b::side::models;
+use crate::vps::regs::proofs::lemma_origin_pic;
+use crate::vps::regs::spec::held;
 
 verus! {
 
@@ -75,6 +87,95 @@ pub proof fn lemma_unplanned_b<B: ControlBlock>(
     let v = s.running(cpu);
     let u = to_root(s, cpu, Exit::Yield, m);
     assert(u.vp(v) == Vp { run: RunState::Idle, window: false, ..s.vp(v) });
+}
+
+/// Records that differ only in a control block whose guest took another plan and TSC offset
+/// (`child::replanned`), and in their PIC mark, hold the same stage A VP: the VP's view reads none
+/// of those (`vps::regs::spec::origin`).
+proof fn lemma_replanned_view_a<B: ControlBlock>(a: Record<B>, b: Record<B>, events: Set<Event>)
+    requires
+        !a.apic,
+        b == (Record { block: b.block, redo_pic: b.redo_pic, ..a }),
+        replanned(a.block.guest(), b.block.guest()),
+    ensures
+        b.view(events) == a.view(events),
+{
+    reveal(replanned);
+    lemma_origin_pic(a);
+    lemma_origin_pic(b);
+    assert(held(b, a.limits.features) =~= held(a, a.limits.features));
+}
+
+/// A stage A VP's run that ends before the entry that it planned ran anything, refused or gated,
+/// as `late` says (`child::Late::ok_a`), from a state `s` whose VP on CPU `cpu` the model holds as
+/// the planned record's view, whatever its run state and window request, is hv-spec's
+/// `Exit::Yield`, with any report `info`, right after the injection of the event `e` that the plan
+/// took fresh (hv-virt's `lemma_plan_injects_first`), or after nothing for a redelivery or a plan
+/// that took nothing. The fresh injection rests on the links of T5's stage A plan: the snapshot
+/// that the plan read was quiet, the slot's ghost events are the model VP's pending events, and
+/// none of them is the PIC's. The record that the run leaves holds the VP as the yield leaves it,
+/// its view: the event waits as the delivery to redo, as hv-spec's `exit::injected` queues it
+/// (`stage_b::inject::lemma_queued`).
+pub proof fn lemma_late_a<B: ControlBlock>(s: State, cpu: CpuId, late: Late<B>, info: Report) -> (e:
+    Event)
+    requires
+        late.ok_a(),
+        s.cpus.contains_key(cpu),
+        s.running(cpu).partition != ROOT,
+        !s.partitions[s.running(cpu).partition].apic,
+        ({
+            let (vp, a) = (s.vp(s.running(cpu)), late.planned_a);
+            &&& vp == Vp { run: vp.run, window: vp.window, ..a.rec.view(vp.events) }
+            &&& vp.events == a.words.events
+            &&& a.quiet
+            &&& without_pic(vp.events)
+        }),
+    ensures
+        ({
+            let (v, a) = (s.running(cpu), late.planned_a);
+            let t = if fresh(a.redo, a.inject) is Some {
+                after_inject(s, cpu, e)
+            } else {
+                s
+            };
+            &&& fresh(a.redo, a.inject) is Some ==> inject(s, t, cpu, e)
+            &&& exit(t, to_root(t, cpu, Exit::Yield, info), cpu, Exit::Yield, info)
+            &&& to_root(t, cpu, Exit::Yield, info).vp(v) == late.rec.view(t.vp(v).events)
+        }),
+{
+    reveal(Late::ok_a);
+    let a = late.planned_a;
+    let (v, rec, f) = (s.running(cpu), a.rec, a.rec.limits.features);
+    let e = lemma_plan_injects_first(
+        s,
+        cpu,
+        a.nmi,
+        vectors(a.words.words),
+        a.interrupt,
+        a.state,
+        a.debug,
+    );
+    let t = if fresh(a.redo, a.inject) is Some {
+        after_inject(s, cpu, e)
+    } else {
+        s
+    };
+    // The record as the plan left it, before an entry that ran nothing took its block and PIC mark.
+    let planned = match fresh(a.redo, a.inject) {
+        Some(i) => Record { redo: Some(i), redo_pic: false, ..rec },
+        None => rec,
+    };
+    lemma_replanned_view_a(planned, late.rec, t.vp(v).events);
+    if let Some(i) = fresh(a.redo, a.inject) {
+        if let Injection::Interrupt { vector } = i {
+            assert(vectors(a.words.words).contains(vector as nat));
+        }
+        lemma_queued(rec, f, i, e);
+        let z = t.vp(v);
+        assert(z == Vp { run: z.run, window: z.window, ..planned.view(z.events) });
+    }
+    lemma_unplanned_a(t, cpu, late.rec, info);
+    e
 }
 
 } // verus!
