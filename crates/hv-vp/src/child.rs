@@ -736,7 +736,8 @@ impl<B> Exited<B> {
     /// The run changed only the record's delivery to redo, to the one that the exit cut short, or
     /// else the held one (`spec_keep`), and its PIC mark. So the record holds the VP as hv-spec's
     /// `exit::to_root` leaves it from the registers that the VP ran to the exit with
-    /// (`switch::exited::lemma_exited_b`). Opaque, as `Late::ok` is, for `run`'s query (#2602).
+    /// (`switch::exited::lemma_exited_b`). Opaque, as `Late::ok` is, for the query that states it,
+    /// `finish_exit`'s (#2602).
     #[verifier::opaque]
     pub open spec fn ok(self) -> bool {
         self.rec == Record {
@@ -758,8 +759,8 @@ pub proof fn exited<B: ControlBlock>(exited: Exited<B>)
 }
 
 /// `handle_exit` forwarded an exit (`forwarded`): it changed only the record's delivery to redo,
-/// from `ran` to `rec` (`spec_keep`). Opaque, so that `run`'s loop doesn't reason about records'
-/// fields (#2602).
+/// from `ran` to `rec` (`spec_keep`). Opaque, so that `finish_exit`'s query doesn't reason about
+/// records' fields (#2602).
 #[verifier::opaque]
 pub open spec fn redone<B>(
     ran: Record<B>,
@@ -2732,8 +2733,8 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info
 /// reads (`halt_exit`), and `served` the registers of a VMCALL that hv serves (`fast::served`):
 /// hv handles the exit itself and the VP runs again (None), or the run stops, for the reason that
 /// it returns, and with whether hv handled this exit itself first. It keeps a ready block ready,
-/// so `run`'s loop sees only these ensures of each exit's handling, and `last` takes the last entry
-/// of the handling's holds of a stage B VP's APIC side, if it holds the side.
+/// so its caller, `finish_exit`, sees only these ensures of each exit's handling, and `last` takes
+/// the last entry of the handling's holds of a stage B VP's APIC side, if it holds the side.
 #[allow(clippy::too_many_arguments, reason = "the exit, its route, and the run's deliveries")]
 #[verifier::spinoff_prover]
 fn handle_exit<P: Processor, H: Host<P::Block>>(
@@ -2970,6 +2971,81 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             _ => Some((Stop::Exit(info), false)),
         }
     }
+}
+
+/// Handles exit `info` as `handle_exit` does, with its result, and then settles the run's PIC
+/// vectors `pic`, which it returns: a vector that the handling displaced goes back to the run page
+/// (`Pic::handled`), and the record's PIC mark follows. If the run then returns the CPU to the root
+/// after an exit that it forwards, it states what the run left of the VP, for the proofs
+/// (`exited`). Its own function, so that `run`'s loop, whose proof it made too costly, doesn't see
+/// what a forwarded exit leaves of the record (`redone`).
+#[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the run's PIC vectors")]
+#[verifier::spinoff_prover]
+fn finish_exit<P: Processor, H: Host<P::Block>>(
+    cpu: &mut P,
+    rec: &mut Record<P::Block>,
+    host: &mut H,
+    bus: &HeldBus<'_, '_, Record<P::Block>, H::Memory, H::Kicks>,
+    info: ExitInfo,
+    disposition: Disposition,
+    held: Option<Injection>,
+    pic: Pic,
+    served: Option<CallRegs>,
+    wake: &mut Option<WakeSet>,
+    last: &mut Tracked<Option<LocalHistory::history>>,
+) -> (r: (Option<(Stop, bool)>, Pic))
+    requires
+        old(rec).wf(),
+        info.wf(),
+        pic.wf(),
+        *old(wake) == None,
+        served matches Some(c) ==> fast::of_vmcall(c, old(rec).block.guest()),
+        bus.of_side(old(last)@),
+    ensures
+        *final(wake) != None ==> r.0 == Some((Stop::Interrupted, true)),
+        *final(wake) matches Some(w) ==> bits(w).contains(true),
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(cpu).cpu() == old(cpu).cpu(),
+        final(cpu).caps() == old(cpu).caps(),
+        final(cpu).current() == old(cpu).current(),
+        ready(old(rec).block, old(cpu).caps()) ==> ready(final(rec).block, old(cpu).caps()),
+        final(rec).limits == old(rec).limits,
+        xcr0_ok(old(rec).xcr0, old(rec).limits.features) ==> xcr0_ok(
+            final(rec).xcr0,
+            old(rec).limits.features,
+        ),
+        bus.of_side(final(last)@),
+        r.1.wf(),
+        r.1.carried == spec_pic_of(final(rec).redo, final(rec).redo_pic),
+{
+    let ghost ran = *rec;
+    let r = handle_exit(
+        cpu,
+        rec,
+        host,
+        bus,
+        info,
+        disposition,
+        held,
+        pic.carried,
+        pic.left,
+        served,
+        wake,
+        last,
+    );
+    let ghost handled = *rec;
+    let pic = pic.handled(held, info.interrupted, rec.redo);
+    rec.redo_pic = pic.carried.is_some();
+    proof {
+        if forwarded(disposition, info.exit) && r is Some {
+            lemma_redone(ran, handled, *rec, info, held);
+            exited(Exited { ran, rec: *rec, info, held });
+        }
+    }
+    (r, pic)
 }
 
 /// Enters the VP whose control block is `block` on `cpu`, where the block is current, as each
@@ -3285,8 +3361,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             rec.apic,
         );
         let mut wake = None;
-        let ghost ran = *rec;
-        let r = handle_exit(
+        let (r, settled_pic) = finish_exit(
             cpu,
             rec,
             host,
@@ -3294,22 +3369,12 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             info,
             disposition,
             held,
-            pic.carried,
-            pic.left,
+            pic,
             served,
             &mut wake,
             last,
         );
-        // A PIC's vector that the handling displaced goes back to the run page.
-        let ghost handled_rec = *rec;
-        pic = pic.handled(held, info.interrupted, rec.redo);
-        rec.redo_pic = pic.carried.is_some();
-        proof {
-            if forwarded(disposition, info.exit) && r is Some {
-                lemma_redone(ran, handled_rec, *rec, info, held);
-                exited(Exited { ran, rec: *rec, info, held });
-            }
-        }
+        pic = settled_pic;
         if let Some((stop, counted)) = r {
             return (
                 stop,
