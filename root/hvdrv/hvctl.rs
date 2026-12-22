@@ -198,7 +198,8 @@ fn aim(pdev: &pci::Device<Core>, k: u32) -> Result {
     Ok(())
 }
 
-/// hv-ctl's memory decoding and bus mastering. Dropping disables the device, which turns bus mastering\n/// off; Linux leaves memory decoding on.
+/// hv-ctl's memory decoding and bus mastering. Dropping disables the device, which turns bus mastering
+/// off; Linux leaves memory decoding on.
 struct Enabled(ARef<pci::Device>);
 
 impl Enabled {
