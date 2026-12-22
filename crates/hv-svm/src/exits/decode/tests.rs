@@ -87,7 +87,7 @@ fn a_debug_exception_reports_the_conditions_that_dr6_already_holds() {
 #[test]
 fn a_nested_page_fault_reports_its_access() {
     let fault = |info1| decode(VMEXIT_NPF, info1, 0x12_3000, 0);
-    let access = |read, write, execute| {
+    let access = |read, write, execute, final_translation| {
         Decoded::Exit(Exit::NestedFault {
             gpa: 0x12_3000,
             access: Rights {
@@ -96,13 +96,17 @@ fn a_nested_page_fault_reports_its_access() {
                 execute,
             },
             linear: None,
+            final_translation,
         })
     };
     // A read of a page that isn't present, a write, and an instruction fetch, each of a final
-    // guest-physical address.
-    assert_eq!(fault(0x1_0000_0004), access(true, false, false));
-    assert_eq!(fault(0x1_0000_0007), access(false, true, false));
-    assert_eq!(fault(0x1_0000_0015), access(false, false, true));
+    // guest-physical address (bit 32).
+    assert_eq!(fault(0x1_0000_0004), access(true, false, false, true));
+    assert_eq!(fault(0x1_0000_0007), access(false, true, false, true));
+    assert_eq!(fault(0x1_0000_0015), access(false, false, true, true));
+    // A guest page-table entry's read and its accessed-bit write, during the guest's walk (bit 33).
+    assert_eq!(fault(0x2_0000_0004), access(true, false, false, false));
+    assert_eq!(fault(0x2_0000_0007), access(false, true, false, false));
     // An entry that sets a reserved bit.
     assert_eq!(
         fault(0x2_0000_000d),

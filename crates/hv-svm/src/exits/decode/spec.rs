@@ -66,7 +66,8 @@ pub open spec fn exception(vector: u64, info1: u64, info2: u64, dr6: u64) -> Dec
 /// The exit of a nested page fault with EXITINFO1 `info1` at guest-physical address `gpa`
 /// (§15.25.7, hv-hwspec's `npt::npf_exit_info1`): a malformed table where an entry sets a reserved
 /// bit (RSV), and otherwise a fault of a write (RW), an instruction fetch (ID), or a read. NPF
-/// reports no guest-linear address.
+/// reports no guest-linear address. Bit 32 says that the fault hit the access's final
+/// guest-physical address, and bit 33 that it hit a guest page table's, during the guest's walk.
 pub open spec fn nested_fault(info1: u64, gpa: u64) -> Decoded {
     if info1 & 8 != 0 {
         Decoded::Exit(Exit::NestedMisconfig { gpa })
@@ -77,6 +78,7 @@ pub open spec fn nested_fault(info1: u64, gpa: u64) -> Decoded {
                 gpa,
                 access: Rights { read: !write && !execute, write, execute },
                 linear: None,
+                final_translation: info1 & 0x1_0000_0000 != 0,
             },
         )
     }

@@ -101,7 +101,8 @@ fn nested_fault(info1: u64, gpa: u64) -> (d: Decoded)
     } else {
         let (write, execute) = (info1 & 2 != 0, info1 & 0x10 != 0);
         let access = Rights { read: !write && !execute, write, execute };
-        Decoded::Exit(Exit::NestedFault { gpa, access, linear: None })
+        let final_translation = info1 & 0x1_0000_0000 != 0;
+        Decoded::Exit(Exit::NestedFault { gpa, access, linear: None, final_translation })
     }
 }
 
