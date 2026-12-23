@@ -418,7 +418,7 @@ the two SVM scenarios on its five AMD jobs, and the other three on its one Intel
 was as clean from 2026-12-07 on, stays non-blocking: in that nightly, on a 6975P-C runner, the first there with
 OpenVMM's release 14, its child was up only after 436 s, against 77 to 136 s on that model before, and logged an RCU
 stall (#2715). That child ran in stage A, as `child-linux-smp-stagea`'s does now, which stays non-blocking for the same
-reason: in the nightly of 2026-12-23, its child was up after 121, 148, and 392 s on three 6975P-C runners.
+reason: in the nightly of 2026-12-23, its child was up after 112, 133, and 381 s on three 6975P-C runners.
 `smp-smoke-smt-on` has blocked since 2026-12-23 (#2734). Its first clean day on `main` was 2026-12-22,
 when that day's nightly, the lane's first run on `main` since it joined, passed it on both of its Intel jobs.
 `smp-smoke-smt-no-level`, `children-smt-on`, `svm-children-smt-on`, `svm-smt-split`, `hvctl-raise`, `child-events`,
