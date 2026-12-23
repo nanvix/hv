@@ -314,14 +314,17 @@ The refusals that real firmware may trip:
   FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
-- **A memory map with a range past 128 TiB (2^47),** whatever the range holds, a reserved one or MMIO included.
-  hvloader identity-maps memory up to the end of the map's highest range, which works only below 2^47: past that, it
-  doesn't start hv, and says `hvloader: physical memory ends above 128 TiB`. Processors with more address bits leave
-  firmware room for such a range, as AMD's EPYC 9004 and 9005 series do, which have 52. Where Intel's TME-MK takes
-  address bits, hv itself refuses a range past those that it leaves, with `hv refuses to start: the memory map's regions
-  are empty, unsorted, overlapping, or beyond the physical addresses, or those don't reach 4 GiB`, after a line such as
-  `frame table: the root's page tables map 46 of the CPU's 52 address bits`. Record the ranges and what they hold. hv will
-  do without those that hold no memory (#2963).
+- **Memory past the root's tables.** The root's EPT or NPT ends at 48 address bits at most, and lower where Intel's
+  TME-MK takes some of the processor's. hv's frame table ends there too. If the memory map lists memory past that end,
+  hv refuses to start: `frame table: memory at 0x…..0x… (Firmware(Persistent)) reaches past its end`, for example, then
+  `hv refuses to start: the memory map's regions are empty, …`. hvloader refuses memory, or a framebuffer, past 128 TiB
+  (2^47) before that: `hvloader: memory at 0x…..0x… ends above 128 TiB`, for example. hv leaves out what holds no memory
+  there, such as MMIO, which the root then can't reach, and logs it: `frame table: left out 0x…..0x… (Firmware(Mmio)),
+  which reaches past its end`. Processors with more than 48 bits leave firmware room for all of these, as AMD's EPYC
+  9004 and 9005 series do, which have 52.
+- **Many address bits without 1-GByte pages.** The root's EPT or NPT maps all that the frame table covers. In 2-MByte
+  pages, that takes 4 MiB of tables per TiB, or 1 GiB with 48 address bits, more than hv's boot pool has: `hv refuses to
+  start: the root's NPT: OutOfMemory`. No real processor that we know is like that, but a virtual one can be.
 - **AMD's memory encryption (SME or SME-MK).** hv runs no root with it on ([nested
   paging](architecture/svm-events-and-paging.md#nested-paging)), so turn it off in the firmware. The symptom is `root
   NPT: none, SVM lacks MemoryEncryptionOff`, then `no root to run`.
