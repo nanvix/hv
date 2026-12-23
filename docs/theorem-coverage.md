@@ -136,11 +136,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   ([across the theorems](#across-the-theorems)). Both bring-ups take the frame table, leave out exactly its frames of
   hv's below the bound, and keep that bound for the root's domain, in verified code (`boot::hv_runs`, #2336).
 - **Open.** hv-iommu's mapped frames are tied to the model's frame states by hv's root-domain adapters, which are
-  trusted wiring: VT-d's, on main since #678 (hypercall-core), and AMD-Vi's, since A8d (#2037). The boot inputs come from trusted wiring (hv-early,
-  vtd-iommu), which now only reads the raw fields: the memory map's descriptors in BootInfo, the DMAR's bytes, which
-  hv-acpi parses and hv-iommu takes (#1448), the IVRS's on AMD's platforms, which hv-acpi parses and hv-iommu takes
-  too (`ivrs::take`), and CPUID 80000008H:EAX, capped at the width of the root's EPT (#680) or NPT
-  (#2953) by the glue, plus the glue's call.
+  trusted wiring: VT-d's, on main since #678 (hypercall-core), and AMD-Vi's, since A8d (#2037). The boot inputs come
+  from trusted wiring (hv-early, vtd-iommu), which now only reads the raw fields: the memory map's descriptors in
+  BootInfo, of which hv-mm leaves out what reaches past the frame table's end and holds no memory (`platform::needed`,
+  #2972), the DMAR's bytes, which hv-acpi parses and hv-iommu takes (#1448), the IVRS's on AMD's platforms, which
+  hv-acpi parses and hv-iommu takes too (`ivrs::take`), and CPUID 80000008H:EAX, capped at the width of the root's EPT
+  (#680) or NPT (#2953) by the glue, plus the glue's call.
   hv checks the chipset's lock bits at boot, which keep the root from changing how memory decodes, and refuses a
   host bridge that its table doesn't list (T3).
 
