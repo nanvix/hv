@@ -90,8 +90,9 @@ env:
   #   APICs, whatever OpenVMM's default is: the time limit has no room for them either, and
   #   child-linux-smp and child-linux-hv1 test the same paths while stage A is the default. The AMD
   #   jobs run their SVM twins (#2052).
-  # child-events, whose two bare-metal children take OpenVMM's NMIs, one in each stage, joined
-  # non-blocking, and so did svm-child-events on the AMD jobs' list (#2805).
+  # child-events, whose two bare-metal children take OpenVMM's NMIs and level-triggered interrupts,
+  # one in each stage, joined non-blocking, and so did svm-child-events on the AMD jobs' list
+  # (#2805).
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-smp-hv1-stageb children-smt-on hvctl-raise child-events' }}
   # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
   # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144), and so does the

@@ -7,7 +7,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use crate::apic;
+use crate::{apic, button};
 
 /// How many x2APIC IDs the counters cover.
 const IDS: usize = 256;
@@ -22,6 +22,8 @@ struct Counters {
     in_handler: AtomicBool,
     /// Whether the next NMI sends this CPU another one, from the handler.
     resend: AtomicBool,
+    /// Whether the next NMI has a child's VMM send it another one, from the handler.
+    ask: AtomicBool,
 }
 
 static COUNTERS: [Counters; IDS] = [const {
@@ -31,6 +33,7 @@ static COUNTERS: [Counters; IDS] = [const {
         interrupted: AtomicU64::new(0),
         in_handler: AtomicBool::new(false),
         resend: AtomicBool::new(false),
+        ask: AtomicBool::new(false),
     }
 }; IDS];
 
@@ -53,6 +56,9 @@ pub fn handle(rip: u64, exiting: bool) -> &'static AtomicBool {
     if counters.resend.swap(false, Ordering::SeqCst) {
         // SAFETY: an NMI only runs this handler again. A failure shows as a missing NMI.
         let _ = unsafe { apic::send(id, apic::NMI) };
+    }
+    if counters.ask.swap(false, Ordering::SeqCst) {
+        button::nmi_first();
     }
     &counters.in_handler
 }
@@ -80,4 +86,10 @@ pub fn nested(id: u32) -> u32 {
 /// Makes the next NMI of the CPU with the x2APIC ID `id` send it another one, from the handler.
 pub fn resend(id: u32) {
     counters(id).resend.store(true, Ordering::SeqCst);
+}
+
+/// Makes the next NMI of the CPU with the x2APIC ID `id`, a child's VP, have the VMM send it another
+/// one, from the handler, which returns only once the VMM has.
+pub fn ask(id: u32) {
+    counters(id).ask.store(true, Ordering::SeqCst);
 }
