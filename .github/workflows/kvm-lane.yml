@@ -83,8 +83,9 @@ env:
   # child-linux-stageb, the minimal child in stage B without the HV#1 interface, stays out too, and a
   # dispatch can name it: its 25 minutes at its KVM timeout don't fit beside the list in an Intel
   # job's time limit (below). The AMD jobs run its twin, svm-child-linux-stageb (#2688).
-  # child-events, whose two bare-metal children take OpenVMM's NMIs, one in each stage, joined
-  # non-blocking, and so did svm-child-events on the AMD jobs' list (#2805).
+  # child-events, whose two bare-metal children take OpenVMM's NMIs and level-triggered interrupts,
+  # one in each stage, joined non-blocking, and so did svm-child-events on the AMD jobs' list
+  # (#2805).
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-hv1-stageb children-smt-on hvctl-raise child-events' }}
   # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
   # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144), and so does the

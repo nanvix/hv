@@ -107,7 +107,13 @@ sends it, and waits for it. The scenario's driver types the command there.
 
 The `vmm_nmi` case takes three NMIs (`nmi`): one in a loop that makes no exit, one halted with interrupts off, and one
 halted with interrupts on, with every other source of an interrupt masked. Each must come once, and must interrupt
-the loop, or the address after the HLT.
+the loop, or the address after the HLT. The handler of a fourth one asks for a fifth, which must wait for the
+handler's IRET.
+
+The `vmm_level` case takes the level-triggered interrupt of OpenVMM's ACPI power button (`shutdown --acpi`), with the
+APIC in x2APIC mode and then in xAPIC mode. The button holds its line high until the payload releases it, so each EOI
+that reaches OpenVMM's IOAPIC brings the next interrupt, and nothing else does. The payload takes three from one press,
+releases the button before the last EOI, after which no other one may come, and then takes one from another press.
 
 ## Command line
 

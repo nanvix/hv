@@ -345,8 +345,8 @@ The scenarios with `hv.toml`'s `smt` set (#2399) joined non-blocking with it: `s
 `smp-smoke-smt-no-level`, and `vmx-root-payloads-smt-on` the VMX list, `svm-root-payloads-smt-on` the SVM list,
 `children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list. `hvctl-raise`, whose hv raises
 each of hv-ctl's MSI-X entries for `hvdrv`'s vectors to deliver (#2613), joined the image list non-blocking.
-`child-events`, whose two bare-metal children take OpenVMM's NMIs, one in each stage (#2805), joined it non-blocking
-too, and `svm-child-events`, its twin under SVM, the AMD jobs' image list.
+`child-events`, whose two bare-metal children take OpenVMM's NMIs and level-triggered interrupts, one in each stage
+(#2805), joined it non-blocking too, and `svm-child-events`, its twin under SVM, the AMD jobs' image list.
 `svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
 2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
 on all six of its AMD jobs, 2026-12-07 for `child-tests-stick`, `child-restart`, and `svm-root-smoke`, and 2026-12-08

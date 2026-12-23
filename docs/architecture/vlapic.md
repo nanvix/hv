@@ -188,6 +188,7 @@ flowchart LR
 **EOIs to the VMM.** The vLAPIC broadcasts every EOI of a level-triggered vector, since it doesn't suppress EOI
 broadcasts. hv completes the guest's EOI write, then ends the dispatch with the TLFS's `X64_APIC_EOI` message, naming
 the VP and the vector. The VMM's IOAPIC takes it as OpenVMM's MSHV backend does. Edge-triggered EOIs stay in hv.
+`child-events` tests this under OpenVMM, with EOIs through the MSR and through the xAPIC page (#2805).
 
 **CPUID.** A stage B VP's table reports:
 - **TSC-deadline mode** (CPUID.01H:ECX[24]). It's the vLAPIC's own, so it's offered on every host, AMD hosts that
