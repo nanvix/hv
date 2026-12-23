@@ -424,8 +424,9 @@ SMT is off by default: partitions run on one hardware thread per core, and hv pa
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in (`smt` in
 `hv.toml`), and then isolation between siblings comes from Linux core scheduling, which is part of the root's
 configuration: `hvctl` starts each partition's VMM under a core-scheduling cookie of its own, which its VP threads
-inherit ([hvctl](../hvctl.md#core-scheduling)). These mitigations act on each thread, and aren't covered by the
-proofs; see the [threat model](../threat-model.md).
+inherit ([hvctl](../hvctl.md#core-scheduling)), and `hvdrv` runs a partition's VPs only under a cookie that no other
+partition has ([hvdrv](../hvdrv.md#the-devhv-interface)). These mitigations act on each thread, and aren't covered by
+the proofs; see the [threat model](../threat-model.md).
 
 ## VMCS migration
 
