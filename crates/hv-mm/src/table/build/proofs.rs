@@ -105,6 +105,51 @@ pub(super) proof fn lemma_described_reserved(regions: Seq<Region>, i: int, limit
     assert(described(regions, i + 1, limit) =~= described(regions, i, limit));
 }
 
+/// The first `n` regions describe the same table without the ones after them.
+pub(crate) proof fn lemma_described_take(regions: Seq<Region>, k: int, n: int, limit: nat)
+    requires
+        0 <= k <= n <= regions.len(),
+    ensures
+        described(regions.take(n), k, limit) == described(regions, k, limit),
+    decreases k,
+{
+    if k > 0 {
+        lemma_described_take(regions, k - 1, n, limit);
+        assert(regions.take(n)[k - 1] == regions[k - 1]);
+    }
+}
+
+/// Reserved regions from `n` on change nothing in the table that the regions before them describe,
+/// even where they reach past its end: the frames of theirs that it has are reserved there already,
+/// since the regions are sorted and disjoint.
+pub(crate) proof fn lemma_described_rest(regions: Seq<Region>, n: int, m: int, limit: nat)
+    requires
+        0 <= n <= m <= regions.len(),
+        forall|i: int, j: int|
+            #![trigger regions[i], regions[j]]
+            0 <= i < j < regions.len() ==> regions[i].end() <= regions[j].start,
+        forall|i: int| n <= i < m ==> (#[trigger] regions[i]).kind is Reserved,
+    ensures
+        described(regions, m, limit) == described(regions, n, limit),
+    decreases m,
+{
+    if n < m {
+        lemma_described_rest(regions, n, m - 1, limit);
+        let region = regions[m - 1];
+        let before = described(regions, m - 1, limit);
+        lemma_described_dom(regions, m - 1, limit);
+        assert forall|f: nat| region.start <= f < region.end() && f < limit implies before[f]
+            == FrameState::Reserved by {
+            assert forall|j: int| 0 <= j < m - 1 implies !#[trigger] regions[j].contains(f) by {
+                assert(regions[j].end() <= regions[m - 1].start);
+            }
+            lemma_described_outside(regions, m - 1, limit, f);
+        }
+        assert(region.kind is Reserved);
+        assert(described(regions, m, limit) =~= before);
+    }
+}
+
 /// Making the frames of range `n` of `ranges` hv's, where they're in the table, keeps the first
 /// `n` ranges hv's and adds range `n`.
 pub(super) proof fn lemma_hv_range_added(

@@ -98,7 +98,7 @@ proof fn lemma_bits(efer: u64, flags: u64, pending: u64)
 }
 
 /// CS.L, bit 13 of CS's attributes, is bit 125 of its TLFS value, where its fields fit.
-proof fn lemma_cs_long(base: u64, limit: u64, selector: u64, attributes: u64)
+pub(crate) proof fn lemma_cs_long(base: u64, limit: u64, selector: u64, attributes: u64)
     requires
         limit <= 0xffff_ffff,
         selector <= 0xffff,
