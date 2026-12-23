@@ -77,6 +77,7 @@ fn each_kind_counts_at_vmx_s_basic_reason_for_it() {
                 access: rights,
                 linear: None,
                 final_translation: true,
+                reserved: false,
             },
             48,
         ),

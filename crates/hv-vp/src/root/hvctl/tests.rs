@@ -80,6 +80,7 @@ fn fault(gpa: u64, access: Rights, final_translation: bool) -> Exit {
         access,
         linear: None,
         final_translation,
+        reserved: false,
     }
 }
 

@@ -1680,6 +1680,13 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// entry. The VP then just runs again.
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
 
+    /// An entry on the walk of `gpa` through the partition's nested tables sets a reserved bit, so
+    /// hv's own tables explain a fault that the processor reports with one (`Exit::NestedFault`'s
+    /// `reserved`), which hv's proofs rule out. If none does, the processor refuses `gpa` itself,
+    /// and the VMM takes the fault as one at an address that nothing maps, whatever the tables hold
+    /// there: the VP, run again, would only fault again.
+    fn malformed(&mut self, gpa: u64) -> bool;
+
     /// The partition's hypercall policy lists call code `code` (hv-spec's `Exit::FastCall`): hv
     /// serves the VP's VMCALL of it in the run (`fast::flush_call`), rather than its VMM. A
     /// policy lists only the four flush calls, and only where it uses fast path 1.
@@ -3679,8 +3686,10 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     host.nmi();
                     Some((Stop::Interrupted, false))
                 },
-                Exit::NestedFault { gpa, access, .. } => {
-                    if host.spurious(gpa, access) {
+                Exit::NestedFault { gpa, access, reserved, .. } => {
+                    if reserved && host.malformed(gpa) {
+                        Some((Stop::Reset, false))
+                    } else if !reserved && host.spurious(gpa, access) {
                         None
                     } else {
                         Some((Stop::Exit(info), false))
@@ -3788,7 +3797,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
     // A stage B VP's access to its xAPIC page, which hv serves if the vLAPIC claims the page.
     let page = if let (
         Disposition::ToRoot,
-        Exit::NestedFault { gpa, access, final_translation: true, .. },
+        Exit::NestedFault { gpa, access, final_translation: true, reserved: false, .. },
         true,
     ) = (disposition, info.exit, rec.apic) {
         page::page_exit(rec, host, bus, info, gpa, access, held, pic.carried, wake, last)
