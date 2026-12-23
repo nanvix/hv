@@ -423,9 +423,10 @@ reason: in the nightly of 2026-12-23, its child was up after 121, 148, and 392 s
 when that day's nightly, the lane's first run on `main` since it joined, passed it on both of its Intel jobs.
 `smp-smoke-smt-no-level`, `children-smt-on`, `svm-children-smt-on`, `svm-smt-split`, `hvctl-raise`, `child-events`,
 `svm-child-events`, `svm-child-linux-smp-stagea`, and `svm-child-linux-hv1-stagea` have blocked since 2026-12-23 too
-(#2734). That day's nightly, the lane's first run on `main` since what each of them runs last changed, passed them on
-every job of their vendor: three Xeon 6975P-C ones, and an EPYC 9V74 and two 9V45 ones, with no EPYC 7763. It was their
-first clean day on `main`, but for the first three, which the nightly of 2026-12-22 had passed on every such job.
+(#2734). That day's nightly was the first on `main` to run them since what each of them runs last changed, and passed
+them on every job of their vendor: three Xeon 6975P-C ones, and an EPYC 9V74 and two 9V45 ones, with no EPYC 7763. It
+was their first clean day on `main`, but for the first three, which the nightly of 2026-12-22 had passed on every such
+job.
 The lane's `svm-child-smoke`, which stayed non-blocking for #2130 until that issue closed on 2026-12-22,
 `vmx-root-payloads-smt-on`, and `svm-root-payloads-smt-on` wait for a run on `main` with their guests as they are now:
 those last changed on 2026-12-23, after that day's nightly had started (#2734).
