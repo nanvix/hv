@@ -3,9 +3,10 @@
 
 //! The CPUs that hv started (docs/architecture/boot.md, "Starting hv's CPUs"). Every CPU that runs
 //! a root vCPU must come online, or hv refuses to start: the root's MADT lists it, but it would
-//! never run its vCPU, so the root's INIT and SIPI to it would start nothing. An SMT sibling runs
-//! no root vCPU, and parks in hv whether it came online or not, so it may stay offline.
-//! `offline_root` decides that, once the bootstrap processor has started the APs.
+//! never run its vCPU, so the root's INIT and SIPI to it would start nothing. With SMT off, an SMT
+//! sibling runs no root vCPU, and parks in hv whether it came online or not, so it may stay
+//! offline; with SMT on, it runs one, so it may not. `offline_root` decides that, once the
+//! bootstrap processor has started the APs.
 
 use vstd::prelude::*;
 
@@ -18,7 +19,7 @@ verus! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Started {
     /// Whether it runs a root vCPU: it's the bootstrap processor, or the first thread of another
-    /// core.
+    /// core, or, with SMT on, any CPU.
     pub root: bool,
     /// Whether it came online.
     pub online: bool,

@@ -3,8 +3,9 @@
 
 //! The memory of hv's VT-d tables: root and context tables, second-stage tables, and
 //! invalidation queues, in frames that hv reaches through a mapping of physical memory. A unit
-//! that doesn't snoop its table walks (ECAP_REG.C = 0, as on QEMU) reads memory past the CPU
-//! caches, so the memory writes each changed line back from them.
+//! that reports that it doesn't snoop its table walks (ECAP_REG.C = 0) may read memory past the CPU
+//! caches, so the memory writes each changed line back from them. QEMU's unit reports that too, but
+//! it's emulated, and reads through the host's caches.
 
 use hv_paging::mem::TableMem;
 use vstd::prelude::*;
@@ -82,8 +83,9 @@ impl TableMem for VtdMem {
             // it from the CPU caches. Intel's processors order it with later writes (SDM Vol.
             // 2A), so the line reaches memory before hv's next register write tells a unit to
             // look. AMD's don't order it with writes to other lines (APM Vol. 3), but AMD's
-            // IOMMUs read hv's tables and command buffers coherently, so they don't need the
-            // flush (docs/TRUSTED.md).
+            // IOMMUs read hv's tables and command buffers coherently, and so do VT-d units there,
+            // which hv assumes are emulated on any processor that isn't Intel's, so none of them
+            // needs the flush (docs/TRUSTED.md).
             unsafe { hv_intrinsics::cpu::clflush(slot as u64) };
         }
     }
