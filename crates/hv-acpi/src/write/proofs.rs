@@ -6,7 +6,7 @@ use super::spec::{le16, le32, le64, same_outside};
 use crate::bytes::proofs::lemma_u32_at;
 use crate::bytes::spec::{spec_u16, spec_u32, spec_u64};
 use crate::sdt::spec::spec_checksum;
-use vstd::arithmetic::div_mod::{lemma_add_mod_noop, lemma_small_mod};
+use vstd::arithmetic::div_mod::{lemma_add_mod_noop_right, lemma_small_mod};
 use vstd::prelude::*;
 
 verus! {
@@ -85,44 +85,33 @@ pub(crate) proof fn lemma_le64(v: u64)
     lemma_u32_at(b, 4, le32(high), 0, 4, 0);
 }
 
-/// The checksum of `a + b` is the sum of their checksums.
-proof fn lemma_checksum_add(a: Seq<u8>, b: Seq<u8>)
+/// Adding `x` and then `y` modulo 256 is adding `y` and then `x`.
+proof fn lemma_add_mod_swap(sum: int, x: int, y: int)
     ensures
-        spec_checksum(a + b) == (spec_checksum(a) + spec_checksum(b)) % 256,
-    decreases b.len(),
+        ((sum + x) % 256 + y) % 256 == ((sum + y) % 256 + x) % 256,
 {
-    if b.len() == 0 {
-        assert(a + b =~= a);
+    lemma_add_mod_noop_right(y, sum + x, 256);
+    lemma_add_mod_noop_right(x, sum + y, 256);
+}
+
+/// Setting the zero byte `s[at]` to `v` adds `v` to the checksum.
+proof fn lemma_checksum_set(s: Seq<u8>, at: int, v: u8)
+    requires
+        0 <= at < s.len(),
+        s[at] == 0,
+    ensures
+        spec_checksum(s.update(at, v)) == (spec_checksum(s) + v) % 256,
+    decreases s.len(),
+{
+    let (front, set) = (s.drop_last(), s.update(at, v));
+    if at == front.len() {
+        assert(set.drop_last() =~= front);
+        lemma_small_mod(spec_checksum(front) as nat, 256);
     } else {
-        let front = b.drop_last();
-        lemma_checksum_add(a, front);
-        lemma_checksum_last(a, b);
-        lemma_add_mod(spec_checksum(a) as int, spec_checksum(front) as int, b.last() as int);
+        assert(set.drop_last() =~= front.update(at, v));
+        lemma_checksum_set(front, at, v);
+        lemma_add_mod_swap(spec_checksum(front) as int, v as int, s.last() as int);
     }
-}
-
-/// The checksum of `a + b` adds `b`'s last byte to that of `a` and the rest of `b`.
-proof fn lemma_checksum_last(a: Seq<u8>, b: Seq<u8>)
-    requires
-        b.len() > 0,
-    ensures
-        spec_checksum(a + b) == (spec_checksum(a + b.drop_last()) + b.last()) % 256,
-{
-    assert((a + b).drop_last() =~= a + b.drop_last());
-}
-
-/// Adding `x` to `a + b` modulo 256 is adding it to `b` modulo 256 first.
-proof fn lemma_add_mod(a: int, b: int, x: int)
-    requires
-        0 <= a < 256,
-        0 <= x < 256,
-    ensures
-        ((a + b) % 256 + x) % 256 == (a + (b + x) % 256) % 256,
-{
-    lemma_small_mod(a as nat, 256);
-    lemma_small_mod(x as nat, 256);
-    lemma_add_mod_noop(a + b, x, 256);
-    lemma_add_mod_noop(a, b + x, 256);
 }
 
 /// Setting the zero byte `zeroed[at]` to minus the checksum makes the bytes sum to zero.
@@ -135,15 +124,7 @@ pub(super) proof fn lemma_seal(zeroed: Seq<u8>, at: int, sealed: Seq<u8>)
     ensures
         spec_checksum(sealed) == 0,
 {
-    let pre = zeroed.subrange(0, at);
-    let post = zeroed.subrange(at + 1, zeroed.len() as int);
-    let v = sealed[at];
-    assert((pre + seq![0u8]).drop_last() =~= pre);
-    assert((pre + seq![v]).drop_last() =~= pre);
-    assert(zeroed =~= (pre + seq![0u8]) + post);
-    assert(sealed =~= (pre + seq![v]) + post);
-    lemma_checksum_add(pre + seq![0u8], post);
-    lemma_checksum_add(pre + seq![v], post);
+    lemma_checksum_set(zeroed, at, sealed[at]);
 }
 
 /// Writing `chunk` to `before[end..]`, after the bytes `before[start..end]` that some `total`
