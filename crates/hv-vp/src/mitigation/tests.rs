@@ -1240,6 +1240,8 @@ fn gather_data_sampling_affects_intels_listed_models_until_the_microcode_fixes_i
     for model in [0x97, 0x9a, 0xb7, 0xbf, 0x8b, 0x8f, 0x0c, 0xac] {
         assert_eq!(cpu(leaf1(6, model), 0).gaps(WITH_IBRS), NONE, "{model:#x}");
     }
+    // Another family's model 8CH.
+    assert_eq!(cpu(leaf1(0x13, 0x8c), 0).gaps(WITH_IBRS), NONE);
 }
 
 #[test]

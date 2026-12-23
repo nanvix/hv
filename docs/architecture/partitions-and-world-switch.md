@@ -353,13 +353,13 @@ It still sets the serializing LFENCE and Zen 1's fix there, as Linux does.
 These measures need microcode: IBPB itself; on family 19h, the update that makes IBPB drop the predicted types of
 branches too (IBPB_BRTYPE), without which IBPB doesn't fully mitigate SRSO, after exits or across partitions; and AMD's
 fix for TSA, without which VERW clears nothing that TSA reads. Intel's need it too: IBPB, the L1D flush, and the VERW
-that clears the buffers; and against Gather Data Sampling, microcode is all there is. hv refuses to start on a CPU
-that's known to lack a fix that it needs (owner decision, 2026-12-22). Once every CPU that runs a root vCPU is online,
-and before any guest runs, the bootstrap processor finds what each CPU lacks against the vulnerabilities that affect it
-(hv-vp's verified `Enumerated::gaps`). Where one is known to lack a fix, hv stops, with an error for each such CPU that
-names what it lacks (`Enumerated::missing` and `SpecCtrl::refusal`, verified too). hv loads no microcode, and drops the
-root's loads ([root partition](root-partition.md#intercepts)), so on a real machine, only newer firmware brings a fix.
-The gaps are:
+that clears the buffers. So does the fix against Gather Data Sampling, short of taking AVX from the children. hv refuses
+to start on a CPU that's known to lack a fix that it needs (owner decision, 2026-12-22). Once every CPU that runs a root
+vCPU is online, and before any guest runs, the bootstrap processor finds what each CPU lacks against the vulnerabilities
+that affect it (hv-vp's verified `Enumerated::gaps`). Where one is known to lack a fix, hv stops, with an error for each
+such CPU that names what it lacks (`Enumerated::missing` and `SpecCtrl::refusal`, verified too). hv loads no microcode,
+and drops the root's loads ([root partition](root-partition.md#intercepts)), so on a real machine, only newer firmware
+brings a fix. The gaps are:
 - IBRS in hv's speculation controls, or Automatic IBRS. Many Zen 2 processors list neither, such as most desktop ones
   (family 17h, model 71h), so hv doesn't start on them (provisional, orchestrator, 2026-12-23), though the IBPB after a
   child's exits keeps a child's training from hv there while SMT is off;
@@ -388,10 +388,12 @@ The gaps are:
   where the CPU has AVX and doesn't say that it's spared (`GDS_NO`). Of the lines that hv starts on, those are the 11th
   generation's.
 
-The fix against Gather Data Sampling is on unless software turns it off, and the root can: its MSR policy gives it
-`IA32_MCU_OPT_CTRL`, as Intel's guidance asks for a root partition, and Linux sets `GDS_MITG_DIS` there where its
-command line has `mitigations=off` or `gather_data_sampling=off`. The children, which trust the root, then lose that
-fix too.
+The fix against Gather Data Sampling is on unless software turns it off on every thread of a core. The root can do that
+only where it runs on all of them: with `smt = true` in `hv.toml`, or where a core has one thread, as with
+hyperthreading off in the firmware. Its MSR policy gives it `IA32_MCU_OPT_CTRL`, as Intel's guidance asks for a root
+partition, and Linux sets `GDS_MITG_DIS` there where its command line has `mitigations=off` or
+`gather_data_sampling=off`. The children, which trust the root, then lose that fix too. Otherwise, the thread that hv
+parks keeps the fix on for its core, though the root's Linux then reports the machine as vulnerable.
 
 hv starts on two kinds of CPU with a warning instead. One doesn't say whether it has the fix: against TSA on family 19h,
 and against RFDS on Intel's CPUs, where a refusal would keep hv off CPUs with current microcode too. The other is below
