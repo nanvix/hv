@@ -74,6 +74,10 @@ flowchart LR
 
 - The CPU, chipset, and IOMMU behave as Intel and AMD specify and as `hv-hwspec` models them. Firmware, SMM, and
   microcode are trustworthy.
+- VT-d units on a processor that isn't Intel's are emulated, as QEMU's are, and read hv's tables coherently, through
+  the host's caches: the order of CLFLUSH that hv relies on for units that don't snoop is Intel's
+  ([boot](architecture/boot.md#amd-vi-first)). hv starts on such a processor only with the development-only
+  `unsafe_unlocked_platform`.
 - No device sends an AMD IOMMU a request with a PASID TLP prefix behind another TLP prefix. AMD's IOMMU specification
   leaves undefined what the IOMMU does with one (48882 §2.2.7.7), so `hv-hwspec`'s `amdvi` model leaves such requests
   out, and AMD-Vi's DMA isolation (T2, T3, and T4 on AMD's IOMMUs) assumes that no device sends one. A request whose
@@ -95,10 +99,11 @@ flowchart LR
   invalidation queue won't stop, it refuses to start (owner decision, 2026-12-03).
 - The boot medium and hvloader are authentic: there's no Secure Boot signing or measured launch for hv yet.
 - The trusted base in [TRUSTED.md](TRUSTED.md) is correct, as are Verus, Z3, rustc, and the linker.
-- The root is configured as planned: no NMI watchdog at first, s2idle as its only sleep state, and, if SMT is
-  enabled, core scheduling: a kernel with `CONFIG_SCHED_CORE`, and each VMM started under a core-scheduling cookie of
-  its own, as `hvctl` starts them, which no other partition's VMM shares. A VMM started by hand, as
-  [perf](perf.md)'s benchmarks start `hv-testvmm`, keeps its launcher's cookie, so such a run needs SMT off.
+- The root is configured as planned: no NMI watchdog at first, and s2idle as its only sleep state. How its VMMs start
+  isn't assumed: while any core has two threads online, `hvdrv` runs a partition's VPs only under a core-scheduling
+  cookie that no other partition has, which takes a kernel with `CONFIG_SCHED_CORE`, and `hvctl` gives each VMM one. A
+  VMM started by hand, as [perf](perf.md)'s benchmarks start `hv-testvmm`, keeps its launcher's cookie, so such a run
+  needs SMT off, or a cookie of its own.
 
 ## Out of scope
 
@@ -135,7 +140,7 @@ flowchart LR
 | Speculation across partitions, such as branch target injection (Spectre v2) | IBPB in both directions of every dispatch, root to child and child to root, since enhanced IBRS doesn't separate guests and the root is a guest of hv too; VERW where needed, an RSB fill, and the BHI mitigation on every partition change | Tested, not proven |
 | Cross-thread return predictions on AMD's Family 17h and Hygon's Family 18h processors (CVE-2022-27672): with SMT on, a thread that leaves C0 lets its sibling use the return predictions that it left | A child's HLT, MONITOR, and MWAIT always exit (hv-virt's verified `Intercepts::child_safe`): HLT to its VMM, which owns a child's halts, and MONITOR and MWAIT as #UD, as on a processor without them, since its CPUID hides them, so no child leaves C0 itself. The root's kernel fills its return predictions with safe targets before it idles | Verified intercepts; on real siblings, a physical check deferred to v2 (#2111) |
 | A child locks up a CPU with a machine check, by changing a code page's size so that an instruction fetch hits two instruction-TLB entries (iTLB multihit, CVE-2018-12207) | On CPUs that don't enumerate PSCHANGE_MC_NO (`IA32_ARCH_CAPABILITIES` bit 6, or no such MSR), hv backs each large mapping of a child with 512 4 KiB EPT entries, each with the mapping's rights, so no child translation is larger than 4 KiB | Not proven: the models don't cover the erratum |
-| SMT siblings | SMT off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit opt-in (`smt` in `hv.toml`), every thread runs a root vCPU, and Linux's core scheduling in the root separates the partitions: `hvctl` starts each VMM under a core-scheduling cookie of its own, which its VP threads inherit, and Linux picks a core's tasks together, giving its other threads only tasks with the same cookie, or idle, apart from the gaps under [residual risks](#residual-risks-and-known-limitations) | hv's default. With SMT on, the root's core scheduling (TRUSTED: `hvctl`); `children-smt-on` and `svm-children-smt-on` check each VMM's cookie and its inheritance on QEMU's sibling threads under nesting, not how the siblings run; on real siblings, a physical check deferred to v2 (#2111) |
+| SMT siblings | SMT off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit opt-in (`smt` in `hv.toml`), every thread runs a root vCPU, and Linux's core scheduling in the root separates the partitions: `hvctl` starts each VMM under a core-scheduling cookie of its own, which its VP threads inherit; `hvdrv` runs a partition's VPs only under a cookie that no other partition has; and Linux picks a core's tasks together, giving its other threads only tasks with the same cookie, or idle, apart from the gaps under [residual risks](#residual-risks-and-known-limitations) | hv's default. With SMT on, the root's core scheduling (TRUSTED: `hvctl`, `hvdrv`); `children-smt-on` and `svm-children-smt-on` check each VMM's cookie and its inheritance on QEMU's sibling threads under nesting, not how the siblings run; on real siblings, a physical check deferred to v2 (#2111) |
 | A root process calls hv directly | VMCALL from root user mode gets #UD; `/dev/hv` is root-only, and each open file manages only its own partitions. No root frame comes from user space: `hvdrv` names them, from memory that it pinned for the caller or from its own deposit allocator. `hvdrv` pins a range for a child only if the caller could make it writable itself, a range that the child may only read included, so a child never reaches memory that its VMM couldn't write (owner decision, 2026-12-03) | Verified exit handler; `hvdrv` |
 | The root misuses MTRRs, microcode, sleep states, cache control, the APIC base, or `IA32_MISC_ENABLE` | Virtualized MTRRs; blocked microcode loads; every sleep request but S5 (soft-off) dropped, firmware's S4BIOS request at the SMI command port included, and no start where a sleep register isn't an I/O port that hv polices ([root partition](architecture/root-partition.md#intercepts)); INVD, which would discard hv's dirty cache lines too, executed as WBINVD, and CR0.NW kept off the CPU, since with CD it would stop the caches' coherency, on which hv relies; refused APIC relocation; an x2APIC presented as locked, so the root can't leave x2APIC mode to bypass the ICR intercept; the `IA32_MISC_ENABLE` bits that hv depends on pinned, such as the one that would turn off execute-disable for hv too | Verified exit handlers |
 
@@ -174,11 +179,51 @@ flowchart LR
   there, the root's or a child's, may run beside a child's VP on the sibling, which may be that child's other VP,
   since a VMM's VPs share its cookie. On a processor that cross-thread data sampling (MDS, TAA, MMIO stale data) or
   L1TF affects, a child may then observe data that those contexts move, such as another child's I/O, or, within the
-  first gap, another partition's. hv's speculation mitigations, and the models that its proofs use, act on each thread
-  alone. Nor does a core's move from one cookie to another clear its caches, beyond the L1 data cache that hv flushes
-  before a child's entry where L1TF affects the processor and it doesn't report that VM entries can skip the flush: as
-  across hv's partition switches on one thread, a partition may see by cache timing what the one before it on the core
-  left there. Cache timing across cores isn't mitigated either.
+  first gap, another partition's. hv's speculation mitigations act on each thread alone, but for IBRS (the next point),
+  and the models that its proofs use cover one thread. Nor does a core's move from one cookie to another clear its
+  caches, beyond the L1 data cache that hv flushes before a child's entry where L1TF affects the processor and it
+  doesn't report that VM entries can skip the flush: as across hv's partition switches on one thread, a partition may
+  see by cache timing what the one before it on the core left there. Cache timing across cores isn't mitigated either.
+- **SMT and hv's branches:** with SMT enabled, while hv handles an exit on one thread, a child on the core's other
+  thread may train the branch predictors that the two share. hv relies on the IBRS that it runs with (Intel's enhanced
+  IBRS, and AMD's IBRS or Automatic IBRS) to keep that training from steering its own indirect branches, so it doesn't
+  set STIBP (#2724). A processor without them lacks a fix that hv needs ([speculation
+  mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)). No proof covers this. It rests on
+  the vendors' documents:
+  - **Intel:** with IBRS set, "the predicted targets of indirect branches cannot be controlled by another logical
+    processor", near returns included (its guidance on IBRS, ID 758390), so "it is not necessary to enable STIBP when
+    IBRS is enabled" (its guidance on STIBP, ID 758387).
+  - **AMD:** "IBRS being set provides protection from being influenced by a sibling thread's indirect branch
+    predictions" (its paper "Indirect Branch Control Extension", revision 7.10.18), and "STIBP mode is automatically
+    enabled when SPEC_CTRL[IBRS] is set, regardless of value of SPEC_CTRL[STIBP]" (APM Vol. 2 §3.2.9). By both, siblings
+    don't influence returns. The exceptions are CVE-2022-27672, in the table above, and Branch Type Confusion, below.
+
+  hv reads more into AMD's documents in two places. Where a processor has Automatic IBRS but lists no IBRS, hv takes the
+  "IBRS protection" that it gives code at CPL 0 (APM §3.1.7) to include this. And on a processor that Branch Type
+  Confusion affects, AMD's paper on that asks for the STIBP bit itself beside the IBPB on entry (revision 3.0, §6.1.2):
+  while the bit is 0, the two threads share the branch target buffer's entries (§6.1.1), so the sibling may train them
+  again after the IBPB. hv leaves the bit 0 there too, and takes the STIBP mode that IBRS enables to do the same.
+  Whether real siblings behave so is a physical check, deferred to v2 (#2111).
+- **SMT and Branch Type Confusion:** on an AMD processor that Branch Type Confusion affects, such as Zen 2, branch
+  training may redirect the few steps that hv runs between a child's exit and the IBPB after it, as hv warns there
+  ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)). None of them is a
+  return or an indirect branch, so the processor cuts each redirect short at decode. Before that, a single load may
+  execute at the wrong target, and leak what the registers hold, which right after an exit is mostly the child's own
+  (§3 of the same paper). With SMT enabled, more is open:
+  - Two dependent loads may execute there, which AMD rules out with SMT disabled: it has seen them "under a highly
+    specific set of internal timing conditions". They may leak limited information about hv's memory, such as whether a
+    location holds one of two known values, but not arbitrary memory, which takes an operation between the two loads
+    (§3). On Zen 2, `LS_CFG`'s bit 34 would keep the two from executing (§7.4). AMD calls it defense in depth, for each
+    environment to weigh. hv doesn't set it, and the root can't.
+  - A child on the core's other thread may do the training too, where the two threads share their predictions. hv's IBRS
+    rules that out at all times, since every Zen 2 runs a guest with the OR of hv's `IA32_SPEC_CTRL` and its own
+    (GuestSpecCtrl, APM Vol. 2 §15.37.1). But many Zen 2 processors list no IBRS, such as most desktop ones (family 17h,
+    model 71h), and hv doesn't set STIBP there either. That child's training may then redirect any of hv's branches,
+    returns and indirect branches included, whose speculation isn't cut short at decode. hv names the missing IBRS as
+    it starts.
+
+  AMD's papers don't say whether a sibling's training of branch types reaches hv on processors that SRSO affects and
+  Branch Type Confusion doesn't, such as Zen 3 and Zen 4.
 - **The root's performance counters and RAPL:** they keep counting while a child, or hv, runs on the root's CPU, so
   the root can observe a child's activity, and hv's. That's accepted, since the root is trusted by its children.
   Children reach neither: CPUID hides the PMU, RDPMC raises #GP, and their accesses to the PMU's and RAPL's MSRs exit to

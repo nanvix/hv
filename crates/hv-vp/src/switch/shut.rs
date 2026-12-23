@@ -17,7 +17,7 @@ use vstd::prelude::*;
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::vlapic_names;
 use hv_spec::abi::reg;
-use hv_spec::exit::{Exit, ExitInfo as Report, to_root};
+use hv_spec::exit::{Exit, to_root};
 use hv_spec::prim::{CpuId, ROOT};
 use hv_spec::state::{Activity, RunState, State, Vp};
 use hv_virt::block::ControlBlock;
@@ -32,12 +32,12 @@ verus! {
 /// A stage A VP's run that returns the CPU to the root after an exit that shuts the VP down, as
 /// `exited` says (`child::Exited::shut`), from a state `s` whose VP on CPU `cpu` the model holds as
 /// the record's view, whatever its activity, run state and window request, is hv-spec's
-/// `exit::to_root` for a triple fault, which the backend reports as `m`: it leaves the VP as the
-/// record's view, shut down.
-pub proof fn lemma_shut_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exited<B>, m: Report)
+/// `exit::to_root` for a triple fault, which the backend reports as `exited.report()`: it leaves
+/// the VP as the record's view, shut down.
+pub proof fn lemma_shut_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exited<B>)
     requires
         exited.shut(),
-        reports(exited.info, m),
+        reports(exited.info, exited.report()),
         s.cpus.contains_key(cpu),
         s.running(cpu).partition != ROOT,
         ({
@@ -52,10 +52,12 @@ pub proof fn lemma_shut_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exited<
     ensures
         ({
             let v = s.running(cpu);
-            to_root(s, cpu, Exit::TripleFault, m).vp(v) == exited.rec.view(s.vp(v).events)
+            to_root(s, cpu, Exit::TripleFault, exited.report()).vp(v) == exited.rec.view(
+                s.vp(v).events,
+            )
         }),
 {
-    let v = s.running(cpu);
+    let (v, m) = (s.running(cpu), exited.report());
     reveal(Exited::shut);
     lemma_held_saved(exited.rec, exited.info, exited.held, m);
     lemma_saved_same(Exit::TripleFault, s.vp(v).regs, m);
@@ -72,33 +74,32 @@ pub proof fn lemma_shut_a<B: ControlBlock>(s: State, cpu: CpuId, exited: Exited<
 /// A stage B VP's run that returns the CPU to the root after an exit that shuts the VP down, as
 /// `exited` says (`child::Exited::shut`), from a state `s` whose VP on CPU `cpu` the model holds
 /// with APIC side `l` and the PIC's vector `pic` in its run page (`stage_b::side::models`), is
-/// hv-spec's `exit::to_root` for a triple fault, which the backend reports as `m`: it leaves the VP
-/// as the record's model with that side and vector (`Record::view_b`), shut down. The pending
-/// interruption and its PIC origin, which `exit::saved` writes, are none of the vLAPIC's names, so
-/// they're the record's.
+/// hv-spec's `exit::to_root` for a triple fault, which the backend reports as `exited.report()`: it
+/// leaves the VP as the record's model with that side and vector (`Record::view_b`), shut down. The
+/// pending interruption and its PIC origin, which `exit::saved` writes, are none of the vLAPIC's
+/// names, so they're the record's.
 pub proof fn lemma_shut_b<B: ControlBlock>(
     s: State,
     cpu: CpuId,
     exited: Exited<B>,
     l: LocalView,
     pic: Option<u8>,
-    m: Report,
 )
     requires
         exited.shut(),
-        reports(exited.info, m),
+        reports(exited.info, exited.report()),
         s.cpus.contains_key(cpu),
         s.running(cpu).partition != ROOT,
         models(s.vp(s.running(cpu)), exited.rec, l, pic),
     ensures
-        to_root(s, cpu, Exit::TripleFault, m).vp(s.running(cpu)) == (Vp {
+        to_root(s, cpu, Exit::TripleFault, exited.report()).vp(s.running(cpu)) == (Vp {
             activity: Activity::Shutdown,
             ..exited.rec.view_b(l, pic)
         }),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
-    let v = s.running(cpu);
+    let (v, m) = (s.running(cpu), exited.report());
     let (pending, origin) = (
         reg(name::PENDING_INTERRUPTION),
         reg(name::PENDING_INTERRUPTION_ORIGIN),

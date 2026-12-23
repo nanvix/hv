@@ -211,7 +211,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
     /// that isn't stale, the side is sealed: the port's holds of the side seal it, and only the
     /// slot's holder unseals it, which no dispatch is then. So the port's later holds find the side
     /// clean (`apic::history::LocalHistory::sealed_clean`), keeping the mark
-    /// (`apic::history::keeps`).
+    /// (`apic::history::keeps`). The entry's mark of its slot's event words has a stage A VP's
+    /// view's events, and the words are sealed, so they hold them, while the port owns the record,
+    /// or parked the VP shut with a view that isn't stale.
     pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
         let e = self.entry(p, i);
         let vp = self.vps_of(p)[i];
@@ -275,6 +277,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& e.mark@.instance_id() == e.slot.apic_id()
         &&& e.seal@ matches Some(t) ==> t.instance_id() == e.slot.apic_id()
         &&& e.shut ==> e.seal@ is Some
+        &&& e.words@.instance_id() == e.slot.events_id()
+        &&& !e.apic ==> {
+            &&& e.words@.value().events == vp.events
+            &&& e.claim matches Some(c) ==> c.words().value()
+            &&& e.token@ matches Some(t) ==> e.stale || t.words().value()
+        }
         &&& e.apic && phase == directory::Phase::Finalized && (e.claim is Some || (e.shut
             && !e.stale)) ==> {
             &&& e.mark@.value().events == vp.events

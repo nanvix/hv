@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use hv_acpi::madt::Madt;
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
-use hv_smp::topology::{self, Leaves, Level, NoSmtLevel};
+use hv_smp::topology::{self, Leaves, Level, UnknownTopology};
 use hv_svm::processor::Runner;
 
 use crate::gdt::{self, CpuTables};
@@ -354,10 +354,11 @@ pub unsafe fn adopt_stacks() {
 /// The bootstrap processor calls this once, after [`install_bsp`] and before it starts any AP.
 pub unsafe fn list(madt: &Madt, smt: bool) -> (usize, bool) {
     let (bsp, bits) = (apic_id(), thread_bits());
-    let smt = topology::smt_on(smt, bits);
-    if bits.is_none() {
-        error!("{NoSmtLevel}");
+    if let Err(why) = bits {
+        error!("{why}");
     }
+    let bits = bits.ok();
+    let smt = topology::smt_on(smt, bits);
     // The boot pool never frees, so the vector takes its full size at once rather than growing.
     let enabled = || madt.entries().filter_map(|entry| entry.enabled_processor());
     let mut processors = Vec::with_capacity(enabled().count());
@@ -429,9 +430,9 @@ fn apic_id() -> u32 {
 }
 
 /// The low x2APIC ID bits that number a core's hardware threads, if CPUID's topology leaves give
-/// them: `hv_smp::topology` decides from the leaves that this reads. A leaf above its maximum leaf
-/// returns another leaf's registers, which the decision ignores.
-fn thread_bits() -> Option<u32> {
+/// them, or why they don't: `hv_smp::topology` decides from the leaves that this reads. A leaf
+/// above its maximum leaf returns another leaf's registers, which the decision ignores.
+fn thread_bits() -> Result<u32, UnknownTopology> {
     let level = |leaf| {
         let registers = cpu::cpuid(leaf, 0);
         Level {

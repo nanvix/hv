@@ -9,8 +9,17 @@
 //! memory holds the tables, `dma_ok` is `dma_within` over the mapped and stale frames
 //! (`Iommu::lemma_dma_within`), which hides and reveals keep (`Iommu::lemma_within_kept`), and
 //! which gives `dma_within` over any frames that include them (`Iommu::lemma_within_widen`).
+//! DMA that a unit admits there is to an allowed frame, and the drain's invalidation drains it
+//! while it's in flight (`Iommu::lemma_admits_covered`).
 
 use super::*;
+use crate::cache::lemma_in_memory;
+use crate::descriptor::spec::drain_all;
+use hv_hwspec::iotlb::{
+    IotlbCached, IotlbInvalidation, PendingDma, iotlb_inv_drains, iotlb_usable_for,
+    ss_may_translate,
+};
+use hv_hwspec::vtd::{SsTranslation, dma_outcome_with, outcome_through};
 
 verus! {
 
@@ -200,6 +209,65 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         assert(self.units@[i].wf());
         self.units@[i].lemma_supported();
         lemma_access(pm, caps, rta, cache, allowed, req, did, pa);
+    }
+
+    /// DMA that unit `i` admits partway through a hide or a reveal, and that may still be in
+    /// flight (`p`), is to a frame in `allowed`, and the drain's invalidation drains it: the
+    /// unit's caches hold only what hv allows within those frames, and physical memory `pm` holds
+    /// the tables after `j` of the writes that took this VT-d's tables to `new`'s. The request is
+    /// untranslated, and has the root's domain-id: every context entry in memory gives that
+    /// domain-id and translation type 00b, which blocks translated requests, and so does every
+    /// IOTLB entry that the caches hold. Every unit drains reads and writes (`supported`).
+    pub proof fn lemma_admits_covered(
+        &self,
+        new: &Self,
+        j: nat,
+        i: int,
+        pm: PhysMem,
+        cache: VtdCache,
+        allowed: Set<nat>,
+        p: PendingDma,
+        pa: PhysAddr,
+    )
+        requires
+            self.wf(),
+            self.written(new),
+            j <= self.writes(new),
+            0 <= i < self.units().len(),
+            agrees(pm, self.memory_after(new, j)),
+            self.dma_within(pm, i, cache, allowed),
+            frame_number(pa) == p.frame,
+            dma_may_access(pm, self.unit_caps(i).0, self.unit_caps(i).1, cache, p.req, p.did, pa),
+        ensures
+            iotlb_inv_drains(
+                self.unit_caps(i).0,
+                IotlbInvalidation::Domain { did: ROOT_DID },
+                drain_all(),
+                p,
+            ),
+            allowed.contains(p.frame as nat),
+    {
+        let (caps, rta) = self.unit_caps(i);
+        let req = p.req;
+        assert(self.units@[i].wf());
+        self.units@[i].lemma_supported();
+        lemma_access(pm, caps, rta, cache, allowed, req, p.did, pa);
+        if !exists|e: IotlbCached| #[trigger]
+            cache.iotlb.contains(e) && {
+                &&& !req.translated && iotlb_usable_for(e, req.source_id, req.addr)
+                &&& p.did == e.did && accesses_frame(outcome_through(req, e.t), pa)
+            } {
+            let (ctx, t) = choose|ctx: ContextEntry, t: Option<SsTranslation>| #[trigger]
+                ss_may_translate(pm, caps, cache.ss, ctx, req.addr, t) && {
+                    &&& context_may_use(pm, caps, rta, cache.context, req.source_id, ctx)
+                    &&& p.did == context_did(ctx)
+                    &&& accesses_frame(dma_outcome_with(caps, ctx, req, t), pa)
+                };
+            lemma_in_memory(pm, caps, rta, cache, allowed, req.source_id, ctx);
+            let d = self.domain.lemma_after(&new.domain, j);
+            self.lemma_agrees_after(new, j, pm, d);
+            self.lemma_contexts(pm, i);
+        }
     }
 
     /// Where physical memory `pm` holds the tables, unit `i`'s caches hold only what hv allows

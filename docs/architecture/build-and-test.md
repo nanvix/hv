@@ -170,8 +170,8 @@ flowchart LR
   `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
   Its stage B scenario (`vlapic-hv`), `child-linux-hv1-stageb`, runs `child-linux-hv1`'s child on one VP, with hv
   keeping its local APIC. It fails at once on an hv that doesn't report stage B, which hv reports since S15f (#2638),
-  and it's on the KVM lane's image list, non-blocking (S20f, #2678). Its two-VP twin waits for OpenVMM to hold a
-  stage B child's APs until their SIPIs (#2692).
+  and it's on the KVM lane's image list, non-blocking (S20f, #2678). Its two-VP twin comes with the rest of #2688, now
+  that OpenVMM has hv hold a stage B child's APs until their SIPIs (#2692).
   `svm-child-linux-hv1-stageb` runs `child-linux-hv1-stageb`'s child with the root under SVM.
   `child-azurelinux-stageb` runs the Azure Linux child in stage B, and `svm-child-azurelinux-stageb` runs it
   with the root under SVM. The two under SVM run on the KVM lane's AMD jobs too, non-blocking, and
@@ -297,7 +297,11 @@ no executable form, so a target checks the outcomes that the documentation state
   The doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and
   assert the preconditions that each port's specification gives the verified code. hv-iommu's target takes the
   IVRS as hv does at boot, and checks the SysMgt that its device entries give each DeviceID, of which only the bound
-  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)).
+  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)). The MOV decoder's target
+  compares hv's decoder, which is proven to match hv-hwspec's model of MOV, with iced-x86, a disassembler that
+  shares nothing with it: hv finds the same MOV, or refuses the bytes for one of the readings in which the model is
+  stricter than a processor. Its tests compare the two after every pair of prefixes and every REX prefix, on every
+  form of the memory operand, so `cargo xtask test` does too when hv-guest or hv-hwspec changes.
 
 ## Bare-metal runs
 

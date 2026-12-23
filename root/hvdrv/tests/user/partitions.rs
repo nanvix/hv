@@ -7,8 +7,8 @@
 use std::{fs::File, io};
 
 use crate::{
-    EBUSY, EINVAL, ENOENT, ENOSPC, INVALID_PARTITION_STATE, NO_RESOURCES, Outcome, call, fails,
-    hvcall::stats, open, uapi,
+    EBUSY, EINVAL, ENOENT, ENOSPC, INVALID_PARTITION_STATE, NO_RESOURCES, Outcome, call, cookies,
+    fails, hvcall::stats, open, uapi,
 };
 
 /// The most partitions that the fake hv holds: their metadata fills its pool.
@@ -18,14 +18,25 @@ const FAKE_PARTITION_FRAMES: u64 = 16;
 /// The pages that hvdrv deposits when hv's pool is short.
 const DEPOSIT_PAGES: u64 = 64;
 
-/// Creates a partition, and returns its ID.
+/// Creates a partition, under a new cookie where it needs one, and returns its ID.
 pub(crate) fn create(file: &File) -> Result<u64, String> {
-    let mut arg = uapi::CreatePartition::default();
-    call(file, uapi::CREATE_PARTITION, &mut arg).map_err(|e| format!("CREATE_PARTITION: {e}"))?;
-    if arg.partition == 0 || arg.status != 0 {
-        return Err(format!("CREATE_PARTITION: {arg:?}"));
+    cookies::fresh().map_err(|e| format!("PR_SCHED_CORE_CREATE: {e}"))?;
+    let (result, partition, status) = try_create(file);
+    result.map_err(|e| format!("CREATE_PARTITION: {e}"))?;
+    if partition == 0 || status != 0 {
+        return Err(format!(
+            "CREATE_PARTITION: ID {partition}, status {status:#x}"
+        ));
     }
-    Ok(arg.partition)
+    Ok(partition)
+}
+
+/// Creates a partition under the calling thread's cookie; returns the result, the partition's ID,
+/// and the failed call's status.
+pub(crate) fn try_create(file: &File) -> (io::Result<()>, u64, u16) {
+    let mut arg = uapi::CreatePartition::default();
+    let result = call(file, uapi::CREATE_PARTITION, &mut arg);
+    (result, arg.partition, arg.status)
 }
 
 pub(crate) fn delete(file: &File, partition: u64) -> io::Result<()> {
@@ -121,11 +132,11 @@ pub(crate) fn teardown(file: &File) -> Outcome {
         for _ in 0..FAKE_PARTITIONS {
             create(&other).map_err(|e| format!("round {round}: {e}"))?;
         }
-        let mut arg = uapi::CreatePartition::default();
-        let result = call(&other, uapi::CREATE_PARTITION, &mut arg);
+        cookies::fresh().map_err(|e| format!("PR_SCHED_CORE_CREATE: {e}"))?;
+        let (result, _, status) = try_create(&other);
         fails(result, ENOSPC, "a partition beyond the fake hv's cap")?;
-        if arg.status != NO_RESOURCES {
-            return Err(format!("beyond the cap: status {:#x}", arg.status));
+        if status != NO_RESOURCES {
+            return Err(format!("beyond the cap: status {status:#x}"));
         }
         drop(other);
         let stats = stats(file)?;

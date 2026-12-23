@@ -10,7 +10,7 @@
 //! Where CPUID doesn't give the SMT level, gives it fewer bits than its threads take, or gives it
 //! differently in its other topology leaves, which threads share a core is unknown, which isn't the
 //! same as no SMT ([`thread_bits_from_cpuid`]). Then only the bootstrap processor runs a root vCPU,
-//! and every other CPU stays parked: the rule fails closed.
+//! and every other CPU stays parked: the rule fails closed, and hv logs why ([`UnknownTopology`]).
 //!
 //! With SMT on, which takes `hv.toml`'s explicit opt-in and the SMT level that CPUID gives
 //! ([`smt_on`]), every CPU runs a root vCPU ([`runs_root_smt`]).
@@ -101,10 +101,36 @@ impl Level {
             None => false,
         }
     }
+
+    /// Whether it's the SMT level and counts a core's threads, whether its shift numbers them or
+    /// not, as `spec::is_smt` says.
+    fn is_smt(self) -> (r: bool)
+        ensures
+            r == spec::is_smt(self),
+    {
+        (self.ecx >> 8) & 0xff == 1 && self.ebx & 0xffff != 0
+    }
 }
 
-/// The low x2APIC ID bits that number a core's threads, if CPUID gives them: leaf 0x0B must, and
-/// each of the other topology leaves must give the same bits or be empty.
+impl Leaves {
+    /// Why the leaves give no thread bits, where they give none, as `spec::unknown_topology` says.
+    fn unknown(&self) -> (why: UnknownTopology)
+        ensures
+            why == spec::unknown_topology(*self),
+    {
+        let (basic, extended) = (self.max_basic, self.max_extended);
+        if (basic >= 0xb && self.leaf_0b.is_smt()) || (basic >= 0x1f && self.leaf_1f.is_smt()) || (
+        extended >= 0x8000_0026 && self.leaf_8000_0026.is_smt()) {
+            UnknownTopology::Contradiction
+        } else {
+            UnknownTopology::NoSmtLevel
+        }
+    }
+}
+
+/// The low x2APIC ID bits that number a core's threads, if CPUID gives them, or why it doesn't:
+/// leaf 0x0B must give them, and each of the other topology leaves must give the same bits or be
+/// empty.
 ///
 /// The root's kernel, Linux, goes by the first leaf that it finds valid: 0x1F, then 0x8000_0026,
 /// then 0x0B (`cpu_parse_topology_ext`). If two gave different bits, hv and the root would count a
@@ -113,15 +139,16 @@ impl Level {
 /// empty, since the root's view of it gets a count by that type (hv-partition's `root::cpuid`). The
 /// rule takes each leaf to list the SMT level once, first, as the manuals do, and every CPU to have
 /// the bootstrap processor's bits, as docs/composition.md's `Boot::topology` does.
-pub fn thread_bits_from_cpuid(c: &Leaves) -> (thread_bits: Option<u32>)
+pub fn thread_bits_from_cpuid(c: &Leaves) -> (thread_bits: Result<u32, UnknownTopology>)
     ensures
-        thread_bits == spec::thread_bits_from_cpuid(*c),
-        thread_bits matches Some(bits) ==> bits < 32,
+        thread_bits.ok() == spec::thread_bits_from_cpuid(*c),
+        thread_bits matches Ok(bits) ==> bits < 32,
+        thread_bits matches Err(why) ==> why == spec::unknown_topology(*c),
 {
     match c.leaf_0b.bits() {
         Some(bits) if c.max_basic >= 0xb && (c.max_basic < 0x1f || c.leaf_1f.agrees(bits)) && (
-        c.max_extended < 0x8000_0026 || c.leaf_8000_0026.agrees(bits)) => Some(bits),
-        _ => None,
+        c.max_extended < 0x8000_0026 || c.leaf_8000_0026.agrees(bits)) => Ok(bits),
+        _ => Err(c.unknown()),
     }
 }
 
@@ -324,19 +351,28 @@ fn holds(ids: &[u32], n: usize, id: u32) -> (r: bool)
     false
 }
 
-/// CPUID doesn't give the SMT level, or its topology leaves don't agree on it, so only the
-/// bootstrap processor runs a root vCPU.
+/// Why CPUID doesn't give the bits that number a core's threads, so that only the bootstrap
+/// processor runs a root vCPU ([`thread_bits_from_cpuid`]). The two point at different faults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NoSmtLevel;
+pub enum UnknownTopology {
+    /// None of the topology leaves gives the SMT level.
+    NoSmtLevel,
+    /// A leaf gives the SMT level, but CPUID contradicts itself on it: the shift is too small for
+    /// the threads that the level counts, leaf 0x0B doesn't give the level and another leaf does,
+    /// or another leaf isn't empty and doesn't give leaf 0x0B's bits.
+    Contradiction,
+}
 
 /// The line that hv logs, which the bare-metal probe's predictions must match. Verus has no model
 /// of `core::fmt`, so it skips this (docs/TRUSTED.md).
 #[verifier::external]
-impl fmt::Display for NoSmtLevel {
+impl fmt::Display for UnknownTopology {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            "CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU",
-        )
+        let why = match self {
+            UnknownTopology::NoSmtLevel => "doesn't give the SMT level",
+            UnknownTopology::Contradiction => "contradicts itself on the SMT level",
+        };
+        write!(f, "CPUID {why}: only the bootstrap processor runs a root vCPU")
     }
 }
 
