@@ -502,9 +502,11 @@ receivers alone leaves the sender running.
   reaches the root. One that finds the CPU running another VP only ends that VP's run **interrupted**. NMIs don't
   queue past one, so a kick can absorb a root NMI that arrives with it, such as the watchdog's, as the shootdown's
   kicks can: an accepted cost.
-- **Later, once the return's cost is measured,** hv may inject on the kick's exit without the return to the root. The
-  run then needs to know that the NMI was only hv's, its kicks' and the shootdown's, so that it can plan and enter
-  again, under the bound of 64 exits that hv handles in a row.
+- **Later, the run goes on after a kick,** without the return to the root, which costs about half of each IPI to a
+  running CPU, measured nested ([#2892](https://github.com/nanvix/hv/issues/2892)). The run opens the gate again itself,
+  and then looks whether hv owes the root an NMI, an INIT or a SIPI, or whether a remote TLB flush marked the VP. If not,
+  it plans the next entry, which injects the vector, under the bound of 64 exits that hv handles in a row. The gate's
+  model has this second opener, and shows why the look must come second (hv-vp's `signal::window`).
 - **A halted receiver,** or one that waits for a SIPI, joins the sender's wake set ([above](#halts-and-wakes)),
   for an INIT or a SIPI as for an interrupt, so that `hvdrv` dispatches it and the dispatch applies the latch.
   The directory returns the run-page bitmap only if at least one such VP accepted delivery. Bit `i % 8` of byte
@@ -736,8 +738,9 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 - The MOV decoder's encoding model is pending the owner's review (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
-- Injecting on a kick's exit, without the return to the root, once that return's cost is measured (`world-switch`,
-  `vlapic-hv`).
+- A run that goes on after a kick, without the return to the root
+  ([#2892](https://github.com/nanvix/hv/issues/2892)): its cost is measured, and the gate's model has it, but not yet
+  the run loop (`vlapic-hv`).
 - The wake-ups that raise the [hv-ctl device](hv-ctl.md)'s entries; its verified model, its ACPI view
   ([#2067](https://github.com/nanvix/hv/issues/2067)), and the glue that emulates it, with the device in the root's
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), are on `main`.

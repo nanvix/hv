@@ -663,8 +663,10 @@ A kick can land while the target is between its last look at the latch and the e
 would then run with the signal latched and nothing to make it exit, as an AP that Linux took offline, halted with
 interrupts off. So each CPU has a gate, which senders set after they latch, and hv's VM entry is restartable from
 its check of the gate: hv's NMI handler moves an NMI that lands in that window back to the check, and a closed
-gate sends the target back to its latch before it enters. A verified model of this protocol shows that a CPU never
-runs its root vCPU while it holds a signal whose kick it acknowledged.
+gate sends the target back to its latch before it enters. A child's VP enters through the same window, so the gate
+holds its entry back too, and its run ends. A verified model of this protocol shows that a CPU never runs a guest, its
+root vCPU or a child's VP, while it holds a signal for the root's vCPU whose kick it acknowledged
+(hv-vp's `signal::window`).
 
 ## The Linux boot-protocol contract
 

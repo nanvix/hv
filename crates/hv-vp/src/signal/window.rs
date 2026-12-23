@@ -1,9 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! How a request for a CPU's root vCPU reaches the vCPU while it runs, as a transition system
-//! (docs/architecture/boot.md, "AP start"). A request is an INIT or a SIPI in the CPU's latch, or
-//! an NMI for the vCPU.
+//! How a request for a CPU's root vCPU reaches the vCPU while the CPU runs a guest, the vCPU or a
+//! child's VP, as a transition system (docs/architecture/boot.md, "AP start"). A request is an INIT
+//! or a SIPI in the CPU's latch, or an NMI for the vCPU.
 //!
 //! - A sender posts its request, then sets the CPU's gate, then kicks the CPU with an NMI, which it
 //!   repeats until the CPU's mailbox acks the kick. For an NMI that no kick explains, hv is the
@@ -11,15 +11,24 @@
 //! - The CPU's run loop clears the gate, then takes its requests and handles them, then enters the
 //!   vCPU through the entry window. The window starts with a check of the gate, goes back to the
 //!   run loop if the gate is set, and ends with the VM entry. Every VM exit starts the loop over.
+//! - A child's VP runs in the root's DispatchVp, within one round of that loop, and enters through
+//!   the same window. After an exit that hv handles itself, its run goes back to the window
+//!   (`Resume`), with the gate as it is. A kick's sender set the gate, so for the VP to enter again
+//!   after a kick, its run has to clear the gate too. It then looks for requests, and leaves them to
+//!   the run loop (`Look`): if there's one, the run ends, and the loop starts over. hv doesn't do
+//!   that yet: a kick's exit ends a child's run (#2892).
 //! - hv acks kicks in its NMI handler, or in the run loop after an NMI exit. When the NMI handler
 //!   interrupts the window, it returns to the window's start, so the check runs again.
 //!
-//! `proofs` shows that a CPU never runs its vCPU while it holds a request whose kick it acked:
-//! such a request keeps the CPU from the window until the run loop takes it. The sender of any
-//! other request that the CPU holds kicks it again, and a kick that finds the vCPU running causes
-//! an NMI exit: root vCPUs run with NMI exiting and virtual NMIs, so NMIs aren't blocked in them
-//! (SDM Vol. 3C §29.7.1). Without the rewind, an ack inside the window would let the CPU enter its
-//! vCPU with the request untaken, and no kick would follow to bring it back.
+//! `proofs` shows that a CPU never runs a guest while it holds a request whose kick it acked: such
+//! a request keeps the CPU from the window until the run loop takes it. The sender of any other
+//! request that the CPU holds kicks it again, and a kick that finds a guest running causes an NMI
+//! exit: root vCPUs and children run with NMI exiting and virtual NMIs, so NMIs aren't blocked in
+//! them (SDM Vol. 3C §29.7.1). hv keeps two rules for that (`Rules`), and without either, the CPU
+//! could enter a guest with an acked request untaken, and no kick would follow to bring it back:
+//! - without the rewind, after an ack inside the window;
+//! - with a child's run that looks before it clears the gate, after a request whose kick is acked
+//!   in between: the clear then opens the gate that the request's sender had set.
 //!
 //! Each step is atomic, and the steps are sequentially consistent, which hv's x86 code provides
 //! (SDM Vol. 3A §11.2.2). The latch is locked, and the run loop clears the gate with an xchg, which
@@ -27,8 +36,10 @@
 //! become visible in that order, and its MFENCE;LFENCE before the ICR write, which x2APIC mode
 //! doesn't serialize, makes them visible before the kick (§13.12.3). The run loop takes its
 //! requests in turn (the latch, then the NMI flag), and `Take` is its first read: past the take,
-//! every request that hv holds is posted in the model too. hv's entry window (its assembly) and
-//! its NMI handler's rewind are trusted to take the steps `Gated`, `Check`, `Enter`, and `Ack` as
+//! every request that hv holds is posted in the model too. A child's run would look at the two in
+//! turn as well, and `Look` is its first read: only the CPU's own run loop takes requests, so one
+//! that neither read finds wasn't posted at the first. hv's entry window (its assembly) and its NMI
+//! handler's rewind are trusted to take the steps `Gated`, `Check`, `Enter`, and `Ack` as
 //! `transition` states them.
 
 use vstd::prelude::*;
@@ -38,19 +49,21 @@ pub mod proofs;
 
 verus! {
 
-/// Where a CPU is, relative to the entry of its root vCPU.
+/// Where a CPU is, relative to its next VM entry.
 pub enum Pc {
     /// In hv's run loop, which must clear the gate and then take its requests before it checks the
     /// gate: after a VM exit, or when the check sent it back.
     Top,
-    /// In hv's run loop, which cleared the gate and must take its requests before it checks it.
+    /// In hv's run loop, which cleared the gate and must take its requests before it checks it, or
+    /// in a child's run, which cleared it and must look for them first.
     Cleared,
     /// In hv's run loop, which cleared the gate and then took its requests (more than once while
-    /// the vCPU waits for a SIPI): it may check the gate, at the window's start.
+    /// the vCPU waits for a SIPI), or in a child's run, between two entries of its VP: it may check
+    /// the gate, at the window's start.
     Ready,
     /// In the entry window, past the check, which found the gate clear: the VM entry comes next.
     Window,
-    /// Running the vCPU, in VMX non-root operation.
+    /// Running a guest, in VMX non-root operation: the vCPU, or a child's VP in its dispatch.
     Guest,
 }
 
@@ -66,29 +79,44 @@ pub struct State {
     pub acked: Set<nat>,
 }
 
+/// What hv does that the protocol needs, as `proofs` shows.
+pub struct Rules {
+    /// The NMI handler returns to the window's start if it interrupted the window.
+    pub rewind: bool,
+    /// A child's run looks for requests after it cleared the gate, rather than before.
+    pub look_last: bool,
+}
+
 /// A step of the protocol.
 pub enum Step {
     /// A sender posts `request`, which is new. Setting the gate and kicking come after.
     Post { request: nat },
     /// The sender of `request` sets the gate, after posting the request and before kicking.
     Raise { request: nat },
-    /// hv's NMI handling, which runs only outside the vCPU (in the NMI handler, or in the run loop
+    /// hv's NMI handling, which runs only outside a guest (in the NMI handler, or in the run loop
     /// after an NMI exit), acks the kicks of `requests` (none, for an NMI that no kick explains).
     /// With the rewind, the NMI handler returns to the window's start if it interrupted the window.
     Ack { requests: Set<nat> },
-    /// The run loop clears the gate, with a fence that its later reads can't pass.
+    /// The run loop, or a child's run, clears the gate, with a fence that its later reads can't pass.
     Clear,
     /// The run loop takes the posted requests and handles them.
     Take,
-    /// The window's check finds the gate set and goes back to the top of the run loop.
+    /// The window's check finds the gate set and goes back to the top of the run loop, where a
+    /// child's run ends.
     Gated,
     /// The window's check finds the gate clear.
     Check,
-    /// The VM entry: the CPU runs its vCPU.
+    /// The VM entry: the CPU runs its vCPU, or a child's VP.
     Enter,
     /// A VM exit, such as the NMI exit of a kick that finds the vCPU running, or a VM entry that
-    /// failed: the CPU is back at the top of its run loop.
+    /// failed: the CPU is back at the top of its run loop, as it is once a child's run ends.
     Exit,
+    /// A VM exit of a child's VP that hv handles itself, a kick's NMI exit among them: its run may
+    /// check the gate for the VP's next entry, or clear it first.
+    Resume,
+    /// A child's run, which cleared the gate, looks for requests, and takes none: with none, it may
+    /// check the gate, and otherwise the run ends, and the CPU is back at the top of its run loop.
+    Look,
 }
 
 /// Whether the CPU is in hv's run loop, outside the window.
@@ -106,9 +134,8 @@ pub open spec fn init(s: State) -> bool {
     s.pc is Top
 }
 
-/// Whether `step` takes the protocol from `s` to `t`, where the NMI handler rewinds the window if
-/// `rewind`.
-pub open spec fn transition(s: State, t: State, step: Step, rewind: bool) -> bool {
+/// Whether `step` takes the protocol from `s` to `t`, under `rules`.
+pub open spec fn transition(s: State, t: State, step: Step, rules: Rules) -> bool {
     match step {
         Step::Post { request } => {
             &&& !s.raised.contains(request)
@@ -120,7 +147,7 @@ pub open spec fn transition(s: State, t: State, step: Step, rewind: bool) -> boo
             &&& !(s.pc is Guest)
             &&& requests.subset_of(s.raised)
             &&& t == State {
-                pc: if rewind && s.pc is Window {
+                pc: if rules.rewind && s.pc is Window {
                     Pc::Ready
                 } else {
                     s.pc
@@ -131,7 +158,16 @@ pub open spec fn transition(s: State, t: State, step: Step, rewind: bool) -> boo
         },
         Step::Clear => {
             &&& in_loop(s.pc)
-            &&& t == State { pc: Pc::Cleared, gate: false, ..s }
+            &&& t == State {
+                // A child's run that looked before it clears the gate checks the gate next.
+                pc: if s.pc is Ready && !rules.look_last {
+                    Pc::Ready
+                } else {
+                    Pc::Cleared
+                },
+                gate: false,
+                ..s
+            }
         },
         Step::Take => {
             &&& in_loop(s.pc)
@@ -163,12 +199,27 @@ pub open spec fn transition(s: State, t: State, step: Step, rewind: bool) -> boo
             &&& (s.pc is Window || s.pc is Guest)
             &&& t == State { pc: Pc::Top, ..s }
         },
+        Step::Resume => {
+            &&& s.pc is Guest
+            &&& t == State { pc: Pc::Ready, ..s }
+        },
+        Step::Look => {
+            &&& s.pc is Cleared
+            &&& t == State {
+                pc: if s.posted == Set::<nat>::empty() {
+                    Pc::Ready
+                } else {
+                    Pc::Top
+                },
+                ..s
+            }
+        },
     }
 }
 
-/// A step of hv's protocol, whose NMI handler rewinds the window.
+/// A step of hv's protocol, which keeps both rules.
 pub open spec fn next(s: State, t: State, step: Step) -> bool {
-    transition(s, t, step, true)
+    transition(s, t, step, Rules { rewind: true, look_last: true })
 }
 
 /// The protocol's invariant. A posted request whose sender set the gate keeps the gate set, unless
