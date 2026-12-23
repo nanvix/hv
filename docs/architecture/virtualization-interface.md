@@ -212,7 +212,9 @@ interrupt. It injects only an event that the guest can take, which VM entry chec
 or NMI window for each event left waiting. A blocked NMI doesn't hold up an interrupt. A pending debug exception, a
 single step or a breakpoint that DR7 enables (`event::debug_pending`, which both backends decide alike), holds up the
 NMI and the interrupt but not a delivery: the entry delivers it first, and the windows bring the guest back after it
-([exits and interrupts](exits-and-interrupts.md#event-injection)).
+([exits and interrupts](exits-and-interrupts.md#event-injection)). An interrupt that a stage A child's CR8 holds back
+stays out of the plan (`event::above_cr8`), so it's neither injected nor given a window
+([stage A](exits-and-interrupts.md#child-interrupts-stage-a)).
 
 Who owns a waiting event decides what its window does. hv's own events, such as a delivery that an exit interrupted
 or an NMI that hv re-injects into the root, wait in hv, and hv injects them at the window. In stage A, a child's

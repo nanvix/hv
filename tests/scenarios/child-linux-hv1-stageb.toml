@@ -2,19 +2,19 @@
 # Licensed under the MIT License.
 
 # child-linux-hv1 in stage B, on one VP (S20, #2051; docs/architecture/vlapic.md): the minimal child
-# with OpenVMM's HV#1 interface boots under hv as in child-linux-hv1, with hv keeping its local APIC.
-# The driver fails the run at once unless hv reports stage B (bit 0 of its features leaf,
+# with OpenVMM's HV#1 interface boots under hv as in child-linux-hv1, with hv keeping its local
+# APIC. The driver fails the run at once unless hv reports stage B (bit 0 of its features leaf,
 # 4000_0002h), so this passes only on an hv that turns stage B on (#2638). The child's manifest
 # (child-linux/minimal-hv1-stageb.toml) asks OpenVMM for stage B (`--hypervisor hv:stage=b`,
-# docs/hvctl.md) and gives the child the interface (`--hv`), with which Linux runs its APIC in x2APIC
-# mode: stage B serves the APIC's MSRs, and the aligned MOVs to its xAPIC page (#2066), which this
-# run makes only to read the APIC's ID and version at boot, before it switches to x2APIC mode.
+# docs/hvctl.md) and gives the child the interface (`--hv`), with which Linux runs its APIC in
+# x2APIC mode: stage B serves the APIC's MSRs, and the aligned MOVs to its xAPIC page (#2066), which
+# this run makes only to read the APIC's ID and version at boot, before it switches to x2APIC mode.
 # OpenVMM must then say that the partition runs in stage B, and the child's init must find its CPU's
-# TSC-deadline timer, which OpenVMM's CPUID reports only to a stage B partition
-# (`hv_minimal.stageb`, docs/linux-images.md), and pass child-linux-hv1's checks of the interface,
-# whose synthetic timers' interrupts now reach hv's local APIC through AssertInterrupt. Linux ticks
-# on those timers, so it never arms hv's TSC-deadline timer, which the root payloads' `stage_b` case
-# covers (#2636).
+# TSC-deadline timer, which OpenVMM's CPUID reports only to a stage B partition, and its APIC in
+# x2APIC mode (`hv_minimal.stageb`, docs/linux-images.md), and pass child-linux-hv1's checks of the
+# interface, whose synthetic timers' interrupts now reach hv's local APIC through AssertInterrupt.
+# Linux ticks on those timers, so it never arms hv's TSC-deadline timer, which the root payloads'
+# `stage_b` case covers (#2636).
 #
 # Beyond child-linux-hv1's needs, this needs hv's stage B, and openvmm-hv with the backend's stage
 # key (nanvix/openvmm#198) and the minimal child with the init's check, from `linux-artifacts`.
@@ -57,6 +57,7 @@ com2 = [
     "minimal-hv1-stageb: hv-minimal: kernel ",
     "minimal-hv1-stageb: hv-minimal: stageb: tsc_deadline_timer on 1 of 1 CPUs",
     "TSC deadline timer available",
+    "minimal-hv1-stageb: hv-minimal: stageb: APIC modes: cpu0 x2APIC",
     "minimal-hv1-stageb: hv-minimal: hv1: VP index: cpu0 0",
     "minimal-hv1-stageb: hv-minimal: hv1: TSC frequency: nonzero",
     "minimal-hv1-stageb: hv-minimal: hv1: sleep 5 on hyperv_clocksource_tsc_page: ",

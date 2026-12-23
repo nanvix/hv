@@ -8,8 +8,8 @@
 # remapping: stage B serves the APIC's MSRs, and the aligned MOVs to its xAPIC page (#2066), which
 # this child makes only to read the APIC's ID and version as it boots, before it switches to x2APIC
 # mode. The child's init checks the interface (`hv_minimal.hv1`) and that its CPU has the
-# TSC-deadline timer (`hv_minimal.stageb`, docs/linux-images.md) before its marker. Like
-# minimal-hv1.toml's child, it powers off after its marker, which ends OpenVMM.
+# TSC-deadline timer and its APIC in x2APIC mode (`hv_minimal.stageb`, docs/linux-images.md) before
+# its marker. Like minimal-hv1.toml's child, it powers off after its marker, which ends OpenVMM.
 name = "minimal-hv1-stageb"
 vmm = "openvmm"
 vcpus = 1

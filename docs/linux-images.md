@@ -126,8 +126,9 @@ and then starts a shell. Six words on the command line change that:
     between two reads of the counter, whose gap a loaded host can widen;
   - the synthetic timers' interrupts during the sleeps, which mustn't be 0;
   - what a read of the reference counter, of the VP index, and of the SynIC's `SCONTROL`, which the
-    VMM answers, costs, in nanoseconds, with the other CPUs taken offline, so that no read waits for
-    an IPI to CPU 0;
+    VMM answers, costs, in nanoseconds, over 100 reads each, with the other CPUs taken offline, so
+    that no read waits for an IPI to CPU 0. More reads would take minutes on the KVM lane's slowest
+    runners;
   - the kernel's lines about Hyper-V and its clocksource, but none that gives a frequency;
   - and, over the whole run, no kernel line about an unstable or skewed clock.
 

@@ -10,12 +10,15 @@
 
 use core::arch::global_asm;
 
+use hv_abi::hypercall::PAGE_SIZE;
+
 /// The port that the VPs write.
 pub const PORT: u16 = 0xe9;
 /// The guest pages of the child's code and data. The code page is also VP 1's SIPI page, which
-/// starts it at 0400:0000.
+/// starts it at 0400:0000. Then the guest page where hv writes the child's hypercall page.
 pub const CODE_PAGE: u64 = 4;
 pub const DATA_PAGE: u64 = 5;
+pub const HYPERCALL_PAGE: u64 = 7;
 /// VP 1's interrupts: its timer's, the fixed IPI's, AssertInterrupt's, and 0303h's, and the second
 /// fixed IPI's, while VP 1 runs on an AP.
 pub const TIMER: u8 = 0x30;
@@ -141,8 +144,9 @@ stage_b_handlers:
        writes the TPR and reads CR8, writes CR8 and reads the TPR, reads the ID, the version, and
        IA32_APIC_BASE, and writes IA32_TSC_DEADLINE outside TSC-deadline mode, then reads it. Then,
        through the ICR, it sends VP 1 INIT, the SIPI to the code page, and a fixed IPI, and later
-       another one, while VP 1 runs on an AP. Last, it sends the IPIs that the BSP puts in its
-       registers (stage_b_send). The blob ends in 64-bit mode, the payload's own. */
+       another one, while VP 1 runs on an AP. Last, it makes the call, and sends the IPIs, that the
+       BSP puts in its registers (stage_b_call, stage_b_send). The blob ends in 64-bit mode, the
+       payload's own. */
     .code64
     .global stage_b_vp0
 stage_b_vp0:
@@ -200,6 +204,17 @@ stage_b_vp0:
 4:  hlt
     jmp 4b
 
+    /* The BSP puts a TLFS call in RCX, RDX, and R8: VP 0 makes it as a guest does, through its
+       hypercall page, whose instruction fits the CPU, on a stack at the data page's end. Its OUT
+       then hands the BSP the call's result, in RAX. */
+    .global stage_b_call
+stage_b_call:
+    mov esp, {data_end}
+    mov eax, {hypercall}
+    call rax
+    out {port}, al
+    jmp 4b
+
     /* The BSP puts the ICR in ECX and the IPI in EDX:EAX: VP 0 sends it twice in a row
        (stage_b_send_twice), or once (stage_b_send). */
     .global stage_b_send_twice
@@ -232,6 +247,8 @@ stage_b_guest_end:
     base = const at(BASE),
     tsc_deadline = const at(TSC_DEADLINE),
     count = const at(COUNT),
+    data_end = const at(PAGE_SIZE),
+    hypercall = const HYPERCALL_PAGE << 12,
 );
 
 unsafe extern "C" {
@@ -241,6 +258,7 @@ unsafe extern "C" {
     static stage_b_spin: u8;
     static stage_b_handlers: u8;
     static stage_b_vp0: u8;
+    static stage_b_call: u8;
     static stage_b_send_twice: u8;
     static stage_b_send: u8;
     static stage_b_guest_end: u8;
@@ -277,6 +295,11 @@ pub fn handlers() -> usize {
 /// The offset of VP 0's code in the code page.
 pub fn vp0() -> usize {
     offset(&raw const stage_b_vp0)
+}
+
+/// The offset of VP 0's code that makes the TLFS call in its registers.
+pub fn call() -> usize {
+    offset(&raw const stage_b_call)
 }
 
 /// The offset of VP 0's code that sends the IPI in its registers: twice in a row if `twice`, or

@@ -85,10 +85,14 @@ flowchart LR
   it, whatever its address ([boot](architecture/boot.md#amd-vi-first)). VT-d needs no such assumption: in legacy
   mode, as hv runs its units, a unit blocks every request that carries a PASID TLP prefix, whatever its address
   (VT-d Table 30's RTA.2), and `hv-hwspec`'s `vtd` model says so ([boot](architecture/boot.md#vt-d-first)).
-- The microcode is current. Some of hv's speculation mitigations need what only microcode gives, such as IBPB and a
-  VERW that clears the CPU's buffers. On a CPU that lacks it, hv still runs children, and warns at boot of what each
-  CPU lacks ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations); decided
-  provisionally, 2026-12-05). A strict mode that refuses such CPUs may come later as a boot setting.
+- The microcode is current. hv loads none, and drops the root's loads, so every fix that only microcode brings has to
+  come from the firmware. hv doesn't check for all of them: not for Intel's against Gather Data Sampling
+  (CVE-2022-40982), for example. It checks for those that its own speculation mitigations need, such as IBPB and a VERW
+  that clears the CPU's buffers, and refuses to start on a CPU that's known to lack one (owner decision, 2026-12-22),
+  unless `hv.toml` sets `unsafe_missing_microcode`, which is for test setups whose outer hypervisor hides the fixes. It
+  starts, and only warns, where the CPU doesn't say, as for TSA on AMD's family 19h and for RFDS on some of Intel's
+  CPUs, and below v0's floor for AMD's CPUs, where it runs the root but no children
+  ([speculation mitigations](architecture/partitions-and-world-switch.md#speculation-mitigations)).
 - On the host bridges that hv accepts, the locks that it checks at boot cover every chipset and firmware register
   that could remap memory or move the IOMMU's registers, as the host bridge's datasheet says: its lock bits, and
   MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register read-only outside SMM. The datasheets' "OS"
@@ -219,8 +223,8 @@ flowchart LR
     rules that out at all times, since every Zen 2 runs a guest with the OR of hv's `IA32_SPEC_CTRL` and its own
     (GuestSpecCtrl, APM Vol. 2 §15.37.1). But many Zen 2 processors list no IBRS, such as most desktop ones (family 17h,
     model 71h), and hv doesn't set STIBP there either. That child's training may then redirect any of hv's branches,
-    returns and indirect branches included, whose speculation isn't cut short at decode. hv names the missing IBRS as
-    it starts.
+    returns and indirect branches included, whose speculation isn't cut short at decode. So hv refuses to start there,
+    unless `unsafe_missing_microcode` lets it.
 
   AMD's papers don't say whether a sibling's training of branch types reaches hv on processors that SRSO affects and
   Branch Type Confusion doesn't, such as Zen 3 and Zen 4.
@@ -239,8 +243,10 @@ flowchart LR
   `/dev/hv` handle reaches only its own partition.
 - **Unproven mitigations:** new CPU vulnerabilities need new mitigations, chosen per CPU model.
 - **Test settings:** local QEMU/WHPX runs may weaken mitigations, for example with WHPX's `ssd=off`, with the
-  dev-only override of the host-bridge check, which QEMU's q35 machine needs since it has no such locks, or with the
-  dev-only override that lets hv start without a catch-all VT-d unit, which QEMU's DMAR lacks.
+  dev-only override of the host-bridge check, which QEMU's q35 machine needs since it has no such locks, with the
+  dev-only override that lets hv start without a catch-all VT-d unit, which QEMU's DMAR lacks, or with
+  `unsafe_missing_microcode`, which hv needs where an outer hypervisor hides the CPU's fixes against speculation, as on
+  most hosted runners. There, a child may read hv's memory, or another partition's, through the CPU's side channels.
 - **Boot authenticity:** whoever controls the boot medium controls hv.
 - **Resource channels:** every partition shares hv's deposit pool, its partition identifiers, its frame table, and
   the frames that VPs' run pages may take, so the root's calls on one child's behalf can change the outcomes of its

@@ -4,7 +4,7 @@ self-hosted-runner:
   labels:
     - ubuntu-26.04
 paths:
-  .github/workflows/kvm-lane.yml:
+  .github/workflows/{kvm-lane,verify-stability}.yml:
     ignore:
       # The concurrency group's queue, which actionlint's pinned release predates.
       - 'unexpected key "queue" for "concurrency" section'
