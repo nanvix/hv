@@ -408,3 +408,81 @@ fn the_timers_count_stops_as_its_entry_selects_tsc_deadline_mode() {
     assert_eq!(write(0x4_0030), [0, 0]);
     assert_eq!(write(0x30), [0, 0]);
 }
+
+/// How a guest reaches a register of its APIC, given its index in the xAPIC page.
+type Interface = fn(u64) -> (Access, Access);
+
+/// The two interfaces, each with the IA32_APIC_BASE that selects it: the xAPIC page and the x2APIC
+/// MSRs.
+const INTERFACES: [(u64, Interface); 2] = [
+    (0xfee0_0800, |i| {
+        (Access::PageRead(at(i)), Access::PageWrite(at(i)))
+    }),
+    (0xfee0_0c00, |i| {
+        let msr = 0x800 + i as u32;
+        (Access::Read(msr), Access::Write(msr))
+    }),
+];
+
+/// The index of the LVT timer entry in the xAPIC page, and of the timer's initial count, current
+/// count, and divide configuration register.
+const TIMER: [u64; 4] = [0x32, 0x38, 0x39, 0x3e];
+
+/// A slot's lock with the APIC side of a VP whose IA32_APIC_BASE is `base`, and whose timer's clock
+/// has rate `rate`.
+fn timer(base: u64, rate: u64) -> RwLock<LocalCell, LocalPred> {
+    let mut l = Local::power_up(1);
+    l.rate = rate;
+    let lock = lock(Some(l));
+    let written = Outcome::Written(Effect::None);
+    assert_eq!(
+        apply_to(&lock, Access::Write(IA32_APIC_BASE), base),
+        written
+    );
+    lock
+}
+
+#[test]
+fn a_periodic_count_runs_on_the_timers_clock_through_either_interface() {
+    let [entry, initial, current, divide] = TIMER;
+    for (base, reg) in INTERFACES {
+        // The clock ticks once every 4 cycles of the root's TSC.
+        let lock = timer(base, 1 << 62);
+        let write = |i, v, tsc| apply_at(&lock, reg(i).1, v, tsc);
+        let read = |i, tsc| apply_at(&lock, reg(i).0, 0, tsc);
+        // The software-enabled APIC's timer, periodic, with vector 30H. It divides its clock by 1.
+        assert!(matches!(write(0xf, 0x1ff, 0), Outcome::Written(_)));
+        assert!(matches!(write(entry, 0x2_0030, 0), Outcome::Written(_)));
+        assert!(matches!(write(divide, 0xb, 0), Outcome::Written(_)));
+        assert!(matches!(write(initial, 10, 1000), Outcome::Written(_)));
+        assert_eq!(read(divide, 1000), Outcome::Read(0xb));
+        assert_eq!(read(initial, 1000), Outcome::Read(10));
+        assert_eq!(read(current, 1000), Outcome::Read(10));
+        assert_eq!(read(current, 1000 + 12), Outcome::Read(7));
+        // From the end of the first period on, an interrupt is due, and the count reads 1 until the
+        // timer raises it.
+        assert_eq!(read(current, 1000 + 60), Outcome::Read(1));
+        // Masked, it goes on without them: after 88 cycles, it's 2 ticks into its third period.
+        assert!(matches!(
+            write(entry, 0x3_0030, 1000 + 60),
+            Outcome::Written(_)
+        ));
+        assert_eq!(read(current, 1000 + 88), Outcome::Read(8));
+    }
+}
+
+#[test]
+fn a_timer_without_a_clock_ignores_its_counts_writes_and_reads_0() {
+    for (base, reg) in INTERFACES {
+        let lock = timer(base, 0);
+        for i in TIMER {
+            assert!(matches!(
+                apply_to(&lock, reg(i).1, 0xb),
+                Outcome::Written(_) | Outcome::Fault
+            ));
+        }
+        for i in &TIMER[1..] {
+            assert_eq!(apply_to(&lock, reg(*i).0, 0), Outcome::Read(0));
+        }
+    }
+}
