@@ -27,7 +27,7 @@ before=3 after=10
 # a restored child may take for its first beat, and how long for each one after it, and how far its
 # clock and the root's may drift apart meanwhile. The scenarios' own time limits leave room for all of
 # that.
-boot=120 stopped=5 first_beat=10 slowest=2 drift=1
+boot=120 stopped=5 first_beat=5 slowest=2 drift=1
 # The children's memory and their snapshots, on one file system: a snapshot's memory.bin is a hard
 # link to its child's memory file.
 dir=/dev/shm/hv-test
@@ -151,8 +151,10 @@ for name in "${children[@]}"; do
         ((beat == first + i)) ||
             fail "$name printed beat $beat after its restore where $((first + i)) was due"
     done
-    over=$(((since - up[$name]) * 10))
-    ((over <= (first - saved[$name]) * slowest * timeout_scale * 1000)) ||
+    # The child sleeps for a second on its own clock before each beat. A clock that went back while the
+    # child slept only makes the first beat late.
+    over=$(((since - up[$name]) * 10)) beats=$((first - saved[$name]))
+    ((over >= beats * 1000 && over <= beats * slowest * timeout_scale * 1000)) ||
         fail "$name's clock went on by $over ms from beat ${saved[$name]} to beat $first, over its save"
     # The nine seconds or so between the lines, on both clocks.
     took=$((to - from)) ran=$(((until - since) * 10)) apart=$((took - ran))
