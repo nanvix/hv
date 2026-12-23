@@ -14,6 +14,7 @@ use hv_hwspec::lapic::access::{
 };
 use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::regs::{Lvt, Reg, x2apic_reg, xapic_reg};
+use hv_hwspec::lapic::timer::Count;
 use hv_spec::abi::apic::{VERSION, nmi_pending};
 use hv_spec::exit::proofs::lemma_written_irr;
 use hv_spec::exit::{
@@ -207,13 +208,14 @@ pub proof fn lemma_written_low(
     a: Apic,
     base: u64,
     deadline: u64,
+    count: Count,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
     result: ApicResult,
 )
     requires
-        apic_allows(a, base, deadline, maxphyaddr, access, operand, result),
+        apic_allows(a, base, deadline, count, maxphyaddr, access, operand, result),
         result is Written,
         a.ints.irr.len() == 256,
         forall|w: int| 0 <= w < 16 ==> !#[trigger] a.ints.irr[w],
@@ -291,13 +293,14 @@ pub proof fn lemma_eoi_irr(
     a: Apic,
     base: u64,
     deadline: u64,
+    count: Count,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
     result: ApicResult,
 )
     requires
-        apic_allows(a, base, deadline, maxphyaddr, access, operand, result),
+        apic_allows(a, base, deadline, count, maxphyaddr, access, operand, result),
         eoi_broadcast(result),
     ensures
         result->apic.ints.irr == a.ints.irr,
@@ -336,7 +339,16 @@ pub proof fn lemma_written_tied(
 )
     requires
         tied_view(found),
-        apic_allows(found.apic, found.base, found.deadline, width, access, operand, result),
+        apic_allows(
+            found.apic,
+            found.base,
+            found.deadline,
+            found.count,
+            width,
+            access,
+            operand,
+            result,
+        ),
         result is Written,
         after.apic == result->apic,
         after.events == apic_events(found.events, result, vp),
@@ -344,11 +356,12 @@ pub proof fn lemma_written_tied(
         tied_view(after),
         nmi_pending(after.events) == nmi_pending(found.events),
 {
+    let (a, base, d, c) = (found.apic, found.base, found.deadline, found.count);
     lemma_low_clear(found);
     if eoi_broadcast(result) {
-        lemma_eoi_irr(found.apic, found.base, found.deadline, width, access, operand, result);
+        lemma_eoi_irr(a, base, d, c, width, access, operand, result);
     } else {
-        lemma_written_low(found.apic, found.base, found.deadline, width, access, operand, result);
+        lemma_written_low(a, base, d, c, width, access, operand, result);
         lemma_written_irr(found.events, after.apic, vp);
         assert forall|e: Event| #[trigger] after.events.contains(e) implies !(e.source is Pic) && (
         e.vector < 256 || is_init(e) || is_sipi(e)) by {

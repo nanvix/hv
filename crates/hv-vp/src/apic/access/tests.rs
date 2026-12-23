@@ -1,13 +1,19 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_vlapic::count::Counter;
 use hv_vlapic::registers::Effect;
 use hv_vlapic::vlapic::Vlapic;
 use vstd::prelude::{Ghost, Tracked};
 use vstd::rwlock::RwLock;
 
-use super::{Access, IA32_APIC_BASE, IA32_TSC_DEADLINE, Outcome, apply, page_index, serve};
+use super::{Access, IA32_APIC_BASE, IA32_TSC_DEADLINE, Outcome, apply, page_index};
 use crate::apic::{Local, LocalCell, LocalPred};
+
+/// Serves `access` from `v`, whose timer's count is stopped.
+fn serve(v: &mut Vlapic, access: Access, operand: u64, width: u64) -> Outcome {
+    super::serve(v, &mut Counter::power_up(), access, operand, width)
+}
 
 /// The guest-physical address of register `index` of the xAPIC page at power-up.
 fn at(index: u64) -> u64 {
@@ -345,4 +351,25 @@ fn the_xapic_page_is_the_one_that_ia32_apic_base_gives() {
         apply_to(&lock, Access::PageRead(at(0x8)), 0),
         Outcome::Unclaimed
     );
+}
+
+#[test]
+fn a_write_of_ia32_apic_base_stops_the_timers_count_where_the_apic_resets() {
+    let mut l = Local::power_up(1);
+    l.start_count();
+    let lock = lock(Some(l));
+    let write = |base| {
+        assert_eq!(
+            apply_to(&lock, Access::Write(IA32_APIC_BASE), base),
+            Outcome::Written(Effect::None)
+        );
+        let handle = lock.acquire_read();
+        let counts = handle.borrow().local.as_ref().map(Local::counts);
+        handle.release_read();
+        counts.expect("an APIC side")
+    };
+    // A new page and x2APIC mode keep the timer's registers, and the disabled state doesn't.
+    assert_eq!(write(0xfee0_1800), [10, 10]);
+    assert_eq!(write(0xfee0_1c00), [10, 10]);
+    assert_eq!(write(0xfee0_1000), [0, 0]);
 }

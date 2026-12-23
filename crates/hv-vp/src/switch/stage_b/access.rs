@@ -25,6 +25,7 @@ use hv_hwspec::insn::mov::Mov;
 use hv_hwspec::lapic::access::{Apic, Effect, write_allows};
 use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::regs::{Reg as LapicReg, x2apic_reg, xapic_reg};
+use hv_hwspec::lapic::timer::Count;
 use hv_spec::abi::apic::{
     MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_names, apic_of, base, count, deadline,
     irr, vlapic_events, vlapic_names, written_regs,
@@ -44,7 +45,7 @@ use hv_virt::guest::{Reg, Segment};
 use super::lemma_view_b_regs;
 use super::side::{lemma_apic_of_b, lemma_vlapic_regs_wf, models, models_apic};
 use crate::apic::access::Access;
-use crate::apic::access::spec::{access_view, applies, page_gpa, result_of};
+use crate::apic::access::spec::{access_view, applies, page_gpa, side_result};
 use crate::apic::history::LocalView;
 use crate::apic::regs::spec::side_regs;
 use crate::child::Accessed;
@@ -69,13 +70,14 @@ proof fn lemma_written_id(
     a: Apic,
     base: u64,
     deadline: u64,
+    count: Count,
     width: nat,
     op: ApicAccess,
     operand: u64,
     result: ApicResult,
 )
     requires
-        apic_allows(a, base, deadline, width, op, operand, result),
+        apic_allows(a, base, deadline, count, width, op, operand, result),
         result is Written,
     ensures
         result->apic.x2apic_id == a.x2apic_id,
@@ -275,12 +277,12 @@ proof fn lemma_apic_msr(msr: u32)
 proof fn lemma_served_names(regs: Regs, op: ApicAccess, result: ApicResult, info: model::ExitInfo)
     ensures
         model::apic_regs(regs, op, result, info).restrict(vlapic_names()) == match result {
-            ApicResult::Written { apic, base, deadline, .. } => written_regs(
+            ApicResult::Written { apic, base, deadline, count, .. } => written_regs(
                 regs,
                 apic,
                 base,
                 deadline,
-                count(regs),
+                count,
             ).restrict(vlapic_names()),
             _ => regs.restrict(vlapic_names()),
         },
@@ -288,10 +290,8 @@ proof fn lemma_served_names(regs: Regs, op: ApicAccess, result: ApicResult, info
     let n = vlapic_names();
     let after = model::apic_regs(regs, op, result, info);
     assert(apic_names().subset_of(n));
-    if let ApicResult::Written { apic, base, deadline, .. } = result {
-        assert(after.restrict(n) =~= written_regs(regs, apic, base, deadline, count(regs)).restrict(
-            n,
-        ));
+    if let ApicResult::Written { apic, base, deadline, count, .. } = result {
+        assert(after.restrict(n) =~= written_regs(regs, apic, base, deadline, count).restrict(n));
     } else {
         assert(after.restrict(n) =~= regs.restrict(n));
     }
@@ -349,25 +349,28 @@ proof fn lemma_page_address(gpa: u64, base: u64)
 }
 
 /// Whether the vLAPIC refuses an access with #GP (`exit::apic_allows`' `Fault`) doesn't depend on
-/// its APIC registers or its IA32_TSC_DEADLINE: only on IA32_APIC_BASE, whose mode an x2APIC
-/// register's access needs, on the access, its operand and the physical-address width. So a fault
-/// is allowed alike before and after a take-back of a delivery (hv-spec's `exit::untake`), which
-/// changes only the ISR and the pending events (`lemma_access_b`).
+/// its APIC registers, its IA32_TSC_DEADLINE, or its timer's count: only on IA32_APIC_BASE, whose
+/// mode an x2APIC register's access needs, on the access, its operand and the physical-address
+/// width. So a fault is allowed alike before and after a take-back of a delivery (hv-spec's
+/// `exit::untake`), which changes only the ISR and the pending events (`lemma_access_b`).
 pub proof fn lemma_fault_alike(
     a: Apic,
     b: Apic,
     base: u64,
     d: u64,
     e: u64,
+    c: Count,
+    k: Count,
     width: nat,
     op: ApicAccess,
     operand: u64,
 )
     ensures
-        apic_allows(a, base, d, width, op, operand, ApicResult::Fault) == apic_allows(
+        apic_allows(a, base, d, c, width, op, operand, ApicResult::Fault) == apic_allows(
             b,
             base,
             e,
+            k,
             width,
             op,
             operand,
@@ -430,7 +433,7 @@ pub proof fn lemma_access_b<B: ControlBlock>(
         ({
             let l = a.left.value()->Some_0;
             let op = a.op;
-            let result = result_of(a.outcome, l.base, l.apic, l.deadline);
+            let result = side_result(a.outcome, l);
             let step = model::Exit::Apic { op, result };
             let post = model::apic_served(s, cpu, step, op, result, info);
             &&& model::vp_apic_allows(s.vp(a.vp), op, result, info)
@@ -441,7 +444,8 @@ pub proof fn lemma_access_b<B: ControlBlock>(
     let (v, x, rec) = (a.vp, s.vp(a.vp), a.rec);
     let (f, l) = (a.found.value()->Some_0, a.left.value()->Some_0);
     let op = a.op;
-    let result = result_of(a.outcome, l.base, l.apic, l.deadline);
+    let result = side_result(a.outcome, l);
+    let c = f.count;
     let step = model::Exit::Apic { op, result };
     let post = model::apic_served(s, cpu, step, op, result, info);
     let regs = rec.view(x.events).regs;
@@ -449,6 +453,7 @@ pub proof fn lemma_access_b<B: ControlBlock>(
     lemma_vlapic_regs_wf(f);
     lemma_apic_of_b(rec, f, pic);
     assert(apic_of(x) == f.apic && base(x.regs) == f.base && deadline(x.regs) == f.deadline);
+    assert(count(x.regs) == c);
     if !(a.access is Cr8Write) {
         lemma_wrmsr_b(rec, f, pic);
     }
@@ -457,11 +462,12 @@ pub proof fn lemma_access_b<B: ControlBlock>(
         lemma_gprs(code_mode(g), insn, mov, len);
         lemma_page_b(rec, f, pic, mov);
         lemma_page_address(page_gpa(a.access), f.base);
-        assert(apic_allows(f.apic, f.base, f.deadline, a.width as nat, op, a.operand, result)
+        assert(apic_allows(f.apic, f.base, f.deadline, c, a.width as nat, op, a.operand, result)
             == apic_allows(
             f.apic,
             f.base,
             f.deadline,
+            c,
             a.width as nat,
             access_view(a.access),
             a.operand,
@@ -484,7 +490,8 @@ pub proof fn lemma_access_b<B: ControlBlock>(
     lemma_served_names(x.regs, op, result, info);
     assert(x.regs == side_regs(regs, f));
     if a.outcome is Written {
-        lemma_written_id(f.apic, f.base, f.deadline, a.width as nat, op, a.operand, result);
+        let width = a.width as nat;
+        lemma_written_id(f.apic, f.base, f.deadline, c, width, op, a.operand, result);
         lemma_rewritten(regs, f, l);
     }
     assert(m.regs == side_regs(regs, l));
