@@ -47,14 +47,19 @@ impl Noise {
         self.0
     }
 
-    /// Compares the decoders on `head`, with noise up to 15 bytes, and returns whether hv takes it.
+    /// Compares the decoders on `head`, with noise up to 15 bytes, and on the MOV that hv finds
+    /// there without its last byte. Returns whether hv finds one.
     fn compare(&mut self, bits: u32, head: &[u8]) -> bool {
         let mut code = [0; MAX];
         code[..head.len()].copy_from_slice(head);
         for chunk in code[head.len()..].chunks_mut(8) {
             chunk.copy_from_slice(&self.next().to_le_bytes()[..chunk.len()]);
         }
-        compare(bits, &code)
+        let found = compare(bits, &code);
+        if let Some(found) = &found {
+            compare(bits, &code[..usize::from(found.len) - 1]);
+        }
+        found.is_some()
     }
 }
 

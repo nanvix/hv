@@ -28,7 +28,7 @@ const MAX: usize = 15;
 /// operand size is 32 or 16 bits.
 const BITS: [u32; 3] = [64, 32, 16];
 
-/// The legacy prefixes (AMD64 APM Vol. 3, Table 1-7).
+/// The legacy prefixes (AMD64 APM Vol. 3, Table 1-1).
 const PREFIXES: [u8; 11] = [
     0x66, 0x67, 0x2e, 0x36, 0x3e, 0x26, 0x64, 0x65, 0xf0, 0xf2, 0xf3,
 ];
@@ -103,26 +103,28 @@ fn gpr(r: Register) -> Option<(u8, bool)> {
 }
 
 /// Whether the model leaves `code` out by one of its strict readings (hv-hwspec's `insn::mov`), for
-/// which a processor may run a MOV that hv refuses: a LOCK or a repeat prefix, two prefixes of one
-/// group, or, in 64-bit code, a REX prefix that isn't right before the opcode.
+/// which a processor may run a MOV that hv refuses: a repeat prefix, two prefixes of one group, or,
+/// in 64-bit code, a REX prefix that isn't right before the opcode. LOCK isn't one: a MOV with it
+/// raises #UD.
 fn strict(bits: u32, code: &[u8]) -> bool {
     let prefix = |i: usize| code.get(i).is_some_and(|b| PREFIXES.contains(b));
     let rex = |i: usize| bits == 64 && matches!(code.get(i), Some(0x40..=0x4f));
     let group = |b: u8| match b {
         0x66 => 0,
         0x67 => 1,
-        0xf0 | 0xf2 | 0xf3 => 2,
-        _ => 3,
+        0xf0 => 2,
+        0xf2 | 0xf3 => 3,
+        _ => 4,
     };
     let count = (0..).take_while(|&i| prefix(i)).count();
     let groups: Vec<_> = code[..count].iter().map(|&b| group(b)).collect();
-    groups.contains(&2)
+    groups.contains(&group(0xf3))
         || (1..count).any(|i| groups[..i].contains(&groups[i]))
         || (rex(count) && (rex(count + 1) || prefix(count + 1)))
 }
 
-/// Checks the two decoders against each other on `code`, and returns whether hv takes it.
-fn compare(bits: u32, code: &[u8]) -> bool {
+/// Checks the two decoders against each other on `code`, and returns the MOV that hv finds.
+fn compare(bits: u32, code: &[u8]) -> Option<Found> {
     let (ours, theirs) = (ours(bits, code), theirs(bits, code));
     if ours.is_some() || !strict(bits, code) {
         assert_eq!(
@@ -130,7 +132,7 @@ fn compare(bits: u32, code: &[u8]) -> bool {
             "hv's decoder, then iced-x86's, on {bits}-bit code {code:02x?}"
         );
     }
-    ours.is_some()
+    ours
 }
 
 /// Runs an input: its mode, and its code.
