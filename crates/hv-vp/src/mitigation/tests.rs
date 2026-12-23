@@ -951,6 +951,46 @@ fn zen_1_and_zen_2_have_erratum_1386s_xsaves_by_model() {
 }
 
 #[test]
+fn zen_5_and_zen_2s_model_47h_have_a_broken_rdseed() {
+    let cpu = |family: u32, model: u32| Enumerated {
+        leaf1_eax: leaf1(family, model),
+        ..amd_cpu(family)
+    };
+    for model in [
+        0x00, 0x02, 0x11, 0x2f, 0x40, 0x44, 0x4f, 0x60, 0x70, 0x7f, 0xd0, 0xd7,
+    ] {
+        assert!(cpu(0x1a, model).rdseed_broken(), "Zen 5, model {model:#x}");
+    }
+    assert!(cpu(0x17, 0x47).rdseed_broken(), "Zen 2's model 47h");
+    // The other models of family 1Ah are Zen 6's, or on no list; Zen 2's other models, Zen 3, and
+    // Zen 4 have no such erratum.
+    for (family, model) in [
+        (0x1a, 0x30),
+        (0x1a, 0x3f),
+        (0x1a, 0x50),
+        (0x1a, 0x5f),
+        (0x1a, 0x80),
+        (0x1a, 0xcf),
+        (0x1a, 0xd8),
+        (0x17, 0x31),
+        (0x17, 0x46),
+        (0x17, 0x71),
+        (0x19, 0x21),
+        (0x19, 0x47),
+    ] {
+        assert!(
+            !cpu(family, model).rdseed_broken(),
+            "family {family:#x}, model {model:#x}"
+        );
+    }
+    let intel = Enumerated {
+        leaf1_eax: leaf1(0x1a, 0x02),
+        ..INTEL
+    };
+    assert!(!intel.rdseed_broken(), "the lists are AMD's");
+}
+
+#[test]
 fn lfence_is_made_serializing_on_amd_unless_it_always_is() {
     assert!(amd_cpu(0x17).choose().lfence_serialize);
     let always = Enumerated {
