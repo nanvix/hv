@@ -148,6 +148,7 @@ pub struct ApicRegs {
     pub initial_apic_id: u64,
     pub tsc_deadline: u64,
     pub cr8: u64,
+    pub latched: u64,
     pub activity: u64,
 }
 
@@ -162,6 +163,8 @@ impl ApicRegs {
             self.tsc_deadline as int
         } else if n == name::CR8.0 {
             self.cr8 as int
+        } else if n == name::LATCHED_INIT_SIPI.0 {
+            self.latched as int
         } else {
             self.activity as int
         }
@@ -182,6 +185,8 @@ impl ApicRegs {
             self.tsc_deadline
         } else if n == name::CR8.0 {
             self.cr8
+        } else if n == name::LATCHED_INIT_SIPI.0 {
+            self.latched
         } else {
             self.activity
         }
@@ -193,7 +198,7 @@ impl ApicRegs {
             r == apic_held(n as nat),
     {
         n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 || n == name::TSC_DEADLINE.0 || n
-            == name::CR8.0 || n == name::INTERNAL_ACTIVITY_STATE.0
+            == name::CR8.0 || n == name::LATCHED_INIT_SIPI.0 || n == name::INTERNAL_ACTIVITY_STATE.0
     }
 }
 

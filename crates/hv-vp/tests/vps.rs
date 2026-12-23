@@ -804,7 +804,8 @@ fn a_shut_down_stage_b_vp_shows_the_deadline_that_its_last_run_left() {
     port.release();
 }
 
-/// The registers that a stage B VP's APIC side holds, as GetVpRegisters reads them.
+/// The registers that a stage B VP's APIC side holds, as GetVpRegisters reads them, with no INIT and
+/// no SIPI latched.
 fn apic_regs(
     apic_base: u64,
     initial_apic_id: u64,
@@ -817,6 +818,7 @@ fn apic_regs(
         initial_apic_id,
         tsc_deadline,
         cr8,
+        latched: 0,
         activity,
     }
 }
