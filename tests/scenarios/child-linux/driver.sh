@@ -52,7 +52,7 @@ fi
 # and passes only once OpenVMM says that each runs in it. Those that tick on hv's local APIC also
 # sleep `hold` seconds on its timer before their checks (their manifests' `hv_minimal.hold`), which
 # the root's clock must confirm. Children whose `tsa` the driver checks run a Linux that logs its
-# mitigation of AMD's Transient Scheduler Attacks, which must be the root's.
+# mitigation of AMD's Transient Scheduler Attacks, which must agree with the root's.
 shared= fatal= at_once= cookies=
 stage_b= hold= tsa=
 case $scenario in
@@ -417,16 +417,20 @@ for name in "${children[@]}"; do
             fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
     fi
-    # On AMD's processors, the child's Linux clears what TSA reads, on its way to a program, if and
-    # only if the root's does: OpenVMM passes on what the root knows (docs/architecture/
-    # svm-backend.md, "Leaf 8000_0021h in a child"). Linux logs nothing of TSA where it isn't affected.
+    # On AMD's processors that TSA affects, the child's Linux clears what TSA reads, on its way to a
+    # program, if and only if the root's does: OpenVMM passes on what the root knows
+    # (docs/architecture/svm-backend.md, "Leaf 8000_0021h in a child"). Linux logs nothing of TSA where
+    # it isn't affected. There, a child may clear all the same: CPUID may not tell it that it needn't.
     if [[ -n $tsa ]]; then
         clears="Mitigation: Clear CPU buffers"
         ours=$(cat /sys/devices/system/cpu/vulnerabilities/tsa 2>/dev/null)
         its=$(joined "$name" | tr -d '\r' | sed -n 's/.*Transient Scheduler Attacks: //p' | head -n 1)
         line="on TSA, the root says '$ours', and $name logs '$its'"
-        [[ $ours == "$clears"* && $its == "$clears"* || $ours != "$clears"* && $its != "$clears"* ]] ||
-            fail "$line"
+        case $ours in
+        "$clears"*) [[ $its == "$clears"* ]] || fail "$line" ;;
+        "Not affected") ;;
+        *) [[ $its != "$clears"* ]] || fail "$line" ;;
+        esac
         say "$line"
     fi
     say "$name is up${powers_off:+, and powered off}"

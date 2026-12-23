@@ -97,9 +97,10 @@ highest stays 8000_0008h.
 So a Linux child clears what TSA reads where its root does, and on Zen 5 and Zen 6 it takes plain returns, which SRSO
 doesn't reach there. What remains:
 - **AMD asks a hypervisor for more.** Some facts hold on processors whose CPUID doesn't report them: TSA's three bits
-  before family 19h, and IBPB_BRTYPE on Zen 1 to Zen 4. A child doesn't get those (#2872). Its protections don't depend
-  on them, but what its kernel says of itself does. On Zen 3 and Zen 4 with AMD's fix for SRSO, and on Zen 2 with two
-  threads per core, `spec_rstack_overflow` says "Vulnerable: Safe RET, no microcode".
+  before family 19h, and IBPB_BRTYPE on Zen 1 and Zen 2, and on Zen 3 and Zen 4 with AMD's fix for SRSO. A child doesn't
+  get those (#2872). Its protections don't depend on them, but what its kernel says of itself does. On Zen 3 and Zen 4
+  with the fix, and on Zen 2 with two threads per core, `spec_rstack_overflow` says "Vulnerable: Safe RET, no
+  microcode".
 - **On Zen 6, `tsa` may say "Vulnerable: No microcode".** AMD's reference for it (58655, revision 0.47) reserves
   TSA_FILL_NO's bit, and the child gets what the processor reports.
 - **A snapshot holds no CPUID.** A restored child gets its new root's, but its kernel keeps what it chose as it booted.
