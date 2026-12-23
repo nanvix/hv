@@ -608,17 +608,18 @@ pub trait Vps: Sized {
     /// Holds VP `i` of child `p`, which is finalized, for the lock holder, unless a dispatch runs
     /// it: no dispatch runs the VP until `release`. A dispatch that only checks the VP holds it
     /// briefly, and the hold waits for it. The VP's view is then exact, but for a shut-down VP's
-    /// pending events (below): its registers, activity, and pending events are refreshed from its
-    /// record, and for a stage B VP from its APIC side, and its pending events come from the
-    /// sources that hv-spec permits at a child's VP (`from_child`). The refresh keeps the VP's
-    /// stage (`spec::stage_b`). If the VP runs, nothing changes, and the CPU that runs it isn't
-    /// `me`, the caller's, since a dispatch parks its VP before it returns. A VP of a child in setup
-    /// needs no hold. A VP whose view is shut down doesn't run: no dispatch takes it until a call
-    /// revives it under the lock, so its hold keeps its view and can only add pending events. It
-    /// needn't add those that IPIs pended at a stage B VP's APIC side meanwhile: the call that
-    /// revives the VP takes them, with the side that it writes. One that a triple fault shut down
-    /// while the view still shows it otherwise may still be kept by its dispatch until hv's glue
-    /// parks it (`park_shut`), so the hold may still find it running, but not once it's parked shut.
+    /// pending events (below). A stage A VP's registers and activity are refreshed from its record,
+    /// and its pending events from its slot's event words; a stage B VP's from its record and its
+    /// APIC side. The pending events come from the sources that hv-spec permits at a child's VP
+    /// (`from_child`). The refresh keeps the VP's stage (`spec::stage_b`). If the VP runs, nothing
+    /// changes, and the CPU that runs it isn't `me`, the caller's, since a dispatch parks its VP
+    /// before it returns. A VP of a child in setup needs no hold. A VP whose view is shut down
+    /// doesn't run: no dispatch takes it until a call revives it under the lock, so its hold keeps
+    /// its view and can only add pending events. It needn't add those that IPIs pended at a stage B
+    /// VP's APIC side meanwhile: the call that revives the VP takes them, with the side that it
+    /// writes. One that a triple fault shut down while the view still shows it otherwise may still
+    /// be kept by its dispatch until hv's glue parks it (`park_shut`), so the hold may still find
+    /// it running, but not once it's parked shut.
     fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),

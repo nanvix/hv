@@ -345,7 +345,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     start_aps(&boot);
     locks::check_cpus(boot.unsafe_settings);
     check_root_cpus();
-    mitigation::share();
+    mitigation::share(boot.unsafe_settings);
     // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
     // comes after this: none holds its VMX state yet.
     unsafe { vmx::share(percpu::cpus()) };

@@ -138,6 +138,21 @@ pub fn cut_len(i: Option<Injection>) -> (l: u8)
     }
 }
 
+/// `interrupt` if CR8, `cr8`, doesn't hold it back (`spec::above_cr8`), and `None` otherwise, for a
+/// guest whose VMM keeps its APIC (stage A). `plan` takes the result, so hv neither injects an
+/// interrupt that CR8 holds back nor opens a window for it: the interrupt window opens whatever CR8
+/// is, so it would only bring the guest back to the same plan. The guest's writes of CR8 exit
+/// instead, and hv plans again after each.
+pub fn above_cr8(interrupt: Option<u8>, cr8: u8) -> (r: Option<u8>)
+    ensures
+        r == spec::above_cr8(interrupt, cr8),
+{
+    match interrupt {
+        Some(vector) if cr8 < vector / 16 => interrupt,
+        _ => None,
+    }
+}
+
 /// Plans an entry with the delivery that the last exit interrupted, a pending NMI, the pending
 /// external interrupt, and whether the entry delivers a debug exception first (`debug_pending`):
 /// hv injects what `spec::chosen` says, only ever an event that the guest can take (T8), and

@@ -385,12 +385,11 @@ that stays unproven; see each path's "Nothing checks".
   4. the exit that returns the CPU to the root, with the exit message.
 
   Its T7 refinement is on main (#2231): every return of the run is the model's step, a stage A VP's after an entry
-  that ran nothing included (#2783), given five premises, each with its issue under #2033, which the paragraph below
-  names where it takes them: the registers of the exits that hv serves itself (#2232), the backends' report of a
-  delivery that an exit cut short (#2770), the registers of the exits that take steps of their own (#2774), the
-  cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820), and the registers that a stage
-  B VP's vLAPIC access completes (#2784). #912, on main, maps a parked VP's record to hv-spec's model of the VP, which
-  it needs. For a
+  that ran nothing included (#2783), given four premises, each with its issue under #2033, which the paragraph below
+  names where it takes them: the registers of the exits that hv serves itself (#2232), the registers of the exits that
+  take steps of their own (#2774), the cross-CPU part of a flush wait's end and of a stage B VP's events during it
+  (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784). #912, on main, maps a parked VP's
+  record to hv-spec's model of the VP, which it needs. For a
   stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model
   (`Record::view_b`, `switch::stage_b`), as the steps above say, and the refinement ties those maps to the run (#2231).
   It also ties the activity in which hv checks a stage B VP's record to the one in which hv-spec's DispatchVp checks the
@@ -405,18 +404,19 @@ that stays unproven; see each path's "Nothing checks".
   hv-vp proves that hv's completion leaves the VP's model so (`switch::stage_b::hlt::lemma_hlt_saved`), and that hv's
   decision on that record, the one that `switch::halt::lemma_halt_b` reads, is the model's HLT step's
   (`lemma_hlt_decision`). `child::halt_exit` states the record that it decides from (`child::Halting`), so its run is
-  hv-spec's `StageBHlt` (`switch::stage_b::halted::lemma_halted_b`), with the same premise about the backend as the
+  hv-spec's `StageBHlt` (`switch::stage_b::halted::lemma_halted_b`), for the backend's report of the exit, as for the
   forwarded exits below. That state is what lets `sti; hlt` with a pending interrupt wake (#2050's carry-forward from
   S10, recorded on #2231). The run's return after
   an exit that hv forwards to the root (`child::forwarded`) is the model's `to_root`: the run changes only the
   record's delivery to redo, to the one that the exit cut short, as `exit::saved` puts it back, and its PIC mark
   (`child::Exited`), so the record holds the VP as `to_root` leaves it from the registers that the VP ran to the exit
-  with, which `env::run` lets be the record's (`switch::exited::lemma_exited_a`, `lemma_exited_b`), given that the
-  backend reports the cut-short delivery as `exit::cut_short` decodes it (`switch::exited::reports`, #2770). The
-  exception is a stage B VP's access to its xAPIC page that hv takes back (`child::page`): hv completes the MOV, or has
-  the VP make it again. If the run then returns, for a receiver that the access woke, an EOI that the vLAPIC
-  broadcast, or the limit of handled exits, it states no `child::Exited`. For a stage B VP, the `Untake` steps of the
-  deliveries that the exit's
+  with, which `env::run` lets be the record's (`switch::exited::lemma_exited_a`, `lemma_exited_b`), for the report of
+  the exit that the backend leaves in the control block (`child::Exited::report`), whose cut-short delivery
+  (`exit::cut_short`) and instruction length `Processor::enter` ensures are the ones that hv redoes and completes
+  (`switch::exited::reports`, #2770). The exception is a stage B VP's access to its xAPIC page that hv takes back
+  (`child::page`): hv completes the MOV, or has the VP make it again. If the run then returns, for a receiver that the
+  access woke, an EOI that the vLAPIC broadcast, or the limit of handled exits, it states no `child::Exited`. For a
+  stage B VP, the `Untake` steps of the deliveries that the exit's
   handling displaced come first (`switch::stage_b::untake`). The return after a triple fault, or an exit that hv doesn't
   support, is the model's `to_root` for `Exit::TripleFault` the same way: the run also sets the guest's activity to a
   shutdown (`child::Exited::shut`), so the record holds the VP shut down, as `to_root` leaves it
@@ -431,8 +431,8 @@ that stays unproven; see each path's "Nothing checks".
   (`child::Exited::served`), and the VP's slot keeps its pending events, so the record holds the VP as those steps
   leave it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
-  steps' MSRs and a child's simplest exits, and leaves opaque for the rest (`exit::handled_effect`, #2232). hv-vp
-  answers CPUID in verified code (`child::cpuid_exit`), from the VP's table and registers as hv-spec's
+  steps' MSRs and a child's exits but its CR accesses, and leaves opaque for the rest (`exit::handled_effect`,
+  #2232). hv-vp answers CPUID in verified code (`child::cpuid_exit`), from the VP's table and registers as hv-spec's
   `exit::cpuid_result` gives them, but neither that answer nor the MSRs' handling is yet tied to `cpuid_return` and
   the MSRs' functions (#2774). After a flush, it's also given that the wait ends at `flushed`, which hv states only
   as the reads that ended it (below), and, for a stage B VP, that its APIC side and run page hold the events that the
@@ -451,7 +451,13 @@ that stays unproven; see each path's "Nothing checks".
   `Stop::Exit` for them (`child::handles`, `child::vmm`), given the glue's `Host::covered` and `Host::handle`, whose
   `ensures` keep the host's MSRs to those that a policy can hold, and its own exits from the VMM, and its
   `Blocks::fresh`, whose `ensures` gives every child's block the children's filter. The exits that `route` forwards,
-  such as port I/O, still go to the VMM.
+  such as port I/O, still go to the VMM. `switch::handled` proves three register results that hv's handlers for
+  the exits that it serves itself share, each as one of hv-spec's helpers for `handled_effect` under its own
+  premises, over the record's registers and its stage B model: `redo` leaves unchanged registers that already hold
+  the delivery that the exit cut short (`lemma_redo`), hv's completion of the instruction is `completed`
+  (`lemma_completed`), and a fault that hv raises is `raised` (`lemma_raised`). A reflected exception that shuts
+  the child down clears the delivery instead. The proofs of each exit's handler, which compose these with the
+  handler's own writes, are still to come (#2232, #2774).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
@@ -576,7 +582,7 @@ The rest is the composition's:
 | What each IOMMU caches through a hold of the table's lock, while it fills and evicts, memory changes, and hv hides, reveals, drains, and reads faults | Verified for a trace of the IOMMU's steps through the hold: its caches stay within the bound of the domain that it sees (`o1::hold::units`, #1305), and with a trace of each IOMMU, the hold keeps `memory_ok` if memory holds every table at its end (`lemma_memory_hold`). As the CPUs' traces take the first fact above, the traces take that memory holds the domain's tables at each fill, or, partway through a hide or a reveal, the tables after hv's writes so far (next row), which hv's stores give through `VtdMem`'s rows, and that other writes miss those tables. A drain changes the domain that an IOMMU sees at the IOMMU's own invalidation, which is sound since a drain keeps the tables, and one that times out stops hv. TRUSTED: hv's IOMMUs through a hold gives VT-d's traces (#1535), and hv's AMD IOMMUs through a hold AMD-Vi's |
 | Devices' writes and the IOMMUs' fills while hv is partway through a hide or a reveal, between two of its writes to the domain's tables | Verified for a trace of each IOMMU through the hold, which takes a hide or a reveal one write at a time (`Begin`, one `HvWrite` per entry of hv-iommu's ghost history of the domain's tables, and `End`, #2387): after `w` of the writes, memory holds the tables after them (the port's `memory_after`), and the IOMMU's caches stay within the frames that the new domain lets DMA reach, translated or stale (`unit_at`'s `dma_within`), through each of hv's writes (#807's `lemma_write`, and AMD-Vi's `AmdVi::lemma_write`, #2002) and each fill, eviction, and write that misses those tables, through the lemmas that the port forwards; at `End`, they're within the new domain's bound. As at the hold's other steps, the traces take that memory holds those tables at each fill. TRUSTED: the root identity domain's rows give the forwarding, and hv's IOMMUs through a hold, and hv's AMD IOMMUs through a hold, the order in which an IOMMU sees hv's stores, with `VtdMem::write`'s row for VT-d units that don't snoop their walks |
 | The IOMMUs' caches at takeover, the induction's base: each unit's `dma_ok` before hv's first call | Verified from a trace of each unit from boot's takeover of it (`o1::takeover`): once the unit completes boot's global context-cache invalidation, then its global IOTLB invalidation, its caches are within the bound of the domain that boot built (hv-iommu's `lemma_dma_global`, #1319, which the port forwards), and its steps keep them within bounds up to the run loop's start, where `lemma_memory_start` gives `memory_ok`. The traces take boot's takeover sequence (hv-iommu's `boot::start`, #451, which boot's glue calls, #544), with the unit completing the queue's descriptors in order, and that memory holds the domain's tables when the unit completes its global IOTLB invalidation, at each of its fills, and across every write. Until every unit translates with hv's tables, nothing that hv proves keeps DMA off those tables, so there the traces rest on the [threat model](threat-model.md#assumptions)'s boot-time assumption: no malicious DMA happens before hv enables VT-d, unless firmware's pre-boot DMA protection covers that window and hv takes it over. It also rests on a trusted assumption of `Regs::new` (TRUSTED.md): firmware hands each unit over with no command in progress. On AMD-Vi, the port's first invalidation and its window hold of any caches (`begins`, `ready`), and the last is INVALIDATE_IOMMU_ALL, which hv-iommu's `start::unit` has each IOMMU complete, with a COMPLETION_WAIT, before AMD-Vi comes up (`platform::up`); until then, the traces rest on the same boot-time assumption. Boot's glue is to give the traces |
-| A DMA write that an IOMMU admitted before a hide and that hasn't completed (hv-hwspec's `PendingDma`) | Open: the drain completes every such DMA write, so none is left between calls. On VT-d, the drain is an IOTLB invalidation with both drain hints that hv waits for (TRUSTED: `Regs::wait_status`); on AMD-Vi, it's the COMPLETION_WAIT that follows the drain's INVALIDATE_IOMMU_PAGES (48882 §2.4.1, §2.4.11; TRUSTED: "hv's AMD IOMMUs through a hold"). Between a hide and its drain, such a DMA write may reach the hidden frame, which the partition table takes for no table while the drain is pending (#932); the port states nothing about `PendingDma` itself (#2387) |
+| A DMA write that an IOMMU admitted before a hide and that hasn't completed (hv-hwspec's `PendingDma`, and AMD-Vi's `AmdPendingDma`) | Verified for each IOMMU's trace through a hold, which lists its requests in flight (`pending`, #2387): the IOMMU admits one (`Admit`) only as its caches and the tables at that step allow (the port's `admits`), so it is to a frame that DMA may reach, translated or stale, and the drain's invalidation drains it (the port's `lemma_admits_covered`: hv-iommu's `Iommu::lemma_admits_covered` and `AmdVi::lemma_admits_covered`). A hide keeps the frames that it takes stale until the drain, which leaves in flight no request to RAM that it covers, so each request in flight stays to such a frame or to one that isn't RAM (`pending_ok`, `lemma_pending_hold`), and one that completes (`Complete`) writes only such a frame (`lemma_complete`). Between calls no frame is stale, so such a request writes none of hv's RAM, and the partition table takes a hidden frame only once the drain has drained the DMA to it (`Partitions::lemma_pending_write`, #932). As with the caches, the traces take the requests in flight at the run loop's start to be within bounds (`pending_ok`). TRUSTED: hv's IOMMUs through a hold, and hv's AMD IOMMUs through a hold, give the steps, and the entries for `hv_iommu::iommu::port` and `hv_iommu::amdvi::port` the model's `Pending`, `admits`, and `drain_covers` |
 | Guests' and devices' writes during a call, between its linearization point and the end of its invalidation | The ordering of transitions at their linearization points ("Transitions and the abstraction") |
 
 The run loop's part is to carry `memory_ok`, what the CPUs cache (`cpus_ok`), and each IOMMU's caches from one call
@@ -865,7 +871,7 @@ the child's memory.
 | An NMI exit reaches hv's handler before anything unblocks NMIs: under VMX, the backend's `take_nmi` raises vector 2 (#1713); under SVM, #VMEXIT leaves the NMI pending and STGI delivers it, so `take_nmi` does nothing | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
 | A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified: the both-pending refusal (#881) comes before `Host::inputs` reads the run page; the refusals of 32-bit PAE paging, of the entry checks, and of a first delivery that VM entry would reject come before `take_event` takes the pending event, and `restore` puts back what `inputs::take` replaced (#943); and a refused DispatchVp leaves the VP's view unchanged (#980). A stage B VP's latched state that fails the checks is refused the same way, after the latch hold put the record back and wrote nothing of the VP's history after the timer's expiry (`latch::latch_hold`); each refusal once the dispatch holds the VP, all but a shut-down VP's, hands the T5 hook `Host::unchanged` the record as the dispatch found it and as it parks it, which `Refused::ok` requires to agree in every place, with `redo_pic`, and a latch hold's refusal to be `Invalid` with no such write (#2239). That the VMM's inputs stay untaken is proven only for `dispatch::took_inputs`, the dispatch's one call of `Host::took`: review, and the refusal tests, cover a direct call |
-| The dispatching CPU clears a slot's event bits only in `take`, never while it reads them, creation clears only an empty slot, and the VP port replaces only the events of a VP that it holds; a slot's events are the model VP's pending events | TRUSTED: the DispatchVp glue's row, on main (#774), with the premise on clearing the event bits (#1202, on main), and the link to the model VP's events, which the snapshot's call site in `child::run` uses: before each entry, the run proves that it planned the entry from the snapshot of the slot's events, whose words stand for the slot's ghost events and show them if no write cleared bits meanwhile, with blocking that agrees with hv-spec's of the record's view with those events, and that its injection is `plan`'s choice from them (`Host::planned`, `Planned::ok`): `lemma_plan_injects_first`'s premises at the VP's level. With the row's link, a fresh injection is the model's injection of the VP's first pending event that it can take, and there's none while the entry delivers the record's pending debug exception first (world-switch); review |
+| The dispatching CPU clears a slot's event bits only in `take`, never while it reads them, creation clears only an empty slot, and the VP port replaces only the events of a VP that it holds; a slot's events are the model VP's pending events | TRUSTED: the DispatchVp glue's row, on main (#774), with the premise on clearing the event bits (#1202, on main), and the link to the model VP's events, which the snapshot's call site in `child::run` uses: before each entry, the run proves that it planned the entry from the snapshot of the slot's events, whose words stand for the slot's ghost events and show them if no write cleared bits meanwhile, with blocking that agrees with hv-spec's of the record's view with those events, and that its injection is `plan`'s choice from them, but for an interrupt that the record's CR8 holds back (#2701) (`Host::planned`, `Planned::ok`): `lemma_plan_injects_first`'s premises at the VP's level. With the row's link, a fresh injection is the model's injection of the VP's first pending event that it can take, and there's none while the entry delivers the record's pending debug exception first (world-switch); review |
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
@@ -879,10 +885,9 @@ Nothing checks:
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
-  on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the backends' report of a
-  delivery that an exit cut short (#2770), the registers of the exits that take steps of their own (#2774), the
-  cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820), and the registers that a stage
-  B VP's vLAPIC access completes (#2784).
+  on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the registers of the exits
+  that take steps of their own (#2774), the cross-CPU part of a flush wait's end and of a stage B VP's events during
+  it (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
 
 ## Hypercall entry
 

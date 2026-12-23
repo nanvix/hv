@@ -128,6 +128,17 @@ jobs:
         run: cargo xtask qemu vendor-refusal --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      # hv on a CPU that lists none of the fixes against speculation that it needs (#2794): it refuses
+      # to start, and then, with hv.toml's unsafe_missing_microcode, starts and warns.
+      - name: missing-microcode
+        id: missing-microcode
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: |
+          cargo xtask qemu missing-microcode --accel tcg
+          cargo xtask qemu missing-microcode-allowed --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # The nested-SVM probe: TCG runs SVM with nested paging, which M8's SVM scenarios need here. Its
       # log's lines on VMRUN outside long mode record TCG's answer on CR3's bits 63:32 there (#2563).
       - name: svm-probe
@@ -204,7 +215,7 @@ jobs:
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs
-        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.exception-pf.outcome == 'failure' || steps.vendor-refusal.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.wrong-reads.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.svm-child-smoke.outcome == 'failure' || steps.amdvi-boot.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.exception-pf.outcome == 'failure' || steps.vendor-refusal.outcome == 'failure' || steps.missing-microcode.outcome == 'failure' || steps.svm-probe.outcome == 'failure' || steps.wrong-reads.outcome == 'failure' || steps.svm-smoke.outcome == 'failure' || steps.svm-guest.outcome == 'failure' || steps.svm-root-smoke.outcome == 'failure' || steps.svm-child-smoke.outcome == 'failure' || steps.amdvi-boot.outcome == 'failure' || steps.hvloader.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scenario-logs
@@ -225,6 +236,7 @@ jobs:
             echo "| boot-smoke | $BOOT_SMOKE |"
             echo "| exception-pf | $EXCEPTION_PF |"
             echo "| vendor-refusal | $VENDOR_REFUSAL |"
+            echo "| missing-microcode (non-blocking) | $MISSING_MICROCODE |"
             echo "| svm-probe | $SVM_PROBE |"
             echo "| wrong-reads (non-blocking) | $WRONG_READS |"
             echo "| svm-smoke | $SVM_SMOKE |"
@@ -242,6 +254,7 @@ jobs:
           BOOT_SMOKE: ${{ steps.boot-smoke.outcome }}
           EXCEPTION_PF: ${{ steps.exception-pf.outcome }}
           VENDOR_REFUSAL: ${{ steps.vendor-refusal.outcome }}
+          MISSING_MICROCODE: ${{ steps.missing-microcode.outcome }}
           SVM_PROBE: ${{ steps.svm-probe.outcome }}
           WRONG_READS: ${{ steps.wrong-reads.outcome }}
           SVM_SMOKE: ${{ steps.svm-smoke.outcome }}

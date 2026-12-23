@@ -77,7 +77,8 @@ impl<R, M: Records<R>> Slot<R, M> {
 
     /// Writes the held events' registers of the slot's VP, as `held_events` reads them: each of
     /// `low` and `high`, if it has a value, replaces the events with its vectors, and the port's
-    /// `mark` follows.
+    /// `mark` follows. The caller has refused values with reserved bits (hv-spec's `held::valid`):
+    /// `held_events` doesn't show those bits, but the words would keep them as events.
     // Only ghost code reads `claim`, and plain builds erase ghost code.
     #[allow(unused_variables)]
     pub fn set_held_events(
