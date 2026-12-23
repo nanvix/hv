@@ -10,6 +10,8 @@ use vstd::prelude::*;
 use crate::root::Run;
 
 #[cfg(verus_only)]
+use crate::root::proofs::lemma_frames_between;
+#[cfg(verus_only)]
 use crate::root::spec::size;
 #[cfg(verus_only)]
 use hv_hwspec::memtype::{fixed_range_type, mtrr_memory_type, mtrr_type, variable_range_maps};
@@ -544,6 +546,9 @@ pub fn run_at(m: &MtrrValues, region: &Region, start: u64) -> (r: Run)
                 }
             }
         }
+    }
+    proof {
+        lemma_frames_between(start, next);
     }
     Run { start, pages: (next - start) / 0x1000, memtype: t }
 }
