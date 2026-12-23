@@ -159,8 +159,8 @@ flowchart LR
   whose MCHBAR, PCIEXBAR, and IOMMU register windows have no lock: supporting them would need a root policy over the
   host bridge's registers, which v0 doesn't have (owner decision, 2026-12-04).
 - **AMD platforms have no lock model yet,** so hv starts on them only with `unsafe_unlocked_platform`. AMD-Vi's design
-  hides the IOMMUs' PCI functions from the root and locks their capability blocks, but the root has other ways around
-  them:
+  hides the IOMMUs' PCI functions from the root and locks their capability blocks, but the root has other ways to
+  hv's memory:
   - The host bridge's SMN index and data registers and the data fabric's routing registers stay reachable by the
     root, which needs SMN, and they could reprogram an IOMMU's internals or remap configuration and MMIO space.
   - AMD's Secure Processor is a PCI device of the root's. The commands that the root sends it name memory by

@@ -356,8 +356,8 @@ flowchart LR
 - **`hv-bm-format`** holds the formats that hvloader writes and the runner, the replay, and the report read: the
   boot's record (`bootinfo.bin`) and the log region's copy (`prevlog.bin`).
 
-All of this is on main. hvloader knows only the ICH9's watchdog, though, so on a newer chipset, a machine that hangs
-before Linux starts isn't reset (#2072).
+All of this is on main. But hvloader starts none of the stick's stages without the watchdog, and knows only the
+ICH9's. So on a newer chipset, it powers the machine off instead (#2072).
 
 ## Design rationale
 

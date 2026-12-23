@@ -386,10 +386,11 @@ handler (#2108). Fast path 5 takes these MSRs into hv ([ABI](../abi.md#the-mtrrs
 
 ### The APIC's synthetic MSRs and the VP assist page
 
-This is fast path 6, for a stage B partition (#2405), which the owner decided on 2026-12-22 to build. Its ABI
-additions are provisional until the Linux and Azure Linux children pass with it on Intel and AMD. The text below
-takes each [design question](#design-questions)'s recommendation. So did the owner, but for question 8, where he
-took (c), which the text doesn't show yet.
+This is fast path 6, for a stage B partition (#2405). The owner decided on 2026-12-22 to build it, once the current
+proof work on T6 and T7 is done. Its ABI additions are provisional: he ratifies them once the Linux and Azure Linux
+children pass with it on Intel and AMD. The text below takes each [design question](#design-questions)'s
+recommendation. So did he, but for question 8, where he took (c). The text doesn't show that yet, nor the corrections
+that the design's review asked for, which the first PR brings (#2405).
 
 A guest that CPUID lets use the TLFS's APIC MSRs (leaf 4000_0003h EAX bit 4), and recommends them to (leaf
 4000_0004h EAX bit 3), reaches its APIC through synthetic MSRs, and skips most of its EOIs through the VP assist page:
@@ -632,11 +633,12 @@ question 8, where he took (c) (#2405).
 
 ### The SynIC and the synthetic timers
 
-This is fast path 7, for a stage B partition (#2406), which the owner decided on 2026-12-22 to build, before or after
-#2405's fast path 6 above. Its ABI additions are provisional, as fast path 6's are. The text below takes each
-[design question](#the-synics-design-questions)'s recommendation. So did the owner, but for questions 6 and 7, whose
-answers are given there, and which the text doesn't show yet. Where a question depends on one of fast path 6's, it
-says so.
+This is fast path 7, for a stage B partition (#2406). The owner decided on 2026-12-22 to build it on the same terms,
+before or after #2405's fast path 6 above, and its ABI additions are provisional as that one's are. The text below
+takes each [design question](#the-synics-design-questions)'s recommendation. So did he, but for questions 6 and 7,
+whose answers are given there. The text doesn't show those yet, nor the corrections that the design's review asked
+for, which the first PR brings (#2406). For example, as the text has it, a SINT that the guest masks can keep its VP
+from ever running. Where a question depends on one of fast path 6's, it says so.
 
 The SynIC is the TLFS's per-VP synthetic interrupt controller. It has 16 synthetic interrupt sources (SINTs), each
 with a vector, and two guest pages per VP. The message page holds one 256-byte message slot per SINT, and the event
@@ -910,7 +912,7 @@ Each question lists options, with a recommendation. On 2026-12-22 the owner took
 questions 6 and 7, where he took a third option (#2406). For 6, hv sets only the flag's byte, with the atomic OR that
 the event flags need anyway, and then looks at the slot again. For 7, an enable writes zeros where the child's own
 WRMSR turns the page on or moves it, and nothing where it writes the same value again, or where the VMM sets the
-register.
+register. Question 14's (a) stands, since he took (c), not (d), for fast path 6's question 8.
 1. **The bit.** (a) Whichever of #2405's and #2406's ABI PRs lands first takes bit 6, and the other bit 7, as fast
    path 6's text says. (b) Fix the order now: 6 for #2405 and 7 for this, so this ABI PR waits for #2405's.
    *Recommended: (a).* The list only grows at its end, and neither fast path needs the other. It depends on fast
@@ -1020,8 +1022,11 @@ register.
 
 ## Open points
 
-- The ABI additions of fast paths 6 and 7, which are provisional until the Linux and Azure Linux children pass with
-  them on Intel and AMD (owner, 2026-12-22; #2405, #2406).
+- The ABI additions of fast paths 6 and 7, which are provisional: the owner ratifies them once the Linux and Azure
+  Linux children pass with them on Intel and AMD (2026-12-22; #2405, #2406).
+- The trusted rows of both fast paths, whose exact text goes to the owner with their PRs (owner, 2026-12-22): fast
+  path 6's store to a child's page (#2405), and fast path 7's part of the DispatchVp glue, whose approach he approved
+  (#2406).
 - The stage B contract between hv and `virt_hv` ([vLAPIC](vlapic.md#open-points)), which the APIC, IPI, and SynIC
   fast paths build on (`vlapic-hv`).
 

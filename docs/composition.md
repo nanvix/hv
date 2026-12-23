@@ -387,7 +387,7 @@ that stays unproven; see each path's "Nothing checks".
   Its T7 refinement is on main (#2231): every return of the run is the model's step, a stage A VP's after an entry
   that ran nothing included (#2783), given four premises, each with its issue under #2033, which the paragraph below
   names where it takes them: the registers of the exits that hv serves itself (#2232), the narrower premises under
-  which `switch::answered` proves the registers of the exits that take steps of their own (#2774), the cross-CPU
+  which `switch::answered` proves the registers of the exits that take steps of their own (#2938), the cross-CPU
   part of a flush wait's end and of a stage B VP's events during it
   (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784). #912, on main, maps a parked VP's
   record to hv-spec's model of the VP, which it needs. For a
