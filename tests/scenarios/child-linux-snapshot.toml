@@ -5,12 +5,13 @@
 # Azure Linux root boots under hv, and its command line starts child-linux-snapshot/driver.sh from
 # hv's ESP. The driver runs the minimal child's kernel twice at once, through hvctl: on two VPs in
 # stage B, where hv keeps the child's local APICs, and on one VP in stage A, where OpenVMM does. Each
-# child prints a line a second. The driver has OpenVMM save each child, stops it, and has a new
-# OpenVMM restore the snapshot. The child must print its next line, and then one a second.
+# child prints a line a second, with its uptime. The driver has OpenVMM save each child, stops it, and
+# has a new OpenVMM restore the snapshot a few seconds later. The child must soon print its next line,
+# and then one a second, and its clock must not have run on while it was saved.
 #
-# A line needs the timer of a local APIC, and then work on each of the child's CPUs, so the second
-# CPU of the stage B child must take an IPI. The children sleep nearly all the time, so a save finds
-# their VPs halted, with a timer that still runs.
+# A line needs the timer of a local APIC, and then work on each of the child's CPUs, so in the stage B
+# child, the CPU that the program isn't on must take an IPI. The children sleep nearly all the time,
+# so a save finds their VPs halted, with a timer that still runs.
 timeout-secs = 300
 # Under KVM, the driver waits twice as long (child-linux/timeouts-kvm-short.sh).
 kvm-timeout-secs = 600

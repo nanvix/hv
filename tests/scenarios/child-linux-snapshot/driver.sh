@@ -6,9 +6,10 @@
 # (tests/scenarios/child-linux-snapshot.toml; #2980). The root's command line starts it from hv's
 # ESP, which it mounts at /run/hv-esp, as a unit of its own. It runs two Linux children at once
 # through hvctl, `stage-b` and `stage-a`, each in the stage that its manifest names. A child counts
-# its seconds on its console, in lines `hv-snapshot: beat <n>`. Once both count, the driver has each
-# child's OpenVMM save it, stops that OpenVMM, and has a new one restore the snapshot, in the
-# partition `<name>-restored`. There, the child must count on from where it was, a second at a time.
+# its seconds on its console, in lines `hv-snapshot: beat <n> at <uptime>`. Once both count, the
+# driver has each child's OpenVMM save it, stops that OpenVMM, and has a new one restore the snapshot,
+# in the partition `<name>-restored`. There, the child must soon count on from where it was, a second
+# at a time, and its clock must have stood still while it was saved.
 # The driver ends the run through isa-debug-exit: "r" (0x72) once both children did, and "f" (0x66)
 # after a line that says what failed.
 #
@@ -21,10 +22,12 @@ esp=/run/hv-esp/hv-test
 children=(stage-b stage-a)
 # How many beats a child prints before its save, and how many after its restore.
 before=3 after=10
-# How long a child may take to print them, in seconds: with its boot, and with its restore; and how
-# long each of a restored child's seconds may take. A run under KVM multiplies all three by
-# `timeout_scale` (child-linux/timeouts-kvm-short.sh).
-boot=300 restore=60 slowest=2
+# In seconds, which a run under KVM multiplies by `timeout_scale` (child-linux/timeouts-kvm-short.sh):
+# how long the children may take for their beats before the save, how long they stay saved, how long
+# a restored child may take for its first beat, and how long for each one after it, and how far its
+# clock and the root's may drift apart meanwhile. The scenarios' own time limits leave room for all of
+# that.
+boot=120 stopped=5 first_beat=10 slowest=2 drift=1
 # The children's memory and their snapshots, on one file system: a snapshot's memory.bin is a hard
 # link to its child's memory file.
 dir=/dev/shm/hv-test
@@ -53,16 +56,17 @@ type_at() {
 }
 
 # beats <partition>: a line for each beat that the partition's child has printed: when its line
-# began to reach the root's journal, in microseconds of the root's clock, and the beat's number.
+# began to reach the root's journal, in milliseconds of the root's clock, the beat's number, and the
+# child's uptime then, in hundredths of a second. A line that a save cut in two isn't one.
 beats() {
     journal --unit "hv-partition@$1.service" --invocation=0 | rejoin stamped |
-        sed -n 's/^\([0-9][0-9]*\) hv-snapshot: beat \([0-9][0-9]*\)$/\1 \2/p'
+        sed -n 's/^\([0-9][0-9]*\)[0-9]\{3\} hv-snapshot: beat \([0-9][0-9]*\) at \([0-9][0-9]*\)\.\([0-9][0-9]\)$/\1 \2 \3\4/p'
 }
 
-# counted <partition> <beats> <seconds>: waits until the partition's child has printed that many
-# beats, for so many seconds at most.
+# counted <partition> <beats> <deadline>: waits until the partition's child has printed that many
+# beats, until $SECONDS has reached the deadline.
 counted() {
-    local deadline=$((SECONDS + $3)) now count
+    local now count
     while :; do
         # The state first: the beats read after it hold all that the child printed until then.
         now=$(status "$1")
@@ -70,9 +74,9 @@ counted() {
         ((count < $2)) || return 0
         [[ $now != stopped && $now != failed* ]] ||
             fail "$1 ended after $count beats ($now): $(last "$1")"
-        ((SECONDS < deadline)) ||
-            fail "$1 printed $count of $2 beats in $3 s: $(halted "$1") $(oops) $(last "$1")"
-        sleep 2
+        ((SECONDS < $3)) ||
+            fail "$1 printed only $count of $2 beats in time: $(halted "$1") $(oops) $(last "$1")"
+        sleep 1
     done
 }
 
@@ -111,43 +115,58 @@ mkdir -p /run/hv-test "$dir" || fail "can't create /run/hv-test and $dir"
 for name in "${children[@]}"; do
     run_child "$name" "$name" --memory-backing-file "$dir/$name.mem"
 done
+deadline=$((SECONDS + boot * timeout_scale))
 for name in "${children[@]}"; do
-    counted "$name" "$before" $((boot * timeout_scale))
+    counted "$name" "$before" "$deadline"
 done
-declare -A saved
+declare -A saved up
 for name in "${children[@]}"; do
     save "$name" "$dir/$name.snapshot"
     hvctl stop "$name" || fail "hvctl stop $name failed"
-    # The highest beat, not the last one: a save may cut a beat's line in two, even within its number.
-    saved[$name]=$(beats "$name" | cut -d ' ' -f 2 | sort -n | tail -n 1)
+    read -r _ "saved[$name]" "up[$name]" < <(beats "$name" | tail -n 1)
     say "$name is saved, after beat ${saved[$name]}"
 done
+# A child whose clock ran on while it was saved would show at least this much.
+sleep $((stopped * timeout_scale))
+deadline=$((SECONDS + first_beat * timeout_scale))
 for name in "${children[@]}"; do
     run_child "$name" "$name-restored" --restore-snapshot "$dir/$name.snapshot"
 done
 for name in "${children[@]}"; do
-    # The child goes on printing, so its last line may be a piece of one: the driver waits for one line
-    # more than it checks.
-    counted "$name-restored" $((after + 1)) $((restore * timeout_scale))
+    counted "$name-restored" 1 "$deadline"
+done
+# The children go on printing, so a last line may be a piece of one: the driver waits for one line more
+# than it checks.
+deadline=$((SECONDS + (after + 1) * slowest * timeout_scale))
+for name in "${children[@]}"; do
+    counted "$name-restored" $((after + 1)) "$deadline"
     mapfile -t -n "$after" lines < <(beats "$name-restored")
-    from=${lines[0]% *} first=${lines[0]#* }
+    read -r from first since <<<"${lines[0]}"
+    read -r to _ until <<<"${lines[after - 1]}"
     # A line that the save cut in two counts on neither side.
     ((first == saved[$name] + 1 || first == saved[$name] + 2)) ||
         fail "$name went on at beat $first, after beat ${saved[$name]}"
     for i in "${!lines[@]}"; do
-        ((${lines[i]#* } == first + i)) ||
-            fail "$name printed beat ${lines[i]#* } after its restore where $((first + i)) was due"
+        read -r _ beat _ <<<"${lines[i]}"
+        ((beat == first + i)) ||
+            fail "$name printed beat $beat after its restore where $((first + i)) was due"
     done
-    # The time between the lines on the root's clock, which a line's way to the journal can shorten.
-    took=$(((${lines[after - 1]% *} - from) / 1000)) seconds=$((after - 1))
-    ((took >= (seconds - 1) * 1000 && took <= seconds * slowest * timeout_scale * 1000)) ||
-        fail "$name's $seconds seconds after its restore took $took ms"
+    over=$(((since - up[$name]) * 10))
+    ((over <= (first - saved[$name]) * slowest * timeout_scale * 1000)) ||
+        fail "$name's clock went on by $over ms from beat ${saved[$name]} to beat $first, over its save"
+    # The nine seconds or so between the lines, on both clocks.
+    took=$((to - from)) ran=$(((until - since) * 10)) apart=$((took - ran))
+    ((${apart#-} <= drift * timeout_scale * 1000)) ||
+        fail "$name's beats after its restore took $took ms, but $ran ms on its own clock"
+    ((took <= (after - 1) * slowest * timeout_scale * 1000)) ||
+        fail "$name's $((after - 1)) seconds after its restore took $took ms"
     stage=${name#stage-}
     for partition in "$name" "$name-restored"; do
         [[ $(joined "$partition") == *"the partition runs in stage ${stage^},"* ]] ||
             fail "$partition doesn't run in stage ${stage^}"
     done
-    say "$name went on at beat $first after its restore, and its next $seconds seconds took $took ms"
+    say "$name went on at beat $first after its restore, $over ms after beat ${saved[$name]} on its" \
+        "clock, and its next $((after - 1)) seconds took $took ms, $ran ms on its clock"
 done
 for name in "${children[@]}"; do
     hvctl stop "$name-restored" || fail "hvctl stop $name-restored failed"

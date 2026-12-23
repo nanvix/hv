@@ -89,8 +89,7 @@ env:
   # child-events' two bare-metal children take OpenVMM's NMIs and level-triggered interrupts, one in
   # each stage, and so do svm-child-events' on the AMD jobs' list (#2805).
   # child-linux-snapshot saves two running Linux children, one in each stage, and restores them, and
-  # svm-child-linux-snapshot does so on the AMD jobs' list. Both are new, and non-blocking until they
-  # have passed two nightly runs in a row (#2980).
+  # svm-child-linux-snapshot does so on the AMD jobs' list (#2980).
   IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-smp-stagea children-smt-on hvctl-raise child-events child-linux-snapshot' }}
   # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
   # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144), and so does the

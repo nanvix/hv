@@ -403,8 +403,7 @@ each of hv-ctl's MSI-X entries for `hvdrv`'s vectors to deliver (#2613), joined 
 `child-events`, whose two bare-metal children take OpenVMM's NMIs and level-triggered interrupts, one in each stage
 (#2805), joined it non-blocking too, and `svm-child-events`, its twin under SVM, the AMD jobs' image list.
 `child-linux-snapshot`, which saves two running Linux children, one in each stage, and restores them, joined the
-image list, and its twin `svm-child-linux-snapshot` the AMD jobs' image list. They stay non-blocking until they've
-passed two nightly runs in a row (#2980).
+image list non-blocking, and its twin `svm-child-linux-snapshot` the AMD jobs' image list (#2980).
 `svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
 2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
 on all six of its AMD jobs, 2026-12-07 for `child-tests-stick`, `child-restart`, and `svm-root-smoke`, and 2026-12-08

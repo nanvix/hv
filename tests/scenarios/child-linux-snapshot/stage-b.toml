@@ -20,7 +20,7 @@ initrd = "/run/hv-esp/child/initramfs.img"
 # As in child-linux/minimal.toml up to the TSC. Then busybox is the child's init, in place of the
 # minimal child's, and runs the program after the dashes. Each second, it checks that both CPUs are
 # online, and has the kernel refresh its memory statistics, which takes a piece of work on every CPU
-# and waits for all of them. Then it counts that in a line. So a line needs a local APIC's timer, which
-# ends the sleep, and every CPU: one that sleeps takes an IPI first. If a step fails, the program ends,
-# and with it the child.
-cmdline = 'loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable rdinit=/bin/busybox -- sh -c "/bin/busybox --install -s /bin; mount -t proc none /proc; while sleep 1 && [ $(nproc) = 2 ] && cat /proc/sys/vm/stat_refresh; do i=$((i + 1)); echo hv-snapshot: beat $i; done"'
+# and waits for all of them. Then it counts that in a line, with its uptime. So a line needs a local
+# APIC's timer, which ends the sleep, and every CPU: one that sleeps takes an IPI first. If a step
+# fails, the program ends, and with it the child.
+cmdline = 'loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable rdinit=/bin/busybox -- sh -c "/bin/busybox --install -s /bin; mount -t proc none /proc; while sleep 1 && [ $(nproc) = 2 ] && cat /proc/sys/vm/stat_refresh; do i=$((i + 1)); read up _ </proc/uptime; echo hv-snapshot: beat $i at $up; done"'
