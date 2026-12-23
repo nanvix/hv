@@ -1,0 +1,54 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Running Linux children survive a snapshot (#2980; docs/architecture/openvmm.md, "Interrupts"). The
+# Azure Linux root boots under hv, and its command line starts child-linux-snapshot/driver.sh from
+# hv's ESP. The driver runs the minimal child's kernel twice at once, through hvctl: on two VPs in
+# stage B, where hv keeps the child's local APICs, and on one VP in stage A, where OpenVMM does. Each
+# child prints a line a second. The driver has OpenVMM save each child, stops it, and has a new
+# OpenVMM restore the snapshot. The child must print its next line, and then one a second.
+#
+# A line needs the timer of a local APIC, and then work on each of the child's CPUs, so the second
+# CPU of the stage B child must take an IPI. The children sleep nearly all the time, so a save finds
+# their VPs halted, with a timer that still runs.
+timeout-secs = 300
+# Under KVM, the driver waits twice as long (child-linux/timeouts-kvm-short.sh).
+kvm-timeout-secs = 600
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux-snapshot/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts.sh"
+'hv-test/stage-a.toml' = "tests/scenarios/child-linux-snapshot/stage-a.toml"
+'hv-test/stage-b.toml' = "tests/scenarios/child-linux-snapshot/stage-b.toml"
+'child/vmlinuz' = "target/images/minimal/vmlinuz"
+'child/initramfs.img' = "target/images/minimal/initramfs.img"
+
+[esp.kvm-files]
+'hv-test/timeouts.sh' = "tests/scenarios/child-linux/timeouts-kvm-short.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-linux-snapshot'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: child-linux-snapshot: the root booted",
+    "hv-test: child-linux-snapshot: /dev/hv is there",
+    "hv-test: child-linux-snapshot: started stage-b",
+    "hv-test: child-linux-snapshot: started stage-a",
+    "hv-test: child-linux-snapshot: stage-b is saved, after beat ",
+    "hv-test: child-linux-snapshot: stage-a is saved, after beat ",
+    "hv-test: child-linux-snapshot: stage-b went on at beat ",
+    "hv-test: child-linux-snapshot: stage-a went on at beat ",
+    "hv-test: child-linux-snapshot: passed",
+]

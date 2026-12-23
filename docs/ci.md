@@ -402,6 +402,9 @@ non-blocking too, with hvdrv's check that Linux pairs each core's threads (#2735
 each of hv-ctl's MSI-X entries for `hvdrv`'s vectors to deliver (#2613), joined the image list non-blocking.
 `child-events`, whose two bare-metal children take OpenVMM's NMIs and level-triggered interrupts, one in each stage
 (#2805), joined it non-blocking too, and `svm-child-events`, its twin under SVM, the AMD jobs' image list.
+`child-linux-snapshot`, which saves two running Linux children, one in each stage, and restores them, joined the
+image list, and its twin `svm-child-linux-snapshot` the AMD jobs' image list. They stay non-blocking until they've
+passed two nightly runs in a row (#2980).
 `svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
 2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
 on all six of its AMD jobs, 2026-12-07 for `child-tests-stick`, `child-restart`, and `svm-root-smoke`, and 2026-12-08
@@ -446,12 +449,12 @@ runs `cargo xtask images --rpms` on its RPMs, with `--minimal` on its minimal ch
 ([docker/README.md](../docker/README.md)). Its summary names that run and the commit that it built the artifacts
 from. The jobs take the images as a one-day artifact, whose disks are compressed with zstd, decompress them sparse,
 and boot them as snapshots. Every Intel job runs the whole image list, as it does the VMX list, so a run with two Intel
-jobs, often of two models, boots the images on both, for up to about 270 minutes each.
+jobs, often of two models, boots the images on both, for up to about 280 minutes each.
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
 `svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-azurelinux-xapic`, `svm-child-linux`, `svm-child-linux-smp`,
 `svm-child-linux-hv1`, `svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, `svm-child-azurelinux-stagea`,
-`svm-children-smt-on`, `svm-smt-split`, and `svm-child-events` by default);
+`svm-children-smt-on`, `svm-smt-split`, `svm-child-events`, and `svm-child-linux-snapshot` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -552,8 +555,8 @@ sign of slowing the firmware. So the scenario stays non-blocking for #2108 as we
 `child-linux-hv1-stagea` with the HV#1 interface, and `child-azurelinux-stagea`, each with an SVM twin. One of
 `child-linux-concurrent`'s three children runs in stage A too.
 - The AMD jobs' image list has the three SVM twins. Only the Azure Linux child's is non-blocking (#2108).
-- The Intel jobs' image list has `child-linux-smp-stagea`, non-blocking (#2715). An Intel job's scenarios take 314 of
-  330 minutes at their timeouts, which leaves no room for the 25 minutes of `child-linux-hv1-stagea`, and
+- The Intel jobs' image list has `child-linux-smp-stagea`, non-blocking (#2715). An Intel job's scenarios take 324 of
+  340 minutes at their timeouts, which leaves no room for the 25 minutes of `child-linux-hv1-stagea`, and
   `child-azurelinux-stagea` stays out as `child-azurelinux` does. A dispatch can name both.
 
 #### The AMD jobs' QEMU

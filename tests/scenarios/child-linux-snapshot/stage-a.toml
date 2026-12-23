@@ -1,0 +1,17 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The other of the child-linux-snapshot scenarios' two children: stage-b.toml's, on one VP, in stage A,
+# where OpenVMM keeps the child's local APIC, whatever OpenVMM's default stage is.
+name = "@NAME@"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 256
+args = ["--hypervisor", "hv:stage=a", "@OPTION@", "@PATH@"]
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/child/vmlinuz"
+initrd = "/run/hv-esp/child/initramfs.img"
+# As in stage-b.toml.
+cmdline = 'loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable rdinit=/bin/busybox -- sh -c "/bin/busybox --install -s /bin; mount -t proc none /proc; while sleep 1 && cat /proc/sys/vm/stat_refresh; do i=$((i + 1)); echo hv-snapshot: beat $i; done"'

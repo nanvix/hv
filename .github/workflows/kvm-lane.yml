@@ -71,7 +71,7 @@ env:
   # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke and
   # the root payloads with SMT on wait for a run on main with their guests as they are since
   # 2026-12-23 (#2734), and svm-child-azurelinux and its -xapic and -stagea variants for #2108.
-  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-root-smoke-wide svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-azurelinux-stagea vmx-root-payloads-smt-on svm-root-payloads-smt-on
+  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-root-smoke-wide svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-azurelinux-stagea vmx-root-payloads-smt-on svm-root-payloads-smt-on child-linux-snapshot svm-child-linux-snapshot
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, and wait longer under KVM (kvm-timeout-secs).
   # child-linux-smp-stagea stays non-blocking while its child's slowdown on one runner model is open,
@@ -88,7 +88,10 @@ env:
   #   AMD jobs run its SVM twin (#2052).
   # child-events' two bare-metal children take OpenVMM's NMIs and level-triggered interrupts, one in
   # each stage, and so do svm-child-events' on the AMD jobs' list (#2805).
-  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-smp-stagea children-smt-on hvctl-raise child-events' }}
+  # child-linux-snapshot saves two running Linux children, one in each stage, and restores them, and
+  # svm-child-linux-snapshot does so on the AMD jobs' list. Both are new, and non-blocking until they
+  # have passed two nightly runs in a row (#2980).
+  IMAGES: ${{ inputs.images || 'root-azurelinux child-payload isolation-probes map-stress lifecycle-churn child-triple-fault hvdrv-stress root-reboot-children child-tests-stick child-linux child-linux-smp child-linux-hv1 child-linux-concurrent children-4x child-restart child-linux-smp-stagea children-smt-on hvctl-raise child-events child-linux-snapshot' }}
   # The AMD jobs' image list: the Linux root under SVM, svm-root-azurelinux, boots under KVM's
   # nesting since its CPUID view stopped reporting the TSC-deadline timer (#2144), and so does the
   # Azure Linux child under SVM, svm-child-azurelinux, whose UEFI firmware got through DXE there in
@@ -103,7 +106,7 @@ env:
   # svm-child-linux, svm-child-linux-smp and svm-child-linux-hv1, which joined non-blocking, run the
   # minimal children under SVM, in stage B, as the list's other Linux children do, but for the -stagea
   # scenarios', which ask for stage A (#2052).
-  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-azurelinux-xapic svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea svm-children-smt-on svm-smt-split svm-child-events' }}
+  SVM_IMAGES: ${{ inputs.svm-images || 'svm-root-azurelinux svm-child-azurelinux svm-child-azurelinux-xapic svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-linux-smp-stagea svm-child-linux-hv1-stagea svm-child-azurelinux-stagea svm-children-smt-on svm-smt-split svm-child-events svm-child-linux-snapshot' }}
 
 jobs:
   # The Linux images for the jobs' image-based scenarios, built once for the run on any
@@ -277,10 +280,10 @@ jobs:
       matrix:
         job: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-26.04
-    # An Intel job's scenarios take up to about 315 minutes at their timeouts: the VMX list about 45,
-    # then the image list 270. A job that its timeout cuts loses its summary and its artifact, so the
+    # An Intel job's scenarios take up to about 325 minutes at their timeouts: the VMX list about 45,
+    # then the image list 280. A job that its timeout cuts loses its summary and its artifact, so the
     # timeout leaves room for setup and firmware retries.
-    timeout-minutes: 330
+    timeout-minutes: 340
     steps:
       # The runner's CPU decides the job's lists, of which `none` runs none. A job keeps its
       # vendor's image list unless the run built no images, which skips the images job, so that it
