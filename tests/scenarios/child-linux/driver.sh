@@ -90,7 +90,8 @@ child-azurelinux)
     ;;
 child-azurelinux-xapic)
     # hv leaves the accesses to the xAPIC page that aren't aligned 4-byte MOVs to OpenVMM, which
-    # answers a read from hv's APIC (nanvix/openvmm#208), and logs that it dropped any other.
+    # answers a read within a register from hv's APIC (nanvix/openvmm#208), and logs that it dropped
+    # any other access.
     children=(azurelinux-xapic) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
     timeout=600 tsa=1 xapic=1 fatal="dropped an access to hv's xAPIC page"
     ;;
