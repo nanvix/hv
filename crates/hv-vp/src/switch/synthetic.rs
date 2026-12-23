@@ -62,7 +62,7 @@ proof fn lemma_halves(v: u64)
 
 /// RDMSR's writes of `v` to EDX:EAX (`root::spec::with_edx_eax`), from record `before` to `mid`,
 /// are hv-spec's (`edx_eax_written`) over the registers that the record holds.
-proof fn lemma_edx_eax_held<B: ControlBlock>(before: Record<B>, mid: Record<B>, v: u64)
+pub proof fn lemma_edx_eax_held<B: ControlBlock>(before: Record<B>, mid: Record<B>, v: u64)
     requires
         mid == (Record { block: mid.block, ..before }),
         mid.block.guest() == crate::root::spec::with_edx_eax(before.block.guest(), v),
@@ -89,7 +89,7 @@ proof fn lemma_edx_eax_held<B: ControlBlock>(before: Record<B>, mid: Record<B>, 
 
 /// RAX and RDX are none of the vLAPIC's registers, so hv-spec's writes of them commute with
 /// `Record::view_b`'s writes of APIC side `l` over registers `regs`.
-proof fn lemma_edx_eax_written(regs: Regs, l: LocalView, v: u64)
+pub proof fn lemma_edx_eax_written(regs: Regs, l: LocalView, v: u64)
     ensures
         ({
             let id = reg(name::INITIAL_APIC_ID);

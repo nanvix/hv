@@ -26,6 +26,8 @@ pub mod alike;
 #[cfg(verus_keep_ghost)]
 pub mod exited;
 #[cfg(verus_keep_ghost)]
+pub mod fast;
+#[cfg(verus_keep_ghost)]
 pub mod halt;
 #[cfg(verus_keep_ghost)]
 pub mod handled;

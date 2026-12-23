@@ -124,6 +124,31 @@ proof fn lemma_cs_long(base: u64, limit: u64, selector: u64, attributes: u64)
     ;
 }
 
+/// The registers that record `rec` holds are in 64-bit mode, by hv-spec's IA32_EFER.LMA and CS.L
+/// (`abi::long_mode`), exactly when its guest is, by hv's (`root::spec::long_mode`).
+pub proof fn lemma_long_mode_held<B: ControlBlock>(rec: Record<B>)
+    ensures
+        long_mode(held(rec, rec.limits.features)) == crate::root::spec::long_mode(
+            rec.block.guest(),
+        ),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let (g, cs) = (rec.block.guest(), Segment::Cs);
+    assert(names().contains(name::EFER.0 as nat) && names().contains(name::CS.0 as nat));
+    rec.block.lemma_regs_fit();
+    assert(Reg::Limit(cs).fits(g.reg(Reg::Limit(cs))));
+    assert(Reg::Selector(cs).fits(g.reg(Reg::Selector(cs))));
+    assert(Reg::Attributes(cs).fits(g.reg(Reg::Attributes(cs))));
+    lemma_cs_long(
+        g.reg(Reg::Base(cs)),
+        g.reg(Reg::Limit(cs)),
+        g.reg(Reg::Selector(cs)),
+        g.reg(Reg::Attributes(cs)),
+    );
+    lemma_bits(g.reg(Reg::Efer), g.reg(Reg::Rflags), g.reg(Reg::PendingDebug));
+}
+
 /// hv's RIP past an instruction of `len` bytes (`root::spec::advance`) wraps as hv-spec's
 /// `past_vmcall` has it: at 2^64 in 64-bit mode, and at 2^32 outside it.
 proof fn lemma_advance(rip: u64, len: u8, long: bool)
@@ -184,21 +209,9 @@ pub proof fn lemma_completed_held<B: ControlBlock>(before: Record<B>, after: Rec
     let origin = name::PENDING_INTERRUPTION_ORIGIN.0 as nat;
     assert(names().contains(rip) && names().contains(rflags) && names().contains(state)
         && names().contains(pending));
-    assert(names().contains(name::EFER.0 as nat) && names().contains(name::CS.0 as nat));
     assert(!names().contains(DEBUGCTL));
-    let cs = Segment::Cs;
-    before.block.lemma_regs_fit();
-    assert(Reg::Limit(cs).fits(g.reg(Reg::Limit(cs))));
-    assert(Reg::Selector(cs).fits(g.reg(Reg::Selector(cs))));
-    assert(Reg::Attributes(cs).fits(g.reg(Reg::Attributes(cs))));
-    lemma_cs_long(
-        g.reg(Reg::Base(cs)),
-        g.reg(Reg::Limit(cs)),
-        g.reg(Reg::Selector(cs)),
-        g.reg(Reg::Attributes(cs)),
-    );
+    lemma_long_mode_held(before);
     lemma_bits(g.reg(Reg::Efer), g.reg(Reg::Rflags), g.reg(Reg::PendingDebug));
-    assert(long_mode(regs) == crate::root::spec::long_mode(g));
     lemma_advance(g.reg(Reg::Rip), len, crate::root::spec::long_mode(g));
     lemma_unshadowed(g.shadow, g.nmi_blocked);
     assert forall|n: nat|
