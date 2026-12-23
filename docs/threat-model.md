@@ -74,6 +74,10 @@ flowchart LR
 
 - The CPU, chipset, and IOMMU behave as Intel and AMD specify and as `hv-hwspec` models them. Firmware, SMM, and
   microcode are trustworthy.
+- VT-d units on a processor that isn't Intel's are emulated, as QEMU's are, and read hv's tables coherently, through
+  the host's caches: the order of CLFLUSH that hv relies on for units that don't snoop is Intel's
+  ([boot](architecture/boot.md#amd-vi-first)). hv starts on such a processor only with the development-only
+  `unsafe_unlocked_platform`.
 - No device sends an AMD IOMMU a request with a PASID TLP prefix behind another TLP prefix. AMD's IOMMU specification
   leaves undefined what the IOMMU does with one (48882 §2.2.7.7), so `hv-hwspec`'s `amdvi` model leaves such requests
   out, and AMD-Vi's DMA isolation (T2, T3, and T4 on AMD's IOMMUs) assumes that no device sends one. A request whose
@@ -176,9 +180,9 @@ flowchart LR
   L1TF affects, a child may then observe data that those contexts move, such as another child's I/O, or, within the
   first gap, another partition's. hv's speculation mitigations, and the models that its proofs use, act on each thread
   alone. Nor does a core's move from one cookie to another clear its caches, beyond the L1 data cache that hv flushes
-  before a child's entry where L1TF affects the processor: as across hv's partition switches on one thread, a
-  partition may see by cache timing what the one before it on the core left there. Cache timing across cores isn't
-  mitigated either.
+  before a child's entry where L1TF affects the processor and it doesn't report that VM entries can skip the flush: as
+  across hv's partition switches on one thread, a partition may see by cache timing what the one before it on the core
+  left there. Cache timing across cores isn't mitigated either.
 - **The root's performance counters and RAPL:** they keep counting while a child, or hv, runs on the root's CPU, so
   the root can observe a child's activity, and hv's. That's accepted, since the root is trusted by its children.
   Children reach neither: CPUID hides the PMU, RDPMC raises #GP, and their accesses to the PMU's and RAPL's MSRs exit to

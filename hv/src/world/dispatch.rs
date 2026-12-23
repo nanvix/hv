@@ -1084,17 +1084,6 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
             Handled::Done
         };
         match info.exit {
-            Exit::Cpuid => {
-                let r = exits::cpuid::answer::<K::Block, Frames<K>>(
-                    rec,
-                    reg(rec, 0) as u32,
-                    reg(rec, 1) as u32,
-                );
-                for (n, value) in [(0, r[0]), (3, r[1]), (1, r[2]), (2, r[3])] {
-                    rec.block.set_reg(Reg::Gpr(n), u64::from(value));
-                }
-                done(rec)
-            }
             Exit::Xsetbv => {
                 match exits::xsetbv(reg(rec, 1) as u32, pair(rec), self.enabled, self.xsave.host) {
                     Some(xcr0) => {
