@@ -37,14 +37,23 @@ pub open spec fn host_ok(caps: VmxCaps, h: VmcsHost) -> bool {
 }
 
 /// What every `Cpu` keeps (`Cpu::inv`): its capabilities meet hv's requirements; the capabilities
-/// that hv-virt sees allow only intercepts that its own offer allows (under another hypervisor if
-/// `hypervisor`), with no wider physical addresses and no more VP tags (`Cpu::share`); and its
-/// host state passes the VM-entry checks (`host_ok`).
-pub open spec fn cpu_ok(caps: VmxCaps, hypervisor: bool, shared: Shared, host: VmcsHost) -> bool {
+/// that hv-virt sees allow only intercepts that its own offer allows (with `keyid_bits` of a
+/// physical address for the key ID, no fewer than TDX reserves, and under another hypervisor if
+/// `hypervisor`), with no wider physical addresses and no more VP tags (`Cpu::share`); and its host
+/// state passes the VM-entry checks (`host_ok`).
+pub open spec fn cpu_ok(
+    caps: VmxCaps,
+    keyid_bits: u64,
+    hypervisor: bool,
+    shared: Shared,
+    host: VmcsHost,
+) -> bool {
+    let own = offer(caps, keyid_bits, hypervisor);
     &&& requirements_met(caps)
-    &&& forall|x: Intercepts| #[trigger] shared.allows(x) ==> offer(caps, hypervisor).allows(x)
-    &&& shared.phys_width <= offer(caps, hypervisor).phys_width
-    &&& shared.max_vp_tag <= offer(caps, hypervisor).max_vp_tag
+    &&& caps.tme_keyid_bits <= keyid_bits
+    &&& forall|x: Intercepts| #[trigger] shared.allows(x) ==> own.allows(x)
+    &&& shared.phys_width <= own.phys_width
+    &&& shared.max_vp_tag <= own.max_vp_tag
     &&& host_ok(caps, host)
 }
 

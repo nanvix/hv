@@ -215,7 +215,7 @@ proof fn lemma_sealed(msr: nat, config: Config)
     lemma_ranges(table_of(config.vendor), config, m, true);
     match config.vendor {
         Vendor::Intel => {
-            if msr == 0x1b || msr == 0x3a || msr == 0x79 || msr == 0x982 {
+            if msr == 0x1b || msr == 0x3a || msr == 0x79 || 0x982 <= msr <= 0x984 {
                 msr::proofs::lemma_virtualized(m, true);
             } else if msr >= 0xc000_0000 {
                 msr::proofs::lemma_amd(m, true);
@@ -533,6 +533,9 @@ pub proof fn lemma_handled(msr: u32, value: Option<u64>, env: Env, config: Confi
         }
         let m = env.misc_enable;
         assert((m ^ v) & msr::MISC_ENABLE_FIXED == 0 ==> (v ^ m) & msr::MISC_ENABLE_FIXED == 0)
+            by (bit_vector);
+        let taken = config.debugctl;
+        assert(v & !(msr::DEBUGCTL_ALLOWED & taken) == 0 ==> v & !msr::DEBUGCTL_ALLOWED == 0)
             by (bit_vector);
     }
 }

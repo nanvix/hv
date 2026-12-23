@@ -4,8 +4,8 @@
 # A minimal Linux child with OpenVMM's HV#1 interface boots under hv on two VPs, as in
 # child-linux-smp, with `--hv` (child-linux/minimal-hv1.toml), and its init reports and checks what
 # the child sees of the interface (docs/linux-images.md, `hv_minimal.hv1`): each CPU's VP index,
-# that the TSC's frequency isn't 0, its clocksources and clockevent device, a sleep on the TSC and on
-# the reference TSC page, each as the reference counter measures it too, the synthetic timers'
+# that the TSC's frequency isn't 0, its clocksources and clockevent device, a sleep on the TSC and
+# on the reference TSC page, each as the reference counter measures it too, the synthetic timers'
 # interrupts, what a read of the counter, of the VP index, and of an MSR that the VMM answers costs,
 # and no unstable or skewed clock over the run. OpenVMM opts the child into hv's VP index, reference
 # time, and remote TLB flush where hv's discovery reports them (docs/architecture/openvmm.md), so
@@ -14,6 +14,15 @@
 # child-linux/driver.sh from hv's ESP, which creates and starts the child through hvctl, relays its
 # console to the root's (COM2), and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66
 # ("f") after a line that says what failed.
+#
+# The child runs in stage B, OpenVMM's default, as child-linux's does. With the interface, Linux
+# runs its APICs in x2APIC mode, whose MSRs hv serves: the INIT and the SIPIs that start its second
+# CPU, and its CPUs' IPIs to each other, are writes of the ICR. It uses the xAPIC page only to read
+# the APIC's ID and version at boot, before it switches modes. It ticks on the synthetic timers,
+# whose interrupts reach hv's local APICs through AssertInterrupt, so it never arms hv's
+# TSC-deadline timer, which child-linux covers. Its init takes the second CPU offline and online
+# again (`hv_minimal.hotplug`), and checks that both CPUs have that timer and their APICs in x2APIC
+# mode (`hv_minimal.stageb`). As in child-linux-smp, the second VP must wait for its SIPI.
 timeout-secs = 600
 # Under KVM, the driver waits 4 times as long for the child (child-linux/timeouts-kvm.sh).
 kvm-timeout-secs = 1500
@@ -43,17 +52,26 @@ cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel
 
 [serial]
 com1 = ["hv: starting the root"]
+# OpenVMM's line about the partition's stage comes through the relay, before the child's own.
 com2 = [
     "hv-test: child-linux-hv1: the root booted",
     "hv-test: child-linux-hv1: /dev/hv is there",
+    "hv-test: child-linux-hv1: hv reports stage B",
     "hv-test: child-linux-hv1: started minimal-hv1",
+    "the partition runs in stage B",
     "minimal-hv1: hv-minimal: kernel ",
     ", cpus 0-1",
+    "minimal-hv1: hv-minimal: hotplug: cpu1 is offline",
+    "minimal-hv1: hv-minimal: hotplug: cpu1 is back online",
+    "minimal-hv1: hv-minimal: stageb: tsc_deadline_timer on 2 of 2 CPUs",
+    "TSC deadline timer available",
+    "minimal-hv1: hv-minimal: stageb: APIC modes: cpu0 x2APIC cpu1 x2APIC",
     "minimal-hv1: hv-minimal: hv1: VP index: cpu0 0 cpu1 1",
     "minimal-hv1: hv-minimal: hv1: TSC frequency: nonzero",
     "minimal-hv1: hv-minimal: hv1: sleep 5 on hyperv_clocksource_tsc_page: ",
     "Hyper-V: Using hypercall for remote TLB flush",
     "minimal-hv1: hv-minimal: hv1: no unstable or skewed clock",
     "minimal-hv1: HV_MINIMAL_SHELL_READY",
+    "hv-test: child-linux-hv1: minimal-hv1 runs in stage B",
     "hv-test: child-linux-hv1: passed",
 ]

@@ -204,6 +204,7 @@ fn policy() -> Policy {
         hide_cet: false,
         hide_tsc_msrs: false,
         hide_rdseed: false,
+        cap_addresses: false,
         topology: [0; 6],
         ext_topology: [0; 4],
     };
@@ -245,6 +246,7 @@ fn policy() -> Policy {
             spec_ctrl: true,
             forward_tpr: false,
             vendor: msr::Vendor::Intel,
+            debugctl: 0x3,
         },
         io,
         xcr0: 0x2e7,
@@ -368,8 +370,7 @@ fn the_roots_ia32_spec_ctrl_raises_gp_where_hv_doesnt_switch_it() {
     let unswitched = Policy {
         msr_config: msr::Config {
             spec_ctrl: false,
-            forward_tpr: false,
-            vendor: msr::Vendor::Intel,
+            ..policy().msr_config
         },
         ..policy()
     };

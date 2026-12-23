@@ -183,7 +183,8 @@ pub open spec fn long_mode(regs: Regs) -> bool {
 
 /// IA32_DEBUGCTL (MSR 1D9H), which the model holds for every VP, outside hv-abi's register names.
 /// A child's reads back 0, since hv accepts its LBR and BTF but ignores both (hv-abi's `policy`).
-/// The root's is its own: its WRMSR exits set it (`exit::handled_effect`), to LBR and BTF at most,
+/// The root's is its own: its WRMSR exits set it (`exit::handled_effect`), to LBR, BTF, and the
+/// freezes of its branch records and counters (bits 11 and 14) at most, where every CPU takes them,
 /// BTF alone on AMD, and raise #GP for any other bit; and a #DB that it takes, which doesn't exit,
 /// clears BTF and LBR, so the root's run may leave it at any value (`env::run`).
 pub spec const DEBUGCTL: RegId = 0x1_0000_0005;
@@ -320,8 +321,9 @@ pub proof fn lemma_max_gfn()
 /// in subleaves 0 and 1, which follows XCR0 and IA32_XSS. It leaves out the instructions that
 /// hv's CPUs can't let a child run natively (RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS,
 /// as their VM-execution controls allow), XSAVES and XRSTORS where a CPU may lose the XMM registers
-/// in XSAVES (AMD's erratum 1386), and RDSEED where a CPU may report success for a number that isn't
-/// random. Every other leaf is zeros.
+/// in XSAVES (AMD's erratum 1386), RDSEED where a CPU may report success for a number that isn't
+/// random, and IBPB (leaf 7's EDX[26] and 8000_0008h's EBX[12]) where a CPU lacks the IBPB that
+/// hv's mitigations take. Every other leaf is zeros.
 #[verifier::opaque]
 pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)

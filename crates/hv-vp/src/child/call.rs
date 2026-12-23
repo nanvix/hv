@@ -31,7 +31,7 @@ use crate::root::spec::{completed, long_mode};
 
 pub mod flush;
 #[cfg(verus_keep_ghost)]
-pub(super) mod proofs;
+pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -340,6 +340,7 @@ pub fn returned<B: ControlBlock>(block: &mut B, st: u16, reps: u16, len: u8)
             with_result(old(block).guest(), result_value(st, reps)),
             len,
         ),
+        exists|mid: B| super::spec::call_answered(*old(block), mid, *final(block), st, reps, len),
         final(block).placement() == old(block).placement(),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
@@ -357,8 +358,10 @@ pub fn returned<B: ControlBlock>(block: &mut B, st: u16, reps: u16, len: u8)
         assert(long_mode(before.guest()) == (efer & 0x400 != 0 && cs & 0x2000 != 0));
         assert(block.guest() == with_result(before.guest(), v));
     }
+    let ghost mid = *block;
     complete(block, len);
     proof {
+        assert(super::spec::call_answered(before, mid, *block, st, reps, len));
         assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(*block, caps) by {
             super::proofs::lemma_kept(before, *block, caps);
         }

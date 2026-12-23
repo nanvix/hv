@@ -4,10 +4,10 @@
 
 # The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml,
 # child-linux-hv1.toml, child-linux-concurrent.toml, children-4x.toml, children-smt-on.toml,
-# child-azurelinux.toml, windows-server.toml, and the stage B scenarios child-linux-stageb.toml,
-# child-linux-smp-stageb.toml, child-linux-hv1-stageb.toml, child-linux-smp-hv1-stageb.toml and
-# child-azurelinux-stageb.toml; docs/PLAN.md section 9.4, `linux-child`, `child-tests`,
-# `perf-hardening`, `windows-child`, and `vlapic-hv`).
+# child-azurelinux.toml, child-azurelinux-xapic.toml, windows-server.toml, and the stage A scenarios
+# child-linux-smp-stagea.toml, child-linux-hv1-stagea.toml and child-azurelinux-stagea.toml;
+# docs/PLAN.md section 9.4, `linux-child`, `child-tests`, `perf-hardening`, `windows-child`, and
+# `vlapic-hv`).
 # The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp, as a unit of its
 # own. Once the root has booted, the driver checks that the root has hvctl and OpenVMM and that
 # hvdrv found hv (/dev/hv), then creates and starts the scenario's children through hvctl, whose
@@ -19,9 +19,8 @@
 # says what failed.
 #
 # Usage: driver.sh <scenario>, where <scenario> is child-linux, child-linux-smp, child-linux-hv1,
-# child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, windows-server,
-# child-linux-stageb, child-linux-smp-stageb, child-linux-hv1-stageb, child-linux-smp-hv1-stageb, or
-# child-azurelinux-stageb
+# child-linux-concurrent, children-4x, children-smt-on, child-azurelinux, child-azurelinux-xapic,
+# windows-server, child-linux-smp-stagea, child-linux-hv1-stagea, or child-azurelinux-stagea
 set -uo pipefail
 
 scenario=${1-}
@@ -49,25 +48,38 @@ fi
 # `at_once` must also all have run at once, and leave hv holding as many children as before.
 # Children whose `cookies` the driver checks run on a root with SMT siblings, and their VMMs each
 # under a core-scheduling cookie of their own (docs/hvctl.md, "Core scheduling").
-# Children that `stage_b` names ask OpenVMM for stage B, where hv keeps their local APICs
-# (`hv:stage=b` in their manifests, docs/hvctl.md): the run fails at once unless hv reports stage B,
-# or if one's AP runs before its SIPI, and passes only once OpenVMM says that each runs in it. Those
-# that tick on hv's local APIC also sleep `hold` seconds on its timer before their checks (their
-# manifests' `hv_minimal.hold`), which the root's clock must confirm.
+# `stages` gives each child's stage, in the order of `children` (docs/hvctl.md): `a`, where OpenVMM
+# keeps the child's local APICs, as its manifest asks (`hv:stage=a`), or `b`, where hv does. A child
+# that `stages` leaves out runs in stage B, OpenVMM's default. A shared manifest gets each child's
+# stage in place of @STAGE@. With a child in stage B, the run fails at once unless hv reports stage
+# B, and any run passes only once OpenVMM says that each child runs in its stage. Any run fails at
+# once if a child's AP runs before its SIPI. Children that tick on their local APICs' timer also sleep
+# `hold` seconds on it before their checks (their manifests' `hv_minimal.hold`), which the root's
+# clock must confirm. Children whose `tsa` the driver checks run a Linux that logs its mitigation of
+# AMD's Transient Scheduler Attacks, which must agree with the root's. The kernels of `xapic`
+# children must keep their APICs in xAPIC mode.
 shared= fatal= at_once= cookies=
-stage_b= hold=
+stages=() hold= tsa= xapic=
+# What OpenVMM logs where it drops an access to the xAPIC page of a stage B child, which goes on with
+# a wrong value then, or without its write. hv leaves OpenVMM the accesses that aren't aligned 4-byte
+# MOVs, and OpenVMM answers a read within a register from hv's APIC (nanvix/openvmm#208). It's `fatal`
+# for `child-azurelinux-xapic`, and for `child-linux` and `child-linux-smp`, which stand for the other
+# minimal children that use the page.
+dropped="dropped an access to hv's xAPIC page"
 case $scenario in
 child-linux)
     children=(minimal) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    hold=5 fatal=$dropped
     ;;
 child-linux-smp)
     children=(minimal-smp) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    hold=5 fatal=$dropped
     ;;
 child-linux-hv1)
     children=(minimal-hv1) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
     ;;
 child-linux-concurrent)
-    children=(minimal-1 minimal-2 minimal-3) shared=concurrent
+    children=(minimal-1 minimal-2 minimal-3) shared=concurrent stages=(a b b)
     up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off= timeout=300
     ;;
 children-4x)
@@ -80,27 +92,23 @@ children-smt-on)
     ;;
 child-azurelinux)
     children=(azurelinux) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
-    timeout=600
+    timeout=600 tsa=1
     ;;
-child-linux-stageb)
-    children=(minimal-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
-    timeout=300 stage_b=1 hold=5
+child-azurelinux-xapic)
+    children=(azurelinux-xapic) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
+    timeout=600 tsa=1 xapic=1 fatal=$dropped
     ;;
-child-linux-smp-stageb)
-    children=(minimal-smp-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
-    timeout=300 stage_b=1 hold=5
+child-linux-smp-stagea)
+    children=(minimal-smp-stagea) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
+    timeout=300 stages=(a) hold=5
     ;;
-child-linux-hv1-stageb)
-    children=(minimal-hv1-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
-    timeout=300 stage_b=1
+child-linux-hv1-stagea)
+    children=(minimal-hv1-stagea) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
+    timeout=300 stages=(a)
     ;;
-child-linux-smp-hv1-stageb)
-    children=(minimal-smp-hv1-stageb) up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1
-    timeout=300 stage_b=1
-    ;;
-child-azurelinux-stageb)
-    children=(azurelinux-stageb) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
-    timeout=600 stage_b=1
+child-azurelinux-stagea)
+    children=(azurelinux-stagea) up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off=
+    timeout=600 stages=(a) tsa=1
     ;;
 windows-server)
     # Windows' Emergency Management Services start SAC on the child's COM1 once its kernel is up,
@@ -108,12 +116,15 @@ windows-server)
     # follow SAC's banner, so it's fatal. The partition restarts on a reset (`on_reset`), as
     # Windows' reboots need, but the image boots without one: a restart fails the run.
     children=(windows) up="SAC started and initialized" failed=BLUESCREEN fatal=BLUESCREEN
-    powers_off= timeout=1800
+    powers_off= timeout=1800 stages=(a)
     ;;
 *)
-    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|windows-server|child-linux-stageb|child-linux-smp-stageb|child-linux-hv1-stageb|child-linux-smp-hv1-stageb|child-azurelinux-stageb"
+    fail "usage: driver.sh child-linux|child-linux-smp|child-linux-hv1|child-linux-concurrent|children-4x|children-smt-on|child-azurelinux|child-azurelinux-xapic|windows-server|child-linux-smp-stagea|child-linux-hv1-stagea|child-azurelinux-stagea"
     ;;
 esac
+for i in "${!children[@]}"; do
+    : "${stages[i]:=b}"
+done
 # A run under KVM waits longer, by the factor that the ESP's hv-test/timeouts.sh sets: the scenario
 # puts timeouts-kvm.sh there for KVM runs ([esp.kvm-files]), whose child exits cost milliseconds
 # under the KVM lane's nesting (docs/ci.md, "The KVM lane").
@@ -141,6 +152,21 @@ if [[ -n $cookies ]]; then
     # The driver itself has none, so that the VMMs' cookies can only be hvctl's.
     line=$(coresched get -s $$ 2>&1) || fail "coresched get -s $$ (the driver) failed: $line"
     [[ $line =~ is\ 0x0$ ]] || fail "the driver has a core-scheduling cookie: $line"
+    # So hvdrv must refuse a partition to a VMM that the driver starts by hand, before it asks hv
+    # for one (docs/hvdrv.md, "SMT siblings").
+    out=$(hv-testvmm --bench-map 2 2>&1) &&
+        fail "hv-testvmm got a partition without a cookie: $(paste -s -d '|' <<<"$out")"
+    [[ $out == *"CREATE_PARTITION failed: Operation not permitted"* ]] ||
+        fail "hv-testvmm failed otherwise than for its cookie: $(paste -s -d '|' <<<"$out")"
+    say "hvdrv creates no partition for a VMM started by hand"
+    test=/usr/libexec/hvdrv/hvdrv-test
+    [[ -x $test ]] || fail "no $test: the root image has no hvdrv-kmod-tests"
+    "$test" cookies 2>&1 | while IFS= read -r line; do
+        kmsg "$line"
+    done
+    ((PIPESTATUS[0] == 0)) ||
+        fail "hvdrv-test cookies failed: $(dmesg | grep -F 'FAIL cookies' | paste -s -d '|')"
+    say "hvdrv runs a partition's VPs only under its cookie"
 fi
 
 # hv's TSC rate, from hvdrv's line about hv ("..., TSC at <Hz> Hz"), in kHz. Linux only warns
@@ -150,10 +176,10 @@ tsc_khz=$((${hz:-0} / 1000))
 ((tsc_khz > 0)) ||
     fail "can't find hv's TSC rate in hvdrv's log: $(dmesg | grep -F 'hvdrv: found hv' | tail -n 1)"
 
-# A stage B scenario needs hv to report stage B: bit 0 of its features leaf, 4000_0002h, which
+# A child in stage B needs hv to report stage B: bit 0 of its features leaf, 4000_0002h, which
 # hvdrv's line about hv gives ("..., features <hex>, ..."). The failure doesn't quote that line,
 # which gives hv's TSC rate.
-if [[ -n $stage_b ]]; then
+if [[ " ${stages[*]} " == *" b "* ]]; then
     features=$(dmesg | sed -n 's/.*hvdrv: found hv: .*, features \(0x[0-9a-f][0-9a-f]*\), .*/\1/p' |
         tail -n 1)
     [[ -n $features ]] || fail "can't find hv's features in hvdrv's line about hv"
@@ -203,10 +229,11 @@ if [[ -n $at_once ]]; then
 fi
 
 mkdir -p /run/hv-test || fail "can't create /run/hv-test"
-for name in "${children[@]}"; do
+for i in "${!children[@]}"; do
+    name=${children[i]}
     manifest=/run/hv-test/$name.toml
-    sed -e "s/@NAME@/$name/g" -e "s/@TSC_KHZ@/$tsc_khz/g" "$esp/${shared:-$name}.toml" \
-        >"$manifest" || fail "can't write $manifest"
+    sed -e "s/@NAME@/$name/g" -e "s/@STAGE@/${stages[i]}/g" -e "s/@TSC_KHZ@/$tsc_khz/g" \
+        "$esp/${shared:-$name}.toml" >"$manifest" || fail "can't write $manifest"
     hvctl create "$manifest" || fail "hvctl create $name failed"
 done
 
@@ -339,11 +366,12 @@ while :; do
         if [[ -n $fatal && $out == *"$fatal"* ]]; then
             fail "$name failed: $(grep -o -e "$fatal.*" <<<"$out" | head -n 1)"
         fi
-        # hv creates every VP active, so OpenVMM must have it hold a stage B child's APs until their
-        # SIPIs (#2692). An AP that isn't held fetches from its reset vector, where a child without
-        # firmware has no memory, and OpenVMM logs the failed read. The child may hang then, but it
-        # may also come up, since its INIT resets the AP.
-        if [[ -n $stage_b && $out == *"failed to access 0xfffffff0"* ]]; then
+        # The child's APs wait for their SIPIs: OpenVMM holds them in stage A, and has hv hold them in
+        # stage B, where hv creates every VP active (#2692). An AP that isn't held fetches from its
+        # reset vector, where the child has no memory, not even with UEFI firmware, which OpenVMM
+        # loads at 1 MiB, and OpenVMM logs the failed read. The child may hang then, but it may also
+        # come up, since its INIT resets the AP.
+        if [[ $out == *"failed to access 0xfffffff0"* ]]; then
             fail "an AP of $name ran before its SIPI: OpenVMM $(grep -o -e 'failed to access 0xfffffff0.*' <<<"$out" | head -n 1)"
         fi
         if [[ $out == *"$up"* ]]; then
@@ -391,7 +419,8 @@ done
 oops=$(oops)
 [[ -z $oops ]] || fail "the root's kernel oopsed while the children came up: $oops"
 
-for name in "${children[@]}"; do
+for i in "${!children[@]}"; do
+    name=${children[i]}
     # The relay writes independently of this loop: its copy of the child's line must be on the
     # root's console before the driver goes on. Without -q, grep reads all of its input, which
     # pipefail needs.
@@ -408,13 +437,17 @@ for name in "${children[@]}"; do
             fail "$name's console names ${names:-no child} (hv_test.child=)"
     fi
     # OpenVMM logs the stage that it created the partition in, as virt_hv's "the partition runs in
-    # <stage>", with why it's stage A where it is: a stage B child mustn't have kept stage A.
-    if [[ -n $stage_b ]]; then
-        stage=$(joined "$name" | grep -o 'the partition runs in stage .*' | head -n 1)
-        [[ -n $stage ]] || stage="OpenVMM didn't log the partition's stage"
-        [[ $stage == "the partition runs in stage B"* ]] || fail "$name doesn't run in stage B: $stage"
-        say "$name runs in stage B"
-    fi
+    # <stage>", with why it's stage A where it is: a stage B child mustn't have kept stage A, and a
+    # stage A child must have it because its manifest asks for it, not since stage B wasn't there.
+    case ${stages[i]} in
+    a) wanted="stage A, the VMM's APICs, which the backend keeps" ;;
+    *) wanted="stage B" ;;
+    esac
+    stage=$(joined "$name" | grep -o 'the partition runs in stage .*' | head -n 1)
+    [[ -n $stage ]] || stage="OpenVMM didn't log the partition's stage"
+    [[ $stage == "the partition runs in $wanted"* ]] ||
+        fail "$name doesn't run in stage ${stages[i]^} as it should: $stage"
+    say "$name runs in stage ${stages[i]^}"
     # The child sleeps between two lines that its init prints right before and right after the sleep
     # (docs/linux-images.md, `hv_minimal.hold`), and only its clockevent wakes it. The lines' times
     # are the root's, which don't depend on the child's own clock: one that runs fast shortens the
@@ -430,6 +463,28 @@ for name in "${children[@]}"; do
         ((to - from <= (hold + 5) * 1000000)) ||
             fail "$name slept $hold s in as long as $(secs $((to - from))) s of the root's time"
         say "$name slept $hold s in $(secs $((to - from))) s of the root's time"
+    fi
+    # On AMD's processors that TSA affects, the child's Linux clears what TSA reads, on its way to a
+    # program, if and only if the root's does: OpenVMM passes on what the root knows
+    # (docs/architecture/svm-backend.md, "Leaf 8000_0021h in a child"). Linux logs nothing of TSA where
+    # it isn't affected. There, a child may clear all the same: CPUID may not tell it that it needn't.
+    if [[ -n $tsa ]]; then
+        clears="Mitigation: Clear CPU buffers"
+        ours=$(cat /sys/devices/system/cpu/vulnerabilities/tsa 2>/dev/null)
+        its=$(joined "$name" | tr -d '\r' | sed -n 's/.*Transient Scheduler Attacks: //p' | head -n 1)
+        line="on TSA, the root says '$ours', and $name logs '$its'"
+        case $ours in
+        "$clears"*) [[ $its == "$clears"* ]] || fail "$line" ;;
+        "Not affected") ;;
+        *) [[ $its != "$clears"* ]] || fail "$line" ;;
+        esac
+        say "$line"
+    fi
+    # Linux names x2APIC mode where the firmware or the kernel turns it on.
+    if [[ -n $xapic ]]; then
+        line=$(joined "$name" | tr -d '\r' | grep -i x2apic | head -n 1)
+        [[ -z $line ]] || fail "$name's APICs aren't in xAPIC mode: $line"
+        say "$name kept its APICs in xAPIC mode"
     fi
     say "$name is up${powers_off:+, and powered off}"
 done

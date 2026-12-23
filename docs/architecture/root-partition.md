@@ -214,19 +214,33 @@ sequenceDiagram
   - the debug store (BTS and PEBS records go to a linear address that stays in effect while hv runs), SGX (the root
     has no EPC), Processor Trace (its output addresses are physical, so EPT wouldn't confine them), PCONFIG, and
     FRED (hv's VMX model assumes that FRED transitions are off);
-  - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD; and, under
-    nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there;
+  - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD, such as total
+    storage encryption's PBNDKB, whose MSR (9F1H) the root's MSR policy denies too; and, under nested VMX, MONITOR and
+    MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there. The bit that shows MWAIT even without MONITOR,
+    CPUID.(EAX=07H,ECX=1):EDX[23], goes with them;
   - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, fast
-    `IA32_HWP_REQUEST` access, HFI and Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX
-    force-abort, architectural LBRs, HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and
-    fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH,
-    and HRESET's 20H, as do SGX's 12H, Processor Trace's 14H, and PCONFIG's 1BH): the leaves they share with other
-    features keep the rest of their enumeration;
+    `IA32_HWP_REQUEST` access, HFI and Thread Director, RDT and asymmetric RDT, MPX, bus-lock detection, ENQCMD, user
+    interrupts (and the reserved CPUID.(EAX=07H,ECX=1):EDX[13], to which the SDM's Vol. 4, Table 2-2, ties their
+    MSRs), user-mode MSR accesses (URDMSR and UWRMSR), TSX force-abort, architectural LBRs, HRESET, PPIN, static
+    lockstep, `IA32_SOC_CAPABILITIES`, and Key Locker's IWKey backup. hv clears their feature bits and fields, and
+    only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH, HRESET's
+    20H, and asymmetric RDT's 27H and 28H, as do SGX's 12H, Processor Trace's 14H, and PCONFIG's 1BH): the leaves they
+    share with other features keep the rest of their enumeration;
+  - performance monitoring past what the root's MSR policy serves (#2893). Leaf 0AH shows at most version 5, 8 general
+    counters, and fixed counters 0 to 3, and a processor with less keeps its own. The counters that it lists keep
+    working through their old MSRs on later versions too. Leaf 23H reads as zero, and CPUID.(EAX=07H,ECX=1):EAX[8],
+    which enumerates it, as clear: that leaf lists the counters past those, and tells software that counters also
+    have MSRs from 1900H on, which hv denies. Some of these turn on architectural PEBS, whose records go to a
+    physical address. On the hybrid processors from Meteor Lake on, which hv doesn't start on yet, leaf 23H alone
+    lists the performance cores' fourth fixed counter. hv serves that counter's old MSR (30CH), so the change that
+    adds them should filter the leaf instead of hiding it. For version 6, it first has to settle whether the old MSR
+    is there, since the SDM contradicts itself (Vol. 3B, 22.2.6.1, and Vol. 4, Table 2-2);
   - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model;
   - AMD's (M8):
     - SVM and SKINIT, as VMX and SMX, with SVM's leaf 8000_000AH;
     - MONITORX, INVLPGB and TLBSYNC, and RDPRU, which no control block of hv's lets a guest run;
     - memory encryption (leaves 8000_001FH, 8000_0023H, and 8000_0025H), which v0 doesn't give guests;
+
     - the AMD features that work only through MSRs, or MSR bits, that the root's MSR policy denies: OSVW, IBS (with
       its leaf 8000_001BH), the watchdog timer, LWP (with its leaf 8000_001CH), NodeId, the data-fabric, LLC, and
       memory-controller counters (with the controllers' mask in leaf 8000_0022H), the breakpoint address masks,
@@ -239,7 +253,11 @@ sequenceDiagram
       interruptible WBINVD, and Upper Address Ignore, in both its versions.
 
     Intel's processors leave all of these bits clear, and lack these leaves, so the view hides them whatever the
-    vendor. Two AMD features stay visible, though hv denies the root their controls (#2848). Core Performance Boost
+    vendor. So it is with the limits on performance monitoring, and with asymmetric RDT, PBNDKB, user-mode MSR
+    accesses, static lockstep, `IA32_SOC_CAPABILITIES`, and the reserved bit above: AMD's processors reserve leaf 0AH
+    and those bits of leaf 07H, and have no leaf 23H, 27H, or 28H.
+
+    Two AMD features stay visible, though hv denies the root their controls (#2848). Core Performance Boost
     is one: Linux's `amd-pstate` turns boost on and off through CPPC, which hv allows, but only where the CPU lists
     the feature. An `HWCR` bit turns it off too, but hv drops `HWCR`'s writes. So `acpi-cpufreq`, which has only
     that bit, changes nothing: its `boost` file reads 0 after a write of 0, while the CPU still boosts. The other is
@@ -252,6 +270,10 @@ sequenceDiagram
     `IA32_TSC_ADJUST`. AMD's processors have no such timer, and have `IA32_TSC_ADJUST` only from Zen 5 on. Another
     hypervisor's virtual CPU may still report both, as KVM's does, and a root that armed a timer through the denied
     MSR would never get its interrupt (#2144);
+  - physical-address bits past the 48 that the root's NPT maps (leaf 8000_0008H, EAX[7:0]), under SVM, so that Linux
+    puts nothing there: SVM's nested walk may take such an address for the one that its low 48 bits name ([nested
+    paging](svm-events-and-paging.md#nested-paging)). Under VMX, such an address faults, and the root sees the CPU's
+    width;
   - RDSEED, on AMD's Zen 5 and on Zen 2's model 47h, where it may report success for a number that isn't random (hv-vp's
     verified `Enumerated::rdseed_broken`, #2839). On Zen 5, the 16-bit and 32-bit forms return 0 too often until the
     microcode has AMD's fix (AMD-SB-7055, CVE-2025-62626). hv has no table of microcode revisions, so it hides RDSEED
@@ -264,6 +286,19 @@ sequenceDiagram
   architectural LBRs, and HDC, whose MSRs the MSR policy denies; and any later one, such as APX, whose feature bit
   is hidden too.
 - `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
+- Two capability MSRs leave out the bits that enumerate MSRs that hv denies the root: `IA32_ARCH_CAPABILITIES` those
+  of the microcode controls (9, 16, and 22), the package controls (10 and 11), the overclocking status (23), the
+  prediction barrier's option (32), which Intel asks hypervisors not to show their guests, and the virtual MSRs by
+  which a hypervisor and its guest agree on mitigations (63), which only a hypervisor below hv would set; and
+  `IA32_CORE_CAPABILITIES` those of QoS for the second-level TLB (0) and the snoop filter (6), of Remote Action
+  Requests (1), and of the integrity capabilities, with in-field scan (2). Intel's white paper 341431 defines bit 1,
+  which the SDM leaves reserved, and its MSRs hold physical addresses that the processor reads and writes.
+- `IA32_PERF_CAPABILITIES` reads as the processor has it, though hv denies one thing that it lists: PEBS, which needs
+  CPUID's DS flag (SDM, Vol. 3B, 20.4.9), which the view hides. The freeze of the counters in SMM (bit 12) is an
+  `IA32_DEBUGCTL` bit, which the root may set where every CPU takes it (see Intercepts).
+- `IA32_TME_CAPABILITY` (981H) reads as the processor has it too, though its bit 30 enumerates
+  `IA32_TME_CLEAR_SAVED_KEY` (9FBH), a write-only MSR of memory encryption, which hv denies as it denies every write
+  to those (see Intercepts).
 - The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
 - The topology leaves (0BH and 1FH, and AMD's 8000_0026H) count only the root's logical processors, so the parked
   SMT siblings don't appear, but they keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
@@ -292,7 +327,7 @@ memory and DMA, and the intercepts keep it from reaching past them through the p
 states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
 policies answer as hv-spec's handlings say. It proves that for each backend, with its vendor's MSR table: under VMX on
 Intel's processors, and under SVM on AMD's, where hv also owns EFER.SVME. The SVM part rests on the backend's
-completion of the root's EFER accesses, which keeps SVME set, and whose proof is to come (V8). The proof covers every
+completion of the root's EFER accesses, which hv-svm proves to keep SVME set (`canonical_save`). The proof covers every
 platform that hv starts on: hv refuses to start where a sleep register isn't a PM1 control register in I/O space, and
 it polices firmware's S4BIOS request at the SMI command port, which ACPI doesn't define on hardware-reduced platforms.
 hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
@@ -301,6 +336,7 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 |---|---|---|
 | VMX instructions | No nested virtualization in partitions | Inject #UD |
 | VMX and feature-control MSRs | VMX belongs to hv, and TXT and SGX stay off | The VMX capability MSRs get #GP. `IA32_FEATURE_CONTROL` reads as locked, without its VMX, SENTER, and SGX enables, and writes to it get #GP |
+| Memory encryption's MSRs (TME, 981H to 984H) | Firmware sets up how memory is encrypted, hv's own included, so the root mustn't change it. Linux needs `IA32_TME_ACTIVATE` (982H), whose key-ID bits narrow its physical addresses | Reads are native. They show what the processor supports, whether encryption is on and with how many key-ID bits, and the range of physical memory, if any, that firmware left unencrypted (983H and 984H, #2893). Writes get #GP |
 | Any MSR outside the root's MSR policy | Default-deny: one verified table per vendor, of about 70 ranges for Intel's processors and 50 for AMD's that hv reviewed, says for each MSR and direction whether the root accesses it natively or hv intercepts it, and how hv answers. Each vendor's table denies the other's MSRs | #GP, as if the CPU didn't implement the MSR; the root's CPUID hides the features that need one |
 | AMD's MSRs that SVM can't let run natively | SVM's MSR permissions map intercepts every access to C001_0000H to C001_1FFFH, and the SMCA banks lie outside it (orchestrator, 2026-12-05, provisional, with T3 under SVM) | hv reads and writes them for the root on the same CPU (`Forward`), and the CPU's #GP goes to the root: the SMCA banks, the event selects and counters, the P-states, CPPC, and RAPL's energy, as the root has them natively on Intel's processors. Event-select writes that set HostOnly get #GP. No write of the root's reaches an MSR that hv owns: SYSCFG's, HWCR's, NB_CFG's, and the microcode loader's are dropped, since Linux makes them without checking for #GP; TOP_MEM's, TOP_MEM2's, and the IORRs' get #GP; and SVM's, SMM's, and hv's configuration MSRs (DE_CFG, DE_CFG2, BP_CFG, FP_CFG, and LS_CFG) aren't listed. `IA32_DEBUGCTL` takes BTF only, since no control block virtualizes the LBR records |
 | `IA32_SPEC_CTRL` where hv doesn't switch it | hv switches the register at every entry and exit wherever the CPUs have it, and the root reaches it natively there. On a nested host that lets it work though CPUID doesn't list it, the root's value would otherwise stay in it for the children | #GP, as CPUID implies: the table's row for it follows the policy's `Config`, which says whether hv switches it |
@@ -310,7 +346,7 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 | CR0 writes that toggle PE or PG, clear NE, or change NW | The root's mode switches (AP start-up's real mode → protected mode → long mode, and back) must work on every platform, and under nested VMX the root's own IA-32e activation fails at L0; hv runs one path everywhere. NW, with CD, would stop the caches' coherency, on which the state that hv's CPUs share relies. NE stays set on both backends: VMX operation fixes it, and SVM fixes no CR0 bit, so hv owns it | hv owns PE, NE, PG, and NW, with the root's own values as their read shadow, NE's always set, so only a MOV to CR0 or an LMSW that changes one exits. The CPU never has NW, and the root's NW lives in the read shadow only (confirmed by the owner, 2026-12-04). hv applies it as the processor would: CR0, IA32_EFER.LMA (and with it IA-32e mode at the next entry), a flush of the vCPU's linear translations when PG changes, and #GP where the processor raises one, and for clearing NE, as VMX operation does (a v0 deviation under SVM, virt-arch, 2026-12-05). Under VMX, VM entry doesn't load CD and NW, so hv gives the CPU's own CR0 the write's CD; under SVM, VMRUN loads the root's CR0, whose CD disables caching for the root's accesses as hv's would, so hv's stays clear (APM Vol. 2 §15.25.9). A CR0 write that would leave the root in PAE paging resets the platform: one that switches to that mode, and one that keeps it, which the root reaches by a MOV to CR4 that sets PAE under 32-bit paging and runs natively. That mode needs the PDPTEs loaded, and hv doesn't run the root in it, so every CR0 write that hv applies leaves the root out of PAE paging. Such a write, at CPL 0, also leaves a state that the entry checks accept where the completed instruction's state is one, under SVM with CR3 below 4 GiB where the write leaves IA-32e mode (hv-vp's `root::proofs::lemma_cr0_accepted`, #2389, #2563) |
 | XSETBV and `IA32_XSS` writes | The XSAVE states must be in the allowlist, which hv supports and switches | A state outside it, or an `IA32_XSS` write without XSAVES, gets #GP |
 | MTRR reads and writes | Memory types live in the EPT | Virtualized in one shadow and folded into the identity EPT's memory types |
-| `IA32_DEBUGCTL` writes | VM entry checks DEBUGCTL against the bits that hv knows are supported | Only LBR and BTF: a write that sets any other bit gets #GP, and bus-lock detection, which needs one, is hidden |
+| `IA32_DEBUGCTL` writes | VM entry checks DEBUGCTL against the bits that hv knows are supported | Only LBR, BTF, and two freezes that Linux uses, where every CPU takes them (#2927): of the branch records when a counter overflows (bit 11), for `perf record -b`, and of the counters in SMM (bit 14), which Linux sets on each CPU as it starts, so that a counter for user space doesn't count the firmware. hv tries both on each CPU at boot, where its PMU lists them, since a hypervisor below hv may refuse them, as KVM does. A write that sets any other bit gets #GP, and bus-lock detection, which needs one, is hidden. The bits hold only while the root runs, since every VM exit clears the register (SDM, Vol. 3C, 30.5.1): an SMI that arrives while hv or a child runs doesn't stop the root's counters |
 | `IA32_MISC_ENABLE` writes | VM transitions don't switch it, and hv depends on three of its bits too: ENABLE MONITOR FSM (18) and Limit CPUID Maxval (22) change the CPUID results that hv reads, and XD Bit Disable (34) would take execute-disable away from hv's own page tables | A write that changes one of them gets #GP (owner decision, 2026-12-02). Otherwise hv writes the value for the root, and if the CPU refuses it with #GP, the root gets the #GP. Reads stay native |
 | `IA32_APIC_BASE` writes | The LAPIC contract | Leaving x2APIC mode gets #GP, as on a locked x2APIC; relocation refused |
 | `IA32_ARCH_CAPABILITIES` and `IA32_XAPIC_DISABLE_STATUS` reads | The LAPIC contract | The x2APIC reported as locked |

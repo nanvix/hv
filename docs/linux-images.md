@@ -154,7 +154,7 @@ and then starts a shell. Six words on the command line change that:
   `hv-minimal: hold: sleeping S s` right before the wait and `hv-minimal: hold: slept` right after
   it. So children started one after another all run at once, however fast they boot
   (`children-4x`), and a scenario can time the wait on the root's clock, since only the child's
-  clockevent ends it (`child-linux-stageb`).
+  clockevent ends it (`child-linux`).
 - `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
   instead of starting a shell, so that the VMM exits. It closes the console first, which waits
   until the UART has sent everything: `poweroff -f` doesn't wait, and a fast child lost its marker

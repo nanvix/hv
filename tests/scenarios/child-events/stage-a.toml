@@ -1,0 +1,18 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# One of the child-events scenario's two partitions (tests/scenarios/child-events.toml;
+# docs/hvctl.md): OpenVMM boots the root test payloads' image (tests/payloads), from hv's ESP, on one
+# VP, in stage A, where OpenVMM keeps the child's local APIC, whatever OpenVMM's default stage is.
+# With `child`, the payload takes what the scenario's driver has OpenVMM send it, and then powers
+# off, which ends OpenVMM. stage-b.toml is the same child in stage B.
+name = "stage-a"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 128
+args = ["--hypervisor", "hv:stage=a"]
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/hv-test/payloads"
+cmdline = "child console=ttyS0"

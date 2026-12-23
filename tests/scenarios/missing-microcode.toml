@@ -24,6 +24,6 @@ com1 = [
     "hv: warning: mitigations: CPU 1 couldn't set DE_CFG's LFENCE_SERIALIZE, so its LFENCE isn't dispatch-serializing,",
     "hv: 2 of 2 CPUs online",
     "hv: error: fatal error; hv stops",
-    "hv: error: hv refuses to start: CPU 0 lacks IBRS or Automatic IBRS, against branch target injection; IBPB,",
-    "hv: error: hv refuses to start: CPU 1 lacks IBRS or Automatic IBRS, against branch target injection; IBPB,",
+    "hv: error: hv refuses to start: CPU 0 lacks IBRS or Automatic IBRS, against branch target injection; IBPB, against Spectre v2 across partitions (on AMD, as leaf 80000008H enumerates it; hv issues none without it); a dispatch-serializing LFENCE,",
+    "hv: error: hv refuses to start: CPU 1 lacks IBRS or Automatic IBRS, against branch target injection; IBPB, against Spectre v2 across partitions (on AMD, as leaf 80000008H enumerates it; hv issues none without it); a dispatch-serializing LFENCE,",
 ]

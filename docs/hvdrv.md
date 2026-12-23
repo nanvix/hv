@@ -327,7 +327,9 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
   the siblings offline, run a partition without a cookie until they come back. The last case takes the siblings offline
   and back. `hvdrv-test unpaired [--fake]` has the case for a root where Linux doesn't pair one core's threads, such as
   QEMU's with a `-numa cpu` option for each thread that puts two of a core on different nodes: a thread with a cookie
-  gets no partition, and with one of the two CPUs offline, it gets one that runs until the CPU is back.
+  gets no partition, and with one of the two CPUs offline, it gets one that runs until the CPU is back. Against hv, the
+  `children-smt-on` and `svm-children-smt-on` scenarios run the first cases, and `svm-smt-split` the last
+  ([testing](testing.md)).
 - **The run-loop stress test** (`hvdrv-test stress [--fake] [--no-hotplug] [--pin] [seconds]`, `tests/user/stress.rs`)
   runs a VP on each CPU of its affinity mask, each on its own thread, for 60 seconds or `seconds`, while signals hit
   the threads every millisecond, migrations move them between those CPUs every 2 ms, timers interrupt each of them

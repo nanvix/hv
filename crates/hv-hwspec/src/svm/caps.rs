@@ -28,8 +28,8 @@ pub struct SvmCaps {
     pub features: u32,
     /// Fn8000_0001_EDX[LM] (bit 29): long mode.
     pub long_mode: bool,
-    /// The maximum supported physical address size in bits: Fn8000_0008_EAX[7:0], PhysAddrSize,
-    /// less the bits by which memory encryption features, when enabled, may reduce it
+    /// The maximum supported physical address size in bits: Fn8000_0008_EAX[7:0], PhysAddrSize, on
+    /// a processor with memory encryption off, which may take some of the bits when it's on
     /// (Fn8000_001F_EBX[11:6], PhysAddrReduction; APM Vol. 2 §7.10). hv supplies it, and may
     /// supply less.
     pub phys_width: u64,
@@ -40,7 +40,8 @@ pub struct SvmCaps {
     /// LA57 makes `canonical` hold under either reading.
     pub linear_width: u64,
     /// The maximum guest physical address size in bits of guests that use nested paging:
-    /// Fn8000_0008_EAX[23:16], GuestPhysAddrSize, or PhysAddrSize if that field is 0.
+    /// Fn8000_0008_EAX[23:16], GuestPhysAddrSize, or PhysAddrSize if that field is 0. No model
+    /// takes it for a limit of the processor's (`svm::guest_paging`'s reading).
     pub guest_phys_width: u64,
     /// The CR4 bits whose features the processor supports (APM Vol. 2 §3.1.3). CPUID enumerates
     /// each feature but PCE's. hv supplies them, and may supply fewer.

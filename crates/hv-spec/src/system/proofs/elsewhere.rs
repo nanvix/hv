@@ -9,7 +9,9 @@
 //! CPUs' VPs are other VPs (`invariant::inv_vps`), and the root's calls act on idle VPs, on
 //! partitions in setup, or on the VP's events, through `AssertInterrupt` (`calls`). A run of such
 //! steps keeps the VP too (`lemma_runs_stay`), as T7 needs for the steps that come between a child's
-//! flush and its completion.
+//! flush and its completion, and keeps the flush, with its reps, and a stage A VP's registers
+//! (`system::keeps_wait`): the other VPs' flushes add waits of their own, and their entries and
+//! completions only drop targets.
 use vstd::prelude::*;
 
 use crate::exit::{Exit, ExitInfo, exit, flush};
@@ -35,6 +37,18 @@ pub proof fn lemma_stays_trans(s: State, t: State, u: State, cpu: CpuId)
     assert(t.running(cpu) == s.running(cpu));
 }
 
+/// `keeps_wait` composes, while the CPU runs the same VP.
+pub proof fn lemma_keeps_trans(s: State, t: State, u: State, cpu: CpuId)
+    requires
+        stays(s, t, cpu),
+        keeps_wait(s, t, cpu),
+        keeps_wait(t, u, cpu),
+    ensures
+        keeps_wait(s, u, cpu),
+{
+    assert(t.running(cpu) == s.running(cpu));
+}
+
 /// An exit of the VP on another CPU, `c`, keeps the child VP on `cpu`: the two VPs differ, and the
 /// exit changes only its own VP, its partition's hypercall page, marks and waits, and, as it
 /// returns to the root, CPU `c` and its root VP.
@@ -48,6 +62,7 @@ proof fn lemma_exit_stays(s: State, t: State, c: CpuId, x: Exit, info: ExitInfo,
         c != cpu,
     ensures
         stays(s, t, cpu),
+        keeps_wait(s, t, cpu),
 {
     let w = s.running(c);
     lemma_running(s, c);
@@ -77,6 +92,7 @@ pub proof fn lemma_step_stays(s: State, t: State, step: Step, cpu: CpuId)
         elsewhere(step, cpu),
     ensures
         stays(s, t, cpu),
+        keeps_wait(s, t, cpu),
 {
     lemma_running(s, cpu);
     match step {
@@ -101,6 +117,7 @@ pub proof fn lemma_runs_stay(s: State, steps: Seq<Step>, t: State, cpu: CpuId)
         forall|i: int| 0 <= i < steps.len() ==> elsewhere(#[trigger] steps[i], cpu),
     ensures
         stays(s, t, cpu),
+        keeps_wait(s, t, cpu),
     decreases steps.len(),
 {
     if steps.len() > 0 {
@@ -117,6 +134,7 @@ pub proof fn lemma_runs_stay(s: State, steps: Seq<Step>, t: State, cpu: CpuId)
         }
         lemma_runs_stay(mid, steps.drop_first(), t, cpu);
         lemma_stays_trans(s, mid, t, cpu);
+        lemma_keeps_trans(s, mid, t, cpu);
     }
 }
 

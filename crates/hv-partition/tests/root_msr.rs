@@ -7,23 +7,23 @@
 use hv_partition::root::msr::{self, AMD, Config, Env, Kind, Outcome, TABLE, Vendor};
 
 /// hv switches IA32_SPEC_CTRL, as wherever the CPUs have it, and where it doesn't; both on bare
-/// metal, where hv doesn't make the root's x2APIC TPR writes.
+/// metal, where hv doesn't make the root's x2APIC TPR writes. The CPUs take no IA32_DEBUGCTL bit
+/// but LBR and BTF.
 const SWITCHED: Config = Config {
     spec_ctrl: true,
     forward_tpr: false,
     vendor: Vendor::Intel,
+    debugctl: 0x3,
 };
 const UNSWITCHED: Config = Config {
     spec_ctrl: false,
-    forward_tpr: false,
-    vendor: Vendor::Intel,
+    ..SWITCHED
 };
 
 /// The same on AMD's processors.
 const AMD_SWITCHED: Config = Config {
-    spec_ctrl: true,
-    forward_tpr: false,
     vendor: Vendor::Amd,
+    ..SWITCHED
 };
 
 fn kind(msr: u32, write: bool) -> Kind {
@@ -147,6 +147,8 @@ fn virtualized_msrs_reach_their_handlers() {
         (0x2ff, Kind::Mtrr, Kind::Mtrr),
         (0x830, Kind::Native, Kind::Icr),
         (0x982, Kind::Native, Kind::Gp),
+        (0x983, Kind::Native, Kind::Gp),
+        (0x984, Kind::Native, Kind::Gp),
         (0xda0, Kind::Native, Kind::Xss),
     ];
     for (msr, read, write) in cases {
@@ -195,8 +197,11 @@ fn capabilities_hide_denied_msrs() {
         core_capabilities: Some(!0),
         ..NESTED
     };
-    assert_eq!(handle(0x10a, None, &all), Outcome::Value(!0x81_0e00));
-    assert_eq!(handle(0xcf, None, &all), Outcome::Value(!0x4));
+    assert_eq!(
+        handle(0x10a, None, &all),
+        Outcome::Value(!0x8000_0001_00c1_0e00)
+    );
+    assert_eq!(handle(0xcf, None, &all), Outcome::Value(!0x47));
     assert_eq!(handle(0xcf, None, &NESTED), Outcome::Gp);
     assert_eq!(handle(0xcf, Some(0), &all), Outcome::Gp);
 }
@@ -251,6 +256,49 @@ fn microcode_debugctl_and_xss() {
     assert_eq!(handle(0xda0, Some(0x100), &NESTED), Outcome::Gp);
 }
 
+/// Where every CPU takes them, the root may set the two freezes that Linux does: FREEZE_WHILE_SMM
+/// on each CPU as it starts (4000H), and FREEZE_LBRS_ON_PMI with LBR to sample branches (801H, and
+/// 4801H on top of the first). Where one doesn't, that write raises #GP, as it would there.
+#[test]
+fn debugctl_takes_the_freezes_that_every_cpu_takes() {
+    for (debugctl, taken) in [
+        (0x3, [false, false, false]),
+        (0x803, [false, true, false]),
+        (0x4003, [true, false, false]),
+        (0x4803, [true, true, true]),
+    ] {
+        let config = Config {
+            debugctl,
+            ..SWITCHED
+        };
+        for (value, taken) in [0x4000, 0x801, 0x4801].into_iter().zip(taken) {
+            let outcome = if taken {
+                Outcome::DebugCtl(value)
+            } else {
+                Outcome::Gp
+            };
+            assert_eq!(
+                msr::handle(0x1d9, Some(value), &NESTED, &config),
+                outcome,
+                "{value:#x} where the CPUs take {debugctl:#x}"
+            );
+        }
+    }
+    // Whatever else the CPUs take, the root may set nothing more: on AMD's, BTF alone.
+    for (config, allowed) in [(SWITCHED, 0x4803_u64), (AMD_SWITCHED, 0x2)] {
+        let config = Config {
+            debugctl: !0,
+            ..config
+        };
+        for bit in 0..64 {
+            let outcome = msr::handle(0x1d9, Some(1 << bit), &NESTED, &config);
+            let taken = outcome == Outcome::DebugCtl(1 << bit);
+            assert_eq!(taken, allowed >> bit & 1 != 0, "bit {bit}");
+            assert!(taken || outcome == Outcome::Gp, "bit {bit}");
+        }
+    }
+}
+
 /// Without XSAVES in the root's view, IA32_XSS doesn't exist for it, even when written with no
 /// states; with XSAVES but no supervisor states, it takes zero only.
 #[test]
@@ -273,7 +321,7 @@ fn mtrrs_icr_and_denied_msrs() {
     assert_eq!(handle(0x2ff, None, &NESTED), Outcome::Mtrr);
     assert_eq!(handle(0x200, Some(6), &NESTED), Outcome::Mtrr);
     assert_eq!(handle(0x830, Some(0xc4500), &NESTED), Outcome::Icr);
-    for msr in [0x480, 0x570, 0x600, 0x982] {
+    for msr in [0x480, 0x570, 0x600, 0x982, 0x984] {
         assert_eq!(handle(msr, Some(0), &NESTED), Outcome::Gp, "{msr:#x}");
     }
     assert_eq!(handle(0x480, None, &NESTED), Outcome::Gp);

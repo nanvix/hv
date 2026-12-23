@@ -255,6 +255,29 @@ fn leaves_a_measured_tsc_unknown() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Where leaf 15H leaves the crystal's frequency out, hv measures the TSC, and leaf 16H's base
+/// frequency is its last resort, so it calibrates the TSC in any case.
+#[test]
+fn predicts_a_measurement_that_the_base_frequency_backs() {
+    let dir = scratch("predict-acpi-base-frequency");
+    q35(&dir);
+    let leaves = [
+        (0, [0x16, 0, 0, 0]),
+        (0x15, [2, 216, 0, 0]),
+        (0x16, [2600, 0, 0, 0]),
+    ];
+    let predicted = || checks(&with_cpuid(&dir, &leaves)).unwrap().swap_remove(3);
+    let measured = "hv measures the TSC against the PM timer at port 0x608, or else takes CPUID's \
+                    base frequency, 2600000000 Hz";
+    assert_eq!(predicted(), Prediction::pass("survey-tsc", measured));
+    // Neither a PM timer nor an HPET.
+    poke(&dir, 0x7fb7_9000, &changed("FACP", |f| f[114] |= 0x10));
+    poke(&dir, 0x7fb7_7000, &changed("HPET", |h| h[40] = 1));
+    let base = "hv takes CPUID's base frequency for the TSC's, 2600000000 Hz";
+    assert_eq!(predicted(), Prediction::pass("survey-tsc", base));
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// Without the ACPI regions, or the RSDP's address, the probe can't tell, and says why.
 #[test]
 fn says_why_it_cant_tell() {

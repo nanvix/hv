@@ -93,8 +93,10 @@ leaves both out for now.
   Windows supports. Stage B serves x2APIC mode, and in xAPIC mode only the aligned 4-byte MOVs to the xAPIC page,
   whose other accesses go to the VMM ([the assists](vlapic.md#the-assists-in-order)).
 - **The APIC timer:** stage A's has no TSC-deadline mode, and stage B's has only that mode, until its one-shot and
-  periodic modes come. Which timer Windows takes, the synthetic timers or the APIC's, decides whether stage B needs
-  them.
+  periodic modes come ([#2803](https://github.com/nanvix/hv/issues/2803)): in either, a stage B child gets no timer
+  interrupts. Which timer Windows takes, the synthetic timers or the APIC's, decides whether stage B needs them. Until
+  someone has run it there, `windows-server`'s manifest asks for stage A (`--hypervisor hv:stage=a`,
+  [#2052](https://github.com/nanvix/hv/issues/2052)).
 - **Halts:** in stage A, each halt of an idle VP is a round trip to the VMM ([performance](../perf.md#known-costs));
   in stage B, the VP waits in `hvdrv`.
 

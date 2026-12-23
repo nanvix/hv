@@ -6,9 +6,10 @@
 # processors, and hv.toml's `smt`, every hardware thread of QEMU's two cores of two threads each
 # runs a root vCPU. Two minimal Linux children run at once, each in its own OpenVMM, whose VPs
 # run through DispatchVp over hv-svm, and child-linux's driver, with children-smt-on's lines,
-# checks that the root runs on SMT siblings, that hvctl starts no VMM that it can't give a
-# core-scheduling cookie, and that each VMM's threads share a cookie of their own: the cookies'
-# assignment, not how the siblings run, which on real siblings is a physical check (#2111).
+# checks that the root runs on SMT siblings, that hvdrv creates no partition for a VMM started by
+# hand, and runs a partition's VPs only under its core-scheduling cookie, that hvctl starts no VMM
+# that it can't give a cookie, and that each VMM's threads share a cookie of their own: the
+# cookies' assignment, not how the siblings run, which on real siblings is a physical check (#2111).
 #
 # It runs on the KVM lane's AMD jobs, and not under TCG, which has neither XSAVEC nor XSAVES,
 # without which hv runs no children. It's untested under WHPX on an AMD host, where the driver may
@@ -62,10 +63,15 @@ com2 = [
     "hv-test: children-smt-on: the root booted",
     "hv-test: children-smt-on: /dev/hv is there",
     "hv-test: children-smt-on: the root runs on SMT siblings",
+    "hv-test: children-smt-on: hvdrv creates no partition for a VMM started by hand",
+    "hv-test: children-smt-on: hvdrv runs a partition's VPs only under its cookie",
+    "hv-test: children-smt-on: hv reports stage B",
     "hv-test: children-smt-on: hvctl starts no VMM that it can't give a cookie",
     "hv-test: children-smt-on: started minimal-1",
     "hv-test: children-smt-on: started minimal-2",
+    "hv-test: children-smt-on: minimal-1 runs in stage B",
     "hv-test: children-smt-on: minimal-1 is up",
+    "hv-test: children-smt-on: minimal-2 runs in stage B",
     "hv-test: children-smt-on: minimal-2 is up",
     "hv-test: children-smt-on: minimal-1's threads share a cookie of their own",
     "hv-test: children-smt-on: minimal-2's threads share a cookie of their own",

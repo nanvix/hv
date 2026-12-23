@@ -3,10 +3,14 @@
 
 # The child-linux-hv1 and svm-child-linux-hv1 scenarios' partition (tests/scenarios/child-linux-hv1.toml;
 # docs/hvctl.md): the minimal child (images/minimal, docs/linux-images.md), from hv's ESP, on two VPs,
-# with OpenVMM's HV#1 interface (`--hv`). Its init reports and checks what the child sees of the
-# interface's VP index and clocks (`hv_minimal.hv1`), prints its marker once both of its CPUs are
-# online and the checks pass, and HV_MINIMAL_FAIL otherwise, and then powers off, which ends OpenVMM.
-# A panic resets it, which ends OpenVMM too, with status 3.
+# with OpenVMM's HV#1 interface (`--hv`), in stage B, OpenVMM's default. With the interface, Linux
+# runs its APICs in x2APIC mode, so it starts its second CPU, and its CPUs signal each other, by
+# writes of the x2APIC's ICR, an MSR that hv serves. Its init takes the second CPU offline and online
+# again (`hv_minimal.hotplug`), checks that each CPU has the TSC-deadline timer and its APIC in
+# x2APIC mode (`hv_minimal.stageb`), and reports and checks what the child sees of the interface's VP
+# index and clocks (`hv_minimal.hv1`). It prints its marker once both of its CPUs are online and the
+# checks pass, and HV_MINIMAL_FAIL otherwise, and then powers off, which ends OpenVMM. A panic resets
+# it, which ends OpenVMM too, with status 3.
 name = "minimal-hv1"
 vmm = "openvmm"
 vcpus = 2
@@ -20,4 +24,4 @@ initrd = "/run/hv-esp/child/initramfs.img"
 # As in minimal-smp.toml, but without `tsc_early_khz` and `tsc=reliable` (docs/linux-images.md): with
 # the interface, Linux takes the TSC's frequency from HV_X64_MSR_TSC_FREQUENCY, and keeps the TSC as
 # its clocksource through the interface's invariant-TSC control.
-cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.hv1 hv_minimal.poweroff no_timer_check"
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.hotplug hv_minimal.hv1 hv_minimal.stageb hv_minimal.poweroff no_timer_check"
