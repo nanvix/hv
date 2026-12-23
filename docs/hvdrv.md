@@ -252,7 +252,8 @@ several partitions creates each under a cookie of its own, and keeps a thread wi
 
 hvdrv finds out whether any core has two threads online by the CPUs' x2APIC IDs, above the bits that CPUID gives for a
 core's threads: as it loads, as a CPU comes online, before the CPU runs user tasks, and before `CREATE_PARTITION`
-refuses a partition, since CPUs may have gone offline. It logs each change, with two CPUs that share a core. The
+refuses a partition, since CPUs may have gone offline. As a CPU comes online, hvdrv also interrupts every other CPU,
+which ends the dispatches that began while it was offline. It logs each change, with two CPUs that share a core. The
 kernel's `sched_smt_active()` wouldn't do, since Linux turns it on only once two threads are in each other's sibling
 masks. With hv's SMT off, hv shows the root one thread per core, and none of this applies.
 
