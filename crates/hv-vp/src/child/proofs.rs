@@ -114,7 +114,8 @@ pub proof fn lemma_planned<B: ControlBlock>(before: B, after: B, caps: Caps)
 
 /// A ready block that keeps CR0, CR4, the rest of its guest but its other registers and its
 /// interrupt shadow, and its IA32_DEBUGCTL, or turns it to 0, and its activity, or takes one that
-/// isn't halted, stays ready: what exception deliveries, completed instructions, and shutdowns do.
+/// isn't halted, stays ready: what exception deliveries, completed instructions, and shutdowns do,
+/// and making the VP active (`vps::regs::activate`).
 pub proof fn lemma_kept<B: ControlBlock>(before: B, after: B, caps: Caps)
     requires
         ready(before, caps),

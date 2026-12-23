@@ -315,9 +315,9 @@ selects: erased for plain builds, and through the Verus driver for verification,
   costs the same: measure the query with and without it. A `hide` may stay where nothing cheaper replaces it,
   because the query costs more with the definition visible and, for a crate's own definition, as much with it
   opaque, and the PR that keeps it records those measurements (#2314). Replace all of a query's hides at once,
-  since the axiom stays while one of them does: hv-vp's `child::handle_exit` kept five, because making two of
-  them opaque gained nothing, and took from 67.3% to 72.3% under the default seed and seeds 1 to 13. With none
-  left, and only the two definitions opaque that it must not unfold, it takes at most 21.3% (#2864). Without a
+  since the axiom stays while one of them does: hv-vp's `child::handle_exit` kept five, because making `ready`
+  and `settled` opaque instead gained nothing, and took from 67.3% to 72.3% under the default seed and seeds 1
+  to 13. With none left, and only `ready` and `vlapic_access` opaque, it takes at most 21.3% (#2864). Without a
   `hide`, a step that fails can make Z3 unfold the visible definitions until the rlimit stops it, and Verus then
   reports the rlimit rather than the step: to find it, hide the definitions whose bodies the proof doesn't need,
   for that run only.
