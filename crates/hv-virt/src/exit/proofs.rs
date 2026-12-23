@@ -66,7 +66,7 @@ pub proof fn lemma_route(
         },
         s.running(cpu).partition != ROOT ==> vlapic == s.partitions[s.running(cpu).partition].apic,
         s.running(cpu).partition != ROOT && vlapic ==> (apic_access(e) matches Some(op)
-            ==> model::vp_apic_allows(s.vp(s.running(cpu)), op, result, info)),
+            ==> model::vp_apic_allows(s.vp(s.running(cpu)), op, result, info, tsc)),
         e is Hlt && s.running(cpu).partition != ROOT && vlapic ==> halt == Some(
             model::halt_decision(model::hlt_vp(s, cpu, info)),
         ),

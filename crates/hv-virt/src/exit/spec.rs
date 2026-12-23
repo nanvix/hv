@@ -122,8 +122,9 @@ pub open spec fn apic_access(e: Exit) -> Option<model::ApicAccess> {
 /// port I/O carries none), `refused` whether a child's VMCALL is one that hv refuses itself
 /// (`Exit::VmcallRefused`), and `halt` what hv decided at a stage B child's HLT, and None
 /// elsewhere. For a stage B child (`vlapic`), `result` is the outcome of an access to its vLAPIC;
-/// it is unused for other exits. `tsc` is the host's TSC as hv handles an MSR access, which only a
-/// read of the reference counter uses. A child's gated entry returns the CPU to the root as hv's own
+/// it is unused for other exits. `tsc` is the host's TSC as hv handles an MSR access, for a read of
+/// the reference counter and the vLAPIC's timer. A child's gated entry returns the CPU to the root as
+/// hv's own
 /// `Exit::Yield`. The root's machine check, which hv injects as #MC, is a local step, as an
 /// exception that hv reflects is. A child's HLT is stage A's `Exit::Hlt`, which hv forwards, or,
 /// with hv's decision, stage B's `Exit::StageBHlt`, where hv keeps the child's halts. The other
@@ -145,7 +146,9 @@ pub open spec fn model_exit(
 ) -> Option<model::Exit> {
     let access = apic_access(e);
     match e {
-        _ if !root && vlapic && access is Some => Some(model::Exit::Apic { op: access->0, result }),
+        _ if !root && vlapic && access is Some => Some(
+            model::Exit::Apic { op: access->0, result, tsc },
+        ),
         Exit::Cpuid => Some(
             model::Exit::Cpuid {
                 leaf: (g.reg(Reg::Gpr(0)) & 0xffff_ffff) as nat,
@@ -280,7 +283,7 @@ pub open spec fn served(s: State, cpu: CpuId, x: model::Exit, info: model::ExitI
             },
         ),
         model::Exit::StageBHlt { decision } => model::after_halt(s, cpu, decision, info),
-        model::Exit::Apic { op, result } => model::apic_served(s, cpu, x, op, result, info),
+        model::Exit::Apic { op, result, .. } => model::apic_served(s, cpu, x, op, result, info),
         model::Exit::Msr { msr, write, tsc } => if model::page_exit(v, x) {
             model::page_access(s, v, msr, write, info)
         } else if model::time::time_exit(v, x) {

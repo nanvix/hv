@@ -10,9 +10,9 @@ use vstd::rwlock::RwLock;
 use super::{Access, IA32_APIC_BASE, IA32_TSC_DEADLINE, Outcome, apply, page_index};
 use crate::apic::{Local, LocalCell, LocalPred};
 
-/// Serves `access` from `v`, whose timer's count is stopped.
+/// Serves `access` from `v`, with a timer that has no clock for its count.
 fn serve(v: &mut Vlapic, access: Access, operand: u64, width: u64) -> Outcome {
-    super::serve(v, &mut Counter::power_up(), access, operand, width)
+    super::serve(v, &mut Counter::power_up(), access, operand, width, None)
 }
 
 /// The guest-physical address of register `index` of the xAPIC page at power-up.
@@ -145,8 +145,13 @@ fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
 }
 
 /// Applies `access`, with `operand`, to the APIC side in `lock`, on a VP with 39-bit physical
-/// addresses.
-fn apply_to(lock: &RwLock<LocalCell, LocalPred>, access: Access, operand: u64) -> Outcome {
+/// addresses, when the root's TSC is `tsc`.
+fn apply_at(
+    lock: &RwLock<LocalCell, LocalPred>,
+    access: Access,
+    operand: u64,
+    tsc: u64,
+) -> Outcome {
     apply(
         lock,
         Tracked::assume_new(),
@@ -155,8 +160,14 @@ fn apply_to(lock: &RwLock<LocalCell, LocalPred>, access: Access, operand: u64) -
         access,
         operand,
         39,
+        tsc,
     )
     .0
+}
+
+/// `apply_at`, at a TSC of 0.
+fn apply_to(lock: &RwLock<LocalCell, LocalPred>, access: Access, operand: u64) -> Outcome {
+    apply_at(lock, access, operand, 0)
 }
 
 #[test]
@@ -372,4 +383,28 @@ fn a_write_of_ia32_apic_base_stops_the_timers_count_where_the_apic_resets() {
     assert_eq!(write(0xfee0_1800), [10, 10]);
     assert_eq!(write(0xfee0_1c00), [10, 10]);
     assert_eq!(write(0xfee0_1000), [0, 0]);
+}
+
+#[test]
+fn the_timers_count_stops_as_its_entry_selects_tsc_deadline_mode() {
+    let mut l = Local::power_up(1);
+    (l.vlapic, l.rate) = (x2apic(1), 1 << 63);
+    l.start_count();
+    let lock = lock(Some(l));
+    let write = |entry| {
+        assert_eq!(
+            apply_to(&lock, Access::Write(0x832), entry),
+            Outcome::Written(Effect::None)
+        );
+        let handle = lock.acquire_read();
+        let counts = handle.borrow().local.as_ref().map(Local::counts);
+        handle.release_read();
+        counts.expect("an APIC side")
+    };
+    // Periodic mode, and the mask, leave the count as it is. TSC-deadline mode stops it, and the
+    // one-shot mode doesn't bring it back.
+    assert_eq!(write(0x2_0030), [10, 10]);
+    assert_eq!(write(0x3_0030), [10, 10]);
+    assert_eq!(write(0x4_0030), [0, 0]);
+    assert_eq!(write(0x30), [0, 0]);
 }

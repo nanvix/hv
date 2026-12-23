@@ -27,7 +27,8 @@ use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_reg};
 use hv_hwspec::lapic::timer::Count;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::{
-    deadline_after, deadline_read_allows, deadline_write_allows, due, expire_allows,
+    count_after_allows, deadline_after, deadline_read_allows, deadline_write_allows, due,
+    expire_allows,
 };
 #[cfg(verus_only)]
 use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
@@ -39,7 +40,7 @@ use vstd::arithmetic::power2::pow2;
 #[cfg(verus_only)]
 use crate::abi::apic::{
     MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_of, base, base_change, count,
-    count_change, deadline, irr, with_vlapic_regs, written_regs,
+    count_change, deadline, irr, timer_clock, with_vlapic_regs, written_regs,
 };
 #[cfg(verus_only)]
 use crate::abi::{field, long_mode, past_vmcall, reg, reg_value, segment, table};
@@ -172,11 +173,12 @@ pub enum Exit {
     /// carries its event, since it depends on the VP's registers.
     StageBHlt { decision: Halt },
     /// A stage B VP's access to its vLAPIC (`Partition::apic`), which hv handles whatever the
-    /// partition's MSR policy holds (docs/architecture/vlapic.md): `op`, with `result`, what
-    /// the vLAPIC makes of it (`apic_allows`), which the step carries, since it depends on the VP's
-    /// registers. A write's EOI of a level-triggered vector ends the run with the EOI's message for
-    /// the VMM (`X64_APIC_EOI`).
-    Apic { op: ApicAccess, result: ApicResult },
+    /// partition's MSR policy holds (docs/architecture/vlapic.md): `op`, with `result`, what the
+    /// vLAPIC makes of it (`apic_allows`), which the step carries, since it depends on the VP's
+    /// registers. `tsc` is the host's TSC as hv handles the access, an input as `Msr`'s is, which
+    /// the timer's clock follows (`abi::apic::timer_clock`). A write's EOI of a level-triggered
+    /// vector ends the run with the EOI's message for the VMM (`X64_APIC_EOI`).
+    Apic { op: ApicAccess, result: ApicResult, tsc: nat },
     /// An interrupt or NMI window that the child's VMM asked for opened: the CPU returns to the
     /// root, with an interruption-deliverable message (§4.6, stage A). Windows that hv opens for
     /// the events it injects itself are part of `inject`.
@@ -917,7 +919,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& decision == halt_decision(hlt_vp(pre, cpu, info))
             &&& post == after_halt(pre, cpu, decision, info)
         },
-        Exit::Apic { op: access, result } => {
+        Exit::Apic { op: access, result, tsc } => {
             let vp = pre.vp(v);
             &&& v.partition != ROOT
             &&& part.apic
@@ -934,7 +936,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
                 },
                 _ => true,
             }
-            &&& vp_apic_allows(vp, access, result, info)
+            &&& vp_apic_allows(vp, access, result, info, tsc)
             &&& post == apic_served(pre, cpu, exit, access, result, info)
         },
         Exit::Deliverable => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
@@ -959,13 +961,15 @@ pub open spec fn handled(s: State, v: VpRef, exit: Exit, info: ExitInfo) -> Stat
 }
 
 /// The vLAPIC's result for `vp`'s access, using the MOV's source for a CR8 write, the store's
-/// register or immediate for the xAPIC page (`page_operand`), and EDX:EAX for a WRMSR. Reads do not
-/// depend on the operand.
+/// register or immediate for the xAPIC page (`page_operand`), and EDX:EAX for a WRMSR, with the
+/// timer's clock where it stands when the host's TSC reads `tsc`. Reads do not depend on the
+/// operand.
 pub open spec fn vp_apic_allows(
     vp: Vp,
     access: ApicAccess,
     result: ApicResult,
     info: ExitInfo,
+    tsc: nat,
 ) -> bool {
     let operand = match access {
         ApicAccess::Cr8Write => cr8_source(vp.regs, info),
@@ -977,11 +981,31 @@ pub open spec fn vp_apic_allows(
         base(vp.regs),
         deadline(vp.regs),
         count(vp.regs),
+        timer_clock(vp.regs, tsc),
         maxphyaddr(vp),
         access,
         operand,
         result,
     )
+}
+
+/// Whether a register write with effect `e`, which takes the APIC from `a` to `b`, may take the
+/// timer's count from `c` to `after`, with the timer's clock at `now` (`abi::apic::timer_clock`), as
+/// hv-hwspec's `timer::count_after_allows` says: a write that changes the timer's mode may stop it.
+/// A timer without a clock keeps its count, whatever the write, and so does a write of the timer's
+/// own registers so far, which no count takes yet (#2803).
+pub open spec fn count_writes(
+    a: Apic,
+    b: Apic,
+    c: Count,
+    now: Option<nat>,
+    e: Effect,
+    after: Count,
+) -> bool {
+    match now {
+        Some(now) if !(e is Timer) => count_after_allows(a, b, c, now, after),
+        _ => after == c,
+    }
 }
 
 /// The sender after the register write, before it raises its error interrupt, in x2APIC mode if
@@ -1015,9 +1039,9 @@ pub open spec fn write_errors(
 }
 
 /// What the vLAPIC with APIC state `a`, IA32_APIC_BASE `base`, IA32_TSC_DEADLINE `deadline`, and
-/// the timer's count `count` makes of `access`, with `operand`, the value that a write writes, on a
-/// VP whose physical-address width is `maxphyaddr`: hv-vlapic's contracts, over hv-hwspec's APIC
-/// model.
+/// the timer's count `count`, with the timer's clock at `now`, makes of `access`, with `operand`,
+/// the value that a write writes, on a VP whose physical-address width is `maxphyaddr`: hv-vlapic's
+/// contracts, over hv-hwspec's APIC model.
 /// - IA32_APIC_BASE: a read gives it; a write faults as `msr::apic_base_write_faults` says, for an
 ///   APIC with x2APIC support and without the x2APIC lock, and otherwise changes the mode
 ///   (`abi::apic::base_change`), which disarms the timer if its mode changes
@@ -1027,14 +1051,14 @@ pub open spec fn write_errors(
 /// - The x2APIC registers: #GP outside x2APIC mode, and where RDMSR or WRMSR faults in it
 ///   (`regs::rdmsr_faults`, `regs::wrmsr_faults`); otherwise as `access::read_allows` and
 ///   `access::write_allows` say, with send errors and the error interrupt (`write_errors`), and the
-///   timer disarmed if its mode changes. None of them reaches its count yet (#2803).
+///   timer disarmed if its mode changes, which may stop its count too (`count_writes`).
 /// - The xAPIC page: only in xAPIC mode (`mode::page_interface`), outside which the vLAPIC allows
 ///   no access, and never #GP. A load reads its register's 32 bits as `access::read_allows` says,
 ///   and a store writes its operand there as `access::write_allows` says in xAPIC mode, with send
-///   errors and the error interrupt, and the timer disarmed if its mode changes. At a reserved
-///   offset, a load gives any 32 bits, 0 from hv's vLAPIC, and a store changes nothing but the
-///   illegal-register-address error that it may record (`access::reserved_access_allows`), with
-///   the error interrupt; hv's vLAPIC records none.
+///   errors and the error interrupt, and the timer disarmed and its count stopped as in x2APIC mode.
+///   At a reserved offset, a load gives any 32 bits, 0 from hv's vLAPIC, and a store changes nothing
+///   but the illegal-register-address error that it may record (`access::reserved_access_allows`),
+///   with the error interrupt; hv's vLAPIC records none.
 /// - CR8: a read gives the TPR's class; a write sets the TPR from it, or faults if it sets one of
 ///   bits 63:4, whatever IA32_APIC_BASE's EN flag says.
 pub open spec fn apic_allows(
@@ -1042,6 +1066,7 @@ pub open spec fn apic_allows(
     base: u64,
     deadline: u64,
     count: Count,
+    now: Option<nat>,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
@@ -1085,7 +1110,7 @@ pub open spec fn apic_allows(
             &&& x2apic_reg(VERSION, msr as u32) is Some
             &&& result->base == base
             &&& result->deadline == deadline_after(a, result->apic, deadline)
-            &&& result->count == count
+            &&& count_writes(a, result->apic, count, now, result->effect, result->count)
             &&& exists|mid: Apic| #[trigger]
                 write_allows(
                     a,
@@ -1119,7 +1144,7 @@ pub open spec fn apic_allows(
                 &&& result is Written
                 &&& result->base == base
                 &&& result->deadline == deadline_after(a, result->apic, deadline)
-                &&& result->count == count
+                &&& count_writes(a, result->apic, count, now, result->effect, result->count)
                 &&& match r {
                     Some(reg) => exists|mid: Apic| #[trigger]
                         write_allows(a, mid, reg, false, operand, result->effect) && write_errors(

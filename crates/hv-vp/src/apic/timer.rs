@@ -4,12 +4,14 @@
 //! The vLAPIC timer's deadline as a stage B VP's run page reports it, in the root's TSC
 //! (docs/abi.md, the run page's deadline and `armed`): what a dispatch writes there as it returns,
 //! and when a run ends before an entry, as hv's own return, so that hvdrv re-arms its timer for the
-//! VP at a deadline that moved earlier, or that it hasn't armed.
+//! VP at a deadline that moved earlier, or that it hasn't armed. And the clock that the timer
+//! counts on in its one-shot and periodic modes, which follows the root's TSC (`Local::clock`).
 
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
-use super::{LocalCell, LocalPred};
+use super::{Local, LocalCell, LocalPred};
+use crate::time::scaled;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -17,6 +19,21 @@ pub mod spec;
 mod tests;
 
 verus! {
+
+impl Local {
+    /// The value of the timer's clock when the root's TSC is `tsc`, or `None` for a timer without
+    /// one (`spec::clock_of`).
+    pub fn clock(&self, tsc: u64) -> (now: Option<u64>)
+        ensures
+            spec::clock_view(now) == spec::clock_of(self.rate, tsc),
+    {
+        if self.rate == 0 {
+            None
+        } else {
+            Some(scaled(tsc, self.rate))
+        }
+    }
+}
 
 /// The run page's deadline for the vLAPIC's armed deadline `armed`, in the guest's TSC, when the
 /// root's TSC is `tsc` and the partition's TSC offset `offset` (`spec::reported`).

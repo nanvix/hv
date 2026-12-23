@@ -11,6 +11,11 @@
 //! are those of a page that the APIC's base doesn't give: the hold checks both, where the access
 //! linearizes.
 //!
+//! The count of the timer's one-shot and periodic modes (`Local::count`) goes with the vLAPIC's
+//! registers: the hold that serves a write takes both through it (`follow`), so one that changes the
+//! timer's mode stops the count. The count goes by the timer's clock, which follows the root's TSC
+//! (`Local::clock`).
+//!
 //! An access makes one write of the VP's APIC history if the vLAPIC takes it as a write, where
 //! the model's `Exit::Apic` step linearizes, and none otherwise: a read's hold only reads, a fault
 //! or an unclaimed access changes nothing, and a hold that finds no APIC side, which a dispatch
@@ -26,13 +31,14 @@ mod tests;
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
+use hv_hwspec::lapic::access::Apic;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::timer::Count;
+use hv_hwspec::lapic::timer::{Count, count_power_up};
 #[cfg(verus_only)]
-use hv_spec::exit::{apic_allows, apic_events};
+use hv_spec::exit::{apic_allows, apic_events, count_writes};
 use hv_spec::prim::VpRef;
-use hv_vlapic::count::Counter;
-use hv_vlapic::registers::Effect;
+use hv_vlapic::count::{Counter, Entry};
+use hv_vlapic::registers::{Effect, Registers};
 use hv_vlapic::vlapic::Vlapic;
 
 use super::history::LocalHistory;
@@ -43,6 +49,8 @@ use super::{LocalCell, LocalPred};
 #[cfg(verus_only)]
 use crate::switch::spec::apic_msr as spec_apic_msr;
 
+#[cfg(verus_keep_ghost)]
+use super::timer::spec::clock_view;
 #[cfg(verus_keep_ghost)]
 use spec::{access_view, applies, result_of, side_result, spec_page_index, unclaimed};
 
@@ -115,10 +123,38 @@ pub enum Outcome {
     Unclaimed,
 }
 
+/// Takes the timer's count `count` through a register write with effect `effect`, with the timer's
+/// clock at `now` (`Local::clock`), which found the registers `pre`, with the LVT timer entry
+/// `entry`, and left `regs`: one that changes the timer's mode may stop the count. Without a clock,
+/// the count stays stopped, and a write of the timer's own registers leaves it so far (#2803).
+fn follow(
+    count: &mut Counter,
+    entry: Entry,
+    Ghost(pre): Ghost<Apic>,
+    regs: &Registers,
+    effect: Effect,
+    now: Option<u64>,
+)
+    requires
+        entry.describes(pre),
+        old(count).wf(pre),
+        now is None ==> old(count)@ == count_power_up(),
+        effect is Timer ==> regs@ == pre,
+    ensures
+        final(count).wf(regs@),
+        now is None ==> final(count)@ == count_power_up(),
+        count_writes(pre, regs@, old(count)@, clock_view(now), effect@, final(count)@),
+{
+    match (effect, now) {
+        (Effect::Timer(..), _) | (_, None) => {},
+        (_, Some(now)) => count.follow(entry, Ghost(pre), regs, now),
+    }
+}
+
 /// Serves read `access`, a RDMSR, a MOV from CR8 or a load from the xAPIC page, from `vlapic`,
-/// which a read leaves as it is, whatever the timer's count, the VP's physical-address width, and
-/// a write's value would be. A load outside xAPIC mode, or off the page that IA32_APIC_BASE gives,
-/// is `Outcome::Unclaimed` (`spec::unclaimed`).
+/// which a read leaves as it is, whatever the timer's count and clock, the VP's physical-address
+/// width, and a write's value would be. A load outside xAPIC mode, or off the page that
+/// IA32_APIC_BASE gives, is `Outcome::Unclaimed` (`spec::unclaimed`).
 pub fn read(vlapic: &Vlapic, access: Access) -> (o: Outcome)
     requires
         access is Read || access is Cr8Read || access is PageRead,
@@ -126,16 +162,17 @@ pub fn read(vlapic: &Vlapic, access: Access) -> (o: Outcome)
     ensures
         o is Read || o is Fault || o is Unclaimed,
         o is Unclaimed <==> unclaimed(access, vlapic@.0),
-        !(o is Unclaimed) ==> forall|count: Count, width: nat, operand: u64| #[trigger]
+        !(o is Unclaimed) ==> forall|c: Count, now: Option<nat>, w: nat, operand: u64| #[trigger]
             apic_allows(
                 vlapic@.1,
                 vlapic@.0,
                 vlapic@.2,
-                count,
-                width,
+                c,
+                now,
+                w,
                 access_view(access),
                 operand,
-                result_of(o, vlapic@.0, vlapic@.1, vlapic@.2, count),
+                result_of(o, vlapic@.0, vlapic@.1, vlapic@.2, c),
             ),
 {
     if let Access::PageRead(gpa) = access {
@@ -162,39 +199,47 @@ pub fn read(vlapic: &Vlapic, access: Access) -> (o: Outcome)
     }
 }
 
-/// Serves `access` from `vlapic` and the timer's count `count`, where `operand` is a write's value
-/// (EDX:EAX, the register of a MOV to CR8, or a store's register or immediate) and `maxphyaddr` the
-/// VP's physical-address width, as hv-spec's `exit::apic_allows` allows it. A read, a fault and an
-/// access to the xAPIC page that the vLAPIC doesn't claim (`Outcome::Unclaimed`, `spec::unclaimed`)
-/// leave both as they were. Only a write of IA32_APIC_BASE reaches the count, which it stops where
-/// it takes the APIC to or from the disabled state.
+/// Serves `access` from `vlapic` and the timer's count `count`, with the timer's clock at `now`
+/// (`Local::clock`), where `operand` is a write's value (EDX:EAX, the register of a MOV to CR8, or
+/// a store's register or immediate) and `maxphyaddr` the VP's physical-address width, as hv-spec's
+/// `exit::apic_allows` allows it. A read, a fault and an access to the xAPIC page that the vLAPIC
+/// doesn't claim (`Outcome::Unclaimed`, `spec::unclaimed`) leave both as they were. Without a
+/// clock, the count stays stopped.
 pub fn serve(
     vlapic: &mut Vlapic,
     count: &mut Counter,
     access: Access,
     operand: u64,
     maxphyaddr: u64,
+    now: Option<u64>,
 ) -> (o: Outcome)
     requires
         maxphyaddr < 64,
         access matches Access::Read(msr) ==> spec_apic_msr(msr),
         access matches Access::Write(msr) ==> spec_apic_msr(msr),
+        old(count).wf(old(vlapic)@.1),
+        now is None ==> old(count)@ == count_power_up(),
     ensures
         !(o is Gone),
         o is Fault || o is Read || o is Unclaimed ==> final(vlapic)@ == old(vlapic)@
             && *final(count) == *old(count),
+        final(count).wf(final(vlapic)@.1),
+        now is None ==> final(count)@ == count_power_up(),
         o is Unclaimed <==> unclaimed(access, old(vlapic)@.0),
         !(o is Unclaimed) ==> apic_allows(
             old(vlapic)@.1,
             old(vlapic)@.0,
             old(vlapic)@.2,
             old(count)@,
+            clock_view(now),
             maxphyaddr as nat,
             access_view(access),
             operand,
             result_of(o, final(vlapic)@.0, final(vlapic)@.1, final(vlapic)@.2, final(count)@),
         ),
 {
+    let ghost pre = vlapic@.1;
+    let entry = Entry::of(vlapic.registers());
     match access {
         Access::Write(msr) => if msr == IA32_APIC_BASE {
             let from = vlapic.apic_base();
@@ -210,7 +255,6 @@ pub fn serve(
             vlapic.set_tsc_deadline(operand);
             Outcome::Written(Effect::None)
         } else {
-            let ghost pre = vlapic@.1;
             match vlapic.wrmsr(msr, operand) {
                 Some(effect) => {
                     let ghost written = vlapic@.1;
@@ -220,6 +264,7 @@ pub fn serve(
                     proof {
                         proofs::lemma_written_mid(pre, written, vlapic@.1, msr, operand, effect@);
                     }
+                    follow(count, entry, Ghost(pre), vlapic.registers(), effect, now);
                     Outcome::Written(effect)
                 },
                 None => Outcome::Fault,
@@ -234,7 +279,6 @@ pub fn serve(
             if vlapic.apic_base() / 4096 != gpa / 4096 {
                 return Outcome::Unclaimed;
             }
-            let ghost pre = vlapic@;
             let index = page_index(gpa);
             match vlapic.xapic_write(index, operand as u32) {
                 Some(effect) => {
@@ -244,7 +288,7 @@ pub fn serve(
                     }
                     proof {
                         proofs::lemma_page_written(
-                            pre.1,
+                            pre,
                             written,
                             vlapic@.1,
                             index,
@@ -252,6 +296,7 @@ pub fn serve(
                             effect@,
                         );
                     }
+                    follow(count, entry, Ghost(pre), vlapic.registers(), effect, now);
                     Outcome::Written(effect)
                 },
                 None => Outcome::Unclaimed,
@@ -262,17 +307,18 @@ pub fn serve(
 }
 
 /// Serves stage B VP `vp`'s access `access` from its APIC side, which `lock` holds, with history
-/// `instance`, where `operand` is a write's value and `width` the VP's physical-address width as
-/// hv-spec's `exit::maxphyaddr` has it: its CPUID table's, capped at 63, not the host's. A read
-/// goes under a read hold, and a write under a write hold, which writes the history once if the
-/// vLAPIC takes the write (`spec::applies`), and not if it faults or doesn't claim the xAPIC
-/// page's access. It returns the outcome, with the history's entries for the APIC side that the access
-/// found, at the hold's linearization point, and for the one that it left, which are one and the
-/// same but after a write. A slot that holds no APIC side gives `Outcome::Gone`, and the hold
-/// changes nothing. `vp` is the VP whose slot holds `lock` (`LocalPred::vp`): a write's new vectors
-/// pend from it.
+/// `instance`, where `operand` is a write's value, `width` the VP's physical-address width as
+/// hv-spec's `exit::maxphyaddr` has it: its CPUID table's, capped at 63, not the host's, and `tsc`
+/// the root's TSC, which the timer's clock follows (`Local::clock`). A read goes under a read hold,
+/// and a write under a write hold, which writes the history once if the vLAPIC takes the write
+/// (`spec::applies`), and not if it faults or doesn't claim the xAPIC page's access. It returns the
+/// outcome, with the history's entries for the APIC side that the access found, at the hold's
+/// linearization point, and for the one that it left, which are one and the same but after a write.
+/// A slot that holds no APIC side gives `Outcome::Gone`, and the hold changes nothing. `vp` is the
+/// VP whose slot holds `lock` (`LocalPred::vp`): a write's new vectors pend from it.
 // Only ghost code reads `instance`, and plain builds erase ghost code.
 #[allow(unused_variables)]
+#[allow(clippy::too_many_arguments, reason = "the lock with its ghost state, the access, and what it depends on")]
 pub fn apply(
     lock: &RwLock<LocalCell, LocalPred>,
     instance: Tracked<&LocalHistory::Instance>,
@@ -281,6 +327,7 @@ pub fn apply(
     access: Access,
     operand: u64,
     width: u64,
+    tsc: u64,
 ) -> (r: (Outcome, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
@@ -304,6 +351,7 @@ pub fn apply(
             access,
             operand,
             width,
+            tsc,
             r.0,
         ),
 {
@@ -340,8 +388,13 @@ pub fn apply(
     proof {
         l.vlapic.lemma_wf();
         l.vlapic.lemma_ids();
+        super::proofs::lemma_counted(l.count, l.vlapic@.1, l.rate);
     }
-    let o = serve(&mut l.vlapic, &mut l.count, access, operand, width);
+    let now = l.clock(tsc);
+    let o = serve(&mut l.vlapic, &mut l.count, access, operand, width, now);
+    proof {
+        super::proofs::lemma_counted(l.count, l.vlapic@.1, l.rate);
+    }
     if let Outcome::Written(_) = o {
         let ghost result = side_result(o, view_of(Some(l))->Some_0);
         l.events = Ghost(apic_events(l.events@, result, vp));
@@ -351,6 +404,7 @@ pub fn apply(
                 before,
                 view_of(Some(l))->Some_0,
                 vp,
+                clock_view(now),
                 width as nat,
                 access_view(access),
                 operand,
