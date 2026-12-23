@@ -242,6 +242,8 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   a restore does, after which interrupts nest as usual. A posted interrupt keeps an `STI; HLT` from halting the VP if
   CR8 is below its class (nanvix/openvmm#204), and a VP that holds one can't be saved. hv doesn't yet drop one at the
   VMM's INIT or restore (#2700).
+- A debug exception that hv delivers at the VP's next entry, such as the single step over a `HLT`, keeps the `HLT` from
+  halting the VP too (nanvix/openvmm#211).
 - A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from
   running: the VP runs, with a wakeup set 1 ms later that kicks it back to a scan. So the timer's work, the APIC
   timer's or a synthetic timer's, runs within about 1 ms, even for a child that runs without exits.
