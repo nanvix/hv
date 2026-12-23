@@ -336,11 +336,17 @@ pub open spec fn call_answered<B: ControlBlock>(
 }
 
 /// A child's call that registers `r` pass returned from block `before` to `after`, its VMCALL `len`
-/// bytes (`fast::flush_call`): call `c`, hv-spec's `child_call` of the call's registers for some
-/// input (`call::spec::models`), returned its status and reps through block `mid`
-/// (`call_answered`).
-pub open spec fn call_returned<B: ControlBlock>(r: CallRegs, before: B, after: B, len: u8) -> bool {
-    exists|c: Call, input: Option<Seq<u8>>, mid: B|
+/// bytes, for the input that hv read, `input` (`fast::flush_call`): call `c`, hv-spec's
+/// `child_call` of the call's registers and that input (`call::spec::models`), returned its status
+/// and reps through block `mid` (`call_answered`).
+pub open spec fn call_returned<B: ControlBlock>(
+    r: CallRegs,
+    input: Option<Seq<u8>>,
+    before: B,
+    after: B,
+    len: u8,
+) -> bool {
+    exists|c: Call, mid: B|
         #![trigger models(c, child::call(model(r), input)), call_answered(before, mid, after, returns(c).0, returns(c).1, len)]
         {
             &&& models(c, child::call(model(r), input))

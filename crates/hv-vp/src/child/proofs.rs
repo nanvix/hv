@@ -17,7 +17,8 @@ use hv_virt::guest::spec::{Guest, ran};
 use hv_virt::guest::{Activity, CHILD_CR0, Reg};
 
 use super::Handled;
-use super::spec::{cr_access, handled, source};
+use super::spec::{cr_access, handled, source, vlapic_access};
+use crate::apic::access::{Access, Outcome};
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
 use crate::record::spec::{ready, settled};
@@ -165,6 +166,29 @@ pub proof fn lemma_set<B: ControlBlock>(before: B, after: B, caps: Caps, r: Reg,
         ready(after, caps),
 {
     lemma_kept(before, after, caps);
+}
+
+/// Serving a stage B VP's access to its vLAPIC (`vlapic_access`) changes only registers and the
+/// interrupt shadow of its guest, so its record stays well formed, with the same intercepts and VP
+/// tag.
+pub proof fn lemma_vlapic_access<B: ControlBlock>(
+    before: Record<B>,
+    after: Record<B>,
+    access: Access,
+    o: Outcome,
+    gpr: u8,
+    len: u8,
+)
+    requires
+        after == (Record { block: after.block, ..before }),
+        after.block.placement() == before.block.placement(),
+        after.block.guest() == vlapic_access(before.block.guest(), access, o, gpr, len),
+    ensures
+        before.wf() ==> after.wf(),
+        after.block.guest().intercepts == before.block.guest().intercepts,
+        after.block.guest().vp_tag == before.block.guest().vp_tag,
+{
+    reveal(vlapic_access);
 }
 
 /// A ready block whose instruction completes stays ready (`root::spec::completed`).

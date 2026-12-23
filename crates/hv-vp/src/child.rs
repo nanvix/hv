@@ -1194,29 +1194,31 @@ impl<B: ControlBlock> Exited<B> {
 
     /// The run answered the exit, `len` bytes long, if hv answers it (`answers`), as its handler
     /// does, from `at`, which differs from the record only in its block: CPUID with the results
-    /// that the VP's table and registers give (`cpuid_served`), an RDMSR of a synthetic MSR with a
-    /// value in EDX:EAX, and a WRMSR completed or refused (`synthetic_exit`), and a call whose
-    /// registers are `served` with the status and reps of hv-spec's `child_call` of them
-    /// (`fast::flush_call`). Opaque, as `ok` is.
+    /// that the VP's table and registers give (`cpuid_served`), an access to a synthetic MSR from
+    /// what hv read of the host, `read` (`synthetic_exit`): an RDMSR with `read`'s value in
+    /// EDX:EAX, a WRMSR completed where the partition took its value, and refused otherwise, and a
+    /// call whose registers are `served`, the block's with the XMMs that the CPU holds
+    /// (`call::spec::of_guest`), with the status and reps of hv-spec's `child_call` of them and of
+    /// the input that hv read, `read`'s (`fast::flush_call`). Opaque, as `ok` is.
     #[verifier::opaque]
-    pub open spec fn answered(self, served: Option<CallRegs>) -> bool {
+    pub open spec fn answered(self, served: Option<CallRegs>, read: HostRead) -> bool {
         let (ran, rec, len) = (self.ran, self.rec, self.info.insn_len);
         let g = ran.block.guest();
         let kept = rec == Record { block: rec.block, ..self.at() };
         match self.info.exit {
             Exit::Cpuid => kept && cpuid_served(ran, rec, len),
             Exit::Msr { msr, write } => spec::synthetic_msr(msr) ==> if !write {
-                kept && exists|v: u64, mid: B| #[trigger]
-                    spec::msr_answered(ran.block, mid, rec.block, v, len)
+                kept && exists|mid: B| #[trigger]
+                    spec::msr_answered(ran.block, mid, rec.block, read.value_of(msr), len)
+            } else if read.takes(msr) {
+                kept && rec.block.guest() == completed(g, len)
             } else {
-                refused(ran, rec) || kept && rec.block.guest() == completed(g, len)
+                refused(ran, rec)
             },
-            Exit::Hypercall => served matches Some(r) ==> kept && spec::call_returned(
-                r,
-                ran.block,
-                rec.block,
-                len,
-            ),
+            Exit::Hypercall => served matches Some(r) ==> kept && r == call::spec::of_guest(
+                g,
+                r.xmm,
+            ) && spec::call_returned(r, read.input, ran.block, rec.block, len),
             _ => true,
         }
     }
@@ -1231,12 +1233,13 @@ proof fn lemma_answered_pic<B: ControlBlock>(
     info: ExitInfo,
     held: Option<Injection>,
     served: Option<CallRegs>,
+    read: HostRead,
 )
     requires
-        (Exited { ran, rec: handled_rec, info, held }).answered(served),
+        (Exited { ran, rec: handled_rec, info, held }).answered(served, read),
         rec == (Record { redo_pic: rec.redo_pic, ..handled_rec }),
     ensures
-        (Exited { ran, rec, info, held }).answered(served),
+        (Exited { ran, rec, info, held }).answered(served, read),
 {
     reveal(Exited::answered);
 }
@@ -1244,16 +1247,21 @@ proof fn lemma_answered_pic<B: ControlBlock>(
 /// Right after a VP's run served an exit itself (`serves_itself`), and before the VP runs again or
 /// the run yields the CPU to the root, for the proofs (T7): the run left the VP as `exited` says
 /// (`Exited::served`), which is hv-spec's `exit::handled` (`switch::served`), and answered an exit
-/// that hv answers as its handler does, with the call registers `served` (`Exited::answered`),
-/// which is the exit's own step (`switch::answered`), where the backend reported the exit as
-/// `Exited::report`. The VP ran to the exit with the guest that hv keeps a ready block's
-/// (`record::spec::child_guest`), which `switch::answered` and `switch::msr_exit` read. Like
-/// `exited`, it only requires, and it does nothing.
-pub proof fn handled_itself<B: ControlBlock>(exited: Exited<B>, served: Option<CallRegs>)
+/// that hv answers as its handler does, with the call registers `served` and what hv read of the
+/// host for a synthetic MSR, `read` (`Exited::answered`), which is the exit's own step
+/// (`switch::answered`), where the backend reported the exit as `Exited::report`. The VP ran to
+/// the exit with the guest that hv keeps a ready block's (`record::spec::child_guest`), which
+/// `switch::answered` and `switch::msr_exit` read. Like `exited`, it only requires, and it does
+/// nothing.
+pub proof fn handled_itself<B: ControlBlock>(
+    exited: Exited<B>,
+    served: Option<CallRegs>,
+    read: HostRead,
+)
     requires
         exited.served(),
         reports(exited.info, exited.report()),
-        answers(exited.info.exit) ==> exited.answered(served),
+        answers(exited.info.exit) ==> exited.answered(served, read),
         child_guest(exited.ran),
 {
 }
@@ -2171,36 +2179,35 @@ fn write_debugctl<B: ControlBlock>(block: &mut B, len: u8) -> (h: Handled)
 /// whose registers' part it is): an RDMSR of `len` bytes completes with the partition's value in
 /// EDX:EAX, from the host's mirror (`msr_read`); a WRMSR of EDX:EAX goes to the host's
 /// `page_msr`, and completes if the partition takes the value (`msr_written`), or raises #GP and
-/// changes nothing (`msr_refused`). A ready block stays ready.
+/// changes nothing (`msr_refused`). It leaves what it read of the host in `read`
+/// (`msr_served`). A ready block stays ready.
 fn page_access<B: ControlBlock, H: Host<B>>(
     block: &mut B,
     host: &mut H,
     msr: u32,
     write: bool,
     len: u8,
+    read: &mut Ghost<HostRead>,
 ) -> (h: Handled)
+    requires
+        msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC,
     ensures
         final(block).placement() == old(block).placement(),
-        if !write {
-            h == Handled::Done && exists|v: u64, mid: B|
-                spec::msr_answered(*old(block), mid, *final(block), v, len)
-        } else if h == Handled::Done {
-            final(block).guest() == completed(old(block).guest(), len)
-        } else {
-            h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(block) == *old(
-                block,
-            )
-        },
+        msr_served(*old(block), *final(block), msr, write, len, final(read)@, h),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
     let ghost before = *block;
     if write {
-        if !host.page_msr(msr, edx_eax(block)) {
+        let took = host.page_msr(msr, edx_eax(block));
+        *read = Ghost(HostRead { value: 0, took, vp: 0, tsc: 0, offset: 0, hz: 0, input: None });
+        if !took {
             return Handled::Raise { vector: 13, error_code: Some(0) };
         }
         complete(block, len);
     } else {
         let v = host.page_read(msr);
+        *read =
+        Ghost(HostRead { value: v, took: false, vp: 0, tsc: 0, offset: 0, hz: 0, input: None });
         block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
         block.set_reg(Reg::Gpr(2), v >> 32);
         let ghost mid = *block;
@@ -2209,7 +2216,8 @@ fn page_access<B: ControlBlock, H: Host<B>>(
         }
         complete(block, len);
         proof {
-            assert(spec::msr_answered(before, mid, *block, v, len));
+            assert(read@.value_of(msr) == v);
+            assert(spec::msr_answered(before, mid, *block, read@.value_of(msr), len));
         }
     }
     proof {
@@ -2234,6 +2242,65 @@ pub open spec fn read_only_value(msr: u32, vp: u8, tsc: u64, offset: u64, hz: u6
             (tsc as nat + offset as nat) % 0x1_0000_0000_0000_0000,
             hv_spec::exit::time::scale(hz as nat),
         ) as u64
+    }
+}
+
+/// What the run read of the host to answer a child's access to a synthetic MSR, for the proofs
+/// (T7, #2938): for one that places a page, the value that `Host::page_read` gave, or whether the
+/// partition took a WRMSR's value (`Host::page_msr`); for one that the guest only reads, the VP's
+/// index (`HeldBus::vp`), the host's TSC (`Host::tsc`), the partition's TSC offset
+/// (`Host::tsc_offset`), and the TSC's frequency (`Host::frequency`); and the input of a call
+/// that hv served (`fast::flush_call`): none if it couldn't read it, and an empty one for a call
+/// that passes it in registers. `switch::answered` takes them as the model's (`answered_as`), on
+/// the word of hv's DispatchVp glue (docs/TRUSTED.md).
+pub struct HostRead {
+    pub value: u64,
+    pub took: bool,
+    pub vp: u8,
+    pub tsc: u64,
+    pub offset: u64,
+    pub hz: u64,
+    pub input: Option<Seq<u8>>,
+}
+
+impl HostRead {
+    /// The value that hv's answer to an RDMSR of `msr` reads: the page's MSR's, or
+    /// `read_only_value`'s.
+    pub open spec fn value_of(self, msr: u32) -> u64 {
+        if msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC {
+            self.value
+        } else {
+            read_only_value(msr, self.vp, self.tsc, self.offset, self.hz)
+        }
+    }
+
+    /// hv completes a WRMSR of `msr`: it places a page, and the partition took the value.
+    pub open spec fn takes(self, msr: u32) -> bool {
+        &&& msr == MSR_GUEST_OS_ID || msr == MSR_HYPERCALL || msr == MSR_REFERENCE_TSC
+        &&& self.took
+    }
+}
+
+/// How hv answers a child's RDMSR or WRMSR (`write`) of the synthetic MSR `msr`, `len` bytes long,
+/// from block `before` to `after`, with `h`, from what it read of the host, `read`: an RDMSR
+/// completes with `read`'s value in EDX:EAX (`spec::msr_answered`), a WRMSR whose value the
+/// partition took completes, and any other WRMSR raises #GP(0) and changes nothing.
+pub open spec fn msr_served<B: ControlBlock>(
+    before: B,
+    after: B,
+    msr: u32,
+    write: bool,
+    len: u8,
+    read: HostRead,
+    h: Handled,
+) -> bool {
+    if !write {
+        h == Handled::Done && exists|mid: B| #[trigger]
+            spec::msr_answered(before, mid, after, read.value_of(msr), len)
+    } else if read.takes(msr) {
+        h == Handled::Done && after.guest() == completed(before.guest(), len)
+    } else {
+        h == (Handled::Raise { vector: 13, error_code: Some(0) }) && after == before
     }
 }
 
@@ -2333,7 +2400,8 @@ fn places_page(msr: u32) -> (r: bool)
 /// covers (`synthetic`): one that places a page (`page_access`), or one that the guest only reads,
 /// of the VP of `bus`, which its dispatch holds, or of its partition (`read_only_access`), at the
 /// host's TSC and with the partition's TSC offset as it reads them now (`Host::tsc`,
-/// `Host::tsc_offset`). A ready block stays ready.
+/// `Host::tsc_offset`). It leaves what it read of the host in `read` (`msr_served`). A ready block
+/// stays ready.
 fn synthetic_access<B: ControlBlock, H: Host<B>>(
     block: &mut B,
     host: &mut H,
@@ -2341,31 +2409,28 @@ fn synthetic_access<B: ControlBlock, H: Host<B>>(
     msr: u32,
     write: bool,
     len: u8,
+    read: &mut Ghost<HostRead>,
 ) -> (h: Handled)
     ensures
         final(block).placement() == old(block).placement(),
-        if !write {
-            h == Handled::Done && exists|v: u64, mid: B|
-                spec::msr_answered(*old(block), mid, *final(block), v, len)
-        } else if h == Handled::Done {
-            final(block).guest() == completed(old(block).guest(), len)
-        } else {
-            h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(block) == *old(
-                block,
-            )
-        },
+        msr_served(*old(block), *final(block), msr, write, len, final(read)@, h),
         forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
     if places_page(msr) {
-        page_access::<B, H>(block, host, msr, write, len)
+        page_access::<B, H>(block, host, msr, write, len, read)
     } else {
         let (tsc, offset, vp) = (host.tsc(), host.tsc_offset(), bus.vp());
+        *read =
+        Ghost(
+            HostRead { value: 0, took: false, vp, tsc, offset, hz: host.frequency(), input: None },
+        );
         let ghost (before, v) = (*block, read_only_value(msr, vp, tsc, offset, host.frequency()));
         let h = read_only_access::<B, H>(block, host, vp, tsc, offset, msr, write, len);
         proof {
             if !write {
                 let mid = choose|mid: B| spec::msr_answered(before, mid, *block, v, len);
-                assert(spec::msr_answered(before, mid, *block, v, len));
+                assert(read@.value_of(msr) == v);
+                assert(spec::msr_answered(before, mid, *block, read@.value_of(msr), len));
             }
         }
         h
@@ -2648,7 +2713,6 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         bus.of_side(final(last)@),
 {
     reveal(ApicBus::routed);
-    reveal(spec::vlapic_access);
     let operand = match access {
         Access::Cr8Write => source(&rec.block, gpr),
         Access::PageRead(_) | Access::PageWrite(_) => store,
@@ -2672,6 +2736,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     let ghost found = *rec;
     complete_access(&mut rec.block, access, o, gpr, len);
     proof {
+        proofs::lemma_vlapic_access(found, *rec, access, o, gpr, len);
         accessed(
             Accessed {
                 rec: found,
@@ -3216,7 +3281,8 @@ fn halt_exit<B: ControlBlock, H: Host<B>>(
 /// without it; it answers the synthetic MSRs of the enlightenments' fast paths 0, 3, and 4
 /// (`synthetic_exit`), and fast path 5's MTRRs, IA32_MTRRCAP, and SYSCFG (`mtrr_exit`); and the
 /// host handles the others (`vmm_exit`). It keeps `handle_exit`'s frame of the record, as each exit
-/// kind's handling does, and answers a synthetic MSR as `synthetic_exit` does (`synthetic_served`).
+/// kind's handling does, and answers a synthetic MSR as `synthetic_exit` does (`synthetic_served`),
+/// with what it read of the host in `read`.
 fn msr_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
@@ -3224,6 +3290,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
     info: ExitInfo,
     msr: u32,
     write: bool,
+    read: &mut Ghost<HostRead>,
 ) -> (h: Handled)
     requires
         old(rec).wf(),
@@ -3245,7 +3312,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
         spec::synthetic_msr(msr) ==> *final(rec) == (Record {
             block: final(rec).block,
             ..*old(rec)
-        }) && synthetic_served(*old(rec), *final(rec), write, info.insn_len, h),
+        }) && synthetic_served(*old(rec), *final(rec), msr, write, info.insn_len, final(read)@, h),
 {
     proof {
         reveal(handles);
@@ -3255,7 +3322,7 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
     } else if msr == IA32_SPEC_CTRL {
         Handled::Raise { vector: 13, error_code: Some(0) }
     } else if let Some((msr, write)) = synthetic(info.exit) {
-        synthetic_exit(rec, host, bus, msr, write, info.insn_len)
+        synthetic_exit(rec, host, bus, msr, write, info.insn_len, read)
     } else if mtrr::answered(msr) {
         mtrr_exit(rec, host, msr, write, info.insn_len)
     } else {
@@ -3272,8 +3339,8 @@ fn msr_exit<B: ControlBlock, H: Host<B>>(
 /// (`synthetic`): one that places a page, or one that the guest only reads (`synthetic_access`).
 /// It changes only the record's block: an RDMSR completes with a value in EDX:EAX
 /// (`spec::msr_answered`), and a WRMSR completes or raises #GP(0), as hv-spec's `msr_read`,
-/// `msr_written` and `msr_refused` have them (`switch::synthetic`). It keeps `handle_exit`'s frame
-/// of the record.
+/// `msr_written` and `msr_refused` have them (`switch::synthetic`), from what it read of the host,
+/// which it leaves in `read` (`synthetic_served`). It keeps `handle_exit`'s frame of the record.
 fn synthetic_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
@@ -3281,6 +3348,7 @@ fn synthetic_exit<B: ControlBlock, H: Host<B>>(
     msr: u32,
     write: bool,
     len: u8,
+    read: &mut Ghost<HostRead>,
 ) -> (h: Handled)
     requires
         old(rec).wf(),
@@ -3298,31 +3366,26 @@ fn synthetic_exit<B: ControlBlock, H: Host<B>>(
         steady(*old(rec), *final(rec)),
         !(h is Vmm),
         *final(rec) == (Record { block: final(rec).block, ..*old(rec) }),
-        synthetic_served(*old(rec), *final(rec), write, len, h),
+        synthetic_served(*old(rec), *final(rec), msr, write, len, final(read)@, h),
 {
     // The VP's index comes from `bus` in `synthetic_access`, which keeps the bus's invariant out of
     // this query.
-    synthetic_access::<B, H>(&mut rec.block, host, bus, msr, write, len)
+    synthetic_access::<B, H>(&mut rec.block, host, bus, msr, write, len, read)
 }
 
-/// How `synthetic_exit` answers an RDMSR or a WRMSR (`write`), `len` bytes long, from record
-/// `before` to `after`, with `h`: an RDMSR completes with a value in EDX:EAX
-/// (`spec::msr_answered`), and a WRMSR completes, or raises #GP(0) and changes nothing.
+/// How `synthetic_exit` answers an RDMSR or a WRMSR (`write`) of `msr`, `len` bytes long, from
+/// record `before` to `after`, with `h`, from what it read of the host, `read`: as `msr_served`
+/// says of the record's block, the only part of the record that it changes.
 pub open spec fn synthetic_served<B: ControlBlock>(
     before: Record<B>,
     after: Record<B>,
+    msr: u32,
     write: bool,
     len: u8,
+    read: HostRead,
     h: Handled,
 ) -> bool {
-    if !write {
-        h == Handled::Done && exists|v: u64, mid: B| #[trigger]
-            spec::msr_answered(before.block, mid, after.block, v, len)
-    } else if h == Handled::Done {
-        after.block.guest() == completed(before.block.guest(), len)
-    } else {
-        h == (Handled::Raise { vector: 13, error_code: Some(0) }) && after == before
-    }
+    msr_served(before.block, after.block, msr, write, len, read, h)
 }
 
 /// Handles the child's RDMSR or WRMSR of `msr`, one of the MTRRs, IA32_MTRRCAP, or SYSCFG, which hv
@@ -3430,14 +3493,16 @@ fn cpuid_exit<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 
 /// Handles the child's VMCALL of `len` bytes, which `route` sends to hv: a call that the
 /// partition's hypercall policy lists, whose registers are `served` (`fast::served`), which hv
-/// serves (`fast::flush_call`); otherwise only a VMCALL that the TLFS refuses reaches here
-/// (`vmcall_refused`): #UD, with RIP where it is. It keeps `handle_exit`'s frame of the record.
+/// serves (`fast::flush_call`), leaving the input that it read in `read`; otherwise only a VMCALL
+/// that the TLFS refuses reaches here (`vmcall_refused`): #UD, with RIP where it is. It keeps
+/// `handle_exit`'s frame of the record.
 fn call_exit<B: ControlBlock, H: Host<B>>(
     rec: &mut Record<B>,
     host: &mut H,
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     served: Option<CallRegs>,
     len: u8,
+    read: &mut Ghost<HostRead>,
 ) -> (h: Handled)
     requires
         old(rec).wf(),
@@ -3458,13 +3523,22 @@ fn call_exit<B: ControlBlock, H: Host<B>>(
         served matches Some(r) ==> (h is Done || h is Paging) && *final(rec) == (Record {
             block: final(rec).block,
             ..*old(rec)
-        }) && spec::call_returned(r, old(rec).block, final(rec).block, len),
+        }) && r == call::spec::of_guest(old(rec).block.guest(), r.xmm) && spec::call_returned(
+            r,
+            final(read)@.input,
+            old(rec).block,
+            final(rec).block,
+            len,
+        ),
 {
     if let Some(r) = served {
         let ghost before = rec.block;
-        let h = fast::flush_call(&mut rec.block, host, bus, r, len);
+        let mut input = Ghost(None);
+        let h = fast::flush_call(&mut rec.block, host, bus, r, len, &mut input);
+        *read = Ghost(HostRead { input: input@, ..read@ });
         proof {
-            fast::lemma_returned_activity(r, before, rec.block, len);
+            fast::lemma_of_vmcall(r, before.guest());
+            fast::lemma_returned_activity(r, input@, before, rec.block, len);
         }
         h
     } else {
@@ -3544,15 +3618,17 @@ fn vmm_exit<B: ControlBlock, H: Host<B>>(rec: &mut Record<B>, host: &mut H, info
 }
 
 /// What `served_exit` leaves of record `before`, as `after`, with `h`, for an exit that hv answers
-/// itself (`answers`), `info`, with the call registers `served`, as each exit's handler has it
-/// (`cpuid_exit`, `synthetic_exit`, `call_exit`): only the block changes, and its answer.
-/// Opaque, so that `handle_exit`'s query only passes it on (`lemma_answer`).
+/// itself (`answers`), `info`, with the call registers `served` and what hv read of the host for a
+/// synthetic MSR, `read`, as each exit's handler has it (`cpuid_exit`, `synthetic_exit`,
+/// `call_exit`): only the block changes, and its answer. Opaque, so that `handle_exit`'s query
+/// only passes it on (`lemma_answer`).
 #[verifier::opaque]
 pub open spec fn serves<B: ControlBlock>(
     before: Record<B>,
     after: Record<B>,
     info: ExitInfo,
     served: Option<CallRegs>,
+    read: HostRead,
     h: Handled,
 ) -> bool {
     let len = info.insn_len;
@@ -3562,12 +3638,20 @@ pub open spec fn serves<B: ControlBlock>(
         Exit::Msr { msr, write } => spec::synthetic_msr(msr) ==> kept && synthetic_served(
             before,
             after,
+            msr,
             write,
             len,
+            read,
             h,
         ),
-        Exit::Hypercall => served matches Some(r) ==> (h is Done || h is Paging) && kept
-            && spec::call_returned(r, before.block, after.block, len),
+        Exit::Hypercall => served matches Some(r) ==> (h is Done || h is Paging) && kept && r
+            == call::spec::of_guest(before.block.guest(), r.xmm) && spec::call_returned(
+            r,
+            read.input,
+            before.block,
+            after.block,
+            len,
+        ),
         _ => true,
     }
 }
@@ -3628,7 +3712,7 @@ pub open spec fn concluded<B: ControlBlock>(
 }
 
 /// `handle_exit`'s ending of an exit that hv answers itself (`answers`), from record `mid`, which
-/// `served_exit` left of `ran` with `h` (`serves`), to `rec`, as `settle_exit` ends it
+/// `served_exit` left of `ran` with `h`, from what it read of the host, `read` (`serves`), to `rec`, as `settle_exit` ends it
 /// (`concluded`): the run then answered the exit (`Exited::answered`).
 proof fn lemma_answer<B: ControlBlock>(
     ran: Record<B>,
@@ -3637,14 +3721,15 @@ proof fn lemma_answer<B: ControlBlock>(
     info: ExitInfo,
     held: Option<Injection>,
     served: Option<CallRegs>,
+    read: HostRead,
     h: Handled,
 )
     requires
         answers(info.exit),
-        serves(ran, mid, info, served, h),
+        serves(ran, mid, info, served, read, h),
         concluded(mid, rec, info, held, h),
     ensures
-        (Exited { ran, rec, info, held }).answered(served),
+        (Exited { ran, rec, info, held }).answered(served, read),
 {
     reveal(serves);
     reveal(concluded);
@@ -3740,6 +3825,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
     bus: &HeldBus<'_, '_, Record<B>, H::Memory, H::Kicks>,
     info: ExitInfo,
     served: Option<CallRegs>,
+    read: &mut Ghost<HostRead>,
 ) -> (h: Handled)
     requires
         old(rec).wf(),
@@ -3763,22 +3849,22 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
         ),
         steady(*old(rec), *final(rec)),
         !(h is Vmm),
-        serves(*old(rec), *final(rec), info, served, h),
+        serves(*old(rec), *final(rec), info, served, final(read)@, h),
 {
     match info.exit {
         Exit::Msr { msr, write } => {
-            let h = msr_exit(rec, host, bus, info, msr, write);
+            let h = msr_exit(rec, host, bus, info, msr, write, read);
             proof {
                 reveal(serves);
-                assert(serves(*old(rec), *rec, info, served, h));
+                assert(serves(*old(rec), *rec, info, served, read@, h));
             }
             h
         },
         Exit::Hypercall => {
-            let h = call_exit(rec, host, bus, served, info.insn_len);
+            let h = call_exit(rec, host, bus, served, info.insn_len, read);
             proof {
                 reveal(serves);
-                assert(serves(*old(rec), *rec, info, served, h));
+                assert(serves(*old(rec), *rec, info, served, read@, h));
             }
             h
         },
@@ -3786,7 +3872,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
             let h = cr_exit(rec, cr, op, info.insn_len);
             proof {
                 reveal(serves);
-                assert(serves(*old(rec), *rec, info, served, h));
+                assert(serves(*old(rec), *rec, info, served, read@, h));
             }
             h
         },
@@ -3796,7 +3882,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
             proof {
                 reveal(serves);
                 assert(cpuid_served(before, *rec, info.insn_len));
-                assert(serves(*old(rec), *rec, info, served, h));
+                assert(serves(*old(rec), *rec, info, served, read@, h));
             }
             h
         },
@@ -3812,7 +3898,7 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
             let h = vmm_exit(rec, host, info);
             proof {
                 reveal(serves);
-                assert(serves(*old(rec), *rec, info, served, h));
+                assert(serves(*old(rec), *rec, info, served, read@, h));
             }
             h
         },
@@ -3824,7 +3910,8 @@ fn served_exit<B: ControlBlock, H: Host<B>>(
 /// vector of a stage B VP's delivery (`Pic::carried`), which the handling never gives to the
 /// vLAPIC, and `left` the PIC's vector in its run page (`Pic::left`), which a stage B VP's HLT
 /// reads (`halt_exit`), both as the entry's plan left them (`pic_from`, which `entry` witnesses),
-/// and `served` the registers of a VMCALL that hv serves (`fast::served`):
+/// and `served` the registers of a VMCALL that hv serves (`fast::served`), and leaves in `read`
+/// what it read of the host to answer a synthetic MSR (`synthetic_exit`):
 /// hv handles the exit itself and the VP runs again (None), or the run stops, for the reason that
 /// it returns, and with whether hv handled this exit itself first. It keeps a ready block ready,
 /// so its caller, `finish_exit`, sees only these ensures of each exit's handling, and `last` takes
@@ -3843,6 +3930,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     left: Option<u8>,
     Ghost(entry): Ghost<Late<P::Block>>,
     served: Option<CallRegs>,
+    read: &mut Ghost<HostRead>,
     wake: &mut Option<WakeSet>,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: Option<(Stop, bool)>)
@@ -3885,7 +3973,10 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             (Stop::Interrupted, true),
         ) || r == Some((Stop::Shutdown, false)),
         serves_itself(old(rec).apic, disposition, info.exit) && answers(info.exit) ==> r is None
-            && (Exited { ran: *old(rec), rec: *final(rec), info, held }).answered(served),
+            && (Exited { ran: *old(rec), rec: *final(rec), info, held }).answered(
+            served,
+            final(read)@,
+        ),
 {
     reveal(redone);
     // A stage B VP's HLT is hv's to complete and decide on.
@@ -3964,7 +4055,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             } else {
                 // Each exit kind's handling is a function of its own, which keeps this function's
                 // frame of the record, so that this query only routes (#2483).
-                served_exit(rec, host, bus, info, served)
+                served_exit(rec, host, bus, info, served, read)
             };
             if let Handled::Vmm = h {
                 rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
@@ -3974,7 +4065,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             settle_exit(cpu, rec, host, bus, info, held, carried, h, last);
             proof {
                 if apic is None && answers(info.exit) {
-                    lemma_answer(*old(rec), mid, *rec, info, held, served, h);
+                    lemma_answer(*old(rec), mid, *rec, info, held, served, read@, h);
                 }
             }
         }
@@ -4108,6 +4199,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         None
     };
     let ghost forwards = page is None;
+    let mut read = Ghost(arbitrary());
     let r = match page {
         Some(r) => r,
         None => handle_exit(
@@ -4122,6 +4214,7 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
             pic.left,
             Ghost(entry),
             served,
+            &mut read,
             wake,
             last,
         ),
@@ -4145,10 +4238,10 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         )) {
             reveal(Exited::served);
             if answers(info.exit) {
-                lemma_answered_pic(ran, handled, *rec, info, held, served);
+                lemma_answered_pic(ran, handled, *rec, info, held, served, read@);
             }
             lemma_child_guest(ran, caps);
-            handled_itself(Exited { ran, rec: *rec, info, held }, served);
+            handled_itself(Exited { ran, rec: *rec, info, held }, served, read@);
         }
         if serves_itself(ran.apic, disposition, info.exit) && r == Some((Stop::Shutdown, false)) {
             lemma_reflected_off(ran, handled, *rec, info, held);

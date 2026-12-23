@@ -333,8 +333,11 @@ selects: erased for plain builds, and through the Verus driver for verification,
   goal. The goal may cost the most by itself, as in `run_at`. If none costs much, leave out one at a
   time: the goal at fault is the one without which the query is cheap under each of several bad seeds, as
   in hv-svm's `Filter::msr_exits`. Under a single seed, leaving out any goal may help, by luck. If the
-  query is steady by itself under every seed, what runs before it in its module's prover makes it swing:
-  give it a prover of its own (`#[verifier::spinoff_prover]`), as hv-paging's `PageTable::map_table` has.
+  query is steady by itself under every seed, what runs before it in its module's prover makes it swing.
+  If it's also small, as hv-paging's `PageTable::map_table` is, give it a prover of its own
+  (`#[verifier::spinoff_prover]`). If it's big, that only keeps it big, so leave out one goal at a time here
+  too: hv-vp's `child::vlapic_access` took 52%, and 14% without either of two goals that made each other
+  dearer. With one of the two in a lemma, it takes 2.1% (#2945).
 - **A function that routes keeps its query to the routing:** each case's handling goes to a function of its own,
   whose ensures state only what the router needs, not the case's whole effect. hv-vp's `child::handle_exit` took
   72.5% of rlimit 10 while five callees' ensures restated the guest state (92% of its quantifier instances were

@@ -110,6 +110,7 @@ pub(crate) const NESTED: Env = Env {
     spec_ctrl: true,
     forward_tpr: false,
     amd: false,
+    debugctl: 0x3,
 };
 
 /// The MTRRs that OVMF leaves under QEMU, as hv-partition's MTRR tests have them
@@ -237,6 +238,17 @@ fn msrs() -> [(&'static str, Vec<Access>); 5] {
         [0x3, 0x4, 0x40, 0x80, 0x800, 0x4000]
             .map(|bits| write(0x1d9, bits))
             .to_vec(),
+        // What Linux writes, the freeze of the counters on a PMI, and BTS, where the CPUs take one
+        // freeze, both, and every bit.
+        [0x4003, 0x4803, !0]
+            .into_iter()
+            .flat_map(|debugctl| {
+                let cpu = Env { debugctl, ..NESTED };
+                let writes = [0x4000, 0x801, 0x4801, 0x1000, 0x80].map(|bits| write(0x1d9, bits));
+                [vec![Access::Msrs(cpu)], writes.to_vec()].concat()
+            })
+            .chain([Access::Msrs(NESTED)])
+            .collect(),
         vec![
             write(0x79, 0x1234_5000),
             write(0xda0, 0x800),
@@ -850,6 +862,7 @@ impl Env {
         out.bool(self.spec_ctrl);
         out.bool(self.forward_tpr);
         out.bool(self.amd);
+        out.u64(self.debugctl);
     }
 }
 

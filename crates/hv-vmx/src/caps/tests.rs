@@ -78,6 +78,52 @@ fn a_cpu_with_other_key_id_bits_is_unlike_this_one() {
 }
 
 #[test]
+fn the_pmu_lists_the_freezes_that_hv_tries() {
+    for (leaf_a_eax, perf_capabilities, listed) in [
+        (0, 0, 0),
+        // Version 1, with every other field and every other capability set.
+        (0xffff_ff01, !(1 << 12), 0),
+        // KVM's guests: version 2, with full-width writes as the only capability.
+        (0x0730_0802, 0x2000, 0x800),
+        (0, 1 << 12, 0x4000),
+        // An 11th-generation Core: version 5, with the freeze in SMM among the capabilities.
+        (0x0830_0805, 0xb4c5, 0x4800),
+    ] {
+        assert_eq!(
+            listed_freezes(leaf_a_eax, perf_capabilities),
+            listed,
+            "{leaf_a_eax:#x}, {perf_capabilities:#x}"
+        );
+    }
+}
+
+#[test]
+fn cpus_keep_only_the_debugctl_bits_that_all_of_them_take() {
+    let cpu = |freezes| {
+        discover(&Raw {
+            debugctl_freezes: freezes,
+            ..NESTED
+        })
+        .unwrap()
+    };
+    // No try makes another bit count.
+    assert_eq!(cpu(!0).vmx().debugctl_supported, 0x4803);
+    for (one, other, both) in [
+        (0x4800, 0x4000, 0x4003),
+        (0x800, 0x4000, 0x3),
+        (0x4800, 0x4800, 0x4803),
+    ] {
+        let (mut a, mut b) = (cpu(one), cpu(other));
+        assert!(a.same_entry_caps(&b));
+        let shared = a.vmx().debugctl_supported & b.vmx().debugctl_supported;
+        a.narrow_debugctl(shared);
+        b.narrow_debugctl(shared);
+        let narrowed = (a.vmx().debugctl_supported, b.vmx().debugctl_supported);
+        assert_eq!(narrowed, (both, both), "{one:#x}, {other:#x}");
+    }
+}
+
+#[test]
 fn five_level_paging_widths_are_supported() {
     let la57 = Raw {
         cpuid_80000008_eax: 0x3934,

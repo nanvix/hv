@@ -650,6 +650,8 @@ fn raw(record: &Record<'_>) -> Result<Raw, Fail> {
         cr0_fixed1: msr(vmx, 0x487)?,
         cr4_fixed0: msr(vmx, 0x488)?,
         cr4_fixed1: msr(vmx, 0x489)?,
+        // Only hv's own tries tell, and whether hv starts doesn't depend on it.
+        debugctl_freezes: 0,
     })
 }
 

@@ -32,12 +32,14 @@ static mut REGIONS: [Region; MAX_CPUS] = [const { Region([0; 1024]) }; MAX_CPUS]
 static IMAGE_OFFSET: AtomicU64 = AtomicU64::new(0);
 
 /// What the CPUs share: written once (`claimed`), then `published`, with the CPUs that share the
-/// capabilities (`members`, a bit per CPU index), which alone run guests.
+/// capabilities (`members`, a bit per CPU index), which alone run guests, and the IA32_DEBUGCTL
+/// bits that all of those take (`debugctl`).
 struct Shared {
     claimed: AtomicBool,
     published: AtomicBool,
     caps: UnsafeCell<Option<Caps>>,
     large_leaves: UnsafeCell<Option<bool>>,
+    debugctl: AtomicU64,
     members: AtomicU64,
 }
 
@@ -50,6 +52,7 @@ static SHARED: Shared = Shared {
     published: AtomicBool::new(false),
     caps: UnsafeCell::new(None),
     large_leaves: UnsafeCell::new(None),
+    debugctl: AtomicU64::new(0),
     members: AtomicU64::new(0),
 };
 
@@ -72,15 +75,16 @@ pub fn locate(boot: &BootInfo) {
 /// # Safety
 ///
 /// `cpu` is the data of the CPU that runs this, which calls it once, at CPL 0 in 64-bit mode, on
-/// the page tables that it keeps, after the bootstrap processor's `locate`, and before it comes
-/// online.
+/// the page tables that it keeps, with hv's IDT loaded, after the bootstrap processor's `locate`,
+/// and before it comes online.
 pub unsafe fn start(cpu: &PerCpu) {
     let regions = &raw mut REGIONS;
     // SAFETY: only this CPU uses its region, and only here and while it's in VMX operation.
     let region = unsafe { &mut (*regions)[cpu.index as usize] };
     let pa = physical(region as *const Region as u64);
-    // SAFETY: the caller guarantees the CPU's state, with its tables loaded and its GS base at
-    // `cpu`, and the region is this CPU's own frame in hv's image, at `pa`.
+    // SAFETY: the caller guarantees the CPU's state, with its tables loaded, hv's IDT among them,
+    // whose #GP handler resumes at the fixups, and its GS base at `cpu`, and the region is this
+    // CPU's own frame in hv's image, at `pa`.
     match unsafe { cpu::enter(region, pa, cpu.index, &tables(cpu)) } {
         Ok(vmx) => {
             info!(
@@ -121,9 +125,11 @@ fn tables(cpu: &PerCpu) -> HostTables {
 /// VM-entry checks depend on are the bootstrap processor's, as hv-virt requires
 /// (`Processor::EntryCaps`), and whose key-ID bits are too, which the root's EPT is built for
 /// (`Caps::same_entry_caps`). Any other CPU, such as an AP that comes online only after this, runs
-/// no guests (`shared`). It also publishes, and logs, how children's large pages are backed
-/// (`large_leaves`), as the verified `hv_vmx::caps::LargeLeaves` decides from every CPU in VMX
-/// operation. Only the first call publishes.
+/// no guests (`shared`). With the capabilities it publishes the IA32_DEBUGCTL bits that all of them
+/// take (`debugctl`), which each CPU narrows its own to as it adopts them. It also publishes, and
+/// logs, how children's large pages are backed (`large_leaves`), as the verified
+/// `hv_vmx::caps::LargeLeaves` decides from every CPU in VMX operation. Only the first call
+/// publishes.
 ///
 /// # Safety
 ///
@@ -141,6 +147,7 @@ pub unsafe fn share(cpus: &[PerCpu]) {
     let bsp = cpus.first().and_then(vmx);
     let mut members = 0u64;
     let mut met = None;
+    let mut debugctl = u64::MAX;
     let mut count = 0;
     let mut leaves = LargeLeaves::start();
     for cpu in online() {
@@ -157,6 +164,7 @@ pub unsafe fn share(cpus: &[PerCpu]) {
             continue;
         }
         members |= 1 << cpu.index;
+        debugctl &= this.caps().vmx().debugctl_supported;
         let own = this.caps().offer();
         met = Some(match met {
             Some(met) => offer::meet(&met, &own),
@@ -164,6 +172,7 @@ pub unsafe fn share(cpus: &[PerCpu]) {
         });
     }
     let large_leaves = met.map(|_| leaves.allowed());
+    let debugctl = met.map_or(0, |_| debugctl);
     info!(
         "vmx: {count} of {} online CPUs in VMX operation, {} to run guests",
         online().count(),
@@ -182,6 +191,7 @@ pub unsafe fn share(cpus: &[PerCpu]) {
         } else {
             info!("vmx: the root's ENCLS runs natively: the CPUs don't allow ENCLS exiting");
         }
+        info!("vmx: the root may set {debugctl:#x} of IA32_DEBUGCTL, which these CPUs take");
     }
     if SHARED.claimed.swap(true, Ordering::AcqRel) {
         return;
@@ -192,6 +202,7 @@ pub unsafe fn share(cpus: &[PerCpu]) {
         *SHARED.caps.get() = met;
         *SHARED.large_leaves.get() = large_leaves;
     }
+    SHARED.debugctl.store(debugctl, Ordering::Relaxed);
     SHARED.members.store(members, Ordering::Relaxed);
     SHARED.published.store(true, Ordering::Release);
 }
@@ -210,6 +221,17 @@ pub fn shared() -> Option<Caps> {
     }
     // SAFETY: the capabilities never change once published.
     unsafe { *SHARED.caps.get() }
+}
+
+/// The IA32_DEBUGCTL bits that every CPU that runs guests takes, as each found for itself when it
+/// entered VMX operation (`hv_vmx::cpu::prepare`): what each narrows its own to (`Cpu::share`), and
+/// the most that the root may set. 0 before the bootstrap processor publishes them (`share`).
+pub fn debugctl() -> u64 {
+    if SHARED.published.load(Ordering::Acquire) {
+        SHARED.debugctl.load(Ordering::Relaxed)
+    } else {
+        0
+    }
 }
 
 /// Whether the CPU with index `index` runs guests, as the bootstrap processor admitted it when it
