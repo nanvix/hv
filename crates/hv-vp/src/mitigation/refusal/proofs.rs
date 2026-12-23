@@ -18,6 +18,9 @@ verus! {
 /// TSA's on family 19h, which never says whether its microcode has the fix: Automatic IBRS or IBRS;
 /// IBPB, which drops the predicted types of branches where SRSO affects the CPU, and the return
 /// predictions under ERAPS; VERW that clears what TSA reads; and a dispatch-serializing LFENCE.
+/// The residuals that the gate names on their own stay where hv starts, and hv warns of them:
+/// SRSO's at the trampoline's IBPB (`Enumerated::srso_window`), and Branch Type Confusion's
+/// before it (`Enumerated::btc_window`).
 pub proof fn lemma_started(cpu: PredCpu, e: Enumerated, m: Mitigations, value: SpecCtrl)
     requires
         runs(cpu, e, m),

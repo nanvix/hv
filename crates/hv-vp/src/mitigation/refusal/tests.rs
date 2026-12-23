@@ -34,18 +34,21 @@ fn zen5() -> Enumerated {
     }
 }
 
-/// A CPU, hv's IA32_SPEC_CTRL there, and the setting of the one gap that the CPU is known to have.
-type Case = (Enumerated, SpecCtrl, fn(&mut Gaps));
+/// A CPU, hv's IA32_SPEC_CTRL there, the setting of the one gap that the CPU is known to have, and
+/// what sets that gap's name apart.
+type Case = (Enumerated, SpecCtrl, fn(&mut Gaps), &'static str);
 
 #[test]
 fn hv_starts_where_a_cpu_doesnt_say_whether_it_has_a_fix() {
     let rfds = Gaps { rfds: true, ..NONE };
     assert_eq!(CURRENT.gaps(WITH_IBRS), rfds);
+    assert!(rfds.to_string().contains("against RFDS"));
     let tsa_unknown = Gaps {
         tsa_unknown: true,
         ..NONE
     };
     assert_eq!(zen3().gaps(WITH_IBRS), tsa_unknown);
+    assert!(tsa_unknown.to_string().contains("family 19h doesn't say"));
     assert_eq!(zen5().gaps(WITH_IBRS), NONE);
     for e in [CURRENT, zen3(), zen5()] {
         assert_eq!(WITH_IBRS.refusal(&[e, e], false), None);
@@ -77,26 +80,62 @@ fn hv_refuses_on_each_fix_that_a_cpu_is_known_to_lack() {
         ..zen3()
     };
     let cases: [Case; 9] = [
-        (CURRENT, NO_IBRS, |g| g.branch_target = true),
-        (intel(LEAF7 & !IBRS_IBPB, caps), WITH_IBRS, |g| {
-            g.ibpb = true
-        }),
-        (intel(LEAF7 & !L1D_FLUSH, caps & !RDCL_NO), WITH_IBRS, |g| {
-            g.l1tf = true
-        }),
-        (intel(LEAF7 & !MD_CLEAR, caps & !MDS_NO), WITH_IBRS, |g| {
-            g.mds = true
-        }),
-        (intel(LEAF7, caps & !MMIO_NO), WITH_IBRS, |g| g.mmio = true),
-        (old_zen3, WITH_IBRS, |g| g.ibpb_brtype = true),
-        (eraps, WITH_IBRS, |g| g.ibpb_ret = true),
-        (old_zen5, WITH_IBRS, |g| g.tsa = true),
-        (dropped, WITH_IBRS, |g| g.lfence = true),
+        (
+            CURRENT,
+            NO_IBRS,
+            |g| g.branch_target = true,
+            "against branch target injection",
+        ),
+        (
+            intel(LEAF7 & !IBRS_IBPB, caps),
+            WITH_IBRS,
+            |g| g.ibpb = true,
+            "against Spectre v2 across partitions",
+        ),
+        (
+            intel(LEAF7 & !L1D_FLUSH, caps & !RDCL_NO),
+            WITH_IBRS,
+            |g| g.l1tf = true,
+            "against L1TF",
+        ),
+        (
+            intel(LEAF7 & !MD_CLEAR, caps & !MDS_NO),
+            WITH_IBRS,
+            |g| g.mds = true,
+            "against MDS and TAA",
+        ),
+        (
+            intel(LEAF7, caps & !MMIO_NO),
+            WITH_IBRS,
+            |g| g.mmio = true,
+            "against MMIO stale data",
+        ),
+        (
+            old_zen3,
+            WITH_IBRS,
+            |g| g.ibpb_brtype = true,
+            "against SRSO",
+        ),
+        (eraps, WITH_IBRS, |g| g.ibpb_ret = true, "(IBPB_RET)"),
+        (
+            old_zen5,
+            WITH_IBRS,
+            |g| g.tsa = true,
+            "a VERW that clears what TSA reads",
+        ),
+        (
+            dropped,
+            WITH_IBRS,
+            |g| g.lfence = true,
+            "a dispatch-serializing LFENCE",
+        ),
     ];
-    for (e, value, set) in cases {
+    for (e, value, set, name) in cases {
         let mut known = NONE;
         set(&mut known);
         assert_eq!(e.missing(value), Some(known));
+        let named = known.to_string();
+        assert!(named.contains(name), "{named}");
         assert_eq!(value.refusal(&[e], false), Some(0), "{known:?}");
         assert_eq!(value.refusal(&[e], true), None, "hv.toml's override");
     }
@@ -141,7 +180,7 @@ fn a_refusal_names_the_cpu_and_its_gaps() {
         Refused { cpu: 3, gaps }.to_string(),
         "hv refuses to start: CPU 3 lacks an IBPB that drops the predicted branch types, against \
          SRSO; a dispatch-serializing LFENCE, which hv's fences need (DE_CFG's LFENCE_SERIALIZE \
-         didn't read back set); hv loads no microcode, so only newer firmware, or a newer CPU, may \
-         provide them"
+         didn't read back set); hv loads no microcode, so only newer firmware, a newer CPU, or the \
+         hypervisor below hv, if any, may provide them"
     );
 }

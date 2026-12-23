@@ -6,8 +6,9 @@
 //! 2026-12-22). hv refuses to start on a CPU that's known to lack one (`Enumerated::missing`),
 //! unless hv.toml's development-only override lets it (`SpecCtrl::refusal`). It only warns of two
 //! kinds of CPU:
-//! - one that doesn't say whether it has the fix (`Gaps::known`): a refusal would keep hv off it
-//!   even with current microcode;
+//! - one that doesn't say whether it has the fix against TSA, as none of AMD's family 19h does, or
+//!   against RFDS: a refusal would keep hv off it even with current microcode (`Gaps::known`, with
+//!   the two other gaps that a CPU may not tell, where hv is strict);
 //! - one below v0's floor for AMD's CPUs (`Enumerated::below_floor`), which runs the root but no
 //!   children.
 //!
@@ -37,10 +38,16 @@ pub struct Refused {
 }
 
 impl Gaps {
-    /// The gaps that the CPU is known to have: all but `tsa_unknown` and `rfds`, where it says
-    /// neither that the vulnerability spares it nor that it has the fix. Microcode doesn't close
-    /// every one of them: some CPUs never had what the mitigation needs, and an outer hypervisor may
-    /// hide it, or drop hv's write (`lfence`).
+    /// The gaps that hv takes the CPU to have, by what the CPU reports: all but `tsa_unknown` and
+    /// `rfds`, where it says neither that the vulnerability spares it nor that it has the fix.
+    /// Microcode doesn't close every one of them: some CPUs never had what the mitigation needs, and
+    /// an outer hypervisor may hide it, or drop hv's write (`lfence`).
+    ///
+    /// Two that stay may be open on a CPU whose current microcode has the fix, since it doesn't say
+    /// so: `mmio`, on an 11th-generation Core that enumerates neither FB_CLEAR nor the three bits by
+    /// which MMIO stale data spares it, where hv is strict by the owner's decision (2026-12-22); and
+    /// `ibpb_brtype`, on Zen 2's models 90h and 91h, which AMD's SRSO paper leaves out of the models
+    /// whose IBPB drops the predicted types of branches.
     pub open spec fn spec_known(self) -> Gaps {
         Gaps { tsa_unknown: false, rfds: false, ..self }
     }
@@ -172,8 +179,8 @@ impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "hv refuses to start: CPU {} lacks {}; hv loads no microcode, so only newer firmware, or \
-             a newer CPU, may provide them",
+            "hv refuses to start: CPU {} lacks {}; hv loads no microcode, so only newer firmware, a \
+             newer CPU, or the hypervisor below hv, if any, may provide them",
             self.cpu,
             self.gaps,
         )
