@@ -481,7 +481,12 @@ that stays unproven; see each path's "Nothing checks".
   `child::mtrr::read`'s ensures don't state yet), and for the accesses that hv refuses with #GP(0), which are `msr_refused`
   (`lemma_refused`), and `switch::xsave_exit` with the glue's answers to XSETBV, which are `xsetbv_effect`
   (`lemma_xsetbv`, `lemma_xsetbv_refused`), and to an RDMSR of IA32_XSS and a WRMSR of 0 to it (`lemma_xss_read`,
-  `lemma_xss_written`). The proofs of the other exits' handlers are still to come (#2232).
+  `lemma_xss_written`). `switch::cr_exit` proves hv's handler of the accesses to the control registers that exit
+  hv-spec's `cr_effect`: a MOV from CR8 and one to it of a value below 16 complete with the task priority read or set
+  (`lemma_cr8_read`, `lemma_cr8_written`), a MOV to CR0 where the processor doesn't fault completes and sets CR0 and
+  IA32_EFER (`lemma_cr0_written`), the accesses that hv refuses with #GP(0) are `raised` (`lemma_cr_refused`), and
+  those that hv leaves to the VMM are `redo` (`lemma_cr_vmm`), given the records that the handler goes through. The
+  proofs of the other exits' handlers are still to come (#2232).
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
