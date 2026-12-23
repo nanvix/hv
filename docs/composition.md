@@ -387,7 +387,7 @@ that stays unproven; see each path's "Nothing checks".
   Its T7 refinement is on main (#2231): every return of the run is the model's step, a stage A VP's after an entry
   that ran nothing included (#2783), given four premises, each with its issue under #2033, which the paragraph below
   names where it takes them: the registers of the exits that hv serves itself (#2232), the narrower premises under
-  which `switch::answered` proves the registers of the exits that take steps of their own (#2774), the cross-CPU
+  which `switch::answered` proves the registers of the exits that take steps of their own (#2938), the cross-CPU
   part of a flush wait's end and of a stage B VP's events during it
   (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784). #912, on main, maps a parked VP's
   record to hv-spec's model of the VP, which it needs. For a
@@ -437,7 +437,7 @@ that stays unproven; see each path's "Nothing checks".
   narrower premises that it names: that hv's exit, the value that an RDMSR reads, the WRMSRs that hv refuses and the
   call that hv decodes are the model's (`answered_as`), that a child's IA32_DEBUGCTL is 0 and hv owns no CR0.PE
   (`child_guest`), and that a flush's wait keeps its reps and ends with the caller's registers as the exit left the
-  record (#2774). After a flush, it's also given that the wait ends at `flushed`, which hv states only
+  record (#2938). After a flush, it's also given that the wait ends at `flushed`, which hv states only
   as the reads that ended it (below), and, for a stage B VP, that its APIC side and run page hold the events that the
   steps in between left it with, which the flush's own steps keep (`switch::flushed`, below; #2820).
   For a stage B VP, the `Untake` steps of the deliveries
@@ -719,10 +719,10 @@ which reads the exit and the guest state back.
     interrupted NMI delivery (#785, which superseded #802);
   - the run loops' entry gate (#572) and the speculative-execution mitigations (#665; vmx-smoke checks them, from
     the guest's side too, #1251) come with it.
-- Parked since 2026-12-05, VMCS option B, which the owner approved on 2026-12-04: hv-intrinsics' wrappers
-  would carry a trusted model of what a VMCS holds across VMWRITEs and entries (#1332; its VMCLEAR and VMPTRLD rows
-  await the owner's approval), over which `run` would skip the host-state and stable control writes that wouldn't
-  change the VMCS (#1349, #1352); they wait for a measurement on an Intel host (#2084). Its obligation on the wiring:
+- Deferred to v2 (owner, 2026-12-21, #2084), VMCS option B, which the owner approved on 2026-12-04: hv-intrinsics'
+  wrappers would carry a trusted model of what a VMCS holds across VMWRITEs and entries (#1332), over which `run`
+  would skip the host-state and stable control writes that wouldn't change the VMCS (#1349, #1352). The three PRs
+  were closed without merging, until it's measured on bare metal, and their branches are kept. Its obligation:
   since the shadow was made, only `run`, with that shadow, has written the VMCS. VMCLEAR and VMPTRLD keep its fields,
   under VMPTRLD's condition that the CPU that last had the VMCS active cleared it first. For children's blocks, hv-vp's
   verified dispatch meets hv-virt's `Processor::load`, whose placement hv-vmx's `Cpu::load` and `Cpu::clear` track;
@@ -895,7 +895,7 @@ Nothing checks:
   #MC to the fatal path (#1035) and the exits counted: review only;
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
   on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the narrower premises
-  under which `switch::answered` proves the registers of the exits that take steps of their own (#2774), the
+  under which `switch::answered` proves the registers of the exits that take steps of their own (#2938), the
   cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820), and the registers that a
   stage B VP's vLAPIC access completes (#2784).
 
