@@ -8,12 +8,12 @@
 # PARTUUID from the NVMe disk, and boots to multi-user.target. Then root-azurelinux/hv-test.sh, from
 # hv's ESP, checks what the root sees: no failed unit; every CPU online; no DMAR and no ACPI table
 # with a bad checksum; hv-ctl, which the root's ACPI view presents, enumerated, with its
-# configuration space readable through hv's emulation, and bound to hvdrv, which claims its BAR0,
-# turns on its memory decoding and bus mastering, and aims MSI-X entry k at CPU k, then unbound and
-# bound again; the virtio and e1000e NICs (on QEMU's user networking), the virtio disk (a null block
-# device), and the NVMe root disk working; hv's memory reserved; and each CPU taken offline and
-# brought back, which hv sees as INIT and SIPI. It ends the run through isa-debug-exit with 0x72
-# ("r"), or 0x66 ("f") when a check fails.
+# configuration space readable through hv's emulation, PCIe on its bridge and ASPM under Linux's
+# control, and bound to hvdrv, which claims its BAR0, turns on its memory decoding and bus mastering,
+# and aims MSI-X entry k at CPU k, then unbound and bound again; the virtio and e1000e NICs (on QEMU's
+# user networking), the virtio disk (a null block device), and the NVMe root disk working; hv's memory
+# reserved; and each CPU taken offline and brought back, which hv sees as INIT and SIPI. It ends the
+# run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") when a check fails.
 #
 # The root kernel must be kernel-hv 6.18.64-1.1.hv1 or later, which carries the x2APIC patch
 # (docs/linux-images.md, "kernel-hv's patches"): rebuild an older disk with `cargo xtask rpms` and
@@ -61,6 +61,7 @@ com2 = [
     "hv-test: ok: CPUs 0-3 are online",
     "hv-test: ok: no DMAR, no bad ACPI checksum, ACPI tables reserved",
     "hv-test: ok: hv-ctl is ffff:00:00.0, whose configuration space reads 256 bytes",
+    "hv-test: ok: Linux controls PCIe on hv-ctl's bridge",
     "hv-test: ok: hvdrv drives hv-ctl, with BAR0 claimed, memory decoding and bus mastering on",
     "hv-test: ok: hv-ctl has 4 MSI-X vectors, entry k aimed at CPU k",
     "hv-test: ok: hv-ctl has 4 MSI-X vectors, entry k aimed at CPU k",

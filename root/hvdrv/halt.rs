@@ -48,7 +48,7 @@ pub(crate) struct Halt {
     #[pin]
     timer: Opaque<bindings::hrtimer>,
     /// The deadline that hv reported as the VP's last dispatch returned, in the root's TSC: 0 for
-    /// none.
+    /// none, and [`PASSED`] once `arm` found that it has passed.
     deadline: AtomicU64,
     /// The deadline at which the timer is armed, or 0 for none.
     armed: AtomicU64,
@@ -165,16 +165,18 @@ impl Halt {
 
     /// Arms the timer at the VP's deadline, on the current CPU, unless it's armed there already;
     /// returns the deadline at which it's armed, for the run page's `armed`. A deadline beyond the
-    /// TSC's reach ([`NEVER`]) counts as armed with no timer, and one that has passed ([`PASSED`])
-    /// as none. The VP's thread calls this with interrupts disabled, so the CPU stays the same, and
-    /// the timer's callback can't run on it. `offlined` counts the times that the CPU went offline,
-    /// when Linux moved its hrtimers, pinned ones too, so a timer that was armed on it before then
-    /// is armed again.
+    /// TSC's reach ([`NEVER`]) counts as armed with no timer, and one that has passed ([`PASSED`]),
+    /// when hv reported it or since, as none. The VP's thread calls this with interrupts disabled,
+    /// so the CPU stays the same, and the timer's callback can't run on it. `offlined` counts the
+    /// times that the CPU went offline, when Linux moved its hrtimers, pinned ones too, so a timer
+    /// that was armed on it before then is armed again.
     pub(crate) fn arm(&self, tsc_khz: u64, offlined: u64) -> u64 {
-        let deadline = match self.deadline.load(Ordering::Relaxed) {
-            PASSED => 0,
-            deadline => deadline,
-        };
+        let mut deadline = self.deadline.load(Ordering::Relaxed);
+        if deadline != 0 && tsc() >= deadline {
+            // No timer wakes the VP's thread for it, so `sleep` mustn't wait for one.
+            self.deadline.store(PASSED, Ordering::Relaxed);
+            deadline = 0;
+        }
         let cpu = (cpu::CpuId::current().as_u32(), offlined);
         let timed = deadline != 0 && deadline != NEVER;
         let armed = self.armed.load(Ordering::Relaxed) == deadline;
@@ -244,15 +246,20 @@ unsafe extern "C" fn sleeper_woken(
     1
 }
 
-/// The monotonic time at which the root's TSC reaches `deadline`, rounded up, at a TSC frequency
-/// of `tsc_khz`, and at most [`FURTHEST`] from now.
-fn expiry(deadline: u64, tsc_khz: u64) -> bindings::ktime_t {
+/// The root's TSC.
+fn tsc() -> u64 {
     let (low, high): (u32, u32);
     // SAFETY: RDTSC only reads the TSC, which the root's kernel reads too.
     unsafe {
         core::arch::asm!("rdtsc", out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
     }
-    let cycles = deadline.saturating_sub((u64::from(high) << 32) | u64::from(low));
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+/// The monotonic time at which the root's TSC reaches `deadline`, rounded up, at a TSC frequency
+/// of `tsc_khz`, and at most [`FURTHEST`] from now.
+fn expiry(deadline: u64, tsc_khz: u64) -> bindings::ktime_t {
+    let cycles = deadline.saturating_sub(tsc());
     let nanoseconds = cycles
         .checked_mul(1_000_000)
         .map_or(FURTHEST, |product| product.div_ceil(tsc_khz.max(1)))

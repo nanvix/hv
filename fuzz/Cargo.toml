@@ -25,6 +25,8 @@ walker = ["-max_len=1024", "-len_control=0"]
 # the full length from the start run more calls on each boot.
 hypercalls = ["-len_control=0"]
 vmcall = ["-len_control=0"]
+# An input is a mode and an instruction's 15 bytes at most.
+mov-decoder = ["-max_len=16", "-len_control=0"]
 
 # Seeds that live elsewhere in the repository, which `cargo xtask fuzz` adds to those in
 # corpus/<target>/: paths from the repository's root, where a `*` component matches any name.
@@ -55,6 +57,7 @@ arbitrary = { version = "=1.5.0", features = ["derive"] }
 hv-abi-verus = { path = "../crates/hv-abi-verus" }
 hv-acpi = { path = "../crates/hv-acpi" }
 hv-guest = { path = "../crates/hv-guest" }
+hv-hwspec = { path = "../crates/hv-hwspec" }
 hv-hypercall = { path = "../crates/hv-hypercall" }
 hv-iommu = { path = "../crates/hv-iommu" }
 hv-mm = { path = "../crates/hv-mm" }
@@ -64,6 +67,7 @@ hv-spec = { path = "../crates/hv-spec" }
 hv-virt = { path = "../crates/hv-virt" }
 hv-vlapic = { path = "../crates/hv-vlapic" }
 hv-vp = { path = "../crates/hv-vp" }
+iced-x86 = { version = "=1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
 libfuzzer-sys = { version = "=0.4.13", default-features = false }
 # The root workspace's vstd, which an xtask test checks this against.
 vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false, features = ["alloc"] }
@@ -176,6 +180,13 @@ bench = false
 [[bin]]
 name = "hypercalls"
 path = "fuzz_targets/hypercalls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mov-decoder"
+path = "fuzz_targets/mov-decoder.rs"
 test = false
 doc = false
 bench = false
