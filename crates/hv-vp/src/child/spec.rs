@@ -299,6 +299,21 @@ pub open spec fn msr_answered<B: ControlBlock>(
     &&& after.guest() == completed(mid.guest(), len)
 }
 
+/// Block `after` is `before` once hv answered the CPUID, `len` bytes long, that the VP exited on
+/// with results `r` in EAX, EBX, ECX, and EDX (`with_cpuid`), which left it as `mid`, and then
+/// completed the instruction (`root::spec::completed`). `mid` lets the proofs over the VP's record
+/// name the record between the two steps (`switch::cpuid::lemma_cpuid_return`).
+pub open spec fn cpuid_answered<B: ControlBlock>(
+    before: B,
+    mid: B,
+    after: B,
+    r: (nat, nat, nat, nat),
+    len: u8,
+) -> bool {
+    &&& mid.guest() == with_cpuid(before.guest(), r)
+    &&& after.guest() == completed(mid.guest(), len)
+}
+
 /// Block `after` is `before` once hv returned from the child's call, from its VMCALL of `len`
 /// bytes, with status `st` and `reps` reps completed (`call::returned`): the result in RAX, or in
 /// EDX:EAX outside 64-bit mode (`call::spec::with_result`), which left it as `mid`, and then the
