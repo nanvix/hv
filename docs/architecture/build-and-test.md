@@ -167,33 +167,18 @@ flowchart LR
   `child-linux-concurrent`, which runs three minimal children at once, need VT-x: they run under WHPX on an Intel
   development host, and all but `child-azurelinux` in the KVM lane's image list ([CI](../ci.md#the-kvm-lane)).
   So does `children-4x` (`child-tests`), whose four minimal children each power off on their own while all four run.
-  `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs under WHPX too,
-  and in the KVM lane when a dispatch names it.
-  Its stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb` on one VP and `child-linux-smp-hv1-stageb` on two, run
-  `child-linux-hv1`'s child with hv keeping its local APICs. They fail at once on an hv that doesn't report stage B,
-  which hv reports since S15f (#2638). On the KVM lane's image list, the second, non-blocking, stands for
-  `child-linux-hv1` too, whose child runs in stage B as well, OpenVMM's default (#2052). `svm-child-linux-hv1-stageb`
-  and `svm-child-linux-smp-hv1-stageb` run the two children with the root under SVM.
-  `child-azurelinux-stageb` runs the Azure Linux child in stage B, and `svm-child-azurelinux-stageb` runs it
-  with the root under SVM. The three under SVM run on the KVM lane's AMD jobs too, non-blocking, and
-  `child-azurelinux-stageb`, like `child-azurelinux`, only when a dispatch names it.
-  `child-linux-stageb` runs `child-linux`'s child in stage B without the HV#1 interface, so that Linux reaches its
-  APIC through the xAPIC page, which hv serves, and ticks on the APIC's own timer. `child-linux-smp-stageb` does the
-  same with `child-linux-smp`'s child, whose two CPUs also start and signal each other through the page.
-  `svm-child-linux-stageb` and `svm-child-linux-smp-stageb` run these two children with the root under SVM. The KVM
-  lane's AMD jobs run the SVM scenarios, non-blocking, and its Intel jobs the VT-x ones only when a dispatch names them
-  (S20h, #2688).
-  `child-linux-smp-stagea` and `child-linux-hv1-stagea` run `child-linux-smp`'s and `child-linux-hv1`'s children in
-  stage A, with OpenVMM keeping their local APICs, whatever its default is, so that stage A keeps scenarios of its own
-  (#2052). `svm-child-linux-smp-stagea` and `svm-child-linux-hv1-stagea` run them with the root under SVM. The KVM
-  lane's AMD jobs run these two, non-blocking. Its Intel jobs run `child-linux-smp-stagea`, non-blocking too, and
-  `child-linux-hv1-stagea` only when a dispatch names it.
-  `child-azurelinux-stagea` and `svm-child-azurelinux-stagea` keep the Azure Linux child in stage A in the same way,
-  and run where `child-azurelinux` and `svm-child-azurelinux` do. The stage B child of `child-azurelinux-stageb` and
-  its SVM twin has two VPs, so that a VP waits for its SIPI in x2APIC mode too.
-  `svm-child-linux` and `svm-child-linux-hv1` run `child-linux`'s and `child-linux-hv1`'s children with the root under
-  SVM instead, and `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM
-  lane's AMD jobs, non-blocking. The root's command line starts the
+  `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
+  Their children run in stage B (`vlapic-hv`), OpenVMM's default, where hv keeps their local APICs, and each run fails
+  at once on an hv that doesn't report stage B. Without the HV#1 interface, Linux reaches its APICs through the xAPIC
+  page, which hv serves, and ticks on their own timers. With it, as in `child-linux-hv1` and `child-azurelinux`, Linux
+  uses the x2APIC MSRs and the synthetic timers. `child-azurelinux-xapic` boots `child-azurelinux`'s child without
+  x2APIC mode, so that its firmware and its kernel use the page (#2918). Of `child-linux-concurrent`'s three children,
+  one runs in stage A.
+  `child-linux-smp-stagea`, `child-linux-hv1-stagea` and `child-azurelinux-stagea` run those children in stage A, with
+  OpenVMM keeping their local APICs, so that stage A keeps scenarios of its own (#2052). On the KVM lane's Intel jobs, a
+  dispatch must name the last two, as it must `child-azurelinux` and `child-azurelinux-xapic`.
+  All of these but `child-linux-concurrent` and `children-4x` have a twin with the root under SVM, `svm-` before the
+  name, under WHPX on an AMD host and on the KVM lane's AMD jobs. The root's command line starts the
   scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and starts each child through
   `hvctl`, whose service for the partition runs OpenVMM
   ([partitions as services](root-software.md#partitions-as-services)). The script relays each child's console to the
@@ -210,7 +195,7 @@ flowchart LR
   and `svm-child-events` does so with the root under SVM. OpenVMM boots both from the root test payloads' image, which
   waits exactly as each check needs, where a Linux child has work of its own. The payload asks for each event on its
   console, and the scenario's script types the command that sends it at OpenVMM's console. Both are on the KVM lane's
-  image lists, non-blocking.
+  image lists.
 
 ## CI topology
 
@@ -264,8 +249,9 @@ flowchart LR
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
   instance per function, so that a proof that passes by luck shows up, and fails for a query above 80% of its crate's
-  budget, so that one with little to spare does too. Dispatched on a pull request's branch, it makes one table of the
-  proofs' margins there and at the branch's base ([CI](../ci.md#a-branchs-proof-margins)).
+  budget, so that one with little to spare does too. It also lists the proofs whose margins swing between those runs.
+  Dispatched on a pull request's branch, it makes one table of the proofs' margins there and at the branch's base
+  ([CI](../ci.md#a-branchs-proof-margins)).
 - Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all, or a minute each past 20 targets
   ([fuzzing](#fuzzing)). No pull request runs them.
 - The PR workflow runs the scenarios above under TCG, which need neither VT-x nor a Linux image. Those that need VT-x
@@ -372,8 +358,8 @@ flowchart LR
 - **`hv-bm-format`** holds the formats that hvloader writes and the runner, the replay, and the report read: the
   boot's record (`bootinfo.bin`) and the log region's copy (`prevlog.bin`).
 
-Still being built: hvloader's record of what hv gets, its arming of the watchdog, which leaves a machine that hangs
-before Linux starts without a reset until it lands, and the report's later parts. The rest is on main.
+All of this is on main. But hvloader starts none of the stick's stages without the watchdog, and knows only the
+ICH9's. So on a newer chipset, it powers the machine off instead (#2072).
 
 ## Design rationale
 

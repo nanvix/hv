@@ -7,7 +7,8 @@
 //! the VP but for its registers and pending events (`own::lemma_flush_steps`), so the record holds
 //! the VP as the three leave it, and as the yield that may end the run then leaves it, given that
 //! its registers are the ones that `exit::flush::fast_return` gives (`lemma_flushed_a`,
-//! `lemma_flushed_b`).
+//! `lemma_flushed_b`), which `super::answered::lemma_flush_regs` proves under narrower premises
+//! that it names.
 //!
 //! A stage A VP's slot keeps its pending events. A stage B VP's model takes them from its APIC side
 //! and its run page's PIC vector (`record::Record::view_b`). The caller's own two steps keep its

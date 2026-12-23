@@ -38,11 +38,15 @@ const FEATURE_CONTROL_LOCK: u64 = 1;
 const FEATURE_CONTROL_HIDDEN: u64 = (0b11 << 1) | (0xff << 8) | (0b11 << 17);
 /// IA32_ARCH_CAPABILITIES: XAPIC_DISABLE, which enumerates IA32_XAPIC_DISABLE_STATUS; and the bits
 /// that enumerate MSRs that the root can't use: MCU_CONTROL (9), MISC_PACKAGE_CTLS (10),
-/// ENERGY_FILTERING_CTL (11), MCU_ENUMERATION (16), and OVERCLOCKING_STATUS (23).
+/// ENERGY_FILTERING_CTL (11), MCU_ENUMERATION (16), MCU_EXTENDED_SERVICE (22),
+/// OVERCLOCKING_STATUS (23), PBOPT_SUPPORT (32), and a hypervisor's virtual MSRs (63).
 const XAPIC_DISABLE: u64 = 1 << 21;
-const ARCH_CAPABILITIES_HIDDEN: u64 = (0b111 << 9) | (1 << 16) | (1 << 23);
-/// IA32_CORE_CAPABILITIES' INTEGRITY_CAPABILITIES, which enumerates the in-field scan MSRs.
-const CORE_CAPABILITIES_HIDDEN: u64 = 1 << 2;
+const ARCH_CAPABILITIES_HIDDEN: u64 =
+    (0b111 << 9) | (1 << 16) | (1 << 22) | (1 << 23) | (1 << 32) | (1 << 63);
+/// IA32_CORE_CAPABILITIES' bits that enumerate MSRs that the root can't use: STLB_QOS (0), Remote
+/// Action Requests (1), INTEGRITY_CAPABILITIES (2), which enumerates the in-field scan MSRs, and
+/// SNOOP_FILTER_QOS (6).
+const CORE_CAPABILITIES_HIDDEN: u64 = 0b111 | (1 << 6);
 /// IA32_XAPIC_DISABLE_STATUS' LEGACY_XAPIC_DISABLED: the x2APIC is locked.
 const LEGACY_XAPIC_DISABLED: u64 = 1;
 /// IA32_APIC_BASE's BSP flag, which a write may change: the processor ignores it.

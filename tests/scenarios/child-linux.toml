@@ -4,16 +4,31 @@
 # A minimal Linux child boots under hv (docs/PLAN.md section 9.4, `linux-child`). hv boots the Azure
 # Linux root, as in root-azurelinux, and the root's command line starts child-linux/driver.sh from
 # hv's ESP once the root has booted. The driver checks /dev/hv and OpenVMM, then creates and starts
-# the minimal child (images/minimal, on the ESP) through hvctl. The partition's service runs
-# OpenVMM with hv's backend (`--hypervisor hv`), on one VP. The child checks its CPU, prints its
-# shell marker, and powers off, which ends OpenVMM. The driver relays the child's console to the
-# root's (COM2), and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a
-# line that says what failed.
+# the minimal child (images/minimal, on the ESP) through hvctl. The partition's service runs OpenVMM
+# with hv's backend (`--hypervisor hv`), on one VP. The child checks its CPU, prints its shell
+# marker, and powers off, which ends OpenVMM. The driver relays the child's console to the root's
+# (COM2), and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that
+# says what failed.
+#
+# The child names no stage, so OpenVMM runs it in stage B, its default, where hv keeps the child's
+# local APIC (docs/architecture/vlapic.md). The driver fails the run at once unless hv reports stage
+# B (bit 0 of its features leaf, 4000_0002h), and OpenVMM must say that the partition runs in it.
+#
+# Without the HV#1 interface or interrupt remapping, Linux keeps its APIC in xAPIC mode, so its
+# accesses go through the APIC's page, which hv serves (#2066): the TPR, the LVT timer and each EOI
+# among them, but no IPI, which this child doesn't send. It ticks on the APIC's TSC-deadline timer,
+# the only timer mode of hv's local APICs. The child sleeps 5 s on it (`hv_minimal.hold`), which the
+# driver times on the root's clock, and its init then checks that its clockevent device is that
+# timer, lapic-deadline, and that its APIC is in xAPIC mode (`hv_minimal.stageb`,
+# docs/linux-images.md). A child whose accesses to the page don't reach hv's local APIC loses its
+# tick once Linux moves it there, so it's never up. The driver also fails the run if OpenVMM logs
+# that it dropped one of the accesses to the page that hv leaves to it.
 #
 # This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and hvdrv (`hypercall-core`,
-# `hvdrv-module`), the root image's openvmm-hv package, and OpenVMM's hv backend with its run loop
-# (`openvmm-virt-hv`). Until the root boots, the run ends without the driver's exit value; after
-# that, the driver fails at the first of the others that's missing, and says which.
+# `hvdrv-module`), hv's stage B with the xAPIC page (`vlapic-hv`), the root image's openvmm-hv
+# package, and OpenVMM's hv backend with its run loop (`openvmm-virt-hv`). Until the root boots, the
+# run ends without the driver's exit value; after that, the driver fails at the first of the others
+# that's missing, and says which.
 timeout-secs = 600
 # Under KVM, the driver waits twice as long for the child (child-linux/timeouts-kvm-short.sh).
 kvm-timeout-secs = 900
@@ -45,11 +60,19 @@ cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel
 
 [serial]
 com1 = ["hv: starting the root"]
+# OpenVMM's line about the partition's stage comes through the relay, before the child's own.
 com2 = [
     "hv-test: child-linux: the root booted",
     "hv-test: child-linux: /dev/hv is there",
+    "hv-test: child-linux: hv reports stage B",
     "hv-test: child-linux: started minimal",
+    "the partition runs in stage B",
     "minimal: hv-minimal: kernel ",
+    "minimal: hv-minimal: stageb: tsc_deadline_timer on 1 of 1 CPUs, clockevents: clockevent0 lapic-deadline",
+    "TSC deadline timer available",
+    "minimal: hv-minimal: stageb: APIC modes: cpu0 xAPIC",
     "minimal: HV_MINIMAL_SHELL_READY",
+    "hv-test: child-linux: minimal runs in stage B",
+    "hv-test: child-linux: minimal slept 5 s in ",
     "hv-test: child-linux: passed",
 ]

@@ -80,6 +80,7 @@ fn fault(gpa: u64, access: Rights, final_translation: bool) -> Exit {
         access,
         linear: None,
         final_translation,
+        reserved: false,
     }
 }
 
@@ -189,7 +190,8 @@ fn stores_take_their_registers_low_bytes() {
 }
 
 /// The device takes the root's data accesses at its two ranges, and nothing else: not an
-/// instruction fetch, not a fault on a walk of the root's page tables, and not another address.
+/// instruction fetch, not a fault on a walk of the root's page tables, not one with a reserved bit,
+/// and not another address.
 #[test]
 fn claims_data_accesses_at_its_ranges() {
     let device = Device::new(ECAM, WINDOW, 3);
@@ -212,6 +214,11 @@ fn claims_data_accesses_at_its_ranges() {
     assert!(!at(ECAM + 0x10_0000, READ, true));
     assert!(!at(WINDOW + 0x2000, write, true));
     assert!(!claims(&device, &Exit::NestedMisconfig { gpa: ECAM }));
+    let mut refused = fault(ECAM, READ, true);
+    if let Exit::NestedFault { reserved, .. } = &mut refused {
+        *reserved = true;
+    }
+    assert!(!claims(&device, &refused));
 }
 
 /// `mov eax, [rax]` reads function 0's IDs into EAX, which zero-extends them, and completes.

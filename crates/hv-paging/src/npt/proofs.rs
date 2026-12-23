@@ -193,7 +193,7 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
 }
 
 /// hwspec's bit notation, evaluated where hv's NPT entries need it.
-proof fn lemma_hw_bits(e: u64)
+pub(super) proof fn lemma_hw_bits(e: u64)
     ensures
         bit(e, 0) == (e & 0x1 != 0),
         bit(e, 1) == (e & 0x2 != 0),

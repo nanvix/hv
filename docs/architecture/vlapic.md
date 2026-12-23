@@ -548,11 +548,13 @@ under WHPX, and QEMU's TCG.
    (#2686). Another starts in xAPIC mode, as `hvctl`'s direct boots do. Linux keeps or enters x2APIC mode only
    where something vouches for it without interrupt remapping, as the HV#1 interface does: without HV#1, Linux
    turns x2APIC off again, so a Linux child without it needs the xAPIC page, which hv serves (below, #2066). So a
-   Linux child needs no HV#1 for its APIC in stage B: `child-linux-stageb` runs one without it on one VP, and
-   `child-linux-smp-stageb` on two. Each CPU ticks on its APIC's own timer, and the two-VP child's CPUs start and
+   Linux child needs no HV#1 for its APIC in stage B: `child-linux` runs one without it on one VP, and
+   `child-linux-smp` on two. Each CPU ticks on its APIC's own timer, and the two-VP child's CPUs start and
    signal each other through the page's ICR. Both scenarios have SVM twins (#2688). An access to the page that
-   hv leaves to the VMM reaches no APIC: OpenVMM's instruction emulator drops it, with zeros for a read, and logs a
-   rate-limited warning of it (nanvix/openvmm#201, #2757).
+   hv leaves to the VMM reaches no APIC. A read within a register's 4 bytes, such as UEFI firmware's `AND` of the
+   SVR, gets hv's value: OpenVMM's instruction emulator reads it from hv's APIC state, as a save does
+   (nanvix/openvmm#208, #2883). The emulator drops every other access, a write or a read that goes past a
+   register's 4 bytes, with zeros for a read, and logs a rate-limited warning of it (nanvix/openvmm#201, #2757).
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`, as are the page's step in hv-spec's exit
    model, hv-vp's service of a page access from the VP's vLAPIC (`apic::access`), and its fetch of a child's
    instruction under either backend (`child::fetch`), and the run's handling of the page's exits (`child::page`,
@@ -601,7 +603,7 @@ under WHPX, and QEMU's TCG.
    - The decoder's instruction-encoding model is a hardware model, which VMX code is to use too: the orchestrator
      approved it provisionally on 2026-12-06, for both backends, pending the owner's review.
    - The decoder sits beside the walker and serves the root and children alike: the
-     [hv-ctl device](hv-ctl.md) is to use it for the root's accesses.
+     [hv-ctl device](hv-ctl.md) uses it for the root's accesses.
 3. **APICv and posted interrupts** (VMX), and **AVIC** (SVM), on hardware that has them. Neither nested VMX under
    WHPX nor TCG offers them. Their VMX models, like the preemption timer's, are the owner's to approve. An AMD-only
    model takes the provisional route instead.
@@ -742,13 +744,16 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 - A run that goes on after a kick, without the return to the root
   ([#2892](https://github.com/nanvix/hv/issues/2892)): that return's cost is measured, and the gate's model has the
   new run, but the run loop doesn't yet (`vlapic-hv`).
-- The wake-ups that raise the [hv-ctl device](hv-ctl.md)'s entries; its verified model, its ACPI view
-  ([#2067](https://github.com/nanvix/hv/issues/2067)), and the glue that emulates it, with the device in the root's
-  ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), are on `main`.
-- The one-shot and periodic timer modes, when a child first needs them: a model for the owner, and a timer frequency
-  per partition that the VMM sets when it creates the partition (provisional, orchestrator, 2026-12-04;
-  `vlapic-hv`). With them, the VMM's answer to the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that
-  frequency; until then the vLAPIC doesn't use it.
+- The wake-ups that raise the [hv-ctl device](hv-ctl.md)'s entries
+  ([#2838](https://github.com/nanvix/hv/issues/2838)); its verified model, its ACPI view
+  ([#2067](https://github.com/nanvix/hv/issues/2067)), the glue that emulates it, with the device in the root's
+  ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
+  ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
+- The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): a model for the owner,
+  and a timer frequency per partition that the VMM sets when it creates the partition (the approach confirmed by the
+  owner, 2026-12-04; the model and the ABI's text wait for him, #2803; `vlapic-hv`). With them, the VMM's answer to
+  the APIC timer's frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC doesn't use
+  it.
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md), [hv-ctl](hv-ctl.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),

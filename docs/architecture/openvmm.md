@@ -112,7 +112,11 @@ sequenceDiagram
   x2APIC at reset, each APIC starts in x2APIC mode. In stage B the APIC is hv's, which powers up in xAPIC mode, so
   the backend sets each VP's `ApicBase` to the topology's reset value during setup, after the VP's CPUID, which hv
   checks it against, as it would the guest's `WRMSR` (#2686). In stage A, it hides the TSC-deadline timer, which the
-  user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). The leaves from
+  user-mode APIC lacks; in stage B, it reports it ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). In stage A, where
+  the root's leaf 15h gives the TSC's ratio to the core crystal clock and the crystal's rate, the child's leaf 15h
+  gives the user-mode APIC's timer, 200 MHz, as the crystal, with the closest ratio to it that keeps the TSC's rate
+  that hv reports; where the root's gives the ratio alone, the child's is zeros, so that Linux measures its APIC
+  timer rather than take the root's crystal as the timer's rate (nanvix/openvmm#210, #2884). The leaves from
   `0x4000_0000` belong to the VMM, for the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
@@ -193,8 +197,8 @@ flowchart TB
     `hv1`'s hypercall dispatcher once the guest has enabled the hypercall page. As the TLFS has it, and as hv does
     for the calls that it handles itself, one outside protected mode, from user mode, while the page is disabled, or
     without `--hv` gets #UD ([below](#the-hyper-v-interface));
-  - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction. In stage B,
-    halts stay in `hvdrv`, and no HLT reaches the VMM;
+  - HLT, which hv has already completed, parks the VP in the VMM until its APIC has work, unless hv has an event for
+    the VP's next entry ([below](#interrupts)). In stage B, halts stay in `hvdrv`, and no HLT reaches the VMM;
   - an interrupt or NMI window lets the VMM inject the event that waited for it ([below](#interrupts));
   - a triple fault halts the VP, and an invalid VP state or a message that ABI v0 doesn't define is a fatal error.
 - **Completion:** the VMM changes registers in the run page and marks them dirty. hv takes them at the next run, or
@@ -238,6 +242,8 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   a restore does, after which interrupts nest as usual. A posted interrupt keeps an `STI; HLT` from halting the VP if
   CR8 is below its class (nanvix/openvmm#204), and a VP that holds one can't be saved. hv doesn't yet drop one at the
   VMM's INIT or restore (#2700).
+- A debug exception that hv delivers at the VP's next entry, such as the single step over a `HLT`, keeps the `HLT` from
+  halting the VP too (nanvix/openvmm#211).
 - A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from
   running: the VP runs, with a wakeup set 1 ms later that kicks it back to a scan. So the timer's work, the APIC
   timer's or a synthetic timer's, runs within about 1 ms, even for a child that runs without exits.
@@ -277,7 +283,7 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
   - hv1's SynIC and synthetic timers, whose interrupts go through `AssertInterrupt`. Their wakes still kick the VP's
     thread, whose sleep in `hvdrv` the signal ends, so the backend's scan runs before the next dispatch.
 - **What the fork changes** (nanvix/openvmm#175 to #177, nanvix/openvmm#198, nanvix/openvmm#199,
-  nanvix/openvmm#201 to nanvix/openvmm#203, and nanvix/openvmm#207):
+  nanvix/openvmm#201 to nanvix/openvmm#203, nanvix/openvmm#207, and nanvix/openvmm#208):
   - the stage B flag at partition creation;
   - stage B by default, the stage per VM, `--hypervisor hv:stage=a|b`, and the line that names each partition's stage;
   - each VP's `ApicBase` during setup, in x2APIC mode where the topology enables it at reset;
@@ -285,8 +291,10 @@ B, or `hvdrv` refused stage B's flag. For a stage B partition:
     creates every VP active (#2692);
   - the routes of MSIs and LINT pulses into hv;
   - EOIs from hv's `X64_APIC_EOI` messages, as the MSHV backend handles them;
-  - the xAPIC page's accesses that hv leaves to the VMM, which the instruction emulator drops, with zeros for a read
-    and a rate-limited warning, rather than send them to the idle APIC or a device;
+  - the xAPIC page's accesses that hv leaves to the VMM, rather than send them to the idle APIC or a device: a read
+    within a register's 4 bytes, such as the firmware's `AND` of the SVR, gets hv's value, which the instruction
+    emulator reads from hv's APIC state, as a save does (nanvix/openvmm#208, #2883); the emulator drops every other
+    access, a write or a read that goes past a register's 4 bytes, with zeros for a read and a rate-limited warning;
   - the APIC and activity states through hv's calls, with the MSHV backend's conversion, but for the errors that no
     ESR write has latched yet, which a restore sets to 0 rather than to the ESR;
   - CPUID with TSC-deadline mode and, on AMD's hosts, without the extended APIC space;
@@ -315,11 +323,11 @@ hv's APIC does less than OpenVMM's. **If a guest hangs in stage B, try stage A,*
   Linux uses that mode, or the synthetic timers where it has the HV#1 interface. Without the interface, it gives the
   mode up on some older Intel processors ([vLAPIC](vlapic.md#the-contract-with-the-vmm)). mu_msvm uses the synthetic
   timers. Which timer Windows uses isn't known ([Windows children](windows-child.md)).
-- **Accesses to the xAPIC page other than aligned 4-byte MOVs.** The backend's emulator drops them, with zeros for a
-  read, and logs a rate-limited warning ([#2883](https://github.com/nanvix/hv/issues/2883)). mu_msvm, a UEFI guest's
-  firmware, makes two such reads in each boot, `AND`s of the spurious-interrupt vector register and of LINT1's LVT
-  entry, unless its APICs start in x2APIC mode, as `hvctl`'s do. They do no harm: the bits that it keeps of the two are
-  0 after a reset.
+- **Writes to the xAPIC page other than aligned 4-byte MOVs, and reads that go past a register's 4 bytes.** The
+  backend's emulator drops them, with zeros for a read, and logs a rate-limited warning. Other reads that hv leaves to
+  the VMM get hv's values (nanvix/openvmm#208, [#2883](https://github.com/nanvix/hv/issues/2883)), such as mu_msvm's
+  two in each boot, `AND`s of the spurious-interrupt vector register and of LINT1's LVT entry, which a UEFI guest's
+  firmware makes unless its APICs start in x2APIC mode, as `hvctl`'s do.
 - **Auto-EOI for a SINT,** which the HV#1 interface tells guests not to use. The guest gets the interrupt without it,
   and OpenVMM logs a warning.
 - **MSIs that deliver an INIT, a SIPI, or an ExtINT.** hv refuses them, and OpenVMM logs a warning.

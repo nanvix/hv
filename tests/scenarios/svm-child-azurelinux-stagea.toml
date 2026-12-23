@@ -9,7 +9,7 @@
 #
 # It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking. On
 # the lane's EPYC 7763 runners, with hv's dev build, the firmware overflows its stack, as
-# svm-child-azurelinux's does there (docs/ci.md).
+# svm-child-azurelinux's, in stage B, does on some of them (docs/ci.md).
 timeout-secs = 900
 debug-exit = 0x72
 svm = true

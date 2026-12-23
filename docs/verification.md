@@ -302,8 +302,9 @@ selects: erased for plain builds, and through the Verus driver for verification,
 - **Comparing margins:** with `--save <file>`, `--margins` also writes every function's share. `cargo xtask
   margins <dir>` makes one table from such files, `<dir>/branch/<variant>.tsv`, beside those of another
   tree, `<dir>/base/<variant>.tsv`: the functions above 70%, and those that moved by more than 2 points.
-  On demand, the stability workflow makes it for a branch and its base
-  ([CI](ci.md#a-branchs-proof-margins)), and a pull request may take its margins from there.
+  The functions whose shares swing between the variants come below it ([CI](ci.md)). On demand, the
+  stability workflow makes it for a branch and its base ([CI](ci.md#a-branchs-proof-margins)), and a pull
+  request may take its margins from there.
 - **Hiding a definition costs a query its budget:** a function-level `hide(f)` makes Verus state the fuel of
   the function's whole query with an axiom of its own, in place of its default fact, and Z3 instantiates that
   axiom once for each spec function in the query's context, and again after each backtrack. A `reveal(f)`

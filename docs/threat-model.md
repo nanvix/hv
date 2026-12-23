@@ -129,7 +129,7 @@ flowchart LR
 | A child reaches another child's memory | No frame is shared with two children; child-to-child sharing is excluded, now and later | T1 |
 | A child reaches the root's private memory | A child's EPT maps only frames it owns or shares with the root | T10 |
 | A child, the root, or a device reaches hv's memory | No EPT, NPT, VT-d, or AMD-Vi mapping of hv frames; VT-d first at boot, on every unit that the DMAR lists, and hv refuses to start where it can't drive them all, such as a DMAR without units, a unit outside PCI segment 0, or unusable register bases ([boot](architecture/boot.md#vt-d-first)); a catch-all unit on bare metal, without which hv refuses to start, so that no device bypasses VT-d; AMD-Vi first at boot, on every IOMMU that the IVRS lists, and hv refuses to start where it can't drive them all, with every IOMMU's bypasses off: the exclusion range, MARC's memory address routing (in the control register's `CONTROL_OFF`), and PerfOptEn, with which privileged integrated devices would reach memory without the IOMMU ([boot](architecture/boot.md#amd-vi-first)); ATS, PRI, and PASID off; IOTLB drain on deposit; a root access to hv's frames or the IOMMU's registers resets the platform | T2, T3; `root-dma-isolation` |
-| The root reaches hv's memory at a second physical address of the same frame, where firmware turned on memory encryption with several keys (Intel's TME-MK, AMD's SME-MK): the address's top bits choose the key, and every key reaches the same memory | hv's physical-address width leaves those bits out, so the root's identity tables map no address that has one set. On AMD's processors, hv refuses to start where memory encryption takes address bits. The root can't turn the encryption on, or change it, while hv runs: its writes of `IA32_TME_ACTIVATE` raise #GP, and those of `SYSCFG` are dropped. A CPU whose key-ID bits aren't the bootstrap processor's runs no guests ([memory](architecture/memory.md#the-roots-ept)) | Verified discovery, from the MSR's fields as the manuals define them. Not run on a machine that has it on: the hypervisors under hv's tests hide it |
+| The root reaches hv's memory at a second physical address of the same frame, where firmware turned on memory encryption with several keys (Intel's TME-MK, AMD's SME-MK): the address's top bits choose the key, and every key reaches the same memory | hv's physical-address width leaves those bits out, so the root's identity tables map no address that has one set. On AMD's processors, hv runs no root with memory encryption on. The root can't turn the encryption on, or change it, while hv runs: its writes of `IA32_TME_ACTIVATE` raise #GP, and those of `SYSCFG` are dropped. A CPU whose key-ID bits aren't the bootstrap processor's runs no guests ([memory](architecture/memory.md#the-roots-ept)) | Verified discovery, from the MSR's fields as the manuals define them. Not run on a machine that has it on: the hypervisors under hv's tests hide it |
 | The root points the CPU at hv's memory, or a child's, through an MSR that takes an address, such as Processor Trace's output, the debug store, or the hardware-feedback table | Default-deny MSR policy: an MSR outside the table that hv reviewed gets #GP, and the root's CPUID hides the features that need one | T3's share for the root's intercepts, which the root's MSR and port policies are proven to meet on every platform that hv starts on ([root partition](architecture/root-partition.md#intercepts)); verified exit handlers |
 | The root reprograms the chipset to remap memory or move the IOMMU | hv refuses to start unless firmware closed the host bridge's registers, which it checks on the Intel Core lines that its table of host bridges lists ([boot](architecture/boot.md#vt-d-first)): MSR_BIOS_DONE's IA_UNTRUSTED on every thread, which keeps every host-bridge register read-only outside SMM, the IOMMU's register windows, MCHBAR, and PCIEXBAR included; SMRR valid over a range that covers TSEG, the same on every CPU; and the lock bits that those lines still have. It refuses every other host bridge ([residual risks](#residual-risks-and-known-limitations)). On AMD platforms, which hv starts on only with `unsafe_unlocked_platform`, AMD-Vi's design (M8, in progress) hides each IOMMU's PCI function from the root, through the configuration ports and ECAM, and locks the function's capability block, so that the root can't move or reprogram an IOMMU through its configuration space ([boot](architecture/boot.md#amd-vi-first)) | Boot check; verified port policy |
 | A stale translation is used after an unmap returns | EPT generations, acknowledged NMI kicks, INVEPT before re-entry, IOTLB drain; EPT tags reused only after every CPU has invalidated them, so a VPID's old translations under a reused EPT root are gone from every CPU first, and a VP that is created again in a slot invalidates the slot's VPID on each CPU before it runs there; each partition's cached translations carry its EPT root, so a VPID that two partitions' VPs share never mixes them | T4 |
@@ -159,13 +159,23 @@ flowchart LR
   whose MCHBAR, PCIEXBAR, and IOMMU register windows have no lock: supporting them would need a root policy over the
   host bridge's registers, which v0 doesn't have (owner decision, 2026-12-04).
 - **AMD platforms have no lock model yet,** so hv starts on them only with `unsafe_unlocked_platform`. AMD-Vi's design
-  hides the IOMMUs' PCI functions from the root and locks their capability blocks, but the host bridge's SMN index
-  and data registers and the data fabric's routing registers stay reachable by the root, which needs SMN, and they
-  could reprogram an IOMMU's internals or remap configuration and MMIO space. Until AMD's lock model covers them,
-  hiding the functions is defense in depth ([boot](architecture/boot.md#open-points)). The root also keeps the
-  chipset's A20 switch. hv keeps A20 masking off with VM_CR.DIS_A20M, but on a processor that masks and doesn't take
-  that bit, the root could reach the frames 1 MiB below its own, hv's among them
-  ([SVM backend](architecture/svm-backend.md#open-points)).
+  hides the IOMMUs' PCI functions from the root and locks their capability blocks, but the root has other ways to
+  hv's memory:
+  - The host bridge's SMN index and data registers and the data fabric's routing registers stay reachable by the
+    root, which needs SMN, and they could reprogram an IOMMU's internals or remap configuration and MMIO space.
+  - AMD's Secure Processor is a PCI device of the root's. The commands that the root sends it name memory by
+    physical address, and the IOMMU doesn't translate what it reads and writes for them, so the root could reach
+    hv's memory through it (#2867).
+  - AMD's integrated graphics has page tables of its own, which the root's driver writes. For the part of RAM that
+    firmware sets aside for it, they hold physical addresses, which the IOMMU doesn't translate. We found no
+    document that says whether the hardware keeps the graphics to that part. If it doesn't, the root could reach
+    hv's memory through it (#2867).
+  - The root keeps the chipset's A20 switch. hv keeps A20 masking off with VM_CR.DIS_A20M, but on a processor that
+    masks and doesn't take that bit, the root could reach the frames 1 MiB below its own, hv's among them
+    ([SVM backend](architecture/svm-backend.md#open-points)).
+
+  Until AMD's lock model covers them, hiding the functions is defense in depth
+  ([boot](architecture/boot.md#open-points)).
 - **No interrupt remapping yet.** A device can send arbitrary interrupt messages, including NMIs and INITs, to any
   CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
   and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory.

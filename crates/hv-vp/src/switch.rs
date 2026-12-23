@@ -24,6 +24,8 @@
 #[cfg(verus_keep_ghost)]
 pub mod alike;
 #[cfg(verus_keep_ghost)]
+pub mod answered;
+#[cfg(verus_keep_ghost)]
 pub mod cpuid;
 #[cfg(verus_keep_ghost)]
 pub mod exited;

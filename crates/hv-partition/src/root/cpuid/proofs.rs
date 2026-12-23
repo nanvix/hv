@@ -6,8 +6,9 @@
 use vstd::prelude::*;
 
 use super::spec::{
-    ext_topology_count, ext1_edx_hidden, leaf1_ecx_hidden, leaf7_1_edx_hidden, leaf7_ebx_hidden,
-    leaf7_ecx_hidden, leaf7_edx_hidden, topology_count, view, xss_visible, zeroed,
+    at_most, ext_topology_count, ext1_edx_hidden, leaf1_ecx_hidden, leaf7_1_edx_hidden,
+    leaf7_ebx_hidden, leaf7_ecx_hidden, leaf7_edx_hidden, topology_count, view, xss_visible,
+    zeroed,
 };
 use super::*;
 
@@ -38,9 +39,11 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
                 &&& !c.rdtscp ==> r.ecx & RDPID == 0
                 &&& c.hide_cet ==> r.ecx & CET_SS == 0 && r.edx & CET_IBT == 0
             }
-            &&& leaf == 7 && subleaf == 1 ==> r.eax & LEAF7_1_EAX_HIDDEN == 0 && r.ebx & PPIN == 0
-                && r.ecx & MSR_IMM == 0 && r.edx & APX == 0
+            &&& leaf == 7 && subleaf == 1 ==> r.eax & LEAF7_1_EAX_HIDDEN == 0 && r.ebx
+                & LEAF7_1_EBX_HIDDEN == 0 && r.ecx & LEAF7_1_ECX_HIDDEN == 0 && r.edx
+                & LEAF7_1_EDX_HIDDEN == 0
             &&& leaf == 7 && subleaf == 1 && c.hide_cet ==> r.edx & CET_SSS == 0
+            &&& leaf == 7 && subleaf == 1 && c.hide_monitor ==> r.edx & MWAIT == 0
             &&& leaf == 0xd && subleaf == 0 ==> r.eax & !XCR0_VISIBLE == 0 && r.edx == 0
             &&& leaf == 0xd && subleaf == 1 ==> r.ecx & !XSS_VISIBLE == 0 && r.edx == 0
             &&& leaf == 0xd && subleaf == 1 && !c.xsaves ==> r.eax & XSAVES == 0 && r.ecx == 0
@@ -118,11 +121,24 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     assert(ARCH_CAPABILITIES & LEAF7_EDX_HIDDEN == 0 && 0u32 & LEAF7_EDX_HIDDEN == 0) by (compute);
     assert(ARCH_CAPABILITIES & CET_IBT == 0 && 0u32 & CET_IBT == 0) by (compute);
     assert(LEAF7_1_EAX_HIDDEN & LEAF7_1_EAX_HIDDEN == LEAF7_1_EAX_HIDDEN) by (compute);
-    assert(0u32 & LEAF7_1_EAX_HIDDEN == 0 && PPIN & PPIN == PPIN && 0u32 & PPIN == 0) by (compute);
-    assert(MSR_IMM & MSR_IMM == MSR_IMM && 0u32 & MSR_IMM == 0) by (compute);
-    assert(APX & APX == APX && 0u32 & APX == 0) by (compute);
-    assert((APX | 0u32) & APX == APX && (APX | CET_SSS) & APX == APX) by (compute);
-    assert((APX | CET_SSS) & CET_SSS == CET_SSS && 0u32 & CET_SSS == 0) by (compute);
+    assert(LEAF7_1_EBX_HIDDEN & LEAF7_1_EBX_HIDDEN == LEAF7_1_EBX_HIDDEN) by (compute);
+    assert(LEAF7_1_ECX_HIDDEN & LEAF7_1_ECX_HIDDEN == LEAF7_1_ECX_HIDDEN) by (compute);
+    assert(0u32 & LEAF7_1_EAX_HIDDEN == 0 && 0u32 & LEAF7_1_EBX_HIDDEN == 0) by (compute);
+    assert(0u32 & LEAF7_1_ECX_HIDDEN == 0 && 0u32 & LEAF7_1_EDX_HIDDEN == 0) by (compute);
+    assert(0u32 & CET_SSS == 0 && 0u32 & MWAIT == 0) by (compute);
+    lemma_or3_covers(
+        LEAF7_1_EDX_HIDDEN,
+        if c.hide_cet {
+            CET_SSS
+        } else {
+            0
+        },
+        if c.hide_monitor {
+            MWAIT
+        } else {
+            0
+        },
+    );
     assert(0u32 & !XCR0_VISIBLE == 0 && 0u32 & !XSS_VISIBLE == 0) by (compute);
     assert(XSS_VISIBLE & !XSS_VISIBLE == 0 && (XSS_VISIBLE & !XSS_CET) & !XSS_VISIBLE == 0)
         by (compute);
@@ -163,11 +179,14 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
         lemma_clear_then_set(n.edx, leaf7_edx_hidden(c), ARCH_CAPABILITIES, CET_IBT);
     }
     lemma_clear_then_set(n.eax, LEAF7_1_EAX_HIDDEN, 0, LEAF7_1_EAX_HIDDEN);
-    lemma_clear_then_set(n.ebx, PPIN, 0, PPIN);
-    lemma_clear_then_set(n.ecx, MSR_IMM, 0, MSR_IMM);
-    lemma_clear_then_set(n.edx, leaf7_1_edx_hidden(c), 0, APX);
+    lemma_clear_then_set(n.ebx, LEAF7_1_EBX_HIDDEN, 0, LEAF7_1_EBX_HIDDEN);
+    lemma_clear_then_set(n.ecx, LEAF7_1_ECX_HIDDEN, 0, LEAF7_1_ECX_HIDDEN);
+    lemma_clear_then_set(n.edx, leaf7_1_edx_hidden(c), 0, LEAF7_1_EDX_HIDDEN);
     if c.hide_cet {
         lemma_clear_then_set(n.edx, leaf7_1_edx_hidden(c), 0, CET_SSS);
+    }
+    if c.hide_monitor {
+        lemma_clear_then_set(n.edx, leaf7_1_edx_hidden(c), 0, MWAIT);
     }
     lemma_keep(n.eax, XCR0_VISIBLE);
     lemma_keep_avoids(n.ecx, xss_visible(c), !XSS_VISIBLE);
@@ -183,7 +202,8 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
 
 /// The root sees no feature that the CPU lacks, except IA32_ARCH_CAPABILITIES, which hv
 /// emulates, and OSXSAVE and OSPKE, which mirror the root's CR4: in the leaves that hv changes,
-/// besides the topology counts, every bit the view sets, the CPU sets too.
+/// besides the counts of the topology leaves and of leaf 0AH (`lemma_counters`), every bit the view
+/// sets, the CPU sets too.
 pub proof fn lemma_no_new_features(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config)
     ensures
         ({
@@ -213,8 +233,8 @@ pub proof fn lemma_no_new_features(leaf: u32, subleaf: u32, native: Regs, cr4: u
     lemma_within(n.ecx, leaf7_ecx_hidden(c), OSPKE);
     lemma_within(n.edx, leaf7_edx_hidden(c), ARCH_CAPABILITIES);
     lemma_within(n.eax, LEAF7_1_EAX_HIDDEN, 0);
-    lemma_within(n.ebx, PPIN, 0);
-    lemma_within(n.ecx, MSR_IMM, 0);
+    lemma_within(n.ebx, LEAF7_1_EBX_HIDDEN, 0);
+    lemma_within(n.ecx, LEAF7_1_ECX_HIDDEN, 0);
     lemma_within(n.edx, leaf7_1_edx_hidden(c), 0);
     lemma_keep(n.eax, XCR0_VISIBLE);
     lemma_within(n.eax, XSAVES, 0);
@@ -226,6 +246,31 @@ pub proof fn lemma_no_new_features(leaf: u32, subleaf: u32, native: Regs, cr4: u
     lemma_within_self(n.ebx);
     lemma_within_self(n.ecx);
     lemma_within_self(n.edx);
+}
+
+/// Performance monitoring: of leaf 0AH, the root sees the CPU's version, its counts of general and
+/// of fixed counters, and its bitmap of fixed counters, each cut to what the root's MSR policy
+/// serves, and the rest as the CPU has it: the counters' widths, the events, and whether AnyThread
+/// is deprecated.
+pub proof fn lemma_counters(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config)
+    requires
+        leaf == 0xa,
+    ensures
+        ({
+            let r = view(leaf, subleaf, native, cr4, c);
+            let n = native;
+            &&& r.eax & 0xff == at_most(n.eax & 0xff, PMU_VERSION)
+            &&& (r.eax >> 8) & 0xff == at_most((n.eax >> 8) & 0xff, PMU_GENERAL)
+            &&& r.eax >> 16 == n.eax >> 16 && r.ebx == n.ebx
+            &&& r.ecx == n.ecx & PMU_FIXED_MASK
+            &&& r.edx & 0x1f == at_most(n.edx & 0x1f, PMU_FIXED)
+            &&& r.edx >> 5 == n.edx >> 5
+        }),
+{
+    let n = native;
+    let general = at_most((n.eax >> 8) & 0xff, PMU_GENERAL);
+    lemma_low_bytes(n.eax, general, at_most(n.eax & 0xff, PMU_VERSION));
+    lemma_low_bits(n.edx, at_most(n.edx & 0x1f, PMU_FIXED));
 }
 
 /// AMD's leaves: the root sees none of the bits that `spec::view` hides there, and no bit that
@@ -281,6 +326,22 @@ pub proof fn lemma_amd(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Confi
     lemma_clear_then_set(n.eax, EXT22_EAX_HIDDEN, 0, EXT22_EAX_HIDDEN);
     lemma_within(n.eax, EXT22_EAX_HIDDEN, 0);
     lemma_keep(n.ebx, EXT22_EBX_VISIBLE);
+}
+
+/// The root sees no more physical-address bits than its identity tables map, where `c` caps them,
+/// and never more than the CPU has. The linear and the guest-physical widths beside them stay.
+pub proof fn lemma_address_sizes(subleaf: u32, native: Regs, cr4: u64, c: Config)
+    ensures
+        ({
+            let r = view(0x8000_0008, subleaf, native, cr4, c);
+            &&& c.cap_addresses ==> r.eax & 0xff <= ADDRESS_BITS
+            &&& r.eax & 0xff <= native.eax & 0xff
+            &&& r.eax >> 8 == native.eax >> 8
+        }),
+{
+    let eax = native.eax;
+    assert((eax & !0xffu32 | 48) & 0xff == 48 && (eax & !0xffu32 | 48) >> 8 == eax >> 8)
+        by (bit_vector);
 }
 
 /// The topology leaves keep the CPU's x2APIC ID, level, and APIC-ID shift, so the root decodes
@@ -379,6 +440,30 @@ proof fn lemma_within_self(x: u32)
     ensures
         x & !x == 0,
         0u32 & !x == 0,
+{
+}
+
+/// Replacing the low two bytes of `x` with `high` and `low` keeps its high 16 bits.
+#[verifier::bit_vector]
+proof fn lemma_low_bytes(x: u32, high: u32, low: u32)
+    requires
+        high <= 0xff,
+        low <= 0xff,
+    ensures
+        ((x & 0xffff_0000) | (high << 8) | low) & 0xff == low,
+        (((x & 0xffff_0000) | (high << 8) | low) >> 8) & 0xff == high,
+        ((x & 0xffff_0000) | (high << 8) | low) >> 16 == x >> 16,
+{
+}
+
+/// Replacing the low five bits of `x` with `low` keeps the others.
+#[verifier::bit_vector]
+proof fn lemma_low_bits(x: u32, low: u32)
+    requires
+        low <= 0x1f,
+    ensures
+        ((x & !0x1f) | low) & 0x1f == low,
+        ((x & !0x1f) | low) >> 5 == x >> 5,
 {
 }
 

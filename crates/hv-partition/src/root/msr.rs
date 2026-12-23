@@ -190,8 +190,9 @@ pub const TABLE: [(u32, u32, Kind, Kind); 72] = [
     (0x800, 0x82f, Native, Native),
     (0x830, 0x830, Native, Icr),
     (0x831, 0x8ff, Native, Native),
-    // TME (read-only to the root), IA32_XSS, LBR records, and the microarchitectural controls.
-    (0x981, 0x982, Native, Gp),
+    // TME, with the range of memory that it leaves unencrypted (read-only to the root), IA32_XSS,
+    // LBR records, and the microarchitectural controls.
+    (0x981, 0x984, Native, Gp),
     (0xda0, 0xda0, Native, Xss),
     (0xdc0, 0xddf, Native, Native),
     (0x1b01, 0x1b01, Native, Native),
@@ -381,12 +382,18 @@ pub const XAPIC_DISABLE: u64 = 1 << 21;
 /// The IA32_ARCH_CAPABILITIES bits that enumerate MSRs that the root can't use, so that it doesn't
 /// see them: MCU_CONTROL (bit 9, IA32_MCU_CONTROL), MISC_PACKAGE_CTLS and ENERGY_FILTERING_CTL
 /// (bits 10 and 11, IA32_MISC_PACKAGE_CTLS), MCU_ENUMERATION (bit 16, IA32_MCU_ENUMERATION and
-/// the microcode staging MSRs), and OVERCLOCKING_STATUS (bit 23, IA32_OVERCLOCKING_STATUS).
-pub const ARCH_CAPABILITIES_HIDDEN: u64 = 0x81_0e00;
+/// the microcode staging MSRs), MCU_EXTENDED_SERVICE (bit 22, IA32_MCU_EXT_SERVICE),
+/// OVERCLOCKING_STATUS (bit 23, IA32_OVERCLOCKING_STATUS), and PBOPT_SUPPORT (bit 32,
+/// IA32_PBOPT_CTRL). Bit 63 enumerates MSRs too, from 5000_0000H on, by which a hypervisor and its
+/// guest agree on mitigations: only one that runs hv would set it.
+pub const ARCH_CAPABILITIES_HIDDEN: u64 = 0x8000_0001_00c1_0e00;
 
-/// The IA32_CORE_CAPABILITIES bit that the root doesn't see: INTEGRITY_CAPABILITIES (bit 2), which
-/// enumerates IA32_INTEGRITY_CAPABILITIES and the in-field scan MSRs.
-pub const CORE_CAPABILITIES_HIDDEN: u64 = 1 << 2;
+/// The IA32_CORE_CAPABILITIES bits that enumerate MSRs that the root can't use, so that it doesn't
+/// see them: STLB_QOS (bit 0, the MSRs from 1A8FH on), Remote Action Requests (bit 1),
+/// INTEGRITY_CAPABILITIES (bit 2, IA32_INTEGRITY_CAPABILITIES and the in-field scan MSRs), and
+/// SNOOP_FILTER_QOS (bit 6, its masks). Intel's white paper 341431 names bit 1, which the SDM leaves
+/// reserved. Its MSRs, EDH to F0H, hold physical addresses that the processor reads and writes.
+pub const CORE_CAPABILITIES_HIDDEN: u64 = 0x47;
 
 /// The IA32_MISC_ENABLE bits that the root can't change, since hv depends on them too: ENABLE
 /// MONITOR FSM (bit 18) and Limit CPUID Maxval (bit 22), which change the CPUID results that hv

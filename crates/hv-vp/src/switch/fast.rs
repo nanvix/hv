@@ -7,7 +7,7 @@
 //! (`vps::regs::spec::held`), which are its view in stage A, and over its model in stage B
 //! (`Record::view_b`): the TLFS's result in RAX, or in EDX:EAX outside 64-bit mode, and RIP past
 //! the VMCALL (`lemma_fast_return`). Which status and reps hv returns, those of hv-spec's
-//! `child_call` of the call's registers, is `child::fast::returned_from`'s, not this lemma's.
+//! `child_call` of the call's registers, is `child::spec::call_returned`'s, not this lemma's.
 
 use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
