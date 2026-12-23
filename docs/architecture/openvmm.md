@@ -245,6 +245,10 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   through hv's register calls, so its priority class is all that the TPR holds.
 - INIT and SIPI are APIC work too: on INIT, the VMM resets the VP's registers and keeps it from running; on SIPI, it
   starts the VP in real mode at the start-up page.
+- A VP's APIC timer goes on after a save and a restore: the saved state holds its current count, and the restored
+  timer counts on from there (nanvix/openvmm#206, for #2869). A count of 0 with a nonzero initial count means that a
+  one-shot timer had expired, or that an older OpenVMM saved the snapshot, since it always wrote 0. A one-shot timer
+  then expires as soon as the VP runs, at worst for one interrupt too many, and a periodic one starts a new period.
 
 **Stage B** ([stage B](exits-and-interrupts.md#child-interrupts-stage-b), [vLAPIC](vlapic.md)): the verified
 `hv-vlapic` moves the APIC into hv. `virt_hv` picks stage B for each partition that it creates, whenever hv's
