@@ -8,8 +8,8 @@
 # the root's (COM2), and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a
 # line that says what failed.
 #
-# Beyond child-linux's needs, OpenVMM's hv backend must start the child's second VP, through its
-# user-mode APIC's INIT and SIPI (`openvmm-virt-hv`).
+# Beyond child-linux's needs, hv must start the child's second VP at the INIT and the SIPIs that the
+# first one sends through its APIC, and hold it until then, as OpenVMM's hv backend asks (#2692).
 timeout-secs = 600
 # As in child-linux.
 kvm-timeout-secs = 900
