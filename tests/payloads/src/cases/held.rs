@@ -260,10 +260,16 @@ fn registers(h: &mut Harness, child: u64) {
          AssertInterrupt",
         masked && asserted && holding && held(child) == Some(events(&[HELD, HIGHEST])),
     );
+    // The second register comes first, with zeros, so a call that wrote its registers until one
+    // failed would drop HIGHEST.
+    let refused = [
+        (RegisterName::HELD_EVENTS1, 0, 0),
+        (RegisterName::HELD_EVENTS0, 1, 0),
+    ];
     h.check(
         "a write of one of the first register's reserved bits fails with INVALID_REGISTER_VALUE, \
          and drops nothing",
-        set_held(child, (1, 0)) == Status::INVALID_REGISTER_VALUE
+        set_registers(child, &refused) == Status::INVALID_REGISTER_VALUE
             && held(child) == Some(events(&[HELD, HIGHEST])),
     );
     let dropped = set_held(child, (0, 0)) == Status::SUCCESS;
