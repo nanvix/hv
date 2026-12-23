@@ -2,10 +2,10 @@
 // Licensed under the MIT License.
 
 //! `cargo xtask verify --margins`: how much of its crate's budget each verified function's largest
-//! query takes (docs/verification.md, "Budgets and proof stability"). Verus's report, with `--time
-//! --output-json`, gives each function's resource count over all of its queries. That bounds its
-//! largest query's, which a replay of Verus's SMT log in Z3 gives exactly: Verus asks Z3 for its
-//! statistics, the resource count among them, before and after each query.
+//! query takes (docs/verification.md, "Budgets and proof stability"). Verus asks Z3 for its
+//! statistics, the resource count among them, before and after each query. Its SMT log names each
+//! query's function, and the transcript beside the log holds Z3's answers. Verus's report, with
+//! `--time --output-json`, lists the functions, each with its count over all of its queries.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -20,17 +20,25 @@ use serde_json::Value;
 use crate::workspace::Package;
 
 /// The Verus options that make a crate's run print its report, as JSON, on its standard output,
-/// and log what it sends to Z3 in the directory that follows them.
-const VERUS_OPTIONS: [&str; 5] = ["--time", "--output-json", "--log", "smt", "--log-dir"];
+/// and log what it sends to Z3, and Z3's answers, in the directory that follows them.
+const VERUS_OPTIONS: [&str; 7] = [
+    "--time",
+    "--output-json",
+    "--log",
+    "smt",
+    "--log",
+    "smt-transcript",
+    "--log-dir",
+];
 
 /// Z3's resource count per unit of Verus's `--rlimit` (Verus's `RLIMIT_PER_SECOND_Z3`).
 const COUNT_PER_RLIMIT: f64 = 3_000_000.0;
 
 /// The share of its crate's budget, in %, above which the report lists a function.
-const LISTED: f64 = 70.0;
+pub const LISTED: f64 = 70.0;
 
 /// The share above which a function fails the run, unless its crate's `above-margin` names it.
-const FAILS: f64 = 80.0;
+pub const FAILS: f64 = 80.0;
 
 /// The kinds of the comments before Verus's queries in its SMT log, each `;; <kind> <function>`,
 /// a kind with `-Profile-Rerun` after it when Verus reruns the query to profile it.
@@ -55,16 +63,16 @@ pub struct Share {
     pub issue: Option<u64>,
 }
 
-/// Runs each crate's command under its budget, with its SMT log in `logs`, and replays the queries
-/// of the functions that may be above 70% in Z3 (`z3`). Then prints the report of those that are,
+/// Runs each crate's command under its budget, with its SMT log in `logs`, and writes each
+/// function's share to `save`, if it's given. Then prints the report of the functions above 70%,
 /// under `options` (the Verus options of the run's variant), and fails if a run failed or a
 /// function is above 80%. `whole` is whether the runs verify whole crates.
 pub fn run(
     runs: Vec<(&Package, u64, Command)>,
     logs: &Path,
-    z3: &Path,
     options: &str,
     whole: bool,
+    save: Option<&Path>,
 ) -> Result<()> {
     let mut failures = Vec::new();
     let mut shares = Vec::new();
@@ -106,12 +114,10 @@ pub fn run(
             }
         }
         let percent = |count: u64| 100.0 * count as f64 / (budget as f64 * COUNT_PER_RLIMIT);
-        let listed: BTreeSet<_> = (totals.iter())
-            .filter(|&(_, &total)| percent(total) > LISTED)
-            .map(|(function, _)| function.as_str())
-            .collect();
-        let largest = largest(&log, z3, &listed)?;
+        // Verus makes no log for a crate without queries.
+        let mut largest = BTreeMap::new();
         if log.exists() {
+            largest = self::largest(&log)?;
             fs::remove_dir_all(&log)?;
         }
         shares.extend(totals.iter().map(|(function, &total)| Share {
@@ -121,6 +127,10 @@ pub fn run(
             percent: percent(largest.get(function).copied().unwrap_or(total)),
             issue: package.above_margin.get(function).copied(),
         }));
+    }
+    if let Some(file) = save {
+        let write = || format!("failed to write {}", file.display());
+        fs::write(file, lines(&shares)).with_context(write)?;
     }
     let (mut report, over) = report(&shares, options);
     for failure in &failures {
@@ -160,29 +170,21 @@ pub fn totals(json: &[u8]) -> Result<BTreeMap<String, u64>> {
     Ok(totals)
 }
 
-/// The resource count of the largest query of each of `functions`, from a replay in Z3 (`z3`) of
-/// each SMT log in `log` that holds one of their queries.
-fn largest(log: &Path, z3: &Path, functions: &BTreeSet<&str>) -> Result<BTreeMap<String, u64>> {
+/// The resource count of each function's largest query, from the SMT logs in `log` (`.smt2`) and the
+/// transcript beside each (`.smt_transcript`).
+fn largest(log: &Path) -> Result<BTreeMap<String, u64>> {
     let mut largest = BTreeMap::new();
-    if functions.is_empty() {
-        return Ok(largest);
-    }
     let read = || format!("failed to read {}", log.display());
     for entry in fs::read_dir(log).with_context(read)? {
         let path = entry?.path();
-        let smt = fs::read_to_string(&path).with_context(read)?;
-        if !(smt.lines().filter_map(owner)).any(|function| functions.contains(function)) {
+        if path.extension().is_none_or(|extension| extension != "smt2") {
             continue;
         }
-        let replay = Command::new(z3)
-            .arg("-smt2")
-            .arg(&path)
-            .stderr(Stdio::inherit())
-            .output();
-        let replay = replay.with_context(|| format!("failed to start {}", z3.display()))?;
-        let statistics = statistics(&String::from_utf8_lossy(&replay.stdout));
-        let queries = queries(&smt, &statistics);
-        for (function, count) in queries.with_context(|| format!("replaying {}", path.display()))? {
+        let smt = fs::read_to_string(&path).with_context(read)?;
+        let transcript = path.with_extension("smt_transcript");
+        let transcript = fs::read_to_string(transcript).with_context(read)?;
+        let queries = queries(&smt, &statistics(&transcript));
+        for (function, count) in queries.with_context(|| format!("reading {}", path.display()))? {
             let query = largest.entry(function.to_owned()).or_insert(0);
             *query = count.max(*query);
         }
@@ -209,34 +211,27 @@ const OTHER_INFO: [&str; 6] = [
     ":assertion-stack-levels",
 ];
 
-/// Z3's resource count in each of the statistics reports in `replay`, Z3's output, in order: the
-/// top-level lists whose first item is a keyword, other than the answers in [`OTHER_INFO`]. A report
-/// without `:rlimit-count` counts 0, as Verus counts it.
-fn statistics(replay: &str) -> Vec<u64> {
-    let (mut counts, mut depth, mut start, mut quoted) = (Vec::new(), 0, 0, false);
-    for (i, c) in replay.char_indices() {
-        match c {
-            '"' => quoted = !quoted,
-            '(' if !quoted => {
-                if depth == 0 {
-                    start = i + 1;
-                }
-                depth += 1;
-            }
-            ')' if !quoted && depth > 0 => {
-                depth -= 1;
-                let mut tokens = replay[start..i].split_whitespace().peekable();
-                let first = tokens.peek().copied().unwrap_or_default();
-                if depth == 0 && first.starts_with(':') && !OTHER_INFO.contains(&first) {
-                    let count = tokens.skip_while(|&token| token != ":rlimit-count").nth(1);
-                    counts.push(count.and_then(|count| count.parse().ok()).unwrap_or(0));
-                }
-            }
-            _ => {}
+/// Z3's resource count in each of its statistics reports in `transcript`, Verus's record of what it
+/// sent to Z3 and of each of Z3's answers, in order. A report is an answer whose first item is a
+/// keyword, other than those in [`OTHER_INFO`]. One without `:rlimit-count` counts 0, as Verus
+/// counts it.
+fn statistics(transcript: &str) -> Vec<u64> {
+    let answers = transcript.split(";;;>>> RESPONSE").skip(1);
+    let counts = answers.filter_map(|rest| {
+        let answer = rest.split(";;;<<<").next()?;
+        let mut tokens = (answer.split(['(', ')', ' ', '\n']))
+            .filter(|token| !token.is_empty())
+            .peekable();
+        let first = tokens.peek()?;
+        if !first.starts_with(':') || OTHER_INFO.contains(first) {
+            return None;
         }
-    }
-    counts
+        let count = tokens.skip_while(|&token| token != ":rlimit-count").nth(1);
+        Some(count.and_then(|count| count.parse().ok()).unwrap_or(0))
+    });
+    counts.collect()
 }
+
 /// Each query in `smt`, a Verus SMT log, with its function and its resource count: what Z3 counted
 /// from the last `(get-info :all-statistics)` before the query's `(check-sat)` to the first one
 /// after it. `statistics` holds the count that Z3 reported for each of them, in order.
@@ -247,7 +242,7 @@ fn queries<'a>(smt: &'a str, statistics: &[u64]) -> Result<Vec<(&'a str, u64)>> 
     for line in smt.lines() {
         if let Some(name) = owner(line) {
             function = Some(name);
-        } else if line.trim() == "(get-info :all-statistics)" {
+        } else if line.ends_with("(get-info :all-statistics)") {
             let count = statistic
                 .next()
                 .context("Z3 reported fewer statistics than asked")?;
@@ -255,7 +250,7 @@ fn queries<'a>(smt: &'a str, statistics: &[u64]) -> Result<Vec<(&'a str, u64)>> 
                 queries.push((function, count.saturating_sub(before)));
             }
             last = Some(count);
-        } else if line.trim() == "(check-sat)" {
+        } else if line.ends_with("(check-sat)") {
             open = function.zip(last);
         }
     }
@@ -264,6 +259,13 @@ fn queries<'a>(smt: &'a str, statistics: &[u64]) -> Result<Vec<(&'a str, u64)>> 
         "Z3 reported more statistics than asked"
     );
     Ok(queries)
+}
+
+/// A line for each of `shares`, for [`super::table`]: its crate, its function, and its percent,
+/// between tabs. The percent isn't rounded, so that the table finds what's just above a line.
+pub fn lines(shares: &[Share]) -> String {
+    let line = |s: &Share| format!("{}\t{}\t{}\n", s.krate, s.function, s.percent);
+    shares.iter().map(line).collect()
 }
 
 /// The Markdown report of the functions in `shares` above 70% of their crate's budget under the

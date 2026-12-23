@@ -8,12 +8,12 @@
 //! policy whose specification drifts from the document fails here:
 //! - CPUID: the CPU's own results, minus VMX, SMX, the hypervisor bit, and the other features that
 //!   hv hides, AMD's among them, with INVPCID, WAITPKG, RDPID, and RDTSCP unless the backend
-//!   enables them, MONITOR where its exits are forced, CET where the backend hides it, and the
-//!   TSC-deadline timer and TSC_ADJUST where the MSR policy denies their MSRs; the
-//!   hypervisor range, the hidden features' own leaves, and the hidden XSAVE states' subleaves
-//!   read as zero; XCR0 and IA32_XSS offer the allowlisted states only; IA32_ARCH_CAPABILITIES is
-//!   enumerated; OSXSAVE and OSPKE follow the root's CR4; and the topology leaves count the root's
-//!   processors where a count is configured;
+//!   enables them, MONITOR where its exits are forced, CET where the backend hides it, the
+//!   TSC-deadline timer and TSC_ADJUST where the MSR policy denies their MSRs, and RDSEED where a
+//!   CPU's may return a number that isn't random; the hypervisor range, the hidden features' own
+//!   leaves, and the hidden XSAVE states' subleaves read as zero; XCR0 and IA32_XSS offer the
+//!   allowlisted states only; IA32_ARCH_CAPABILITIES is enumerated; OSXSAVE and OSPKE follow the
+//!   root's CR4; and the topology leaves count the root's processors where a count is configured;
 //! - CR0 and CR4: the root runs with its CR0 with NE set, and with its CR4 with VMXE set and SMXE,
 //!   UINTR, and FRED clear, and reads back the CR4 that it loaded, with hv's bits clear;
 //! - GETSEC, the VMX instructions, MONITOR, and MWAIT raise #UD, INVD runs as WBINVD, HLT halts
@@ -104,6 +104,8 @@ const XSS_CET: u32 = mask(&[11, 12]);
 /// the MSR policy denies their MSRs, as AMD's table does.
 const TSC_DEADLINE: u32 = 1 << 24;
 const TSC_ADJUST: u32 = 1 << 1;
+/// RDSEED (07H.0:EBX), which the view hides where a CPU's may return a number that isn't random.
+const RDSEED: u32 = 1 << 18;
 /// The leaves of hidden features, which read as zero: DCA's, RDT's, SGX's, Processor Trace's,
 /// PCONFIG's, the architectural LBRs', HRESET's, SVM's, IBS's, LWP's, memory encryption's three,
 /// and QoS's extensions'.
@@ -214,6 +216,7 @@ pub(crate) struct Config {
     pub(crate) user_wait: bool,
     pub(crate) hide_cet: bool,
     pub(crate) hide_tsc_msrs: bool,
+    pub(crate) hide_rdseed: bool,
     pub(crate) topology: [u16; 6],
     pub(crate) ext_topology: [u16; 4],
 }
@@ -228,6 +231,7 @@ impl Config {
             user_wait: self.user_wait,
             hide_cet: self.hide_cet,
             hide_tsc_msrs: self.hide_tsc_msrs,
+            hide_rdseed: self.hide_rdseed,
             topology: self.topology,
             ext_topology: self.ext_topology,
         }
@@ -363,8 +367,10 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
         (7, 0) => {
             let ecx =
                 LEAF7_ECX | unless(c.user_wait, WAITPKG) | unless(c.rdtscp, RDPID) | cet(CET_SS);
+            let rdseed = if c.hide_rdseed { RDSEED } else { 0 };
+            let ebx = LEAF7_EBX | unless(c.invpcid, INVPCID) | tsc(TSC_ADJUST) | rdseed;
             Regs {
-                ebx: native.ebx & !(LEAF7_EBX | unless(c.invpcid, INVPCID) | tsc(TSC_ADJUST)),
+                ebx: native.ebx & !ebx,
                 ecx: reflect(native.ecx & !ecx, OSPKE, cr4 & CR4_PKE != 0),
                 edx: (native.edx & !(LEAF7_EDX | cet(CET_IBT))) | ARCH_CAPABILITIES,
                 ..native

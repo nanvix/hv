@@ -110,7 +110,7 @@ use crate::switch::IA32_SPEC_CTRL;
 #[cfg(verus_keep_ghost)]
 use crate::switch::exited::reports;
 #[cfg(verus_keep_ghost)]
-use crate::switch::halt::{lemma_halt_b, model_halt, waiting};
+use crate::switch::halt::{lemma_decided, model_halt, waiting};
 #[cfg(verus_keep_ghost)]
 use crate::switch::inject::lemma_record_agrees;
 #[cfg(verus_keep_ghost)]
@@ -340,7 +340,9 @@ pub struct Decided<B> {
 
 impl<B: ControlBlock> Decided<B> {
     /// The decision is hv-spec's `exit::halt_decision` of the VP's model (`Record::view_b`), in
-    /// that activity and with that request (`switch::halt::lemma_halt_b`).
+    /// that activity and with that request (`switch::halt::lemma_decided`). It's opaque, so that
+    /// the holds that decide pass it on without unfolding the VP's model.
+    #[verifier::opaque]
     pub open spec fn ok(self) -> bool {
         model_halt(self.decision) == hv_spec::exit::halt_decision(
             hv_spec::state::Vp {
@@ -370,6 +372,8 @@ impl<B: ControlBlock> Latched<B> {
     /// record's model with that side and that PIC vector (`Record::view_b`), with any request for
     /// the interrupt window, the VP that its INIT and then its SIPI leave (`init_applied`,
     /// `sipi_applied`) has the latched record's model with the applied side, with that request.
+    /// It's opaque, as `Decided::ok` is.
+    #[verifier::opaque]
     pub open spec fn ok(self) -> bool {
         forall|s: hv_spec::state::State, v: hv_spec::prim::VpRef|
             #![trigger hv_spec::hypercall::vp::init_applied(s, v)]
@@ -3015,8 +3019,9 @@ pub(crate) fn halt<B: ControlBlock, H: Host<B>>(
                 let before = entries.1.value()->Some_0;
                 let (read, activity) = (pended(before, nmi), asleep(before, halting));
                 assert(w == waiting(*rec, window));
-                lemma_halt_b(*rec, read, activity, pic, window);
-                host.decided(Decided { rec: *rec, apic: read, activity, pic, window, decision: d });
+                let decided = Decided { rec: *rec, apic: read, activity, pic, window, decision: d };
+                lemma_decided(decided);
+                host.decided(decided);
             }
             stop_of(d)
         },
