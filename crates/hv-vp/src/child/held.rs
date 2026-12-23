@@ -26,7 +26,7 @@ verus! {
 /// formed (`ApicBus::wf`), for the holds of the VP's APIC side and the ICR sends of the dispatch
 /// and of the run that it starts. They take from it only the held slot's side (`local`), with the
 /// seal that the dispatch took from its claim, unsealed (`seal`), the VP's index (`vp`), its stale
-/// mark (`take_stale`), its remote TLB flushes (`flush`, `finish_flush`), and sends within the
+/// mark (`take_stale`, `is_stale`), its flushes (`flush`, `finish_flush`), and sends within the
 /// bus's partition (`send_ipi`), with no proof of their own that it's well formed, and never the
 /// bus itself, whose fields are private: so verified code can't point them at another slot's side,
 /// or another partition. It borrows the claim's seal, the side's only one, rather than the claim,
@@ -133,6 +133,14 @@ impl<'b, 'a, R, M: Records<R>, K: Kick> HeldBus<'b, 'a, R, M, K> {
             use_type_invariant(self);
         }
         self.bus.take_stale()
+    }
+
+    /// Whether the bus's VP has a stale mark (`Directory::is_stale`), which stays.
+    pub fn is_stale(&self) -> bool {
+        proof {
+            use_type_invariant(self);
+        }
+        self.bus.is_stale()
     }
 
     /// Flushes the VPs of `targets` in the bus's partition, for the bus's VP (`Directory::flush`):

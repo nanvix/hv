@@ -171,7 +171,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
 | Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the guest-linear address where the backend reports it, and the instruction bytes once hv fetches them); in stage B, hv takes back a fault at the VP's APIC page while its vLAPIC is in xAPIC mode, and the vLAPIC serves an aligned 4-byte MOV ([vLAPIC](vlapic.md#the-assists-in-order)) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
-| NMIs | hv's mailbox work, or re-injection into the root | return to the root |
+| NMIs | hv's mailbox work, or re-injection into the root | hv's mailbox work, then the VP again, unless the root's NMI, INIT or SIPI or another VP's TLB flush waits ([kicks](vlapic.md#ipis-and-kicks)): then return to the root |
 | Gated entries | hv's mailbox work | return to the root |
 | The hypercall instruction | hv's dispatcher (#UD from root user mode) | the VMM (Hyper-V hypercalls), but #UD from hv for one that the TLFS refuses while hv keeps the partition's hypercall page ([enlightenments](enlightenments.md#the-opt-in)) |
 | Interrupt and NMI windows that hv asked for, the guest timer | inject what waits | inject what waits |
@@ -184,9 +184,9 @@ delivery that the exit interrupted. hv routes it by partition:
 Two rules bound how long a child can keep a CPU in hv, with its interrupts off (owner decision, 2026-12-02). After hv
 reflects an exception whose exit interrupted another event's delivery, as every exit of an exception-delivery loop does
 (CVE-2015-5307, CVE-2015-8104), it returns the CPU to the root instead of entering the child again, and injects the
-exception at the next dispatch. And after 64 exits of a child in a row that it handled itself, it returns the CPU to
-the root as well. Either way, DispatchVp returns as it does for a physical interrupt, and the root dispatches the VP
-again.
+exception at the next dispatch. And after 64 exits of a child in a row that it handled itself, a kick's NMI among
+them, it returns the CPU to the root as well. Either way, DispatchVp returns as it does for a physical interrupt, and
+the root dispatches the VP again.
 
 ```mermaid
 flowchart LR
@@ -195,10 +195,12 @@ flowchart LR
     C -- "yes" --> E["enter, run until an exit"]
     E --> X{"route the exit"}
     X -- "handle" --> H["serve it from the VP's state and policy"]
-    X -- "deliver, drop" --> L{"a child's 64th exit in a row<br/>that hv handled?"}
+    X -- "deliver, drop, a child's NMI" --> L{"a child's 64th exit in a row<br/>that hv handled?"}
     H -- "otherwise" --> L
     H -- "a child's exception that<br/>cut a delivery short" --> Y["return to the root, which<br/>dispatches the VP again"]
-    L -- "no" --> P
+    L -- "no" --> W{"at a child: does the root's NMI, INIT<br/>or SIPI, or another VP's flush, wait?"}
+    W -- "no" --> P
+    W -- "yes" --> Y
     L -- "yes" --> Y
     X -- "to the root" --> T["return to the root VP with the exit message"]
     X -- "root's NMI, hypercall" --> N["mailbox work, or the dispatcher"]

@@ -92,23 +92,34 @@ sequenceDiagram
 
 ## Ending a dispatch
 
-hv returns the CPU to the root when an exit needs the VMM or a physical interrupt arrives. An NMI ends a dispatch
-too: hv serves the cross-CPU requests that its kicks carry, and an NMI that no request explains becomes a pending
-virtual NMI of the root, which takes it when hv enters it again. So does a kick that arrives just before an entry:
-hv's entry gate holds the entry back, and hv returns without having run the child. hv also returns in two more
-cases, so that a child can never keep a physical CPU in hv:
+hv returns the CPU to the root when an exit needs the VMM or a physical interrupt arrives. An NMI doesn't end a
+dispatch by itself: hv serves the cross-CPU requests that its kicks carry, and enters the child again, unless one of
+these is waiting:
+- **something that hv owes the root on that CPU:** an NMI that no request explains, which becomes a pending virtual
+  NMI of the root, or an INIT or a SIPI for the CPU's root vCPU. The root takes it when hv enters it again;
+- **another VP's TLB flush,** which waits until this VP has left its run;
+- **an INIT or a SIPI for the VP itself,** which its next dispatch applies;
+- **a deadline of the VP's timer that `hvdrv`'s timer would miss,** as after a new TSC offset, so that `hvdrv` arms its
+  timer again.
+
+hv looks for the first two before it plans each entry, once it has opened the CPU's entry gate if it was closed, and
+finds the other two as it plans. Whoever has something for the VP or for the root there closes that gate before the
+kick ([kicks](vlapic.md#ipis-and-kicks)). If that happens between the plan and the entry, the closed gate holds the
+entry back, and hv returns without having run the child again. An unmap's kick closes no gate, since hv's NMI handler
+does its work. hv also returns in two more cases, so that a child can never keep a physical CPU in hv:
 - **After it reflects an exception whose exit interrupted the delivery of another event**, as the exit's
   IDT-vectoring information reports. hv combines the two as the processor would
   ([exits](exits-and-interrupts.md#exit-routing)), leaves the result pending, and returns instead of re-entering the
   child. An exception during a double fault's delivery combines into a triple fault, which goes to the VMM like any
   other. A loop in which each delivery raises the next #AC or #DB (CVE-2015-5307, CVE-2015-8104) thus returns to
   the root at every turn, where Linux takes its pending interrupts and can reschedule.
-- **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth.
+- **After 64 exits in a row that it handled itself**, whatever they were, as defense in depth. A kick's NMI is one of
+  them, so kicks without end can't keep a CPU in hv either.
 
 Either way, hv returns with the child's state exactly as it would have re-entered it, so any event that hv was
 about to inject, such as a reflected exception, stays pending, and the next dispatch continues from there. The same
-holds after an NMI or a held-back entry. `DispatchVp` reports all of these returns as `interrupted`, as after a
-physical interrupt, since they carry nothing for the VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop
+holds for the returns above. `DispatchVp` reports all of these returns as `interrupted`, as after a physical
+interrupt, since they carry nothing for the VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop
 dispatches the VP again once it has taken any pending interrupt and checked for signals and rescheduling. The
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
 debug trap, is reflected, and hv re-enters the child at once. A native INIT doesn't end a dispatch either: hv drops

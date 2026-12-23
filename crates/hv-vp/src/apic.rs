@@ -21,8 +21,9 @@
 //!   only then reads the slot's word (`Slot::deliver`), then closes the gate of the CPU that the
 //!   word names and kicks that CPU. So a write that a plan missed comes after the plan's hold, and
 //!   its sender finds the dispatch's CPU in the word: the closed gate holds the entry back, or the
-//!   kick's NMI ends the run in the guest, and the next dispatch plans again. The DispatchVp glue's
-//!   row in docs/TRUSTED.md states what this needs of the glue.
+//!   kick's NMI makes the guest exit, and the run plans again, or ends, and the next dispatch does.
+//!   The run opens a closed gate only before a plan (`child::run`), which then finds what the kick
+//!   came for. The DispatchVp glue's row in docs/TRUSTED.md states what this needs of the glue.
 //! - The partition table's lock comes before it, never after: AssertInterrupt holds the table's
 //!   lock, and the runs of DispatchVp and of an IPI's sender hold neither.
 //! - No CPU holds two VPs' locks at once: after the ICR write releases the sender's, the send

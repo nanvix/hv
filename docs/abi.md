@@ -592,7 +592,9 @@ no kick call.
   no one-shot or periodic mode yet: its initial count, current count, and divide configuration read 0, and writes to
   them are ignored, but an x2APIC `WRMSR` to the read-only current count raises #GP, as on a processor.
 - **IPIs, INIT, and SIPI.** The vLAPIC resolves a child's IPIs among its partition's VPs.
-  - A receiver that runs on another CPU is kicked, and its dispatch ends `interrupted`.
+  - A receiver that runs on another CPU takes an interrupt in the dispatch that it's in, once it can, or in a later
+    one if that dispatch ends first. An INIT or a SIPI ends that dispatch as `interrupted`, unless something else ends
+    it first, and applies in the next one.
   - A halted receiver, or one that waits for a SIPI, joins the sender's wake set: the sender's dispatch ends
     `interrupted` at once, so that a sender that spins until the receiver answers doesn't keep it asleep, and the run
     page's wake set names the VPs that `hvdrv` wakes. If the final XSAVE check shuts down the sender after delivery,

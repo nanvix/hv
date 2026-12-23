@@ -23,11 +23,13 @@
 //! until the vCPU can take it, and an NMI or external interrupt that a delivery going first
 //! displaces is owed again (`keep`, `first`).
 //!
-//! Each CPU has a gate, which keeps its entries from running the root vCPU while hv has work for
-//! it: an INIT or SIPI latched for the vCPU, or an NMI that the root is owed. Whoever brings the
-//! work closes the gate after it, and the run loop opens the gate, with a full fence, before it
-//! takes the work. The entry checks the gate last, in a window that hv's NMI handler restarts, so
-//! no work that arrives before the entry waits for the vCPU's next exit (`hv_vp::signal::window`).
+//! Each CPU has a gate, which keeps its entries from running a guest, the root vCPU or a child's
+//! VP, while hv has work for the vCPU: an INIT or SIPI latched for it, or an NMI that the root is
+//! owed. Whoever brings the work closes the gate after it, and the run loop opens the gate, with a
+//! full fence, before it takes the work. The entry checks the gate last, in a window that hv's NMI
+//! handler restarts, so no work that arrives before the entry waits for the vCPU's next exit
+//! (`hv_vp::signal::window`). The kicks for a child's VP close the gate too (`smp::VpKicks`), so
+//! the VP's run opens it itself, and leaves any work that it then finds to the loop (`reopen`).
 
 mod ept;
 pub mod fetch;
@@ -282,10 +284,26 @@ fn shared<K: RootBackend>() -> Option<Record<K::Filter>> {
     unsafe { *shared.record.get() }
 }
 
-/// Closes `cpu`'s guest-entry gate. The root loop opens it before taking its pending work; a
-/// child dispatch on the same processor never opens it and returns interrupted at a gated entry.
+/// Closes `cpu`'s guest-entry gate, once what the CPU must not miss is in place. The root loop
+/// opens it before it takes its pending work, and a child's run before it plans an entry
+/// (`reopen`).
 pub fn recall(cpu: &PerCpu) {
     GATES[cpu.index as usize].store(1, Ordering::Release);
+}
+
+/// Opens the gate of `cpu`, which runs this in a child's dispatch, if it's closed, and returns
+/// whether the child's VP may then enter: hv owes the root's vCPU there neither an NMI nor an INIT
+/// or a SIPI. It takes none, so the run ends if there's one, and the root loop takes it. The swap
+/// opens the gate before this looks, so work that comes later closes the gate again. An open gate
+/// needs no look: whoever brings work closes the gate after it, and only this and the root loop
+/// open it, and look for work each time.
+pub fn reopen(cpu: &PerCpu) -> bool {
+    let index = cpu.index as usize;
+    if GATES[index].load(Ordering::SeqCst) == 0 {
+        return true;
+    }
+    GATES[index].swap(0, Ordering::SeqCst);
+    sipi::latch(cpu).is_empty() && !NMIS[index].load(Ordering::SeqCst)
 }
 
 /// Owes the root vCPU of `cpu`, which runs this, an NMI: one that hv took on the CPU and that no

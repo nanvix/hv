@@ -7,10 +7,23 @@
 //! hv plans each entry's events, checks the control block against the entry checks, enters the
 //! child, and handles the exits that it handles itself, reflecting the exceptions that it
 //! intercepts, until an exit needs the VMM or hv returns the CPU to the root on its own: at a
-//! physical interrupt or an NMI, when its entry gate held the entry back, after it reflects an
-//! exception whose exit interrupted another delivery, and after `HANDLED_LIMIT` exits in a row
-//! that it handled itself. So a run ends within `HANDLED_LIMIT` entries, whatever the child does.
-//! A machine check stops hv instead (`Stop::MachineCheck`).
+//! physical interrupt, when a kick came for something that the run can't serve (below), when its
+//! entry gate held the entry back, after it reflects an exception whose exit interrupted another
+//! delivery, and after `HANDLED_LIMIT` exits in a row that it handled itself, a kick's NMI among
+//! them. So a run ends within `HANDLED_LIMIT` entries, whatever the child does and whoever kicks
+//! its CPU. A machine check stops hv instead (`Stop::MachineCheck`).
+//!
+//! A kick doesn't end a run by itself. hv's NMI handler does the work of a shootdown's kick and of
+//! the watchdog's (`Host::nmi`). Anything else that a kick comes for, such as an interrupt for the
+//! VP, waits for the run, and its sender closes the CPU's entry gate before it kicks. So before
+//! each plan, the run opens the gate if it's closed, and only then looks for what ends it: an NMI,
+//! an INIT or a SIPI that hv owes the root's vCPU (`Host::reopen`), and the mark of another VP's
+//! TLB flush (`HeldBus::is_stale`). The plan finds the rest. Whatever comes later closes the gate
+//! again, which the entry checks last. `signal::window` proves this order for what hv owes the
+//! root. The first plan's opening matters too: a dispatch names its CPU in the VP's slot well
+//! before it plans, and without it, a kick that comes meanwhile would hold back an entry that has
+//! what it came for.
+//!
 //! Every event that hv was about to deliver stays pending across the return: a delivery to redo in
 //! the record, or an asserted event in the host's set. The VMM gets the windows that it asked
 //! for, once hv's own events are in, and never sees a nested fault that the partition's tables no
@@ -888,11 +901,12 @@ pub proof fn yielded_a<B: ControlBlock>(late: Late<B>)
 {
 }
 
-/// Right before a VP's run returns the CPU to the root before it planned an entry, for the proofs
-/// (T7): the record `rec` and the run page's PIC vector `pic` are the ones that the run's iteration
-/// started with (`start`, `left`), as the run's start or the last exit's handling left them, PIC
-/// mark included, which is hv-spec's `Exit::Yield` from there (`switch::unplanned`). Like
-/// `yielded`, it only requires, and it does nothing.
+/// Right before a VP's run returns the CPU to the root before it planned an entry, or at the limit
+/// of handled exits (`HANDLED_LIMIT`), for the proofs (T7): the record `rec` and the run page's PIC
+/// vector `pic` are the ones that the run's iteration started with, or would have (`start`,
+/// `left`), as the run's start or the last exit's handling left them, PIC mark included, which is
+/// hv-spec's `Exit::Yield` from there (`switch::unplanned`). Like `yielded`, it only requires, and
+/// it does nothing.
 pub proof fn unplanned<B>(start: Record<B>, rec: Record<B>, left: Option<u8>, pic: Option<u8>)
     requires
         rec == start,
@@ -945,11 +959,19 @@ fn requeue<B: ControlBlock>(
 /// completes, and no triple fault or unsupported exit, which shut the VP down. A stage B VP's
 /// access to its xAPIC page is one too, since `d` returns it to the root, but hv may take it back
 /// (`page::page_exit`): hv completes the MOV, or has the VP make it again. If the run then returns,
-/// for a receiver that the access woke, an EOI that the vLAPIC broadcast, or the limit of handled
-/// exits, `finish_exit` states no `exited` there.
+/// for a receiver that the access woke, or an EOI that the vLAPIC broadcast, `finish_exit` states
+/// no `exited` there. Nor does it after a nested fault that the tables no longer cause, from which
+/// the run goes on (`went_on`).
 pub open spec fn forwarded(d: Disposition, e: Exit) -> bool {
     &&& d is ToRoot
     &&& !(e is Hlt || e is TripleFault || e is Unsupported)
+}
+
+/// hv handles an exit that disposition `d` routes without changing the VP's state but its delivery
+/// to redo (`keep`), and the run goes on: hv serves an NMI (`Host::nmi`), plans its own events
+/// again after one of its windows, or drops an INIT.
+pub open spec fn passed(d: Disposition) -> bool {
+    d is Nmi || d is Deliver || d is Drop
 }
 
 /// What a VP's run left of the VP when it returned the CPU to the root after an exit that it
@@ -999,9 +1021,20 @@ pub proof fn exited<B: ControlBlock>(exited: Exited<B>)
 {
 }
 
-/// `handle_exit` forwarded an exit (`forwarded`): it changed only the record's delivery to redo,
-/// from `ran` to `rec` (`spec_keep`). Opaque, so that `finish_exit`'s query doesn't reason about
-/// records' fields (#2602).
+/// Right before the run goes on after an exit that changed nothing of the VP's state but its
+/// delivery to redo, for the proofs (T7): hv only served the exit (`passed`), or it was a nested
+/// fault that the tables no longer cause. The run left the VP as `exited` says (`Exited::ok`), so
+/// the record holds the VP as the exit left it. Like `exited`, it only requires, and it does
+/// nothing.
+pub proof fn went_on<B>(exited: Exited<B>)
+    requires
+        exited.ok(),
+{
+}
+
+/// `handle_exit` forwarded an exit (`forwarded`), or only served it (`passed`): it changed only the
+/// record's delivery to redo, from `ran` to `rec` (`spec_keep`). Opaque, so that `finish_exit`'s
+/// query doesn't reason about records' fields (#2602).
 #[verifier::opaque]
 pub open spec fn redone<B>(
     ran: Record<B>,
@@ -1012,8 +1045,8 @@ pub open spec fn redone<B>(
     rec == Record { redo: spec_keep(info.interrupted, held), ..ran }
 }
 
-/// A record that `handle_exit` forwarded an exit with (`redone`), and that the run then gave only a
-/// new PIC mark, is the one that `exited` requires.
+/// A record that `handle_exit` forwarded or served an exit with (`redone`), and that the run then
+/// gave only a new PIC mark, is the one that `exited` and `went_on` require.
 proof fn lemma_redone<B>(
     ran: Record<B>,
     handled_rec: Record<B>,
@@ -1500,6 +1533,14 @@ impl<'a, R, M: Records<R>, K: Kick> ApicBus<'a, R, M, K> {
         self.directory.take_stale(self.partition, self.vp as u64)
     }
 
+    /// Whether the sender has a stale mark, which stays (`HeldBus::is_stale`).
+    fn is_stale(&self) -> bool
+        requires
+            self.wf(),
+    {
+        self.directory.is_stale(self.partition, self.vp as u64)
+    }
+
     /// Flushes the VPs of `targets` in the sender's partition, for the sender (`HeldBus::flush`).
     fn flush(&self, targets: &[u64; VP_WORDS])
         requires
@@ -1751,6 +1792,13 @@ pub trait Host<B: ControlBlock>: RawReader {
     /// After an NMI exit, serves hv's cross-CPU requests, and pends an NMI that no request explains
     /// for the root.
     fn nmi(&mut self);
+
+    /// Before each plan, opens the CPU's entry gate if a kick closed it, and then looks whether hv
+    /// owes the root anything on this CPU: an NMI, or an INIT or a SIPI for its vCPU
+    /// (`signal::window`'s `Clear` and `Look`). True if it owes nothing, so that the VP may enter.
+    /// Otherwise the run ends, and the root's run loop takes what it's owed. A wrong answer would
+    /// only make the root wait, so no theorem needs one.
+    fn reopen(&mut self) -> bool;
 
     /// The partition's MSR policy covers `msr`: hv handles its accesses, rather than the VMM. Only
     /// an MSR that a policy can hold is covered (`spec::handleable`).
@@ -3963,6 +4011,13 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
         ),
         bus.of_side(final(last)@),
         forwarded(disposition, info.exit) ==> redone(*old(rec), *final(rec), info, held),
+        // `passed`, written out: with the function, this query takes up to twice as much.
+        disposition is Nmi || disposition is Deliver || disposition is Drop ==> redone(
+            *old(rec),
+            *final(rec),
+            info,
+            held,
+        ),
         shuts(disposition, info.exit) ==> shut_off(*old(rec), *final(rec), info, held),
         serves_itself(old(rec).apic, disposition, info.exit) && (r is None || r == Some(
             (Stop::Interrupted, true),
@@ -4073,12 +4128,14 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
     } else {
         rec.redo = keep(host, bus, rec.apic, carried, info.interrupted, held, last);
         match disposition {
+            // If a kick sent the NMI, what it came for was there first. So the run finds it before
+            // its next entry, as it does an NMI that hv then owes the root (`run`).
+            Disposition::Nmi => {
+                host.nmi();
+                None
+            },
             Disposition::ToRoot => match info.exit {
                 Exit::ExternalInterrupt => Some((Stop::Interrupted, false)),
-                Exit::Nmi => {
-                    host.nmi();
-                    Some((Stop::Interrupted, false))
-                },
                 Exit::NestedFault { gpa, access, reserved, .. } => {
                     if reserved && host.malformed(gpa) {
                         Some((Stop::Reset, false))
@@ -4132,10 +4189,10 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
 /// `page::page_exit` does, with its result, and then settles the run's PIC vectors `pic`, as the
 /// entry's plan left them (`pic_from`, which `entry` witnesses), which it returns: a vector that
 /// the handling displaced goes back to the run page (`Pic::handled`), and the record's PIC mark
-/// follows. If the run then returns the CPU to the root after an exit that it forwards, it states
-/// what the run left of the VP, for the proofs (`exited`). Its own function, so that `run`'s loop,
-/// whose proof it made too costly, doesn't see what a forwarded exit leaves of the record
-/// (`redone`).
+/// follows. If the run then returns the CPU to the root after an exit that it forwards, or goes on
+/// after one that it only served, it states what the run left of the VP, for the proofs (`exited`,
+/// `went_on`). Its own function, so that `run`'s loop, whose proof it made too costly, doesn't see
+/// what such an exit leaves of the record (`redone`).
 #[allow(clippy::too_many_arguments, reason = "`handle_exit`'s, with the run's PIC vectors")]
 #[verifier::spinoff_prover]
 fn finish_exit<P: Processor, H: Host<P::Block>>(
@@ -4228,6 +4285,10 @@ fn finish_exit<P: Processor, H: Host<P::Block>>(
         ))) {
             lemma_redone(ran, handled, *rec, info, held);
             exited(Exited { ran, rec: *rec, info, held });
+        }
+        if passed(disposition) || (forwarded(disposition, info.exit) && forwards && r is None) {
+            lemma_redone(ran, handled, *rec, info, held);
+            went_on(Exited { ran, rec: *rec, info, held });
         }
         if shuts(disposition, info.exit) && r is Some {
             lemma_shut_off(ran, handled, *rec, info, held);
@@ -4498,7 +4559,8 @@ fn covers<B: ControlBlock, H: Host<B>>(host: &H, apic: bool, exit: Exit) -> (r: 
 
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, whether
-/// an entry ran the VP at all, which a closing partition, a block that fails the entry checks, a VP
+/// an entry ran the VP at all, which something that hv owes the root on this CPU, the mark of
+/// another VP's TLB flush, a partition that's closing, a block that fails the entry checks, a VP
 /// that can't be entered, a stage B VP's timer deadline that hvdrv's timer would miss, or a first
 /// entry that's gated or that a machine check fails prevents, and which of a stage B VP's PIC
 /// vectors its run page holds as the run ends. `pic` is the one that the run page holds as the run
@@ -4595,6 +4657,16 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // What the iteration starts from, which a return before the plan leaves (`unplanned`).
         let ghost start = *rec;
         let ghost left = pic.left;
+        // A kick may have closed the CPU's gate, at the last exit or while the dispatch prepared
+        // the run. The run opens it before it looks for what ends it, and before the plan, which
+        // finds the rest. A VP that another VP's TLB flush marked leaves its run, which the flush
+        // waits for, and drops its translations at its next dispatch, which takes the mark.
+        if !host.reopen() || bus.is_stale() {
+            proof {
+                unplanned(start, *rec, left, pic.left);
+            }
+            return (Stop::Interrupted, handled, entered, pic.left, None);
+        }
         let root = rec.block.nested_root();
         if !host.refresh(root, Ghost(rec.block)) {
             proof {
@@ -4754,6 +4826,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         }
         handled += 1;
         if handled == HANDLED_LIMIT {
+            proof {
+                unplanned(*rec, *rec, pic.left, pic.left);
+            }
             return (Stop::Interrupted, handled, true, pic.left, None);
         }
     }

@@ -29,9 +29,9 @@ impl CallCode {
     /// whatever the VP's state; asserting an event that is already pending changes nothing. If
     /// the VP is running, the event waits for its next entry. In a stage B partition, a fixed
     /// interrupt goes into the VP's local APIC, edge-triggered, which drops it while
-    /// software-disabled, and hv kicks a running VP to end its run. Fails with
-    /// `INVALID_PARAMETER` (reserved bits, an unknown type, a fixed vector below 16 or above 255,
-    /// or an NMI with a vector), `INVALID_PARTITION_ID` (not a child), or `INVALID_VP_INDEX`.
+    /// software-disabled, and hv kicks a running VP, so that its next entry comes at once. Fails
+    /// with `INVALID_PARAMETER` (reserved bits, an unknown type, a fixed vector below 16 or above
+    /// 255, or an NMI with a vector), `INVALID_PARTITION_ID` (not a child), or `INVALID_VP_INDEX`.
     pub const ASSERT_INTERRUPT: Self = Self(0x0302);
     /// [`AssertVirtualInterruptInput`] to a [`WakeSet`](super::vp::WakeSet), in a stage B
     /// partition: the interrupt that an IOAPIC route or an MSI delivers, as TLFS

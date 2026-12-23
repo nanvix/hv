@@ -16,7 +16,9 @@ flowchart TD
     K -- "preemption timer, a window hv opened" --> W["hv's timer and event delivery"]
     K -- "external interrupt" --> RT["return to the root, with the interrupt still pending"]
     K -- "NMI" --> NM["hv serves the cross-CPU requests that its kicks carry; an NMI that none<br/>explains becomes a virtual NMI pending for the root"]
-    NM --> RN["return to the root"]
+    NM --> OW{"Does hv owe the root an NMI,<br/>an INIT or a SIPI, or does<br/>another VP's flush wait?"}
+    OW -- "yes" --> RN["return to the root"]
+    OW -- "no" --> RES
     K -- "port I/O, MMIO to an unmapped GPA, an access that<br/>a page's rights deny, an MSR that neither the policy<br/>nor a stage B vLAPIC covers, any other VMCALL, HLT,<br/>a window the VMM asked for" --> FW["exit message in the run page"]
     K -- "triple fault" --> TF["reported to the VMM"]
     K -- "EPT misconfiguration, or a nested page fault on<br/>a reserved bit that hv's own NPT sets" --> RS["platform reset: hv's own tables are wrong,<br/>which the proofs rule out"]

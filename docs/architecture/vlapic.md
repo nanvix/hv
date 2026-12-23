@@ -358,7 +358,7 @@ is always there for its dispatch: FinalizePartition puts it in before the VP can
 takes it out only once the VP is gone. Were it missing, the run would end **interrupted** with nothing changed, as it
 does for a VP that isn't active, since hv plans a halted VP's entry only once it decided that the VP wakes
 ([below](#halts-and-wakes)), and for one with a latched INIT or SIPI, which its next dispatch applies
-([below](#init-and-sipi)). So no VP runs on past a latch, not even one that it sent itself, which no kick ends.
+([below](#init-and-sipi)). So no VP runs on past a latch, not even one that it sent itself, for which hv kicks no CPU.
 
 **Where the vLAPIC lives.** A stage B VP's vLAPIC, its activity, its pending NMI, and its latched INIT and SIPI are in
 one place at a time. CreateVp puts them in the VP's record, which hv's partition calls own during the partition's
@@ -461,8 +461,9 @@ decides before the switch and rewrites the register page from the VP's record.
   the APIC side under its lock. Verus proves the mask passed to the host names exactly the CPUs so observed with
   a stage B APIC side. This is not a simultaneous snapshot: a VP can park after the word is read. A VP that
   starts running after its slot was scanned reads the new offset before entry. After releasing the partition
-  table's lock, hv closes each named CPU's entry gate and kicks it. `hvdrv` covers halts: after any successful
-  TSC register write, it wakes the partition's sleepers.
+  table's lock, hv closes each named CPU's entry gate and kicks it. The run there plans again with the new offset, and
+  ends if `hvdrv`'s timer would now fire too late (above). `hvdrv` covers halts: after any successful TSC register
+  write, it wakes the partition's sleepers.
 - **No timer of hv's own.** hv never touches the root's LAPIC timer, which the root's kernel keeps in whatever mode
   the processor offers. This is KVM's path where it has no preemption timer.
 - **Later, the VMX preemption timer.** Where the CPU has it, hv may arm it at the deadline to spare those returns.
@@ -492,22 +493,30 @@ receivers alone leaves the sender running.
 - **Ordering.** The sender sets the receiver's IRR, under the receiver's vLAPIC lock, and reads where the receiver
   runs only once it released the lock. The receiver's dispatch names its CPU in the VP's slot before it plans from the
   IRR, and its entry checks the CPU's gate after the plan. So either the receiver's plan has the vector, or the sender
-  finds the receiver's CPU and kicks it, and the gate or the NMI exit ends the run, as KVM orders a vCPU's mode
-  against its kicks. A halted VP decides to halt under its own vLAPIC lock, so a sender either finds the vector taken
-  or the VP halted. A sender never waits for a kicked CPU, so kicks add no wait to the vLAPIC locks or to hv's lock.
+  finds the receiver's CPU and kicks it: the gate holds the entry back, or the NMI makes the VP exit, and hv plans
+  again, as KVM orders a vCPU's mode against its kicks. The run opens a gate that a kick closed only before a plan,
+  which then has the vector. A halted VP decides to halt under its own vLAPIC lock, so a sender either finds the vector
+  taken or the VP halted. A sender never waits for a kicked CPU, so kicks add no wait to the vLAPIC locks or to hv's
+  lock.
 - **A receiver that runs on another CPU** gets a kick: hv closes that CPU's entry gate before marking it and sending
   or coalescing an NMI. This is the same operation as a timer rearm; it does not depend on shootdown membership.
-  The entry gate holds back an entry that the kick beats. The run ends **interrupted**, so `hvdrv` dispatches the
-  VP again at once, and hv injects the vector. The receiver's CPU serves the mark in its NMI handler, as for the
-  shootdown's kicks. A kick that finds the CPU back in the root is still hv's: its mark explains the NMI, which never
-  reaches the root. One that finds the CPU running another VP only ends that VP's run **interrupted**. NMIs don't
-  queue past one, so a kick can absorb a root NMI that arrives with it, such as the watchdog's, as the shootdown's
-  kicks can: an accepted cost.
-- **Later, the run goes on after a kick,** without the return to the root, which costs about half of each IPI to a
-  running CPU, measured nested ([#2892](https://github.com/nanvix/hv/issues/2892)). The run opens the gate again itself,
-  and then looks whether hv owes the root an NMI, an INIT or a SIPI, or whether a remote TLB flush marked the VP. If not,
-  it plans the next entry, which injects the vector, under the bound of 64 exits that hv handles in a row. The gate's
-  model has this second opener, and shows why the look must come second (hv-vp's `signal::window`).
+  The NMI makes the VP exit, and the CPU serves the mark in its NMI handler, as for the shootdown's kicks. The run
+  then goes on, without a return to the root: it plans the next entry, which injects the vector. So an IPI to a running
+  CPU takes about half of the time that it took before, measured nested
+  ([#2892](https://github.com/nanvix/hv/issues/2892)).
+- **What still ends the run.** Before each plan, the run opens the gate if a kick closed it, and only then looks whether
+  hv owes the root an NMI, an INIT or a SIPI on that CPU, or whether a remote TLB flush marked the VP. Either ends the
+  run **interrupted**. A look that came first could miss work whose closed gate the run then opens, as hv-vp's
+  `signal::window` shows. The first plan matters too: a dispatch names its CPU in the VP's slot well before it plans,
+  and a kick that comes meanwhile mustn't hold back an entry whose plan has the vector anyway. Where VM exits are slow,
+  such kicks once kept a VP from nearly all of its running (#2892). A kick between the plan and the entry closes the
+  gate again. It holds the entry back, and the run ends **interrupted**, so `hvdrv` dispatches the VP again at once. hv
+  doesn't plan again there itself, since the root's interrupts would wait meanwhile. A kick's exit is one of the 64
+  exits in a row after which hv returns to the root, so no sender can keep a CPU from it.
+- **A kick for something else does no harm.** One that finds the CPU back in the root is still hv's: its mark explains
+  the NMI, which never reaches the root. One that finds the CPU running another VP only has hv plan that VP's entry
+  again. NMIs don't queue past one, so a kick can absorb a root NMI that arrives with it, such as the watchdog's, as the
+  shootdown's kicks can: an accepted cost.
 - **A halted receiver,** or one that waits for a SIPI, joins the sender's wake set ([above](#halts-and-wakes)),
   for an INIT or a SIPI as for an interrupt, so that `hvdrv` dispatches it and the dispatch applies the latch.
   The directory returns the run-page bitmap only if at least one such VP accepted delivery. Bit `i % 8` of byte
@@ -529,9 +538,9 @@ hv applies a child's INIT and SIPI as it applies the root's
   ([above](#halts-and-wakes)). So an INIT discards the completion of the exit that it interrupted, as on a processor.
   The state that they give must pass the entry checks too: if it doesn't, DispatchVp fails with
   INVALID_REGISTER_VALUE and changes nothing, the latches included, which wait for the next dispatch. A receiver that
-  runs elsewhere is kicked, and its run ends **interrupted** first. So does a run that plans an entry, or halts, with
-  a latch, even one that the VP sent itself. The INIT state keeps the VP's XCR0 and XSAVE area loadable, as every
-  parked VP's must be, and clears the delivery to redo, its PIC origin with it.
+  runs elsewhere is kicked, and its run ends **interrupted** at its next plan, as does any run that plans an entry, or
+  halts, with a latch, even one that the VP sent itself. The INIT state keeps the VP's XCR0 and XSAVE area loadable, as
+  every parked VP's must be, and clears the delivery to redo, its PIC origin with it.
 - **One owner of AP startup.** The VMM's register calls act on an idle VP, its activity state included. Every VP
   starts active, so a VMM sets startup suspend for each AP that must wait for its SIPI, before it dispatches any of
   the partition's VPs: a later write would drop an INIT or SIPI that the BSP had sent. OpenVMM's `virt_hv` does so
@@ -741,9 +750,6 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 - The MOV decoder's encoding model is pending the owner's review (`vlapic-hv`).
 - APICv and posted interrupts, AVIC, and the VMX preemption timer, with their models (`vlapic-hv`).
-- A run that goes on after a kick, without the return to the root
-  ([#2892](https://github.com/nanvix/hv/issues/2892)): that return's cost is measured, and the gate's model has the
-  new run, but the run loop doesn't yet (`vlapic-hv`).
 - The wake-ups that raise the [hv-ctl device](hv-ctl.md)'s entries
   ([#2838](https://github.com/nanvix/hv/issues/2838)); its verified model, its ACPI view
   ([#2067](https://github.com/nanvix/hv/issues/2067)), the glue that emulates it, with the device in the root's

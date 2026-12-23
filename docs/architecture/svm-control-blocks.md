@@ -243,8 +243,9 @@ sequenceDiagram
   step, or an instruction that the backend completes), first calls hv's re-entry hook (`Reentry::reenter`), which
   does the work that `enter`'s caller does before the first entry, and passes the gate check again. If either holds
   it back, `enter` returns hv's NMI (`Exit::Nmi`, reason 0), with the event that the run path planned as the
-  interrupted one, so hv does its work as after any NMI exit: it serves its mailbox and enters the root again, or
-  returns a child's CPU to the root, which dispatches the VP again.
+  interrupted one, so hv does its work as after any NMI exit: it serves its mailbox and enters the guest again, a
+  child's VP only if nothing ends its run first
+  ([ending a dispatch](partitions-and-world-switch.md#ending-a-dispatch)).
 - Where the run gives up on an exit that the pipeline took, and puts back the state from before the entry, which
   leaves nothing of the exit, it first hands hv's wiring what it knew of the exit (`Reentry::refused`): why, the
   exit's code and words, the guest's RIP at the exit and its registers as the pipeline left them, and the bytes that

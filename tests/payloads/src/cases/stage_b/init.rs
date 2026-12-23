@@ -5,8 +5,9 @@
 //! and kicks" and "INIT and SIPI"), which a guest sends to restart a CPU that isn't parked, as in a
 //! kexec after a crash or a firmware reset. VP 0 runs on the BSP, and `kicks`' AP makes every
 //! dispatch of VP 1. VP 0's INIT finds VP 1 on the AP in one of these ways:
-//! - VP 1 counts there, and hv's kick ends that run INTERRUPTED. The AP stops then, and the INIT
-//!   waits, latched, with VP 1 as it was;
+//! - VP 1 counts there, and the INIT ends that run INTERRUPTED: hv kicks the AP, and finds the INIT
+//!   before it enters VP 1 again. The AP stops then, and the INIT waits, latched, with VP 1 as it
+//!   was;
 //! - VP 1 halted there, so its dispatch returned HALTED. VP 0's dispatch ends INTERRUPTED, with VP 1
 //!   in its wake set, and the INIT waits likewise;
 //! - VP 1 counts there, VP 0 sends two INITs in a row, and the AP dispatches VP 1 again at once, as

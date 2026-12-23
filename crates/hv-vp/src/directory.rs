@@ -603,6 +603,18 @@ impl<R, M: Records<R>> Directory<R, M> {
         self.entries[p as usize].stale[(i / 64) as usize].take(bit) & bit != 0
     }
 
+    /// Whether VP `i` of partition `p` has a stale mark (`mark_stale`), which stays for its next
+    /// dispatch. A run looks for one before each plan, once it has opened its CPU's entry gate
+    /// (`child::run`). A flush marks its target, then closes that gate and kicks the CPU, so either
+    /// the run sees the mark and ends, or the closed gate holds its next entry back.
+    pub fn is_stale(&self, p: u64, i: u64) -> bool
+        requires
+            p < self.len(),
+            i < MAX_VPS,
+    {
+        self.entries[p as usize].stale[(i / 64) as usize].get() & (1u64 << (i % 64)) != 0
+    }
+
     /// Partition `p`'s TSC offset, which every entry of its VPs writes to their control blocks,
     /// and which reference time adds to the host's TSC, read without the lock (`word`).
     pub fn tsc_offset(&self, p: u64) -> u64

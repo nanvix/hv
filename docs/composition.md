@@ -136,8 +136,9 @@ that stays unproven; see each path's "Nothing checks".
   for the exit's effects, such as the root's next EPT generation after an MTRR write (`Invalidate`) or an IPI that an
   ICR write sends (`Ipi`), then the injection at the next entry (`Inject`). An INIT or SIPI that an ICR write sends
   is the target's own `Init` or `Sipi` exit step, when the target's run loop takes its latch.
-- **An NMI that no kick explains** has no exit step at the root: the root gets it with the injection (`Inject`) at
-  its next entry. While a child runs, the NMI is first the child's `Nmi` exit, which returns the CPU to the root.
+- **An NMI that no kick explains** has no exit step: the root gets it with the injection (`Inject`) at its next
+  entry. While a child runs, hv finds the NMI before the child's next entry, and returns the CPU to the root as hv's
+  own (`Yield`).
 - **A stage B VP's timer expiry** is a step of its own (`Expire`), which names the VP: before an entry while the VP
   runs, at a stage B VP's dispatch right before the DispatchVp step, and at its HLT right before the HLT's step
   (`StageBHlt`), so that a halt decision sees the timer's vector. It linearizes at hv-vlapic's `expire`, under the
@@ -416,15 +417,18 @@ that stays unproven; see each path's "Nothing checks".
   (`exit::cut_short`) and instruction length `Processor::enter` ensures are the ones that hv redoes and completes
   (`switch::exited::reports`, #2770). The exception is a stage B VP's access to its xAPIC page that hv takes back
   (`child::page`): hv completes the MOV, or has the VP make it again. If the run then returns, for a receiver that the
-  access woke, an EOI that the vLAPIC broadcast, or the limit of handled exits, it states no `child::Exited`. For a
-  stage B VP, the `Untake` steps of the deliveries that the exit's
-  handling displaced come first (`switch::stage_b::untake`). The return after a triple fault, or an exit that hv doesn't
-  support, is the model's `to_root` for `Exit::TripleFault` the same way: the run also sets the guest's activity to a
-  shutdown (`child::Exited::shut`), so the record holds the VP shut down, as `to_root` leaves it
-  (`switch::shut::lemma_shut_a`, `lemma_shut_b`). An exit that hv serves itself (`child::serves_itself`), after which
-  the VP runs again or the run yields as hv's own return (`Some((Stop::Interrupted, true))`), is the model's `handled`,
-  or the step that hv-spec gives it instead: CPUID's, the hypercall page's and reference time's MSRs', a refused fast
-  call's, and a flush's `fast_call` and `FlushDone`. Each changes the VP only in its registers (`switch::own`). The
+  access woke, or an EOI that the vLAPIC broadcast, it states no `child::Exited`. Nor does it after a nested fault that
+  the tables no longer cause, which is no step of the model's, as an NMI's exit isn't: the run goes on from both with
+  the VP as the exit left it, and states that (`child::went_on`). A run that ends at the limit of handled exits returns
+  as hv's own (`Yield`), as one that ends before a plan does (`child::unplanned`). For a stage B VP, the `Untake` steps
+  of the deliveries that the exit's handling displaced come first (`switch::stage_b::untake`).
+  The return after a triple fault, or an exit that hv doesn't support, is the model's `to_root` for `Exit::TripleFault`
+  the same way: the run also sets the guest's activity to a shutdown (`child::Exited::shut`), so the record holds the VP
+  shut down, as `to_root` leaves it (`switch::shut::lemma_shut_a`, `lemma_shut_b`). An exit that hv serves itself
+  (`child::serves_itself`), after which the VP runs again or the run yields as hv's own return
+  (`Some((Stop::Interrupted, true))`), is the model's `handled`, or the step that hv-spec gives it instead: CPUID's, the
+  hypercall page's and reference time's MSRs', a refused fast call's, and a flush's `fast_call` and `FlushDone`. Each
+  changes the VP only in its registers (`switch::own`). The
   steps in between, which the VP doesn't take (hv-spec's `system::elsewhere`), keep the caller's CPU and VP but for
   its registers and pending events, which an IPI or an interrupt may change, as hv-spec proves from its step relation
   (`system::stays`, #2775), and so does the flush as a whole. The yield is `to_root` for `Exit::Yield` (hv-virt's
@@ -820,7 +824,7 @@ and hv-svm's runner enters the block, as TRUSTED.md's rows for hv's SVM root and
 |---|---|
 | Only this CPU touches its VMCS region and block | Review; TRUSTED: hv's root partition |
 | The record is written once, before it's published, and never changes after | Review; smp-smoke, root-smoke |
-| The gate is cleared (SeqCst) before the latch and the owed NMI are taken, and the entry checks it last, inside the entry window (#572). An NMI in the window is rewound to the window's start (#615), so the work that its kick brought gates the entry; the rewind requires that nothing the NMI handler serves loads, clears or writes a VMCS, or touches `vm_enter`'s frame | The protocol: `hv_vp::signal::window`'s proof (#575). The rewind's requirement: review. root-smoke's INIT/SIPI rounds and NMIs run the paths, but don't establish the ordering |
+| The gate is cleared (SeqCst) before the latch and the owed NMI are taken, or, by a child's run, looked for (`root::reopen`, #2892), and the entry checks it last, inside the entry window (#572). An NMI in the window is rewound to the window's start (#615), so the work that its kick brought gates the entry; the rewind requires that nothing the NMI handler serves loads, clears or writes a VMCS, or touches `vm_enter`'s frame | The protocol: `hv_vp::signal::window`'s proof (#575). The rewind's requirement: review. root-smoke's INIT/SIPI rounds and NMIs run the paths, but don't establish the ordering |
 | An NMI exit reaches hv's NMI handler with NMIs still blocked; its `iretq` unblocks them | Review; root-smoke |
 | The NMIs that reach a vCPU waiting for its SIPI are dropped before each take of its latch; later ones stay owed | Review; root-smoke |
 | The intercepts pass the entry checks: PAUSE exiting only where forced, or nested and available | root-smoke |

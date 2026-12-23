@@ -98,9 +98,9 @@ dispatch; that a halt with nothing pending returns HALTED with the timer's deadl
 TSC, and that the timer's vector arrives once it passed, and not before; that GetVpState gives the
 `APIC` state as VP 1 set it, and that SetVpState takes it with a vector added to the IRR, which
 VP 1 then takes; and that AssertInterrupt and AssertVirtualInterrupt reach a halted VP. Last, an
-AP that listens runs VP 1 while it counts: VP 0's fixed IPI, AssertInterrupt,
-AssertVirtualInterrupt, a TSC offset that SetVpRegisters sets, and VP 0's remote TLB flush, which
-hv serves, must each end that run, as hv's kicks do, within 10 s, which only a failed check waits
+AP that listens runs VP 1 while it counts, and hv kicks it. VP 0's fixed IPI, AssertInterrupt and
+AssertVirtualInterrupt must reach VP 1 in that run, and a TSC offset that SetVpRegisters sets and VP
+0's remote TLB flush, which hv serves, must end it, within 10 s, which only a failed check waits
 out. As a control, VP 1 must first count on for 10 ms in one run, which shows that the run doesn't
 end by itself. hv returns from the flush only once the run ended, so without the kick, it waits
 until VP 1 gives up, after 2^37 TSC cycles, unless hv's watchdog stops hv first, as under VT-x on
@@ -116,8 +116,8 @@ VP 1 and have the AP wait for a SIPI. A SIPI then starts the AP again, and VP 1 
 where the INIT stopped it.
 Last, VP 0 runs on a second AP and sends VP 1 IPIs without end, then the two send each other some, in
 turns. hv kicks the receiver's CPU for each, but a hundred of the root's interrupts and its NMI must
-still reach that AP, and its INIT must still reset it. As a control, the kicks go on after each AP
-took them.
+still reach that AP, no NMI may come that the root didn't send, and its INIT must still reset it. As
+a control, both VPs get on after each AP took them.
 The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
 a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
 read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's

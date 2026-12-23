@@ -10,6 +10,10 @@
 //! - A flush marks a target before it reads the target's runner, and a dispatch publishes its run
 //!   before it takes the VP's mark (`Directory::mark_stale`), so a run that the flush doesn't see
 //!   takes the mark, and drops the VP's translations before the VP runs.
+//! - A kick alone ends no run. A flush marks a target before it closes the entry gate of the CPU
+//!   that runs it, and a run opens a gate that's closed before it looks for its VP's mark
+//!   (`Directory::is_stale`). So the kicked run finds the mark, or the closed gate holds its next
+//!   entry back, and either ends it. It leaves the mark to the VP's next dispatch.
 //! - A target that no longer runs where the flush saw it, or whose mark a take cleared, drops its
 //!   translations before it runs again: a dispatch takes the mark before its first entry, and a
 //!   flushing VP takes its own when its flush ends (`finish_flush`).
@@ -139,9 +143,9 @@ impl<R, M: Records<R>> Directory<R, M> {
 
     /// If a CPU other than `cpu` runs VP `t` of partition `p`, kicks that CPU, once, and waits
     /// until the VP has left that run, a take has cleared its mark, or its own flush is in progress
-    /// (the module's note), and returns which (`spec::Directory::waited`). The kick ends the run
-    /// (`Kick`'s implementation in hv). The waiting CPU takes its NMIs, through which it acks other
-    /// CPUs' kicks.
+    /// (the module's note), and returns which (`spec::Directory::waited`). The mark and the kick
+    /// end the run (the module's note, with `Kick`'s implementation in hv). The waiting CPU takes
+    /// its NMIs, through which it acks other CPUs' kicks.
     #[verifier::exec_allows_no_decreases_clause]
     fn kick_out(&self, p: u64, t: u64, cpu: u64, kicks: &impl Kick) -> (r: Ghost<Wait<R, M>>)
         requires

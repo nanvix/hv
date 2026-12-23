@@ -2423,8 +2423,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   x2APIC physical destination mode, from `x2apic_phys`, which hv appends to its command line (2026-12-02, §4.3).
   hv uses VPIDs: each child's VP has one of its own under VMX (`perf-hardening`; v0's children shared one), with
   a per-CPU flush rule, and the root keeps its own (owner, 2026-12-02 and 2026-12-18, §4.4). An NMI that arrives
-  while a child runs ends the dispatch, since hv owns the physical NMIs: hv serves the requests that its kicks
-  carry, and an NMI that none explains becomes a pending virtual NMI of the root (2026-12-02, §4.3,
+  while a child runs exits to hv, which owns the physical NMIs: hv serves the requests that its kicks carry, and an
+  NMI that none explains becomes a pending virtual NMI of the root (2026-12-02, §4.3). The dispatch then goes on,
+  unless hv owes the root something there, or another VP's TLB flush waits for the VP (#2892,
   `docs/architecture/partitions-and-world-switch.md`). hv never intercepts the root's WBINVD, on any platform,
   while INVD always exits and runs as WBINVD; the root's virtual MTRRs are partition-wide, one shadow, since Linux
   programs the same MTRRs on every CPU (`root-vmx`, §4.3). A root access to the hidden IOMMU registers, or to hv's

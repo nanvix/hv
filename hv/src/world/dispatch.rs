@@ -65,10 +65,10 @@ use super::{Frames, Vps, Xsave, capacity, children, directory, xsave, xsave_same
 use crate::backend::{Backend, RootBackend};
 use crate::hypercall::PartitionTable;
 use crate::log::error;
-use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::percpu::{self, MAX_CPUS, PerCpu};
 use crate::ports::iommu::{AmdViDomain, VendorDomain, VtdDomain};
 use crate::ports::space::{self, ChildFormat};
-use crate::root::frame_kind;
+use crate::root::{self, frame_kind};
 use crate::{hypercall, mce, memory, mitigation, shootdown, smp, stats, stop, tsc, watchdog};
 
 /// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
@@ -915,6 +915,10 @@ impl<K: RootBackend> Host<K::Block> for Child<'_, K> {
         // which takes the NMI, stops the CPU for good right after it takes the kick if another CPU
         // has reported a fatal error (`stop::park_if_stopping`).
         unsafe { K::take_nmi() };
+    }
+
+    fn reopen(&mut self) -> bool {
+        root::reopen(&percpu::cpus()[self.cpu])
     }
 
     fn covered(&self, msr: u32) -> bool {

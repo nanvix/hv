@@ -1150,13 +1150,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`lemma_replanned_view_a`). The fresh injection rests on T5's links in the DispatchVp glue (docs/TRUSTED.md): the
     snapshot that the plan read was quiet, the slot's ghost events are the model VP's, and none of them is the PIC's,
     since a stage A VP's events come from its VMM alone (#2783).
-  - A run that returns the CPU to the root before it plans an entry, for a partition that's closing
-    (`Host::refresh`), a VP that the CPU can't enter, or a stage B VP whose plan finds no APIC side, a VP that isn't
-    active, or a latched INIT or SIPI (`apic::plan::plan_take`), leaves the record and the run page's PIC vector as
-    its iteration found them: the run states it at those returns (`child::unplanned`), from `plan_entry`'s and
-    `plan_b`'s ensures. `switch::unplanned` proves that this is hv-spec's `Exit::Yield`: the record holds the VP as
-    `to_root` leaves it, its view in stage A (`lemma_unplanned_a`), and in stage B its model with that APIC side and
-    vector, PIC mark included (`lemma_unplanned_b`, #2231).
+  - A run that returns the CPU to the root before it plans an entry, for something that hv owes the root on that CPU
+    (`Host::reopen`), another VP's TLB flush (`HeldBus::is_stale`), a partition that's closing (`Host::refresh`), a VP
+    that the CPU can't enter, or a stage B VP whose plan finds no APIC side, a VP that isn't active, or a latched INIT
+    or SIPI (`apic::plan::plan_take`), leaves the record and the run page's PIC vector as its iteration found them. So
+    does one that returns at the limit of handled exits. The run states it at those returns (`child::unplanned`), from
+    `plan_entry`'s and `plan_b`'s ensures. `switch::unplanned` proves that this is hv-spec's `Exit::Yield`: the record
+    holds the VP as `to_root` leaves it, its view in stage A (`lemma_unplanned_a`), and in stage B its model with that
+    APIC side and vector, PIC mark included (`lemma_unplanned_b`, #2231).
   - An exit's handling takes the PIC's vectors as the entry's plan left them (`child::pic_from`, which `plan_entry`
     ensures and `handle_exit`, `halt_exit` and `finish_exit` require): the carried one is the PIC's vector of the
     record's delivery to redo once the plan's injection is in (`switch::stage_b::early::lemma_late_carries`), so the
@@ -1174,17 +1175,19 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     no window request, for the backend's report of the exit (`child::Halting::report`), as for the forwarded exits
     below.
   - For a run that returns the CPU to the root after an exit that hv forwards (`child::forwarded`: the VMM's exits,
-    and the external interrupts and NMIs), the run changes only the record's delivery to redo, to the one that the
+    and the external interrupts), the run changes only the record's delivery to redo, to the one that the
     exit cut short, or else the one that the entry held back, and its PIC mark: the run states it at that return
     (`child::Exited`, `child::exited`), from `handle_exit`'s and `keep`'s ensures. The exception is a stage B VP's
     access to its xAPIC page that hv takes back (`child::page`): hv completes the MOV, or has the VP make it again.
-    If the run then returns, for a receiver that the access woke, an EOI that the vLAPIC broadcast, or the limit of
-    handled exits, it states no `Exited`, as `child::finish_exit` says. `switch::exited` proves that the record then
-    holds the VP as hv-spec's `to_root` leaves it, from the registers that the VP ran to the exit with, the record's
-    own, which `env::run` allows: its view in stage A (`lemma_exited_a`), and in stage B its model with the APIC side
-    and the run page's vector that the run leaves (`lemma_exited_b`). The model's step takes the report of the exit
-    that the backend leaves in the control block (`child::Exited::report`, hv-virt's `ControlBlock::exit_report`), and
-    the run states, from `Processor::enter`'s ensures, that the delivery that this report's exit cut short
+    If the run then returns, for a receiver that the access woke or an EOI that the vLAPIC broadcast, it states no
+    `Exited`, as `child::finish_exit` says. Nor does it after a nested fault that the tables no longer cause, no step of
+    the model's either, like an NMI's exit (hv-virt's `Disposition::Nmi`): the run goes on from both with the VP as the
+    exit left it, and states that (`child::went_on`). `switch::exited` proves for the forwarded exits that the record
+    then holds the VP as hv-spec's `to_root` leaves it, from the registers that the VP ran to the exit with, the
+    record's own, which `env::run` allows: its view in stage A (`lemma_exited_a`), and in stage B its model with the
+    APIC side and the run page's vector that the run leaves (`lemma_exited_b`). The model's step takes the report of the
+    exit that the backend leaves in the control block (`child::Exited::report`, hv-virt's `ControlBlock::exit_report`),
+    and the run states, from `Processor::enter`'s ensures, that the delivery that this report's exit cut short
     (`exit::cut_short`) and its instruction's length are the ones that hv redoes and completes
     (`switch::exited::reports`, #2770): hv-vmx's `exits::event` decodes the IDT-vectoring information as `cut_short`
     does, and hv-svm's `block::events::interrupted` decodes EXITINTINFO so, each backend keeping a report that it ties
