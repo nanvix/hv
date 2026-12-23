@@ -3,10 +3,11 @@
 
 //! The registers that a stage B VP's APIC side holds, as the VP register calls read and write
 //! them (docs/abi.md, "Stage B"): IA32_APIC_BASE and `InitialApicId`, which hv-spec's VP stores,
-//! and CR8, IA32_TSC_DEADLINE, and the internal activity state, which hv-spec's
-//! `abi::apic::derived` derives (`proofs::lemma_read`). The internal activity state is the side's
-//! activity, the one that hv's halt decision reads and writes (`halt`), so a stage B VP's activity
-//! has one home. GetVpRegisters reads all five in one hold, its one linearization point.
+//! and CR8, IA32_TSC_DEADLINE, the latched INIT and SIPI, and the internal activity state, which
+//! hv-spec's `abi::apic::derived` derives (`proofs::lemma_read`). The internal activity state is
+//! the side's activity, the one that hv's halt decision reads and writes (`halt`), so a stage B
+//! VP's activity has one home. GetVpRegisters reads all six in one hold, its one linearization
+//! point.
 //!
 //! SetVpRegisters' entries apply to the side in their order, each to the side as the earlier ones
 //! left it, all or none, as hv-spec's `decode::vp::folded` takes them: hv checks every entry
@@ -14,7 +15,8 @@
 //! internal activity state, even of the activity that the VP has, also drops the VP's latched
 //! INIT and SIPI in that write, as hv-spec's `hypercall::vp::set_state` drops them
 //! (`abi::latched::write`): a VP that the VMM leaves waiting for a SIPI then waits for a new one. A
-//! write of none keeps them.
+//! write of the latches' own register, after it, puts the VMM's in place of them. A write of
+//! neither keeps them.
 
 #[cfg(verus_keep_ghost)]
 pub mod fold;
@@ -27,6 +29,7 @@ pub mod spec;
 #[cfg(test)]
 mod tests;
 
+use vstd::pervasive::unreached;
 use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
@@ -42,11 +45,16 @@ use super::send::Entries;
 use super::{Activity, Local, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{sourced, tied, view_of};
+#[cfg(verus_keep_ghost)]
+use hv_spec::abi::latched;
 #[cfg(verus_only)]
 use hv_spec::state::Event;
 
 #[cfg(verus_keep_ghost)]
-use spec::{cached, clears, held, read as read_value, reset_events, resets, unlatched, written};
+use spec::{
+    cached, held, read as read_value, relatched, reset_events, resets, sets_activity, unlatched,
+    vector_of, written,
+};
 
 verus! {
 
@@ -56,13 +64,54 @@ pub fn holds(n: u32) -> (r: bool)
         r == held(n as nat),
 {
     n == name::APIC_BASE.0 || n == name::INITIAL_APIC_ID.0 || n == name::TSC_DEADLINE.0 || n
-        == name::CR8.0 || n == name::INTERNAL_ACTIVITY_STATE.0
+        == name::CR8.0 || n == name::LATCHED_INIT_SIPI.0 || n == name::INTERNAL_ACTIVITY_STATE.0
 }
 
-/// Whether SetVpRegisters' `entries` write the internal activity state (`spec::clears`).
+/// The value of the register of a latched INIT, if `init`, and a latched SIPI, with `sipi`'s
+/// vector (hv-spec's `abi::latched::value_of`).
+fn latches_value(init: bool, sipi: Option<u8>) -> (r: u64)
+    ensures
+        r as int == latched::value_of(init, vector_of(sipi)),
+{
+    let low: u64 = if init {
+        1
+    } else {
+        0
+    };
+    match sipi {
+        Some(vector) => low + 2 + 0x100 * vector as u64,
+        None => low,
+    }
+}
+
+/// Whether the latched INIT is set in `value` of the latches' register, and the vector of its SIPI,
+/// or `None` if the register doesn't take `value` (hv-spec's `abi::latched::valid`).
+fn latches_of(value: u128) -> (r: Option<(bool, Option<u8>)>)
+    ensures
+        r is Some == latched::valid(value as int),
+        r matches Some((init, sipi)) ==> init == latched::sets_init(value as int) && vector_of(sipi)
+            == latched::sets_sipi(value as int),
+{
+    if value >= 0x1_0000 {
+        return None;
+    }
+    let init = value % 2 == 1;
+    let sipi = if value / 2 % 2 == 1 {
+        Some((value / 0x100) as u8)
+    } else {
+        None
+    };
+    if latches_value(init, sipi) as u128 == value {
+        Some((init, sipi))
+    } else {
+        None
+    }
+}
+
+/// Whether SetVpRegisters' `entries` write the internal activity state (`spec::sets_activity`).
 pub fn writes_activity(entries: &[(u32, u128)]) -> (r: bool)
     ensures
-        r == clears(entries@),
+        r == sets_activity(entries@),
 {
     let mut k: usize = 0;
     while k < entries.len()
@@ -92,15 +141,21 @@ pub type Cached = (u64, u64);
 impl Local {
     /// The registers that the side holds, as GetVpRegisters reads them (`spec::read`).
     pub fn values(&self) -> (v: Values)
+        requires
+            tied(*self),
         ensures
             forall|n: nat| #[trigger]
                 held(n) ==> v.value(n) == read_value(view_of(Some(*self))->Some_0, n),
     {
+        proof {
+            proofs::lemma_latches_read(*self);
+        }
         Values {
             apic_base: self.vlapic.apic_base(),
             initial_apic_id: self.vlapic.id() as u64,
             tsc_deadline: self.vlapic.tsc_deadline(),
             cr8: self.vlapic.cr8(),
+            latched: latches_value(self.init, self.sipi),
             activity: match self.activity {
                 Activity::Active => 0,
                 Activity::WaitForSipi => 1,
@@ -122,8 +177,8 @@ impl Local {
     /// the entries for the registers that the side doesn't hold are the VP's record's, which the
     /// side leaves as they are. All or none: it returns whether the side takes every entry, and
     /// changes nothing if it doesn't. A write of the internal activity state drops the latched
-    /// INIT and SIPI, whatever its value: the side's fields, and the events that stand for them
-    /// (`spec::unlatched`).
+    /// INIT and SIPI, whatever its value, and a write of their register replaces them: the side's
+    /// fields, and the events that stand for them (`spec::unlatched`, `spec::relatched`).
     pub fn set_registers(&mut self, entries: &[(u32, u128)], width: u64) -> (ok: bool)
         requires
             tied(*old(self)),
@@ -143,12 +198,6 @@ impl Local {
                 entries@,
                 entries@.len(),
             ),
-            ok ==> final(self).init == (old(self).init && !clears(entries@)),
-            ok ==> final(self).sipi == if clears(entries@) {
-                None
-            } else {
-                old(self).sipi
-            },
     {
         let ghost start = view_of(Some(*self))->Some_0;
         // Every entry's value, against the IA32_APIC_BASE that the earlier ones leave, before any
@@ -173,6 +222,8 @@ impl Local {
                 value < 0xffff_ffff
             } else if n == name::INTERNAL_ACTIVITY_STATE.0 {
                 value <= 2
+            } else if n == name::LATCHED_INIT_SIPI.0 {
+                latches_of(value).is_some()
             } else if n == name::TSC_DEADLINE.0 {
                 value <= u64::MAX as u128
             } else if n == name::CR8.0 {
@@ -191,7 +242,6 @@ impl Local {
             }
             k += 1;
         }
-        let ghost before = *self;
         let mut k: usize = 0;
         while k < entries.len()
             invariant
@@ -200,17 +250,10 @@ impl Local {
                 written(start, width, entries@, entries@.len()) is Some,
                 view_of(Some(*self)) == written(start, width, entries@, k as nat),
                 tied(*self),
-                self.init == (before.init && !clears(entries@.take(k as int))),
-                self.sipi == if clears(entries@.take(k as int)) {
-                    None
-                } else {
-                    before.sipi
-                },
             decreases entries@.len() - k,
         {
             proof {
                 proofs::lemma_taken(start, width, entries@, (k + 1) as nat, entries@.len());
-                proofs::lemma_clears_step(entries@, k as nat);
             }
             let (n, value) = entries[k];
             let ghost prior = *self;
@@ -246,6 +289,18 @@ impl Local {
                 };
                 self.init = false;
                 self.sipi = None;
+            } else if n == name::LATCHED_INIT_SIPI.0 {
+                // The first loop took the value.
+                let (init, sipi) = match latches_of(value) {
+                    Some(latches) => latches,
+                    None => unreached(),
+                };
+                proof {
+                    proofs::lemma_relatched(prior, value as int);
+                }
+                self.events = Ghost(relatched(self.events@, value as int));
+                self.init = init;
+                self.sipi = sipi;
             } else if n == name::TSC_DEADLINE.0 {
                 self.vlapic.set_tsc_deadline(value as u64);
             } else if n == name::CR8.0 {
@@ -259,9 +314,6 @@ impl Local {
                 self.vlapic.set_cr8(cr8);
             }
             k += 1;
-        }
-        proof {
-            assert(entries@.take(entries@.len() as int) =~= entries@);
         }
         true
     }
@@ -407,7 +459,8 @@ pub fn cr8(
 ///   `abi::registers::physical_width`), not the host's.
 ///
 /// The history's view holds the latched INIT and SIPI as events, which a write of the internal
-/// activity state drops with the side's `init` and `sipi` fields (`spec::unlatched`).
+/// activity state drops with the side's `init` and `sipi` fields (`spec::unlatched`), and one of
+/// their register replaces with them (`spec::relatched`).
 ///
 /// It also returns whether the side was dirty as the hold found it (`Local::dirty`), and marks the
 /// side that it leaves with the VP port's `mark` (`history::LocalHistory::clean`), which then takes
