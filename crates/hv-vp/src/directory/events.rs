@@ -654,6 +654,31 @@ impl EventWords {
         }
     }
 
+    /// Makes sealed word `i` hold `v`, as one write of the VP port's, which `mark` follows: the
+    /// events with places in the word leave, and the VMM's with the places that `v` has join.
+    pub fn store(
+        &self,
+        i: usize,
+        v: u64,
+        Tracked(mark): Tracked<&mut EventProtocol::mark>,
+        Tracked(seal): Tracked<&EventProtocol::sealed>,
+    )
+        requires
+            i < WORDS,
+            storable(i as int, v),
+            old(mark).instance_id() == self.instance_id(),
+            seal.instance_id() == self.instance_id(),
+            seal.value(),
+        ensures
+            final(mark).instance_id() == self.instance_id(),
+            final(mark).value() == with_stored(old(mark).value(), i as int, v),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.words[i].store(v, Tracked(self.clock.borrow()), Tracked(mark), Tracked(seal));
+    }
+
     /// Makes the sealed words hold no event, one write of the VP port's each, which `mark` follows.
     pub fn clear(
         &self,

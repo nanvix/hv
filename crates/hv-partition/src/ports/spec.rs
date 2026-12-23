@@ -5,10 +5,10 @@ use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{derived, kept, set_irr};
 use hv_spec::abi::decode::vp::{apic_entry, known_register};
 use hv_spec::abi::registers::pending_external;
-use hv_spec::abi::{reg, reg_value, value_valid};
+use hv_spec::abi::{held, latched, reg, reg_value, value_valid};
 use hv_spec::exit::page_gfn;
 use hv_spec::exit::time::tsc_page_gfn;
-use hv_spec::hypercall::vp::{page_registers, unlatched};
+use hv_spec::hypercall::vp::page_registers;
 use hv_spec::prim::*;
 use hv_spec::state::*;
 use vstd::prelude::*;
@@ -23,6 +23,19 @@ impl View for Rights {
 
     open spec fn view(&self) -> Perms {
         Perms { read: self.read, write: self.write, execute: self.execute }
+    }
+}
+
+/// The held events' registers (hv-spec's `abi::held`) with the values that `low` and `high` give
+/// the first and the second, if any, as SetVpRegisters writes them.
+pub open spec fn held_regs(low: Option<u128>, high: Option<u128>) -> Regs {
+    let first = match low {
+        Some(v) => map![reg(name::HELD_EVENTS0) => v as int],
+        None => Map::empty(),
+    };
+    match high {
+        Some(v) => first.insert(reg(name::HELD_EVENTS1), v as int),
+        None => first,
     }
 }
 
@@ -195,13 +208,14 @@ pub open spec fn retabled(
 }
 
 /// Register `n` is one that a stage B VP's APIC side holds, rather than its record (docs/abi.md,
-/// "Stage B"): IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, CR8, or the internal activity
-/// state.
+/// "Stage B"): IA32_APIC_BASE, `InitialApicId`, IA32_TSC_DEADLINE, CR8, the latched INIT and SIPI,
+/// or the internal activity state.
 pub open spec fn apic_held(n: nat) -> bool {
     ||| n == name::APIC_BASE.0
     ||| n == name::INITIAL_APIC_ID.0
     ||| n == name::TSC_DEADLINE.0
     ||| n == name::CR8.0
+    ||| n == name::LATCHED_INIT_SIPI.0
     ||| n == name::INTERNAL_ACTIVITY_STATE.0
 }
 
@@ -249,8 +263,9 @@ pub open spec fn marked(regs: Regs, value: int) -> int {
 
 /// Register `n` of stage B VP `vp`, one that its APIC side holds (`apic_held`), as GetVpRegisters
 /// reads it (hv-spec's `hypercall::vp::read_regs`): IA32_APIC_BASE and `InitialApicId` as the VP
-/// stores them, and CR8, IA32_TSC_DEADLINE, and the internal activity state as hv-spec derives them
-/// from its APIC and its activity (`abi::apic::derived`).
+/// stores them, and CR8, IA32_TSC_DEADLINE, the internal activity state, and the latched INIT and
+/// SIPI as hv-spec derives them from its APIC, its activity, and its events
+/// (`abi::apic::derived`).
 pub open spec fn apic_read(vp: Vp, n: nat) -> int {
     vp.regs.union_prefer_right(derived(vp))[n]
 }
@@ -304,24 +319,36 @@ pub open spec fn apic_fold(v: Vp, entries: Seq<(u32, u128)>, k: nat) -> Option<(
 /// Stage B VP `v` once a SetVpState that `apic_fold` gave, which writes `w` and leaves the VP's
 /// activity `activity`, takes effect (hv-spec's `hypercall::vp::set_state`): the VP stores the
 /// registers that it keeps (`abi::apic::kept`), the IRR's words that it writes replace the
-/// vLAPIC's events of their vectors (`abi::apic::set_irr`), and a write of the internal activity
-/// state drops the latched INIT and SIPI (`hypercall::vp::unlatched`). Such a `w` names neither
-/// the TSC nor the hypercall page's registers.
+/// vLAPIC's events of their vectors (`abi::apic::set_irr`), and the latched INIT and SIPI that it
+/// writes, none for a write of the internal activity state alone, replace the VP's
+/// (`abi::latched::write`). Such a `w` names neither the TSC nor the hypercall page's registers.
 pub open spec fn apic_written(v: Vp, w: Regs, activity: Activity) -> Vp {
     Vp {
         regs: v.regs.union_prefer_right(kept(w)),
         activity,
-        events: set_irr(unlatched(v.events, w), w),
+        events: set_irr(latched::write(v.events, w), w),
         ..v
     }
 }
 
 /// Name `n` is one that only a stage B VP has (hv-spec's `decode::vp::vp_register`):
-/// IA32_APIC_BASE, `InitialApicId`, or the pending interruption's PIC origin, hv's own register.
+/// IA32_APIC_BASE, `InitialApicId`, or one of hv's own registers, the pending interruption's PIC
+/// origin and the latched INIT and SIPI.
 pub open spec fn apic_name(n: nat) -> bool {
     ||| n == name::APIC_BASE.0
     ||| n == name::INITIAL_APIC_ID.0
     ||| n == name::PENDING_INTERRUPTION_ORIGIN.0
+    ||| n == name::LATCHED_INIT_SIPI.0
+}
+
+/// Name `n` is one that only the VPs of one stage have (hv-spec's `decode::vp::vp_register`): in
+/// stage B, if `apic`, `apic_name`'s, and in stage A, the held events' (hv-spec's `abi::held`).
+pub open spec fn stage_name(apic: bool, n: nat) -> bool {
+    if apic {
+        apic_name(n)
+    } else {
+        held::names().contains(n)
+    }
 }
 
 /// Name `n` is one of a stage B VP's registers (hv-spec's `decode::vp::vp_register`): one of

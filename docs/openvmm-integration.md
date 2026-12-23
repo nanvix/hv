@@ -322,9 +322,10 @@ document's `VMCALL` means either.
 - Only the conventions come from the TLFS: call codes and semantics are hv's own (§2).
 
 **Discovery** needs no call: the root reads hv's CPUID leaves `4000_0000h` to `4000_0005h`
-(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC), the call
-classes, the most VPs a partition can have, the width of a child's guest-physical addresses, and
-the TSC frequency, which `Hypervisor::new_partition` and reference time (§9) use.
+(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC, and the held
+events' registers), the call classes, the most VPs a partition can have, the width of a child's
+guest-physical addresses, and the TSC frequency, which `Hypervisor::new_partition` and reference
+time (§9) use.
 
 **Partitions:**
 
@@ -428,6 +429,9 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
 | `Cet`, `CetSs` | S_CET; SSP and the interrupt SSP table address |
 | Stage B | the APIC base |
 
+In stage A, two registers of hv's own (`HELD_EVENTS0` and `HELD_EVENTS1`, feature bit 1) hold the
+events that hv keeps for the VP. `virt_hv` doesn't use them yet (#2700).
+
 hv-side VP state that has neither a register name nor a state type stays internal (VMCS-only
 fields, the run-owner state). OpenVMM doesn't use `LogRead`, `Stats`, `QueryGpaPages`, or
 `ProtectGpaPages`.
@@ -519,7 +523,7 @@ and RFLAGS. The invalid-VP-state message is the exception: it has no intercept h
 | Exit | Message type | Payload | VMM action | Completion through the register page |
 |---|---|---|---|---|
 | Port I/O | `X64IoPortIntercept` (`8001_0000h`) | port, access size, string and REP flags, RAX, DS, ES, RCX, RSI, RDI, and no instruction bytes yet (the count is 0) | `emulate_io`, or the instruction emulator for string forms; then `CpuIo::read_io` or `write_io` | RAX for `IN`, and RIP past the instruction once it completes; for string forms, the emulator's register updates, which leave RIP on an unfinished `REP` |
-| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), the GVA with its `gva_valid` and `gva_gpa_valid` flags, GPA, and no instruction bytes yet (the count is 0), so the emulator fetches the instruction at RIP | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, or the APIC | the registers that the instruction changes |
+| MMIO, or under SVM an address that the processor refuses, whatever the VMM mapped there | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), the GVA with its `gva_valid` and `gva_gpa_valid` flags, GPA, and no instruction bytes yet (the count is 0), so the emulator fetches the instruction at RIP | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, or the APIC | the registers that the instruction changes |
 | MSR | `MsrIntercept` (`8001_0001h`) | MSR number, RDX, RAX | the user-mode APIC, `hv1_emulator`, or `#GP` | RAX and RDX for `RDMSR`, and RIP past the instruction, unless the access raises `#GP`, which leaves RIP on it |
 | VMCALL | `HypercallIntercept` (`8000_0050h`) | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0–XMM5 | the `hv1_hypercall` dispatcher (§9) | the dispatcher's register updates: the result and outputs, and RIP past `VMCALL` unless the call is to run again |
 | HLT | `X64Halt` (`8001_0007h`) | none | §5 | none: hv completed HLT |

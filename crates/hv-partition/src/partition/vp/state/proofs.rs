@@ -3,15 +3,14 @@
 
 use hv_abi_verus::register::register_name as name;
 use hv_spec::abi::apic::{
-    APIC_BLOB, APIC_IRR0, checked, derived, folded_name, irr_word, kept, set_irr, written_vector,
+    APIC_IRR0, checked, derived, folded_name, irr_word, kept, set_irr, written_vector,
 };
 use hv_spec::abi::decode::vp::{known_register, xmm, xsave_ids, xsave_regs, xsave_size};
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::encode::xsave_state;
-use hv_spec::abi::{held, reg, reg_value, xsave};
+use hv_spec::abi::{held, latched, reg, reg_value, xsave};
 use hv_spec::hypercall::vp::{
-    clears_latches, idle_child_vp, own_regs, page_registers, page_regs_valid, set_state,
-    tsc_register, unlatched, values_valid,
+    idle_child_vp, own_regs, page_registers, page_regs_valid, set_state, tsc_register, values_valid,
 };
 use hv_spec::hypercall::{Call, Output, output, valid};
 use hv_spec::prim::{RegId, Regs, VpRef};
@@ -314,7 +313,7 @@ pub(super) proof fn lemma_state_written(regs: Regs, t: Regs, x: Regs, xregs: Reg
 /// (`abi::apic::folded_name`), on VP `v`, which is `vp` in
 /// `pre` but for its registers, activity, and pending events, keeps the VP's activity, its pending
 /// events, and its partition's page, in either stage: a stage B VP stores all of `regs`
-/// (`abi::apic::kept`), which neither write its IRR's words nor drop its latches.
+/// (`abi::apic::kept`), which name neither its IRR's words nor its latches.
 pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
     requires
         !regs.contains_key(tsc_register()),
@@ -333,9 +332,9 @@ pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
     if pre.partitions[v.partition].apic {
         broadcast use vstd::set::Set::lemma_map_by_contains;
 
-        reveal(unlatched);
-        assert(folded_name(reg(name::INTERNAL_ACTIVITY_STATE)) && folded_name(APIC_BLOB));
-        assert(!clears_latches(regs));
+        reveal(latched::write);
+        assert(folded_name(reg(name::INTERNAL_ACTIVITY_STATE)));
+        assert(folded_name(reg(name::LATCHED_INIT_SIPI)));
         assert forall|w: nat| !#[trigger] written_vector(regs, w) by {
             if w == 2 || 16 <= w < 256 {
                 assert(irr_word(APIC_IRR0 + w / 32));

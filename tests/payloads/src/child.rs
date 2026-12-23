@@ -283,6 +283,12 @@ pub fn vp_register(child: u64, vp: u32, name: RegisterName) -> Result<u64, Statu
     }
 }
 
+/// All 128 bits of register `name` of VP 0 of `child`, through GetVpRegisters.
+pub fn wide_register(child: u64, name: RegisterName) -> Result<u128, Status> {
+    let low = register(child, name)?;
+    Ok(u128::from(low) | u128::from(hypercall::output(1)) << 64)
+}
+
 /// Sets register `name` of VP 0 of `child` to `value`, through SetVpRegisters.
 pub fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
     set_registers(child, &[(name, value, 0)])

@@ -10,10 +10,12 @@ use libhv::hv_abi::discovery::Features;
 use libhv::hv_abi::event::TranslateFlags;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::partition::{CreatePartitionInput, Property};
-use libhv::hv_abi::register::{InterruptState, PendingInterruption, RegisterName};
+use libhv::hv_abi::register::{
+    HeldEvents, InterruptState, LatchedInitSipi, PendingInterruption, RegisterName,
+};
 use libhv::hv_abi::run_page::RegisterPage;
 use libhv::hv_abi::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, StateType};
-use libhv::{Hv, Vp, uapi};
+use libhv::{Hv, Interrupt, Vp, uapi};
 use libhv_fake::FakeHv;
 
 #[test]
@@ -274,6 +276,97 @@ fn restores_a_stage_b_vps_pic_origin_after_its_pending_interruption() {
     let error = vp.set_registers(&names, &[pic, 0]).unwrap_err();
     assert_eq!(error.status(), Some(Status::UNKNOWN_REGISTER_NAME));
     assert_eq!(fake.register(stage_a.id().0, 0, pending.0), 0);
+}
+
+#[test]
+fn reads_and_writes_the_events_that_hv_holds_for_a_stage_a_vp() {
+    let fake = FakeHv::new();
+    let info = |features| uapi::Info {
+        features,
+        max_vps: 256,
+        ..Default::default()
+    };
+    fake.set_info(info(Features::APIC.0 | Features::HELD_EVENTS.0));
+    let hv = Hv::with_device(fake.clone());
+    let partition = hv.create_partition().unwrap();
+    let vp = partition.create_vp(0).unwrap();
+    for interrupt in [
+        Interrupt::Nmi,
+        Interrupt::Fixed(0x41),
+        Interrupt::Fixed(0x90),
+    ] {
+        partition.assert_interrupt(0, interrupt).unwrap();
+    }
+    let names = [RegisterName::HELD_EVENTS0, RegisterName::HELD_EVENTS1];
+    let events = [HeldEvents::NMI | 1 << 0x41, 1 << 0x10];
+    let mut held = [0; 2];
+    vp.get_registers(&names, &mut held).unwrap();
+    assert_eq!(held, events);
+    // A reserved bit fails the call whole, and a write replaces its own register's events alone.
+    let error = vp.set_registers(&names, &[1, 0]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_REGISTER_VALUE));
+    vp.set_registers(&names[..1], &[1 << 0x30]).unwrap();
+    vp.get_registers(&names, &mut held).unwrap();
+    assert_eq!(held, [1 << 0x30, events[1]]);
+    // Neither a stage B VP nor an hv that doesn't report the registers has them.
+    let stage_b = hv
+        .create_partition_with(CreatePartitionInput::FLAG_APIC)
+        .unwrap();
+    let other = stage_b.create_vp(0).unwrap();
+    let error = other.get_registers(&names, &mut held).unwrap_err();
+    assert_eq!(error.status(), Some(Status::UNKNOWN_REGISTER_NAME));
+    fake.set_info(info(Features::APIC.0));
+    let error = vp.set_registers(&names, &[0, 0]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::UNKNOWN_REGISTER_NAME));
+}
+
+#[test]
+fn restores_a_stage_b_vps_latched_init_and_sipi_after_its_activity() {
+    let fake = FakeHv::new();
+    let info = |features| uapi::Info {
+        features,
+        max_vps: 256,
+        ..Default::default()
+    };
+    fake.set_info(info(Features::APIC.0 | Features::LATCHED_INIT_SIPI.0));
+    let hv = Hv::with_device(fake.clone());
+    let partition = hv
+        .create_partition_with(CreatePartitionInput::FLAG_APIC)
+        .unwrap();
+    let vp = partition.create_vp(0).unwrap();
+    let names = [
+        RegisterName::INTERNAL_ACTIVITY_STATE,
+        RegisterName::LATCHED_INIT_SIPI,
+    ];
+    let [activity, latched] = names;
+    let both = LatchedInitSipi::INIT | LatchedInitSipi::SIPI | 0x9a << 8;
+    let mut values = [0; 2];
+    vp.set_registers(&names, &[1, both]).unwrap();
+    vp.get_registers(&names, &mut values).unwrap();
+    assert_eq!(values, [1, both]);
+    // A vector without a SIPI, and a reserved bit, fail the call whole.
+    for value in [LatchedInitSipi::INIT | 0x9a << 8, both | 1 << 2] {
+        let error = vp.set_registers(&names, &[0, value]).unwrap_err();
+        assert_eq!(error.status(), Some(Status::INVALID_REGISTER_VALUE));
+    }
+    vp.get_registers(&names, &mut values).unwrap();
+    assert_eq!(values, [1, both]);
+    // The activity clears the latches, even if it's the same, and so does the APIC state.
+    vp.set_registers(&[latched, activity], &[both, 1]).unwrap();
+    vp.get_registers(&names, &mut values).unwrap();
+    assert_eq!(values, [1, 0]);
+    vp.set_registers(&[latched], &[both]).unwrap();
+    vp.set_apic_state(&vp.apic_state().unwrap()).unwrap();
+    vp.get_registers(&names, &mut values).unwrap();
+    assert_eq!(values, [1, 0]);
+    // Neither a stage A VP nor an hv that doesn't report the register has it.
+    let stage_a = hv.create_partition().unwrap();
+    let other = stage_a.create_vp(0).unwrap();
+    let error = other.get_registers(&names, &mut values).unwrap_err();
+    assert_eq!(error.status(), Some(Status::UNKNOWN_REGISTER_NAME));
+    fake.set_info(info(Features::APIC.0));
+    let error = vp.set_registers(&names, &[0, 0]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::UNKNOWN_REGISTER_NAME));
 }
 
 #[test]

@@ -159,7 +159,8 @@ jobs:
         run: cargo xtask qemu wrong-reads --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
-      # The SVM backend's smoke scenario: hv on four CPUs with SVM and nested paging.
+      # The SVM backend's smoke scenario: hv on four CPUs with SVM and nested paging, and with 52-bit
+      # physical addresses, of which hv uses the 48 that the root's NPT maps (#2901).
       - name: svm-smoke
         id: svm-smoke
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}

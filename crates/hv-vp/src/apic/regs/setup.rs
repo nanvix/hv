@@ -162,6 +162,7 @@ pub proof fn lemma_reads_disarmed(regs: Regs, l: LocalView)
 pub proof fn lemma_reads_read(v: Vp, l: LocalView, n: nat)
     requires
         reads_side(v.regs, l),
+        v.events == l.events,
         held(n),
     ensures
         apic_read(v, n) == if n == name::INTERNAL_ACTIVITY_STATE.0 {

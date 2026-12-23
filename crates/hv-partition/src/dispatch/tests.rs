@@ -743,6 +743,40 @@ fn set_registers(p: u64, index: u32, count: u32, assocs: &[(u32, u128, u32)]) ->
 }
 
 #[test]
+fn the_register_calls_take_the_latched_init_and_sipi_of_a_stage_b_childs_vp_only() {
+    let latched = register_name::LATCHED_INIT_SIPI.0;
+    let activity = register_name::INTERNAL_ACTIVITY_STATE.0;
+    let get = get_registers(1, 0, 1, &[latched]);
+    let both = (latched, 0x9a03, 0);
+    let mut out = [0xff; PAGE_SIZE];
+    let mut t = child_with_vp(false);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+    assert_eq!((st, length), (code::UNKNOWN_REGISTER_NAME, 0));
+    let set = set_registers(1, 0, 1, &[both]);
+    let st = t.set_vp_registers_call(pre(), ME, &set).0;
+    assert_eq!(st, code::UNKNOWN_REGISTER_NAME);
+    let mut t = table_with(2, true);
+    assert_eq!(create(&mut t, true), Ok(1));
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    // The activity's pair clears the latches, so only a pair after it restores them.
+    for (pairs, value) in [
+        ([both, (activity, 1, 0)], 0),
+        ([(activity, 1, 0), both], 0x9a03),
+    ] {
+        let set = set_registers(1, 0, 2, &pairs);
+        assert_eq!(t.set_vp_registers_call(pre(), ME, &set).0, code::SUCCESS);
+        let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+        assert_eq!((st, length), (code::SUCCESS, 16));
+        assert_eq!(out[..16], u128::to_le_bytes(value));
+    }
+    // A vector without a SIPI fails the call.
+    let set = set_registers(1, 0, 1, &[(latched, 0x9a01, 0)]);
+    let st = t.set_vp_registers_call(pre(), ME, &set).0;
+    assert_eq!(st, code::INVALID_REGISTER_VALUE);
+}
+
+#[test]
 fn set_vp_registers_takes_the_last_value_per_name_and_checks_every_value_first() {
     let mut t = child_with_vp(true);
     let (rax, rbx) = (register_name::RAX.0, register_name::RBX.0);
@@ -996,6 +1030,36 @@ fn set_vp_registers_takes_a_stage_b_vps_pic_origin_after_its_pending_interruptio
         assert_eq!(out[..16], u128::to_le_bytes(read.0));
         assert_eq!(out[16..32], u128::to_le_bytes(read.1));
     }
+}
+
+#[test]
+fn the_register_calls_take_the_held_events_of_a_stage_a_childs_vp_only() {
+    let (low, high) = (register_name::HELD_EVENTS0.0, register_name::HELD_EVENTS1.0);
+    let mut out = [0xff; PAGE_SIZE];
+    let mut t = child_with_vp(false);
+    for event in [
+        interrupt(1, 0, NMI.0, 0, 0),
+        interrupt(1, 0, FIXED.0, 0x90, 0),
+    ] {
+        assert_eq!(t.assert_interrupt_call(pre(), ME, &event).0, code::SUCCESS);
+    }
+    let get = get_registers(1, 0, 2, &[low, high]);
+    let set = set_registers(1, 0, 2, &[(high, 0, 0), (low, 1 << 0x41, 0)]);
+    for events in [[1u128 << 2, 1 << 0x10], [1 << 0x41, 0]] {
+        let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+        assert_eq!((st, length), (code::SUCCESS, 32));
+        assert_eq!(out[..16], events[0].to_le_bytes());
+        assert_eq!(out[16..32], events[1].to_le_bytes());
+        assert_eq!(t.set_vp_registers_call(pre(), ME, &set).0, code::SUCCESS);
+    }
+    let mut t = table_with(2, true);
+    assert_eq!(create(&mut t, true), Ok(1));
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &get, &mut out);
+    assert_eq!((st, length), (code::UNKNOWN_REGISTER_NAME, 0));
+    let st = t.set_vp_registers_call(pre(), ME, &set).0;
+    assert_eq!(st, code::UNKNOWN_REGISTER_NAME);
 }
 
 /// The VMCALL registers of a call with code `code`, fast if `fast`, and RDX and R8 `rdx` and `r8`.

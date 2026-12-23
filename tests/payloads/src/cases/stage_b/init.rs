@@ -18,19 +18,22 @@
 //! registers and vLAPIC, and VP 0's SIPI must start VP 1 on the AP, at the page that it names: of
 //! the two copies of its code, the one that VP 1 didn't run in before the INIT.
 //!
+//! A VMM may also save and restore VP 1 while both wait (`saved`): it reads them from hv's own
+//! register, and writes them back after VP 1's activity, whose write clears them.
+//!
 //! Every wait ends, as `kicks`' do, so a kick that hv loses fails its check within 10 s.
 
 use core::sync::atomic::Ordering;
 
 use hv_abi::hypercall::{CallCode, Status};
-use hv_abi::register::RegisterName;
+use hv_abi::register::{LatchedInitSipi, RegisterName};
 use hv_abi::vp::{DispatchOutcome, WakeSet};
 
 use super::guest::{self, ASSERTED, FAR};
 use super::kicks::{ABORT, away, interrupted, on_ap};
 use super::{
     APIC_STATE, CLASS, CODE, CODE_COPY, DATA, IRR, KNOWN, MARKER, PML4, RUN, SHARED, SIGNATURE,
-    WAITS_FOR_SIPI, assert_interrupt, only, read_state, started, state, woke,
+    WAITS_FOR_SIPI, assert_interrupt, only, read_state, resume, started, state, woke,
 };
 use crate::child::{dispatch, set_vp_registers, vp_register};
 use crate::harness::Harness;
@@ -100,6 +103,65 @@ pub(super) fn run(h: &mut Harness, child: u64) {
     let what = "a second INIT to a VP that waits for a SIPI on another CPU";
     again(h, child, ap, what);
     restart(h, child, ap, what, CODE);
+    saved(h, child);
+}
+
+/// A save and a restore of VP 1 while VP 0's INIT and SIPI wait for its next dispatch, which the
+/// BSP makes. VP 1 is active, so the SIPI starts it only if the INIT came back too. Then a SIPI
+/// alone, which starts nothing in a VP that's active: VP 1 goes on with its timer's code, and
+/// halts.
+fn saved(h: &mut Harness, child: u64) {
+    let active = (RegisterName::INTERNAL_ACTIVITY_STATE, 0, 0);
+    let latched = |value| (RegisterName::LATCHED_INIT_SIPI, value, 0);
+    let read = || vp_register(child, 1, RegisterName::LATCHED_INIT_SIPI);
+    let set = |registers: &[(RegisterName, u64, u64)]| {
+        set_vp_registers(child, 1, registers) == Status::SUCCESS
+    };
+    let sipi =
+        |page: usize| LatchedInitSipi::SIPI as u64 | (page as u64) << LatchedInitSipi::VECTOR_SHIFT;
+    let both = LatchedInitSipi::INIT as u64 | sipi(CODE_COPY);
+
+    let ready = prepare(child) && set(&[active]) && read() == Ok(0);
+    let sent = [INIT, SIPI | CODE_COPY as u64].into_iter().all(|ipi| {
+        send(ipi, false);
+        matches!(
+            dispatch(child, 0),
+            Ok(DispatchOutcome::EXIT | DispatchOutcome::INTERRUPTED)
+        )
+    });
+    let found = read();
+    let cleared = set(&[active]) && read() == Ok(0);
+    let restored = set(&[active, latched(both)]) && read() == Ok(both);
+    h.check(
+        format_args!(
+            "an INIT and a SIPI that wait for a VP's next dispatch read as hv's own register shows \
+             them, a write of the VP's activity clears them, and one of the register after it puts \
+             them back (read: {found:x?})"
+        ),
+        ready && sent && found == Ok(both) && cleared && restored,
+    );
+    let outcome = dispatch(child, 1);
+    h.check(
+        format_args!(
+            "the restored INIT and SIPI start the VP at its next dispatch, in real mode at the \
+             SIPI's page (the VP's: {outcome:?})"
+        ),
+        started(outcome, CODE_COPY) && read() == Ok(0),
+    );
+    // As after `restart`, VP 1's code there sets its APIC up again, which the later cases need.
+    let halts = dispatch(child, 1) == Ok(DispatchOutcome::HALTED);
+    let goes_on = resume(child, guest::timer()) == Status::SUCCESS;
+    let alone = halts && goes_on && set(&[latched(sipi(CODE))]);
+    let outcome = dispatch(child, 1);
+    h.check(
+        format_args!(
+            "a SIPI alone starts nothing in a VP that doesn't wait for one, and its next dispatch \
+             drops it (the VP's: {outcome:?})"
+        ),
+        alone && outcome == Ok(DispatchOutcome::HALTED) && read() == Ok(0),
+    );
+    // As `run_away` leaves it: the deadline from before would read as moved in the AP's next call.
+    RUN[1].set_armed(RUN[1].control().deadline);
 }
 
 /// VP 0's INIT, while VP 1 counts on the AP, which stops once that run ended.
