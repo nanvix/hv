@@ -20,13 +20,14 @@ use vstd::prelude::*;
 use vstd::rwlock::RwLock;
 
 #[cfg(verus_only)]
-use hv_spec::exit::{untaken, written_events};
+use hv_spec::exit::untaken;
 use hv_spec::prim::VpRef;
 #[cfg(verus_only)]
 use hv_spec::state::{Event, IrqSource};
 use hv_virt::event::{Injection, Interruptibility, Plan, plan};
 
 use super::history::LocalHistory;
+use super::timer::Now;
 use super::{Activity, LocalCell, LocalPred};
 #[cfg(verus_only)]
 use super::{latched, view_of};
@@ -64,10 +65,10 @@ pub struct Taken {
 /// Plans the next entry of a stage B VP, `vp`, whose APIC side and history are `lock`'s and
 /// `instance`'s, and takes what the plan injects fresh, in one hold. `vp` is the VP whose slot
 /// holds `lock` (`LocalPred::vp`): the timer's expiry pends its events from it. `redo` is the VP's
-/// delivery to redo, `state` what blocks its events, `debug` whether its entry delivers a debug
-/// exception first, `pic` the PIC's vector in its run page, if any, and `tsc` its TSC now, the
-/// guest's (the root's plus the partition's offset, wrapping), if its timer is to expire when it's
-/// due. The plan injects what hv-virt's `plan` chooses from the delivery to redo, the VP's NMI, and
+/// delivery to redo, `state` what blocks its events, `debug` whether its entry delivers a
+/// debug exception first, `pic` the PIC's vector in its run page, if any, and
+/// `now` the time, if its timer is to expire when it's due. The plan injects
+/// what hv-virt's `plan` chooses from the delivery to redo, the VP's NMI, and
 /// the interrupt that its APIC side gives (`spec::interrupt`), and the take leaves the side as
 /// `spec::taken` says. The plan's windows are `plan`'s, but the PIC's vector, injected fresh,
 /// leaves the interrupt window open for the vLAPIC's pending vector, if any. It returns the plan,
@@ -91,7 +92,7 @@ pub fn plan_take(
     state: Interruptibility,
     debug: bool,
     pic: Option<u8>,
-    tsc: Option<u64>,
+    now: Option<Now>,
 ) -> (r: (Option<Taken>, Tracked<Entries>))
     requires
         lock.pred().inst == instance@.id(),
@@ -123,7 +124,7 @@ pub fn plan_take(
                 state,
                 debug,
                 pic,
-                tsc,
+                now,
                 t.plan,
                 t.pic,
             )
@@ -152,23 +153,17 @@ pub fn plan_take(
         handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
         return (None, Tracked((start, start, after)));
     }
-    let ghost (first, found) = (l, view_of(Some(l))->Some_0);
     let tracked mut before = start;
-    let expired = match tsc {
-        Some(t) => l.vlapic.expire(t),
+    let expired = match now {
+        Some(now) => l.expire(now, Ghost(vp)),
         None => false,
     };
     if expired {
-        l.events = Ghost(written_events(l.events@, l.vlapic@.1, vp));
-        let ghost after_expiry = view_of(Some(l))->Some_0;
         proof {
-            super::proofs::lemma_written_sourced(found.events, l.vlapic@.1, vp);
-            super::proofs::lemma_written_latches(found.events, l.vlapic@.1, vp);
-            proofs::lemma_expiry_tied(found, vp, tsc->Some_0, after_expiry);
-            before = instance.borrow().write(Some(after_expiry), &mut clock, seal);
+            before = instance.borrow().write(view_of(Some(l)), &mut clock, seal);
         }
     }
-    let ghost read = view_of(Some(l))->Some_0;
+    let ghost (found, read) = (l, view_of(Some(l))->Some_0);
     proof {
         l.vlapic.lemma_wf();
         l.vlapic.lemma_ids();
@@ -235,8 +230,7 @@ pub fn plan_take(
     let deadline = l.vlapic.armed_deadline();
     let tracked after = instance.borrow().write(left, &mut clock, seal);
     proof {
-        super::proofs::lemma_same_latches(read.events, l.events@, first.events@);
-        super::proofs::lemma_tied_kept(first, l);
+        super::proofs::lemma_tied_kept(found, l);
     }
     handle.release_write(LocalCell { local: Some(l), clock: Tracked(clock) });
     (

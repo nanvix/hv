@@ -241,7 +241,7 @@ Each VP's vLAPIC holds the registers of a local APIC: the x2APIC and xAPIC IDs, 
 TMR, the TPR, the spurious-interrupt vector register with its software enable, the error status and the errors
 detected since its last write, the LDR, the DFR, the ICR, and the local vector table. It also holds the mode that
 IA32_APIC_BASE selects (disabled, xAPIC, or x2APIC), the timer's TSC deadline, and the count of the timer's other two
-modes, which nothing starts yet ([open points](#open-points)).
+modes, whose clock no VP has yet ([the timer](#the-timer)).
 
 ```mermaid
 flowchart LR
@@ -365,13 +365,13 @@ does for a VP that isn't active, since hv plans a halted VP's entry only once it
 ([below](#halts-and-wakes)), and for one with a latched INIT or SIPI, which its next dispatch applies
 ([below](#init-and-sipi)). So no VP runs on past a latch, not even one that it sent itself, which no kick ends.
 
-**Where the vLAPIC lives.** A stage B VP's vLAPIC, its timer's count, its activity, its pending NMI, and its latched
-INIT and SIPI are in one place at a time. CreateVp puts them in the VP's record, which hv's partition calls own during
-the partition's setup, so only those calls reach them. FinalizePartition moves them under the VP's vLAPIC lock in its
-slot, before it parks the record, where the VP's dispatches, its partition's IPIs, and its VMM's interrupts reach them;
-DeleteVp takes them out. So the VMM's interrupt for a stage B VP pends in the record before FinalizePartition, under the
-partition table's lock, and under the VP's vLAPIC lock after it (`Slot::deliver`). No VP runs during setup, so no IPI
-needs the lock then.
+**Where the vLAPIC lives.** A stage B VP's vLAPIC, its timer's count and clock, its activity, its pending NMI, and its
+latched INIT and SIPI are in one place at a time. CreateVp puts them in the VP's record, which hv's partition calls own
+during the partition's setup, so only those calls reach them. FinalizePartition moves them under the VP's vLAPIC lock in
+its slot, before it parks the record, where the VP's dispatches, its partition's IPIs, and its VMM's interrupts reach
+them; DeleteVp takes them out. So the VMM's interrupt for a stage B VP pends in the record before FinalizePartition,
+under the partition table's lock, and under the VP's vLAPIC lock after it (`Slot::deliver`). No VP runs during setup, so
+no IPI needs the lock then.
 
 ### Halts and wakes
 
@@ -468,6 +468,13 @@ decides before the switch and rewrites the register page from the VP's record.
   starts running after its slot was scanned reads the new offset before entry. After releasing the partition
   table's lock, hv closes each named CPU's entry gate and kicks it. `hvdrv` covers halts: after any successful
   TSC register write, it wakes the partition's sleepers.
+- **The one-shot and periodic modes.** A VP's APIC side keeps their count beside the vLAPIC's registers: the initial
+  count, the divide configuration, and where the running count ends. A guest's access to the timer's three registers,
+  through an MSR or the xAPIC page, reads or writes the count in the hold that serves it. A change of the timer's mode
+  to or from TSC-deadline mode stops the count there, while one between the two modes keeps it. The count runs on a
+  clock of the timer's own, which follows the root's TSC at a fixed rate. So the end of a count is a value of that
+  clock: a new TSC offset doesn't move it, and nothing drifts. No VP has the clock yet ([open points](#open-points)).
+  Without it, the three registers read 0 and ignore writes.
 - **No timer of hv's own.** hv never touches the root's LAPIC timer, which the root's kernel keeps in whatever mode
   the processor offers. This is KVM's path where it has no preemption timer.
 - **Later, the VMX preemption timer.** Where the CPU has it, hv may arm it at the deadline to spare those returns.
@@ -618,8 +625,8 @@ under WHPX, and QEMU's TCG.
 ## What stage B adds to hv and to the theorems
 
 - **hv's state:** for each VP of a stage B partition, its vLAPIC (IA32_APIC_BASE, the registers, the deadline, and the
-  timer's count), its activity (active, halted, or waiting for a SIPI), its pending NMI, and its latched INIT and SIPI;
-  for each partition, its stage.
+  timer's count and clock), its activity (active, halted, or waiting for a SIPI), its pending NMI, and its latched INIT
+  and SIPI; for each partition, its stage.
 - **T5:**
   - hv-spec's IPI step pends events only at VPs of the sender's partition, and the destination-based call only at
     VPs of the calling VMM's partition. The timer's and the error's interrupts are the VP's own, the error interrupt
@@ -758,8 +765,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
   ACPI view ([#2068](https://github.com/nanvix/hv/issues/2068)), and `hvdrv`'s driver
   ([#2613](https://github.com/nanvix/hv/issues/2613)), are on `main`.
 - The one-shot and periodic timer modes ([#2803](https://github.com/nanvix/hv/issues/2803)): their model is on `main`,
-  and so is a VP's count for them, which nothing starts yet. The guest's accesses and the timer's expiry still have to
-  reach it, and a partition needs a timer frequency, which the VMM sets before it creates the first VP. The owner
+  and so is a VP's count for them, which the guest's accesses reach. The timer's expiry still has to reach it, and a
+  partition needs a timer frequency, which the VMM sets before it creates the first VP, for the count's clock. The owner
   approved the model and the ABI's text on 2026-12-23 (`vlapic-hv`). With them, the VMM's answer to the APIC timer's
   frequency (`HV_X64_MSR_APIC_FREQUENCY`) becomes that frequency; until then the vLAPIC doesn't use it.
 

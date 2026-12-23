@@ -1,8 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its timer's count, its
-//! pending NMI, its latched INIT and SIPI, and its activity. CreateVp puts it in the VP's record,
+//! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its timer's count and clock,
+//! its pending NMI, its latched INIT and SIPI, and its activity. CreateVp puts it in the VP's record,
 //! which only the port's calls reach in setup, through the record's claim (`record::Record::side`),
 //! and FinalizePartition moves it into the VP's slot of the directory, behind the slot's lock
 //! (`directory::slot::Slot::local`), before it parks the record, so that every CPU that delivers to
@@ -149,8 +149,8 @@ pub open spec fn activity_view(a: Activity) -> hv_spec::state::Activity {
 /// A stage B VP's APIC side.
 pub struct Local {
     pub vlapic: Vlapic,
-    /// The count of the vLAPIC's timer in its one-shot and periodic modes. It's stopped: nothing
-    /// starts it yet (#2803).
+    /// The count of the vLAPIC's timer in its one-shot and periodic modes, which the guest's
+    /// accesses read and write (`access`). Without a clock (`rate`), it stays stopped.
     pub count: Counter,
     /// The rate of the clock that the count counts on: its ticks per tick of the root's TSC, as a
     /// 64.64 fixed-point number (`time::scaled`), or 0 for no clock, as every VP has so far. It

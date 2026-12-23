@@ -13,17 +13,21 @@ use hv_hwspec::lapic::access::{
     Apic, Effect, LVT_MASK, SEND_ILLEGAL_VECTOR, lvt_index, reserved_access_allows, write_allows,
 };
 use hv_hwspec::lapic::local::error_allows;
+use hv_hwspec::lapic::mode::page_interface;
 use hv_hwspec::lapic::regs::{Lvt, Reg, x2apic_reg, xapic_reg};
-use hv_hwspec::lapic::timer::Count;
+use hv_hwspec::lapic::timer::{Count, deadline_after};
+use hv_hwspec::msr::apic_mode;
 use hv_spec::abi::apic::{VERSION, nmi_pending};
 use hv_spec::exit::proofs::lemma_written_irr;
 use hv_spec::exit::{
-    ApicAccess, ApicResult, apic_allows, apic_events, eoi_broadcast, is_init, is_sipi, send_errors,
-    write_errors,
+    ApicAccess, ApicResult, apic_allows, apic_events, count_writes, eoi_broadcast, is_init,
+    is_sipi, send_errors, write_errors,
 };
 use hv_spec::prim::VpRef;
 use hv_spec::state::{Event, IrqSource};
 
+use super::Access;
+use super::spec::{access_view, spec_page_index};
 use crate::apic::history::LocalView;
 use crate::apic::plan::proofs::{lemma_low_clear, lemma_receive_low};
 use crate::apic::plan::spec::tied_view;
@@ -32,6 +36,7 @@ verus! {
 
 /// `Vlapic::wrmsr`, followed only for an ICR by `Vlapic::send`, refines one `Exit::Apic`.
 /// Writing the ICR itself detects no error; its send can change the IRR but not the timer mode.
+/// A timer register's write, which the timer's count takes, leaves the vLAPIC's registers.
 pub proof fn lemma_written_mid(
     pre: Apic,
     written: Apic,
@@ -58,7 +63,7 @@ pub proof fn lemma_written_mid(
         },
     ensures
         post.lvt == written.lvt,
-        e is Timer ==> post == pre,
+        e matches Effect::Timer(r, _) ==> (r is InitialCount || r is Dcr) && post == pre,
         exists|mid: Apic| #[trigger]
             write_allows(pre, mid, x2apic_reg(VERSION, msr as nat as u32)->0, true, value, e)
                 && write_errors(pre.ints.errors, mid, e, true, post),
@@ -81,7 +86,8 @@ pub proof fn lemma_written_mid(
 /// `Vlapic::xapic_write` of a store's low 32 bits, followed only for an ICR by `Vlapic::send`,
 /// refines one `Exit::Apic` of the xAPIC page with the store's operand: an xAPIC-mode write reads
 /// only its value's low 32 bits. Writing the ICR itself detects no error; its send can change the
-/// IRR but not the timer mode.
+/// IRR but not the timer mode. A timer register's write, which the timer's count takes, leaves the
+/// vLAPIC's registers.
 pub proof fn lemma_page_written(
     pre: Apic,
     written: Apic,
@@ -104,7 +110,7 @@ pub proof fn lemma_page_written(
         },
     ensures
         post.lvt == written.lvt,
-        e is Timer ==> post == pre,
+        e matches Effect::Timer(r, _) ==> (r is InitialCount || r is Dcr) && post == pre,
         match xapic_reg(VERSION, index as nat as u64) {
             Some(reg) => exists|mid: Apic| #[trigger]
                 write_allows(pre, mid, reg, false, operand, e) && write_errors(
@@ -155,6 +161,63 @@ pub proof fn lemma_page_written(
     } else {
         assert(reserved_access_allows(pre, mid) && error_allows(pre.ints.errors, mid, post));
     }
+}
+
+/// A store of `operand` to the xAPIC page at guest-physical address `gpa`, with effect `e`, which takes
+/// the vLAPIC's registers from `pre` to `post` as `lemma_page_written` says, and the timer's count
+/// from `c` to `after` with the timer's clock at `now`, is one that hv-spec's `exit::apic_allows`
+/// allows. It has a query of its own, since `serve`'s holds every other access too.
+pub proof fn lemma_page_served(
+    pre: Apic,
+    post: Apic,
+    base: u64,
+    deadline: u64,
+    c: Count,
+    after: Count,
+    now: Option<nat>,
+    width: nat,
+    gpa: u64,
+    operand: u64,
+    e: Effect,
+)
+    requires
+        page_interface(apic_mode(base)),
+        count_writes(pre, post, c, now, e, after),
+        match xapic_reg(VERSION, spec_page_index(gpa)) {
+            Some(reg) => exists|mid: Apic| #[trigger]
+                write_allows(pre, mid, reg, false, operand, e) && write_errors(
+                    pre.ints.errors,
+                    mid,
+                    e,
+                    false,
+                    post,
+                ),
+            None => {
+                &&& e is None
+                &&& exists|mid: Apic|
+                    #![trigger error_allows(pre.ints.errors, mid, post)]
+                    reserved_access_allows(pre, mid) && error_allows(pre.ints.errors, mid, post)
+            },
+        },
+    ensures
+        apic_allows(
+            pre,
+            base,
+            deadline,
+            c,
+            now,
+            width,
+            access_view(Access::PageWrite(gpa)),
+            operand,
+            ApicResult::Written {
+                apic: post,
+                base,
+                deadline: deadline_after(pre, post, deadline),
+                count: after,
+                effect: e,
+            },
+        ),
+{
 }
 
 /// A register write sets no IRR flag below 16 (`access::write_allows`): only an x2APIC SELF IPI

@@ -7,6 +7,7 @@ use vstd::rwlock::RwLock;
 use hv_virt::event::{Injection, Interruptibility};
 
 use super::{Halt, Waiting, hold};
+use crate::apic::timer::Now;
 use crate::apic::{Activity, Local, LocalCell, LocalPred};
 
 /// What blocks nothing: RFLAGS.IF set, no interrupt shadow, and NMIs unblocked.
@@ -118,7 +119,7 @@ fn at(
         halting,
         w,
         pic,
-        tsc,
+        Now { tsc, offset: 0 },
     );
     r
 }
