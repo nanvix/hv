@@ -42,7 +42,7 @@ fn lists_hvs_checks_in_hvs_order() {
     });
     assert_eq!(
         (checks.len(), &checks[4], &checks[5], &checks[8]),
-        (26, &tables, &smt, &sleep)
+        (27, &tables, &smt, &sleep)
     );
     let stopped = (&checks[23]["id"], &checks[23]["detail"]);
     assert_eq!(
@@ -58,9 +58,10 @@ fn lists_hvs_checks_in_hvs_order() {
         "id": "x2apic", "verdict": "refuse", "stops": true, "detail": null,
         "message": "the processor has no x2APIC",
     });
-    let behind = json!(["locks-smrr-cpus", "hv stops before this check"]);
-    let smrr = json!([checks[25]["id"], checks[25]["detail"]]);
-    assert_eq!((&checks[24], &smrr), (&x2apic, &behind));
+    let behind = [&checks[25], &checks[26]].map(|check| json!([check["id"], check["detail"]]));
+    let stopped = ["locks-smrr-cpus", "mitigations"];
+    let stopped = stopped.map(|id| json!([id, "hv stops before this check"]));
+    assert_eq!((&checks[24], &behind), (&x2apic, &stopped));
     let children = (
         &predict["children_on_every_cpu"],
         &predict["cpus_without_children"],
@@ -70,7 +71,7 @@ fn lists_hvs_checks_in_hvs_order() {
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(
         (lines.len(), lines[0], lines[4]),
-        (26, "bootinfo unknown", "acpi-tables pass")
+        (27, "bootinfo unknown", "acpi-tables pass")
     );
     assert_eq!(lines[8], format!("acpi-sleep refuse {line}"));
     fs::remove_dir_all(dir).unwrap();

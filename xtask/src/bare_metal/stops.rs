@@ -29,13 +29,14 @@ const DMAR: Reads = &[("dmar.json", &[])];
 const LOCKS: Reads = &[("hostbridge.json", &[]), ("locks.json", &[])];
 
 /// The records of each check whose facts the probe records, by the check's id: the host bridge's
-/// and the lock registers for the locks' checks, dmar.json for the DMAR's, and acpi.json's parts
-/// for the ACPI tables'.
-const FACTS: [(&str, Reads); 13] = [
+/// and the lock registers for the locks' checks, the CPUs' identities and what they enumerate for
+/// the mitigations', dmar.json for the DMAR's, and acpi.json's parts for the ACPI tables'.
+const FACTS: [(&str, Reads); 14] = [
     ("locks-host-bridge", &[("hostbridge.json", &[])]),
     ("locks-closed", LOCKS),
     ("locks-smrr-tseg", LOCKS),
     ("locks-smrr-cpus", &[("locks.json", &[])]),
+    ("mitigations", &[("cpu.json", &[])]),
     (
         "acpi-tables",
         &[(
