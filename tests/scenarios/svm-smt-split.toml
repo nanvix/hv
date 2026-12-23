@@ -1,0 +1,66 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hvdrv runs no partition where Linux doesn't pair a core's threads (docs/hvdrv.md, "SMT siblings";
+# docs/PLAN.md section 9.4, `perf-hardening`; #2735). As in svm-children-smt-on, hv boots the Azure
+# Linux root under SVM, and with hv.toml's `smt`, every hardware thread of QEMU's two cores of two
+# threads each runs a root vCPU. But QEMU's SRAT puts the first core's threads on different NUMA
+# nodes, so Linux leaves them out of each other's sibling masks, and its core scheduling would run
+# threads with different cookies on them at once. The root's command line starts
+# svm-smt-split/driver.sh from hv's ESP, which checks that Linux pairs only the other core's
+# threads, and that hvdrv said so, and then runs `hvdrv-test unpaired`: a thread with a
+# core-scheduling cookie gets no partition; with one of the two CPUs offline, it gets one, whose VP
+# runs until the CPU is back. No child's image runs. The driver ends the run through isa-debug-exit
+# with 0x72 ("r"), or 0x66 ("f") after a line that says what failed.
+#
+# It runs on the KVM lane's AMD jobs, and under WHPX on an AMD host: TCG has neither XSAVEC nor
+# XSAVES, without which hv runs no children.
+timeout-secs = 600
+debug-exit = 0x72
+svm = true
+smp = 4
+memory-mib = 4096
+# Two cores of two threads each, on two NUMA nodes of 2 GiB, where only thread 1 of core 0 is on the
+# second; and a NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time
+# out.
+qemu-args = [
+    "-smp", "cores=2,threads=2",
+    "-object", "memory-backend-ram,id=node0,size=2G",
+    "-object", "memory-backend-ram,id=node1,size=2G",
+    "-numa", "node,nodeid=0,memdev=node0",
+    "-numa", "node,nodeid=1,memdev=node1",
+    "-numa", "cpu,node-id=0,socket-id=0,core-id=0,thread-id=0",
+    "-numa", "cpu,node-id=1,socket-id=0,core-id=0,thread-id=1",
+    "-numa", "cpu,node-id=0,socket-id=0,core-id=1,thread-id=0",
+    "-numa", "cpu,node-id=0,socket-id=0,core-id=1,thread-id=1",
+    "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/svm-smt-split/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in child-linux.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh'\""
+smt = true
+
+[serial]
+com1 = [
+    "hv: warning: hv.toml's smt is set: every hardware thread runs a root vCPU",
+    "hv: 4 CPUs, SMT on: each runs a root vCPU",
+    "hv: SVM enabled on 4 of 4 CPUs",
+    "hv: starting the root",
+]
+com2 = [
+    "is not on the same node! ",
+    "that the kernel doesn't pair: no VP runs",
+    "hv-test: svm-smt-split: the root booted",
+    "hv-test: svm-smt-split: /dev/hv is there",
+    "hv-test: svm-smt-split: Linux pairs one core's threads, and not the other's",
+    "PASS cookies-unpaired",
+    "hv-test: svm-smt-split: hvdrv creates no partition, and runs no VP, while Linux doesn't pair a core's threads",
+    "hv-test: svm-smt-split: passed",
+]

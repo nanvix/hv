@@ -343,7 +343,8 @@ jobs (#2335). `exception-ud`, whose report gives the bytes at RIP, read twice, j
 non-blocking (#2570), before any lane run of it; `ci.yml` runs `exception-pf`, whose report gives them too, under TCG.
 The scenarios with `hv.toml`'s `smt` set (#2399) joined non-blocking with it: `smp-smoke-smt-on`,
 `smp-smoke-smt-no-level`, and `vmx-root-payloads-smt-on` the VMX list, `svm-root-payloads-smt-on` the SVM list,
-`children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list. `hvctl-raise`, whose hv raises
+`children-smt-on` the image list, and `svm-children-smt-on` the AMD jobs' image list, which `svm-smt-split` joined
+non-blocking too, with hvdrv's check that Linux pairs each core's threads (#2735). `hvctl-raise`, whose hv raises
 each of hv-ctl's MSI-X entries for `hvdrv`'s vectors to deliver (#2613), joined the image list non-blocking.
 `svm-guest`, `root-reboot-children`, `child-tests-stick`, `child-restart`, and `svm-root-smoke` have blocked since
 2026-12-21 (#2074). Their first clean days on `main` were 2026-12-06 for `svm-guest`, which that day's nightly passed
@@ -381,7 +382,7 @@ jobs, often of two models, boots the images on both, for up to about 275 minutes
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
 `svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`,
-`svm-child-linux-stageb`, and `svm-children-smt-on` by default);
+`svm-child-linux-stageb`, `svm-children-smt-on`, and `svm-smt-split` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the

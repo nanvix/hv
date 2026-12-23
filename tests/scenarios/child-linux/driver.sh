@@ -131,6 +131,21 @@ if [[ -n $cookies ]]; then
     # The driver itself has none, so that the VMMs' cookies can only be hvctl's.
     line=$(coresched get -s $$ 2>&1) || fail "coresched get -s $$ (the driver) failed: $line"
     [[ $line =~ is\ 0x0$ ]] || fail "the driver has a core-scheduling cookie: $line"
+    # So hvdrv must refuse a partition to a VMM that the driver starts by hand, before it asks hv
+    # for one (docs/hvdrv.md, "SMT siblings").
+    out=$(hv-testvmm --bench-map 2 2>&1) &&
+        fail "hv-testvmm got a partition without a cookie: $(paste -s -d '|' <<<"$out")"
+    [[ $out == *"CREATE_PARTITION failed: Operation not permitted"* ]] ||
+        fail "hv-testvmm failed otherwise than for its cookie: $(paste -s -d '|' <<<"$out")"
+    say "hvdrv creates no partition for a VMM started by hand"
+    test=/usr/libexec/hvdrv/hvdrv-test
+    [[ -x $test ]] || fail "no $test: the root image has no hvdrv-kmod-tests"
+    "$test" cookies 2>&1 | while IFS= read -r line; do
+        kmsg "$line"
+    done
+    ((PIPESTATUS[0] == 0)) ||
+        fail "hvdrv-test cookies failed: $(dmesg | grep -F 'FAIL cookies-' | paste -s -d '|')"
+    say "hvdrv runs a partition's VPs only under its cookie"
 fi
 
 # hv's TSC rate, from hvdrv's line about hv ("..., TSC at <Hz> Hz"), in kHz. Linux only warns
