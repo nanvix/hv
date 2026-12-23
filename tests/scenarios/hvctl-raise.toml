@@ -42,6 +42,7 @@ com2 = [
     "hv-test: ok: multi-user.target is active (system running)",
     "hv-test: ok: CPUs 0-3 are online",
     "hv-test: ok: hv-ctl is ffff:00:00.0, whose configuration space reads 256 bytes",
+    "hv-test: ok: Linux controls PCIe on hv-ctl's bridge",
     "hv-test: ok: hvdrv drives hv-ctl, with BAR0 claimed, memory decoding and bus mastering on",
     "hv-test: ok: hv-ctl has 4 MSI-X vectors, entry k aimed at CPU k",
     "hv-test: ok: each of hv-ctl's 4 entries interrupted its CPU",
