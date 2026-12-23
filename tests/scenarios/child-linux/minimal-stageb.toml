@@ -6,10 +6,10 @@
 # for stage B (`hv:stage=b`), where hv keeps the child's local APIC. Without the HV#1 interface or
 # interrupt remapping, Linux doesn't use x2APIC mode, so it reaches its APIC through the xAPIC page,
 # which hv serves (#2066), and it ticks on the APIC's TSC-deadline timer. The child sleeps 5 s on
-# that timer (`hv_minimal.hold`), and then checks that it's its clockevent device
-# (`hv_minimal.stageb`, docs/linux-images.md) before its marker. Like minimal.toml's child, it
-# powers off after its marker, which ends OpenVMM. The driver writes its copy with hv's TSC rate in
-# kHz in place of @TSC_KHZ@.
+# that timer (`hv_minimal.hold`), and then checks that it's its clockevent device, and that its APIC
+# is in xAPIC mode (`hv_minimal.stageb`, docs/linux-images.md), before its marker. Like
+# minimal.toml's child, it powers off after its marker, which ends OpenVMM. The driver writes its
+# copy with hv's TSC rate in kHz in place of @TSC_KHZ@.
 name = "minimal-stageb"
 vmm = "openvmm"
 vcpus = 1

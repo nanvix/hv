@@ -1,0 +1,22 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-linux-smp-stageb scenario's partition (tests/scenarios/child-linux-smp-stageb.toml;
+# docs/hvctl.md): minimal-stageb.toml's child, in stage B without the HV#1 interface, on two VPs, as
+# in minimal-smp.toml. Linux starts its second CPU with an INIT and SIPIs through the xAPIC page's
+# ICR, and its CPUs' IPIs to each other go through it too. Its marker needs both CPUs online, before
+# and after init took the second one offline and online again, each with the TSC-deadline timer as
+# its clockevent device and its APIC in xAPIC mode. The driver writes its copy with hv's TSC rate in
+# kHz in place of @TSC_KHZ@.
+name = "minimal-smp-stageb"
+vmm = "openvmm"
+vcpus = 2
+memory_mib = 256
+args = ["--hypervisor", "hv:stage=b"]
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/child/vmlinuz"
+initrd = "/run/hv-esp/child/initramfs.img"
+# As in minimal-stageb.toml, on two CPUs.
+cmdline = "loglevel=6 console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.hotplug hv_minimal.stageb hv_minimal.hold=5 hv_minimal.poweroff no_timer_check tsc_early_khz=@TSC_KHZ@ tsc=reliable"

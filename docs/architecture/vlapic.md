@@ -545,8 +545,9 @@ under WHPX, and QEMU's TCG.
    (#2686). Another starts in xAPIC mode, as `hvctl`'s direct boots do. Linux keeps or enters x2APIC mode only
    where something vouches for it without interrupt remapping, as the HV#1 interface does: without HV#1, Linux
    turns x2APIC off again, so a Linux child without it needs the xAPIC page, which hv serves (below, #2066). So a
-   Linux child needs no HV#1 for its APIC in stage B: `child-linux-stageb` runs one without it, on one VP, which
-   ticks on the APIC's own timer, and `svm-child-linux-stageb` does so under SVM (#2688). An access to the page that
+   Linux child needs no HV#1 for its APIC in stage B: `child-linux-stageb` runs one without it on one VP, and
+   `child-linux-smp-stageb` on two. Each CPU ticks on its APIC's own timer, and the two-VP child's CPUs start and
+   signal each other through the page's ICR. Both scenarios have SVM twins (#2688). An access to the page that
    hv leaves to the VMM reaches no APIC: OpenVMM's instruction emulator drops it, with zeros for a read, and logs a
    rate-limited warning of it (nanvix/openvmm#201, #2757).
 2. **The xAPIC page,** through the verified MOV decoder, which is on `main`, as are the page's step in hv-spec's exit

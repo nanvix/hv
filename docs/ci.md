@@ -11,7 +11,7 @@ checks run on a development machine.
 |---|---|---|
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, exception-pf, vendor-refusal, missing-microcode, svm-probe, wrong-reads, svm-smoke, svm-guest, svm-root-smoke, svm-child-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow, and pushes to `main` that change them; nightly at 04:37 UTC; on demand | `linux-artifacts` |
-| `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in five runs |
+| `verify-stability.yml` | Nightly at 05:23 UTC; on demand, with its crates, variants, and base | `stability`, five jobs; on demand also `table`, one table of a branch's proof margins beside its base's ([below](#a-branchs-proof-margins)) |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
 | `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` and `openvmm_windows` |
 | `kvm-lane.yml` | Nightly at 05:37 UTC; on demand, with its scenario lists | `images`, which builds the Linux images from the newest RPMs on `main`, then `lane`: six jobs, each of which runs its runner's vendor's scenarios under KVM ([below](#the-kvm-lane)) |
@@ -99,7 +99,8 @@ It gives `main` a result when GitHub drops the event of a push, as it does durin
 once with each of the Z3 seeds 1, 2, and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance
 per function (`-- -V spinoff-all`). Each run's summary lists the functions whose largest query is above 70% of their
 crate's budget, and the run fails for one above 80% that no `above-margin` entry names. A failure shows up in the
-workflow's runs: the proof is fixed before more code builds on it.
+workflow's runs: the proof is fixed before more code builds on it. On demand, the workflow measures a branch
+([A branch's proof margins](#a-branchs-proof-margins)).
 
 `linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image`, tests
 `hv-abi` and `libhv` in it, and builds the RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)). It uploads
@@ -180,6 +181,36 @@ since 2026-12-21 (#2085): it had passed at every fork commit that it checked out
 commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so neither job has a cache step, and so
 they can't write cache entries that hv's CI would restore; dispatch it only on commits that the fleet wrote and that
 you've read.
+
+## A branch's proof margins
+A dispatch of `verify-stability.yml` measures how much of its crate's budget each function of a branch takes, beside
+the branch's base ([docs/verification.md](verification.md), "Budgets and proof stability"):
+
+```
+gh workflow run verify-stability.yml -R nanvix/hv --ref <branch>
+gh workflow run verify-stability.yml -R nanvix/hv --ref <branch> -f crates='hv-spec hv-vp' -f variants=all
+gh run list -R nanvix/hv --workflow verify-stability.yml --branch <branch>
+gh run download <run> -R nanvix/hv -n margins
+```
+
+- **`crates`** names verified crates, separated by spaces. Without it, the run takes those that the branch's changes
+  affect, as `ci.yml` does on a pull request; `all` is every one.
+- **`variants`** is `nightly`, the nightly run's five, unless it's `all`: the default seed, seeds 1 to 13, and
+  `-V spinoff-all`.
+- **`base`** is the branch or commit to compare with, `main` unless it's given; a stacked pull request names its
+  parent's branch. The run measures the base too, at its merge base with the branch, so that what merged into `main`
+  since isn't in the comparison.
+
+The run's summary has one table, and so has its artifact `margins`: the functions that take more than 70% under a
+variant, and those that moved by more than 2 points from the base, each with its largest query under every variant.
+A line above it names what wasn't compared, for want of the base's shares. The artifacts `margins-<n>` hold all
+functions' shares. The run fails as the nightly one does, for a function of the branch above 80%, or a proof that
+fails; the base's shares never fail it. It isn't among the pull request's checks.
+
+A run takes five jobs whatever its variants, and each of them waits for the same job of the runs before it. So
+dispatched runs together take at most five runners from CI, and one more for the minute that making a table takes.
+GitHub refuses the inputs on a branch without them: merge `main` into it first. A branch that changes the pinned
+Verus is measured without its base, whose vstd that Verus refuses.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus, verusfmt, and actionlint are the Linux releases
@@ -388,7 +419,8 @@ jobs, often of two models, boots the images on both, for up to about 275 minutes
 `-f images='<scenarios>'` names the Intel jobs' image-based scenarios, and `-f images=none` with
 `-f svm-images=none` builds no images, for a quick run of the other lists (the AMD jobs' list, `svm-images`, holds
 `svm-root-azurelinux`, `svm-child-azurelinux`, `svm-child-linux-hv1-stageb`, `svm-child-azurelinux-stageb`,
-`svm-child-linux-stageb`, and `svm-children-smt-on` by default);
+`svm-child-linux-stageb`, `svm-child-linux-smp-hv1-stageb`, `svm-child-linux-smp-stageb`,
+`svm-child-linux-smp-stagea`, `svm-child-linux-hv1-stagea`, and `svm-children-smt-on` by default);
 a name with `:release`, such as `child-azurelinux:release`, boots hv's
 release build. The lists that need no images run even when the images can't be built or downloaded; a job
 then fails, with its image-based scenarios listed as not run. Neither the images nor the
@@ -457,6 +489,31 @@ image list with S20h (#2688), non-blocking too, once lane runs 51073602863 and 5
 of their AMD jobs. Its VT-x twin, `child-linux-stageb`, passed on all six Intel jobs of lane run 51079383846, and stays
 out, since its 25 minutes at its KVM timeout don't fit beside the list in an Intel job's time limit: a dispatch can name
 it.
+
+The minimal child's stage B scenarios run on two VPs too, since OpenVMM has hv hold a child's APs until their SIPIs
+(#2692). Three of the four joined non-blocking as well, once lane run 51248048143 had passed them all on its six jobs:
+- On the Intel jobs' image list, `child-linux-smp-hv1-stageb` took the place of `child-linux-hv1-stageb`. It makes the
+  same checks, on both of its CPUs, and an Intel job's time limit has no room for both, nor for
+  `child-linux-smp-stageb`. A dispatch can name each scenario that stays out.
+- On the AMD jobs' image list, `svm-child-linux-smp-hv1-stageb` and `svm-child-linux-smp-stageb` joined their one-VP
+  twins. Their children were up after 10 to 18 s in that run.
+
+The new scenario is in time on the slow Xeon 6975P-C runners. Both Intel jobs of that run were on one, and its child was
+up after 87 and 172 s, where the driver waits 1200 s. The one-VP scenario's child took 263 and 59 s in the same jobs.
+That scenario had passed on all seven Intel jobs that ran it by 2026-12-22, after 338 to 562 s on three 6975P-C runners
+(lane run 50711824985). Its times from before #2850 don't compare with later ones, though: the child's init read three
+MSRs 2,000 times each then, which took 146 to 419 s of those three times, and reads them 100 times now.
+
+A run fails at once if a child's OpenVMM logs an AP's fetch from the reset vector, in either stage. A child whose APs
+don't wait for their SIPIs usually comes up all the same, but it can also hang.
+
+Two scenarios keep their minimal children in stage A, OpenVMM's local APICs, whatever OpenVMM's default is:
+`child-linux-smp-stagea`, and `child-linux-hv1-stagea` with the HV#1 interface, each on two VPs (#2052). Without them,
+nothing would test stage A end to end once children run in stage B by default. Their SVM twins,
+`svm-child-linux-smp-stagea` and `svm-child-linux-hv1-stagea`, are on the AMD jobs' image list, non-blocking, as
+scenarios new to the lane are. The VT-x ones stay out of the Intel jobs' list for now, and a dispatch can name them:
+`child-linux-smp` and `child-linux-hv1` run in stage A there too while it's the default, and the time limit has no room
+for more.
 
 #### The AMD jobs' QEMU
 

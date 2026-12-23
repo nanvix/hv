@@ -281,6 +281,21 @@ pub open spec fn handleable(msr: u32) -> bool {
     exists|i: int| 0 <= i < HANDLEABLE_MSRS@.len() && HANDLEABLE_MSRS@[i] == msr
 }
 
+/// Block `after` is `before` once hv answered the RDMSR, `len` bytes long, that the VP exited on
+/// with `v` in EDX:EAX, which left it as `mid` (`root::spec::with_edx_eax`), and then completed the
+/// instruction (`root::spec::completed`). `mid` lets the proofs over the VP's record name the
+/// record between the two steps (`switch::synthetic::lemma_msr_read`).
+pub open spec fn msr_answered<B: ControlBlock>(
+    before: B,
+    mid: B,
+    after: B,
+    v: u64,
+    len: u8,
+) -> bool {
+    &&& mid.guest() == with_edx_eax(before.guest(), v)
+    &&& after.guest() == completed(mid.guest(), len)
+}
+
 /// MSR `msr` is a synthetic MSR that hv answers in the run (`child::synthetic`): one that places a
 /// page, or one that the guest only reads.
 pub open spec fn synthetic_msr(msr: u32) -> bool {
