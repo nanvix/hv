@@ -114,6 +114,22 @@ pub open spec fn kept(events: Set<Event>, i: int, bits: u64) -> Set<Event> {
     events.filter(|f: Event| !cleared(i, bits, f.vector))
 }
 
+/// The words `w` once a write sets the bits of `bits` in word `i`, the place of event `e`, which
+/// joins the events.
+pub open spec fn with_set(w: Words, i: int, bits: u64, e: Event) -> Words {
+    Words { words: w.words.update(i, w.words[i] | bits), events: w.events.insert(e), ..w }
+}
+
+/// The words `w` once a write clears the bits of `bits` in word `i`: every event whose place it
+/// clears leaves.
+pub open spec fn with_cleared(w: Words, i: int, bits: u64) -> Words {
+    Words {
+        words: w.words.update(i, w.words[i] & !bits),
+        clears: w.clears + 1,
+        events: kept(w.events, i, bits),
+    }
+}
+
 /// The words of `w` stand for its events, as hv-virt's `stands_for` says, and its NMI word is 0 or
 /// 1.
 pub open spec fn standing(w: Words) -> bool {

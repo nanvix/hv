@@ -394,8 +394,9 @@ impl<B: Bus> Regs<B> {
     /// Writes IQT_REG: hands the unit the descriptors that `queue` holds in the slots from the
     /// tail up to `tail`, each one that the model decodes. They must fit in the queue beside
     /// those it hasn't completed, and their waits must write status words below 2^HAW. A fence
-    /// first orders hv's earlier writes to memory, queue and tables alike, and their flushes,
-    /// before the write to IQT_REG.
+    /// first orders hv's earlier writes to memory, queue and tables alike, before the write to
+    /// IQT_REG, and on Intel's processors, their flushes too. On others, hv assumes that the units
+    /// don't need the flushes (docs/TRUSTED.md).
     ///
     /// # Safety
     ///
