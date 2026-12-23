@@ -363,13 +363,13 @@ does for a VP that isn't active, since hv plans a halted VP's entry only once it
 ([below](#halts-and-wakes)), and for one with a latched INIT or SIPI, which its next dispatch applies
 ([below](#init-and-sipi)). So no VP runs on past a latch, not even one that it sent itself, which no kick ends.
 
-**Where the vLAPIC lives.** A stage B VP's vLAPIC, its timer's count and clock, its activity, its pending NMI, and
-its latched INIT and SIPI are in one place at a time. CreateVp puts them in the VP's record, which hv's partition calls
-own during the partition's setup, so only those calls reach them. FinalizePartition moves them under the VP's vLAPIC lock in its
-slot, before it parks the record, where the VP's dispatches, its partition's IPIs, and its VMM's interrupts reach them;
-DeleteVp takes them out. So the VMM's interrupt for a stage B VP pends in the record before FinalizePartition, under the
-partition table's lock, and under the VP's vLAPIC lock after it (`Slot::deliver`). No VP runs during setup, so no IPI
-needs the lock then.
+**Where the vLAPIC lives.** A stage B VP's vLAPIC, its timer's count and clock, its activity, its pending NMI, and its
+latched INIT and SIPI are in one place at a time. CreateVp puts them in the VP's record, which hv's partition calls own
+during the partition's setup, so only those calls reach them. FinalizePartition moves them under the VP's vLAPIC lock in
+its slot, before it parks the record, where the VP's dispatches, its partition's IPIs, and its VMM's interrupts reach
+them; DeleteVp takes them out. So the VMM's interrupt for a stage B VP pends in the record before FinalizePartition,
+under the partition table's lock, and under the VP's vLAPIC lock after it (`Slot::deliver`). No VP runs during setup, so
+no IPI needs the lock then.
 
 ### Halts and wakes
 
@@ -468,10 +468,11 @@ decides before the switch and rewrites the register page from the VP's record.
   TSC register write, it wakes the partition's sleepers.
 - **The one-shot and periodic modes.** A VP's APIC side keeps their count beside the vLAPIC's registers: the initial
   count, the divide configuration, and where the running count ends. A guest's access to the timer's three registers,
-  through an MSR or the xAPIC page, reads or writes the count in the hold that serves it, and a write that changes the
-  timer's mode stops the count there. The count runs on a clock of the timer's own, which follows the root's TSC at a
-  fixed rate. So the end of a count is a value of that clock: a new TSC offset doesn't move it, and nothing drifts. No
-  VP has the clock yet ([open points](#open-points)). Without it, the three registers read 0 and ignore writes.
+  through an MSR or the xAPIC page, reads or writes the count in the hold that serves it. A change of the timer's mode
+  to or from TSC-deadline mode stops the count there, while one between the two modes keeps it. The count runs on a
+  clock of the timer's own, which follows the root's TSC at a fixed rate. So the end of a count is a value of that
+  clock: a new TSC offset doesn't move it, and nothing drifts. No VP has the clock yet ([open points](#open-points)).
+  Without it, the three registers read 0 and ignore writes.
 - **No timer of hv's own.** hv never touches the root's LAPIC timer, which the root's kernel keeps in whatever mode
   the processor offers. This is KVM's path where it has no preemption timer.
 - **Later, the VMX preemption timer.** Where the CPU has it, hv may arm it at the deadline to spare those returns.

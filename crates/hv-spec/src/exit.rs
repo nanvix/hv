@@ -1073,7 +1073,8 @@ pub open spec fn write_errors(
 ///   errors and the error interrupt, the timer disarmed if its mode changes, and its count read and
 ///   written as in x2APIC mode. At a reserved offset, a load gives any 32 bits, 0 from hv's vLAPIC,
 ///   and a store changes nothing but the illegal-register-address error that it may record
-///   (`access::reserved_access_allows`), with the error interrupt; hv's vLAPIC records none.
+///   (`access::reserved_access_allows`), with the error interrupt, and a masked count, whose ends may
+///   take effect there as at any other write (`count_writes`); hv's vLAPIC records no error.
 /// - CR8: a read gives the TPR's class; a write sets the TPR from it, or faults if it sets one of
 ///   bits 63:4, whatever IA32_APIC_BASE's EN flag says.
 pub open spec fn apic_allows(
