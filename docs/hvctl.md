@@ -113,7 +113,8 @@ The backend's `stage=b` asks for stage B, where hv keeps the guest's local APICs
 VMM's, which is the default until #2052. Where hv doesn't offer stage B, the guest runs stage A all the same: the
 line "the partition runs in <stage>", which OpenVMM writes to the partition's journal once it has created the
 partition, says which stage it runs in, and why it's stage A where it is
-([OpenVMM on hv](architecture/openvmm.md#interrupts)).
+([OpenVMM on hv](architecture/openvmm.md#interrupts)). A snapshot of a guest restores only in the stage that saved
+it: in the other one, OpenVMM refuses it, with an error that names the option to pass.
 The root runs no other backend, so a manifest that names another is invalid.
 
 The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service
