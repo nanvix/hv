@@ -161,8 +161,8 @@ fn records_each_cpus_identity_and_mitigation_inputs() {
     let p_core = json!({
         "cpu": 0, "vendor": "GenuineIntel", "signature": "0x906a3", "family": 6, "model": 0x9a,
         "stepping": 3, "microcode": "0x430", "x2apic_id": 0, "core_type": "0x40",
-        "leaf1_ecx": "0x10000000", "leaf7_edx": "0x24008000", "leaf7_2_edx": "0x1f", "leaf8000_0008_ebx": "0x1234",
-        "leaf8000_0021_eax": "0x24", "leaf8000_0021_ecx": "0x6",
+        "leaf1_ecx": "0x10000000", "leaf7_edx": "0x24008000", "leaf7_2_edx": "0x1f",
+        "leaf8000_0008_ebx": "0x1234", "leaf8000_0021_eax": "0x24", "leaf8000_0021_ecx": "0x6",
         "arch_capabilities": "0xc0000002c6b",
     });
     assert_eq!(cpus["cpus"][0], p_core);

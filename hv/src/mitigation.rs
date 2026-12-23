@@ -180,8 +180,9 @@ static BOOT: AtomicU32 = AtomicU32::new(0);
 /// CPU has AVX and whether it runs under a hypervisor, leaf 7's EDX for subleaves 0 and 2,
 /// IA32_ARCH_CAPABILITIES where CPUID lists it, and leaves 80000008H's EBX and 80000021H's EAX and
 /// ECX, where AMD enumerates IBPB, IA32_SPEC_CTRL, Automatic IBRS, and the vulnerabilities that
-/// don't affect the CPU, each read only where the CPU has it. The CPU calls this before it comes online, and the bootstrap
-/// processor before it picks the root's backend by the vendor that this records (`backend::pick`).
+/// don't affect the CPU, each read only where the CPU has it. The CPU calls this before it comes
+/// online, and the bootstrap processor before it picks the root's backend by the vendor that this
+/// records (`backend::pick`).
 pub fn enumerate(cpu: &PerCpu) {
     let leaf0 = cpu::cpuid(0, 0);
     let (leaf7_eax, leaf7_edx) = if leaf0.eax >= 7 {
