@@ -453,12 +453,18 @@ out, since its 25 minutes at its KVM timeout don't fit beside the list in an Int
 it.
 
 The minimal child's stage B scenarios run on two VPs too, since OpenVMM has hv hold a child's APs until their SIPIs
-(#2692). These joined non-blocking as well:
+(#2692). Three of the four joined non-blocking as well, once lane run 51248048143 had passed them all on its six jobs:
 - On the Intel jobs' image list, `child-linux-smp-hv1-stageb` took the place of `child-linux-hv1-stageb`. It makes the
-  same checks, on both of its CPUs, and an Intel job's time limit has no room for both. `child-linux-smp-stageb` stays
-  out for the same reason. A dispatch can name each scenario that stays out.
+  same checks, on both of its CPUs, and an Intel job's time limit has no room for both, nor for
+  `child-linux-smp-stageb`. A dispatch can name each scenario that stays out.
 - On the AMD jobs' image list, `svm-child-linux-smp-hv1-stageb` and `svm-child-linux-smp-stageb` joined their one-VP
-  twins.
+  twins. Their children were up after 10 to 18 s in that run.
+
+The new scenario is in time on the slow Xeon 6975P-C runners. Both Intel jobs of that run were on one, and its child was
+up after 87 and 172 s, where the driver waits 1200 s. The one-VP scenario's child took 263 and 59 s in the same jobs.
+That scenario had passed on all seven Intel jobs that ran it by 2026-12-22, after 338 to 562 s on three 6975P-C runners
+(lane run 50711824985). Its times from before #2850 don't compare with later ones, though: the child's init read three
+MSRs 2,000 times each then, which took 146 to 419 s of those three times, and reads them 100 times now.
 
 A stage B run fails at once if its OpenVMM logs an AP's fetch from the reset vector. A child whose APs don't wait for
 their SIPIs usually comes up all the same, but it can also hang.
