@@ -3,9 +3,11 @@
 
 //! What each stage of the exit pipeline (`Block::route`) promises of the block that it leaves.
 
+use hv_spec::exit as model;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
+use hv_virt::event::spec::{cut_len, interruption};
 use hv_virt::guest::spec::{Guest, ran};
 use vstd::prelude::*;
 
@@ -13,6 +15,33 @@ use super::Route;
 use crate::block::Block;
 
 verus! {
+
+/// hv-spec's report of an exit, of an instruction of `len` bytes, with VMX's IDT-vectoring
+/// information and error code `v`: what `exit::cut_short` and hv-virt's `ExitInfo::reports` read of
+/// it. The run path's exits take `v` from EXITINTINFO (`events::spec::exit_vectoring`).
+pub open spec fn report(v: (u32, u32), len: u8) -> model::ExitInfo {
+    model::ExitInfo {
+        reason: 0,
+        qualification: 0,
+        instruction_length: len as nat,
+        instruction_info: 0,
+        interruption_info: 0,
+        interruption_error_code: 0,
+        idt_vectoring_info: v.0 as nat,
+        idt_vectoring_error_code: v.1 as nat,
+        guest_physical_address: 0,
+        guest_linear_address: 0,
+    }
+}
+
+/// IDT-vectoring information and error code `v` report the delivery of `i` cut short: hv-spec's
+/// `exit::cut_short` reads `i` from a report with them (`report`), of any instruction length that
+/// a report of it can give (hv-virt's `ExitInfo::reportable`).
+pub open spec fn vectors(v: (u32, u32), i: Option<Injection>) -> bool {
+    forall|len: u8|
+        len <= 15 && (i matches Some(Injection::Software { .. }) ==> len == cut_len(i))
+            ==> model::cut_short(#[trigger] report(v, len)) == interruption(i) as int
+}
 
 /// Block `new` keeps what every stage of the exit pipeline keeps of block `old`: the placement, the
 /// canonical form, and the filter.
@@ -28,12 +57,13 @@ pub open spec fn kept(old: Block, new: Block) -> bool {
 /// CR4 only as the interface says (`Guest::cr_exit_ok`), and leaves no injection planned, as is the
 /// case for a step's entry, and NMIs unblocked where it cut an NMI's delivery short, since no
 /// handler runs yet. Its instruction length is one that hv-spec's report of it can give
-/// (`ExitInfo::reportable`).
+/// (`ExitInfo::reportable`), and the block keeps a report of it (`ControlBlock::exit_report`).
 pub open spec fn routed(g: Guest, new: Block, r: Route) -> bool {
     &&& !(r is PutBack) ==> ran(g, Guest { injection: None, ..new.guest() })
     &&& r matches Route::Report(info) ==> {
         &&& info.wf()
         &&& info.reportable()
+        &&& info.reports(new.exit_report())
         &&& g.allows_exit(info.exit)
         &&& new.guest().cr_exit_ok(info.exit)
         &&& new.guest().injection is None

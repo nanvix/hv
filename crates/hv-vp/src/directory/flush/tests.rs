@@ -94,7 +94,9 @@ fn a_flush_stops_waiting_for_a_target_that_took_its_mark_or_flushes_itself() {
         // The target's next run, on the same CPU, took the mark before its entry.
         |d| assert!(d.take_stale(1, 64)),
         // The target waits in its own flush, which ends with the mark that the caller set.
-        |d| d.flush(1, 64, 1, &[0; VP_WORDS], &kicks(d, None)),
+        |d| {
+            d.flush(1, 64, 1, &[0; VP_WORDS], &kicks(d, None));
+        },
     ];
     for (n, then) in then.into_iter().enumerate() {
         let d = directory();
@@ -173,8 +175,11 @@ fn two_vps_that_flush_each_other_both_finish() {
     let b = run(&d, 1, 1);
     let d = &d;
     std::thread::scope(|scope| {
-        let flushes = [(0, 1), (1, 0)]
-            .map(|(i, t)| scope.spawn(move || d.flush(1, i, i, &targets(&[t]), &Acked)));
+        let flushes = [(0, 1), (1, 0)].map(|(i, t)| {
+            scope.spawn(move || {
+                d.flush(1, i, i, &targets(&[t]), &Acked);
+            })
+        });
         for f in flushes {
             f.join().unwrap();
         }

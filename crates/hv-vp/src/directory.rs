@@ -173,8 +173,8 @@ impl Counter {
 
 struct_with_invariants! {
     /// A bit for each of 64 VPs of a partition: their stale marks (`Directory::mark_stale`), or
-    /// which of them flush (`Directory::flush`). Any CPU sets and clears them, and no proof reads
-    /// them.
+    /// which of them flush (`Directory::flush`). Any CPU sets and clears them, and no ghost state
+    /// follows them: a proof sees only the values that a load returns (`flush::Wait`).
     struct VpBits {
         value: AtomicU64<_, (), _>,
     }
