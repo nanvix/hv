@@ -10,9 +10,9 @@ use core::cell::UnsafeCell;
 use hv_abi::event::{TranslateFlags, TranslateResult};
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::WITHDRAW_MAX_REPS;
-use hv_abi::message::{IoPortIntercept, MessageType};
+use hv_abi::message::{InterceptHeader, IoPortIntercept, MessageType};
 use hv_abi::policy::CpuidEntry;
-use hv_abi::register::RegisterName;
+use hv_abi::register::{PendingInterruption, RegisterName};
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::DispatchOutcome;
 
@@ -122,6 +122,33 @@ impl RunPage {
         // SAFETY: the control page is the VP's, which hv reads only while a dispatch runs, and no
         // dispatch runs now.
         unsafe { (&raw mut (*self.control_page()).armed).write_volatile(armed) };
+    }
+
+    /// Has the VP's next dispatch take `event` from the control page's injection, as a VMM hands hv
+    /// an event to inject.
+    pub fn inject(&self, event: PendingInterruption) {
+        // SAFETY: as in `set_armed`.
+        unsafe { (&raw mut (*self.control_page()).injection).write_volatile(event) };
+    }
+
+    /// Asks hv for the interrupt window at priority 0 while the VP runs, or no longer.
+    pub fn ask_window(&self, asks: bool) {
+        // SAFETY: as in `set_armed`.
+        unsafe { (&raw mut (*self.control_page()).interrupt_window).write_volatile(asks.into()) };
+    }
+
+    /// The last dispatch's exit, if it's a HLT's: its message's payload.
+    pub fn halt(&self) -> Option<InterceptHeader> {
+        let message = self.control().message;
+        // SAFETY: the payload holds at least an InterceptHeader, which is plain data.
+        let header = unsafe {
+            message
+                .payload
+                .as_ptr()
+                .cast::<InterceptHeader>()
+                .read_unaligned()
+        };
+        (message.header.kind == MessageType::X64_HALT).then_some(header)
     }
 
     /// The last dispatch's exit, if it's a port access: its message's payload.

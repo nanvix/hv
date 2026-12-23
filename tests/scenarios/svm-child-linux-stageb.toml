@@ -1,13 +1,13 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# child-linux-stageb under SVM (S20h, #2688; docs/architecture/vlapic.md): the minimal child, without
-# OpenVMM's HV#1 interface, boots under hv on one VP, in stage B, as in child-linux-stageb, with the
-# Azure Linux root under SVM in hv's default build, which picks SVM on AMD's processors, as in
-# svm-child-linux. Linux keeps its APIC in xAPIC mode, so its accesses to the APIC's page are nested
-# page faults, which hv serves (#2066), and it ticks on the APIC's TSC-deadline timer, which hv's
-# local APICs offer on AMD's processors too. child-linux-stageb's driver case, with its lines, checks
-# each step, the child's sleep on that timer among them.
+# child-linux-stageb under SVM (S20h, #2688; docs/architecture/vlapic.md): the minimal child,
+# without OpenVMM's HV#1 interface, boots under hv on one VP, in stage B, as in child-linux-stageb,
+# with the Azure Linux root under SVM in hv's default build, which picks SVM on AMD's processors, as
+# in svm-child-linux. Linux keeps its APIC in xAPIC mode, so its accesses to the APIC's page are
+# nested page faults, which hv serves (#2066), and it ticks on the APIC's TSC-deadline timer, which
+# hv's local APICs offer on AMD's processors too. child-linux-stageb's driver case, with its lines,
+# checks each step, the child's sleep on that timer and its APIC's mode among them.
 #
 # It runs under WHPX on an AMD host, and in the KVM lane's AMD jobs' image list, non-blocking: TCG has
 # neither XSAVEC nor XSAVES, without which hv runs no children. Beyond svm-child-linux's needs, this
@@ -52,6 +52,7 @@ com2 = [
     "minimal-stageb: hv-minimal: kernel ",
     "minimal-stageb: hv-minimal: stageb: tsc_deadline_timer on 1 of 1 CPUs, clockevents: clockevent0 lapic-deadline",
     "TSC deadline timer available",
+    "minimal-stageb: hv-minimal: stageb: APIC modes: cpu0 xAPIC",
     "minimal-stageb: HV_MINIMAL_SHELL_READY",
     "hv-test: child-linux-stageb: minimal-stageb runs in stage B",
     "hv-test: child-linux-stageb: minimal-stageb slept 5 s in ",

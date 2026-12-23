@@ -168,18 +168,20 @@ flowchart LR
   development host, and all but `child-azurelinux` in the KVM lane's image list ([CI](../ci.md#the-kvm-lane)).
   So does `children-4x` (`child-tests`), whose four minimal children each power off on their own while all four run.
   `child-linux-hv1`, the minimal child with OpenVMM's HV#1 interface (`hyperv-enlightenments`), runs as they do.
-  Its stage B scenario (`vlapic-hv`), `child-linux-hv1-stageb`, runs `child-linux-hv1`'s child on one VP, with hv
-  keeping its local APIC. It fails at once on an hv that doesn't report stage B, which hv reports since S15f (#2638),
-  and it's on the KVM lane's image list, non-blocking (S20f, #2678). Its two-VP twin waits for OpenVMM to hold a
-  stage B child's APs until their SIPIs (#2692).
-  `svm-child-linux-hv1-stageb` runs `child-linux-hv1-stageb`'s child with the root under SVM.
+  Its stage B scenarios (`vlapic-hv`), `child-linux-hv1-stageb` on one VP and `child-linux-smp-hv1-stageb` on two, run
+  `child-linux-hv1`'s child with hv keeping its local APICs. They fail at once on an hv that doesn't report stage B,
+  which hv reports since S15f (#2638). The second is on the KVM lane's image list, non-blocking, in place of the first,
+  which only a dispatch runs there now (#2678, #2692). `svm-child-linux-hv1-stageb` and
+  `svm-child-linux-smp-hv1-stageb` run the two children with the root under SVM.
   `child-azurelinux-stageb` runs the Azure Linux child in stage B, and `svm-child-azurelinux-stageb` runs it
-  with the root under SVM. The two under SVM run on the KVM lane's AMD jobs too, non-blocking, and
+  with the root under SVM. The three under SVM run on the KVM lane's AMD jobs too, non-blocking, and
   `child-azurelinux-stageb`, like `child-azurelinux`, only when a dispatch names it.
   `child-linux-stageb` runs `child-linux`'s child in stage B without the HV#1 interface, so that Linux reaches its
-  APIC through the xAPIC page, which hv serves, and ticks on the APIC's own timer, and `svm-child-linux-stageb` runs
-  it with the root under SVM. The KVM lane's AMD jobs run the second, non-blocking, and its Intel jobs the first
-  only when a dispatch names it (S20h, #2688).
+  APIC through the xAPIC page, which hv serves, and ticks on the APIC's own timer. `child-linux-smp-stageb` does the
+  same with `child-linux-smp`'s child, whose two CPUs also start and signal each other through the page.
+  `svm-child-linux-stageb` and `svm-child-linux-smp-stageb` run these two children with the root under SVM. The KVM
+  lane's AMD jobs run the SVM scenarios, non-blocking, and its Intel jobs the VT-x ones only when a dispatch names them
+  (S20h, #2688).
   `svm-child-linux` and `svm-child-linux-hv1` run those minimal children with the root under SVM instead, and
   `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM lane's AMD
   jobs, non-blocking. The root's command line starts the
@@ -232,6 +234,7 @@ flowchart LR
     NIGHT --> LANE
     LA -. "RPMs and<br/>minimal child" .-> LANE
     PR -. "dispatched from<br/>its branch" .-> LANE
+    PR -. "dispatched from<br/>its branch" .-> STAB
     SC -. "results reported<br/>in the PR body" .-> PR
     LANE -. "runs cited<br/>in the PR body" .-> PR
 ```
@@ -251,7 +254,8 @@ flowchart LR
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
   instance per function, so that a proof that passes by luck shows up, and fails for a query above 80% of its crate's
-  budget, so that one with little to spare does too.
+  budget, so that one with little to spare does too. Dispatched on a pull request's branch, it makes one table of the
+  proofs' margins there and at the branch's base ([CI](../ci.md#a-branchs-proof-margins)).
 - Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all, or a minute each past 20 targets
   ([fuzzing](#fuzzing)). No pull request runs them.
 - The PR workflow runs the scenarios above under TCG, which need neither VT-x nor a Linux image. Those that need VT-x
@@ -302,7 +306,11 @@ no executable form, so a target checks the outcomes that the documentation state
   The doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and
   assert the preconditions that each port's specification gives the verified code. hv-iommu's target takes the
   IVRS as hv does at boot, and checks the SysMgt that its device entries give each DeviceID, of which only the bound
-  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)).
+  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)). The MOV decoder's target
+  compares hv's decoder, which is proven to match hv-hwspec's model of MOV, with iced-x86, a disassembler that
+  shares nothing with it: hv finds the same MOV, or refuses the bytes for one of the readings in which the model is
+  stricter than a processor. Its tests compare the two after every pair of prefixes and every REX prefix, on every
+  form of the memory operand, so `cargo xtask test` does too when hv-guest or hv-hwspec changes.
 
 ## Bare-metal runs
 

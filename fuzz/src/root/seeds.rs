@@ -36,6 +36,7 @@ const ALL: Config = Config {
     user_wait: true,
     hide_cet: false,
     hide_tsc_msrs: false,
+    hide_rdseed: false,
     topology: [0; 6],
     ext_topology: [0; 4],
 };
@@ -69,6 +70,7 @@ fn fixture(fixture: &str) -> Input {
                 user_wait: flags.contains('w'),
                 hide_cet: flags.contains('c'),
                 hide_tsc_msrs: flags.contains('t'),
+                hide_rdseed: flags.contains('s'),
                 topology: counts(topology).try_into().expect("six topology counts"),
                 ext_topology: counts(ext)
                     .try_into()
@@ -889,6 +891,7 @@ impl Config {
         out.bool(self.user_wait);
         out.bool(self.hide_cet);
         out.bool(self.hide_tsc_msrs);
+        out.bool(self.hide_rdseed);
         for count in self.topology {
             out.u16(count);
         }

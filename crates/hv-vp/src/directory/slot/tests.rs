@@ -129,7 +129,11 @@ fn a_new_vp_counts_its_dispatches_from_zero() {
         hv_exits: 65,
     };
     assert_eq!(s[0].stats(), counted);
-    s[0].discard(s[0].hold(0).ok().unwrap(), Tracked::assume_new());
+    s[0].discard(
+        s[0].hold(0).ok().unwrap(),
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     s[0].park(create(&s[0], frame()));
     assert_eq!(s[0].stats(), zero);
 }
@@ -145,30 +149,35 @@ fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
     assert_eq!(s[0].events(), none);
     let running = s[0].run(s[0].hold(0).ok().unwrap(), 1);
     for vector in [0x20, 0xff, 0x41, 0x00] {
-        s[0].assert_interrupt(vector);
+        s[0].assert(vector, Tracked::assume_new());
     }
-    s[0].assert_nmi();
+    s[0].assert(2, Tracked::assume_new());
     let all = Events {
         nmi: true,
         interrupt: Some(0xff),
     };
     assert_eq!(s[0].events(), all, "the highest vector first");
-    s[0].take(Injection::Nmi);
-    s[0].take(Injection::Interrupt { vector: 0xff });
-    s[0].take(Injection::Exception {
+    s[0].take(Injection::Nmi, Tracked::assume_new());
+    s[0].take(Injection::Interrupt { vector: 0xff }, Tracked::assume_new());
+    let exception = Injection::Exception {
         vector: 0x41,
         error_code: None,
-    });
+    };
+    s[0].take(exception, Tracked::assume_new());
     let left = Events {
         nmi: false,
         interrupt: Some(0x41),
     };
     assert_eq!(s[0].events(), left, "an exception was never asserted");
-    s[0].take(Injection::Interrupt { vector: 0x41 });
-    s[0].take(Injection::Interrupt { vector: 0x20 });
+    s[0].take(Injection::Interrupt { vector: 0x41 }, Tracked::assume_new());
+    s[0].take(Injection::Interrupt { vector: 0x20 }, Tracked::assume_new());
     assert_eq!(s[0].events().interrupt, Some(0x00));
     s[0].park(running);
-    s[0].discard(s[0].hold(0).ok().unwrap(), Tracked::assume_new());
+    s[0].discard(
+        s[0].hold(0).ok().unwrap(),
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     s[0].park(create(&s[0], frame()));
     assert_eq!(s[0].events(), none, "a new VP has nothing asserted");
 }
@@ -185,12 +194,13 @@ fn vector_2_asserts_and_takes_the_nmi() {
         interrupt: None,
     };
     s[0].park(create(&s[0], frame()));
-    s[0].assert_interrupt(2);
+    s[0].assert(2, Tracked::assume_new());
     assert_eq!(s[0].events(), nmi, "hv-spec numbers the NMI as vector 2");
-    s[0].take(Injection::Interrupt { vector: 2 });
+    s[0].take(Injection::Interrupt { vector: 2 }, Tracked::assume_new());
     assert_eq!(s[0].events(), none);
-    s[0].assert_nmi();
-    s[0].take(Injection::Interrupt { vector: 2 });
+    s[0].give(Injection::Nmi, Tracked::assume_new());
+    assert_eq!(s[0].events(), nmi, "as a dispatch gives it");
+    s[0].take(Injection::Interrupt { vector: 2 }, Tracked::assume_new());
     assert_eq!(s[0].events(), none, "taking vector 2 takes the NMI");
 }
 
@@ -198,12 +208,16 @@ fn vector_2_asserts_and_takes_the_nmi() {
 fn a_deleted_vp_leaves_its_slot_empty() {
     let s = slots::<u64, Frames>(1, Ghost::assume_new(), Ghost::assume_new());
     let first = frame();
-    let (freed, _) = s[0].discard(create(&s[0], first), Tracked::assume_new());
+    let (freed, _) = s[0].discard(
+        create(&s[0], first),
+        Tracked::assume_new(),
+        Tracked::assume_new(),
+    );
     assert_eq!(freed, first);
     assert_eq!(s[0].hold(0).err(), Some(Observed::Empty));
     s[0].park(create(&s[0], frame()));
     let held = s[0].hold(0).ok().unwrap();
-    s[0].discard(held, Tracked::assume_new());
+    s[0].discard(held, Tracked::assume_new(), Tracked::assume_new());
     assert_eq!(s[0].hold(0).err(), Some(Observed::Empty));
 }
 
@@ -258,7 +272,7 @@ fn addressed(
 fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
     let directory = super::super::tests::directory();
     let slot = directory.slot(1, 0);
-    let (claim, mut mark) = create_marked(slot, frame());
+    let (claim, mut mark, _) = create_marked(slot, frame());
     assert!(addressed(slot, 0x41, &mut mark).is_none());
     let (lock, history) = slot.local();
     let l = Local::power_up(0);
@@ -282,7 +296,7 @@ fn addressed_fixed_marks_a_named_drop_but_not_an_absent_side() {
 fn addressed_fixed_on_a_runner_takes_a_pending_vector_edge_triggered() {
     let directory = super::super::tests::directory();
     let slot = directory.slot(1, 0);
-    let (claim, mut mark) = create_marked(slot, frame());
+    let (claim, mut mark, _) = create_marked(slot, frame());
     let (lock, history) = slot.local();
     let mut l = Local::power_up(0);
     assert!(l.vlapic.set_apic_base(0xfee0_0d00, 39));
@@ -317,7 +331,7 @@ fn addressed_fixed_on_a_runner_takes_a_pending_vector_edge_triggered() {
 fn addressed_nmi_pends_off_bus_and_marks_even_a_repeated_receipt() {
     let directory = super::super::tests::directory();
     let slot = directory.slot(1, 0);
-    let (claim, mut mark) = create_marked(slot, frame());
+    let (claim, mut mark, _) = create_marked(slot, frame());
     assert!(addressed(slot, 2, &mut mark).is_none());
     let (lock, history) = slot.local();
     let mut l = Local::power_up(0);

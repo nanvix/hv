@@ -145,7 +145,9 @@ sequenceDiagram
   writes to the service's output, goes to the journal, where `hvctl console` reads it.
 - **Core scheduling:** where the root's CPUs may have SMT siblings, as with hv's SMT on, each VMM runs under a
   core-scheduling cookie of its own, which its threads and processes inherit, and Linux gives a core's other threads
-  only tasks with the same cookie as the one it picks, or idle ([hvctl](../hvctl.md#core-scheduling)).
+  only tasks with the same cookie as the one it picks, or idle ([hvctl](../hvctl.md#core-scheduling)). `hvdrv` checks
+  that: while any core has two threads online, it runs a partition's VPs only under a cookie that no other partition
+  has, and none where Linux doesn't pair a core's threads ([hvdrv](../hvdrv.md#the-devhv-interface)).
 - **Pause** freezes the service's processes. A frozen VP thread's run returns from `hvdrv`, as on a signal, so the
   VP stays off every CPU until the thread thaws.
 - **No hv, no partitions:** the services depend on `/dev/hv`'s device, which exists only once `hvdrv` has found hv. A

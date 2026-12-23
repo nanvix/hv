@@ -10,9 +10,12 @@
 //! calls no drain is pending, so no frame is stale, and no domain translates to one of hv's frames
 //! (T2). So a device's write reaches no frame of hv's (`lemma_device_write`). Every table, each
 //! EPT's and the IOMMUs', is in one of hv's frames (`lemma_tables_hv`, `lemma_iommu_tables_hv`), so
-//! devices' writes keep what physical memory holds of every table (`lemma_devices_writes`).
+//! devices' writes keep what physical memory holds of every table (`lemma_devices_writes`). DMA
+//! that an IOMMU admitted and that is still in flight writes none of hv's RAM either
+//! (`lemma_pending_write`), so the pool takes no frame that such DMA may still write (#932).
 
 use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
+use hv_hwspec::iommu::IommuModel;
 use hv_paging::table::spec::agrees;
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
@@ -20,6 +23,7 @@ use hv_spec::state::State;
 use hv_spec::theorems::proofs::lemma_inv_t2;
 use vstd::prelude::*;
 
+use super::hold::units::pending_ok;
 use super::*;
 
 verus! {
@@ -127,6 +131,39 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.lemma_device_write(st, pm, i, caches(i), a);
         }
         self.lemma_unowned_writes::<C>(self.unrun(st), pm, pm2);
+    }
+
+    /// Between calls, a request that IOMMU `i` admitted and that is still in flight (`p`, one of
+    /// `pending`, which `pending_ok` bounds) writes no frame of hv's that is RAM (`ram`), such as the
+    /// pool's: one that isn't RAM, such as an IOMMU's registers, the drain needn't cover. No
+    /// drain is pending, so no frame is stale, and the root's identity domain translates no
+    /// frame to one of hv's (T2): so the pool takes a frame that a hide took from the domain only
+    /// once the drain's invalidation has drained the DMA that the IOMMUs admitted to it (#932).
+    pub proof fn lemma_pending_write(
+        &self,
+        st: State,
+        i: nat,
+        ram: Set<Frame>,
+        pending: Set<<I::Model as IommuModel>::Pending>,
+        p: <I::Model as IommuModel>::Pending,
+    )
+        requires
+            self.runs(st),
+            inv(st),
+            pending_ok(self.domain(), None, i, ram, pending),
+            pending.contains(p),
+        ensures
+            ram.contains(I::Model::pending_frame(p)) ==> !st.hv_owned(I::Model::pending_frame(p)),
+    {
+        let f = I::Model::pending_frame(p);
+        assert(self.domain().stale().is_empty());
+        if ram.contains(f) && st.hv_owned(f) {
+            assert(self.domain().view().contains_key(f));
+            assert(st.domains.contains_key(ROOT_DOMAIN));
+            assert(st.domains[ROOT_DOMAIN].map == self.domain().view());
+            lemma_inv_t2(st);
+            assert(st.domains[ROOT_DOMAIN].map[f].frame == f);
+        }
     }
 }
 

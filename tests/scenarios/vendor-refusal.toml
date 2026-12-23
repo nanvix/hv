@@ -6,13 +6,14 @@
 # vendor "CentaurHauls" in place of AMD's, keeps its `max` model's SVM and nested paging, so every CPU
 # still enables SVM, but hv names the vendor and runs no root, where a pick by CPUID's SVM bit would
 # take SVM. It then stops as boot-smoke does, with 0x10. QEMU takes the last `-cpu`, which qemu-args
-# gives after xtask's.
+# gives after xtask's. hv applies Intel's rules to that vendor, by which this CPU lacks every fix
+# against speculation, so hv.toml sets unsafe_missing_microcode, without which hv refuses to start.
 timeout-secs = 120
 debug-exit = 0x10
 qemu-args = ["-cpu", "max,vendor=CentaurHauls"]
 
 [esp.files]
-'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"
+'EFI/hv/hv.toml' = "tests/scenarios/missing-microcode-allowed/hv.toml"
 'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
 'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
 
