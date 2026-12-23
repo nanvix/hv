@@ -17,8 +17,8 @@ use crate::regs::Reg;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::{
     after_ends, count_after_allows, count_due, count_power_up, count_read_allows,
-    count_write_allows, counts_from, counts_left, divide_value, proofs::lemma_counts_from,
-    settled, timer_mode,
+    count_write_allows, counts_from, counts_left, divide_value, proofs::lemma_counts_from, settled,
+    timer_mode,
 };
 
 #[cfg(verus_keep_ghost)]
