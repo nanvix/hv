@@ -15,8 +15,8 @@ use hv_hwspec::lapic::{Lapic, cr8_from_tpr, tpr_from_cr8};
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
 use hv_spec::abi::U64_RANGE;
 use hv_spec::abi::apic::{
-    APIC_DFR, APIC_LVT_TIMER, APIC_SVR, APIC_TPR, base_change, nmi_pending, stored, value_of,
-    value_or, written_regs,
+    APIC_COUNT_END, APIC_DFR, APIC_DIVIDE, APIC_INIT_COUNT, APIC_LVT_TIMER, APIC_SVR, APIC_TPR,
+    base_change, count, nmi_pending, stored, value_of, value_or, written_regs,
 };
 use hv_spec::abi::{latched, reg};
 use hv_spec::exit::{is_init, is_sipi};
@@ -248,7 +248,8 @@ pub open spec fn sets_activity(entries: Seq<(u32, u128)>) -> bool {
 
 /// Registers `regs` hold APIC side `l`'s, as a stage B VP's model does (`Record::view_b`): the
 /// vLAPIC's stored registers (hv-spec's `abi::apic::stored`), as `abi::apic::regs_of` writes them,
-/// IA32_APIC_BASE, the x2APIC ID as `InitialApicId`, and IA32_TSC_DEADLINE as the vLAPIC keeps it.
+/// IA32_APIC_BASE, the x2APIC ID as `InitialApicId`, IA32_TSC_DEADLINE as the vLAPIC keeps it, and
+/// the timer's count (`abi::apic::count`).
 pub open spec fn holds_side(regs: Regs, l: LocalView) -> bool {
     &&& forall|id: RegId| #[trigger]
         stored(id) ==> regs.contains_key(id) && regs[id] == value_of(l.apic, false, id)
@@ -257,26 +258,29 @@ pub open spec fn holds_side(regs: Regs, l: LocalView) -> bool {
         == l.apic.x2apic_id as int
     &&& regs.contains_key(reg(name::TSC_DEADLINE)) && regs[reg(name::TSC_DEADLINE)]
         == l.deadline as int
+    &&& count(regs) == l.count
 }
 
 /// Registers `regs` with APIC side `l`'s in place of the APIC's names, as a stage B VP's model
-/// has them (`Record::view_b`): the vLAPIC's stored registers, IA32_APIC_BASE, and
-/// IA32_TSC_DEADLINE (hv-spec's `abi::apic::written_regs`), and the x2APIC ID as `InitialApicId`.
+/// has them (`Record::view_b`): the vLAPIC's stored registers, IA32_APIC_BASE, IA32_TSC_DEADLINE,
+/// and the timer's count (hv-spec's `abi::apic::written_regs`), and the x2APIC ID as
+/// `InitialApicId`.
 pub open spec fn side_regs(regs: Regs, l: LocalView) -> Regs {
-    written_regs(regs, l.apic, l.base, l.deadline).insert(
+    written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(
         reg(name::INITIAL_APIC_ID),
         l.apic.x2apic_id as int,
     )
 }
 
 /// Name `id` is one through which a stage B VP's registers hold its APIC side (`reads_side`): a
-/// stored APIC register (hv-spec's `abi::apic::stored`), IA32_APIC_BASE, `InitialApicId`, or
-/// IA32_TSC_DEADLINE.
+/// stored APIC register (hv-spec's `abi::apic::stored`), IA32_APIC_BASE, `InitialApicId`,
+/// IA32_TSC_DEADLINE, or one of the timer's count (`abi::apic::with_count`).
 pub open spec fn side_name(id: RegId) -> bool {
     ||| stored(id)
     ||| id == reg(name::APIC_BASE)
     ||| id == reg(name::INITIAL_APIC_ID)
     ||| id == reg(name::TSC_DEADLINE)
+    ||| id == APIC_INIT_COUNT || id == APIC_DIVIDE || id == APIC_COUNT_END
 }
 
 /// The value that hv-spec's model reads for stored APIC register `id` of a VP whose registers
@@ -297,10 +301,10 @@ pub open spec fn absent_value(id: RegId) -> int {
 /// Registers `regs` hold APIC side `l`'s as hv-spec's model reads them: each stored register as
 /// `l`'s vLAPIC holds it, where `regs` holds it, and at the value that the model reads otherwise
 /// (`absent_value`), which is the vLAPIC's; IA32_APIC_BASE and `InitialApicId`, which `regs`
-/// holds, as `l`'s; and IA32_TSC_DEADLINE as `l`'s deadline, which is 0 where `regs` doesn't hold
-/// it. A stage B VP in setup, whose registers hold only CreateVp's and those that its calls wrote,
-/// holds its side so (`vps::spec::side_view`); one whose view the port refreshed holds all of them
-/// (`holds_side`).
+/// holds, as `l`'s; IA32_TSC_DEADLINE as `l`'s deadline, which is 0 where `regs` doesn't hold it;
+/// and the timer's count as `l`'s, which is stopped where `regs` doesn't hold it. A stage B VP in
+/// setup, whose registers hold only CreateVp's and those that its calls wrote, holds its side so
+/// (`vps::spec::side_view`); one whose view the port refreshed holds all of them (`holds_side`).
 pub open spec fn reads_side(regs: Regs, l: LocalView) -> bool {
     &&& forall|id: RegId| #[trigger]
         stored(id) ==> value_or(regs, id, absent_value(id)) == value_of(l.apic, false, id)
@@ -308,6 +312,7 @@ pub open spec fn reads_side(regs: Regs, l: LocalView) -> bool {
     &&& regs.contains_key(reg(name::INITIAL_APIC_ID)) && regs[reg(name::INITIAL_APIC_ID)]
         == l.apic.x2apic_id as int
     &&& value_or(regs, reg(name::TSC_DEADLINE), 0) == l.deadline as int
+    &&& count(regs) == l.count
 }
 
 } // verus!

@@ -472,7 +472,7 @@ proof fn lemma_held_view<B: ControlBlock>(rec: Record<B>, l: LocalView, pic: Opt
 proof fn lemma_efer_view(regs: Regs, l: LocalView)
     ensures
         reg_value(
-            written_regs(regs, l.apic, l.base, l.deadline).insert(
+            written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(
                 reg(name::INITIAL_APIC_ID),
                 l.apic.x2apic_id as int,
             ),

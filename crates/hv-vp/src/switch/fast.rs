@@ -89,11 +89,14 @@ proof fn lemma_result_view(regs: Regs, l: LocalView, v: u64, long: bool)
     ensures
         ({
             let (id, x) = (reg(name::INITIAL_APIC_ID), l.apic.x2apic_id as int);
-            let w = written_regs(regs, l.apic, l.base, l.deadline).insert(id, x);
-            &&& written_regs(result_written(regs, v, long), l.apic, l.base, l.deadline).insert(
-                id,
-                x,
-            ) == result_written(w, v, long)
+            let w = written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(id, x);
+            &&& written_regs(
+                result_written(regs, v, long),
+                l.apic,
+                l.base,
+                l.deadline,
+                l.count,
+            ).insert(id, x) == result_written(w, v, long)
             &&& long_mode(w) == long_mode(regs)
         }),
 {
@@ -104,16 +107,22 @@ proof fn lemma_result_view(regs: Regs, l: LocalView, v: u64, long: bool)
         == 0x8_000c) by (compute_only);
     assert(!vlapic_names().contains(efer) && !apic_names().contains(efer));
     assert(!vlapic_names().contains(cs) && !apic_names().contains(cs));
-    let w = written_regs(regs, l.apic, l.base, l.deadline).insert(id, l.apic.x2apic_id as int);
+    let w = written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(
+        id,
+        l.apic.x2apic_id as int,
+    );
     assert(reg_value(w, efer) == reg_value(regs, efer));
     assert(reg_value(w, cs) == reg_value(regs, cs));
     if long {
         let rax = reg(name::RAX);
         assert(!vlapic_names().contains(rax) && !apic_names().contains(rax));
-        assert(written_regs(result_written(regs, v, long), l.apic, l.base, l.deadline).insert(
-            id,
-            l.apic.x2apic_id as int,
-        ) =~= result_written(w, v, long));
+        assert(written_regs(
+            result_written(regs, v, long),
+            l.apic,
+            l.base,
+            l.deadline,
+            l.count,
+        ).insert(id, l.apic.x2apic_id as int) =~= result_written(w, v, long));
     } else {
         lemma_edx_eax_written(regs, l, v);
     }

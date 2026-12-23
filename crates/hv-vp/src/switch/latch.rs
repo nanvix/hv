@@ -17,7 +17,7 @@ use vstd::prelude::*;
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::mode::init;
 use hv_hwspec::lapic::timer::deadline_after;
-use hv_spec::abi::apic::{APIC_IRR0, apic_names, apic_of, init_regs, regs_of};
+use hv_spec::abi::apic::{APIC_IRR0, apic_names, apic_of, init_regs, regs_of, with_count};
 use hv_spec::abi::reg;
 use hv_spec::abi::xsave::table_result;
 use hv_spec::exit::{
@@ -52,16 +52,16 @@ pub open spec fn above(x: Regs) -> bool {
 
 /// The registers that a stage B VP's model writes from APIC side `apic` over its record's view's
 /// (`Record::view_b`, hv-spec's `abi::apic::written_regs`): the vLAPIC's, but the IRR's words,
-/// which the events hold; IA32_APIC_BASE; IA32_TSC_DEADLINE; and the x2APIC ID as
-/// `InitialApicId`.
+/// which the events hold; IA32_APIC_BASE; IA32_TSC_DEADLINE; the timer's count; and the x2APIC ID
+/// as `InitialApicId`.
 pub open spec fn side_written(apic: LocalView) -> Regs {
-    regs_of(apic.apic, false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)).insert(
-        reg(name::APIC_BASE),
-        apic.base as int,
-    ).insert(reg(name::TSC_DEADLINE), apic.deadline as int).insert(
-        reg(name::INITIAL_APIC_ID),
-        apic.apic.x2apic_id as int,
-    )
+    with_count(
+        regs_of(apic.apic, false).remove_keys(Set::<nat>::range(APIC_IRR0, APIC_IRR0 + 8)).insert(
+            reg(name::APIC_BASE),
+            apic.base as int,
+        ).insert(reg(name::TSC_DEADLINE), apic.deadline as int),
+        apic.count,
+    ).insert(reg(name::INITIAL_APIC_ID), apic.apic.x2apic_id as int)
 }
 
 /// The vLAPIC's names are above INIT's and a SIPI's.

@@ -26,8 +26,8 @@ use hv_hwspec::lapic::access::{Apic, Effect, write_allows};
 use hv_hwspec::lapic::local::error_allows;
 use hv_hwspec::lapic::regs::{Reg as LapicReg, x2apic_reg, xapic_reg};
 use hv_spec::abi::apic::{
-    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_names, apic_of, base, deadline, irr,
-    vlapic_events, vlapic_names, written_regs,
+    MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_names, apic_of, base, count, deadline,
+    irr, vlapic_events, vlapic_names, written_regs,
 };
 use hv_spec::abi::registers::physical_width;
 use hv_spec::abi::{field, reg, reg_value};
@@ -280,6 +280,7 @@ proof fn lemma_served_names(regs: Regs, op: ApicAccess, result: ApicResult, info
                 apic,
                 base,
                 deadline,
+                count(regs),
             ).restrict(vlapic_names()),
             _ => regs.restrict(vlapic_names()),
         },
@@ -288,7 +289,9 @@ proof fn lemma_served_names(regs: Regs, op: ApicAccess, result: ApicResult, info
     let after = model::apic_regs(regs, op, result, info);
     assert(apic_names().subset_of(n));
     if let ApicResult::Written { apic, base, deadline, .. } = result {
-        assert(after.restrict(n) =~= written_regs(regs, apic, base, deadline).restrict(n));
+        assert(after.restrict(n) =~= written_regs(regs, apic, base, deadline, count(regs)).restrict(
+            n,
+        ));
     } else {
         assert(after.restrict(n) =~= regs.restrict(n));
     }
@@ -302,12 +305,15 @@ proof fn lemma_rewritten(regs: Regs, f: LocalView, l: LocalView)
     requires
         f.apic.x2apic_id == l.apic.x2apic_id,
     ensures
-        written_regs(side_regs(regs, f), l.apic, l.base, l.deadline) == side_regs(regs, l),
+        written_regs(side_regs(regs, f), l.apic, l.base, l.deadline, l.count) == side_regs(regs, l),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
     assert(!apic_names().contains(reg(name::INITIAL_APIC_ID)));
-    assert(written_regs(side_regs(regs, f), l.apic, l.base, l.deadline) =~= side_regs(regs, l));
+    assert(written_regs(side_regs(regs, f), l.apic, l.base, l.deadline, l.count) =~= side_regs(
+        regs,
+        l,
+    ));
 }
 
 /// The VP that a stage B VP's EOI broadcast stops (`exit::halt_stop`) is the VP that the access

@@ -279,14 +279,19 @@ pub proof fn lemma_past_written(regs: Regs, apic: LocalView, len: nat)
         ({
             let id = reg(name::INITIAL_APIC_ID);
             let x = apic.apic.x2apic_id as int;
-            written_regs(past_vmcall(regs, len), apic.apic, apic.base, apic.deadline).insert(id, x)
-                == past_vmcall(
-                written_regs(regs, apic.apic, apic.base, apic.deadline).insert(id, x),
+            written_regs(
+                past_vmcall(regs, len),
+                apic.apic,
+                apic.base,
+                apic.deadline,
+                apic.count,
+            ).insert(id, x) == past_vmcall(
+                written_regs(regs, apic.apic, apic.base, apic.deadline, apic.count).insert(id, x),
                 len,
             )
         }),
 {
-    let w = written_regs(regs, apic.apic, apic.base, apic.deadline).insert(
+    let w = written_regs(regs, apic.apic, apic.base, apic.deadline, apic.count).insert(
         reg(name::INITIAL_APIC_ID),
         apic.apic.x2apic_id as int,
     );
@@ -311,10 +316,13 @@ pub proof fn lemma_past_written(regs: Regs, apic: LocalView, len: nat)
     assert(reg_value(w, name::EFER.0 as nat) == reg_value(regs, name::EFER.0 as nat));
     assert(reg_value(w, DEBUGCTL) == reg_value(regs, DEBUGCTL));
     assert(long_mode(w) == long_mode(regs));
-    assert(written_regs(past_vmcall(regs, len), apic.apic, apic.base, apic.deadline).insert(
-        reg(name::INITIAL_APIC_ID),
-        apic.apic.x2apic_id as int,
-    ) =~= past_vmcall(w, len));
+    assert(written_regs(
+        past_vmcall(regs, len),
+        apic.apic,
+        apic.base,
+        apic.deadline,
+        apic.count,
+    ).insert(reg(name::INITIAL_APIC_ID), apic.apic.x2apic_id as int) =~= past_vmcall(w, len));
 }
 
 /// A stage B VP's HLT, `len` bytes long, which hv completes from record `before` to `after`
