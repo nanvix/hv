@@ -14,6 +14,7 @@ mod encode;
 pub mod hvctl;
 pub mod hvctl_device;
 pub mod hvctl_msix;
+pub mod mov;
 pub mod partitions;
 pub mod ports;
 pub mod root;

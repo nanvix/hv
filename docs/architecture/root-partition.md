@@ -226,21 +226,37 @@ sequenceDiagram
   - AMD's (M8):
     - SVM and SKINIT, as VMX and SMX, with SVM's leaf 8000_000AH;
     - MONITORX, INVLPGB and TLBSYNC, and RDPRU, which no control block of hv's lets a guest run;
-    - memory encryption (leaf 8000_001FH), which v0 doesn't give guests;
+    - memory encryption (leaves 8000_001FH, 8000_0023H, and 8000_0025H), which v0 doesn't give guests;
     - the AMD features that work only through MSRs, or MSR bits, that the root's MSR policy denies: OSVW, IBS (with
       its leaf 8000_001BH), the watchdog timer, LWP (with its leaf 8000_001CH), NodeId, the data-fabric, LLC, and
-      memory-controller counters, the breakpoint address masks, PerfTsc, ProcFeedbackInterface and
-      ProcPowerReporting, IRPERF, QoS's bandwidth enforcement (with QoS's leaf 8000_0020H), PPIN, SSBD through
-      `VIRT_SPEC_CTRL`, branch sampling and the LBR stack, the prefetch control, CPUID faulting and the FP512
-      downgrade (`HWCR` bits), workload classification, and the SRSO fix (a `BP_CFG` bit).
+      memory-controller counters (with the controllers' mask in leaf 8000_0022H), the breakpoint address masks,
+      PerfTsc, hardware asserts, the MCA query MSRs, ProcFeedbackInterface and ProcPowerReporting, IRPERF, QoS's
+      bandwidth enforcement (with QoS's leaf 8000_0020H), PPIN, SSBD through `VIRT_SPEC_CTRL`, branch sampling and
+      the LBR stack, the prefetch control, CPUID faulting, the FP512 downgrade, and the report of one FP width for
+      every core (`HWCR` bits), workload classification, the thread's patch level, and the SRSO fix (a `BP_CFG`
+      bit);
+    - those that only `IA32_EFER` bits turn on, which hv doesn't let the root set ([below](#intercepts)): MCOMMIT,
+      interruptible WBINVD, and Upper Address Ignore, in both its versions.
 
     Intel's processors leave all of these bits clear, and lack these leaves, so the view hides them whatever the
-    vendor;
+    vendor. Two AMD features stay visible, though hv denies the root their controls (#2848). Core Performance Boost
+    is one: Linux's `amd-pstate` turns boost on and off through CPPC, which hv allows, but only where the CPU lists
+    the feature. An `HWCR` bit turns it off too, but hv drops `HWCR`'s writes. So `acpi-cpufreq`, which has only
+    that bit, changes nothing: its `boost` file reads 0 after a write of 0, while the CPU still boosts. The other is
+    data-segment limits in 64-bit mode, which Zen 2 has: a CPU without them says so with a CPUID bit, and the view
+    sets no such bit. A root that sets EFER.LMSLE gets #GP, a v0 deviation that Linux doesn't meet, since only its
+    KVM uses the bit;
   - CET, its bits in leaf 07H's subleaves 0 and 1 with its `IA32_XSS` states, where the backend doesn't switch CET's
     state: under SVM in v0 (M8, 2026-12-05);
   - the TSC-deadline timer and `IA32_TSC_ADJUST`, under SVM, whose MSR table denies `IA32_TSC_DEADLINE` and
-    `IA32_TSC_ADJUST` as MSRs that AMD's processors lack. Another hypervisor's virtual CPU may still report both, as
-    KVM's does, and a root that armed a timer through the denied MSR would never get its interrupt (#2144).
+    `IA32_TSC_ADJUST`. AMD's processors have no such timer, and have `IA32_TSC_ADJUST` only from Zen 5 on. Another
+    hypervisor's virtual CPU may still report both, as KVM's does, and a root that armed a timer through the denied
+    MSR would never get its interrupt (#2144);
+  - RDSEED, on AMD's Zen 5 and on Zen 2's model 47h, where it may report success for a number that isn't random (hv-vp's
+    verified `Enumerated::rdseed_broken`, #2839). On Zen 5, the 16-bit and 32-bit forms return 0 too often until the
+    microcode has AMD's fix (AMD-SB-7055, CVE-2025-62626). hv has no table of microcode revisions, so it hides RDSEED
+    there with the fix too. Linux knows both, but hides RDSEED from its user space through an MSR that the root's MSR
+    policy denies. RDRAND stays.
 - XSAVE states come from an allowlist (owner decision, 2026-12-02), because hv's model of XSETBV's checks goes only
   up to AMX. XCR0 offers x87, SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states, user and
   supervisor, where CET is visible, and HWP, and only when XSAVES is enabled. Every other state is hidden, and its
@@ -288,6 +304,7 @@ hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and
 | Any MSR outside the root's MSR policy | Default-deny: one verified table per vendor, of about 70 ranges for Intel's processors and 50 for AMD's that hv reviewed, says for each MSR and direction whether the root accesses it natively or hv intercepts it, and how hv answers. Each vendor's table denies the other's MSRs | #GP, as if the CPU didn't implement the MSR; the root's CPUID hides the features that need one |
 | AMD's MSRs that SVM can't let run natively | SVM's MSR permissions map intercepts every access to C001_0000H to C001_1FFFH, and the SMCA banks lie outside it (orchestrator, 2026-12-05, provisional, with T3 under SVM) | hv reads and writes them for the root on the same CPU (`Forward`), and the CPU's #GP goes to the root: the SMCA banks, the event selects and counters, the P-states, CPPC, and RAPL's energy, as the root has them natively on Intel's processors. Event-select writes that set HostOnly get #GP. No write of the root's reaches an MSR that hv owns: SYSCFG's, HWCR's, NB_CFG's, and the microcode loader's are dropped, since Linux makes them without checking for #GP; TOP_MEM's, TOP_MEM2's, and the IORRs' get #GP; and SVM's, SMM's, and hv's configuration MSRs (DE_CFG, DE_CFG2, BP_CFG, FP_CFG, and LS_CFG) aren't listed. `IA32_DEBUGCTL` takes BTF only, since no control block virtualizes the LBR records |
 | `IA32_SPEC_CTRL` where hv doesn't switch it | hv switches the register at every entry and exit wherever the CPUs have it, and the root reaches it natively there. On a nested host that lets it work though CPUID doesn't list it, the root's value would otherwise stay in it for the children | #GP, as CPUID implies: the table's row for it follows the policy's `Config`, which says whether hv switches it |
+| `IA32_EFER`, under SVM | hv keeps SVME set, which VMRUN needs, so the backend completes every access itself | The root reads SVME clear. It may set SCE, LME, NXE, FFXSR, TCE, and AIBRSE where the CPU has their features. Setting another enable gets #GP, and the root's CPUID hides those enables' features, but for LMSLE's ([above](#cpuid-policy)) |
 | CPUID | The CPUID policy | As above |
 | CR4 writes | hv owns VMXE, SMXE, UINTR, and FRED, and CET where the root's CPUID view hides it (SVM in v0), which the root reads as clear, so that no write that runs natively or that a backend completes enables a hidden feature | Setting an owned bit gets #GP, as on a CPU without the feature. The root runs with VMXE set under VMX, which VMX operation needs, and clear under SVM, where bit 13 is reserved. CR0.NE stays set, as VMX operation fixes it; SVM doesn't, but hv keeps NE set there too, and clearing it raises #GP on both backends: a v0 deviation under SVM, which Linux never meets (virt-arch, 2026-12-05) |
 | CR0 writes that toggle PE or PG, clear NE, or change NW | The root's mode switches (AP start-up's real mode → protected mode → long mode, and back) must work on every platform, and under nested VMX the root's own IA-32e activation fails at L0; hv runs one path everywhere. NW, with CD, would stop the caches' coherency, on which the state that hv's CPUs share relies. NE stays set on both backends: VMX operation fixes it, and SVM fixes no CR0 bit, so hv owns it | hv owns PE, NE, PG, and NW, with the root's own values as their read shadow, NE's always set, so only a MOV to CR0 or an LMSW that changes one exits. The CPU never has NW, and the root's NW lives in the read shadow only (confirmed by the owner, 2026-12-04). hv applies it as the processor would: CR0, IA32_EFER.LMA (and with it IA-32e mode at the next entry), a flush of the vCPU's linear translations when PG changes, and #GP where the processor raises one, and for clearing NE, as VMX operation does (a v0 deviation under SVM, virt-arch, 2026-12-05). Under VMX, VM entry doesn't load CD and NW, so hv gives the CPU's own CR0 the write's CD; under SVM, VMRUN loads the root's CR0, whose CD disables caching for the root's accesses as hv's would, so hv's stays clear (APM Vol. 2 §15.25.9). A CR0 write that would leave the root in PAE paging resets the platform: one that switches to that mode, and one that keeps it, which the root reaches by a MOV to CR4 that sets PAE under 32-bit paging and runs natively. That mode needs the PDPTEs loaded, and hv doesn't run the root in it, so every CR0 write that hv applies leaves the root out of PAE paging. Such a write, at CPL 0, also leaves a state that the entry checks accept where the completed instruction's state is one, under SVM with CR3 below 4 GiB where the write leaves IA-32e mode (hv-vp's `root::proofs::lemma_cr0_accepted`, #2389, #2563) |

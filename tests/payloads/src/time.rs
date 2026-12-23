@@ -13,8 +13,9 @@ use crate::x86;
 
 /// The PM timer's frequency, in Hz.
 const FREQUENCY: u64 = 3_579_545;
-/// The FADT's PM_TMR_BLK and flags, and the flag for a 32-bit counter (TMR_VAL_EXT).
+/// The FADT's PM_TMR_BLK, X_PM_TMR_BLK, and flags, and the flag for a 32-bit counter (TMR_VAL_EXT).
 const PM_TMR_BLK: usize = 76;
+const X_PM_TMR_BLK: usize = 208;
 const FLAGS: usize = 112;
 const TMR_VAL_EXT: u32 = 1 << 8;
 /// How many reads in a row may see the same count: far more than one tick takes.
@@ -30,14 +31,11 @@ pub fn init(acpi: &Acpi) -> Result<(), &'static str> {
     if !acpi::sums_to_zero(fadt) {
         return Err("the FADT has a bad checksum");
     }
-    let field = |offset: usize| {
-        let bytes = fadt.get(offset..offset + 4)?;
-        Some(u32::from_le_bytes(bytes.try_into().ok()?))
-    };
-    let port = field(PM_TMR_BLK).filter(|&port| port != 0 && port <= 0xffff);
-    let port = port.ok_or("the FADT has no PM timer")?;
-    let wide = field(FLAGS).is_some_and(|flags| flags & TMR_VAL_EXT != 0);
-    PORT.store(port as u16, Ordering::Relaxed);
+    let port =
+        acpi::fixed_port(fadt, PM_TMR_BLK, X_PM_TMR_BLK).ok_or("the FADT has no PM timer")?;
+    let flags = fadt.get(FLAGS..FLAGS + 4).and_then(|f| f.try_into().ok());
+    let wide = flags.is_some_and(|flags| u32::from_le_bytes(flags) & TMR_VAL_EXT != 0);
+    PORT.store(port, Ordering::Relaxed);
     MASK.store(if wide { u32::MAX } else { 0xff_ffff }, Ordering::Relaxed);
     let first = read();
     if wait_for(1_000, || read() != first) {

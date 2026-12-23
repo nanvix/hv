@@ -16,8 +16,8 @@ verus! {
 /// The root never sees what `spec::view` hides: VMX, SMX, the hypervisor bit, and the features
 /// hv can't support or whose MSRs it denies, always; MONITOR and MWAIT where hv hides them; CET
 /// where the backend doesn't switch it; the TSC-deadline timer and TSC_ADJUST where the vendor's
-/// MSR table denies their MSRs; and the instructions that the backend doesn't let it execute,
-/// with their XSAVE states. AMD's leaves are `lemma_amd`'s.
+/// MSR table denies their MSRs; RDSEED where a CPU's may not be random; and the instructions that
+/// the backend doesn't let it execute, with their XSAVE states. AMD's leaves are `lemma_amd`'s.
 pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Config)
     ensures
         ({
@@ -33,6 +33,7 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
                 &&& r.edx & LEAF7_EDX_HIDDEN == 0
                 &&& !c.invpcid ==> r.ebx & INVPCID == 0
                 &&& c.hide_tsc_msrs ==> r.ebx & TSC_ADJUST == 0
+                &&& c.hide_rdseed ==> r.ebx & RDSEED == 0
                 &&& !c.user_wait ==> r.ecx & WAITPKG == 0
                 &&& !c.rdtscp ==> r.ecx & RDPID == 0
                 &&& c.hide_cet ==> r.ecx & CET_SS == 0 && r.edx & CET_IBT == 0
@@ -79,9 +80,15 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     } else {
         0
     };
-    lemma_or3_covers(LEAF7_EBX_HIDDEN, invpcid, adjust);
+    let rdseed = if c.hide_rdseed {
+        RDSEED
+    } else {
+        0
+    };
+    lemma_or_covers(LEAF7_EBX_HIDDEN, invpcid, adjust, rdseed);
     assert(0u32 & LEAF7_EBX_HIDDEN == 0 && 0u32 & INVPCID == 0 && 0u32 & TSC_ADJUST == 0)
         by (compute);
+    assert(0u32 & RDSEED == 0) by (compute);
     assert(OSPKE & LEAF7_ECX_HIDDEN == 0 && OSPKE & WAITPKG == 0 && OSPKE & RDPID == 0)
         by (compute);
     assert(OSPKE & CET_SS == 0 && 0u32 & CET_SS == 0) by (compute);
@@ -139,6 +146,9 @@ pub proof fn lemma_hidden(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Co
     }
     if c.hide_tsc_msrs {
         lemma_clear_then_set(n.ebx, leaf7_ebx_hidden(c), 0, TSC_ADJUST);
+    }
+    if c.hide_rdseed {
+        lemma_clear_then_set(n.ebx, leaf7_ebx_hidden(c), 0, RDSEED);
     }
     lemma_clear_then_set(n.ecx, leaf7_ecx_hidden(c), OSPKE, LEAF7_ECX_HIDDEN);
     if !c.user_wait {
@@ -226,17 +236,26 @@ pub proof fn lemma_amd(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Confi
             let r = view(leaf, subleaf, native, cr4, c);
             let n = native;
             &&& leaf == 0x8000_0001 ==> r.ecx & EXT1_ECX_HIDDEN == 0
-            &&& leaf == 0x8000_0007 ==> r.edx & EXT7_EDX_HIDDEN == 0 && r.edx & !n.edx == 0
+            &&& leaf == 0x8000_0007 ==> {
+                &&& r.ebx & EXT7_EBX_HIDDEN == 0 && r.ebx & !n.ebx == 0
+                &&& r.edx & EXT7_EDX_HIDDEN == 0 && r.edx & !n.edx == 0
+            }
             &&& leaf == 0x8000_0008 ==> r.ebx & EXT8_EBX_HIDDEN == 0 && r.ebx & !n.ebx == 0
-            &&& leaf == 0x8000_0021 ==> r.eax & EXT21_EAX_HIDDEN == 0 && r.eax & !n.eax == 0
+            &&& leaf == 0x8000_0021 ==> {
+                &&& r.eax & EXT21_EAX_HIDDEN == 0 && r.eax & !n.eax == 0
+                &&& r.ecx & EXT21_ECX_HIDDEN == 0 && r.ecx & !n.ecx == 0
+            }
             &&& leaf == 0x8000_0022 ==> {
                 &&& r.eax & EXT22_EAX_HIDDEN == 0 && r.eax & !n.eax == 0
                 &&& r.ebx & !EXT22_EBX_VISIBLE == 0 && r.ebx & !n.ebx == 0
+                &&& r.ecx == 0
             }
         }),
 {
     let n = native;
     assert(EXT1_ECX_HIDDEN & EXT1_ECX_HIDDEN == EXT1_ECX_HIDDEN && 0u32 & EXT1_ECX_HIDDEN == 0)
+        by (compute);
+    assert(EXT7_EBX_HIDDEN & EXT7_EBX_HIDDEN == EXT7_EBX_HIDDEN && 0u32 & EXT7_EBX_HIDDEN == 0)
         by (compute);
     assert(EXT7_EDX_HIDDEN & EXT7_EDX_HIDDEN == EXT7_EDX_HIDDEN && 0u32 & EXT7_EDX_HIDDEN == 0)
         by (compute);
@@ -244,15 +263,21 @@ pub proof fn lemma_amd(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: Confi
         by (compute);
     assert(EXT21_EAX_HIDDEN & EXT21_EAX_HIDDEN == EXT21_EAX_HIDDEN && 0u32 & EXT21_EAX_HIDDEN == 0)
         by (compute);
+    assert(EXT21_ECX_HIDDEN & EXT21_ECX_HIDDEN == EXT21_ECX_HIDDEN && 0u32 & EXT21_ECX_HIDDEN == 0)
+        by (compute);
     assert(EXT22_EAX_HIDDEN & EXT22_EAX_HIDDEN == EXT22_EAX_HIDDEN && 0u32 & EXT22_EAX_HIDDEN == 0)
         by (compute);
     lemma_clear_then_set(n.ecx, EXT1_ECX_HIDDEN, 0, EXT1_ECX_HIDDEN);
+    lemma_clear_then_set(n.ebx, EXT7_EBX_HIDDEN, 0, EXT7_EBX_HIDDEN);
+    lemma_within(n.ebx, EXT7_EBX_HIDDEN, 0);
     lemma_clear_then_set(n.edx, EXT7_EDX_HIDDEN, 0, EXT7_EDX_HIDDEN);
     lemma_within(n.edx, EXT7_EDX_HIDDEN, 0);
     lemma_clear_then_set(n.ebx, EXT8_EBX_HIDDEN, 0, EXT8_EBX_HIDDEN);
     lemma_within(n.ebx, EXT8_EBX_HIDDEN, 0);
     lemma_clear_then_set(n.eax, EXT21_EAX_HIDDEN, 0, EXT21_EAX_HIDDEN);
     lemma_within(n.eax, EXT21_EAX_HIDDEN, 0);
+    lemma_clear_then_set(n.ecx, EXT21_ECX_HIDDEN, 0, EXT21_ECX_HIDDEN);
+    lemma_within(n.ecx, EXT21_ECX_HIDDEN, 0);
     lemma_clear_then_set(n.eax, EXT22_EAX_HIDDEN, 0, EXT22_EAX_HIDDEN);
     lemma_within(n.eax, EXT22_EAX_HIDDEN, 0);
     lemma_keep(n.ebx, EXT22_EBX_VISIBLE);

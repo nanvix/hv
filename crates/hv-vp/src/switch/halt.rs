@@ -34,6 +34,7 @@ use crate::apic::halt::{Halt, Waiting};
 use crate::apic::history::LocalView;
 use crate::apic::latched;
 use crate::apic::plan::spec::{accepts_pic, interrupt, tied_view};
+use crate::child::Decided;
 use crate::record::Record;
 use crate::vps::regs::spec::{event_bits, interruption, pending_bits};
 
@@ -410,6 +411,28 @@ pub proof fn lemma_halt_b<B: ControlBlock>(
         assert(!model::window_opens(vp));
         assert(model::halt_decision(vp) is Sleep);
     }
+}
+
+/// A decision that hv made for a stage B VP that isn't active as `apic::halt::spec::decision`
+/// decides, from what `decided` names, is hv-spec's for the VP's model (T5, `child::Decided::ok`),
+/// as `lemma_halt_b` says.
+pub proof fn lemma_decided<B: ControlBlock>(decided: Decided<B>)
+    requires
+        tied_view(decided.apic),
+        apic_wf(decided.apic.apic),
+        decided.pic matches Some(v) ==> 16 <= v,
+        !(decided.activity is Active),
+        decided.decision == decision(
+            decided.activity,
+            decided.apic,
+            waiting(decided.rec, decided.window),
+            decided.pic,
+        ),
+    ensures
+        decided.ok(),
+{
+    reveal(Decided::ok);
+    lemma_halt_b(decided.rec, decided.apic, decided.activity, decided.pic, decided.window);
 }
 
 } // verus!

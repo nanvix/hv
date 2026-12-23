@@ -192,6 +192,11 @@ flowchart TD
 At first, child interrupts are emulated by the VMM: OpenVMM's user-mode LAPIC, plus its IOAPIC, PIC, PIT, and RTC.
 hv injects the interrupts and NMIs that the VMM selects at dispatch time, and re-checks them at VM entry. When the VMM
 asks for an interrupt or NMI window, hv exits to it once the VP can take the event.
+- hv holds an event that the VP can't take yet, and re-checks the VP's CR8 for it as well: a fixed interrupt waits
+  while CR8 is at or above its class, which the guest may have raised since the VMM selected it. hv opens no window
+  for such an interrupt, since the window opens whatever CR8 is: the guest's writes of CR8 all exit to hv, which
+  decides again after each. CR8 blocks by class, so whatever waits behind an interrupt that it holds back is held
+  back too, and the VMM still gets the windows that it asked for.
 - The VMM reads and writes what hv holds for a VP in two registers, with a bit per vector
   ([ABI](../abi.md#registers)). So it can drop those events at an INIT or a restore, and save them.
 - Device threads assert interrupts into the user-mode APIC, then kick the target VP.

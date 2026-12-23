@@ -26,7 +26,7 @@ use crate::backend::RootBackend;
 use crate::hypercall::STAGE_B;
 use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
-use crate::stop;
+use crate::{mitigation, stop};
 
 /// The MSRs that the root's MSR policy reports or keeps.
 const IA32_APIC_BASE: u32 = 0x1b;
@@ -125,6 +125,7 @@ pub fn new<K: RootBackend>(
         hide_cet: hide_cet(vendor),
         // AMD's MSR table, unlike Intel's, denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST.
         hide_tsc_msrs: matches!(vendor, Vendor::Amd),
+        hide_rdseed: mitigation::rdseed_broken(),
         topology: topology(cpu, K::runs_guests),
         ext_topology: ext_topology(cpu, K::runs_guests),
     };
