@@ -39,6 +39,7 @@ pub(in crate::vps) open spec fn kept<
     &&& e.stale == before.stale
     &&& e.token == before.token
     &&& e.seal == before.seal
+    &&& e.words == before.words
 }
 
 /// Receipt `r` names a VP that was halted as it took the interrupt: one that the VMM's call wakes.

@@ -14,7 +14,8 @@ use crate::directory::slot::{Claim, Received, Slot};
 use crate::directory::tests::directory;
 
 fn created(slot: &Slot<u64, Frames>) -> (Claim<u64, Frames>, Tracked<LocalHistory::mark>) {
-    slot.create(frame(), Tracked::assume_new()).ok().unwrap()
+    let (claim, mark, _) = slot.create(frame(), Tracked::assume_new()).ok().unwrap();
+    (claim, mark)
 }
 
 verus! {
