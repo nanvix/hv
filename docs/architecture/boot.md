@@ -437,9 +437,19 @@ ABI crate, and carries:
 
 The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
 record's physical address, and `RSP` points into a stack that the loader allocated. The initial page tables use
-4-level paging: they identity-map physical memory up to 4 GiB, the end of RAM, or the end of the framebuffer,
-whichever is highest, and map hv's image at its link addresses in the higher half. The firmware's GDT and IDT are
-still loaded, and they live in boot-services memory, so hv installs its own before it reuses that memory.
+4-level paging. They map hv's image at its link addresses in the higher half, and identity-map physical memory up to
+4 GiB, the end of the framebuffer, or the end of the firmware map's highest range below 128 TiB, whichever is highest.
+The firmware's GDT and IDT are still loaded, and they live in boot-services memory, so hv installs its own before it
+reuses that memory.
+
+The identity map takes 2-MByte pages for each gigabyte that holds memory, the framebuffer, or any of the first 4 GiB,
+and leaves their memory types to the MTRRs. Firmware may list MMIO far above the memory: an EPYC 9554's does just below
+64 TiB, which would take 256 MiB of tables, all hv's for good (#2963). So past the memory, each gigabyte takes one
+1-GByte page, where the processor has them. The MTRRs may give such a page several types, which leaves the processor's
+behavior undefined, unless the page asks for the strictest type itself (SDM Vol. 3A §14.11.9; APM Vol. 2 §7.7.4). It
+does: it's UC, through PAT entry 3, and hvloader takes no such pages where firmware changed that entry. hv reads only
+devices' registers and configuration space there: the IOMMUs' and the HPET's. The framebuffer keeps the smaller pages,
+since the MTRRs may make it write-combining.
 
 hv validates BootInfo in verified code before it uses it. Validation turns the record into the facts that later
 proofs start from: for example, that the memory map is consistent, and that the payloads and hv's memory lie in RAM

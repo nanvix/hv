@@ -8,7 +8,7 @@ use core::{ptr, slice};
 use hv_abi::boot::{BootInfo, EntryState, MemoryMap, PAGE_SIZE};
 use hv_bm_format::bootinfo;
 use hvloader_core::elf::Image;
-use hvloader_core::paging::{self, Builder, LARGE_PAGE_SIZE, LOWER_HALF_END, Table};
+use hvloader_core::paging::{self, Builder, Identity, Table};
 use hvloader_core::record::digest;
 use uefi::runtime::{self, ResetType};
 use uefi::{Status, StatusExt, boot, table};
@@ -21,9 +21,6 @@ use crate::record;
 use crate::results::Results;
 
 const STACK_SIZE: u64 = 64 << 10;
-
-/// The identity map covers at least the first 4 GiB, which hold the local APIC and other MMIO.
-const MIN_IDENTITY_END: u64 = 4 << 30;
 
 /// The memory map's pages have room for this many descriptors more than the map had before
 /// hvloader allocated them: allocations split free ranges, theirs and the record's buffer's among
@@ -45,12 +42,12 @@ fn cr4() -> u64 {
     cr4
 }
 
-/// Builds the page tables and the stack that hv starts with, and hands them over. They identity-map
-/// memory up to `memory_end`, and map `image`, which is loaded at `image_base`.
+/// Builds the page tables and the stack that hv starts with, and hands them over. The tables map
+/// what `identity` says, and `image`, which is loaded at `image_base`.
 pub fn entry_state(
     image: &Image,
     image_base: u64,
-    memory_end: u64,
+    identity: &Identity,
     handover: &mut Handover,
 ) -> Result<EntryState> {
     if cr4() & CR4_LA57 != 0 {
@@ -58,13 +55,7 @@ pub fn entry_state(
             "the firmware enabled 5-level paging; hv starts with 4 levels",
         ));
     }
-    let identity_end = memory_end
-        .max(MIN_IDENTITY_END)
-        .next_multiple_of(LARGE_PAGE_SIZE);
-    if identity_end > LOWER_HALF_END {
-        return Err(Error::new("physical memory ends above 128 TiB"));
-    }
-    let count = paging::table_count(identity_end, image.virt());
+    let count = paging::table_count(identity, image.virt());
     let mut pages = Pages::allocate(count as u64 * PAGE_SIZE)?;
     let base = pages.base();
     // SAFETY: the pages hold `count` zeroed, page-aligned tables, and `pages` lends them out once.
@@ -72,14 +63,14 @@ pub fn entry_state(
         slice::from_raw_parts_mut(pages.as_mut_slice().as_mut_ptr().cast::<Table>(), count)
     };
     let mut builder = Builder::new(tables, base);
-    builder.identity_map(identity_end);
+    builder.identity_map(identity);
     for segment in image.segments() {
         let phys = image_base + (segment.virt.start - image.virt().start);
         builder.map_pages(segment.virt.clone(), phys, segment.writable);
     }
     Ok(EntryState {
         page_tables: handover.add(pages),
-        identity_end,
+        identity_end: identity.end(),
         image_virt: image.virt().start,
         stack: handover.add(Pages::allocate(STACK_SIZE)?),
     })
