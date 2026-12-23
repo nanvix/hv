@@ -90,17 +90,20 @@ nanvix/openvmm#212), as the root's CPUID reports them:
 
 Some of these facts also hold on processors whose CPUID doesn't report them. AMD asks a hypervisor to set them for its
 guests, so OpenVMM takes them from elsewhere too:
-- **On Zen 3 and Zen 4, from the root's Linux,** which knows whether the microcode has AMD's fixes. In
-  `/sys/devices/system/cpu/vulnerabilities`, `tsa` starts with "Mitigation: Clear CPU buffers" where VERW clears, and
-  `spec_rstack_overflow` is exactly "Mitigation: Safe RET" or "Mitigation: IBPB" where IBPB drops the types of branches.
+- **On Zen 3 and Zen 4, from the root's Linux,** which knows whether the microcode has AMD's fixes. OpenVMM takes it that
+  VERW clears where `/sys/devices/system/cpu/vulnerabilities/tsa` starts with "Mitigation: Clear CPU buffers", and that
+  IBPB drops the types of branches where `spec_rstack_overflow`, beside it, is exactly "Mitigation: Safe RET" or
+  "Mitigation: IBPB". Where the root's command line asks for another protection, or for none, a child doesn't get the
+  bit.
 - **On older processors, from AMD's lists:** TSA affects none before family 19h, and IBPB, where they have it, drops the
-  types of branches on Zen 1 and Zen 2 (family 17h, models 00h to 7Fh and A0h to AFh). Those processors don't have the
-  leaf. Where the root has it there, it's an outer hypervisor's, and a child gets the facts in it, and no others.
+  types of branches on the models of Zen 1 and Zen 2 that AMD names (family 17h, models 00h to 7Fh and A0h to AFh). Those
+  processors don't have the leaf. Where the root has it there, it's an outer hypervisor's, and a child gets the facts in
+  it, and no others.
 
 Every other bit reads as 0. Among them are the features whose enable or command bit hv refuses to a child with #GP (both
 versions of Upper Address Ignore, Automatic IBRS, and SBPB), and ERAPS, for which hv would have to set a control in the
-VMCB. The leaf is then the child's highest extended one. The highest stays 8000_0008h where OpenVMM finds no fact at
-all, as under an outer hypervisor that hides the leaf on Zen 5.
+VMCB. The leaf is then the child's highest extended one. The highest stays 8000_0008h where the root doesn't report the
+leaf and OpenVMM finds no fact elsewhere, as under an outer hypervisor that hides the leaf on Zen 5.
 
 So a Linux child clears what TSA reads where its root does. On Zen 5 and Zen 6, it takes plain returns, which SRSO
 doesn't reach there. On Zen 3 and Zen 4 with AMD's fix, and on Zen 2 with two threads per core, it takes the safe
