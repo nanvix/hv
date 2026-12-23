@@ -240,7 +240,7 @@ pub proof fn lemma_completed_from<B: ControlBlock>(
     lemma_bits(g.reg(Reg::Efer), g.reg(Reg::Rflags), g.reg(Reg::PendingDebug));
     lemma_advance(g.reg(Reg::Rip), len, crate::root::spec::long_mode(g));
     lemma_unshadowed(g.shadow, g.nmi_blocked);
-    let c = completed(g, len);
+    let (c, cs) = (completed(g, len), Segment::Cs);
     assert(g0.reg(Reg::Rip) == g.reg(Reg::Rip) && g0.reg(Reg::Efer) == g.reg(Reg::Efer) && g0.reg(
         Reg::Attributes(cs),
     ) == g.reg(Reg::Attributes(cs)) && g0.reg(Reg::Rflags) == g.reg(Reg::Rflags) && g0.reg(
