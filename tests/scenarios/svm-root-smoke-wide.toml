@@ -3,10 +3,11 @@
 
 # svm-root-smoke on a processor with 52-bit physical addresses, as AMD's EPYC 9004 series has them:
 # hv ends the frame table and the root's NPT at the 48 bits that a 4-level NPT maps, as COM1 says,
-# and the root's CPUID shows no more than those (the guest's check 0x27). The guest's MTRR writes
-# retype every page of the root's NPT, which with 48 bits takes a debug build under TCG long enough
-# to trip hv's watchdog on a busy host. So only the KVM lane's AMD jobs run it, whose CPU gets the
-# width through kvm-cpu-flags; under TCG, svm-smoke boots hv on such a CPU without a root.
+# and the root's CPUID shows no more than those (the guest's check 0x27). So the mask of the MTRR
+# that the guest sets stops at bit 47, as Linux's would. The guest's MTRR writes retype every page
+# of the root's NPT, which with 48 bits takes a debug build under TCG long enough to trip hv's
+# watchdog on a busy host. So only the KVM lane's AMD jobs run it, whose CPU gets the width through
+# kvm-cpu-flags; under TCG, svm-smoke boots hv on such a CPU without a root.
 timeout-secs = 300
 svm = true
 debug-exit = 0x20
