@@ -298,12 +298,14 @@ proof fn lemma_served_names(regs: Regs, op: ApicAccess, result: ApicResult, info
 }
 
 /// A write of the vLAPIC of the model's registers with APIC side `f`, which leaves the side `l`,
-/// with the same x2APIC ID, leaves the model's registers with `l` (`abi::apic::written_regs`): it
-/// writes every name that the side holds, but the IRR's words, which the events hold, and
-/// `InitialApicId`, which the side's x2APIC ID gives.
+/// with the same x2APIC ID and clock, leaves the model's registers with `l`
+/// (`abi::apic::written_regs`): it writes every name that the side holds, but the IRR's words,
+/// which the events hold, `InitialApicId`, which the side's x2APIC ID gives, and the rate of the
+/// timer's clock.
 proof fn lemma_rewritten(regs: Regs, f: LocalView, l: LocalView)
     requires
         f.apic.x2apic_id == l.apic.x2apic_id,
+        f.rate == l.rate,
     ensures
         written_regs(side_regs(regs, f), l.apic, l.base, l.deadline, l.count) == side_regs(regs, l),
 {

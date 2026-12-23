@@ -30,6 +30,7 @@ use hv_hwspec::msr::{ApicMode, apic_mode};
 
 use super::latched;
 use super::reg;
+use crate::exit::time::scaled;
 use crate::prim::*;
 use crate::state::{Activity, Event, IrqSource, Partition, Vp};
 
@@ -78,6 +79,11 @@ pub spec const APIC_DIVIDE: RegId = 0x0008_483e;
 /// The value of the timer's clock at which the timer's running count ends, plus 1, or 0 while it's
 /// stopped (model-only): the current count, which the TLFS names, follows from it.
 pub spec const APIC_COUNT_END: RegId = 0x1_0000_0006;
+
+/// The rate of the clock that the timer counts on in its one-shot and periodic modes (model-only):
+/// its ticks per tick of the host's TSC, as a 64.64 fixed-point number (`exit::time::scaled`). It's
+/// 0 for a timer without that clock, as every VP's is so far (#2803).
+pub spec const APIC_CLOCK_RATE: RegId = 0x1_0000_0007;
 
 /// The DFR's model field, bits 31:28, in xAPIC mode, which the TLFS names no register for
 /// (model-only).
@@ -129,6 +135,22 @@ pub open spec fn with_count(regs: Regs, c: Count) -> Regs {
             Some(end) => end as int + 1,
         },
     )
+}
+
+/// The rate of the timer's clock (`APIC_CLOCK_RATE`).
+pub open spec fn clock_rate(regs: Regs) -> nat {
+    value_or(regs, APIC_CLOCK_RATE, 0) as nat
+}
+
+/// The value of the timer's clock when the host's TSC reads `tsc`, or `None` for a timer without
+/// that clock (`clock_rate`). It follows the host's TSC, not the guest's, so a new TSC offset
+/// doesn't move the end of a count.
+pub open spec fn timer_clock(regs: Regs, tsc: nat) -> Option<nat> {
+    if clock_rate(regs) == 0 {
+        None
+    } else {
+        Some(scaled(tsc, clock_rate(regs)))
+    }
 }
 
 /// The name `id` is one of those that hold the timer's count (`with_count`).
@@ -199,11 +221,12 @@ pub open spec fn vlapic_events(events: Set<Event>) -> Set<Event> {
 }
 
 /// The names that a stage B VP's vLAPIC owns in its registers: the APIC's (`apic_names`),
-/// IA32_APIC_BASE, the initial APIC ID, IA32_TSC_DEADLINE, and the timer's count (`with_count`).
+/// IA32_APIC_BASE, the initial APIC ID, IA32_TSC_DEADLINE, and the timer's count (`with_count`)
+/// and clock (`APIC_CLOCK_RATE`).
 pub open spec fn vlapic_names() -> Set<RegId> {
     apic_names().insert(reg(name::APIC_BASE)).insert(reg(name::INITIAL_APIC_ID)).insert(
         reg(name::TSC_DEADLINE),
-    ).insert(APIC_INIT_COUNT).insert(APIC_DIVIDE).insert(APIC_COUNT_END)
+    ).insert(APIC_INIT_COUNT).insert(APIC_DIVIDE).insert(APIC_COUNT_END).insert(APIC_CLOCK_RATE)
 }
 
 /// Registers `regs` with the vLAPIC's names as `before` holds them, present or absent: what a
@@ -533,8 +556,9 @@ pub open spec fn derived(vp: Vp) -> Regs {
 }
 
 /// A new stage B VP's registers, VP `index`'s: IA32_APIC_BASE at FEE0_0000h, in xAPIC mode, with
-/// the BSP flag for VP 0, and `InitialApicId` the index (docs/abi.md, "Stage B"). Every other
-/// APIC register has its power-up value (`proofs::lemma_power_up`).
+/// the BSP flag for VP 0, `InitialApicId` the index (docs/abi.md, "Stage B"), and a timer without a
+/// clock (`APIC_CLOCK_RATE`). Every other APIC register has its power-up value
+/// (`proofs::lemma_power_up`).
 pub open spec fn defaults(index: nat) -> Regs {
     map![
         reg(name::APIC_BASE) => if index == 0 {
@@ -542,7 +566,8 @@ pub open spec fn defaults(index: nat) -> Regs {
         } else {
             0xfee0_0800
         },
-        reg(name::INITIAL_APIC_ID) => index as int
+        reg(name::INITIAL_APIC_ID) => index as int,
+        APIC_CLOCK_RATE => 0
     ]
 }
 

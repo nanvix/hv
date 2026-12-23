@@ -14,7 +14,7 @@ use vstd::arithmetic::power2::{lemma2_to64, pow2};
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
-use hv_spec::abi::apic::{apic_names, vlapic_names, written_regs};
+use hv_spec::abi::apic::{apic_names, vlapic_names};
 use hv_spec::abi::{child, long_mode, past_vmcall, reg, reg_value};
 use hv_spec::exit::ExitInfo as Report;
 use hv_spec::exit::dword;
@@ -24,6 +24,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::guest::Reg;
 
 use crate::apic::history::LocalView;
+use crate::apic::regs::spec::side_regs;
 use crate::child::call::proofs::lemma_result;
 use crate::child::call::spec::{result_value, with_result};
 use crate::child::spec::call_answered;
@@ -88,41 +89,25 @@ proof fn lemma_result_held<B: ControlBlock>(before: Record<B>, mid: Record<B>, v
 proof fn lemma_result_view(regs: Regs, l: LocalView, v: u64, long: bool)
     ensures
         ({
-            let (id, x) = (reg(name::INITIAL_APIC_ID), l.apic.x2apic_id as int);
-            let w = written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(id, x);
-            &&& written_regs(
-                result_written(regs, v, long),
-                l.apic,
-                l.base,
-                l.deadline,
-                l.count,
-            ).insert(id, x) == result_written(w, v, long)
+            let w = side_regs(regs, l);
+            &&& side_regs(result_written(regs, v, long), l) == result_written(w, v, long)
             &&& long_mode(w) == long_mode(regs)
         }),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
-    let (efer, cs, id) = (reg(name::EFER), reg(name::CS), reg(name::INITIAL_APIC_ID));
+    let (efer, cs) = (reg(name::EFER), reg(name::CS));
     assert(name::EFER.0 == 0x8_0001 && name::CS.0 == 0x6_0001 && name::INITIAL_APIC_ID.0
         == 0x8_000c) by (compute_only);
     assert(!vlapic_names().contains(efer) && !apic_names().contains(efer));
     assert(!vlapic_names().contains(cs) && !apic_names().contains(cs));
-    let w = written_regs(regs, l.apic, l.base, l.deadline, l.count).insert(
-        id,
-        l.apic.x2apic_id as int,
-    );
+    let w = side_regs(regs, l);
     assert(reg_value(w, efer) == reg_value(regs, efer));
     assert(reg_value(w, cs) == reg_value(regs, cs));
     if long {
         let rax = reg(name::RAX);
         assert(!vlapic_names().contains(rax) && !apic_names().contains(rax));
-        assert(written_regs(
-            result_written(regs, v, long),
-            l.apic,
-            l.base,
-            l.deadline,
-            l.count,
-        ).insert(id, l.apic.x2apic_id as int) =~= result_written(w, v, long));
+        assert(side_regs(result_written(regs, v, long), l) =~= result_written(w, v, long));
     } else {
         lemma_edx_eax_written(regs, l, v);
     }

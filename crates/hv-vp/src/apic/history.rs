@@ -43,14 +43,15 @@ pub mod proofs;
 verus! {
 
 /// What a stage B VP's APIC side is, as hv-spec's stage B VP takes it: the vLAPIC's registers
-/// (`apic`), IA32_APIC_BASE, IA32_TSC_DEADLINE, and the timer's count; the VP's pending events that
-/// the APIC side keeps, with their sources, the IRR's vectors and the NMI's, vector 2; and the VP's
-/// activity.
+/// (`apic`), IA32_APIC_BASE, IA32_TSC_DEADLINE, the timer's count, and the rate of the clock that
+/// it counts on; the VP's pending events that the APIC side keeps, with their sources, the IRR's
+/// vectors and the NMI's, vector 2; and the VP's activity.
 pub struct LocalView {
     pub apic: Apic,
     pub base: u64,
     pub deadline: u64,
     pub count: Count,
+    pub rate: u64,
     pub events: Set<Event>,
     pub activity: Activity,
 }

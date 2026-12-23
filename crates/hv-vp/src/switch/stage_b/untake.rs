@@ -51,6 +51,7 @@ proof fn lemma_undispatched(regs: Regs, f: LocalView, l: LocalView, vector: u8)
         l.base == f.base,
         l.deadline == f.deadline,
         l.count == f.count,
+        l.rate == f.rate,
     ensures
         side_regs(regs, l) == side_regs(regs, f).union_prefer_right(
             isr_regs(f.apic.ints.isr.update(vector as int, false)),

@@ -19,9 +19,9 @@ use hv_hwspec::lapic::mode::{init, power_up};
 use hv_hwspec::lapic::timer::{count_power_up, timer_mode};
 use hv_partition::ports::spec::{apic_fold, apic_held, apic_read, apic_written};
 use hv_spec::abi::apic::{
-    APIC_COUNT_END, APIC_DIVIDE, APIC_ICR, APIC_INIT_COUNT, APIC_ISR0, APIC_LVT_TIMER, APIC_TMR0,
-    APIC_TPR, apic_of, base, base_effect, count, deadline_mode, defaults, kept, lvt_entry, stored,
-    value_of, value_or,
+    APIC_CLOCK_RATE, APIC_COUNT_END, APIC_DIVIDE, APIC_ICR, APIC_INIT_COUNT, APIC_ISR0,
+    APIC_LVT_TIMER, APIC_TMR0, APIC_TPR, apic_of, base, base_effect, count, deadline_mode,
+    defaults, kept, lvt_entry, stored, value_of, value_or,
 };
 use hv_spec::abi::decode::vp::{known_register, xsave_regs};
 use hv_spec::abi::reg;
@@ -86,10 +86,10 @@ pub proof fn lemma_reset_names(
     assert(known_register(reg(name::XFEM)));
 }
 
-/// CreateVp's registers for stage B VP `index` (hv-spec's `abi::apic::defaults`) hold its APIC
-/// side at power-up (`apic::Local::power_up`): IA32_APIC_BASE at FEE0_0000h, in xAPIC mode, with
-/// the BSP flag for VP 0, the index as `InitialApicId`, and every other register, which they
-/// don't hold, at its power-up value, with the timer disarmed and its count stopped.
+/// CreateVp's registers for stage B VP `index` (hv-spec's `abi::apic::defaults`) hold its APIC side
+/// at power-up (`apic::Local::power_up`): IA32_APIC_BASE at FEE0_0000h, in xAPIC mode, with the BSP
+/// flag for VP 0, the index as `InitialApicId`, and every other register, which they don't hold, at
+/// its power-up value, with the timer disarmed, its count stopped, and no clock.
 pub proof fn lemma_power_up(index: u32, l: LocalView)
     requires
         l.apic == power_up(index, VERSION),
@@ -100,6 +100,7 @@ pub proof fn lemma_power_up(index: u32, l: LocalView)
         },
         l.deadline == 0,
         l.count == count_power_up(),
+        l.rate == 0,
     ensures
         reads_side(defaults(index as nat), l),
 {
@@ -139,6 +140,7 @@ pub proof fn lemma_reads_kept(regs: Regs, kept: Regs, l: LocalView)
     assert(side_name(reg(name::APIC_BASE)) && side_name(reg(name::INITIAL_APIC_ID)));
     assert(side_name(reg(name::TSC_DEADLINE)));
     assert(side_name(APIC_INIT_COUNT) && side_name(APIC_DIVIDE) && side_name(APIC_COUNT_END));
+    assert(side_name(APIC_CLOCK_RATE));
 }
 
 /// Registers that hold APIC side `l` hold it with its timer disarmed once IA32_TSC_DEADLINE is 0.
@@ -193,8 +195,9 @@ pub proof fn lemma_reads_class(regs: Regs, l: LocalView)
 }
 
 /// Registers `a` and `b` hold the same APIC side as hv-spec's model reads them: each stored
-/// register at its value or its power-up value (`spec::absent_value`), IA32_APIC_BASE and
-/// `InitialApicId`, which both hold, IA32_TSC_DEADLINE, or 0, and the timer's count.
+/// register at its value or its power-up value (`spec::absent_value`), IA32_APIC_BASE,
+/// `InitialApicId` and the rate of the timer's clock, which both hold, IA32_TSC_DEADLINE, or 0, and
+/// the timer's count.
 pub open spec fn alike(a: Regs, b: Regs) -> bool {
     &&& forall|id: RegId| #[trigger]
         stored(id) ==> value_or(a, id, absent_value(id)) == value_or(b, id, absent_value(id))
@@ -202,6 +205,8 @@ pub open spec fn alike(a: Regs, b: Regs) -> bool {
     &&& a[reg(name::APIC_BASE)] == b[reg(name::APIC_BASE)]
     &&& a.contains_key(reg(name::INITIAL_APIC_ID)) && b.contains_key(reg(name::INITIAL_APIC_ID))
     &&& a[reg(name::INITIAL_APIC_ID)] == b[reg(name::INITIAL_APIC_ID)]
+    &&& a.contains_key(APIC_CLOCK_RATE) && b.contains_key(APIC_CLOCK_RATE)
+    &&& a[APIC_CLOCK_RATE] == b[APIC_CLOCK_RATE]
     &&& value_or(a, reg(name::TSC_DEADLINE), 0) == value_or(b, reg(name::TSC_DEADLINE), 0)
     &&& count(a) == count(b)
 }

@@ -27,6 +27,7 @@ pub(super) proof fn lemma_applied(vp: VpRef, vector: u8, b: LocalView, a: LocalV
         tied_view(b),
         vlapic_wf(b.apic),
         a.apic.x2apic_id == b.apic.x2apic_id,
+        a.rate == b.rate,
         t is Dropped ==> a == b,
         if vector == 2 {
             t is Pend && nmi(vp, b, a)

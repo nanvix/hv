@@ -143,6 +143,10 @@ pub struct Local {
     /// The count of the vLAPIC's timer in its one-shot and periodic modes. It's stopped: nothing
     /// starts it yet (#2803).
     pub count: Counter,
+    /// The rate of the clock that the count counts on: its ticks per tick of the root's TSC, as a
+    /// 64.64 fixed-point number (`time::scaled`), or 0 for no clock, as every VP has so far. It
+    /// never changes.
+    pub rate: u64,
     /// Whether the VP has an NMI pending.
     pub nmi: bool,
     /// Whether an INIT is latched for the VP.
@@ -170,8 +174,8 @@ pub struct Local {
 impl Local {
     /// VP `index`'s APIC side as CreateVp makes it (docs/abi.md, "Stage B"): its vLAPIC at
     /// power-up, in xAPIC mode, with the index as its x2APIC ID and VP 0 as the bootstrap
-    /// processor, and the timer stopped; no event, NMI, INIT, or SIPI pending; and active. Its
-    /// clear IRR is its events'.
+    /// processor, and the timer stopped, without a clock for its count; no event, NMI, INIT, or
+    /// SIPI pending; and active. Its clear IRR is its events'.
     pub fn power_up(index: u32) -> (r: Self)
         ensures
             r.vlapic@.0 == 0xfee0_0800 | if index == 0 {
@@ -182,6 +186,7 @@ impl Local {
             r.vlapic@.1 == power_up(index, VERSION),
             r.vlapic@.2 == 0,
             r.count@ == count_power_up(),
+            r.rate == 0,
             !r.nmi,
             !r.init,
             r.sipi is None,
@@ -196,6 +201,7 @@ impl Local {
         Local {
             vlapic: Vlapic::power_up(index, index == 0),
             count: Counter::power_up(),
+            rate: 0,
             nmi: false,
             init: false,
             sipi: None,
@@ -257,6 +263,7 @@ pub open spec fn view_of(local: Option<Local>) -> Option<LocalView> {
                 base: l.vlapic@.0,
                 deadline: l.vlapic@.2,
                 count: l.count@,
+                rate: l.rate,
                 events: l.events@,
                 activity: activity_view(l.activity),
             },
