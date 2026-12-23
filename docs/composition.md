@@ -432,7 +432,7 @@ that stays unproven; see each path's "Nothing checks".
   (`child::Exited::served`), and the VP's slot keeps its pending events, so the record holds the VP as those steps
   leave it (`switch::served::lemma_served_a`, `lemma_served_b`, `switch::own::lemma_answered_a`, `lemma_answered_b`),
   given that its registers are the ones that the step gives, which hv-spec defines for the fast calls, CPUID, the own
-  steps' MSRs and a child's exits but its CR accesses, and leaves opaque for the rest (`exit::handled_effect`,
+  steps' MSRs and a child's exits, and leaves opaque for the rest (`exit::handled_effect`,
   #2232). For the steps of their own, `switch::answered` proves that premise from what `child::run` ensures, under
   narrower premises that it names: that hv's exit and what hv read of the host are the model's (`answered_as`): to
   answer a synthetic MSR, and a call's input and XMMs, which are the ones that `Host::leave` saves
