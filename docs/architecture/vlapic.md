@@ -529,10 +529,12 @@ hv applies a child's INIT and SIPI as it applies the root's
   runs elsewhere is kicked, and its run ends **interrupted** first. So does a run that plans an entry, or halts, with
   a latch, even one that the VP sent itself. The INIT state keeps the VP's XCR0 and XSAVE area loadable, as every
   parked VP's must be, and clears the delivery to redo, its PIC origin with it.
-- **One owner of AP startup.** The VMM's register calls act on an idle VP, its activity state included. A latched
-  SIPI applies at the next dispatch only if the VP still waits for one then. A VMM's write of the VP's activity
-  state, or of its APIC state, clears a latched INIT or SIPI, since the state that it writes replaces them. So a
-  VMM that sets the VP's state itself, as a restore does, wins.
+- **One owner of AP startup.** The VMM's register calls act on an idle VP, its activity state included. Every VP
+  starts active, so a VMM sets startup suspend for each AP that must wait for its SIPI, before it dispatches any of
+  the partition's VPs: a later write would drop an INIT or SIPI that the BSP had sent. OpenVMM's `virt_hv` does so
+  during setup (#2692). A latched SIPI applies at the next dispatch only if the VP still waits for one then. A VMM's
+  write of the VP's activity state, or of its APIC state, clears a latched INIT or SIPI, since the state that it
+  writes replaces them. So a VMM that sets the VP's state itself, as a restore does, wins.
 
 ## The assists, in order
 

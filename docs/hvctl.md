@@ -142,12 +142,14 @@ the pick sends them. So `hvctl exec` gives itself a cookie of its own before it 
 starts, its VP threads among them: a core's threads then run one partition's VMM, or the root's other tasks, at a
 time, apart from the gaps that the [threat model](threat-model.md#residual-risks-and-known-limitations) lists, such as
 the time until the other threads take that interrupt and the root's kernel contexts. That isolation rests on the
-root's kernel, which has `CONFIG_SCHED_CORE` (kernel-hv pins it), and on the VMMs, which hvctl starts this way, each
-with a cookie that only its own threads and the processes that it starts have.
+root's kernel, which has `CONFIG_SCHED_CORE` (kernel-hv pins it), and on [hvdrv](hvdrv.md#the-devhv-interface), which
+runs a partition's VPs only under a cookie that no other partition has. hvctl's VMMs have such a cookie, since only a
+VMM's own threads, and the processes that it starts, inherit it.
 
 A VMM that starts any other way, such as `hv-testvmm` run by hand in [perf](perf.md)'s benchmarks, keeps its
-launcher's cookie, which is none unless the launcher took one, and so may share a core with other partitions and with
-the root's tasks: with SMT on, start VMMs through `hvctl`.
+launcher's cookie, which is none unless the launcher took one. While any core has two threads online, hvdrv then
+creates no partition for it (`EPERM`): with SMT on, start VMMs through `hvctl`, or give them a cookie of their own, as
+util-linux's `coresched new -- hv-testvmm ...` does.
 
 Where the root's kernel says that its CPUs can't have SMT siblings, in `/sys/devices/system/cpu/smt/control`
 (`notsupported`, as with hv's SMT off, which shows the root one thread per core, or `forceoff`), `hvctl exec` needs
