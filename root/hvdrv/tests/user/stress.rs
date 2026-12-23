@@ -223,7 +223,7 @@ pub(crate) fn stress(options: &Options) -> Outcome {
 
 /// Makes the VPs spin: with the fake hv, through their RAX; with hv, on a `jmp $` at the reset
 /// vector, in a page that the returned memory backs.
-fn guest(
+pub(crate) fn guest(
     file: &File,
     partition: u64,
     pages: &[RunPage],

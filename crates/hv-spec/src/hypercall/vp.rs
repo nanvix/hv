@@ -348,7 +348,8 @@ pub open spec fn input_events(apic: bool, events: Set<Event>, event: Option<nat>
 /// of the internal activity state or of the `APIC` state drops the VP's latched INIT and SIPI
 /// (`unlatched`). The IRR's words stand for the VP's events: they replace the vLAPIC's events of
 /// their vectors, but not the PIC's (`abi::apic::set_irr`), and the VP stores the other registers
-/// (`abi::apic::kept`).
+/// (`abi::apic::kept`). In a stage A partition, the held events' registers stand for the VP's
+/// events (`abi::held::write`), and the VP stores the others (`abi::held::kept`).
 pub open spec fn set_state(
     s: State,
     v: VpRef,
@@ -360,12 +361,12 @@ pub open spec fn set_state(
     let stored = if apic {
         crate::abi::apic::kept(regs)
     } else {
-        regs
+        crate::abi::held::kept(regs)
     };
     let events = if apic {
         crate::abi::apic::set_irr(unlatched(s.vp(v).events, regs), regs)
     } else {
-        s.vp(v).events
+        crate::abi::held::write(s.vp(v).events, regs)
     };
     let t = s.with_vp(
         v,
@@ -475,14 +476,15 @@ pub open spec fn own_regs(regs: Regs) -> Regs {
 /// `dirty` over the VP's own: the VP's registers, and the synthetic MSRs' from its partition. A
 /// read of none of those reads the VP's alone. In a stage B partition, CR8, IA32_TSC_DEADLINE,
 /// and the internal activity state read as the VP's APIC and activity give them
-/// (`abi::apic::derived`).
+/// (`abi::apic::derived`), and in a stage A one, the held events' registers read as the VP's
+/// pending events give them (`abi::held::read`).
 pub open spec fn read_regs(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs) -> Regs {
     let own = if s.partitions[v.partition].apic {
         s.vp(v).regs.union_prefer_right(dirty).union_prefer_right(
             crate::abi::apic::derived(s.vp(v)),
         )
     } else {
-        s.vp(v).regs.union_prefer_right(dirty)
+        crate::abi::held::read(s.vp(v).regs.union_prefer_right(dirty), s.vp(v).events, ids)
     };
     if ids.disjoint(page_registers()) {
         own.restrict(ids)

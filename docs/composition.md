@@ -385,12 +385,11 @@ that stays unproven; see each path's "Nothing checks".
   4. the exit that returns the CPU to the root, with the exit message.
 
   Its T7 refinement is on main (#2231): every return of the run is the model's step, a stage A VP's after an entry
-  that ran nothing included (#2783), given five premises, each with its issue under #2033, which the paragraph below
-  names where it takes them: the registers of the exits that hv serves itself (#2232), the backends' report of a
-  delivery that an exit cut short (#2770), the registers of the exits that take steps of their own (#2774), the
-  cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820), and the registers that a stage
-  B VP's vLAPIC access completes (#2784). #912, on main, maps a parked VP's record to hv-spec's model of the VP, which
-  it needs. For a
+  that ran nothing included (#2783), given four premises, each with its issue under #2033, which the paragraph below
+  names where it takes them: the registers of the exits that hv serves itself (#2232), the registers of the exits that
+  take steps of their own (#2774), the cross-CPU part of a flush wait's end and of a stage B VP's events during it
+  (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784). #912, on main, maps a parked VP's
+  record to hv-spec's model of the VP, which it needs. For a
   stage B VP, hv-vp maps each of its holds to hv-spec's steps on the VP's model
   (`Record::view_b`, `switch::stage_b`), as the steps above say, and the refinement ties those maps to the run (#2231).
   It also ties the activity in which hv checks a stage B VP's record to the one in which hv-spec's DispatchVp checks the
@@ -405,18 +404,19 @@ that stays unproven; see each path's "Nothing checks".
   hv-vp proves that hv's completion leaves the VP's model so (`switch::stage_b::hlt::lemma_hlt_saved`), and that hv's
   decision on that record, the one that `switch::halt::lemma_halt_b` reads, is the model's HLT step's
   (`lemma_hlt_decision`). `child::halt_exit` states the record that it decides from (`child::Halting`), so its run is
-  hv-spec's `StageBHlt` (`switch::stage_b::halted::lemma_halted_b`), with the same premise about the backend as the
+  hv-spec's `StageBHlt` (`switch::stage_b::halted::lemma_halted_b`), for the backend's report of the exit, as for the
   forwarded exits below. That state is what lets `sti; hlt` with a pending interrupt wake (#2050's carry-forward from
   S10, recorded on #2231). The run's return after
   an exit that hv forwards to the root (`child::forwarded`) is the model's `to_root`: the run changes only the
   record's delivery to redo, to the one that the exit cut short, as `exit::saved` puts it back, and its PIC mark
   (`child::Exited`), so the record holds the VP as `to_root` leaves it from the registers that the VP ran to the exit
-  with, which `env::run` lets be the record's (`switch::exited::lemma_exited_a`, `lemma_exited_b`), given that the
-  backend reports the cut-short delivery as `exit::cut_short` decodes it (`switch::exited::reports`, #2770). The
-  exception is a stage B VP's access to its xAPIC page that hv takes back (`child::page`): hv completes the MOV, or has
-  the VP make it again. If the run then returns, for a receiver that the access woke, an EOI that the vLAPIC
-  broadcast, or the limit of handled exits, it states no `child::Exited`. For a stage B VP, the `Untake` steps of the
-  deliveries that the exit's
+  with, which `env::run` lets be the record's (`switch::exited::lemma_exited_a`, `lemma_exited_b`), for the report of
+  the exit that the backend leaves in the control block (`child::Exited::report`), whose cut-short delivery
+  (`exit::cut_short`) and instruction length `Processor::enter` ensures are the ones that hv redoes and completes
+  (`switch::exited::reports`, #2770). The exception is a stage B VP's access to its xAPIC page that hv takes back
+  (`child::page`): hv completes the MOV, or has the VP make it again. If the run then returns, for a receiver that the
+  access woke, an EOI that the vLAPIC broadcast, or the limit of handled exits, it states no `child::Exited`. For a
+  stage B VP, the `Untake` steps of the deliveries that the exit's
   handling displaced come first (`switch::stage_b::untake`). The return after a triple fault, or an exit that hv doesn't
   support, is the model's `to_root` for `Exit::TripleFault` the same way: the run also sets the guest's activity to a
   shutdown (`child::Exited::shut`), so the record holds the VP shut down, as `to_root` leaves it
@@ -885,10 +885,9 @@ Nothing checks:
   NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
   #MC to the fatal path (#1035) and the exits counted: review only;
 - the premises of the T7 refinement from the dispatch's run to hv-spec's DispatchVp step, which is on main and builds
-  on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the backends' report of a
-  delivery that an exit cut short (#2770), the registers of the exits that take steps of their own (#2774), the
-  cross-CPU part of a flush wait's end and of a stage B VP's events during it (#2820), and the registers that a stage
-  B VP's vLAPIC access completes (#2784).
+  on #912's mapping too (#2231): the registers of the exits that hv serves itself (#2232), the registers of the exits
+  that take steps of their own (#2774), the cross-CPU part of a flush wait's end and of a stage B VP's events during
+  it (#2820), and the registers that a stage B VP's vLAPIC access completes (#2784).
 
 ## Hypercall entry
 

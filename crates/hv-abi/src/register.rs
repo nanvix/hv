@@ -187,6 +187,23 @@ impl RegisterName {
     /// interruption clears it, so a VMM restores the pending interruption first, then this
     /// register; a stage A VP's register calls fail it with `UNKNOWN_REGISTER_NAME`.
     pub const PENDING_INTERRUPTION_ORIGIN: Self = Self(0x8001_0002);
+    /// hv's own register, as [`Self::PENDING_INTERRUPTION_ORIGIN`] is: the events with vectors 0 to
+    /// 127 that hv holds for a stage A VP, as [`HeldEvents`]. [`Self::HELD_EVENTS1`] has those with
+    /// vectors 128 to 255. hv holds an event from when it takes it, with `ASSERT_INTERRUPT` or from
+    /// the run page's injection as a dispatch starts, until it injects it. If an exit then cuts the
+    /// delivery short, the event is the VP's [`Self::PENDING_INTERRUPTION`]. If an exception that hv
+    /// raises or reflects goes ahead of an NMI or an external interrupt that is pending there, even
+    /// one that the VMM set, hv holds that event again. A write replaces the events with the
+    /// register's vectors, and no others, so a VMM drops all of them with zeros in both registers.
+    /// It doesn't change the run page's injection, which hv takes at the next dispatch. A value that
+    /// sets a reserved bit fails with `INVALID_REGISTER_VALUE`. A stage B VP's register calls fail
+    /// both names with `UNKNOWN_REGISTER_NAME`, since hv's local APIC holds its interrupts.
+    ///
+    /// No call takes these two names yet (#2700): they fail with `UNKNOWN_REGISTER_NAME`.
+    pub const HELD_EVENTS0: Self = Self(0x8001_0004);
+    /// The events with vectors 128 to 255 that hv holds for a stage A VP, as
+    /// [`Self::HELD_EVENTS0`].
+    pub const HELD_EVENTS1: Self = Self(0x8001_0005);
 }
 
 /// An entry of `SET_VP_REGISTERS`: TLFS `HV_REGISTER_ASSOC`.
@@ -301,6 +318,22 @@ impl PendingDebugException {
     pub const SINGLE_STEP: u64 = 1 << 4;
 }
 
+/// Half of the events that hv holds for a stage A VP, by vector: bit `v` of
+/// [`RegisterName::HELD_EVENTS0`] is vector `v`'s event, and bit `v` of
+/// [`RegisterName::HELD_EVENTS1`] is vector `128 + v`'s. Vector 2's event is an NMI, and those from
+/// vector 16 on are fixed interrupts.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeldEvents(pub u128);
+
+impl HeldEvents {
+    /// The NMI, in the first register.
+    pub const NMI: u128 = 1 << 2;
+    /// The first register's reserved bits, which are zero: hv holds no event with vector 0, 1, or 3
+    /// to 15. The second has none.
+    pub const RESERVED: u128 = 0xfffb;
+}
+
 const _: () = {
     assert!(size_of::<RegisterName>() == 4);
     assert!(size_of::<RegisterAssoc>() == 32 && align_of::<RegisterAssoc>() == 16);
@@ -310,6 +343,7 @@ const _: () = {
     assert!(size_of::<InterruptState>() == 8);
     assert!(size_of::<PendingException>() == 16);
     assert!(size_of::<PendingDebugException>() == 8);
+    assert!(size_of::<HeldEvents>() == 16);
 };
 
 #[cfg(test)]
