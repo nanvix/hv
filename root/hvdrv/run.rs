@@ -115,9 +115,13 @@ impl Drop for Marks {
 }
 
 /// The CPU hotplug startup callback, which a CPU runs as it comes online, before it runs user
-/// tasks.
+/// tasks. The dispatches that are under way passed their check (`Partition::may_run`) without this
+/// CPU, so the callback also interrupts every other CPU, and waits until each has taken the
+/// interrupt: that ends them, and each VP's next check counts this CPU.
 unsafe extern "C" fn online(_cpu: c_uint) -> c_int {
     smt::refresh();
+    // SAFETY: The callback runs in the CPU's hotplug thread, with interrupts enabled.
+    unsafe { bindings::kick_all_cpus_sync() };
     0
 }
 
