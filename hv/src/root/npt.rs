@@ -3,9 +3,9 @@
 
 //! The root's identity NPT (docs/architecture/svm-events-and-paging.md, "The root's memory
 //! types"), the SVM twin of its EPT (`ept`). It maps the same frames, each at its own address,
-//! below the physical-address width that SVM discovery reports (MAXPHYADDR less what memory
-//! encryption takes), and gives each the type that the root's MTRRs, the bootstrap processor's at
-//! first, give it, as the EPT does: a leaf selects the entry of hv's PAT that holds the type
+//! below the physical-address width that SVM discovery reports (MAXPHYADDR, with memory encryption
+//! off), and gives each the type that the root's MTRRs, the bootstrap processor's at first, give
+//! it, as the EPT does: a leaf selects the entry of hv's PAT that holds the type
 //! (`hv_paging::hv::PAT`). Unlike an EPT's types, an NPT's combine with the physical MTRRs, which
 //! hv leaves as firmware set them, so a root MTRR write can't make memory that firmware made
 //! uncacheable cacheable, nor make memory write-back unless firmware's type is. Until the root

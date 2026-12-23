@@ -3,9 +3,10 @@
 
 //! The test guest of the `root-smoke` scenario (feature `test-root`), which runs as the root until
 //! the root kernel's loader does (`linux-direct-boot`): a real-mode program in a root page below
-//! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and VMX, and
-//! SVM on AMD's and Hygon's, and shows hv's discovery leaves, and loads XCR0 through XSETBV, which
-//! hv runs for it. It runs what else hv does on the CPU for it: INVD, which hv runs as WBINVD; on
+//! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and VMX, and on
+//! AMD's and Hygon's, SVM and physical-address bits past the NPT's, and shows hv's discovery
+//! leaves, and loads XCR0 through XSETBV, which hv runs for it. It runs what else hv does on the
+//! CPU for it: INVD, which hv runs as WBINVD; on
 //! Intel's processors, a write of IA32_MISC_ENABLE's own value, which hv's MSR policy passes on
 //! (AMD's have no such MSR); and, where the FADT lists PM1a's control register, a word read of it
 //! and word and doubleword writes of what it read, with SLP_EN clear, which hv's port policy
@@ -55,6 +56,7 @@ use hv_abi::boot::PAGE_SIZE;
 use hv_abi::discovery::SIGNATURE;
 use hv_intrinsics::{cpu, msr};
 use hv_mm::table::{FrameTable, Owner};
+use hv_partition::root::cpuid::ADDRESS_BITS;
 use hv_partition::root::mtrr::{CAP_VCNT, DEF_TYPE, MAX_VARIABLE, MTRRCAP, PHYSBASE0};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
@@ -261,13 +263,18 @@ global_asm!(
     "mov eax, 3",
     "xsetbv",
     "1:",
-    // On AMD's and Hygon's processors, CPUID hides SVM too (8000_0001H:ECX[2]).
+    // On AMD's and Hygon's processors, CPUID hides SVM too (8000_0001H:ECX[2]), and shows no more
+    // physical-address bits than the root's NPT maps (8000_0008H:EAX[7:0]).
     "cmp byte ptr [{vendor_flag}], 1",
     "jne 13f",
     "mov eax, 0x80000001",
     "cpuid",
     "test ecx, {svm}",
     "jnz .Lsmoke_svm",
+    "mov eax, 0x80000008",
+    "cpuid",
+    "cmp al, {address_bits}",
+    "ja .Lsmoke_width",
     "13:",
     "mov eax, {vendor}",
     "cpuid",
@@ -421,6 +428,9 @@ global_asm!(
     "jmp .Lroot_smoke_failed",
     ".Lsmoke_svm:",
     "mov bl, 0x21",
+    "jmp .Lroot_smoke_failed",
+    ".Lsmoke_width:",
+    "mov bl, 0x27",
     "jmp .Lroot_smoke_failed",
     ".Lsmoke_signature:",
     "mov bl, 0x22",
@@ -782,6 +792,7 @@ global_asm!(
     vendor = const hv_abi::discovery::LEAF_VENDOR,
     vendor_flag = const VENDOR,
     svm = const 1u32 << 2,
+    address_bits = const ADDRESS_BITS,
     signature = const SIGNATURE[0],
     misc_enable = const 0x1a0,
     amd = const AUTHENTIC_AMD[0],

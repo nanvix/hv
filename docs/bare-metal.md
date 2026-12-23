@@ -204,7 +204,7 @@ logs that the alternate GPT header isn't at the end of the disk, and firmware us
         `"panic-then-replay"`) fails even where hv stops as it should, since the runner finds the stop only there.
         Otherwise, hv is meant to run that way, so a later session can turn the encryption back on to test it.
       - **TME's bypass,** where the firmware has it, keeps the log readable, so it's as good as TME off.
-      - **With SME on,** hv runs no root (#2901).
+      - **With SME on,** hv runs no root ([what hv refuses](#what-hv-refuses-on-bare-metal)).
       - **To tell which it is:** Linux logs `x86/tme: enabled by BIOS` where TME is on, even where it's bypassed, and
         its `ccp` driver logs `psp: TSME enabled`. Bit 31 of IA32_TME_ACTIVATE says whether TME is bypassed; hvloader's
         record of each boot has that MSR ([section 5](#bootinfobin)).
@@ -314,14 +314,17 @@ The refusals that real firmware may trip:
   FFFFh, which names no I/O port, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner decision,
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
-- **Memory encryption that takes too many address bits.** With several keys (Intel's TME-MK), the top bits of a
-  physical address choose the key, and hv maps only the memory that the others address, at key ID 0
-  ([memory](architecture/memory.md#the-roots-ept)). hv starts with TME-MK on, but it runs no root where that leaves
-  fewer than 36 bits. The Intel lines above that have TME-MK, from the 12th generation on, aren't near that, with
-  46-bit addresses. The symptom is `root EPT: none, VMX lacks AddressWidths`, then `no root to run`. On AMD's
-  processors, hv refuses to start where memory encryption takes address bits, and where the processor has more than
-  48 of them, such as the EPYC 9004 and 9005 series, which have 52. The symptom is `hv refuses to start: the frame
-  table reaches frame …, past the root NPT's …`.
+- **AMD's processors with more than 48 physical-address bits,** such as the EPYC 9004 and 9005 series, which have 52:
+  hv refuses to start (#2901). The symptom is `hv refuses to start: the frame table reaches frame …, past the root
+  NPT's …`.
+- **AMD's memory encryption (SME or SME-MK).** hv runs no root with it on ([nested
+  paging](architecture/svm-events-and-paging.md#nested-paging)), so turn it off in the firmware. The symptom is `root
+  NPT: none, SVM lacks MemoryEncryptionOff`, then `no root to run`.
+- **Intel's memory encryption with several keys (TME-MK), if it takes too many address bits.** The top bits of a
+  physical address then choose the key, and hv maps only the memory that the others address, at key ID 0
+  ([memory](architecture/memory.md#the-roots-ept)). hv starts with it on, but it runs no root where that leaves fewer
+  than 36 bits. The Intel lines above that have TME-MK, from the 12th generation on, aren't near that, with 46-bit
+  addresses. The symptom is `root EPT: none, VMX lacks AddressWidths`, then `no root to run`.
 - **The processor's virtualization.** hv picks its backend by the processor's vendor: VMX on Intel's, and SVM on
   AMD's and Hygon's. Where that backend can't run, hv runs without a root, and says why: `root EPT: none, VMX lacks
   …` or `root NPT: none, SVM lacks …`, then `no root to run`, for a processor without what the backend needs, as

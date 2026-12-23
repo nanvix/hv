@@ -217,6 +217,7 @@ pub(crate) struct Config {
     pub(crate) hide_cet: bool,
     pub(crate) hide_tsc_msrs: bool,
     pub(crate) hide_rdseed: bool,
+    pub(crate) cap_addresses: bool,
     pub(crate) topology: [u16; 6],
     pub(crate) ext_topology: [u16; 4],
 }
@@ -232,6 +233,7 @@ impl Config {
             hide_cet: self.hide_cet,
             hide_tsc_msrs: self.hide_tsc_msrs,
             hide_rdseed: self.hide_rdseed,
+            cap_addresses: self.cap_addresses,
             topology: self.topology,
             ext_topology: self.ext_topology,
         }
@@ -442,10 +444,19 @@ fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -
             edx: native.edx & !EXT7_EDX,
             ..native
         },
-        (0x8000_0008, _) => Regs {
-            ebx: native.ebx & !EXT8_EBX,
-            ..native
-        },
+        (0x8000_0008, _) => {
+            // EAX[7:0] is the physical-address width, of which the root's tables map 48 bits.
+            let beyond = if c.cap_addresses {
+                (native.eax & 0xff).saturating_sub(48)
+            } else {
+                0
+            };
+            Regs {
+                eax: native.eax - beyond,
+                ebx: native.ebx & !EXT8_EBX,
+                ..native
+            }
+        }
         (0x8000_0021, _) => Regs {
             eax: native.eax & !EXT21_EAX,
             ecx: native.ecx & !EXT21_ECX,

@@ -227,6 +227,7 @@ sequenceDiagram
     - SVM and SKINIT, as VMX and SMX, with SVM's leaf 8000_000AH;
     - MONITORX, INVLPGB and TLBSYNC, and RDPRU, which no control block of hv's lets a guest run;
     - memory encryption (leaves 8000_001FH, 8000_0023H, and 8000_0025H), which v0 doesn't give guests;
+
     - the AMD features that work only through MSRs, or MSR bits, that the root's MSR policy denies: OSVW, IBS (with
       its leaf 8000_001BH), the watchdog timer, LWP (with its leaf 8000_001CH), NodeId, the data-fabric, LLC, and
       memory-controller counters (with the controllers' mask in leaf 8000_0022H), the breakpoint address masks,
@@ -252,6 +253,10 @@ sequenceDiagram
     `IA32_TSC_ADJUST`. AMD's processors have no such timer, and have `IA32_TSC_ADJUST` only from Zen 5 on. Another
     hypervisor's virtual CPU may still report both, as KVM's does, and a root that armed a timer through the denied
     MSR would never get its interrupt (#2144);
+  - physical-address bits past the 48 that the root's NPT maps (leaf 8000_0008H, EAX[7:0]), under SVM, so that Linux
+    puts nothing there: SVM's nested walk may take such an address for the one that its low 48 bits name ([nested
+    paging](svm-events-and-paging.md#nested-paging)). Under VMX, such an address faults, and the root sees the CPU's
+    width;
   - RDSEED, on AMD's Zen 5 and on Zen 2's model 47h, where it may report success for a number that isn't random (hv-vp's
     verified `Enumerated::rdseed_broken`, #2839). On Zen 5, the 16-bit and 32-bit forms return 0 too often until the
     microcode has AMD's fix (AMD-SB-7055, CVE-2025-62626). hv has no table of microcode revisions, so it hides RDSEED
