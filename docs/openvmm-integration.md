@@ -70,7 +70,7 @@ worker then drives the traits in this order:
 | 3 | `PartitionMemoryMap::map_range` / `unmap_range` | Maps the VMM's guest-RAM mappings into the child | hvdrv pins; `MapGpaPages`, `UnmapGpaPages` |
 | 4 | `BindProcessor::bind` | Runs on the VP's own thread; installs the kick signal handler | none |
 | 5 | `Processor::run_vp` | The dispatch loop: APIC scan, event injection, dispatch, exit handling | `DispatchVp`, the run page |
-| 6 | `Partition::request_yield`, `X86Partition`, `IoApicRouting`, `request_msi` | Kicks a VP; routes interrupts into the user-mode APIC | a signal to the VP's thread |
+| 6 | `Partition::request_yield`, `X86Partition`, `IoApicRouting`, `request_msi` | Kicks a VP; routes interrupts into the user-mode APIC, or in stage B, into hv's | a signal to the VP's thread; in stage B, `AssertVirtualInterrupt` |
 | 7 | `AccessVpState`, `AccessVmState` | Save, restore, reset, INIT, the debugger | `Get/SetVpRegisters`, `Get/SetVpState` |
 | 8 | `Hv1` | Reference time and the synic, for VMBus | forwarded VMCALLs and synthetic MSRs |
 

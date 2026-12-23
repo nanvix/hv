@@ -56,7 +56,7 @@ flowchart TB
 |---|---|---|
 | Capabilities | CPUID 8000_0001h (SVM) and 8000_000Ah (nested paging required, the ASID count), VM_CR (SVMDIS, LOCK) | Nothing relies on next-RIP, decode assists, flush by ASID, vNMI, or VMCB clean bits; next-RIP is only written, where a CPU has it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
 | Control block | One VMCB per VP: its control area (intercepts, EVENTINJ, V_INTR, TSC_OFFSET, ASID, TLB_CONTROL, nested root) and save area, plus the state that VMRUN doesn't load | — |
-| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), VM_CR.R_INIT, which makes an INIT that reaches hv a #SX ([entry and exit](svm-control-blocks.md#entry-and-exit)), IA32_DEBUGCTL at 0, and a host VMCB for the state that VMLOAD and VMSAVE move | — |
+| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), VM_CR.R_INIT, which makes an INIT that reaches hv a #SX, and DIS_A20M, which keeps A20 masking off ([entry and exit](svm-control-blocks.md#entry-and-exit)), IA32_DEBUGCTL at 0, and a host VMCB for the state that VMLOAD and VMSAVE move | — |
 | Entry | CLGI, the gate check, VMLOAD, VMRUN, VMSAVE, STGI | — |
 | Exits | The exit code with EXITINFO1/2 and EXITINTINFO | Instruction lengths and CR operands come from decoding the guest's instruction |
 | Events | EVENTINJ; V_IRQ with the VINTR intercept for interrupt windows | NMI blocking tracked by hv, with the IRET intercept as the NMI window |
@@ -723,6 +723,15 @@ Within the backend:
   can't run guests, and under a hypervisor, which may not model it, hv warns and runs (orchestrator, 2026-12-06). TCG
   ignores writes to VM_CR, so it warns there and can't check the redirection. Under WHPX the bit reads back set, even
   with VM_CR.LOCK set, but no run sends hv an INIT there, so bare-metal runs check the redirection.
+- **A20 masking:** each CPU sets VM_CR.DIS_A20M where it takes the bit
+  ([entry and exit](svm-control-blocks.md#entry-and-exit)), and hv warns where one doesn't. Whether a processor that
+  hv runs on still masks is open. AMD's references for Zen 2 and later call the bit reserved, though the APM has
+  SKINIT set it (§15.27.6), so probably nothing is left to disable there. But the chipset parts still name sources of
+  the signal: port 92h's `a20enb` on Zen 4 and Zen 5, and `usb_a20_en`, in the power-management registers, on Zen 4
+  to Zen 6. If a processor masks and doesn't take the bit, hv has to keep the root from all of these, and from the
+  keyboard controller's line where one drives the signal too, as part of [AMD's lock model](boot.md#open-points).
+  QEMU's TCG masks and doesn't take the bit, so a malicious root could reach hv's memory there. Under KVM and WHPX,
+  QEMU's switch doesn't reach the processor.
 
 Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
 [instruction lengths, events, and nested paging](svm-events-and-paging.md),

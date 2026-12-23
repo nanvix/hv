@@ -7,12 +7,13 @@
 //! VM_CR.R_INIT, so that an INIT at the CPU, whether it reaches hv or a guest, raises #SX, which
 //! stops hv, instead of resetting the CPU. hv can't use a CPU where R_INIT doesn't read back set,
 //! unless a hypervisor runs it, which may not model R_INIT, as QEMU's TCG doesn't: there it warns.
-//! A CPU that hv can't use logs why. Once the APs are online, the bootstrap processor logs how many
-//! CPUs have SVM enabled with its own capabilities, which alone will run guests, as hv-virt
-//! requires of the CPUs that do, and publishes what the backend offers on them (`shared`). Its root
-//! vCPU then builds the CPU's processor for guest runs, hv-svm's `Runner`, from that state, with a
-//! host VMCB of its own that holds hv's state for the trampoline to load back after each #VMEXIT
-//! (`processor`), and hv's wiring of its runs (`wiring`).
+//! Before that, each CPU keeps A20 masking off, with VM_CR.DIS_A20M, if it takes the bit. A CPU
+//! that hv can't use logs why. Once the APs are online, the bootstrap processor logs how many CPUs
+//! have SVM enabled with its own capabilities, which alone will run guests, as hv-virt requires of
+//! the CPUs that do, warns if any CPU didn't take DIS_A20M, and publishes what the backend offers
+//! on them (`shared`). Its root vCPU then builds the CPU's processor for guest runs, hv-svm's
+//! `Runner`, from that state, with a host VMCB of its own that holds hv's state for the trampoline
+//! to load back after each #VMEXIT (`processor`), and hv's wiring of its runs (`wiring`).
 
 mod wiring;
 
@@ -64,6 +65,10 @@ static SHARED: Shared = Shared {
     members: AtomicU64::new(0),
 };
 
+/// How many CPUs with SVM didn't take VM_CR.DIS_A20M as they started (`start`): there, the root can
+/// turn A20 masking on, if the platform and the CPU still have it.
+static A20_OPEN: AtomicU32 = AtomicU32::new(0);
+
 /// Whether CPUID enumerates SVM (Fn8000_0001_ECX[2]).
 fn enumerated() -> bool {
     cpuid(0x8000_0000, 0).eax >= 0x8000_0001 && cpuid(0x8000_0001, 0).ecx & 4 != 0
@@ -71,7 +76,8 @@ fn enumerated() -> bool {
 
 /// Enables SVM on this CPU, whose data is `cpu`, if CPUID enumerates it, and records it there. The
 /// CPU's guest ASIDs are its index's, and hv's NMI handler asks it for a flush of every ASID in its
-/// data's `flush_asids`. The bootstrap processor logs its capabilities.
+/// data's `flush_asids`. The bootstrap processor logs its capabilities. First, the CPU keeps A20
+/// masking off, even if hv can't use its SVM, since it runs hv's code all the same.
 ///
 /// # Safety
 ///
@@ -80,6 +86,10 @@ fn enumerated() -> bool {
 pub unsafe fn start(cpu: &'static PerCpu) {
     if !enumerated() {
         return;
+    }
+    // SAFETY: CPUID enumerates SVM, and the caller guarantees that hv's IDT is loaded.
+    if !unsafe { cpu::disable_a20_masking() } {
+        A20_OPEN.fetch_add(1, Ordering::Relaxed);
     }
     let areas = &raw mut HOST_SAVE;
     // SAFETY: only this CPU uses its area, and only the processor reads or writes it once
@@ -127,9 +137,10 @@ fn reason(unusable: Unusable) -> &'static str {
 }
 
 /// Logs how many of the online CPUs have SVM enabled with the bootstrap processor's capabilities
-/// (`hv_svm::caps::Caps::same`), if it has SVM enabled itself, and publishes what the backend offers
-/// on it (`hv_svm::caps::Caps::offer`), which those CPUs offer too, as the capabilities that the
-/// CPUs that run guests share (`shared`). They alone run guests: any other CPU, such as an AP that
+/// (`hv_svm::caps::Caps::same`), if it has SVM enabled itself, warns if any CPU didn't take
+/// VM_CR.DIS_A20M (`start`), and publishes what the backend offers on it
+/// (`hv_svm::caps::Caps::offer`), which those CPUs offer too, as the capabilities that the CPUs
+/// that run guests share (`shared`). They alone run guests: any other CPU, such as an AP that
 /// comes online only after this, runs none. Only the first call publishes, as `vmx::share`'s.
 ///
 /// # Safety
@@ -162,6 +173,13 @@ pub unsafe fn share(cpus: &[PerCpu]) {
         }
     }
     info!("SVM enabled on {enabled} of {online} CPUs");
+    let open = A20_OPEN.load(Ordering::Relaxed);
+    if open > 0 {
+        warning!(
+            "SVM: VM_CR.DIS_A20M doesn't read back set (CPUs: {open}), so the root could reach \
+             hv's memory if the platform still masks address bit 20"
+        );
+    }
     if SHARED.claimed.swap(true, Ordering::AcqRel) {
         return;
     }

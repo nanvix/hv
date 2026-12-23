@@ -9,11 +9,11 @@
 # for the window in which the VP can take it. The child sleeps 5 s on that timer, which the driver
 # times on the root's clock, and its init takes its second CPU offline and online again
 # (`hv_minimal.hotplug`, docs/linux-images.md). The driver passes only once OpenVMM says that its
-# backend keeps stage A, and not that stage B wasn't there. Until stage B is the default, it says so
-# for a child that asks for nothing too.
+# backend keeps stage A, which it does only where the child's manifest asks for it, and not that
+# stage B wasn't there.
 #
-# It isn't on the KVM lane's lists yet: child-linux-smp runs in stage A there too while it's the
-# default, and a dispatch can name this one. The AMD jobs run its twin, svm-child-linux-smp-stagea.
+# It's in the KVM lane's Intel jobs' image list, non-blocking. The AMD jobs run its twin,
+# svm-child-linux-smp-stagea.
 timeout-secs = 600
 # As in child-linux.
 kvm-timeout-secs = 900
