@@ -363,9 +363,9 @@ does for a VP that isn't active, since hv plans a halted VP's entry only once it
 ([below](#halts-and-wakes)), and for one with a latched INIT or SIPI, which its next dispatch applies
 ([below](#init-and-sipi)). So no VP runs on past a latch, not even one that it sent itself, which no kick ends.
 
-**Where the vLAPIC lives.** A stage B VP's vLAPIC, its timer's count, its activity, its pending NMI, and its latched
-INIT and SIPI are in one place at a time. CreateVp puts them in the VP's record, which hv's partition calls own during
-the partition's setup, so only those calls reach them. FinalizePartition moves them under the VP's vLAPIC lock in its
+**Where the vLAPIC lives.** A stage B VP's vLAPIC, its timer's count and clock, its activity, its pending NMI, and
+its latched INIT and SIPI are in one place at a time. CreateVp puts them in the VP's record, which hv's partition calls
+own during the partition's setup, so only those calls reach them. FinalizePartition moves them under the VP's vLAPIC lock in its
 slot, before it parks the record, where the VP's dispatches, its partition's IPIs, and its VMM's interrupts reach them;
 DeleteVp takes them out. So the VMM's interrupt for a stage B VP pends in the record before FinalizePartition, under the
 partition table's lock, and under the VP's vLAPIC lock after it (`Slot::deliver`). No VP runs during setup, so no IPI
@@ -622,8 +622,8 @@ under WHPX, and QEMU's TCG.
 ## What stage B adds to hv and to the theorems
 
 - **hv's state:** for each VP of a stage B partition, its vLAPIC (IA32_APIC_BASE, the registers, the deadline, and the
-  timer's count), its activity (active, halted, or waiting for a SIPI), its pending NMI, and its latched INIT and SIPI;
-  for each partition, its stage.
+  timer's count and clock), its activity (active, halted, or waiting for a SIPI), its pending NMI, and its latched INIT
+  and SIPI; for each partition, its stage.
 - **T5:**
   - hv-spec's IPI step pends events only at VPs of the sender's partition, and the destination-based call only at
     VPs of the calling VMM's partition. The timer's and the error's interrupts are the VP's own, the error interrupt

@@ -1,8 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its timer's count, its
-//! pending NMI, its latched INIT and SIPI, and its activity. CreateVp puts it in the VP's record,
+//! A stage B VP's APIC side (docs/architecture/vlapic.md): its vLAPIC, its timer's count and clock,
+//! its pending NMI, its latched INIT and SIPI, and its activity. CreateVp puts it in the VP's record,
 //! which only the port's calls reach in setup, through the record's claim (`record::Record::side`),
 //! and FinalizePartition moves it into the VP's slot of the directory, behind the slot's lock
 //! (`directory::slot::Slot::local`), before it parks the record, so that every CPU that delivers to

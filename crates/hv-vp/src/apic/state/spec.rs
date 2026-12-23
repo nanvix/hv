@@ -54,9 +54,9 @@ pub open spec fn state_events(events: Set<Event>, a: Apic, nmi: bool) -> Set<Eve
 /// takes it, or `None` if the side refuses it. An enabled vLAPIC takes a state that it can hold in
 /// its mode (`state_valid`) and loads it (`loaded`), which stops the timer's count, whose registers
 /// the state holds as 0, and disarms the timer if its mode changes; a globally disabled one, which
-/// holds the state that INIT left, takes only the state
-/// that it reports, with IRR bit 2 either way, and keeps its registers. Either way, IRR bit 2
-/// assigns the pending NMI, and the events follow the IRR (`state_events`).
+/// holds the state that INIT left, takes only the state that it reports, with IRR bit 2 either way,
+/// and keeps its registers. Either way, IRR bit 2 assigns the pending NMI, and the events follow the
+/// IRR (`state_events`).
 pub open spec fn set(l: LocalView, s: Seq<u32>) -> Option<LocalView> {
     let mode = apic_mode(l.base);
     let taken = if mode is XApic || mode is X2Apic {

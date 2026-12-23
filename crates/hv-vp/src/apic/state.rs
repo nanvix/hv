@@ -72,7 +72,8 @@ impl Local {
 
     /// Takes `APIC` state `s`, as SetVpState sets it (`spec::set`): it returns whether the side
     /// takes it, and changes nothing if it doesn't. A state that it takes also assigns the pending
-    /// NMI, from IRR bit 2, and drops the latched INIT and SIPI.
+    /// NMI, from IRR bit 2, and drops the latched INIT and SIPI. One that the vLAPIC loads, with the
+    /// APIC enabled, stops the timer's count, whose registers the state holds as 0.
     pub fn set_state(&mut self, s: &[u32; STATE_DWORDS]) -> (ok: bool)
         requires
             tied(*old(self)),
