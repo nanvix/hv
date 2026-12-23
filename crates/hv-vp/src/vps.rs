@@ -76,6 +76,7 @@ use crate::apic::state::spec::{reported, set as side_set};
 #[cfg(verus_only)]
 use crate::apic::{from_child, view_of};
 use crate::directory::count::CountProtocol;
+use crate::directory::events::protocol::EventProtocol;
 #[cfg(verus_only)]
 use crate::directory::slot::MAX_CPUS;
 use crate::directory::slot::{Claim, Observed, ShutRecord, Slot};
@@ -146,7 +147,12 @@ pub const VP_FRAMES: u64 = 4;
 /// every write of the side but a delivery needs unsealed, while the lock holder holds a finalized
 /// VP, or the VP is parked shut; in setup, the claim keeps it, and while the VP is parked, its slot
 /// does. Each hold of the side by the port seals it, and a sealed side's history isn't dirty
-/// (`apic::history::LocalHistory::sealed_clean`), so it keeps the mark.
+/// (`apic::history::LocalHistory::sealed_clean`), so it keeps the mark. Every VP's entry also keeps
+/// the mark of its slot's event words (`words`, `EventProtocol::mark`), which its slot gave
+/// CreateVp and gets back from DeleteVp too. A stage A VP's view takes its pending events from that
+/// mark, which follows the port's assertions. Each hold of the VP looks at the words
+/// (`Slot::look`), which seals them, so they hold the view's events while the port owns the VP's
+/// record, or the VP is parked shut with a view that isn't stale.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
@@ -161,6 +167,7 @@ struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     cr8: u64,
     mark: Tracked<LocalHistory::mark>,
     seal: Tracked<Option<LocalHistory::sealed>>,
+    words: Tracked<EventProtocol::mark>,
 }
 
 /// A partition slot's synthetic MSRs, which the directory mirrors for DispatchVp: the hypercall
@@ -1910,7 +1917,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         ptr_mut_write(M::exec_page::<Record<B>>(record_at), Tracked(&mut perm), record);
         let slot = self.directory.slot(p as u64, i as u64);
         match slot.create(record_at, Tracked(perm)) {
-            Ok((claim, mark)) => {
+            Ok((claim, mark, words)) => {
                 let k = key(p, i);
                 proof {
                     proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
@@ -1932,6 +1939,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             cr8: 0,
                             mark,
                             seal: Tracked(None),
+                            words,
                         },
                     ),
                 );
@@ -2031,6 +2039,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             cr8: c8,
             mark: mk,
             seal: sl,
+            words: wm,
         } = e;
         let mut claim = match cl {
             Some(c) => c,
@@ -2059,6 +2068,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                                     cr8: c8,
                                     mark: mk,
                                     seal: sl,
+                                    words: wm,
                                 },
                             ),
                         );
@@ -2088,7 +2098,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let _ = crate::apic::store(lock, history, None, Tracked(&mut seal));
             claim.put_seal(Tracked(seal));
         }
-        let _ = s.discard(claim, mk);
+        let _ = s.discard(claim, mk, wm);
         proof {
             let q = p as nat;
             assert(before.owns_frame(q, owned[0], i as nat));
@@ -2150,11 +2160,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 cr8: mut c8,
                 mark: mark_token,
                 seal: mut seal_token,
+                words: words_token,
             } = e;
             let Tracked(opt) = tok;
             let tracked t = opt.tracked_unwrap();
             let Tracked(mut mk) = mark_token;
-            let c = s.hold_shut(Tracked(t));
+            let Tracked(mut wm) = words_token;
+            let mut c = s.hold_shut(Tracked(t));
             // No write but SetVpCpuid's, which sets the entry's limits too, changes a record's
             // limits, and none changes its stage. The parked record went through a dispatch's run,
             // and its `Host`, since the port last held it, so a mismatch is the directory's or the
@@ -2165,8 +2177,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             let ghost vp = before.vps_of(p as nat)[i as nat];
             let ghost mut vp2 = vp;
             // A stale view hasn't seen the run that shut the VP down: the record and the APIC
-            // side give it, and the side's hold marks the side, which the run left dirty, and
-            // leaves it not halted if the record shut down, as the run's dispatch did.
+            // side, or a stage A VP's event words, give it. The side's hold marks the side, which
+            // the run left dirty, and leaves it not halted if the record shut down, as the run's
+            // dispatch did.
             if stale_view {
                 if c.get().apic {
                     let activity = c.get().block.activity();
@@ -2186,9 +2199,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         lemma_refreshed_b(vp, lim.features, c.record(), l);
                     }
                 } else {
+                    s.look(&mut c, Tracked(&mut wm));
                     proof {
-                        vp2 = refreshed(vp, lim.features, c.record());
+                        let events = wm.value().events;
+                        let fresh = refreshed(vp, lim.features, c.record());
+                        vp2 = Vp { events, ..fresh };
                         lemma_refreshed(vp, lim.features, c.record());
+                        lemma_agrees_events(fresh, events, lim.features, c.record());
                     }
                 }
             }
@@ -2209,6 +2226,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         cr8: c8,
                         mark: Tracked(mk),
                         seal: seal_token,
+                        words: Tracked(wm),
                     },
                 ),
             );
@@ -2253,8 +2271,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         lemma_refreshed_b(vp, e.limits.features, c.record(), l);
                     }
                 } else {
+                    e.slot.look(&mut c, Tracked(e.words.borrow_mut()));
                     proof {
+                        let events = e.words@.value().events;
+                        let fresh = refreshed(vp, e.limits.features, c.record());
+                        vp2 = Vp { events, ..fresh };
                         lemma_refreshed(vp, e.limits.features, c.record());
+                        lemma_agrees_events(fresh, events, e.limits.features, c.record());
                     }
                 }
                 e.claim = Some(c);
@@ -3153,10 +3176,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 reveal(side_view);
                 reveal(side_wf);
             }
-        } else if vector == 2 {
-            e.slot.assert_nmi();
         } else {
-            e.slot.assert_interrupt(vector as u8);
+            e.slot.assert(vector as u8, Tracked(e.words.borrow_mut()));
         }
         let ghost vp2 = hv_spec::env::received(vp, target, ev, Receipt::Pend);
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));

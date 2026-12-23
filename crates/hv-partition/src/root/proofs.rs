@@ -58,8 +58,8 @@ pub open spec fn backend(vendor: Vendor) -> Backend {
 /// intercepts every access to IA32_EFER, whatever the MSR policy says (`hv_svm::filter::spec::
 /// guarded`), and the backend completes the accesses that the policy lets run natively against the
 /// VMCB's EFER. It keeps SVME set there while the root reads and writes its own bit
-/// (docs/architecture/svm-control-blocks.md, "EFER.SVME"). The proof of that completion is to come
-/// with hv-svm's completion of exits (V8).
+/// (docs/architecture/svm-control-blocks.md, "EFER.SVME"), as hv-svm proves
+/// (`hv_svm::exits::msr::complete`).
 pub spec const EFER_SVME: u64 = 0x1000;
 
 /// The ranges of MSR table `t`, with hv-spec's handlings under `config`.

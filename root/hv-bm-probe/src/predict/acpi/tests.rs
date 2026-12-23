@@ -100,14 +100,38 @@ fn predicts_the_survey_and_the_root_view() {
         .collect();
     let survey = [
         (Verdict::Pass, "a core's threads take 1 ID bits"),
-        (Verdict::Pass, "hv runs on 4 CPUs, roots on 2"),
+        (Verdict::Pass, "hv runs on 4 CPUs, roots on 2 with SMT off"),
         (
             Verdict::Pass,
             "CPUID gives the TSC's frequency, 2496000000 Hz",
         ),
     ];
     assert_eq!(details[1..4], survey);
-    assert_eq!(details[5], (Verdict::Pass, "hv builds it for 2 root vCPUs"));
+    let view = "hv builds it for 2 root vCPUs with SMT off";
+    assert_eq!(details[5], (Verdict::Pass, view));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Where CPUID gives the SMT level but contradicts itself on it, the survey predicts hv's line for
+/// that, and a root vCPU on the bootstrap processor only.
+#[test]
+fn tells_a_contradictory_smt_level_from_a_missing_one() {
+    let dir = scratch("predict-acpi-contradiction");
+    q35(&dir);
+    // Two threads per core by leaf 0BH, and one by leaf 1FH.
+    let leaves = [
+        (0, [0x1f, 0, 0, 0]),
+        (0xb, [1, 2, 1 << 8, 0]),
+        (0x1f, [0, 1, 1 << 8, 0]),
+    ];
+    let predictions = checks(&with_cpuid(&dir, &leaves)).unwrap();
+    let line =
+        "CPUID contradicts itself on the SMT level: only the bootstrap processor runs a root vCPU";
+    let survey = [
+        Prediction::refuse("survey-smt", line.to_owned()),
+        Prediction::pass("survey-cpus", "hv runs on 4 CPUs, roots on 1 with SMT off"),
+    ];
+    assert_eq!(predictions[1..3], survey);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -128,7 +152,7 @@ fn predicts_the_survey_on_qemus_cpu_as_on_qemu() {
     let measured = "hv measures the TSC against the PM timer at port 0x608";
     let expected = [
         (Verdict::Pass, "a core's threads take 1 ID bits"),
-        (Verdict::Pass, "hv runs on 4 CPUs, roots on 2"),
+        (Verdict::Pass, "hv runs on 4 CPUs, roots on 2 with SMT off"),
         (Verdict::Unknown, measured),
     ];
     assert_eq!(survey, expected);

@@ -34,7 +34,9 @@ pub const IOCTL_TYPE: u32 = 0xb9;
 
 /// [`Info`]: the interface's version, and what hv's discovery leaves report.
 pub const GET_INFO: u32 = ioc(READ, 0x00, size_of::<Info>());
-/// [`CreatePartition`]: creates a child partition, in setup.
+/// [`CreatePartition`]: creates a child partition, in setup. While any of the root's cores has two
+/// threads online, it fails with `EPERM` unless the calling thread has a core-scheduling cookie
+/// that no other partition has, which becomes the partition's (docs/hvdrv.md, "SMT siblings").
 pub const CREATE_PARTITION: u32 = ioc(READ | WRITE, 0x01, size_of::<CreatePartition>());
 /// A partition ID (`u64`): deletes one of the file's partitions, as closing the file does. hvdrv
 /// unmaps its memory, deletes its VPs and the partition, and withdraws the pages that it deposited
@@ -53,7 +55,9 @@ pub const CREATE_VP: u32 = ioc(READ | WRITE, 0x06, size_of::<CreateVp>());
 /// [`Vp`]: deletes a VP that isn't running.
 pub const DELETE_VP: u32 = ioc(READ | WRITE, 0x07, size_of::<Vp>());
 /// [`Vp`]: runs a VP on the calling thread until it exits to the VMM, with the exit's message in
-/// its run page, or until `immediate_exit` or a signal ends the run with `EINTR`.
+/// its run page, or until `immediate_exit` or a signal ends the run with `EINTR`. While any of the
+/// root's cores has two threads online, a run ends with `EPERM`, or doesn't start, on a thread
+/// without the partition's cookie.
 pub const RUN_VP: u32 = ioc(READ | WRITE, 0x08, size_of::<Vp>());
 /// [`VpState`]: reads a VP's state, such as its XSAVE state.
 pub const GET_VP_STATE: u32 = ioc(READ | WRITE, 0x09, size_of::<VpState>());

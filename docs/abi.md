@@ -443,7 +443,7 @@ call that takes it starts, and checks its own copy; it writes its outputs when t
 | 267 | Interrupt priority | VMM | hv | The waiting interrupt's class, its vector's high 4 bits (TLFS `InterruptPriority`): the window opens once RFLAGS.IF is set, no shadow or pending event blocks it, and CR8 is below the class; 0 skips the CR8 check. [Stage B](#stage-b-hvs-apic-for-children) takes only 0 |
 | 268 | Reserved (4 bytes) | | | Zero; hv doesn't read it |
 | 272 | Deadline (8 bytes) | hv | hvdrv | [Stage B](#stage-b-hvs-apic-for-children): the vLAPIC's armed TSC deadline, in the root's TSC, which hv doesn't offset: the root's TSC at the return plus the guest's TSC cycles left until the deadline, saturating at FFFF_FFFF_FFFF_FFFFh, or 1 for a deadline that has passed; 0 when the timer isn't armed. Written whenever a `DispatchVp` succeeds, and left as it was when one fails; zero in stage A |
-| 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop; 0 for a deadline that has passed (1), for which `hvdrv` arms no timer either: hv's next `DispatchVp` expires the timer before it would enter the VP, and returns first if the guest sets a deadline again, so a timer that fired at once would only cost an entry and an exit. hv reads it once per `DispatchVp` |
+| 280 | Armed (8 bytes) | hvdrv | hv | Stage B: the root's TSC value at which `hvdrv`'s timer for the VP is armed, or 0 for none; all ones for a saturated deadline, for which `hvdrv` arms no timer: that deadline isn't below it, so the check doesn't loop; 0 for a deadline that has passed, as hv reported it (1) or since, for which `hvdrv` arms no timer either: hv's next `DispatchVp` expires the timer before it would enter the VP, and returns first if the guest sets a deadline again, so a timer that fired at once would only cost an entry and an exit. hv reads it once per `DispatchVp` |
 | 288 | Wake set (32 bytes) | hv | hvdrv | Stage B: bit i % 8 of byte i / 8 set when VP i of the partition got an event while halted or waiting for a SIPI, and clear for an index without a VP. Written whenever `DispatchVp` succeeds; zero except on `interrupted` or a superseding `UNRECOVERABLE_EXCEPTION` exit. A failed dispatch leaves it untouched and `hvdrv` ignores it |
 | 320 | Reserved | | | Zero; hv doesn't read it |
 
@@ -526,12 +526,11 @@ no kick call.
 
 ## Stage B: hv's APIC for children
 
-> **Status: ratified by the owner on 2026-12-21, as this section states it, but for the four decisions on stage B's
-> ABI that [#2099](https://github.com/nanvix/hv/issues/2099) lists (items 1 to 4) and the xAPIC page
-> ([#2066](https://github.com/nanvix/hv/issues/2066)), which stay provisional; hv-abi defines its encodings, and hv
-> runs stage B partitions, as leaf `4000_0002h` reports. ABI: v0, additive.** In a partition that its VMM creates in
-> stage B, hv's verified vLAPIC keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for
-> stage B sees v0 unchanged.
+> **Status: ratified by the owner on 2026-12-21 and 2026-12-22, as this section states it
+> ([#2099](https://github.com/nanvix/hv/issues/2099)); hv-abi defines its encodings, and hv runs stage B partitions,
+> as leaf `4000_0002h` reports. ABI: v0, additive.** In a partition that its VMM creates in stage B, hv's verified
+> vLAPIC keeps every VP's APIC ([vLAPIC](architecture/vlapic.md)). A VMM that never asks for stage B sees v0
+> unchanged.
 
 - **Discovery and creation.** Leaf `4000_0002h`'s EAX bit 0 is set when hv runs stage B partitions. Then
   `CreatePartition`'s flag bit 0 creates one, which stays in stage B for its lifetime. An hv without stage B fails
@@ -541,7 +540,7 @@ no kick call.
   x2APIC registers (800h to BFFh, the range that hv-hwspec's model gives them) go to the VP's vLAPIC, and never exit
   to the VMM. They aren't handleable MSRs, so no MSR policy names them. A MOV to or from CR8 sets or reads the
   vLAPIC's task-priority class.
-- **The xAPIC page** (provisional, added with [#2066](https://github.com/nanvix/hv/issues/2066)). While a VP's vLAPIC
+- **The xAPIC page** (added with [#2066](https://github.com/nanvix/hv/issues/2066)). While a VP's vLAPIC
   is in xAPIC mode, hv completes its 4-byte MOVs to and from the page that IA32_APIC_BASE gives, at offsets that are
   multiples of 16 other than 0, where the partition's mapping doesn't allow the access and hv can fetch and decode the
   MOV. They don't exit to the VMM, but for the EOI of a level-triggered vector, which hv completes and reports as

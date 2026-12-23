@@ -299,7 +299,11 @@ no executable form, so a target checks the outcomes that the documentation state
   The doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and
   assert the preconditions that each port's specification gives the verified code. hv-iommu's target takes the
   IVRS as hv does at boot, and checks the SysMgt that its device entries give each DeviceID, of which only the bound
-  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)).
+  is verified, against a model of Linux's parse ([AMD-Vi first](boot.md#amd-vi-first)). The MOV decoder's target
+  compares hv's decoder, which is proven to match hv-hwspec's model of MOV, with iced-x86, a disassembler that
+  shares nothing with it: hv finds the same MOV, or refuses the bytes for one of the readings in which the model is
+  stricter than a processor. Its tests compare the two after every pair of prefixes and every REX prefix, on every
+  form of the memory operand, so `cargo xtask test` does too when hv-guest or hv-hwspec changes.
 
 ## Bare-metal runs
 
