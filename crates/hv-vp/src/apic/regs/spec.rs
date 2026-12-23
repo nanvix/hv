@@ -162,6 +162,11 @@ pub open spec fn entry(l: LocalView, width: u64, n: nat, value: int) -> Option<L
                     } else {
                         l.count
                     },
+                    held: if resets(l.base, value as u64) {
+                        0
+                    } else {
+                        l.held
+                    },
                     events: if resets(l.base, value as u64) {
                         reset_events(l.events)
                     } else {

@@ -375,15 +375,15 @@ pub proof fn lemma_t6_env(s1: State, s2: State, p: PartitionId, step: Step, t1: 
             let r = VpRef { partition: ROOT, index: cpu };
             lemma_agree_regs(s1, s2, p, r, t1.vp(r).regs, t2.vp(r).regs);
         },
-        Step::Expire { vp, apic, deadline } => {
+        Step::Expire { vp, apic, deadline, count } => {
             lemma_agree_vp(s1, s2, p, vp);
             lemma_agree_with_vp(
                 s1,
                 s2,
                 p,
                 vp,
-                crate::exit::expired(s1.vp(vp), vp, apic, deadline),
-                crate::exit::expired(s2.vp(vp), vp, apic, deadline),
+                crate::exit::expired(s1.vp(vp), vp, apic, deadline, count),
+                crate::exit::expired(s2.vp(vp), vp, apic, deadline, count),
             );
         },
         Step::Invalidate { partition } => {

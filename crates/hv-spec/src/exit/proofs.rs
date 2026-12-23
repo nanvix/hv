@@ -737,14 +737,14 @@ pub proof fn lemma_outranks_above_cr8(regs: Regs, f: Event, e: Event)
 
 /// A stage B VP's timer expiry preserves the invariant: only the VP changes, and the events that it
 /// adds come from the VP itself.
-pub proof fn lemma_expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64)
+pub proof fn lemma_expire(pre: State, post: State, vp: VpRef, apic: Apic, after: u64, left: Count)
     requires
         inv(pre),
-        expire(pre, post, vp, apic, after),
+        expire(pre, post, vp, apic, after, left),
     ensures
         inv(post),
 {
-    let (x, y) = (pre.vp(vp), expired(pre.vp(vp), vp, apic, after));
+    let (x, y) = (pre.vp(vp), expired(pre.vp(vp), vp, apic, after, left));
     assert forall|ev: Event| #[trigger] y.events.contains(ev) implies pre.permitted_source(
         vp,
         ev.source,

@@ -6,7 +6,8 @@
 
 use vstd::prelude::*;
 
-use hv_hwspec::lapic::timer::due;
+use hv_hwspec::lapic::access::Apic;
+use hv_hwspec::lapic::timer::{count_due, count_expire_allows, due, expire_allows};
 use hv_spec::exit::time::scaled;
 
 use super::Now;
@@ -43,10 +44,45 @@ pub open spec fn guest_tsc(tsc: u64, offset: u64) -> u64 {
     }
 }
 
-/// The timer of APIC side `v` is due at `now`: its deadline has passed in the VP's TSC (hv-hwspec's
-/// `timer::due`).
+/// The timer of APIC side `v` is due at `now`: in TSC-deadline mode, its deadline has passed in the
+/// VP's TSC (hv-hwspec's `timer::due`), and in the one-shot and periodic modes, a count has ended
+/// on the timer's clock, with an interrupt that isn't masked (`timer::count_due`), and the floor
+/// has passed (`LocalView::held`).
 pub open spec fn due_at(v: LocalView, now: Now) -> bool {
-    due(v.apic, v.deadline, now.guest())
+    ||| due(v.apic, v.deadline, now.guest())
+    ||| clock_of(v.rate, now.tsc) matches Some(t) && count_due(v.apic, v.count, t) && v.held <= t
+}
+
+/// The clock value before which a count raises no further interrupt after one at clock value `t`,
+/// on a clock of rate `rate` (`Local::rate`) with a floor of `floor` cycles of the root's TSC.
+pub open spec fn floor_after(t: nat, rate: u64, floor: u64) -> nat {
+    let held = t + scaled(floor as nat, rate as nat);
+    if held <= u64::MAX {
+        held
+    } else {
+        u64::MAX as nat
+    }
+}
+
+/// The expiry of APIC side `v`'s timer at `now` may take its vLAPIC to `mid`, before any error
+/// interrupt, and leave its deadline, its count and the count's floor as `after` holds them, in the
+/// mode in which it's due (`due_at`): as hv-hwspec's `timer::expire_allows` says of the deadline,
+/// or its `timer::count_expire_allows` of the count.
+pub open spec fn ends(v: LocalView, now: Now, mid: Apic, after: LocalView) -> bool {
+    ||| {
+        &&& due(v.apic, v.deadline, now.guest())
+        &&& expire_allows(v.apic, v.deadline, mid, after.deadline)
+        &&& after.count == v.count
+        &&& after.held == v.held
+    }
+    ||| {
+        &&& clock_of(v.rate, now.tsc) matches Some(t) && {
+            &&& v.held <= t
+            &&& count_expire_allows(v.apic, v.count, t, mid, after.count)
+            &&& after.held == floor_after(t, v.rate, now.floor)
+        }
+        &&& after.deadline == v.deadline
+    }
 }
 
 /// The run page's deadline (docs/abi.md) for the vLAPIC's armed deadline `armed`, in the guest's

@@ -285,6 +285,7 @@ pub open spec fn view_of(local: Option<Local>) -> Option<LocalView> {
                 base: l.vlapic@.0,
                 deadline: l.vlapic@.2,
                 count: l.count@,
+                held: l.count.held(),
                 rate: l.rate,
                 events: l.events@,
                 activity: activity_view(l.activity),

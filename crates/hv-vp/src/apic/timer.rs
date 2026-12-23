@@ -15,8 +15,6 @@ use hv_hwspec::lapic::access::Apic;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::local::error_allows;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::timer::expire_allows;
-#[cfg(verus_only)]
 use hv_spec::exit::written_events;
 use hv_spec::prim::VpRef;
 
@@ -34,13 +32,16 @@ mod tests;
 
 verus! {
 
-/// When a hold looks at a stage B VP's timer: the root's TSC (`tsc`), and the partition's TSC
-/// offset (`offset`), whose sum is the VP's own TSC (`Now::guest`), in which the timer's deadline
-/// is.
+/// When a hold looks at a stage B VP's timer: the root's TSC (`tsc`), which the timer's clock
+/// follows (`Local::clock`), and the partition's TSC offset (`offset`), whose sum is the VP's own
+/// TSC (`Now::guest`), in which the timer's deadline is. And the floor between two interrupts of a
+/// periodic count (`floor`), in cycles of the root's TSC: a guest starts such a count once, however
+/// short its period, so the floor bounds what its interrupts cost the root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Now {
     pub tsc: u64,
     pub offset: u64,
+    pub floor: u64,
 }
 
 impl Now {
@@ -82,23 +83,39 @@ impl Local {
             ),
             *final(self) == (Local {
                 vlapic: final(self).vlapic,
+                count: final(self).count,
                 events: final(self).events,
                 ..*old(self)
             }),
     {
         let ghost (first, start) = (*self, view_of(Some(*self))->Some_0);
-        if !self.vlapic.expire(now.guest()) {
+        proof {
+            super::proofs::lemma_counted(self.count, self.vlapic@.1, self.rate);
+        }
+        let clock = self.clock(now.tsc);
+        let expired = self.vlapic.expire(now.guest()) || match clock {
+            Some(clock) => {
+                let floor = scaled(now.floor, self.rate);
+                self.vlapic.expire_count(&mut self.count, clock, floor)
+            },
+            None => false,
+        };
+        if !expired {
             return false;
         }
         self.events = Ghost(written_events(self.events@, self.vlapic@.1, vp));
         proof {
             let after = view_of(Some(*self))->Some_0;
-            // The vLAPIC's step at the expiry, as `Vlapic::expire` gives it.
+            // The vLAPIC's step at the expiry, as `Vlapic::expire` or `expire_count` gives it.
             let mid = choose|mid: Apic|
                 #![trigger error_allows(first.vlapic@.1.ints.errors, mid, self.vlapic@.1)]
-                expire_allows(first.vlapic@.1, first.vlapic@.2, mid, self.vlapic@.2)
-                    && error_allows(first.vlapic@.1.ints.errors, mid, self.vlapic@.1);
-            assert(expire_allows(start.apic, start.deadline, mid, after.deadline));
+                spec::ends(start, now, mid, after) && error_allows(
+                    first.vlapic@.1.ints.errors,
+                    mid,
+                    self.vlapic@.1,
+                );
+            assert(spec::ends(start, now, mid, after));
+            super::proofs::lemma_counted(self.count, self.vlapic@.1, self.rate);
             super::proofs::lemma_tied_view(first);
             super::proofs::lemma_written_sourced(start.events, after.apic, vp);
             super::proofs::lemma_written_latches(start.events, after.apic, vp);
