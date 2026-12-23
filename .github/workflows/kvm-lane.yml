@@ -66,12 +66,12 @@ env:
   # payloads take `nested=kvm` under KVM, where MONITOR's leaf passes through (#1753).
   # svm-root-dma-isolation needs the AMD jobs' own QEMU (below).
   VMX: ${{ inputs.vmx || 'boot-smoke smp-smoke smp-smoke-smt-on smp-smoke-smt-no-level vmx-smoke child-smoke root-smoke shootdown-smoke vmx-root-payloads vmx-root-payloads-smt vmx-root-payloads-smt-on root-dma-isolation exception-ud' }}
-  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-dma-isolation exception-ud' }}
+  SVM: ${{ inputs.svm || 'svm-probe svm-smoke svm-guest svm-root-smoke svm-root-smoke-wide svm-child-smoke svm-root-payloads svm-root-payloads-smt-on svm-root-dma-isolation exception-ud' }}
   # The scenarios new to the lane, whose failures the summary shows without failing the job, until
   # their first clean day on main makes them count (docs/ci.md records the date). svm-child-smoke and
   # the root payloads with SMT on wait for a run on main with their guests as they are since
   # 2026-12-23 (#2734), and svm-child-azurelinux and its -xapic and -stagea variants for #2108.
-  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-azurelinux-stagea vmx-root-payloads-smt-on svm-root-payloads-smt-on
+  NONBLOCKING: child-linux-smp child-linux-hv1 svm-child-smoke svm-root-smoke-wide svm-child-azurelinux svm-child-azurelinux-xapic child-linux-smp-stagea svm-child-linux svm-child-linux-smp svm-child-linux-hv1 svm-child-azurelinux-stagea vmx-root-payloads-smt-on svm-root-payloads-smt-on
   # child-linux, child-linux-smp, child-linux-hv1, child-linux-concurrent, children-4x, and
   # children-smt-on boot minimal Linux children, and wait longer under KVM (kvm-timeout-secs).
   # child-linux-smp-stagea stays non-blocking while its child's slowdown on one runner model is open,
