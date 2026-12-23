@@ -45,6 +45,10 @@ pub open spec fn leaf7_ebx_hidden(c: Config) -> u32 {
         TSC_ADJUST
     } else {
         0
+    }) | (if c.hide_rdseed {
+        RDSEED
+    } else {
+        0
     })
 }
 
@@ -190,6 +194,9 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   doesn't model: RDMSRLIST and WRMSRLIST (MSRLIST), and the immediate forms of RDMSR and
 ///   WRMSRNS (MSR_IMM). On AMD, instructions that no control block of hv's lets a guest run:
 ///   MONITORX and MWAITX, INVLPGB and TLBSYNC, and RDPRU.
+/// - RDSEED, where on some CPU it may report success for a number that isn't random (`Config`).
+///   The root's Linux knows those CPUs too, but hides RDSEED from its user space through an MSR that
+///   the root's MSR policy denies.
 /// - IA32_ARCH_CAPABILITIES is always enumerated: hv emulates its reads, to report the x2APIC as
 ///   locked.
 /// - OSXSAVE and OSPKE mirror the root's CR4, since `native` reflects hv's.

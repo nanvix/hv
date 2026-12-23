@@ -55,7 +55,7 @@ pub const THREAD_DIRECTOR: u32 = 1 << 23;
 pub const THREAD_DIRECTOR_CLASSES: u32 = 0xff << 8;
 
 /// CPUID.(EAX=07H,ECX=0):EBX bits: IA32_TSC_ADJUST, SGX, INVPCID, RDT monitoring, MPX, RDT
-/// allocation, and Intel Processor Trace.
+/// allocation, RDSEED, and Intel Processor Trace.
 pub const TSC_ADJUST: u32 = 1 << 1;
 
 pub const SGX: u32 = 1 << 2;
@@ -67,6 +67,8 @@ pub const RDT_M: u32 = 1 << 12;
 pub const MPX: u32 = 1 << 14;
 
 pub const RDT_A: u32 = 1 << 15;
+
+pub const RDSEED: u32 = 1 << 18;
 
 pub const PT: u32 = 1 << 25;
 
@@ -250,6 +252,9 @@ pub struct Config {
     /// have IA32_TSC_ADJUST only from Zen 5 on, though another hypervisor's virtual CPU may report
     /// both on any of them, as KVM's does.
     pub hide_tsc_msrs: bool,
+    /// RDSEED is hidden, because on some CPU it may report success for a number that isn't random
+    /// (hv-vp's `Enumerated::rdseed_broken`).
+    pub hide_rdseed: bool,
     /// For each topology level type, 1 (SMT) to 6 (die group), the number of the root's logical
     /// processors in this CPU's domain at that level, or 0 to keep the CPU's own count.
     pub topology: [u16; 6],
@@ -311,7 +316,12 @@ pub fn view(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: Config) -> 
         } else {
             0
         };
-        let ebx_hidden = LEAF7_EBX_HIDDEN | invpcid_hidden | adjust_hidden;
+        let rdseed_hidden = if c.hide_rdseed {
+            RDSEED
+        } else {
+            0
+        };
+        let ebx_hidden = LEAF7_EBX_HIDDEN | invpcid_hidden | adjust_hidden | rdseed_hidden;
         let wait_hidden = if c.user_wait {
             0
         } else {
