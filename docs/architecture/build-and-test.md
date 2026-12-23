@@ -189,9 +189,9 @@ flowchart LR
   `child-azurelinux-stagea` and `svm-child-azurelinux-stagea` keep the Azure Linux child in stage A in the same way,
   and run where `child-azurelinux` and `svm-child-azurelinux` do. The stage B child of `child-azurelinux-stageb` and
   its SVM twin has two VPs, so that a VP waits for its SIPI in x2APIC mode too.
-  `svm-child-linux` and `svm-child-linux-hv1` run those minimal children with the root under SVM instead, and
-  `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM lane's AMD
-  jobs, non-blocking. The root's command line starts the
+  `svm-child-linux` and `svm-child-linux-hv1` run `child-linux`'s and `child-linux-hv1`'s children with the root under
+  SVM instead, and `svm-child-azurelinux` the Azure Linux child, under WHPX on an AMD host, and the last also on the KVM
+  lane's AMD jobs, non-blocking. The root's command line starts the
   scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and starts each child through
   `hvctl`, whose service for the partition runs OpenVMM
   ([partitions as services](root-software.md#partitions-as-services)). The script relays each child's console to the
