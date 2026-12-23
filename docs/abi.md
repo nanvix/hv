@@ -401,13 +401,13 @@ bits of the first register are reserved: they read as zero, and a write that set
 - A write replaces the events that the register has bits for, and keeps the other register's. Zeros in both drop every
   event that hv holds for the VP. A VMM that drops one event by writing back the others can lose one that
   `AssertInterrupt` adds between its read and its write.
-- hv can owe the VP two more events, which these registers don't show: the run page's injection, which hv takes when
-  the next dispatch starts, and a delivery that an exit cut short, which is the pending interruption. If an exception
-  that hv raises or reflects goes ahead of an NMI or an external interrupt that is pending there, even one that the
-  VMM set, hv holds that event again, and the registers show it.
-- So a VMM that applies INIT to a VP writes zeros to both registers and to the pending interruption, and clears the
-  run page's injection. Otherwise the VP takes an interrupt from before the INIT once it turns interrupts on. A VMM
-  that saves a VP saves all of them, and one that restores it writes all of them back.
+- These registers don't show what else hv may deliver to the VP: the run page's injection, which hv takes when the next
+  dispatch starts; a delivery that an exit cut short, which is the pending interruption; pending event 0; and the
+  pending debug exceptions. If an exception that hv raises or reflects goes ahead of an NMI or an external interrupt
+  in the pending interruption, even one that the VMM set, hv holds that event again, and these registers show it.
+- So a VMM that applies INIT to a VP writes zeros to both registers, the pending interruption, pending event 0, and the
+  pending debug exceptions, and clears the run page's injection. Otherwise the VP takes an event from before the INIT.
+  A VMM that saves a VP saves all of them, and one that restores it writes all of them back.
 - In a stage B partition, the VPs' vLAPICs hold their events, and a call that names one of these registers fails with
   `UNKNOWN_REGISTER_NAME`.
 

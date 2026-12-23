@@ -308,9 +308,10 @@ document's `VMCALL` means either.
 - Only the conventions come from the TLFS: call codes and semantics are hv's own (§2).
 
 **Discovery** needs no call: the root reads hv's CPUID leaves `4000_0000h` to `4000_0005h`
-(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC), the call
-classes, the most VPs a partition can have, the width of a child's guest-physical addresses, and
-the TSC frequency, which `Hypervisor::new_partition` and reference time (§9) use.
+(`docs/abi.md`, "Discovery"). They give the ABI version, the features (stage B's APIC, and the held
+events' registers), the call classes, the most VPs a partition can have, the width of a child's
+guest-physical addresses, and the TSC frequency, which `Hypervisor::new_partition` and reference
+time (§9) use.
 
 **Partitions:**
 
