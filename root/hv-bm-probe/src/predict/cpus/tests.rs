@@ -252,12 +252,13 @@ fn predicts_whether_each_cpu_has_the_fixes_that_it_needs() {
 }
 
 /// On AMD's CPUs, some fixes show only in what hv's own writes find, which the probe doesn't make:
-/// here, whether a Zen 3's IBPB drops the branch types' predictions, by whether it takes SBPB, and
-/// whether DE_CFG's LFENCE_SERIALIZE sticks on one that doesn't list a serializing LFENCE.
+/// here, whether a Zen 3's IBPB drops the branch types' predictions, by whether it takes SBPB;
+/// whether DE_CFG's LFENCE_SERIALIZE sticks on one that doesn't list a serializing LFENCE; and
+/// whether EFER's AIBRSE does on one that lists Automatic IBRS.
 #[test]
 fn leaves_to_hv_the_fixes_that_only_its_writes_find() {
     let dir = scratch("predict-fixes-amd");
-    let found = |ebx: u32, lfence: u32| {
+    let found = |ebx: u32, eax: u32| {
         let mut cpu = smrr_cpus();
         for n in 0..4 {
             // "AuthenticAMD", family 19h, model 21h.
@@ -267,7 +268,7 @@ fn leaves_to_hv_the_fixes_that_only_its_writes_find() {
             cpu.leaves
                 .insert((n, 0x8000_0000, 0), [0x8000_0021, 0, 0, 0]);
             cpu.leaves.insert((n, 0x8000_0008, 0), [0, ebx, 0, 0]);
-            cpu.leaves.insert((n, 0x8000_0021, 0), [lfence, 0, 0, 0]);
+            cpu.leaves.insert((n, 0x8000_0021, 0), [eax, 0, 0, 0]);
         }
         let predictions = checks(&smrr_machine(&dir, "0-3\n", cpu, KNOWN));
         predictions.unwrap().remove(2)
