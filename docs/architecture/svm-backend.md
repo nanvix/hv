@@ -726,11 +726,12 @@ Within the backend:
 - **A20 masking:** each CPU sets VM_CR.DIS_A20M where it takes the bit
   ([entry and exit](svm-control-blocks.md#entry-and-exit)), and hv warns where one doesn't. Whether a processor that
   hv runs on still masks is open. AMD's references for Zen 2 and later call the bit reserved, though the APM has
-  SKINIT set it (§15.27.6), so probably nothing is left to disable there. But the chipset part of Zen 4 and Zen 5
-  still has the switch, port 92h's `a20enb`, which Zen 6's no longer has. If a processor masks and doesn't take the
-  bit, hv has to keep the root from the switch, and from the keyboard controller's line where one drives it too, as
-  part of [AMD's lock model](boot.md#open-points). QEMU's TCG does both, so a malicious root could reach hv's memory
-  there. Under KVM and WHPX, QEMU's switch doesn't reach the processor.
+  SKINIT set it (§15.27.6), so probably nothing is left to disable there. But the chipset parts still name sources of
+  the signal: port 92h's `a20enb` on Zen 4 and Zen 5, and `usb_a20_en`, in the power-management registers, on Zen 4
+  to Zen 6. If a processor masks and doesn't take the bit, hv has to keep the root from all of these, and from the
+  keyboard controller's line where one drives the signal too, as part of [AMD's lock model](boot.md#open-points).
+  QEMU's TCG masks and doesn't take the bit, so a malicious root could reach hv's memory there. Under KVM and WHPX,
+  QEMU's switch doesn't reach the processor.
 
 Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
 [instruction lengths, events, and nested paging](svm-events-and-paging.md),
