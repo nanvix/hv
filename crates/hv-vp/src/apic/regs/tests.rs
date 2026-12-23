@@ -210,6 +210,26 @@ fn disabling_the_apic_clears_the_irr_and_keeps_the_pending_nmi() {
     assert!(state[22..29].iter().all(|&w| w == 0));
 }
 
+#[test]
+fn a_change_to_or_from_the_disabled_state_stops_the_count() {
+    let mut l = Local::power_up(0);
+    l.start_count();
+    // It stays within xAPIC mode, and across the change to x2APIC mode.
+    for (base, counts) in [
+        (0xfee0_0900, [10, 10]),
+        (0xfee0_0d00, [10, 10]),
+        (0xfee0_0100, [0, 0]),
+    ] {
+        assert!(l.set_registers(&[(APIC_BASE, base)], 39));
+        assert_eq!(l.counts(), counts, "{base:#x}");
+    }
+    let mut l = Local::power_up(0);
+    assert!(l.set_registers(&[(APIC_BASE, 0xfee0_0100)], 39));
+    l.start_count();
+    assert!(l.set_registers(&[(APIC_BASE, 0xfee0_0900)], 39));
+    assert_eq!(l.counts(), [0, 0]);
+}
+
 /// A slot's lock that holds `local`.
 fn lock(local: Option<Local>) -> RwLock<LocalCell, LocalPred> {
     RwLock::new(

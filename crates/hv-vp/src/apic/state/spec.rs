@@ -9,7 +9,7 @@
 use vstd::prelude::*;
 
 use hv_hwspec::lapic::access::Apic;
-use hv_hwspec::lapic::timer::deadline_after;
+use hv_hwspec::lapic::timer::{count_power_up, deadline_after};
 use hv_hwspec::msr::apic_mode;
 use hv_spec::abi::apic::nmi_pending;
 use hv_spec::state::{Event, IrqSource};
@@ -52,8 +52,9 @@ pub open spec fn state_events(events: Set<Event>, a: Apic, nmi: bool) -> Set<Eve
 
 /// What SetVpState of `APIC` state `s` makes of APIC side `l`, as hv-vlapic's `Vlapic::set_state`
 /// takes it, or `None` if the side refuses it. An enabled vLAPIC takes a state that it can hold in
-/// its mode (`state_valid`) and loads it (`loaded`), which disarms the timer if the timer's mode
-/// changes; a globally disabled one, which holds the state that INIT left, takes only the state
+/// its mode (`state_valid`) and loads it (`loaded`), which stops the timer's count, whose registers
+/// the state holds as 0, and disarms the timer if its mode changes; a globally disabled one, which
+/// holds the state that INIT left, takes only the state
 /// that it reports, with IRR bit 2 either way, and keeps its registers. Either way, IRR bit 2
 /// assigns the pending NMI, and the events follow the IRR (`state_events`).
 pub open spec fn set(l: LocalView, s: Seq<u32>) -> Option<LocalView> {
@@ -73,6 +74,11 @@ pub open spec fn set(l: LocalView, s: Seq<u32>) -> Option<LocalView> {
             LocalView {
                 apic,
                 deadline: deadline_after(l.apic, apic, l.deadline),
+                count: if mode is XApic || mode is X2Apic {
+                    count_power_up()
+                } else {
+                    l.count
+                },
                 events: state_events(l.events, apic, nmi_of(s)),
                 ..l
             },

@@ -21,7 +21,7 @@ use hv_hwspec::apic::logical_id;
 use hv_hwspec::bits::bits;
 use hv_hwspec::lapic::access::{Apic, LVT_MASK, vector_word};
 use hv_hwspec::lapic::mode::apic_wf;
-use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
+use hv_hwspec::lapic::timer::{count_power_up, deadline_after, timer_mode};
 use hv_hwspec::msr::apic_mode;
 use hv_partition::ports::spec::apic_written;
 use hv_spec::abi::apic::proofs::lemma_word;
@@ -29,10 +29,10 @@ use hv_spec::abi::apic::state::{
     state_of, state_regs, state_valid as spec_valid, state_value, words,
 };
 use hv_spec::abi::apic::{
-    APIC_DFR, APIC_ERRORS, APIC_ESR, APIC_ICR, APIC_IRR0, APIC_ISR0, APIC_LDR, APIC_LVT_TIMER,
-    APIC_SVR, APIC_TMR0, APIC_TPR, VERSION, apic_names, apic_of, base, bit, enabled, flag, irr,
-    irr_word, kept, lvt_entry, nmi_pending, set_irr, stored, value_of, word, written_vector,
-    x2apic,
+    APIC_COUNT_END, APIC_DFR, APIC_DIVIDE, APIC_ERRORS, APIC_ESR, APIC_ICR, APIC_INIT_COUNT,
+    APIC_IRR0, APIC_ISR0, APIC_LDR, APIC_LVT_TIMER, APIC_SVR, APIC_TMR0, APIC_TPR, VERSION,
+    apic_names, apic_of, base, bit, count_name, enabled, flag, irr, irr_word, kept, lvt_entry,
+    nmi_pending, set_irr, stored, value_of, word, written_vector, x2apic,
 };
 use hv_spec::abi::{latched, reg};
 use hv_spec::prim::{RegId, Regs};
@@ -68,6 +68,7 @@ pub proof fn lemma_holds_reads(regs: hv_spec::prim::Regs, l: LocalView)
     ensures
         reads_side(regs, l),
 {
+    assert(count_name(APIC_INIT_COUNT) && count_name(APIC_DIVIDE) && count_name(APIC_COUNT_END));
 }
 
 /// Bit `j` of 32-bit word `x`, as hv-spec's model reads it (`abi::apic::bit`), is the bit that
@@ -272,8 +273,8 @@ spec fn unloaded(id: RegId, x2: bool) -> bool {
 /// Name `id` of the registers that hv-spec's SetVpState writes for `APIC` state `s` on a VP `v`
 /// whose APIC is enabled (`abi::apic::state::state_regs`), as `abi::apic::kept` keeps them: they
 /// hold each stored APIC register that the state doesn't leave (`unloaded`), as the state gives it
-/// (`abi::apic::state::state_value`), IA32_TSC_DEADLINE, as 0, if the state changes the LVT timer
-/// entry's mode, bits 18:17, and no other name.
+/// (`abi::apic::state::state_value`), the timer's count, stopped, IA32_TSC_DEADLINE, as 0, if the
+/// state changes the LVT timer entry's mode, bits 18:17, and no other name.
 proof fn lemma_kept_at(v: Vp, s: Seq<u32>, id: RegId)
     requires
         enabled(v.regs),
@@ -283,11 +284,11 @@ proof fn lemma_kept_at(v: Vp, s: Seq<u32>, id: RegId)
             &&& w.contains_key(id) == if stored(id) {
                 !unloaded(id, x2apic(v.regs))
             } else {
-                id == reg(name::TSC_DEADLINE) && bits(lvt_entry(v.regs, 1) as u64, 18, 17) != bits(
-                    s[32] as u64,
+                count_name(id) || id == reg(name::TSC_DEADLINE) && bits(
+                    lvt_entry(v.regs, 1) as u64,
                     18,
                     17,
-                )
+                ) != bits(s[32] as u64, 18, 17)
             }
             &&& w.contains_key(id) ==> w[id] == if stored(id) {
                 state_value(s, id)
@@ -328,18 +329,17 @@ proof fn lemma_loaded_value(a: Apic, x2: bool, s: Seq<u32>, id: RegId)
 }
 
 /// Registers `regs` with APIC side `l`'s in place of the APIC's names (`spec::side_regs`) hold the
-/// names that they hold with side `m`'s, for sides with one IA32_APIC_BASE, one x2APIC ID and one
-/// count of the timer, with the same value for each but the stored APIC registers and
-/// IA32_TSC_DEADLINE.
+/// names that they hold with side `m`'s, for sides with one IA32_APIC_BASE and one x2APIC ID, with
+/// the same value for each but the stored APIC registers, IA32_TSC_DEADLINE, and the timer's count.
 proof fn lemma_side_frame(regs: Regs, l: LocalView, m: LocalView, id: RegId)
     requires
         m.base == l.base,
         m.apic.x2apic_id == l.apic.x2apic_id,
-        m.count == l.count,
     ensures
         side_regs(regs, l).contains_key(id) == side_regs(regs, m).contains_key(id),
-        side_regs(regs, l).contains_key(id) && !stored(id) && id != reg(name::TSC_DEADLINE)
-            ==> side_regs(regs, l)[id] == side_regs(regs, m)[id],
+        side_regs(regs, l).contains_key(id) && !stored(id) && !count_name(id) && id != reg(
+            name::TSC_DEADLINE,
+        ) ==> side_regs(regs, l)[id] == side_regs(regs, m)[id],
 {
     broadcast use vstd::set_lib::range_set_properties;
 
@@ -350,8 +350,9 @@ proof fn lemma_side_frame(regs: Regs, l: LocalView, m: LocalView, id: RegId)
 /// SetVpState's registers over `side_regs(regs, l)` hold `id` as `side_regs(regs, m)` does. A
 /// stored APIC register is the state's where SetVpState writes it (`lemma_kept_at`), as the load
 /// takes it, and `l`'s elsewhere, as the load keeps it (`lemma_loaded_value`); IA32_TSC_DEADLINE
-/// is 0 if the state changes the timer's mode, as `m`'s deadline then is, and `l`'s otherwise; and
-/// any other name is as `side_regs(regs, l)` holds it (`lemma_side_frame`).
+/// is 0 if the state changes the timer's mode, as `m`'s deadline then is, and `l`'s otherwise; the
+/// timer's count is stopped, as `m`'s is; and any other name is as `side_regs(regs, l)` holds it
+/// (`lemma_side_frame`).
 proof fn lemma_enabled_at(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: LocalView, id: RegId)
     requires
         v.regs == side_regs(regs, l),
@@ -361,7 +362,7 @@ proof fn lemma_enabled_at(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: Local
         m.apic == loaded(l.apic, x2apic(v.regs), s),
         m.base == l.base,
         m.deadline == deadline_after(l.apic, m.apic, l.deadline),
-        m.count == l.count,
+        m.count == count_power_up(),
     ensures
         ({
             let got = v.regs.union_prefer_right(kept(state_regs(v, s)));
@@ -391,7 +392,7 @@ proof fn lemma_enabled_regs(v: Vp, regs: Regs, l: LocalView, s: Seq<u32>, m: Loc
         m.apic == loaded(l.apic, x2apic(v.regs), s),
         m.base == l.base,
         m.deadline == deadline_after(l.apic, m.apic, l.deadline),
-        m.count == l.count,
+        m.count == count_power_up(),
     ensures
         v.regs.union_prefer_right(kept(state_regs(v, s))) == side_regs(regs, m),
 {

@@ -13,14 +13,14 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hwspec::lapic::mode::init;
-use hv_hwspec::lapic::timer::{deadline_after, timer_mode};
+use hv_hwspec::lapic::timer::{count_power_up, deadline_after, timer_mode};
 use hv_hwspec::lapic::{cr8_from_tpr, tpr_from_cr8};
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
 use hv_partition::ports::spec::{apic_fold, apic_held, apic_read, apic_written};
 use hv_spec::abi::apic::{
     APIC_ICR, APIC_IRR0, APIC_LDR, APIC_LVT_TIMER, APIC_TPR, apic_names, apic_of, base,
-    base_effect, deadline_mode, flag, folded_name, irr_word, kept, lvt_entry, mode, nmi_pending,
-    regs_of, set_irr, stored, to_x2apic, value_of, word, written_vector,
+    base_effect, count_name, deadline_mode, flag, folded_name, irr_word, kept, lvt_entry, mode,
+    nmi_pending, regs_of, set_irr, stored, to_x2apic, value_of, word, written_vector,
 };
 use hv_spec::abi::decode::vp::apic_entry;
 use hv_spec::abi::latched::proofs::lemma_same_write;
@@ -422,8 +422,8 @@ proof fn lemma_init_irr(a: hv_hwspec::lapic::access::Apic, nmi: bool, id: RegId)
 }
 
 /// An entry for IA32_APIC_BASE that changes the mode to or from the disabled state keeps `folds`:
-/// both take the registers that an INIT leaves, and the events but the IRR's, with the pending NMI
-/// as the VMM's.
+/// both take the registers that an INIT leaves, with the timer's count stopped, and the events but
+/// the IRR's, with the pending NMI as the VMM's.
 proof fn lemma_base_reset(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalView, to: u64)
     requires
         folds(v, l, w, act, m),
@@ -443,6 +443,7 @@ proof fn lemma_base_reset(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalV
                     apic,
                     base: to,
                     deadline: deadline_after(m.apic, apic, m.deadline),
+                    count: count_power_up(),
                     events: reset_events(m.events),
                     ..m
                 },
@@ -475,6 +476,7 @@ proof fn lemma_base_reset(v: Vp, l: LocalView, w: Regs, act: Activity, m: LocalV
         apic,
         base: to,
         deadline: deadline_after(m.apic, apic, m.deadline),
+        count: count_power_up(),
         events: reset_events(m.events),
         ..m
     };
@@ -908,6 +910,9 @@ proof fn lemma_kept(regs: Regs, l: LocalView, w: Regs, m: LocalView)
     }
     assert forall|id: RegId| #[trigger] got.contains_key(id) implies got[id] == after[id] by {
         lemma_apic_names(id);
+        if count_name(id) {
+            assert(before.union_prefer_right(w)[id] == after[id]);
+        }
     }
     assert(got =~= after);
 }
