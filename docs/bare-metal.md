@@ -320,8 +320,8 @@ The refusals that real firmware may trip:
   firmware room for such a range, as AMD's EPYC 9004 and 9005 series do, which have 52. Where Intel's TME-MK takes
   address bits, hv itself refuses a range past those that it leaves, with `hv refuses to start: the memory map's regions
   are empty, unsorted, overlapping, or beyond the physical addresses, or those don't reach 4 GiB`, after a line such as
-  `frame table: the root's page tables map 46 of the CPU's 52 address bits`. Record the ranges and what they hold, since
-  hv could do without those that hold no memory.
+  `frame table: the root's page tables map 46 of the CPU's 52 address bits`. Record the ranges and what they hold. hv will
+  do without those that hold no memory (#2963).
 - **AMD's memory encryption (SME or SME-MK).** hv runs no root with it on ([nested
   paging](architecture/svm-events-and-paging.md#nested-paging)), so turn it off in the firmware. The symptom is `root
   NPT: none, SVM lacks MemoryEncryptionOff`, then `no root to run`.
