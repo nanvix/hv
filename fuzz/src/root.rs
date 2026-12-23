@@ -81,15 +81,16 @@ const LEAF19_EBX: u32 = mask(&[4]);
 /// ProcPowerReporting (EDX). 80000008H:EBX: IRPERF, INVLPGB, RDPRU, QoS's bandwidth enforcement,
 /// MCOMMIT, interruptible WBINVD, INVLPGB's nested pages, PPIN, SSBD through VIRT_SPEC_CTRL, and
 /// branch sampling. 80000021H: Upper Address Ignore, the prefetch control, CPUID faulting, the
-/// FP512 downgrade, workload classification, and the SRSO fix (EAX), and the report of one FP
-/// width for every core (ECX). 80000022H: the LBR stack and its freeze (EAX), every EBX field but
-/// the number of core counters (bits 3:0), and the memory controllers' mask (all of ECX).
+/// FP512 downgrade, workload classification, Upper Address Ignore's Version 2, and the SRSO fix
+/// (EAX), and the thread's patch level and the report of one FP width for every core (ECX).
+/// 80000022H: the LBR stack and its freeze (EAX), every EBX field but the number of core counters
+/// (bits 3:0), and the memory controllers' mask (all of ECX).
 const EXT1_ECX: u32 = mask(&[2, 9, 10, 12, 13, 15, 19, 24, 26, 27, 28, 29, 30]);
 const EXT7_EBX: u32 = mask(&[2, 15]);
 const EXT7_EDX: u32 = mask(&[11, 12]);
 const EXT8_EBX: u32 = mask(&[1, 3, 4, 6, 8, 13, 21, 23, 25, 31]);
-const EXT21_EAX: u32 = mask(&[7, 13, 17, 21, 22, 31]);
-const EXT21_ECX: u32 = mask(&[10]);
+const EXT21_EAX: u32 = mask(&[7, 13, 17, 21, 22, 26, 31]);
+const EXT21_ECX: u32 = mask(&[3, 10]);
 const EXT22_EAX: u32 = mask(&[1, 2]);
 const EXT22_EBX: u32 = mask(&[0, 1, 2, 3]);
 /// CET's, which the view hides where the backend doesn't switch CET's state: 07H.0's shadow

@@ -64,14 +64,14 @@ mrixwt 0,0,0,0,0,0 400000 0x7       0 ffffffff ffffffff ffffffff ffffffff  fffff
 # or MCA query MSRs (80000007H:EBX); no ProcFeedbackInterface or ProcPowerReporting
 # (80000007H:EDX); no IRPERF, INVLPGB, RDPRU, bandwidth enforcement, MCOMMIT, interruptible WBINVD,
 # INVLPGB's nested pages, PPIN, SSBD through VIRT_SPEC_CTRL, or branch sampling (80000008H:EBX); no
-# Upper Address Ignore, prefetch control, CPUID faulting, FP512 downgrade, workload classification,
-# or SRSO fix (80000021H:EAX), nor one FP width reported for every core (80000021H:ECX); and only
-# the core counters' count of 80000022H, without the LBR stack or the memory controllers' mask
-# (ECX). SVM's 8000000AH, IBS's 8000001BH, LWP's 8000001CH, memory encryption's 8000001FH,
-# 80000023H, and 80000025H, and QoS's 80000020H are zeros.
+# Upper Address Ignore (in either version), prefetch control, CPUID faulting, FP512 downgrade,
+# workload classification, or SRSO fix (80000021H:EAX), nor the thread's patch level or one FP width
+# reported for every core (80000021H:ECX); and only the core counters' count of 80000022H, without
+# the LBR stack or the memory controllers' mask (ECX). SVM's 8000000AH, IBS's 8000001BH, LWP's
+# 8000001CH, memory encryption's 8000001FH, 80000023H, and 80000025H, and QoS's 80000020H are zeros.
 mrixw 0,0,0,0,0,0 0      0x80000007 0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffff7ffb ffffffff ffffe7ff
 mrixw 0,0,0,0,0,0 0      0x80000008 0 ffffffff ffffffff ffffffff ffffffff  ffffffff 7d5fdea5 ffffffff ffffffff
-mrixw 0,0,0,0,0,0 0      0x80000021 0 ffffffff ffffffff ffffffff ffffffff  7f9ddf7f ffffffff fffffbff ffffffff
+mrixw 0,0,0,0,0,0 0      0x80000021 0 ffffffff ffffffff ffffffff ffffffff  7b9ddf7f ffffffff fffffbf7 ffffffff
 mrixw 0,0,0,0,0,0 0      0x80000022 0 ffffffff ffffffff ffffffff ffffffff  fffffff9 0000000f 00000000 ffffffff
 mrixw 0,0,0,0,0,0 0      0x8000000a 0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
 mrixw 0,0,0,0,0,0 0      0x8000001b 0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000

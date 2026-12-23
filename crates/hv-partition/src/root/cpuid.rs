@@ -181,14 +181,15 @@ pub const INT_WBINVD: u32 = 1 << 13;
 /// enforcement (6), PPIN (23), SSBD through VIRT_SPEC_CTRL (25), and branch sampling (31).
 pub const EXT8_EBX_MSRS: u32 = 0x8280_0042;
 
-/// CPUID.80000021H:EAX bits of AMD's features whose MSRs, or MSR bits, hv denies the root: Upper
-/// Address Ignore (bit 7, IA32_EFER.UAIE), the prefetch control (13), CPUID faulting
-/// (CpuidUserDis, 17), the FP512 downgrade (21), workload classification (22), and the SRSO fix in
-/// BP_CFG (31). And ECX's report of one FP width for every core (SameFpWidthReporting, 10), an
-/// HWCR bit.
-pub const EXT21_EAX_HIDDEN: u32 = 0x8062_2080;
+/// CPUID.80000021H bits of AMD's features whose MSRs, or MSR bits, hv denies the root. In EAX:
+/// Upper Address Ignore (bit 7, IA32_EFER bit 20) and its Version 2 (26, IA32_EFER bits 22 and 23,
+/// AMD's publication 69207), the prefetch control (13), CPUID faulting (CpuidUserDis, 17), the
+/// FP512 downgrade (21), workload classification (22), and the SRSO fix in BP_CFG (31). In ECX: the
+/// thread's patch level (3, MSR C001_0023H), and the report of one FP width for every core
+/// (SameFpWidthReporting, 10, an HWCR bit).
+pub const EXT21_EAX_HIDDEN: u32 = 0x8462_2080;
 
-pub const EXT21_ECX_HIDDEN: u32 = 1 << 10;
+pub const EXT21_ECX_HIDDEN: u32 = 0x408;
 
 /// CPUID.80000022H: EAX's LBR stack (bit 1) and its freeze on counter overflow (2), whose MSRs the
 /// root's MSR policy denies; and EBX's fields that the root sees, the number of core counters
@@ -245,8 +246,9 @@ pub struct Config {
     /// in v0).
     pub hide_cet: bool,
     /// The TSC-deadline timer and IA32_TSC_ADJUST are hidden, because the vendor's MSR table
-    /// denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST: AMD's, whose processors have neither, though
-    /// another hypervisor's virtual CPU may report them, as KVM's does.
+    /// denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST: AMD's. Its processors have no such timer, and
+    /// have IA32_TSC_ADJUST only from Zen 5 on, though another hypervisor's virtual CPU may report
+    /// both on any of them, as KVM's does.
     pub hide_tsc_msrs: bool,
     /// For each topology level type, 1 (SMT) to 6 (die group), the number of the root's logical
     /// processors in this CPU's domain at that level, or 0 to keep the CPU's own count.

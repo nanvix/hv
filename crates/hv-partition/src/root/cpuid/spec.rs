@@ -168,16 +168,16 @@ pub open spec fn ext_topology_count(c: Config, level_type: u32) -> u16 {
 ///   LBRs; HRESET; PPIN; and Key Locker's IWKey backup. The TSC-deadline timer and TSC_ADJUST,
 ///   where the vendor's MSR table denies IA32_TSC_DEADLINE and IA32_TSC_ADJUST, as AMD's does
 ///   (`Config`). And AMD's: OSVW, IBS (with its leaf 8000001BH), the watchdog timer, LWP (with
-///   its leaf 8000001CH), NodeId, the data-fabric, LLC, and memory controllers' counters, the
-///   breakpoint address masks, PerfTsc, hardware asserts, the MCA query MSRs,
-///   ProcFeedbackInterface and ProcPowerReporting, IRPERF, QoS's bandwidth enforcement (with QoS's
-///   leaf 80000020H), PPIN, SSBD through VIRT_SPEC_CTRL, branch sampling, the prefetch control,
-///   CPUID faulting, the FP512 downgrade, and the report of one FP width for every core (HWCR
-///   bits), workload classification, the SRSO fix (a BP_CFG bit), and the LBR stack with its
-///   freeze.
-/// - AMD's features that only an IA32_EFER bit turns on, where the backend raises #GP for the bit
+///   its leaf 8000001CH), NodeId, the data-fabric, LLC, and memory controllers' counters (with the
+///   controllers' mask in leaf 80000022H), the breakpoint address masks, PerfTsc, hardware
+///   asserts, the MCA query MSRs, ProcFeedbackInterface and ProcPowerReporting, IRPERF, QoS's
+///   bandwidth enforcement (with QoS's leaf 80000020H), PPIN, SSBD through VIRT_SPEC_CTRL, branch
+///   sampling, the prefetch control, CPUID faulting, the FP512 downgrade, and the report of one FP
+///   width for every core (HWCR bits), workload classification, the thread's patch level, the SRSO
+///   fix (a BP_CFG bit), and the LBR stack with its freeze.
+/// - AMD's features that only IA32_EFER bits turn on, where the backend raises #GP for them
 ///   (hv-svm's `caps::spec::efer_supported`): MCOMMIT, interruptible WBINVD and WBNOINVD, and
-///   Upper Address Ignore.
+///   Upper Address Ignore, in both its versions.
 /// - XSAVE state components outside `XCR0_VISIBLE` and `XSS_VISIBLE`, so MPX's, those whose
 ///   XRSTORS would load denied MSRs, and those whose XSETBV rules hv doesn't model, such as APX's
 ///   (with its feature bit). The IA32_XSS states go with XSAVES (`Config`). Leaf 0DH's sizes stay the
