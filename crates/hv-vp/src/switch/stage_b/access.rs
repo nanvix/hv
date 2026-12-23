@@ -28,7 +28,7 @@ use hv_hwspec::lapic::regs::{Reg as LapicReg, x2apic_reg, xapic_reg};
 use hv_hwspec::lapic::timer::Count;
 use hv_spec::abi::apic::{
     MSR_APIC_BASE, MSR_TSC_DEADLINE, VERSION, apic_msr, apic_names, apic_of, base, count, deadline,
-    irr, vlapic_events, vlapic_names, written_regs,
+    irr, timer_clock, vlapic_events, vlapic_names, written_regs,
 };
 use hv_spec::abi::registers::physical_width;
 use hv_spec::abi::{field, reg, reg_value};
@@ -48,6 +48,7 @@ use crate::apic::access::Access;
 use crate::apic::access::spec::{access_view, applies, page_gpa, side_result};
 use crate::apic::history::LocalView;
 use crate::apic::regs::spec::side_regs;
+use crate::apic::timer::spec::clock_of;
 use crate::child::Accessed;
 use crate::child::spec::code_mode;
 use crate::record::Record;
@@ -71,13 +72,14 @@ proof fn lemma_written_id(
     base: u64,
     deadline: u64,
     count: Count,
+    now: Option<nat>,
     width: nat,
     op: ApicAccess,
     operand: u64,
     result: ApicResult,
 )
     requires
-        apic_allows(a, base, deadline, count, width, op, operand, result),
+        apic_allows(a, base, deadline, count, now, width, op, operand, result),
         result is Written,
     ensures
         result->apic.x2apic_id == a.x2apic_id,
@@ -349,10 +351,11 @@ proof fn lemma_page_address(gpa: u64, base: u64)
 }
 
 /// Whether the vLAPIC refuses an access with #GP (`exit::apic_allows`' `Fault`) doesn't depend on
-/// its APIC registers, its IA32_TSC_DEADLINE, or its timer's count: only on IA32_APIC_BASE, whose
-/// mode an x2APIC register's access needs, on the access, its operand and the physical-address
-/// width. So a fault is allowed alike before and after a take-back of a delivery (hv-spec's
-/// `exit::untake`), which changes only the ISR and the pending events (`lemma_access_b`).
+/// its APIC registers, its IA32_TSC_DEADLINE, or its timer's count and clock: only on
+/// IA32_APIC_BASE, whose mode an x2APIC register's access needs, on the access, its operand and the
+/// physical-address width. So a fault is allowed alike before and after a take-back of a delivery
+/// (hv-spec's `exit::untake`), which changes only the ISR and the pending events
+/// (`lemma_access_b`).
 pub proof fn lemma_fault_alike(
     a: Apic,
     b: Apic,
@@ -361,16 +364,19 @@ pub proof fn lemma_fault_alike(
     e: u64,
     c: Count,
     k: Count,
+    now: Option<nat>,
+    then: Option<nat>,
     width: nat,
     op: ApicAccess,
     operand: u64,
 )
     ensures
-        apic_allows(a, base, d, c, width, op, operand, ApicResult::Fault) == apic_allows(
+        apic_allows(a, base, d, c, now, width, op, operand, ApicResult::Fault) == apic_allows(
             b,
             base,
             e,
             k,
+            then,
             width,
             op,
             operand,
@@ -384,13 +390,14 @@ pub proof fn lemma_fault_alike(
 /// `Exit::Apic` with the access and the hold's result, in any state `s` whose VP `v`, which CPU
 /// `cpu` runs, the model holds with the record as the access found it and `f` (`models`), with any
 /// PIC vector `pic`, given that the record's CPUID limits are the model's table's, that a MOV to
-/// CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`, which the
-/// model leaves opaque), and that an access to the xAPIC page is the exit's, at an address that
-/// the VP's partition doesn't map for the MOV. An access to the xAPIC page that the vLAPIC
-/// doesn't claim (`Outcome::Unclaimed`) isn't an `Exit::Apic`. The vLAPIC allows the result with the model's operand and physical-address
-/// width (`exit::vp_apic_allows`), and the step leaves VP `v` as the model holds it with `l`, as
-/// far as the vLAPIC goes (`models_apic`). An access whose hold found no APIC side
-/// (`Outcome::Gone`) ends the run as hv's own return instead, with the VP as it was.
+/// CR8's operand, as hv read it, is the one that hv-spec reads (`exit::cr8_source`, which the model
+/// leaves opaque), and that an access to the xAPIC page is the exit's, at an address that the VP's
+/// partition doesn't map for the MOV. An access to the xAPIC page that the vLAPIC doesn't claim
+/// (`Outcome::Unclaimed`) isn't an `Exit::Apic`. The vLAPIC allows the result with the model's
+/// operand and physical-address width, and with the timer's clock at the root's TSC that the access
+/// read (`exit::vp_apic_allows`), and the step leaves VP `v` as the model holds it with `l`, as far
+/// as the vLAPIC goes (`models_apic`). An access whose hold found no APIC side (`Outcome::Gone`)
+/// ends the run as hv's own return instead, with the VP as it was.
 ///
 /// hv's order differs in one place from the placement that hv-spec's `exit::untake` describes: the
 /// access's hold comes before the take-backs (`apic::untake`) that its exit's handling makes, while
@@ -434,9 +441,9 @@ pub proof fn lemma_access_b<B: ControlBlock>(
             let l = a.left.value()->Some_0;
             let op = a.op;
             let result = side_result(a.outcome, l);
-            let step = model::Exit::Apic { op, result };
+            let step = model::Exit::Apic { op, result, tsc: a.tsc as nat };
             let post = model::apic_served(s, cpu, step, op, result, info);
-            &&& model::vp_apic_allows(s.vp(a.vp), op, result, info)
+            &&& model::vp_apic_allows(s.vp(a.vp), op, result, info, a.tsc as nat)
             &&& model::exit(s, post, cpu, step, info)
             &&& models_apic(post.vp(a.vp), a.rec, l, pic)
         }),
@@ -445,15 +452,15 @@ pub proof fn lemma_access_b<B: ControlBlock>(
     let (f, l) = (a.found.value()->Some_0, a.left.value()->Some_0);
     let op = a.op;
     let result = side_result(a.outcome, l);
-    let c = f.count;
-    let step = model::Exit::Apic { op, result };
+    let (c, now) = (f.count, clock_of(f.rate, a.tsc));
+    let step = model::Exit::Apic { op, result, tsc: a.tsc as nat };
     let post = model::apic_served(s, cpu, step, op, result, info);
     let regs = rec.view(x.events).regs;
     reveal(applies);
     lemma_vlapic_regs_wf(f);
     lemma_apic_of_b(rec, f, pic);
     assert(apic_of(x) == f.apic && base(x.regs) == f.base && deadline(x.regs) == f.deadline);
-    assert(count(x.regs) == c);
+    assert(count(x.regs) == c && timer_clock(x.regs, a.tsc as nat) == now);
     if !(a.access is Cr8Write) {
         lemma_wrmsr_b(rec, f, pic);
     }
@@ -462,19 +469,29 @@ pub proof fn lemma_access_b<B: ControlBlock>(
         lemma_gprs(code_mode(g), insn, mov, len);
         lemma_page_b(rec, f, pic, mov);
         lemma_page_address(page_gpa(a.access), f.base);
-        assert(apic_allows(f.apic, f.base, f.deadline, c, a.width as nat, op, a.operand, result)
-            == apic_allows(
+        assert(apic_allows(
             f.apic,
             f.base,
             f.deadline,
             c,
+            now,
+            a.width as nat,
+            op,
+            a.operand,
+            result,
+        ) == apic_allows(
+            f.apic,
+            f.base,
+            f.deadline,
+            c,
+            now,
             a.width as nat,
             access_view(a.access),
             a.operand,
             result,
         ));
     }
-    assert(model::vp_apic_allows(x, op, result, info));
+    assert(model::vp_apic_allows(x, op, result, info, a.tsc as nat));
     match a.access {
         Access::Read(msr) => lemma_apic_msr(msr),
         Access::Write(msr) => lemma_apic_msr(msr),
@@ -491,7 +508,7 @@ pub proof fn lemma_access_b<B: ControlBlock>(
     assert(x.regs == side_regs(regs, f));
     if a.outcome is Written {
         let width = a.width as nat;
-        lemma_written_id(f.apic, f.base, f.deadline, c, width, op, a.operand, result);
+        lemma_written_id(f.apic, f.base, f.deadline, c, now, width, op, a.operand, result);
         lemma_rewritten(regs, f, l);
     }
     assert(m.regs == side_regs(regs, l));

@@ -157,7 +157,7 @@ pub proof fn lemma_t6_exit_stop(
 {
     match exit {
         Exit::StageBHlt { decision } => lemma_t6_stage_b_hlt(s1, s2, p, cpu, decision, info),
-        Exit::Apic { op: access, result } => lemma_t6_apic(
+        Exit::Apic { op: access, result, .. } => lemma_t6_apic(
             s1,
             s2,
             p,

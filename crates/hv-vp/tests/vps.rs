@@ -1517,6 +1517,7 @@ fn a_stage_b_vp_that_its_run_shut_down_refreshes_and_keeps_its_events() {
         Access::Cr8Write,
         3,
         39,
+        0,
     );
     assert!(matches!(wrote, access::Outcome::Written(_)));
     ipi(0x41);

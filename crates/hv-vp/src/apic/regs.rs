@@ -264,6 +264,9 @@ impl Local {
                 let _taken = self.vlapic.set_apic_base(value as u64, width);
                 if Vlapic::base_write_resets(from, value as u64) {
                     self.count = Counter::power_up();
+                    proof {
+                        super::proofs::lemma_stopped(self.vlapic@.1.lvt, self.rate);
+                    }
                 }
                 self.events = Ghost(
                     if resets(from, value as u64) {

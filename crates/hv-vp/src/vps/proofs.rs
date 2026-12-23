@@ -330,6 +330,7 @@ pub proof fn lemma_side_wf_kept(l: Local, m: Local, apic: bool, p: nat)
     requires
         side_wf(Some(l), apic, p),
         m.vlapic@.1 == l.vlapic@.1,
+        m.count@ == l.count@ && m.rate == l.rate,
         m.nmi == l.nmi,
         m.events@ == l.events@,
         m.init == l.init,

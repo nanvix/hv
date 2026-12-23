@@ -517,8 +517,8 @@ impl<B: ControlBlock> Unhalted<B> {
 /// What a stage B VP's run served of an access to its vLAPIC (T5), for the proofs: the VP's record
 /// as the access found it (`rec`); the access, with the MOV's general register (`gpr`), the
 /// instruction's length (`len`), and hv-spec's access that it is (`op`), whose MOV, for the xAPIC
-/// page, hv decoded; the value that a write writes (`operand`) and the VP's
-/// physical-address width (`width`), as the vLAPIC took them; what the vLAPIC made of it
+/// page, hv decoded; the value that a write writes (`operand`), the VP's physical-address width
+/// (`width`), and the root's TSC (`tsc`), as the vLAPIC took them; what the vLAPIC made of it
 /// (`outcome`); and the entries of the VP's history that the access's hold found and left
 /// (`apic::access::apply`), with the instance of the history of the lock that it held (`inst`), and
 /// the VP whose lock it is (`vp`). The run then completes the instruction from these: the record's
@@ -532,6 +532,7 @@ pub struct Accessed<B> {
     pub len: u8,
     pub operand: u64,
     pub width: u64,
+    pub tsc: u64,
     pub outcome: Outcome,
     pub found: LocalHistory::history,
     pub left: LocalHistory::history,
@@ -580,6 +581,7 @@ impl<B: ControlBlock> Accessed<B> {
             self.access,
             self.operand,
             self.width,
+            self.tsc,
             self.outcome,
         )
     }
@@ -2661,18 +2663,18 @@ fn complete_access<B: ControlBlock>(block: &mut B, access: Access, o: Outcome, g
 }
 
 /// Serves the stage B VP of record `rec`'s access `access` to its vLAPIC, of `len` bytes, which is
-/// hv-spec's `op`, from the APIC side that the host's lock holds (`apic::access::apply`),
-/// against the physical-address width of the VP's CPUID, capped at 63 (hv-spec's
-/// `exit::maxphyaddr`), and completes the instruction once the hold ended
+/// hv-spec's `op`, from the APIC side that the host's lock holds (`apic::access::apply`), against
+/// the physical-address width of the VP's CPUID, capped at 63 (hv-spec's `exit::maxphyaddr`), with
+/// the root's TSC at `tsc`, and completes the instruction once the hold ended
 /// (`spec::vlapic_access`): a RDMSR with the value in EDX:EAX, a MOV from CR8 or a load from the
-/// xAPIC page with it in general register `gpr`, and a write of EDX:EAX, of `gpr` for a MOV to
-/// CR8, or of `store` for a store to the xAPIC page, the MOV that `spec::page_op` says. A fault,
-/// a slot that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't claim
+/// xAPIC page with it in general register `gpr`, and a write of EDX:EAX, of `gpr` for a MOV to CR8,
+/// or of `store` for a store to the xAPIC page, the MOV that `spec::page_op` says. A fault, a slot
+/// that holds no APIC side, and an access to the xAPIC page that the vLAPIC doesn't claim
 /// (`Outcome::Unclaimed`), leave the VP as it was. A ready block stays ready. It then states what
-/// it served, for the proofs (`accessed`), and `last` takes the hold's last entry. A completed
-/// ICR, an xAPIC one for a store to the page and an x2APIC one otherwise, is sent on the same bus,
-/// the dispatch's, within its partition, after the sender's lock is free, and `last` then takes
-/// the send's last entry of the sender's side, if the send held it (`HeldBus::send_ipi`).
+/// it served, for the proofs (`accessed`), and `last` takes the hold's last entry. A completed ICR,
+/// an xAPIC one for a store to the page and an x2APIC one otherwise, is sent on the same bus, the
+/// dispatch's, within its partition, after the sender's lock is free, and `last` then takes the
+/// send's last entry of the sender's side, if the send held it (`HeldBus::send_ipi`).
 #[allow(clippy::too_many_arguments, reason = "the VP, its bus, the access and its MOV, and its ghost state")]
 fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     rec: &mut Record<B>,
@@ -2682,6 +2684,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
     gpr: u8,
     len: u8,
     store: u64,
+    tsc: u64,
     last: &mut Tracked<Option<LocalHistory::history>>,
 ) -> (r: (Outcome, Option<WakeSet>, Ghost<Option<Trace>>))
     requires
@@ -2732,6 +2735,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
         access,
         operand,
         width,
+        tsc,
     );
     let ghost found = *rec;
     complete_access(&mut rec.block, access, o, gpr, len);
@@ -2746,6 +2750,7 @@ fn vlapic_access<B: ControlBlock, M: Records<Record<B>>, K: Kick>(
                 len,
                 operand,
                 width,
+                tsc,
                 outcome: o,
                 found: entries.0,
                 left: entries.1,
@@ -4030,6 +4035,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                     gpr,
                     info.insn_len,
                     0,
+                    host.tsc(),
                     last,
                 );
                 if let Some(w) = receivers {

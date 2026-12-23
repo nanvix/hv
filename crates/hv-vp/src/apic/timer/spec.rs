@@ -1,11 +1,33 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The run page's deadline and hv's return for it, as docs/abi.md has them.
+//! The run page's deadline and hv's return for it, as docs/abi.md has them, and the clock that the
+//! timer counts on in its one-shot and periodic modes.
 
 use vstd::prelude::*;
 
+use hv_spec::exit::time::scaled;
+
 verus! {
+
+/// The value of a timer's clock of rate `rate` (`apic::Local::rate`) when the root's TSC is `tsc`,
+/// or `None` for a rate of 0, a timer without that clock, as hv-spec's `abi::apic::timer_clock` has
+/// it.
+pub open spec fn clock_of(rate: u64, tsc: u64) -> Option<nat> {
+    if rate == 0 {
+        None
+    } else {
+        Some(scaled(tsc as nat, rate as nat))
+    }
+}
+
+/// hv-spec's value for the clock's value `now`, if any.
+pub open spec fn clock_view(now: Option<u64>) -> Option<nat> {
+    match now {
+        Some(now) => Some(now as nat),
+        None => None,
+    }
+}
 
 /// The guest's TSC when the root's is `tsc` and the partition's TSC offset is `offset`: their sum,
 /// wrapping, as the CPU's TSC offsetting has it.

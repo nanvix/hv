@@ -90,6 +90,9 @@ impl Local {
         }
         if self.vlapic.on_bus() {
             self.count = Counter::power_up();
+            proof {
+                super::proofs::lemma_stopped(self.vlapic@.1.lvt, self.rate);
+            }
         }
         let nmi = s[21] & 4 != 0;
         proof {

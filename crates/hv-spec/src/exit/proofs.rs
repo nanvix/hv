@@ -303,6 +303,7 @@ pub proof fn lemma_written_irr(events: Set<Event>, a: Apic, v: VpRef)
 pub proof fn lemma_eoi_events(
     vp: Vp,
     v: VpRef,
+    now: Option<nat>,
     maxphyaddr: nat,
     access: ApicAccess,
     operand: u64,
@@ -314,6 +315,7 @@ pub proof fn lemma_eoi_events(
             base(vp.regs),
             deadline(vp.regs),
             count(vp.regs),
+            now,
             maxphyaddr,
             access,
             operand,
@@ -636,7 +638,7 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
         Exit::StageBHlt { decision } => {
             lemma_stage_b_hlt(pre, cpu, decision, info);
         },
-        Exit::Apic { op: access, result } => {
+        Exit::Apic { op: access, result, .. } => {
             lemma_apic(pre, cpu, e, access, result, info);
         },
         Exit::Vmcall => {
