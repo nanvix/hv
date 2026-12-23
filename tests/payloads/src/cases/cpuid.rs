@@ -212,6 +212,6 @@ fn rdseed_broken() -> bool {
     let signature = x86::cpuid(1, 0).eax;
     let family = (signature >> 8 & 0xf) + (signature >> 20 & 0xff);
     let model = signature >> 4 & 0xf | signature >> 12 & 0xf0;
-    let zen5 = matches!(model, 0x00..=0x2f | 0x40..=0x4f | 0x60..=0x7f);
+    let zen5 = matches!(model, 0x00..=0x2f | 0x40..=0x4f | 0x60..=0x7f | 0xd0..=0xd7);
     x86::vmmcall() && (family == 0x1a && zen5 || family == 0x17 && model == 0x47)
 }

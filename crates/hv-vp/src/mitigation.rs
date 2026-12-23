@@ -485,8 +485,8 @@ impl Enumerated {
         &&& (0x10 <= self.model() <= 0x1f || 0x60 <= self.model() <= 0xaf)
     }
 
-    /// The CPU is an AMD Zen 5: family 1Ah, models 00h to 2Fh, 40h to 4Fh, and 60h to 7Fh, as Linux
-    /// lists them.
+    /// The CPU is an AMD Zen 5: family 1Ah, models 00h to 2Fh, 40h to 4Fh, 60h to 7Fh, and D0h to
+    /// D7h, as Linux lists them.
     pub open spec fn zen5(self) -> bool {
         &&& self.amd()
         &&& self.family() == 0x1a
@@ -494,6 +494,7 @@ impl Enumerated {
             ||| self.model() <= 0x2f
             ||| 0x40 <= self.model() <= 0x4f
             ||| 0x60 <= self.model() <= 0x7f
+            ||| 0xd0 <= self.model() <= 0xd7
         }
     }
 
@@ -543,9 +544,9 @@ impl Enumerated {
     /// Whether RDSEED may report success on the CPU for a number that isn't random: on Zen 5, whose
     /// 16-bit and 32-bit forms return 0 too often unless the microcode has AMD's fix (AMD-SB-7055),
     /// and on Zen 2's model 47h, whose RDSEED always returns FFFF_FFFFh, by Linux's lists. Linux
-    /// hides RDSEED there, on Zen 5 only without the fix; hv has no tables of microcode revisions,
-    /// so it goes by the model alone. RDRAND works on both, so the root's CPUID and the children's
-    /// offer can hide RDSEED.
+    /// hides RDSEED on Zen 5 only without the fix, and on model 47h only at stepping 0; hv has no
+    /// tables of microcode revisions or steppings, so it goes by the model alone. RDRAND works on
+    /// both, so the root's CPUID and the children's offer can hide RDSEED.
     pub fn rdseed_broken(self) -> (r: bool)
         ensures
             r == (self.zen5() || self.zen2() && self.model() == 0x47),
@@ -553,8 +554,9 @@ impl Enumerated {
         let family = self.family();
         let model = self.model();
         let zen5_low = model <= 0x2f || (0x40..=0x4f).contains(&model);
-        let zen5 = zen5_low || (0x60..=0x7f).contains(&model);
-        self.amd() && (family == 0x1a && zen5 || family == 0x17 && model == 0x47)
+        let zen5_high = (0x60..=0x7f).contains(&model) || (0xd0..=0xd7).contains(&model);
+        let zen5 = family == 0x1a && (zen5_low || zen5_high);
+        self.amd() && (zen5 || family == 0x17 && model == 0x47)
     }
 
     /// The CPU runs under a hypervisor: CPUID.1:ECX's bit 31 is set.
